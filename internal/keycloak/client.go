@@ -56,7 +56,7 @@ func (e *Error) Is(target error) bool {
 
 // Config says which Keycloak and realm to manage and how to sign in.
 type Config struct {
-	BaseURL      string // e.g. http://keycloak:8180 (no /realms/...)
+	BaseURL      string // e.g. http://keycloak:6002 (no /realms/...)
 	Realm        string
 	ClientID     string
 	ClientSecret string

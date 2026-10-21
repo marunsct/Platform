@@ -4,7 +4,7 @@
 #     --set database.existingSecret=matura-db --set secrets.existingSecret=matura-secrets
 # See docs/guide/kubernetes.md for the secrets each existingSecret must hold.
 
-publicURL: http://localhost:8080        # where people reach maturad (invitation links, portal)
+publicURL: http://localhost:6001        # where people reach maturad (invitation links, portal)
 env: production
 
 image:
@@ -49,7 +49,7 @@ smtp:
 keycloak:
   enabled: true                         # false: point issuer at your own Keycloak with the Matura extension (drop-in mode)
   issuer: ""                            # default: <hostname>/realms/matura
-  hostname: http://localhost:8180
+  hostname: http://localhost:6002
   image:
     repository: ghcr.io/marunsct/matura-keycloak   # deploy/compose/keycloak.Dockerfile
     tag: ""
@@ -81,7 +81,7 @@ openfga:
 
 service:
   type: ClusterIP
-  port: 8080
+  port: 6001
 
 ingress:
   enabled: false

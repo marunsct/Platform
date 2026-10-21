@@ -4,8 +4,8 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
 // The build lands in internal/portal/dist, which maturad embeds and serves at /portal/.
-// In development (npm run dev) the API and /portal/config.json come from a maturad on :8080.
-const maturad = process.env.MATURAD_URL ?? "http://localhost:8080";
+// In development (npm run dev) the API and /portal/config.json come from a maturad on :6001.
+const maturad = process.env.MATURAD_URL ?? "http://localhost:6001";
 
 export default defineConfig({
   base: "/portal/",
@@ -17,7 +17,7 @@ export default defineConfig({
     chunkSizeWarningLimit: 600,
   },
   server: {
-    port: 5173,
+    port: 6005,
     strictPort: true,
     proxy: {
       "/v1": maturad,

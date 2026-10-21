@@ -58,7 +58,7 @@ func FromEnv() (Config, error) {
 		DatabaseURL:        os.Getenv("MATURA_DATABASE_URL"),
 		MigrateDatabaseURL: os.Getenv("MATURA_MIGRATE_DATABASE_URL"),
 		RuntimeRole:        getenv("MATURA_RUNTIME_ROLE", "matura_app"),
-		HTTPAddr:           getenv("MATURA_HTTP_ADDR", ":8080"),
+		HTTPAddr:           getenv("MATURA_HTTP_ADDR", ":6001"),
 		MetricsAddr:        metricsAddr(),
 		Issuer:             os.Getenv("MATURA_ISSUER"),
 		Audience:           getenv("MATURA_AUDIENCE", "matura-api"),
@@ -67,7 +67,7 @@ func FromEnv() (Config, error) {
 		KEK:                os.Getenv("MATURA_KEK"),
 		InternalToken:      os.Getenv("MATURA_INTERNAL_TOKEN"),
 		EventSource:        getenv("MATURA_EVENT_SOURCE", "matura://installation/main"),
-		PublicURL:          getenv("MATURA_PUBLIC_URL", "http://localhost:8080"),
+		PublicURL:          getenv("MATURA_PUBLIC_URL", "http://localhost:6001"),
 		InviteAcceptURL:    os.Getenv("MATURA_INVITE_ACCEPT_URL"),
 		PortalClientID:     getenv("MATURA_PORTAL_CLIENT_ID", "matura-console"),
 		SMTPAddr:           os.Getenv("MATURA_SMTP_ADDR"),
@@ -130,7 +130,7 @@ func (c Config) Validate() error {
 	if c.OpenFGAURL != "" {
 		u, err := url.Parse(c.OpenFGAURL)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return fmt.Errorf("MATURA_OPENFGA_URL must be an http(s) URL such as http://openfga:8080, got %q", c.OpenFGAURL)
+			return fmt.Errorf("MATURA_OPENFGA_URL must be an http(s) URL such as http://openfga:6004, got %q", c.OpenFGAURL)
 		}
 	}
 	if c.KeycloakSecret != "" && c.Issuer == "" {
@@ -151,10 +151,10 @@ func (c Config) Validate() error {
 	return nil
 }
 
-// metricsAddr is MATURA_METRICS_ADDR, default :9090; set but empty turns the metrics listener off.
+// metricsAddr is MATURA_METRICS_ADDR, default :6006; set but empty turns the metrics listener off.
 func metricsAddr() string {
 	if v, ok := os.LookupEnv("MATURA_METRICS_ADDR"); ok {
 		return v
 	}
-	return ":9090"
+	return ":6006"
 }

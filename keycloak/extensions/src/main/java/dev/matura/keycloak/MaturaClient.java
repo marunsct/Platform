@@ -70,7 +70,7 @@ public final class MaturaClient {
 
     /** From MATURA_URL and MATURA_INTERNAL_TOKEN, with a 5-second cache. */
     public static MaturaClient fromEnv() {
-        String url = System.getenv().getOrDefault("MATURA_URL", "http://maturad:8080");
+        String url = System.getenv().getOrDefault("MATURA_URL", "http://maturad:6001");
         String token = System.getenv("MATURA_INTERNAL_TOKEN");
         if (token == null || token.isBlank()) {
             throw new IllegalStateException("MATURA_INTERNAL_TOKEN is not set for Keycloak");

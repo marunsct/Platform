@@ -97,7 +97,7 @@ var Catalogue = []Control{
 	},
 	{
 		ID: "install-metrics", Title: "Metrics are exported for monitoring", Scope: scIns,
-		Fix:  "Set MATURA_METRICS_ADDR (default :9090) and scrape /metrics with Prometheus; alert on webhook and email backlogs.",
+		Fix:  "Set MATURA_METRICS_ADDR (default :6006) and scrape /metrics with Prometheus; alert on webhook and email backlogs.",
 		Refs: refs(soc2, "CC7.2", iso, "A.8.16"),
 		install: func(f Facts) (Status, string) {
 			return check(f.Install.MetricsEnabled, "MATURA_METRICS_ADDR is set: /metrics is served on its own listener",

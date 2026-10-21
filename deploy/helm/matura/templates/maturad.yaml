@@ -32,14 +32,14 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           securityContext: {{- toYaml .Values.securityContext | nindent 12 }}
           ports:
-            - { name: http, containerPort: 8080 }
-            - { name: metrics, containerPort: 9090 }
+            - { name: http, containerPort: 6001 }
+            - { name: metrics, containerPort: 6006 }
           env:
             - { name: MATURA_ENV, value: {{ .Values.env | quote }} }
             - { name: MATURA_AUTH, value: {{ .Values.maturad.auth | quote }} }
             - { name: MATURA_ISSUER, value: {{ include "matura.issuer" . | quote }} }
             {{- if .Values.keycloak.enabled }}
-            - { name: MATURA_JWKS_URL, value: "http://{{ $fullname }}-keycloak:8080/realms/matura/protocol/openid-connect/certs" }
+            - { name: MATURA_JWKS_URL, value: "http://{{ $fullname }}-keycloak:6002/realms/matura/protocol/openid-connect/certs" }
             {{- end }}
             - { name: MATURA_AUDIENCE, value: {{ .Values.maturad.audience | quote }} }
             - { name: MATURA_OPERATOR_ROLE, value: {{ .Values.maturad.operatorRole | quote }} }
@@ -70,7 +70,7 @@ spec:
             {{- end }}
             {{- end }}
             {{- if or .Values.openfga.enabled .Values.openfga.url }}
-            - { name: MATURA_OPENFGA_URL, value: {{ .Values.openfga.url | default (printf "http://%s-openfga:8080" $fullname) | quote }} }
+            - { name: MATURA_OPENFGA_URL, value: {{ .Values.openfga.url | default (printf "http://%s-openfga:6004" $fullname) | quote }} }
             - { name: MATURA_OPENFGA_STORE, value: {{ .Values.openfga.storeName | quote }} }
             {{- if .Values.openfga.presharedKeySecret }}
             - name: MATURA_OPENFGA_TOKEN
@@ -111,7 +111,7 @@ spec:
   selector: {{- include "matura.selector" (dict "root" . "component" "maturad") | nindent 4 }}
   ports:
     - { name: http, port: {{ .Values.service.port }}, targetPort: http }
-    - { name: metrics, port: 9090, targetPort: metrics }
+    - { name: metrics, port: 6006, targetPort: metrics }
 {{- if .Values.podDisruptionBudget.enabled }}
 ---
 apiVersion: policy/v1

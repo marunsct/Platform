@@ -20,7 +20,7 @@ import (
 )
 
 // TestAgainstKeycloak runs the admin client against a real Keycloak 26.4 (MATURA_TEST_KEYCLOAK_URL, e.g.
-// http://localhost:8180, with the master admin from MATURA_TEST_KEYCLOAK_ADMIN / _PASSWORD, default admin/admin).
+// http://localhost:6002, with the master admin from MATURA_TEST_KEYCLOAK_ADMIN / _PASSWORD, default admin/admin).
 // It works in a throwaway realm that gets the repository's matura-admin client and service account, so the
 // realm-management roles listed there are proven sufficient, and deletes the realm at the end.
 func TestAgainstKeycloak(t *testing.T) {

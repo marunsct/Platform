@@ -66,17 +66,17 @@
       "standardFlowEnabled": true,
       "directAccessGrantsEnabled": false,
       "redirectUris": [
-        "http://localhost:5173/*",
-        "http://localhost:8080/invitations/accept",
-        "http://localhost:8080/portal/*"
+        "http://localhost:6005/*",
+        "http://localhost:6001/invitations/accept",
+        "http://localhost:6001/portal/*"
       ],
       "webOrigins": [
-        "http://localhost:5173",
-        "http://localhost:8080"
+        "http://localhost:6005",
+        "http://localhost:6001"
       ],
       "attributes": {
         "pkce.code.challenge.method": "S256",
-        "post.logout.redirect.uris": "http://localhost:5173/*##http://localhost:8080/portal/*"
+        "post.logout.redirect.uris": "http://localhost:6005/*##http://localhost:6001/portal/*"
       },
       "protocolMappers": [
         {
@@ -99,15 +99,15 @@
       "directAccessGrantsEnabled": false,
       "redirectUris": [
         "http://localhost:7777/*",
-        "http://localhost:5173/*"
+        "http://localhost:6005/*"
       ],
       "webOrigins": [
         "http://localhost:7777",
-        "http://localhost:5173"
+        "http://localhost:6005"
       ],
       "attributes": {
         "pkce.code.challenge.method": "S256",
-        "post.logout.redirect.uris": "http://localhost:7777/*##http://localhost:5173/*"
+        "post.logout.redirect.uris": "http://localhost:7777/*##http://localhost:6005/*"
       },
       "protocolMappers": [
         {

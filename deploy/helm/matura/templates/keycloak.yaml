@@ -39,10 +39,11 @@ spec:
             allowPrivilegeEscalation: false
             capabilities: { drop: [ALL] }
           ports:
-            - { name: http, containerPort: 8080 }
+            - { name: http, containerPort: 6002 }
             - { name: management, containerPort: 9000 }
           env:
             - { name: KC_HOSTNAME, value: {{ .Values.keycloak.hostname | quote }} }
+            - { name: KC_HTTP_PORT, value: "6002" }
             - { name: KC_HTTP_ENABLED, value: "true" }          # TLS ends at the ingress
             - { name: KC_PROXY_HEADERS, value: xforwarded }
             - { name: KC_HEALTH_ENABLED, value: "true" }
@@ -98,7 +99,7 @@ metadata:
 spec:
   selector: {{- include "matura.selector" (dict "root" . "component" "keycloak") | nindent 4 }}
   ports:
-    - { name: http, port: 8080, targetPort: http }
+    - { name: http, port: 6002, targetPort: http }
 ---
 apiVersion: v1
 kind: Service

@@ -77,11 +77,11 @@ func TestOpenFGAIsOptional(t *testing.T) {
 	if c, err := FromEnv(); err != nil || c.OpenFGAURL != "" || c.OpenFGAStore != "matura" {
 		t.Fatalf("default: %+v %v", c, err)
 	}
-	t.Setenv("MATURA_OPENFGA_URL", "http://openfga:8080")
-	if c, err := FromEnv(); err != nil || c.OpenFGAURL != "http://openfga:8080" {
+	t.Setenv("MATURA_OPENFGA_URL", "http://openfga:6004")
+	if c, err := FromEnv(); err != nil || c.OpenFGAURL != "http://openfga:6004" {
 		t.Fatalf("set: %v", err)
 	}
-	t.Setenv("MATURA_OPENFGA_URL", "openfga:8080")
+	t.Setenv("MATURA_OPENFGA_URL", "openfga:6004")
 	if _, err := FromEnv(); err == nil {
 		t.Fatal("a URL without scheme was accepted")
 	}

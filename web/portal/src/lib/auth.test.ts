@@ -49,7 +49,7 @@ function setup(tokenResponses: Array<Response | (() => Response)> = []) {
   });
   const auth = new OidcAuth(
     { auth: "oidc", issuer, client_id: "matura-console" },
-    { fetch: fetch as typeof globalThis.fetch, storage, navigate, origin: "http://localhost:8080", basePath: "/portal", now: () => clock },
+    { fetch: fetch as typeof globalThis.fetch, storage, navigate, origin: "http://localhost:6001", basePath: "/portal", now: () => clock },
   );
   return { auth, storage, navigate, fetch, tokenBodies, tick: (ms: number) => (clock += ms) };
 }
@@ -84,7 +84,7 @@ describe("OidcAuth", () => {
     expect(url.origin + url.pathname).toBe(discovery.authorization_endpoint);
     expect(url.searchParams.get("response_type")).toBe("code");
     expect(url.searchParams.get("client_id")).toBe("matura-console");
-    expect(url.searchParams.get("redirect_uri")).toBe("http://localhost:8080/portal/callback");
+    expect(url.searchParams.get("redirect_uri")).toBe("http://localhost:6001/portal/callback");
     expect(url.searchParams.get("code_challenge_method")).toBe("S256");
     const saved = JSON.parse(s.storage.getItem("matura.portal.oidc")!);
     expect(url.searchParams.get("state")).toBe(saved.state);
@@ -143,7 +143,7 @@ describe("OidcAuth", () => {
     await vi.waitFor(() => expect(s.navigate).toHaveBeenCalledTimes(2));
     const url = new URL(s.navigate.mock.calls[1][0]);
     expect(url.searchParams.get("id_token_hint")).toBe("idt");
-    expect(url.searchParams.get("post_logout_redirect_uri")).toBe("http://localhost:8080/portal/");
+    expect(url.searchParams.get("post_logout_redirect_uri")).toBe("http://localhost:6001/portal/");
   });
 });
 

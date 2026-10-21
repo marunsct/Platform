@@ -59,7 +59,7 @@ Off by default; maturad's permission endpoints then answer 501. To turn them on,
   --set openfga.presharedKeySecret=openfga-key            # key key: openssl rand -hex 32 (maturad sends it)
 ```
 
-or point maturad at an OpenFGA you run yourself with `--set openfga.url=http://openfga.example:8080`. OpenFGA runs
+or point maturad at an OpenFGA you run yourself with `--set openfga.url=http://openfga.example:6004`. OpenFGA runs
 two replicas against its own Postgres database (an init container runs `openfga migrate`); a network policy lets
 only maturad reach it. `openfga.datastore.engine=memory` is for throwaway test installs (one replica; maturad writes
 its facts again when the store disappears, but tuples apps wrote are lost). How tenants and apps share the store:
@@ -70,7 +70,7 @@ its facts again when the store disappears, but tuples apps wrote are lost). How 
 - Pods run as non-root with a read-only root filesystem, no capabilities and the runtime-default seccomp profile.
 - A pod disruption budget keeps one maturad running during node drains; replicas spread across nodes.
 - Network policies allow only the HTTP ports, Keycloak's cache port between Keycloak pods, and OpenFGA from maturad.
-- `autoscaling.enabled` adds a CPU-based autoscaler; `metrics.serviceMonitor.enabled` scrapes `/metrics` on port 9090
+- `autoscaling.enabled` adds a CPU-based autoscaler; `metrics.serviceMonitor.enabled` scrapes `/metrics` on port 6006
   (`MATURA_METRICS_ADDR`) with the Prometheus Operator.
 
 Check the chart with `helm lint deploy/helm/matura` and `helm template … | kubeconform -strict`.

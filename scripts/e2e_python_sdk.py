@@ -1,6 +1,6 @@
 """End-to-end check of the Python SDK against a running maturad in development mode (MATURA_AUTH=dev).
 
-    uv run --project sdk/python python scripts/e2e_python_sdk.py http://127.0.0.1:8080
+    uv run --project sdk/python python scripts/e2e_python_sdk.py http://127.0.0.1:6001
 
 Registers an app, creates a secret, two tenants and members through the API, then lets the SDK bootstrap and
 follow the change feed into SQLite contract tables, and checks the result. Exits non-zero on any mismatch.
@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from matura import Contract, MaturaAPI, Sync
 
-BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8080"
+BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:6001"
 SLUG = "e2e" + uuid.uuid4().hex[:6]
 
 

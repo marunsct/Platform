@@ -201,7 +201,7 @@ func TestCheckAgainstMaturad(t *testing.T) {
 		t.Fatal(err)
 	}
 	server := api.New(store.New(pool), api.DevAuthenticator{}, keys, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	server.SetReadiness(readiness.Install{Product: "Matura", Env: "development", Auth: "dev", PublicURL: "http://localhost:8080"})
+	server.SetReadiness(readiness.Install{Product: "Matura", Env: "development", Auth: "dev", PublicURL: "http://localhost:6001"})
 	srv := httptest.NewServer(server.Handler())
 	t.Cleanup(srv.Close)
 	t.Setenv("MATURA_URL", srv.URL)

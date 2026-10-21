@@ -15,7 +15,7 @@ func ptr(i int) *int { return &i }
 
 func devFacts() Facts {
 	return Facts{Now: now, Install: Install{Product: "Matura", Env: "development", Auth: "dev",
-		PublicURL: "http://localhost:8080", MetricsEnabled: true},
+		PublicURL: "http://localhost:6001", MetricsEnabled: true},
 		Installation: Chain{OK: true, Events: 3},
 		Latest:       map[string]*Evidence{}, Recent: map[string]int{}}
 }

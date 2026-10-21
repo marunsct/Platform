@@ -8,6 +8,6 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /maturad ./cmd/maturad
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /maturad /maturad
-EXPOSE 8080
+EXPOSE 6001
 USER nonroot
 ENTRYPOINT ["/maturad"]

@@ -25,11 +25,11 @@ no SMTP relay (`MATURA_SMTP_ADDR`).
 ## Running it
 
 Nothing extra: `go build ./cmd/maturad` embeds the built portal (`internal/portal/dist` is committed). Point a
-browser at `http://localhost:8080/portal/`.
+browser at `http://localhost:6001/portal/`.
 
 Sign-in uses the realm's public client `matura-console` with authorization code and PKCE. The client's redirect
 URIs must include `<public origin>/portal/*` and its post-logout redirect URIs the same; the realm export in
-`keycloak/realm` has `http://localhost:8080/portal/*`. Settings:
+`keycloak/realm` has `http://localhost:6001/portal/*`. Settings:
 
 | Variable | Used for |
 |---|---|
@@ -48,7 +48,7 @@ Source: `web/portal` (React 19, Vite, TypeScript, Tailwind CSS 4, TanStack Route
 ```sh
 cd web/portal
 npm ci
-npm run dev        # http://localhost:5173/portal/, API proxied to maturad on :8080 (MATURAD_URL to change)
+npm run dev        # http://localhost:6005/portal/, API proxied to maturad on :6001 (MATURAD_URL to change)
 npm test           # vitest: PKCE, sign-in flow, API client
 npm run typecheck
 npm run build      # writes ../../internal/portal/dist; commit it with your change
@@ -58,7 +58,7 @@ npm run build      # writes ../../internal/portal/dist; commit it with your chan
 `TestPortalServed` (in `internal/api`) checks maturad serves the index, assets, client routes and `config.json`
 with the strict CSP; it reads the committed build, so rebuild before running it after a change.
 
-The dev server's origin `http://localhost:5173` is already a redirect URI of `matura-console`, so the full OIDC
+The dev server's origin `http://localhost:6005` is already a redirect URI of `matura-console`, so the full OIDC
 flow works there against a local Keycloak. With a maturad in dev mode no Keycloak is needed.
 
 ### Layout

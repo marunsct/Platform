@@ -45,9 +45,10 @@ spec:
           args: ["run"]
           securityContext: {{- toYaml .Values.securityContext | nindent 12 }}
           ports:
-            - { name: http, containerPort: 8080 }
+            - { name: http, containerPort: 6004 }
           env:
             - { name: OPENFGA_PLAYGROUND_ENABLED, value: "false" }
+            - { name: OPENFGA_HTTP_ADDR, value: "0.0.0.0:6004" }
             - { name: OPENFGA_DATASTORE_ENGINE, value: {{ .Values.openfga.datastore.engine | quote }} }
             {{- if eq .Values.openfga.datastore.engine "postgres" }}
             - name: OPENFGA_DATASTORE_URI
@@ -81,5 +82,5 @@ spec:
   type: ClusterIP
   selector: {{- include "matura.selector" (dict "root" . "component" "openfga") | nindent 4 }}
   ports:
-    - { name: http, port: 8080, targetPort: http }
+    - { name: http, port: 6004, targetPort: http }
 {{- end }}

@@ -3,15 +3,15 @@
 // invitation page, verifies their email and lands in the tenant with the invited AgentCanvas role, which then shows
 // in their AgentCanvas access token.
 //
-// Needs: Keycloak with the matura realm and the extension on :8180 (admin/admin), maturad on :8080 with
-// MATURA_AUTH=oidc and MATURA_SMTP_ADDR pointing at Mailpit, Mailpit's API on :8025 (deploy/compose runs all three;
+// Needs: Keycloak with the matura realm and the extension on :6002 (admin/admin), maturad on :6001 with
+// MATURA_AUTH=oidc and MATURA_SMTP_ADDR pointing at Mailpit, Mailpit's API on :6003 (deploy/compose runs all three;
 // switch maturad to MATURA_AUTH=oidc there). Run: node scripts/e2e_invite_signup.mjs
 // PLAYWRIGHT_MODULE overrides where Playwright is imported from; AGENTCANVAS_MANIFEST where the manifest is.
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright");
 import crypto from "node:crypto";
 import fs from "node:fs";
 
-const KC = "http://localhost:8180", REALM = KC + "/realms/matura", API = "http://localhost:8080", MAIL = "http://localhost:8025";
+const KC = "http://localhost:6002", REALM = KC + "/realms/matura", API = "http://localhost:6001", MAIL = "http://localhost:6003";
 const log = (...a) => console.log("•", ...a);
 const must = async (res, what) => { if (!res.ok) throw new Error(`${what}: ${res.status} ${await res.text()}`); return res.status === 204 ? null : res.json(); };
 const form = (o) => ({ method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(o) });
@@ -49,7 +49,7 @@ async function pkceLogin(ctx, clientId, redirectUri, creds) {
 }
 
 const actx = await browser.newContext();
-const aliceToken = await pkceLogin(actx, "matura-console", "http://localhost:5173/cb",
+const aliceToken = await pkceLogin(actx, "matura-console", "http://localhost:6005/cb",
   { user: "alice@example.test", password: "Alice-pass-123" });
 const asAlice = (method, path, body) => fetch(API + path, { method, headers: { Authorization: "Bearer " + aliceToken,
   "Content-Type": "application/json" }, body: body && JSON.stringify(body) });
@@ -73,7 +73,7 @@ async function mailTo(addr, subjectPart) {
   throw new Error("no email to " + addr + " about " + subjectPart);
 }
 const invMail = await mailTo(bobEmail, "invited you to Acme");
-const link = invMail.Text.match(/http:\/\/localhost:8080\/invitations\/accept\?token=\S+/)[0];
+const link = invMail.Text.match(/http:\/\/localhost:6001\/invitations\/accept\?token=\S+/)[0];
 if (link !== inv.accept_url) throw new Error("email link differs from accept_url");
 log("invitation email arrived:", invMail.Subject);
 
@@ -94,7 +94,7 @@ await page.fill("#password-confirm", "Bob-pass-123456");
 if (await page.$("#firstName")) { await page.fill("#firstName", "Bob"); await page.fill("#lastName", "Builder"); }
 await page.click("input[type=submit], button[type=submit]");
 const verify = await mailTo(bobEmail, "erif");
-const vlink = verify.Text.match(/http:\/\/localhost:8180\S+/)[0];
+const vlink = verify.Text.match(/http:\/\/localhost:6002\S+/)[0];
 log("verification email arrived");
 await page.goto(vlink);
 await page.waitForSelector("text=You're in", { timeout: 20000 }).catch(async (e) => {

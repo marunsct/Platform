@@ -14,8 +14,8 @@ import http.cookiejar
 from bs4 import BeautifulSoup
 import subprocess
 
-KC = os.environ.get("MATURA_E2E_KEYCLOAK", "http://localhost:8180")
-MD = os.environ.get("MATURA_E2E_MATURAD", "http://localhost:8080")
+KC = os.environ.get("MATURA_E2E_KEYCLOAK", "http://localhost:6002")
+MD = os.environ.get("MATURA_E2E_MATURAD", "http://localhost:6001")
 DB = os.environ["MATURA_E2E_DATABASE"]
 
 
@@ -104,7 +104,7 @@ def totp(secret_b32, t=None):
 def start_login(s, extra=None):
     verifier = secrets.token_urlsafe(48)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
-    params = {"client_id": "matura-console", "redirect_uri": "http://localhost:8080/invitations/accept",
+    params = {"client_id": "matura-console", "redirect_uri": "http://localhost:6001/invitations/accept",
               "response_type": "code", "scope": "openid", "code_challenge": challenge,
               "code_challenge_method": "S256", "state": "x"}
     params.update(extra or {})
@@ -122,13 +122,13 @@ def form_post(s, page, data, form_id=None):
 
 
 def follow(s, r):
-    while r.status_code in (302, 303) and not r.headers["Location"].startswith("http://localhost:8080"):
+    while r.status_code in (302, 303) and not r.headers["Location"].startswith("http://localhost:6001"):
         r = s.get(r.headers["Location"], allow_redirects=False)
     return r
 
 
 def done(r):
-    return r.status_code in (302, 303) and r.headers["Location"].startswith("http://localhost:8080/invitations/accept") \
+    return r.status_code in (302, 303) and r.headers["Location"].startswith("http://localhost:6001/invitations/accept") \
         and "code=" in r.headers["Location"]
 
 

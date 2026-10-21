@@ -23,7 +23,7 @@ const MaxBatchCheck = 50
 
 // Client calls one OpenFGA server.
 type Client struct {
-	URL   string       // e.g. http://openfga:8080
+	URL   string       // e.g. http://openfga:6004
 	Token string       // preshared key, sent as a bearer token; empty sends none
 	HTTP  *http.Client // 10 s timeout by default
 }

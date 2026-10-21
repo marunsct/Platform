@@ -179,7 +179,7 @@ The OpenAPI 3.1 document lives in `api/openapi.yaml` and is the source for gener
   base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'`, plus `nosniff`,
   `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY` and `Cross-Origin-Opener-Policy: same-origin`.
 - **Sign-in:** authorization code with PKCE (S256) as the public client, redirect URI `<origin>/portal/callback`
-  (the realm export allows `http://localhost:8080/portal/*`). Endpoints come from the issuer's discovery document.
+  (the realm export allows `http://localhost:6001/portal/*`). Endpoints come from the issuer's discovery document.
   Tokens are kept in memory only; session storage holds just the in-flight verifier, state and return path. The
   access token is refreshed 30 s before expiry (one refresh for concurrent callers); when refreshing fails, or the
   API answers 401, or the page is reloaded, the browser goes back through Keycloak, which signs the user straight
@@ -392,12 +392,12 @@ and reports `ready`. Expand-and-contract migrations are required, since tenants 
 | `MATURA_ENV` | `development`, `staging`, `production` |
 | `MATURA_DATABASE_URL` | control-plane database, runtime role |
 | `MATURA_MIGRATE_DATABASE_URL` | same database, owner role (migrations at start-up) |
-| `MATURA_HTTP_ADDR` | default `:8080` |
-| `MATURA_METRICS_ADDR` | default `:9090`; serves Prometheus `/metrics` (request counts and latency by route, queue backlogs) on its own listener; empty turns it off |
+| `MATURA_HTTP_ADDR` | default `:6001` |
+| `MATURA_METRICS_ADDR` | default `:6006`; serves Prometheus `/metrics` (request counts and latency by route, queue backlogs) on its own listener; empty turns it off |
 | `MATURA_ISSUER` | Keycloak realm URL |
 | `MATURA_AUTH` | `oidc` (default) or `dev` |
 | `MATURA_KEK` | base64 key-encryption key |
-| `MATURA_PUBLIC_URL` | where people reach maturad, for links in emails (default `http://localhost:8080`) |
+| `MATURA_PUBLIC_URL` | where people reach maturad, for links in emails (default `http://localhost:6001`) |
 | `MATURA_INVITE_ACCEPT_URL` | page invitation links open (default `<MATURA_PUBLIC_URL>/invitations/accept`) |
 | `MATURA_PORTAL_CLIENT_ID` | public Keycloak client the portal and the accept page sign in with (default `matura-console`) |
 | `MATURA_SMTP_ADDR` | `host:port` of the mail relay; unset: emails are queued, not sent |
@@ -410,7 +410,7 @@ and reports `ready`. Expand-and-contract migrations are required, since tenants 
 | `MATURA_PRODUCT_NAME` | name on the trust page and in readiness reports (default `Matura`) |
 | `MATURA_TRUST_PAGE` | `on` serves the public trust page at `/trust` and `/trust.json`; `off` (default) answers 404 |
 | `MATURA_SECURITY_CONTACT` | optional address the trust page gives for security reports |
-| `MATURA_OPENFGA_URL` | OpenFGA's HTTP API, e.g. `http://openfga:8080`; unset: fine-grained permissions are off (§18) |
+| `MATURA_OPENFGA_URL` | OpenFGA's HTTP API, e.g. `http://openfga:6004`; unset: fine-grained permissions are off (§18) |
 | `MATURA_OPENFGA_TOKEN` | OpenFGA preshared key, sent as a bearer token, when OpenFGA requires one |
 | `MATURA_OPENFGA_STORE` | name of the installation's OpenFGA store (default `matura`) |
 

@@ -16,7 +16,7 @@ commands:
   check    readiness score, gaps and fixes for an installation (matura check -h)
 
 environment:
-  MATURA_URL     maturad's address (default http://localhost:8080)
+  MATURA_URL     maturad's address (default http://localhost:6001)
   MATURA_TOKEN   an operator's bearer token
 `
 

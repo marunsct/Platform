@@ -21,7 +21,7 @@ import (
 )
 
 var (
-	devInstall  = readiness.Install{Product: "Matura", Env: "development", Auth: "dev", PublicURL: "http://localhost:8080"}
+	devInstall  = readiness.Install{Product: "Matura", Env: "development", Auth: "dev", PublicURL: "http://localhost:6001"}
 	prodInstall = readiness.Install{Product: "Acme Cloud", Env: "production", Auth: "oidc", KEKConfigured: true,
 		SMTPConfigured: true, MetricsEnabled: true, PublicURL: "https://id.acme.example", TrustPage: true,
 		SecurityContact: "security@acme.example"}

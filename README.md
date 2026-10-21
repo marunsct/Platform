@@ -15,8 +15,8 @@ on your infrastructure.
 
 ```bash
 make test        # starts a throwaway local Postgres and runs every test
-make up          # Docker Compose: Postgres, Keycloak (realm "matura"), Mailpit and maturad on :8080
-curl -X POST localhost:8080/v1/tenants -H 'X-Matura-Dev-User: 0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11' \
+make up          # Docker Compose: Postgres, Keycloak (realm "matura"), Mailpit and maturad on :6001
+curl -X POST localhost:6001/v1/tenants -H 'X-Matura-Dev-User: 0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11' \
      -H 'X-Matura-Dev-Email: ana@acme.test' -d '{"slug":"acme","name":"Acme"}'
 ```
 > Contributors and agents: read [HANDOVER.md](HANDOVER.md) first.
