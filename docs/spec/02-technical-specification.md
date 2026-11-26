@@ -649,8 +649,11 @@ destroys its keys. A person's erasure inside a tenant that lives on is still a p
 - The **privacy worker** (`internal/privacy`, one active replica, advisory lock 7351008) claims queued exports
   (`FOR UPDATE SKIP LOCKED`; one left `running` for 15 minutes is taken again), reads the tenant in a single
   repeatable-read, read-only transaction in the tenant's scope and stores the bundle in the row (`bytea`, at most
-  `store.MaxExportBytes`, 64 MiB; a larger one fails with a message pointing at the audit NDJSON export).
-  Success and failure are audited (`tenant_export.completed`, `tenant_export.failed`).
+  `store.MaxExportBytes`, 64 MiB; a larger one fails with a message pointing at the audit NDJSON export). The audit
+  chain is encoded page by page and reading stops at the cap, so the worker's memory does not grow with the chain.
+  An export is started at most 3 times (`store.MaxExportAttempts`, counted in `tenant_export.attempts`, migration
+  0029); one still unfinished after that is failed. Success and failure are audited (`tenant_export.completed`,
+  `tenant_export.failed`).
 - The bundle (`format: matura.tenant-export/v1`) holds `tenant`, `workspaces` (not deleted), `members` (not
   removed), `invitations`, active `grants` and the app `roles` they use, `placements` (never credentials),
   `security_policy`, `retention`, and `audit`: `{anchor_seq, anchor_hash, head_seq, head_hash, events}`, the chain

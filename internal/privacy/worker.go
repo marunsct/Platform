@@ -5,6 +5,7 @@ package privacy
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"time"
@@ -86,10 +87,22 @@ func (w *Worker) Exports(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		if e.Attempts > store.MaxExportAttempts {
+			w.Log.Error("tenant export given up on", "tenant", e.TenantID, "export", e.ID)
+			if _, err := w.Store.FailExport(ctx, e, fmt.Sprintf("the export did not finish in %d attempts; ask your "+
+				"operator", store.MaxExportAttempts)); err != nil {
+				return err
+			}
+			continue
+		}
 		bundle, err := w.Store.BuildTenantBundle(ctx, e.TenantID, e.ID)
 		if err != nil {
 			w.Log.Error("tenant export failed", "tenant", e.TenantID, "export", e.ID, "err", err)
-			if _, ferr := w.Store.FailExport(ctx, e, "the export could not be built; try again or ask your operator"); ferr != nil {
+			reason := "the export could not be built; try again or ask your operator"
+			if errors.Is(err, store.ErrExportTooLarge) {
+				reason = err.Error()
+			}
+			if _, ferr := w.Store.FailExport(ctx, e, reason); ferr != nil {
 				return ferr
 			}
 			continue
