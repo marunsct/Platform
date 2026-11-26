@@ -53,6 +53,16 @@ func getenv(key, def string) string {
 	return def
 }
 
+// Migration reads the settings `maturad migrate` needs: the owner URL and the runtime role to grant. It requires
+// nothing else, so a migration job holds no other secret.
+func Migration() (url, runtimeRole string, err error) {
+	url = os.Getenv("MATURA_MIGRATE_DATABASE_URL")
+	if url == "" {
+		return "", "", errors.New("MATURA_MIGRATE_DATABASE_URL is required: the owner role that runs migrations")
+	}
+	return url, getenv("MATURA_RUNTIME_ROLE", "matura_app"), nil
+}
+
 func FromEnv() (Config, error) {
 	c := Config{
 		Env:                getenv("MATURA_ENV", "production"),

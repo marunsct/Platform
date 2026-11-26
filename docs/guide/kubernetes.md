@@ -42,7 +42,10 @@ helm install matura deploy/helm/matura \
   --set smtp.addr=smtp.example.com:587 --set smtp.from=no-reply@example.com
 ```
 
-maturad migrates the database on start-up under an advisory lock, so replicas can start together. Background work
+Migrations run with `maturad migrate`, which needs only `MATURA_MIGRATE_DATABASE_URL` (the owner role) and
+`MATURA_RUNTIME_ROLE`: run it before each install and upgrade, so that the serving pods hold the runtime credential
+only. A server without the owner URL refuses to start while the schema is behind. With the owner URL set, maturad
+instead migrates on start-up under an advisory lock, so replicas can start together. Background work
 (event relay, webhooks, provisioning, email, audit streaming, purges) runs on one replica at a time, chosen by
 Postgres advisory locks; there is nothing to configure.
 

@@ -5,11 +5,26 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/marunsct/Platform/internal/config"
 	"github.com/marunsct/Platform/internal/store"
 )
+
+// migrate applies the pending migrations as the owner role and grants the runtime role its privileges.
+func migrate(ctx context.Context, log *slog.Logger, url, runtimeRole string) error {
+	conn, err := pgx.Connect(ctx, url)
+	if err != nil {
+		return fmt.Errorf("MATURA_MIGRATE_DATABASE_URL: %w", err)
+	}
+	defer conn.Close(context.WithoutCancel(ctx))
+	if err := store.Migrate(ctx, conn, runtimeRole); err != nil {
+		return err
+	}
+	log.Info("migrations applied")
+	return nil
+}
 
 // checkRuntimeRole refuses, outside development, a database role that row-level security does not bind: a
 // superuser, a BYPASSRLS role or the tables' owner (the migration URL reused). setting names the URL's variable.

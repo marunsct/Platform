@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/MicahParks/keyfunc/v3"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/marunsct/Platform/internal/access"
 	"github.com/marunsct/Platform/internal/api"
@@ -41,10 +40,25 @@ func main() {
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, log); err != nil {
+	if err := command(ctx, log, os.Args[1:]); err != nil {
 		log.Error("maturad stopped", "err", err)
 		os.Exit(1)
 	}
+}
+
+// command runs the subcommand in args: none serves, `migrate` migrates the database and exits.
+func command(ctx context.Context, log *slog.Logger, args []string) error {
+	switch {
+	case len(args) == 0:
+		return run(ctx, log)
+	case len(args) == 1 && args[0] == "migrate":
+		url, role, err := config.Migration()
+		if err != nil {
+			return err
+		}
+		return migrate(ctx, log, url, role)
+	}
+	return fmt.Errorf("unknown arguments %q: run maturad to serve, or maturad migrate", args)
 }
 
 // run serves until ctx ends.
@@ -58,16 +72,9 @@ func run(ctx context.Context, log *slog.Logger) error {
 	defer cancel()
 
 	if cfg.MigrateDatabaseURL != "" {
-		conn, err := pgx.Connect(ctx, cfg.MigrateDatabaseURL)
-		if err != nil {
+		if err := migrate(ctx, log, cfg.MigrateDatabaseURL, cfg.RuntimeRole); err != nil {
 			return err
 		}
-		err = store.Migrate(ctx, conn, cfg.RuntimeRole)
-		conn.Close(ctx)
-		if err != nil {
-			return err
-		}
-		log.Info("migrations applied")
 	}
 
 	pool, err := store.Open(ctx, cfg.DatabaseURL)
@@ -78,6 +85,13 @@ func run(ctx context.Context, log *slog.Logger) error {
 	defer cancel() // runs before pool.Close, which waits for the connections the loops hold
 	if err := checkRuntimeRole(ctx, cfg, pool, "MATURA_DATABASE_URL", log); err != nil {
 		return err
+	}
+	// without the owner URL (a migration job runs `maturad migrate`), never serve on a schema that lacks something
+	if cfg.MigrateDatabaseURL == "" {
+		if err := store.New(pool).CheckSchema(ctx); err != nil {
+			return fmt.Errorf("refusing to start: %w; run `maturad migrate` with MATURA_MIGRATE_DATABASE_URL, "+
+				"or set that variable here to migrate at start-up", err)
+		}
 	}
 
 	kek := cfg.KEK

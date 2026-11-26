@@ -472,7 +472,8 @@ Not built yet: tenant export bundles are still stored unsealed until downloaded 
 |---|---|
 | `MATURA_ENV` | `development`, `staging`, `production` |
 | `MATURA_DATABASE_URL` | control-plane database, runtime role |
-| `MATURA_MIGRATE_DATABASE_URL` | same database, owner role (migrations at start-up) |
+| `MATURA_MIGRATE_DATABASE_URL` | same database, owner role: used by `maturad migrate`, and, when set while serving, to migrate at start-up. A direct connection (migrations hold a session advisory lock) |
+| `MATURA_RUNTIME_ROLE` | role that receives table privileges after migrations (default `matura_app`) |
 | `MATURA_HTTP_ADDR` | default `:6001` |
 | `MATURA_METRICS_ADDR` | default `:6006`; serves Prometheus `/metrics` (request counts and latency by route, queue backlogs) on its own listener; empty turns it off |
 | `MATURA_ISSUER` | Keycloak realm URL |
@@ -498,6 +499,15 @@ Not built yet: tenant export bundles are still stored unsealed until downloaded 
 | `MATURA_OPENFGA_URL` | OpenFGA's HTTP API, e.g. `http://openfga:6004`; unset: fine-grained permissions are off (§18) |
 | `MATURA_OPENFGA_TOKEN` | OpenFGA preshared key, sent as a bearer token, when OpenFGA requires one |
 | `MATURA_OPENFGA_STORE` | name of the installation's OpenFGA store (default `matura`) |
+
+### 10.1 Migrations
+
+`maturad migrate` applies pending migrations as the owner in `MATURA_MIGRATE_DATABASE_URL`, grants
+`MATURA_RUNTIME_ROLE` its privileges (including `SELECT` on `schema_migrations`) and exits, with status 0 on success.
+It reads no other setting, so a migration job holds only the owner credential and the serving pods only the runtime
+one. A server started without `MATURA_MIGRATE_DATABASE_URL` does not migrate: it refuses to start while any of its
+own migrations is not applied (a database that is ahead is accepted, so old replicas keep running during a rolling
+upgrade). With the variable set it migrates at start-up, which suits single-machine and development installs.
 
 ## 11. Testing
 
