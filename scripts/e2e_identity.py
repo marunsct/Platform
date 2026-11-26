@@ -5,10 +5,13 @@ MATURA_KEYCLOAK_CLIENT_SECRET set, superuser database URL so the script can seed
     MATURA_E2E_KEYCLOAK=http://localhost:8190 MATURA_E2E_MATURAD=http://localhost:8091 \
     MATURA_E2E_DATABASE=postgres://postgres@localhost:55432/matura python3 scripts/e2e_identity.py
 
+Without psql on this machine, MATURA_E2E_PSQL gives the command that runs it, instead of MATURA_E2E_DATABASE, e.g.
+"docker compose -f deploy/compose/compose.yaml exec -T postgres psql -U postgres -d matura".
+
 Needs requests and beautifulsoup4. It turns on direct grants for matura-console (to get an owner token) and creates
 a throwaway realm as the tenant's OIDC identity provider, which it deletes. Do not run it against a shared realm.
 """
-import base64, hashlib, hmac, json, os, re, secrets, struct, sys, time, uuid
+import base64, hashlib, hmac, json, os, re, secrets, shlex, struct, sys, time, uuid
 import requests
 import http.cookiejar
 from bs4 import BeautifulSoup
@@ -16,11 +19,11 @@ import subprocess
 
 KC = os.environ.get("MATURA_E2E_KEYCLOAK", "http://localhost:6002")
 MD = os.environ.get("MATURA_E2E_MATURAD", "http://localhost:6001")
-DB = os.environ["MATURA_E2E_DATABASE"]
+PSQL = shlex.split(os.environ.get("MATURA_E2E_PSQL", "")) or ["psql", os.environ["MATURA_E2E_DATABASE"]]
 
 
 def sql(q):
-    return subprocess.run(["psql", DB, "-tAc", q], check=True, capture_output=True, text=True).stdout.strip()
+    return subprocess.run([*PSQL, "-v", "ON_ERROR_STOP=1", "-tAc", q], check=True, capture_output=True, text=True).stdout.strip()
 
 
 class Browser:
@@ -104,7 +107,7 @@ def totp(secret_b32, t=None):
 def start_login(s, extra=None):
     verifier = secrets.token_urlsafe(48)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
-    params = {"client_id": "matura-console", "redirect_uri": "http://localhost:6001/invitations/accept",
+    params = {"client_id": "matura-console", "redirect_uri": f"{MD}/invitations/accept",
               "response_type": "code", "scope": "openid", "code_challenge": challenge,
               "code_challenge_method": "S256", "state": "x"}
     params.update(extra or {})
@@ -122,13 +125,13 @@ def form_post(s, page, data, form_id=None):
 
 
 def follow(s, r):
-    while r.status_code in (302, 303) and not r.headers["Location"].startswith("http://localhost:6001"):
+    while r.status_code in (302, 303) and not r.headers["Location"].startswith(MD):
         r = s.get(r.headers["Location"], allow_redirects=False)
     return r
 
 
 def done(r):
-    return r.status_code in (302, 303) and r.headers["Location"].startswith("http://localhost:6001/invitations/accept") \
+    return r.status_code in (302, 303) and r.headers["Location"].startswith(f"{MD}/invitations/accept") \
         and "code=" in r.headers["Location"]
 
 
