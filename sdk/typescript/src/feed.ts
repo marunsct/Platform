@@ -58,7 +58,6 @@ export interface MyTenant {
   /** Name it in `matura_tenant`. */
   slug: string;
   name: string;
-  kind: "company" | "shared" | "personal";
   status: string;
   /** The user's role in it. */
   tenant_role: string;

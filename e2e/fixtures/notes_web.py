@@ -1,23 +1,24 @@
 # SPDX-License-Identifier: Apache-2.0
 """The sample app's pages: signing in, a "Switch organisation" button, links by address name and a switcher of its own
-(app guide §5 and §9; browser test e2e/tests/notes-app.spec.ts). Plain authorisation code with PKCE over HTTP, so that
-every parameter Matura reads is visible; use your framework's OpenID Connect library for the protocol itself.
+(app guide §5 and §9; browser test e2e/tests/notes-app.spec.ts). The protocol is Authlib's (authorisation code with
+PKCE); the parameters Matura reads are the extra keyword arguments. /spa is the same in a browser, with oidc-client-ts
+(notes_spa.js).
 
 Settings: NOTES_URL (this app's address), MATURA_URL (maturad), MATURA_ISSUER and MATURA_AUDIENCE (the client id).
 Sessions live in memory: a sample, not for real use.
 """
 
-import base64
-import hashlib
 import html
 import os
 import re
 import secrets
-from urllib.parse import parse_qs, urlencode
+from pathlib import Path
+from urllib.parse import parse_qs
 
 import httpx
+from authlib.integrations.httpx_client import AsyncOAuth2Client, OAuthError
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from matura import MaturaAPI, Principal, Verifier
 
 URL = os.environ["NOTES_URL"].rstrip("/")
@@ -33,23 +34,22 @@ flows: dict[str, str] = {}  # state -> PKCE verifier
 sessions: dict[str, tuple[dict, Principal]] = {}  # session cookie -> (token response, who)
 
 
+def oidc() -> AsyncOAuth2Client:
+    """Authlib's client for this app: public, so no secret, with PKCE."""
+    return AsyncOAuth2Client(client_id=CLIENT_ID, token_endpoint_auth_method="none", scope="openid",
+                             redirect_uri=f"{URL}/callback", code_challenge_method="S256", timeout=10)
+
+
 def sign_in(tenant: str | None = None, **extra: str) -> RedirectResponse:
     """The authorisation request. tenant is an address name, "@choose" (show Matura's chooser) or none."""
-    state, code_verifier = secrets.token_urlsafe(24), secrets.token_urlsafe(48)
-    flows[state] = code_verifier
-    challenge = base64.urlsafe_b64encode(hashlib.sha256(code_verifier.encode()).digest()).rstrip(b"=").decode()
-    query = {"client_id": CLIENT_ID, "response_type": "code", "redirect_uri": f"{URL}/callback", "scope": "openid",
-             "state": state, "code_challenge": challenge, "code_challenge_method": "S256", **extra}
+    code_verifier = secrets.token_urlsafe(48)
     if tenant:
-        query["matura_tenant"] = tenant
-    r = RedirectResponse(f"{OIDC}/auth?{urlencode(query)}", status_code=303)
+        extra["matura_tenant"] = tenant
+    url, state = oidc().create_authorization_url(f"{OIDC}/auth", code_verifier=code_verifier, **extra)
+    flows[state] = code_verifier
+    r = RedirectResponse(url, status_code=303)
     r.set_cookie("notes_state", state, httponly=True, samesite="lax")
     return r
-
-
-async def token_request(form: dict[str, str]) -> dict:
-    async with httpx.AsyncClient(timeout=10) as client:
-        return (await client.post(f"{OIDC}/token", data={"client_id": CLIENT_ID, **form})).json()
 
 
 async def signed_in(tokens: dict, session: str) -> RedirectResponse:
@@ -93,10 +93,11 @@ async def callback(request: Request, state: str = "", code: str = "", error: str
         raise HTTPException(400, "start signing in again")
     if error:
         return refused(error_description or error)
-    tokens = await token_request({"grant_type": "authorization_code", "code": code,
-                                  "redirect_uri": f"{URL}/callback", "code_verifier": code_verifier})
-    if "access_token" not in tokens:
-        return refused(tokens.get("error_description") or tokens.get("error", "no token"))
+    try:
+        async with oidc() as client:
+            tokens = await client.fetch_token(f"{OIDC}/token", code=code, code_verifier=code_verifier)
+    except OAuthError as e:
+        return refused(e.description or e.error)
     return await signed_in(tokens, secrets.token_urlsafe(24))
 
 
@@ -135,13 +136,51 @@ async def switch(request: Request) -> Response:
         raise HTTPException(400, "bad request")
     if not held:
         return sign_in(slug)
-    tokens = await token_request({"grant_type": "refresh_token", "refresh_token": held[0]["refresh_token"],
-                                  "matura_tenant": slug})
-    if "access_token" not in tokens:
-        reason = tokens.get("error_description", "")
-        if reason == "mfa_required":
+    try:
+        async with oidc() as client:
+            tokens = await client.refresh_token(f"{OIDC}/token", refresh_token=held[0]["refresh_token"],
+                                                matura_tenant=slug)
+    except OAuthError as e:
+        if e.description == "mfa_required":
             return sign_in(slug, acr_values="2")
-        if reason == "session_expired" or tokens.get("error") != "access_denied":
+        if e.description == "session_expired" or e.error != "access_denied":
             return sign_in(slug)
-        return refused(reason)  # not_a_member, tenant_suspended, …: the old token stays as it was
+        return refused(e.description)  # not_a_member, tenant_suspended, …: the old token stays as it was
     return await signed_in(tokens, session)  # signed_in shows the organisation the new token is for (tid)
+
+
+# The browser variant: the page, its script and the library, served from the test project's node_modules.
+LIBRARY = Path(__file__).resolve().parents[1] / "node_modules/oidc-client-ts/dist/browser/oidc-client-ts.min.js"
+SCRIPT = Path(__file__).with_name("notes_spa.js")
+
+
+@router.get("/spa")
+@router.get("/spa/callback")
+async def spa() -> Response:
+    settings = html.escape(f"{ISSUER}|{CLIENT_ID}")
+    return HTMLResponse(f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Notes in the browser</title>
+<link rel="icon" href="data:,"></head><body data-oidc="{settings}"><main><h1 id="title">Signing in…</h1>
+<p id="problem" role="alert"></p><ul aria-label="Organisations" id="organisations"></ul>
+<p><button type="button" id="switch">Switch organisation</button></p></main>
+<script src="/spa/oidc-client-ts.js"></script><script src="/spa/app.js"></script></body></html>""")
+
+
+@router.get("/spa/oidc-client-ts.js")
+async def library() -> Response:
+    return FileResponse(LIBRARY, media_type="text/javascript")
+
+
+@router.get("/spa/app.js")
+async def script() -> Response:
+    return FileResponse(SCRIPT, media_type="text/javascript")
+
+
+@router.get("/spa/organisations")
+async def organisations(request: Request) -> Response:
+    """The browser asks its own backend: Matura's list is not readable from a page (no CORS)."""
+    token = request.headers.get("authorization", "").removeprefix("Bearer ")
+    try:
+        await verifier.averify(token)
+        return JSONResponse(await api.my_tenants(token))
+    except Exception as e:  # a sample: any refusal is "sign in again"
+        raise HTTPException(401, "sign in again") from e

@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -99,10 +100,24 @@ func TestAppTokenReadsItsUsersOrganisationsOnly(t *testing.T) {
 			t.Errorf("%s names an organisation the person is not in: %s", query, raw)
 		}
 		for _, it := range out["items"].([]any) {
-			if _, has := it.(map[string]any)["app_enabled"]; !has {
+			m := it.(map[string]any)
+			if _, has := m["app_enabled"]; !has {
 				t.Errorf("%s: no app_enabled: %v", query, it)
 			}
+			// nothing of a tenant's record beyond what a chooser shows
+			for k := range m {
+				if !slices.Contains([]string{"id", "slug", "name", "status", "tenant_role", "last_used", "app_enabled",
+					"selectable", "reason", "requires_mfa"}, k) {
+					t.Errorf("%s: an app is told %q: %v", query, k, m)
+				}
+			}
 		}
+	}
+
+	// the person's own sign-in to maturad still gets the whole record
+	whole := sam.must(http.StatusOK, "GET", "/v1/me/tenants", nil)["items"].([]any)[0].(map[string]any)
+	if _, plan := whole["plan"]; !plan || whole["support_access"] == nil {
+		t.Errorf("maturad's own list lost fields: %v", whole)
 	}
 
 	mine := sign(nil)

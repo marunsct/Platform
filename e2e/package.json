@@ -11,6 +11,7 @@
   "devDependencies": {
     "@axe-core/playwright": "4.14.0",
     "@playwright/test": "1.64.0",
-    "axe-core": "4.14.0"
+    "axe-core": "4.14.0",
+    "oidc-client-ts": "3.5.0"
   }
 }

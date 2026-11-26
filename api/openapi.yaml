@@ -499,6 +499,8 @@ paths:
         choosers. The tenant used last comes first when it can be chosen, then the other selectable ones by name,
         then the rest by name. The list informs a chooser; every token and request is still checked.
 
+        An app's token is answered with `AppTenantChoice` items only: nothing else of a tenant's record.
+
         An app's backend may send its user's access token (`aud`: the app's client id); this route alone takes it,
         and every other route answers it 401. The list is then about that app and that user: `app` may be left out or
         name the app (any other name is 403), `app_enabled` is present, the user must be active (403
@@ -7722,6 +7724,34 @@ components:
             requires_mfa:
               type: boolean
               description: The tenant's security policy requires a second factor.
+    AppTenantChoice:
+      description: What an app learns of one of its user's organisations with the user's token.
+      type: object
+      additionalProperties: false
+      required: [id, slug, name, status, tenant_role, last_used, app_enabled, selectable, requires_mfa]
+      properties:
+        id:
+          type: string
+          format: uuid
+        slug:
+          type: string
+        name:
+          type: string
+        status:
+          type: string
+        tenant_role:
+          $ref: '#/components/schemas/TenantRole'
+        last_used:
+          type: boolean
+        app_enabled:
+          type: boolean
+        selectable:
+          type: boolean
+        reason:
+          type: string
+          enum: [suspended, pending_deletion, app_not_enabled, inactive]
+        requires_mfa:
+          type: boolean
     MyTenantList:
       type: object
       required: [items]
@@ -7729,7 +7759,10 @@ components:
         items:
           type: array
           items:
-            $ref: '#/components/schemas/MyTenant'
+            description: '`MyTenant` for maturad''s own tokens, `AppTenantChoice` for an app''s token.'
+            anyOf:
+              - $ref: '#/components/schemas/MyTenant'
+              - $ref: '#/components/schemas/AppTenantChoice'
 
     Workspace:
       type: object

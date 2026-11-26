@@ -53,7 +53,37 @@ func (s *Server) myTenants(w http.ResponseWriter, r *http.Request) {
 	if !p.isPerson() { // an agent learns of its token's organisation only
 		out = slices.DeleteFunc(out, func(t store.TenantChoice) bool { return t.ID != p.TokenTenant })
 	}
+	if _, ok := tokenAppFrom(r.Context()); ok {
+		writeJSON(w, http.StatusOK, map[string]any{"items": forApp(out)})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": nonNil(out)})
+}
+
+// appTenantChoice is all an app learns of its user's organisations: enough to offer a choice. The rest of a tenant's
+// record (plan, support access, data placement default, …) is none of an app's business, least of all for an
+// organisation that does not use it.
+type appTenantChoice struct {
+	ID          uuid.UUID `json:"id"`
+	Slug        string    `json:"slug"`
+	Name        string    `json:"name"`
+	Status      string    `json:"status"`
+	TenantRole  string    `json:"tenant_role"`
+	LastUsed    bool      `json:"last_used"`
+	AppEnabled  bool      `json:"app_enabled"`
+	Selectable  bool      `json:"selectable"`
+	Reason      string    `json:"reason,omitempty"`
+	RequiresMFA bool      `json:"requires_mfa"`
+}
+
+func forApp(in []store.TenantChoice) []appTenantChoice {
+	out := make([]appTenantChoice, len(in))
+	for i, c := range in {
+		out[i] = appTenantChoice{ID: c.ID, Slug: c.Slug, Name: c.Name, Status: c.Status, TenantRole: c.TenantRole,
+			LastUsed: c.LastUsed, AppEnabled: c.AppEnabled != nil && *c.AppEnabled, Selectable: c.Selectable,
+			Reason: c.Reason, RequiresMFA: c.RequiresMFA}
+	}
+	return out
 }
 
 // --- operator: users ----------------------------------------------------------------------------------------------

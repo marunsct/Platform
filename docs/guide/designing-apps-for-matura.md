@@ -396,8 +396,10 @@ Go, `revs.poll(api, "notes", { signal })` in TypeScript, `asyncio.create_task(re
 
 These work with any OpenID Connect library that lets you add a parameter to the authorisation request and to the token
 request. The sample app [`e2e/fixtures/notes_web.py`](../../e2e/fixtures/notes_web.py) does all of them over plain
-HTTP, and [`e2e/tests/notes-app.spec.ts`](../../e2e/tests/notes-app.spec.ts) runs it in a browser against Keycloak
-and maturad. Snippets for particular libraries are **planned**.
+with [Authlib](https://docs.authlib.org) on the server and, at `/spa`, with
+[oidc-client-ts](https://github.com/authts/oidc-client-ts) in the browser
+([`notes_spa.js`](../../e2e/fixtures/notes_spa.js)); [`e2e/tests/notes-app.spec.ts`](../../e2e/tests/notes-app.spec.ts)
+runs both in a browser against Keycloak and maturad.
 
 1. **Switch button.** A link to your sign-in route that adds `matura_tenant=@choose` to the authorisation request.
 2. **A link that opens an organisation.** Put the slug in your address (`/t/<slug>/…`). If there is no session, or
@@ -419,6 +421,54 @@ and maturad. Snippets for particular libraries are **planned**.
    Offer the entries with `selectable`; show `reason` for the others. On `mfa_required` or `session_expired`,
    redirect (contract §2.4); on another `access_denied`, keep the tokens you have and say why.
 4. **Several tabs.** Send `matura_tenant` with every refresh and check `tid` in what comes back.
+
+**Server, Python with Authlib.** Matura's parameters are extra keyword arguments:
+
+```python
+from authlib.integrations.httpx_client import AsyncOAuth2Client, OAuthError
+
+def oidc():
+    return AsyncOAuth2Client(client_id="notes", token_endpoint_auth_method="none", scope="openid",
+                             redirect_uri=f"{APP_URL}/callback", code_challenge_method="S256")
+
+# sign in: slug, "@choose" or leave matura_tenant out
+verifier = secrets.token_urlsafe(48)           # keep it with the state, in the person's session
+url, state = oidc().create_authorization_url(f"{OIDC}/auth", code_verifier=verifier, matura_tenant="@choose")
+
+# in the callback, after checking the state
+async with oidc() as client:
+    tokens = await client.fetch_token(f"{OIDC}/token", code=code, code_verifier=verifier)
+
+# your own switcher
+try:
+    async with oidc() as client:
+        tokens = await client.refresh_token(f"{OIDC}/token", refresh_token=tokens["refresh_token"],
+                                            matura_tenant=slug)
+except OAuthError as e:
+    if e.description == "mfa_required":
+        ...  # sign in again with matura_tenant=slug and acr_values="2"
+```
+
+**Browser, TypeScript with oidc-client-ts:**
+
+```ts
+const users = new UserManager({ authority: ISSUER, client_id: "notes", redirect_uri: `${location.origin}/callback` });
+
+// a Switch button
+await users.signinRedirect({ extraQueryParams: { matura_tenant: "@choose" } });
+
+// your own switcher: a refresh, without leaving the page
+try {
+  const user = await users.signinSilent({ extraTokenParams: { matura_tenant: slug } });
+} catch (e) {
+  if ((e as ErrorResponse).error_description === "mfa_required") {
+    await users.signinRedirect({ acr_values: "2", extraQueryParams: { matura_tenant: slug } });
+  }
+}
+```
+
+A page cannot read Matura's list of organisations (no CORS): ask your own backend, which calls `my_tenants` with the
+token the page sends it.
 
 ## 10. Background jobs, APIs and agents
 

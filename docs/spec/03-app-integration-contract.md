@@ -167,8 +167,8 @@ wait for an invitation.
 **Listing the user's organisations.** From its backend, an app may call `GET /v1/me/tenants` on Matura with the
 **user's access token it received** (`Authorization: Bearer …`), not with its client secret. It is the only Matura
 route that takes an app's token; every other one answers 401, so such a token can change nothing. The answer is about
-the token's app: `{"items": [{id, slug, name, kind, status, tenant_role, last_used, app_enabled, selectable, reason,
-requires_mfa, …}]}`, the one used last first when it can be chosen, then the other selectable ones, then the rest.
+the token's app: `{"items": [{id, slug, name, status, tenant_role, last_used, app_enabled, selectable, reason,
+requires_mfa}]}` and no other field of an organisation, the one used last first when it can be chosen, then the other selectable ones, then the rest.
 `reason` is `suspended`, `pending_deletion`, `app_not_enabled` or `inactive`. `?q=` filters by name or slug. An
 agent's token lists its own organisation only. The list informs a chooser; every token is still checked. The SDKs call
 it `MyTenants` (Go), `my_tenants` (Python) and `myTenants` (TypeScript).
