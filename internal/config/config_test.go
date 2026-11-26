@@ -304,3 +304,20 @@ func TestTenantSignup(t *testing.T) {
 		t.Fatal("MATURA_TENANT_SIGNUP=closed accepted")
 	}
 }
+
+// TestOperatorServiceAccounts: off unless the installation says otherwise (plan 23 F1).
+func TestOperatorServiceAccounts(t *testing.T) {
+	t.Setenv("MATURA_DATABASE_URL", "postgres://x")
+	t.Setenv("MATURA_ENV", "development")
+	t.Setenv("MATURA_AUTH", "dev")
+	for set, want := range map[string]bool{"": false, "off": false, "on": true} {
+		t.Setenv("MATURA_OPERATOR_SERVICE_ACCOUNTS", set)
+		if c, err := FromEnv(); err != nil || c.OperatorServiceAccounts != want {
+			t.Fatalf("MATURA_OPERATOR_SERVICE_ACCOUNTS=%q: %v, %v", set, c.OperatorServiceAccounts, err)
+		}
+	}
+	t.Setenv("MATURA_OPERATOR_SERVICE_ACCOUNTS", "maybe")
+	if _, err := FromEnv(); err == nil {
+		t.Fatal("MATURA_OPERATOR_SERVICE_ACCOUNTS=maybe accepted")
+	}
+}

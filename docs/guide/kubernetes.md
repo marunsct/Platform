@@ -187,9 +187,18 @@ export MATURA_TOKEN=$(curl -fsS <keycloak URL>/realms/matura/protocol/openid-con
 
 A code works once: wait for the next 30-second step before asking for another token with it. A token lives five
 minutes. The password, the client secret and the key together are the account: a script holding all three has no
-second factor in any practical sense, so give them to as few jobs as possible and rotate them. A client's **service
-account** given the operator role is not asked for a second factor at all (it signs in with the client secret alone):
-do not give it the role unless that is what you mean.
+second factor in any practical sense, so give them to as few jobs as possible and rotate them.
+
+**A client's service account is not an operator.** It signs in with the client secret alone, so maturad refuses it
+operator access even when it holds the role (403 `operator-service-account`): a script signs in as an account of its
+own, as above. An installation that has to use one sets `MATURA_OPERATOR_SERVICE_ACCOUNTS=on`
+(`maturad.operatorServiceAccounts: true` in the chart); `matura check` then reports it. A client that scripts or
+people sign in through for operator work needs Keycloak's default client scopes `basic` and `profile` (a new client
+has them): maturad tells a person's token by its `sid` and `preferred_username`
+([technical specification §4](../spec/02-technical-specification.md#4-authentication-of-callers-to-maturad)).
+
+**Upgrading with a service account in use:** its operator calls stop with this version. Move the job to an account of
+its own first, or set the setting before you upgrade (older versions ignore it).
 
 ### An existing realm
 

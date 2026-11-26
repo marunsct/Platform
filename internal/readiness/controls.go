@@ -131,6 +131,16 @@ var Catalogue = []Control{
 		},
 	},
 	{
+		ID: "install-operator-sign-in", Title: "Operator access takes a person's own sign-in", Scope: scIns,
+		Fix:  "Leave MATURA_OPERATOR_SERVICE_ACCOUNTS off and give scripts a person's access token.",
+		Refs: refs(iso, "A.8.2"),
+		install: func(f Facts) (Status, string) {
+			return check(!f.Install.OperatorServiceAccounts,
+				"a client's service account that holds the operator role is refused operator access",
+				"MATURA_OPERATOR_SERVICE_ACCOUNTS=on: a client's secret alone gives operator access")
+		},
+	},
+	{
 		ID: "install-production", Title: "Development mode is off", Scope: scIns, Public: true,
 		Fix:  "Set MATURA_ENV=production (or staging for a test installation).",
 		Refs: refs(iso, "A.8.31"),

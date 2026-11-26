@@ -19,6 +19,9 @@ maturad:
   audience: matura-api
   operatorRole: matura-operator
   portalClientID: matura-console
+  # Operator access is a person's: a client's service account holding the operator role is refused (its secret alone
+  # signs it in). true allows it (MATURA_OPERATOR_SERVICE_ACCOUNTS).
+  operatorServiceAccounts: false
   eventSource: ""                       # default: matura://installation/<release>
   extraEnv: []
   # Rollouts and node drains. A stopping pod waits preStopSeconds (Kubernetes 1.30+; 0: off), then fails readiness and

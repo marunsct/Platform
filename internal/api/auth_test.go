@@ -28,6 +28,7 @@ func TestJWTAuthenticator(t *testing.T) {
 		c := jwt.MapClaims{
 			"iss": a.Issuer, "aud": "matura-api", "sub": sub.String(), "exp": time.Now().Add(time.Minute).Unix(),
 			"email": "ana@acme.test", "email_verified": true, "name": "Ana",
+			"sid": "session-1", "preferred_username": "ana@acme.test",
 			"realm_access": map[string]any{"roles": []string{"matura-operator"}},
 		}
 		if mod != nil {

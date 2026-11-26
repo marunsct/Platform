@@ -175,8 +175,10 @@ def main():
 
     print(f"Accounts with the role {args.role}:")
     for u in operators(kc, args.role):
-        if u.get("serviceAccountClientId"):
-            note = "service account: signs in with its client's secret, no second factor is asked"
+        # Keycloak names a client's service account service-account-<client id>, and does not say so otherwise
+        if u["username"].startswith("service-account-"):
+            note = ("service account: signs in with its client's secret, no second factor is asked; maturad refuses "
+                    "it operator access unless MATURA_OPERATOR_SERVICE_ACCOUNTS=on")
         else:
             kinds = {c["type"] for c in kc.call("GET", f"/users/{u['id']}/credentials")}
             if "otp" in kinds:

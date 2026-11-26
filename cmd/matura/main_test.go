@@ -111,7 +111,7 @@ func TestCheckOutputs(t *testing.T) {
 	}
 	golden(t, "check.json", []byte(out))
 	var rep readiness.Report
-	if err := json.Unmarshal([]byte(out), &rep); err != nil || rep.Score != 61.9 || rep.Failed != 8 {
+	if err := json.Unmarshal([]byte(out), &rep); err != nil || rep.Score != 63.6 || rep.Failed != 8 {
 		t.Fatalf("report: score %v, %d failed, %v", rep.Score, rep.Failed, err)
 	}
 

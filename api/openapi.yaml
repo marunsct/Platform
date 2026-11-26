@@ -7,7 +7,9 @@ info:
     Tenants, workspaces, members, invitations, app enablement, role grants, data placement and the app change feed.
 
     - Users and operators send an OIDC access token from Keycloak (`bearer`). Endpoints under `/admin/v1` need the
-      operator realm role. Agent tokens, their own or delegated, work only in the tenant of their `tid` (403
+      operator realm role, from a person's own sign-in: a client's service account that holds the role is refused with
+      403 `operator-service-account` unless the installation allows it (`MATURA_OPERATOR_SERVICE_ACCOUNTS`,
+      technical specification §4). Agent tokens, their own or delegated, work only in the tenant of their `tid` (403
       `token-tenant-mismatch` elsewhere) and not on `/v1/me/*` (except `GET /v1/me` and `/v1/me/tenants`),
       `POST /v1/tenants` or `POST /v1/invitations:accept`.
     - App backends send HTTP Basic with their client id and secret (`appBasic`) to `/v1/apps/{app}/changes`,
@@ -7140,8 +7142,9 @@ components:
       scheme: bearer
       bearerFormat: JWT
       description: |
-        OIDC access token from Keycloak. Endpoints under `/admin/v1` need the operator realm role (403 otherwise).
-        A deactivated account answers 403.
+        OIDC access token from Keycloak. Endpoints under `/admin/v1` need the operator realm role (403 otherwise),
+        held by a person (403 `operator-service-account`; the same answers a service account that needs operator
+        access under `/v1/tenants`). A deactivated account answers 403.
     appBasic:
       type: http
       scheme: basic

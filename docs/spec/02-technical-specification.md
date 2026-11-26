@@ -134,7 +134,7 @@ deadlocks with them. After 20 attempts it answers 409 and the role keeps its nam
 |---|---|---|
 | Console user / end user | Keycloak access token with `aud: matura-api` | tenant from `tid`; tenant role decides what they may change |
 | App, for its user | the access token the app received for that user (`aud`: an active app's client id) | `GET /v1/me/tenants` only, about that user and that app (§6); 401 on every other route |
-| Operator | Keycloak token with realm role `matura-operator` | `operator` scope; every operator action is logged with a reason header for destructive calls; the shipped realm requires a second factor to sign in (§16.2) |
+| Operator | Keycloak token with realm role `matura-operator`, from a person's own sign-in | `operator` scope; every operator action is logged with a reason header for destructive calls; the shipped realm requires a second factor to sign in (§16.2) |
 | App backend | client-credentials token of the app's confidential client | that app only; tenant given per call and checked against `tenant_app` |
 | Keycloak SPI | client-credentials token of `matura-keycloak` | internal endpoints `/internal/v1/*` only |
 
@@ -143,6 +143,23 @@ by the rule apps apply ([contract §2.1](03-app-integration-contract.md)): an ID
 answers 401, also when it carries maturad's audience. Local development can run with
 `MATURA_AUTH=dev`, which accepts `X-Matura-Dev-User` and `X-Matura-Dev-Scope` headers; the server refuses to start in
 that mode unless `MATURA_ENV=development`.
+
+**Operator access is a person's.** Holding the operator role is not enough. An agent's token and a delegated one
+never have operator access (§20.3), and neither does an app's token (above). A token must also show that a person
+signed in, or it is a **service account's**: it has no `sid` (the client-credentials grant opens no sign-in session,
+and neither does an exchange of its token), it has no `preferred_username`, or that username starts
+`service-account-` (the name Keycloak gives a client's service account, which a session opened for it
+with `client_credentials.use_refresh_token` and every exchange keep). A client that signs people in needs Keycloak's
+default scopes `basic` and `profile`, which carry both. These claims cannot be changed by holding a client's secret,
+nor by choosing its settings or scopes; whoever can add protocol mappers to a client can write any claim, `sub`
+included, and is trusted as the realm's administrator is. `MATURA_OPERATOR_SERVICE_ACCOUNTS=on` (default `off`) gives
+clients' service accounts that hold the role operator access; it never gives it to Matura's tenant service accounts
+and agents.
+
+A caller refused operator access this way goes on as anyone else: what their membership of an organisation allows,
+they may still do. A request that needs more answers 403 `operator-service-account` (everything under `/admin/v1`;
+under `/v1/tenants`, an organisation they are not a member of, and what the operator routes would allow them beyond
+their membership; creating an organisation with an operator's settings) and is written to the audit log.
 
 ## 5. API (v1)
 
@@ -1320,6 +1337,8 @@ URLs operators supply, app webhook endpoints (`/admin/v1/apps/{app}/webhooks`) a
 | `MATURA_KEYCLOAK_URL` | Keycloak base URL maturad calls (default: from `MATURA_ISSUER`; the realm is always the issuer's) |
 | `MATURA_POSTGRES_PASSWORD_ROTATION` | how often the passwords of platform-managed database roles are replaced (§7.4): a Go duration of at least `1h` (default `720h`, 30 days), or `off` |
 | `MATURA_POSTGRES_EXTENSIONS` | comma-separated Postgres extensions apps may have created in the storage Matura provisions (§7.7); unset: none |
+| `MATURA_OPERATOR_ROLE` | the realm role that grants operator access (default `matura-operator`) |
+| `MATURA_OPERATOR_SERVICE_ACCOUNTS` | `off` (default) refuses operator access to a client's service account that holds the operator role (§4); `on` allows it |
 | `MATURA_TENANT_SIGNUP` | who may create tenants (`POST /v1/tenants`): `open` (any signed-in person, default) or `operators` (anyone else gets 403 `tenant-signup-closed`; `GET /v1/me` reports the setting as `tenant_signup`) |
 | `MATURA_TENANT_DELETE_GRACE` | how long a deleted tenant can be restored before it is purged (Go duration, default `720h`) |
 | `MATURA_RATE_LIMIT_PUBLIC`, `_AUTH_FAILURES`, `_APP`, `_SCIM`, `_USER` | rate limits, `<per second>:<burst>` or `off` (§9.4) |
@@ -1710,8 +1729,8 @@ steps (the chart writes `maturad.operatorRole` there). The extension decides it,
 or composite): at level 1 (`password`, `social`, `reset`) it raises the level to 2, so the factor is challenged or
 enrolled; the `direct_grant` step refuses unless a one-time code is set up and was checked. Tenant IdP sign-ins have
 no policy step, hence the sub-flow in the table. maturad itself does not check the level of an operator's token, a
-session opened before the role was given is not asked again, and a client's service account that holds the role
-signs in with its secret alone. Realms imported earlier have the rule only once it is added
+session opened before the role was given is not asked again. A client's service account that holds the role signs
+in with its secret alone, so maturad refuses it operator access unless the installation says otherwise (§4). Realms imported earlier have the rule only once it is added
 ([guide](../guide/kubernetes.md#an-existing-realm), `keycloak/require_operator_second_factor.py`).
 
 All of them fail closed when maturad is unreachable. A user who lost every second factor signs in with a recovery

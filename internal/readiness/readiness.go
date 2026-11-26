@@ -31,6 +31,8 @@ type Install struct {
 	PublicURL       string
 	TrustPage       bool
 	SecurityContact string
+	// OperatorServiceAccounts: clients' service accounts holding the operator role may use it
+	OperatorServiceAccounts bool
 }
 
 // Chain is the result of verifying one audit hash chain.

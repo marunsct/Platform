@@ -32,6 +32,12 @@ type Principal struct {
 	Actor         *Actor    // set when an agent acts for UserID (the token's act claim, RFC 8693)
 	IssuedAt      time.Time // the token's iat, for revocations (§21); zero when unknown
 	TokenTenant   uuid.UUID // the token's tid, when it has one
+	// ServiceAccount says the token is not a person's sign-in: a client's service account, or a token that does not
+	// show it is a person's. Only operator access asks.
+	ServiceAccount bool
+	// refused says why an account holding the operator role was not given operator access, for the requests that
+	// needed it; nil otherwise.
+	refused *apiProblem
 }
 
 // isPerson says the caller is a person acting themselves: not an agent or service account, and not an agent acting
@@ -110,16 +116,17 @@ func (DevAuthenticator) Authenticate(r *http.Request) (Principal, error) {
 		}
 	}
 	return Principal{
-		IssuedAt:      issued,
-		TokenTenant:   tenant,
-		Actor:         actor,
-		UserID:        id,
-		Email:         r.Header.Get("X-Matura-Dev-Email"),
-		EmailVerified: r.Header.Get("X-Matura-Dev-Email-Verified") != "false",
-		Name:          r.Header.Get("X-Matura-Dev-Name"),
-		Operator:      r.Header.Get("X-Matura-Dev-Operator") == "true",
-		SessionID:     r.Header.Get("X-Matura-Dev-Session"),
-		Kind:          kindOf(r.Header.Get("X-Matura-Dev-Kind")),
+		IssuedAt:       issued,
+		TokenTenant:    tenant,
+		ServiceAccount: r.Header.Get("X-Matura-Dev-Service-Account") == "true",
+		Actor:          actor,
+		UserID:         id,
+		Email:          r.Header.Get("X-Matura-Dev-Email"),
+		EmailVerified:  r.Header.Get("X-Matura-Dev-Email-Verified") != "false",
+		Name:           r.Header.Get("X-Matura-Dev-Name"),
+		Operator:       r.Header.Get("X-Matura-Dev-Operator") == "true",
+		SessionID:      r.Header.Get("X-Matura-Dev-Session"),
+		Kind:           kindOf(r.Header.Get("X-Matura-Dev-Kind")),
 	}, nil
 }
 
@@ -140,16 +147,17 @@ type actClaim struct {
 
 type claims struct {
 	jwt.RegisteredClaims
-	Email           string    `json:"email"`
-	EmailVerified   bool      `json:"email_verified"`
-	Name            string    `json:"name"`
-	Locale          string    `json:"locale"`
-	SessionID       string    `json:"sid"`
-	Kind            string    `json:"kind"`
-	TenantID        string    `json:"tid"`
-	AuthorizedParty string    `json:"azp"`
-	Act             *actClaim `json:"act"`
-	RealmAccess     struct {
+	PreferredUsername string    `json:"preferred_username"`
+	Email             string    `json:"email"`
+	EmailVerified     bool      `json:"email_verified"`
+	Name              string    `json:"name"`
+	Locale            string    `json:"locale"`
+	SessionID         string    `json:"sid"`
+	Kind              string    `json:"kind"`
+	TenantID          string    `json:"tid"`
+	AuthorizedParty   string    `json:"azp"`
+	Act               *actClaim `json:"act"`
+	RealmAccess       struct {
 		Roles []string `json:"roles"`
 	} `json:"realm_access"`
 }
@@ -212,18 +220,34 @@ func (a JWTAuthenticator) authenticate(r *http.Request, audience ...jwt.ParserOp
 	}
 	tenant, _ := uuid.Parse(c.TenantID)
 	return Principal{
-		IssuedAt:      issued,
-		TokenTenant:   tenant,
-		Kind:          kindOf(c.Kind),
-		Actor:         actor,
-		UserID:        id,
-		Email:         c.Email,
-		EmailVerified: c.EmailVerified,
-		Name:          c.Name,
-		Locale:        c.Locale,
-		Operator:      a.OperatorRole != "" && slices.Contains(c.RealmAccess.Roles, a.OperatorRole),
-		SessionID:     c.SessionID,
+		IssuedAt:       issued,
+		TokenTenant:    tenant,
+		Kind:           kindOf(c.Kind),
+		Actor:          actor,
+		UserID:         id,
+		Email:          c.Email,
+		EmailVerified:  c.EmailVerified,
+		Name:           c.Name,
+		Locale:         c.Locale,
+		Operator:       a.OperatorRole != "" && slices.Contains(c.RealmAccess.Roles, a.OperatorRole),
+		SessionID:      c.SessionID,
+		ServiceAccount: serviceAccount(c),
 	}, c, nil
+}
+
+// serviceAccountPrefix starts the username Keycloak gives a client's service account.
+const serviceAccountPrefix = "service-account-"
+
+// serviceAccount says whether the claims fail to show a person's own sign-in. Both signs are Keycloak's own, and
+// holding a client's secret changes neither: a person's token names the sign-in session it came from (sid), which the
+// client-credentials grant and an exchange of its token do not have; and preferred_username is the account's name,
+// which for a client's service account starts "service-account-", also when the client is set to open sessions for
+// itself (client_credentials.use_refresh_token). A token without the name says nothing, so it is not a person's
+// either. Whoever may add protocol mappers to a client can write any claim, and is trusted as the realm's
+// administrator is.
+func serviceAccount(c claims) bool {
+	name := strings.ToLower(c.PreferredUsername)
+	return c.SessionID == "" || name == "" || strings.HasPrefix(name, serviceAccountPrefix)
 }
 
 // isAccessToken refuses the other tokens the realm signs with the same keys (contract §2.1, the rule the SDKs apply):

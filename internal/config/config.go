@@ -30,32 +30,35 @@ type Config struct {
 	Issuer             string // Keycloak realm URL
 	Audience           string
 	OperatorRole       string // realm role that grants operator scope
-	Auth               string // oidc or dev
-	KEK                string // base64 key-encryption key for stored secrets
-	KEKProvider        string // where the key-encryption key lives: local (MATURA_KEK), transit, awskms, gcpkms, azurekv
-	InternalToken      string // shared with Keycloak's Matura extension for /internal/v1
-	EventSource        string // CloudEvents source of this installation
-	PublicURL          string // where people reach maturad, for links in emails
-	InviteAcceptURL    string // page invitation links open; default <PublicURL>/invitations/accept
-	PortalClientID     string // public Keycloak client the portal and the accept page sign in with (PKCE)
-	SMTPAddr           string // host:port of the mail relay; empty: emails are queued but not sent
-	SMTPFrom           string
-	SMTPUser           string
-	SMTPPassword       string
-	DeleteGrace        time.Duration // how long a deleted tenant can be restored; default 30 days
-	TenantSignup       string        // who may create tenants: open (anyone signed in, the default) or operators
-	ShutdownDelay      time.Duration // how long maturad keeps serving after readiness fails on shutdown
-	RateLimits         RateLimits
-	TrustedProxies     []netip.Prefix // reverse proxies whose X-Forwarded-For is believed (IP allow-lists, audit)
-	KeycloakURL        string         // Keycloak base URL maturad calls (default: from Issuer)
-	KeycloakClientID   string         // confidential client whose service account manages the realm
-	KeycloakSecret     string         // empty: session, MFA and SSO endpoints answer 503
-	ProductName        string         // name shown on the trust page and in readiness reports
-	TrustPage          bool           // serve the public trust page at /trust (MATURA_TRUST_PAGE=on)
-	SecurityContact    string         // optional address the trust page gives for security reports
-	OpenFGAURL         string         // OpenFGA HTTP API; empty turns fine-grained permissions off (TS11)
-	OpenFGAToken       string         // OpenFGA preshared key, if it requires one
-	OpenFGAStore       string         // name of the installation's OpenFGA store
+	// OperatorServiceAccounts lets a client's service account holding the operator role use it
+	// (MATURA_OPERATOR_SERVICE_ACCOUNTS=on); off by default.
+	OperatorServiceAccounts bool
+	Auth                    string // oidc or dev
+	KEK                     string // base64 key-encryption key for stored secrets
+	KEKProvider             string // where the key-encryption key lives: local (MATURA_KEK), transit, awskms, gcpkms, azurekv
+	InternalToken           string // shared with Keycloak's Matura extension for /internal/v1
+	EventSource             string // CloudEvents source of this installation
+	PublicURL               string // where people reach maturad, for links in emails
+	InviteAcceptURL         string // page invitation links open; default <PublicURL>/invitations/accept
+	PortalClientID          string // public Keycloak client the portal and the accept page sign in with (PKCE)
+	SMTPAddr                string // host:port of the mail relay; empty: emails are queued but not sent
+	SMTPFrom                string
+	SMTPUser                string
+	SMTPPassword            string
+	DeleteGrace             time.Duration // how long a deleted tenant can be restored; default 30 days
+	TenantSignup            string        // who may create tenants: open (anyone signed in, the default) or operators
+	ShutdownDelay           time.Duration // how long maturad keeps serving after readiness fails on shutdown
+	RateLimits              RateLimits
+	TrustedProxies          []netip.Prefix // reverse proxies whose X-Forwarded-For is believed (IP allow-lists, audit)
+	KeycloakURL             string         // Keycloak base URL maturad calls (default: from Issuer)
+	KeycloakClientID        string         // confidential client whose service account manages the realm
+	KeycloakSecret          string         // empty: session, MFA and SSO endpoints answer 503
+	ProductName             string         // name shown on the trust page and in readiness reports
+	TrustPage               bool           // serve the public trust page at /trust (MATURA_TRUST_PAGE=on)
+	SecurityContact         string         // optional address the trust page gives for security reports
+	OpenFGAURL              string         // OpenFGA HTTP API; empty turns fine-grained permissions off (TS11)
+	OpenFGAToken            string         // OpenFGA preshared key, if it requires one
+	OpenFGAStore            string         // name of the installation's OpenFGA store
 	// Outbound says what URLs tenants supply may reach: public addresses, MATURA_OUTBOUND_ALLOW and, in
 	// development, loopback and private addresses.
 	Outbound outbound.Policy
@@ -126,12 +129,12 @@ func FromEnv() (Config, error) {
 		OpenFGAToken:       os.Getenv("MATURA_OPENFGA_TOKEN"),
 		OpenFGAStore:       getenv("MATURA_OPENFGA_STORE", "matura"),
 	}
-	switch v := strings.ToLower(getenv("MATURA_TRUST_PAGE", "off")); v {
-	case "on", "true", "1":
-		c.TrustPage = true
-	case "off", "false", "0":
-	default:
-		return c, fmt.Errorf("MATURA_TRUST_PAGE must be on or off, got %q", v)
+	var err error
+	if c.TrustPage, err = onOff("MATURA_TRUST_PAGE"); err != nil {
+		return c, err
+	}
+	if c.OperatorServiceAccounts, err = onOff("MATURA_OPERATOR_SERVICE_ACCOUNTS"); err != nil {
+		return c, err
 	}
 	grace := getenv("MATURA_TENANT_DELETE_GRACE", "720h")
 	d, err := time.ParseDuration(grace)
@@ -263,6 +266,18 @@ func (c Config) Validate() error {
 		}
 	}
 	return nil
+}
+
+// onOff reads a setting that is off unless it says otherwise.
+func onOff(name string) (bool, error) {
+	switch v := strings.ToLower(getenv(name, "off")); v {
+	case "on", "true", "1":
+		return true, nil
+	case "off", "false", "0":
+		return false, nil
+	default:
+		return false, fmt.Errorf("%s must be on or off, got %q", name, v)
+	}
 }
 
 // publicHTTPS requires an https URL whose host is not this machine.

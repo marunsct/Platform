@@ -45,6 +45,7 @@ spec:
             {{- end }}
             - { name: MATURA_AUDIENCE, value: {{ .Values.maturad.audience | quote }} }
             - { name: MATURA_OPERATOR_ROLE, value: {{ .Values.maturad.operatorRole | quote }} }
+            - { name: MATURA_OPERATOR_SERVICE_ACCOUNTS, value: {{ ternary "on" "off" .Values.maturad.operatorServiceAccounts | quote }} }
             - { name: MATURA_PORTAL_CLIENT_ID, value: {{ .Values.maturad.portalClientID | quote }} }
             - { name: MATURA_PUBLIC_URL, value: {{ .Values.publicURL | quote }} }
             - { name: MATURA_SHUTDOWN_DELAY, value: {{ .Values.maturad.shutdownDelay | quote }} }
