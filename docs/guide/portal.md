@@ -74,6 +74,7 @@ what you do there is about the whole installation. Anyone else who opens the add
 |---|---|
 | Dashboard | how many tenants (organisations) and users there are, by status, and each app with the number of tenants using it |
 | Tenants | every organisation by address name, with status, plan, members and creation date; search by name or address name; filter by status (deleted ones show only when you ask for them); **Load more** after the first 50; a name opens the tenant's record; **New tenant** (below) |
+| Users | every account, searched by name or email, **Load more** after 50; a user's page shows the profile and the organisations they belong to; **Deactivate** and **Reactivate**, **Revoke tokens**, **Delete** (below) |
 | Apps | every registered app; an app's page lists its roles, with **New role**, **Edit** and **Delete**, which apply in every organisation using it |
 | Plans | each plan with its member, workspace and agent limits, apps and data placement; **New plan**; **Edit** the name, those limits and the apps |
 | a tenant | its record, with the reason while it is suspended or pending deletion; usage against its limits, with **Change plan** (the plan, and limits of the tenant's own on top of it); where each app keeps its data (read-only); **Lift IP allow-list** for an organisation that locked itself out (the rest of its security policy stays); rename; suspend (a reason is required) and resume; delete and restore (below); support access (below) |
@@ -82,6 +83,14 @@ what you do there is about the whole installation. Anyone else who opens the add
 is refused (someone accepting an invitation is told that the plan is full). Saving changes only the fields you changed:
 where a plan keeps data, its dedicated-server flag, features, meters, Postgres limits and any other keys are set
 through the API (`PUT /admin/v1/plans/{id}`) and are kept.
+
+**Users.** **Deactivate** refuses the account in every organisation: its tokens stop at once and it gets no new ones
+until you **Reactivate** it; memberships and roles stay. **Revoke tokens** stops the access tokens issued so far
+but leaves the sign-in sessions, so new ones can be got. **Delete** erases the account for good (the email address
+typed out): memberships and app roles end, apps are told, name and email are erased, and the sign-in account is
+deleted where Matura manages Keycloak; it is refused for the only owner of an organisation, which the dialog names.
+Your own account is for another operator to deactivate or delete; service accounts and agents are managed by their
+organisation, so here you can only revoke their tokens.
 
 **A tenant for a customer.** **New tenant** asks for the name, the address name (suggested from the name; it cannot
 be changed later), kind, plan and the owner's email. The tenant is created with no member, and you do not become one:
@@ -104,7 +113,7 @@ active, **Open organisation** goes to the organisation's own pages, which are re
 when, with **End now**.
 
 Nothing in the operator area reads what is a tenant's own business (its members, invitations, grants, workspaces or
-audit log); that takes support access. Members of a suspended organisation are told that it is suspended, without the
+audit log); that takes support access. A user's page names the organisations they belong to, not their roles there. Members of a suspended organisation are told that it is suspended, without the
 operator's reason.
 
 ## Running it

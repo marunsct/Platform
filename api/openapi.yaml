@@ -4021,7 +4021,9 @@ paths:
     get:
       operationId: getUser
       summary: Get a user
-      description: Operators.
+      description: |
+        Operators. With the organisations the user is a member of (also deactivated there; not removed ones, nor
+        organisations already deleted): each tenant's id, slug, name and status, nothing of the membership.
       tags: [operator]
       responses:
         '200':
@@ -4029,7 +4031,26 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/User'
+                allOf:
+                  - $ref: '#/components/schemas/User'
+                  - type: object
+                    required: [tenants]
+                    properties:
+                      tenants:
+                        type: array
+                        items:
+                          type: object
+                          required: [id, slug, name, status]
+                          properties:
+                            id:
+                              type: string
+                              format: uuid
+                            slug:
+                              type: string
+                            name:
+                              type: string
+                            status:
+                              type: string
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':

@@ -150,7 +150,7 @@ that mode unless `MATURA_ENV=development`.
 | Apps | `PUT /admin/v1/apps/{slug}` (apply manifest), `GET /v1/apps`, `GET /v1/tenants/{tid}/apps`, `PUT/DELETE /v1/tenants/{tid}/apps/{app}` |
 | App roles | `GET /v1/apps/{slug}/roles`; operators: `POST /admin/v1/apps/{slug}/roles`, `PATCH/DELETE /admin/v1/apps/{slug}/roles/{name}` (RL-8 to RL-11) |
 | Grants | `GET/POST /v1/tenants/{tid}/grants`, `DELETE …/{id}` |
-| Users | `GET /v1/me`, `GET /v1/me/tenants`, `GET /v1/me/export`, `DELETE /v1/me` (§14.2), `GET/PATCH/DELETE /admin/v1/users/{uid}` |
+| Users | `GET /v1/me`, `GET /v1/me/tenants`, `GET /v1/me/export`, `DELETE /v1/me` (§14.2); operators: `GET /admin/v1/users`, `GET/PATCH/DELETE /admin/v1/users/{uid}`, `POST …/{uid}:revoke-tokens` (§5.3) |
 | Database servers | `POST/GET /admin/v1/db-servers`, `PATCH/DELETE …/{id}`, `POST …/{id}/test`, `PUT /admin/v1/tenants/{tid}/apps/{app}/db-server` (§7.1) |
 | Placements | `GET /v1/tenants/{tid}/placements`; app: `GET /v1/apps/{app}/placements/{tid}`, `PUT` (app-managed register), `POST …:ready`, `POST …:deleted`; app: `POST /v1/apps/{app}/placements/{tid}/credentials` (connection details, §7.4) |
 | Sync | `GET /v1/apps/{app}/changes`, `GET /v1/apps/{app}/snapshot?tenant=` |
@@ -314,6 +314,9 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   organisation switcher offers it as **Installation** to operators and otherwise lists the signed-in person's own
   organisations (`GET /v1/me/tenants`), operators included; they reach other organisations from the area. Anyone
   else gets "Page not found" there. The area is a view: the server's `/admin/v1` rules (§5.3) are what protect it.
+  Its **Users** pages search accounts, show one with its organisations, and deactivate, reactivate, revoke tokens
+  and delete (the address typed out) people; never on the operator's own account. For service accounts and agents
+  they offer revoking tokens only, since their organisation manages them (§20).
   It reads a tenant only through `/admin/v1` and the routes on which operators have operator scope (record,
   entitlements, placements, security policy), never its members, invitations (but the owner invitation of a tenant waiting for its
   owner, §5.3), grants, workspaces or audit log. It creates a tenant for an owner's email, deletes (after the address
@@ -391,6 +394,12 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   `support_access.requested`, `.auto_approved`, `.approved`, `.denied`, `.revoked` and `.ended` each request and
   decision, in the tenant's chain. Refusals for `support-access-required`, `support-access-read-only` and
   `support-access-off` are `authz.denied`.
+- **Operator users.** `GET /admin/v1/users?q=&after=&limit=` finds accounts by email or name. `GET
+  /admin/v1/users/{uid}` adds `tenants`: the id, slug, name and status of each organisation the user is a member of
+  (also deactivated there; not removed, nor deleted organisations), and nothing about the membership itself, which
+  is the tenant's own business. `PATCH {status}` deactivates (refused by maturad and by token issuance for every
+  tenant; tokens revoked, §21) or reactivates; `DELETE` erases (§14.2); `:revoke-tokens` stops tokens issued so far
+  (§21).
 - **Operator lists.** `GET /admin/v1/tenants?q=&status=a,b&cursor=&limit=` (by slug; `next_cursor` while more
   remain; default every status but `deleted`) with `member_count`; `GET /admin/v1/stats` (tenants and users by
   status with `total`, apps with the number of tenants that enabled each).

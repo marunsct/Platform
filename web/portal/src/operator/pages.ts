@@ -5,3 +5,5 @@ export { DashboardPage } from "./Dashboard";
 export { PlansPage } from "./Plans";
 export { TenantDetailPage } from "./TenantDetail";
 export { TenantsPage } from "./Tenants";
+export { UserDetailPage } from "./UserDetail";
+export { UsersPage } from "./Users";

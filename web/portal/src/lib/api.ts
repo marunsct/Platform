@@ -11,6 +11,8 @@ export class ApiError extends Error {
     readonly detail: string,
     /** Seconds to wait, from Retry-After. */
     readonly retryAfter?: number,
+    /** The organisations a "last-owner" refusal names. */
+    readonly tenants?: string[],
   ) {
     super(detail || `request failed (${status})`);
     this.name = "ApiError";
@@ -113,15 +115,17 @@ export function createApiClient(o: ApiClientOptions): ApiClient {
 async function toError(res: Response): Promise<ApiError> {
   let type = "about:blank";
   let detail = "";
+  let tenants: string[] | undefined;
   try {
-    const p = (await res.json()) as { type?: string; detail?: string; title?: string };
+    const p = (await res.json()) as { type?: string; detail?: string; title?: string; tenants?: string[] };
     type = p.type ?? type;
     detail = p.detail ?? p.title ?? "";
+    tenants = p.tenants;
   } catch {
     // not problem+json: keep the status
   }
   const retryAfter = parseRetryAfter(res.headers.get("Retry-After"));
-  return new ApiError(res.status, type, detail || res.statusText || `request failed (${res.status})`, retryAfter);
+  return new ApiError(res.status, type, detail || res.statusText || `request failed (${res.status})`, retryAfter, tenants);
 }
 
 /** Retry-After in seconds: a number of seconds or an HTTP date. */

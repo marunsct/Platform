@@ -4,7 +4,8 @@
 import { useMemo } from "react";
 import { useApp } from "../app/context";
 import type { ApiClient } from "../lib/api";
-import type { Entitlements, Invitation, Limits, Placement, Role, SupportAccess, Tenant } from "../lib/types";
+import { query as params } from "../lib/endpoints";
+import type { Entitlements, Invitation, Limits, Placement, Role, SupportAccess, Tenant, User } from "../lib/types";
 
 export type { Entitlements };
 
@@ -51,11 +52,20 @@ export interface NewTenant {
   plan?: string;
 }
 
+export interface UserDetail extends User {
+  /** The organisations the user is a member of. */
+  tenants: { id: string; slug: string; name: string; status: string }[];
+}
+
+export const USERS_PAGE = 50;
+
 export const operatorKeys = {
   all: ["operator"] as const,
   entitlements: (tid: string) => ["operator", "tenant", tid, "entitlements"] as const,
   placements: (tid: string) => ["operator", "tenant", tid, "placements"] as const,
   stats: ["operator", "stats"] as const,
+  users: (q: string) => ["operator", "users", q] as const,
+  user: (uid: string) => ["operator", "user", uid] as const,
   plans: ["operator", "plans"] as const,
   ownerInvitation: (tid: string) => ["operator", "tenant", tid, "owner-invitation"] as const,
   tenants: (q: string, status: string) => ["operator", "tenants", q, status] as const,
@@ -73,6 +83,16 @@ function operatorEndpoints(api: ApiClient) {
       for (const [k, v] of Object.entries(query)) if (v) p.set(k, v);
       return api.get<TenantList>(`/admin/v1/tenants${p.size ? `?${p}` : ""}`);
     },
+    /** By id, USERS_PAGE at a time; after is the last id of the page before. */
+    users: (q: string, after: string) => {
+      const p = params({ q, after, limit: String(USERS_PAGE) });
+      return api.get<{ items: User[] }>(`/admin/v1/users?${p}`).then((r) => r.items);
+    },
+    user: (uid: string) => api.get<UserDetail>(`/admin/v1/users/${encodeURIComponent(uid)}`),
+    setUserStatus: (uid: string, status: "active" | "deactivated") =>
+      api.request<User>("PATCH", `/admin/v1/users/${encodeURIComponent(uid)}`, { body: { status } }),
+    deleteUser: (uid: string) => api.del(`/admin/v1/users/${encodeURIComponent(uid)}`),
+    revokeUserTokens: (uid: string) => api.post<void>(`/admin/v1/users/${encodeURIComponent(uid)}:revoke-tokens`),
     createTenant: (body: NewTenant) => api.post<Tenant>("/v1/tenants", body),
     ownerInvitation: (tid: string) => api.get<Invitation>(`${adminPath(tid)}/owner-invitation`),
     /** email "" sends it to the same address again. */
