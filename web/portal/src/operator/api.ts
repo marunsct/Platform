@@ -4,7 +4,7 @@
 import { useMemo } from "react";
 import { useApp } from "../app/context";
 import type { ApiClient } from "../lib/api";
-import type { Placement, SupportAccess, Tenant } from "../lib/types";
+import type { Invitation, Placement, SupportAccess, Tenant } from "../lib/types";
 
 export interface Stats {
   tenants: Record<string, number>; // by status, plus "total"
@@ -51,11 +51,30 @@ export interface TenantPlacement extends Placement {
   error?: string;
 }
 
+export interface Plan {
+  id: string;
+  name: string;
+  data_mode_required: string | null;
+  data_mode_default: string;
+  dedicated: boolean;
+  limits: Limits & Record<string, unknown>; // keys the portal does not show are kept
+}
+
+export interface NewTenant {
+  name: string;
+  slug: string;
+  kind: string;
+  owner_email: string;
+  plan?: string;
+}
+
 export const operatorKeys = {
   all: ["operator"] as const,
   entitlements: (tid: string) => ["operator", "tenant", tid, "entitlements"] as const,
   placements: (tid: string) => ["operator", "tenant", tid, "placements"] as const,
   stats: ["operator", "stats"] as const,
+  plans: ["operator", "plans"] as const,
+  ownerInvitation: (tid: string) => ["operator", "tenant", tid, "owner-invitation"] as const,
   tenants: (q: string, status: string) => ["operator", "tenants", q, status] as const,
 };
 
@@ -71,6 +90,11 @@ function operatorEndpoints(api: ApiClient) {
       for (const [k, v] of Object.entries(query)) if (v) p.set(k, v);
       return api.get<TenantList>(`/admin/v1/tenants${p.size ? `?${p}` : ""}`);
     },
+    createTenant: (body: NewTenant) => api.post<Tenant>("/v1/tenants", body),
+    ownerInvitation: (tid: string) => api.get<Invitation>(`${adminPath(tid)}/owner-invitation`),
+    /** email "" sends it to the same address again. */
+    sendOwnerInvitation: (tid: string, email: string) => api.post<Invitation>(`${adminPath(tid)}/owner-invitation`, email ? { email } : undefined),
+    plans: () => api.get<{ items: Plan[] }>("/admin/v1/plans").then((r) => r.items),
     suspend: (tid: string, reason: string) => api.post<Tenant>(`${adminPath(tid)}:suspend`, { reason }),
     resume: (tid: string) => api.post<Tenant>(`${adminPath(tid)}:resume`),
     /** graceDays "" is the installation's own grace period (MATURA_TENANT_DELETE_GRACE). */

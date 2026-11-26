@@ -53,8 +53,15 @@ what you do there is about the whole installation. Anyone else who opens the add
 | Page | What you can do |
 |---|---|
 | Dashboard | how many tenants (organisations) and users there are, by status, and each app with the number of tenants using it |
-| Tenants | every organisation by address name, with status, plan, members and creation date; search by name or address name; filter by status (deleted ones show only when you ask for them); **Load more** after the first 50; a name opens the tenant's record |
+| Tenants | every organisation by address name, with status, plan, members and creation date; search by name or address name; filter by status (deleted ones show only when you ask for them); **Load more** after the first 50; a name opens the tenant's record; **New tenant** (below) |
 | a tenant | its record, with the reason while it is suspended or pending deletion; usage against its limits; where each app keeps its data (read-only); rename; suspend (a reason is required) and resume; delete and restore (below); support access (below) |
+
+**A tenant for a customer.** **New tenant** asks for the name, the address name (suggested from the name; it cannot
+be changed later), kind, plan and the owner's email. The tenant is created with no member, and you do not become one:
+the owner gets an invitation by email and has the organisation once they accept it, signed in with that address. Until
+then the tenant shows **waiting for its owner**, with **Resend** and **Change address** (each makes a new link, shown
+once so you can pass it on if this server has no SMTP relay; earlier links stop working). Once it has an owner,
+operators invite nobody into it.
 
 **Deleting a tenant.** **Delete** asks for the days until the purge (0 to 365; empty is the installation's grace
 period, `MATURA_TENANT_DELETE_GRACE`), an optional reason, and the tenant's address name typed out. Members lose

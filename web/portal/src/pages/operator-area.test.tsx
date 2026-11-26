@@ -139,6 +139,63 @@ describe("a tenant's record", () => {
   });
 });
 
+describe("creating a tenant for a customer", () => {
+  const waiting = () => tenantRow("acme-corp", { name: "Acme Corp", awaiting_owner: true });
+  const invitation = (email: string) => ({ id: "i1", email, tenant_role: "owner", app_roles: [], state: "pending", sent_count: 1, created_at: "2026-01-01T00:00:00Z", expires_at: "2026-01-08T00:00:00Z" });
+
+  it("suggests the address name, sends the owner's email and plan, and shows the tenant waiting for its owner", async () => {
+    let to = "owner@acme.test";
+    const bodies: unknown[] = [];
+    const { calls } = renderPortal("/operator/tenants", {
+      ...signedIn(null, true),
+      "GET /admin/v1/tenants": { body: { items: [] } },
+      "GET /admin/v1/plans": { body: { items: [{ id: "team", name: "Team", data_mode_default: "shared", data_mode_required: null, dedicated: false, limits: {} }] } },
+      "POST /v1/tenants": (init) => {
+        bodies.push(init);
+        return { status: 201, body: waiting() };
+      },
+      "GET /v1/tenants/acme-corp": () => ({ body: waiting() }),
+      "GET /admin/v1/tenants/acme-corp/owner-invitation": () => ({ body: invitation(to) }),
+      "POST /admin/v1/tenants/acme-corp/owner-invitation": (init) => {
+        bodies.push(init);
+        to = (init as { email?: string } | undefined)?.email ?? to;
+        return { body: { ...invitation(to), accept_url: "http://matura.test/invitations/accept?token=abc" } };
+      },
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "New tenant" }));
+    const create = screen.getByRole("button", { name: "Create tenant" });
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Acme Corp" } });
+    expect(screen.getByLabelText("Address name")).toHaveProperty("value", "acme-corp");
+    expect(create).toHaveProperty("disabled", true); // an owner is needed
+    fireEvent.change(screen.getByLabelText("Owner's email"), { target: { value: "owner@acme.test" } });
+    await screen.findByRole("option", { name: "Team" });
+    fireEvent.change(screen.getByLabelText("Plan"), { target: { value: "team" } });
+    fireEvent.click(create);
+
+    const section = await screen.findByRole("region", { name: "Owner invitation" });
+    await within(section).findByText("owner@acme.test");
+    expect(bodies[0]).toEqual({ name: "Acme Corp", slug: "acme-corp", kind: "company", owner_email: "owner@acme.test", plan: "team" });
+
+    fireEvent.click(within(section).getByRole("button", { name: "Resend" }));
+    expect(await screen.findByLabelText("Invitation link")).toHaveProperty("value", "http://matura.test/invitations/accept?token=abc");
+    expect(bodies[1]).toBeUndefined();
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    fireEvent.click(within(section).getByRole("button", { name: "Change address" }));
+    fireEvent.change(screen.getByLabelText("Owner's email"), { target: { value: "other@acme.test" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send invitation" }));
+    await within(section).findByText("other@acme.test");
+    expect(bodies[2]).toEqual({ email: "other@acme.test" });
+    expect(calls.some((c) => c.includes("/v1/tenants/acme-corp/invitations"))).toBe(false);
+  });
+
+  it("asks for no invitation of a tenant that has an owner", async () => {
+    const { calls } = renderPortal("/operator/tenants/alpha", { ...signedIn(null, true), "GET /v1/tenants/alpha": { body: tenantRow("alpha") } });
+    await screen.findByRole("heading", { level: 1, name: "ALPHA" });
+    expect(screen.queryByRole("region", { name: "Owner invitation" })).toBeNull();
+    expect(calls.some((c) => c.includes("owner-invitation"))).toBe(false);
+  });
+});
+
 describe("deleting a tenant", () => {
   it("needs the address name typed, sends the grace days, shows the purge date and restores", async () => {
     let record = tenantRow("alpha", { status: "suspended", status_reason: "unpaid", version: 4 }) as Record<string, unknown>;

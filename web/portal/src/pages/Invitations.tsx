@@ -115,7 +115,7 @@ function InviteDialog({ open, onClose, onSent }: { open: boolean; onClose: () =>
   );
 }
 
-function LinkDialog({ inv, onClose }: { inv: Invitation | null; onClose: () => void }) {
+export function LinkDialog({ inv, onClose }: { inv: Invitation | null; onClose: () => void }) {
   const toast = useToast();
   return (
     <Dialog

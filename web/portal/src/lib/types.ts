@@ -34,6 +34,8 @@ export interface Tenant {
   purge_after?: string | null;
   /** Operators' read-only access: with an owner's approval, without one, or not at all. */
   support_access?: SupportPolicy;
+  /** An operator created it and its owner has not accepted the invitation yet. */
+  awaiting_owner?: boolean;
   version: number;
   created_at: string;
   updated_at: string;
