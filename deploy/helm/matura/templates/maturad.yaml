@@ -80,6 +80,33 @@ spec:
             {{- else if eq .Values.keys.provider "azurekv" }}
             - { name: MATURA_AZURE_KEY_URL, value: {{ required "keys.azure.keyUrl is required" .Values.keys.azure.keyUrl | quote }} }
             {{- end }}
+            {{- range $i, $old := .Values.keys.previous }}
+            {{- /* earlier key-service keys, which only open what they sealed (technical specification §9.1) */}}
+            {{- $at := printf "keys.previous[%d]" $i }}
+            {{- $n := printf "MATURA_KEK_PREVIOUS_%d_" (add1 $i) }}
+            - { name: {{ $n }}PROVIDER, value: {{ required (printf "%s.provider is required" $at) $old.provider | quote }} }
+            {{- if eq $old.provider "transit" }}
+            {{- $t := required (printf "%s.transit is required" $at) $old.transit }}
+            - { name: {{ $n }}TRANSIT_ADDR, value: {{ required (printf "%s.transit.addr is required" $at) $t.addr | quote }} }
+            - { name: {{ $n }}TRANSIT_MOUNT, value: {{ $t.mount | default "transit" | quote }} }
+            - { name: {{ $n }}TRANSIT_KEY, value: {{ $t.key | default "matura" | quote }} }
+            - { name: {{ $n }}TRANSIT_NAMESPACE, value: {{ $t.namespace | default "" | quote }} }
+            - name: {{ $n }}TRANSIT_TOKEN
+              valueFrom: { secretKeyRef: { name: {{ required (printf "%s.transit.tokenSecret is required" $at) $t.tokenSecret }}, key: token } }
+            {{- else if eq $old.provider "awskms" }}
+            {{- $a := required (printf "%s.aws is required" $at) $old.aws }}
+            - { name: {{ $n }}AWS_KMS_KEY_ID, value: {{ required (printf "%s.aws.keyId is required" $at) $a.keyId | quote }} }
+            - { name: {{ $n }}AWS_REGION, value: {{ required (printf "%s.aws.region is required" $at) $a.region | quote }} }
+            {{- else if eq $old.provider "gcpkms" }}
+            {{- $g := required (printf "%s.gcp is required" $at) $old.gcp }}
+            - { name: {{ $n }}GCP_KMS_KEY, value: {{ required (printf "%s.gcp.key is required" $at) $g.key | quote }} }
+            {{- else if eq $old.provider "azurekv" }}
+            {{- $z := required (printf "%s.azure is required" $at) $old.azure }}
+            - { name: {{ $n }}AZURE_KEY_URL, value: {{ required (printf "%s.azure.keyUrl is required" $at) $z.keyUrl | quote }} }
+            {{- else }}
+            {{- fail (printf "%s.provider must be transit, awskms, gcpkms or azurekv (earlier local keys: MATURA_KEK_PREVIOUS in maturad.extraEnv)" $at) }}
+            {{- end }}
+            {{- end }}
             - name: MATURA_INTERNAL_TOKEN
               valueFrom: { secretKeyRef: { name: {{ include "matura.secrets" . }}, key: internalToken } }
             - name: MATURA_KEYCLOAK_CLIENT_SECRET

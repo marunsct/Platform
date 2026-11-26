@@ -81,6 +81,13 @@ keys:
     key: ""                             # projects/<p>/locations/<l>/keyRings/<r>/cryptoKeys/<k>; workload identity
   azure:
     keyUrl: ""                          # https://<vault>.vault.azure.net/keys/<name>/<version>; managed identity
+  # Earlier keys of a key service, kept after switching provider or key (or Azure key version) so that what they sealed
+  # opens until POST /admin/v1/keys:rewrap (docs/guide/key-rotation.md). They use the same cloud identity as above.
+  # previous:
+  #   - provider: azurekv               # transit, awskms, gcpkms or azurekv, with that block as above
+  #     azure:
+  #       keyUrl: https://<vault>.vault.azure.net/keys/<name>/<old version>
+  previous: []
 
 smtp:
   addr: ""                              # host:port; empty queues emails without sending

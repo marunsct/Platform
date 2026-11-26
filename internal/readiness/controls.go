@@ -51,6 +51,32 @@ func check(ok bool, yes, no string) (Status, string) {
 	return Fail, no
 }
 
+func storedKeys(f Facts) (Status, string) {
+	k := f.StoredKeys
+	switch {
+	case k == nil:
+		return NotApplicable, "stored secrets were not checked"
+	case k.CheckFailed:
+		return Fail, "stored secrets could not be checked against the configured keys (see maturad's log)"
+	case k.UnopenableItems > 0 || len(k.Failing) > 0:
+		var why []string
+		if k.UnopenableItems > 0 {
+			why = append(why, fmt.Sprintf("%d stored items cannot be opened: they name keys that are not configured (%s)",
+				k.UnopenableItems, strings.Join(k.NotConfigured, ", ")))
+		}
+		if len(k.Failing) > 0 {
+			why = append(why, "configured keys that did not open a stored item: "+strings.Join(k.Failing, ", "))
+		}
+		return Fail, strings.Join(why, "; ")
+	case k.PreviousKeyItems > 0:
+		return Pass, fmt.Sprintf("stored secrets name configured keys; %d still need a previous key (%s): rewrap before "+
+			"removing it", k.PreviousKeyItems, strings.Join(k.Needed, ", "))
+	case len(k.Removable) > 0:
+		return Pass, "no stored item needs a previous key; these can be removed: " + strings.Join(k.Removable, ", ")
+	}
+	return Pass, "every stored secret is sealed under the current key"
+}
+
 // Catalogue is every control, in report order. Mappings are deliberately conservative: a control is listed against
 // a clause only where it is a direct, technical contribution to it.
 var Catalogue = []Control{
@@ -66,6 +92,12 @@ var Catalogue = []Control{
 			return check(f.Install.KEKConfigured, "MATURA_KEK is set; secrets are sealed with AES-256-GCM envelope encryption",
 				"MATURA_KEK is not set: a random key is used for this run")
 		},
+	},
+	{
+		ID: "install-stored-keys", Title: "Every stored secret opens with a configured key", Scope: scIns,
+		Fix: "Configure the key that sealed them as an earlier key (MATURA_KEK_PREVIOUS or MATURA_KEK_PREVIOUS_<n>_*), " +
+			"check maturad may use it, then POST /admin/v1/keys:rewrap. GET /admin/v1/keys shows what each key still seals.",
+		install: storedKeys,
 	},
 	{
 		ID: "install-tenant-keys", Title: "Each tenant's secrets are sealed under its own key, destroyed when it is deleted",

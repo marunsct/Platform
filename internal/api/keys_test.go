@@ -349,3 +349,76 @@ func TestRewrapSecrets(t *testing.T) {
 		t.Fatalf("a tenant owner rewraps: %d", code)
 	}
 }
+
+// TestKeyStatusAndReadiness: after the installation moves to another transit server that has a key of the same name,
+// operators see what still needs the old one, rewrap, and see that it can be removed. Tenant keys are off here:
+// rewrapping works all the same.
+func TestKeyStatusAndReadiness(t *testing.T) {
+	pool := testdb.New(t)
+	st := store.New(pool)
+	was, now := newFakeTransit(t), newFakeTransit(t)
+	now.key, _ = secrets.NewLocal(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{43}, 32)))
+	transit := func(f *fakeTransit) *secrets.Transit {
+		return &secrets.Transit{Addr: f.srv.URL, Token: "tenant-token", Key: "acme-key"}
+	}
+	serve := func(ring *secrets.Ring) client {
+		srv := httptest.NewServer(api.New(st, api.DevAuthenticator{}, ring, slog.New(slog.DiscardHandler)).Handler())
+		t.Cleanup(srv.Close)
+		return client{t: t, srv: srv, user: ids.New(), op: true}
+	}
+	control := func(c client) (string, string) {
+		for _, x := range c.must(http.StatusOK, "GET", "/admin/v1/readiness", nil)["controls"].([]any) {
+			if m := x.(map[string]any); m["id"] == "install-stored-keys" {
+				return m["status"].(string), m["evidence"].(string)
+			}
+		}
+		t.Fatal("no install-stored-keys control")
+		return "", ""
+	}
+	store.AllowHTTPWebhooks = true
+	t.Cleanup(func() { store.AllowHTTPWebhooks = false })
+	op := serve(secrets.NewRing(transit(was)))
+	op.must(http.StatusOK, "PUT", "/admin/v1/apps/notes", notesManifest)
+	op.must(http.StatusCreated, "POST", "/admin/v1/apps/notes/webhooks", map[string]any{"url": "https://notes.example.test/hook"})
+
+	// the old server left out: its key has the same name, so only trying tells
+	lost := serve(secrets.NewRing(transit(now)))
+	if status, evidence := control(lost); status != "fail" || !strings.Contains(evidence, "did not open") {
+		t.Fatalf("old server left out: %s %q", status, evidence)
+	}
+
+	during := serve(secrets.NewRing(transit(now), transit(was)))
+	got := during.must(http.StatusOK, "GET", "/admin/v1/keys", nil)
+	if got["previous_key_items"] != 1.0 || got["unopenable_items"] != 0.0 {
+		t.Fatalf("during: %v", got)
+	}
+	if status, evidence := control(during); status != "pass" || !strings.Contains(evidence, "still need a previous key") {
+		t.Fatalf("during: %s %q", status, evidence)
+	}
+	if res := during.must(http.StatusOK, "POST", "/admin/v1/keys:rewrap", nil); res["rewrapped"] != 1.0 {
+		t.Fatalf("rewrap: %v", res)
+	}
+	got = during.must(http.StatusOK, "GET", "/admin/v1/keys", nil)
+	previous := got["keys"].([]any)[1].(map[string]any)
+	if got["previous_key_items"] != 0.0 || previous["role"] != "previous" || previous["removable"] != true {
+		t.Fatalf("after the rewrap: %v", got)
+	}
+	if status, evidence := control(during); status != "pass" || !strings.Contains(evidence, "can be removed") {
+		t.Fatalf("after the rewrap: %s %q", status, evidence)
+	}
+	after := serve(secrets.NewRing(transit(now)))
+	if status, evidence := control(after); status != "pass" || !strings.Contains(evidence, "current key") {
+		t.Fatalf("previous key removed: %s %q", status, evidence)
+	}
+
+	// a different key altogether and nothing else configured
+	local, _ := secrets.NewLocal(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32)))
+	if status, evidence := control(serve(secrets.NewRing(local))); status != "fail" ||
+		!strings.Contains(evidence, "transit:transit/acme-key") {
+		t.Fatalf("not configured: %s %q", status, evidence)
+	}
+	owner := client{t: t, srv: after.srv, user: ids.New()}
+	if code, _ := owner.do("GET", "/admin/v1/keys", nil); code != http.StatusForbidden {
+		t.Fatalf("someone who is not an operator reads the keys: %d", code)
+	}
+}

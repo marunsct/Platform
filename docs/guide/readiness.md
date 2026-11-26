@@ -47,7 +47,7 @@ MATURA_URL=$STAGING_URL MATURA_TOKEN=$OPERATOR_TOKEN matura check --min-score 90
 Each report re-reads: maturad's configuration (`MATURA_ENV`, `MATURA_AUTH`, `MATURA_KEK`, `MATURA_SMTP_ADDR`,
 `MATURA_METRICS_ADDR`, `MATURA_PUBLIC_URL`); every active tenant's security policy and audit destinations; every
 audit hash chain, recomputed from the first event (the installation chain and one per active tenant); the app
-webhook endpoints; and the newest evidence of each kind. Verifying chains reads the whole audit log, so a report on
+webhook endpoints; which keys the stored secrets need; and the newest evidence of each kind. Verifying chains reads the whole audit log, so a report on
 a large installation takes a while; the trust page keeps its result for five minutes.
 
 ## Controls
@@ -55,6 +55,7 @@ a large installation takes a while; the trust page keeps its result for five min
 | Id | Control | Scope | Public | SOC 2 | ISO/IEC 27001:2022 | GDPR | EU AI Act | ISO/IEC 42001 |
 |---|---|---|---|---|---|---|---|---|
 | [install-kek](#install-kek) | Stored secrets are encrypted under an operator-held key | installation | yes | CC6.1 | A.8.24 | Art. 32(1)(a) | | |
+| [install-stored-keys](#install-stored-keys) | Every stored secret opens with a configured key | installation | | | | | | |
 | [install-tenant-keys](#install-tenant-keys) | Each tenant's secrets are sealed under its own key, destroyed when it is deleted | installation | yes | | A.8.10, A.8.24 | Art. 17, Art. 32(1)(a) | | |
 | [install-database-role](#install-database-role) | The database enforces tenant isolation on maturad's role | installation | yes | CC6.1 | A.8.3 | Art. 32(1)(b) | | |
 | [install-oidc](#install-oidc) | People sign in through OpenID Connect | installation | yes | CC6.1 | A.8.5 | | | |
@@ -89,6 +90,13 @@ Passes when `MATURA_KEK` is set, or when the key-encryption key is held by OpenB
 (`MATURA_KEK_PROVIDER`, technical specification §9.1). Without either (development only) maturad seals secrets with a
 random key for the run. Fix: `openssl rand -base64 32` into `MATURA_KEK`, and back the key up apart from the
 database backups, or move the key to a KMS.
+
+### install-stored-keys
+
+Passes when every stored secret names a configured key-encryption key and one item of each column opens under each of
+those keys; the evidence says which previous keys are still needed or can be removed. It calls the key services, for
+15 s at most, and is not on the trust page. Fix: configure the missing key as a previous key, check that maturad may
+decrypt with it, then rewrap ([key rotation](key-rotation.md#when-a-previous-key-can-be-removed)).
 
 ### install-tenant-keys
 

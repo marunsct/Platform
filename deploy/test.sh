@@ -83,6 +83,17 @@ only "S15 the workers' direct connection is offered" maturad.yaml has 'MATURA_WO
 only "S15 a chart-made Secret carries the workers' URL" secrets.yaml has 'workerUrl: "postgres://app@direct/matura"' \
   "${db[@]}" "${own[@]}" --set database.workerUrl=postgres://app@direct/matura
 
+# earlier key-service keys, for switching provider or key (technical specification §9.1)
+old=(--set 'keys.previous[0].provider=azurekv' --set 'keys.previous[0].azure.keyUrl=https://v.vault.azure.net/keys/k/1'
+  --set 'keys.previous[1].provider=transit' --set 'keys.previous[1].transit.addr=https://bao.example.com'
+  --set 'keys.previous[1].transit.tokenSecret=old-bao')
+only "an earlier Azure key version" maturad.yaml has 'MATURA_KEK_PREVIOUS_1_AZURE_KEY_URL, value: "https://v.vault.azure.net/keys/k/1"' "${old[@]}"
+only "an earlier transit key's token comes from its Secret" maturad.yaml has 'name: old-bao, key: token' "${old[@]}"
+only "earlier keys are numbered" maturad.yaml has 'MATURA_KEK_PREVIOUS_2_PROVIDER, value: "transit"' "${old[@]}"
+only "no earlier key by default" maturad.yaml lacks 'MATURA_KEK_PREVIOUS'
+refuses "an earlier key needs its settings" "keys.previous[0].aws is required" --set 'keys.previous[0].provider=awskms'
+refuses "an earlier key's provider is checked" "keys.previous[0].provider must be" --set 'keys.previous[0].provider=local'
+
 # R10: pods stop receiving requests before they stop serving them
 only "R10 a preStop wait" maturad.yaml has 'sleep: \{ seconds: 5 \}'
 only "R10 the shutdown delay is set" maturad.yaml has 'MATURA_SHUTDOWN_DELAY, value: "5s"'

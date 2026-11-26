@@ -5,7 +5,7 @@
   "score": 61.9,
   "passed": 13,
   "failed": 8,
-  "not_applicable": 3,
+  "not_applicable": 4,
   "controls": [
     {
       "id": "install-kek",
@@ -31,6 +31,18 @@
           "id": "Art. 32(1)(a)"
         }
       ]
+    },
+    {
+      "id": "install-stored-keys",
+      "title": "Every stored secret opens with a configured key",
+      "scope": "installation",
+      "status": "not-applicable",
+      "evidence": "stored secrets were not checked",
+      "fix": "Configure the key that sealed them as an earlier key (MATURA_KEK_PREVIOUS or MATURA_KEK_PREVIOUS_<n>_*), check maturad may use it, then POST /admin/v1/keys:rewrap. GET /admin/v1/keys shows what each key still seals.",
+      "docs": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#install-stored-keys",
+      "public": false,
+      "optional": false,
+      "refs": []
     },
     {
       "id": "install-tenant-keys",
