@@ -66,6 +66,9 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - **Metric labels:** `route` is the router's pattern or `unmatched`, never the request path, and unknown methods are
   `other`. Update dashboards and rules that matched paths.
 - Only a tenant's owners change its `support_access`; operators no longer can.
+- User import (`POST /admin/v1/users:import`, `matura import`) gives no new owner to a tenant that has an active
+  owner; the person is reported under `issues` and nothing of that entry is imported. A tenant without an active owner
+  can still be recovered this way (audited as `tenant.owner_recovered`).
 - URLs that tenants supply (audit destinations, their own transit key, SSO metadata) may reach public addresses only,
   without redirects or proxy, unless listed in `MATURA_OUTBOUND_ALLOW`; failures are reported as `unreachable` or the
   receiver's status.
@@ -83,7 +86,7 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - A tenant could send the installation's cloud identity to its own host through bring-your-own-key.
 - Agent and delegated tokens worked on other tenants and on the person's own account.
 - A self-made tenant could add any account as a member and then control its sessions and second factors.
-- Operators could grant themselves support access.
+- Operators could grant themselves support access, directly or by making themselves owner through user import.
 - The idempotency store kept one-time secrets in clear text; the email outbox kept invitation links and temporary
   passwords. `idempotency_key` and `webhook_endpoint` now have row-level security.
 - Audit destinations allowed blind requests into the network, with error text as an oracle.

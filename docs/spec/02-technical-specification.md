@@ -220,13 +220,24 @@ request) works in three passes:
 1. Each person's Keycloak account is found by email or created. A created account has the required action
    `UPDATE_PASSWORD` and the attributes `matura_import_source` and `matura_import_id`, and gets an
    execute-actions email when asked. The person's maturad user is recorded, and is deactivated when `disabled`.
-2. Tenants that do not exist are created by their first `owner` in the request.
+2. Owners. A tenant that does not exist is created with every `owner` the request lists for it, in one
+   transaction. In a tenant that exists, only its owners make owners: where it has an active owner (an active
+   membership with the role `owner`, whether or not that account is deactivated), the import gives nobody else the
+   role. Otherwise an operator could make themself owner and then allow support access (§5.3). A refused entry
+   changes nothing for that person in that tenant (no membership, role change or app roles), is reported in their
+   `issues` and is audited in the tenant as `authz.denied` (reason `owner-import-refused`). People who are active
+   owners already are left as they are. Where a tenant has no active owner, the operator recovers it this way: every
+   owner listed is added, or promoted and reactivated if already a member, and each is audited in the tenant as
+   `tenant.owner_recovered` with the previous role and status. A deactivated account is not made owner of such a
+   tenant. This check and the assignment run under the tenant's membership lock.
 3. Everyone joins their tenants with their tenant role, and gets their app roles; an app that is not enabled for
-   the tenant is enabled first.
+   the tenant is enabled first. This pass never assigns `owner`, and leaves an existing member's role as it is.
 
 Each result reports `created`, `existing` or `error`, plus the memberships and roles that could not be made. A
-rerun changes nothing it already made. `matura import auth0|clerk|keycloak` converts those systems' exports into
-this format ([migration guide](../guide/migrating.md)).
+rerun changes nothing it already made; a rerun that lists as owner someone who is no longer one reports them.
+Because a later request cannot add an owner to a tenant an earlier one created, `matura import` sends each tenant's
+owners in one request. `matura import auth0|clerk|keycloak` converts those systems' exports into this format
+([migration guide](../guide/migrating.md)).
 
 ### 5.1.2 Adding members directly
 

@@ -85,6 +85,103 @@ func (s *Store) AddMember(ctx context.Context, sc Scope, tenantID, userID uuid.U
 	return out, err
 }
 
+// Why ImportOwners leaves a person without the owner role.
+const (
+	OwnerRefusedHasOwner    = "this organisation already has an owner; only its owners make owners"
+	OwnerRefusedDeactivated = "this organisation has no active owner, but a deactivated account cannot become one"
+)
+
+// ImportOwners applies the owner role a user import asks for in a tenant that already exists (§5.1.1). Only the
+// tenant's owners make owners, or an operator could make themself one and then allow support access (§5.3). So an
+// import assigns the role only where there is no active owner, which is how an operator recovers such a tenant;
+// each recovery is audited as tenant.owner_recovered. People who are active owners already are left alone. The
+// result names those refused, with the reason; each refusal is audited too.
+func (s *Store) ImportOwners(ctx context.Context, sc Scope, tenantID uuid.UUID,
+	userIDs []uuid.UUID) (map[uuid.UUID]string, error) {
+	var refused map[uuid.UUID]string
+	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
+		refused = map[uuid.UUID]string{}
+		// the lock membership changes take, so the count stays true until commit
+		if err := lockTenant(ctx, tx, tenantID); err != nil {
+			return err
+		}
+		var owners int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM membership WHERE tenant_id = $1 AND tenant_role = 'owner'
+			AND status = 'active'`, tenantID).Scan(&owners); err != nil {
+			return err
+		}
+		for _, uid := range userIDs {
+			cur, err := getMember(ctx, tx, tenantID, uid, true)
+			if err != nil && err != ErrNotFound {
+				return err
+			}
+			member := err == nil && cur.Status != "removed"
+			if member && cur.TenantRole == "owner" && cur.Status == "active" {
+				continue
+			}
+			reason := ""
+			if owners > 0 {
+				reason = OwnerRefusedHasOwner
+			} else {
+				var status string
+				if err := tx.QueryRow(ctx, `SELECT status FROM app_user WHERE id = $1`, uid).Scan(&status); err != nil {
+					return mapErr(err)
+				}
+				if status != "active" {
+					reason = OwnerRefusedDeactivated
+				}
+			}
+			if reason != "" {
+				refused[uid] = reason
+				if err := audit(ctx, tx, tenantID, "authz.denied", memberSubject(tenantID, uid),
+					map[string]any{"reason": "owner-import-refused", "detail": reason, "user_id": uid}); err != nil {
+					return err
+				}
+				continue
+			}
+			if err := recoverOwner(ctx, tx, tenantID, uid, cur, member); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return refused, err
+}
+
+// recoverOwner makes the user an active owner of a tenant that has none, in tx.
+func recoverOwner(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID, cur Membership, member bool) error {
+	previous := map[string]any{"user_id": userID, "previous_role": nil, "previous_status": nil}
+	if !member {
+		if _, err := addMember(ctx, tx, tenantID, userID, "owner", false); err != nil {
+			return err
+		}
+		if err := grantDefaults(ctx, tx, tenantID, userID, nil); err != nil {
+			return err
+		}
+	} else {
+		if cur.Kind != "human" {
+			return errAgentMember
+		}
+		previous["previous_role"], previous["previous_status"] = cur.TenantRole, cur.Status
+		v, err := nextVersion(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE membership SET tenant_role = 'owner', status = 'active', version = $3,
+			updated_at = now() WHERE tenant_id = $1 AND user_id = $2`, tenantID, userID, v); err != nil {
+			return mapErr(err)
+		}
+		m, err := getMember(ctx, tx, tenantID, userID, false)
+		if err != nil {
+			return err
+		}
+		if err := emit(ctx, tx, v, tenantID, "membership.updated", memberSubject(tenantID, userID), m); err != nil {
+			return err
+		}
+	}
+	return audit(ctx, tx, tenantID, "tenant.owner_recovered", memberSubject(tenantID, userID), previous)
+}
+
 // MembershipOf returns the user's membership in the tenant; ErrNotFound when there is none or it is not active.
 func (s *Store) MembershipOf(ctx context.Context, tenantID, userID uuid.UUID) (Membership, error) {
 	var out Membership

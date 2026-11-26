@@ -3621,7 +3621,10 @@ paths:
       summary: Import people with their organisations and roles
       description: |
         Operators (§5.1.1). Accounts are found by email or created at Keycloak (with `UPDATE_PASSWORD`), tenants are
-        created by their first owner in the request, then everyone joins with their roles. A rerun changes nothing it
+        created with the owners the request lists, then everyone joins with their roles. A tenant that exists and has
+        an active owner gets no further owner from an import: such an entry changes nothing and is reported in the
+        person's `issues` ("not made owner"). A tenant with no active owner is recovered by listing its new owner,
+        audited as `tenant.owner_recovered`. Send a new tenant's owners in one request. A rerun changes nothing it
         made. `matura import` converts Auth0, Clerk and Keycloak exports to this format.
       tags: [operator]
       requestBody:

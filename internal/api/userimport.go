@@ -5,6 +5,7 @@ package api
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -45,8 +46,9 @@ type importResult struct {
 }
 
 // POST /admin/v1/users:import {users, send_password_email}: accounts are created at Keycloak (or found by email),
-// then tenants are created for their owners, then everyone joins with their tenant and app roles. Idempotent:
-// running it again finds the accounts and memberships it made.
+// then tenants are created for their owners, then everyone joins with their tenant and app roles. A tenant that
+// exists and has an active owner gets no further owner from an import (store.ImportOwners). Idempotent: running it
+// again finds the accounts and memberships it made.
 func (s *Server) importUsers(w http.ResponseWriter, r *http.Request) {
 	if !principalFrom(r.Context()).Operator {
 		problem(w, http.StatusForbidden, "forbidden", "operators only")
@@ -127,34 +129,77 @@ func (s *Server) importUsers(w http.ResponseWriter, r *http.Request) {
 		ids[i], res.UserID = uid, uid.String()
 	}
 
-	// 2. tenants that do not exist yet, made by their first owner in the request
-	tenants := map[string]uuid.UUID{}
+	// 2. owners: tenants that do not exist yet are made with all their owners in the request; in the others the
+	// owner role is assigned only if there is no active owner
+	type owned struct {
+		slug, name string
+		users      []int // indexes in in.Users of those it lists as owners
+	}
+	var asked []*owned // in the order the request names them
+	bySlug := map[string]*owned{}
 	for i, u := range in.Users {
 		if ids[i] == uuid.Nil {
 			continue
 		}
+		for _, t := range u.Tenants {
+			if t.TenantRole != "owner" {
+				continue
+			}
+			o := bySlug[t.Slug]
+			if o == nil {
+				o = &owned{slug: t.Slug, name: t.Name}
+				bySlug[t.Slug] = o
+				asked = append(asked, o)
+			}
+			if !slices.ContainsFunc(o.users, func(j int) bool { return ids[j] == ids[i] }) {
+				o.users = append(o.users, i)
+			}
+		}
+	}
+	tenants := map[string]uuid.UUID{}
+	refused := map[string]map[uuid.UUID]string{} // slug → people not made owners, and why
+	for _, o := range asked {
+		first := o.users[0]
+		owners := make([]uuid.UUID, len(o.users))
+		for k, i := range o.users {
+			owners[k] = ids[i]
+		}
+		got, err := s.store.TenantBySlug(ctx, o.slug)
+		switch {
+		case err == nil:
+			no, err := s.store.ImportOwners(ctx, op, got.ID, owners)
+			if err != nil {
+				no = map[uuid.UUID]string{}
+				for _, id := range owners {
+					no[id] = errorMessage(err)
+				}
+			}
+			tenants[o.slug], refused[o.slug] = got.ID, no
+		case errors.Is(err, store.ErrNotFound):
+			name := o.name
+			if name == "" {
+				name = o.slug
+			}
+			created, err := s.store.CreateTenant(ctx, op, store.NewTenant{Slug: o.slug, Name: name}, owners[0],
+				owners[1:]...)
+			if err != nil {
+				results[first].Issues = append(results[first].Issues, o.slug+": "+err.Error())
+				continue
+			}
+			tenants[o.slug] = created.ID
+			results[first].Created = append(results[first].Created, o.slug)
+		default:
+			results[first].Issues = append(results[first].Issues, o.slug+": "+errorMessage(err))
+		}
+	}
+	for _, u := range in.Users {
 		for _, t := range u.Tenants {
 			if _, ok := tenants[t.Slug]; ok {
 				continue
 			}
 			if got, err := s.store.TenantBySlug(ctx, t.Slug); err == nil {
 				tenants[t.Slug] = got.ID
-				continue
 			}
-			if t.TenantRole != "owner" {
-				continue
-			}
-			name := t.Name
-			if name == "" {
-				name = t.Slug
-			}
-			created, err := s.store.CreateTenant(ctx, op, store.NewTenant{Slug: t.Slug, Name: name}, ids[i])
-			if err != nil {
-				results[i].Issues = append(results[i].Issues, t.Slug+": "+err.Error())
-				continue
-			}
-			tenants[t.Slug] = created.ID
-			results[i].Created = append(results[i].Created, t.Slug)
 		}
 	}
 
@@ -170,16 +215,23 @@ func (s *Server) importUsers(w http.ResponseWriter, r *http.Request) {
 				res.Issues = append(res.Issues, t.Slug+": no such organisation, and no owner of it in this import")
 				continue
 			}
-			role := t.TenantRole
-			if role == "" {
-				role = "member"
-			}
-			_, err := s.store.AddMember(ctx, op, tid, ids[i], role)
-			switch {
-			case err == nil, errors.Is(err, store.ErrConflict): // already a member (an owner who made it, or a rerun)
-			default:
-				res.Issues = append(res.Issues, t.Slug+": "+errorMessage(err))
-				continue
+			if t.TenantRole == "owner" { // pass 2 made them one, or says why not; nothing here assigns the role
+				if why := refused[t.Slug][ids[i]]; why != "" {
+					res.Issues = append(res.Issues, t.Slug+": not made owner: "+why)
+					continue
+				}
+			} else {
+				role := t.TenantRole
+				if role == "" {
+					role = "member"
+				}
+				_, err := s.store.AddMember(ctx, op, tid, ids[i], role)
+				switch {
+				case err == nil, errors.Is(err, store.ErrConflict): // already a member (a rerun)
+				default:
+					res.Issues = append(res.Issues, t.Slug+": "+errorMessage(err))
+					continue
+				}
 			}
 			res.Joined = append(res.Joined, t.Slug)
 			for _, ar := range t.AppRoles {
