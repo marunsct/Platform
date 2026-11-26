@@ -55,7 +55,7 @@ at least six months while the organisation has agents. (Checks `tenant-agent-acc
 - At rest: secrets kept by the control plane (identity-provider credentials, webhook and audit-sink secrets) are
   sealed with AES-256-GCM under a key-encryption key held {{kek_location}} (check `install-kek`: {{control_install_kek}}).
 - Each organisation has its own keys (check `install-tenant-keys`: {{control_install_tenant_keys}}); organisations
-  can rotate them or bring their own key from a cloud key service. Deleting an organisation destroys its keys, so
+  can rotate them (bringing their own key from a cloud key service is a preview, off by default). Deleting an organisation destroys its keys, so
   what was sealed under them, including export bundles, can no longer be read.
 - Database storage and backups are encrypted by {{storage_encryption}}.
 

@@ -80,7 +80,8 @@ func setupKeys(t *testing.T) (*httptest.Server, *store.Store, *secrets.Ring, *pg
 		logs = os.Stderr
 	}
 	server := api.New(st, api.DevAuthenticator{}, ring, slog.New(slog.NewTextHandler(logs, nil)))
-	server.EnableTenantKeysTTL(ring, &secrets.CustomerKeys{Providers: []string{"transit"}, AllowHTTP: true}, 150*time.Millisecond)
+	server.EnableTenantKeysTTL(ring, &secrets.CustomerKeys{Providers: []string{"transit"}, AllowHTTP: true,
+		Outbound: allowing(t, "127.0.0.1")}, 150*time.Millisecond)
 	server.SetDeletionGrace(0)
 	srv := httptest.NewServer(server.Handler())
 	t.Cleanup(srv.Close)
@@ -204,7 +205,8 @@ func TestTenantKeysAndCryptoShredding(t *testing.T) {
 	byok := map[string]any{"provider": "transit", "config": map[string]any{"addr": transit.srv.URL, "token": "tenant-token",
 		"key": "acme-key"}}
 	if code, out := alice.do("PUT", "/v1/tenants/"+aid+"/keys/provider", map[string]any{"provider": "transit",
-		"config": map[string]any{"addr": transit.srv.URL, "token": "wrong", "key": "acme-key"}}); code != http.StatusUnprocessableEntity {
+		"config": map[string]any{"addr": transit.srv.URL, "token": "wrong", "key": "acme-key"}}); code != http.StatusUnprocessableEntity ||
+		strings.Contains(jsonString(out), "permission denied") {
 		t.Fatalf("a key that does not work was accepted: %d %v", code, out)
 	}
 	if code, _ := alice.do("PUT", "/v1/tenants/"+aid+"/keys/provider", map[string]any{"provider": "awskms",
@@ -229,7 +231,8 @@ func TestTenantKeysAndCryptoShredding(t *testing.T) {
 	// the tenant revokes its key: its data stops opening (after the cache), and works again when restored
 	transit.revoked.Store(true)
 	time.Sleep(200 * time.Millisecond)
-	if code, out := unwrap(notes, aid, dk["wrapped"]); code != http.StatusServiceUnavailable || out["type"] != "https://matura.dev/problems/tenant-key-unavailable" {
+	if code, out := unwrap(notes, aid, dk["wrapped"]); code != http.StatusServiceUnavailable || out["type"] != "https://matura.dev/problems/tenant-key-unavailable" ||
+		strings.Contains(jsonString(out), "permission denied") {
 		t.Fatalf("after revoking the tenant's key: %d %v", code, out)
 	}
 	if _, err := ring.Open(sinkSecret, "audit_sink:"+sinkID); err == nil {

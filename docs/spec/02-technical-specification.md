@@ -448,10 +448,16 @@ download opens them, and the recorded SHA-256 is of the plain bundle.
 - **Data keys for apps:** `POST /v1/apps/{app}/tenants/{tid}/data-keys` returns a fresh key and the same key sealed
   under the tenant key (associated data `app_data_key:<app id>`); the app encrypts fields with it, stores the sealed
   form, and opens it with `…/data-keys:unwrap` (the Go SDK's `FieldCipher` does both and caches).
-- **Customer-managed keys (BYOK):** owners `PUT /v1/tenants/{tid}/keys/provider` with a provider the installation
+- **Customer-managed keys (BYOK, preview):** off by default and not yet verified against live cloud accounts; do not
+  rely on it in production. Owners `PUT /v1/tenants/{tid}/keys/provider` with a provider the installation
   enabled in `MATURA_BYOK_PROVIDERS` (`transit`, `awskms`, `gcpkms`, `azurekv`). maturad checks the key wraps and
   unwraps, then wraps every live version under it; its settings are kept sealed by the ring and never returned.
-  Cloud keys are used with the installation's own identity, which the tenant grants use of its key. If the tenant
+  Cloud keys are used with the installation's own identity, which the tenant grants use of its key. A tenant's
+  settings cannot send that identity elsewhere: `endpoint` is refused; AWS is reached at
+  `kms.<region>.amazonaws.com` (`.com.cn` in China), Google at `cloudkms.googleapis.com` with a full key resource
+  name, and Azure `key_url` must be `https://<name>.vault.azure.net/keys/…` or `.managedhsm.azure.net`. A transit
+  `addr` is an allowed target (§9.3). No redirect is followed, and the key service's answer is logged, never returned.
+  If the tenant
   revokes or disables its key, everything sealed under its tenant keys stops opening within the cache minute: data
   keys answer 503 `tenant-key-unavailable`, and so do SSO and audit streaming. `DELETE …/keys/provider` moves the
   keys back to the ring (the tenant's key must still work).
@@ -499,7 +505,7 @@ URLs operators supply, app webhook endpoints (`/admin/v1/apps/{app}/webhooks`) a
 | `MATURA_KEK_PROVIDER` | `local` (default), `transit`, `awskms`, `gcpkms` or `azurekv`, with that provider's settings (§9.1) |
 | `MATURA_KEK_PREVIOUS` | comma-separated earlier local KEKs that still open old secrets until `POST /admin/v1/keys:rewrap` |
 | `MATURA_TENANT_KEYS` | `on` (default) seals tenant secrets under per-tenant keys destroyed on deletion; `off` (§9.2) |
-| `MATURA_BYOK_PROVIDERS` | comma-separated providers tenants may bring their own key from (`transit`, `awskms`, `gcpkms`, `azurekv`); unset: off |
+| `MATURA_BYOK_PROVIDERS` | preview: comma-separated providers tenants may bring their own key from (`transit`, `awskms`, `gcpkms`, `azurekv`); unset: off |
 | `MATURA_OUTBOUND_ALLOW` | private targets tenant-supplied URLs may reach: comma-separated CIDR ranges, addresses, host names, `*.suffix`; unset: public addresses only (§9.3) |
 | `MATURA_PUBLIC_URL` | where people reach maturad, for links in emails (default `http://localhost:6001`) |
 | `MATURA_INVITE_ACCEPT_URL` | page invitation links open (default `<MATURA_PUBLIC_URL>/invitations/accept`) |

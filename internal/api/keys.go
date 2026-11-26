@@ -24,7 +24,7 @@ func (s *Server) EnableTenantKeysTTL(ring *secrets.Ring, customer *secrets.Custo
 	if customer != nil && len(customer.Providers) > 0 {
 		cw = customer.Wrapper
 	}
-	s.store.EnableTenantKeys(ring, cw, ttl)
+	s.store.EnableTenantKeys(ring, cw, ttl).SetLogger(s.log)
 }
 
 func (s *Server) tenantKeys(w http.ResponseWriter) *store.TenantKeys {

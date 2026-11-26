@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"sync"
 	"time"
@@ -31,11 +32,12 @@ import (
 // ErrTenantKeyDestroyed: the tenant's keys were destroyed (crypto-shredded); what was sealed under them is gone.
 var ErrTenantKeyDestroyed = errors.New("this organisation's keys were destroyed; data sealed under them cannot be read")
 
-// TenantKeyUnavailableError: the tenant's own key-encryption key refused or could not be reached.
+// TenantKeyUnavailableError: the tenant's own key-encryption key refused or could not be reached. Err holds the
+// key service's answer, which is logged and never part of the message: callers see the message.
 type TenantKeyUnavailableError struct{ Err error }
 
 func (e *TenantKeyUnavailableError) Error() string {
-	return "this organisation's own key-encryption key is not available: " + e.Err.Error()
+	return "this organisation's own key-encryption key is not available (it refused or could not be reached)"
 }
 func (e *TenantKeyUnavailableError) Unwrap() error { return e.Err }
 
@@ -49,6 +51,7 @@ type TenantKeys struct {
 	ring     *secrets.Ring
 	customer CustomerWrapper
 	ttl      time.Duration
+	log      *slog.Logger
 
 	mu    sync.Mutex
 	cache map[tenantKeyID]cachedKey
@@ -70,10 +73,24 @@ func (s *Store) EnableTenantKeys(ring *secrets.Ring, customer CustomerWrapper, t
 	if ttl <= 0 {
 		ttl = time.Minute
 	}
-	tk := &TenantKeys{st: s, ring: ring, customer: customer, ttl: ttl, cache: map[tenantKeyID]cachedKey{}}
+	tk := &TenantKeys{st: s, ring: ring, customer: customer, ttl: ttl, cache: map[tenantKeyID]cachedKey{},
+		log: slog.New(slog.DiscardHandler)}
 	ring.SetTenantKeys(tk)
 	s.tenantKeys = tk
 	return tk
+}
+
+// SetLogger sets where the answers of tenants' key services are logged.
+func (tk *TenantKeys) SetLogger(l *slog.Logger) {
+	if l != nil {
+		tk.log = l
+	}
+}
+
+// unavailable logs why a tenant's own key did not work and returns the error callers see.
+func (tk *TenantKeys) unavailable(ctx context.Context, tid uuid.UUID, cause error) error {
+	tk.log.WarnContext(ctx, "tenant key unavailable", "tenant", tid, "err", cause)
+	return &TenantKeyUnavailableError{Err: cause}
 }
 
 // TenantKeys returns the store's tenant keys (nil when not enabled).
@@ -158,7 +175,7 @@ func (tk *TenantKeys) wrap(ctx context.Context, tx pgx.Tx, tid uuid.UUID, v int,
 	if w != nil {
 		out, err := w.Wrap(ctx, key, []byte(tenantKeyAAD(tid, v)))
 		if err != nil {
-			return nil, "", &TenantKeyUnavailableError{Err: err}
+			return nil, "", tk.unavailable(ctx, tid, err)
 		}
 		return out, "customer", nil
 	}
@@ -177,7 +194,7 @@ func (tk *TenantKeys) unwrap(ctx context.Context, tx pgx.Tx, tid uuid.UUID, v in
 		}
 		key, err := w.Unwrap(ctx, wrapped, []byte(tenantKeyAAD(tid, v)))
 		if err != nil {
-			return nil, &TenantKeyUnavailableError{Err: err}
+			return nil, tk.unavailable(ctx, tid, err)
 		}
 		return key, nil
 	}
@@ -415,7 +432,10 @@ func (tk *TenantKeys) SetProvider(ctx context.Context, sc Scope, tid uuid.UUID, 
 		}
 	}
 	if err != nil {
-		return invalid("the key does not wrap and unwrap: %s", err.Error())
+		// the answer is logged, not returned: it comes from a server the tenant chose
+		tk.log.WarnContext(ctx, "tenant key provider refused", "tenant", tid, "provider", provider, "err", err)
+		return invalid("the key does not wrap and unwrap: check the settings, that the key allows encrypt and " +
+			"decrypt, and that its service can be reached at a public address")
 	}
 	if _, _, err := tk.active(ctx, tid); err != nil { // the tenant has at least one key to move
 		return err
@@ -505,7 +525,7 @@ func (tk *TenantKeys) rewrapAll(ctx context.Context, tx pgx.Tx, tid uuid.UUID, w
 		}
 		out, by, err := wrap(x.v, key)
 		if err != nil {
-			return &TenantKeyUnavailableError{Err: err}
+			return tk.unavailable(ctx, tid, err)
 		}
 		if _, err := tx.Exec(ctx, `UPDATE tenant_key SET wrapped = $3, sealed_by = $4 WHERE tenant_id = $1 AND version = $2`,
 			tid, x.v, out, by); err != nil {

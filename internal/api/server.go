@@ -469,7 +469,6 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, store.ErrTenantKeyDestroyed):
 		problem(w, http.StatusGone, "tenant-key-destroyed", err.Error())
 	case errors.As(err, new(*store.TenantKeyUnavailableError)):
-		s.log.WarnContext(r.Context(), "tenant key unavailable", "err", err)
 		problem(w, http.StatusServiceUnavailable, "tenant-key-unavailable", err.Error())
 	case errors.Is(err, store.ErrSupportAccessOff):
 		s.auditDenied(r, "support-access-off")

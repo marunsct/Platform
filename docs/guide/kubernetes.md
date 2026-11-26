@@ -27,7 +27,9 @@ Keycloak with Matura's extension. PostgreSQL is not in the chart: use a managed 
    `azurekv` (`keys.azure.keyUrl`, managed identity); `secrets.kek` is then optional. Moving an installation that
    already has secrets: keep the old `kek` in the Secret, switch the provider, then call
    `POST /admin/v1/keys:rewrap` and remove the old key (technical specification §9.1). `keys.byokProviders` lets
-   tenants bring their own key; `keys.tenantKeys` (on) gives each tenant its own key, destroyed when it is deleted.
+   tenants bring their own key: this is a **preview**, off by default and not yet verified against live cloud
+   accounts. Cloud keys are used at the providers' own addresses only; a tenant's transit server must be at a public
+   address or one in `MATURA_OUTBOUND_ALLOW`. `keys.tenantKeys` (on) gives each tenant its own key, destroyed when it is deleted.
 
 URLs that tenants supply (audit streaming destinations, their own transit key's address, single sign-on metadata)
 may only reach public addresses, with no redirects and no HTTP proxy. To let them reach a private target, such as a

@@ -140,8 +140,9 @@ func run(log *slog.Logger) error {
 				byok = append(byok, p)
 			}
 		}
-		server.EnableTenantKeys(keys, &secrets.CustomerKeys{Providers: byok, AllowHTTP: cfg.Env == "development"})
-		log.Info("tenant keys on", "customer_managed_providers", byok)
+		server.EnableTenantKeys(keys, &secrets.CustomerKeys{Providers: byok, AllowHTTP: cfg.Env == "development",
+			Outbound: cfg.Outbound})
+		log.Info("tenant keys on", "customer_managed_providers_preview", byok)
 	}
 	if cfg.OpenFGAURL != "" {
 		svc := &access.Service{Client: &fga.Client{URL: cfg.OpenFGAURL, Token: cfg.OpenFGAToken}, Store: st,

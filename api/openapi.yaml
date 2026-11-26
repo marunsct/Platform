@@ -4670,14 +4670,17 @@ paths:
       - $ref: '#/components/parameters/tid'
     put:
       operationId: putTenantKeyProvider
-      summary: Bring your own key
+      summary: Bring your own key (preview)
       description: |
-        Owners. The tenant's own key-encryption key seals its tenant keys from now on: maturad checks it wraps and
+        Preview, off unless the installation enables a provider. Owners. The tenant's own key-encryption key seals its tenant keys from now on: maturad checks it wraps and
         unwraps, then wraps every live key version under it. Revoking the key at the provider makes the tenant's
         sealed data unreadable within a minute (the unwrapped-key cache). Providers the installation enabled
         (`MATURA_BYOK_PROVIDERS`): `transit` (`addr`, `token`, `mount`, `key`, `namespace`), `awskms` (`key_id` ARN,
         `region`), `gcpkms` (`key`), `azurekv` (`key_url`); cloud keys are reached with the installation's identity,
-        which the tenant grants use of the key. `config` is stored sealed and never returned.
+        which the tenant grants use of the key. `endpoint` is refused, `region` and `key` must be well formed, `key_url`
+        must be a `.vault.azure.net` or `.managedhsm.azure.net` key, and a transit `addr` must be a public address or
+        one the operator allows. A 422 does not repeat the key service's answer. `config` is stored sealed and never
+        returned.
       tags: [keys]
       requestBody:
         required: true
