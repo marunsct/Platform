@@ -9,11 +9,11 @@ COPY keycloak/extensions/src ./src
 RUN mvn -q -B package
 
 # Keycloak's build step: these options are fixed in the image, so they are not repeated at run time
-FROM quay.io/keycloak/keycloak:26.4 AS build
+FROM quay.io/keycloak/keycloak:26.8.2 AS build
 ENV KC_DB=postgres KC_HEALTH_ENABLED=true KC_METRICS_ENABLED=true
 COPY --from=extension /src/target/matura-keycloak-*.jar /opt/keycloak/providers/
 RUN /opt/keycloak/bin/kc.sh build
 
-FROM quay.io/keycloak/keycloak:26.4
+FROM quay.io/keycloak/keycloak:26.8.2
 COPY --from=build /opt/keycloak/ /opt/keycloak/
 ENTRYPOINT ["/opt/keycloak/bin/kc.sh"]

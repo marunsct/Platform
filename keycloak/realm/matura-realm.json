@@ -14,6 +14,9 @@
   "refreshTokenMaxReuse": 0,
   "passwordPolicy": "length(12) and notUsername and notEmail",
   "browserFlow": "matura browser",
+  "attributes": {
+    "allowedProtocolMapperTypesForClientAdministrators": "matura-token-mapper"
+  },
   "otpPolicyType": "totp",
   "otpPolicyAlgorithm": "HmacSHA1",
   "otpPolicyDigits": 6,
@@ -50,7 +53,8 @@
       "standardFlowEnabled": false,
       "directAccessGrantsEnabled": false,
       "implicitFlowEnabled": false,
-      "frontchannelLogout": false
+      "frontchannelLogout": false,
+      "defaultClientScopes": ["web-origins", "service_account", "acr", "profile", "roles", "basic", "email", "kc-admin-api"]
     },
     {
       "clientId": "matura-api",

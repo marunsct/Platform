@@ -46,12 +46,10 @@ spec:
             - { name: KC_HTTP_PORT, value: "6002" }
             - { name: KC_HTTP_ENABLED, value: "true" }          # TLS ends at the ingress
             - { name: KC_PROXY_HEADERS, value: xforwarded }
-            - { name: KC_HEALTH_ENABLED, value: "true" }
-            - { name: KC_METRICS_ENABLED, value: "true" }
-            - { name: KC_CACHE, value: ispn }
-            - { name: KC_CACHE_STACK, value: kubernetes }
-            - { name: JAVA_OPTS_APPEND, value: "-Djgroups.dns.query={{ $fullname }}-keycloak-headless" }
-            - { name: KC_DB, value: postgres }
+            # health, metrics and the database type are fixed in the image (keycloak/Dockerfile). Replicas find each
+            # other through the database (the default jdbc-ping cache stack).
+            - name: KC_CACHE_EMBEDDED_NODE_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
             - name: KC_DB_URL
               valueFrom: { secretKeyRef: { name: {{ .Values.keycloak.database.existingSecret }}, key: url } }
             - name: KC_DB_USERNAME
@@ -100,16 +98,4 @@ spec:
   selector: {{- include "matura.selector" (dict "root" . "component" "keycloak") | nindent 4 }}
   ports:
     - { name: http, port: 6002, targetPort: http }
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: {{ $fullname }}-keycloak-headless       # cluster discovery for the Infinispan cache
-  labels: {{- include "matura.labels" . | nindent 4 }}
-spec:
-  clusterIP: None
-  publishNotReadyAddresses: true
-  selector: {{- include "matura.selector" (dict "root" . "component" "keycloak") | nindent 4 }}
-  ports:
-    - { name: jgroups, port: 7800 }
 {{- end }}

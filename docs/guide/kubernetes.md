@@ -50,10 +50,33 @@ Postgres advisory locks; there is nothing to configure.
 Add the redirect URIs of your hosts to the `matura-console` client in the realm (`keycloak/realm/matura-realm.json`)
 before installing, or in Keycloak's admin console afterwards.
 
+## Upgrading Keycloak from 26.4 to 26.8
+
+The image moves to Keycloak 26.8. Back up the `keycloak` database first, and read Keycloak's
+[upgrading guide](https://www.keycloak.org/docs/latest/upgrading/index.html) for what applies to settings you added
+yourself. Shut every Keycloak pod down and start the new ones together (`kubectl scale --replicas=0` before
+`helm upgrade`): 26.8 does not support a rolling upgrade from older releases.
+
+The realm is imported only once, so an existing `matura` realm needs two changes by hand, after the new version has
+started. Without the first, maturad's session, MFA, SSO and agent calls fail with 401; without the second, creating
+an agent fails with 403.
+
+```sh
+kcadm.sh config credentials --server <keycloak URL> --realm master --user <admin>
+CID=$(kcadm.sh get clients -r matura -q clientId=matura-admin --fields id --format csv --noquotes)
+SCOPE=$(kcadm.sh get client-scopes -r matura --fields id,name --format csv --noquotes | sed -n 's/,kc-admin-api$//p')
+kcadm.sh update "clients/$CID/default-client-scopes/$SCOPE" -r matura
+kcadm.sh update realms/matura -s 'attributes.allowedProtocolMapperTypesForClientAdministrators=matura-token-mapper'
+```
+
+Also new in these releases: people who register themselves verify their email before they choose a password.
+
 ## Drop-in mode: your own Keycloak
 
 Set `keycloak.enabled=false` and `keycloak.issuer=https://your-keycloak/realms/<realm>`. Install the Matura extension
-jar (`make keycloak-ext`) in that Keycloak's `providers/`, set `MATURA_URL` and `MATURA_INTERNAL_TOKEN` there, and add
+jar (`make keycloak-ext`) in that Keycloak's `providers/` (the extension is built for Keycloak 26.8), set `MATURA_URL`
+and `MATURA_INTERNAL_TOKEN` there, give the `matura-admin` client the `kc-admin-api` default client scope, set the
+realm's allowed protocol mapper types for client administrators to `matura-token-mapper`, and add
 the Matura token mapper to the clients of apps that use Matura. Existing users keep signing in as before; they join
 tenants when invited or added.
 

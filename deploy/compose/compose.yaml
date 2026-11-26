@@ -31,6 +31,7 @@ services:
       KC_DB_USERNAME: keycloak
       KC_DB_PASSWORD: keycloak-dev
       KC_HTTP_PORT: "6002"
+      KC_HTTP_HOST: 0.0.0.0       # dev mode listens on localhost only unless told otherwise
       KC_HOSTNAME: http://localhost:6002
     volumes:
       - ../../keycloak/realm:/opt/keycloak/data/import:ro
