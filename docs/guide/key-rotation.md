@@ -9,7 +9,7 @@ Kubernetes, against a live cloud key service, or with a live Keycloak.
 | Secret | State |
 |---|---|
 | [Local key-encryption key](#local-key-encryption-key) | Executed |
-| [Moving to a key service](#moving-the-key-to-a-key-service) | Untested against live services |
+| [Switching key, provider or Azure key version](#switching-to-another-key-or-provider) | Tested against fake key services only; untested against live ones |
 | [Tenant keys](#tenant-keys) | Executed (installation-sealed) |
 | [App secrets](#app-client-secrets) | Executed |
 | [Webhook and audit stream secrets](#webhook-and-audit-stream-secrets) | Creating the second one executed, deleting the old one not |
@@ -19,7 +19,8 @@ Kubernetes, against a live cloud key service, or with a live Keycloak.
 ## Local key-encryption key
 
 The key-encryption key (KEK) wraps every stored secret. `MATURA_KEK` is the primary: new secrets are sealed under it.
-`MATURA_KEK_PREVIOUS` lists other keys that may still open secrets.
+`MATURA_KEK_PREVIOUS` lists other keys that may still open secrets. To move to or from a key service, see
+[switching](#switching-to-another-key-or-provider).
 
 Rotate in this order. Each step is complete only when every replica has restarted. Skipping step 1 leaves old replicas
 unable to open what new replicas write.
@@ -44,11 +45,13 @@ unable to open what new replicas write.
    ```
 
    Run it again until it answers `"rewrapped": 0` and an empty `failed`. **Do not go on while `failed` names
-   anything**: it counts the rows, by table and column, that no configured key could open or that could not be sealed.
-   The call is one database transaction, and `maturad` limits a response to 30 s. How long it takes with many secrets
-   is unmeasured.
+   anything**: it counts the rows, by table and column, that no configured key could open or that could not be sealed
+   (the log says why). Each row is saved on its own, so a run that is cut short keeps its progress. `maturad` limits a
+   response to 30 s: with many secrets the reply can be lost while the work goes on or stops part way; call again. How
+   long it takes is unmeasured.
 
-4. Remove the old key: `MATURA_KEK=<new>`, `MATURA_KEK_PREVIOUS` unset.
+4. Check that [nothing needs the old key](#when-a-previous-key-can-be-removed), then remove it: `MATURA_KEK=<new>`,
+   `MATURA_KEK_PREVIOUS` unset.
 
 5. Verify: send a test event to a webhook endpoint and test each database server
    (`POST /admin/v1/db-servers/{id}/test`). A secret that cannot be opened answers 500, and the log says why.
@@ -71,21 +74,100 @@ After each change to the Secret, run `helm upgrade` and wait for the rollout, or
 `kubectl rollout restart deploy/<release>-matura`. If the chart makes the Secret from `secrets.kek`, remember that
 `helm rollback` restores the Secret of the earlier revision.
 
-## Moving the key to a key service
+## When a previous key can be removed
 
-From a local key to `transit`, `awskms`, `gcpkms` or `azurekv`: set `MATURA_KEK_PROVIDER` and its settings, **keep**
-`MATURA_KEK`, restart, call `keys:rewrap` as in step 3, then remove `MATURA_KEK`. Replicas still on the local
-provider cannot open what the new ones write, so scale to zero and back instead of rolling.
+```sh
+curl -s -H "Authorization: Bearer $OPERATOR_TOKEN" "$MATURA/admin/v1/keys"
+# {"current_key":"awskms:arn:...:key/new","previous_key_items":0,"unopenable_items":0,"keys":[
+#   {"key_id":"awskms:arn:...:key/new","role":"current","items":6,"columns":{...},"removable":false},
+#   {"key_id":"azurekv:https://v.vault.azure.net/keys/matura/1","role":"previous","items":0,"columns":{},"removable":true}]}
+```
 
-New versions of the same key are the key service's business: a rotated transit key, AWS automatic rotation or a new
-Google Cloud KMS key version keep the same key name. `keys:rewrap` leaves such secrets as they are, so **keep earlier
-versions enabled** for decryption.
+Remove a previous key only when all of these hold:
 
-Not supported in this version, because `maturad` holds one key-service key at a time:
+- every replica runs the new settings (a replica on the old ones still seals under the old key);
+- the key's entry says `"removable": true`, and `unopenable_items` is 0;
+- no entry has an `error`;
+- you no longer keep a database backup made before the rewrap, **or** you keep the old key to restore it with.
 
-- moving from one key service, or one key, to another (for example a new AWS key ARN or a new transit key name);
-- moving from a key service back to a local key;
-- changing the version in an Azure Key Vault key URL. Existing secrets name the old URL and stop opening.
+An entry with `"role": "not-configured"` names a key that stored items need and `maturad` does not have: add it as a
+previous key. Those items cannot be opened until you do, and are lost if the key is destroyed. `maturad` logs the same
+at start-up, and `matura check` reports it as [install-stored-keys](readiness.md#install-stored-keys). The check opens
+one item per column under each configured key; a rewrap opens every item that is not under the current key.
+
+## Switching to another key or provider
+
+For a move from a local key to `transit`, `awskms`, `gcpkms` or `azurekv`, between two of them, to another key of the
+same one (a new AWS key ARN, a new transit key name or server), back to a local key, or **to a new Azure Key Vault key
+version**. Tested with fake key services; not run against any live one.
+
+Keys that only open what they sealed are configured as follows. `maturad` reaches them with the installation's own
+credentials.
+
+| Old key | Settings that keep it |
+|---|---|
+| local | `MATURA_KEK` stays as it is while another provider is current; or list it in `MATURA_KEK_PREVIOUS` |
+| key service | `MATURA_KEK_PREVIOUS_1_PROVIDER` and its settings with `MATURA_KEK_PREVIOUS_1_` in place of `MATURA_` ([table](../spec/02-technical-specification.md#91-key-encryption-keys)); a second one uses `_2_` |
+
+Example: a new Azure Key Vault key version.
+
+```sh
+MATURA_KEK_PROVIDER=azurekv
+MATURA_AZURE_KEY_URL=https://v.vault.azure.net/keys/matura/<new version>
+MATURA_KEK_PREVIOUS_1_PROVIDER=azurekv
+MATURA_KEK_PREVIOUS_1_AZURE_KEY_URL=https://v.vault.azure.net/keys/matura/<old version>
+```
+
+Example: from OpenBao transit to AWS KMS. The old transit settings move under the prefix; the token is set again.
+
+```sh
+MATURA_KEK_PROVIDER=awskms
+MATURA_AWS_KMS_KEY_ID=arn:aws:kms:eu-west-1:111122223333:key/<id>
+MATURA_AWS_REGION=eu-west-1
+MATURA_KEK_PREVIOUS_1_PROVIDER=transit
+MATURA_KEK_PREVIOUS_1_TRANSIT_ADDR=https://bao.example.com:8200
+MATURA_KEK_PREVIOUS_1_TRANSIT_TOKEN_FILE=/run/secrets/bao-token
+```
+
+Steps:
+
+1. To switch without an outage, first deploy the **new** key as a previous key (`MATURA_KEK_PREVIOUS_1_*`, or
+   `MATURA_KEK_PREVIOUS` for a new local key) with the old one still current, so every replica can open what the next
+   step writes. Otherwise scale to zero and back in step 2.
+2. Make the new key current and the old one previous, as above, and restart every replica.
+3. Call `keys:rewrap` as in [step 3](#local-key-encryption-key).
+4. Check [that the old key can be removed](#when-a-previous-key-can-be-removed), remove its settings and restart.
+
+Take care:
+
+- Give a previous key **the same value** it had as the current one: stored secrets name it by that string (`key_id`
+  above), including a trailing slash in an Azure URL.
+- Keep the old key **enabled** and `maturad` allowed to decrypt (unwrap) with it until it is removable.
+- Use a versioned Azure key URL. With a URL without a version, Key Vault unwraps with its newest version, so secrets
+  sealed before a new version appeared do not open. To move off such a URL, make a versioned URL current and the old
+  one previous **before** a new version is created.
+- Do not point an AWS KMS alias at another key while secrets name it: change `MATURA_AWS_KMS_KEY_ID` to a new key ARN
+  instead.
+- New versions of the same transit key, AWS automatic rotation and new Google Cloud KMS key versions keep the key's
+  name and need none of this. `keys:rewrap` leaves such secrets as they are, so **keep earlier versions enabled**.
+- Tenants' own keys (BYOK) are not affected. Their provider settings are sealed by the installation's key and are
+  rewrapped with the rest.
+
+### With the Helm chart
+
+Set the new key under `keys`, keep the old key-service key in `keys.previous` (an old transit key's token comes from
+the Secret named in `tokenSecret`), and run `helm upgrade`:
+
+```yaml
+keys:
+  provider: azurekv
+  azure: { keyUrl: "https://v.vault.azure.net/keys/matura/<new version>" }
+  previous:
+    - provider: azurekv
+      azure: { keyUrl: "https://v.vault.azure.net/keys/matura/<old version>" }
+```
+
+An old local key stays in the Secret as `kek`. Other settings of a previous key can go in `maturad.extraEnv`.
 
 ## Tenant keys
 

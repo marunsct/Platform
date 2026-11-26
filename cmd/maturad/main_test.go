@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -16,6 +17,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/marunsct/Platform/internal/secrets"
+	"github.com/marunsct/Platform/internal/store"
 	"github.com/marunsct/Platform/internal/testdb"
 )
 
@@ -270,6 +273,46 @@ func TestVersionNeedsNoConfiguration(t *testing.T) {
 	for _, arg := range []string{"version", "--version"} {
 		if err := command(context.Background(), slog.New(slog.DiscardHandler), []string{arg}); err != nil {
 			t.Errorf("%s: %v", arg, err)
+		}
+	}
+}
+
+// TestStartWarnsAboutSecretsNoKeyOpens: after a key switch that left the earlier key out, maturad says so; with it
+// configured as a previous key, it says it is still needed.
+func TestStartWarnsAboutSecretsNoKeyOpens(t *testing.T) {
+	db := testdb.NewURLs(t, true)
+	pool, err := store.Open(context.Background(), db.Runtime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	st := store.New(pool)
+	local := func(b byte) *secrets.Local {
+		l, err := secrets.NewLocal(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{b}, 32)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+	was, now := local(1), local(2)
+	if _, err := st.CreateDBServer(context.Background(), store.Scope{Operator: true}, secrets.NewRing(was),
+		store.NewDBServer{Name: "pg", Host: "db.example.test", Port: 5432, AdminUser: "admin", AdminPassword: "pw",
+			SSLMode: "disable"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		ring *secrets.Ring
+		want []string
+	}{
+		{secrets.NewRing(now), []string{"level=WARN", "cannot be opened", was.ID()}},
+		{secrets.NewRing(now, was), []string{"level=INFO", "still need a previous key", was.ID()}},
+	} {
+		var out bytes.Buffer
+		checkStoredKeys(context.Background(), slog.New(slog.NewTextHandler(&out, nil)), st, c.ring)
+		for _, w := range c.want {
+			if !strings.Contains(out.String(), w) {
+				t.Errorf("log lacks %q: %s", w, out.String())
+			}
 		}
 	}
 }

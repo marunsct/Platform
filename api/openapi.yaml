@@ -3774,15 +3774,73 @@ paths:
           $ref: '#/components/responses/Unprocessable'
         '503':
           $ref: '#/components/responses/IdentityUnavailable'
+  /admin/v1/keys:
+    get:
+      operationId: getKeys
+      summary: Which key-encryption keys the stored secrets need
+      description: |
+        Operators. Counts the stored secrets and installation-sealed tenant keys by the key that sealed them, and tries
+        to open one of each column under each configured key (this calls the key services). A previous key can be
+        removed from the configuration once it is `removable`; secrets under tenant keys and tenant keys sealed by a
+        tenant's own key are not counted.
+      tags: [operator]
+      responses:
+        '200':
+          description: The keys and what they seal.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [current_key, keys, previous_key_items, unopenable_items]
+                properties:
+                  current_key:
+                    type: string
+                  previous_key_items:
+                    type: integer
+                    description: Stored items that still need a previous key.
+                  unopenable_items:
+                    type: integer
+                    description: Stored items naming a key that is not configured.
+                  keys:
+                    type: array
+                    items:
+                      type: object
+                      required: [key_id, role, items, columns, removable]
+                      properties:
+                        key_id:
+                          type: string
+                          description: Empty when the stored value's format is not recognised.
+                        role:
+                          type: string
+                          enum: [current, previous, not-configured]
+                        items:
+                          type: integer
+                        columns:
+                          type: object
+                          additionalProperties:
+                            type: integer
+                        removable:
+                          type: boolean
+                          description: A previous key that no stored item needs.
+                        error:
+                          type: string
+                          description: Why a stored item sealed under this configured key did not open.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '501':
+          description: This server's keys are not a key ring.
   /admin/v1/keys:rewrap:
     post:
       operationId: rewrapKeys
       summary: Re-seal stored secrets under the current key-encryption key
       description: |
-        Operators, after rotating the key-encryption key (a new `MATURA_KEK` with the old one in
-        `MATURA_KEK_PREVIOUS`, or a move to a KMS provider): every stored secret and every installation-sealed tenant
-        key is sealed under the current key, so the old one can be removed. Secrets under tenant keys stay as they are.
-        Audited as `keys.rewrapped`.
+        Operators, after rotating or switching the key-encryption key (the old one configured as
+        `MATURA_KEK_PREVIOUS` or `MATURA_KEK_PREVIOUS_<n>_*`): every stored secret and every installation-sealed tenant
+        key is sealed under the current key, so the old one can be removed once `GET /admin/v1/keys` says so. Secrets
+        under tenant keys stay as they are. Each row is saved on its own, so a run that is cut short keeps its progress
+        and can be repeated. Audited as `keys.rewrapped`.
       tags: [operator]
       responses:
         '200':

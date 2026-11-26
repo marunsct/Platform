@@ -423,6 +423,38 @@
           },
           {
             "collected": "2026-10-17T09:30:00Z",
+            "description": "stored secrets were not checked",
+            "links": [
+              {
+                "href": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#install-stored-keys",
+                "rel": "reference"
+              }
+            ],
+            "methods": [
+              "TEST"
+            ],
+            "props": [
+              {
+                "name": "matura-status",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "not-applicable"
+              }
+            ],
+            "subjects": [
+              {
+                "subject-uuid": "169313e3-1e15-5a04-a747-ef1d7e5a5c55",
+                "title": "Acme Cloud",
+                "type": "component"
+              }
+            ],
+            "title": "Every stored secret opens with a configured key",
+            "types": [
+              "control-objective"
+            ],
+            "uuid": "e0896734-2028-58b6-a2e0-9e7ee47e26bc"
+          },
+          {
+            "collected": "2026-10-17T09:30:00Z",
             "description": "tenant keys are on: deleting a tenant destroys its keys, so its sealed data cannot be read from the live installation again; backups can open it until they expire, unless the tenant brought its own key and destroyed it",
             "links": [
               {

@@ -109,12 +109,47 @@ func (s *Server) report(ctx context.Context) (readiness.Report, error) {
 	return readiness.Evaluate(f), nil
 }
 
+// keyCheckTimeout bounds the check of stored secrets in a report, which calls the key services.
+const keyCheckTimeout = 15 * time.Second
+
+// storedKeys checks the stored secrets against the configured keys (nil without a key ring).
+func (s *Server) storedKeys(ctx context.Context) *readiness.StoredKeys {
+	if s.ring == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, keyCheckTimeout)
+	defer cancel()
+	st, err := s.store.KeyStatus(ctx, s.ring)
+	if err != nil {
+		s.log.WarnContext(ctx, "stored secrets not checked", "err", err)
+		return &readiness.StoredKeys{CheckFailed: true}
+	}
+	out := &readiness.StoredKeys{PreviousKeyItems: st.PreviousKeyItems, UnopenableItems: st.UnopenableItems}
+	for _, k := range st.Keys {
+		switch {
+		case k.Role == store.KeyNotConfigured:
+			out.NotConfigured = append(out.NotConfigured, k.KeyID)
+		case k.Error != "":
+			out.Failing = append(out.Failing, k.KeyID)
+		case k.Removable:
+			out.Removable = append(out.Removable, k.KeyID)
+		}
+		if k.Role == store.KeyPrevious && k.Items > 0 {
+			out.Needed = append(out.Needed, k.KeyID)
+		}
+	}
+	return out
+}
+
+// GET /admin/v1/readiness. Only this report, not the public trust page, calls the key services.
 func (s *Server) getReadiness(w http.ResponseWriter, r *http.Request) {
-	rep, err := s.report(r.Context())
+	f, err := s.readinessFacts(r.Context())
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
+	f.StoredKeys = s.storedKeys(r.Context())
+	rep := readiness.Evaluate(f)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, rep)
 }

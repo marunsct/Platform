@@ -129,6 +129,12 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   policy call. The pool gets nine more connections unless the URL sets `pool_max_conns`.
 
 ### Added
+- Switching the installation's key: earlier keys of any key service can be kept as open-only previous keys
+  (`MATURA_KEK_PREVIOUS_<n>_*`, chart `keys.previous`), so a move to another provider, to a local key, to another key
+  or to a new Azure Key Vault key version keeps stored secrets opening. `GET /admin/v1/keys`, start-up warnings and
+  the readiness control `install-stored-keys` say what each key still seals and when it can be removed.
+  `keys:rewrap` saves row by row, keeps its progress when cut short, and works with tenant keys off
+  ([switching keys](docs/guide/key-rotation.md#switching-to-another-key-or-provider)).
 - Operator documents: upgrading and rollback, key rotation, backup and restore, a runbook for each alert and a sizing
   guide (docs/guide). The chart can install Prometheus alert rules (`metrics.prometheusRule.enabled`) and a Grafana
   dashboard (`metrics.grafanaDashboard.enabled`); both are off by default.

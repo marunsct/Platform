@@ -125,7 +125,8 @@ func run(ctx context.Context, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	log.Info("key-encryption key", "provider", cfg.KEKProvider, "key", keys.Primary().ID())
+	log.Info("key-encryption key", "provider", cfg.KEKProvider, "key", keys.Primary().ID(),
+		"previous_keys", keys.KeyIDs()[1:])
 
 	var auth api.Authenticator
 	switch cfg.Auth {
@@ -160,6 +161,8 @@ func run(ctx context.Context, log *slog.Logger) error {
 		log.Info("background loops take their locks on MATURA_WORKER_DATABASE_URL")
 	}
 	store.AllowHTTPWebhooks = cfg.Env == "development"
+	// beside the start-up, so a slow key service does not delay it
+	go checkStoredKeys(ctx, log, st, keys)
 	relay := &events.Relay{Store: st, Keys: keys, Log: log, Source: cfg.EventSource}
 	go relay.Run(ctx)
 	provisioner := &placement.Provisioner{Store: st, Keys: keys, Log: log}
@@ -264,6 +267,35 @@ func run(ctx context.Context, log *slog.Logger) error {
 		return fmt.Errorf("MATURA_HTTP_ADDR: %w", err)
 	}
 	return serve(ctx, log, srv, ln, metricsFailed, server.Drain, cfg.ShutdownDelay)
+}
+
+// checkStoredKeys warns when stored secrets cannot be opened with the configured key-encryption keys, and says when
+// a previous key is no longer needed (technical specification §9.1).
+func checkStoredKeys(ctx context.Context, log *slog.Logger, st *store.Store, keys *secrets.Ring) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	status, err := st.KeyStatus(ctx, keys)
+	if err != nil {
+		if !errors.Is(err, context.Canceled) {
+			log.Warn("stored secrets were not checked against the configured keys", "err", err)
+		}
+		return
+	}
+	for _, k := range status.Keys {
+		switch {
+		case k.Role == store.KeyNotConfigured:
+			log.Warn("stored secrets cannot be opened: the key that sealed them is not configured; add it as a previous "+
+				"key (docs/guide/key-rotation.md)", "key", k.KeyID, "items", k.Items, "columns", k.Columns)
+		case k.Error != "":
+			log.Warn("stored secrets cannot be opened with a configured key", "key", k.KeyID, "role", k.Role,
+				"items", k.Items, "err", k.Error)
+		case k.Removable:
+			log.Info("no stored secret needs this previous key: it can be removed from the configuration", "key", k.KeyID)
+		case k.Role == store.KeyPrevious:
+			log.Info("stored secrets still need a previous key: call POST /admin/v1/keys:rewrap", "key", k.KeyID,
+				"items", k.Items)
+		}
+	}
 }
 
 // billingAdapter reads MATURA_BILLING_PROVIDER (stripe, lago or openmeter; unset: no export), MATURA_BILLING_API_KEY,

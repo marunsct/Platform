@@ -62,8 +62,8 @@ MATURA_BACKUP_URL=postgres://openfga@db:5432      scripts/backup.sh restore <dir
 
 4. Run `maturad migrate` with the owner's URL (or let maturad migrate at start-up, when it has that URL). Dumps leave
    out privileges, and this grants the runtime role its table privileges again.
-5. Start maturad with the **same key-encryption key** as when the backup was made (or with that key in
-   `MATURA_KEK_PREVIOUS`), then Keycloak and OpenFGA.
+5. Start maturad with the **same key-encryption key** as when the backup was made (or with that key configured as a
+   [previous key](key-rotation.md#switching-to-another-key-or-provider)), then Keycloak and OpenFGA.
 6. Verify: `GET /healthz/ready` answers 204, `GET /admin/v1/audit:verify` and each tenant's
    `GET /v1/tenants/{tid}/audit:verify` answer `"ok": true`, a webhook test delivery succeeds (it opens a stored
    secret) and people can sign in.

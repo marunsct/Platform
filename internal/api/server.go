@@ -71,7 +71,9 @@ func New(st *store.Store, auth Authenticator, keys secrets.KeyManager, log *slog
 		log = slog.New(slog.DiscardHandler)
 	}
 	log = slog.New(reqinfo.LogHandler(log.Handler()))
-	return &Server{store: st, auth: auth, keys: keys, log: log, source: "matura://installation/main",
+	// with a key ring, keys can be rewrapped and checked whether or not tenant keys are on
+	ring, _ := keys.(*secrets.Ring)
+	return &Server{store: st, auth: auth, keys: keys, ring: ring, log: log, source: "matura://installation/main",
 		deleteGrace: 30 * 24 * time.Hour, install: readiness.Install{Product: "Matura"}}
 }
 
@@ -235,6 +237,7 @@ func (s *Server) Handler() http.Handler {
 	s.handle(api, "PATCH /admin/v1/users/{uid}", s.patchUser)
 	s.handle(api, "DELETE /admin/v1/users/{uid}", s.deleteUser)
 	s.handle(api, "POST /admin/v1/users/{uid}", s.userAction) // {uid}:revoke-tokens
+	s.handle(api, "GET /admin/v1/keys", s.getKeys)
 	s.handle(api, "POST /admin/v1/keys:rewrap", s.rewrapKeys)
 	s.handle(api, "POST /admin/v1/users:import", s.importUsers)
 	s.handle(api, "GET /admin/v1/tenants/{tid}/billing", s.getBillingCustomer)

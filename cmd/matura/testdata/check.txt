@@ -1,7 +1,8 @@
-Acme Cloud readiness: 13 of 21 applicable controls pass (61.9%), 3 not applicable
+Acme Cloud readiness: 13 of 21 applicable controls pass (61.9%), 4 not applicable
 
 STATUS  CONTROL                      EVIDENCE
 pass    install-kek                  MATURA_KEK is set; secrets are sealed with AES-256-GCM envelope encryption
+n/a     install-stored-keys          stored secrets were not checked
 pass    install-tenant-keys          tenant keys are on: deleting a tenant destroys its keys, so its sealed data cannot be read from the live installation again; backups can open it until they expire, unless the tenant brought its own key and destroyed it
 pass    install-database-role        row-level security binds maturad's database role
 pass    install-oidc                 MATURA_AUTH=oidc: bearer tokens are verified against the issuer's keys

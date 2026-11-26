@@ -538,11 +538,42 @@ without an SDK.
 | `azurekv` | `MATURA_AZURE_KEY_URL` (an RSA key), token from `MATURA_AZURE_ACCESS_TOKEN` or managed identity (IMDS) | a hash wrapped with the key (RSA-OAEP-256 takes none) |
 
 Ciphertexts name the key that sealed them (format 2: `2 | id length | id | wrapped length | wrapped data key | nonce
-| AES-256-GCM value`; format 1 of earlier versions still opens). A **key ring** seals under the provider's key and
-opens under any key it holds: `MATURA_KEK` stays in the ring when another provider is primary, and
-`MATURA_KEK_PREVIOUS` (comma-separated) keeps earlier local KEKs. After a rotation, `POST /admin/v1/keys:rewrap`
-re-seals every stored secret and installation-sealed tenant key under the primary (audited as `keys.rewrapped`), and
-the old keys can be removed. PKCS#11 HSMs are not supported yet (reach one through OpenBao's PKCS#11 seal instead).
+| AES-256-GCM value`; format 1 of earlier versions still opens). The id is `local:<hash of the key>`,
+`transit:<mount>/<key>`, `awskms:<key ARN>`, `gcpkms:<key name>` or `azurekv:<key URL>`, as configured. A **key ring**
+seals under the current key (the provider's) and opens under any key it holds. The others are **previous keys**, which
+nothing new is sealed under:
+
+- `MATURA_KEK`, when another provider is current, and `MATURA_KEK_PREVIOUS` (comma-separated), for local keys;
+- `MATURA_KEK_PREVIOUS_<n>_*` (`n` 1 to 99) for keys of a key service: `_PROVIDER` (`transit`, `awskms`, `gcpkms` or
+  `azurekv`) and that provider's settings from the table with the same prefix instead of `MATURA_`, for example
+  `MATURA_KEK_PREVIOUS_1_AZURE_KEY_URL` (and the `_AWS_KMS_ENDPOINT` and `_GCP_KMS_ENDPOINT` overrides). This covers a
+  switch to another provider, back to a local key, to another key of the same provider, or to a new Azure Key Vault key
+  version. They are validated as the current key's settings are, and `maturad` does not start on a setting that is
+  invalid, that nothing reads, or that belongs to another provider; empty variables count as unset. A transit token is
+  set per previous key (the current one is not sent to another server). AWS credentials are the installation's
+  (`AWS_*`); `_AWS_REGION` falls back to `AWS_REGION`, and the Google and Azure access tokens to the installation's
+  `MATURA_GCP_ACCESS_TOKEN` and `MATURA_AZURE_ACCESS_TOKEN`, else the metadata service. Previous keys are installation
+  settings only: nothing a tenant sets reaches them or the identity used for them.
+
+A transit id names neither server nor namespace, so a previous transit key may share the current one's id; the ring
+then tries both, and only trying tells which of them a stored item needs.
+
+**Which keys are needed.** `GET /admin/v1/keys` (operators) lists the current key, each previous key and each key
+stored items name but none is configured for, with the number of items per column, `removable` for a previous key no
+item needs, `previous_key_items`, `unopenable_items`, and `error` for a configured key that did not open an item (it
+tries one item per column and key). At start-up `maturad` runs the same check beside serving and logs a warning for
+items no configured key opens, and which previous keys are still needed or removable. The readiness report
+(`matura check`) has it as `install-stored-keys` (15 s at most; the public trust page does not call key services).
+Tenant keys sealed by a tenant's own key, and secrets sealed under tenant keys, are not counted: they need no
+installation key of their own.
+
+**Rewrap.** `POST /admin/v1/keys:rewrap` re-seals every stored secret and installation-sealed tenant key (including
+tenants' key-provider settings) under the current key (audited as `keys.rewrapped`), after which the previous keys can
+be removed. Key services are called with no transaction open and each row is saved on its own, only if it still holds
+what was read, so a run that is cut short keeps its progress and a value changed meanwhile is not overwritten. It
+works with tenant keys off too. Every column the ring seals is listed in `sealedColumns`
+(`internal/store/keyrotation.go`); a test fails when a `bytea` column is in neither that list nor the list of unsealed
+ones. PKCS#11 HSMs are not supported yet (reach one through OpenBao's PKCS#11 seal instead).
 
 ### 9.2 Tenant keys and crypto-shredding
 
@@ -676,6 +707,7 @@ URLs operators supply, app webhook endpoints (`/admin/v1/apps/{app}/webhooks`) a
 | `MATURA_KEK` | base64 local key-encryption key (with another provider: an earlier KEK kept to open old secrets) |
 | `MATURA_KEK_PROVIDER` | `local` (default), `transit`, `awskms`, `gcpkms` or `azurekv`, with that provider's settings (§9.1) |
 | `MATURA_KEK_PREVIOUS` | comma-separated earlier local KEKs that still open old secrets until `POST /admin/v1/keys:rewrap` |
+| `MATURA_KEK_PREVIOUS_<n>_PROVIDER`, `_<n>_<setting>` | earlier key-service keys, open only, with that provider's settings under this prefix; kept until `GET /admin/v1/keys` says removable (§9.1) |
 | `MATURA_TENANT_KEYS` | `on` (default) seals tenant secrets under per-tenant keys destroyed on deletion; `off` (§9.2) |
 | `MATURA_BYOK_PROVIDERS` | comma-separated providers tenants may bring their own key from (`transit`, `awskms`, `gcpkms`, `azurekv`); unset: off |
 | `MATURA_PUBLIC_URL` | where people reach maturad, for links in emails (default `http://localhost:6001`, for development). Outside development required: https, and not localhost or a loopback address |
@@ -955,7 +987,7 @@ Readiness evaluates controls against the installation's real state and reports g
   `MATURA_METRICS_ADDR` set, `MATURA_PUBLIC_URL`); `store.TenantPostures` (every tenant that is not deleted with its
   security policy and counts of active and failing audit destinations, one query); `store.VerifyAudit` of the
   installation chain and of each active tenant's chain; `store.WebhookHealth`; and per evidence kind the newest
-  record and the count in the last 90 days.
+  record and the count in the last 90 days. The report, but not the trust page, adds `store.KeyStatus` (§9.1).
 - **Evaluation.** Installation controls return `pass`, `fail` or `not-applicable` with an evidence string. Tenant
   controls run per active tenant (returning `not-applicable` for kinds they do not cover, e.g. personal tenants) and
   pass only when every applicable tenant passes; the result lists each tenant. `score` = passed ÷ (passed + failed)

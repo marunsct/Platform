@@ -193,6 +193,22 @@ func (s *Server) unwrapDataKey(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"plaintext": key})
 }
 
+// GET /admin/v1/keys: which key-encryption keys the stored secrets need, so operators know when an earlier key can
+// be removed.
+func (s *Server) getKeys(w http.ResponseWriter, r *http.Request) {
+	if s.ring == nil {
+		problem(w, http.StatusNotImplemented, "keys-not-a-ring", "this server's keys cannot be rewrapped")
+		return
+	}
+	res, err := s.store.KeyStatus(r.Context(), s.ring)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, res)
+}
+
 // POST /admin/v1/keys:rewrap: operators re-seal every stored secret under the current key-encryption key, after
 // which earlier keys can be dropped from the configuration.
 func (s *Server) rewrapKeys(w http.ResponseWriter, r *http.Request) {
@@ -201,6 +217,9 @@ func (s *Server) rewrapKeys(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := s.store.RewrapSecrets(r.Context(), s.ring)
+	for _, e := range res.Errors {
+		s.log.WarnContext(r.Context(), "secret not rewrapped", "err", e)
+	}
 	if err != nil {
 		s.fail(w, r, err)
 		return

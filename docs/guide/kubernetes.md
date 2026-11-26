@@ -59,8 +59,9 @@ Keycloak with Matura's extension. PostgreSQL is not in the chart: use a managed 
    `keys.transit.addr` and a Secret holding its token in `keys.transit.tokenSecret`), `awskms` (`keys.aws.keyId`,
    `keys.aws.region`, credentials from IRSA or pod identity), `gcpkms` (`keys.gcp.key`, workload identity) or
    `azurekv` (`keys.azure.keyUrl`, managed identity); `secrets.kek` is then optional. Moving an installation that
-   already has secrets: keep the old `kek` in the Secret, switch the provider, then call
-   `POST /admin/v1/keys:rewrap` and remove the old key (technical specification §9.1). `keys.byokProviders` lets
+   already has secrets: keep the old `kek` in the Secret (or the old key-service key in `keys.previous`), switch the
+   provider, then call `POST /admin/v1/keys:rewrap` and remove the old key once `GET /admin/v1/keys` allows it
+   ([switching keys](key-rotation.md#switching-to-another-key-or-provider)). `keys.byokProviders` lets
    tenants bring their own key: this is a **preview**, off by default and not yet verified against live cloud
    accounts. Cloud keys are used at the providers' own addresses only; a tenant's transit server must be at a public
    address or one in `MATURA_OUTBOUND_ALLOW`. `keys.tenantKeys` (on) gives each tenant its own key, destroyed when it is deleted.

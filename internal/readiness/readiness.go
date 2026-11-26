@@ -90,6 +90,17 @@ var EvidenceKinds = map[string]time.Duration{
 	"access-review":      92 * 24 * time.Hour,
 }
 
+// StoredKeys says whether the stored secrets open with the configured key-encryption keys. Key ids only.
+type StoredKeys struct {
+	CheckFailed      bool     // the check did not finish
+	UnopenableItems  int      // stored items naming a key that is not configured
+	NotConfigured    []string // those keys
+	Failing          []string // configured keys that did not open a stored item
+	PreviousKeyItems int      // stored items that still need a previous key
+	Needed           []string // the previous keys they need
+	Removable        []string // previous keys no stored item needs
+}
+
 // Facts is everything the controls are evaluated against.
 type Facts struct {
 	Now          time.Time
@@ -97,6 +108,7 @@ type Facts struct {
 	Installation Chain // the installation audit chain
 	Tenants      []Tenant
 	Webhooks     Webhooks
+	StoredKeys   *StoredKeys // nil: not checked
 	// DatabaseRole says why row-level security does not bind maturad's database role; empty when it does.
 	DatabaseRole string
 	Latest       map[string]*Evidence // newest evidence of each kind

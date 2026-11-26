@@ -6,6 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -15,6 +18,7 @@ type RingConfig struct {
 	LocalKEK string   // MATURA_KEK: the local KEK; with another provider, an earlier KEK that still opens old secrets
 	Previous []string // MATURA_KEK_PREVIOUS: earlier local KEKs, comma-separated, kept to open old secrets
 	Getenv   func(string) string
+	Environ  []string // the variables searched for previous keys (nil: the process's)
 }
 
 // ProviderFromEnv reads MATURA_KEK_PROVIDER (default local).
@@ -22,19 +26,13 @@ func ProviderFromEnv() string {
 	return strings.ToLower(strings.TrimSpace(orDefault(os.Getenv("MATURA_KEK_PROVIDER"), "local")))
 }
 
-// RingFromConfig builds the key ring: the provider's key is the primary; local KEKs given are kept so secrets
-// sealed under them still open (rotate them away with `POST /admin/v1/keys:rewrap`).
+// RingFromConfig builds the key ring: the provider's key is the primary. Earlier keys are kept so that what they
+// sealed still opens (rotate them away with `POST /admin/v1/keys:rewrap`): local KEKs given here, and keys of a key
+// service configured as MATURA_KEK_PREVIOUS_<n>_* (nothing new is sealed under them).
 func RingFromConfig(c RingConfig) (*Ring, error) {
 	env := c.Getenv
 	if env == nil {
 		env = os.Getenv
-	}
-	need := func(name string) (string, error) {
-		v := strings.TrimSpace(env(name))
-		if v == "" {
-			return "", fmt.Errorf("%s is required with MATURA_KEK_PROVIDER=%s", name, c.Provider)
-		}
-		return v, nil
 	}
 	var locals []Wrapper
 	for _, k := range append([]string{c.LocalKEK}, c.Previous...) {
@@ -50,60 +48,159 @@ func RingFromConfig(c RingConfig) (*Ring, error) {
 	var primary Wrapper
 	switch c.Provider {
 	case "", "local":
-		if c.LocalKEK == "" {
+		if strings.TrimSpace(c.LocalKEK) == "" {
 			return nil, errors.New("MATURA_KEK is required with the local key provider")
 		}
-		return NewRing(locals[0], locals[1:]...), nil
-	case "transit":
-		addr, err := need("MATURA_TRANSIT_ADDR")
+		primary, locals = locals[0], locals[1:]
+	case "transit", "awskms", "gcpkms", "azurekv":
+		w, err := serviceKey(c.Provider, "MATURA_KEK_PROVIDER="+c.Provider, keySettings{env: env, prefix: "MATURA_"})
 		if err != nil {
 			return nil, err
 		}
-		token := env("MATURA_TRANSIT_TOKEN")
-		if f := env("MATURA_TRANSIT_TOKEN_FILE"); f != "" {
+		primary = w
+	default:
+		return nil, fmt.Errorf("MATURA_KEK_PROVIDER must be local, transit, awskms, gcpkms or azurekv, got %q", c.Provider)
+	}
+	previous, err := previousKeys(env, c.Environ)
+	if err != nil {
+		return nil, err
+	}
+	return NewRing(primary, append(locals, previous...)...), nil
+}
+
+// keySettings reads one key service key's settings: the current key's are MATURA_<name>, an earlier key's are
+// MATURA_KEK_PREVIOUS_<n>_<name>. Both are the installation's own settings; nothing a tenant sets reaches them.
+type keySettings struct {
+	env    func(string) string
+	prefix string
+}
+
+func (s keySettings) name(n string) string { return s.prefix + n }
+func (s keySettings) get(n string) string  { return s.env(s.name(n)) }
+
+// token is a cloud access token: the key's own setting, else the installation's, since it is one identity.
+func (s keySettings) token(n string) string { return orDefault(s.get(n), s.env("MATURA_"+n)) }
+
+// serviceSettings are the settings each key service takes, without their prefix.
+var serviceSettings = map[string][]string{
+	"transit": {"TRANSIT_ADDR", "TRANSIT_TOKEN", "TRANSIT_TOKEN_FILE", "TRANSIT_MOUNT", "TRANSIT_KEY", "TRANSIT_NAMESPACE"},
+	"awskms":  {"AWS_KMS_KEY_ID", "AWS_REGION", "AWS_KMS_ENDPOINT"},
+	"gcpkms":  {"GCP_KMS_KEY", "GCP_KMS_ENDPOINT", "GCP_ACCESS_TOKEN"},
+	"azurekv": {"AZURE_KEY_URL", "AZURE_ACCESS_TOKEN"},
+}
+
+// serviceKey builds the wrapper for an installation key held by a key service; why names the setting that chose it.
+func serviceKey(provider, why string, s keySettings) (Wrapper, error) {
+	need := func(n string) (string, error) {
+		v := strings.TrimSpace(s.get(n))
+		if v == "" {
+			return "", fmt.Errorf("%s is required with %s", s.name(n), why)
+		}
+		return v, nil
+	}
+	switch provider {
+	case "transit":
+		addr, err := need("TRANSIT_ADDR")
+		if err != nil {
+			return nil, err
+		}
+		token := s.get("TRANSIT_TOKEN")
+		if f := s.get("TRANSIT_TOKEN_FILE"); f != "" {
 			b, err := os.ReadFile(f)
 			if err != nil {
-				return nil, fmt.Errorf("MATURA_TRANSIT_TOKEN_FILE: %w", err)
+				return nil, fmt.Errorf("%s: %w", s.name("TRANSIT_TOKEN_FILE"), err)
 			}
 			token = strings.TrimSpace(string(b))
 		}
 		if token == "" {
-			return nil, errors.New("MATURA_TRANSIT_TOKEN or MATURA_TRANSIT_TOKEN_FILE is required with the transit provider")
+			return nil, fmt.Errorf("%s or %s is required with %s", s.name("TRANSIT_TOKEN"), s.name("TRANSIT_TOKEN_FILE"), why)
 		}
-		primary = &Transit{Addr: addr, Token: token, Mount: env("MATURA_TRANSIT_MOUNT"), Key: env("MATURA_TRANSIT_KEY"),
-			Namespace: env("MATURA_TRANSIT_NAMESPACE")}
+		return &Transit{Addr: addr, Token: token, Mount: s.get("TRANSIT_MOUNT"), Key: s.get("TRANSIT_KEY"),
+			Namespace: s.get("TRANSIT_NAMESPACE")}, nil
 	case "awskms":
-		key, err := need("MATURA_AWS_KMS_KEY_ID")
+		key, err := need("AWS_KMS_KEY_ID")
 		if err != nil {
 			return nil, err
 		}
-		region := orDefault(env("MATURA_AWS_REGION"), env("AWS_REGION"))
+		region := orDefault(s.get("AWS_REGION"), s.env("AWS_REGION"))
 		if region == "" {
-			return nil, errors.New("MATURA_AWS_REGION (or AWS_REGION) is required with the awskms provider")
+			return nil, fmt.Errorf("%s (or AWS_REGION) is required with %s", s.name("AWS_REGION"), why)
 		}
-		primary = &AWSKMS{KeyID: key, Region: region, Endpoint: env("MATURA_AWS_KMS_ENDPOINT")}
+		return &AWSKMS{KeyID: key, Region: region, Endpoint: s.get("AWS_KMS_ENDPOINT")}, nil
 	case "gcpkms":
-		key, err := need("MATURA_GCP_KMS_KEY")
+		key, err := need("GCP_KMS_KEY")
 		if err != nil {
 			return nil, err
 		}
 		var ts TokenSource = GoogleMetadataToken()
-		if tok := env("MATURA_GCP_ACCESS_TOKEN"); tok != "" {
+		if tok := s.token("GCP_ACCESS_TOKEN"); tok != "" {
 			ts = StaticToken(tok)
 		}
-		primary = &GCPKMS{Key: key, Endpoint: env("MATURA_GCP_KMS_ENDPOINT"), Tokens: ts}
+		return &GCPKMS{Key: key, Endpoint: s.get("GCP_KMS_ENDPOINT"), Tokens: ts}, nil
 	case "azurekv":
-		key, err := need("MATURA_AZURE_KEY_URL")
+		key, err := need("AZURE_KEY_URL")
 		if err != nil {
 			return nil, err
 		}
 		var ts TokenSource = AzureMetadataToken()
-		if tok := env("MATURA_AZURE_ACCESS_TOKEN"); tok != "" {
+		if tok := s.token("AZURE_ACCESS_TOKEN"); tok != "" {
 			ts = StaticToken(tok)
 		}
-		primary = &AzureKeyVault{KeyURL: key, Tokens: ts}
-	default:
-		return nil, fmt.Errorf("MATURA_KEK_PROVIDER must be local, transit, awskms, gcpkms or azurekv, got %q", c.Provider)
+		return &AzureKeyVault{KeyURL: key, Tokens: ts}, nil
 	}
-	return NewRing(primary, locals...), nil
+	return nil, fmt.Errorf("unknown key service %q", provider)
+}
+
+const previousPrefix = "MATURA_KEK_PREVIOUS_"
+
+var previousRE = regexp.MustCompile(`^MATURA_KEK_PREVIOUS_([1-9][0-9]?)_([A-Z_]+)$`)
+
+// previousKeys builds the earlier key service keys from MATURA_KEK_PREVIOUS_<n>_*, in the order of n (1 to 99). A
+// variable with the prefix that nothing reads is refused: a key that is silently left out would leave secrets unopened.
+// Empty variables count as unset.
+func previousKeys(env func(string) string, environ []string) ([]Wrapper, error) {
+	if environ == nil {
+		environ = os.Environ()
+	}
+	set := map[int][]string{} // n -> the settings given for it
+	for _, kv := range environ {
+		name, value, _ := strings.Cut(kv, "=")
+		if !strings.HasPrefix(name, previousPrefix) || strings.TrimSpace(value) == "" {
+			continue
+		}
+		m := previousRE.FindStringSubmatch(name)
+		if m == nil {
+			return nil, fmt.Errorf("%s is not a setting: an earlier key is configured as %s<1-99>_PROVIDER and that "+
+				"provider's settings", name, previousPrefix)
+		}
+		n, _ := strconv.Atoi(m[1])
+		set[n] = append(set[n], m[2])
+	}
+	numbers := make([]int, 0, len(set))
+	for n := range set {
+		numbers = append(numbers, n)
+	}
+	slices.Sort(numbers)
+	var out []Wrapper
+	for _, n := range numbers {
+		s := keySettings{env: env, prefix: previousPrefix + strconv.Itoa(n) + "_"}
+		provider := strings.ToLower(strings.TrimSpace(s.get("PROVIDER")))
+		allowed, ok := serviceSettings[provider]
+		if !ok {
+			return nil, fmt.Errorf("%s must be transit, awskms, gcpkms or azurekv, got %q (earlier local keys go in "+
+				"MATURA_KEK_PREVIOUS)", s.name("PROVIDER"), provider)
+		}
+		slices.Sort(set[n])
+		for _, name := range set[n] {
+			if name != "PROVIDER" && !slices.Contains(allowed, name) {
+				return nil, fmt.Errorf("%s is not a setting of the %s provider", s.name(name), provider)
+			}
+		}
+		w, err := serviceKey(provider, s.name("PROVIDER")+"="+provider, s)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, w)
+	}
+	return out, nil
 }

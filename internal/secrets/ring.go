@@ -10,6 +10,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -32,7 +34,10 @@ var ErrUnknownKey = errors.New("sealed with a key-encryption key this server is 
 // whichever local KEK in the ring sealed it.
 type Ring struct {
 	primary Wrapper
-	byID    map[string]Wrapper
+	// byID holds the keys that go by each id, the primary first. An id names one key, except that a transit id leaves
+	// out the server and namespace: the same key name on two servers is two keys with one id.
+	byID    map[string][]Wrapper
+	ids     []string // every id held, the primary's first
 	fpSalt  string
 	timeout time.Duration
 	tenant  TenantOpener // opens version-3 (tenant key) ciphertexts; nil: they do not open
@@ -52,9 +57,17 @@ func (r *Ring) SetTenantKeys(t TenantOpener) { r.tenant = t }
 
 // NewRing returns a ring sealing under primary and opening under primary and others.
 func NewRing(primary Wrapper, others ...Wrapper) *Ring {
-	r := &Ring{primary: primary, byID: map[string]Wrapper{}, timeout: 10 * time.Second}
+	r := &Ring{primary: primary, byID: map[string][]Wrapper{}, timeout: 10 * time.Second}
 	for _, w := range append([]Wrapper{primary}, others...) {
-		r.byID[w.ID()] = w
+		id := w.ID()
+		held := r.byID[id]
+		if slices.ContainsFunc(held, func(h Wrapper) bool { return sameKey(h, w) }) {
+			continue
+		}
+		if len(held) == 0 {
+			r.ids = append(r.ids, id)
+		}
+		r.byID[id] = append(held, w)
 	}
 	// fingerprints stay what Local gave so a database server's shown fingerprint does not change with the format
 	if l, ok := primary.(*Local); ok {
@@ -69,10 +82,46 @@ func NewRing(primary Wrapper, others ...Wrapper) *Ring {
 // Primary is the wrapper new secrets are sealed under.
 func (r *Ring) Primary() Wrapper { return r.primary }
 
-// Wrapper returns the ring's wrapper with this id.
+// sameKey says whether two wrappers with one id are one key.
+func sameKey(a, b Wrapper) bool {
+	x, ok := a.(*Transit)
+	y, also := b.(*Transit)
+	if ok && also {
+		return strings.TrimRight(x.Addr, "/") == strings.TrimRight(y.Addr, "/") && x.Namespace == y.Namespace
+	}
+	return true
+}
+
+// Wrapper returns the ring's wrapper with this id (the primary when it has that id).
 func (r *Ring) Wrapper(id string) (Wrapper, bool) {
-	w, ok := r.byID[id]
-	return w, ok
+	if len(r.byID[id]) == 0 {
+		return nil, false
+	}
+	return r.byID[id][0], true
+}
+
+// KeyIDs are the ids of every key the ring holds, the primary's first.
+func (r *Ring) KeyIDs() []string { return slices.Clone(r.ids) }
+
+// Shared says whether an earlier key goes by the primary's id, so that a ciphertext's key id alone does not say
+// whether the primary opens it (UnderPrimary does).
+func (r *Ring) Shared() bool { return len(r.byID[r.primary.ID()]) > 1 }
+
+// UnderPrimary says whether ct is sealed under the primary in the current format, so that nothing but the primary is
+// needed to open it. It calls the key service only when an earlier key shares the primary's id.
+func (r *Ring) UnderPrimary(ctx context.Context, ct []byte, aad string) bool {
+	if len(ct) == 0 || ct[0] != ringVersion || KeyID(ct) != r.primary.ID() {
+		return false
+	}
+	if !r.Shared() {
+		return true
+	}
+	_, wrapped, _, err := parseRing(ct)
+	if err != nil {
+		return false
+	}
+	_, err = r.primary.Unwrap(ctx, wrapped, []byte(aad))
+	return err == nil
 }
 
 const ringVersion byte = 2
@@ -133,7 +182,8 @@ func (r *Ring) OpenContext(ctx context.Context, ct []byte, aad string) ([]byte, 
 		return r.tenant.OpenTenant(ctx, ct, aad)
 	}
 	if len(ct) > 9 && ct[0] == version {
-		l, ok := r.byID["local:"+string(ct[1:9])].(*Local)
+		w, _ := r.Wrapper("local:" + string(ct[1:9]))
+		l, ok := w.(*Local)
 		if !ok {
 			return nil, fmt.Errorf("%w (local:%s)", ErrUnknownKey, ct[1:9])
 		}
@@ -143,13 +193,20 @@ func (r *Ring) OpenContext(ctx context.Context, ct []byte, aad string) ([]byte, 
 	if err != nil {
 		return nil, err
 	}
-	w, ok := r.byID[id]
-	if !ok {
+	held := r.byID[id]
+	if len(held) == 0 {
 		return nil, fmt.Errorf("%w (%s)", ErrUnknownKey, id)
 	}
-	dataKey, err := w.Unwrap(ctx, wrapped, []byte(aad))
+	var dataKey []byte
+	var failed []error
+	for _, w := range held {
+		if dataKey, err = w.Unwrap(ctx, wrapped, []byte(aad)); err == nil {
+			break
+		}
+		failed = append(failed, err)
+	}
 	if err != nil {
-		return nil, fmt.Errorf("cannot open secret: unwrap with %s: %w", id, err)
+		return nil, fmt.Errorf("cannot open secret: unwrap with %s: %w", id, errors.Join(failed...))
 	}
 	aead, err := newAEAD(dataKey)
 	if err != nil {
@@ -198,7 +255,9 @@ func (r *Ring) Rewrap(ct []byte, aad string) ([]byte, bool, error) {
 	if len(ct) > 0 && ct[0] == TenantVersion { // sealed under a tenant key: rewrap that key instead
 		return ct, false, nil
 	}
-	if KeyID(ct) == r.primary.ID() && len(ct) > 0 && ct[0] == ringVersion {
+	ctx, cancel := context.WithTimeout(context.Background(), r.timeout)
+	defer cancel()
+	if r.UnderPrimary(ctx, ct, aad) {
 		return ct, false, nil
 	}
 	plain, err := r.Open(ct, aad)
