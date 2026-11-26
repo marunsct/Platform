@@ -33,7 +33,7 @@
             "uuid": "d1d42efb-d315-52c6-bf1f-322535ada442"
           },
           {
-            "description": "tenant keys are on: deleting a tenant destroys its keys, so its sealed data cannot be read again, from backups either (crypto-shredding). Fix: Leave MATURA_TENANT_KEYS on (the default): tenant secrets and app data keys are sealed under per-tenant keys, which are erased when a tenant is deleted.",
+            "description": "tenant keys are on: deleting a tenant destroys its keys, so its sealed data cannot be read from the live installation again; backups can open it until they expire, unless the tenant brought its own key and destroyed it. Fix: Leave MATURA_TENANT_KEYS on (the default): tenant secrets and app data keys are sealed under per-tenant keys, which are erased when a tenant is deleted.",
             "related-observations": [
               {
                 "observation-uuid": "e5457d9b-2416-57fb-8513-22af7af3f2d0"
@@ -406,7 +406,7 @@
           },
           {
             "collected": "2026-10-17T09:30:00Z",
-            "description": "tenant keys are on: deleting a tenant destroys its keys, so its sealed data cannot be read again, from backups either (crypto-shredding)",
+            "description": "tenant keys are on: deleting a tenant destroys its keys, so its sealed data cannot be read from the live installation again; backups can open it until they expire, unless the tenant brought its own key and destroyed it",
             "links": [
               {
                 "href": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#install-tenant-keys",

@@ -37,7 +37,7 @@
       "title": "Each tenant's secrets are sealed under its own key, destroyed when it is deleted",
       "scope": "installation",
       "status": "pass",
-      "evidence": "tenant keys are on: deleting a tenant destroys its keys, so its sealed data cannot be read again, from backups either (crypto-shredding)",
+      "evidence": "tenant keys are on: deleting a tenant destroys its keys, so its sealed data cannot be read from the live installation again; backups can open it until they expire, unless the tenant brought its own key and destroyed it",
       "fix": "Leave MATURA_TENANT_KEYS on (the default): tenant secrets and app data keys are sealed under per-tenant keys, which are erased when a tenant is deleted.",
       "docs": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#install-tenant-keys",
       "public": true,
