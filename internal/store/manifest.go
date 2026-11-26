@@ -54,6 +54,9 @@ type ManifestAuth struct {
 	RedirectURIs           []string `json:"redirect_uris"`
 	PostLogoutRedirectURIs []string `json:"post_logout_redirect_uris,omitempty"`
 	PublicClient           bool     `json:"public_client"`
+	// WebOrigins are the origins whose pages may call Keycloak for this app (CORS). Unset: the origins of the redirect
+	// URIs for a public client, none for a confidential one.
+	WebOrigins []string `json:"web_origins,omitempty"`
 	// Resources are the app's protected-resource identifiers (RFC 9728), e.g. its MCP server's URL: an agent that
 	// asks Keycloak for a token with resource=<one of them> gets a token for this app (TS15).
 	Resources []string `json:"resources,omitempty"`
@@ -204,6 +207,13 @@ func (m *Manifest) Normalize() error {
 	}
 	if len(m.Roles) > 0 && m.OwnerRole != "" && !seen[m.OwnerRole] {
 		return invalid("owner_role %q is not one of the app's roles", m.OwnerRole)
+	}
+	for _, o := range m.Auth.WebOrigins {
+		u, err := url.Parse(o)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || strings.Contains(o, "*") ||
+			o != u.Scheme+"://"+u.Host {
+			return invalid("auth web origin %q must be an origin such as https://app.example.com, without a path", o)
+		}
 	}
 	for _, r := range m.Auth.Resources {
 		u, err := url.Parse(r)

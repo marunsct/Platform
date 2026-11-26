@@ -26,10 +26,13 @@ const appUsage = `usage: matura app apply [flags] FILE...
 
 Registers each app from its manifest (YAML or JSON; "-" reads standard input), or updates the one already registered
 under its slug, and says what changed. Applying the same manifest again changes nothing. Every file is read before the
-first is applied. It does not create the app's client in Keycloak.
+first is applied.
 
-Exit status: 0 applied (or nothing to change), 1 Matura refused a manifest, 2 anything else (usage, a file that cannot
-be read, Matura unreachable, not signed in as an operator).
+It also creates and updates the app's client in Keycloak, when maturad has admin access to it. A client it did not
+create is left as it is. The secret of a confidential client is printed once, by the apply that makes it: keep it.
+
+Exit status: 0 applied (or nothing to change), 1 Matura refused a manifest or its client, 2 anything else (usage, a
+file that cannot be read, Matura or Keycloak unreachable, not signed in as an operator).
 
 flags:
 `
@@ -92,20 +95,30 @@ const maxManifest = 1 << 20
 
 // applied is what PUT /admin/v1/apps/{slug} answers.
 type applied struct {
-	Changed bool `json:"changed"`
-	Created bool `json:"created"`
-	DryRun  bool `json:"dry_run"`
-	Changes []struct {
-		Path   string          `json:"path"`
-		Action string          `json:"action"`
-		Before json.RawMessage `json:"before"`
-		After  json.RawMessage `json:"after"`
-	} `json:"changes"`
-	Roles []struct {
+	Changed bool     `json:"changed"`
+	Created bool     `json:"created"`
+	DryRun  bool     `json:"dry_run"`
+	Changes []change `json:"changes"`
+	Roles   []struct {
 		Name        string   `json:"name"`
 		Action      string   `json:"action"`
 		Permissions []string `json:"permissions"`
 	} `json:"roles"`
+	// Client is what happened to the app's Keycloak client; maturad before it kept clients sends none.
+	Client struct {
+		ClientID string   `json:"client_id"`
+		State    string   `json:"state"`
+		Detail   string   `json:"detail"`
+		Changes  []change `json:"changes"`
+		Secret   string   `json:"secret"`
+	} `json:"client"`
+}
+
+type change struct {
+	Path   string          `json:"path"`
+	Action string          `json:"action"`
+	Before json.RawMessage `json:"before"`
+	After  json.RawMessage `json:"after"`
 }
 
 // refusal is maturad saying no to a manifest, as opposed to not being able to ask.
@@ -186,6 +199,15 @@ func appCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if !*asJSON {
 			printApplied(stdout, m.slug, res)
 		}
+		switch res.Client.State {
+		case "refused":
+			fmt.Fprintf(stderr, "matura app apply: %s: no client: %s\n", m.file, res.Client.Detail)
+			status = max(status, 1)
+		case "failed":
+			fmt.Fprintf(stderr, "matura app apply: %s: the manifest is stored, the client is not in step: %s\n",
+				m.file, res.Client.Detail)
+			status = 2
+		}
 	}
 	if *asJSON {
 		writeIndented(stdout, answers)
@@ -257,21 +279,55 @@ func printApplied(w io.Writer, slug string, res applied) {
 		what = "updated"
 	}
 	fmt.Fprintf(w, "%s: %s\n", slug, what)
-	for _, c := range res.Changes {
-		switch c.Action {
-		case "added":
-			fmt.Fprintf(w, "  added    %s: %s\n", c.Path, c.After)
-		case "removed":
-			fmt.Fprintf(w, "  removed  %s: %s\n", c.Path, c.Before)
-		default:
-			fmt.Fprintf(w, "  %-8s %s: %s -> %s\n", c.Action, c.Path, c.Before, c.After)
-		}
-	}
+	printChanges(w, "  ", res.Changes)
 	for _, r := range res.Roles {
 		note := strings.Join(r.Permissions, ", ")
 		if r.Action == "kept" {
 			note = "edited in Matura, so the manifest leaves it as it is"
 		}
 		fmt.Fprintf(w, "  role %s %s: %s\n", r.Name, r.Action, note)
+	}
+	printClient(w, res)
+}
+
+func printChanges(w io.Writer, indent string, changes []change) {
+	for _, c := range changes {
+		switch c.Action {
+		case "added":
+			fmt.Fprintf(w, "%sadded    %s: %s\n", indent, c.Path, c.After)
+		case "removed":
+			fmt.Fprintf(w, "%sremoved  %s: %s\n", indent, c.Path, c.Before)
+		default:
+			fmt.Fprintf(w, "%s%-8s %s: %s -> %s\n", indent, c.Action, c.Path, c.Before, c.After)
+		}
+	}
+}
+
+// printClient says what happened to the app's client; nothing when it already was as the manifest asks.
+func printClient(w io.Writer, res applied) {
+	c := res.Client
+	var what string
+	switch c.State {
+	case "", "unchanged":
+		return
+	case "created", "updated":
+		what = c.State
+		if res.DryRun {
+			what = "would be " + c.State
+		}
+	case "unmanaged":
+		what = "left as it is"
+	case "not-configured":
+		what = "not managed by this installation"
+	default:
+		what = c.State
+	}
+	if c.Detail != "" {
+		what += ": " + c.Detail
+	}
+	fmt.Fprintf(w, "  client %s %s\n", c.ClientID, what)
+	printChanges(w, "    ", c.Changes)
+	if c.Secret != "" {
+		fmt.Fprintf(w, "  client secret (shown once, store it now): %s\n", c.Secret)
 	}
 }

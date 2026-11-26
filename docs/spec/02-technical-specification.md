@@ -614,6 +614,50 @@ leaves every other role alone, adds new catalogue entries, and fails with the li
 remove a permission a role still uses or a role someone holds. A starter role deleted in Matura comes back on the
 next apply unless the manifest drops it too.
 
+### 6.2 The app's Keycloak client (RL-1)
+
+Applying a manifest keeps the app's sign-in client in the realm, when maturad has admin access to Keycloak (§16.1).
+It uses the roles maturad's client already has (`view-clients`, `manage-clients`) and adds one protocol mapper type,
+the only one the realm lets that client add (`allowedProtocolMapperTypesForClientAdministrators`), so nothing is
+widened.
+
+| Setting | A client Matura creates |
+|---|---|
+| client id, name | the manifest's `client_id` (default: the slug) and `name` |
+| `public_client` | `auth.public_client`; a confidential client has a secret |
+| flows | authorization code with PKCE `S256` required; no password grant, implicit flow, service account, device flow or token exchange; no flow at all without redirect URIs |
+| redirect URIs, post-logout redirect URIs | the manifest's |
+| web origins | `auth.web_origins`; unset: `+` (the origins of the redirect URIs) for a public client, none for a confidential one |
+| tokens | no realm roles (`fullScopeAllowed: false`); the `matura-token-mapper`; Keycloak's default client scopes |
+| attribute `matura.app` | the app's id: the mark that Matura made it |
+
+The audience: the client has no audience mapper, which maturad may not add. For a client it created (`app_client`,
+migration 0053), `token-context` answers `aud` with the app's client id and the mapper adds it (contract §2). maturad
+never names its own audience this way, and adds nothing for a client made by hand.
+
+**What it changes afterwards.** Only a client whose `matura.app` is the id of the app being applied, and of that only
+the settings in the table that come from the manifest, `public_client`, the browser flow, PKCE and a missing token
+mapper. Everything else made by hand stays: enabled or not, other attributes, mappers and scopes, flows switched on,
+lifetimes. A hand edit of a managed setting is undone by the next apply, which reports it. A client that exists
+without the mark is `unmanaged` and left as it is, whatever it is named. Keycloak's own clients (`account`,
+`account-console`, `admin-cli`, `broker`, `realm-management`, `security-admin-console`, `*-realm`), those of the
+shipped realm (`matura-admin`, `matura-api`, `matura-console`) and the installation's audience, portal and admin
+clients are `refused`: neither created nor changed. So is a redirect URI that reaches further than an app's pages: a
+`*` anywhere but at the end of the path (after the host and a `/`), a relative URI, a `javascript:`, `data:`, `file:`,
+`vbscript:`, `blob:` or `about:` URI, or one with a fragment or user name. A changed `client_id` makes a new client;
+the old one is left (delete it in Keycloak).
+
+**The answer.** `PUT /admin/v1/apps/{slug}` adds `client: {client_id, state, detail?, changes, secret?}`. `state` is
+`created`, `updated`, `unchanged`, `unmanaged`, `refused`, `failed` or `not-configured`; with `dry_run=true` it says
+what an apply would do and nothing is written to Keycloak. The manifest is stored whatever happens to the client:
+after `failed` (Keycloak unreachable or refusing) the same apply again retries. A confidential client's `secret` is in
+the answer that created it (or made it confidential) and nowhere else (`Cache-Control: no-store`, never logged or
+audited); if it is lost, take or regenerate it in the Keycloak admin console. It is not the app's Matura secret
+(`/admin/v1/apps/{slug}/secrets`), which its backend uses with maturad. Creating and changing a client is audited in
+the installation's log (`app.client.created`, `app.client.updated`). Applies of one app take turns across replicas,
+and each reconciles the client with the manifest stored then. Without admin access the state is `not-configured`: the
+operator makes the client (with the mapper and an audience mapper).
+
 ## 7. Data placement
 
 This section says what is built. What is marked **planned** is not: moving a tenant between modes or servers (M5), and engines other than Postgres (§7.9). An app may declare more than one Postgres service (§7.9.2); §7.1–§7.8 are about the service `main`, whose binding is the placement, and apply to the others where §7.9 says so. Matura creates

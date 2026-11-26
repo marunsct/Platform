@@ -360,6 +360,13 @@ func (f *Server) serve(w http.ResponseWriter, r *http.Request) {
 	case "POST clients":
 		var in map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&in)
+		mappers, _ := in["protocolMappers"].([]any)
+		for _, m := range mappers {
+			if !allowedMapper(m) {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "HTTP 403 Forbidden"})
+				return
+			}
+		}
 		for _, c := range f.Clients {
 			if c["clientId"] == in["clientId"] {
 				writeJSON(w, http.StatusConflict, map[string]string{"errorMessage": "Client already exists"})
@@ -389,9 +396,40 @@ func (f *Server) serve(w http.ResponseWriter, r *http.Request) {
 		var in map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&in)
 		for k, v := range in {
+			// like Keycloak, attributes are merged into the client's, and an empty one is removed
+			if attrs, ok := v.(map[string]any); ok && k == "attributes" {
+				merged, _ := c[k].(map[string]any)
+				if merged == nil {
+					merged = map[string]any{}
+				}
+				for name, value := range attrs {
+					if value == "" {
+						delete(merged, name)
+					} else {
+						merged[name] = value
+					}
+				}
+				v = merged
+			}
 			c[k] = v
 		}
 		w.WriteHeader(http.StatusNoContent)
+	case "POST clients/*/protocol-mappers/models":
+		c, ok := f.Clients[parts[1]]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		var in map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		if !allowedMapper(in) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "HTTP 403 Forbidden"})
+			return
+		}
+		in["id"] = randomID()
+		list, _ := c["protocolMappers"].([]any)
+		c["protocolMappers"] = append(list, in)
+		w.WriteHeader(http.StatusCreated)
 	case "DELETE clients/*":
 		if _, ok := f.Clients[parts[1]]; !ok {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "Could not find client"})
@@ -426,7 +464,7 @@ func (f *Server) serve(w http.ResponseWriter, r *http.Request) {
 func pattern(parts []string) []string {
 	fixed := map[string]bool{"users": true, "sessions": true, "logout": true, "credentials": true,
 		"identity-provider": true, "instances": true, "mappers": true, "import-config": true, "clients": true,
-		"service-account-user": true, "client-secret": true, "execute-actions-email": true,
+		"service-account-user": true, "client-secret": true, "protocol-mappers": true, "models": true, "execute-actions-email": true,
 		"authentication": true, "flows": true}
 	out := make([]string, len(parts))
 	for i, p := range parts {
@@ -444,4 +482,11 @@ func orEmpty[T any](list []T) []T {
 		return []T{}
 	}
 	return list
+}
+
+// allowedMapper says whether maturad's service account may give a client this protocol mapper: under the shipped
+// realm's allowedProtocolMapperTypesForClientAdministrators, Matura's token mapper only (as Keycloak 26.8 answers).
+func allowedMapper(m any) bool {
+	rep, _ := m.(map[string]any)
+	return rep["protocolMapper"] == "matura-token-mapper"
 }

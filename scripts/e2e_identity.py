@@ -851,6 +851,160 @@ check("access_token" not in grant, f"MFA policy: no password grant without a one
 r = M.delete(f"{MD}/v1/tenants/{tid}/sso")
 check(r.status_code == 204, f"disconnect the IdP: {r.status_code} {r.text[:200]}")
 
+# --- the app's client, made by applying its manifest (plan 23, F3) -------------------------------------------------
+APP = f"made-{RUN}"
+APP_REDIRECT = f"https://{APP}.example.test/cb"
+time.sleep(31 - time.time() % 30)
+OPM = sess()
+OPM.headers["Authorization"] = "Bearer " + direct_grant(op, totp=totp(op_secret))["access_token"]
+
+
+def apply(manifest, dry=False):
+    r = OPM.request("PUT", f"{MD}/admin/v1/apps/{manifest['slug']}" + ("?dry_run=true" if dry else ""), json=manifest)
+    assert r.status_code == 200, r.text
+    return r.json()["client"]
+
+
+def kc_client(client_id):
+    found = A.get(f"{KCM}/clients", params={"clientId": client_id}).json()
+    return found[0] if found else None
+
+
+manifest = {"slug": APP, "name": "Made", "auth": {"redirect_uris": [APP_REDIRECT], "public_client": True},
+            "roles": [{"name": "editor", "permissions": ["note.write"]}], "default_role": "editor",
+            "owner_role": "editor"}
+got = apply(manifest, dry=True)
+check(got["state"] == "created" and kc_client(APP) is None, f"a dry run says the client would be made: {got['state']}")
+got = apply(manifest)
+check(got["state"] == "created" and "secret" not in got, f"applying makes a public client: {got}")
+made = kc_client(APP)
+check(made["publicClient"] and not made["fullScopeAllowed"] and not made["serviceAccountsEnabled"]
+      and not made["directAccessGrantsEnabled"] and not made["implicitFlowEnabled"]
+      and made["attributes"]["pkce.code.challenge.method"] == "S256"
+      and [m["protocolMapper"] for m in made["protocolMappers"]] == ["matura-token-mapper"],
+      f"with no more than an app needs: {made}")
+got = apply(manifest)
+check(got["state"] == "unchanged", f"applying it again changes nothing in Keycloak: {got}")
+sql(f"""INSERT INTO tenant_app (tenant_id, app_id, status, version)
+SELECT '{tid}', id, 'enabled', nextval('matura_version_seq') FROM app WHERE slug = '{APP}'""")
+sql(f"DELETE FROM security_policy WHERE tenant_id = '{tid}'")
+app_person = f"appuser-{RUN}@home-{RUN}.test"
+person_id = kc_user("matura", app_person, "correct-horse-battery")
+sql(f"""INSERT INTO app_user (id, email, email_verified, status, version) VALUES ('{person_id}', '{app_person}', true, 'active', nextval('matura_version_seq'));
+INSERT INTO membership (tenant_id, user_id, tenant_role, status, version) VALUES ('{tid}', '{person_id}', 'owner', 'active', nextval('matura_version_seq'))""")
+
+
+def app_sign_in(client_id, redirect, user, pkce=True, **exchange):
+    """Signs in to the app's client with a password and returns the token endpoint's answer, or why not."""
+    s = sess()
+    verifier = secrets.token_urlsafe(48)
+    params = {"client_id": client_id, "redirect_uri": redirect, "response_type": "code", "scope": "openid",
+              "state": "x", "matura_tenant": tid}
+    if pkce:
+        params.update(code_challenge_method="S256",
+                      code_challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
+                      .rstrip(b"=").decode())
+    r = s.get(f"{KC}/realms/matura/protocol/openid-connect/auth?" + requests.compat.urlencode(params),
+              allow_redirects=False)
+    if r.status_code == 200:
+        r = form_post(s, r, {"username": user, "password": "correct-horse-battery"})
+    while r.status_code in (302, 303) and not r.headers["Location"].startswith(redirect):
+        r = s.get(r.headers["Location"], allow_redirects=False)
+    if r.status_code not in (302, 303):
+        return {"error": f"{r.status_code} {text(r)[:300]}"}
+    q = urllib.parse.parse_qs(urllib.parse.urlparse(r.headers["Location"]).query)
+    if "code" not in q:
+        return {"error": q.get("error_description", q.get("error"))}
+    return sess().post(f"{KC}/realms/matura/protocol/openid-connect/token", data={
+        "grant_type": "authorization_code", "client_id": client_id, "code": q["code"][0], "redirect_uri": redirect,
+        "code_verifier": verifier, **exchange}).json()
+
+
+t = app_sign_in(APP, APP_REDIRECT, app_person)
+c = jwt_claims(t) if "access_token" in t else {}
+aud = c.get("aud") if isinstance(c.get("aud"), list) else [c.get("aud")]
+check(APP in aud and "matura-api" not in aud and c.get("tid") == tid and c.get("perms") == ["note.write"],
+      f"its token is for the app, with the organisation and permissions: {c or t}")
+check("realm_access" not in c, f"and holds no realm role: {c.get('realm_access')}")
+# a person made operator hands the app no operator access: the app's tokens carry no realm role
+session = t
+operator_user(app_person, person_id)
+t = sess().post(f"{KC}/realms/matura/protocol/openid-connect/token", data={
+    "grant_type": "refresh_token", "client_id": APP, "refresh_token": session.get("refresh_token")}).json()
+check("access_token" in t and "realm_access" not in jwt_claims(t) and admin_refusal(t) == "unauthenticated",
+      f"an operator's app token is nothing to /admin/v1: {str(t)[:200]}")
+A.delete(f"{KCM}/users/{person_id}/role-mappings/realm", json=[OP_ROLE]).raise_for_status()
+t = app_sign_in(APP, APP_REDIRECT, app_person, pkce=False)
+check("access_token" not in t and "code_challenge" in str(t), f"a sign-in without PKCE is refused: {t}")
+r = sess().post(f"{KC}/realms/matura/protocol/openid-connect/token", data={
+    "grant_type": "password", "client_id": APP, "username": app_person, "password": "correct-horse-battery"}).json()
+check("access_token" not in r, f"no password grant for it: {r}")
+
+# hand-made settings stay; managed ones follow the manifest
+A.put(f"{KCM}/clients/{made['id']}", json={"clientId": APP, "description": "ours",
+      "attributes": {"access.token.lifespan": "120"}}).raise_for_status()
+A.post(f"{KCM}/clients/{made['id']}/protocol-mappers/models", json={
+    "name": "extra", "protocol": "openid-connect", "protocolMapper": "oidc-hardcoded-claim-mapper",
+    "config": {"claim.name": "extra", "claim.value": "kept", "access.token.claim": "true",
+               "jsonType.label": "String"}}).raise_for_status()
+got = apply(manifest)
+check(got["state"] == "unchanged", f"hand-made settings are not differences: {got}")
+manifest["auth"].update(redirect_uris=[APP_REDIRECT, APP_REDIRECT + "2"],
+                        post_logout_redirect_uris=[f"https://{APP}.example.test/"])
+got = apply(manifest)
+now_ = kc_client(APP)
+check(got["state"] == "updated" and sorted(now_["redirectUris"]) == [APP_REDIRECT, APP_REDIRECT + "2"]
+      and now_["description"] == "ours" and now_["attributes"]["access.token.lifespan"] == "120"
+      and now_["attributes"]["post.logout.redirect.uris"] == f"https://{APP}.example.test/"
+      and sorted(m["protocolMapper"] for m in now_["protocolMappers"])
+      == ["matura-token-mapper", "oidc-hardcoded-claim-mapper"],
+      f"an update changes what the manifest says and nothing else, with a hand-added mapper there: {got} {now_}")
+check(apply(manifest)["state"] == "unchanged", "and is then in step")
+manifest["auth"].pop("post_logout_redirect_uris")
+got = apply(manifest)
+check(got["state"] == "updated" and "post.logout.redirect.uris" not in kc_client(APP)["attributes"]
+      and apply(manifest)["state"] == "unchanged", f"a removed post-logout URI goes: {got}")
+
+# confidential: the secret once, and it works
+backend = {"slug": f"back-{RUN}", "name": "Back", "auth": {"redirect_uris": [APP_REDIRECT]},
+           "roles": [{"name": "editor", "permissions": ["note.write"]}], "default_role": "editor"}
+got = apply(backend)
+secret = got.get("secret", "")
+check(got["state"] == "created" and secret and "secret" not in apply(backend), f"a secret, once: {got['state']}")
+sql(f"""INSERT INTO tenant_app (tenant_id, app_id, status, version)
+SELECT '{tid}', id, 'enabled', nextval('matura_version_seq') FROM app WHERE slug = '{backend['slug']}'""")
+t = app_sign_in(backend["slug"], APP_REDIRECT, app_person, client_secret=secret)
+check("access_token" in t and backend["slug"] in str(jwt_claims(t)["aud"]), f"the secret signs people in: {str(t)[:200]}")
+t = app_sign_in(backend["slug"], APP_REDIRECT, app_person)
+check("access_token" not in t, f"and nothing does without it: {str(t)[:200]}")
+t = sess().post(f"{KC}/realms/matura/protocol/openid-connect/token", data={
+    "grant_type": "client_credentials", "client_id": backend["slug"], "client_secret": secret}).json()
+check("access_token" not in t, f"the client has no service account: {str(t)[:200]}")
+backend["auth"]["public_client"] = True
+check(apply(backend)["state"] == "updated" and kc_client(backend["slug"])["publicClient"], "made public")
+backend["auth"]["public_client"] = False
+got = apply(backend)
+check(got["state"] == "updated" and got.get("secret"), f"confidential again, with a secret: {got}")
+t = app_sign_in(backend["slug"], APP_REDIRECT, app_person, client_secret=got.get("secret", ""))
+check("access_token" in t, f"which works: {str(t)[:200]}")
+
+# clients Matura did not make are not its to touch
+hand = f"byhand-{RUN}"
+A.post(f"{KCM}/clients", json={"clientId": hand, "enabled": True, "publicClient": True,
+       "redirectUris": ["https://hand.example.test/*"]}).raise_for_status()
+for slug, client_id, state in ((f"hand-{RUN}", hand, "unmanaged"), (f"res-{RUN}", "matura-console", "refused"),
+                               (f"res2-{RUN}", "realm-management", "refused")):
+    before = kc_client(client_id)
+    got = apply({**manifest, "slug": slug, "client_id": client_id})
+    check(before is not None and got["state"] == state and kc_client(client_id) == before,
+          f"{client_id} is left alone ({state}): {got}")
+    sql(f"DELETE FROM app_role WHERE app_id = (SELECT id FROM app WHERE slug = '{slug}'); "
+        f"DELETE FROM app_permission WHERE app_id = (SELECT id FROM app WHERE slug = '{slug}'); "
+        f"DELETE FROM app WHERE slug = '{slug}'")  # a run against the same stack registers them again
+A.delete(f"{KCM}/clients/{kc_client(hand)['id']}")
+for client_id in (APP, backend["slug"]):
+    A.delete(f"{KCM}/clients/{kc_client(client_id)['id']}")
+
 # --- a SAML identity provider (cmd/matura-mockidp) ----------------------------------------------------------------
 SAMLIDP = os.environ.get("MATURA_E2E_SAMLIDP")
 if not SAMLIDP:

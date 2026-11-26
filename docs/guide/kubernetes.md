@@ -314,8 +314,10 @@ yourself. Shut every Keycloak pod down and start the new ones together (`kubectl
 `helm upgrade`): 26.8 does not support a rolling upgrade from older releases.
 
 The realm is imported only once, so an existing `matura` realm needs two changes by hand, after the new version has
-started. Without the first, maturad's session, MFA, SSO and agent calls fail with 401; without the second, creating
-an agent fails with 403.
+started. Without the first, maturad's session, MFA, SSO, agent and app-client calls fail with 401; without the
+second, creating an agent or an app's client fails with 403. Agents and app clients also need the realm-management
+roles `view-clients` and `manage-clients` on the service account `service-account-matura-admin`, as the realm file
+gives it.
 
 ```sh
 kcadm.sh config credentials --server <keycloak URL> --realm master --user <admin>

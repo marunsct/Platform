@@ -6,6 +6,7 @@ import (
 	"context"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -59,7 +60,9 @@ type TokenContext struct {
 	PlaceMode   string           `json:"pmode,omitempty"`
 	Kind        string           `json:"kind"`          // of the subject: human, service or agent (TS15)
 	Act         *TokenActor      `json:"act,omitempty"` // delegated tokens: the agent acting for sub (RFC 8693)
-	Audience    string           `json:"aud,omitempty"` // agent tokens: the app the token is for
+	// Audience is the app a token is for, to be added to its aud: of an agent's token, and of a token for a client
+	// maturad made.
+	Audience string `json:"aud,omitempty"`
 }
 
 // TokenActor is the act claim of a delegated token (RFC 8693 §4.1).
@@ -112,6 +115,15 @@ func (s *Store) TokenContextFor(ctx context.Context, req TokenRequest) (TokenCon
 		}
 		if err != nil {
 			return err
+		}
+		// a client maturad made has no audience mapper (its service account may add only Matura's): the app is named
+		// as audience here (§6.2). Never maturad's own audience, whatever an app calls its client.
+		own, err := ownsClient(ctx, tx, app.ID, req.ClientID)
+		if err != nil {
+			return err
+		}
+		if own && !strings.EqualFold(req.ClientID, req.APIAudience) {
+			out.Audience = app.ClientID
 		}
 		t, m, err := chooseTenant(ctx, tx, u.ID, req.Tenant)
 		if err != nil || t == nil {

@@ -67,6 +67,17 @@ export interface ApplyResult {
   dry_run: boolean;
   changes: { path: string; action: "added" | "changed" | "removed"; before?: unknown; after?: unknown }[];
   roles: { name: string; action: "added" | "changed" | "removed" | "kept"; permissions: string[] }[];
+  /** What happened to the app's Keycloak client, or with a dry run would happen. */
+  client?: ClientResult;
+}
+
+export interface ClientResult {
+  client_id: string;
+  state: "created" | "updated" | "unchanged" | "unmanaged" | "refused" | "failed" | "not-configured";
+  detail?: string;
+  changes: ApplyResult["changes"];
+  /** A confidential client's secret, told by the apply that made it only. */
+  secret?: string;
 }
 
 export interface AppSecret {

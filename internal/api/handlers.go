@@ -578,12 +578,17 @@ func (s *Server) applyApp(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	p := principalFrom(r.Context())
-	res, err := s.store.ApplyManifest(r.Context(), store.Scope{UserID: p.UserID, Operator: true}, m, dryRun)
+	sc := store.Scope{UserID: p.UserID, Operator: true}
+	res, err := s.store.ApplyManifest(r.Context(), sc, m, dryRun)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, res)
+	client := s.applyClient(r.Context(), sc, res, dryRun)
+	if client.Secret != "" {
+		w.Header().Set("Cache-Control", "no-store")
+	}
+	writeJSON(w, http.StatusOK, appliedManifest{res, client})
 }
 
 func (s *Server) listTenantApps(w http.ResponseWriter, r *http.Request) {

@@ -2346,6 +2346,11 @@ paths:
         Operators. The manifest's `slug` must match the URL (or be left out). Applying the same manifest again
         changes nothing. With `dry_run=true` every check runs and the answer is what an apply would answer now, but
         nothing is stored (the `app` in it is not registered or updated).
+
+        The app's Keycloak client is created or updated too (technical specification §6.2), when maturad has admin
+        access to the realm; `client` says what happened, or with `dry_run` what would. The manifest is stored
+        whatever happens to the client. A confidential client's secret is in the answer that creates it only
+        (`Cache-Control: no-store`).
       tags: [operator, apps]
       parameters:
         - name: dry_run
@@ -8138,8 +8143,10 @@ components:
 
     AppApplyResult:
       type: object
-      required: [app, changed, created, dry_run, changes, roles]
+      required: [app, changed, created, dry_run, changes, roles, client]
       properties:
+        client:
+          $ref: '#/components/schemas/AppClientResult'
         app:
           $ref: '#/components/schemas/App'
         changed:
@@ -8187,6 +8194,39 @@ components:
                 type: array
                 items:
                   type: string
+    AppClientResult:
+      type: object
+      description: What an apply did to the app's Keycloak client, or with a dry run would do.
+      required: [client_id, state, changes]
+      properties:
+        client_id:
+          type: string
+        state:
+          type: string
+          description: |
+            `unmanaged`: it exists and Matura did not create it for this app, so it is left as it is. `refused`: its
+            id is Keycloak's or Matura's own, or a redirect URI reaches too far. `failed`: Keycloak could not be asked
+            or refused; apply again. `not-configured`: maturad has no admin access to Keycloak.
+          enum: [created, updated, unchanged, unmanaged, refused, failed, not-configured]
+        detail:
+          type: string
+        changes:
+          type: array
+          description: The settings Matura manages that differ (`redirect_uris`, `web_origins`, `public_client`, ...).
+          items:
+            type: object
+            required: [path, action]
+            properties:
+              path:
+                type: string
+              action:
+                type: string
+                enum: [added, changed]
+              before: {}
+              after: {}
+        secret:
+          type: string
+          description: A confidential client's secret, in the answer that created it (or made it confidential) only.
     Manifest:
       type: object
       description: The part of an app manifest maturad stores and enforces.
@@ -8212,6 +8252,13 @@ components:
                 type: string
             public_client:
               type: boolean
+            web_origins:
+              type: array
+              description: |
+                Origins whose pages may call Keycloak for this app (CORS). Unset: the origins of the redirect URIs for
+                a public client, none for a confidential one.
+              items:
+                type: string
         permissions:
           type: array
           description: The permission catalogue; derived from roles when empty.

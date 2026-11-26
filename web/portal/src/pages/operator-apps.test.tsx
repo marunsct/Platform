@@ -112,6 +112,59 @@ describe("an app's manifest", () => {
     expect(screen.getByRole("button", { name: "Apply changes" })).toHaveProperty("disabled", true);
   });
 
+  it("says what happens to the sign-in client, and shows its secret once", async () => {
+    const sent: string[] = [];
+    renderPortal(
+      "/operator/apps/notes",
+      routes({
+        "PUT /admin/v1/apps/notes": () => {
+          const dry = sent.push("put") < 2;
+          // the manifest is stored already: only the client is missing
+          return { body: result({ changed: false, dry_run: dry, client: { client_id: "notes", state: "created", changes: [], ...(dry ? {} : { secret: "kc-secret-1" }) } }) };
+        },
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Update from manifest" }));
+    paste('{"slug":"notes"}');
+    press("Preview changes");
+    expect((await screen.findByRole("region", { name: "Sign-in client" })).textContent).toContain("will be created in Keycloak");
+    press("Apply changes");
+    const secret = await screen.findByLabelText("Client secret");
+    expect(secret).toHaveProperty("value", "kc-secret-1");
+    press("I have copied it");
+    await waitFor(() => expect(screen.queryByDisplayValue("kc-secret-1")).toBeNull());
+  });
+
+  it("leaves a client made by hand alone and says so", async () => {
+    renderPortal(
+      "/operator/apps/notes",
+      routes({ "PUT /admin/v1/apps/notes": { body: result({ changed: false, client: { client_id: "notes", state: "unmanaged", detail: "the realm already has a client", changes: [] } }) } }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Update from manifest" }));
+    paste('{"slug":"notes"}');
+    press("Preview changes");
+    expect((await screen.findByRole("region", { name: "Sign-in client" })).textContent).toContain("The realm already has a client");
+    expect(screen.getByRole("button", { name: "Apply changes" })).toHaveProperty("disabled", true);
+  });
+
+  it("stays to say that the client could not be made", async () => {
+    let n = 0;
+    renderPortal(
+      "/operator/apps/notes",
+      routes({
+        "PUT /admin/v1/apps/notes": () => ({
+          body: result({ client: n++ === 0 ? { client_id: "notes", state: "created", changes: [] } : { client_id: "notes", state: "failed", detail: "Keycloak did not answer; apply the manifest again", changes: [] } }),
+        }),
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Update from manifest" }));
+    paste('{"slug":"notes"}');
+    press("Preview changes");
+    fireEvent.click(await screen.findByRole("button", { name: "Apply changes" }));
+    await screen.findByText("Notes: the manifest is stored");
+    screen.getByText(/Keycloak did not answer/);
+  });
+
   it("registers a new app under the manifest's slug, and shows why one is refused", async () => {
     const { calls } = renderPortal(
       "/operator/apps",

@@ -121,6 +121,7 @@ var sharedTables = map[string]struct {
 	refersToTenant bool
 }{
 	"app":                  {why: "installation-wide, guarded by the API (§3)"},
+	"app_client":           {why: "which Keycloak client maturad made for an app"},
 	"app_permission":       {why: "part of an app"},
 	"app_role":             {why: "installation-wide, guarded by the API (§3)"},
 	"app_secret":           {why: "read to authenticate an app before any scope exists; holds hashes only (§3)"},
