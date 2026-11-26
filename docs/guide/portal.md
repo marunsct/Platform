@@ -23,6 +23,9 @@ it at **`/portal/`**; there is nothing else to deploy. Technical details: [spec 
 The organisation switcher at the top of the sidebar lists your organisations (operators see all of them) and keeps
 you on the same page when you switch. Theme (light, dark, system) is in the user menu at the bottom.
 
+Pages marked "owners and admins" are left out of other people's sidebar; opening one by its address says that admin
+access is needed.
+
 When an invitation is sent the portal also shows its link once, so you can pass it on yourself if this server has
 no SMTP relay (`MATURA_SMTP_ADDR`).
 
@@ -53,7 +56,7 @@ Source: `web/portal` (React 19, Vite, TypeScript, Tailwind CSS 4, TanStack Route
 cd web/portal
 npm ci
 npm run dev        # http://localhost:6005/portal/, API proxied to maturad on :6001 (MATURAD_URL to change)
-npm test           # vitest: PKCE, sign-in flow, API client
+npm test           # vitest: PKCE, sign-in flow, API client, and pages rendered in jsdom (src/test/harness.tsx)
 npm run typecheck
 npm run build      # writes ../../internal/portal/dist; commit it with your change
 ```

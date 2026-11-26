@@ -215,6 +215,8 @@ this format ([migration guide](../guide/migrating.md)).
   `X-Matura-Dev-*` headers.
 - **API use:** same origin, `/v1` and `/admin/v1` only; every POST carries an `Idempotency-Key`; renaming a tenant
   sends `If-Match`. A 403 shows a "you need admin access" state rather than an error.
+- **Roles:** the admin pages (invitations, agents, single sign-on, directory sync, audit log) are in the sidebar
+  only for owners, admins and operators; for others they show the same state without calling the API.
 
 ### 5.3 Operator console: tenant lifecycle, entitlements and support access (TS10)
 

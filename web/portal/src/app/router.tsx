@@ -1,4 +1,4 @@
-import { createRootRoute, createRoute, createRouter, Outlet } from "@tanstack/react-router";
+import { createRootRoute, createRoute, createRouter, Outlet, type RouterHistory } from "@tanstack/react-router";
 import { Shell } from "./Shell";
 import { AccountPage } from "../pages/Account";
 import { AgentsPage } from "../pages/Agents";
@@ -38,8 +38,9 @@ const routeTree = root.addChildren([home, account, tenant.addChildren([overview,
 
 export const BASE_PATH = "/portal";
 
-export function makeRouter() {
-  return createRouter({ routeTree, basepath: BASE_PATH, defaultPreload: "intent", scrollRestoration: true });
+/** history is for tests; the browser's history is the default. */
+export function makeRouter(history?: RouterHistory) {
+  return createRouter({ routeTree, history, basepath: BASE_PATH, defaultPreload: "intent", scrollRestoration: true });
 }
 
 declare module "@tanstack/react-router" {

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useInfiniteQuery, useMutation } from "@tanstack/react-query";
 import { BadgeCheck, ScrollText, Search } from "lucide-react";
+import { AdminPage } from "../app/AdminPage";
 import { useApp } from "../app/context";
 import { keys, useCurrentTenant } from "../app/queries";
 import { ErrorState, LoadingRows, NeedAdmin, PageHeader, errorText } from "../app/states";
@@ -14,15 +15,22 @@ function actorLabel(e: AuditEvent): string {
 }
 
 export function AuditPage() {
+  return (
+    <AdminPage title="Audit log" what="read the audit log">
+      <AuditContent />
+    </AdminPage>
+  );
+}
+
+function AuditContent() {
   const { ep } = useApp();
-  const { tid, canManage } = useCurrentTenant();
+  const { tid } = useCurrentTenant();
   const toast = useToast();
   const [actor, setActor] = useState("");
   const [action, setAction] = useState("");
   const [open, setOpen] = useState<number | null>(null);
   const log = useInfiniteQuery({
     queryKey: keys.audit(tid, actor, action),
-    enabled: canManage,
     initialPageParam: "",
     queryFn: ({ pageParam }) => ep.audit(tid, { actor, action, cursor: pageParam }),
     getNextPageParam: (p) => p.next_cursor ?? undefined,
@@ -34,7 +42,6 @@ export function AuditPage() {
     onError: (e) => toast.error("Couldn't verify", errorText(e)),
   });
 
-  if (!canManage) return <><PageHeader title="Audit log" /><NeedAdmin what="read the audit log" /></>;
   const events = log.data?.pages.flatMap((p) => p.items) ?? [];
   return (
     <>

@@ -26,19 +26,20 @@ import { useApp } from "./context";
 import { useCurrentTenant, useMe, useTenants } from "./queries";
 import { Avatar } from "./states";
 import { applyTheme, lastTenant, readTheme, rememberTenant, type ThemeChoice } from "./theme";
+import { permissions } from "../lib/permissions";
 import { Badge, Menu, MenuItem, MenuLabel, MenuSeparator, Skeleton, cx } from "../ui";
 
 const tenantNav = [
   { to: "/t/$tid", label: "Overview", icon: LayoutDashboard, exact: true },
   { to: "/t/$tid/members", label: "Members", icon: Users },
-  { to: "/t/$tid/invitations", label: "Invitations", icon: Mail },
+  { to: "/t/$tid/invitations", label: "Invitations", icon: Mail, admin: true },
   { to: "/t/$tid/apps", label: "App access", icon: AppWindow },
   { to: "/t/$tid/workspaces", label: "Workspaces", icon: FolderKanban },
   { to: "/t/$tid/roles", label: "Roles", icon: ShieldCheck },
-  { to: "/t/$tid/agents", label: "Agents", icon: Bot },
-  { to: "/t/$tid/sso", label: "Single sign-on", icon: KeyRound },
-  { to: "/t/$tid/scim", label: "Directory sync", icon: RefreshCw },
-  { to: "/t/$tid/audit", label: "Audit log", icon: ScrollText },
+  { to: "/t/$tid/agents", label: "Agents", icon: Bot, admin: true },
+  { to: "/t/$tid/sso", label: "Single sign-on", icon: KeyRound, admin: true },
+  { to: "/t/$tid/scim", label: "Directory sync", icon: RefreshCw, admin: true },
+  { to: "/t/$tid/audit", label: "Audit log", icon: ScrollText, admin: true },
 ] as const;
 
 function NavLink({ to, params, icon: Icon, label, exact, onNavigate }: { to: string; params?: Record<string, string>; icon: typeof Users; label: string; exact?: boolean; onNavigate?: () => void }) {
@@ -169,7 +170,9 @@ function UserMenu() {
 
 function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
   const { config } = useApp();
-  const { tid } = useNavTenant();
+  const { tid, entry } = useNavTenant();
+  const { canView } = permissions(entry?.tenant_role);
+  const nav = tenantNav.filter((n) => canView || !("admin" in n));
   return (
     <nav aria-label="Main" className="flex h-full flex-col gap-4 p-3">
       <div className="flex h-7 items-center gap-2 px-1">
@@ -179,7 +182,7 @@ function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
       <TenantSwitcher />
       {tid ? (
         <div className="flex flex-col gap-0.5">
-          {tenantNav.map((n) => (
+          {nav.map((n) => (
             <NavLink key={n.to} to={n.to} params={{ tid }} icon={n.icon} label={n.label} exact={"exact" in n && n.exact} onNavigate={onNavigate} />
           ))}
         </div>

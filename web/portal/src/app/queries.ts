@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useParams } from "@tanstack/react-router";
 import { useApp } from "./context";
+import { permissions } from "../lib/permissions";
 import type { Tenant, TenantRole } from "../lib/types";
 
 export type SwitcherTenant = Tenant & { tenant_role: TenantRole | "operator" };
@@ -63,8 +64,9 @@ export function useCurrentTenant() {
     tid,
     entry,
     role,
-    canManage: role === "owner" || role === "admin" || role === "operator",
-    isOwner: role === "owner" || role === "operator",
+    /** True until the role is known; nothing is allowed or refused before then. */
+    loading: tenants.isPending,
+    ...permissions(role),
     operator: !!me.data?.operator,
     meId: me.data?.user.id,
   };

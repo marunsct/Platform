@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bot, Copy, KeyRound, Plus } from "lucide-react";
+import { AdminPage } from "../app/AdminPage";
 import { useApp } from "../app/context";
 import { keys, useCurrentTenant } from "../app/queries";
 import { PageHeader, QueryView, errorText, formatDate } from "../app/states";
@@ -87,6 +88,14 @@ function CreateDialog({ open, onClose, onCreated }: { open: boolean; onClose: ()
 }
 
 export function AgentsPage() {
+  return (
+    <AdminPage title="Agents" what="manage agents">
+      <AgentsContent />
+    </AdminPage>
+  );
+}
+
+function AgentsContent() {
   const { ep } = useApp();
   const { tid, canManage } = useCurrentTenant();
   const qc = useQueryClient();
@@ -94,7 +103,7 @@ export function AgentsPage() {
   const [creating, setCreating] = useState(false);
   const [secret, setSecret] = useState<AgentWithSecret | null>(null);
   const [deleting, setDeleting] = useState<Agent | null>(null);
-  const agents = useQuery({ queryKey: keys.agents(tid), queryFn: () => ep.agents(tid), enabled: canManage });
+  const agents = useQuery({ queryKey: keys.agents(tid), queryFn: () => ep.agents(tid) });
   const refresh = () => qc.invalidateQueries({ queryKey: keys.agents(tid) });
   const toggle = useMutation({
     mutationFn: (a: Agent) => ep.setAgentStatus(tid, a.id, a.status === "active" ? "deactivated" : "active", a.version),

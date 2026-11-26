@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Copy, KeyRound, Plus, RefreshCw } from "lucide-react";
+import { AdminPage } from "../app/AdminPage";
 import { useApp } from "../app/context";
 import { keys, useCurrentTenant } from "../app/queries";
 import { Card, PageHeader, QueryView, errorText, formatDate } from "../app/states";
@@ -12,6 +13,14 @@ function copy(text: string, toast: ReturnType<typeof useToast>, what: string) {
 }
 
 export function ScimPage() {
+  return (
+    <AdminPage title="Directory sync" what="manage directory sync">
+      <ScimContent />
+    </AdminPage>
+  );
+}
+
+function ScimContent() {
   const { ep } = useApp();
   const { tid, canManage, isOwner } = useCurrentTenant();
   const qc = useQueryClient();
@@ -22,8 +31,8 @@ export function ScimPage() {
   const [mapping, setMapping] = useState<{ group: string; app: string; role: string } | null>(null);
   const [error, setError] = useState("");
   const tokens = useQuery({ queryKey: keys.scimTokens(tid), queryFn: () => ep.scimTokens(tid), enabled: isOwner });
-  const mappings = useQuery({ queryKey: keys.groupMappings(tid), queryFn: () => ep.groupMappings(tid), enabled: canManage });
-  const apps = useQuery({ queryKey: keys.tenantApps(tid), queryFn: () => ep.tenantApps(tid), enabled: canManage });
+  const mappings = useQuery({ queryKey: keys.groupMappings(tid), queryFn: () => ep.groupMappings(tid) });
+  const apps = useQuery({ queryKey: keys.tenantApps(tid), queryFn: () => ep.tenantApps(tid) });
   const roles = useQuery({ queryKey: keys.roles(mapping?.app ?? ""), queryFn: () => ep.roles(mapping!.app), enabled: !!mapping?.app });
 
   const createToken = useMutation({
@@ -118,13 +127,13 @@ export function ScimPage() {
                       <Td className="font-medium text-fg">{m.group}</Td>
                       <Td>{m.app}</Td>
                       <Td>{m.role}</Td>
-                      <Td className="text-right"><Button size="sm" variant="ghost" onClick={() => delMapping.mutate(m.id)}>Remove</Button></Td>
+                      <Td className="text-right">{canManage ? <Button size="sm" variant="ghost" onClick={() => delMapping.mutate(m.id)}>Remove</Button> : null}</Td>
                     </Tr>
                   ))}
                 </tbody>
               </Table>
             )}
-            <div><Button icon={<Plus className="size-3.5" />} onClick={() => { setError(""); setMapping({ group: "", app: "", role: "" }); }}>New mapping</Button></div>
+            {canManage ? <div><Button icon={<Plus className="size-3.5" />} onClick={() => { setError(""); setMapping({ group: "", app: "", role: "" }); }}>New mapping</Button></div> : null}
           </div>
         )}
       </QueryView>
