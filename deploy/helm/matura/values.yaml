@@ -4,8 +4,8 @@
 #     --set database.existingSecret=matura-db --set secrets.existingSecret=matura-secrets
 # See docs/guide/kubernetes.md for the secrets each existingSecret must hold.
 
-publicURL: http://localhost:6001        # where people reach maturad (invitation links, portal)
-env: production
+publicURL: ""                           # required: where people reach maturad (invitation links, portal), https
+env: production                         # development, staging or production; only development allows http and localhost
 
 image:
   repository: ghcr.io/marunsct/maturad
@@ -72,7 +72,7 @@ smtp:
 keycloak:
   enabled: true                         # false: point issuer at your own Keycloak with the Matura extension (drop-in mode)
   issuer: ""                            # default: <hostname>/realms/matura
-  hostname: http://localhost:6002
+  hostname: ""                          # required when enabled: where people reach Keycloak, https
   image:
     repository: ghcr.io/marunsct/matura-keycloak   # built from keycloak/Dockerfile
     tag: ""

@@ -67,3 +67,18 @@ checksum. Nothing is generated: a value comes from the chart's values, else from
 {{- end -}}
 {{- toYaml $data -}}
 {{- end }}
+
+{{/*
+Fails unless the URL (list "setting" url) is https and its host is not this machine: what maturad requires of its
+public URL and issuer outside development.
+*/}}
+{{- define "matura.requirePublicURL" -}}
+{{- $name := index . 0 -}}
+{{- $url := index . 1 -}}
+{{- $u := urlParse $url -}}
+{{- $host := regexReplaceAll ":[0-9]*$" (lower $u.host) "" | trimSuffix "." -}}
+{{- if or (ne $u.scheme "https") (not $host)
+      (regexMatch "^(localhost|.*[.]localhost|127([.][0-9]+){3}|0[.]0[.]0[.]0|\\[::1?\\]|\\[::ffff:127[.].*\\])$" $host) -}}
+{{- fail (printf "%s must be an https URL that people can reach (not localhost or a loopback address) outside env=development, got %q" $name $url) -}}
+{{- end -}}
+{{- end }}

@@ -770,7 +770,8 @@ admin API answers 401), and the realm attribute `allowedProtocolMapperTypesForCl
 `manage-realm`). The client's secret has no default: the realm import reads `${MATURA_KEYCLOAK_CLIENT_SECRET}`, and
 Matura's image refuses `--import-realm` when that is unset or shorter than 32 characters, and `start` (production)
 with the development secret of the Compose stack.
-The portal's redirect URIs are `${MATURA_PUBLIC_URL}/portal/*` and `…/invitations/accept`; the realm export carries no
+The chart refuses to render without `publicURL` and `keycloak.hostname`
+(https and not loopback outside development). The portal's redirect URIs are `${MATURA_PUBLIC_URL}/portal/*` and `…/invitations/accept`; the realm export carries no
 demo client and no social provider (the chart adds Google or GitHub when configured, Compose adds the demo client). The token is cached
 until 30 s before it expires and fetched again once on a 401. Every call has a timeout (10 s); errors are typed
 (`ErrNotFound`, `ErrConflict`, `ErrForbidden`, `ErrUnavailable`, `*Error` with status and Keycloak's message). The API

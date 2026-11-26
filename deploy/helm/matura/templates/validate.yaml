@@ -1,0 +1,20 @@
+{{- /* Settings that must be right before anything is installed. Renders nothing. */}}
+{{- if not (has .Values.env (list "development" "staging" "production")) }}
+{{- fail "env must be development, staging or production" }}
+{{- end }}
+{{- if not .Values.publicURL }}
+{{- fail "set publicURL, the https URL where people reach maturad (e.g. https://id.example.com)" }}
+{{- end }}
+{{- if and .Values.keycloak.enabled (not .Values.keycloak.hostname) }}
+{{- fail "set keycloak.hostname, the https URL where people reach Keycloak (e.g. https://login.example.com)" }}
+{{- end }}
+{{- if and (not .Values.keycloak.enabled) (not .Values.keycloak.issuer) }}
+{{- fail "keycloak.enabled=false needs your realm's address: set keycloak.issuer (https://<keycloak>/realms/<realm>)" }}
+{{- end }}
+{{- if ne .Values.env "development" }}
+{{- include "matura.requirePublicURL" (list "publicURL" .Values.publicURL) }}
+{{- if .Values.keycloak.enabled }}
+{{- include "matura.requirePublicURL" (list "keycloak.hostname" .Values.keycloak.hostname) }}
+{{- end }}
+{{- include "matura.requirePublicURL" (list "the issuer" (include "matura.issuer" .)) }}
+{{- end }}

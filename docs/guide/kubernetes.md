@@ -38,6 +38,10 @@ Keycloak with Matura's extension. PostgreSQL is not in the chart: use a managed 
 
 ## Install
 
+`publicURL` and `keycloak.hostname` (or, with your own Keycloak, `keycloak.issuer`) are required. Unless
+`env=development`, they must be https URLs that are not localhost or a loopback address: the chart refuses anything
+else, and so does maturad.
+
 ```sh
 helm install matura deploy/helm/matura \
   --set publicURL=https://id.example.com \

@@ -46,6 +46,22 @@ refuses "S12 a short internalToken is refused" "at least 32 characters" "${own[@
 has "S12 pods restart when the secrets change" 'checksum/secrets: [0-9a-f]{16}' "${own[@]}"
 check "S12 the checksum follows the secrets" bash -c "! diff <(helm template matura $chart ${base[*]} ${own[*]} | grep checksum/secrets) <(helm template matura $chart ${base[*]} ${own[*]} --set secrets.internalToken=${long}x | grep checksum/secrets)"
 
+# S14: outside development the public URL and the issuer are https and not this machine
+refuses "S14 publicURL is required" "set publicURL" --set publicURL=
+refuses "S14 keycloak.hostname is required" "set keycloak.hostname" --set keycloak.hostname=
+for url in http://id.example.com https://localhost https://localhost:6001 https://127.0.0.1 'https://[::1]:6001' \
+  https://app.localhost https://0.0.0.0 id.example.com; do
+  refuses "S14 publicURL $url is refused in production" "publicURL must be an https URL" --set-string "publicURL=$url"
+done
+refuses "S14 publicURL is checked in staging too" "publicURL must be an https URL" --set env=staging --set publicURL=http://x.test
+refuses "S14 a localhost Keycloak hostname is refused" "must be an https URL" --set keycloak.hostname=http://localhost:6002
+refuses "S14 a localhost issuer is refused" "issuer must be an https URL" --set keycloak.issuer=https://127.0.0.1/realms/matura
+refuses "S14 drop-in mode needs an issuer" "set keycloak.issuer" --set keycloak.enabled=false --set keycloak.hostname=
+has "S14 drop-in mode renders with an issuer" 'MATURA_ISSUER, value: "https://kc.example.com/realms/x"' \
+  --set keycloak.enabled=false --set keycloak.hostname= --set keycloak.issuer=https://kc.example.com/realms/x
+has "S14 development may use localhost" 'MATURA_PUBLIC_URL, value: "http://localhost:6001"' \
+  --set env=development --set publicURL=http://localhost:6001 --set keycloak.hostname=http://localhost:6002
+
 echo "# realm"
 realm=keycloak/realm/matura-realm.json
 check "S11 the realm holds no default secret" bash -c "! grep -E '\"secret\"[^,]*:[^\"]*\"[^\"]*:' $realm && ! grep -q development-secret $realm"
