@@ -28,12 +28,16 @@ var (
 // same request already completed, ErrIdempotencyInFlight when it is still running, ErrIdempotencyMismatch when the
 // key was used for something else, and (nil, nil) when the caller should run the request.
 func (s *Store) ClaimIdempotencyKey(ctx context.Context, principal uuid.UUID, key string, requestHash []byte) (*StoredResponse, error) {
+	// keys live 24 hours; expired ones are cleared here rather than by a separate job, in operator scope because
+	// row-level security keeps a caller to its own keys
+	if err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `DELETE FROM idempotency_key WHERE created_at < now() - interval '24 hours'`)
+		return err
+	}); err != nil {
+		return nil, err
+	}
 	var out *StoredResponse
 	err := s.tx(ctx, Scope{UserID: principal}, func(tx pgx.Tx) error {
-		// keys live 24 hours; expired ones are cleared here rather than by a separate job
-		if _, err := tx.Exec(ctx, `DELETE FROM idempotency_key WHERE created_at < now() - interval '24 hours'`); err != nil {
-			return err
-		}
 		tag, err := tx.Exec(ctx, `INSERT INTO idempotency_key (principal, key, request_hash) VALUES ($1, $2, $3)
 			ON CONFLICT DO NOTHING`, principal, key, requestHash)
 		if err != nil {

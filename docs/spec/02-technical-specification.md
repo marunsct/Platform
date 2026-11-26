@@ -101,6 +101,15 @@ set_config('matura.scope', $2, true)` first (safe behind PgBouncer transaction p
 tenant users and apps, `operator` only for operator tokens; a missing setting returns no rows. `app_user`, `app`,
 `app_role`, `plan` and `db_server` are installation-wide and guarded by the API layer (operator scope), not RLS.
 
+Two shared tables that belong to no tenant have forced RLS of their own (migration 0026): `idempotency_key` is
+limited to its caller (`principal = matura.user_id`) or operator scope, which clears expired keys, and
+`webhook_endpoint` to operator scope. Two have none, by design, because their readers are installation-scoped:
+
+- `outbox` is the change queue. Every tenant-scoped change inserts into it, and the sequencer, the change feed, the
+  webhook relay and the OpenFGA syncer read across tenants; apps are limited by the feed's own filter (§8).
+- `app_secret` is read to authenticate an app before any scope exists, by the hash of the presented secret. It holds
+  only hashes, and its management routes are operator-only.
+
 ## 4. Authentication of callers to `maturad`
 
 | Caller | Credential | Scope |
