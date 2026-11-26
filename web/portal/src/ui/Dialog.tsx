@@ -1,4 +1,4 @@
-import { useEffect, useRef, type FormEvent, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { Button } from "./Button";
 import { cx } from "./cx";
@@ -20,11 +20,15 @@ export interface DialogProps {
 /** A modal on the native <dialog> element: focus trap, Escape and the top layer come from the browser. */
 export function Dialog({ open, onClose, title, description, children, footer, onSubmit, backdropClose = true, className }: DialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
+  // The content is mounted only after showModal(): a browser ignores focus() on anything inside a closed <dialog>, so
+  // an autoFocus field mounted earlier would lose the focus to the Close button.
+  const [shown, setShown] = useState(false);
+  useLayoutEffect(() => {
     const d = ref.current;
     if (!d) return;
     if (open && !d.open) d.showModal();
     if (!open && d.open) d.close();
+    setShown(open);
   }, [open]);
 
   const body = (
@@ -55,7 +59,7 @@ export function Dialog({ open, onClose, title, description, children, footer, on
         className,
       )}
     >
-      {open ? (
+      {open && shown ? (
         onSubmit ? (
           <form
             onSubmit={(e: FormEvent) => {
@@ -101,7 +105,7 @@ export function ConfirmDialog({
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
-          <Button variant={danger ? "danger" : "primary"} onClick={onConfirm} loading={loading} autoFocus>
+          <Button variant={danger ? "danger" : "primary"} onClick={onConfirm} loading={loading} autoFocus={!danger}>
             {confirmLabel}
           </Button>
         </>
