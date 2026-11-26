@@ -223,6 +223,20 @@ func (s *Syncer) apply(ctx context.Context, c store.Change) error {
 		} else {
 			deletes = append(deletes, grantTuple(g, g.Role))
 		}
+	case c.Type == "matura.grant.updated": // the role was renamed
+		var g store.RenamedGrant
+		if err := json.Unmarshal(c.Payload, &g); err != nil {
+			return err
+		}
+		// The rename's own change (renameRole) knows only the current names, so after a second rename it no longer
+		// finds this grant: take the tuple under the name it had away here. A later revocation of the grant removes
+		// the tuple under the new name, which another grant may share, so a revoked grant deletes nothing else.
+		if g.PreviousRole != "" {
+			deletes = append(deletes, grantTuple(g.Grant, g.PreviousRole))
+		}
+		if g.Status == "active" {
+			writes = append(writes, grantTuple(g.Grant, g.Role))
+		}
 	case c.Type == "matura.scim_group.member_added" || c.Type == "matura.scim_group.member_removed":
 		var g store.SCIMGroupMember
 		if err := json.Unmarshal(c.Payload, &g); err != nil {

@@ -290,7 +290,7 @@ in `docs/contract/sql/README.md`.
 A role renamed in Matura (`matura.app.role.updated` with `previous_name`) also renames `matura_role_grant.role`, but
 only in grants whose `version` is lower than the change's: a rename that arrives late must not move the grants of a
 newer role that has taken the old name (`docs/contract/sql/README.md`). The rename also gives every grant of the role,
-revoked ones included, a new version and sends it as `matura.grant.updated`. So a grant event that predates the rename
+revoked ones included, a new version and sends it as `matura.grant.updated` (the grant, with `previous_role`). So a grant event that predates the rename
 and arrives after it loses to the newer version, two renames applied out of order end at the latest name, and a
 snapshot repairs a row that kept an old name. An app applies `matura.grant.updated` like any other grant change (the
 row's `status` says whether it is active); it is not a new grant.

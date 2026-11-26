@@ -327,7 +327,7 @@ func (s *Store) UpdateRole(ctx context.Context, sc Scope, appSlug, name string, 
 		if newName == cur.Name {
 			return nil
 		}
-		if err := versionRenamedGrants(ctx, tx, app.ID, newName); err != nil {
+		if err := versionRenamedGrants(ctx, tx, app.ID, cur.Name, newName); err != nil {
 			return err
 		}
 		if err := renameRoleInSCIMMappings(ctx, tx, app.ID, cur.Name, newName, v); err != nil {
@@ -338,10 +338,16 @@ func (s *Store) UpdateRole(ctx context.Context, sc Scope, appSlug, name string, 
 	return out, err
 }
 
+// RenamedGrant is the payload of grant.updated: the grant, and the name its role had until this rename.
+type RenamedGrant struct {
+	Grant
+	PreviousRole string `json:"previous_role"`
+}
+
 // versionRenamedGrants gives every grant of a renamed role, revoked ones included, a new version and an event
 // (contract §5): an app then ignores a grant event that predates the rename and arrives after it, and a snapshot
 // repairs rows that kept the old name. Grants of tenants being deleted are left alone.
-func versionRenamedGrants(ctx context.Context, tx pgx.Tx, appID uuid.UUID, role string) error {
+func versionRenamedGrants(ctx context.Context, tx pgx.Tx, appID uuid.UUID, previous, role string) error {
 	// The rename's ON UPDATE CASCADE has locked these rows, so no change of them can take a version after this one
 	// and commit before it.
 	v, err := nextVersion(ctx, tx)
@@ -362,7 +368,8 @@ func versionRenamedGrants(ctx context.Context, tx pgx.Tx, appID uuid.UUID, role 
 		return err
 	}
 	for _, g := range grants {
-		if err := emit(ctx, tx, v, g.TenantID, "grant.updated", grantSubject(g), g); err != nil {
+		if err := emit(ctx, tx, v, g.TenantID, "grant.updated", grantSubject(g),
+			RenamedGrant{Grant: g, PreviousRole: previous}); err != nil {
 			return err
 		}
 	}

@@ -1068,7 +1068,8 @@ sequence order from its own cursor (`fga_state.cursor`) and applies each change 
 | `workspace.*` | `workspace:T/W#tenant@tenant:T/T`; deleted with the workspace |
 | `grant.added/revoked` | `role:T/<app>/<role>[@W]#assignee@user:T/U` (or `group:T/G#member`) |
 | `scim_group.member_added/removed` | `group:T/G#member@user:T/U` (SCIM groups, §19) |
-| `app.role.updated` with `previous_name` | the role's grants move to the new name (the `grant.updated` events that follow write nothing) |
+| `app.role.updated` with `previous_name` | the role's grants move to the new name |
+| `grant.updated` (follows a rename) | the tuple under `previous_role` deleted, and the one under `role` written for an active grant; this removes names that a later rename had already replaced when the earlier one was read |
 | `app.manifest.updated` | the app's model is written if it changed |
 | `tenant.deleting` | every tuple of the tenant is deleted (one full read of the store) |
 

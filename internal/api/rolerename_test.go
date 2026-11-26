@@ -8,8 +8,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/marunsct/Platform/internal/fga"
+	"github.com/marunsct/Platform/internal/fga/fgatest"
 	"github.com/marunsct/Platform/internal/ids"
 	"github.com/marunsct/Platform/internal/store"
 )
@@ -312,4 +315,64 @@ func TestRoleRenameKeepsInvitedRoles(t *testing.T) {
 			t.Errorf("an invitation to the old name: %d %v", code, out)
 		}
 	})
+}
+
+// The permissions sync reads renames from the outbox, perhaps after later ones happened: after A to B to C only the
+// tuple under C may be left.
+func TestRoleRenamesLeaveNoTuplesBehind(t *testing.T) {
+	// syncAt says after which steps the syncer runs; it always runs at the end.
+	for name, syncAt := range map[string]map[string]bool{
+		"sync before the renames":    {"granted": true},
+		"nothing synced until later": {},
+		"sync between the renames":   {"granted": true, "first rename": true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := fgatest.New(t)
+			srv, _, syncer := setupAccess(t, fake.URL)
+			round := func(step string) {
+				if syncAt[step] || step == "end" {
+					if err := syncer.Round(context.Background()); err != nil {
+						t.Fatalf("sync after %s: %v", step, err)
+					}
+				}
+			}
+			op := client{t: t, srv: srv, user: ids.New(), op: true}
+			op.must(http.StatusOK, "PUT", "/admin/v1/apps/devflow", manifest)
+			owner := client{t: t, srv: srv, user: ids.New()}
+			tid := owner.must(http.StatusCreated, "POST", "/v1/tenants",
+				map[string]any{"slug": "acme", "name": "Acme"})["id"].(string)
+			owner.must(http.StatusOK, "PUT", "/v1/tenants/"+tid+"/apps/devflow", nil)
+			roles := "/admin/v1/apps/devflow/roles"
+			grants := "/v1/tenants/" + tid + "/grants"
+			for _, r := range []string{"alpha", "gone"} {
+				op.must(http.StatusCreated, "POST", roles, map[string]any{"name": r, "permissions": []string{"run.start"}})
+			}
+			if err := syncer.Round(context.Background()); err != nil { // the first run writes current facts
+				t.Fatal(err)
+			}
+			grant := func(role string) string {
+				return owner.must(http.StatusCreated, "POST", grants,
+					map[string]any{"app": "devflow", "user_id": owner.user, "role": role})["id"].(string)
+			}
+			grant("alpha")
+			revoked := grant("gone")
+			round("granted")
+			op.must(http.StatusOK, "PATCH", roles+"/alpha", map[string]any{"name": "beta"})
+			op.must(http.StatusOK, "PATCH", roles+"/gone", map[string]any{"name": "gone2"})
+			round("first rename")
+			owner.must(http.StatusNoContent, "DELETE", grants+"/"+revoked, nil)
+			op.must(http.StatusOK, "PATCH", roles+"/beta", map[string]any{"name": "gamma"})
+			op.must(http.StatusOK, "PATCH", roles+"/gone2", map[string]any{"name": "gone3"})
+			round("end")
+
+			tenant := uuid.MustParse(tid)
+			for role, want := range map[string]bool{"alpha": false, "beta": false, "gamma": true,
+				"gone": false, "gone2": false, "gone3": false} {
+				if got := fake.Has(fga.UserSubject(tenant, owner.user), "assignee",
+					fga.RoleObject(tenant, "devflow", role, nil)); got != want {
+					t.Errorf("tuple under %s: %v, want %v (%v)", role, got, want, fake.Tuples())
+				}
+			}
+		})
+	}
 }
