@@ -179,6 +179,13 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   policy call. The pool gets nine more connections unless the URL sets `pool_max_conns`.
 
 ### Added
+- Celery: `matura.celery` runs tasks per tenant on the app's binding; manifests accept `celery` services; Valkey users
+  may run `TIME`. Anyone holding the app secret or shared login can publish a task for any runnable tenant. Disabling
+  an app does not stop its tasks.
+- Compose `valkey` profile, a FastAPI and Celery sample, and Helm trust for a private certificate authority
+  (`trustedCA.existingSecret`).
+- `matura-conformance --valkey` checks cache keys and tasks.
+- Portal: bindings per app for tenant administrators; service instances and bindings for operators.
 - Applying a manifest (API, CLI, portal) creates and updates the app's Keycloak client (PKCE; optional
   `auth.web_origins`); hand-made clients are left alone.
 - Valkey and Redis 7+ services: an access-control user per app or per tenant, with suspension, rotation, drift repair
