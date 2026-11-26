@@ -248,7 +248,7 @@ func (s *Store) CreateRole(ctx context.Context, sc Scope, appSlug string, in New
 }
 
 type RolePatch struct {
-	Name        *string // rename; grants follow (ON UPDATE CASCADE)
+	Name        *string // rename; grants follow (ON UPDATE CASCADE) and get a new version and event
 	Description *string
 	Permissions *[]string
 	IsDefault   *bool // only true: makes this the role new members get
@@ -304,9 +304,46 @@ func (s *Store) UpdateRole(ctx context.Context, sc Scope, appSlug, name string, 
 		if newName != cur.Name {
 			payload["previous_name"] = cur.Name
 		}
-		return emit(ctx, tx, v, uuid.Nil, "app.role.updated", roleSubject(app.Slug, newName), payload)
+		if err := emit(ctx, tx, v, uuid.Nil, "app.role.updated", roleSubject(app.Slug, newName), payload); err != nil {
+			return err
+		}
+		if newName == cur.Name {
+			return nil
+		}
+		return versionRenamedGrants(ctx, tx, app.ID, newName)
 	})
 	return out, err
+}
+
+// versionRenamedGrants gives every grant of a renamed role, revoked ones included, a new version and an event
+// (contract §5): an app then ignores a grant event that predates the rename and arrives after it, and a snapshot
+// repairs rows that kept the old name. Grants of tenants being deleted are left alone.
+func versionRenamedGrants(ctx context.Context, tx pgx.Tx, appID uuid.UUID, role string) error {
+	// The rename's ON UPDATE CASCADE has locked these rows, so no change of them can take a version after this one
+	// and commit before it.
+	v, err := nextVersion(ctx, tx)
+	if err != nil {
+		return err
+	}
+	// in tenant order, the order their audit chains are then locked in
+	rows, err := tx.Query(ctx, `WITH up AS (
+			UPDATE role_grant g SET version = $3, updated_at = now() WHERE g.app_id = $1 AND g.role = $2
+				AND EXISTS (SELECT 1 FROM tenant t WHERE t.id = g.tenant_id AND t.status NOT IN ('deleting', 'deleted'))
+			RETURNING g.*)
+		SELECT `+grantCols+` FROM up g JOIN app a ON a.id = g.app_id ORDER BY g.tenant_id, g.id`, appID, role, v)
+	if err != nil {
+		return err
+	}
+	grants, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (Grant, error) { return scanGrant(r) })
+	if err != nil {
+		return err
+	}
+	for _, g := range grants {
+		if err := emit(ctx, tx, v, g.TenantID, "grant.updated", grantSubject(g), g); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // DeleteRole removes a role nobody holds and that is not the default (RL-11).

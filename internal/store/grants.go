@@ -161,7 +161,15 @@ func (s *Store) ListGrants(ctx context.Context, sc Scope, tenantID uuid.UUID, f 
 	return out, err
 }
 
+// revokeGrant ends g, unless it has ended since it was read.
 func revokeGrant(ctx context.Context, tx pgx.Tx, g Grant) error {
+	// Lock the row and read it again before taking a version: a change this waits for (a role rename) must end up
+	// with the older version, and the event must carry what that change left.
+	g, err := scanGrant(tx.QueryRow(ctx, `SELECT `+grantCols+` FROM role_grant g JOIN app a ON a.id = g.app_id
+		WHERE g.tenant_id = $1 AND g.id = $2 FOR UPDATE OF g`, g.TenantID, g.ID))
+	if err != nil || g.Status != "active" {
+		return err
+	}
 	v, err := nextVersion(ctx, tx)
 	if err != nil {
 		return err

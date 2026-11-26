@@ -289,10 +289,11 @@ in `docs/contract/sql/README.md`.
 
 A role renamed in Matura (`matura.app.role.updated` with `previous_name`) also renames `matura_role_grant.role`, but
 only in grants whose `version` is lower than the change's: a rename that arrives late must not move the grants of a
-newer role that has taken the old name (`docs/contract/sql/README.md`). Known limit: a rename does not give the
-grants a new version, so a grant that arrives after a rename it predates, or two renames of one role applied out of
-order, can leave the old name in `matura_role_grant` until that grant next changes; a snapshot does not overwrite it.
-Access is unaffected where the app checks `perms` from the token.
+newer role that has taken the old name (`docs/contract/sql/README.md`). The rename also gives every grant of the role,
+revoked ones included, a new version and sends it as `matura.grant.updated`. So a grant event that predates the rename
+and arrives after it loses to the newer version, two renames applied out of order end at the latest name, and a
+snapshot repairs a row that kept an old name. An app applies `matura.grant.updated` like any other grant change (the
+row's `status` says whether it is active); it is not a new grant.
 
 From the token, the SDK upserts the user, tenant and membership only when the token's `ver` is newer than what it has
 cached (an in-process cache keyed by user and tenant, so most requests do no database write). Token claims carry
@@ -309,7 +310,7 @@ Delivered as signed webhooks (TS7c) and, from M5, NATS subjects `matura.<tenant>
 | `matura.user.created`, `.updated`, `.deactivated`, `.deleted` | profile changes (sent to every app the user's tenants use) |
 | `matura.membership.added`, `.updated`, `.removed` | members |
 | `matura.tenant_app.enabled`, `.disabled` | the tenant turned this app on or off |
-| `matura.grant.added`, `.revoked` | app role grants (only this app's) |
+| `matura.grant.added`, `.revoked`, `.updated` | app role grants (only this app's); `.updated` follows a role rename (§5) |
 | `matura.placement.requested`, `.provisioned`, `.ready`, `.moving`, `.retiring`, `.deleted` | data placements (doc 02 §7) |
 | `matura.app.manifest.updated` | the app's manifest (permission catalogue, settings) changed |
 | `matura.app.role.created`, `.updated`, `.deleted` | a role was created or edited in Matura; the app updates `matura_app_role`, and new tokens carry the new `perms` |

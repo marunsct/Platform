@@ -926,6 +926,81 @@
             "previous_name": "viewer"
           }
         }
+      },
+      {
+        "specversion": "1.0",
+        "id": "evt_23",
+        "source": "matura://installation/main",
+        "type": "matura.grant.updated",
+        "time": "2026-10-17T09:00:00Z",
+        "subject": "test/23",
+        "sequence": "23",
+        "datacontenttype": "application/json",
+        "data": {
+          "object": "grant",
+          "version": 63,
+          "grant": {
+            "id": "0192b7a4-8000-7000-8000-0000000000b3",
+            "tenant_id": "0192b7a4-6000-7000-8000-000000000001",
+            "workspace_id": "0192b7a4-7000-7000-8000-0000000000a1",
+            "subject_type": "user",
+            "subject_id": "0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11",
+            "role": "reader",
+            "status": "active",
+            "updated_at": "2026-10-17T09:00:00Z"
+          }
+        },
+        "tenantid": "0192b7a4-6000-7000-8000-000000000001"
+      },
+      {
+        "specversion": "1.0",
+        "id": "evt_24",
+        "source": "matura://installation/main",
+        "type": "matura.grant.updated",
+        "time": "2026-10-17T09:00:00Z",
+        "subject": "test/24",
+        "sequence": "24",
+        "datacontenttype": "application/json",
+        "data": {
+          "object": "grant",
+          "version": 63,
+          "grant": {
+            "id": "0192b7a4-8000-7000-8000-0000000000b4",
+            "tenant_id": "0192b7a4-6000-7000-8000-000000000001",
+            "workspace_id": null,
+            "subject_type": "user",
+            "subject_id": "0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11",
+            "role": "reader",
+            "status": "revoked",
+            "updated_at": "2026-10-17T09:00:00Z"
+          }
+        },
+        "tenantid": "0192b7a4-6000-7000-8000-000000000001"
+      },
+      {
+        "specversion": "1.0",
+        "id": "evt_25",
+        "source": "matura://installation/main",
+        "type": "matura.grant.added",
+        "time": "2026-10-17T09:00:00Z",
+        "subject": "test/25",
+        "sequence": "25",
+        "datacontenttype": "application/json",
+        "data": {
+          "object": "grant",
+          "version": 55,
+          "grant": {
+            "id": "0192b7a4-8000-7000-8000-0000000000b4",
+            "tenant_id": "0192b7a4-6000-7000-8000-000000000001",
+            "workspace_id": null,
+            "subject_type": "user",
+            "subject_id": "0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11",
+            "role": "viewer",
+            "status": "active",
+            "updated_at": "2026-10-17T09:00:00Z"
+          }
+        },
+        "tenantid": "0192b7a4-6000-7000-8000-000000000001"
       }
     ],
     "applied": [
@@ -934,6 +1009,9 @@
       true,
       true,
       false,
+      true,
+      true,
+      true,
       true,
       true,
       true,
@@ -1049,7 +1127,16 @@
           "subject_id": "0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11",
           "role": "reader",
           "status": "active",
-          "version": 61
+          "version": 63
+        },
+        {
+          "id": "0192b7a4-8000-7000-8000-0000000000b4",
+          "tenant_id": "0192b7a4-6000-7000-8000-000000000001",
+          "workspace_id": null,
+          "subject_id": "0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11",
+          "role": "reader",
+          "status": "revoked",
+          "version": 63
         }
       ],
       "matura_app_role": [
