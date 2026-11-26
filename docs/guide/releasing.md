@@ -87,3 +87,8 @@ docker run --rm ghcr.io/<owner>/maturad:X.Y.Z version
 
 The portal's committed bundle (`internal/portal/dist`) must be the build of its source: after changing `web/portal`,
 run `make portal` with the Node release in `.node-version` and commit the result.
+
+Dependabot (`.github/dependabot.yml`) proposes updates of Go modules, npm and uv packages, Maven dependencies, base
+and Compose images, the chart's image tags and the actions. It does not see the tool versions written in
+`ci.yml`, the `Makefile` (govulncheck, actionlint), `.node-version` or the check images in `deploy/test.sh`: review
+those when you release.
