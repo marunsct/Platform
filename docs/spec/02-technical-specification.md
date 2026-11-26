@@ -548,6 +548,9 @@ placement in `provisioned`, `migrating` or `ready`:
    shared mode) and runs the app's Alembic upgrade on that connection (once per run for the shared database),
 3. calls `:ready` when the placement was not `ready` yet.
 
+The migrating session sets its own timeouts before the lock: no `statement_timeout` (or `--statement-timeout-ms`)
+and no idle-in-transaction timeout, whatever the plan gives the role (§7.7).
+
 A tenant that fails is reported and the others go on (exit status 1); tenants not provisioned yet, suspended or being
 deleted are skipped. App-managed storage is migrated only through the library, which is told where it is.
 `Migrator.handle_event` does the same for one tenant on `placement.provisioned`, outside the event's transaction; if
@@ -568,7 +571,8 @@ their own migration tool. Expand-and-contract migrations are required, since ten
 A missing value, or a negative number, means no limit, as does a timeout of 0; unknown keys are refused. A role is
 created with the limits, and a change of the plan, of the tenant's plan or of its overrides reaches existing roles
 within seconds. Timeouts apply to sessions that start afterwards. The same role migrates the tenant's storage, so a
-migration that may run longer sets `statement_timeout` for its own session. Shared mode's roles are common to every
+migrating session sets its own `statement_timeout` and `idle_in_transaction_session_timeout`; the Python migration
+helper does (§7.6). Shared mode's roles are common to every
 shared tenant of the app and get no limits. Neither limit divides a server's CPU, memory or disk between tenants.
 
 **Extensions.** `spec.tenancy.extensions` lists the Postgres extensions the app needs. Each must be on the operator's

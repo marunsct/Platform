@@ -4,6 +4,7 @@ PostgreSQL and reports them ready; a failing tenant does not stop the others."""
 
 import json
 import threading
+import time
 import uuid
 
 import httpx
@@ -156,6 +157,27 @@ def test_shared_tenants_are_one_run_and_share_its_failure(fake):
     assert {r.tenant: r.status for r in report.results} == {shared[0]: "failed", shared[1]: "failed",
                                                             other: "migrated"}
     assert not report.ok
+
+
+def test_the_migrating_session_is_not_under_the_plans_timeouts(fake):
+    """A plan's limits are defaults of the tenant's role, which also migrates (technical specification §7.7)."""
+    tid = fake.tenant("database")
+    role = fake.tenants[tid]["owner"]
+    fake._run(None, f"ALTER ROLE {role} SET statement_timeout = 200",
+              f"ALTER ROLE {role} SET idle_in_transaction_session_timeout = 200")
+    seen = []
+
+    def slow(connection, target):
+        connection.execute(text("SELECT pg_sleep(0.5)"))
+        time.sleep(0.5)  # idle in the transaction, as a data migration working in Python is
+        seen.append(connection.execute(text("SHOW statement_timeout")).scalar_one())
+
+    result = Migrator(api(fake), slow).migrate_tenant(tid)
+    assert result.status == "migrated" and seen == ["0"], result
+
+    # and an app that wants a limit of its own gets it
+    result = Migrator(api(fake), slow, statement_timeout_ms=100).migrate_tenant(tid)
+    assert result.status == "failed" and "statement timeout" in result.detail, result
 
 
 def test_env_py_that_ignores_the_connection_reports_nothing_ready(fake, tmp_path):

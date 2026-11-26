@@ -301,7 +301,8 @@ data.
 **What the operator can set.** A plan can require a mode; ask for a server of the tenant's own (`dedicated`, with
 database mode: the placement waits until the operator assigns the server); and limit a tenant's role
 (`limits.postgres`: connections, enforced by the server; statement and idle-in-transaction timeouts, which are
-defaults your sessions can change, so set `statement_timeout = 0` for long migrations). Limits do not apply to shared
+defaults your sessions can change: the Python migration helper does for its own, and another migration tool should
+set `statement_timeout = 0`). Limits do not apply to shared
 mode. To use Postgres extensions such as `pg_trgm` or `vector`, list them in `tenancy.extensions`; the operator must
 allow each, and they are created when a tenant's storage is, so list them before tenants enable the app (technical
 specification §7.7).

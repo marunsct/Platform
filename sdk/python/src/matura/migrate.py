@@ -122,6 +122,9 @@ class Migrator:
     """Migrates tenants' storage with ``upgrade`` (:func:`alembic_upgrade`, or your own ``(connection, target)``
     function), as the role that owns the tables.
 
+    That role may carry the timeouts of the tenant's plan, so the session sets its own: ``statement_timeout_ms``
+    (default 0, none), and no idle-in-transaction timeout.
+
     The contract tables are created or updated first (``contract_tables``), with row-level security in shared mode.
     There the owner is subject to your forced policies too: a migration that changes rows must set
     ``matura.tenant_id`` tenant by tenant, or it changes nothing.
@@ -131,13 +134,15 @@ class Migrator:
 
     def __init__(self, api: SyncMaturaAPI, upgrade: Upgrade, *, contract_tables: bool = True,
                  app_managed: Callable[[dict[str, Any]], URL | str | None] | None = None,
-                 driver: str = "postgresql+psycopg", engine_options: dict[str, Any] | None = None):
+                 driver: str = "postgresql+psycopg", engine_options: dict[str, Any] | None = None,
+                 statement_timeout_ms: int = 0):
         self.api = api
         self.upgrade = upgrade
         self.contract_tables = contract_tables
         self.app_managed = app_managed
         self.driver = driver
         self.engine_options = dict(engine_options or {})
+        self.statement_timeout_ms = statement_timeout_ms
 
     def migrate_all(self, tenants: Iterable[str] | None = None,
                     progress: Callable[[TenantResult], None] | None = None) -> MigrationReport:
@@ -217,6 +222,10 @@ class Migrator:
         engine = create_engine(url, poolclass=NullPool, **kwargs)
         try:
             with engine.connect() as connection:
+                # first, so that neither the wait for the lock nor the migration runs under the plan's limits
+                connection.execute(text("SELECT set_config('statement_timeout', :t, false), "
+                                        "set_config('idle_in_transaction_session_timeout', '0', false)"),
+                                   {"t": str(self.statement_timeout_ms)})
                 # one migrator at a time in this database or schema; the lock goes with the connection
                 connection.execute(text("SELECT pg_advisory_lock(hashtextextended(:k, 0))"),
                                    {"k": "matura.migrate:" + (target.schema or "")})
@@ -263,6 +272,8 @@ def main(argv: list[str] | None = None, *, api: SyncMaturaAPI | None = None) -> 
     which.add_argument("--tenant", action="append", help="a tenant id (may be repeated)")
     parser.add_argument("--alembic", default="alembic.ini", help="Alembic configuration (default alembic.ini)")
     parser.add_argument("--revision", default="head")
+    parser.add_argument("--statement-timeout-ms", type=int, default=0,
+                        help="statement_timeout of the migrating session (default 0, none)")
     parser.add_argument("--no-contract-tables", action="store_true",
                         help="your migrations create the matura_* tables themselves")
     parser.add_argument("--api", default=os.environ.get("MATURA_API"), help="maturad's URL (MATURA_API)")
@@ -278,7 +289,8 @@ def main(argv: list[str] | None = None, *, api: SyncMaturaAPI | None = None) -> 
     if not os.path.isfile(args.alembic):
         parser.error(f"no Alembic configuration at {args.alembic}")
     migrator = Migrator(api, alembic_upgrade(args.alembic, args.revision),
-                        contract_tables=not args.no_contract_tables)
+                        contract_tables=not args.no_contract_tables,
+                        statement_timeout_ms=args.statement_timeout_ms)
 
     def show(r: TenantResult) -> None:
         note = r.detail or ("reported ready" if r.reported_ready else "")

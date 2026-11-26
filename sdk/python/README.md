@@ -118,6 +118,8 @@ else:
 - Each tenant is migrated as the role that owns its tables, after the contract tables (with row-level security in
   shared mode). The shared database is migrated once per run. A failing tenant is reported and the others go on; exit
   status 1. Tenants not provisioned, suspended or being deleted are skipped.
+- A plan may give a tenant's role a `statement_timeout` and an idle-in-transaction timeout, and that role also
+  migrates. The migrating session sets its own: none, or `--statement-timeout-ms` / `statement_timeout_ms=`.
 - In shared mode the owner is subject to forced row-level security: a data migration sets `matura.tenant_id` tenant by
   tenant, or it changes nothing.
 - New tenants: `webhook_router(secret, contract, begin, after_commit=migrator.handle_event)`, with
