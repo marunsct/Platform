@@ -79,6 +79,10 @@ maturad:
 
 Keycloak fetches single sign-on metadata itself, so restrict its egress as well (technical specification §9.5).
 
+Apps that need Postgres extensions in the storage Matura creates for them (`spec.tenancy.extensions`) get only those
+named in `MATURA_POSTGRES_EXTENSIONS` (none by default), also set through `maturad.extraEnv`, for example
+`vector,pg_trgm`. The extension must be installed on the registered database server (technical specification §7.7).
+
 ## Install
 
 `publicURL` and `keycloak.hostname` (or, with your own Keycloak, `keycloak.issuer`) are required. Unless

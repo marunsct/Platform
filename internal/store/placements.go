@@ -4,6 +4,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -339,6 +340,9 @@ type PlacementJob struct {
 	// for Retire: what was created
 	RoleName      *string
 	OwnerRoleName *string
+	// for provisioning
+	Extensions []string        // the Postgres extensions the app's manifest lists
+	RoleLimits json.RawMessage // what the tenant's plan and overrides ask of its own role
 }
 
 // NextPlacementJob returns the next platform-managed placement due for provisioning or dropping, or ErrNotFound.
@@ -347,8 +351,12 @@ func (s *Store) NextPlacementJob(ctx context.Context) (PlacementJob, error) {
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
 		row := tx.QueryRow(ctx, `SELECT p.id, p.tenant_id, p.app_id, p.mode, p.manager, p.db_server_id,
 				p.database_name, p.schema_name, p.location_label, p.state, p.error, p.version,
-				a.slug, t.slug, p.attempts, p.state = 'retiring', p.role_name, p.owner_role_name, p.dedicated
+				a.slug, t.slug, p.attempts, p.state = 'retiring', p.role_name, p.owner_role_name, p.dedicated,
+				CASE WHEN jsonb_typeof(a.manifest->'tenancy'->'extensions') = 'array'
+					THEN ARRAY(SELECT jsonb_array_elements_text(a.manifest->'tenancy'->'extensions')) ELSE '{}' END,
+				`+roleLimits+`
 			FROM placement p JOIN app a ON a.id = p.app_id JOIN tenant t ON t.id = p.tenant_id
+				LEFT JOIN plan pl ON pl.id = t.plan
 			WHERE p.manager = 'platform' AND p.next_attempt_at <= now()
 			  AND (p.state IN ('requested', 'failed') OR (p.state = 'retiring' AND p.data_deleted_at IS NOT NULL))
 			  -- a dedicated placement without a server waits for an operator
@@ -356,7 +364,7 @@ func (s *Store) NextPlacementJob(ctx context.Context) (PlacementJob, error) {
 			ORDER BY p.next_attempt_at LIMIT 1`)
 		return mapErr(row.Scan(&j.ID, &j.TenantID, &j.AppID, &j.Mode, &j.Manager, &j.DBServerID, &j.DatabaseName,
 			&j.SchemaName, &j.LocationLabel, &j.State, &j.Error, &j.Version, &j.AppSlug, &j.TenantSlug, &j.Attempts,
-			&j.Retire, &j.RoleName, &j.OwnerRoleName, &j.Dedicated))
+			&j.Retire, &j.RoleName, &j.OwnerRoleName, &j.Dedicated, &j.Extensions, &j.RoleLimits))
 	})
 	return j, err
 }
@@ -463,6 +471,7 @@ type Provisioned struct {
 	Role, Owner             string
 	RolePassword            string
 	OwnerPassword           string
+	RoleLimits              json.RawMessage // applied to the tenant's own role; empty in shared mode
 }
 
 // PlacementProvisioned stores what was created (passwords sealed) and marks the placement provisioned.
@@ -479,6 +488,10 @@ func (s *Store) PlacementProvisioned(ctx context.Context, km secrets.KeyManager,
 		if ownerSealed, err = km.Seal([]byte(in.OwnerPassword), placementAAD(j.ID, "owner")); err != nil {
 			return err
 		}
+	}
+	limits := []byte(`{}`)
+	if len(in.RoleLimits) > 0 {
+		limits = in.RoleLimits
 	}
 	return s.tx(ctx, Scope{TenantID: j.TenantID, Operator: true}, func(tx pgx.Tx) error {
 		// the flag may have changed since the server was chosen; the lock holds it until this is recorded
@@ -497,10 +510,11 @@ func (s *Store) PlacementProvisioned(ctx context.Context, km secrets.KeyManager,
 		out, err := scanPlacement(tx.QueryRow(ctx, `UPDATE placement SET state = 'provisioned', error = NULL,
 				db_server_id = $2, database_name = $3, schema_name = $4, role_name = $5, role_secret = $6,
 				owner_role_name = $7, owner_role_secret = $8, location_label = $9, attempts = 0, version = $10,
-				updated_at = now()
+				role_limits = $11, updated_at = now()
 			WHERE id = $1 AND state IN ('requested', 'failed') AND (db_server_id IS NULL OR db_server_id = $2)
 			RETURNING `+placementCols,
-			j.ID, in.DBServerID, in.Database, nullable(in.Schema), in.Role, sealed, owner, ownerSealed, in.Label, v))
+			j.ID, in.DBServerID, in.Database, nullable(in.Schema), in.Role, sealed, owner, ownerSealed, in.Label, v,
+			limits))
 		if err != nil {
 			// ErrNotFound: the tenant started deleting meanwhile (the next round drops it), or another server was
 			// assigned (the next round uses it)

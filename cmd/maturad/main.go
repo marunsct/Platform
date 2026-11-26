@@ -165,7 +165,7 @@ func run(ctx context.Context, log *slog.Logger) error {
 	go checkStoredKeys(ctx, log, st, keys)
 	relay := &events.Relay{Store: st, Keys: keys, Log: log, Source: cfg.EventSource}
 	go relay.Run(ctx)
-	provisioner := &placement.Provisioner{Store: st, Keys: keys, Log: log}
+	provisioner := &placement.Provisioner{Store: st, Keys: keys, Log: log, Extensions: cfg.PostgresExtensions}
 	go provisioner.Run(ctx)
 	purger := &lifecycle.Purger{Store: st, Log: log}
 	go purger.Run(ctx)
@@ -207,6 +207,7 @@ func run(ctx context.Context, log *slog.Logger) error {
 	}
 	server.SetSource(cfg.EventSource)
 	server.SetOutbound(cfg.Outbound)
+	server.SetPostgresExtensions(cfg.PostgresExtensions)
 	server.SetTrustedProxies(cfg.TrustedProxies)
 	server.SetRateLimits(api.RateLimits(cfg.RateLimits))
 	server.EnableInternal(cfg.InternalToken)

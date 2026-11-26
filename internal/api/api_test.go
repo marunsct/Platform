@@ -95,7 +95,8 @@ func setupFull(t *testing.T) (*httptest.Server, *store.Store, secrets.KeyManager
 }
 
 // setupPool also returns the runtime role's pool, for tests that change rows directly (say, to expire them).
-func setupPool(t *testing.T) (*httptest.Server, *store.Store, secrets.KeyManager, *pgxpool.Pool) {
+func setupPool(t *testing.T, opts ...func(*api.Server)) (*httptest.Server, *store.Store, secrets.KeyManager,
+	*pgxpool.Pool) {
 	pool := testdb.New(t)
 	local, err := secrets.NewLocal(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)))
 	if err != nil {
@@ -112,6 +113,9 @@ func setupPool(t *testing.T) (*httptest.Server, *store.Store, secrets.KeyManager
 	server.EnableInternal(internalToken)
 	server.SetInvitations(api.Invitations{PublicURL: "http://matura.test", Issuer: "http://keycloak.test/realms/matura",
 		ClientID: "matura-console"})
+	for _, o := range opts {
+		o(server)
+	}
 	srv := httptest.NewServer(server.Handler())
 	t.Cleanup(srv.Close)
 	return srv, st, keys, pool

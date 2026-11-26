@@ -76,7 +76,7 @@ db_server(id, name UNIQUE, host, port, admin_user, admin_secret bytea (encrypted
           labels jsonb, status, version, …)
 placement(id, tenant_id, app_id, mode, manager, db_server_id NULL, database_name, schema_name, role_name,
           role_secret bytea (encrypted) NULL, location_label, state, error, dedicated bool, login_disabled bool,
-          version, …)                                                              UNIQUE(tenant_id, app_id)
+          role_limits jsonb, version, …)                                           UNIQUE(tenant_id, app_id)
 webhook_endpoint(id, app_id, url, secret (encrypted), events text[], status, failing_since, failed_at, failed_reason, …)
 outbox(id bigserial, version, tenant_id, type, subject, payload jsonb, created_at)
 webhook_delivery(endpoint_id, outbox_id, attempts, next_attempt_at, last_status, delivered_at)
@@ -313,8 +313,8 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   `support-access-read-only` for anything but GET). An operator who is a member of the tenant acts as that member.
 - **Entitlements.** `plan.limits` and `tenant.entitlement_overrides` share one shape: `max_members`,
   `max_workspaces` (integers; missing or negative: no limit), `apps` (slugs; missing or containing `"*"`: every
-  app), `features` (`{name: bool}`); other keys are kept for apps. Overrides replace the plan's values key by key,
-  features flag by flag; `PUT /admin/v1/tenants/{tid}/plan {plan, overrides}` sets both (overrides left out: kept;
+  app), `features` (`{name: bool}`), `meters` (§22) and `postgres` (§7.7); other keys are kept for apps. Overrides
+  replace the plan's values key by key, features flag by flag; `PUT /admin/v1/tenants/{tid}/plan {plan, overrides}` sets both (overrides left out: kept;
   null: cleared). Checks run in the writing transaction after `SELECT … FOR UPDATE` on the tenant row, so racing
   requests are counted one after another: adding a member and accepting an invitation (members not `removed`, so
   deactivated ones hold a seat), creating a workspace (workspaces not `deleted`), enabling an app. Over the limit:
@@ -490,6 +490,36 @@ Placement lookups are cached (placement id, mode, server, version) and refreshed
 The app owns its migrations in every mode. The SDK provides `matura migrate --all-tenants` which walks every
 `ready` and `provisioned` placement of the app, runs the app's Alembic upgrade against it (contract tables first),
 and reports `ready`. Expand-and-contract migrations are required, since tenants upgrade one after another.
+
+### 7.7 Role limits and extensions
+
+**Limits.** `limits.postgres` of a plan, replaced key by key by the tenant's overrides, bounds a tenant's own role
+(platform-managed `schema` and `database` mode):
+
+| Key | Becomes | Enforced |
+|---|---|---|
+| `connection_limit` (at least 1) | `ALTER ROLE … CONNECTION LIMIT` | by the server (approximately, as Postgres documents) |
+| `statement_timeout_ms` | `ALTER ROLE … SET statement_timeout` | a default: the role's own sessions can change it |
+| `idle_in_transaction_session_timeout_ms` | `ALTER ROLE … SET idle_in_transaction_session_timeout` | a default, likewise |
+
+A missing value, or a negative number, means no limit, as does a timeout of 0; unknown keys are refused. A role is
+created with the limits, and a change of the plan, of the tenant's plan or of its overrides reaches existing roles
+within seconds. Timeouts apply to sessions that start afterwards. The same role migrates the tenant's storage, so a
+migration that may run longer sets `statement_timeout` for its own session. Shared mode's roles are common to every
+shared tenant of the app and get no limits. Neither limit divides a server's CPU, memory or disk between tenants.
+
+**Extensions.** `spec.tenancy.extensions` lists the Postgres extensions the app needs. Each must be on the operator's
+allow-list, `MATURA_POSTGRES_EXTENSIONS` (empty by default): applying a manifest that lists another answers 422, and
+one that is no longer allowed makes provisioning fail before anything is created. The provisioner creates them (with
+`CREATE EXTENSION IF NOT EXISTS`, in the listed order, without `CASCADE`) in the shared database, in the `schema`
+mode database or in the tenant's database, in schema `public` unless the extension names its own. In `schema` mode the
+tenant's role is also given `USAGE` (not `CREATE`) on `public` and the `search_path` `t_<tenant>, public`; the
+credentials call still names the tenant's schema only, so code that sets `search_path` itself keeps `public` in it.
+The extension must be installed on the server, and an admin that is not a superuser can create only the extensions
+Postgres marks trusted, or those the managed service lets it. Extensions are created when storage is provisioned: one
+added to a manifest later is not created for existing `schema` and `database` placements (in `shared` mode, the next
+shared tenant's provisioning creates it). Nothing is dropped when one leaves the list. The list governs what Matura
+creates; it does not stop a database's owner from creating trusted extensions itself.
 
 ## 8. Outbox, webhooks and change feed
 
@@ -754,6 +784,7 @@ URLs operators supply, app webhook endpoints (`/admin/v1/apps/{app}/webhooks`) a
 | `MATURA_KEYCLOAK_CLIENT_SECRET` | secret of the realm's `matura-admin` client; unset: the session, MFA and SSO endpoints answer 503 and erasure does not delete Keycloak accounts |
 | `MATURA_KEYCLOAK_CLIENT_ID` | default `matura-admin` |
 | `MATURA_KEYCLOAK_URL` | Keycloak base URL maturad calls (default: from `MATURA_ISSUER`; the realm is always the issuer's) |
+| `MATURA_POSTGRES_EXTENSIONS` | comma-separated Postgres extensions apps may have created in the storage Matura provisions (§7.7); unset: none |
 | `MATURA_TENANT_DELETE_GRACE` | how long a deleted tenant can be restored before it is purged (Go duration, default `720h`) |
 | `MATURA_RATE_LIMIT_PUBLIC`, `_AUTH_FAILURES`, `_APP`, `_SCIM`, `_USER` | rate limits, `<per second>:<burst>` or `off` (§9.4) |
 | `MATURA_TRUSTED_PROXIES` | comma-separated addresses or CIDR ranges of reverse proxies whose `X-Forwarded-For` is believed; unset: the connection's address is the client's |

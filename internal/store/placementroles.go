@@ -4,6 +4,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -32,6 +33,8 @@ type RoleJob struct {
 	Role        string
 	Disabled    bool // whether the role's login should be disabled
 	WasDisabled bool
+	Limits      json.RawMessage // what the tenant's plan and overrides ask of the role
+	SetLimits   bool            // whether they differ from what was applied
 	Attempts    int
 }
 
@@ -40,13 +43,15 @@ func (s *Store) NextRoleJob(ctx context.Context) (RoleJob, error) {
 	var j RoleJob
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
 		return mapErr(tx.QueryRow(ctx, `SELECT p.id, p.tenant_id, a.slug, p.db_server_id, p.role_name, `+loginDisabled+`,
-				p.login_disabled, p.attempts
+				p.login_disabled, `+roleLimits+`, p.access_pending OR p.role_limits <> `+roleLimits+`, p.attempts
 			FROM placement p JOIN app a ON a.id = p.app_id JOIN tenant t ON t.id = p.tenant_id
+				LEFT JOIN plan pl ON pl.id = t.plan
 			WHERE p.manager = 'platform' AND p.mode IN ('schema', 'database') AND p.state <> 'deleted'
 			  AND p.role_name IS NOT NULL AND p.db_server_id IS NOT NULL AND p.next_attempt_at <= now()
-			  AND (p.access_pending OR p.login_disabled <> `+loginDisabled+`)
+			  AND (p.access_pending OR p.login_disabled <> `+loginDisabled+` OR p.role_limits <> `+roleLimits+`)
 			ORDER BY p.next_attempt_at, p.id LIMIT 1`).
-			Scan(&j.PlacementID, &j.TenantID, &j.AppSlug, &j.DBServerID, &j.Role, &j.Disabled, &j.WasDisabled, &j.Attempts))
+			Scan(&j.PlacementID, &j.TenantID, &j.AppSlug, &j.DBServerID, &j.Role, &j.Disabled, &j.WasDisabled, &j.Limits,
+				&j.SetLimits, &j.Attempts))
 	})
 	return j, err
 }
@@ -63,7 +68,7 @@ func (s *Store) RoleChanging(ctx context.Context, j RoleJob) error {
 func (s *Store) RoleApplied(ctx context.Context, j RoleJob) error {
 	return s.tx(ctx, Scope{TenantID: j.TenantID, Operator: true}, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `UPDATE placement SET login_disabled = $2, access_pending = false, error = NULL,
-			attempts = 0 WHERE id = $1`, j.PlacementID, j.Disabled)
+			role_limits = $3, attempts = 0 WHERE id = $1`, j.PlacementID, j.Disabled, []byte(j.Limits))
 		if err != nil || tag.RowsAffected() == 0 || j.Disabled == j.WasDisabled {
 			return err
 		}

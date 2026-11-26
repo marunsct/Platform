@@ -9,8 +9,8 @@
 //	          search_path is that schema; the role can connect to the bridge database and use nothing else
 //	database: database <app>_t_<tenant> (see databaseName) owned by role <app>_t_<id>; CONNECT revoked from PUBLIC
 //
-// A schema or database tenant's role cannot log in while the tenant is suspended or waiting for deletion; shared
-// mode's roles, common to the app's shared tenants, are left alone.
+// A schema or database tenant's role carries the Postgres limits of the tenant's plan, and cannot log in while the
+// tenant is suspended or waiting for deletion; shared mode's roles, common to the app's shared tenants, are left alone.
 //
 // Every step checks before it creates, so a step that failed halfway is safe to run again.
 package placement
@@ -19,12 +19,14 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -44,6 +46,9 @@ type Provisioner struct {
 	Keys     secrets.KeyManager
 	Log      *slog.Logger
 	Interval time.Duration // between rounds; default 2 s
+	// Extensions is the operator's allow-list of Postgres extensions (MATURA_POSTGRES_EXTENSIONS); an app's others
+	// are refused.
+	Extensions []string
 }
 
 func (p *Provisioner) defaults() {
@@ -238,8 +243,63 @@ func (p *Provisioner) changeRole(ctx context.Context, j store.RoleJob) error {
 				return err
 			}
 		}
+		if j.SetLimits { // after the login: a limit that cannot be set must not hold up a suspension
+			if err := setLimits(ctx, c, j.Role, j.Limits); err != nil {
+				return err
+			}
+		}
 	}
 	return p.Store.RoleApplied(ctx, j)
+}
+
+// setLimits puts a plan's limits on a tenant's role and takes off those it no longer has. The connection limit is
+// enforced by the server; the timeouts are the role's defaults, which its own sessions can change.
+func setLimits(ctx context.Context, c *pgx.Conn, role string, raw json.RawMessage) error {
+	var l store.PostgresLimits
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &l); err != nil {
+			return fmt.Errorf("the plan's postgres limits: %w", err)
+		}
+	}
+	connections := -1
+	if n := l.ConnectionLimit; n != nil && *n > 0 {
+		connections = *n
+	}
+	stmts := []string{fmt.Sprintf("ALTER ROLE %s CONNECTION LIMIT %d", q(role), connections)}
+	for _, t := range []struct {
+		name string
+		ms   *int
+	}{{"statement_timeout", l.StatementTimeoutMS},
+		{"idle_in_transaction_session_timeout", l.IdleInTransactionSessionTimeout}} {
+		if t.ms != nil && *t.ms > 0 {
+			stmts = append(stmts, fmt.Sprintf("ALTER ROLE %s SET %s = %d", q(role), t.name, *t.ms))
+		} else {
+			stmts = append(stmts, fmt.Sprintf("ALTER ROLE %s RESET %s", q(role), t.name))
+		}
+	}
+	for _, stmt := range stmts {
+		if _, err := c.Exec(ctx, stmt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// createExtensions creates the app's extensions in a database, in its public schema unless the extension names its
+// own. What an extension depends on must be listed too, before it.
+func createExtensions(ctx context.Context, db *pgx.Conn, names []string) error {
+	if len(names) == 0 {
+		return nil
+	}
+	if _, err := db.Exec(ctx, "SET search_path = public"); err != nil {
+		return err
+	}
+	for _, name := range names {
+		if _, err := db.Exec(ctx, "CREATE EXTENSION IF NOT EXISTS "+q(name)); err != nil {
+			return fmt.Errorf("create extension %q: %w", name, err)
+		}
+	}
+	return nil
 }
 
 // actAs gives the admin a role's privileges, which creating the role does not (Postgres 16).
@@ -306,6 +366,11 @@ func ensureDatabase(ctx context.Context, c *pgx.Conn, db, owner string) error {
 }
 
 func (p *Provisioner) provision(ctx context.Context, j store.PlacementJob) error {
+	for _, name := range j.Extensions { // before anything is created
+		if !slices.Contains(p.Extensions, name) {
+			return fmt.Errorf("extension %q is not on the operator's allow-list (MATURA_POSTGRES_EXTENSIONS)", name)
+		}
+	}
 	server, err := p.Store.PlacementServer(ctx, j)
 	if err != nil {
 		return err
@@ -341,11 +406,17 @@ func (p *Provisioner) provision(ctx context.Context, j store.PlacementJob) error
 		if _, err := c.Exec(ctx, "GRANT CONNECT ON DATABASE "+q(out.Database)+" TO "+q(out.Role)); err != nil {
 			return err
 		}
+		if err := actAs(ctx, c, out.Owner); err != nil {
+			return err
+		}
 		db, err := p.connect(ctx, server, out.Database)
 		if err != nil {
 			return err
 		}
 		defer db.Close(context.WithoutCancel(ctx))
+		if err := createExtensions(ctx, db, j.Extensions); err != nil {
+			return err
+		}
 		// the runtime role reads and writes what the owner creates, never owns or alters it
 		for _, stmt := range []string{
 			"GRANT USAGE ON SCHEMA public TO " + q(out.Role),
@@ -378,11 +449,20 @@ func (p *Provisioner) provision(ctx context.Context, j store.PlacementJob) error
 			return err
 		}
 		defer db.Close(context.WithoutCancel(ctx))
-		for _, stmt := range []string{
+		path := q(out.Schema)
+		stmts := []string{
 			"REVOKE ALL ON SCHEMA public FROM PUBLIC",
 			"CREATE SCHEMA IF NOT EXISTS " + q(out.Schema) + " AUTHORIZATION " + q(out.Role),
-			"ALTER ROLE " + q(out.Role) + " IN DATABASE " + q(out.Database) + " SET search_path = " + q(out.Schema),
-		} {
+		}
+		if len(j.Extensions) > 0 { // extensions live in public: the tenant's role may use it, not create in it
+			if err := createExtensions(ctx, db, j.Extensions); err != nil {
+				return err
+			}
+			stmts = append(stmts, "GRANT USAGE ON SCHEMA public TO "+q(out.Role))
+			path += ", public"
+		}
+		stmts = append(stmts, "ALTER ROLE "+q(out.Role)+" IN DATABASE "+q(out.Database)+" SET search_path = "+path)
+		for _, stmt := range stmts {
 			if _, err := db.Exec(ctx, stmt); err != nil {
 				return err
 			}
@@ -395,8 +475,27 @@ func (p *Provisioner) provision(ctx context.Context, j store.PlacementJob) error
 		if err := ensureDatabase(ctx, c, out.Database, out.Role); err != nil {
 			return err
 		}
+		if len(j.Extensions) > 0 {
+			if err := actAs(ctx, c, out.Role); err != nil { // the database is closed to all but its owner
+				return err
+			}
+			db, err := p.connect(ctx, server, out.Database)
+			if err != nil {
+				return err
+			}
+			defer db.Close(context.WithoutCancel(ctx))
+			if err := createExtensions(ctx, db, j.Extensions); err != nil {
+				return err
+			}
+		}
 	default:
 		return fmt.Errorf("unknown placement mode %q", j.Mode)
+	}
+	if j.Mode != "shared" { // shared mode's roles belong to every tenant that shares them
+		if err := setLimits(ctx, c, out.Role, j.RoleLimits); err != nil {
+			return err
+		}
+		out.RoleLimits = j.RoleLimits
 	}
 	out.Label = out.Database
 	if out.Schema != "" {

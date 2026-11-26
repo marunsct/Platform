@@ -9,12 +9,15 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/marunsct/Platform/internal/outbound"
 	"github.com/marunsct/Platform/internal/ratelimit"
 )
+
+var extensionNameRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,62}$`)
 
 type Config struct {
 	Env                string // development, staging, production
@@ -55,6 +58,9 @@ type Config struct {
 	// Outbound says what URLs tenants supply may reach: public addresses, MATURA_OUTBOUND_ALLOW and, in
 	// development, loopback and private addresses.
 	Outbound outbound.Policy
+	// PostgresExtensions are the extensions apps may have created in the databases Matura provisions
+	// (MATURA_POSTGRES_EXTENSIONS); none by default.
+	PostgresExtensions []string
 }
 
 // RateLimits are each replica's request limits (technical specification §9.4); a zero Limit is off.
@@ -165,6 +171,15 @@ func FromEnv() (Config, error) {
 			p = netip.PrefixFrom(a, a.BitLen())
 		}
 		c.TrustedProxies = append(c.TrustedProxies, p.Masked())
+	}
+	for _, name := range strings.Split(os.Getenv("MATURA_POSTGRES_EXTENSIONS"), ",") {
+		if name = strings.TrimSpace(name); name == "" {
+			continue
+		}
+		if !extensionNameRE.MatchString(name) {
+			return c, fmt.Errorf("MATURA_POSTGRES_EXTENSIONS: %q is not a Postgres extension name", name)
+		}
+		c.PostgresExtensions = append(c.PostgresExtensions, name)
 	}
 	allow := []string{os.Getenv("MATURA_OUTBOUND_ALLOW")}
 	if c.Env == "development" {

@@ -16,7 +16,8 @@ import (
 
 // Entitlements (doc 10 §1, TS18): a plan's limits, overridden per tenant by operators. Limits are JSON:
 //
-//	{"max_members": 10, "max_workspaces": 3, "max_agents": 5, "apps": ["devflow"], "features": {"sso": true}}
+//	{"max_members": 10, "max_workspaces": 3, "max_agents": 5, "apps": ["devflow"], "features": {"sso": true},
+//	 "postgres": {"connection_limit": 20, "statement_timeout_ms": 30000}}
 //
 // A missing limit, or a negative number, means no limit; a missing apps list allows every app ("*" in it does too).
 // Other keys are kept for apps and later meters. Overrides have the same shape and replace the plan's value key by
@@ -29,6 +30,7 @@ type Limits struct {
 	Apps          *[]string             `json:"apps,omitempty"`
 	Features      map[string]bool       `json:"features,omitempty"`
 	Meters        map[string]MeterLimit `json:"meters,omitempty"` // <app>.<meter> → limit per period (§22)
+	Postgres      *PostgresLimits       `json:"postgres,omitempty"`
 }
 
 // ParseLimits checks the keys Matura enforces; it is used for plans and overrides.
@@ -43,9 +45,13 @@ func ParseLimits(raw json.RawMessage) (Limits, error) {
 			return l, invalid("limits must be a JSON object")
 		}
 		return l, invalid("limits: max_members, max_workspaces and max_agents are whole numbers, apps a list of app slugs, " +
-			"features an object of true or false, meters an object of {limit, period, hard}")
+			"features an object of true or false, meters an object of {limit, period, hard}, postgres an object of " +
+			"connection_limit, statement_timeout_ms and idle_in_transaction_session_timeout_ms")
 	}
 	if err := validMeters(l.Meters); err != nil {
+		return l, err
+	}
+	if err := l.Postgres.validate(); err != nil {
 		return l, err
 	}
 	return l, nil
@@ -66,6 +72,7 @@ func (l Limits) merge(o Limits) Limits {
 	if o.Apps != nil {
 		out.Apps = o.Apps
 	}
+	out.Postgres = l.Postgres.merge(o.Postgres)
 	if len(l.Meters)+len(o.Meters) > 0 {
 		out.Meters = map[string]MeterLimit{}
 		for k, v := range l.Meters {

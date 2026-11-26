@@ -7369,6 +7369,21 @@ components:
           description: '`<app slug>.<meter>` → limit per period (§22). A missing or negative `limit` is unlimited.'
           additionalProperties:
             $ref: '#/components/schemas/MeterLimit'
+        postgres:
+          type: object
+          additionalProperties: false
+          description: |
+            Limits on a tenant's own database role (platform-managed schema and database mode; shared mode's roles are
+            not changed). The connection limit is enforced by the server; the timeouts are the role's defaults, which
+            its own sessions can change. A missing value, or a negative number, means no limit, as does a timeout of 0.
+          properties:
+            connection_limit:
+              type: integer
+              description: At least 1.
+            statement_timeout_ms:
+              type: integer
+            idle_in_transaction_session_timeout_ms:
+              type: integer
     MeterLimit:
       type: object
       properties:
@@ -7644,6 +7659,13 @@ components:
                 manager:
                   type: string
                   enum: [app, platform]
+            extensions:
+              type: array
+              description: |
+                Postgres extensions Matura creates in the storage it provisions for the app. Each must be on the
+                operator's allow-list (`MATURA_POSTGRES_EXTENSIONS`), or applying the manifest answers 422.
+              items:
+                type: string
         authorization:
           type: object
           description: |

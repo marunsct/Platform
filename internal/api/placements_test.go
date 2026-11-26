@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/marunsct/Platform/internal/api"
 	"github.com/marunsct/Platform/internal/ids"
 	"github.com/marunsct/Platform/internal/lifecycle"
 	"github.com/marunsct/Platform/internal/placement"
@@ -305,6 +306,28 @@ func TestDedicatedPlacementOverTheAPI(t *testing.T) {
 	list := alice.must(http.StatusOK, "GET", "/v1/tenants/"+tid+"/placements", nil)["items"].([]any)
 	if list[0].(map[string]any)["db_server_id"] != own {
 		t.Fatalf("placements: %v", list)
+	}
+}
+
+// TestManifestExtensionsNeedTheAllowList: an app may list only the extensions the operator allows.
+func TestManifestExtensionsNeedTheAllowList(t *testing.T) {
+	srv := setup(t) // allows none
+	op := client{t: t, srv: srv, user: ids.New(), op: true}
+	m := map[string]any{"slug": "vectors", "name": "Vectors",
+		"auth":  map[string]any{"redirect_uris": []string{"http://localhost:9000/cb"}, "public_client": true},
+		"roles": []map[string]any{{"name": "user", "permissions": []string{"thing.read"}}}, "default_role": "user",
+		"tenancy": map[string]any{"modes": []string{"database"}, "managers": []string{"platform"},
+			"extensions": []string{"vector"}}}
+	p := op.must(http.StatusUnprocessableEntity, "PUT", "/admin/v1/apps/vectors", m)
+	if !strings.Contains(fmt.Sprint(p["detail"]), "MATURA_POSTGRES_EXTENSIONS") {
+		t.Fatalf("problem: %v", p)
+	}
+	allowing, _, _, _ := setupPool(t, func(s *api.Server) { s.SetPostgresExtensions([]string{"vector"}) })
+	op.srv = allowing
+	got := op.must(http.StatusOK, "PUT", "/admin/v1/apps/vectors", m)
+	if tenancy := got["app"].(map[string]any)["manifest"].(map[string]any)["tenancy"]; !strings.Contains(
+		fmt.Sprint(tenancy), "vector") {
+		t.Fatalf("manifest: %v", tenancy)
 	}
 }
 
