@@ -62,6 +62,11 @@ MATURA_URL="$MATURA" MATURA_TOKEN="$OPERATOR_TOKEN" matura check
 Then sign in to the portal, have an app request a token, and send a test event to each webhook endpoint
 (`POST /admin/v1/apps/{app}/webhooks/{id}/test`). Watch the [alerts](alerts.md).
 
+Upgrade maturad before a Keycloak extension that is newer than it, never the other way round: maturad refuses fields
+it does not know, so a newer extension gets no tokens from an older maturad (from the release that added `acr_level`
+to `token-context`: until every maturad pod runs it, new Keycloak pods are refused). An older extension works with a
+newer maturad.
+
 ## From a pre-1.0 build to 1.0
 
 This upgrade needs a short outage. Do **not** do it as a rolling upgrade: secrets that 1.0 writes cannot be opened by a
