@@ -334,6 +334,22 @@ specification §7.7).
    with `{"purpose": "migrate"}`); the runtime role sees and writes one tenant's rows per transaction.
 3. Read the change feed at start-up and every hour from the stored cursor. If the cursor is too old (`410`), take a
    snapshot.
+   **In `schema` or `database` mode** the contract tables are in each tenant's storage. Use `TenantSync` instead of
+   steps 2 and 3 on one database: it writes every change to its tenant's storage, copies new and moved storage, and
+   catches up a tenant whose storage was unavailable without holding up the others (technical specification §7.8).
+
+   ```python
+   sync = TenantSync(MaturaAPI(...), contract)                      # matura.tenantsync; one per process
+   app.include_router(tenant_webhook_router(WEBHOOK_SECRET, sync))  # POST /matura/events
+   report = await sync.catch_up()                                   # at start-up and at least hourly
+   for tenant in report.retiring:                                   # delete its data, then placement_deleted
+       ...
+   ```
+
+   Its webhook receiver acknowledges an event even when a tenant's storage cannot be written, so the periodic
+   `catch_up` is not optional. Log or alert on `report.failed`. In Go it is `matura.TenantSync` with
+   `NewTenantWebhookHandler`; in TypeScript `new TenantSync({..., Client: pg.Client})` with
+   `webhookHandler({secret, tenants})`.
 4. React to events that matter to your logic:
 
 | Event | Typical reaction |

@@ -133,7 +133,8 @@ class FakeMatura:
     def placement(self, tid: str) -> dict[str, Any]:
         t = self.tenants[tid]
         return {"id": str(uuid.uuid5(uuid.NAMESPACE_URL, tid)), "tenant_id": tid, "mode": t["mode"],
-                "manager": t["manager"], "state": t["state"], "version": 1}
+                "manager": t["manager"], "state": t["state"], "version": 1, "db_server_id": "server-1",
+                "database_name": t["database"], "schema_name": t.get("schema")}
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         if self.down:

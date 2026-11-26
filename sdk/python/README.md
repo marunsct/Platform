@@ -131,6 +131,32 @@ else:
 - With `after_commit` taken, give a tenant router the events too:
   `after_commit=lambda e: (tenants.handle_event(e), migrator.handle_event(e))`.
 
+## Contract tables in every tenant's storage
+
+`Sync` and `webhook_router` write one database. With tenants in `schema` or `database` mode the `matura_*` tables are in
+each tenant's storage; `matura.tenantsync.TenantSync` keeps them all (technical specification §7.8; the `postgres`
+extra):
+
+```python
+from matura.fastapi import tenant_webhook_router
+from matura.tenantsync import TenantSync
+
+sync = TenantSync(MaturaAPI(MATURA_URL, "agentcanvas", CLIENT_ID, CLIENT_SECRET), contract,
+                  on_event=tenants.handle_event)                  # one per process
+app.include_router(tenant_webhook_router(WEBHOOK_SECRET, sync))
+report = await sync.catch_up()                                    # at start-up and at least hourly
+```
+
+- It writes as the owner of each storage, after the migration created the tables. Hooks on `contract` run once in each
+  storage an event is written to.
+- Each storage keeps its own place in the feed: one that is unreachable, suspended, not migrated or whose hook fails is
+  in `report.waiting` or `report.failed`, holds nobody back, and gets the same changes later. New and moved storage
+  gets a full copy.
+- The webhook receiver answers 204 although a storage could not be written: **run `catch_up` periodically**, or that
+  event is lost.
+- `report.retiring` lists tenants being deleted: delete their data and call `placement_deleted`.
+- App-managed storage: `TenantSync(..., app_managed=lambda placement: url)` with an async driver's URL.
+
 Tests: `matura.testing.FakeIssuer` mints tokens for any tenant, roles and permissions; pass `issuer.jwks` to
 `Verifier(..., jwks=...)`.
 

@@ -613,6 +613,69 @@ added to a manifest later is not created for existing `schema` and `database` pl
 shared tenant's provisioning creates it). Nothing is dropped when one leaves the list. The list governs what Matura
 creates; it does not stop a database's owner from creating trusted extensions itself.
 
+### 7.8 Contract tables in every storage
+
+In `schema` and `database` mode the contract tables are in each tenant's storage (contract §3). The Python
+`matura.tenantsync.TenantSync`, Go `matura.TenantSync` and TypeScript `TenantSync` take the app's one feed and its
+webhooks to all of them. An app whose tenants are all in `shared` mode can keep using `Sync`; one that has any other
+mode uses `TenantSync` for every mode, on a shared database that `Sync` never wrote other tenants' rows into.
+
+**Where a change goes.** The destinations are the storages of the tenants that enabled the app, found from each
+tenant's placement: all shared tenants of one database are one storage, every schema or database tenant has its own.
+They are written as the owner (`{"purpose": "migrate"}`; app-managed storage through a URL the app gives).
+
+| Change | Written to |
+|---|---|
+| of one tenant (`tenant`, `workspace`, `membership`, `grant`, `placement`, `tenant_app`) | that tenant's storage |
+| the app's roles and manifest | every storage |
+| a `user` | the storages that already have a row for the user; a membership that brings a user the storage knows nothing about also reads the profile from the tenant's snapshot |
+| without a tenant otherwise (revocations of a user, pings) | none; the SDK's in-memory handling still sees it |
+
+**Nothing crosses.** An event that writes rows and names no tenant, or whose payload and envelope name different
+tenants, is written nowhere. A snapshot with another tenant's rows is refused. Credentials must lead to the database
+and schema the placement names. A schema tenant's tables must be in its schema (never found through `public`). A
+tenant's own storage that holds another tenant's row in `matura_tenant` is not written, and two such tenants resolving
+to one storage are both refused.
+
+**One storage never holds another back.** Each storage keeps its own place in the feed (`matura_sync_cursor`, stream
+`changes`): every change up to it is in that storage. `catch_up` reads the feed from the lowest place and gives each
+storage what is newer than its own; the place moves only after those changes are committed there. A storage that cannot
+be written keeps its place and gets the same changes again later, hooks included:
+
+| The storage | Reported | Until |
+|---|---|---|
+| unreachable, or a transaction fails | `failed` | it can be written |
+| `schema` or `database` tenant suspended (no credentials, role disabled) | `waiting` | the tenant resumes; until then its rows still say `active`, and Matura's disabled role is what keeps the app out |
+| contract tables missing (not migrated yet) | `waiting` | the migration |
+| a hook raises, in `shared` storage | `failed`, for that tenant | the hook succeeds; the other shared tenants' changes go on being applied, and are replayed (and ignored as already applied) until then |
+
+When a tenant's placement cannot be read, its storage may be any shared one, so no shared storage moves its place in
+that run: changes are still applied, and read again next time.
+
+Shared storage is written with any serving shared tenant's credentials (their roles are common), so a suspended shared
+tenant's status arrives at once; when every tenant of it is suspended, credentials already held are used while valid.
+
+**Full copies.** A storage with no place in the feed, and a tenant without the note `copy:<tenant>` naming the storage
+it is in, get the tenant's snapshot: so does new storage, storage the tenant moved to (the note names the old place if
+the data came along), a tenant that enables the app again, and a storage whose place is older than the feed keeps
+(`410`). A copy runs the app's hooks with the snapshot's events (`matura.<object>.updated`, no event id), not with the
+history, so hooks for changes before a storage existed are not delivered to it.
+
+**Webhooks** (`tenant_webhook_router`, Go `NewTenantWebhookHandler`, TypeScript `webhookHandler({tenants})`) apply the
+event where it belongs, within 5 s overall, and move no storage's place. They answer `204` also when a storage cannot
+be written: Matura delivers to an endpoint in order, so refusing would hold up every tenant behind one. The next
+`catch_up` delivers it, so **`catch_up` must run at start-up and at least hourly**; without it, an acknowledged event
+for an unavailable storage is lost. A storage that just failed is not tried again by webhooks for 30 s. `401` is a bad
+signature, `400` an event that is malformed or names no tenant it should. Inbox rows and the version rule make the same
+event by webhook and feed apply once (while `matura_inbox` keeps its id, 7 days if pruned).
+
+**Not covered.** A tenant being deleted has its `schema` or `database` storage dropped by Matura and is given no
+credentials for it: `catch_up` lists it under `retiring` on every run until the app confirms with `:deleted`, and
+`tenant.deleting` runs no database hook there. A tenant that has disabled the app is no longer listed; its
+`tenant_app.disabled` event is written to its storage if that can be written at the time, and is not repeated otherwise.
+Events for a tenant whose placement is not yet provisioned are covered by its later full copy, and those of a
+placement already `deleted` are written nowhere.
+
 ## 8. Outbox, webhooks and change feed
 
 - Every write transaction inserts its change into `outbox` with the same `version` it gave the row.

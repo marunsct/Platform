@@ -6,6 +6,8 @@ import type { Transaction } from "./feed.js";
 import type { Principal } from "./principal.js";
 import type { Revocations } from "./revocations.js";
 import { BadSignature, verify as verifySignature } from "./signatures.js";
+import type { TenantSync } from "./tenant-sync.js";
+import { RoutingError } from "./tenant.js";
 import { bearer, type Verifier } from "./tokens.js";
 
 /** Request headers as Node (`IncomingMessage.headers`), Express, or fetch (`Headers`) give them. */
@@ -59,7 +61,14 @@ export interface WebhookResponse {
 export interface WebhookHandlerOptions {
   /** The endpoint's signing secret (`whsec_…`); several during a rotation. */
   secret: string | Uint8Array | (string | Uint8Array)[];
-  contract: Contract;
+  /** Required unless `tenants` is given. */
+  contract?: Contract;
+  /**
+   * Contract tables in every tenant's storage: each event goes to its tenant's storage (`TenantSync.apply`) instead of
+   * `contract`, `transaction` and `db`. A storage that cannot be written is still answered 204; `tenants.catchUp()`
+   * brings it up to date.
+   */
+  tenants?: TenantSync;
   /** Runs each event in one transaction (recommended). */
   transaction?: Transaction;
   /** Or an executor used as is (the caller handles transactions, e.g. autocommit SQLite in tests). */
@@ -86,7 +95,10 @@ export function webhookHandler(opts: WebhookHandlerOptions): (
   headers: HeaderBag,
 ) => Promise<WebhookResponse> {
   const run: Transaction | undefined = opts.transaction ?? (opts.db ? (fn) => fn(opts.db as Executor) : undefined);
-  if (!run) throw new Error("webhookHandler needs a transaction or a db");
+  const { tenants, contract } = opts;
+  if (!tenants && (!run || !contract)) {
+    throw new Error("webhookHandler needs tenants, or a contract with a transaction or a db");
+  }
   const secrets = Array.isArray(opts.secret) ? opts.secret : [opts.secret];
   return async (rawBody, headers) => {
     const sig = header(headers, "matura-signature");
@@ -116,9 +128,10 @@ export function webhookHandler(opts: WebhookHandlerOptions): (
     if (!event || typeof event !== "object" || Array.isArray(event)) return problem(400, "body is not a CloudEvent");
     opts.revocations?.apply(event as Record<string, unknown>);
     try {
-      await run((db) => opts.contract.apply(db, event as Record<string, unknown>));
+      if (tenants) await tenants.apply(event as Record<string, unknown>);
+      else await run!((db) => contract!.apply(db, event as Record<string, unknown>));
     } catch (err) {
-      if (err instanceof InvalidEvent) return problem(400, err.message);
+      if (err instanceof InvalidEvent || (tenants && err instanceof RoutingError)) return problem(400, err.message);
       throw err;
     }
     return { status: 204, body: "" };

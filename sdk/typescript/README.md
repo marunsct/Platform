@@ -113,6 +113,24 @@ const sync = new Sync({ api, app: "notes", contract, transaction });
 await sync.catchUp(); // at start-up and hourly; takes a snapshot first, and again if the cursor expired (HTTP 410)
 ```
 
+## Contract tables in every tenant's storage
+
+`Sync` and `webhookHandler({contract})` write one database. With tenants in `schema` or `database` mode the `matura_*`
+tables are in each tenant's storage; `TenantSync` keeps them all (technical specification §7.8):
+
+```ts
+const sync = new TenantSync({ api, app: "notes", contract: new Contract("postgresql"), Client: pg.Client,
+  onEvent: (e) => tenants.handleEvent(e) });                       // one per process
+const receive = webhookHandler({ secret, tenants: sync });          // POST /matura/events
+const report = await sync.catchUp();                                // at start-up and at least hourly
+```
+
+It writes as the owner of each storage, after your migrations created the tables. Each storage keeps its own place in
+the feed: one that is unreachable, suspended, not migrated or whose hook fails is in `report.waiting` or
+`report.failed`, holds nobody back, and gets the same changes later; new and moved storage gets a full copy. The handler
+answers 204 although a storage could not be written, so **run `catchUp` periodically** or that event is lost.
+`report.retiring` lists tenants being deleted. `appManaged` gives the URL of storage the app created itself.
+
 ## Data placement
 
 ```ts

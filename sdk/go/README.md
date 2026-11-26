@@ -154,6 +154,23 @@ n, err := sync.CatchUp(ctx, 0) // at start-up and hourly; snapshots first, and a
 
 `client.Changes` and `client.Snapshot` are the raw calls; `matura.SnapshotEvents` turns a snapshot into events.
 
+## Contract tables in every tenant's storage
+
+`Sync` and `NewWebhookHandler` write one database. With tenants in `schema` or `database` mode the `matura_*` tables are
+in each tenant's storage; `TenantSync` keeps them all (technical specification §7.8):
+
+```go
+sync := &matura.TenantSync{Client: client, App: "notes", Contract: contract, OnEvent: tenants.HandleEvent}
+mux.Handle("POST /matura/events", matura.NewTenantWebhookHandler(os.Getenv("MATURA_WEBHOOK_SECRET"), sync))
+report, err := sync.CatchUp(ctx, 0) // at start-up and at least hourly
+```
+
+It writes as the owner of each storage, after your migrations created the tables. Each storage keeps its own place in
+the feed: one that is unreachable, suspended, not migrated or whose hook fails is in `report.Waiting` or
+`report.Failed`, holds nobody back, and gets the same changes later; new and moved storage gets a full copy. The handler
+answers 204 although a storage could not be written, so **run `CatchUp` periodically** or that event is lost.
+`report.Retiring` lists tenants being deleted. `AppManaged` gives the URL of storage the app created itself.
+
 ## Data placement
 
 ```go

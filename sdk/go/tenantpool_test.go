@@ -253,18 +253,27 @@ func (f *fakeMatura) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if f.otherAs != "" {
 			t = f.tenants[f.otherAs]
 		}
-		_ = json.NewEncoder(w).Encode(matura.Placement{TenantID: t.id, Mode: t.mode, Manager: t.manager, State: t.state})
+		_ = json.NewEncoder(w).Encode(matura.Placement{TenantID: t.id, Mode: t.mode, Manager: t.manager, State: t.state,
+			DBServerID: "server-1", DatabaseName: t.database, SchemaName: t.schema})
 	case t.suspended:
 		problem(http.StatusConflict, "tenant-suspended")
-	case t.state != "ready":
+	case t.state != "ready" && t.state != "provisioned":
 		problem(http.StatusConflict, "conflict")
 	default:
+		var in struct {
+			Purpose string `json:"purpose"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		user := t.user
+		if in.Purpose == matura.PurposeMigrate {
+			user = t.owner
+		}
 		port, _ := strconv.Atoi(f.admin.Port())
 		if port == 0 {
 			port = 5432
 		}
 		_ = json.NewEncoder(w).Encode(matura.Credentials{Host: f.admin.Hostname(), Port: port, SSLMode: "disable",
-			Database: t.database, User: t.user, Password: f.passwords[t.user], SearchPath: t.schema, Mode: t.mode,
+			Database: t.database, User: user, Password: f.passwords[user], SearchPath: t.schema, Mode: t.mode,
 			ExpiresAt: time.Now().Add(time.Hour)})
 	}
 }

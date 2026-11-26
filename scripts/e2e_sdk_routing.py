@@ -32,10 +32,11 @@ import httpx
 from sqlalchemy import make_url, text
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from matura import Contract, MaturaAPI, Principal, Sync, SyncMaturaAPI, TenantNotReady, TenantSuspended
+from matura import Contract, MaturaAPI, Principal, SyncMaturaAPI, TenantNotReady, TenantSuspended
 from matura.db import SyncTenantRouter, TenantRouter, engine_arguments
 from matura.migrate import Migrator, alembic_upgrade
 from matura.placements import Credentials
+from matura.tenantsync import TenantSync
 
 ROOT = Path(__file__).resolve().parent.parent
 MODES = ("shared", "schema", "database")
@@ -199,51 +200,155 @@ def owner_engine(api: SyncMaturaAPI, tid: str):
     return engine, c
 
 
-async def contract_checks(w: dict, api: MaturaAPI, router: TenantRouter) -> None:
-    """Shared mode: the feed is applied by the owner role, a token's rows by the runtime role in a tenant session."""
+async def contract_checks(w: dict, router: TenantRouter) -> None:
+    """Shared mode: a token's rows are written by the runtime role in a tenant session (the owner's rows are there from
+    :func:`directory_checks`)."""
     one, two = w["tenants"]["shared"]
-    engine, _ = owner_engine(api_of(w), one)
     contract = Contract("postgresql")
-    try:
-        sync = Sync(api, contract, engine.begin)
-        await sync.catch_up()
-        async with engine.connect() as c:
-            found = {str(r[0]) for r in await c.execute(text("SELECT id FROM matura_tenant"))}
-            members = (await c.execute(text("SELECT count(*) FROM matura_membership"))).scalar_one()
-            users = (await c.execute(text("SELECT count(*) FROM matura_user"))).scalar_one()
-        check(set(everyone(w)) <= found and members >= 6 and users >= 1,
-              "shared mode: the owner role applies the snapshot and the feed for every tenant")
+    newcomer = Principal.from_claims({"sub": str(uuid.uuid4()), "tid": one, "email": "new@example.test"})
+    async with router.tenant_session(newcomer) as db:
+        await contract.apply_principal(db, newcomer)
+        await contract.apply_principal(db, newcomer)
+    async with router.tenant_session(newcomer) as db:
+        seen = {str(r[0]) for r in await db.execute(text("SELECT id FROM matura_user"))}
+        tenants = [str(r[0]) for r in await db.execute(text("SELECT id FROM matura_tenant"))]
+    check(newcomer.user_id in seen and tenants == [one],
+          "shared mode: a new user's rows are written from the token by the runtime role")
+    async with router.tenant_session(two) as db:
+        others = {str(r[0]) for r in await db.execute(text("SELECT id FROM matura_user"))}
+        rows = {str(r[0]) for r in await db.execute(text("SELECT tenant_id FROM matura_membership"))}
+    check(newcomer.user_id not in others and rows == {two},
+          "shared mode: another tenant sees neither that user nor other tenants' memberships")
 
-        newcomer = Principal.from_claims({"sub": str(uuid.uuid4()), "tid": one, "email": "new@example.test"})
-        async with router.tenant_session(newcomer) as db:
-            await contract.apply_principal(db, newcomer)
-            await contract.apply_principal(db, newcomer)
-        async with router.tenant_session(newcomer) as db:
-            seen = {str(r[0]) for r in await db.execute(text("SELECT id FROM matura_user"))}
-            tenants = [str(r[0]) for r in await db.execute(text("SELECT id FROM matura_tenant"))]
-        check(newcomer.user_id in seen and tenants == [one],
-              "shared mode: a new user's rows are written from the token by the runtime role")
-        async with router.tenant_session(two) as db:
-            others = {str(r[0]) for r in await db.execute(text("SELECT id FROM matura_user"))}
-            rows = {str(r[0]) for r in await db.execute(text("SELECT tenant_id FROM matura_membership"))}
-        check(newcomer.user_id not in others and rows == {two},
-              "shared mode: another tenant sees neither that user nor other tenants' memberships")
+
+async def directory(w: dict, tid: str, sql: str) -> set[str]:
+    """The first column of ``sql`` in the tenant's storage, as the owner."""
+    engine, c = owner_engine(api_of(w), tid)
+    try:
+        async with engine.connect() as connection:
+            if c.mode == "schema":
+                await connection.execute(text("SELECT set_config('search_path', :p, true)"),
+                                         {"p": c.search_path_setting})
+            return {str(r[0]) for r in await connection.execute(text(sql))}
     finally:
         await engine.dispose()
-    for tid in (w["tenants"]["schema"][0], w["tenants"]["database"][0]):
-        engine, _ = owner_engine(api_of(w), tid)
-        try:
-            from matura.feed import snapshot_events
 
-            snap = await api.snapshot(tid)
-            async with engine.begin() as c:
-                for e in snapshot_events(snap):
-                    await contract.apply(c, e, dedupe=False)
-            async with router.tenant_session(tid) as db:
-                got = [str(r[0]) for r in await db.execute(text("SELECT id FROM matura_tenant"))]
-            check(got == [tid], f"{api_of(w).placement(tid)['mode']} mode: the contract tables hold the tenant's rows")
+
+def allow_connections(w: dict, database: str, allowed: bool) -> None:
+    """Make a tenant's database unreachable, or reachable again, as the server's administrator."""
+    import psycopg
+
+    with psycopg.connect(w["postgres"], autocommit=True) as c:
+        c.execute(f'ALTER DATABASE "{database}" ALLOW_CONNECTIONS {"true" if allowed else "false"}')
+        if not allowed:
+            c.execute("SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE datname = %s", (database,))
+
+
+async def directory_checks(control: Control, w: dict) -> None:
+    """The contract tables of every tenant's storage are kept by TenantSync from the real snapshot and change feed."""
+    api = MaturaAPI(w["url"], w["app"], w["client_id"], w["secret"])
+    seen: list[tuple[str, str]] = []
+    contract = Contract("postgresql")
+    contract.on("workspace", lambda _c, e: seen.append((e["type"], e["data"]["workspace"]["name"])))
+    contract.on("matura.tenant.suspended", lambda _c, e: seen.append((e["type"], e["data"]["tenant"]["id"])))
+    sync = TenantSync(api, contract, retry_after=0)
+    shared = w["tenants"]["shared"]
+    tenants = everyone(w)
+
+    def add(tid: str, name: str) -> None:
+        control.call("POST", f"/v1/tenants/{tid}/workspaces", {"name": name}, 201)
+
+    async def names(tid: str) -> set[str]:
+        return await directory(w, tid, "SELECT name FROM matura_workspace")
+
+    async def isolated(all_: list[str], what: str) -> None:
+        for tid in all_:
+            mine = set(shared) if tid in shared else {tid}
+            for table, column in (("matura_tenant", "id"), ("matura_membership", "tenant_id"),
+                                  ("matura_workspace", "tenant_id")):
+                got = await directory(w, tid, f"SELECT {column} FROM {table}")
+                assert got == mine, f"CROSSED: {table} in the storage of {tid} holds {got}"
+        check(True, what)
+
+    try:
+        report = await sync.catch_up()
+        check(report.ok and not report.waiting and report.copied == sorted(tenants),
+              f"every tenant's storage gets a full copy: {report}")
+        await isolated(tenants, "every storage holds its own tenants' directory and nobody else's")
+
+        unreachable, asleep = w["tenants"]["database"][1], w["tenants"]["schema"][1]
+        database = api_of(w).placement(unreachable)["database_name"]
+        for tid in tenants:
+            add(tid, "before " + tid)
+        allow_connections(w, database, False)
+        try:
+            control.suspend(asleep)
+            for tid in tenants:
+                if tid != asleep:
+                    add(tid, "during " + tid)
+            report = await sync.catch_up()
+            check(unreachable in report.failed and "tenant-suspended" in report.waiting.get(asleep, ""),
+                  f"an unreachable and a suspended storage are reported: {report}")
+            for tid in tenants:
+                if tid not in (unreachable, asleep):
+                    got = await names(tid)
+                    assert {"before " + tid, "during " + tid} <= got, f"{tid} was held back: {got}"
+            check(True, "the other tenants' changes arrive meanwhile")
         finally:
-            await engine.dispose()
+            allow_connections(w, database, True)
+        control.resume(asleep)
+        seen.clear()
+
+        def back():
+            return not login_refused(api_of(w), asleep, api_of(w).credentials(asleep))
+
+        wait_for("the resumed tenant's credentials", lambda: _quietly(back))
+        report = await sync.catch_up()
+        check(report.ok and not report.waiting and not report.copied,
+              f"back again, they are brought up to date from the feed, without a copy: {report}")
+        lost = [("matura.workspace.created", n) for n in ("before " + unreachable, "during " + unreachable,
+                                                          "before " + asleep)]
+        lost.append(("matura.tenant.suspended", asleep))
+        check(set(lost) <= set(seen) and "during " + unreachable in await names(unreachable)
+              and await directory(w, asleep, "SELECT status FROM matura_tenant") == {"active"},
+              "nothing was lost: the app's hooks get the missed changes and the rows are current")
+
+        # webhooks: the real events, given to the webhook's side of the sync
+        cursor = str((await api.snapshot())["cursor"])
+        for tid in tenants:
+            add(tid, "pushed " + tid)
+        pushed = (await api.changes(cursor))["items"]
+        for e in pushed:
+            report = await sync.apply(e)
+            assert report.ok and not report.waiting, report
+        for tid in tenants:
+            assert "pushed " + tid in await names(tid)
+        report = await sync.catch_up()
+        check(len(pushed) >= len(tenants) and report.ok and report.applied == 0,
+              "each webhook event lands in its tenant's storage, and the feed does not apply it again")
+
+        # storage provisioned after the sync began
+        newcomer = control.call("POST", "/v1/tenants", {"slug": f"{w['app']}-new", "name": "new",
+                                                        "plan": "rt-database"}, 201)["id"]
+        control.call("PUT", f"/v1/tenants/{newcomer}/apps/{w['app']}")
+        own = api_of(w)
+        wait_for("the new tenant to be provisioned", lambda: own.placement(newcomer)["state"] == "provisioned")
+        report = await sync.catch_up()
+        check(newcomer in report.waiting and report.ok, f"a storage not migrated yet waits: {report.waiting}")
+        Migrator(own, lambda *_: None).migrate_tenant(newcomer)
+        report = await sync.catch_up()
+        check(report.copied == [newcomer], f"a newly provisioned storage gets a full copy: {report}")
+        await isolated([*tenants, newcomer], "and the storages are still apart")
+        control.call("DELETE", f"/v1/tenants/{newcomer}/apps/{w['app']}", want=204)
+    finally:
+        await api.aclose()
+
+
+def _quietly(fn):
+    try:
+        return fn()
+    except httpx.HTTPStatusError:
+        return False
 
 
 async def python_checks(control: Control, w: dict) -> None:
@@ -281,7 +386,8 @@ async def python_checks(control: Control, w: dict) -> None:
         mixed = everyone(w) * 5
         got = await asyncio.gather(*(read(t) for t in mixed))
         check(got == [["of " + t] for t in mixed], "interleaved sessions of all tenants never cross")
-        await contract_checks(w, api, router)
+        await directory_checks(control, w)
+        await contract_checks(w, router)
 
         cursor = str((await api.snapshot())["cursor"])
 
@@ -443,6 +549,7 @@ def main() -> int:
                         apps.append(w["app"])
                         print(f"\n== {language}: app {w['app']}, two tenants in each mode", flush=True)
                         migrate(control, w, str(ini))
+                        w["postgres"] = databases.url.set(database="postgres").render_as_string(hide_password=False)
                         return w
 
                     w = world("py")

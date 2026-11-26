@@ -21,6 +21,7 @@ export {
   type CheckResult, type Credentials, type RelationTuple,
   type MaturaAPIOptions, type Placement, type Snapshot, type StorageRegistration, type SyncOptions, type Transaction,
 } from "./feed.js";
+export { TenantSync, type PgConnection, type SyncReport, type TenantSyncOptions } from "./tenant-sync.js";
 export {
   Forbidden, authenticate, header, requirePermission, requireTenant, webhookHandler, type HeaderBag,
   type WebhookHandlerOptions, type WebhookResponse,

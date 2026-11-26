@@ -125,7 +125,7 @@ export interface TenantClientsOptions {
   now?: () => number;
 }
 
-interface Route {
+export interface Route {
   host: string;
   port: number;
   sslmode: string;
@@ -169,7 +169,7 @@ function tenantIdOf(who: Principal | string | null | undefined): string {
   return id;
 }
 
-function routeOf(tenant: string, c: Credentials): Route {
+export function routeOf(tenant: string, c: Credentials): Route {
   const text = (k: string): string => (typeof c[k] === "string" ? (c[k] as string) : "");
   const port = Number(c["port"]);
   const mode = text("mode");
@@ -188,7 +188,7 @@ function routeOf(tenant: string, c: Credentials): Route {
 }
 
 /** libpq's `sslmode` as `pg` understands it. `prefer` and `allow` are treated as `require`: never in the clear. */
-function sslOf(sslmode: string): false | Record<string, unknown> {
+export function sslOf(sslmode: string): false | Record<string, unknown> {
   switch (sslmode) {
     case "disable":
       return false;
@@ -205,7 +205,7 @@ function sslOf(sslmode: string): false | Record<string, unknown> {
  * What a failed call to maturad means: the refusal it amounts to (or null), and whether the failure may pass, so that
  * credentials already held may still be used.
  */
-function classify(tenant: string, err: unknown): { refusal: TenantError | null; passing: boolean } {
+export function classify(tenant: string, err: unknown): { refusal: TenantError | null; passing: boolean } {
   if (err instanceof MaturaAPIError) {
     const body = (err.body && typeof err.body === "object" ? err.body : {}) as { type?: unknown; detail?: unknown };
     const name = String(body.type ?? "").replace(/\/+$/, "").split("/").pop() ?? "";

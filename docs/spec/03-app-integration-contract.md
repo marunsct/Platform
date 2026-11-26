@@ -223,7 +223,8 @@ CREATE TABLE matura_app_role (                     -- this app's roles as define
 
 -- bookkeeping
 CREATE TABLE matura_sync_cursor (
-    stream       text PRIMARY KEY,                 -- 'changes' (shared mode) or 'changes:<tenant>' 
+    stream       text PRIMARY KEY,                 -- 'changes': this database's or schema's place in the feed;
+                                                    -- 'copy:<tenant>': where that tenant's full copy was made (§7)
     cursor       text NOT NULL,
     synced_at    timestamptz NOT NULL
 );
@@ -359,11 +360,19 @@ webhook response.
 
 `GET /v1/apps/{app}/changes?cursor=<opaque>&limit=500` with a client-credentials token. Returns changes in commit
 order across all tenants that use the app, and `next_cursor`. `GET /v1/apps/{app}/snapshot?tenant=<id>` returns the
-current state for bootstrap. The SDKs' `Sync` and webhook receivers write to the one database they are given. In
-`schema` and `database` modes the contract tables live in each tenant's storage (§3): reading the feed once and writing
-each change to the right tenant's storage, with a cursor per tenant, is **planned**. Until then the app does that
-routing itself, for example by applying `snapshot?tenant=<id>` (Python `snapshot_events`, Go `SnapshotEvents`,
-TypeScript `snapshotEvents`) on a connection to that tenant's storage, as the owner.
+current state for bootstrap. Each item carries `sequence`, its position in the feed, and cursors are such positions.
+
+The SDKs' `Sync` and plain webhook receivers write to the one database they are given: enough when every tenant is in
+`shared` mode. In `schema` and `database` modes the contract tables live in each tenant's storage (§3), and the SDKs'
+`TenantSync` (with its webhook receiver) takes each change to the right one (technical specification §7.8). An app
+without an SDK does the same by these rules:
+
+1. A tenant's changes go to its storage only; app roles and the manifest to every storage; a user's changes to the
+   storages that have the user, and the profile is read from the tenant's snapshot when a membership brings a new one.
+2. Each storage keeps its own cursor and moves it only past changes committed there. Read the feed from the lowest.
+3. A new or moved storage, an expired cursor and a tenant that enables the app again need the tenant's snapshot.
+4. Answer a webhook 2xx once the signature and tenant check out, even if the tenant's storage is unavailable, and run
+   the catch-up of rule 2 at start-up and at least hourly: it is what delivers that event later.
 
 ## 8. What the SDK gives the app (optional)
 
@@ -376,8 +385,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from matura import Contract, MaturaAPI, Principal, SyncMaturaAPI, Verifier
 from matura.db import TenantRouter
-from matura.fastapi import MaturaFastAPI, webhook_router
+from matura.fastapi import MaturaFastAPI, tenant_webhook_router
 from matura.migrate import Migrator, alembic_upgrade
+from matura.tenantsync import TenantSync
 
 tenants = TenantRouter(MaturaAPI(MATURA_URL, "devflow", CLIENT_ID, CLIENT_SECRET))   # one per process
 matura = MaturaFastAPI(Verifier(MATURA_ISSUER, "devflow"), tenants=tenants)
@@ -395,8 +405,9 @@ def committed(event):
     tenants.handle_event(event)          # a suspension or placement change takes effect at once
     migrator.handle_event(event)         # placement.provisioned: migrate the new tenant and report it ready
 
-# POST /matura/events; owner_engine connects as the owner of the contract tables (§3)
-app.include_router(webhook_router(WEBHOOK_SECRET, Contract("postgresql"), owner_engine.begin, after_commit=committed))
+# POST /matura/events: each event goes to its tenant's storage, in every mode (§7); catch_up at start-up and hourly
+sync = TenantSync(MaturaAPI(MATURA_URL, "devflow", CLIENT_ID, CLIENT_SECRET), Contract("postgresql"))
+app.include_router(tenant_webhook_router(WEBHOOK_SECRET, sync, after_response=committed))
 ```
 
 Go (`TenantPool`) and TypeScript (`TenantClients`) route the same way; Go also has `Middleware` and webhook and
