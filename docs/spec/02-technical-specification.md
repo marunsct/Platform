@@ -364,10 +364,11 @@ As built (TS7b, `internal/placement`): database mode names the database `<app>_t
 never collide with `<app>_shared` or `<app>_bridge`). A name longer than 63 bytes ends in `_<short-id>` instead of
 the rest of the tenant slug, so tenants whose slugs start alike get a database each. A database that already exists is
 taken over only when the placement's own role owns it (otherwise the step fails), and `CONNECT` is revoked from
-`PUBLIC` on every attempt. A new placement goes to the active, non-dedicated server with
-the fewest placements; shared mode reuses the server that already holds the app's shared database. Dedicated servers
-are assigned by operators (M5 moves). A failed step records `error`, sets `failed` and is retried after 1 minute,
-doubling to 1 hour. One `maturad` replica provisions at a time (advisory lock 7351004).
+`PUBLIC` on every attempt. A new placement goes to the active, non-dedicated server with the fewest placements; shared
+mode reuses the server that already holds the app's shared database. Its two roles are common to every shared tenant
+there, so a later tenant is given their existing passwords rather than new ones. Dedicated servers are assigned by
+operators (M5 moves). A failed step records `error`, sets `failed` and is retried after 1 minute, doubling to 1 hour.
+One `maturad` replica provisions at a time (advisory lock 7351004).
 
 ### 7.2 Manifest section
 

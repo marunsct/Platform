@@ -322,3 +322,38 @@ func TestRetryClosesADatabaseLeftOpen(t *testing.T) {
 		t.Fatal("another tenant's role connected to the database")
 	}
 }
+
+// TestSharedTenantsKeepWorkingCredentials: tenants in shared mode use the same roles, so provisioning one more leaves
+// the credentials already handed out for the others working.
+func TestSharedTenantsKeepWorkingCredentials(t *testing.T) {
+	e := newEnv(t, false)
+	e.server("")
+	var tenants []uuid.UUID
+	for _, name := range []string{"first", "second", "third"} {
+		tid := e.tenant(name+"-"+e.sfx, "")
+		e.round(1)
+		e.provisioned(tid)
+		tenants = append(tenants, tid)
+		for i, earlier := range tenants {
+			for _, migrate := range []bool{false, true} {
+				c, err := dial(e.credentials(earlier, migrate))
+				if err != nil {
+					t.Fatalf("after provisioning %q, tenant %d (migrate %v) cannot connect: %v", name, i+1, migrate, err)
+				}
+				c.Close(ctx)
+			}
+		}
+	}
+	// passwords that exist but cannot be opened are an error, not a reason to set new ones
+	var server uuid.UUID
+	if err := e.su.QueryRow(ctx, `SELECT db_server_id FROM placement WHERE tenant_id = $1`, tenants[0]).Scan(&server); err != nil {
+		t.Fatal(err)
+	}
+	other, err := secrets.NewLocal(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{4}, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, found, err := e.st.SharedRolePasswords(ctx, other, e.app.ID, server); found || err == nil {
+		t.Fatalf("passwords sealed under another key: found %v, %v", found, err)
+	}
+}

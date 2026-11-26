@@ -170,7 +170,7 @@ func exists(ctx context.Context, c *pgx.Conn, sql string, args ...any) (bool, er
 	return ok, err
 }
 
-// ensureRole creates a login role or, when it exists, sets a new password (the stored one is then replaced).
+// ensureRole creates a login role or, when it exists, sets its password to the one that will be stored.
 func ensureRole(ctx context.Context, c *pgx.Conn, role, pw string, login bool) error {
 	ok, err := exists(ctx, c, `SELECT 1 FROM pg_roles WHERE rolname = $1`, role)
 	if err != nil {
@@ -230,7 +230,16 @@ func (p *Provisioner) provision(ctx context.Context, j store.PlacementJob) error
 	switch j.Mode {
 	case "shared":
 		out.Database, out.Owner, out.Role = ident(j.AppSlug, "shared"), ident(j.AppSlug, "owner"), ident(j.AppSlug, "app")
-		out.OwnerPassword = password()
+		// tenants in this mode share the roles: keep the passwords the others were given
+		runtime, owner, found, err := p.Store.SharedRolePasswords(ctx, p.Keys, j.AppID, server)
+		if err != nil {
+			return err
+		}
+		if found {
+			out.RolePassword, out.OwnerPassword = runtime, owner
+		} else {
+			out.OwnerPassword = password()
+		}
 		if err := ensureRole(ctx, c, out.Owner, out.OwnerPassword, true); err != nil {
 			return err
 		}

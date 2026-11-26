@@ -301,6 +301,49 @@ func (s *Store) PickDBServer(ctx context.Context, appID uuid.UUID, mode string) 
 	return id, err
 }
 
+// SharedRolePasswords returns the passwords of the app's shared-mode roles on a server, as another tenant's placement
+// holds them: the roles are common to those tenants, so provisioning one more must not change them. found is false
+// when no placement holds them yet. When some do but none opens (their keys are unavailable), it is an error.
+func (s *Store) SharedRolePasswords(ctx context.Context, km secrets.KeyManager, appID, server uuid.UUID) (runtime,
+	owner string, found bool, err error) {
+	type held struct {
+		id             uuid.UUID
+		runtime, owner []byte
+	}
+	var rows []held
+	err = s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+		r, err := tx.Query(ctx, `SELECT id, role_secret, owner_role_secret FROM placement
+			WHERE app_id = $1 AND db_server_id = $2 AND mode = 'shared' AND manager = 'platform'
+			AND role_secret IS NOT NULL AND owner_role_secret IS NOT NULL ORDER BY updated_at DESC LIMIT 20`, appID, server)
+		if err != nil {
+			return err
+		}
+		rows, err = pgx.CollectRows(r, func(r pgx.CollectableRow) (held, error) {
+			var h held
+			return h, r.Scan(&h.id, &h.runtime, &h.owner)
+		})
+		return err
+	})
+	if err != nil {
+		return "", "", false, err
+	}
+	// opened outside the transaction: it may call a key service; any tenant's copy will do
+	for _, h := range rows {
+		var a, b []byte
+		if a, err = km.Open(h.runtime, placementAAD(h.id, "runtime")); err != nil {
+			continue
+		}
+		if b, err = km.Open(h.owner, placementAAD(h.id, "owner")); err != nil {
+			continue
+		}
+		return string(a), string(b), true, nil
+	}
+	if err != nil {
+		err = fmt.Errorf("the shared roles' passwords cannot be opened: %w", err)
+	}
+	return "", "", false, err
+}
+
 // Provisioned is what the provisioner created for a placement.
 type Provisioned struct {
 	DBServerID              uuid.UUID
