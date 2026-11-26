@@ -59,6 +59,9 @@ type Config struct {
 	// Outbound says what URLs tenants supply may reach: public addresses, MATURA_OUTBOUND_ALLOW and, in
 	// development, loopback and private addresses.
 	Outbound outbound.Policy
+	// PostgresPasswordRotation is how often the passwords of platform-managed database roles change
+	// (MATURA_POSTGRES_PASSWORD_ROTATION); zero turns it off.
+	PostgresPasswordRotation time.Duration
 	// PostgresExtensions are the extensions apps may have created in the databases Matura provisions
 	// (MATURA_POSTGRES_EXTENSIONS); none by default.
 	PostgresExtensions []string
@@ -185,6 +188,14 @@ func FromEnv() (Config, error) {
 			return c, fmt.Errorf("MATURA_POSTGRES_EXTENSIONS: %q is not a Postgres extension name", name)
 		}
 		c.PostgresExtensions = append(c.PostgresExtensions, name)
+	}
+	rotation := getenv("MATURA_POSTGRES_PASSWORD_ROTATION", "720h")
+	if !strings.EqualFold(rotation, "off") {
+		c.PostgresPasswordRotation, err = time.ParseDuration(rotation)
+		if err != nil || c.PostgresPasswordRotation < time.Hour {
+			return c, fmt.Errorf("MATURA_POSTGRES_PASSWORD_ROTATION must be off or a duration of at least 1h such as "+
+				"720h (30 days), got %q", rotation)
+		}
 	}
 	allow := []string{os.Getenv("MATURA_OUTBOUND_ALLOW")}
 	if c.Env == "development" {

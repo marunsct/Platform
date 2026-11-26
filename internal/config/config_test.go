@@ -269,6 +269,26 @@ func TestPostgresExtensions(t *testing.T) {
 	}
 }
 
+// TestPostgresPasswordRotation: the passwords change every 30 days unless the operator says otherwise or turns it off.
+func TestPostgresPasswordRotation(t *testing.T) {
+	t.Setenv("MATURA_DATABASE_URL", "postgres://x")
+	t.Setenv("MATURA_ENV", "development")
+	t.Setenv("MATURA_AUTH", "dev")
+	for set, want := range map[string]time.Duration{"": 720 * time.Hour, "off": 0, "OFF": 0, "1h": time.Hour,
+		"168h": 168 * time.Hour} {
+		t.Setenv("MATURA_POSTGRES_PASSWORD_ROTATION", set)
+		if c, err := FromEnv(); err != nil || c.PostgresPasswordRotation != want {
+			t.Fatalf("MATURA_POSTGRES_PASSWORD_ROTATION=%q: %s, %v", set, c.PostgresPasswordRotation, err)
+		}
+	}
+	for _, bad := range []string{"30d", "59m", "-24h", "0"} {
+		t.Setenv("MATURA_POSTGRES_PASSWORD_ROTATION", bad)
+		if _, err := FromEnv(); err == nil || !strings.Contains(err.Error(), "MATURA_POSTGRES_PASSWORD_ROTATION") {
+			t.Fatalf("MATURA_POSTGRES_PASSWORD_ROTATION=%q: %v", bad, err)
+		}
+	}
+}
+
 func TestTenantSignup(t *testing.T) {
 	t.Setenv("MATURA_DATABASE_URL", "postgres://x")
 	t.Setenv("MATURA_ENV", "development")

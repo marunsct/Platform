@@ -38,6 +38,7 @@ from sqlalchemy.pool import NullPool
 from .contract import Contract
 from .db import engine_arguments
 from .feed import CursorExpired, MaturaAPI, snapshot_events
+from .logins import log_in_again
 from .placements import Credentials, RoutingError, TenantError, classify
 
 __all__ = ["TenantSync", "SyncReport"]
@@ -286,13 +287,17 @@ class TenantSync:
             assert storage.credentials is not None
             url, kwargs = engine_arguments(storage.credentials, self.driver, "matura-sync", self.engine_options)
         engine = create_async_engine(url, poolclass=NullPool, **kwargs)
+        if storage.url is None:
+            async def renew(_refused: str) -> str:
+                self._credentials.pop(storage.key, None)
+                await self._authorise(storage)
+                assert storage.credentials is not None
+                return storage.credentials.password
+
+            log_in_again(engine, renew)
         try:
             async with engine.connect() as connection:
                 yield connection
-        except DBAPIError as exc:
-            if getattr(exc.orig, "sqlstate", None) in ("28P01", "28000"):
-                self._credentials.pop(storage.key, None)
-            raise
         finally:
             await engine.dispose()
 

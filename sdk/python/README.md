@@ -88,7 +88,9 @@ Synchronous code uses `SyncTenantRouter(SyncMaturaAPI(...))` and `with tenants.t
   `TenantSuspended` (403, `tenant-suspended`) while the tenant is suspended.
 - Credentials are kept in memory and asked for again after `max_age` (60 s). Pass every event your webhook or feed
   receives to `tenants.handle_event(event)` and a change takes effect at once in that process. While maturad cannot be
-  reached, a tenant already served is served until its credentials' `expires_at` (one hour).
+  reached, a tenant already served is served until its credentials' `expires_at`, at most an hour.
+- Matura replaces database passwords in place (`expires_at`). A refused login is not passed on: the password is asked
+  for again and the connection retried before your code runs, so a rotation fails no request.
 - Pools: one for all shared tenants (`shared_pool_size`), one small one per schema or database tenant (`pool_size`,
   `max_overflow`), at most `max_engines` kept (200; one in use is never closed), unused ones closed after
   `idle_seconds` (10 minutes).

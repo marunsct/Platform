@@ -36,6 +36,8 @@ var sealedColumns = []sealedColumn{
 	byColumn("db_server", "id", "admin_secret", "db_server:", ""),
 	byColumn("placement", "id", "role_secret", "placement:", ":runtime"),
 	byColumn("placement", "id", "owner_role_secret", "placement:", ":owner"),
+	byColumn("placement", "id", "pending_role_secret", "placement:", ":runtime"),
+	byColumn("placement", "id", "pending_owner_secret", "placement:", ":owner"),
 	byColumn("webhook_endpoint", "id", "secret", "webhook:", ""),
 	byColumn("audit_sink", "id", "secret", "audit_sink:", ""),
 	byColumn("tenant_sso", "tenant_id", "client_secret", "tenant_sso:", ""),

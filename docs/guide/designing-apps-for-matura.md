@@ -289,7 +289,8 @@ data.
 1. Reads the placement (`GET /v1/apps/{app}/placements/{tid}`) and serves the tenant only when it is `ready`;
    otherwise answer `503` with `Retry-After`. Cache it and refresh on `placement.*` events.
 2. For `platform` storage, asks for credentials (`POST …/placements/{tid}/credentials`), keeps them in memory, asks
-   again after `expires_at` and when the database refuses them, and connects to the `host`, `database` and `user`
+   again at `expires_at` and, since Matura replaces passwords in place, whenever the database refuses a login
+   (`28P01`, `28000`; then retry the connection), and connects to the `host`, `database` and `user`
    returned. If you set `search_path` yourself in schema mode, use the returned one, followed by `public` for your
    extensions.
 3. In every mode sets `matura.tenant_id` in each transaction (Go: `matura.WithTenant`). In shared mode this and your

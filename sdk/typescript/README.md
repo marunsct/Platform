@@ -174,7 +174,9 @@ await tenants.tenantClient(job.tenantId, run, { signal: AbortSignal.timeout(30_0
   tables, cursors, listens, advisory locks) before it is used again.
 - Credentials are kept in memory and asked for again after `maxAgeMs` (60 s). Pass every event you receive to
   `tenants.handleEvent` and a change takes effect at once in that process. While maturad cannot be reached, a tenant
-  already served is served until its credentials expire (one hour).
+  already served is served until its credentials expire, at most an hour.
+- Matura replaces database passwords in place (`expires_at`). A refused login is not passed on: the password is asked
+  for again and the connection retried before your code runs, so a rotation fails no request.
 - `maxPools` (200, one in use is never closed), `idleMs` (10 minutes), `max` (5 per schema or database tenant),
   `sharedMax` (10); `poolConfig` passes settings to `pg` (timeouts, your CA as `ssl`). The server's `sslmode` is
   followed; `prefer` and `allow` are treated as `require`. App-managed storage is not routed (`RoutingError`).

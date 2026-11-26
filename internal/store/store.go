@@ -49,6 +49,8 @@ type Store struct {
 	lockPool    *pgxpool.Pool // where leaders hold their locks; nil: pool
 	leaderCheck time.Duration // how often a leader checks its lock connection; 0: leaderCheck
 	tenantKeys  *TenantKeys   // per-tenant keys (TS17); nil until EnableTenantKeys
+	// how often the passwords of platform-managed database roles change (SetPasswordRotation); 0: never
+	passwordRotation time.Duration
 }
 
 func New(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }

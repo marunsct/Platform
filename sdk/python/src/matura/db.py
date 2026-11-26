@@ -26,6 +26,7 @@ from sqlalchemy import URL, create_engine, event, text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import Session
 
+from .logins import log_in_again
 from .placements import (
     CredentialCache,
     Credentials,
@@ -104,6 +105,8 @@ class _Router:
         self._session_options = dict(session_options or {})
         self.cache = CredentialCache(max_age)
         self.pools = PoolRegistry(max_engines, idle_seconds)
+        # the tenants each pool served lately: whom to ask for its password again (several in shared mode)
+        self._served: dict[tuple[Any, ...], dict[str, None]] = {}
 
     def invalidate(self, tenant: Any) -> None:
         """Forget what is cached for a tenant, so the next session asks maturad again. Sessions already open finish."""
@@ -127,6 +130,20 @@ class _Router:
         if shared:
             event.listen(getattr(engine, "sync_engine", engine), "reset", _reset)
         return engine
+
+    def _serving(self, key: tuple[Any, ...], tenant: str) -> None:
+        served = self._served.setdefault(key, {})
+        served.pop(tenant, None)
+        served[tenant] = None
+        for old in list(served)[:-8]:
+            served.pop(old, None)
+
+    def _whom(self, key: tuple[Any, ...], password: str) -> list[str]:
+        """Whom to ask for the password of the pool ``key`` again, after the server refused ``password``."""
+        tenants = list(reversed(list(self._served.get(key, {}))))
+        for tenant in tenants:
+            self.cache.expire(tenant, password)
+        return tenants
 
     def _scope(self, session: Session, principal: Any, tenant: str, credentials: Credentials) -> None:
         """Start every transaction of the session, also those after a commit, with the tenant's settings."""
@@ -201,6 +218,19 @@ class TenantRouter(_Router):
                     return answer
             raise TenantNotReady(tid, "the organisation's data placement is changing; try again")
 
+    async def _password(self, key: tuple[Any, ...], refused: str) -> str:
+        """The password a pool's connections need now (see :mod:`matura.logins`)."""
+        failure: Exception = TenantNotReady(str(key[0]), "the database refused the organisation's password")
+        for tenant in self._whom(key, refused):
+            try:
+                answer = await self.credentials(tenant)
+            except Exception as exc:  # noqa: BLE001 - another tenant of shared mode may still be asked
+                failure = exc
+                continue
+            if answer.pool_key(tenant)[:-1] == key[:-1]:
+                return answer.password
+        raise failure
+
     @asynccontextmanager
     async def tenant_session(self, principal: Any) -> AsyncIterator[AsyncSession]:
         """A session for the principal's tenant (or a tenant id, for background jobs). It commits when the block ends
@@ -210,8 +240,15 @@ class TenantRouter(_Router):
         """
         tid = tenant_id_of(principal)
         credentials = await self.credentials(tid)
-        pool, done = self.pools.lease(tid, credentials.pool_key(tid),
-                                      lambda: self._engine(create_async_engine, credentials))
+        key = credentials.pool_key(tid)
+        self._serving(key, tid)
+
+        def create() -> Any:
+            engine = self._engine(create_async_engine, credentials)
+            log_in_again(engine, lambda password: self._password(key, password))
+            return engine
+
+        pool, done = self.pools.lease(tid, key, create)
         try:
             await self._dispose(done)
             session = AsyncSession(pool.resource, expire_on_commit=False, close_resets_only=False,
@@ -291,6 +328,19 @@ class SyncTenantRouter(_Router):
                     return answer
             raise TenantNotReady(tid, "the organisation's data placement is changing; try again")
 
+    def _password(self, key: tuple[Any, ...], refused: str) -> str:
+        """The password a pool's connections need now (see :mod:`matura.logins`)."""
+        failure: Exception = TenantNotReady(str(key[0]), "the database refused the organisation's password")
+        for tenant in self._whom(key, refused):
+            try:
+                answer = self.credentials(tenant)
+            except Exception as exc:  # noqa: BLE001 - another tenant of shared mode may still be asked
+                failure = exc
+                continue
+            if answer.pool_key(tenant)[:-1] == key[:-1]:
+                return answer.password
+        raise failure
+
     @contextmanager
     def tenant_session(self, principal: Any) -> Iterator[Session]:
         """A session for the principal's tenant (or a tenant id, for background jobs). It commits when the block ends
@@ -300,7 +350,15 @@ class SyncTenantRouter(_Router):
         """
         tid = tenant_id_of(principal)
         credentials = self.credentials(tid)
-        pool, done = self.pools.lease(tid, credentials.pool_key(tid), lambda: self._engine(create_engine, credentials))
+        key = credentials.pool_key(tid)
+        self._serving(key, tid)
+
+        def create() -> Any:
+            engine = self._engine(create_engine, credentials)
+            log_in_again(engine, lambda password: self._password(key, password))
+            return engine
+
+        pool, done = self.pools.lease(tid, key, create)
         try:
             self._dispose(done)
             session = Session(pool.resource, expire_on_commit=False, close_resets_only=False,

@@ -103,7 +103,7 @@ Requirement ids are stable; acceptance criteria are tested by the sprint named.
 | DP-6 | With `manager: app` the app creates storage itself and registers the placement (mode and a location label, no credentials) | the operator console shows the placement | TS7b |
 | DP-7 | The SDK gives the app a database session already routed and scoped to the request's tenant in every mode | the same handler code passes the cross-tenant suite in all three modes | TS7b |
 | DP-8 | Moving a tenant between modes is an operator action: copy, verify row counts and checksums, switch, keep the old copy read-only for 7 days | M5 (needs workflow engine) | TS19 |
-| DP-9 | Placement credentials rotate (default every 30 days) without downtime: new role, both valid during the overlap, old one dropped | M5 | TS17 |
+| DP-9 | Placement credentials rotate (default every 30 days) without downtime: the password changes in place, open sessions go on and the SDKs fetch the new one when a login is refused; later, a role per request (OpenBao) | M5 | TS17 |
 
 ### 4.6 Passing user information to apps (SY)
 

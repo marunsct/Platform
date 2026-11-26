@@ -22,10 +22,76 @@ interface World {
   operator: Record<string, string>;
   /** The server's administrator. */
   postgres: string;
+  /** maturad's database, to make a password change due. */
+  control: string;
 }
 
 const raw = process.env["MATURA_ROUTING_E2E"];
 const MODES = ["shared", "schema", "database"] as const;
+
+/** Have maturad replace every password of the app now, and wait until it has. */
+async function rotate(w: World): Promise<void> {
+  const client = new pg.Client({ connectionString: w.control });
+  await client.connect();
+  const mine = "app_id = (SELECT id FROM app WHERE slug = $1) AND state <> 'deleted'";
+  try {
+    await client.query(`UPDATE placement SET password_changed_at = now() - interval '1000 days' WHERE ${mine}`, [w.app]);
+    const until = Date.now() + 60_000;
+    for (;;) {
+      const left = await client.query(`SELECT count(*)::int AS n FROM placement WHERE ${mine} AND `
+        + "(pending_role_secret IS NOT NULL OR password_changed_at < now() - interval '1 day')", [w.app]);
+      if (left.rows[0].n === 0) return;
+      assert.ok(Date.now() < until, "the passwords were not replaced");
+      await sleep(100);
+    }
+  } finally {
+    await client.end();
+  }
+}
+
+/**
+ * A load through three password changes with no failed transaction (plan 24 A9). Credentials are trusted for an hour
+ * and each connection serves three transactions, so each change is met by a refused login that TenantClients must
+ * absorb.
+ */
+async function rotationLoad(w: World, api: MaturaAPI): Promise<void> {
+  const tenants = new TenantClients({
+    api, app: w.app, Pool: pg.Pool, max: 2, sharedMax: 3, maxAgeMs: 3_600_000, poolConfig: { maxUses: 3 },
+    onWarning: () => {},
+  });
+  const all = MODES.flatMap((m) => w.tenants[m]);
+  let done = 0;
+  let running = true;
+  const failures: string[] = [];
+  const worker = async (tid: string): Promise<void> => {
+    while (running) {
+      try {
+        const n = await tenants.tenantClient(tid, async (db) =>
+          (await db.query("SELECT 1 FROM note WHERE body = $1", [`of ${tid}`])).rows.length);
+        assert.equal(n, 1);
+        done++;
+      } catch (err) {
+        failures.push(`${tid}: ${String(err)}`);
+      }
+      await sleep(10);
+    }
+  };
+  const load = all.flatMap((t) => [worker(t), worker(t)]);
+  try {
+    for (let i = 0; i < 3; i++) {
+      const held = String((await api.credentials(w.app, all.at(-1)!))["password"]);
+      await sleep(1_000);
+      await rotate(w);
+      await sleep(2_000);
+      assert.notEqual(String((await api.credentials(w.app, all.at(-1)!))["password"]), held);
+    }
+  } finally {
+    running = false;
+    await Promise.all(load);
+    await tenants.close();
+  }
+  assert.deepEqual([failures.slice(0, 3), failures.length, done > 100], [[], 0, true], `${done} transactions`);
+}
 
 /**
  * TenantSync keeps each tenant's contract tables in that tenant's storage, and one storage that cannot be written
@@ -203,6 +269,7 @@ describe("tenantClient against a real maturad", { skip: raw ? false : "run scrip
           }
         }
       }
+      await rotationLoad(w, api);
     } finally {
       await tenants.close();
     }

@@ -24,6 +24,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -344,6 +345,87 @@ async def directory_checks(control: Control, w: dict) -> None:
         await api.aclose()
 
 
+def rotate(w: dict) -> None:
+    """Have maturad replace every password of the app now, and wait until it has."""
+    import psycopg
+
+    mine = "app_id = (SELECT id FROM app WHERE slug = %s) AND state <> 'deleted'"
+    with psycopg.connect(w["control"], autocommit=True) as c:
+        c.execute(f"UPDATE placement SET password_changed_at = now() - interval '1000 days' WHERE {mine}", (w["app"],))
+        wait_for("the passwords to be replaced", lambda: c.execute(
+            f"SELECT count(*) FROM placement WHERE {mine} AND (pending_role_secret IS NOT NULL "
+            "OR password_changed_at < now() - interval '1 day')", (w["app"],)).fetchone()[0] == 0)
+
+
+def password_refused(held: dict) -> bool:
+    """Whether the server refuses a password handed out before a change."""
+    import psycopg
+
+    try:
+        psycopg.connect(host=held["host"], port=held["port"], dbname=held["database"], user=held["user"],
+                        password=held["password"], sslmode=held["sslmode"], connect_timeout=5).close()
+    except psycopg.OperationalError as exc:
+        return "password authentication failed" in str(exc)
+    return False
+
+
+async def rotation_load(w: dict) -> None:
+    """A load through three password changes with no failed request (plan 24 A9). Credentials are trusted for an hour
+    and connections replaced every half second, so each change is met by a refused login that the SDK must absorb."""
+    api = MaturaAPI(w["url"], w["app"], w["client_id"], w["secret"])
+    sync_api = api_of(w)
+    options = {"max_age": 3600.0, "pool_size": 2, "max_overflow": 0, "shared_pool_size": 3, "shared_max_overflow": 0,
+               "engine_options": {"pool_recycle": 0.5}}
+    router, blocking = TenantRouter(api, **options), SyncTenantRouter(sync_api, **options)
+    tenants = everyone(w)
+    done, stop, stopping, failures = [0, 0], asyncio.Event(), threading.Event(), []
+
+    async def worker(tid: str) -> None:
+        while not stop.is_set():
+            try:
+                async with router.tenant_session(tid) as db:
+                    assert "of " + tid in [r[0] for r in await db.execute(READ)]
+                done[0] += 1
+            except Exception as exc:  # noqa: BLE001
+                failures.append(f"async {tid}: {type(exc).__name__}: {exc}")
+            await asyncio.sleep(0.01)
+
+    def sync_worker() -> None:
+        while not stopping.is_set():
+            for tid in tenants:
+                try:
+                    with blocking.tenant_session(tid) as db:
+                        assert "of " + tid in [r[0] for r in db.execute(READ)]
+                    done[1] += 1
+                except Exception as exc:  # noqa: BLE001
+                    failures.append(f"sync {tid}: {type(exc).__name__}: {exc}")
+            stopping.wait(0.01)
+
+    try:
+        tasks = [asyncio.create_task(worker(t)) for t in tenants for _ in range(2)]
+        thread = threading.Thread(target=sync_worker)
+        thread.start()
+        try:
+            for _ in range(3):
+                held = {t: sync_api.credentials(t) for t in tenants}
+                await asyncio.sleep(1.0)
+                await asyncio.to_thread(rotate, w)
+                await asyncio.sleep(2.0)
+                check(all(password_refused(held[t]) for t in tenants), "every password was replaced in place")
+        finally:
+            stop.set()
+            stopping.set()
+            await asyncio.gather(*tasks)
+            await asyncio.to_thread(thread.join)
+        check(not failures and min(done) > 100,
+              f"three password changes under load in every mode: {done[0]} async and {done[1]} sync requests, "
+              f"{len(failures)} failed {failures[:3]}")
+    finally:
+        await router.aclose()
+        blocking.close()
+        await api.aclose()
+
+
 def _quietly(fn):
     try:
         return fn()
@@ -432,6 +514,7 @@ async def python_checks(control: Control, w: dict) -> None:
         await router.aclose()
         blocking.close()
         await api.aclose()
+    await rotation_load(w)
 
 
 # --- running ----------------------------------------------------------------------------------------------------------
@@ -550,6 +633,9 @@ def main() -> int:
                         print(f"\n== {language}: app {w['app']}, two tenants in each mode", flush=True)
                         migrate(control, w, str(ini))
                         w["postgres"] = databases.url.set(database="postgres").render_as_string(hide_password=False)
+                        # the control plane's database, to make a password change due
+                        w["control"] = databases.url.set(database=databases.database).render_as_string(
+                            hide_password=False)
                         return w
 
                     w = world("py")

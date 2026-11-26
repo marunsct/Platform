@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -14,10 +15,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	matura "github.com/marunsct/Platform/sdk/go"
 )
@@ -32,6 +36,7 @@ type routingWorld struct {
 	Tenants  map[string][]string `json:"tenants"`
 	Operator map[string]string   `json:"operator"`
 	Postgres string              `json:"postgres"` // the server's administrator
+	Control  string              `json:"control"`  // maturad's database, to make a password change due
 }
 
 func (w routingWorld) act(t *testing.T, tenant, action string) {
@@ -209,6 +214,7 @@ func TestRealControlPlane(t *testing.T) {
 		}
 		t.Logf("ok %s: refused while suspended, served again after resuming", mode)
 	}
+	rotationLoad(ctx, t, w, client, slices.Concat(w.Tenants["shared"], w.Tenants["schema"], w.Tenants["database"]))
 }
 
 func (w routingWorld) addWorkspace(t *testing.T, tenant, name string) {
@@ -250,6 +256,87 @@ func (w routingWorld) allowConnections(ctx context.Context, t *testing.T, databa
 			t.Fatal(err)
 		}
 	}
+}
+
+// rotate has maturad replace every password of the app now, and waits until it has.
+func (w routingWorld) rotate(ctx context.Context, t *testing.T) {
+	t.Helper()
+	c, err := pgx.Connect(ctx, w.Control)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close(ctx)
+	const mine = `app_id = (SELECT id FROM app WHERE slug = $1) AND state <> 'deleted'`
+	if _, err := c.Exec(ctx, `UPDATE placement SET password_changed_at = now() - interval '1000 days' WHERE `+mine,
+		w.App); err != nil {
+		t.Fatal(err)
+	}
+	until := time.Now().Add(time.Minute)
+	for left := 1; left > 0; time.Sleep(100 * time.Millisecond) {
+		if err := c.QueryRow(ctx, `SELECT count(*) FROM placement WHERE `+mine+` AND (pending_role_secret IS NOT NULL
+			OR password_changed_at < now() - interval '1 day')`, w.App).Scan(&left); err != nil ||
+			time.Now().After(until) {
+			t.Fatalf("the passwords were not replaced: %v", err)
+		}
+	}
+}
+
+// rotationLoad: a load through three password changes with no failed transaction (plan 24 A9). Credentials are
+// trusted for an hour and connections replaced every 300 ms, so each change is met by a refused login that the
+// TenantPool must absorb.
+func rotationLoad(ctx context.Context, t *testing.T, w routingWorld, client *matura.Client, all []string) {
+	t.Helper()
+	tenants := matura.NewTenantPool(client, w.App, &matura.TenantPoolOptions{MaxConns: 2, SharedMaxConns: 3,
+		MaxAge: time.Hour, Configure: func(c *pgxpool.Config) { c.MaxConnLifetime = 300 * time.Millisecond }})
+	defer tenants.Close()
+	var done, failed atomic.Int64
+	var first atomic.Value
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for _, tid := range all {
+		for range 2 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for {
+					select {
+					case <-stop:
+						return
+					case <-time.After(10 * time.Millisecond):
+					}
+					var n int
+					err := tenants.WithTenant(ctx, tid, func(tx pgx.Tx) error {
+						return tx.QueryRow(ctx, `SELECT count(*) FROM note WHERE body = $1`, "of "+tid).Scan(&n)
+					})
+					if err != nil || n != 1 {
+						failed.Add(1)
+						first.CompareAndSwap(nil, fmt.Sprintf("%s: %d rows, %v", tid, n, err))
+						continue
+					}
+					done.Add(1)
+				}
+			}()
+		}
+	}
+	for range 3 {
+		before, err := client.Credentials(ctx, w.App, all[len(all)-1], matura.PurposeRuntime)
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Second)
+		w.rotate(ctx, t)
+		time.Sleep(2 * time.Second)
+		after, err := client.Credentials(ctx, w.App, all[len(all)-1], matura.PurposeRuntime)
+		if err != nil || after.Password == before.Password {
+			t.Fatalf("the password was not replaced: %v", err)
+		}
+	}
+	close(stop)
+	wg.Wait()
+	if failed.Load() != 0 || done.Load() < 100 {
+		t.Fatalf("%d transactions, %d failed: %v", done.Load(), failed.Load(), first.Load())
+	}
+	t.Logf("ok three password changes under load in every mode: %d transactions, none failed", done.Load())
 }
 
 // directoryChecks: TenantSync keeps each tenant's contract tables in that tenant's storage, one storage that cannot be

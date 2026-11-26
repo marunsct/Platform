@@ -59,7 +59,8 @@ only; an extension resolves; `TenantSync` fills every tenant's contract tables f
 storage holding its own tenants only, while one database refuses connections and one tenant is suspended (the others go
 on, both miss nothing), by webhook events too, and a newly provisioned storage gets its full copy; a token's rows are
 written under row-level security; a
-suspended tenant is refused and, once resumed, served again without a failed login. It needs Docker, uv, Node 24 and,
+suspended tenant is refused and, once resumed, served again without a failed login; and a load in all three modes runs
+through three password changes with no failed request. It needs Docker, uv, Node 24 and,
 unless Go is installed, a Go image; Linux. `ROUTING_SKIP="go typescript"` runs the Python SDK alone; the script's
 header lists the other settings.
 

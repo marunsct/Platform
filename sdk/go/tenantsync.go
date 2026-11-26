@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // TenantSync keeps the contract tables current in every tenant's storage (technical specification §7.8, contract §7).
@@ -477,7 +476,28 @@ func checkCredentials(st *storage, tenant string, c *Credentials) error {
 
 // --- one storage -----------------------------------------------------------------------------------------------------
 
+// connect opens a connection to a storage, with the password asked for again when the server refuses the one held.
 func (s *TenantSync) connect(ctx context.Context, st *storage) (*pgx.Conn, error) {
+	for attempt := 0; ; attempt++ {
+		conn, err := s.dial(ctx, st)
+		if err == nil || st.url != "" || !refusedLogin(err) || attempt == len(loginDelays) {
+			return conn, err
+		}
+		select {
+		case <-time.After(loginDelays[attempt]):
+		case <-ctx.Done():
+			return nil, err
+		}
+		s.mu.Lock()
+		delete(s.credentials, st.key)
+		s.mu.Unlock()
+		if err := s.authorise(ctx, st, false); err != nil {
+			return nil, err
+		}
+	}
+}
+
+func (s *TenantSync) dial(ctx context.Context, st *storage) (*pgx.Conn, error) {
 	address := st.url
 	if address == "" {
 		sslmode := st.cr.SSLMode
@@ -498,14 +518,7 @@ func (s *TenantSync) connect(ctx context.Context, st *storage) (*pgx.Conn, error
 		s.Configure(cfg)
 		cfg.Host, cfg.Port, cfg.Database, cfg.User, cfg.Password = host, port, database, user, password
 	}
-	conn, err := pgx.ConnectConfig(ctx, cfg)
-	var pg *pgconn.PgError
-	if errors.As(err, &pg) && (pg.Code == "28P01" || pg.Code == "28000") {
-		s.mu.Lock()
-		delete(s.credentials, st.key)
-		s.mu.Unlock()
-	}
-	return conn, err
+	return pgx.ConnectConfig(ctx, cfg)
 }
 
 func disconnect(ctx context.Context, conn *pgx.Conn) {

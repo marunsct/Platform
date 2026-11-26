@@ -22,7 +22,7 @@ import { createHash } from "node:crypto";
 import { InvalidEvent, type Contract, type Executor, type MaturaEvent, type QueryResult } from "./contract.js";
 import { CursorExpired, MaturaAPIError, snapshotEvents, type MaturaAPI, type Placement, type Snapshot } from "./feed.js";
 import type { Revocations } from "./revocations.js";
-import { RoutingError, classify, routeOf, sslOf, type Route } from "./tenant.js";
+import { LOGIN_DELAYS_MS, RoutingError, classify, refusedLogin, routeOf, sslOf, type Route } from "./tenant.js";
 
 /** The part of a `pg` client the sync uses. */
 export interface PgConnection {
@@ -320,7 +320,22 @@ export class TenantSync {
 
   // --- one storage -------------------------------------------------------------------------------------------------
 
+  /** A connection to a storage, with the password asked for again when the server refuses the one held. */
   private async connect(s: Storage, scope: Scope): Promise<Connection> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.dial(s, scope);
+      } catch (err) {
+        const delay = LOGIN_DELAYS_MS[attempt];
+        if (s.url || scope.over || !refusedLogin(err) || delay === undefined) throw err;
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        this.credentials.delete(s.key);
+        await this.authorise(s);
+      }
+    }
+  }
+
+  private async dial(s: Storage, scope: Scope): Promise<Connection> {
     const where = s.url
       ? { connectionString: s.url }
       : {
@@ -340,8 +355,6 @@ export class TenantSync {
     try {
       await connection.client.connect();
     } catch (err) {
-      const code = (err as { code?: string }).code;
-      if (code === "28P01" || code === "28000") this.credentials.delete(s.key);
       connection.close();
       throw err;
     }

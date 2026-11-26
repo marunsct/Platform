@@ -116,7 +116,9 @@ err = tenants.WithTenant(ctx, job.TenantID, run)
   routed).
 - Credentials are kept in memory and asked for again after `MaxAge` (60 s). Pass every event you receive to
   `tenants.HandleEvent` and a change takes effect at once in that process. While maturad cannot be reached, a tenant
-  already served is served until its credentials expire (one hour).
+  already served is served until its credentials expire, at most an hour.
+- Matura replaces database passwords in place (`expires_at`). A refused login is not passed on: the password is asked
+  for again and the connection retried before your code runs, so a rotation fails no request.
 - `TenantPoolOptions` bounds the pools (`MaxPools` 200, one in use is never closed; `IdleTimeout` 10 minutes;
   `MaxConns` 5 per schema or database tenant, `SharedMaxConns` 10) and `Configure` adjusts each pool (TLS, tracing).
 

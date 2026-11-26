@@ -418,8 +418,7 @@ next apply unless the manifest drops it too.
 
 ## 7. Data placement
 
-This section says what is built. What is marked **planned** is not: password rotation (§7.4), moving a tenant between
-modes or servers (M5), and services other than Postgres ([plan 24](../plan/24-data-service-tenancy.md)). Matura creates
+This section says what is built. What is marked **planned** is not: moving a tenant between modes or servers (M5), and services other than Postgres ([plan 24](../plan/24-data-service-tenancy.md)). Matura creates
 storage, hands out credentials and drops the storage; it never creates tables, runs migrations or reads app data, and
 it does not back up the databases it creates.
 
@@ -522,12 +521,29 @@ default). Roles it did not create need `ADMIN OPTION` granted to it.
 search_path, mode, expires_at}` for the runtime role (`Cache-Control: no-store`); `{"purpose": "migrate"}` returns the
 role that owns the tables (`<app>_owner` in shared mode; in schema and database mode the tenant's role owns its schema
 or database, so it is the same role). In shared mode every tenant gets the same two roles, so the tenant boundary is
-the app's row-level security. `search_path` is present in schema mode. The password is the placement's stored one and
-does not change; `expires_at`, one hour ahead, is when to ask again. Keep credentials in memory only. App-managed
+the app's row-level security. `search_path` is present in schema mode. Keep credentials in memory only. App-managed
 placements answer `409`, as do suspended tenants (§7.3).
 
-**Planned:** rotating the password in place on a schedule, with a true `expires_at` and SDKs that fetch again when
-authentication fails (plan 24 A9); later, per-request roles from OpenBao's database secrets engine.
+**Rotation.** Every `MATURA_POSTGRES_PASSWORD_ROTATION` (30 days by default; `off` for never) the provisioner gives each
+platform-managed role a new password in place: `ALTER ROLE … PASSWORD`, which ends no session. `expires_at` is when
+that is next due, at least a minute ahead while it is overdue or under way; with rotation off it is one hour ahead and
+only says when to ask again.
+
+1. The new password is stored first, sealed like the current one, then the server is told it while the placement's row
+   is locked, and then it becomes current. A credentials call made meanwhile waits and answers with the new password. A
+   change interrupted at any point is finished with the same password, even if rotation has been turned off since. If
+   the server was told and recording it failed, calls answer the old password until the retry, a few seconds later.
+2. Shared mode's two roles are common to the app's shared tenants on a server: their passwords change together, in one
+   transaction on the server and one in Matura, and a tenant that joins later is given the same. A tenant whose key is
+   unavailable at that moment does not hold the others back: it has no password (`409 conflict`) until its key returns.
+3. A suspended or pending-deletion tenant's own role is left until the tenant returns; a placement being retired keeps
+   its password, since its app is given no other.
+4. A failed change is recorded in the placement's `error` and retried after 5 seconds, doubling to 5 minutes. Each
+   change is audited (`placement.password.rotated`).
+
+Whoever connects must therefore ask again when the server refuses a login: the SDKs do (§7.5 rule 6). Anything else
+that was given a password (a pooler's user list, a dashboard) must be given the new one. Later: per-request roles from
+OpenBao's database secrets engine.
 
 ### 7.5 SDK routing
 
@@ -552,10 +568,13 @@ Rules every SDK keeps:
 3. Cached credentials are asked for again after 60 s (configurable) or at `expires_at`, whichever comes first, and at
    once when the app passes the tenant's `tenant.*`, `placement.*` or `tenant_app.*` event to the router. A refusal
    discards them. While maturad cannot be reached (network error, `429`, `5xx` other than a tenant key's) they are
-   used until `expires_at`.
+   used until `expires_at`, at most an hour after they were fetched.
 4. Pools of schema and database tenants are small (at most 5 connections; Python keeps 2 open), at most 200 pools are
    kept, least recently used closed first, unused ones after 10 minutes, and never one in use. Large installations put PgBouncer in front.
 5. App-managed placements are not routed: the app connects to its own storage.
+6. A login the server refuses (`28P01`, `28000`) is not passed on at once: the credentials are asked for again and the
+   connection retried, at once and then after 0.2 s and 1 s, before the app's code runs. A rotation (§7.4) therefore
+   fails no request; `TenantSync` and the Python migration helper do the same.
 
 A suspension therefore reaches a shared-mode tenant within the 60 s of rule 3 (at once with the event); schema and
 database tenants' roles are additionally disabled by Matura.
@@ -939,6 +958,7 @@ URLs operators supply, app webhook endpoints (`/admin/v1/apps/{app}/webhooks`) a
 | `MATURA_KEYCLOAK_CLIENT_SECRET` | secret of the realm's `matura-admin` client; unset: the session, MFA and SSO endpoints answer 503 and erasure does not delete Keycloak accounts |
 | `MATURA_KEYCLOAK_CLIENT_ID` | default `matura-admin` |
 | `MATURA_KEYCLOAK_URL` | Keycloak base URL maturad calls (default: from `MATURA_ISSUER`; the realm is always the issuer's) |
+| `MATURA_POSTGRES_PASSWORD_ROTATION` | how often the passwords of platform-managed database roles are replaced (§7.4): a Go duration of at least `1h` (default `720h`, 30 days), or `off` |
 | `MATURA_POSTGRES_EXTENSIONS` | comma-separated Postgres extensions apps may have created in the storage Matura provisions (§7.7); unset: none |
 | `MATURA_TENANT_SIGNUP` | who may create tenants (`POST /v1/tenants`): `open` (any signed-in person, default) or `operators` (anyone else gets 403 `tenant-signup-closed`; `GET /v1/me` reports the setting as `tenant_signup`) |
 | `MATURA_TENANT_DELETE_GRACE` | how long a deleted tenant can be restored before it is purged (Go duration, default `720h`) |

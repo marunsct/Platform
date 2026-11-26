@@ -829,6 +829,36 @@ func TestTenantPoolCacheRaces(t *testing.T) {
 	}
 }
 
+// TestTenantPoolReplacedPassword: Matura changes a password in place and says nothing (spec §7.4): the next
+// connection is refused, the password asked for again and the connection retried, so that no transaction fails.
+func TestTenantPoolReplacedPassword(t *testing.T) {
+	f, by, _ := suite(t)
+	p := f.pool(&matura.TenantPoolOptions{MaxAge: time.Hour, MaxConns: 2, SharedMaxConns: 2})
+	for mode, pair := range by {
+		a, b := pair[0], pair[1]
+		must(t, checkTenant(bg, p, f.app, a))
+		asked := f.asked("credentials", a.id)
+		for i := range 2 {
+			pw := fmt.Sprintf("replaced-%s-%d", mode, i)
+			f.mu.Lock()
+			f.passwords[a.user] = pw
+			f.mu.Unlock()
+			f.run("", "ALTER ROLE "+a.user+" PASSWORD '"+pw+"'",
+				"SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE usename = '"+a.user+"'")
+			// a pooled connection the server ended is found out at its first use or on acquiring it
+			err := checkTenant(bg, p, f.app, a)
+			for tries := 0; err != nil && strings.Contains(err.Error(), "terminating connection") && tries < 3; tries++ {
+				err = checkTenant(bg, p, f.app, a)
+			}
+			must(t, err)
+		}
+		if f.asked("credentials", a.id) <= asked {
+			t.Errorf("%s: the password was not asked for again", mode)
+		}
+		must(t, checkTenant(bg, p, f.app, b))
+	}
+}
+
 // TestTenantPoolFindsExtensions: the provisioner puts an app's extensions in public, which a schema tenant's
 // search_path must reach.
 func TestTenantPoolFindsExtensions(t *testing.T) {

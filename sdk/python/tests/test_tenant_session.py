@@ -418,6 +418,23 @@ async def test_a_new_password_gets_a_new_pool(harness, fake, tenants):
     assert len(h.router.pools) == 1
 
 
+@pytest.mark.parametrize("mode", MODES)
+async def test_a_replaced_password_is_fetched_again(harness, fake, tenants, mode):
+    """Matura changes a password in place and says nothing (spec §7.4): the next connection is refused, the password
+    asked for again and the connection retried, so that no request fails."""
+    h = harness(max_age=3600)
+    a, b = tenants[mode]
+    await h.rows(a)
+    asked = fake.asked("credentials", a)
+    for _ in range(2):  # again: a pool made after the first change learns of the next one too
+        fake.rotate(a)
+        fake._run(None, "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity "
+                        f"WHERE usename = '{fake.tenants[a]['user']}'".replace("%", "%%"))
+        assert await h.rows(a) == ["of " + a]
+    assert fake.asked("credentials", a) > asked
+    assert await h.rows(b) == ["of " + b]  # shared mode: the other tenant held the old password too
+
+
 async def test_a_session_cannot_be_used_after_its_block(fake, tenants):
     h = Harness(fake, "async")
     async with h.router.tenant_session(tenants["shared"][0]) as session:

@@ -83,6 +83,7 @@ type tenantDB struct {
 
 const (
 	staleRetry  = 5 * time.Second
+	staleLimit  = time.Hour // credentials held are used no longer than this while maturad cannot be reached
 	cleanupTime = 5 * time.Second
 )
 
@@ -133,19 +134,11 @@ func (t *TenantPool) WithTenant(ctx context.Context, tenantID string, fn func(pg
 	if err != nil {
 		return err
 	}
-	cr, err := t.credentials(ctx, tid)
-	if err != nil {
-		return err
-	}
-	db, err := t.lease(tid, cr)
+	cr, db, conn, err := t.acquire(ctx, tid)
 	if err != nil {
 		return err
 	}
 	defer t.release(db)
-	conn, err := db.pool.Acquire(ctx)
-	if err != nil {
-		return fmt.Errorf("matura: connect for tenant %s: %w", tid, err)
-	}
 	var tx pgx.Tx
 	done := new(atomic.Bool)
 	returned := false // false when fn panicked
@@ -167,6 +160,53 @@ func (t *TenantPool) WithTenant(ctx context.Context, tenantID string, fn func(pg
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// loginDelays are the waits before each further attempt to log in; the first retry is at once.
+var loginDelays = []time.Duration{0, 200 * time.Millisecond, time.Second}
+
+// acquire gets a connection for the tenant. When the server refuses the password, which Matura replaces from time to
+// time (§7.4), the credentials are asked for again and the connection retried, before fn runs. The caller releases db.
+func (t *TenantPool) acquire(ctx context.Context, tid string) (Credentials, *tenantDB, *pgxpool.Conn, error) {
+	for attempt := 0; ; attempt++ {
+		cr, err := t.credentials(ctx, tid)
+		if err != nil {
+			return cr, nil, nil, err
+		}
+		db, err := t.lease(tid, cr)
+		if err != nil {
+			return cr, nil, nil, err
+		}
+		conn, err := db.pool.Acquire(ctx)
+		if err == nil {
+			return cr, db, conn, nil
+		}
+		t.release(db)
+		if !refusedLogin(err) || attempt == len(loginDelays) {
+			return cr, nil, nil, fmt.Errorf("matura: connect for tenant %s: %w", tid, err)
+		}
+		select {
+		case <-time.After(loginDelays[attempt]):
+		case <-ctx.Done():
+			return cr, nil, nil, ctx.Err()
+		}
+		t.expire(tid, cr.Password)
+	}
+}
+
+// refusedLogin: the server turned the login away (invalid_password, invalid_authorization_specification).
+func refusedLogin(err error) bool {
+	var pg *pgconn.PgError
+	return errors.As(err, &pg) && (pg.Code == "28P01" || pg.Code == "28000")
+}
+
+// expire has the credentials asked for again when those held are the ones the server refused.
+func (t *TenantPool) expire(tid, password string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if e := t.entries[tid]; e != nil && e.credentials.Password == password {
+		e.refreshAt = time.Time{}
+	}
 }
 
 // WithPrincipalTenant is WithTenant for the tenant of the request's principal (see Middleware).
@@ -384,7 +424,7 @@ func (t *TenantPool) keep(tid string, cr Credentials, generation uint64) bool {
 	now := t.now()
 	left := max(cr.ExpiresAt.Sub(now), 0)
 	t.entries[tid] = &cacheEntry{credentials: cr, refreshAt: now.Add(min(t.opts.MaxAge, left)),
-		staleUntil: now.Add(left)}
+		staleUntil: now.Add(min(left, staleLimit))}
 	return true
 }
 

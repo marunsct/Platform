@@ -266,7 +266,7 @@ type Credentials struct {
 	Password   string    `json:"password"`
 	SearchPath string    `json:"search_path,omitempty"`
 	Mode       string    `json:"mode"`
-	ExpiresAt  time.Time `json:"expires_at"` // ask again after this
+	ExpiresAt  time.Time `json:"expires_at"` // when the password is next replaced (§7.4); ask again then
 }
 
 // PlacementCredentials returns the runtime credentials of a platform-managed placement, or with migrate the role
@@ -279,6 +279,8 @@ func (s *Store) PlacementCredentials(ctx context.Context, km secrets.KeyManager,
 	var p Placement
 	var role, owner *string
 	var sealed, ownerSealed []byte
+	var changed time.Time
+	var pending bool
 	err := s.tx(ctx, Scope{TenantID: tenantID, Operator: true}, func(tx pgx.Tx) error {
 		var err error
 		p, err = scanPlacement(tx.QueryRow(ctx, `SELECT `+placementCols+` FROM placement
@@ -308,10 +310,11 @@ func (s *Store) PlacementCredentials(ctx context.Context, km secrets.KeyManager,
 			return fmt.Errorf("%w: access to the organisation's storage is being restored; try again shortly",
 				ErrConflict)
 		}
+		// the lock waits for a password change under way, so that a replaced password is never handed out
 		return tx.QueryRow(ctx, `SELECT s.host, s.port, s.sslmode, p.role_name, p.role_secret, p.owner_role_name,
-				p.owner_role_secret
-			FROM placement p JOIN db_server s ON s.id = p.db_server_id WHERE p.id = $1`, p.ID).
-			Scan(&c.Host, &c.Port, &c.SSLMode, &role, &sealed, &owner, &ownerSealed)
+				p.owner_role_secret, p.password_changed_at, p.pending_role_secret IS NOT NULL
+			FROM placement p JOIN db_server s ON s.id = p.db_server_id WHERE p.id = $1 FOR SHARE OF p`, p.ID).
+			Scan(&c.Host, &c.Port, &c.SSLMode, &role, &sealed, &owner, &ownerSealed, &changed, &pending)
 	})
 	if err != nil {
 		return Credentials{}, err
@@ -319,6 +322,9 @@ func (s *Store) PlacementCredentials(ctx context.Context, km secrets.KeyManager,
 	purpose := "runtime"
 	if migrate && owner != nil {
 		role, sealed, purpose = owner, ownerSealed, "owner"
+	}
+	if role != nil && sealed == nil && p.DatabaseName != nil { // see RepairPasswords
+		return Credentials{}, fmt.Errorf("%w: the storage's password is being restored; try again shortly", ErrConflict)
 	}
 	if role == nil || sealed == nil || p.DatabaseName == nil {
 		return Credentials{}, fmt.Errorf("placement %s has no stored credentials", p.ID)
@@ -331,7 +337,7 @@ func (s *Store) PlacementCredentials(ctx context.Context, km secrets.KeyManager,
 	if p.SchemaName != nil {
 		c.SearchPath = *p.SchemaName
 	}
-	c.ExpiresAt = time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	c.ExpiresAt = s.credentialsExpiry(time.Now(), changed, pending).UTC().Truncate(time.Second)
 	return c, nil
 }
 
@@ -517,7 +523,14 @@ func (s *Store) PlacementProvisioned(ctx context.Context, km secrets.KeyManager,
 		out, err := scanPlacement(tx.QueryRow(ctx, `UPDATE placement SET state = 'provisioned', error = NULL,
 				db_server_id = $2, database_name = $3, schema_name = $4, role_name = $5, role_secret = $6,
 				owner_role_name = $7, owner_role_secret = $8, location_label = $9, attempts = 0, version = $10,
-				role_limits = $11, updated_at = now()
+				role_limits = $11, updated_at = now(),
+				pending_role_secret = NULL, pending_owner_secret = NULL, rotation_attempts = 0,
+				rotation_attempt_at = now(),
+				-- shared mode's passwords are as old as the roles', which this tenant joins
+				password_changed_at = coalesce((SELECT min(o.password_changed_at) FROM placement o
+					WHERE placement.mode = 'shared' AND o.mode = 'shared' AND o.manager = 'platform' AND o.id <> $1
+						AND o.app_id = placement.app_id AND o.db_server_id = $2 AND o.state <> 'deleted'
+						AND o.role_secret IS NOT NULL), now())
 			WHERE id = $1 AND state IN ('requested', 'failed') AND (db_server_id IS NULL OR db_server_id = $2)
 			RETURNING `+placementCols,
 			j.ID, in.DBServerID, in.Database, nullable(in.Schema), in.Role, sealed, owner, ownerSealed, in.Label, v,
@@ -539,7 +552,8 @@ func (s *Store) PlacementDropped(ctx context.Context, j PlacementJob) error {
 			return err
 		}
 		out, err := scanPlacement(tx.QueryRow(ctx, `UPDATE placement SET state = 'deleted', error = NULL,
-				role_secret = NULL, owner_role_secret = NULL, attempts = 0, version = $2, updated_at = now()
+				role_secret = NULL, owner_role_secret = NULL, pending_role_secret = NULL, pending_owner_secret = NULL,
+				attempts = 0, version = $2, updated_at = now()
 			WHERE id = $1 AND state = 'retiring' RETURNING `+placementCols, j.ID, v))
 		if err != nil {
 			return err
