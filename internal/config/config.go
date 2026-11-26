@@ -9,6 +9,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/marunsct/Platform/internal/ratelimit"
 )
 
 type Config struct {
@@ -34,8 +36,9 @@ type Config struct {
 	SMTPFrom           string
 	SMTPUser           string
 	SMTPPassword       string
-	DeleteGrace        time.Duration  // how long a deleted tenant can be restored; default 30 days
-	ShutdownDelay      time.Duration  // how long maturad keeps serving after readiness fails on shutdown
+	DeleteGrace        time.Duration // how long a deleted tenant can be restored; default 30 days
+	ShutdownDelay      time.Duration // how long maturad keeps serving after readiness fails on shutdown
+	RateLimits         RateLimits
 	TrustedProxies     []netip.Prefix // reverse proxies whose X-Forwarded-For is believed (IP allow-lists, audit)
 	KeycloakURL        string         // Keycloak base URL maturad calls (default: from Issuer)
 	KeycloakClientID   string         // confidential client whose service account manages the realm
@@ -46,6 +49,14 @@ type Config struct {
 	OpenFGAURL         string         // OpenFGA HTTP API; empty turns fine-grained permissions off (TS11)
 	OpenFGAToken       string         // OpenFGA preshared key, if it requires one
 	OpenFGAStore       string         // name of the installation's OpenFGA store
+}
+
+// RateLimits are each replica's request limits (technical specification §9.4); a zero Limit is off.
+type RateLimits struct {
+	Public       ratelimit.Limit // MATURA_RATE_LIMIT_PUBLIC
+	AuthFailures ratelimit.Limit // MATURA_RATE_LIMIT_AUTH_FAILURES
+	Apps         ratelimit.Limit // MATURA_RATE_LIMIT_APP
+	SCIM         ratelimit.Limit // MATURA_RATE_LIMIT_SCIM
 }
 
 func getenv(key, def string) string {
@@ -119,6 +130,19 @@ func FromEnv() (Config, error) {
 	delay = getenv("MATURA_SHUTDOWN_DELAY", delay)
 	if c.ShutdownDelay, err = time.ParseDuration(delay); err != nil || c.ShutdownDelay < 0 {
 		return c, fmt.Errorf("MATURA_SHUTDOWN_DELAY must be a duration such as 5s or 0s, got %q", delay)
+	}
+	for _, l := range []struct {
+		name, def string
+		to        *ratelimit.Limit
+	}{
+		{"MATURA_RATE_LIMIT_PUBLIC", "10:40", &c.RateLimits.Public},
+		{"MATURA_RATE_LIMIT_AUTH_FAILURES", "1:30", &c.RateLimits.AuthFailures},
+		{"MATURA_RATE_LIMIT_APP", "500:1000", &c.RateLimits.Apps},
+		{"MATURA_RATE_LIMIT_SCIM", "50:200", &c.RateLimits.SCIM},
+	} {
+		if *l.to, err = ratelimit.Parse(getenv(l.name, l.def)); err != nil {
+			return c, fmt.Errorf("%s: %w", l.name, err)
+		}
 	}
 	for _, raw := range strings.Split(os.Getenv("MATURA_TRUSTED_PROXIES"), ",") {
 		if raw = strings.TrimSpace(raw); raw == "" {

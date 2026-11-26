@@ -90,6 +90,14 @@ with `maturad.extraEnv`) so that endpoints and ingress controllers stop sending 
 progress for up to 20 s. Keep `terminationGracePeriodSeconds` above the sum of any `preStop` wait, the delay and
 20 s.
 
+## Rate limits and the ingress
+
+maturad limits public lookups and app and SCIM credentials per replica
+([technical specification §9.4](../spec/02-technical-specification.md)). Behind an ingress, set
+`MATURA_TRUSTED_PROXIES` (with `maturad.extraEnv`) to the ingress's addresses, or every client shares one budget and
+tenant IP allow-lists see only the ingress. Change a limit with `MATURA_RATE_LIMIT_PUBLIC`, `_AUTH_FAILURES`, `_APP`
+or `_SCIM` (`<per second>:<burst>`, or `off`).
+
 ## Logs
 
 maturad writes JSON lines to standard output. Each request is one `request` line with `request_id` (also in the

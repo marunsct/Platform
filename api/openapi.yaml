@@ -240,6 +240,8 @@ paths:
           schema:
             type: string
       responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '200':
           description: What the accept page shows before sign-in.
           content:
@@ -3736,6 +3738,8 @@ paths:
             maximum: 1000
             default: 500
       responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '200':
           description: A page of changes.
           content:
@@ -3776,6 +3780,8 @@ paths:
       security:
         - appBasic: []
       responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '200':
           description: The revocations, oldest first.
           headers:
@@ -3813,6 +3819,8 @@ paths:
       security:
         - appBasic: []
       responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '201':
           description: The data key.
           headers:
@@ -3858,6 +3866,8 @@ paths:
                   type: string
                   format: byte
       responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '200':
           description: The key.
           content:
@@ -3909,6 +3919,8 @@ paths:
                   items:
                     $ref: '#/components/schemas/UsageEvent'
       responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '200':
           description: One result per event.
           content:
@@ -3955,6 +3967,8 @@ paths:
             schema:
               $ref: '#/components/schemas/UsageEvent'
       responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '200':
           description: The answer.
           content:
@@ -3996,6 +4010,8 @@ paths:
       security:
         - appBasic: []
       responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '200':
           description: The entitlements.
           content:
@@ -4078,6 +4094,8 @@ paths:
                   type: string
                   format: date-time
       responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '200':
           description: Already recorded.
           content:
@@ -4115,6 +4133,8 @@ paths:
             type: string
             format: uuid
       responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '200':
           description: The snapshot.
           content:
@@ -4136,6 +4156,8 @@ paths:
       security:
         - appBasic: []
       responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '200':
           description: The placement.
           content:
@@ -4160,6 +4182,8 @@ paths:
             schema:
               $ref: '#/components/schemas/AppStorage'
       responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '200':
           description: The placement.
           content:
@@ -4190,6 +4214,8 @@ paths:
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '200':
           description: The placement.
           content:
@@ -4216,6 +4242,8 @@ paths:
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '200':
           description: The placement.
           content:
@@ -4256,6 +4284,8 @@ paths:
                   enum: [runtime, migrate]
                   default: runtime
       responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '200':
           description: The credentials; ask again after `expires_at`.
           content:
@@ -5012,6 +5042,8 @@ paths:
           schema:
             type: string
       responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '200':
           description: Where to send the address.
           content:
@@ -5064,6 +5096,8 @@ paths:
                   items:
                     $ref: '#/components/schemas/RelationTuple'
       responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '200':
           description: Written.
           content:
@@ -5112,6 +5146,8 @@ paths:
                 - $ref: '#/components/schemas/RelationTuple'
                 - $ref: '#/components/schemas/PermissionQueryOptions'
       responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '200':
           description: The answer.
           content:
@@ -5168,6 +5204,8 @@ paths:
                         $ref: '#/components/schemas/RelationTuple'
                 - $ref: '#/components/schemas/PermissionQueryOptions'
       responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '200':
           description: One result per check, in order.
           content:
@@ -5234,6 +5272,8 @@ paths:
                       examples: [document]
                 - $ref: '#/components/schemas/PermissionQueryOptions'
       responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '200':
           description: The objects, as `type:id`.
           content:
@@ -5294,6 +5334,8 @@ paths:
                       default: user
                 - $ref: '#/components/schemas/PermissionQueryOptions'
       responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '200':
           description: The users, as `type:id` or `type:*`.
           content:
@@ -5696,6 +5738,8 @@ paths:
       security:
         - scimToken: []
       responses:
+        '429':
+          $ref: '#/components/responses/SCIMRateLimited'
         '200':
           description: The configuration.
           content:
@@ -5715,6 +5759,8 @@ paths:
       security:
         - scimToken: []
       responses:
+        '429':
+          $ref: '#/components/responses/SCIMRateLimited'
         '200':
           description: A ListResponse of resource types.
           content:
@@ -5734,6 +5780,8 @@ paths:
       security:
         - scimToken: []
       responses:
+        '429':
+          $ref: '#/components/responses/SCIMRateLimited'
         '200':
           description: A ListResponse of schemas.
           content:
@@ -5761,6 +5809,8 @@ paths:
         - $ref: '#/components/parameters/scimAttributes'
         - $ref: '#/components/parameters/scimExcludedAttributes'
       responses:
+        '429':
+          $ref: '#/components/responses/SCIMRateLimited'
         '200':
           description: A ListResponse of User resources.
           content:
@@ -5798,6 +5848,8 @@ paths:
             schema:
               $ref: '#/components/schemas/SCIMUser'
       responses:
+        '429':
+          $ref: '#/components/responses/SCIMRateLimited'
         '201':
           description: The user, with `Location` and `ETag`.
           headers:
@@ -5836,6 +5888,8 @@ paths:
         - $ref: '#/components/parameters/scimAttributes'
         - $ref: '#/components/parameters/scimExcludedAttributes'
       responses:
+        '429':
+          $ref: '#/components/responses/SCIMRateLimited'
         '200':
           description: The user.
           content:
@@ -5868,6 +5922,8 @@ paths:
             schema:
               $ref: '#/components/schemas/SCIMUser'
       responses:
+        '429':
+          $ref: '#/components/responses/SCIMRateLimited'
         '200':
           description: The user.
           content:
@@ -5906,6 +5962,8 @@ paths:
             schema:
               $ref: '#/components/schemas/SCIMPatchOp'
       responses:
+        '429':
+          $ref: '#/components/responses/SCIMRateLimited'
         '200':
           description: The user.
           content:
@@ -5935,6 +5993,8 @@ paths:
       security:
         - scimToken: []
       responses:
+        '429':
+          $ref: '#/components/responses/SCIMRateLimited'
         '204':
           description: Deprovisioned.
         '400':
@@ -5971,6 +6031,8 @@ paths:
             schema:
               $ref: '#/components/schemas/SCIMBulkRequest'
       responses:
+        '429':
+          $ref: '#/components/responses/SCIMRateLimited'
         '200':
           description: A BulkResponse with one entry per operation run.
           content:
@@ -6002,6 +6064,8 @@ paths:
         - $ref: '#/components/parameters/scimAttributes'
         - $ref: '#/components/parameters/scimExcludedAttributes'
       responses:
+        '429':
+          $ref: '#/components/responses/SCIMRateLimited'
         '200':
           description: A ListResponse of Group resources.
           content:
@@ -6031,6 +6095,8 @@ paths:
             schema:
               $ref: '#/components/schemas/SCIMGroup'
       responses:
+        '429':
+          $ref: '#/components/responses/SCIMRateLimited'
         '201':
           description: The group.
           content:
@@ -6057,6 +6123,8 @@ paths:
         - $ref: '#/components/parameters/scimAttributes'
         - $ref: '#/components/parameters/scimExcludedAttributes'
       responses:
+        '429':
+          $ref: '#/components/responses/SCIMRateLimited'
         '200':
           description: The group.
           content:
@@ -6086,6 +6154,8 @@ paths:
             schema:
               $ref: '#/components/schemas/SCIMGroup'
       responses:
+        '429':
+          $ref: '#/components/responses/SCIMRateLimited'
         '200':
           description: The group.
           content:
@@ -6121,6 +6191,8 @@ paths:
             schema:
               $ref: '#/components/schemas/SCIMPatchOp'
       responses:
+        '429':
+          $ref: '#/components/responses/SCIMRateLimited'
         '200':
           description: The group (only when attributes= is given).
           content:
@@ -6147,6 +6219,8 @@ paths:
       security:
         - scimToken: []
       responses:
+        '429':
+          $ref: '#/components/responses/SCIMRateLimited'
         '204':
           description: Deleted.
         '401':
@@ -6359,6 +6433,28 @@ components:
         type: string
 
   responses:
+    RateLimited:
+      description: Too many requests (`rate-limited`, technical specification §9.4).
+      headers:
+        Retry-After:
+          description: Seconds to wait.
+          schema:
+            type: integer
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    SCIMRateLimited:
+      description: Too many requests (technical specification §9.4).
+      headers:
+        Retry-After:
+          description: Seconds to wait.
+          schema:
+            type: integer
+      content:
+        application/scim+json:
+          schema:
+            $ref: '#/components/schemas/SCIMError'
     SCIMError:
       description: A SCIM error (RFC 7644 §3.12).
       content:

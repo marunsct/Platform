@@ -117,7 +117,20 @@ func (s *Server) scim(h func(http.ResponseWriter, *http.Request, uuid.UUID)) htt
 			writeSCIMError(w, scimErr(http.StatusUnauthorized, "", "send Authorization: Bearer <SCIM token>"))
 			return
 		}
+		check, retry, allowed := s.checkCredential(r, "scim", tid.String(), raw)
+		if !allowed {
+			scimRateLimited(w, retry)
+			return
+		}
 		tok, err := s.store.AuthenticateSCIMToken(r.Context(), tid, hashSCIMToken(raw))
+		switch {
+		case err == nil:
+			check.accepted()
+		case errors.Is(err, store.ErrNotFound):
+			check.refused()
+		default:
+			check.undecided()
+		}
 		switch {
 		case errors.Is(err, store.ErrNotFound):
 			w.Header().Set("WWW-Authenticate", `Bearer realm="matura-scim", error="invalid_token"`)
@@ -133,6 +146,10 @@ func (s *Server) scim(h func(http.ResponseWriter, *http.Request, uuid.UUID)) htt
 		actor.ID = tok.ID
 		actor.Email = "scim:" + tok.Name
 		noteCaller(r, actor.Kind, actor.ID)
+		if ok, retry := s.limits.scim.Take(tok.ID.String()); !ok {
+			scimRateLimited(w, retry)
+			return
+		}
 		ctx := context.WithValue(store.WithActor(r.Context(), actor), scimTokenKey{}, tok)
 		r = r.WithContext(ctx)
 		if r.Method == http.MethodPost && r.Header.Get("Idempotency-Key") != "" {

@@ -191,6 +191,7 @@ func run(ctx context.Context, log *slog.Logger) error {
 	}
 	server.SetSource(cfg.EventSource)
 	server.SetTrustedProxies(cfg.TrustedProxies)
+	server.SetRateLimits(api.RateLimits(cfg.RateLimits))
 	server.EnableInternal(cfg.InternalToken)
 	server.SetProtectedResource(cfg.PublicURL, cfg.Audience, cfg.Issuer)
 	if cfg.KeycloakSecret != "" {

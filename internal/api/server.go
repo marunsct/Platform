@@ -52,6 +52,7 @@ type Server struct {
 	revocations    revocationCache   // recent token revocations (§21)
 	ring           *secrets.Ring     // the key ring, when keys is one (key rotation, tenant keys)
 	draining       atomic.Bool       // shutting down: readiness fails
+	limits         limits            // rate limits (§9.4); off until SetRateLimits
 }
 
 // seenProfile remembers a profile already written; it is re-checked after a minute so a deactivated account stops
@@ -99,8 +100,8 @@ func (s *Server) Handler() http.Handler {
 	s.handle(mux, "GET /healthz/ready", s.ready)
 	s.handle(mux, "GET /invitations/accept", s.acceptPageHandler)
 	s.handle(mux, "GET /agents/consent", s.consentPageHandler)
-	s.handle(mux, "GET /invitations/preview", s.previewInvitation)
-	s.handle(mux, "GET /v1/sso/discover", s.discoverSSO) // public: home-realm discovery for sign-in pages
+	s.handle(mux, "GET /invitations/preview", s.limitPublic(s.previewInvitation))
+	s.handle(mux, "GET /v1/sso/discover", s.limitPublic(s.discoverSSO)) // public: home-realm discovery for sign-in pages
 	s.handle(mux, "GET /portal/config.json", s.portal.ConfigJSON)
 	s.handle(mux, "GET /portal/", s.portal.Files)
 	s.handle(mux, "GET /trust", s.trustPage(false))
@@ -365,14 +366,29 @@ func (s *Server) authenticate(next, appNext http.Handler) http.Handler {
 		actor := store.Actor{RequestID: requestID(r), IP: s.clientIP(r).String(), UserAgent: r.UserAgent()}
 		w.Header().Set("X-Request-Id", actor.RequestID)
 		if id, secret, ok := r.BasicAuth(); ok {
+			check, retry, allowed := s.checkCredential(r, "app", id, secret)
+			if !allowed {
+				rateLimited(w, retry)
+				return
+			}
 			app, err := s.store.AuthenticateApp(r.Context(), id, secret)
 			if err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					check.refused()
+				} else {
+					check.undecided()
+				}
 				w.Header().Set("WWW-Authenticate", `Basic realm="matura-apps"`)
 				problem(w, http.StatusUnauthorized, "unauthenticated", "unknown client id or secret")
 				return
 			}
+			check.accepted()
 			actor.Kind, actor.ID = "app", app.ID
 			noteCaller(r, actor.Kind, actor.ID)
+			if ok, retry := s.limits.apps.Take(app.ID.String()); !ok {
+				rateLimited(w, retry)
+				return
+			}
 			ctx := store.WithActor(withPrincipal(r.Context(), Principal{AppID: app.ID}), actor)
 			appNext.ServeHTTP(w, r.WithContext(withApp(ctx, app)))
 			return

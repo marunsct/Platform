@@ -425,7 +425,7 @@ replicas can both be working: loops must stay safe to repeat.
 - DDL on registered servers runs with identifiers built by `pgx.Identifier{…}.Sanitize()` from validated slugs and
   ids; no user-supplied SQL ever reaches a server.
 - Invitation tokens: 32 random bytes, only the SHA-256 is stored, single use.
-- Rate limits per tenant and per IP on invitation and sign-up endpoints.
+- Rate limits on public lookups and on app and SCIM credentials (§9.4).
 - Every change, operator action and refused request is recorded in the tenant's hash-chained audit log (§13).
 - Behind a reverse proxy, `MATURA_TRUSTED_PROXIES` names the proxies whose `X-Forwarded-For` is believed; the
   client address (for IP allow-lists and the audit log) is the right-most hop that is not one of them.
@@ -498,6 +498,25 @@ logged at debug level (not written by default); 5xx answers at error level. A ha
 (`internal` problem) and puts `panic` and `stack` on the request's line; when the response had already started, the
 connection is dropped instead (`aborted`). A request that panicked releases its `Idempotency-Key`.
 
+### 9.4 Rate limits
+
+Token buckets in memory, so each replica counts on its own: with N replicas a caller can reach about N times a limit.
+A limit is `<requests per second>:<burst>`, or `off`. A refused request answers `429` (`rate-limited`; a SCIM error
+under `/scim/v2`) with `Retry-After` in seconds.
+
+| Setting | Default | Counts |
+|---|---|---|
+| `MATURA_RATE_LIMIT_PUBLIC` | `10:40` | `GET /v1/sso/discover` and `GET /invitations/preview` together, per client address |
+| `MATURA_RATE_LIMIT_AUTH_FAILURES` | `1:30` | refused app (HTTP Basic) and SCIM credentials, per client address and kind. While an address has none left, a credential this replica has not accepted in the last 15 minutes is not looked up. Accepted credentials do not count |
+| `MATURA_RATE_LIMIT_APP` | `500:1000` | all requests of one app |
+| `MATURA_RATE_LIMIT_SCIM` | `50:200` | all requests with one SCIM token (a bulk request counts once) |
+
+The client address is the connection's, or behind `MATURA_TRUSTED_PROXIES` the right-most `X-Forwarded-For` hop
+that is not one of them, so a caller cannot choose it; IPv6 addresses are counted by their /64. **Behind a reverse
+proxy set `MATURA_TRUSTED_PROXIES`**: otherwise all clients share the proxy's budgets (maturad logs a warning when it
+sees `X-Forwarded-For` from an untrusted peer). These limits protect single replicas; keep a limit at the ingress for
+floods. Signed-in users' tokens, `/internal/v1` and static pages are not limited here.
+
 ## 10. Configuration
 
 | Variable | Meaning |
@@ -526,6 +545,7 @@ connection is dropped instead (`aborted`). A request that panicked releases its 
 | `MATURA_KEYCLOAK_CLIENT_ID` | default `matura-admin` |
 | `MATURA_KEYCLOAK_URL` | Keycloak base URL maturad calls (default: from `MATURA_ISSUER`; the realm is always the issuer's) |
 | `MATURA_TENANT_DELETE_GRACE` | how long a deleted tenant can be restored before it is purged (Go duration, default `720h`) |
+| `MATURA_RATE_LIMIT_PUBLIC`, `_AUTH_FAILURES`, `_APP`, `_SCIM` | rate limits, `<per second>:<burst>` or `off` (§9.4) |
 | `MATURA_TRUSTED_PROXIES` | comma-separated addresses or CIDR ranges of reverse proxies whose `X-Forwarded-For` is believed; unset: the connection's address is the client's |
 | `MATURA_PRODUCT_NAME` | name on the trust page and in readiness reports (default `Matura`) |
 | `MATURA_TRUST_PAGE` | `on` serves the public trust page at `/trust` and `/trust.json`; `off` (default) answers 404 |

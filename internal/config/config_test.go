@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/marunsct/Platform/internal/ratelimit"
 )
 
 func TestValidateFailsClosed(t *testing.T) {
@@ -158,5 +160,26 @@ func TestShutdownDelay(t *testing.T) {
 		if _, err := FromEnv(); err == nil {
 			t.Errorf("%q accepted", bad)
 		}
+	}
+}
+
+func TestRateLimits(t *testing.T) {
+	t.Setenv("MATURA_DATABASE_URL", "postgres://x")
+	t.Setenv("MATURA_ENV", "development")
+	t.Setenv("MATURA_AUTH", "dev")
+	c, err := FromEnv()
+	want := RateLimits{Public: ratelimit.Limit{Rate: 10, Burst: 40}, AuthFailures: ratelimit.Limit{Rate: 1, Burst: 30},
+		Apps: ratelimit.Limit{Rate: 500, Burst: 1000}, SCIM: ratelimit.Limit{Rate: 50, Burst: 200}}
+	if err != nil || c.RateLimits != want {
+		t.Fatalf("defaults: %+v %v", c.RateLimits, err)
+	}
+	t.Setenv("MATURA_RATE_LIMIT_APP", "off")
+	t.Setenv("MATURA_RATE_LIMIT_PUBLIC", "2:5")
+	if c, err = FromEnv(); err != nil || c.RateLimits.Apps != (ratelimit.Limit{}) || c.RateLimits.Public.Burst != 5 {
+		t.Fatalf("set: %+v %v", c.RateLimits, err)
+	}
+	t.Setenv("MATURA_RATE_LIMIT_SCIM", "lots")
+	if _, err = FromEnv(); err == nil || !strings.Contains(err.Error(), "MATURA_RATE_LIMIT_SCIM") {
+		t.Fatalf("a bad limit: %v", err)
 	}
 }
