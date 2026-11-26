@@ -182,7 +182,8 @@ jobs:
       - run: uv run --locked pytest -rs
         working-directory: sdk/python
 
-  # the three SDKs' tenant database routing against a real maturad, its provisioner and Postgres
+  # the three SDKs' tenant database routing and cache helpers against a real maturad, its provisioner, Postgres and
+  # Valkey
   sdk-routing:
     runs-on: ubuntu-24.04
     timeout-minutes: 20

@@ -342,8 +342,21 @@ spec:
       manager: platform
 ```
 
-Ask for credentials (`binding_credentials(tenant, "cache")`), connect with `uri`, and **start every key and channel
-with the `key_prefix` of that answer**. What the two modes give you:
+Use the SDK's helper, and **start every key and channel with it**:
+
+```python
+caches = TenantCaches(api, service="cache")      # pip install matura[cache]; one per process
+
+async with caches.for_tenant(principal) as cache:
+    await cache.client.set(cache.key("greeting"), "hello", ex=60)
+    await cache.client.publish(cache.channel("events"), "changed")
+```
+
+Go (`matura.NewTenantKeys(client, "notes", "cache", nil)`) and TypeScript (`new TenantKeys({api, app: "notes"})`) give
+the same names and the login for your own client library. Without an SDK, ask for credentials
+(`binding_credentials(tenant, "cache")`), connect with `uri`, and start every name with the `key_prefix` of that
+answer. Give the helpers your Matura events (`handle_event`), so that a suspension takes effect at once; otherwise it
+takes up to a minute in `shared` mode. What the two modes give you:
 
 | | `shared` | `tenant` |
 |---|---|---|

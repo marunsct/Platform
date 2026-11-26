@@ -196,6 +196,24 @@ await tenants.tenantClient(job.tenantId, run, { signal: AbortSignal.timeout(30_0
   `sharedMax` (10); `poolConfig` passes settings to `pg` (timeouts, your CA as `ssl`). The server's `sslmode` is
   followed; `prefer` and `allow` are treated as `require`. App-managed storage is not routed (`RoutingError`).
 
+## A cache per tenant (Valkey or Redis 7+)
+
+For a service of kind `valkey` in the manifest, `TenantKeys` gives each tenant's names and login; bring your own
+client library.
+
+```ts
+const keys = new TenantKeys({ api, app: "notes", service: "cache" }); // one per process
+const space = await keys.forTenant(principal);
+// log the client in with space.login (or its credentials callback: keys.credentials(space.tenantId))
+await redis.set(space.key("greeting"), "hello", { EX: 60 });
+await redis.publish(space.channel("events"), "changed");
+```
+
+Start **every** key and channel with `key()` and `channel()`. In the `shared` mode all shared tenants log in as one
+user and this prefix is the only thing that keeps them apart; in the `tenant` mode the server refuses anything outside
+it. When the server answers `WRONGPASS`, call `keys.expire(tenant, password)` and connect again. Pass your events to
+`keys.handleEvent`.
+
 ## Resource permissions (OpenFGA)
 
 With an authorization model in the manifest (contract §11); maturad answers 501 when it runs without OpenFGA.

@@ -133,6 +133,24 @@ err = tenants.WithTenant(ctx, job.TenantID, run)
 - `TenantPoolOptions` bounds the pools (`MaxPools` 200, one in use is never closed; `IdleTimeout` 10 minutes;
   `MaxConns` 5 per schema or database tenant, `SharedMaxConns` 10) and `Configure` adjusts each pool (TLS, tracing).
 
+## A cache per tenant (Valkey or Redis 7+)
+
+For a service of kind `valkey` in the manifest, `TenantKeys` gives each tenant's names and login; bring your own
+client library.
+
+```go
+keys := matura.NewTenantKeys(client, "notes", "cache", nil) // one per process
+space, err := keys.ForPrincipal(ctx)
+// log the client in with space.Credentials (go-redis: CredentialsProviderContext = keys.Login(space.TenantID))
+rdb.Set(ctx, space.Key("greeting"), "hello", time.Minute)
+rdb.Publish(ctx, space.Channel("events"), "changed")
+```
+
+Start **every** key and channel with `Key` and `Channel`. In the `shared` mode all shared tenants log in as one user
+and this prefix is the only thing that keeps them apart; in the `tenant` mode the server refuses anything outside it.
+When the server answers `WRONGPASS`, call `keys.Expire(tenant, password)` and connect again. Pass your events to
+`keys.HandleEvent`.
+
 ## Receive webhooks
 
 ```go

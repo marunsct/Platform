@@ -600,6 +600,9 @@ def main() -> int:
     parser.add_argument("--go", help="the Go SDK's compiled test binary (go test -c in sdk/go); without it, skipped")
     parser.add_argument("--typescript", action="store_true", help="also check the TypeScript SDK (npm ci done)")
     parser.add_argument("--log", default=None, help="where maturad's log goes")
+    parser.add_argument("--valkey", help="an administrator's redis:// URL of a Valkey with an ACL file: also check the "
+                                         "SDKs' cache helpers against it")
+    parser.add_argument("--valkey-cluster", help="the same of a cluster")
     args = parser.parse_args()
 
     databases = Databases(args.postgres)
@@ -652,6 +655,13 @@ def main() -> int:
                         subprocess.run(["node", "--test", "--test-reporter=spec",
                                         "build-test/test/routing-e2e.test.js"], check=True, cwd=ts,
                                        env={**os.environ, "MATURA_ROUTING_E2E": json.dumps(w)})
+                    if args.valkey:
+                        import e2e_sdk_cache
+
+                        control_url = databases.url.set(database=databases.database).render_as_string(
+                            hide_password=False)
+                        e2e_sdk_cache.checks(control, control_url, args.valkey, args.valkey_cluster, args.go,
+                                             args.typescript)
                 except BaseException:
                     if log.exists():
                         print("--- the end of maturad's log ---\n" + log.read_text()[-4000:], file=sys.stderr)

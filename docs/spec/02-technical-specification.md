@@ -849,10 +849,10 @@ placement already `deleted` are written nowhere.
 ### 7.9 Services, bindings and drivers
 
 **Partly built** ([ADR 0010](../adr/0010-services-bindings-and-drivers.md), [plan 24](../plan/24-data-service-tenancy.md)
-phase B, B2–B6): the data model, the driver interface with the Postgres and Valkey drivers, `services` of kind
+phase B, B2–B7): the data model, the driver interface with the Postgres and Valkey drivers, `services` of kind
 `postgres` and `valkey` with their bindings and events, the instance and bindings APIs, the credential format with
-clients in the Go, Python and TypeScript SDKs, and the drift pass. **Planned:** the `celery` kind, credentials as files
-(`matura bind`), sizes and connection counts from `Observe`, retiring a removed service's bindings, and SDK routing
+clients in the Go, Python and TypeScript SDKs, the drift pass and the SDKs' cache helpers (§7.9.7). **Planned:** the
+`celery` kind, credentials as files (`matura bind`), sizes and connection counts from `Observe`, retiring a removed service's bindings, and SDK routing
 (`tenant_session`, `TenantPool`, `tenantClient`) for Postgres services other than `main`. What is marked planned cannot
 be relied on.
 
@@ -1090,6 +1090,35 @@ Valkey 8 and 9 and Redis 7 (`internal/placement/valkey_test.go`).
 
 Celery under a restricted ACL user, with every key and channel inside the app's prefix, has to be proven by test
 before it is promised (plan 24 B8).
+
+#### 7.9.7 Cache helpers
+
+For a `valkey` service the SDKs add the tenant's `key_prefix` to names. In the shared mode that is the whole boundary
+between an app's tenants.
+
+| | Python (`matura[cache]`, redis-py 8.0 or newer) | Go | TypeScript |
+|---|---|---|---|
+| Object | `matura.cache.TenantCaches` and `SyncTenantCaches`: `with caches.for_tenant(principal) as cache` | `matura.TenantKeys`: `For(ctx, tenantID)`, `ForPrincipal` | `TenantKeys`: `forTenant(principal)` |
+| Gives | `cache.client` (routed, logged in), `key()`, `channel()`, `name()`, `pattern()` | a `KeySpace`: the login, `Key`, `Channel`, `Name`, `Pattern`; `Login` and `Expire` for the client library | a `KeySpace`: the login, `key`, `channel`, `name`, `pattern`; `credentials` and `expire` for the client library |
+
+1. The credentials of a tenant are used for that tenant only. An answer that is no cache's, or whose prefix does not
+   end with the tenant's id, is refused.
+2. They are asked for again after 60 s or at `expires_at`, and are used while `maturad` cannot be reached as §7.5 does
+   for database credentials. A suspended tenant is refused (`TenantSuspended`) from the next refresh, or at once when
+   events are given to the helper (`tenant`, `binding`, `tenant_app`).
+3. Python keeps one client for the shared tenants and one for each tenant with a user of its own (at most 200, least
+   recently used closed, never one in use). A refused password is asked for again and the connection retried; a
+   suspended tenant's client then fails with `TenantSuspended` (on a cluster, with redis-py's connection error). In
+   the shared mode the helper's refusal is what keeps a suspended tenant out: the app's user and its connections go on.
+4. `pattern()` is the tenant mode's only: the server allows a pattern subscription to a user's own whole pattern, which
+   in the shared mode covers all shared tenants.
+5. On a cluster the prefix is already a hash tag, and what an app puts after it, braces included, does not change the
+   slot.
+6. Go and TypeScript do not carry a Valkey client: the app gives the login to its own and, on `WRONGPASS`, calls
+   `Expire` and connects again.
+
+`scripts/e2e-routing.sh` runs a cross-tenant suite for the three SDKs against a real `maturad`, its driver and one
+server and a one-node cluster of Valkey (CI), in both modes: reads, publish and subscribe, suspension and rotation.
 
 ## 8. Outbox, webhooks and change feed
 
