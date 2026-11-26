@@ -20,6 +20,28 @@ app.kubernetes.io/component: {{ .component }}
 {{- .Values.keycloak.issuer | default (printf "%s/realms/matura" (trimSuffix "/" .Values.keycloak.hostname)) }}
 {{- end }}
 
+{{/* The realm to import: the repository's, plus the social sign-in providers that have a client configured. */}}
+{{- define "matura.realm" -}}
+{{- $raw := .Files.Get "files/matura-realm.json" -}}
+{{- $providers := list -}}
+{{- range $provider := list "google" "github" -}}
+{{- if (index $.Values.keycloak.socialProviders $provider).existingSecret -}}
+{{- $env := printf "MATURA_%s_CLIENT" (upper $provider) -}}
+{{- $providers = append $providers (dict "alias" $provider "providerId" $provider "enabled" true
+      "trustEmail" (eq $provider "google")
+      "firstBrokerLoginFlowAlias" "first broker login" "postBrokerLoginFlowAlias" "matura post broker login"
+      "config" (dict "clientId" (printf "${%s_ID}" $env) "clientSecret" (printf "${%s_SECRET}" $env) "syncMode" "IMPORT")) -}}
+{{- end -}}
+{{- end -}}
+{{- if $providers -}}
+{{- $realm := fromJson $raw -}}
+{{- $_ := set $realm "identityProviders" $providers -}}
+{{- toPrettyJson $realm -}}
+{{- else -}}
+{{- $raw -}}
+{{- end -}}
+{{- end }}
+
 {{- define "matura.dbSecret" -}}
 {{- .Values.database.existingSecret | default (printf "%s-db" (include "matura.fullname" .)) }}
 {{- end }}

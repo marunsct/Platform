@@ -80,7 +80,12 @@ keycloak:
   database:
     existingSecret: ""                  # keys: url (jdbc:postgresql://...), username, password
   adminSecret: ""                       # keys: username, password (bootstrap admin)
-  importRealm: true
+  importRealm: true                     # imported once, at the first start; later changes are made in Keycloak
+  # Social sign-in, left out of the realm unless configured. Secret keys: clientId, clientSecret. Register
+  # <hostname>/realms/matura/broker/<google|github>/endpoint as the redirect URI with the provider.
+  socialProviders:
+    google: { existingSecret: "" }
+    github: { existingSecret: "" }
   resources:
     requests: { cpu: 500m, memory: 1Gi }
     limits: { memory: 2Gi }

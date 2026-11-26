@@ -22,6 +22,7 @@ services:
     command: ["start-dev", "--import-realm"]
     environment:
       MATURA_URL: http://maturad:6001
+      MATURA_PUBLIC_URL: &public-url http://localhost:6001  # the realm's portal redirect URIs come from it
       MATURA_INTERNAL_TOKEN: &internal-token matura-internal-development-token-0001  # development only
       MATURA_KEYCLOAK_CLIENT_SECRET: &kc-admin-secret matura-admin-development-secret-0001  # development only
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
@@ -38,6 +39,19 @@ services:
     ports: ["6002:6002"]
     depends_on:
       postgres: { condition: service_healthy }
+
+  keycloak-dev-setup:             # adds the demo app's client and the portal dev server's URIs, then exits
+    build: { context: ../.., dockerfile: keycloak/Dockerfile }
+    entrypoint: ["/bin/bash", "/dev-realm/setup.sh"]
+    environment:
+      KEYCLOAK_URL: http://keycloak:6002
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      MATURA_PUBLIC_URL: *public-url
+    volumes:
+      - ./dev-realm:/dev-realm:ro
+    depends_on:
+      keycloak: { condition: service_started }
 
   mailpit:                        # catches sign-up and invitation emails: http://localhost:6003
     image: axllent/mailpit:v1.27
@@ -80,7 +94,7 @@ services:
       MATURA_INTERNAL_TOKEN: *internal-token
       MATURA_KEYCLOAK_URL: http://keycloak:6002       # admin API for sessions, MFA and SSO
       MATURA_KEYCLOAK_CLIENT_SECRET: *kc-admin-secret
-      MATURA_PUBLIC_URL: http://localhost:6001        # invitation links point here
+      MATURA_PUBLIC_URL: *public-url                  # invitation links point here
       MATURA_SMTP_ADDR: mailpit:1025                  # invitation emails land in Mailpit
       MATURA_SMTP_FROM: no-reply@matura.local
       MATURA_OPENFGA_URL: http://openfga:6004         # fine-grained permissions; unset: those endpoints answer 501

@@ -11,7 +11,7 @@ metadata:
   labels: {{- include "matura.labels" . | nindent 4 }}
 data:
   matura-realm.json: |-
-{{ .Files.Get "files/matura-realm.json" | indent 4 }}
+{{ include "matura.realm" . | indent 4 }}
 ---
 {{- end }}
 apiVersion: apps/v1
@@ -62,6 +62,15 @@ spec:
               valueFrom: { secretKeyRef: { name: {{ .Values.keycloak.adminSecret }}, key: username } }
             - name: KC_BOOTSTRAP_ADMIN_PASSWORD
               valueFrom: { secretKeyRef: { name: {{ .Values.keycloak.adminSecret }}, key: password } }
+            - { name: MATURA_PUBLIC_URL, value: {{ trimSuffix "/" .Values.publicURL | quote }} }   # realm redirect URIs
+            {{- range $provider := list "google" "github" }}
+            {{- with (index $.Values.keycloak.socialProviders $provider).existingSecret }}
+            - name: MATURA_{{ upper $provider }}_CLIENT_ID
+              valueFrom: { secretKeyRef: { name: {{ . }}, key: clientId } }
+            - name: MATURA_{{ upper $provider }}_CLIENT_SECRET
+              valueFrom: { secretKeyRef: { name: {{ . }}, key: clientSecret } }
+            {{- end }}
+            {{- end }}
             - { name: MATURA_URL, value: "http://{{ $fullname }}:{{ .Values.service.port }}" }
             - name: MATURA_INTERNAL_TOKEN
               valueFrom: { secretKeyRef: { name: {{ include "matura.secrets" . }}, key: internalToken } }

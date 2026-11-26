@@ -51,6 +51,14 @@ realm=keycloak/realm/matura-realm.json
 check "S11 the realm holds no default secret" bash -c "! grep -E '\"secret\"[^,]*:[^\"]*\"[^\"]*:' $realm && ! grep -q development-secret $realm"
 check "S11 placeholders use the form Keycloak resolves (\${VAR}, not \${env.VAR})" bash -c "! grep -qF '\${env.' $realm"
 
+check "S13 no localhost in the production realm" bash -c "! grep -qE 'localhost|127\.0\.0\.1' $realm"
+check "S13 no demo client and no unconfigured provider" bash -c "! grep -qE 'agentcanvas|set-me' $realm"
+check "S13 the portal's redirect URIs come from the public URL" grep -qF '"${MATURA_PUBLIC_URL}/portal/*"' $realm
+has "S13 the chart gives Keycloak the public URL" 'MATURA_PUBLIC_URL, value: "https://id.example.com"' --set publicURL=https://id.example.com/
+lacks "S13 no social provider unless configured" 'identityProviders'
+has "S13 a configured provider is added to the realm" '"alias": "google"' --set keycloak.socialProviders.google.existingSecret=g
+has "S13 its credentials come from the secret" 'name: MATURA_GOOGLE_CLIENT_SECRET' --set keycloak.socialProviders.google.existingSecret=g
+
 if [ "${1:-}" = --live ]; then
   echo "# keycloak image (live)"
   img=matura-deploytest-keycloak:check name=matura-deploytest-realm
@@ -73,8 +81,17 @@ if [ "${1:-}" = --live ]; then
   docker rm -f $name >/dev/null 2>&1
   docker create --name $name "${env[@]}" -e MATURA_KEYCLOAK_CLIENT_SECRET=$long \
     -e MATURA_PUBLIC_URL=https://id.example.com -e MATURA_KEYCLOAK_SMTP_HOST=smtp.example.com \
+    -e MATURA_GOOGLE_CLIENT_ID=google-id -e MATURA_GOOGLE_CLIENT_SECRET=google-secret \
     $img start-dev --import-realm --http-host=0.0.0.0 >/dev/null
-  docker cp keycloak/realm/. $name:/opt/keycloak/data/import
+  # the realm exactly as the chart renders it with Google configured
+  tmp=$(mktemp -d "$PWD/deploy/.realm.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
+  helm template matura $chart "${base[@]}" --set keycloak.socialProviders.google.existingSecret=g \
+    --show-only templates/keycloak.yaml | python3 -I -c '
+import sys, textwrap
+doc = sys.stdin.read().split("matura-realm.json: |-\n", 1)[1].split("\n---", 1)[0]
+sys.stdout.write(textwrap.dedent(doc))' > "$tmp/matura-realm.json"
+  chmod 755 "$tmp"; chmod 644 "$tmp/matura-realm.json"
+  docker cp "$tmp/." $name:/opt/keycloak/data/import
   docker start $name >/dev/null
   kcadm() { docker exec $name /opt/keycloak/bin/kcadm.sh "$@" --config /tmp/kcadm.config; }
   for _ in $(seq 90); do
@@ -84,11 +101,21 @@ if [ "${1:-}" = --live ]; then
   done
   clients=$(kcadm get clients -r matura 2>/dev/null)
   smtp=$(kcadm get realms/matura 2>/dev/null)
-  live() { local what=$1; shift; if python3 -I -c "$1" "$clients" "$smtp" >/dev/null 2>&1; then pass "$what"; else fail "$what"; fi; }
+  idps=$(kcadm get identity-provider/instances -r matura 2>/dev/null)
+  live() { local what=$1; shift; if python3 -I -c "$1" "$clients" "$smtp" "$idps" >/dev/null 2>&1; then pass "$what"; else fail "$what"; fi; }
   live "S11 matura-admin has the secret from the environment" "
 import json,sys; c={x['clientId']:x for x in json.loads(sys.argv[1])}; assert c['matura-admin']['secret']=='$long'"
   live "S11 SMTP settings come from the environment" "
 import json,sys; assert json.loads(sys.argv[2])['smtpServer']['host']=='smtp.example.com'"
+  live "S13 the portal's redirect URIs follow the public URL" "
+import json,sys; c={x['clientId']:x for x in json.loads(sys.argv[1])}
+assert sorted(c['matura-console']['redirectUris'])==['https://id.example.com/invitations/accept','https://id.example.com/portal/*']
+assert c['matura-console']['attributes']['post.logout.redirect.uris']=='https://id.example.com/portal/*'
+assert 'agentcanvas' not in c"
+  check "S13 a portal sign-in request on the public URL is accepted" bash -c "docker exec $name bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080; printf \"GET /realms/matura/protocol/openid-connect/auth?client_id=matura-console&response_type=code&scope=openid&code_challenge_method=S256&code_challenge=47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU&redirect_uri=https%%3A%%2F%%2Fid.example.com%%2Fportal%%2Fcallback HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n\" >&3; head -n1 <&3' | grep -q ' 200 '"
+  live "S13 the configured social provider imports with its credentials" "
+import json,sys; p={x['alias']:x for x in json.loads(sys.argv[3])}
+assert list(p)==['google'] and p['google']['config']['clientId']=='google-id'"
   check "the token mapper is loaded" bash -c "docker logs $name 2>&1 | grep -q 'matura-token-mapper'"
   [ $failed -eq 0 ] || docker logs $name 2>&1 | grep -E 'ERROR' | head
   docker rm -f $name >/dev/null

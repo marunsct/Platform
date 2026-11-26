@@ -53,8 +53,15 @@ maturad migrates the database on start-up under an advisory lock, so replicas ca
 (event relay, webhooks, provisioning, email, audit streaming, purges) runs on one replica at a time, chosen by
 Postgres advisory locks; there is nothing to configure.
 
-Add the redirect URIs of your hosts to the `matura-console` client in the realm (`keycloak/realm/matura-realm.json`)
-before installing, or in Keycloak's admin console afterwards.
+The realm needs no editing. The portal's redirect URIs on the `matura-console` client come from `publicURL`, and
+social sign-in is off unless you configure it: create a Secret with the keys `clientId` and `clientSecret` and set
+`keycloak.socialProviders.google.existingSecret` or `keycloak.socialProviders.github.existingSecret` (redirect URI to
+register with the provider: `<keycloak.hostname>/realms/matura/broker/google/endpoint`, or `github`).
+
+Keycloak imports the realm only when it does not exist yet. If you change `publicURL` or add a social provider later,
+make the same change in Keycloak's admin console. A realm imported by an earlier version also holds the demo client
+`agentcanvas` (redirect URIs on localhost) and the unconfigured `google` and `github` providers: delete them unless you
+use them.
 
 ## Rotate the old `matura-admin` secret
 

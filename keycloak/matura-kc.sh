@@ -13,6 +13,8 @@ case " $* " in *" --import-realm "*)
   if [ "${1:-}" != start-dev ] && [ "$secret" = matura-admin-development-secret-0001 ]; then
     refuse "MATURA_KEYCLOAK_CLIENT_SECRET is the published development secret; set one of your own (openssl rand -hex 32)"
   fi
+  [ -n "${MATURA_PUBLIC_URL:-}" ] ||
+    refuse "--import-realm needs MATURA_PUBLIC_URL, where people reach maturad (the portal's redirect URIs)"
   ;;
 esac
 
