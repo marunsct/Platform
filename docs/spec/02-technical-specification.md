@@ -58,7 +58,7 @@ migrations run as `matura_owner`.
 
 ```
 tenant(id, slug UNIQUE, name, kind, status, plan, data_mode_default, home_region, status_reason, purge_after,
-       restore_status, entitlement_overrides jsonb, support_access approval|allowed|off, version, created_at, updated_at)
+       restore_status, restore_reason, entitlement_overrides jsonb, support_access approval|allowed|off, version, created_at, updated_at)
 workspace(id, tenant_id → tenant, name, status, is_default, version, …)          UNIQUE(tenant_id, id)
 app_user(id = keycloak id, email UNIQUE (citext), email_verified, display_name, avatar_url, locale,
          kind, status, version, …)
@@ -304,7 +304,9 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   `DELETE` (owners and operators) makes the tenant `pending_deletion` with `purge_after = now + grace` (default 30
   days, `MATURA_TENANT_DELETE_GRACE`; operators may pass `?grace_days=0…365` and `?reason=`); repeating it changes
   nothing. `:restore` (owners and operators) returns it to the status it had before (`restore_status`), so a
-  suspended tenant stays suspended. The **purger** (`internal/lifecycle`, one active replica, advisory lock 7351007,
+  suspended tenant stays suspended, with the reason it was suspended for: while the deletion is pending
+  `status_reason` shows the deletion's reason, if one was given, and the earlier one waits in `restore_reason`. The
+  **purger** (`internal/lifecycle`, one active replica, advisory lock 7351007,
   every minute) moves due tenants to `deleting` — `tenant.deleting` to every app, placements `retiring` (§7.3 step
   5), pending invitations revoked, support access ended — and marks a `deleting` tenant `deleted` (`tenant.deleted`)
   once none of its placements holds data. Events: `tenant.suspended`, `tenant.reactivated`, `tenant.updated` (plan,

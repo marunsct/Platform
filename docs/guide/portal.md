@@ -54,7 +54,13 @@ what you do there is about the whole installation. Anyone else who opens the add
 |---|---|
 | Dashboard | how many tenants (organisations) and users there are, by status, and each app with the number of tenants using it |
 | Tenants | every organisation by address name, with status, plan, members and creation date; search by name or address name; filter by status (deleted ones show only when you ask for them); **Load more** after the first 50; a name opens the tenant's record |
-| a tenant | its record, with the reason while it is suspended or pending deletion; usage against its limits; where each app keeps its data (read-only); rename; suspend (a reason is required) and resume; support access (below) |
+| a tenant | its record, with the reason while it is suspended or pending deletion; usage against its limits; where each app keeps its data (read-only); rename; suspend (a reason is required) and resume; delete and restore (below); support access (below) |
+
+**Deleting a tenant.** **Delete** asks for the days until the purge (0 to 365; empty is the installation's grace
+period, `MATURA_TENANT_DELETE_GRACE`), an optional reason, and the tenant's address name typed out. Members lose
+access at once; the record shows the purge date, and **Restore** calls the deletion off until then, returning the
+tenant to the status it had before (a suspended one stays suspended, with its reason). After the purge date its data
+is deleted in every app and cannot be restored.
 
 **Support access.** The tenant's page says where yours stands: none, pending, active until a time, denied, expired,
 revoked, ended, or off. **Request support access** asks with a reason and a duration of up to 8 hours; an owner of

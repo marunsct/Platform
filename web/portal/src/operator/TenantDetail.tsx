@@ -18,7 +18,7 @@ function Record({ tenant: t }: { tenant: Tenant }) {
   const rows: [string, ReactNode][] = [
     ["Status", <TenantStatus status={t.status} />],
     ...(t.status_reason ? [["Reason", t.status_reason] as [string, ReactNode]] : []),
-    ...(t.purge_after ? [["Deleted for good on", formatDate(t.purge_after)] as [string, ReactNode]] : []),
+    ...(t.purge_after ? [["Purge date", new Date(t.purge_after).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })] as [string, ReactNode]] : []),
     ["Plan", t.plan ?? "none"],
     ["Kind", t.kind],
     ["Default data placement", t.data_mode_default],

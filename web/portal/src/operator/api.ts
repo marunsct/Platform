@@ -73,6 +73,14 @@ function operatorEndpoints(api: ApiClient) {
     },
     suspend: (tid: string, reason: string) => api.post<Tenant>(`${adminPath(tid)}:suspend`, { reason }),
     resume: (tid: string) => api.post<Tenant>(`${adminPath(tid)}:resume`),
+    /** graceDays "" is the installation's own grace period (MATURA_TENANT_DELETE_GRACE). */
+    remove: (tid: string, graceDays: string, reason: string, version: number) => {
+      const p = new URLSearchParams();
+      if (graceDays) p.set("grace_days", graceDays);
+      if (reason) p.set("reason", reason);
+      return api.request<Tenant>("DELETE", `${adminPath(tid)}${p.size ? `?${p}` : ""}`, { version });
+    },
+    restore: (tid: string) => api.post<Tenant>(`${adminPath(tid)}:restore`),
     requestSupport: (tid: string, reason: string, duration_minutes: number) =>
       api.post<SupportAccess>(`${adminPath(tid)}/support-access`, { reason, duration_minutes }),
     // tenant routes on which operators act with operator scope (spec §5.3)

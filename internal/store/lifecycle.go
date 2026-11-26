@@ -78,7 +78,7 @@ func (s *Store) ChangeTenantStatus(ctx context.Context, sc Scope, id uuid.UUID, 
 				return conflict("active or suspended")
 			}
 			// apps see pending_deletion as suspended: the same event as a suspension
-			set = fmt.Sprintf(`status = 'pending_deletion', restore_status = status,
+			set = fmt.Sprintf(`status = 'pending_deletion', restore_status = status, restore_reason = status_reason,
 				status_reason = coalesce($3, status_reason), purge_after = now() + make_interval(secs => %d)`,
 				int64(a.Grace/time.Second))
 			event = "tenant.suspended"
@@ -90,7 +90,8 @@ func (s *Store) ChangeTenantStatus(ctx context.Context, sc Scope, id uuid.UUID, 
 				return conflict("pending deletion")
 			}
 			set = `status = coalesce(restore_status, 'active'), restore_status = NULL, purge_after = NULL,
-				status_reason = CASE WHEN restore_status = 'suspended' THEN status_reason END`
+				status_reason = CASE WHEN restore_status = 'suspended' THEN coalesce(restore_reason, status_reason) END,
+				restore_reason = NULL`
 			event = "tenant.updated"
 		default:
 			return invalid("unknown action %q", a.Do)
@@ -150,7 +151,7 @@ func (s *Store) PurgeDueTenants(ctx context.Context) (int, error) {
 				return err
 			}
 			t, err := scanTenant(tx.QueryRow(ctx, `UPDATE tenant SET status = 'deleting', restore_status = NULL,
-				version = $2, updated_at = now() WHERE id = $1 AND status = 'pending_deletion' AND purge_after <= now()
+				restore_reason = NULL, version = $2, updated_at = now() WHERE id = $1 AND status = 'pending_deletion' AND purge_after <= now()
 				RETURNING `+tenantCols, id, v))
 			if err != nil {
 				return err

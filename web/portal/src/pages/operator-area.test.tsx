@@ -139,6 +139,47 @@ describe("a tenant's record", () => {
   });
 });
 
+describe("deleting a tenant", () => {
+  it("needs the address name typed, sends the grace days, shows the purge date and restores", async () => {
+    let record = tenantRow("alpha", { status: "suspended", status_reason: "unpaid", version: 4 }) as Record<string, unknown>;
+    const change = (to: Record<string, unknown>) => () => {
+      record = tenantRow("alpha", to);
+      return { body: record };
+    };
+    const { calls } = renderPortal("/operator/tenants/alpha", {
+      ...signedIn(null, true),
+      "GET /v1/tenants/alpha": () => ({ body: record }),
+      "DELETE /admin/v1/tenants/alpha": change({ status: "pending_deletion", status_reason: "closing", purge_after: "2027-03-15T12:00:00Z", version: 5 }),
+      "POST /admin/v1/tenants/alpha:restore": change({ status: "suspended", status_reason: "unpaid", version: 6 }),
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    const confirm = screen.getByRole("button", { name: "Delete tenant" });
+    const slug = screen.getByLabelText("Type alpha to confirm");
+    expect(confirm).toHaveProperty("disabled", true);
+    fireEvent.change(slug, { target: { value: "alph" } });
+    expect(confirm).toHaveProperty("disabled", true);
+    fireEvent.change(slug, { target: { value: "alpha" } });
+    expect(confirm).toHaveProperty("disabled", false);
+    const days = screen.getByLabelText("Days until the purge");
+    for (const bad of ["366", "-1", "1.5", "soon"]) {
+      fireEvent.change(days, { target: { value: bad } });
+      expect(confirm).toHaveProperty("disabled", true);
+    }
+    fireEvent.change(days, { target: { value: "14" } });
+    fireEvent.change(screen.getByLabelText("Reason (optional)"), { target: { value: "closing" } });
+    fireEvent.click(confirm);
+    await screen.findByText("Purge date");
+    screen.getByText(/Mar 15, 2027|15 Mar 2027/);
+    expect(calls).toContain("DELETE /admin/v1/tenants/alpha?grace_days=14&reason=closing");
+    expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+    fireEvent.click(screen.getByRole("button", { name: "Restore tenant" }));
+    await screen.findByRole("button", { name: "Resume" }); // suspended again, as before
+    screen.getByText("unpaid");
+    expect(screen.queryByText("Purge date")).toBeNull();
+  });
+});
+
 describe("a member of a suspended organisation", () => {
   it("is told that it is suspended", async () => {
     const refused = problem(403, "tenant-suspended", "this organisation is suspended; contact the installation's operators");
