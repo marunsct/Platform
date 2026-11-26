@@ -14,9 +14,9 @@ it at **`/portal/`**; there is nothing else to deploy. Technical details: [spec 
 | App access | enable or disable apps; grant a member an app role for the whole organisation or one workspace; revoke | everyone sees it; owners and admins change it |
 | Workspaces | list, create, rename | everyone sees them; owners and admins change them |
 | Roles | each app's roles, the permissions they grant and which is the default | everyone; installation operators also create, edit and delete roles (they apply in every organisation) |
-| Agents | create service accounts and AI agents (client secret shown once); rotate the secret; deactivate (kill switch) or reactivate; delete | owners and admins |
+| Agents | create service accounts and AI agents (client secret shown once); rotate the secret (asks first); deactivate (kill switch) or reactivate; delete | owners and admins |
 | Single sign-on | verify email domains (TXT record shown to copy; check now, which says when the record is not found yet and shows why); connect an OIDC or SAML identity provider and copy the redirect URI, entity ID and metadata for its administrator; disconnect | owners and admins |
-| Directory sync | SCIM base URL and tokens (created, shown once, revoked); map identity-provider groups to app roles | owners manage tokens; owners and admins manage mappings |
+| Directory sync | SCIM base URL and tokens (created, shown once, revoked); map identity-provider groups to app roles (removing a mapping asks first) | owners manage tokens; owners and admins manage mappings |
 | Audit log | filter by actor and action; open an event for its details and hashes; verify the hash chain | owners and admins |
 | My account | your profile as Matura knows it, a link to edit it at the identity provider, your organisations | everyone |
 
@@ -27,7 +27,8 @@ Pages marked "owners and admins" are left out of other people's sidebar; opening
 access is needed.
 
 When an invitation is sent the portal also shows its link once, so you can pass it on yourself if this server has
-no SMTP relay (`MATURA_SMTP_ADDR`).
+no SMTP relay (`MATURA_SMTP_ADDR`). Dialogs that show something only once (this link, an agent secret, a SCIM token)
+do not close on a click outside them.
 
 ## Running it
 

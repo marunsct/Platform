@@ -115,6 +115,7 @@ function LinkDialog({ inv, onClose }: { inv: Invitation | null; onClose: () => v
     <Dialog
       open={inv !== null}
       onClose={onClose}
+      backdropClose={false}
       title="Invitation sent"
       description={inv ? `We emailed ${inv.deliver_to ?? inv.email}. If email is not set up on this server, send them this link yourself; it is shown only now.` : undefined}
       footer={<Button variant="primary" onClick={onClose}>Done</Button>}

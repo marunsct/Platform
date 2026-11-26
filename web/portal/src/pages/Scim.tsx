@@ -5,7 +5,7 @@ import { AdminPage } from "../app/AdminPage";
 import { useApp } from "../app/context";
 import { keys, useCurrentTenant } from "../app/queries";
 import { Card, PageHeader, QueryView, errorText, formatDate } from "../app/states";
-import type { ScimTokenWithSecret } from "../lib/types";
+import type { GroupMapping, ScimTokenWithSecret } from "../lib/types";
 import { Button, ConfirmDialog, Dialog, EmptyState, Field, Input, Select, Table, Td, Th, THead, Tr, useToast } from "../ui";
 
 function copy(text: string, toast: ReturnType<typeof useToast>, what: string) {
@@ -28,6 +28,7 @@ function ScimContent() {
   const [tokenName, setTokenName] = useState<string | null>(null);
   const [created, setCreated] = useState<ScimTokenWithSecret | null>(null);
   const [revoking, setRevoking] = useState<string | null>(null);
+  const [removing, setRemoving] = useState<GroupMapping | null>(null);
   const [mapping, setMapping] = useState<{ group: string; app: string; role: string } | null>(null);
   const [error, setError] = useState("");
   const tokens = useQuery({ queryKey: keys.scimTokens(tid), queryFn: () => ep.scimTokens(tid), enabled: isOwner });
@@ -66,10 +67,14 @@ function ScimContent() {
   const delMapping = useMutation({
     mutationFn: (id: string) => ep.deleteGroupMapping(tid, id),
     onSuccess: () => {
+      setRemoving(null);
       void qc.invalidateQueries({ queryKey: keys.groupMappings(tid) });
       void qc.invalidateQueries({ queryKey: keys.grants(tid) });
     },
-    onError: (e) => toast.error("Couldn't remove", errorText(e)),
+    onError: (e) => {
+      setRemoving(null);
+      toast.error("Couldn't remove", errorText(e));
+    },
   });
 
   return (
@@ -127,7 +132,7 @@ function ScimContent() {
                       <Td className="font-medium text-fg">{m.group}</Td>
                       <Td>{m.app}</Td>
                       <Td>{m.role}</Td>
-                      <Td className="text-right">{canManage ? <Button size="sm" variant="ghost" onClick={() => delMapping.mutate(m.id)}>Remove</Button> : null}</Td>
+                      <Td className="text-right">{canManage ? <Button size="sm" variant="ghost" onClick={() => setRemoving(m)}>Remove</Button> : null}</Td>
                     </Tr>
                   ))}
                 </tbody>
@@ -148,7 +153,7 @@ function ScimContent() {
       >
         <Field label="Name" error={error}>{(id) => <Input id={id} autoFocus value={tokenName ?? ""} onChange={(e) => setTokenName(e.target.value)} placeholder="e.g. Okta production" />}</Field>
       </Dialog>
-      <Dialog open={created !== null} onClose={() => setCreated(null)} title="Copy your token" description="You won't be able to see it again." footer={<Button variant="primary" onClick={() => setCreated(null)}>Done</Button>}>
+      <Dialog open={created !== null} onClose={() => setCreated(null)} backdropClose={false} title="Copy your token" description="You won't be able to see it again." footer={<Button variant="primary" onClick={() => setCreated(null)}>Done</Button>}>
         <div className="flex gap-2">
           <Input readOnly aria-label="SCIM token" value={created?.token ?? ""} className="font-mono" />
           <Button aria-label="Copy token" icon={<Copy className="size-3.5" />} onClick={() => copy(created?.token ?? "", toast, "Token")} />
@@ -181,6 +186,16 @@ function ScimContent() {
           )}
         </Field>
       </Dialog>
+      <ConfirmDialog
+        open={removing !== null}
+        onClose={() => setRemoving(null)}
+        onConfirm={() => removing && delMapping.mutate(removing.id)}
+        loading={delMapping.isPending}
+        danger
+        title="Remove this mapping?"
+        description={removing ? `People who hold ${removing.role} in ${removing.app} only because they are in the group ${removing.group} lose it. Roles granted by hand stay.` : ""}
+        confirmLabel="Remove mapping"
+      />
       <ConfirmDialog open={revoking !== null} onClose={() => setRevoking(null)} onConfirm={() => revoking && revoke.mutate(revoking)} loading={revoke.isPending} danger title="Revoke this token?" description="The identity provider using it can no longer sync." confirmLabel="Revoke" />
     </>
   );
