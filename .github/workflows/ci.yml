@@ -61,6 +61,8 @@ jobs:
         working-directory: web/portal
       - run: npm test
         working-directory: web/portal
+      - name: The committed bundle is the build of this source
+        run: make portal-dist-check
 
   sdk-typescript:
     runs-on: ubuntu-24.04

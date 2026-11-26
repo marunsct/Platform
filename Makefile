@@ -1,4 +1,4 @@
-.PHONY: build test test-db vet fmt-check up down keycloak-ext portal portal-test sdk-check \
+.PHONY: build test test-db vet fmt-check up down keycloak-ext portal portal-test portal-dist-check sdk-check \
 	deploy-check vulncheck audit actionlint
 
 GOVULNCHECK = golang.org/x/vuln/cmd/govulncheck@v1.10.0
@@ -37,6 +37,11 @@ portal:
 
 portal-test:
 	cd web/portal && npm ci && npm run typecheck && npm test
+
+# fails when the committed bundle is not what a clean build of web/portal produces
+portal-dist-check: portal
+	@changed="$$(git status --porcelain --untracked-files=all -- internal/portal/dist)"; test -z "$$changed" || \
+		{ echo "$$changed"; echo "internal/portal/dist is not the build of web/portal: run make portal and commit it"; exit 1; }
 
 # packs each SDK and installs it into an empty project (node, uv and go)
 sdk-check:
