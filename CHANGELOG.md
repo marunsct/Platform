@@ -107,6 +107,12 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Fixed
 
+- Suspending a tenant now closes its database roles and refuses its credentials (tenants already suspended are closed
+  on upgrade).
+- Provisioning with a database admin that is not a superuser (managed Postgres) failed on retries and for a second
+  shared tenant.
+- Database-mode tenants on Postgres 15 could not create tables. Roles provisioned there earlier need
+  `ALTER ROLE … INHERIT`.
 - Turning tenant keys off no longer makes secrets, export bundles and data keys sealed under them unreadable.
 - One unreadable audit destination stopped audit streaming for every tenant.
 - A webhook endpoint past the change-feed horizon stayed `active`, delivered nothing and only wrote a log line. A
@@ -135,6 +141,15 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   policy call. The pool gets nine more connections unless the URL sets `pool_max_conns`.
 
 ### Added
+- Portal: an operator area (Installation) with a dashboard, a searchable and paged tenant table, and each tenant's
+  record with usage and data placements; operators rename, suspend and resume tenants there. The organisation switcher
+  no longer lists every tenant to operators.
+- Support access in the portal: operators request, use and end it; owners configure, approve, deny and revoke it on a
+  new Settings page, and are emailed about each request.
+- Plans can require a dedicated database server, which an operator assigns
+  (`PUT /admin/v1/tenants/{tid}/apps/{app}/db-server`). Replacing a plan without `dedicated` removes the flag.
+- Plans limit tenant database roles (`limits.postgres`); apps can list Postgres extensions the operator allows
+  (`MATURA_POSTGRES_EXTENSIONS`). Timeouts are defaults a role can change; the connection limit is enforced.
 - Python SDK: database sessions routed and scoped per tenant, for shared, schema and database tenants (sync, async,
   FastAPI).
 - Go SDK: `TenantPool` for all three storage modes.
