@@ -28,6 +28,8 @@ spec:
   template:
     metadata:
       labels: {{- include "matura.selector" (dict "root" . "component" "keycloak") | nindent 8 }}
+      annotations:
+        checksum/secrets: {{ include "matura.secretData" . | sha256sum | trunc 16 }}
     spec:
       automountServiceAccountToken: false
       securityContext: {{- toYaml .Values.podSecurityContext | nindent 8 }}

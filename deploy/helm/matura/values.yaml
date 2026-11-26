@@ -36,6 +36,9 @@ database:
 # Secret with keys: kek (base64 32 bytes, openssl rand -base64 32), internalToken (openssl rand -hex 32) and
 # keycloakClientSecret (openssl rand -hex 32; at least 32 characters). The last is the secret of the realm's
 # matura-admin client, used by maturad for sessions, MFA and SSO; required when keycloak.enabled.
+# The chart never generates one. Without existingSecret, give all three here (an upgrade that leaves one out keeps the
+# installed value). Changing one restarts the pods; the realm is imported only once, so change the matura-admin
+# client's secret in Keycloak too.
 secrets:
   existingSecret: ""
   kek: ""

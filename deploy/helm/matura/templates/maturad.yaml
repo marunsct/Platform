@@ -17,6 +17,7 @@ spec:
       labels: {{- include "matura.selector" (dict "root" . "component" "maturad") | nindent 8 }}
       annotations:
         checksum/config: {{ toJson .Values.maturad | sha256sum | trunc 16 }}
+        checksum/secrets: {{ include "matura.secretData" . | sha256sum | trunc 16 }}
     spec:
       automountServiceAccountToken: false
       securityContext: {{- toYaml .Values.podSecurityContext | nindent 8 }}

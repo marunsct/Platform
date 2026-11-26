@@ -21,6 +21,12 @@ Keycloak with Matura's extension. PostgreSQL is not in the chart: use a managed 
    | `keycloak.adminSecret` | `username`, `password` (bootstrap admin; remove after first sign-in) |
    | `smtp.existingSecret` (optional) | `user`, `password` |
 
+   The chart generates no secret, so upgrades never change one: put them in `secrets.existingSecret`, or pass
+   `secrets.kek`, `secrets.internalToken` and `secrets.keycloakClientSecret`. An installation whose secrets an earlier
+   chart generated keeps them on upgrade (read from the release's Secret; `helm template` and tools that render
+   without the cluster need them in the values). Pods restart when a value changes. The realm is imported only once:
+   after changing `keycloakClientSecret`, set the same secret on the `matura-admin` client in Keycloak.
+
    Keep the KEK somewhere other than the database backups: without it, stored app secrets and webhook keys cannot be read.
    Better, keep it out of maturad altogether: set `keys.provider` to `transit` (OpenBao or Vault, with
    `keys.transit.addr` and a Secret holding its token in `keys.transit.tokenSecret`), `awskms` (`keys.aws.keyId`,

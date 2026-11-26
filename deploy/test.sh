@@ -36,6 +36,16 @@ refuses "S11 a short keycloakClientSecret is refused" "at least 32 characters" \
   --set secrets.existingSecret= --set secrets.kek=a2Vr --set secrets.internalToken=$long --set secrets.keycloakClientSecret=short
 lacks "S11 the client secret is not an optional key" 'key: keycloakClientSecret, optional: true'
 
+# S12: nothing in the chart changes between two renders; secrets come from values or the installed release
+own=(--set secrets.existingSecret= --set secrets.kek=a2Vr --set secrets.internalToken=$long --set secrets.keycloakClientSecret=$long)
+check "S12 two renders are identical" bash -c "diff <(helm template matura $chart ${base[*]} ${own[*]}) <(helm template matura $chart ${base[*]} ${own[*]})"
+check "S12 no template generates random values" bash -c "! grep -rnE 'rand(AlphaNum|Alpha|Numeric|Ascii|Bytes)|uuidv4' $chart/templates"
+refuses "S12 chart-made secrets need internalToken" "secrets.internalToken" \
+  --set secrets.existingSecret= --set secrets.kek=a2Vr --set secrets.keycloakClientSecret=$long
+refuses "S12 a short internalToken is refused" "at least 32 characters" "${own[@]}" --set secrets.internalToken=short
+has "S12 pods restart when the secrets change" 'checksum/secrets: [0-9a-f]{16}' "${own[@]}"
+check "S12 the checksum follows the secrets" bash -c "! diff <(helm template matura $chart ${base[*]} ${own[*]} | grep checksum/secrets) <(helm template matura $chart ${base[*]} ${own[*]} --set secrets.internalToken=${long}x | grep checksum/secrets)"
+
 echo "# realm"
 realm=keycloak/realm/matura-realm.json
 check "S11 the realm holds no default secret" bash -c "! grep -E '\"secret\"[^,]*:[^\"]*\"[^\"]*:' $realm && ! grep -q development-secret $realm"
