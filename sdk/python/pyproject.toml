@@ -4,6 +4,8 @@ version = "0.1.0"
 description = "Matura SDK for Python: verify Matura tokens, check permissions, keep the matura_* contract tables in sync"
 readme = "README.md"
 license = "Apache-2.0"
+license-files = ["LICENSE"]
+classifiers = ["Typing :: Typed"]
 requires-python = ">=3.11"
 dependencies = [
   "pyjwt[crypto]>=2.15.1",
