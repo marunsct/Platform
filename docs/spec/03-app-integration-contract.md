@@ -125,7 +125,8 @@ For a sensitive action, check that the token has `acr` `"2"` (the SDKs' `mfa`). 
 authorisation endpoint again with `acr_values=2`, adding
 `claims={"id_token":{"acr":{"essential":true,"values":["2"]}}}` if a weaker answer should be an error. A signed-in
 user is asked only for their second factor and enrols one first if they have none. Check the claim of the new token:
-anyone can remove a parameter from a request. A sign-in through a company's own identity provider has `acr` `"1"`,
+anyone can remove a parameter from a request. A password grant whose one-time code was checked has `acr` `"2"` too;
+a token exchange has `"1"` whatever the exchanged token said. A sign-in through a company's own identity provider has `acr` `"1"`,
 whatever that provider asked for, until a step-up. `acr` says that the session used a second factor, not how recently;
 use `max_age` for a fresh sign-in.
 

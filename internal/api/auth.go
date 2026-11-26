@@ -35,6 +35,11 @@ type Principal struct {
 	// ServiceAccount says the token is not a person's sign-in: a client's service account, or a token that does not
 	// show it is a person's. Only operator access asks.
 	ServiceAccount bool
+	// NamedServiceAccount says Keycloak names the account as a client's service account, so that no person can have
+	// given a second factor for it.
+	NamedServiceAccount bool
+	// SecondFactor says the sign-in behind the token had a second factor (its acr is 2 or more, §16.2).
+	SecondFactor bool
 	// refused says why an account holding the operator role was not given operator access, for the requests that
 	// needed it; nil otherwise.
 	refused *apiProblem
@@ -116,17 +121,20 @@ func (DevAuthenticator) Authenticate(r *http.Request) (Principal, error) {
 		}
 	}
 	return Principal{
-		IssuedAt:       issued,
-		TokenTenant:    tenant,
-		ServiceAccount: r.Header.Get("X-Matura-Dev-Service-Account") == "true",
-		Actor:          actor,
-		UserID:         id,
-		Email:          r.Header.Get("X-Matura-Dev-Email"),
-		EmailVerified:  r.Header.Get("X-Matura-Dev-Email-Verified") != "false",
-		Name:           r.Header.Get("X-Matura-Dev-Name"),
-		Operator:       r.Header.Get("X-Matura-Dev-Operator") == "true",
-		SessionID:      r.Header.Get("X-Matura-Dev-Session"),
-		Kind:           kindOf(r.Header.Get("X-Matura-Dev-Kind")),
+		IssuedAt:    issued,
+		TokenTenant: tenant,
+		// development sign-in has a second factor unless the request says it has none
+		SecondFactor:        r.Header.Get("X-Matura-Dev-Second-Factor") != "false",
+		ServiceAccount:      r.Header.Get("X-Matura-Dev-Service-Account") == "true",
+		NamedServiceAccount: r.Header.Get("X-Matura-Dev-Service-Account") == "true",
+		Actor:               actor,
+		UserID:              id,
+		Email:               r.Header.Get("X-Matura-Dev-Email"),
+		EmailVerified:       r.Header.Get("X-Matura-Dev-Email-Verified") != "false",
+		Name:                r.Header.Get("X-Matura-Dev-Name"),
+		Operator:            r.Header.Get("X-Matura-Dev-Operator") == "true",
+		SessionID:           r.Header.Get("X-Matura-Dev-Session"),
+		Kind:                kindOf(r.Header.Get("X-Matura-Dev-Kind")),
 	}, nil
 }
 
@@ -148,6 +156,7 @@ type actClaim struct {
 type claims struct {
 	jwt.RegisteredClaims
 	PreferredUsername string    `json:"preferred_username"`
+	ACR               any       `json:"acr"`
 	Email             string    `json:"email"`
 	EmailVerified     bool      `json:"email_verified"`
 	Name              string    `json:"name"`
@@ -232,7 +241,21 @@ func (a JWTAuthenticator) authenticate(r *http.Request, audience ...jwt.ParserOp
 		Operator:       a.OperatorRole != "" && slices.Contains(c.RealmAccess.Roles, a.OperatorRole),
 		SessionID:      c.SessionID,
 		ServiceAccount: serviceAccount(c),
+		NamedServiceAccount: c.Email == "" &&
+			strings.HasPrefix(strings.ToLower(c.PreferredUsername), serviceAccountPrefix),
+		SecondFactor: secondFactor(c.ACR),
 	}, c, nil
+}
+
+// secondFactorLevel is the level of authentication Matura's flows give a sign-in that had a second factor.
+const secondFactorLevel = 2
+
+// secondFactor says whether an acr claim shows a second factor: a number of at least 2. Keycloak sets it from the
+// level the sign-in reached ("0" or "1" without one); a name the realm maps a level to says nothing here.
+func secondFactor(acr any) bool {
+	s, _ := acr.(string)
+	n, err := strconv.Atoi(s)
+	return err == nil && n >= secondFactorLevel
 }
 
 // serviceAccountPrefix starts the username Keycloak gives a client's service account.

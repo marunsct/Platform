@@ -321,3 +321,20 @@ func TestOperatorServiceAccounts(t *testing.T) {
 		t.Fatal("MATURA_OPERATOR_SERVICE_ACCOUNTS=maybe accepted")
 	}
 }
+
+// TestOperatorSecondFactor: unset leaves it to the installation's default (plan 23 F2).
+func TestOperatorSecondFactor(t *testing.T) {
+	t.Setenv("MATURA_DATABASE_URL", "postgres://x")
+	t.Setenv("MATURA_ENV", "development")
+	t.Setenv("MATURA_AUTH", "dev")
+	for set, want := range map[string]string{"": "", "Required": "required", "off": "off"} {
+		t.Setenv("MATURA_OPERATOR_SECOND_FACTOR", set)
+		if c, err := FromEnv(); err != nil || c.OperatorSecondFactor != want {
+			t.Fatalf("MATURA_OPERATOR_SECOND_FACTOR=%q: %q, %v", set, c.OperatorSecondFactor, err)
+		}
+	}
+	t.Setenv("MATURA_OPERATOR_SECOND_FACTOR", "on")
+	if _, err := FromEnv(); err == nil {
+		t.Fatal("MATURA_OPERATOR_SECOND_FACTOR=on accepted")
+	}
+}

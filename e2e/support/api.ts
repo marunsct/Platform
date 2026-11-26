@@ -38,6 +38,12 @@ export async function keycloakAdmin() {
       });
       if (res.status !== 201 && res.status !== 409) throw new Error(`create client ${clientId}: ${res.status} ${await res.text()}`);
     },
+    /** Gives a user who exists the realm role matura-operator. */
+    async grantOperator(email: string) {
+      const [user] = await json<{ id: string }[]>(await fetch(`${base}/users?exact=true&email=${encodeURIComponent(email)}`, { headers }), `find ${email}`);
+      const role = await json(await fetch(`${base}/roles/matura-operator`, { headers }), "operator role");
+      await json(await fetch(`${base}/users/${user!.id}/role-mappings/realm`, { method: "POST", headers, body: JSON.stringify([role]) }), "grant operator");
+    },
     /** A user with a verified email and PASSWORD; operator adds the realm role matura-operator. */
     async createUser(email: string, firstName: string, operator = false) {
       const res = await fetch(`${base}/users`, {

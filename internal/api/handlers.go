@@ -24,7 +24,11 @@ func (s *Server) getMe(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"user": u, "operator": p.Operator, "tenant_signup": s.tenantSignup()})
+	out := map[string]any{"user": u, "operator": p.Operator, "tenant_signup": s.tenantSignup()}
+	if p.refused == errOperatorSecondFactor { // the portal leads them to give one
+		out["operator_second_factor_required"] = true
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // --- tenants ------------------------------------------------------------------------------------------------------

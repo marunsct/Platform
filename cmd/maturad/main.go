@@ -235,6 +235,11 @@ func run(ctx context.Context, log *slog.Logger) error {
 	server.SetDeletionGrace(cfg.DeleteGrace)
 	server.SetTenantSignup(cfg.TenantSignup)
 	server.AllowOperatorServiceAccounts(cfg.OperatorServiceAccounts)
+	secondFactor, err := operatorSecondFactor(ctx, st, cfg.OperatorSecondFactor, log)
+	if err != nil {
+		return err
+	}
+	server.RequireOperatorSecondFactor(secondFactor)
 	server.SetInvitations(api.Invitations{AcceptURL: cfg.InviteAcceptURL, PublicURL: cfg.PublicURL,
 		Issuer: cfg.Issuer, ClientID: cfg.PortalClientID})
 	server.SetPortal(portal.Config{Auth: cfg.Auth, Issuer: cfg.Issuer, ClientID: cfg.PortalClientID})
@@ -242,7 +247,7 @@ func run(ctx context.Context, log *slog.Logger) error {
 		KEKConfigured: cfg.KEK != "" || (cfg.KEKProvider != "" && cfg.KEKProvider != "local"), KEKProvider: cfg.KEKProvider,
 		TenantKeys: tenantKeysOn, SMTPConfigured: cfg.SMTPAddr != "", MetricsEnabled: cfg.MetricsAddr != "",
 		PublicURL: cfg.PublicURL, TrustPage: cfg.TrustPage, SecurityContact: cfg.SecurityContact,
-		OperatorServiceAccounts: cfg.OperatorServiceAccounts})
+		OperatorServiceAccounts: cfg.OperatorServiceAccounts, OperatorSecondFactor: secondFactor})
 	if cfg.SMTPAddr != "" {
 		mailer := &mail.Mailer{Store: st, Log: log, Sender: mail.SMTP{Addr: cfg.SMTPAddr, From: cfg.SMTPFrom,
 			User: cfg.SMTPUser, Password: cfg.SMTPPassword}}
@@ -275,6 +280,26 @@ func run(ctx context.Context, log *slog.Logger) error {
 		return fmt.Errorf("MATURA_HTTP_ADDR: %w", err)
 	}
 	return serve(ctx, log, srv, ln, metricsFailed, server.Drain, cfg.ShutdownDelay)
+}
+
+// operatorSecondFactor says whether operator access takes proof of a second factor: as MATURA_OPERATOR_SECOND_FACTOR
+// says, else as the installation's default does (technical specification §4).
+func operatorSecondFactor(ctx context.Context, st *store.Store, setting string, log *slog.Logger) (bool, error) {
+	from := "MATURA_OPERATOR_SECOND_FACTOR"
+	if setting == "" {
+		var err error
+		if setting, err = st.OperatorSecondFactorDefault(ctx); err != nil {
+			return false, fmt.Errorf("reading the installation's default for MATURA_OPERATOR_SECOND_FACTOR: %w", err)
+		}
+		from = "the installation's default"
+	}
+	if setting == "off" {
+		log.Warn("operator access does not take proof of a second factor; once operators sign in with one, set "+
+			"MATURA_OPERATOR_SECOND_FACTOR=required (docs/guide/kubernetes.md)", "from", from)
+		return false, nil
+	}
+	log.Info("operator access takes proof of a second factor", "from", from)
+	return true, nil
 }
 
 // checkStoredKeys warns when stored secrets cannot be opened with the configured key-encryption keys, and says when

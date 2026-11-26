@@ -19,6 +19,10 @@ maturad:
   audience: matura-api
   operatorRole: matura-operator
   portalClientID: matura-console
+  # Whether operator access takes proof of a second factor (MATURA_OPERATOR_SECOND_FACTOR): required, off, or empty
+  # for the installation's own default (required when new; off after an upgrade until you set it; see
+  # docs/guide/kubernetes.md, "An existing realm").
+  operatorSecondFactor: ""
   # Operator access is a person's: a client's service account holding the operator role is refused (its secret alone
   # signs it in). true allows it (MATURA_OPERATOR_SERVICE_ACCOUNTS).
   operatorServiceAccounts: false

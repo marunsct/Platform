@@ -121,11 +121,11 @@
     },
     {
       "id": "install-operator-sign-in",
-      "title": "Operator access takes a person's own sign-in",
+      "title": "Operator access takes a person's sign-in with a second factor",
       "scope": "installation",
       "status": "pass",
-      "evidence": "a client's service account that holds the operator role is refused operator access",
-      "fix": "Leave MATURA_OPERATOR_SERVICE_ACCOUNTS off and give scripts a person's access token.",
+      "evidence": "operator access takes a person's own sign-in that had a second factor; a client's service account is refused",
+      "fix": "Set MATURA_OPERATOR_SECOND_FACTOR=required, leave MATURA_OPERATOR_SERVICE_ACCOUNTS off and give scripts a person's access token.",
       "docs": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#install-operator-sign-in",
       "public": false,
       "optional": false,
@@ -133,6 +133,10 @@
         {
           "framework": "ISO/IEC 27001:2022",
           "id": "A.8.2"
+        },
+        {
+          "framework": "ISO/IEC 27001:2022",
+          "id": "A.8.5"
         }
       ]
     },

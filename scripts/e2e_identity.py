@@ -658,6 +658,32 @@ def admin_api(t):
     return b.get(f"{MD}/admin/v1/stats").status_code
 
 
+def admin_refusal(t):
+    """The problem /admin/v1 refuses the token with, "" when it does not."""
+    b = sess()
+    b.headers["Authorization"] = "Bearer " + t["access_token"]
+    r = b.get(f"{MD}/admin/v1/stats")
+    return "" if r.status_code == 200 else r.json()["type"].rsplit("/", 1)[-1]
+
+
+def jwt_claims(t):
+    payload = t["access_token"].split(".")[1]
+    return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+
+
+def code_tokens(s, r):
+    """The tokens of the code a sign-in ended with."""
+    code = urllib.parse.parse_qs(urllib.parse.urlparse(r.headers["Location"]).query)["code"][0]
+    return sess().post(f"{KC}/realms/matura/protocol/openid-connect/token", data={
+        "grant_type": "authorization_code", "client_id": "matura-console", "code": code,
+        "redirect_uri": REDIRECT, "code_verifier": s.verifier}).json()
+
+
+def refreshed(t):
+    return sess().post(f"{KC}/realms/matura/protocol/openid-connect/token", data={
+        "grant_type": "refresh_token", "client_id": "matura-console", "refresh_token": t["refresh_token"]}).json()
+
+
 op = f"operator-{RUN}@home-{RUN}.test"
 operator_user(op)
 grant = direct_grant(op)
@@ -678,6 +704,10 @@ if page_kind(r) == "enrol-totp":
     time.sleep(31 - time.time() % 30)
     grant = direct_grant(op, totp=totp(op_secret))
     check("access_token" in grant and admin_api(grant) == 200, f"with it the grant works on /admin/v1: {str(grant)[:200]}")
+    # maturad asks the token for the factor (plan 23, F2): a grant that checked a code says acr 2, refreshed too
+    check(jwt_claims(grant)["acr"] == "2", f"a password grant with a one-time code has acr 2: {jwt_claims(grant)['acr']}")
+    again = refreshed(grant)
+    check(jwt_claims(again)["acr"] == "2" and admin_api(again) == 200, "and so has its refresh")
     s = sess()
     r = password(s, start(s), op)
     check(page_kind(r) == "otp", f"the operator's next sign-in asks for the code: {page_kind(r)}")
@@ -716,6 +746,55 @@ if page_kind(r) == "enrol-totp":
     if page_kind(r) == "otp":
         r = enter_otp(s, r, sso_secret)
         check(done(r), f"and finishes with it: {page_kind(r)}")
+        # Keycloak says acr 1 for a sign-in through an identity provider: maturad asks for a step-up
+        t = code_tokens(s, r)
+        check(jwt_claims(t)["acr"] == "1" and admin_refusal(t) == "operator-second-factor-required",
+              f"an operator's SSO token is asked for a second factor: {jwt_claims(t)['acr']} {admin_refusal(t)!r}")
+        r = start(s, {"acr_values": "2"})
+        check(page_kind(r) == "otp", f"the step-up asks for the code: {page_kind(r)}")
+        if page_kind(r) == "otp":
+            r = enter_otp(s, r, sso_secret)
+            t = code_tokens(s, r)
+            check(jwt_claims(t)["acr"] == "2" and admin_api(t) == 200 and admin_api(refreshed(t)) == 200,
+                  f"stepped up, the operator is let in: {jwt_claims(t)['acr']} {admin_refusal(t)!r}")
+
+# a role given after the sign-in: the open session is refused until it steps up
+late_op = f"lateop-{RUN}@home-{RUN}.test"
+late_uid = kc_user("matura", late_op, "correct-horse-battery")
+s = sess()
+t = code_tokens(s, password(s, start(s), late_op))
+operator_user(late_op, late_uid)
+t = refreshed(t)
+check(admin_refusal(t) == "operator-second-factor-required", f"a session older than the role: {admin_refusal(t)!r}")
+r = start(s, {"acr_values": "2"})
+check(page_kind(r) == "enrol-totp", f"its step-up sets up a factor: {page_kind(r)}")
+if page_kind(r) == "enrol-totp":
+    _, r = enrol_totp(s, r)
+    _, r = save_recovery_codes(s, r)
+    check(admin_api(code_tokens(s, r)) == 200, "and then it is the operator's")
+
+# a client's service account holding the role is no operator (plan 23, F1), however its client is set up
+for label, attributes in (("plain", {}), ("with sessions", {"client_credentials.use_refresh_token": "true"})):
+    cid = f"svc-op-{RUN}-{len(attributes)}"
+    A.post(f"{KCM}/clients", json={"clientId": cid, "enabled": True, "publicClient": False, "secret": "svc-secret",
+           "serviceAccountsEnabled": True, "standardFlowEnabled": False,
+           "attributes": {"standard.token.exchange.enabled": "true", **attributes},
+           "protocolMappers": [{"name": f"audience {a}", "protocol": "openid-connect",
+                                "protocolMapper": "oidc-audience-mapper",
+                                "config": {"included.client.audience": a, "access.token.claim": "true"}}
+                               for a in ("matura-api", cid)]}).raise_for_status()
+    uuid_ = A.get(f"{KCM}/clients", params={"clientId": cid}).json()[0]["id"]
+    operator_user(cid, A.get(f"{KCM}/clients/{uuid_}/service-account-user").json()["id"])
+    asked = {"client_id": cid, "client_secret": "svc-secret"}
+    t = sess().post(f"{KC}/realms/matura/protocol/openid-connect/token",
+                    data={"grant_type": "client_credentials", **asked}).json()
+    exchanged = sess().post(f"{KC}/realms/matura/protocol/openid-connect/token", data={
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange", "subject_token": t["access_token"],
+        "subject_token_type": "urn:ietf:params:oauth:token-type:access_token", **asked}).json()
+    for kind, got in (("client credentials", t), ("exchanged", exchanged)):
+        refusal = admin_refusal(got) if "access_token" in got else str(got)
+        check(refusal == "operator-service-account", f"a service account ({label}, {kind}) is refused: {refusal!r}")
+    A.delete(f"{KCM}/clients/{uuid_}")
 
 # a realm imported before this: nothing is asked until the script has changed it
 for flow in A.get(f"{KCM}/authentication/flows").json():
@@ -733,7 +812,10 @@ old = f"oldop-{RUN}@home-{RUN}.test"
 operator_user(old)
 s = sess()
 check(done(password(s, start(s), old)), "an earlier realm asks an operator for nothing")
-check("access_token" in direct_grant(old), "and gives a password grant")
+grant = direct_grant(old)
+check("access_token" in grant, "and gives a password grant")
+check(admin_refusal(grant) == "operator-second-factor-required",
+      "which maturad refuses where it asks for a second factor (a new installation)")
 
 
 def existing_realm(*args):

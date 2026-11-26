@@ -44,6 +44,10 @@ export interface Auth {
    * refuses, so the caller shows the error instead of going round again.
    */
   reauthenticate(): boolean;
+  /** Signs in again asking for a second factor (acr_values=2) and comes back to this page. */
+  stepUp(): void;
+  /** Whether this tab has already come back from stepUp, so that a server still asking means it did not help. */
+  steppedUp(): boolean;
   identity(): Identity | null;
   signOut(): void;
 }
@@ -57,6 +61,7 @@ export class RedirectingError extends Error {
 
 const FLOW_KEY = "matura.portal.oidc";
 const REAUTH_KEY = "matura.portal.reauth"; // when the last sign-in after a 401 happened
+const STEP_UP_KEY = "matura.portal.stepup"; // this tab went to give a second factor
 const REAUTH_WINDOW_MS = 60_000;
 const SKEW_MS = 30_000;
 
@@ -238,6 +243,17 @@ export class OidcAuth implements Auth {
     return true;
   }
 
+  stepUp(): void {
+    this.env.storage.setItem(STEP_UP_KEY, "1");
+    void this.login(this.currentPath(), { acr_values: "2" }).catch((err) => {
+      if (!(err instanceof RedirectingError)) this.env.storage.removeItem(STEP_UP_KEY);
+    });
+  }
+
+  steppedUp(): boolean {
+    return this.env.storage.getItem(STEP_UP_KEY) !== null;
+  }
+
   identity(): Identity | null {
     const c = this.tokens && decodeJwt(this.tokens.idToken ?? this.tokens.accessToken);
     if (!c) return null;
@@ -248,6 +264,7 @@ export class OidcAuth implements Auth {
     const idToken = this.tokens?.idToken;
     this.tokens = null;
     this.env.storage.removeItem(REAUTH_KEY);
+    this.env.storage.removeItem(STEP_UP_KEY);
     void this.discover().then((ep) => {
       if (!ep.end_session_endpoint) return this.env.navigate(this.env.basePath + "/");
       const q = new URLSearchParams({
@@ -306,6 +323,13 @@ export class DevAuth implements Auth {
   reauthenticate(): boolean {
     this.signOut();
     return true;
+  }
+
+  // development sign-in has no second factor to ask for: maturad takes it as given
+  stepUp(): void {}
+
+  steppedUp(): boolean {
+    return false;
   }
 
   identity(): Identity | null {

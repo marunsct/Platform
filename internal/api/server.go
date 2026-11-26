@@ -44,23 +44,26 @@ type Server struct {
 	// operatorServiceAccounts gives operator access to clients' service accounts that hold the operator role
 	// (MATURA_OPERATOR_SERVICE_ACCOUNTS=on)
 	operatorServiceAccounts bool
-	trustedProxies          []netip.Prefix
-	policies                sync.Map         // tenant id -> cachedPolicy, for the IP allow-list
-	kc                      *keycloak.Client // admin API of the realm (TS12, TS13); nil: those endpoints answer 503
-	issuer                  string           // public realm URL, for the SSO details shown to tenant admins
-	resolver                TXTResolver      // DNS for domain verification
-	outbound                outbound.Policy  // where tenant-supplied URLs may point (default: public addresses only)
-	portal                  *portal.Portal
-	directory               UserDirectory     // identity provider accounts of erased users (TS17); nil skips
-	install                 readiness.Install // this installation's configuration, for readiness (TS24)
-	trust                   trustCache        // rendered trust page (TS25)
-	access                  *access.Service   // OpenFGA (TS11); nil: permission endpoints answer 501
-	resource                string            // maturad's public URL as an OAuth protected resource (TS15)
-	apiAudience             string            // the token audience maturad's API accepts
-	revocations             revocationCache   // recent token revocations (§21)
-	ring                    *secrets.Ring     // the key ring, when keys is one (key rotation, tenant keys)
-	draining                atomic.Bool       // shutting down: readiness fails
-	limits                  limits            // rate limits (§9.4); off until SetRateLimits
+	// operatorWithoutSecondFactor gives operator access to sign-ins that show no second factor
+	// (MATURA_OPERATOR_SECOND_FACTOR=off)
+	operatorWithoutSecondFactor bool
+	trustedProxies              []netip.Prefix
+	policies                    sync.Map         // tenant id -> cachedPolicy, for the IP allow-list
+	kc                          *keycloak.Client // admin API of the realm (TS12, TS13); nil: those endpoints answer 503
+	issuer                      string           // public realm URL, for the SSO details shown to tenant admins
+	resolver                    TXTResolver      // DNS for domain verification
+	outbound                    outbound.Policy  // where tenant-supplied URLs may point (default: public addresses only)
+	portal                      *portal.Portal
+	directory                   UserDirectory     // identity provider accounts of erased users (TS17); nil skips
+	install                     readiness.Install // this installation's configuration, for readiness (TS24)
+	trust                       trustCache        // rendered trust page (TS25)
+	access                      *access.Service   // OpenFGA (TS11); nil: permission endpoints answer 501
+	resource                    string            // maturad's public URL as an OAuth protected resource (TS15)
+	apiAudience                 string            // the token audience maturad's API accepts
+	revocations                 revocationCache   // recent token revocations (§21)
+	ring                        *secrets.Ring     // the key ring, when keys is one (key rotation, tenant keys)
+	draining                    atomic.Bool       // shutting down: readiness fails
+	limits                      limits            // rate limits (§9.4); off until SetRateLimits
 	// postgresExtensions are the extensions app manifests may list
 	postgresExtensions []string
 }
@@ -100,6 +103,12 @@ func (s *Server) SetTenantSignup(who string) { s.operatorSignup = who == "operat
 // AllowOperatorServiceAccounts gives operator access to a client's service account that holds the operator role
 // (MATURA_OPERATOR_SERVICE_ACCOUNTS=on); by default it is refused, since its secret alone signs it in.
 func (s *Server) AllowOperatorServiceAccounts(allow bool) { s.operatorServiceAccounts = allow }
+
+// RequireOperatorSecondFactor says whether operator access takes proof of a second factor
+// (MATURA_OPERATOR_SECOND_FACTOR); it does unless this turns it off.
+func (s *Server) RequireOperatorSecondFactor(required bool) {
+	s.operatorWithoutSecondFactor = !required
+}
 
 // tenantSignup is the setting as the API reports it.
 func (s *Server) tenantSignup() string {
@@ -562,8 +571,13 @@ func (s *Server) appOfToken(w http.ResponseWriter, r *http.Request, p Principal,
 // checkOperator takes operator access from an account that holds the operator role but may not use it here, and
 // notes why. The caller goes on as anyone else would: what they may do as a member of an organisation, they still may.
 func (s *Server) checkOperator(p *Principal) {
-	if p.Operator && p.ServiceAccount && !s.operatorServiceAccounts {
+	switch {
+	case !p.Operator:
+	case p.ServiceAccount && !s.operatorServiceAccounts:
 		p.Operator, p.refused = false, errOperatorServiceAccount
+	// an allowed service account signs in with its secret: there is no second factor to ask it for
+	case !p.SecondFactor && !s.operatorWithoutSecondFactor && !(p.NamedServiceAccount && s.operatorServiceAccounts):
+		p.Operator, p.refused = false, errOperatorSecondFactor
 	}
 }
 
@@ -626,6 +640,10 @@ var (
 		"this token is not a person's sign-in: a client's service account is refused operator access, whatever roles " +
 			"it holds. Use a person's access token; an installation that accepts service accounts sets " +
 			"MATURA_OPERATOR_SERVICE_ACCOUNTS=on"}
+	errOperatorSecondFactor = &apiProblem{http.StatusForbidden, "operator-second-factor-required",
+		"operator access needs a second factor, and this sign-in shows none (the token's acr is not 2). In a browser, " +
+			"sign in again with acr_values=2, as the portal offers; a script sends the account's one-time code as totp " +
+			"with the password grant (docs/guide/kubernetes.md, \"A second factor for operators\")"}
 	errTokenTenant = &apiProblem{http.StatusForbidden, "token-tenant-mismatch",
 		"an agent's token, delegated ones included, works only in the organisation it was issued for"}
 )
@@ -641,6 +659,7 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.As(err, &ap):
 		if ap == errSupportAccessRequired || ap == errSupportReadOnly || ap == errOperatorServiceAccount ||
+			ap == errOperatorSecondFactor ||
 			ap == errDirectAdd || ap == errTempPasswordDomain {
 			s.auditDenied(r, ap.typ)
 		}

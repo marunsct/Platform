@@ -205,6 +205,8 @@ def main():
     if sso_missing:
         add_sso_step(kc, args.role)
     print("Done. Sessions already open keep working until they end: sign the operators out (Users, Sessions).")
+    print("To have maturad ask for the factor too, set MATURA_OPERATOR_SECOND_FACTOR=required "
+          "(docs/guide/kubernetes.md, \"An existing realm\").")
 
 
 if __name__ == "__main__":

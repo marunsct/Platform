@@ -33,6 +33,7 @@ type Install struct {
 	SecurityContact string
 	// OperatorServiceAccounts: clients' service accounts holding the operator role may use it
 	OperatorServiceAccounts bool
+	OperatorSecondFactor    bool // maturad asks an operator for proof of a second factor
 }
 
 // Chain is the result of verifying one audit hash chain.

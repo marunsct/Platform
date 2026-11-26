@@ -19,6 +19,8 @@ export interface User {
 export interface Me {
   user: User;
   operator: boolean;
+  /** The account holds the operator role, and this sign-in shows no second factor: it gets no operator access. */
+  operator_second_factor_required?: boolean;
   /** Who may create organisations here (MATURA_TENANT_SIGNUP). */
   tenant_signup?: "open" | "operators";
 }

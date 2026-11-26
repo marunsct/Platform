@@ -131,13 +131,22 @@ var Catalogue = []Control{
 		},
 	},
 	{
-		ID: "install-operator-sign-in", Title: "Operator access takes a person's own sign-in", Scope: scIns,
-		Fix:  "Leave MATURA_OPERATOR_SERVICE_ACCOUNTS off and give scripts a person's access token.",
-		Refs: refs(iso, "A.8.2"),
+		ID: "install-operator-sign-in", Title: "Operator access takes a person's sign-in with a second factor",
+		Scope: scIns,
+		Fix: "Set MATURA_OPERATOR_SECOND_FACTOR=required, leave MATURA_OPERATOR_SERVICE_ACCOUNTS off and give " +
+			"scripts a person's access token.",
+		Refs: refs(iso, "A.8.2", iso, "A.8.5"),
 		install: func(f Facts) (Status, string) {
-			return check(!f.Install.OperatorServiceAccounts,
-				"a client's service account that holds the operator role is refused operator access",
-				"MATURA_OPERATOR_SERVICE_ACCOUNTS=on: a client's secret alone gives operator access")
+			var gaps []string
+			if !f.Install.OperatorSecondFactor {
+				gaps = append(gaps, "MATURA_OPERATOR_SECOND_FACTOR is off: maturad does not ask operators for proof "+
+					"of a second factor")
+			}
+			if f.Install.OperatorServiceAccounts {
+				gaps = append(gaps, "MATURA_OPERATOR_SERVICE_ACCOUNTS=on: a client's secret alone gives operator access")
+			}
+			return check(gaps == nil, "operator access takes a person's own sign-in that had a second factor; a "+
+				"client's service account is refused", strings.Join(gaps, "; "))
 		},
 	},
 	{

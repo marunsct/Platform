@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { Outlet } from "@tanstack/react-router";
 import { useMe } from "./queries";
+import { SecondFactorNeeded } from "./SecondFactor";
 import { LoadingRows } from "./states";
 import { NotFoundPage } from "../pages/NotFound";
 
@@ -11,5 +12,6 @@ import { NotFoundPage } from "../pages/NotFound";
 export function OperatorLayout() {
   const me = useMe();
   if (me.isPending) return <LoadingRows />;
-  return me.data?.operator ? <Outlet /> : <NotFoundPage />;
+  if (me.data?.operator) return <Outlet />;
+  return me.data?.operator_second_factor_required ? <SecondFactorNeeded /> : <NotFoundPage />;
 }

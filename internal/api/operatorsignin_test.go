@@ -121,6 +121,14 @@ func TestOperatorServiceAccounts(t *testing.T) {
 				"without a name":    s.token(sa, operatorRole, map[string]any{"sid": "s-ci", "preferred_username": nil, "client_id": nil}),
 				"without a session": s.token(person(bot, "bot"), operatorRole, map[string]any{"sid": nil}),
 			} {
+				if allowed && name == "without a name" {
+					// not named as a service account, so a second factor is asked, which it cannot show
+					out := s.call(http.StatusForbidden, token, "GET", "/admin/v1/stats", nil)
+					if out["type"] != "https://matura.dev/problems/operator-second-factor-required" {
+						t.Errorf("%s: %v", name, out)
+					}
+					continue
+				}
 				if allowed {
 					s.call(http.StatusOK, token, "GET", "/admin/v1/stats", nil)
 					s.call(http.StatusOK, token, "GET", "/v1/tenants/"+tid, nil)
@@ -214,4 +222,107 @@ func bearer(t *testing.T, srv *httptest.Server, token, method, path string, body
 	var out map[string]any
 	_ = json.NewDecoder(res.Body).Decode(&out)
 	return res.StatusCode, out
+}
+
+// TestOperatorSecondFactor: operator access takes a sign-in with a second factor, on every route that uses it, while
+// the same person's ordinary use goes on without one (plan 23 F2). The acr values are those Keycloak 26.8.2 sets.
+func TestOperatorSecondFactor(t *testing.T) {
+	s := setupJWT(t)
+	ana := ids.New()
+	strong := s.token(person(ana, "ana"), operatorRole)
+	weak := func(acr any) string { return s.token(person(ana, "ana"), operatorRole, map[string]any{"acr": acr}) }
+	s.call(http.StatusOK, strong, "PUT", "/admin/v1/apps/devflow", manifest)
+	s.call(http.StatusOK, weak("3"), "GET", "/admin/v1/stats", nil)
+
+	owner := s.token(person(ids.New(), "owner"))
+	theirs := s.call(http.StatusCreated, owner, "POST", "/v1/tenants",
+		map[string]any{"slug": "theirs", "name": "Theirs"})["id"].(string)
+
+	const problem = "https://matura.dev/problems/operator-second-factor-required"
+	for name, token := range map[string]string{"acr 1": weak("1"), "acr 0": weak("0"), "no acr": weak(nil),
+		"a number": weak(2), "a level's name": weak("gold")} {
+		for _, c := range []struct {
+			method, path string
+			body         any
+		}{
+			{"GET", "/admin/v1/stats", nil},
+			{"GET", "/admin/v1/tenants", nil},
+			{"PUT", "/admin/v1/apps/devflow", manifest},
+			{"POST", "/admin/v1/apps/devflow/secrets", map[string]any{"label": "x"}},
+			{"GET", "/v1/tenants/" + theirs, nil},
+			{"PATCH", "/v1/tenants/" + theirs, map[string]any{"name": "Mine"}},
+			{"DELETE", "/v1/tenants/" + theirs, nil},
+			{"POST", "/v1/tenants/" + theirs + ":restore", nil},
+			{"GET", "/v1/tenants/" + theirs + "/placements", nil},
+			{"GET", "/v1/tenants/" + theirs + "/entitlements", nil},
+			{"GET", "/v1/tenants/" + theirs + "/security-policy", nil},
+			{"PUT", "/v1/tenants/" + theirs + "/security-policy", map[string]any{}},
+			{"GET", "/v1/tenants/" + theirs + "/members", nil},
+			{"POST", "/v1/tenants", map[string]any{"slug": "forthem", "name": "F", "owner_email": "x@example.test"}},
+		} {
+			out := s.call(http.StatusForbidden, token, c.method, c.path, c.body)
+			if out["type"] != problem {
+				t.Errorf("%s: %s %s: %v", name, c.method, c.path, out)
+			}
+		}
+		me := s.call(http.StatusOK, token, "GET", "/v1/me", nil)
+		if me["operator"] != false || me["operator_second_factor_required"] != true {
+			t.Errorf("%s: me %v", name, me)
+		}
+	}
+
+	// ordinary use by the same person, without a second factor
+	token := weak("1")
+	own := s.call(http.StatusCreated, token, "POST", "/v1/tenants",
+		map[string]any{"slug": "own", "name": "Own"})["id"].(string)
+	if items := s.call(http.StatusOK, token, "GET", "/v1/tenants", nil)["items"].([]any); len(items) != 1 {
+		t.Errorf("the organisations of an operator without a factor: %v", items)
+	}
+	s.call(http.StatusOK, token, "GET", "/v1/tenants/"+own, nil)
+	s.call(http.StatusOK, token, "PATCH", "/v1/tenants/"+own, map[string]any{"name": "Renamed"})
+	s.call(http.StatusOK, token, "GET", "/v1/tenants/"+own+"/members", nil)
+	s.call(http.StatusOK, token, "PUT", "/v1/tenants/"+own+"/apps/devflow", nil)
+	s.call(http.StatusOK, token, "GET", "/v1/me/tenants", nil)
+	if out := s.call(http.StatusForbidden, token, "PATCH", "/v1/tenants/"+own,
+		map[string]any{"plan": "free"}); out["type"] != problem {
+		t.Errorf("plan of one's own organisation: %v", out)
+	}
+	// with the factor the same account is the operator again, and says so
+	me := s.call(http.StatusOK, strong, "GET", "/v1/me", nil)
+	if _, told := me["operator_second_factor_required"]; me["operator"] != true || told {
+		t.Errorf("with a factor: %v", me)
+	}
+	// someone without the role hears nothing about second factors
+	me = s.call(http.StatusOK, owner, "GET", "/v1/me", nil)
+	if _, told := me["operator_second_factor_required"]; me["operator"] != false || told {
+		t.Errorf("not an operator: %v", me)
+	}
+}
+
+// TestOperatorSecondFactorOff is an installation from before the rule, until it turns it on.
+func TestOperatorSecondFactorOff(t *testing.T) {
+	s := setupJWT(t, func(s *api.Server) { s.RequireOperatorSecondFactor(false) })
+	token := s.token(person(ids.New(), "ana"), operatorRole, map[string]any{"acr": "1"})
+	s.call(http.StatusOK, token, "GET", "/admin/v1/stats", nil)
+	// the rule against service accounts is its own
+	s.call(http.StatusForbidden, s.token(serviceAccountOf(ids.New(), "ci"), operatorRole), "GET", "/admin/v1/stats", nil)
+}
+
+// TestAllowedServiceAccountsGiveNoSecondFactor: allowing them excuses the accounts Keycloak names as a client's
+// service account, and no person's token that merely lacks a session.
+func TestAllowedServiceAccountsGiveNoSecondFactor(t *testing.T) {
+	s := setupJWT(t, func(s *api.Server) { s.AllowOperatorServiceAccounts(true) })
+	s.call(http.StatusOK, s.token(serviceAccountOf(ids.New(), "ci"), operatorRole), "GET", "/admin/v1/stats", nil)
+	for name, token := range map[string]string{
+		"a person without a session": s.token(person(ids.New(), "ana"), operatorRole,
+			map[string]any{"acr": "1", "sid": nil}),
+		"a person": s.token(person(ids.New(), "bea"), operatorRole, map[string]any{"acr": "1"}),
+		"without a name": s.token(serviceAccountOf(ids.New(), "ci"), operatorRole,
+			map[string]any{"preferred_username": nil}),
+	} {
+		out := s.call(http.StatusForbidden, token, "GET", "/admin/v1/stats", nil)
+		if out["type"] != "https://matura.dev/problems/operator-second-factor-required" {
+			t.Errorf("%s: %v", name, out)
+		}
+	}
 }

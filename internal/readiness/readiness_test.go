@@ -16,7 +16,7 @@ var now = time.Date(2026, 10, 17, 12, 0, 0, 0, time.UTC)
 func ptr(i int) *int { return &i }
 
 func devFacts() Facts {
-	return Facts{Now: now, Install: Install{Product: "Matura", Env: "development", Auth: "dev",
+	return Facts{Now: now, Install: Install{Product: "Matura", Env: "development", Auth: "dev", OperatorSecondFactor: true,
 		PublicURL: "http://localhost:6001", MetricsEnabled: true},
 		Installation: Chain{OK: true, Events: 3},
 		Latest:       map[string]*Evidence{}, Recent: map[string]int{}}
@@ -24,7 +24,7 @@ func devFacts() Facts {
 
 func prodFacts() Facts {
 	f := Facts{Now: now, Install: Install{Product: "Acme", Env: "production", Auth: "oidc", KEKConfigured: true, TenantKeys: true,
-		SMTPConfigured: true, MetricsEnabled: true, PublicURL: "https://id.acme.example"},
+		SMTPConfigured: true, MetricsEnabled: true, PublicURL: "https://id.acme.example", OperatorSecondFactor: true},
 		Installation: Chain{OK: true, Events: 40},
 		Webhooks:     Webhooks{Active: 2},
 		Latest:       map[string]*Evidence{}, Recent: map[string]int{}}

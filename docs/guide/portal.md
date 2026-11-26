@@ -80,7 +80,10 @@ Installation operators (the Keycloak realm role `matura-operator`) have a second
 first entry, **Installation**, of the organisation switcher. A coloured strip across the top says that you are in it:
 what you do there is about the whole installation. Anyone else who opens the address is told the page does not exist
 (the server refuses `/admin/v1` to them in any case). The shipped realm asks operators for a
-[second factor](kubernetes.md#a-second-factor-for-operators) at sign-in.
+[second factor](kubernetes.md#a-second-factor-for-operators) at sign-in. An operator whose sign-in shows none (it went
+through an organisation's identity provider, or the role was given afterwards) uses the portal as anyone else; the
+operator area, and any page that needs operator access, shows **Second factor needed** with **Continue with your second
+factor**, which signs in again asking for it and returns to the same page.
 
 | Page | What you can do |
 |---|---|

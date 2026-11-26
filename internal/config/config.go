@@ -33,32 +33,35 @@ type Config struct {
 	// OperatorServiceAccounts lets a client's service account holding the operator role use it
 	// (MATURA_OPERATOR_SERVICE_ACCOUNTS=on); off by default.
 	OperatorServiceAccounts bool
-	Auth                    string // oidc or dev
-	KEK                     string // base64 key-encryption key for stored secrets
-	KEKProvider             string // where the key-encryption key lives: local (MATURA_KEK), transit, awskms, gcpkms, azurekv
-	InternalToken           string // shared with Keycloak's Matura extension for /internal/v1
-	EventSource             string // CloudEvents source of this installation
-	PublicURL               string // where people reach maturad, for links in emails
-	InviteAcceptURL         string // page invitation links open; default <PublicURL>/invitations/accept
-	PortalClientID          string // public Keycloak client the portal and the accept page sign in with (PKCE)
-	SMTPAddr                string // host:port of the mail relay; empty: emails are queued but not sent
-	SMTPFrom                string
-	SMTPUser                string
-	SMTPPassword            string
-	DeleteGrace             time.Duration // how long a deleted tenant can be restored; default 30 days
-	TenantSignup            string        // who may create tenants: open (anyone signed in, the default) or operators
-	ShutdownDelay           time.Duration // how long maturad keeps serving after readiness fails on shutdown
-	RateLimits              RateLimits
-	TrustedProxies          []netip.Prefix // reverse proxies whose X-Forwarded-For is believed (IP allow-lists, audit)
-	KeycloakURL             string         // Keycloak base URL maturad calls (default: from Issuer)
-	KeycloakClientID        string         // confidential client whose service account manages the realm
-	KeycloakSecret          string         // empty: session, MFA and SSO endpoints answer 503
-	ProductName             string         // name shown on the trust page and in readiness reports
-	TrustPage               bool           // serve the public trust page at /trust (MATURA_TRUST_PAGE=on)
-	SecurityContact         string         // optional address the trust page gives for security reports
-	OpenFGAURL              string         // OpenFGA HTTP API; empty turns fine-grained permissions off (TS11)
-	OpenFGAToken            string         // OpenFGA preshared key, if it requires one
-	OpenFGAStore            string         // name of the installation's OpenFGA store
+	// OperatorSecondFactor says whether operator access takes proof of a second factor: required or off
+	// (MATURA_OPERATOR_SECOND_FACTOR); empty: the installation's default (store.OperatorSecondFactorDefault).
+	OperatorSecondFactor string
+	Auth                 string // oidc or dev
+	KEK                  string // base64 key-encryption key for stored secrets
+	KEKProvider          string // where the key-encryption key lives: local (MATURA_KEK), transit, awskms, gcpkms, azurekv
+	InternalToken        string // shared with Keycloak's Matura extension for /internal/v1
+	EventSource          string // CloudEvents source of this installation
+	PublicURL            string // where people reach maturad, for links in emails
+	InviteAcceptURL      string // page invitation links open; default <PublicURL>/invitations/accept
+	PortalClientID       string // public Keycloak client the portal and the accept page sign in with (PKCE)
+	SMTPAddr             string // host:port of the mail relay; empty: emails are queued but not sent
+	SMTPFrom             string
+	SMTPUser             string
+	SMTPPassword         string
+	DeleteGrace          time.Duration // how long a deleted tenant can be restored; default 30 days
+	TenantSignup         string        // who may create tenants: open (anyone signed in, the default) or operators
+	ShutdownDelay        time.Duration // how long maturad keeps serving after readiness fails on shutdown
+	RateLimits           RateLimits
+	TrustedProxies       []netip.Prefix // reverse proxies whose X-Forwarded-For is believed (IP allow-lists, audit)
+	KeycloakURL          string         // Keycloak base URL maturad calls (default: from Issuer)
+	KeycloakClientID     string         // confidential client whose service account manages the realm
+	KeycloakSecret       string         // empty: session, MFA and SSO endpoints answer 503
+	ProductName          string         // name shown on the trust page and in readiness reports
+	TrustPage            bool           // serve the public trust page at /trust (MATURA_TRUST_PAGE=on)
+	SecurityContact      string         // optional address the trust page gives for security reports
+	OpenFGAURL           string         // OpenFGA HTTP API; empty turns fine-grained permissions off (TS11)
+	OpenFGAToken         string         // OpenFGA preshared key, if it requires one
+	OpenFGAStore         string         // name of the installation's OpenFGA store
 	// Outbound says what URLs tenants supply may reach: public addresses, MATURA_OUTBOUND_ALLOW and, in
 	// development, loopback and private addresses.
 	Outbound outbound.Policy
@@ -142,6 +145,10 @@ func FromEnv() (Config, error) {
 		return c, fmt.Errorf("MATURA_TENANT_DELETE_GRACE must be a duration such as 720h (30 days), got %q", grace)
 	}
 	c.DeleteGrace = d
+	c.OperatorSecondFactor = strings.ToLower(os.Getenv("MATURA_OPERATOR_SECOND_FACTOR"))
+	if v := c.OperatorSecondFactor; v != "" && v != "required" && v != "off" {
+		return c, fmt.Errorf("MATURA_OPERATOR_SECOND_FACTOR must be required or off, got %q", v)
+	}
 	c.TenantSignup = strings.ToLower(getenv("MATURA_TENANT_SIGNUP", "open"))
 	if c.TenantSignup != "open" && c.TenantSignup != "operators" {
 		return c, fmt.Errorf("MATURA_TENANT_SIGNUP must be open or operators, got %q", c.TenantSignup)

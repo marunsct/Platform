@@ -3,6 +3,9 @@
 // can say something more useful.
 import { ApiError } from "./api";
 
+/** The problem an operator's sign-in without a second factor is refused with; the portal offers to give one. */
+export const SECOND_FACTOR = "operator-second-factor-required";
+
 /** The server's detail for a plain "your role is too low" refusal. */
 const NEED_ROLE = "you do not have permission to do this";
 
@@ -30,6 +33,8 @@ const forbidden: Record<string, { title: string; text: string }> = {
     title: "Organisation suspended",
     text: "This organisation is suspended. Contact the installation's operators.",
   },
+  [SECOND_FACTOR]: { title: "Second factor needed", text: "Operator access needs a sign-in with your second factor." },
+  "operator-service-account": { title: "Not a person's sign-in", text: "A client's service account has no operator access here." },
   "operator-only": { title: "Operators only", text: "Only installation operators can do this." },
 };
 

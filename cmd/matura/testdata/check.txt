@@ -6,7 +6,7 @@ n/a     install-stored-keys          stored secrets were not checked
 pass    install-tenant-keys          tenant keys are on: deleting a tenant destroys its keys, so its sealed data cannot be read from the live installation again; backups can open it until they expire, unless the tenant brought its own key and destroyed it
 pass    install-database-role        row-level security binds maturad's database role
 pass    install-oidc                 MATURA_AUTH=oidc: bearer tokens are verified against the issuer's keys
-pass    install-operator-sign-in     a client's service account that holds the operator role is refused operator access
+pass    install-operator-sign-in     operator access takes a person's own sign-in that had a second factor; a client's service account is refused
 pass    install-production           MATURA_ENV=production
 pass    install-tls                  MATURA_PUBLIC_URL is https://id.acme.example
 pass    install-smtp                 MATURA_SMTP_ADDR is set; invitation emails are sent
