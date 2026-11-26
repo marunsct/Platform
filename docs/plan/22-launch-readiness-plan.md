@@ -210,6 +210,11 @@ These were checked and need no work:
 
 ## 8. Decisions for the owner
 
+Also decided on 2026-11-26: **D8** user import and other operator routes must not assign an owner to a tenant that has
+one; **D9** a webhook past the 30-day horizon is marked failed and an operator restarts it from the current position,
+skipping the missed events; and earlier keys from any key-management provider must keep opening stored secrets until
+they are rewrapped.
+
 Decided by the owner on 2026-11-26: **D1** follows the recommendation, and **D7** the release target is **1.0**, so every
 phase is in scope. D2 to D6 were not answered; development proceeds on the recommendations until the owner says otherwise.
 
@@ -253,9 +258,14 @@ Rules for the development sessions:
 | 1: B1 | waiting for the owner: needs push access |
 | 2 to 6: S1 to S16, R1 to R15, K1 to K6, P1 to P5, D2 to D6 | built and merged into `launch-readiness` 2026-11-26 |
 | 7: C3, C4, image pinning from C5 | done |
-| 8: V1 | in progress |
-| 1: T4; 6: P6; 7: C1, C2, rest of C5, C6, C7; 8: V2 and the mock SAML provider | second wave |
+| 8: V1; 1: T4; 6: P6; 7: C1, C6, rest of C5; 8: V2 and the mock SAML provider | done and merged |
+| 7: C2 | built; unproven until a tag runs on GitHub |
+| 7: C7 | runbooks written; not yet followed on a cluster |
+| D8, D9 and moving between key-management keys | build started 2026-11-26 |
 | 8: V3 to V7 | need the owner: live provider accounts, a cluster, load and recovery environments, a penetration tester |
+
+`scripts/e2e.sh` passed on the merged tree on 2026-11-26: 22 browser tests, onboarding, identity (including SSO-only,
+step-up, recovery codes and SAML), the Python SDK script and 22 conformance checks. CI has never run on GitHub.
 
 Found while building and fixed: ID tokens accepted by `maturad` (F1); role renames leaving old names in app tables,
 SCIM mappings, invitations and OpenFGA, and a deadlock in the fix (F2, F6 to F8); the invitation accept URL not
@@ -264,8 +274,6 @@ checked (F3); signed-in and internal routes not rate limited (F4). S11 was worse
 
 Open:
 
-- **Owner decision:** `POST /admin/v1/users:import` still lets an operator make themselves owner of an existing tenant
-  and then allow support access (bypasses S4). Recommended: refuse owner assignment for a tenant that has an owner.
 - The opt-in Keycloak Go tests `TestAgainstKeycloak`, `TestAgentsAgainstKeycloak` and `TestRealmExportImports` need
   updating for Keycloak 26.8 and the new realm placeholders. Not changed: a build session was refused permission.
 - User import still links accounts by unverified email; account erasure still matches on unverified email.
