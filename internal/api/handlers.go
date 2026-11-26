@@ -534,7 +534,17 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": nonNil(apps)})
 }
 
+// applyApp registers or updates an app from its manifest. ?dry_run=true answers what that would do and stores
+// nothing; any other value is refused, so that a mistyped one never applies.
 func (s *Server) applyApp(w http.ResponseWriter, r *http.Request) {
+	var dryRun bool
+	if v, asked := r.URL.Query()["dry_run"]; asked {
+		if len(v) != 1 || (v[0] != "true" && v[0] != "false") {
+			problem(w, http.StatusBadRequest, "bad-request", "dry_run is true or false")
+			return
+		}
+		dryRun = v[0] == "true"
+	}
 	var m store.Manifest
 	if !decode(w, r, &m) {
 		return
@@ -560,12 +570,12 @@ func (s *Server) applyApp(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	p := principalFrom(r.Context())
-	app, changed, err := s.store.ApplyApp(r.Context(), store.Scope{UserID: p.UserID, Operator: true}, m)
+	res, err := s.store.ApplyManifest(r.Context(), store.Scope{UserID: p.UserID, Operator: true}, m, dryRun)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"app": app, "changed": changed})
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) listTenantApps(w http.ResponseWriter, r *http.Request) {

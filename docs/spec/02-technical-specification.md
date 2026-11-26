@@ -340,6 +340,11 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   organisations (`GET /v1/me/tenants`), operators included; they reach other organisations from the area. Anyone
   else gets "Page not found" there. The area is a view: the server's `/admin/v1` rules (§5.3) are what protect it.
   Its **Audit log** reads `GET /admin/v1/audit?tenant=installation` only and verifies that chain.
+  Its **Apps** pages list the registered apps with the number of tenants using each (`GET /admin/v1/stats`) and, for
+  one, those tenants (`GET /admin/v1/tenants?app=`). They register or update an app from a pasted JSON manifest,
+  showing the dry run's changes before applying exactly the text that was checked; create and revoke app secrets; and
+  add, test, pause, resume, restart (confirmed: missed events are skipped) and delete webhooks. A new secret or
+  webhook signing key is shown once, in a dialog a click outside does not close, and is not kept afterwards.
   Its **Users** pages search accounts, show one with its organisations, and deactivate, reactivate, revoke tokens
   and delete (the address typed out) people; never on the operator's own account. For service accounts and agents
   they offer revoking tokens only, since their organisation manages them (§20).
@@ -426,8 +431,9 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   is the tenant's own business. `PATCH {status}` deactivates (refused by maturad and by token issuance for every
   tenant; tokens revoked, §21) or reactivates; `DELETE` erases (§14.2); `:revoke-tokens` stops tokens issued so far
   (§21).
-- **Operator lists.** `GET /admin/v1/tenants?q=&status=a,b&cursor=&limit=` (by slug; `next_cursor` while more
-  remain; default every status but `deleted`) with `member_count`; `GET /admin/v1/stats` (tenants and users by
+- **Operator lists.** `GET /admin/v1/tenants?q=&status=a,b&app=&cursor=&limit=` (by slug; `next_cursor` while more
+  remain; default every status but `deleted`; `app` keeps the tenants that have that app enabled) with
+  `member_count`; `GET /admin/v1/stats` (tenants and users by
   status with `total`, apps with the number of tenants that enabled each).
 
 ## 6. Token mapper (TS5)
@@ -557,6 +563,14 @@ spec:
     - { name: viewer,   permissions: [run.read] }
   defaultRole: viewer
 ```
+
+`PUT /admin/v1/apps/{slug}` answers `{app, changed, created, dry_run, changes, roles}`. Two manifests are compared
+by what they say with defaults filled in, not by how they are written, so applying the same one again changes
+nothing. `changes` lists the differences (`{path, action: added|changed|removed, before?, after?}`; entries of
+`permissions`, `roles` and `services` are named by name, as in `roles.editor.permissions`); `roles` lists what happens
+to the role rows (`added`, `changed`, `removed`, or `kept` when the manifest differs from a role Matura keeps). With
+`?dry_run=true` the same transaction, every check included, is rolled back: nothing is stored, no event or audit entry
+is left, and a manifest an apply would refuse is refused alike. `dry_run` takes `true` or `false` only.
 
 A manifest without `permissions` gets a catalogue made of every permission its roles name. Role rows keep `origin`
 (`manifest` or `platform`) and `edited`. Re-applying a manifest upserts manifest roles that are not `edited`,

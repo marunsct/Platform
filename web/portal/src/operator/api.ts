@@ -5,7 +5,7 @@ import { useMemo } from "react";
 import { useApp } from "../app/context";
 import type { ApiClient } from "../lib/api";
 import { query as params } from "../lib/endpoints";
-import type { AuditFilter, AuditPage, AuditVerification, Entitlements, Invitation, Limits, Placement, Role, SupportAccess, Tenant, User } from "../lib/types";
+import type { App, AuditFilter, AuditPage, AuditVerification, Entitlements, Invitation, Limits, Placement, Role, SupportAccess, Tenant, User } from "../lib/types";
 
 export type { Entitlements };
 
@@ -59,6 +59,46 @@ export interface UserDetail extends User {
 
 export const USERS_PAGE = 50;
 
+/** What applying a manifest did, or with a dry run would do. */
+export interface ApplyResult {
+  app: App;
+  changed: boolean;
+  created: boolean;
+  dry_run: boolean;
+  changes: { path: string; action: "added" | "changed" | "removed"; before?: unknown; after?: unknown }[];
+  roles: { name: string; action: "added" | "changed" | "removed" | "kept"; permissions: string[] }[];
+}
+
+export interface AppSecret {
+  id: string;
+  client_id: string;
+  label: string;
+  /** Only in the reply that creates it. */
+  secret?: string;
+  created_at: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+}
+
+export interface Webhook {
+  id: string;
+  url: string;
+  secret?: string; // only when created
+  status: "active" | "failing" | "failed" | "disabled";
+  delivered: number;
+  dropped: number;
+  next_attempt_at: string;
+  last_error: string | null;
+  failed_at: string | null;
+  failed_reason: string | null;
+}
+
+export interface WebhookTest {
+  ok: boolean;
+  status: number;
+  error?: string;
+}
+
 export const operatorKeys = {
   all: ["operator"] as const,
   entitlements: (tid: string) => ["operator", "tenant", tid, "entitlements"] as const,
@@ -70,10 +110,15 @@ export const operatorKeys = {
   plans: ["operator", "plans"] as const,
   ownerInvitation: (tid: string) => ["operator", "tenant", tid, "owner-invitation"] as const,
   tenants: (q: string, status: string) => ["operator", "tenants", q, status] as const,
+  appTenants: (app: string) => ["operator", "app", app, "tenants"] as const,
+  appSecrets: (app: string) => ["operator", "app", app, "secrets"] as const,
+  webhooks: (app: string) => ["operator", "app", app, "webhooks"] as const,
 };
 
 const tenantPath = (tid: string) => `/v1/tenants/${encodeURIComponent(tid)}`;
 const adminPath = (tid: string) => `/admin/v1/tenants/${encodeURIComponent(tid)}`;
+const appPath = (slug: string) => `/admin/v1/apps/${encodeURIComponent(slug)}`;
+const hookPath = (slug: string, id: string) => `${appPath(slug)}/webhooks/${encodeURIComponent(id)}`;
 
 function operatorEndpoints(api: ApiClient) {
   return {
@@ -107,6 +152,19 @@ function operatorEndpoints(api: ApiClient) {
     updateRole: (app: string, name: string, body: { name?: string; description?: string; permissions?: string[] }) =>
       api.patch<Role>(`/admin/v1/apps/${encodeURIComponent(app)}/roles/${encodeURIComponent(name)}`, body),
     deleteRole: (app: string, name: string) => api.del(`/admin/v1/apps/${encodeURIComponent(app)}/roles/${encodeURIComponent(name)}`),
+    applyApp: (slug: string, manifest: unknown, dryRun: boolean) => api.put<ApplyResult>(`${appPath(slug)}${dryRun ? "?dry_run=true" : ""}`, manifest),
+    /** The tenants that enabled the app, by slug, 50 at a time. */
+    appTenants: (app: string, cursor: string) => api.get<TenantList>(`/admin/v1/tenants?${params({ app, cursor })}`),
+    appSecrets: (app: string) => api.get<{ items: AppSecret[] }>(`${appPath(app)}/secrets`).then((r) => r.items),
+    createAppSecret: (app: string, label: string) => api.post<AppSecret>(`${appPath(app)}/secrets`, { label }),
+    revokeAppSecret: (app: string, id: string) => api.del(`${appPath(app)}/secrets/${encodeURIComponent(id)}`),
+    webhooks: (app: string) => api.get<{ items: Webhook[] }>(`${appPath(app)}/webhooks`).then((r) => r.items),
+    createWebhook: (app: string, url: string) => api.post<Webhook>(`${appPath(app)}/webhooks`, { url }),
+    setWebhookStatus: (app: string, id: string, status: "active" | "disabled") => api.request<Webhook>("PATCH", hookPath(app, id), { body: { status } }),
+    deleteWebhook: (app: string, id: string) => api.del(hookPath(app, id)),
+    testWebhook: (app: string, id: string) => api.post<WebhookTest>(`${hookPath(app, id)}/test`),
+    restartWebhook: (app: string, id: string) =>
+      api.post<{ webhook: Webhook; skipped: { retained_events: number; history_pruned: boolean } }>(`${hookPath(app, id)}:restart`, { skip_missed_events: true }),
     putPlan: (id: string, body: PlanBody) => api.put<Plan>(`/admin/v1/plans/${encodeURIComponent(id)}`, body),
     putTenantPlan: (tid: string, body: { plan: string; overrides: Record<string, unknown> }) => api.put<Entitlements>(`${adminPath(tid)}/plan`, body),
     suspend: (tid: string, reason: string) => api.post<Tenant>(`${adminPath(tid)}:suspend`, { reason }),

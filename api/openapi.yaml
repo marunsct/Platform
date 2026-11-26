@@ -2332,8 +2332,18 @@ paths:
     put:
       operationId: applyAppManifest
       summary: Register or update an app from its manifest
-      description: Operators. The manifest's `slug` must match the URL (or be left out).
+      description: >-
+        Operators. The manifest's `slug` must match the URL (or be left out). Applying the same manifest again
+        changes nothing. With `dry_run=true` every check runs and the answer is what an apply would answer now, but
+        nothing is stored (the `app` in it is not registered or updated).
       tags: [operator, apps]
+      parameters:
+        - name: dry_run
+          in: query
+          description: '`true` stores nothing. Any value other than `true` or `false` is refused.'
+          schema:
+            type: boolean
+            default: false
       requestBody:
         required: true
         content:
@@ -2342,17 +2352,11 @@ paths:
               $ref: '#/components/schemas/Manifest'
       responses:
         '200':
-          description: The app and whether anything changed.
+          description: The app and what changed (with a dry run, what would).
           content:
             application/json:
               schema:
-                type: object
-                required: [app, changed]
-                properties:
-                  app:
-                    $ref: '#/components/schemas/App'
-                  changed:
-                    type: boolean
+                $ref: '#/components/schemas/AppApplyResult'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -3132,6 +3136,11 @@ paths:
         - name: status
           in: query
           description: One or more statuses, comma-separated. Default every status but `deleted`.
+          schema:
+            type: string
+        - name: app
+          in: query
+          description: An app's slug; only the tenants that have it enabled.
           schema:
             type: string
         - name: cursor
@@ -8115,6 +8124,57 @@ components:
           items:
             $ref: '#/components/schemas/Membership'
 
+    AppApplyResult:
+      type: object
+      required: [app, changed, created, dry_run, changes, roles]
+      properties:
+        app:
+          $ref: '#/components/schemas/App'
+        changed:
+          type: boolean
+        created:
+          type: boolean
+          description: The app was not registered before.
+        dry_run:
+          type: boolean
+          description: Nothing was stored.
+        changes:
+          type: array
+          description: Differences between the stored manifest and the one sent, both with defaults filled in.
+          items:
+            type: object
+            required: [path, action]
+            properties:
+              path:
+                type: string
+                description: >-
+                  The setting, its parts joined by dots; entries of permissions, roles and services are named by
+                  name (`roles.editor.permissions`).
+              action:
+                type: string
+                enum: [added, changed, removed]
+              before:
+                description: The value stored (absent for an addition).
+              after:
+                description: The value sent (absent for a removal).
+        roles:
+          type: array
+          description: >-
+            What the apply does to the app's roles. `kept`: the manifest says otherwise, but the role was created or
+            edited in Matura, so it stays.
+          items:
+            type: object
+            required: [name, action, permissions]
+            properties:
+              name:
+                type: string
+              action:
+                type: string
+                enum: [added, changed, removed, kept]
+              permissions:
+                type: array
+                items:
+                  type: string
     Manifest:
       type: object
       description: The part of an app manifest maturad stores and enforces.
