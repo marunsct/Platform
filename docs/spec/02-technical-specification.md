@@ -440,6 +440,16 @@ be chosen, and token-context decides at every token whatever was submitted. If m
 skipped (the mapper then fails closed, or the token is for the organisation used last). A realm without the required
 action shows no page ([existing realms](../guide/kubernetes.md#adding-the-organisation-chooser-to-an-existing-realm)).
 
+**The page** (`matura-select-organisation.ftl` and `messages_en.properties` in the extension's theme resources, so it
+follows the realm's login theme and translates): the heading "Choose an organisation", who is signed in, one button
+per organisation with its name, the person's role and "Personal" for a personal tenant, the preselected one focused so
+that Enter continues. Organisations that cannot be chosen come last, as disabled buttons that submit nothing, each
+described by its reason in words. Above seven entries there is a search by name or slug with the number of matches
+announced; it is a form the server answers (the first 200 matches are shown), and a script filters in the browser
+when the page holds them all. "Sign in as someone else" restarts the sign-in, ending the Keycloak session if there
+was one. The page works without JavaScript; `e2e/tests/chooser.spec.ts` checks it with axe, at 320 pixels wide and
+with scripts off.
+
 **The list of organisations.** One function answers which organisations a person can open in an app and which is
 preselected (`store.TenantChoices`): `GET /v1/me/tenants?app=<client id or slug>&q=` gives the person's active
 memberships (not those being deleted) with `last_used`, `app_enabled` (with `app` only), `selectable`, `reason`

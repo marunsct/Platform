@@ -3,6 +3,7 @@ package dev.matura.keycloak;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -76,5 +77,18 @@ class MaturaOrganisationChooserTest {
         assertTrue(MaturaOrganisationChooser.isPassive("login none"));
         assertFalse(MaturaOrganisationChooser.isPassive("nonex"));
         assertFalse(MaturaOrganisationChooser.isPassive(null));
+    }
+
+    @Test
+    void searchMatchesNameOrSlugAndShowsAtMostTwoHundred() {
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (int i = 0; i < 250; i++) {
+            items.add(Map.of("name", "Company " + i, "slug", "co-" + i));
+        }
+        items.add(Map.of("name", "Zürich AG", "slug", "zurich"));
+        assertEquals(200, MaturaOrganisationChooser.matching(items, "").size());
+        assertEquals(List.of(items.get(250)), MaturaOrganisationChooser.matching(items, "ZÜR"));
+        assertEquals(List.of(items.get(249)), MaturaOrganisationChooser.matching(items, "co-249"));
+        assertEquals(List.of(), MaturaOrganisationChooser.matching(items, "nothing"));
     }
 }

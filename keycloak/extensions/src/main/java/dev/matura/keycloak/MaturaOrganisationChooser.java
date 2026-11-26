@@ -2,6 +2,7 @@
 package dev.matura.keycloak;
 
 import jakarta.ws.rs.core.MultivaluedMap;
+import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 import org.keycloak.authentication.RequiredActionContext;
 import org.keycloak.authentication.RequiredActionProvider;
@@ -10,6 +11,7 @@ import org.keycloak.models.UserSessionModel;
 import org.keycloak.sessions.AuthenticationSessionModel;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -29,6 +31,10 @@ public class MaturaOrganisationChooser implements RequiredActionProvider {
     static final String SESSION_CHOICE_NOTE = "matura.tenant";
     static final String FORM = "matura-select-organisation.ftl";
     static final String FIELD = "tenant";
+    static final String SEARCH_FIELD = "q";
+    /** The page has a search field above this many organisations, and shows at most {@link #SHOWN} of them. */
+    static final int SEARCH_ABOVE = 7;
+    static final int SHOWN = 200;
     static final String CHOOSE = "@choose";
     static final String LAST = "@last";
 
@@ -113,7 +119,7 @@ public class MaturaOrganisationChooser implements RequiredActionProvider {
             context.success();
             return;
         }
-        context.challenge(page(context, choices));
+        context.challenge(page(context, choices, ""));
     }
 
     @Override
@@ -125,9 +131,10 @@ public class MaturaOrganisationChooser implements RequiredActionProvider {
         }
         MultivaluedMap<String, String> form = context.getHttpRequest().getDecodedFormParameters();
         String chosen = form.getFirst(FIELD);
-        // only an organisation of this person's that can be chosen now becomes the session's; anything else asks again
+        // only an organisation of this person's that can be chosen now becomes the session's; anything else (a search
+        // sent without the script included) shows the page again
         if (chosen == null || !choices.selectable(chosen)) {
-            context.challenge(page(context, choices));
+            context.challenge(page(context, choices, form.getFirst(SEARCH_FIELD)));
             return;
         }
         AuthenticationSessionModel auth = context.getAuthenticationSession();
@@ -136,12 +143,27 @@ public class MaturaOrganisationChooser implements RequiredActionProvider {
         context.success();
     }
 
-    private static jakarta.ws.rs.core.Response page(RequiredActionContext context, MaturaClient.Choices choices) {
+    /** The organisations the page shows: those whose name or slug contains the search, at most {@link #SHOWN}. */
+    static List<Map<String, Object>> matching(List<Map<String, Object>> items, String query) {
+        String wanted = query.toLowerCase(Locale.ROOT);
+        return items.stream()
+                .filter(i -> wanted.isEmpty() || (i.get("name") + " " + i.get("slug")).toLowerCase(Locale.ROOT)
+                        .contains(wanted))
+                .limit(SHOWN)
+                .toList();
+    }
+
+    private static Response page(RequiredActionContext context, MaturaClient.Choices choices, String search) {
         UserModel user = context.getUser();
+        String query = search == null ? "" : search.trim();
         return context.form()
                 .setAttribute("maturaEmail", user.getEmail() != null ? user.getEmail() : user.getUsername())
-                .setAttribute("maturaChoices", choices.items())
+                .setAttribute("maturaChoices", matching(choices.items(), query))
                 .setAttribute("maturaPreselected", choices.preselected() == null ? "" : choices.preselected())
+                .setAttribute("maturaQuery", query)
+                .setAttribute("maturaSearchable", choices.items().size() > SEARCH_ABOVE)
+                // whether the page holds the whole list, so that the script may filter it
+                .setAttribute("maturaComplete", query.isEmpty() && choices.items().size() <= SHOWN)
                 .createForm(FORM);
     }
 
