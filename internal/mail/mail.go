@@ -187,7 +187,8 @@ func (m *Mailer) Round(ctx context.Context) (int, error) {
 			}
 			continue
 		}
-		if err := m.Store.EmailSent(ctx, e.ID); err != nil {
+		// the server has the message: record it even when maturad is stopping, or the next leader sends it again
+		if err := m.Store.EmailSent(context.WithoutCancel(ctx), e.ID); err != nil {
 			return sent, err
 		}
 		sent++
