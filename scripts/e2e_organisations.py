@@ -1,0 +1,240 @@
+# SPDX-License-Identifier: Apache-2.0
+"""End-to-end check of how a token gets its organisation (technical specification §6) against Keycloak with the Matura
+extension and the realm from keycloak/realm, and a maturad that uses it (MATURA_AUTH=oidc).
+
+    MATURA_E2E_KEYCLOAK=http://localhost:6002 MATURA_E2E_MATURAD=http://localhost:6001 \
+    MATURA_E2E_PSQL="docker compose -f deploy/compose/compose.yaml exec -T postgres psql -U postgres -d matura" \
+    python3 scripts/e2e_organisations.py
+
+Without MATURA_E2E_PSQL, psql is run on MATURA_E2E_DATABASE (a superuser, so the script can seed rows).
+Needs requests and beautifulsoup4. It turns on direct grants for matura-console (to get tokens for maturad) and
+creates two public app clients with Matura's mapper. Do not run it against a shared realm.
+"""
+import base64, hashlib, json, os, secrets, shlex, subprocess, sys, urllib.parse, uuid
+
+import requests
+from bs4 import BeautifulSoup
+
+KC = os.environ.get("MATURA_E2E_KEYCLOAK", "http://localhost:6002")
+MD = os.environ.get("MATURA_E2E_MATURAD", "http://localhost:6001")
+PSQL = shlex.split(os.environ.get("MATURA_E2E_PSQL", "")) or ["psql", os.environ["MATURA_E2E_DATABASE"]]
+PASSWORD = "correct-horse-battery"
+RUN = uuid.uuid4().hex[:6]
+APP, OTHER = f"orgs-{RUN}", f"orgs-b-{RUN}"
+CALLBACK = "http://localhost:9999/callback"  # never fetched: the script stops at the redirect
+OPENID = f"{KC}/realms/matura/protocol/openid-connect"
+
+
+def sql(q):
+    return subprocess.run([*PSQL, "-v", "ON_ERROR_STOP=1", "-tAc", q], check=True, capture_output=True,
+                          text=True).stdout.strip()
+
+
+ok = True
+
+
+def check(cond, msg):
+    global ok
+    print(("PASS " if cond else "FAIL ") + msg, flush=True)
+    ok = ok and bool(cond)
+
+
+class Browser:
+    """Just enough of a browser: cookies by name and path (Keycloak's are Secure on plain-HTTP localhost, which
+    http.cookiejar will not send back). Redirects are followed up to the app's callback."""
+
+    def __init__(self):
+        self.s = requests.Session()
+        self.s.trust_env = False
+        self.jar = {}
+        self.verifier = None
+
+    def request(self, method, url, **kw):
+        path = urllib.parse.urlparse(url).path
+        cookie = "; ".join(f"{n}={v}" for (n, p), v in self.jar.items() if path.startswith(p.rstrip("/")))
+        r = self.s.request(method, url, headers={"Cookie": cookie} if cookie else {}, allow_redirects=False, **kw)
+        for raw in r.raw.headers.get_all("Set-Cookie") or []:
+            nv, *attrs = raw.split(";")
+            n, _, v = nv.partition("=")
+            attr = dict((a.strip().split("=", 1) + [""])[:2] for a in attrs)
+            attr = {k.lower(): val for k, val in attr.items()}
+            key = (n.strip(), attr.get("path", "/").strip())
+            if attr.get("max-age") == "0" or v == "":
+                self.jar.pop(key, None)
+            else:
+                self.jar[key] = v.strip()
+        return r
+
+    def follow(self, r):
+        while r.status_code in (302, 303) and not r.headers["Location"].startswith(CALLBACK):
+            r = self.request("GET", urllib.parse.urljoin(r.url, r.headers["Location"]))
+        return r
+
+    def authorize(self, client=APP, **params):
+        """An authorisation request; stops at the redirect back to the app or at the first page."""
+        self.verifier = secrets.token_urlsafe(48)
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(self.verifier.encode()).digest()).rstrip(b"=").decode()
+        self.client = client
+        query = {"client_id": client, "redirect_uri": CALLBACK, "response_type": "code", "scope": "openid",
+                 "code_challenge": challenge, "code_challenge_method": "S256", "state": "x", **params}
+        return self.follow(self.request("GET", f"{OPENID}/auth?" + urllib.parse.urlencode(query)))
+
+    def submit(self, page, data, form_id=None):
+        soup = BeautifulSoup(page.text, "html.parser")
+        form = soup.find("form", id=form_id) if form_id else soup.find("form")
+        assert form is not None, page.text[:2000]
+        fields = {i.get("name"): i.get("value", "") for i in form.find_all("input")
+                  if i.get("name") and i.get("type") != "submit"}
+        fields.update(data)
+        return self.follow(self.request("POST", urllib.parse.urljoin(page.url, form.get("action")), data=fields))
+
+    def password(self, page, email):
+        return self.submit(page, {"username": email, "password": PASSWORD})
+
+    def sign_in(self, email, client=APP, **params):
+        return self.password(self.authorize(client, **params), email)
+
+    def tokens(self, r, **more):
+        """Exchanges the code a sign-in ended with."""
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(r.headers["Location"]).query)
+        assert "code" in query, r.headers["Location"]
+        return token({"grant_type": "authorization_code", "client_id": self.client, "code": query["code"][0],
+                      "redirect_uri": CALLBACK, "code_verifier": self.verifier, **more})
+
+
+def token(form):
+    return requests.post(f"{OPENID}/token", data=form).json()
+
+
+def refresh(tokens, client=APP, **more):
+    return token({"grant_type": "refresh_token", "client_id": client, "refresh_token": tokens["refresh_token"], **more})
+
+
+def claims(tokens):
+    payload = tokens["access_token"].split(".")[1]
+    return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+
+
+def tenant_of(tokens):
+    """The organisation a token response is for, or why there is none."""
+    if "access_token" not in tokens:
+        return f"{tokens.get('error')}: {tokens.get('error_description')}"
+    return claims(tokens).get("tenant")
+
+
+def signed_in(r):
+    return r.status_code in (302, 303) and r.headers["Location"].startswith(CALLBACK) \
+        and "code=" in r.headers["Location"]
+
+
+# --- seed: an operator, two apps, three organisations and people in them ----------------------------------------------
+def admin():
+    s = requests.Session()
+    t = requests.post(f"{KC}/realms/master/protocol/openid-connect/token", data={
+        "client_id": "admin-cli", "username": "admin", "password": "admin", "grant_type": "password"}).json()
+    s.headers["Authorization"] = "Bearer " + t["access_token"]
+    return s
+
+
+KCA = f"{KC}/admin/realms/matura"
+
+
+def kc_user(email):
+    a = admin()
+    r = a.post(f"{KCA}/users", json={"username": email, "email": email, "emailVerified": True, "enabled": True,
+               "firstName": "Test", "lastName": "User",
+               "credentials": [{"type": "password", "value": PASSWORD, "temporary": False}]})
+    assert r.status_code in (201, 409), r.text
+    return a.get(f"{KCA}/users", params={"email": email, "exact": "true"}).json()[0]["id"]
+
+
+def api(email):
+    """maturad's API as this person (password grant of the portal's client)."""
+    s = requests.Session()
+    t = token({"client_id": "matura-console", "grant_type": "password", "username": email, "password": PASSWORD,
+               "scope": "openid"})
+    s.headers["Authorization"] = "Bearer " + t["access_token"]
+    return s
+
+
+def must(r):
+    assert r.ok, f"{r.request.method} {r.url}: {r.status_code} {r.text}"
+    return r.json() if r.content else None
+
+
+a = admin()
+console = a.get(f"{KCA}/clients", params={"clientId": "matura-console"}).json()[0]["id"]
+a.put(f"{KCA}/clients/{console}", json={"clientId": "matura-console", "directAccessGrantsEnabled": True}).raise_for_status()
+for client in (APP, OTHER):
+    a.post(f"{KCA}/clients", json={
+        "clientId": client, "enabled": True, "publicClient": True, "standardFlowEnabled": True,
+        "redirectUris": [CALLBACK], "attributes": {"pkce.code.challenge.method": "S256"},
+        "protocolMappers": [{"name": "matura", "protocol": "openid-connect", "protocolMapper": "matura-token-mapper",
+                             "config": {}}]}).raise_for_status()
+
+operator = f"orgs-op-{RUN}@orgs.e2e.test"
+oid = kc_user(operator)
+role = a.get(f"{KCA}/roles/matura-operator").json()
+a.post(f"{KCA}/users/{oid}/role-mappings/realm", json=[role]).raise_for_status()
+OP = api(operator)
+for client in (APP, OTHER):
+    must(OP.put(f"{MD}/admin/v1/apps/{client}", json={
+        "slug": client, "name": client, "auth": {"redirect_uris": [CALLBACK], "public_client": True},
+        "permissions": [{"name": "note.read"}], "roles": [{"name": "reader", "permissions": ["note.read"]}],
+        "default_role": "reader", "owner_role": "reader",
+        "tenancy": {"modes": ["shared"], "managers": ["app"]}}))
+
+owner = f"orgs-owner-{RUN}@orgs.e2e.test"
+kc_user(owner)
+OWNER = api(owner)
+
+
+def organisation(prefix, name, apps=(APP, OTHER)):
+    t = must(OWNER.post(f"{MD}/v1/tenants", json={"slug": f"{prefix}-{RUN}", "name": name},
+                        headers={"Idempotency-Key": str(uuid.uuid4())}))
+    for client in apps:
+        must(OWNER.put(f"{MD}/v1/tenants/{t['id']}/apps/{client}"))
+    return t
+
+
+def person(prefix, *orgs):
+    """A Keycloak account that maturad knows, a member of these organisations."""
+    email = f"{prefix}-{RUN}@orgs.e2e.test"
+    uid = kc_user(email)
+    sql(f"""INSERT INTO app_user (id, email, email_verified, status, version)
+        VALUES ('{uid}', '{email}', true, 'active', nextval('matura_version_seq')) ON CONFLICT (id) DO NOTHING""")
+    for org in orgs:
+        join(uid, org)
+    return email, uid
+
+
+def join(uid, org):
+    sql(f"""INSERT INTO membership (tenant_id, user_id, tenant_role, status, version)
+        VALUES ('{org['id']}', '{uid}', 'member', 'active', nextval('matura_version_seq'))""")
+
+
+acme = organisation("acme", "Acme")
+globex = organisation("globex", "Globex")
+initech = organisation("initech", "Initech")  # nobody below is a member of it
+ACME, GLOBEX, INITECH = acme["slug"], globex["slug"], initech["slug"]
+
+# --- T0: two organisations in one sign-in session ---------------------------------------------------------------------
+sam, _ = person("sam", acme, globex)
+b = Browser()
+first = b.tokens(b.sign_in(sam, matura_tenant=ACME))
+check(tenant_of(first) == ACME, f"the authorisation request names the organisation: {tenant_of(first)}")
+again = b.authorize(matura_tenant=GLOBEX)  # a second tab, in the same Keycloak session
+check(signed_in(again), "a second request in the session is silent")
+second = b.tokens(again)
+check(tenant_of(second) == GLOBEX, f"and its token is for the organisation it names: {tenant_of(second)}")
+check(claims(first)["sid"] == claims(second)["sid"], "both belong to one Keycloak session")
+crossed = refresh(first)
+# Today's behaviour (plan 25, gap 4): the organisation is one note on the client session, so the first tab's refresh
+# answers for the organisation the second tab asked for.
+check(tenant_of(crossed) == GLOBEX, f"T0: the first tab's refresh is crossed over to: {tenant_of(crossed)}")
+# Today a matura_tenant form parameter on the token request is ignored.
+asked = refresh(crossed, matura_tenant=ACME)
+check(tenant_of(asked) == GLOBEX, f"T0: matura_tenant on a refresh is ignored: {tenant_of(asked)}")
+
+print("ALL PASS" if ok else "SOME FAILED")
+sys.exit(0 if ok else 1)

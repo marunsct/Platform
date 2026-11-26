@@ -397,6 +397,12 @@ time it last issued a token in that session (user-session note `matura.last_toke
 `session_max_age` or `idle_timeout` (§13.4) is exceeded maturad refuses with `session_expired` and the mapper ends
 the session, so the next authorisation request signs in again.
 
+**Two requests in one sign-in session** (measured on Keycloak 26.8.2, `scripts/e2e_organisations.py`). Keycloak
+keeps one client session per sign-in session and client, and the organisation is a note on it. A second
+authorisation request that names another organisation (a second tab) replaces the note, and the first tab's next
+refresh returns a token for the second organisation: tabs cross over. A `matura_tenant` form parameter on the token
+request is ignored.
+
 ### 6.1 Roles in the manifest and in Matura (ADR 0008)
 
 ```yaml
