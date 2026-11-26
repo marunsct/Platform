@@ -66,12 +66,17 @@ func (l *PostgresLimits) merge(o *PostgresLimits) *PostgresLimits {
 	return &out
 }
 
-// roleLimits is what a tenant's plan and overrides ask of its own role, as stored in placement.role_limits once
-// applied. It needs the tenant as t and its plan, if any, as pl.
-const roleLimits = `(CASE WHEN jsonb_typeof(pl.limits->'postgres') = 'object' THEN pl.limits->'postgres'
+// roleLimits is what a tenant's plan and overrides ask of its own role, as stored in binding.role_limits once
+// applied: only postgres bindings have limits. It needs the binding as p, the tenant as t and its plan, if any, as pl.
+const roleLimits = `(CASE WHEN p.kind <> 'postgres' THEN '{}'::jsonb ELSE
+	CASE WHEN jsonb_typeof(pl.limits->'postgres') = 'object' THEN pl.limits->'postgres'
 		ELSE '{}'::jsonb END ||
 	CASE WHEN jsonb_typeof(t.entitlement_overrides->'postgres') = 'object'
-		THEN jsonb_strip_nulls(t.entitlement_overrides->'postgres') ELSE '{}'::jsonb END)`
+		THEN jsonb_strip_nulls(t.entitlement_overrides->'postgres') ELSE '{}'::jsonb END END)`
+
+// ofKinds restricts the provisioner's work to the engines it has a driver for ($1; null: any), so that during an
+// upgrade a replica leaves the bindings of an engine it does not know to one that does.
+const ofKinds = `($1::text[] IS NULL OR p.kind = ANY ($1))`
 
 var extensionNameRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,62}$`)
 

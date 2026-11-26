@@ -30,6 +30,7 @@ type RoleJob struct {
 	TenantID    uuid.UUID
 	AppSlug     string
 	DBServerID  uuid.UUID
+	Kind        string // the engine
 	Role        string
 	Disabled    bool // whether the role's login should be disabled
 	WasDisabled bool
@@ -38,20 +39,20 @@ type RoleJob struct {
 	Attempts    int
 }
 
-// NextRoleJob returns the next role due for a change, or ErrNotFound.
-func (s *Store) NextRoleJob(ctx context.Context) (RoleJob, error) {
+// NextRoleJob returns the next role due for a change among the engines named (none: all), or ErrNotFound.
+func (s *Store) NextRoleJob(ctx context.Context, kinds ...string) (RoleJob, error) {
 	var j RoleJob
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
 		return mapErr(tx.QueryRow(ctx, `SELECT p.id, p.tenant_id, a.slug, p.instance_id, p.role_name, `+loginDisabled+`,
-				p.login_disabled, `+roleLimits+`, p.access_pending OR p.role_limits <> `+roleLimits+`, p.attempts
+				p.login_disabled, `+roleLimits+`, p.access_pending OR p.role_limits <> `+roleLimits+`, p.attempts, p.kind
 			FROM binding p JOIN app a ON a.id = p.app_id JOIN tenant t ON t.id = p.tenant_id
 				LEFT JOIN plan pl ON pl.id = t.plan
-			WHERE p.manager = 'platform' AND p.mode IN ('schema', 'database') AND p.state <> 'deleted'
+			WHERE `+ofKinds+` AND p.manager = 'platform' AND p.mode IN ('schema', 'database') AND p.state <> 'deleted'
 			  AND p.role_name IS NOT NULL AND p.instance_id IS NOT NULL AND p.next_attempt_at <= now()
 			  AND (p.access_pending OR p.login_disabled <> `+loginDisabled+` OR p.role_limits <> `+roleLimits+`)
-			ORDER BY p.next_attempt_at, p.id LIMIT 1`).
+			ORDER BY p.next_attempt_at, p.id LIMIT 1`, kinds).
 			Scan(&j.PlacementID, &j.TenantID, &j.AppSlug, &j.DBServerID, &j.Role, &j.Disabled, &j.WasDisabled, &j.Limits,
-				&j.SetLimits, &j.Attempts))
+				&j.SetLimits, &j.Attempts, &j.Kind))
 	})
 	return j, err
 }

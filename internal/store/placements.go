@@ -348,6 +348,7 @@ func (s *Store) PlacementCredentials(ctx context.Context, km secrets.KeyManager,
 type PlacementJob struct {
 	Placement
 	AppSlug    string
+	Kind       string // the engine
 	TenantSlug string
 	Attempts   int
 	Retire     bool
@@ -359,8 +360,9 @@ type PlacementJob struct {
 	RoleLimits json.RawMessage // what the tenant's plan and overrides ask of its own role
 }
 
-// NextPlacementJob returns the next platform-managed placement due for provisioning or dropping, or ErrNotFound.
-func (s *Store) NextPlacementJob(ctx context.Context) (PlacementJob, error) {
+// NextPlacementJob returns the next platform-managed placement due for provisioning or dropping among the engines
+// named (none: all), or ErrNotFound.
+func (s *Store) NextPlacementJob(ctx context.Context, kinds ...string) (PlacementJob, error) {
 	var j PlacementJob
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
 		row := tx.QueryRow(ctx, `SELECT p.id, p.tenant_id, p.app_id, p.mode, p.manager, p.instance_id,
@@ -368,29 +370,30 @@ func (s *Store) NextPlacementJob(ctx context.Context) (PlacementJob, error) {
 				a.slug, t.slug, p.attempts, p.state = 'retiring', p.role_name, p.owner_role_name, p.dedicated,
 				CASE WHEN jsonb_typeof(a.manifest->'tenancy'->'extensions') = 'array'
 					THEN ARRAY(SELECT jsonb_array_elements_text(a.manifest->'tenancy'->'extensions')) ELSE '{}' END,
-				`+roleLimits+`
+				`+roleLimits+`, p.kind
 			FROM binding p JOIN app a ON a.id = p.app_id JOIN tenant t ON t.id = p.tenant_id
 				LEFT JOIN plan pl ON pl.id = t.plan
-			WHERE p.manager = 'platform' AND p.next_attempt_at <= now()
+			WHERE `+ofKinds+` AND p.manager = 'platform' AND p.next_attempt_at <= now()
 			  AND (p.state IN ('requested', 'failed') OR (p.state = 'retiring' AND p.data_deleted_at IS NOT NULL))
 			  -- a dedicated placement without a server waits for an operator
 			  AND (p.state = 'retiring' OR NOT p.dedicated OR p.instance_id IS NOT NULL)
-			ORDER BY p.next_attempt_at LIMIT 1`)
+			ORDER BY p.next_attempt_at LIMIT 1`, kinds)
 		return mapErr(row.Scan(&j.ID, &j.TenantID, &j.AppID, &j.Mode, &j.Manager, &j.DBServerID, &j.DatabaseName,
 			&j.SchemaName, &j.LocationLabel, &j.State, &j.Error, &j.Version, &j.AppSlug, &j.TenantSlug, &j.Attempts,
-			&j.Retire, &j.RoleName, &j.OwnerRoleName, &j.Dedicated, &j.Extensions, &j.RoleLimits))
+			&j.Retire, &j.RoleName, &j.OwnerRoleName, &j.Dedicated, &j.Extensions, &j.RoleLimits,
+			&j.Kind))
 	})
 	return j, err
 }
 
 // PlacementServer is the database server a job provisions on: the one an operator assigned, if any, and otherwise
-// the one PickDBServer chooses. A dedicated placement is never given a server nobody assigned.
+// the one PickInstance chooses. A dedicated placement is never given a server nobody assigned.
 func (s *Store) PlacementServer(ctx context.Context, j PlacementJob) (uuid.UUID, error) {
 	if j.DBServerID == nil {
 		if j.Dedicated {
 			return uuid.Nil, invalid(waitingForServer)
 		}
-		return s.PickDBServer(ctx, j.AppID, j.Mode)
+		return s.PickInstance(ctx, j.Kind, j.AppID, j.Mode)
 	}
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
 		var name, status string
@@ -406,16 +409,16 @@ func (s *Store) PlacementServer(ctx context.Context, j PlacementJob) (uuid.UUID,
 	return *j.DBServerID, err
 }
 
-// PickDBServer chooses where a new placement goes: for shared mode the server already holding the app's shared
-// database, else the active, non-dedicated server with the fewest placements.
-func (s *Store) PickDBServer(ctx context.Context, appID uuid.UUID, mode string) (uuid.UUID, error) {
+// PickInstance chooses where a new binding goes: for shared mode the instance already holding the app's shared
+// namespace, else the active, non-dedicated instance of that engine with the fewest bindings.
+func (s *Store) PickInstance(ctx context.Context, kind string, appID uuid.UUID, mode string) (uuid.UUID, error) {
 	var id uuid.UUID
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
 		if mode == "shared" {
 			err := tx.QueryRow(ctx, `SELECT p.instance_id FROM binding p JOIN service_instance s ON s.id = p.instance_id
 				WHERE p.app_id = $1 AND p.mode = 'shared' AND p.manager = 'platform' AND s.status = 'active'
-					AND NOT s.dedicated AND p.database_name IS NOT NULL
-				ORDER BY p.created_at LIMIT 1`, appID).Scan(&id)
+					AND s.kind = $2 AND NOT s.dedicated AND p.database_name IS NOT NULL
+				ORDER BY p.created_at LIMIT 1`, appID, kind).Scan(&id)
 			if err == nil {
 				return nil
 			}
@@ -424,10 +427,13 @@ func (s *Store) PickDBServer(ctx context.Context, appID uuid.UUID, mode string) 
 			}
 		}
 		err := tx.QueryRow(ctx, `SELECT s.id FROM service_instance s
-			WHERE s.kind = 'postgres' AND s.status = 'active' AND NOT s.dedicated
+			WHERE s.kind = $1 AND s.status = 'active' AND NOT s.dedicated
 			ORDER BY (SELECT count(*) FROM binding p WHERE p.instance_id = s.id AND p.state <> 'deleted'), s.name
-			LIMIT 1`).Scan(&id)
+			LIMIT 1`, kind).Scan(&id)
 		if err == pgx.ErrNoRows {
+			if kind != "postgres" {
+				return invalid("no active %s instance is registered", kind)
+			}
 			return invalid("no active database server is registered; an operator adds one at /admin/v1/db-servers")
 		}
 		return err
@@ -448,7 +454,8 @@ func (s *Store) SharedRolePasswords(ctx context.Context, km secrets.KeyManager, 
 	err = s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
 		r, err := tx.Query(ctx, `SELECT id, role_secret, owner_role_secret FROM binding
 			WHERE app_id = $1 AND instance_id = $2 AND mode = 'shared' AND manager = 'platform'
-			AND role_secret IS NOT NULL AND owner_role_secret IS NOT NULL ORDER BY updated_at DESC LIMIT 20`, appID, server)
+			AND role_secret IS NOT NULL AND (owner_role_secret IS NOT NULL OR owner_role_name IS NULL)
+			ORDER BY updated_at DESC LIMIT 20`, appID, server)
 		if err != nil {
 			return err
 		}
@@ -467,8 +474,10 @@ func (s *Store) SharedRolePasswords(ctx context.Context, km secrets.KeyManager, 
 		if a, err = km.Open(h.runtime, placementAAD(h.id, "runtime")); err != nil {
 			continue
 		}
-		if b, err = km.Open(h.owner, placementAAD(h.id, "owner")); err != nil {
-			continue
+		if h.owner != nil { // an engine whose shared namespace has one login has no owner
+			if b, err = km.Open(h.owner, placementAAD(h.id, "owner")); err != nil {
+				continue
+			}
 		}
 		return string(a), string(b), true, nil
 	}
@@ -534,7 +543,7 @@ func (s *Store) PlacementProvisioned(ctx context.Context, km secrets.KeyManager,
 						AND o.role_secret IS NOT NULL), now())
 			WHERE id = $1 AND state IN ('requested', 'failed') AND (instance_id IS NULL OR instance_id = $2)
 			RETURNING `+placementCols,
-			j.ID, in.DBServerID, in.Database, nullable(in.Schema), in.Role, sealed, owner, ownerSealed, in.Label, v,
+			j.ID, in.DBServerID, nullable(in.Database), nullable(in.Schema), in.Role, sealed, owner, ownerSealed, in.Label, v,
 			limits))
 		if err != nil {
 			// ErrNotFound: the tenant started deleting meanwhile (the next round drops it), or another server was

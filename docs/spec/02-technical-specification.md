@@ -815,7 +815,8 @@ placement already `deleted` are written nowhere.
 
 ### 7.9 Services, bindings and drivers
 
-**Not built.** This section is the accepted design ([ADR 0010](../adr/0010-services-bindings-and-drivers.md),
+**Partly built:** the data model (§7.9.4, plan 24 B2) and the driver interface with the Postgres driver (B3); of `Check`
+to `Observe`, `Observe` and the version check are not built. Everything else here is **not built**. This section is the accepted design ([ADR 0010](../adr/0010-services-bindings-and-drivers.md),
 [plan 24](../plan/24-data-service-tenancy.md) phase B) that the next changes implement. Until then §7.1–§7.8 describe
 what exists, and nothing below can be relied on.
 
