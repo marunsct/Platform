@@ -8029,7 +8029,9 @@ components:
           type: [integer, 'null']
         last_error:
           type: [string, 'null']
-          description: The class of the last failure only, `unreachable` or `receiver answered <status>`.
+          description: |
+            The class of the last failure only: `unreachable`, `receiver answered <status>`, or `signing secret
+            unavailable` (the tenant's own key refused).
         delivered:
           type: integer
           format: int64

@@ -626,7 +626,9 @@ api/openapi.yaml
   to 1 h) without ever skipping events. Delivery is at least once: receivers de-duplicate on (`tenant_id`, `seq`).
   A new destination starts after the newest event, or at `seq` 1 with `backfill: true`. Destinations must be allowed
   targets (§9.3); `last_error` is `unreachable` (refused, no connection, TLS failure or timeout) or
-  `receiver answered <status>`. Syslog over TLS, S3, Splunk
+  `receiver answered <status>`. A destination whose signing secret does not open (the tenant's own key refuses) is
+  marked `failing` with `signing secret unavailable` and retried, and other destinations continue. Finishing a
+  tenant's deletion disables its destinations. Syslog over TLS, S3, Splunk
   HEC and the other doc 07 destinations are later kinds.
 
 ### 13.4 Security policies

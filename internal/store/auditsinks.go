@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -142,7 +143,9 @@ type DueAuditSink struct {
 	Key []byte
 }
 
-// DueAuditSinks returns destinations whose next attempt is due. Only the streaming leader calls it.
+// DueAuditSinks returns destinations whose next attempt is due. Only the streaming leader calls it. A destination
+// whose secret does not open is recorded as failed, or disabled when its tenant's keys were destroyed, and left out:
+// one tenant's keys never stop another's stream.
 func (s *Store) DueAuditSinks(ctx context.Context, km secrets.KeyManager, limit int) ([]DueAuditSink, error) {
 	var sinks []AuditSink
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
@@ -163,11 +166,43 @@ func (s *Store) DueAuditSinks(ctx context.Context, km secrets.KeyManager, limit 
 	for _, a := range sinks {
 		key, err := km.Open(a.sealed, auditSinkAAD(a.ID))
 		if err != nil {
-			return nil, err
+			if err := s.auditSinkUnreadable(ctx, a, err); err != nil && !errors.Is(err, ErrNotFound) {
+				return nil, err
+			}
+			continue
 		}
 		out = append(out, DueAuditSink{AuditSink: a, Key: key})
 	}
 	return out, nil
+}
+
+// auditSinkUnreadable records that a destination's signing secret did not open.
+func (s *Store) auditSinkUnreadable(ctx context.Context, a AuditSink, cause error) error {
+	if !errors.Is(cause, ErrTenantKeyDestroyed) {
+		return s.AuditSinkFailed(ctx, a.ID, 0, "signing secret unavailable")
+	}
+	return s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+		return disableAuditSinks(ctx, tx, a.TenantID)
+	})
+}
+
+// disableAuditSinks turns off a deleted tenant's destinations, whose secrets went with its keys.
+func disableAuditSinks(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) error {
+	rows, err := tx.Query(ctx, `UPDATE audit_sink SET status = 'disabled', updated_at = now()
+		WHERE tenant_id = $1 AND status <> 'disabled' RETURNING `+auditSinkCols, tenantID)
+	if err != nil {
+		return err
+	}
+	off, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (AuditSink, error) { return scanAuditSink(r) })
+	if err != nil {
+		return err
+	}
+	for _, a := range off {
+		if err := auditSinkEvent(ctx, tx, "audit.sink.updated", a); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // AuditSinkDelivered moves the cursor past events the receiver acknowledged.
