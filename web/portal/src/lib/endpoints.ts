@@ -32,10 +32,11 @@ const items = <T>(p: Promise<Items<T>>) => p.then((r) => r.items);
 
 export function endpoints(api: ApiClient) {
   return {
+    /** The client itself, for the operator area's calls (operator/api.ts), which load with that area. */
+    client: api,
     me: () => api.get<Me>("/v1/me"),
     myTenants: () => items(api.get<Items<MyTenant>>("/v1/me/tenants")),
 
-    tenants: () => items(api.get<Items<Tenant>>("/v1/tenants")),
     createTenant: (name: string, slug: string) => api.post<Tenant>("/v1/tenants", { name, slug }),
     tenant: (tid: string) => api.get<Tenant>(t(tid)),
     renameTenant: (tid: string, name: string, version: number) => api.patch<Tenant>(t(tid), { name }, version),

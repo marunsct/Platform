@@ -1,0 +1,3 @@
+// SPDX-License-Identifier: Apache-2.0
+// Everything the router loads for /operator: one chunk.
+export { DashboardPage } from "./Dashboard";

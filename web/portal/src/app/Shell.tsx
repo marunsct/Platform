@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, Outlet, useMatches, useNavigate } from "@tanstack/react-router";
+import { useQuery } from "@tanstack/react-query";
 import {
   AppWindow,
   Building2,
@@ -17,6 +18,7 @@ import {
   Moon,
   RefreshCw,
   ScrollText,
+  Server,
   ShieldCheck,
   Sun,
   UserRound,
@@ -24,7 +26,7 @@ import {
   X,
 } from "lucide-react";
 import { useApp } from "./context";
-import { useCurrentTenant, useMe, useTenants } from "./queries";
+import { keys, useCurrentTenant, useMe, useTenants } from "./queries";
 import { Avatar, ErrorState } from "./states";
 import { applyTheme, lastTenant, readTheme, rememberTenant, type ThemeChoice } from "./theme";
 import { permissions } from "../lib/permissions";
@@ -42,6 +44,15 @@ const tenantNav = [
   { to: "/t/$tid/scim", label: "Directory sync", icon: RefreshCw, admin: true },
   { to: "/t/$tid/audit", label: "Audit log", icon: ScrollText, admin: true },
 ] as const;
+
+const operatorNav = [{ to: "/operator", label: "Dashboard", icon: LayoutDashboard, exact: true }] as const;
+
+/** Whether the page shown is in the operator area, for an operator (others get Not found there). */
+function useInOperatorArea(): boolean {
+  const matches = useMatches();
+  const operator = !!useMe().data?.operator;
+  return operator && !!matches.at(-1)?.routeId.startsWith("/operator");
+}
 
 function NavLink({ to, params, icon: Icon, label, exact, onNavigate }: { to: string; params?: Record<string, string>; icon: typeof Users; label: string; exact?: boolean; onNavigate?: () => void }) {
   return (
@@ -75,6 +86,12 @@ function TenantSwitcher() {
   const matches = useMatches();
   const routeId = matches.at(-1)?.routeId ?? "/t/$tid/";
   const section = routeId.startsWith("/t/$tid") ? routeId : "/t/$tid/";
+  const { ep } = useApp();
+  const operator = !!useMe().data?.operator;
+  const installation = useInOperatorArea();
+  // an operator may be looking at an organisation that is not in their list: its name comes from its record
+  const other = useQuery({ queryKey: keys.tenant(tid), queryFn: () => ep.tenant(tid), enabled: operator && !!tid && !entry && tenants.isSuccess });
+  const name = installation ? "Installation" : (entry?.name ?? other.data?.name ?? (tid ? "Organisation" : "Choose organisation"));
 
   if (tenants.isPending) return <Skeleton className="h-9 w-full" />;
   const list = tenants.data ?? [];
@@ -89,23 +106,38 @@ function TenantSwitcher() {
           className="flex h-9 w-full items-center gap-2 rounded-md border border-border bg-bg-elevated px-2 text-left hover:bg-bg-muted"
         >
           <span className="inline-flex size-5 shrink-0 items-center justify-center rounded bg-accent text-[10px] font-semibold text-accent-fg">
-            {(entry?.name ?? "?").slice(0, 1).toUpperCase()}
+            {installation ? <Server className="size-3" aria-hidden /> : (entry?.name ?? other.data?.name ?? "?").slice(0, 1).toUpperCase()}
           </span>
-          <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{entry?.name ?? (tid ? "Organisation" : "Choose organisation")}</span>
+          <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{name}</span>
           <ChevronsUpDown className="size-3.5 shrink-0 text-fg-subtle" aria-hidden />
         </button>
       )}
     >
       {(close) => (
         <>
+          {operator ? (
+            <>
+              <MenuItem
+                active={installation}
+                icon={installation ? <Check /> : <Server />}
+                onSelect={() => {
+                  close();
+                  void navigate({ to: "/operator" });
+                }}
+              >
+                Installation
+              </MenuItem>
+              <MenuSeparator />
+            </>
+          ) : null}
           <MenuLabel>Organisations</MenuLabel>
           <div className="max-h-72 overflow-y-auto">
             {list.length === 0 ? <p className="px-2 py-1.5 text-xs text-fg-muted">You are not a member of any organisation yet.</p> : null}
             {list.map((t) => (
               <MenuItem
                 key={t.id}
-                active={t.id === tid}
-                icon={t.id === tid ? <Check /> : <Building2 />}
+                active={!installation && t.id === tid}
+                icon={!installation && t.id === tid ? <Check /> : <Building2 />}
                 onSelect={() => {
                   close();
                   rememberTenant(t.id);
@@ -172,7 +204,9 @@ function UserMenu() {
 function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
   const { config } = useApp();
   const { tid, entry } = useNavTenant();
-  const { canView } = permissions(entry?.tenant_role);
+  const installation = useInOperatorArea();
+  const operator = !!useMe().data?.operator;
+  const { canView } = permissions(entry?.tenant_role ?? (operator ? "operator" : undefined));
   const nav = tenantNav.filter((n) => canView || !("admin" in n));
   return (
     <nav aria-label="Main" className="flex h-full flex-col gap-4 p-3">
@@ -181,7 +215,13 @@ function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
         <span className="text-[13px] font-semibold tracking-tight">{config.product ?? "Matura"}</span>
       </div>
       <TenantSwitcher />
-      {tid ? (
+      {installation ? (
+        <div className="flex flex-col gap-0.5">
+          {operatorNav.map((n) => (
+            <NavLink key={n.to} to={n.to} icon={n.icon} label={n.label} exact={"exact" in n && n.exact} onNavigate={onNavigate} />
+          ))}
+        </div>
+      ) : tid ? (
         <div className="flex flex-col gap-0.5">
           {nav.map((n) => (
             <NavLink key={n.to} to={n.to} params={{ tid }} icon={n.icon} label={n.label} exact={"exact" in n && n.exact} onNavigate={onNavigate} />
@@ -205,6 +245,7 @@ export function Shell({ children }: { children?: ReactNode }) {
   const { tid, role, loading } = useCurrentTenant();
   const me = useMe();
   const tenants = useTenants();
+  const installation = useInOperatorArea();
   // without knowing who is signed in and their organisations, no page can be shown
   const failed = me.isLoadingError ? me : tenants.isLoadingError ? tenants : null;
   useEffect(() => {
@@ -230,6 +271,7 @@ export function Shell({ children }: { children?: ReactNode }) {
           </button>
           <span className="text-[13px] font-semibold">Matura</span>
         </header>
+        {installation ? <div className="bg-accent px-4 py-1.5 text-xs font-medium text-accent-fg md:px-8">Installation: operator pages, across every organisation</div> : null}
         <main className={cx("mx-auto w-full max-w-5xl flex-1 px-4 py-8 md:px-8")}>
           {failed ? (
             <ErrorState error={failed.error} onRetry={() => void failed.refetch()} extra={<Button onClick={() => auth.signOut()}>Sign out</Button>} />

@@ -20,7 +20,7 @@ it at **`/portal/`**; there is nothing else to deploy. Technical details: [spec 
 | Audit log | filter by actor and action; open an event for its details and hashes (its action is a button, so the keyboard works); verify the hash chain | owners and admins |
 | My account | your profile as Matura knows it, a link to edit it at the identity provider, your organisations | everyone |
 
-The organisation switcher at the top of the sidebar lists your organisations (operators see all of them) and keeps
+The organisation switcher at the top of the sidebar lists your own organisations (operators too) and keeps
 you on the same page when you switch. Theme (light, dark, system) is in the user menu at the bottom.
 
 Pages marked "owners and admins" are left out of other people's sidebar; opening one by its address says that admin
@@ -35,6 +35,17 @@ When an invitation is sent the portal also shows its link once, so you can pass 
 no SMTP relay (`MATURA_SMTP_ADDR`). Dialogs that show something only once (this link, an agent secret, a SCIM token)
 do not close on a click outside them. If the server says such a request already ran and its secret cannot be shown
 again, check the list and rotate, create or resend to get a new one.
+
+## The operator area
+
+Installation operators (the Keycloak realm role `matura-operator`) have a second area at **`/portal/operator`**, the
+first entry, **Installation**, of the organisation switcher. A coloured strip across the top says that you are in it:
+what you do there is about the whole installation. Anyone else who opens the address is told the page does not exist
+(the server refuses `/admin/v1` to them in any case).
+
+| Page | What you can do |
+|---|---|
+| Dashboard | how many organisations and users there are, by status, and each app with the number of organisations using it |
 
 ## Running it
 
@@ -95,6 +106,7 @@ flow works there against a local Keycloak. With a maturad in dev mode no Keycloa
 | `src/ui/` | the design system: Button, Input, Select, Field, Dialog and ConfirmDialog (native `<dialog>`), Table, Badge, Toast, EmptyState, Menu, Spinner and Skeleton |
 | `src/app/` | shell (sidebar, organisation switcher, user menu), router, query hooks, loading/error/forbidden states, theme |
 | `src/pages/` | one file per page |
+| `src/operator/` | the operator area: its pages and API calls, built as a chunk of their own (`pages.ts`) that only that area loads |
 | `src/styles.css` | design tokens as CSS variables for light and dark, mapped into the Tailwind theme |
 
 ### Rules

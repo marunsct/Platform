@@ -54,9 +54,8 @@ export function AccountPage() {
       </QueryView>
       <h2 className="mt-8 mb-3 text-sm font-semibold text-fg">My organisations</h2>
       <QueryView query={tenants} rows={2}>
-        {(list) => {
-          const mine = list.filter((t) => t.tenant_role !== "operator");
-          return mine.length === 0 ? (
+        {(mine) =>
+          mine.length === 0 ? (
             <EmptyState icon={<Building2 />} title="You are not in any organisation yet">
               Ask an admin to invite you, or open an invitation link from your email.
             </EmptyState>
@@ -88,8 +87,8 @@ export function AccountPage() {
                 ))}
               </tbody>
             </Table>
-          );
-        }}
+          )
+        }
       </QueryView>
     </>
   );

@@ -284,6 +284,10 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   still-running `Idempotency-Key` is explained, and the list is fetched again after any failed request for a secret.
 - **Roles:** the admin pages (invitations, agents, single sign-on, directory sync, audit log) are in the sidebar
   only for owners, admins and operators; for others they show the same state without calling the API.
+- **Operator area:** `/portal/operator/…` is for installation operators, loaded as a chunk of its own. The
+  organisation switcher offers it as **Installation** to operators and otherwise lists the signed-in person's own
+  organisations (`GET /v1/me/tenants`), operators included; they reach other organisations from the area. Anyone
+  else gets "Page not found" there. The area is a view: the server's `/admin/v1` rules (§5.3) are what protect it.
 
 ### 5.3 Operator console: tenant lifecycle, entitlements and support access (TS10)
 

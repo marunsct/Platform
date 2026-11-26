@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useState } from "react";
-import { Navigate, useNavigate } from "@tanstack/react-router";
+import { Link, Navigate, useNavigate } from "@tanstack/react-router";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Building2, Plus } from "lucide-react";
 import { useApp } from "../app/context";
-import { keys, useTenants } from "../app/queries";
+import { keys, useMe, useTenants } from "../app/queries";
 import { LoadingRows, PageHeader, QueryView, errorText } from "../app/states";
 import { lastTenant } from "../app/theme";
 import { Button, Dialog, EmptyState, Field, Input } from "../ui";
@@ -57,11 +57,12 @@ function CreateTenant({ open, onClose }: { open: boolean; onClose: () => void })
 
 export function HomePage() {
   const tenants = useTenants();
+  const operator = !!useMe().data?.operator;
   const [creating, setCreating] = useState(false);
   if (tenants.isPending) return <LoadingRows rows={2} />;
   if (tenants.data?.length) {
     const last = lastTenant();
-    const target = tenants.data.find((t) => t.id === last) ?? tenants.data.find((t) => t.tenant_role !== "operator") ?? tenants.data[0]!;
+    const target = tenants.data.find((t) => t.id === last) ?? tenants.data[0]!;
     return <Navigate to="/t/$tid" params={{ tid: target.id }} replace />;
   }
   return (
@@ -73,9 +74,16 @@ export function HomePage() {
             icon={<Building2 />}
             title="You are not in any organisation yet"
             action={
-              <Button variant="primary" icon={<Plus className="size-3.5" />} onClick={() => setCreating(true)}>
-                Create an organisation
-              </Button>
+              <div className="flex items-center gap-3">
+                <Button variant="primary" icon={<Plus className="size-3.5" />} onClick={() => setCreating(true)}>
+                  Create an organisation
+                </Button>
+                {operator ? (
+                  <Link to="/operator" className="text-[13px] text-accent hover:underline">
+                    Go to Installation
+                  </Link>
+                ) : null}
+              </div>
             }
           >
             If your company already uses Matura, ask an admin to invite you. Or create an organisation for your team.
