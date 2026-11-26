@@ -150,7 +150,7 @@ that mode unless `MATURA_ENV=development`.
 | Apps | `PUT /admin/v1/apps/{slug}` (apply manifest), `GET /v1/apps`, `GET /v1/tenants/{tid}/apps`, `PUT/DELETE /v1/tenants/{tid}/apps/{app}` |
 | App roles | `GET /v1/apps/{slug}/roles`; operators: `POST /admin/v1/apps/{slug}/roles`, `PATCH/DELETE /admin/v1/apps/{slug}/roles/{name}` (RL-8 to RL-11) |
 | Grants | `GET/POST /v1/tenants/{tid}/grants`, `DELETE …/{id}` |
-| Users | `GET /v1/me`, `GET /v1/me/tenants`, `GET /v1/me/export`, `DELETE /v1/me` (§14.2); operators: `GET /admin/v1/users`, `GET/PATCH/DELETE /admin/v1/users/{uid}`, `POST …/{uid}:revoke-tokens` (§5.3) |
+| Users | `GET /v1/me`, `GET /v1/me/tenants[?app=&q=]` (§6), `GET /v1/me/export`, `DELETE /v1/me` (§14.2); operators: `GET /admin/v1/users`, `GET/PATCH/DELETE /admin/v1/users/{uid}`, `POST …/{uid}:revoke-tokens` (§5.3) |
 | Database servers | `POST/GET /admin/v1/db-servers`, `PATCH/DELETE …/{id}`, `POST …/{id}/test`, `PUT /admin/v1/tenants/{tid}/apps/{app}/db-server` (§7.1) |
 | Placements | `GET /v1/tenants/{tid}/placements`; app: `GET /v1/apps/{app}/placements/{tid}`, `PUT` (app-managed register), `POST …:ready`, `POST …:deleted`; app: `POST /v1/apps/{app}/placements/{tid}/credentials` (connection details, §7.4) |
 | Sync | `GET /v1/apps/{app}/changes`, `GET /v1/apps/{app}/snapshot?tenant=` |
@@ -162,7 +162,7 @@ that mode unless `MATURA_ENV=development`.
 | Enterprise SSO | `GET/POST /v1/tenants/{tid}/domains`, `POST …/domains/{domain}:verify`, `DELETE …/domains/{domain}`, `GET/POST/DELETE /v1/tenants/{tid}/sso`; public: `GET /v1/sso/discover?email=` (§17) |
 | Privacy | `GET/POST /v1/tenants/{tid}/exports`, `GET …/exports/{id}`, `GET …/exports/{id}/download` (§14.1); `GET/PUT /v1/tenants/{tid}/retention` (§14.4) |
 | Readiness | operators: `GET /admin/v1/readiness`, `GET/POST /admin/v1/evidence`; unauthenticated, off by default: `GET /trust`, `GET /trust.json` (§15) |
-| Internal (Keycloak) | `POST /internal/v1/token-context` `{user_id, email, email_verified, name, locale, client_id, tenant, workspace, session_started, session_last_use}` → claims for the mapper, or `403 {error: access_denied, error_description}`; `POST /internal/v1/mfa-policy {user_id}` → `{required, tenants}`; `POST /internal/v1/sso-login {alias, email, user_id?, name}` → `{tid, tenant, joined}` or 403; bearer `MATURA_INTERNAL_TOKEN` |
+| Internal (Keycloak) | `POST /internal/v1/tenant-choices {user_id, client_id, idp_alias?}` → `{mode, items, preselected}` (§6); `POST /internal/v1/token-context` `{user_id, email, email_verified, name, locale, client_id, tenant, workspace, session_started, session_last_use, audience?, acr_level?, idp_alias?}` → claims for the mapper, or `403 {error: access_denied, error_description}`; `POST /internal/v1/mfa-policy {user_id}` → `{required, tenants}`; `POST /internal/v1/sso-login {alias, email, user_id?, name}` → `{tid, tenant, joined}` or 403; bearer `MATURA_INTERNAL_TOKEN` |
 | Health | `GET /healthz/live`, `GET /healthz/ready` |
 
 The OpenAPI 3.1 document lives in `api/openapi.yaml` and is the source for generated clients;
@@ -415,13 +415,99 @@ The Java mapper (`keycloak/extensions`, provider id `matura-token-mapper`, attac
 protocol mapper; a realm import that lists its own client scopes would replace Keycloak's built-in ones, such as
 `basic`, which carries `sub`) calls `POST /internal/v1/token-context` once per token issue (5-second in-memory cache)
 and adds the claims in contract §2. It fails closed: if `maturad` cannot be reached, no token is issued. Tenant
-choice comes from the authorisation request parameter `matura_tenant=<slug|id>`, else the user's last-used tenant;
+choice comes from `matura_tenant=<slug|id>` of the token request (below), else of the authorisation request, else
+the user's last-used tenant;
 `matura_workspace=<id>` picks a workspace, else the tenant's default. A user without a
 membership in the requested tenant gets `access_denied`. A tenant that has not enabled the app gets
 `access_denied` with `error_description=app_not_enabled`. A suspended tenant gets `tenant_suspended`, one pending deletion `tenant_pending_deletion` (§5.3). The mapper also sends the Keycloak session's start and the
 time it last issued a token in that session (user-session note `matura.last_token`); when the chosen tenant's
 `session_max_age` or `idle_timeout` (§13.4) is exceeded maturad refuses with `session_expired` and the mapper ends
 the session, so the next authorisation request signs in again.
+
+**Switching, and two requests in one sign-in session.** Keycloak keeps one client session per sign-in session and
+client, and the organisation is a note on it (`client_request_param_matura_tenant`). A second authorisation request
+that names another organisation (a second tab) replaces the note, so the first tab's next refresh returns a token
+for the second organisation (measured on Keycloak 26.8.2). The mapper therefore also reads `matura_tenant` from the
+form of the **token request** (grant `authorization_code` or `refresh_token`, at the token endpoint only) and prefers
+it to the note:
+
+- an app switches with one refresh call, no redirect: the answer is a token for the organisation named, or a refusal
+  (`access_denied` with the reasons above), after which the same refresh token still works;
+- after a switch the note holds that organisation's id, so later refreshes without the parameter stay in it;
+- an app that sends its organisation with every refresh cannot be crossed over by another tab; it compares `tid`
+  (contract §2);
+- a workspace does not follow a switch: the token has the workspace the client session last used in that
+  organisation, else the default one.
+
+A refresh token thereby yields tokens for any organisation of its person; every check above still runs for each, the
+realm rotates refresh tokens and refuses reuse, and the browser session could already switch by redirect (plan 25,
+D4). `matura_tenant=@last` and `@choose` name no organisation to a token (`@` cannot occur in a slug).
+
+**The chooser.** When a browser sign-in to an app names no organisation, the extension's required action
+`matura-select-organisation` (registered by the realm file, last in order) settles one before the sign-in finishes.
+Being a required action added by the step itself, it runs after a password or passkey sign-in, a silent sign-in by
+cookie, both identity-provider flows and the other browser ways in, with no step in the flows; it does not run for
+token requests (the password grant, token exchange) or for links that only update the account.
+
+| The authorisation request has | Result |
+|---|---|
+| `matura_tenant=<slug or id>` | No page; as above. Deep links and SSO discovery use this. |
+| nothing, or `matura_tenant=@choose` | The rule below. `@choose` shows the page whenever the list has two or more entries and one can be chosen. |
+| `matura_tenant=@last` | No page; the organisation used last, else the first one. For apps that draw their own chooser. |
+| `prompt=none` | Never a page: the rule without it (the preselected organisation). With `@choose` and a page to show, `interaction_required`. |
+
+The rule, from `POST /internal/v1/tenant-choices`: nothing to choose (`fixed`, `none`) continues; exactly one
+selectable organisation is used; else the one already chosen on the page in this sign-in session (user-session note
+`matura.tenant`), if it is selectable for this app; else the page, with the organisation whose identity provider was
+just used preselected, else the one used last. The result is written to the client session's
+`client_request_param_matura_tenant`, so the mapper treats it like a request that named it; a choice made on the page
+is also remembered in the session note. The page only asks: it accepts only an organisation of the person's that can
+be chosen, and token-context decides at every token whatever was submitted. If maturad cannot answer, the step is
+skipped (the mapper then fails closed, or the token is for the organisation used last). A realm without the required
+action shows no page ([existing realms](../guide/kubernetes.md#adding-the-organisation-chooser-to-an-existing-realm)).
+
+**The page** (`matura-select-organisation.ftl` and `messages_en.properties` in the extension's theme resources, so it
+follows the realm's login theme and translates): the heading "Choose an organisation", who is signed in, one button
+per organisation with its name, the person's role and "Personal" for a personal tenant, the preselected one focused so
+that Enter continues. Organisations that cannot be chosen come last, as disabled buttons that submit nothing, each
+described by its reason in words. Above seven entries there is a search by name or slug with the number of matches
+announced; it is a form the server answers (the first 200 matches are shown), and a script filters in the browser
+when the page holds them all. "Sign in as someone else" restarts the sign-in, ending the Keycloak session if there
+was one. The page works without JavaScript; `e2e/tests/chooser.spec.ts` checks it with axe, at 320 pixels wide and
+with scripts off.
+
+**The list of organisations.** One function answers which organisations a person can open in an app and which is
+preselected (`store.TenantChoices`): `GET /v1/me/tenants?app=<client id or slug>&q=` gives the person's active
+memberships (not those being deleted) with `last_used`, `app_enabled` (with `app` only), `selectable`, `reason`
+(`suspended`, `pending_deletion`, `app_not_enabled`, `inactive`) and `requires_mfa`; the one used last comes first
+when it is selectable, then the other selectable ones by name, then the rest. `POST /internal/v1/tenant-choices`
+gives Keycloak the same list with `mode` (`fixed`: an agent's client or a client that is not an app, with no items;
+otherwise `none`, `one` or `several` selectable) and `preselected`: the organisation whose identity provider the
+person has just used, else the first selectable one. Neither grants anything. The organisation used last is stored
+per person (`app_user.last_tenant_id`), set at every app token and when an invitation is accepted.
+
+**What is checked at every token issue** (first issue, every refresh, every switch), whatever the chooser or the app
+asked. A refusal is `access_denied` with the code as description:
+
+| Rule | Code | Client's next step |
+|---|---|---|
+| Account active; active member | `user_inactive`, `not_a_member` | choose another organisation |
+| Organisation neither suspended nor pending deletion | `tenant_suspended`, `tenant_pending_deletion` | choose another |
+| App enabled in the organisation | `app_not_enabled` | choose another, or ask an admin |
+| Session age and idle limits (§13.4); the mapper ends the whole session | `session_expired` | sign in again with `matura_tenant` |
+| Second factor required by the organisation | `mfa_required` | redirect with `acr_values=2&matura_tenant=…` |
+
+**The second factor.** The mapper sends `acr_level`, the highest level of authentication the sign-in session reached:
+the client session's (the token's `acr`), any level in the user session's level-of-authentication map (a step-up by
+another app of the same session counts), or 2 when a password grant's one-time code was checked; and `idp_alias`,
+the identity provider the session was signed in through. For an organisation whose policy has `require_mfa`,
+token-context refuses `mfa_required` unless the level is 2 or more, or the provider is that organisation's own
+(`tenant_sso.alias`; the second factor is its job, §16.2). It holds for a person's token issued to an agent (token
+exchange) as for their own, and not for an agent's own token. A realm whose browser flow has no step-up to level 2
+(imported before those flows) cannot say: the mapper sends no level, logs a warning once, and the rule is applied at
+sign-in only, as before. The level says a factor was given in this session, not how recently.
+
+The IP allow-list (§13.4) is not applied to app tokens: it covers maturad's own API and the portal.
 
 ### 6.1 Roles in the manifest and in Matura (ADR 0008)
 
@@ -1302,17 +1388,18 @@ api/openapi.yaml
 
 | Field | Enforced by | Meaning |
 |---|---|---|
-| `require_mfa` | Keycloak (TS12) | members must use a second factor |
+| `require_mfa` | Keycloak at sign-in (TS12); maturad at every token issue (§6) | members must use a second factor |
 | `session_max_age`, `idle_timeout` | Keycloak (TS12) | seconds (300 s–90 days, 60 s–30 days, idle ≤ max age); null is the installation default |
 | `allowed_email_domains` | maturad | new invitations only to these domains or their subdomains (422 otherwise) |
-| `ip_allowlist` | maturad | CIDR ranges; a member's tenant API call (every route that checks tenant access) from elsewhere gets 403 `ip-not-allowed`. Operators are exempt; non-members still get 404 |
+| `ip_allowlist` | maturad | CIDR ranges; a member's tenant API call (every route that checks tenant access) from elsewhere gets 403 `ip-not-allowed`. Operators are exempt; non-members still get 404. It covers maturad's API and the portal only, not the tokens apps get |
 
 `PUT` replaces the whole policy (owners and admins, `If-Match` optional), normalises domains (lower case, no `@`)
 and ranges (masked), and refuses an allow-list that excludes the caller's own address. Each replica caches a
 tenant's policy for 5 s (cleared at once on the replica that took the `PUT`). Changes are audited
 (`security_policy.updated` with before and after); they are not contract events.
 
-Keycloak enforces `require_mfa` through the extension (§16.2) and the session limits through the token mapper (§6).
+Keycloak enforces `require_mfa` at sign-in through the extension (§16.2); that rule, at every token issue, and the
+session limits are enforced through the token mapper (§6).
 
 ## 14. Privacy: export, erasure, retention (TS17)
 
@@ -1520,8 +1607,10 @@ All of them fail closed when maturad is unreachable. A user who lost every secon
 code; without one an owner or admin resets their factors (§16.3). Realms imported before these flows keep their old
 ones: `matura-mfa-policy` (`POST /internal/v1/mfa-policy`) still enforces `require_mfa` there and now prompts for
 recovery codes, but there is no step-up and SSO-only cannot be turned on until the operator updates the flows
-([SSO guide](../guide/sso.md#updating-a-realm-imported-earlier)). Known gap: a session started before a policy changed
-keeps working until it ends (sign members out to force it).
+([SSO guide](../guide/sso.md#updating-a-realm-imported-earlier)). A session started without a second factor gets no
+more app tokens for an organisation once it requires one, or once its person joins one that does (`mfa_required`, §6);
+tokens already issued live their five minutes, and portal use is checked at sign-in only (sign members out to force
+it).
 
 ### 16.3 Sessions and resets
 

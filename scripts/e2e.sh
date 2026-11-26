@@ -101,6 +101,8 @@ if [ "$what" = all ] || [ "$what" = scripts ]; then
   PLAYWRIGHT_MODULE="$root/e2e/node_modules/playwright/index.mjs" node scripts/e2e_invite_signup.mjs
   step "identity: second factors, sessions, single sign-on"
   uv run --no-project --with requests --with beautifulsoup4 python scripts/e2e_identity.py
+  step "organisations: which one a token is for, the chooser, switching"
+  uv run --no-project --with requests --with beautifulsoup4 python scripts/e2e_organisations.py
   step "Python SDK: bootstrap and change feed (maturad in development authentication)"
   start_stack dev
   uv run --project sdk/python --frozen python scripts/e2e_python_sdk.py "$MATURA_E2E_MATURAD"

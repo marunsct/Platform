@@ -7,6 +7,9 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Upgrading: do these first
 
+- Upgrade `maturad` before the Keycloak extension; upgrading both at once refuses tokens briefly. Existing realms must
+  register the `matura-select-organisation` required action to turn the organisation chooser on
+  ([how](docs/guide/kubernetes.md)).
 - Database passwords of platform-managed roles now change every 30 days. Upgrade app SDKs before the first change, and
   check hand-written clients and pooler user lists, or set `MATURA_POSTGRES_PASSWORD_ROTATION=off`.
 - **Rotate the `matura-admin` client secret.** Every earlier Kubernetes and Compose install imported the development
@@ -47,6 +50,11 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Changed behaviour that apps, scripts and administrators notice
 
+- A person in several organisations signing in to an app that names none is now asked which one. To keep the old
+  behaviour, send `matura_tenant=@last`.
+- An organisation that requires a second factor now refuses app tokens (`mfa_required`) to sessions without one, except
+  through its own identity provider; send the person back to sign in with `acr_values=2`.
+- A refresh token can now yield tokens for any of the person's organisations (`matura_tenant`), each fully checked.
 - **Adding members (decision D1):** only operators add any existing account directly. Others may add one only when its
   verified email is in a domain the tenant has verified; otherwise 403 `domain-not-verified`, whether or not the
   account exists. Invite instead. A tenant governs only accounts it controls (verified domain, or created by the
@@ -154,6 +162,10 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   policy call. The pool gets nine more connections unless the URL sets `pool_max_conns`.
 
 ### Added
+- Choosing an organisation: a chooser page in the sign-in (search, reasons for unavailable organisations, works
+  without JavaScript), `@choose` and `@last`, and switching with `matura_tenant` on a refresh or code exchange.
+- `GET /v1/me/tenants` takes `app` and `q`, reports `last_used`, `app_enabled`, `selectable`, `reason` and
+  `requires_mfa`, and lists the last used first. Accepting an invitation makes that organisation the last used.
 - SDKs: `TenantSync` keeps the `matura_*` tables in every tenant's storage in schema and database modes; one
   unavailable tenant neither blocks others nor loses events. Run `catch_up` at start-up and at least hourly.
 - Database passwords of platform-managed roles rotate in place with a true `expires_at`; SDKs retry a refused login.

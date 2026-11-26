@@ -209,7 +209,7 @@ Passes when a company or shared tenant has saved a security policy (personal ten
 Passes when the tenant's policy has `require_mfa: true`. Keycloak enforces it at sign-in (TS12): Matura's realm
 flows challenge members who have a second factor and make members without one enrol TOTP before the sign-in
 finishes (password, social and forgotten-password sign-ins; with the tenant's own
-SSO, MFA is the customer IdP's job). The control checks the setting, not how many members have enrolled, and it
+SSO, MFA is the customer IdP's job), and no app token goes to a session that had none (technical specification §6). The control checks the setting, not how many members have enrolled, and it
 assumes Keycloak runs Matura's realm flows and extension.
 
 ### tenant-session-limits

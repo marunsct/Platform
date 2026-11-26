@@ -76,7 +76,9 @@ first-name and last-name attributes under the names you gave (defaults `email`, 
 - They join your organisation with `default_tenant_role` (member unless you chose admin or billing) and each enabled
   app's default role. Someone whose membership you deactivated is refused.
 - Multi-factor authentication is your IdP's job for these sign-ins; Matura's `require_mfa` applies to password and
-  social sign-ins.
+  social sign-ins. A session your IdP opened gets app tokens for your organisation without a second factor from
+  Matura, but not for another organisation of that person that requires one (`mfa_required`, until a step-up), and a
+  session opened any other way (another organisation's IdP included) gets none for yours until it gives one.
 
 ## 4. Send people to their IdP (home-realm discovery)
 
@@ -106,7 +108,10 @@ IdPs are hidden there).
 Set `require_mfa` (**Require a second factor** on the portal's **Settings** page) in the [security policy](../spec/02-technical-specification.md#134-security-policies): members
 without a second factor are asked to set up an authenticator app at their next password sign-in, and everyone with
 one is asked for it. Anyone who has or sets up a second factor is also asked to save recovery codes, which stand in
-for a lost device. A forgotten password needs the second factor as well as the emailed link. `session_max_age` and
+for a lost device. A forgotten password needs the second factor as well as the emailed link. The rule also holds
+whenever an app asks for a token: someone who joined your organisation during a sign-in without a second factor, or
+was signed in when you turned the rule on, gets `access_denied` `mfa_required` until the app sends them back with
+`acr_values=2`. `session_max_age` and
 `idle_timeout` end sign-ins that are too old or idle when an app asks for a new token.
 
 ## 6. Require single sign-on
@@ -135,11 +140,12 @@ The rule goes by the account's current address. Remove people who leave (or prov
 ### Updating a realm imported earlier
 
 Keycloak imports the realm file only when the realm does not exist. A realm made by an earlier version keeps its old
-flows: `require_mfa` still works, step-up does not, and turning SSO-only on answers `realm-outdated`. Upgrade maturad
+flows: `require_mfa` still works at sign-in (but is not checked again when apps ask for tokens), step-up does not, and turning SSO-only on answers `realm-outdated`. Upgrade maturad
 and the Keycloak image first, then, in the admin console, recreate from `keycloak/realm/matura-realm.json` every flow
 whose alias starts with `matura` (each execution with its requirement, order and settings), and bind
 `matura browser`, `matura registration`, `matura reset credentials` and `matura direct grant` as the realm's flows.
-Check that the required action "Recovery Authentication Codes" is enabled. Social providers keep using
+Check that the required action "Recovery Authentication Codes" is enabled, and register the
+[organisation chooser](kubernetes.md#adding-the-organisation-chooser-to-an-existing-realm). Social providers keep using
 `matura post broker login` and tenant providers `matura sso post login`, so those two are changed in place. Bind the
 new flows only when all are complete, and test a sign-in with an administrator session left open.
 

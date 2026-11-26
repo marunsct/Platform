@@ -102,6 +102,21 @@ class MaturaClientTest {
     }
 
     @Test
+    void theSessionsLevelIsSentAndSteppingUpIsAnotherKey() throws Exception {
+        MaturaClient c = client();
+        c.tokenContext(req("acme"));
+        assertFalse(lastBody.get().contains("acr_level"), "unknown: not sent");
+        assertFalse(lastBody.get().contains("idp_alias"));
+        for (int level : new int[]{1, 2}) {
+            c.tokenContext(new MaturaClient.Request("u1", "ana@acme.test", true, "Ana", null, "agentcanvas", "acme",
+                    null, 0, 0, null, level, "t-acme"));
+            assertTrue(lastBody.get().contains("\"acr_level\":" + level), lastBody.get());
+            assertTrue(lastBody.get().contains("\"idp_alias\":\"t-acme\""), lastBody.get());
+        }
+        assertEquals(3, calls.get());
+    }
+
+    @Test
     void refusalIsReported() throws Exception {
         status = 403;
         answer = "{\"error\":\"access_denied\",\"error_description\":\"app_not_enabled\",\"detail\":\"not enabled\"}";

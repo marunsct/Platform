@@ -62,6 +62,11 @@ MATURA_URL="$MATURA" MATURA_TOKEN="$OPERATOR_TOKEN" matura check
 Then sign in to the portal, have an app request a token, and send a test event to each webhook endpoint
 (`POST /admin/v1/apps/{app}/webhooks/{id}/test`). Watch the [alerts](alerts.md).
 
+Upgrade maturad before a Keycloak extension that is newer than it, never the other way round: maturad refuses fields
+it does not know, so a newer extension gets no tokens from an older maturad (from the release that added `acr_level`
+to `token-context`: until every maturad pod runs it, new Keycloak pods are refused). An older extension works with a
+newer maturad.
+
 ## From a pre-1.0 build to 1.0
 
 This upgrade needs a short outage. Do **not** do it as a rolling upgrade: secrets that 1.0 writes cannot be opened by a
@@ -82,7 +87,8 @@ pre-1.0 `maturad`, and Keycloak 26.8 cannot run beside 26.4.
 5. Apply the by-hand realm changes: [rotate the old `matura-admin` secret](kubernetes.md#rotate-the-old-matura-admin-secret),
    the [Keycloak 26.8 steps](kubernetes.md#upgrading-keycloak-from-264-to-268), delete the demo client and unused
    providers ([Kubernetes guide](kubernetes.md#install)), and update the `matura-console` redirect URIs if your
-   addresses or ports changed.
+   addresses or ports changed, and register the
+   [organisation chooser](kubernetes.md#adding-the-organisation-chooser-to-an-existing-realm).
 6. Check the result.
 
 Expected after this upgrade: a retry that reuses an `Idempotency-Key` from before the upgrade on a request that had

@@ -129,6 +129,11 @@ anyone can remove a parameter from a request. A sign-in through a company's own 
 whatever that provider asked for, until a step-up. `acr` says that the session used a second factor, not how recently;
 use `max_age` for a fresh sign-in.
 
+An organisation whose security policy requires a second factor gives no token to a sign-in without one, unless it was
+through that organisation's own identity provider: the token request answers `access_denied` with
+`error_description` `mfa_required` (after a switch, a join, or the policy being turned on). Redirect with
+`acr_values=2&matura_tenant=<slug>`.
+
 ## 3. Contract tables
 
 The tables are `matura.contract.v1`. Each SDK creates them (Python `Contract.create` / `create_sync`, which the

@@ -117,6 +117,11 @@ func TestAgents(t *testing.T) {
 		kc["protocolMappers"].([]any)[0].(map[string]any)["protocolMapper"] != "matura-token-mapper" {
 		t.Fatalf("keycloak client: %v", kc)
 	}
+	// an agent's organisation is its own: Keycloak's chooser has nothing to ask (TestTenantChoices)
+	if code, o := internalPost(t, srv.URL, "/internal/v1/tenant-choices", map[string]any{"user_id": alice.user,
+		"client_id": clientID}); code != http.StatusOK || o["mode"] != "fixed" || len(o["items"].([]any)) != 0 {
+		t.Errorf("agent client: %d %v", code, o)
+	}
 	fake.Lock()
 	if fake.ServiceUser[kc["id"].(string)] != agentID || fake.Secrets[kc["id"].(string)] != secret {
 		t.Error("agent id is not the service-account user, or the secret differs")
@@ -187,6 +192,25 @@ func TestAgents(t *testing.T) {
 	if code, c := ask(carol.user, ""); code != 403 || c["error_description"] != "not_a_member" {
 		t.Fatalf("delegated for an outsider: %d %v", code, c)
 	}
+	// the organisation's second-factor rule holds for a token issued for a person, and not for the agent's own
+	alice.must(http.StatusOK, "PUT", base+"/security-policy", map[string]any{"require_mfa": true})
+	atLevel := func(user uuid.UUID, level int) (int, map[string]any) {
+		body := map[string]any{"user_id": user, "client_id": clientID, "acr_level": level}
+		if user != uuid.MustParse(agentID) {
+			body["email"] = user.String()[24:] + "@example.test"
+		}
+		return tokenContext(t, srv.URL, internalToken, body)
+	}
+	if code, c := atLevel(bob.user, 1); code != 403 || c["error_description"] != "mfa_required" {
+		t.Errorf("delegated without a second factor: %d %v", code, c)
+	}
+	if code, c := atLevel(bob.user, 2); code != 200 {
+		t.Errorf("delegated with a second factor: %d %v", code, c)
+	}
+	if code, c := atLevel(agentUUID, -1); code != 200 {
+		t.Errorf("the agent's own token: %d %v", code, c)
+	}
+	alice.must(http.StatusOK, "PUT", base+"/security-policy", map[string]any{"require_mfa": false})
 	alice.must(http.StatusNoContent, "DELETE", base+"/grants/"+g["id"].(string), nil)
 
 	// a delegated call to maturad's own API is audited with the agent as actor, and never manages

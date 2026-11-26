@@ -141,28 +141,6 @@ type MyTenant struct {
 	TenantRole string `json:"tenant_role"`
 }
 
-// ListMyTenants returns the tenants the user is an active member of, for tenant switchers.
-func (s *Store) ListMyTenants(ctx context.Context, userID uuid.UUID) ([]MyTenant, error) {
-	var out []MyTenant
-	err := s.tx(ctx, Scope{UserID: userID}, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT `+tenantColsOf("t")+`, m.tenant_role
-			FROM membership m JOIN tenant t ON t.id = m.tenant_id
-			WHERE m.user_id = $1 AND m.status = 'active' AND t.status NOT IN ('deleting','deleted')
-			ORDER BY t.name`, userID)
-		if err != nil {
-			return err
-		}
-		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (MyTenant, error) {
-			var m MyTenant
-			err := r.Scan(append(tenantDest(&m.Tenant), &m.TenantRole)...)
-			m.StatusReason = nil
-			return m, err
-		})
-		return err
-	})
-	return out, err
-}
-
 // UserTenant is an organisation an operator is told a user belongs to: the tenant record's own fields, nothing of
 // what the user is in it.
 type UserTenant struct {
