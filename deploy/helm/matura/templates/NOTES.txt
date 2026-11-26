@@ -4,6 +4,12 @@ Matura is starting. The database was migrated by the Job that runs before each i
   portal:   {{ .Values.publicURL }}/portal/
   issuer:   {{ include "matura.issuer" . }}
 
+{{- if and .Values.ingress.enabled (not .Values.trustedProxies) }}
+
+WARNING: trustedProxies is empty. Behind the ingress, set it to the ingress controller's addresses, or client addresses
+in IP allow-lists, the audit log and rate limits are the ingress's.
+{{- end }}
+
 Make yourself an operator: give your Keycloak user the realm role "{{ .Values.maturad.operatorRole }}".
 Register an app:  PUT {{ .Values.publicURL }}/admin/v1/apps/<slug> with its manifest (docs/guide).
 {{- if or .Values.openfga.enabled .Values.openfga.url }}

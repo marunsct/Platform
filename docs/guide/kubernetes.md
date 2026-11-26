@@ -137,6 +137,20 @@ only maturad reach it. `openfga.datastore.engine=memory` is for throwaway test i
 its facts again when the store disappears, but tuples apps wrote are lost). How tenants and apps share the store:
 [technical specification §18](../spec/02-technical-specification.md).
 
+## Client addresses behind the ingress
+
+Set `trustedProxies` to the addresses or CIDR ranges your ingress controller connects from (often the cluster's pod
+network):
+
+```sh
+  --set 'trustedProxies={10.244.0.0/16}'
+```
+
+maturad then takes the client address from `X-Forwarded-For` (`MATURA_TRUSTED_PROXIES`), and Keycloak believes
+forwarded headers only from those addresses (`KC_PROXY_TRUSTED_ADDRESSES`). Without it, tenant IP allow-lists and the
+audit log see the ingress pod, and every client shares one rate-limit budget. List only addresses that clients cannot
+connect from directly.
+
 ## Rollouts without dropped requests
 
 A stopping maturad pod first waits `maturad.preStopSeconds` (5; needs Kubernetes 1.30, set 0 on older clusters), so

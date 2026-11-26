@@ -92,6 +92,12 @@ refuses "R10 a grace period that is too short is refused" "terminationGracePerio
 refuses "R10 the delay is in whole seconds" "whole seconds" --set maturad.shutdownDelay=1m
 refuses "R10 a cluster without the sleep hook is told what to do" "maturad.preStopSeconds=0" --kube-version 1.29.0
 
+# R14: behind an ingress, the proxies whose X-Forwarded-For is believed
+tp=(--set 'trustedProxies={10.0.0.0/8,192.168.1.5}')
+only "R14 maturad gets the trusted proxies" maturad.yaml has 'MATURA_TRUSTED_PROXIES, value: "10.0.0.0/8,192.168.1.5"' "${tp[@]}"
+only "R14 so does Keycloak" keycloak.yaml has 'KC_PROXY_TRUSTED_ADDRESSES, value: "10.0.0.0/8,192.168.1.5"' "${tp[@]}"
+lacks "R14 unset by default" 'TRUSTED_PROXIES|PROXY_TRUSTED'
+
 echo "# realm"
 realm=keycloak/realm/matura-realm.json
 check "S11 the realm holds no default secret" bash -c "! grep -E '\"secret\"[^,]*:[^\"]*\"[^\"]*:' $realm && ! grep -q development-secret $realm"

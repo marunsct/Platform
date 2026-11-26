@@ -48,6 +48,9 @@ spec:
             - { name: KC_HTTP_PORT, value: "6002" }
             - { name: KC_HTTP_ENABLED, value: "true" }          # TLS ends at the ingress
             - { name: KC_PROXY_HEADERS, value: xforwarded }
+            {{- with .Values.trustedProxies }}
+            - { name: KC_PROXY_TRUSTED_ADDRESSES, value: {{ join "," . | quote }} }
+            {{- end }}
             # health, metrics and the database type are fixed in the image (keycloak/Dockerfile). Replicas find each
             # other through the database (the default jdbc-ping cache stack).
             - name: KC_CACHE_EMBEDDED_NODE_NAME

@@ -125,6 +125,11 @@ openfga:
     requests: { cpu: 100m, memory: 128Mi }
     limits: { memory: 512Mi }
 
+# Addresses or CIDR ranges of the reverse proxies in front of maturad and Keycloak, usually the ingress controller's
+# pods, whose X-Forwarded-For is believed. Without it every client behind the ingress looks like the ingress: tenant IP
+# allow-lists and audit addresses are wrong, and all clients share one rate-limit budget.
+trustedProxies: []                      # e.g. [10.244.0.0/16]
+
 service:
   type: ClusterIP
   port: 6001

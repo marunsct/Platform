@@ -48,6 +48,9 @@ spec:
             - { name: MATURA_PORTAL_CLIENT_ID, value: {{ .Values.maturad.portalClientID | quote }} }
             - { name: MATURA_PUBLIC_URL, value: {{ .Values.publicURL | quote }} }
             - { name: MATURA_SHUTDOWN_DELAY, value: {{ .Values.maturad.shutdownDelay | quote }} }
+            {{- with .Values.trustedProxies }}
+            - { name: MATURA_TRUSTED_PROXIES, value: {{ join "," . | quote }} }
+            {{- end }}
             - { name: MATURA_RUNTIME_ROLE, value: {{ .Values.database.runtimeRole | quote }} }
             - { name: MATURA_EVENT_SOURCE, value: {{ .Values.maturad.eventSource | default (printf "matura://installation/%s" .Release.Name) | quote }} }
             - name: MATURA_DATABASE_URL
