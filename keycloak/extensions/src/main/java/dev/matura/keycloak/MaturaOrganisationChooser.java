@@ -36,7 +36,6 @@ public class MaturaOrganisationChooser implements RequiredActionProvider {
     static final int SEARCH_ABOVE = 7;
     static final int SHOWN = 200;
     static final String CHOOSE = "@choose";
-    static final String LAST = "@last";
 
     private static final Logger LOG = Logger.getLogger(MaturaOrganisationChooser.class);
 
