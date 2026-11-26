@@ -15,8 +15,8 @@ const purgerLock = 7351007
 
 // Purger moves tenants pending deletion to deleting once purge_after has passed (apps get tenant.deleting and the
 // placements retire, so the provisioner drops platform-managed storage once each app confirms), and deleting
-// tenants to deleted once every placement is deleted. Every maturad replica runs one; an advisory lock makes
-// exactly one of them active.
+// tenants to deleted once every placement is deleted. It also completes overdue access reviews and prunes the
+// email outbox. Every maturad replica runs one; an advisory lock makes exactly one of them active.
 type Purger struct {
 	Store    *store.Store
 	Log      *slog.Logger
@@ -76,6 +76,9 @@ func (p *Purger) Round(ctx context.Context) (purged, finished int, err error) {
 		return purged, finished, err
 	} else if n > 0 {
 		p.Log.Info("access reviews completed at their deadline", "count", n)
+	}
+	if _, err := p.Store.PruneEmails(ctx); err != nil {
+		return purged, finished, err
 	}
 	return purged, finished, nil
 }

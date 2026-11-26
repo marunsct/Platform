@@ -22,6 +22,9 @@ type Email struct {
 // MaxEmailAttempts is how often the mailer tries before marking a message failed.
 const MaxEmailAttempts = 8
 
+// EmailRetention is how long a row of the email outbox is kept, whatever its state.
+const EmailRetention = 30 * 24 * time.Hour
+
 func enqueueEmail(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, e Email) error {
 	var tid any
 	if tenantID != uuid.Nil {
@@ -54,19 +57,34 @@ func (s *Store) DueEmails(ctx context.Context, limit int) ([]Email, error) {
 func (s *Store) EmailSent(ctx context.Context, id int64) error {
 	return s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `UPDATE email_outbox SET state = 'sent', sent_at = now(), attempts = attempts + 1,
-			last_error = NULL WHERE id = $1`, id)
+			last_error = NULL, body_text = '' WHERE id = $1`, id)
 		return err
 	})
 }
 
-// EmailFailed records a failed attempt; the message is retried with backoff until MaxEmailAttempts.
+// EmailFailed records a failed attempt; the message is retried with backoff until MaxEmailAttempts, after which its
+// body is cleared as a sent one's is (it can hold an invitation link or a temporary password).
 func (s *Store) EmailFailed(ctx context.Context, id int64, attempts int, reason string) error {
 	backoff := time.Duration(1<<min(attempts, 6)) * time.Minute // 1, 2, 4 … 64 minutes
 	return s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `UPDATE email_outbox SET attempts = attempts + 1, last_error = $2,
 			next_attempt_at = now() + $3 * interval '1 second',
-			state = CASE WHEN attempts + 1 >= $4 THEN 'failed' ELSE 'pending' END WHERE id = $1`,
+			state = CASE WHEN attempts + 1 >= $4 THEN 'failed' ELSE 'pending' END,
+			body_text = CASE WHEN attempts + 1 >= $4 THEN '' ELSE body_text END WHERE id = $1`,
 			id, reason, int64(backoff.Seconds()), MaxEmailAttempts)
 		return err
 	})
+}
+
+// PruneEmails deletes outbox rows older than EmailRetention, including ones never sent (no mail relay configured):
+// by then the links and passwords in them have expired.
+func (s *Store) PruneEmails(ctx context.Context) (int64, error) {
+	var n int64
+	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `DELETE FROM email_outbox WHERE created_at < now() - $1 * interval '1 second'`,
+			int64(EmailRetention.Seconds()))
+		n = tag.RowsAffected()
+		return err
+	})
+	return n, err
 }
