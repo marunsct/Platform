@@ -60,6 +60,11 @@ var ErrSchemaBehind = errors.New("the database schema is behind this version of 
 // several maturad replicas starting together do not race. It then grants the runtime role access to every table,
 // so tables added by later migrations are covered too.
 func Migrate(ctx context.Context, conn *pgx.Conn, runtimeRole string) error {
+	return applyMigrations(ctx, conn, runtimeRole, "")
+}
+
+// applyMigrations is Migrate; with before, only the files whose names sort before it are applied (for upgrade tests).
+func applyMigrations(ctx context.Context, conn *pgx.Conn, runtimeRole, before string) error {
 	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock(7351001)`); err != nil {
 		return fmt.Errorf("migration lock: %w", err)
 	}
@@ -75,6 +80,9 @@ func Migrate(ctx context.Context, conn *pgx.Conn, runtimeRole string) error {
 	}
 	sort.Strings(names)
 	for _, name := range names {
+		if before != "" && name >= "migrations/"+before {
+			break
+		}
 		var done bool
 		if err := conn.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE name = $1)`, name).
 			Scan(&done); err != nil {

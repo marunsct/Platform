@@ -172,7 +172,7 @@ func (s *Store) PurgeDueTenants(ctx context.Context) (int, error) {
 				WHERE tenant_id = $1 AND state IN ('pending', 'approved')`, id); err != nil {
 				return err
 			}
-			return retirePlacements(ctx, tx, id)
+			return retireBindings(ctx, tx, id)
 		})
 		if errors.Is(err, ErrNotFound) { // restored meanwhile
 			continue
@@ -198,7 +198,7 @@ func (s *Store) FinishDeletedTenants(ctx context.Context) (int, error) {
 	}()
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT id FROM tenant t WHERE status = 'deleting' AND NOT EXISTS
-			(SELECT 1 FROM placement p WHERE p.tenant_id = t.id AND p.state <> 'deleted') LIMIT 100 FOR UPDATE`)
+			(SELECT 1 FROM binding p WHERE p.tenant_id = t.id AND p.state <> 'deleted') LIMIT 100 FOR UPDATE`)
 		if err != nil {
 			return err
 		}

@@ -189,8 +189,10 @@ func TestEverySealedColumnIsRewrapped(t *testing.T) {
 		// sealed under the tenant's key only (or a plain zip file), never under the installation's
 		"tenant_export.bundle", "tenant_export.sha256",
 	}
-	rows, err := k.pool.Query(ctx, `SELECT table_name || '.' || column_name FROM information_schema.columns
-		WHERE table_schema = 'public' AND data_type = 'bytea'`)
+	// views store nothing (the db_server and placement views show service_instance and binding)
+	rows, err := k.pool.Query(ctx, `SELECT c.table_name || '.' || c.column_name FROM information_schema.columns c
+		JOIN information_schema.tables t USING (table_schema, table_name)
+		WHERE c.table_schema = 'public' AND c.data_type = 'bytea' AND t.table_type = 'BASE TABLE'`)
 	if err != nil {
 		t.Fatal(err)
 	}

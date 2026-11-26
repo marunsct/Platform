@@ -20,6 +20,8 @@ import (
 var openAPIAliases = map[string]string{
 	"POST /v1/apps/{app}/placements/{tid}:ready":           "POST /v1/apps/{app}/placements/{tid}",
 	"POST /v1/apps/{app}/placements/{tid}:deleted":         "POST /v1/apps/{app}/placements/{tid}",
+	"POST /v1/apps/{app}/bindings/{service}:ready":         "POST /v1/apps/{app}/bindings/{service}",
+	"POST /v1/apps/{app}/bindings/{service}:deleted":       "POST /v1/apps/{app}/bindings/{service}",
 	"POST /v1/tenants/{tid}/invitations/{id}:resend":       "POST /v1/tenants/{tid}/invitations/{id}",
 	"POST /v1/tenants/{tid}/agents/{id}:rotate-secret":     "POST /v1/tenants/{tid}/agents/{id}",
 	"POST /v1/tenants/{tid}:restore":                       "POST /v1/tenants/{tid}",

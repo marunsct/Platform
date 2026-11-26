@@ -289,6 +289,7 @@ func (s *Server) Handler() http.Handler {
 	s.handle(api, "GET /admin/v1/tenants/{tid}/owner-invitation", s.getOwnerInvitation)
 	s.handle(api, "POST /admin/v1/tenants/{tid}/owner-invitation", s.sendOwnerInvitation)
 	s.handle(api, "PUT /admin/v1/tenants/{tid}/apps/{app}/db-server", s.assignDBServer)
+	s.handle(api, "PUT /admin/v1/tenants/{tid}/apps/{app}/bindings/{service}/instance", s.assignInstance)
 	s.handle(api, "GET /admin/v1/tenants/{tid}/support-access", s.adminListSupportAccess)
 	s.handle(api, "POST /admin/v1/tenants/{tid}/support-access", s.requestSupportAccess)
 	s.handle(api, "POST /admin/v1/tenants/{tid}/support-access/{id}", s.endSupportAccess) // {id}:end
@@ -312,6 +313,11 @@ func (s *Server) Handler() http.Handler {
 	s.handle(appAPI, "PUT /v1/apps/{app}/placements/{tid}", s.appPutPlacement)
 	s.handle(appAPI, "POST /v1/apps/{app}/placements/{tid}", s.appPlacementAction) // {tid}:ready, {tid}:deleted
 	s.handle(appAPI, "POST /v1/apps/{app}/placements/{tid}/credentials", s.appPlacementCredentials)
+	s.handle(appAPI, "GET /v1/apps/{app}/bindings", s.appListBindings)
+	s.handle(appAPI, "GET /v1/apps/{app}/bindings/{service}", s.appGetBinding)
+	s.handle(appAPI, "PUT /v1/apps/{app}/bindings/{service}", s.appPutBinding)
+	s.handle(appAPI, "POST /v1/apps/{app}/bindings/{service}", s.appBindingAction) // {service}:ready, {service}:deleted
+	s.handle(appAPI, "POST /v1/apps/{app}/bindings/{service}/credentials", s.appBindingCredentials)
 	s.handle(appAPI, "POST /v1/apps/{app}/tenants/{tid}/relations", s.appRelations)
 	s.handle(appAPI, "POST /v1/apps/{app}/tenants/{tid}", s.appPermissionAction) // {tid}:check, :batch-check, :list-objects
 

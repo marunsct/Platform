@@ -44,18 +44,27 @@ func (s *Store) PutPlan(ctx context.Context, sc Scope, p Plan) (Plan, error) {
 	if p.DataModeDefault == "" {
 		p.DataModeDefault = "shared"
 	}
-	if p.Dedicated && (p.DataModeRequired == nil || *p.DataModeRequired != "database") {
-		return Plan{}, invalid("a dedicated plan needs data_mode_required \"database\": each tenant gets a database " +
-			"on a server of its own")
-	}
 	if len(p.Limits) == 0 {
 		p.Limits = json.RawMessage(`{}`)
 	}
-	if _, err := ParseLimits(p.Limits); err != nil {
+	limits, err := ParseLimits(p.Limits)
+	if err != nil {
 		return Plan{}, err
 	}
+	required := p.DataModeRequired
+	pg := limits.Services["postgres"]
+	if pg.Mode != "" {
+		if required != nil && *required != pg.Mode {
+			return Plan{}, invalid("data_mode_required and limits.services.postgres.mode say different modes")
+		}
+		required = &pg.Mode
+	}
+	if (p.Dedicated || pg.Dedicated) && (required == nil || *required != "database") {
+		return Plan{}, invalid("a dedicated plan needs data_mode_required \"database\": each tenant gets a database " +
+			"on a server of its own")
+	}
 	var out Plan
-	err := s.tx(ctx, sc, func(tx pgx.Tx) error {
+	err = s.tx(ctx, sc, func(tx pgx.Tx) error {
 		if err := mapErr(tx.QueryRow(ctx, `INSERT INTO plan (id, name, data_mode_required, data_mode_default, limits, dedicated)
 			VALUES ($1, $2, $3, $4, $5, $6)
 			ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, data_mode_required = EXCLUDED.data_mode_required,
@@ -180,7 +189,7 @@ func (s *Store) CreateDBServer(ctx context.Context, sc Scope, km secrets.KeyMana
 		if err != nil {
 			return err
 		}
-		out, err = scanDBServer(tx.QueryRow(ctx, `INSERT INTO db_server (id, name, host, port, admin_user, admin_secret,
+		out, err = scanDBServer(tx.QueryRow(ctx, `INSERT INTO service_instance (id, name, host, port, admin_user, admin_secret,
 			admin_secret_fingerprint, sslmode, region, dedicated, labels, status, version)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'active', $12) RETURNING `+dbServerCols,
 			id, in.Name, in.Host, in.Port, in.AdminUser, sealed, km.Fingerprint([]byte(in.AdminPassword)), in.SSLMode,
@@ -196,7 +205,7 @@ func (s *Store) CreateDBServer(ctx context.Context, sc Scope, km secrets.KeyMana
 func (s *Store) ListDBServers(ctx context.Context, sc Scope) ([]DBServer, error) {
 	var out []DBServer
 	err := s.tx(ctx, sc, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT `+dbServerCols+` FROM db_server ORDER BY name`)
+		rows, err := tx.Query(ctx, `SELECT `+dbServerCols+` FROM service_instance WHERE kind = 'postgres' ORDER BY name`)
 		if err != nil {
 			return err
 		}
@@ -246,10 +255,10 @@ func (s *Store) UpdateDBServer(ctx context.Context, sc Scope, km secrets.KeyMana
 				return err
 			}
 		}
-		out, err = scanDBServer(tx.QueryRow(ctx, `UPDATE db_server SET status = coalesce($2, status),
+		out, err = scanDBServer(tx.QueryRow(ctx, `UPDATE service_instance SET status = coalesce($2, status),
 			region = coalesce($3, region), dedicated = coalesce($4, dedicated), labels = coalesce($5::jsonb, labels),
 			admin_secret = coalesce($6, admin_secret), admin_secret_fingerprint = coalesce($7, admin_secret_fingerprint),
-			version = $8, updated_at = now() WHERE id = $1 RETURNING `+dbServerCols,
+			version = $8, updated_at = now() WHERE id = $1 AND kind = 'postgres' RETURNING `+dbServerCols,
 			id, p.Status, p.Region, p.Dedicated, labels, sealed, fp, v))
 		if err != nil {
 			return err
@@ -263,11 +272,11 @@ func (s *Store) UpdateDBServer(ctx context.Context, sc Scope, km secrets.KeyMana
 // tenant never shares a server, and no other tenant's data goes onto a dedicated one. It locks the server's row, which
 // assigning and recording a placement also take.
 func checkDedicatedChange(ctx context.Context, tx pgx.Tx, id uuid.UUID, dedicated bool) error {
-	if err := tx.QueryRow(ctx, `SELECT 1 FROM db_server WHERE id = $1 FOR UPDATE`, id).Scan(new(int)); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT 1 FROM service_instance WHERE id = $1 AND kind = 'postgres' FOR UPDATE`, id).Scan(new(int)); err != nil {
 		return mapErr(err)
 	}
 	var n int
-	if err := tx.QueryRow(ctx, `SELECT count(*) FROM placement WHERE db_server_id = $1 AND state <> 'deleted'
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM binding WHERE instance_id = $1 AND state <> 'deleted'
 		AND dedicated <> $2`, id, dedicated).Scan(&n); err != nil {
 		return err
 	}
@@ -284,14 +293,14 @@ func checkDedicatedChange(ctx context.Context, tx pgx.Tx, id uuid.UUID, dedicate
 func (s *Store) DeleteDBServer(ctx context.Context, sc Scope, id uuid.UUID) error {
 	return s.tx(ctx, sc, func(tx pgx.Tx) error {
 		var used int
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM placement WHERE db_server_id = $1 AND state <> 'deleted'`, id).
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM binding WHERE instance_id = $1 AND state <> 'deleted'`, id).
 			Scan(&used); err != nil {
 			return err
 		}
 		if used > 0 {
 			return invalid("%d tenant placements still use this server; drain it and move them first", used)
 		}
-		tag, err := tx.Exec(ctx, `DELETE FROM db_server WHERE id = $1`, id)
+		tag, err := tx.Exec(ctx, `DELETE FROM service_instance WHERE id = $1 AND kind = 'postgres'`, id)
 		if err != nil {
 			return mapErr(err)
 		}
@@ -309,7 +318,8 @@ func (s *Store) DBServerAdminURL(ctx context.Context, sc Scope, km secrets.KeyMa
 	var port int
 	var sealed []byte
 	err := s.tx(ctx, sc, func(tx pgx.Tx) error {
-		return mapErr(tx.QueryRow(ctx, `SELECT host, port, admin_user, admin_secret, sslmode FROM db_server WHERE id = $1`, id).
+		return mapErr(tx.QueryRow(ctx, `SELECT host, port, admin_user, admin_secret, sslmode FROM service_instance
+			WHERE id = $1 AND kind = 'postgres'`, id).
 			Scan(&host, &port, &user, &sealed, &sslmode))
 	})
 	if err != nil {
@@ -352,15 +362,28 @@ func (s *Store) CheckDBServer(ctx context.Context, sc Scope, km secrets.KeyManag
 	}
 	defer conn.Close(context.WithoutCancel(ctx))
 	var c ServerCheck
-	err = conn.QueryRow(ctx, `SELECT current_setting('server_version'),
+	var version int
+	err = conn.QueryRow(ctx, `SELECT current_setting('server_version'), current_setting('server_version_num')::int,
 			rolsuper OR rolcreatedb, rolsuper OR rolcreaterole FROM pg_roles WHERE rolname = current_user`).
-		Scan(&c.ServerVersion, &c.CanCreateDB, &c.CanCreateRole)
+		Scan(&c.ServerVersion, &version, &c.CanCreateDB, &c.CanCreateRole)
 	if err != nil {
 		return ServerCheck{Error: "connected, but could not read the role's privileges"}, nil
 	}
-	c.OK = c.CanCreateDB && c.CanCreateRole
-	if !c.OK {
-		c.Error = "the admin role needs CREATEDB and CREATEROLE"
-	}
+	c.Error = serverProblem(version, c.CanCreateDB && c.CanCreateRole)
+	c.OK = c.Error == ""
 	return c, nil
+}
+
+// minPostgres is the oldest registered server maturad supports (ADR 0010), as server_version_num says it.
+const minPostgres = 150000
+
+// serverProblem is why provisioning cannot use a server, or "".
+func serverProblem(version int, privileged bool) string {
+	switch {
+	case version < minPostgres:
+		return "PostgreSQL 15 or newer is required"
+	case !privileged:
+		return "the admin role needs CREATEDB and CREATEROLE"
+	}
+	return ""
 }

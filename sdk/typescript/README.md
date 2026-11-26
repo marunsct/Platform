@@ -143,6 +143,11 @@ answers 204 although a storage could not be written, so **run `catchUp` periodic
 
 ## Data placement
 
+An app with more than one service (technical specification §7.9) uses `bindings`, `binding`, `registerBinding`,
+`bindingReady`, `bindingDeleted` and `bindingCredentials(app, tenantId, service, purpose)`; the placement calls are
+those of the service `main`. `appBindingCredentials` returns the login the app's shared tenants use, which no tenant
+narrows.
+
 ```ts
 const placement = await api.placement("notes", tenantId);              // mode, manager, state
 const creds = await api.credentials("notes", tenantId, "migrate");     // platform-managed storage; keep in memory

@@ -386,6 +386,7 @@ Delivered as signed webhooks (TS7c) and, from M5, NATS subjects `matura.<tenant>
 | `matura.tenant_app.enabled`, `.disabled` | the tenant turned this app on or off |
 | `matura.grant.added`, `.revoked`, `.updated` | app role grants (only this app's); `.updated` follows a role rename (§5) |
 | `matura.placement.requested`, `.provisioned`, `.ready`, `.moving`, `.retiring`, `.deleted` | data placements (doc 02 §7) |
+| `matura.binding.requested`, `.provisioned`, `.ready`, `.retiring`, `.deleted` | one tenant's binding of one of the app's services, named in `service` (doc 02 §7.9); for the service `main` sent beside the placement event. They change no contract table |
 | `matura.app.manifest.updated` | the app's manifest (permission catalogue, settings) changed |
 | `matura.app.role.created`, `.updated`, `.deleted` | a role was created or edited in Matura; the app updates `matura_app_role`, and new tokens carry the new `perms` |
 | `matura.revocation.created` | tokens were revoked before they expire (technical specification §21): refuse tokens whose `sub` or `act.sub` is `user_id`, whose `tid` is `tenant_id` and `sid` is `session_id` when those are set, and whose `iat` is at or before `not_before`. Nothing to store in the contract tables; the SDKs keep these in memory for 15 minutes. `GET /v1/apps/{app}/revocations` lists the recent ones at start-up |
@@ -484,6 +485,11 @@ level works without a Matura SDK.
 | **1 Sign-in** | sign users in with OIDC; verify the access token (and that it is one, §2.1); read `sub`, `tid`, `wid`, `perms`; refuse requests without the needed permission | any OIDC client and JWT library |
 | **2 Directory** | run the contract SQL file; receive signed events at one URL; read the change feed at start-up and hourly; upsert by `version` | its migration tool, an HTTP endpoint, an HTTP client |
 | **3 Data placement** | ask for its placement and credentials per tenant; route connections; refuse tenants that are not ready or are suspended; run migrations on `placement.provisioned`; confirm ready and deleted | the placement API; in shared mode, one `set_config` per transaction |
+
+**More than one service.** An app whose manifest lists `services` does the same per binding with
+`/v1/apps/{app}/bindings` (technical specification §7.9): ask for each service's binding and credentials, migrate it,
+confirm `:ready` and, for a tenant being deleted, `:deleted` for every service. `matura.binding.*` events name the
+service. The SDKs have clients for these calls; their routers and the migration helper cover the service `main`.
 
 **Level 3 with an SDK.** The SDKs route platform-managed placements in all three modes and refuse tenants that are not
 ready or are suspended (§8, technical specification §7.5), and the Python SDK's `python -m matura.migrate` migrates

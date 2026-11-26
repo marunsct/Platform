@@ -31,6 +31,27 @@ type Limits struct {
 	Features      map[string]bool       `json:"features,omitempty"`
 	Meters        map[string]MeterLimit `json:"meters,omitempty"` // <app>.<meter> → limit per period (§22)
 	Postgres      *PostgresLimits       `json:"postgres,omitempty"`
+	// Services say, per kind of service, where a plan's tenants keep their data (§7.9); plans only, not overrides.
+	Services map[string]ServiceLimit `json:"services,omitempty"`
+}
+
+// ServiceLimit is what a plan requires of one kind of service: a mode, and an instance of the tenant's own.
+type ServiceLimit struct {
+	Mode      string `json:"mode,omitempty"`
+	Dedicated bool   `json:"dedicated,omitempty"`
+}
+
+// UnmarshalJSON refuses keys it does not know: a misspelt requirement would otherwise be none.
+func (l *ServiceLimit) UnmarshalJSON(raw []byte) error {
+	type plain ServiceLimit
+	var p plain
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&p); err != nil {
+		return err
+	}
+	*l = ServiceLimit(p)
+	return nil
 }
 
 // ParseLimits checks the keys Matura enforces; it is used for plans and overrides.
@@ -46,13 +67,22 @@ func ParseLimits(raw json.RawMessage) (Limits, error) {
 		}
 		return l, invalid("limits: max_members, max_workspaces and max_agents are whole numbers, apps a list of app slugs, " +
 			"features an object of true or false, meters an object of {limit, period, hard}, postgres an object of " +
-			"connection_limit, statement_timeout_ms and idle_in_transaction_session_timeout_ms")
+			"connection_limit, statement_timeout_ms and idle_in_transaction_session_timeout_ms, services an object of " +
+			"{mode, dedicated} per kind")
 	}
 	if err := validMeters(l.Meters); err != nil {
 		return l, err
 	}
 	if err := l.Postgres.validate(); err != nil {
 		return l, err
+	}
+	for kind, s := range l.Services {
+		if kind != "postgres" {
+			return l, invalid("limits.services: %q is not a supported kind of service", kind)
+		}
+		if s.Mode != "" && !slices.Contains(allModes, s.Mode) {
+			return l, invalid("limits.services.%s.mode must be one of shared, schema, database", kind)
+		}
 	}
 	return l, nil
 }
@@ -267,8 +297,12 @@ func (s *Store) TenantEntitlements(ctx context.Context, sc Scope, tenantID uuid.
 // (operators). Usage above a new limit is kept; only new additions are refused. Existing placements keep their mode.
 func (s *Store) SetTenantPlan(ctx context.Context, sc Scope, tenantID uuid.UUID, plan string, overrides json.RawMessage) (Entitlements, error) {
 	if overrides != nil {
-		if _, err := ParseLimits(overrides); err != nil {
+		l, err := ParseLimits(overrides)
+		if err != nil {
 			return Entitlements{}, err
+		}
+		if len(l.Services) > 0 {
+			return Entitlements{}, invalid("limits.services belongs to a plan; overrides cannot set it")
 		}
 		if string(bytes.TrimSpace(overrides)) == "null" {
 			overrides = json.RawMessage(`{}`)

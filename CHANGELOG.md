@@ -7,6 +7,11 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Upgrading: do these first
 
+- The control-plane database must be Postgres 15 or newer. Until every `maturad` replica is upgraded, apply no
+  manifest with `services` and no plan with `limits.services`, and keep earlier encryption keys
+  ([upgrade guide](docs/guide/upgrade.md)).
+- An hourly drift check now reverts hand changes to `PUBLIC` grants and tenant role logins on registered database
+  servers, and audits them.
 - Upgrade `maturad` before the Keycloak extension; upgrading both at once refuses tokens briefly. Existing realms must
   register the `matura-select-organisation` required action to turn the organisation chooser on
   ([how](docs/guide/kubernetes.md)).
@@ -162,6 +167,9 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   policy call. The pool gets nine more connections unless the URL sets `pool_max_conns`.
 
 ### Added
+- Linked services: apps can declare several Postgres services; each tenant gets a binding of each, announced by
+  `matura.binding.*` events; a bindings API with Service Binding credential names and SDK clients. Database servers and
+  placements are now stored as service instances and bindings. Valkey and Celery are not built yet.
 - Portal: choose an organisation after sign-in; searchable switcher with each organisation's status; links by address
   name; a clear page for organisations you are not in; the invitation page ends with a link into the organisation.
 - Apps can list their user's organisations with the user's token, learning each one's name, status, role and whether

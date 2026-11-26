@@ -73,6 +73,11 @@ func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
 	return pgxpool.NewWithConfig(ctx, cfg)
 }
 
+// conflictf is ErrConflict with what conflicts.
+func conflictf(format string, a ...any) error {
+	return fmt.Errorf("%w: "+format, append([]any{ErrConflict}, a...)...)
+}
+
 func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
 
 func uuidSetting(id uuid.UUID) string {
@@ -117,22 +122,30 @@ func nextVersion(ctx context.Context, tx pgx.Tx) (int64, error) {
 // emit records a change in the outbox and the audit log, in the same transaction as the change (technical
 // specification §8, §13).
 func emit(ctx context.Context, tx pgx.Tx, version int64, tenantID uuid.UUID, typ, subject string, payload any) error {
-	body, err := json.Marshal(payload)
+	body, err := queueEvent(ctx, tx, version, tenantID, typ, subject, payload)
 	if err != nil {
 		return err
+	}
+	if err := audit(ctx, tx, tenantID, typ, subject, body); err != nil {
+		return err
+	}
+	return revokeOnChange(ctx, tx, tenantID, typ, payload)
+}
+
+// queueEvent puts a change into the outbox and returns its payload as stored.
+func queueEvent(ctx context.Context, tx pgx.Tx, version int64, tenantID uuid.UUID, typ, subject string,
+	payload any) (json.RawMessage, error) {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
 	}
 	var tid any
 	if tenantID != uuid.Nil {
 		tid = tenantID
 	}
-	if _, err = tx.Exec(ctx, `INSERT INTO outbox (version, tenant_id, type, subject, payload) VALUES ($1, $2, $3, $4, $5)`,
-		version, tid, "matura."+typ, subject, body); err != nil {
-		return err
-	}
-	if err := audit(ctx, tx, tenantID, typ, subject, json.RawMessage(body)); err != nil {
-		return err
-	}
-	return revokeOnChange(ctx, tx, tenantID, typ, payload)
+	_, err = tx.Exec(ctx, `INSERT INTO outbox (version, tenant_id, type, subject, payload) VALUES ($1, $2, $3, $4, $5)`,
+		version, tid, "matura."+typ, subject, body)
+	return body, err
 }
 
 // revokeOnChange revokes the tokens a change makes wrong at once (technical specification §21): a membership removed

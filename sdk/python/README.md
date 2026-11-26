@@ -63,6 +63,11 @@ It answers for the token's app and user only; the app's secret is not sent. `Syn
 
 ## Database sessions per tenant
 
+An app with more than one service (technical specification §7.9) uses `bindings`, `binding`, `register_binding`,
+`binding_ready`, `binding_deleted` and `binding_credentials(tenant, service)` of `MaturaAPI` or `SyncMaturaAPI`; the
+placement calls are those of the service `main`, which is also the one `matura.db` routes.
+`app_binding_credentials(service)` returns the login the app's shared tenants use, which no tenant narrows.
+
 With platform-managed placements (technical specification §7), `matura.db` gives a SQLAlchemy session that is already
 routed to the tenant's database and scoped to it, in all three modes. Install the `postgres` extra
 (`pip install "matura[fastapi,postgres]"`: SQLAlchemy, asyncpg and psycopg).

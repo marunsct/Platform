@@ -5,6 +5,7 @@ package api
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -545,11 +546,17 @@ func (s *Server) applyApp(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusUnprocessableEntity, "invalid", "manifest slug and URL differ")
 		return
 	}
-	for _, name := range m.Tenancy.Extensions {
-		if !slices.Contains(s.postgresExtensions, name) {
-			problem(w, http.StatusUnprocessableEntity, "invalid", fmt.Sprintf(
-				"tenancy extension %q is not on this installation's allow-list (MATURA_POSTGRES_EXTENSIONS)", name))
-			return
+	listed := map[string][]string{"tenancy extension": m.Tenancy.Extensions}
+	for _, svc := range m.Services {
+		listed[fmt.Sprintf("service %q: extension", svc.Name)] = svc.Extensions
+	}
+	for _, what := range slices.Sorted(maps.Keys(listed)) {
+		for _, name := range listed[what] {
+			if !slices.Contains(s.postgresExtensions, name) {
+				problem(w, http.StatusUnprocessableEntity, "invalid", fmt.Sprintf(
+					"%s %q is not on this installation's allow-list (MATURA_POSTGRES_EXTENSIONS)", what, name))
+				return
+			}
 		}
 	}
 	p := principalFrom(r.Context())

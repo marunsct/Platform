@@ -50,6 +50,8 @@ tags:
     description: App role grants to members.
   - name: placements
     description: Where tenant data lives.
+  - name: bindings
+    description: Each tenant's share of each service an app declares (ADR 0010).
   - name: audit
     description: The tamper-evident audit log and its streaming destinations.
   - name: security
@@ -2799,6 +2801,9 @@ paths:
                 limits:
                   type: object
                   additionalProperties: true
+                  description: |
+                    `services.postgres.{mode, dedicated}` say what the plan requires of every Postgres service, as
+                    `data_mode_required` and `dedicated` do (give one of the two forms, or the same in both). Plans only.
       responses:
         '200':
           description: The plan.
@@ -2846,6 +2851,50 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Placement'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /admin/v1/tenants/{tid}/apps/{app}/bindings/{service}/instance:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+      - $ref: '#/components/parameters/app'
+      - $ref: '#/components/parameters/service'
+    put:
+      operationId: assignBindingInstance
+      summary: Assign the instance of a binding
+      description: |
+        Operators. As `assignDBServer`, for any of the app's services (that call is this one for `main`): says which
+        instance a platform-managed binding is created on, while it is `requested` or `failed`. A dedicated binding
+        takes only a dedicated instance that holds no other tenant's data.
+      tags: [operator, bindings]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [instance_id]
+              properties:
+                instance_id:
+                  type: string
+                  format: uuid
+      responses:
+        '200':
+          description: The binding.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Binding'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -4573,6 +4622,225 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+  /v1/apps/{app}/bindings:
+    parameters:
+      - $ref: '#/components/parameters/app'
+    get:
+      operationId: listAppBindings
+      summary: List a tenant's bindings for this app
+      description: |
+        One binding per service the app declares, `main` first (technical specification §7.9).
+      tags: [app-backend, bindings]
+      security:
+        - appBasic: []
+      parameters:
+        - name: tenant
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '200':
+          description: The bindings; empty when the tenant never enabled the app.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BindingList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /v1/apps/{app}/bindings/{service}:
+    parameters:
+      - $ref: '#/components/parameters/app'
+      - $ref: '#/components/parameters/service'
+    get:
+      operationId: getAppBinding
+      summary: Get a tenant's binding of one service
+      tags: [app-backend, bindings]
+      security:
+        - appBasic: []
+      parameters:
+        - name: tenant
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '200':
+          description: The binding.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Binding'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+    put:
+      operationId: registerAppBinding
+      summary: Register app-managed storage of a service
+      description: |
+        For bindings with manager `app`; as `registerAppPlacement`.
+      tags: [app-backend, bindings]
+      security:
+        - appBasic: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BindingStorage'
+      responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '200':
+          description: The binding.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Binding'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /v1/apps/{app}/bindings/{service}:ready:
+    parameters:
+      - $ref: '#/components/parameters/app'
+      - $ref: '#/components/parameters/service'
+    post:
+      operationId: markAppBindingReady
+      summary: Confirm migrations ran for a binding
+      description: |
+        The binding becomes `ready`.
+      tags: [app-backend, bindings]
+      security:
+        - appBasic: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BindingTenant'
+      responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '200':
+          description: The binding.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Binding'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /v1/apps/{app}/bindings/{service}:deleted:
+    parameters:
+      - $ref: '#/components/parameters/app'
+      - $ref: '#/components/parameters/service'
+    post:
+      operationId: markAppBindingDeleted
+      summary: Confirm a binding's data is deleted
+      description: |
+        For a `retiring` binding; Matura then drops platform-managed storage. A tenant's deletion finishes when every binding is confirmed.
+      tags: [app-backend, bindings]
+      security:
+        - appBasic: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BindingTenant'
+      responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '200':
+          description: The binding.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Binding'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /v1/apps/{app}/bindings/{service}/credentials:
+    parameters:
+      - $ref: '#/components/parameters/app'
+      - $ref: '#/components/parameters/service'
+    post:
+      operationId: getAppBindingCredentials
+      summary: Get the credentials of a binding
+      description: |
+        The login of a platform-managed binding under the Service Binding Specification's key names
+        (`Cache-Control: no-store`). With `tenant`, that tenant's binding, refused as the placement credentials are
+        (409 `tenant-suspended` or `conflict`). Without `tenant`, the app binding that the app's shared tenants use, on the
+        instance that has held them longest; 409 while no tenant shares storage of the service. Ask again at `expires_at`
+        and whenever the database refuses the login.
+      tags: [app-backend, bindings]
+      security:
+        - appBasic: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BindingCredentialsRequest'
+      responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '200':
+          description: The credentials.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BindingCredentials'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
   /v1/apps/{app}/placements/{tid}:
     parameters:
       - $ref: '#/components/parameters/app'
@@ -6879,6 +7147,14 @@ components:
       description: A tenant's SCIM token (`POST /v1/tenants/{tid}/scim/tokens`); valid only under that tenant's path.
 
   parameters:
+    service:
+      name: service
+      in: path
+      required: true
+      description: A service's name in the app's manifest.
+      schema:
+        type: string
+        pattern: '^[a-z][a-z0-9-]{0,30}$'
     scimId:
       name: id
       in: path
@@ -7842,7 +8118,7 @@ components:
     Manifest:
       type: object
       description: The part of an app manifest maturad stores and enforces.
-      required: [name, auth, default_role, tenancy]
+      required: [name, auth, default_role]
       properties:
         slug:
           type: string
@@ -7897,6 +8173,11 @@ components:
           description: Role tenant owners and admins get implicitly.
         tenancy:
           type: object
+          description: |
+            The storage of the service `main`. Without `services`, the defaults are `shared` mode managed by the app.
+            With a `services` entry named `main` it may only repeat what that entry says (or hold `workspace_scoped`),
+            and a manifest as stored has it filled from the entry. An app whose `services` do not include `main` and
+            whose tenancy says nothing about storage has no `main`: no placement and no `pmode` claim.
           properties:
             workspace_scoped:
               type: boolean
@@ -7924,6 +8205,14 @@ components:
                 operator's allow-list (`MATURA_POSTGRES_EXTENSIONS`), or applying the manifest answers 422.
               items:
                 type: string
+        services:
+          type: array
+          description: |
+            What the app needs, by name (technical specification §7.9.2). A tenant that enables the app gets one
+            binding of each; a service added later is bound for tenants that already enabled the app. Removing one from
+            the manifest removes no data.
+          items:
+            $ref: '#/components/schemas/Service'
         authorization:
           type: object
           description: |
@@ -7936,6 +8225,165 @@ components:
               oneOf:
                 - type: string
                 - type: object
+
+    Service:
+      type: object
+      additionalProperties: false
+      required: [name, kind]
+      properties:
+        name:
+          type: string
+          pattern: '^[a-z][a-z0-9-]{0,30}$'
+          description: The binding's name; unique in the app. `main` is the service `tenancy` describes.
+        kind:
+          type: string
+          enum: [postgres]
+          description: '`valkey` and `celery` are specified and not supported yet (422).'
+        modes:
+          type: array
+          items:
+            $ref: '#/components/schemas/DataMode'
+          description: Default `[shared]`.
+        default:
+          $ref: '#/components/schemas/DataMode'
+        manager:
+          type: string
+          enum: [app, platform]
+          description: Default `app`.
+        extensions:
+          type: array
+          items:
+            type: string
+          description: As `tenancy.extensions`.
+    Binding:
+      type: object
+      description: What Matura made for one tenant, app and service (technical specification §7.9).
+      required: [id, tenant_id, app_id, service, kind, mode, manager, instance_id, database_name, schema_name,
+        location_label, state, version]
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        app_id:
+          type: string
+          format: uuid
+        service:
+          type: string
+        kind:
+          type: string
+          enum: [postgres, valkey]
+        mode:
+          $ref: '#/components/schemas/DataMode'
+        manager:
+          type: string
+          enum: [app, platform]
+        instance_id:
+          type: [string, 'null']
+          format: uuid
+        database_name:
+          type: [string, 'null']
+        schema_name:
+          type: [string, 'null']
+        location_label:
+          type: [string, 'null']
+        state:
+          type: string
+          enum: [requested, provisioning, provisioned, migrating, ready, moving, retiring, deleted, failed]
+        error:
+          type: string
+        drift:
+          type: string
+          description: What the last hourly check found wrong and could not repair.
+        dedicated:
+          type: boolean
+          description: Present and true when the tenant's plan asks for an instance of its own.
+        version:
+          type: integer
+          format: int64
+
+    BindingList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Binding'
+    BindingTenant:
+      type: object
+      additionalProperties: false
+      required: [tenant]
+      properties:
+        tenant:
+          type: string
+          format: uuid
+    BindingStorage:
+      type: object
+      additionalProperties: false
+      required: [tenant, location_label]
+      properties:
+        tenant:
+          type: string
+          format: uuid
+        location_label:
+          type: string
+          maxLength: 200
+        database_name:
+          type: string
+        schema_name:
+          type: string
+    BindingCredentialsRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        tenant:
+          type: string
+          format: uuid
+          description: Leave out for the app binding, which belongs to no tenant.
+        purpose:
+          type: string
+          enum: [runtime, migrate]
+          default: runtime
+    BindingCredentials:
+      type: object
+      required: [type, provider, host, port, username, password, uri, database, sslmode, service, mode, expires_at]
+      properties:
+        type:
+          type: string
+          enum: [postgresql]
+        provider:
+          type: string
+          enum: [postgresql]
+        host:
+          type: string
+        port:
+          type: integer
+        username:
+          type: string
+        password:
+          type: string
+          format: password
+        uri:
+          type: string
+          format: uri
+          description: The same login as one `postgresql://` URL, with `sslmode`; the password percent-encoded.
+        database:
+          type: string
+        sslmode:
+          $ref: '#/components/schemas/SSLMode'
+        search_path:
+          type: string
+          description: '`schema` mode: the tenant''s schema.'
+        service:
+          type: string
+        mode:
+          $ref: '#/components/schemas/DataMode'
+        expires_at:
+          type: string
+          format: date-time
 
     App:
       type: object

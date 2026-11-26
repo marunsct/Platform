@@ -271,6 +271,61 @@ def revocation_section() -> dict:
             "token": "valid", "changes": [event]}
 
 
+def bindings_section() -> dict:
+    tenant, app = T1, AUDIENCE
+    base = f"/v1/apps/{app}/bindings"
+    binding = {"id": "0192b7a4-b000-7000-8000-0000000000e1", "tenant_id": tenant,
+               "app_id": "0192b7a4-b000-7000-8000-0000000000e2", "service": "reports", "kind": "postgres",
+               "mode": "schema", "manager": "platform", "instance_id": "0192b7a4-b000-7000-8000-0000000000e3",
+               "database_name": "notes$reports_bridge", "schema_name": "t_acme",
+               "location_label": "notes$reports_bridge/t_acme", "state": "provisioned", "version": 41}
+    own = {**binding, "id": "0192b7a4-b000-7000-8000-0000000000e4", "service": "main", "mode": "database",
+           "manager": "app", "instance_id": None, "database_name": "notes_acme", "schema_name": None,
+           "location_label": "eu-1 / prod", "state": "ready"}
+    credentials = {"type": "postgresql", "provider": "postgresql", "host": "db.internal", "port": 5432,
+                   "username": "notes$reports_t_4b1e2a9c0d11", "password": "s3cret/+=",
+                   "uri": "postgresql://notes$reports_t_4b1e2a9c0d11:s3cret%2F+=@db.internal:5432/"
+                          "notes$reports_bridge?sslmode=require",
+                   "database": "notes$reports_bridge", "sslmode": "require", "search_path": "t_acme",
+                   "service": "reports", "mode": "schema", "expires_at": "2027-01-01T00:00:00Z"}
+    shared = {k: v for k, v in credentials.items() if k != "search_path"}
+    shared.update({"service": "main", "mode": "shared", "username": "notes_app", "database": "notes_shared",
+                   "uri": "postgresql://notes_app:s3cret%2F+=@db.internal:5432/notes_shared?sslmode=require"})
+
+    def call(operation: str, args: dict, method: str, path: str, response: dict, *, query: dict | None = None,
+             body: dict | None = None, status: int = 200) -> dict:
+        return {"operation": operation, "args": args, "request": {"method": method, "path": path,
+                "query": query or {}, "body": body}, "status": status, "response": response}
+
+    at = {"tenant": tenant, "service": "reports"}
+    calls = [
+        call("bindings", {"tenant": tenant}, "GET", base, {"items": [own, binding]}, query={"tenant": tenant}),
+        call("binding", at, "GET", base + "/reports", binding, query={"tenant": tenant}),
+        call("register_binding", {"tenant": tenant, "service": "main", "location_label": "eu-1 / prod",
+             "database_name": "notes_acme"}, "PUT", base + "/main", own,
+             body={"tenant": tenant, "location_label": "eu-1 / prod", "database_name": "notes_acme"}),
+        call("binding_ready", at, "POST", base + "/reports:ready", {**binding, "state": "ready"},
+             body={"tenant": tenant}),
+        call("binding_deleted", at, "POST", base + "/reports:deleted", {**binding, "state": "retiring"},
+             body={"tenant": tenant}),
+        call("binding_credentials", {**at, "purpose": "runtime"}, "POST", base + "/reports/credentials", credentials,
+             body={"tenant": tenant, "purpose": "runtime"}),
+        call("binding_credentials", {**at, "purpose": "migrate"}, "POST", base + "/reports/credentials", credentials,
+             body={"tenant": tenant, "purpose": "migrate"}),
+        call("app_binding_credentials", {"service": "main", "purpose": "runtime"}, "POST", base + "/main/credentials",
+             shared, body={"purpose": "runtime"}),
+        call("binding_credentials", {**at, "purpose": "runtime"}, "POST", base + "/reports/credentials",
+             {"type": "https://matura.dev/problems/tenant-suspended", "title": "Conflict", "status": 409,
+              "detail": "the tenant is suspended"}, body={"tenant": tenant, "purpose": "runtime"}, status=409),
+    ]
+    return {"description": "The bindings calls (technical specification §7.9). For each: make the call named by "
+                           "'operation' with 'args' against a server that checks 'request' (method, path, query, JSON "
+                           "body) and answers 'status' and 'response'; the result must hold the response's values, and "
+                           "a status of 400 or more must fail with it. A client must refuse binding_credentials "
+                           "without a tenant rather than ask for the app binding's login.",
+            "app": app, "calls": calls}
+
+
 def main() -> None:
     vectors = json.loads(FILE.read_text())
     vectors["description"] = ("Test vectors for any Matura integration (contract §10): webhook signatures, access "
@@ -278,6 +333,7 @@ def main() -> None:
     vectors["tokens"] = tokens()
     vectors["apply"] = apply_section()
     vectors["revocation"] = revocation_section()
+    vectors["bindings"] = bindings_section()
     FILE.write_text(json.dumps(vectors, indent=2) + "\n")
 
 

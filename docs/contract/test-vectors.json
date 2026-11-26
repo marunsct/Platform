@@ -1208,5 +1208,308 @@
         "tenantid": "0192b7a4-6000-7000-8000-000000000001"
       }
     ]
+  },
+  "bindings": {
+    "description": "The bindings calls (technical specification \u00a77.9). For each: make the call named by 'operation' with 'args' against a server that checks 'request' (method, path, query, JSON body) and answers 'status' and 'response'; the result must hold the response's values, and a status of 400 or more must fail with it. A client must refuse binding_credentials without a tenant rather than ask for the app binding's login.",
+    "app": "notes",
+    "calls": [
+      {
+        "operation": "bindings",
+        "args": {
+          "tenant": "0192b7a4-6000-7000-8000-000000000001"
+        },
+        "request": {
+          "method": "GET",
+          "path": "/v1/apps/notes/bindings",
+          "query": {
+            "tenant": "0192b7a4-6000-7000-8000-000000000001"
+          },
+          "body": null
+        },
+        "status": 200,
+        "response": {
+          "items": [
+            {
+              "id": "0192b7a4-b000-7000-8000-0000000000e4",
+              "tenant_id": "0192b7a4-6000-7000-8000-000000000001",
+              "app_id": "0192b7a4-b000-7000-8000-0000000000e2",
+              "service": "main",
+              "kind": "postgres",
+              "mode": "database",
+              "manager": "app",
+              "instance_id": null,
+              "database_name": "notes_acme",
+              "schema_name": null,
+              "location_label": "eu-1 / prod",
+              "state": "ready",
+              "version": 41
+            },
+            {
+              "id": "0192b7a4-b000-7000-8000-0000000000e1",
+              "tenant_id": "0192b7a4-6000-7000-8000-000000000001",
+              "app_id": "0192b7a4-b000-7000-8000-0000000000e2",
+              "service": "reports",
+              "kind": "postgres",
+              "mode": "schema",
+              "manager": "platform",
+              "instance_id": "0192b7a4-b000-7000-8000-0000000000e3",
+              "database_name": "notes$reports_bridge",
+              "schema_name": "t_acme",
+              "location_label": "notes$reports_bridge/t_acme",
+              "state": "provisioned",
+              "version": 41
+            }
+          ]
+        }
+      },
+      {
+        "operation": "binding",
+        "args": {
+          "tenant": "0192b7a4-6000-7000-8000-000000000001",
+          "service": "reports"
+        },
+        "request": {
+          "method": "GET",
+          "path": "/v1/apps/notes/bindings/reports",
+          "query": {
+            "tenant": "0192b7a4-6000-7000-8000-000000000001"
+          },
+          "body": null
+        },
+        "status": 200,
+        "response": {
+          "id": "0192b7a4-b000-7000-8000-0000000000e1",
+          "tenant_id": "0192b7a4-6000-7000-8000-000000000001",
+          "app_id": "0192b7a4-b000-7000-8000-0000000000e2",
+          "service": "reports",
+          "kind": "postgres",
+          "mode": "schema",
+          "manager": "platform",
+          "instance_id": "0192b7a4-b000-7000-8000-0000000000e3",
+          "database_name": "notes$reports_bridge",
+          "schema_name": "t_acme",
+          "location_label": "notes$reports_bridge/t_acme",
+          "state": "provisioned",
+          "version": 41
+        }
+      },
+      {
+        "operation": "register_binding",
+        "args": {
+          "tenant": "0192b7a4-6000-7000-8000-000000000001",
+          "service": "main",
+          "location_label": "eu-1 / prod",
+          "database_name": "notes_acme"
+        },
+        "request": {
+          "method": "PUT",
+          "path": "/v1/apps/notes/bindings/main",
+          "query": {},
+          "body": {
+            "tenant": "0192b7a4-6000-7000-8000-000000000001",
+            "location_label": "eu-1 / prod",
+            "database_name": "notes_acme"
+          }
+        },
+        "status": 200,
+        "response": {
+          "id": "0192b7a4-b000-7000-8000-0000000000e4",
+          "tenant_id": "0192b7a4-6000-7000-8000-000000000001",
+          "app_id": "0192b7a4-b000-7000-8000-0000000000e2",
+          "service": "main",
+          "kind": "postgres",
+          "mode": "database",
+          "manager": "app",
+          "instance_id": null,
+          "database_name": "notes_acme",
+          "schema_name": null,
+          "location_label": "eu-1 / prod",
+          "state": "ready",
+          "version": 41
+        }
+      },
+      {
+        "operation": "binding_ready",
+        "args": {
+          "tenant": "0192b7a4-6000-7000-8000-000000000001",
+          "service": "reports"
+        },
+        "request": {
+          "method": "POST",
+          "path": "/v1/apps/notes/bindings/reports:ready",
+          "query": {},
+          "body": {
+            "tenant": "0192b7a4-6000-7000-8000-000000000001"
+          }
+        },
+        "status": 200,
+        "response": {
+          "id": "0192b7a4-b000-7000-8000-0000000000e1",
+          "tenant_id": "0192b7a4-6000-7000-8000-000000000001",
+          "app_id": "0192b7a4-b000-7000-8000-0000000000e2",
+          "service": "reports",
+          "kind": "postgres",
+          "mode": "schema",
+          "manager": "platform",
+          "instance_id": "0192b7a4-b000-7000-8000-0000000000e3",
+          "database_name": "notes$reports_bridge",
+          "schema_name": "t_acme",
+          "location_label": "notes$reports_bridge/t_acme",
+          "state": "ready",
+          "version": 41
+        }
+      },
+      {
+        "operation": "binding_deleted",
+        "args": {
+          "tenant": "0192b7a4-6000-7000-8000-000000000001",
+          "service": "reports"
+        },
+        "request": {
+          "method": "POST",
+          "path": "/v1/apps/notes/bindings/reports:deleted",
+          "query": {},
+          "body": {
+            "tenant": "0192b7a4-6000-7000-8000-000000000001"
+          }
+        },
+        "status": 200,
+        "response": {
+          "id": "0192b7a4-b000-7000-8000-0000000000e1",
+          "tenant_id": "0192b7a4-6000-7000-8000-000000000001",
+          "app_id": "0192b7a4-b000-7000-8000-0000000000e2",
+          "service": "reports",
+          "kind": "postgres",
+          "mode": "schema",
+          "manager": "platform",
+          "instance_id": "0192b7a4-b000-7000-8000-0000000000e3",
+          "database_name": "notes$reports_bridge",
+          "schema_name": "t_acme",
+          "location_label": "notes$reports_bridge/t_acme",
+          "state": "retiring",
+          "version": 41
+        }
+      },
+      {
+        "operation": "binding_credentials",
+        "args": {
+          "tenant": "0192b7a4-6000-7000-8000-000000000001",
+          "service": "reports",
+          "purpose": "runtime"
+        },
+        "request": {
+          "method": "POST",
+          "path": "/v1/apps/notes/bindings/reports/credentials",
+          "query": {},
+          "body": {
+            "tenant": "0192b7a4-6000-7000-8000-000000000001",
+            "purpose": "runtime"
+          }
+        },
+        "status": 200,
+        "response": {
+          "type": "postgresql",
+          "provider": "postgresql",
+          "host": "db.internal",
+          "port": 5432,
+          "username": "notes$reports_t_4b1e2a9c0d11",
+          "password": "s3cret/+=",
+          "uri": "postgresql://notes$reports_t_4b1e2a9c0d11:s3cret%2F+=@db.internal:5432/notes$reports_bridge?sslmode=require",
+          "database": "notes$reports_bridge",
+          "sslmode": "require",
+          "search_path": "t_acme",
+          "service": "reports",
+          "mode": "schema",
+          "expires_at": "2027-01-01T00:00:00Z"
+        }
+      },
+      {
+        "operation": "binding_credentials",
+        "args": {
+          "tenant": "0192b7a4-6000-7000-8000-000000000001",
+          "service": "reports",
+          "purpose": "migrate"
+        },
+        "request": {
+          "method": "POST",
+          "path": "/v1/apps/notes/bindings/reports/credentials",
+          "query": {},
+          "body": {
+            "tenant": "0192b7a4-6000-7000-8000-000000000001",
+            "purpose": "migrate"
+          }
+        },
+        "status": 200,
+        "response": {
+          "type": "postgresql",
+          "provider": "postgresql",
+          "host": "db.internal",
+          "port": 5432,
+          "username": "notes$reports_t_4b1e2a9c0d11",
+          "password": "s3cret/+=",
+          "uri": "postgresql://notes$reports_t_4b1e2a9c0d11:s3cret%2F+=@db.internal:5432/notes$reports_bridge?sslmode=require",
+          "database": "notes$reports_bridge",
+          "sslmode": "require",
+          "search_path": "t_acme",
+          "service": "reports",
+          "mode": "schema",
+          "expires_at": "2027-01-01T00:00:00Z"
+        }
+      },
+      {
+        "operation": "app_binding_credentials",
+        "args": {
+          "service": "main",
+          "purpose": "runtime"
+        },
+        "request": {
+          "method": "POST",
+          "path": "/v1/apps/notes/bindings/main/credentials",
+          "query": {},
+          "body": {
+            "purpose": "runtime"
+          }
+        },
+        "status": 200,
+        "response": {
+          "type": "postgresql",
+          "provider": "postgresql",
+          "host": "db.internal",
+          "port": 5432,
+          "username": "notes_app",
+          "password": "s3cret/+=",
+          "uri": "postgresql://notes_app:s3cret%2F+=@db.internal:5432/notes_shared?sslmode=require",
+          "database": "notes_shared",
+          "sslmode": "require",
+          "service": "main",
+          "mode": "shared",
+          "expires_at": "2027-01-01T00:00:00Z"
+        }
+      },
+      {
+        "operation": "binding_credentials",
+        "args": {
+          "tenant": "0192b7a4-6000-7000-8000-000000000001",
+          "service": "reports",
+          "purpose": "runtime"
+        },
+        "request": {
+          "method": "POST",
+          "path": "/v1/apps/notes/bindings/reports/credentials",
+          "query": {},
+          "body": {
+            "tenant": "0192b7a4-6000-7000-8000-000000000001",
+            "purpose": "runtime"
+          }
+        },
+        "status": 409,
+        "response": {
+          "type": "https://matura.dev/problems/tenant-suspended",
+          "title": "Conflict",
+          "status": 409,
+          "detail": "the tenant is suspended"
+        }
+      }
+    ]
   }
 }
