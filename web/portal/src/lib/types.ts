@@ -32,9 +32,32 @@ export interface Tenant {
   /** Why it is suspended or pending deletion; only operators are told. */
   status_reason?: string;
   purge_after?: string | null;
+  /** Operators' read-only access: with an owner's approval, without one, or not at all. */
+  support_access?: "approval" | "allowed" | "off";
   version: number;
   created_at: string;
   updated_at: string;
+}
+
+/** An operator's request for read-only access to a tenant's admin views (spec §5.3). */
+export interface SupportAccess {
+  id: string;
+  tenant_id: string;
+  operator_id: string;
+  operator_email: string | null;
+  reason: string;
+  duration_minutes: number;
+  state: "pending" | "active" | "expired" | "denied" | "revoked" | "ended";
+  auto_approved: boolean;
+  requested_at: string;
+  decided_by: string | null;
+  decided_at: string | null;
+  starts_at: string | null;
+  expires_at: string | null;
+  ended_by: string | null;
+  ended_at: string | null;
+  last_used_at: string | null;
+  uses: number;
 }
 
 export interface MyTenant extends Tenant {

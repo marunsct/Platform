@@ -278,7 +278,9 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   sends `If-Match`. A 403 saying the caller's role is too low shows a "you need admin access" state rather than an
   error; any other 403 shows its reason (support access needed, read-only support access, suspended organisation …).
   An operator who is not a member of the organisation is told so, gets no controls the server would refuse, and may
-  rename it. The audit filters query once typing pauses (300 ms). The portal onboards people by invitation link
+  rename it; with active support access the note gives the time it ends and **End now**. The portal looks at the
+  access again every 15 s while it is pending or active, and when it starts or stops the organisation's pages are
+  dropped from memory and fetched anew. The audit filters query once typing pauses (300 ms). The portal onboards people by invitation link
   only; the members and invitations pages say so. On 429 the portal says how long to wait (`Retry-After`); reads are
   tried again after that wait when it is at most 30 s, changes never by themselves. A 409 for a replayed or
   still-running `Idempotency-Key` is explained, and the list is fetched again after any failed request for a secret.

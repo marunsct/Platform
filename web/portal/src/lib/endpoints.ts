@@ -21,6 +21,7 @@ import type {
   Member,
   MyTenant,
   Role,
+  SupportAccess,
   Tenant,
   TenantApp,
   TenantRole,
@@ -40,6 +41,12 @@ export function endpoints(api: ApiClient) {
     createTenant: (name: string, slug: string) => api.post<Tenant>("/v1/tenants", { name, slug }),
     tenant: (tid: string) => api.get<Tenant>(t(tid)),
     renameTenant: (tid: string, name: string, version: number) => api.patch<Tenant>(t(tid), { name }, version),
+
+    // support access, the operator's side: what they asked of this tenant (every operator's requests), and ending it
+    operatorSupport: (tid: string) =>
+      items(api.get<Items<SupportAccess>>(`/admin/v1/tenants/${encodeURIComponent(tid)}/support-access`)),
+    endSupport: (tid: string, id: string) =>
+      api.post<SupportAccess>(`/admin/v1/tenants/${encodeURIComponent(tid)}/support-access/${id}:end`),
 
     members: (tid: string) => items(api.get<Items<Member>>(`${t(tid)}/members`)),
     setMemberRole: (tid: string, uid: string, tenant_role: TenantRole) =>

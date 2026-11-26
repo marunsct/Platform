@@ -22,6 +22,8 @@ export const keys = {
   domains: (tid: string) => ["tenant", tid, "domains"] as const,
   sso: (tid: string) => ["tenant", tid, "sso"] as const,
   roles: (app: string) => ["roles", app] as const,
+  // not under ["tenant", tid]: those are reset when support access starts or ends
+  operatorSupport: (tid: string) => ["support", "operator", tid] as const,
 };
 
 export function useMe() {

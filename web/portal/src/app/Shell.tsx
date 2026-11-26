@@ -28,6 +28,7 @@ import {
 import { useApp } from "./context";
 import { keys, useCurrentTenant, useMe, useTenants } from "./queries";
 import { Avatar, ErrorState } from "./states";
+import { SupportNote } from "./SupportNote";
 import { applyTheme, lastTenant, readTheme, rememberTenant, type ThemeChoice } from "./theme";
 import { permissions } from "../lib/permissions";
 import { Badge, Button, Menu, MenuItem, MenuLabel, MenuSeparator, Skeleton, cx } from "../ui";
@@ -280,12 +281,7 @@ export function Shell({ children }: { children?: ReactNode }) {
             <ErrorState error={failed.error} onRetry={() => void failed.refetch()} extra={<Button onClick={() => auth.signOut()}>Sign out</Button>} />
           ) : (
             <>
-              {tid && !loading && role === "operator" ? (
-                <p role="note" className="mb-6 rounded-md border border-border bg-bg-subtle px-3 py-2 text-[13px] text-fg-muted">
-                  You are not a member of this organisation. As an installation operator you can rename it; its other pages open only
-                  with support access it approved, and are read-only.
-                </p>
-              ) : null}
+              {tid && !loading && role === "operator" ? <SupportNote tid={tid} /> : null}
               {children ?? <Outlet />}
             </>
           )}

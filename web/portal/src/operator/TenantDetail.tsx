@@ -11,6 +11,7 @@ import { Card, PageHeader, QueryView, formatDate } from "../app/states";
 import type { Tenant } from "../lib/types";
 import { TenantStatus } from "./status";
 import { TenantActions } from "./TenantActions";
+import { TenantSupport } from "./TenantSupport";
 import { TenantPlacements, TenantUsage } from "./TenantUsage";
 
 function Record({ tenant: t }: { tenant: Tenant }) {
@@ -52,6 +53,7 @@ export function TenantDetailPage() {
           <>
             <PageHeader title={t.name} description={<span className="font-mono text-xs">{t.slug}</span>} actions={<TenantActions tenant={t} />} />
             <Record tenant={t} />
+            <TenantSupport tenant={t} />
             <TenantUsage tid={t.id} />
             <TenantPlacements tid={t.id} />
           </>

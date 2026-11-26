@@ -47,7 +47,14 @@ what you do there is about the whole installation. Anyone else who opens the add
 |---|---|
 | Dashboard | how many tenants (organisations) and users there are, by status, and each app with the number of tenants using it |
 | Tenants | every organisation by address name, with status, plan, members and creation date; search by name or address name; filter by status (deleted ones show only when you ask for them); **Load more** after the first 50; a name opens the tenant's record |
-| a tenant | its record, with the reason while it is suspended or pending deletion; usage against its limits; where each app keeps its data (read-only); rename; suspend (a reason is required) and resume |
+| a tenant | its record, with the reason while it is suspended or pending deletion; usage against its limits; where each app keeps its data (read-only); rename; suspend (a reason is required) and resume; support access (below) |
+
+**Support access.** The tenant's page says where yours stands: none, pending, active until a time, denied, expired,
+revoked, ended, or off. **Request support access** asks with a reason and a duration of up to 8 hours; an owner of
+the organisation approves or denies it (or it starts at once, if the organisation allows that; if it turned support
+access off, the request is refused and the dialog says so). A pending request can be withdrawn. While access is
+active, **Open organisation** goes to the organisation's own pages, which are read-only, under a note that says until
+when, with **End now**.
 
 Nothing in the operator area reads what is a tenant's own business (its members, invitations, grants, workspaces or
 audit log); that takes support access. Members of a suspended organisation are told that it is suspended, without the
@@ -70,8 +77,8 @@ stack also adds the portal dev server's `http://localhost:6005/*` (`deploy/compo
 | `MATURA_AUTH=dev` | development only: the portal asks which user id, email and name to act as (and whether as an operator) and sends `X-Matura-Dev-*` headers instead of signing in |
 
 **Operators.** In an organisation you are not a member of, you can rename it; its admin pages open only with support
-access it approved, are read-only, and say so when that access is missing. Where you are a member, you act as that
-member.
+access it approved, are read-only, and say so when that access is missing. The note above those pages shows until when
+your access lasts and ends it (**End now**). Where you are a member, you act as that member.
 
 **A sign-in the server refuses.** If the API still answers 401 right after signing in again (a wrong
 `MATURA_ISSUER` or audience, a clock far off, a disabled account), the portal stops redirecting and shows the

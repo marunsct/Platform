@@ -146,3 +146,75 @@ describe("a member of a suspended organisation", () => {
     await screen.findByText("Organisation suspended");
   });
 });
+
+const access = (state: string, over: Record<string, unknown> = {}) => ({
+  id: "s1", tenant_id: "t1", operator_id: "u1", operator_email: "ann@acme.test", reason: "ticket 7", duration_minutes: 60, state,
+  requested_at: new Date().toISOString(), starts_at: state === "active" ? new Date().toISOString() : null,
+  expires_at: state === "active" ? new Date(Date.now() + 3_600_000).toISOString() : null, uses: 0, ...over,
+});
+
+describe("support access, the operator's side", () => {
+  const record = { id: "t1", slug: "acme", name: "Acme", kind: "company", status: "active", plan: null, data_mode_default: "shared", support_access: "approval", version: 1, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z" };
+  const detail = (list: () => unknown[]): Routes => ({
+    ...signedIn(null, true),
+    "GET /v1/tenants/t1": { body: record },
+    "GET /admin/v1/tenants/t1/support-access": () => ({ body: { items: list() } }),
+  });
+
+  it("asks with a reason and a duration, and shows the request as pending", async () => {
+    let items: unknown[] = [access("active", { operator_id: "another" })]; // someone else's access is not mine
+    let sent = "";
+    renderPortal("/operator/tenants/t1", {
+      ...detail(() => items),
+      "POST /admin/v1/tenants/t1/support-access": () => {
+        items = [access("pending")];
+        sent = "yes";
+        return { status: 201, body: items[0] };
+      },
+    });
+    const section = await screen.findByRole("region", { name: "Support access" });
+    await within(section).findByText("none");
+    expect(within(section).queryByRole("link", { name: "Open organisation" })).toBeNull();
+    fireEvent.click(within(section).getByRole("button", { name: "Request support access" }));
+    fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "ticket 7" } });
+    fireEvent.change(screen.getByLabelText("For how long"), { target: { value: "120" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send request" }));
+    await within(section).findByText("pending");
+    within(section).getByRole("button", { name: "Withdraw request" });
+    expect(sent).toBe("yes");
+  });
+
+  it("shows the server's reason when the organisation has turned it off", async () => {
+    renderPortal("/operator/tenants/t1", {
+      ...detail(() => []),
+      "POST /admin/v1/tenants/t1/support-access": problem(403, "support-access-off", "this organisation does not allow support access"),
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Request support access" }));
+    fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "ticket 7" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send request" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("This organisation does not allow support access.");
+  });
+
+  it("shows until when the access lasts, and End now closes the organisation's pages", async () => {
+    let items = [access("active")];
+    let open = true;
+    renderPortal("/t/t1/members", {
+      ...detail(() => items),
+      "GET /v1/tenants/t1/members": () => (open ? { body: { items: [{ tenant_id: "t1", user_id: "u2", tenant_role: "owner", status: "active", joined_at: "2026-01-01T00:00:00Z", version: 1, updated_at: "2026-01-01T00:00:00Z", email: "olga@acme.test" }] } } : problem(403, "support-access-required", "operators see a tenant's admin views only with support access the tenant approved")),
+      "GET /v1/tenants/t1/grants": { body: { items: [] } },
+      "POST /admin/v1/tenants/t1/support-access/s1:end": () => {
+        items = [access("ended")];
+        open = false;
+        return { body: items[0] };
+      },
+    });
+    await screen.findByText(/Support access until .*, read-only/);
+    await screen.findByText("olga@acme.test");
+    const main = screen.getByRole("main");
+    expect(within(main).getAllByRole("button").map((b) => b.textContent)).toEqual(["End now"]);
+    fireEvent.click(within(main).getByRole("button", { name: "End now" }));
+    await screen.findByText("Support access needed");
+    expect(screen.queryByText("olga@acme.test")).toBeNull();
+    expect(screen.getByRole("note").textContent).not.toContain("Support access until");
+  });
+});

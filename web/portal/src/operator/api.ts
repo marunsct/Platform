@@ -4,7 +4,7 @@
 import { useMemo } from "react";
 import { useApp } from "../app/context";
 import type { ApiClient } from "../lib/api";
-import type { Placement, Tenant } from "../lib/types";
+import type { Placement, SupportAccess, Tenant } from "../lib/types";
 
 export interface Stats {
   tenants: Record<string, number>; // by status, plus "total"
@@ -73,6 +73,8 @@ function operatorEndpoints(api: ApiClient) {
     },
     suspend: (tid: string, reason: string) => api.post<Tenant>(`${adminPath(tid)}:suspend`, { reason }),
     resume: (tid: string) => api.post<Tenant>(`${adminPath(tid)}:resume`),
+    requestSupport: (tid: string, reason: string, duration_minutes: number) =>
+      api.post<SupportAccess>(`${adminPath(tid)}/support-access`, { reason, duration_minutes }),
     // tenant routes on which operators act with operator scope (spec §5.3)
     entitlements: (tid: string) => api.get<Entitlements>(`${tenantPath(tid)}/entitlements`),
     placements: (tid: string) => api.get<{ items: TenantPlacement[] }>(`${tenantPath(tid)}/placements`).then((r) => r.items),
