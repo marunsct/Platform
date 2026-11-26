@@ -2,33 +2,12 @@
 // Choosing an organisation in the portal (technical specification §5.3): the page after sign-in, links by address
 // name and links into someone else's organisation.
 import AxeBuilder from "@axe-core/playwright";
-import type { Browser, Page } from "@playwright/test";
-import { api, keycloakAdmin } from "../support/api";
+import type { Page } from "@playwright/test";
+import { api } from "../support/api";
 import { APP, authorize } from "../support/app";
 import { MATURA } from "../support/env";
-import { tokenOf } from "../support/people";
+import { personWith, tokenOf, type Org } from "../support/people";
 import { expect, loaded, seed, signIn, stateFile, test } from "../support/portal";
-
-export interface Org { id: string; slug: string; name: string }
-
-/** A new person (an operator if asked) with organisations of their own, made through the API with their own token. */
-async function personWith(browser: Browser, who: string, names: string[], operator = false) {
-  const { run } = seed();
-  const stamp = Date.now().toString(36).slice(-5);
-  const email = `${who}-${run}-${stamp}@portal.e2e.test`;
-  await (await keycloakAdmin()).createUser(email, who, operator);
-  const context = await browser.newContext({ baseURL: MATURA });
-  const page = await context.newPage();
-  const response = page.waitForResponse((r) => r.url().endsWith("/protocol/openid-connect/token") && r.ok());
-  await page.goto("/portal/account");
-  await signIn(page, email);
-  await expect(page.getByText("verified", { exact: true })).toBeVisible();
-  const mine = api((await (await response).json()).access_token);
-  await context.close();
-  const orgs: Org[] = [];
-  for (const [i, name] of names.entries()) orgs.push(await mine<Org>("POST", "/v1/tenants", { slug: `${who}-${stamp}-${i}`, name: `${name} ${stamp}` }));
-  return { email, orgs, api: mine };
-}
 
 /** No axe violation on the page, or in one part of it. */
 async function accessible(page: Page, part?: string) {
@@ -73,13 +52,17 @@ test("a new sign-in with two organisations asks once; a reload does not", async 
   await loaded(other, "Organisations");
 });
 
-test("a link into someone else's organisation says who is signed in", async ({ as }) => {
-  const { people } = seed();
-  const page = await as("member");
+test("a link into someone else's organisation says who is signed in", async ({ browser, fresh }) => {
+  // a person of this test's own: it signs them out, which would end a seeded person's session for the other tests
+  const { email } = await personWith(browser, "outsider", ["Elsewhere"]);
+  const page = await fresh();
+  await page.goto("/portal/account");
+  await signIn(page, email);
+  await loaded(page, "My account");
   for (const ref of ["00000000-0000-4000-8000-000000000000", "no-such-organisation"]) {
     await page.goto(`/portal/t/${ref}/members`);
     await expect(page.getByText("Not a member of this organisation", { exact: true })).toBeVisible();
-    await expect(page.getByText(`You are signed in as ${people.member.email}`)).toBeVisible();
+    await expect(page.getByText(`You are signed in as ${email}`)).toBeVisible();
   }
   await accessible(page);
   await page.getByRole("link", { name: "Choose an organisation" }).click();

@@ -48,7 +48,7 @@ Requirement ids are stable; acceptance criteria are tested by the sprint named.
 | ID-2 | Users sign in with email and password, Google or GitHub; a social login with a verified email that matches an existing account links to it after the user confirms | linking asks for the existing password once | TS4 |
 | ID-3 | Forgotten password: reset link by email, single use, 30 min | old sessions are ended after a reset | TS4 |
 | ID-4 | On first sign-in without an invitation the user chooses: personal use (joins the shared tenant with a private workspace) or a new company tenant (becomes its owner) | both paths end in the app with a valid token | TS4 |
-| ID-5 | A user who belongs to several tenants picks one at sign-in (last used preselected) and can switch without signing in again | the new token carries the new tenant; the app shows that tenant's data only | TS5 |
+| ID-5 | A user who belongs to several tenants picks one at sign-in (last used preselected) and can switch without signing in again | the new token carries the new tenant; the app shows that tenant's data only. **Built** (technical specification §6) | TS5 |
 | ID-6 | Signing out of one app ends the session for every app in the installation (single sign-out) | the other app's next request is refused within the token lifetime (5 min) | TS5 |
 | ID-7 | Apps get a short-lived access token (5 min) and a rotating refresh token; tokens carry user, tenant, workspace, roles and a version (contract §2) | token under 2 KB | TS5 |
 | ID-8 | Machine clients (an app's background workers) use client credentials and act on one tenant at a time | a worker token names its tenant and is refused for another tenant | TS7 |

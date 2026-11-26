@@ -21,6 +21,23 @@ export async function keycloakAdmin() {
   const headers = { Authorization: `Bearer ${t.access_token}`, "Content-Type": "application/json" };
   const base = `${KEYCLOAK}/admin/realms/matura`;
   return {
+    /** A public app client as a production realm needs one: PKCE, the app as audience and Matura's mapper. */
+    async createAppClient(clientId: string, url: string) {
+      const mapper = (name: string, protocolMapper: string, config: Record<string, string>) => ({ name, protocol: "openid-connect", protocolMapper, config });
+      const res = await fetch(`${base}/clients`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          clientId, enabled: true, publicClient: true, standardFlowEnabled: true, directAccessGrantsEnabled: false,
+          redirectUris: [`${url}/*`], webOrigins: [url], attributes: { "pkce.code.challenge.method": "S256" },
+          protocolMappers: [
+            mapper("audience", "oidc-audience-mapper", { "included.client.audience": clientId, "access.token.claim": "true" }),
+            mapper("matura tenant and permissions", "matura-token-mapper", {}),
+          ],
+        }),
+      });
+      if (res.status !== 201 && res.status !== 409) throw new Error(`create client ${clientId}: ${res.status} ${await res.text()}`);
+    },
     /** A user with a verified email and PASSWORD; operator adds the realm role matura-operator. */
     async createUser(email: string, firstName: string, operator = false) {
       const res = await fetch(`${base}/users`, {

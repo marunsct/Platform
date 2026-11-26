@@ -95,6 +95,10 @@ auth.search = new URLSearchParams({ client_id, redirect_uri, response_type: "cod
 location.assign(auth);
 ```
 
+Pass both: `kc_idp_hint` alone signs the person in at their IdP but names no organisation, so someone in several is
+shown the organisation chooser with yours preselected (technical specification §6) instead of going straight in, and
+with `matura_tenant=@last` or `prompt=none` may get a token for another organisation.
+
 The endpoint is public and needs no token. Without `kc_idp_hint` people see Keycloak's normal sign-in page (tenant
 IdPs are hidden there).
 

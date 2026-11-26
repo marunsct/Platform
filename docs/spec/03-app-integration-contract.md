@@ -136,6 +136,34 @@ through that organisation's own identity provider: the token request answers `ac
 
 ### 2.4 Choosing and switching the tenant
 
+A token is for one tenant, `tid`. The app takes the tenant from the verified token, never from a header, body or URL:
+an address that names another tenant than the token means "switch", not "trust". Details: technical specification §6.
+
+| The app wants | It sends |
+|---|---|
+| A choice after sign-in | Nothing: a person in several organisations who has not chosen in this sign-in session is shown Matura's page |
+| A "Switch organisation" button | An authorisation request with `matura_tenant=@choose` |
+| A given organisation (a link by address name, home-realm discovery) | An authorisation request with `matura_tenant=<slug or id>`; no page while the session lasts |
+| Its own switcher, without a redirect | A refresh with the form parameter `matura_tenant=<slug or id>` (a code exchange takes it too) |
+| The one used last, never a page (it draws its own chooser) | `matura_tenant=@last` in the authorisation request |
+| No page at all | `prompt=none`; with `@choose` and a page to show, the answer is `interaction_required` |
+
+**Several tabs.** The organisation named at sign-in belongs to the sign-in session and client, so another tab can
+change it. An app that can be open in several tabs sends `matura_tenant` with every refresh and compares `tid`
+afterwards.
+
+**Refusals** are `error=access_denied` with the code as `error_description`; after a refused switch by refresh, the
+old tokens keep working.
+
+| Code | What the app does |
+|---|---|
+| `mfa_required` | Redirect with `acr_values=2&matura_tenant=<slug>` |
+| `session_expired` | The session has ended: sign in again with `matura_tenant=<slug>` |
+| `not_a_member`, `tenant_suspended`, `tenant_pending_deletion`, `app_not_enabled` | Let the person choose another (`matura_tenant=@choose`) |
+
+A person with no organisation gets a token without `tid`; send them to Matura's `/portal/`, where they create one or
+wait for an invitation.
+
 **Listing the user's organisations.** From its backend, an app may call `GET /v1/me/tenants` on Matura with the
 **user's access token it received** (`Authorization: Bearer …`), not with its client secret. It is the only Matura
 route that takes an app's token; every other one answers 401, so such a token can change nothing. The answer is about
