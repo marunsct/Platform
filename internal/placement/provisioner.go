@@ -219,7 +219,7 @@ func ensureDatabase(ctx context.Context, c *pgx.Conn, db, owner string) error {
 }
 
 func (p *Provisioner) provision(ctx context.Context, j store.PlacementJob) error {
-	server, err := p.Store.PickDBServer(ctx, j.AppID, j.Mode)
+	server, err := p.Store.PlacementServer(ctx, j)
 	if err != nil {
 		return err
 	}

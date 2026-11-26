@@ -71,11 +71,12 @@ tenant_app(tenant_id, app_id, status, version, …)                             
 role_grant(id, tenant_id, app_id, workspace_id NULL, subject_type, subject_id, role, status, version, …)
 invitation(id, tenant_id, email, tenant_role, app_roles jsonb, delivery, deliver_to, token_hash,
            expires_at, state, invited_by, version, …)
-plan(id, name, data_mode_required NULL, data_mode_default, limits jsonb)
+plan(id, name, data_mode_required NULL, data_mode_default, dedicated bool, limits jsonb)
 db_server(id, name UNIQUE, host, port, admin_user, admin_secret bytea (encrypted), region, dedicated bool,
           labels jsonb, status, version, …)
 placement(id, tenant_id, app_id, mode, manager, db_server_id NULL, database_name, schema_name, role_name,
-          role_secret bytea (encrypted) NULL, location_label, state, error, version, …) UNIQUE(tenant_id, app_id)
+          role_secret bytea (encrypted) NULL, location_label, state, error, dedicated bool, version, …)
+          UNIQUE(tenant_id, app_id)
 webhook_endpoint(id, app_id, url, secret (encrypted), events text[], status, failing_since, failed_at, failed_reason, …)
 outbox(id bigserial, version, tenant_id, type, subject, payload jsonb, created_at)
 webhook_delivery(endpoint_id, outbox_id, attempts, next_attempt_at, last_status, delivered_at)
@@ -150,7 +151,7 @@ that mode unless `MATURA_ENV=development`.
 | App roles | `GET /v1/apps/{slug}/roles`; operators: `POST /admin/v1/apps/{slug}/roles`, `PATCH/DELETE /admin/v1/apps/{slug}/roles/{name}` (RL-8 to RL-11) |
 | Grants | `GET/POST /v1/tenants/{tid}/grants`, `DELETE …/{id}` |
 | Users | `GET /v1/me`, `GET /v1/me/tenants`, `GET /v1/me/export`, `DELETE /v1/me` (§14.2), `GET/PATCH/DELETE /admin/v1/users/{uid}` |
-| Database servers | `POST/GET /admin/v1/db-servers`, `PATCH/DELETE …/{id}`, `POST …/{id}/test` |
+| Database servers | `POST/GET /admin/v1/db-servers`, `PATCH/DELETE …/{id}`, `POST …/{id}/test`, `PUT /admin/v1/tenants/{tid}/apps/{app}/db-server` (§7.1) |
 | Placements | `GET /v1/tenants/{tid}/placements`; app: `GET /v1/apps/{app}/placements/{tid}`, `PUT` (app-managed register), `POST …:ready`, `POST …:deleted`; app: `POST /v1/apps/{app}/placements/{tid}/credentials` (short-lived connection) |
 | Sync | `GET /v1/apps/{app}/changes`, `GET /v1/apps/{app}/snapshot?tenant=` |
 | Permissions | app: `POST /v1/apps/{app}/tenants/{tid}/relations`, `POST …/tenants/{tid}:check`, `:batch-check`, `:list-objects` (§18; 501 without OpenFGA) |
@@ -395,9 +396,21 @@ the rest of the tenant slug, so tenants whose slugs start alike get a database e
 taken over only when the placement's own role owns it (otherwise the step fails), and `CONNECT` is revoked from
 `PUBLIC` on every attempt. A new placement goes to the active, non-dedicated server with the fewest placements; shared
 mode reuses the server that already holds the app's shared database. Its two roles are common to every shared tenant
-there, so a later tenant is given their existing passwords rather than new ones. Dedicated servers are assigned by
-operators (M5 moves). A failed step records `error`, sets `failed` and is retried after 1 minute, doubling to 1 hour.
-One `maturad` replica provisions at a time (advisory lock 7351004).
+there, so a later tenant is given their existing passwords rather than new ones. A failed step records `error`, sets
+`failed` and is retried after 1 minute, doubling to 1 hour. One `maturad` replica provisions at a time (advisory lock
+7351004).
+
+**Dedicated servers.** A plan with `dedicated: true` (which needs `data_mode_required: database`) asks for a database
+server of the tenant's own. The placement is marked `dedicated` when it is requested and keeps that, whatever the plan
+says later. A platform-managed one stays `requested`, its `error` saying that it waits for a server, until an operator
+calls `PUT /admin/v1/tenants/{tid}/apps/{app}/db-server` with `{db_server_id}`. The call works on any
+platform-managed placement that is `requested` or `failed` (409 otherwise: existing storage is not moved), takes an
+`active` server only, and is audited. The server must be `dedicated` exactly when the placement is (422), and a
+dedicated server holds the placements of one tenant only (409), so one tenant's apps may share it. The provisioner
+uses the assigned server and no other: while that server is not `active` the placement fails and waits. An attempt that
+failed may have left a role or database on the server it used; assigning another server does not remove them. The
+`dedicated` flag of a server cannot be changed while placements that need the other value use it. For an app-managed
+placement the flag is information for the app, which Matura cannot enforce.
 
 ### 7.2 Manifest section
 

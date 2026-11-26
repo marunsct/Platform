@@ -99,37 +99,40 @@ func (s *Store) GetApp(ctx context.Context, slug string) (App, error) {
 }
 
 const placementCols = `id, tenant_id, app_id, mode, manager, db_server_id, database_name, schema_name,
-	location_label, state, error, version`
+	location_label, state, error, version, dedicated`
 
 func scanPlacement(row pgx.Row) (Placement, error) {
 	var p Placement
 	err := row.Scan(&p.ID, &p.TenantID, &p.AppID, &p.Mode, &p.Manager, &p.DBServerID, &p.DatabaseName, &p.SchemaName,
-		&p.LocationLabel, &p.State, &p.Error, &p.Version)
+		&p.LocationLabel, &p.State, &p.Error, &p.Version, &p.Dedicated)
 	return p, mapErr(err)
 }
 
 // choosePlacement picks the data mode for a tenant enabling an app (DP-3): the plan's required mode, else the
-// tenant's default if the app supports it, else the app's default.
-func choosePlacement(ctx context.Context, tx pgx.Tx, t Tenant, m Manifest) (mode, manager string, err error) {
+// tenant's default if the app supports it, else the app's default. dedicated is the plan's: the tenant's data goes
+// on a database server of its own (such a plan requires database mode).
+func choosePlacement(ctx context.Context, tx pgx.Tx, t Tenant, m Manifest) (mode, manager string, dedicated bool,
+	err error) {
 	manager = m.Tenancy.Default.Manager
 	if t.Plan != nil {
 		var required *string
-		err := tx.QueryRow(ctx, `SELECT data_mode_required FROM plan WHERE id = $1`, *t.Plan).Scan(&required)
+		err := tx.QueryRow(ctx, `SELECT data_mode_required, dedicated FROM plan WHERE id = $1`, *t.Plan).
+			Scan(&required, &dedicated)
 		if err != nil && mapErr(err) != ErrNotFound {
-			return "", "", err
+			return "", "", false, err
 		}
 		if required != nil {
 			if !slices.Contains(m.Tenancy.Modes, *required) {
-				return "", "", invalid("the tenant's plan requires %s data placement, which %s does not support",
+				return "", "", false, invalid("the tenant's plan requires %s data placement, which %s does not support",
 					*required, m.Slug)
 			}
-			return *required, manager, nil
+			return *required, manager, dedicated, nil
 		}
 	}
 	if slices.Contains(m.Tenancy.Modes, t.DataModeDefault) {
-		return t.DataModeDefault, manager, nil
+		return t.DataModeDefault, manager, dedicated, nil
 	}
-	return m.Tenancy.Default.Mode, manager, nil
+	return m.Tenancy.Default.Mode, manager, dedicated, nil
 }
 
 // EnableApp turns an app on for a tenant and records where the tenant's data will live (placement "requested";
@@ -174,20 +177,27 @@ func (s *Store) EnableApp(ctx context.Context, sc Scope, tenantID uuid.UUID, app
 		case err != nil && err != ErrNotFound:
 			return err
 		}
-		mode, manager, err := choosePlacement(ctx, tx, t, app.Manifest)
+		mode, manager, dedicated, err := choosePlacement(ctx, tx, t, app.Manifest)
 		if err != nil {
 			return err
+		}
+		var waiting *string
+		if dedicated && manager == "platform" {
+			msg := waitingForServer
+			waiting = &msg
 		}
 		pv, err := nextVersion(ctx, tx)
 		if err != nil {
 			return err
 		}
-		p, err = scanPlacement(tx.QueryRow(ctx, `INSERT INTO placement (id, tenant_id, app_id, mode, manager, state, version)
-			VALUES ($1, $2, $3, $4, $5, 'requested', $6)
+		p, err = scanPlacement(tx.QueryRow(ctx, `INSERT INTO placement (id, tenant_id, app_id, mode, manager, state, version,
+				dedicated, error)
+			VALUES ($1, $2, $3, $4, $5, 'requested', $6, $7, $8)
 			ON CONFLICT (tenant_id, app_id) DO UPDATE SET mode = EXCLUDED.mode, manager = EXCLUDED.manager,
 				state = 'requested', db_server_id = NULL, database_name = NULL, schema_name = NULL, role_name = NULL,
-				role_secret = NULL, location_label = NULL, error = NULL, version = EXCLUDED.version, updated_at = now()
-			RETURNING `+placementCols, ids.New(), tenantID, app.ID, mode, manager, pv))
+				role_secret = NULL, location_label = NULL, error = EXCLUDED.error, dedicated = EXCLUDED.dedicated,
+				version = EXCLUDED.version, updated_at = now()
+			RETURNING `+placementCols, ids.New(), tenantID, app.ID, mode, manager, pv, dedicated, waiting))
 		if err != nil {
 			return err
 		}
@@ -225,7 +235,7 @@ func (s *Store) ListTenantApps(ctx context.Context, sc Scope, tenantID uuid.UUID
 	var out []TenantApp
 	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT ta.tenant_id, ta.app_id, a.slug, ta.status, ta.version,
-				p.id, p.tenant_id, p.app_id, p.mode, p.manager, p.location_label, p.state, p.version
+				p.id, p.tenant_id, p.app_id, p.mode, p.manager, p.location_label, p.state, p.version, p.dedicated
 			FROM tenant_app ta JOIN app a ON a.id = ta.app_id
 			LEFT JOIN placement p ON p.tenant_id = ta.tenant_id AND p.app_id = ta.app_id
 			WHERE ta.tenant_id = $1 ORDER BY a.slug`, tenantID)
@@ -239,14 +249,15 @@ func (s *Store) ListTenantApps(ctx context.Context, sc Scope, tenantID uuid.UUID
 				Mode, Manager, State *string
 				Label                *string
 				Version              *int64
+				Dedicated            *bool
 			}
 			if err := r.Scan(&ta.TenantID, &ta.AppID, &ta.AppSlug, &ta.Status, &ta.Version,
-				&p.ID, &p.TenantID, &p.AppID, &p.Mode, &p.Manager, &p.Label, &p.State, &p.Version); err != nil {
+				&p.ID, &p.TenantID, &p.AppID, &p.Mode, &p.Manager, &p.Label, &p.State, &p.Version, &p.Dedicated); err != nil {
 				return ta, err
 			}
 			if p.ID != nil {
 				ta.Placement = &Placement{ID: *p.ID, TenantID: *p.TenantID, AppID: *p.AppID, Mode: *p.Mode,
-					Manager: *p.Manager, LocationLabel: p.Label, State: *p.State, Version: *p.Version}
+					Manager: *p.Manager, LocationLabel: p.Label, State: *p.State, Version: *p.Version, Dedicated: *p.Dedicated}
 			}
 			return ta, nil
 		})

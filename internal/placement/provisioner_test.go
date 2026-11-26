@@ -115,6 +115,18 @@ func dropStorage(t *testing.T, prefix string) {
 // server registers the test Postgres server with this admin password ("" the right one).
 func (e *env) server(password string) store.DBServer {
 	e.t.Helper()
+	return e.register(store.NewDBServer{Name: "pg-" + e.sfx, AdminPassword: password})
+}
+
+// serverNamed registers the test Postgres server under a name of its own.
+func (e *env) serverNamed(name string, dedicated bool) store.DBServer {
+	e.t.Helper()
+	return e.register(store.NewDBServer{Name: name, Dedicated: dedicated})
+}
+
+// register fills in the test server's address and, unless given, its admin credentials.
+func (e *env) register(in store.NewDBServer) store.DBServer {
+	e.t.Helper()
 	u, err := url.Parse(os.Getenv("MATURA_TEST_DATABASE_URL"))
 	if err != nil {
 		e.t.Fatal(err)
@@ -123,14 +135,17 @@ func (e *env) server(password string) store.DBServer {
 	if port == 0 {
 		port = 5432
 	}
-	if password == "" {
+	if in.AdminPassword == "" {
 		var ok bool
-		if password, ok = u.User.Password(); !ok {
-			password = "unused-with-trust-auth"
+		if in.AdminPassword, ok = u.User.Password(); !ok {
+			in.AdminPassword = "unused-with-trust-auth"
 		}
 	}
-	s, err := e.st.CreateDBServer(ctx, operator, e.keys, store.NewDBServer{Name: "pg-" + e.sfx, Host: u.Hostname(),
-		Port: port, AdminUser: u.User.Username(), AdminPassword: password, SSLMode: "disable"})
+	if in.AdminUser == "" {
+		in.AdminUser = u.User.Username()
+	}
+	in.Host, in.Port, in.SSLMode = u.Hostname(), port, "disable"
+	s, err := e.st.CreateDBServer(ctx, operator, e.keys, in)
 	if err != nil {
 		e.t.Fatal(err)
 	}

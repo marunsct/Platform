@@ -2743,6 +2743,12 @@ paths:
                     - type: 'null'
                 data_mode_default:
                   $ref: '#/components/schemas/DataMode'
+                dedicated:
+                  type: boolean
+                  default: false
+                  description: |
+                    Each tenant's data goes on a database server of its own, which an operator assigns. Needs
+                    `data_mode_required: database`.
                 limits:
                   type: object
                   additionalProperties: true
@@ -2759,6 +2765,50 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /admin/v1/tenants/{tid}/apps/{app}/db-server:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+      - $ref: '#/components/parameters/app'
+    put:
+      operationId: assignDBServer
+      summary: Assign the database server of a placement
+      description: |
+        Operators. Says which server a platform-managed placement is created on, while it is `requested` or `failed`;
+        the provisioner then uses that server and no other. A placement of a dedicated plan waits for this call and
+        takes only a dedicated server that holds no other tenant's data; other placements only a server that is not
+        dedicated. Existing storage is never moved.
+      tags: [operator]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [db_server_id]
+              properties:
+                db_server_id:
+                  type: string
+                  format: uuid
+      responses:
+        '200':
+          description: The placement.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Placement'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
   /admin/v1/db-servers:
@@ -7732,6 +7782,9 @@ components:
           enum: [requested, provisioning, provisioned, migrating, ready, moving, retiring, deleted, failed]
         error:
           type: string
+        dedicated:
+          type: boolean
+          description: Present and true when the tenant's plan asks for a database server of its own.
         version:
           type: integer
           format: int64
@@ -8034,6 +8087,8 @@ components:
             - type: 'null'
         data_mode_default:
           $ref: '#/components/schemas/DataMode'
+        dedicated:
+          type: boolean
         limits:
           type: [object, 'null']
           additionalProperties: true

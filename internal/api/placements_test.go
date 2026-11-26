@@ -234,6 +234,51 @@ func TestPlatformManagedPlacements(t *testing.T) {
 	t.Cleanup(func() { dropPlacementStorage(t, slug) })
 }
 
+// TestDedicatedPlacementOverTheAPI: operators set the plan's dedicated flag and assign the server; nobody else can.
+func TestDedicatedPlacementOverTheAPI(t *testing.T) {
+	srv := setup(t)
+	op := client{t: t, srv: srv, user: ids.New(), op: true}
+	alice := client{t: t, srv: srv, user: ids.New()}
+	alice.must(http.StatusOK, "GET", "/v1/me", nil)
+	op.must(http.StatusOK, "PUT", "/admin/v1/apps/silo", map[string]any{
+		"slug": "silo", "name": "Silo",
+		"auth":  map[string]any{"redirect_uris": []string{"http://localhost:9000/cb"}, "public_client": true},
+		"roles": []map[string]any{{"name": "user", "permissions": []string{"thing.read"}}}, "default_role": "user",
+		"tenancy": map[string]any{"modes": []string{"shared", "database"}, "managers": []string{"platform"}},
+	})
+	op.must(http.StatusUnprocessableEntity, "PUT", "/admin/v1/plans/silo", map[string]any{"name": "s", "dedicated": true})
+	plan := op.must(http.StatusOK, "PUT", "/admin/v1/plans/silo", map[string]any{"name": "s", "dedicated": true,
+		"data_mode_required": "database"})
+	if plan["dedicated"] != true {
+		t.Fatalf("plan: %v", plan)
+	}
+	server := func(name string, dedicated bool) string {
+		return op.must(http.StatusCreated, "POST", "/admin/v1/db-servers", map[string]any{"name": name, "host": "db.invalid",
+			"admin_user": "admin", "admin_password": "unused", "dedicated": dedicated})["id"].(string)
+	}
+	shared, own := server("shared", false), server("own", true)
+	tid := alice.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "silo-co", "name": "Silo"})["id"].(string)
+	op.must(http.StatusOK, "PUT", "/admin/v1/tenants/"+tid+"/plan", map[string]any{"plan": "silo"})
+	en := alice.must(http.StatusOK, "PUT", "/v1/tenants/"+tid+"/apps/silo", nil)["placement"].(map[string]any)
+	if en["dedicated"] != true || en["state"] != "requested" || !strings.Contains(fmt.Sprint(en["error"]), "operator") {
+		t.Fatalf("enabled: %v", en)
+	}
+	path := "/admin/v1/tenants/" + tid + "/apps/silo/db-server"
+	alice.must(http.StatusForbidden, "PUT", path, map[string]any{"db_server_id": own})
+	op.must(http.StatusUnprocessableEntity, "PUT", path, map[string]any{})
+	op.must(http.StatusUnprocessableEntity, "PUT", path, map[string]any{"db_server_id": shared})
+	op.must(http.StatusNotFound, "PUT", "/admin/v1/tenants/"+tid+"/apps/nothing/db-server",
+		map[string]any{"db_server_id": own})
+	got := op.must(http.StatusOK, "PUT", path, map[string]any{"db_server_id": own})
+	if got["db_server_id"] != own || got["error"] != nil {
+		t.Fatalf("assigned: %v", got)
+	}
+	list := alice.must(http.StatusOK, "GET", "/v1/tenants/"+tid+"/placements", nil)["items"].([]any)
+	if list[0].(map[string]any)["db_server_id"] != own {
+		t.Fatalf("placements: %v", list)
+	}
+}
+
 // TestAppManagedPlacement: an app that keeps its own storage registers it, confirms it ready, and gets no
 // credentials from Matura.
 func TestAppManagedPlacement(t *testing.T) {

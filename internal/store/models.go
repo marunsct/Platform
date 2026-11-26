@@ -101,6 +101,7 @@ type Placement struct {
 	LocationLabel *string    `json:"location_label"`
 	State         string     `json:"state"`
 	Error         *string    `json:"error,omitempty"`
+	Dedicated     bool       `json:"dedicated,omitempty"` // on a database server of the tenant's own, which an operator assigns
 	Version       int64      `json:"version"`
 }
 
