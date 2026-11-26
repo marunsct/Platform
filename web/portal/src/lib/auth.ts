@@ -36,8 +36,11 @@ export interface Auth {
   readonly kind: "oidc" | "dev";
   /** Headers that authenticate an API request; may refresh tokens first. */
   headers(): Promise<Record<string, string>>;
-  /** Called when the API answered 401: start signing in again. */
-  reauthenticate(): void;
+  /**
+   * Called when the API answered 401: starts signing in again. False means that was just tried and the API still
+   * refuses, so the caller shows the error instead of going round again.
+   */
+  reauthenticate(): boolean;
   identity(): Identity | null;
   signOut(): void;
 }
@@ -50,6 +53,8 @@ export class RedirectingError extends Error {
 }
 
 const FLOW_KEY = "matura.portal.oidc";
+const REAUTH_KEY = "matura.portal.reauth"; // when the last sign-in after a 401 happened
+const REAUTH_WINDOW_MS = 60_000;
 const SKEW_MS = 30_000;
 
 interface Endpoints {
@@ -89,6 +94,7 @@ export class OidcAuth implements Auth {
   private tokens: Tokens | null = null;
   private endpoints: Promise<Endpoints> | null = null;
   private refreshing: Promise<Tokens> | null = null;
+  private leaving = false; // a sign-in after a 401 is under way
   private readonly now: () => number;
 
   constructor(
@@ -161,6 +167,8 @@ export class OidcAuth implements Auth {
       redirect_uri: this.redirectUri,
       code_verifier: saved.verifier,
     });
+    // back from signing in after a 401: the window for refusing another round starts now, however long it took
+    if (this.env.storage.getItem(REAUTH_KEY)) this.env.storage.setItem(REAUTH_KEY, String(this.now()));
     return safeReturnPath(saved.returnTo, this.env.basePath);
   }
 
@@ -214,9 +222,17 @@ export class OidcAuth implements Auth {
     return { Authorization: "Bearer " + (await this.accessToken()) };
   }
 
-  reauthenticate(): void {
+  reauthenticate(): boolean {
+    if (this.leaving) return true; // other requests failing at the same time
+    const last = Number(this.env.storage.getItem(REAUTH_KEY));
+    if (last && this.now() - last < REAUTH_WINDOW_MS) return false;
+    this.env.storage.setItem(REAUTH_KEY, String(this.now()));
+    this.leaving = true;
     this.tokens = null;
-    void this.login(this.currentPath()).catch(() => {});
+    void this.login(this.currentPath()).catch((err) => {
+      if (!(err instanceof RedirectingError)) this.leaving = false;
+    });
+    return true;
   }
 
   identity(): Identity | null {
@@ -228,6 +244,7 @@ export class OidcAuth implements Auth {
   signOut(): void {
     const idToken = this.tokens?.idToken;
     this.tokens = null;
+    this.env.storage.removeItem(REAUTH_KEY);
     void this.discover().then((ep) => {
       if (!ep.end_session_endpoint) return this.env.navigate(this.env.basePath + "/");
       const q = new URLSearchParams({
@@ -283,8 +300,9 @@ export class DevAuth implements Auth {
     return h;
   }
 
-  reauthenticate(): void {
+  reauthenticate(): boolean {
     this.signOut();
+    return true;
   }
 
   identity(): Identity | null {

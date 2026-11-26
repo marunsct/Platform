@@ -59,15 +59,16 @@ export function useCurrentTenant() {
   const tenants = useTenants();
   const me = useMe();
   const entry = tenants.data?.find((t) => t.id === tid);
-  const role = me.data?.operator ? "operator" : entry?.tenant_role;
+  const operator = !!me.data?.operator;
+  const role = entry?.tenant_role ?? (operator ? "operator" : undefined);
   return {
     tid,
     entry,
     role,
     /** True until the role is known; nothing is allowed or refused before then. */
     loading: tenants.isPending,
-    ...permissions(role),
-    operator: !!me.data?.operator,
+    ...permissions(role, operator),
+    operator,
     meId: me.data?.user.id,
   };
 }

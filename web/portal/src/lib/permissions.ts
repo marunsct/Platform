@@ -11,9 +11,21 @@ export interface Permissions {
   canManage: boolean;
   /** Owner-only actions: SCIM tokens, making or unmaking owners. */
   isOwner: boolean;
+  /** Change the organisation record itself (its name). */
+  canEditTenant: boolean;
 }
 
-export function permissions(role: EffectiveRole | undefined): Permissions {
-  const canManage = role === "owner" || role === "admin" || role === "operator";
-  return { canView: canManage, canManage, isOwner: role === "owner" || role === "operator" };
+/**
+ * role is "operator" for an installation operator who is not a member: such a person may open the admin pages
+ * (the server answers only with support access the organisation approved) but change nothing in them. An operator
+ * who is a member acts as that member. Either way an operator may change the organisation record.
+ */
+export function permissions(role: EffectiveRole | undefined, operator = false): Permissions {
+  const canManage = role === "owner" || role === "admin";
+  return {
+    canView: canManage || role === "operator",
+    canManage,
+    isOwner: role === "owner",
+    canEditTenant: canManage || operator || role === "operator",
+  };
 }

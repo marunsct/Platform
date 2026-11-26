@@ -24,10 +24,10 @@ import {
 } from "lucide-react";
 import { useApp } from "./context";
 import { useCurrentTenant, useMe, useTenants } from "./queries";
-import { Avatar } from "./states";
+import { Avatar, ErrorState } from "./states";
 import { applyTheme, lastTenant, readTheme, rememberTenant, type ThemeChoice } from "./theme";
 import { permissions } from "../lib/permissions";
-import { Badge, Menu, MenuItem, MenuLabel, MenuSeparator, Skeleton, cx } from "../ui";
+import { Badge, Button, Menu, MenuItem, MenuLabel, MenuSeparator, Skeleton, cx } from "../ui";
 
 const tenantNav = [
   { to: "/t/$tid", label: "Overview", icon: LayoutDashboard, exact: true },
@@ -200,7 +200,12 @@ function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
 
 export function Shell({ children }: { children?: ReactNode }) {
   const [open, setOpen] = useState(false);
-  const { tid } = useCurrentTenant();
+  const { auth } = useApp();
+  const { tid, role, loading } = useCurrentTenant();
+  const me = useMe();
+  const tenants = useTenants();
+  // without knowing who is signed in and their organisations, no page can be shown
+  const failed = me.isLoadingError ? me : tenants.isLoadingError ? tenants : null;
   useEffect(() => {
     if (tid) rememberTenant(tid);
   }, [tid]);
@@ -224,7 +229,21 @@ export function Shell({ children }: { children?: ReactNode }) {
           </button>
           <span className="text-[13px] font-semibold">Matura</span>
         </header>
-        <main className={cx("mx-auto w-full max-w-5xl flex-1 px-4 py-8 md:px-8")}>{children ?? <Outlet />}</main>
+        <main className={cx("mx-auto w-full max-w-5xl flex-1 px-4 py-8 md:px-8")}>
+          {failed ? (
+            <ErrorState error={failed.error} onRetry={() => void failed.refetch()} extra={<Button onClick={() => auth.signOut()}>Sign out</Button>} />
+          ) : (
+            <>
+              {tid && !loading && role === "operator" ? (
+                <p role="note" className="mb-6 rounded-md border border-border bg-bg-subtle px-3 py-2 text-[13px] text-fg-muted">
+                  You are not a member of this organisation. As an installation operator you can rename it; its other pages open only
+                  with support access it approved, and are read-only.
+                </p>
+              ) : null}
+              {children ?? <Outlet />}
+            </>
+          )}
+        </main>
       </div>
     </div>
   );

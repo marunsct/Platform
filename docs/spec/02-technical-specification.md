@@ -210,11 +210,15 @@ this format ([migration guide](../guide/migrating.md)).
   Tokens are kept in memory only; session storage holds just the in-flight verifier, state and return path. The
   access token is refreshed 30 s before expiry (one refresh for concurrent callers); when refreshing fails, or the
   API answers 401, or the page is reloaded, the browser goes back through Keycloak, which signs the user straight
-  in while its session lasts. Only paths under `/portal/` are followed after sign-in. Sign-out uses the end-session
+  in while its session lasts. After a 401 that happens once: if the API refuses again within 60 s of coming back
+  (session storage keeps that time), the portal stays and shows the server's reason with a sign-out button. Only paths under `/portal/` are followed after sign-in. Sign-out uses the end-session
   endpoint with `id_token_hint`. With `MATURA_AUTH=dev` the portal instead asks which user to act as and sends the
   `X-Matura-Dev-*` headers.
 - **API use:** same origin, `/v1` and `/admin/v1` only; every POST carries an `Idempotency-Key`; renaming a tenant
-  sends `If-Match`. A 403 shows a "you need admin access" state rather than an error.
+  sends `If-Match`. A 403 saying the caller's role is too low shows a "you need admin access" state rather than an
+  error; any other 403 shows its reason (support access needed, read-only support access, suspended organisation …).
+  An operator who is not a member of the organisation is told so, gets no controls the server would refuse, and may
+  rename it. The audit filters query once typing pauses (300 ms).
 - **Roles:** the admin pages (invitations, agents, single sign-on, directory sync, audit log) are in the sidebar
   only for owners, admins and operators; for others they show the same state without calling the API.
 

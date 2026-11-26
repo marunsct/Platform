@@ -4,7 +4,7 @@ import { endpoints } from "./endpoints";
 
 function client(responder: (url: string, init: RequestInit) => Response | Promise<Response>) {
   const calls: Array<{ url: string; init: RequestInit }> = [];
-  const auth = { headers: vi.fn(async () => ({ Authorization: "Bearer t" })), reauthenticate: vi.fn() };
+  const auth = { headers: vi.fn(async () => ({ Authorization: "Bearer t" })), reauthenticate: vi.fn(() => true) };
   const api = createApiClient({
     auth,
     fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -73,6 +73,14 @@ describe("api client", () => {
     const { ep, auth } = client(() => problem(401, "unauthenticated", "token expired"));
     await expect(ep.me()).rejects.toMatchObject({ status: 401 });
     expect(auth.reauthenticate).toHaveBeenCalledOnce();
+  });
+
+  it("shows the server's reason once signing in again did not help", async () => {
+    const { ep, auth } = client(() => problem(401, "unauthenticated", "audience not accepted"));
+    auth.reauthenticate.mockReturnValue(false);
+    const err = await ep.me().catch((e) => e);
+    expect(err).toMatchObject({ status: 401, code: "session-rejected" });
+    expect(err.message).toContain("audience not accepted");
   });
 
   it("reports network failures as ApiError status 0", async () => {

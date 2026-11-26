@@ -45,6 +45,14 @@ URIs must include `<public origin>/portal/*` and its post-logout redirect URIs t
 | `MATURA_PORTAL_CLIENT_ID` | the public client (default `matura-console`) |
 | `MATURA_AUTH=dev` | development only: the portal asks which user id, email and name to act as (and whether as an operator) and sends `X-Matura-Dev-*` headers instead of signing in |
 
+**Operators.** In an organisation you are not a member of, you can rename it; its admin pages open only with support
+access it approved, are read-only, and say so when that access is missing. Where you are a member, you act as that
+member.
+
+**A sign-in the server refuses.** If the API still answers 401 right after signing in again (a wrong
+`MATURA_ISSUER` or audience, a clock far off, a disabled account), the portal stops redirecting and shows the
+server's reason with a **Sign out** button.
+
 Tokens stay in memory. Reloading the page sends the browser through Keycloak again, which returns straight away
 while its session lasts, so you rarely see a login form twice.
 

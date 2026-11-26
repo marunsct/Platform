@@ -177,3 +177,53 @@ describe("DevAuth", () => {
     });
   });
 });
+
+describe("signing in again after a 401", () => {
+  const ok = () => json({ access_token: jwt({ sub: "u" }), expires_in: 300 });
+  const state = (s: ReturnType<typeof setup>) => new URL(s.navigate.mock.calls.at(-1)![0]).searchParams.get("state");
+
+  /** The same browser tab after the redirect: new memory, same session storage. */
+  function reload(s: ReturnType<typeof setup>) {
+    const next = setup([ok()]);
+    next.storage.m = s.storage.m;
+    return next;
+  }
+
+  it("redirects once, also when several requests fail together", async () => {
+    const s = setup([ok()]);
+    await signIn(s);
+    s.navigate.mockClear();
+    expect(s.auth.reauthenticate()).toBe(true);
+    expect(s.auth.reauthenticate()).toBe(true);
+    await vi.waitFor(() => expect(s.navigate).toHaveBeenCalledOnce());
+  });
+
+  it("does not redirect again when the new token is refused too", async () => {
+    const first = setup([ok()]);
+    await signIn(first);
+    first.auth.reauthenticate();
+    await vi.waitFor(() => expect(first.navigate).toHaveBeenCalledTimes(2));
+
+    const second = reload(first);
+    second.tick(5 * 60_000); // the user took their time at the identity provider
+    await second.auth.handleCallback(`?code=abc&state=${state(first)}`);
+    second.tick(1_000);
+    expect(second.auth.reauthenticate()).toBe(false);
+    expect(second.navigate).not.toHaveBeenCalled();
+    expect(await second.auth.headers()).toHaveProperty("Authorization");
+  });
+
+  it("tries again later, and after signing out", async () => {
+    const s = setup([ok()]);
+    await signIn(s);
+    s.auth.reauthenticate();
+    await vi.waitFor(() => expect(s.navigate).toHaveBeenCalledTimes(2));
+    const later = reload(s);
+    later.tick(61_000);
+    expect(later.auth.reauthenticate()).toBe(true);
+
+    const out = reload(s);
+    out.auth.signOut();
+    expect(out.auth.reauthenticate()).toBe(true);
+  });
+});

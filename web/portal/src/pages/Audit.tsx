@@ -4,7 +4,8 @@ import { BadgeCheck, ChevronRight, ScrollText, Search } from "lucide-react";
 import { AdminPage } from "../app/AdminPage";
 import { useApp } from "../app/context";
 import { keys, useCurrentTenant } from "../app/queries";
-import { ErrorState, LoadingRows, NeedAdmin, PageHeader, errorText } from "../app/states";
+import { useDebounced } from "../app/useDebounced";
+import { ErrorState, Forbidden, LoadingRows, PageHeader, errorText } from "../app/states";
 import { ApiError } from "../lib/api";
 import type { AuditEvent } from "../lib/types";
 import { Badge, Button, EmptyState, Input, Table, Td, Th, THead, Tr, useToast, cx } from "../ui";
@@ -29,10 +30,12 @@ function AuditContent() {
   const [actor, setActor] = useState("");
   const [action, setAction] = useState("");
   const [open, setOpen] = useState<number | null>(null);
+  // the log is fetched when typing pauses, not at each keystroke
+  const filter = { actor: useDebounced(actor), action: useDebounced(action) };
   const log = useInfiniteQuery({
-    queryKey: keys.audit(tid, actor, action),
+    queryKey: keys.audit(tid, filter.actor, filter.action),
     initialPageParam: "",
-    queryFn: ({ pageParam }) => ep.audit(tid, { actor, action, cursor: pageParam }),
+    queryFn: ({ pageParam }) => ep.audit(tid, { ...filter, cursor: pageParam }),
     getNextPageParam: (p) => p.next_cursor ?? undefined,
   });
   const verify = useMutation({
@@ -64,7 +67,7 @@ function AuditContent() {
       {log.isPending ? (
         <LoadingRows />
       ) : log.isError ? (
-        log.error instanceof ApiError && log.error.forbidden ? <NeedAdmin what="read the audit log" /> : <ErrorState error={log.error} onRetry={() => void log.refetch()} />
+        log.error instanceof ApiError && log.error.forbidden ? <Forbidden error={log.error} what="read the audit log" /> : <ErrorState error={log.error} onRetry={() => void log.refetch()} />
       ) : events.length === 0 ? (
         <EmptyState icon={<ScrollText />} title="No events match" />
       ) : (
