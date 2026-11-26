@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/marunsct/Platform/internal/events"
@@ -433,4 +435,202 @@ func TestRelayRun(t *testing.T) {
 		t.Fatalf("the leader lock was not released: %v %v", ok, err)
 	}
 	release()
+}
+
+// prune makes every event older than the feed keeps and prunes it.
+func (e *env) prune() {
+	e.t.Helper()
+	if _, err := e.st.Sequence(ctx); err != nil {
+		e.t.Fatal(err)
+	}
+	e.exec(`UPDATE outbox SET created_at = now() - interval '40 days'`)
+	if _, err := e.st.PruneOutbox(ctx, 30*24*time.Hour); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// TestRelayFailsAnEndpointPastTheHorizon (D9): an endpoint whose next event was pruned is marked failed with the
+// reason, sent nothing, counted in metrics and health, and goes again only when restarted, from the end of the feed,
+// saying what was skipped.
+func TestRelayFailsAnEndpointPastTheHorizon(t *testing.T) {
+	e := newEnv(t)
+	e.change("acme")
+	missed := e.feed()
+	e.rc.set(func(int, events.Envelope) int { return http.StatusInternalServerError })
+	e.round()
+	if h := e.endpoint(); h.Status != "active" || h.FailingSince == nil {
+		t.Fatalf("after one failure: %+v", h)
+	}
+	e.prune()
+	e.rc.set(nil)
+	e.change("kept")
+	e.round() // in backoff or not, it is marked at once
+	h := e.endpoint()
+	if h.Status != "failed" || h.FailedAt == nil || h.FailedReason == nil ||
+		!strings.Contains(*h.FailedReason, "pruned") || h.Cursor != e.hook.Cursor {
+		t.Fatalf("past the horizon: %+v", h)
+	}
+	e.due()
+	e.round()
+	if got := e.rc.seqs(t); len(got) != 0 {
+		t.Fatalf("a failed endpoint was sent %v", got)
+	}
+	b, err := e.st.Backlog(ctx)
+	if err != nil || b.WebhooksFailed != 1 || b.WebhooksFailing != 0 || b.WebhookLag != 0 {
+		t.Fatalf("backlog: %+v %v", b, err)
+	}
+	health, err := e.st.WebhookHealth(ctx)
+	if err != nil || health.Failed != 1 || health.Active != 1 {
+		t.Fatalf("health: %+v %v", health, err)
+	}
+	// it cannot resume where it was
+	active := "active"
+	if _, err := e.st.UpdateWebhook(ctx, operator, "devflow", e.hook.ID,
+		store.WebhookPatch{Status: &active}); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("resumed past the horizon: %v", err)
+	}
+	// a new address alone leaves it failed
+	url := h.URL
+	if h, err = e.st.UpdateWebhook(ctx, operator, "devflow", e.hook.ID, store.WebhookPatch{URL: &url}); err != nil ||
+		h.Status != "failed" || h.FailedReason == nil {
+		t.Fatalf("after changing the address: %+v %v", h, err)
+	}
+
+	kept, _, err := e.st.Changes(ctx, e.app, int64(missed[len(missed)-1]), 1000)
+	if err != nil || len(kept) == 0 {
+		t.Fatalf("retained events: %v %v", kept, err)
+	}
+	h, skip, err := e.st.RestartWebhook(ctx, operator, "devflow", e.hook.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.Status != "active" || h.FailedAt != nil || h.FailedReason != nil || h.FailingSince != nil || h.Attempts != 0 ||
+		h.Cursor != skip.ToCursor || skip.FromCursor != e.hook.Cursor || skip.Positions != skip.ToCursor-skip.FromCursor ||
+		skip.RetainedEvents != int64(len(kept)) || !skip.HistoryPruned || skip.PrunedThrough < int64(missed[0]) ||
+		skip.ToCursor != kept[len(kept)-1].Seq {
+		t.Fatalf("restart: %+v %+v (retained %d)", h, skip, len(kept))
+	}
+	if _, _, err := e.st.RestartWebhook(ctx, operator, "devflow", e.hook.ID); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("restarted a healthy endpoint: %v", err)
+	}
+	e.change("after")
+	after, _, err := e.st.Changes(ctx, e.app, skip.ToCursor, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.round()
+	var want []int
+	for _, c := range after {
+		want = append(want, int(c.Seq))
+	}
+	if got := e.rc.seqs(t); !slices.Equal(got, want) {
+		t.Fatalf("after the restart: delivered %v, want %v", got, want)
+	}
+	var audited []string
+	rows, err := e.su.Query(ctx, `SELECT action FROM audit_event WHERE action IN ('app.webhook.failed',
+		'app.webhook.restarted') ORDER BY seq`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if audited, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil ||
+		!slices.Equal(audited, []string{"app.webhook.failed", "app.webhook.restarted"}) {
+		t.Fatalf("audit: %v %v", audited, err)
+	}
+}
+
+// TestRelayFailsAnEndpointFailingForLong (D9): an endpoint that keeps up with a quiet feed by dropping events, with
+// nothing delivered for as long as the feed keeps them, is marked failed too. It keeps its position, so it can
+// resume without losing more.
+func TestRelayFailsAnEndpointFailingForLong(t *testing.T) {
+	e := newEnv(t)
+	e.change("acme")
+	want := e.feed()
+	e.rc.set(func(int, events.Envelope) int { return http.StatusInternalServerError })
+	e.round()
+	age := func(since string) {
+		e.exec(`UPDATE webhook_endpoint SET first_failed_at = now() - interval '25 hours',
+			failing_since = now() - $1::interval, next_attempt_at = now()`, since)
+	}
+	age("29 days")
+	e.round()
+	if h := e.endpoint(); h.Status != "failing" || h.Dropped != 1 || h.FailingSince == nil {
+		t.Fatalf("within the horizon: %+v", h)
+	}
+	// passing over events the app does not see is not a delivery
+	if err := e.st.WebhookDelivered(ctx, e.hook.ID, int64(want[0]), 0, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if h := e.endpoint(); h.Status != "failing" || h.FailingSince == nil {
+		t.Fatalf("after a turn with nothing to send: %+v", h)
+	}
+	e.due()
+	e.round()
+	age("31 days")
+	e.round()
+	h := e.endpoint()
+	if h.Status != "failed" || h.Dropped != 1 || h.Cursor != int64(want[0]) || h.FailedReason == nil ||
+		!strings.Contains(*h.FailedReason, "nothing has been delivered since") || h.LastStatus == nil {
+		t.Fatalf("past the horizon: %+v", h)
+	}
+	calls := e.rc.calls
+	e.due()
+	e.round()
+	if e.rc.calls != calls {
+		t.Fatal("a failed endpoint was sent to")
+	}
+	e.rc.set(nil)
+	active := "active"
+	if _, err := e.st.UpdateWebhook(ctx, operator, "devflow", e.hook.ID, store.WebhookPatch{Status: &active}); err != nil {
+		t.Fatal(err)
+	}
+	e.round()
+	if got := e.rc.seqs(t); !slices.Equal(got, want[1:]) {
+		t.Fatalf("resumed: delivered %v, want %v", got, want[1:])
+	}
+	if h = e.endpoint(); h.Status != "active" || h.FailingSince != nil || h.FailedReason != nil {
+		t.Fatalf("after resuming: %+v", h)
+	}
+}
+
+// TestRelayFailsAnEndpointWithoutItsKeyForLong (D9): the same for a signing secret that never opens.
+func TestRelayFailsAnEndpointWithoutItsKeyForLong(t *testing.T) {
+	e := newEnv(t)
+	e.change("acme")
+	other, err := secrets.NewLocal(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{6}, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.relay.Keys = other
+	e.round()
+	e.exec(`UPDATE webhook_endpoint SET failing_since = now() - interval '31 days', next_attempt_at = now()`)
+	e.round()
+	if h := e.endpoint(); h.Status != "failed" || h.FailedReason == nil || !strings.Contains(*h.FailedReason, "signing secret") {
+		t.Fatalf("%+v", h)
+	}
+}
+
+// TestFeedStartAfterEverythingWasPruned: when the feed holds no events at all, a new endpoint and a snapshot start at
+// the pruned position, not before it.
+func TestFeedStartAfterEverythingWasPruned(t *testing.T) {
+	e := newEnv(t)
+	e.change("acme")
+	e.round()
+	e.prune()
+	h, err := e.st.CreateWebhook(ctx, operator, e.keys, "devflow", "http://receiver.test/hook")
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, err := e.st.AppSnapshot(ctx, e.app, uuid.Nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cursor := range []int64{h.Cursor, snap.Cursor} {
+		if _, next, err := e.st.Changes(ctx, e.app, cursor, 10); err != nil || next != cursor {
+			t.Fatalf("from %d: next %d, %v", cursor, next, err)
+		}
+	}
+	lost, err := e.st.FailLostWebhooks(ctx, nil)
+	if err != nil || slices.Contains(lost, h.ID) {
+		t.Fatalf("a new endpoint was failed: %v %v", lost, err)
+	}
 }

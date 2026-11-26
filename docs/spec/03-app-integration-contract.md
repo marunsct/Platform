@@ -328,7 +328,10 @@ Delivered as signed webhooks (TS7c) and, from M5, NATS subjects `matura.<tenant>
 
 Webhook headers: `Matura-Signature: t=<unix>,v1=<hex HMAC-SHA256 of "t.body">`, `Matura-Event-Id`. The receiver
 rejects signatures older than 5 minutes, records `id` in `matura_inbox`, applies, answers 2xx. Matura retries with
-exponential backoff for 24 hours, then marks the endpoint failing; the change feed covers the gap.
+exponential backoff for 24 hours, then skips the event and marks the endpoint failing; the change feed covers the gap.
+An endpoint that has missed events the feed no longer keeps (30 days), or that has taken nothing for that long, is
+marked failed: nothing more is sent until an operator resumes or restarts it. A restart skips what was missed, so the
+app takes a snapshot, as it does when its feed cursor has expired.
 
 Apps confirm work that Matura waits for (placement ready, tenant data deleted) by calling the API, not by the
 webhook response.

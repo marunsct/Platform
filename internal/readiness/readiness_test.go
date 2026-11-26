@@ -229,3 +229,13 @@ func TestOSCALShape(t *testing.T) {
 		t.Fatal("OSCAL output is not deterministic")
 	}
 }
+
+// TestFailedWebhookFailsTheControl: an endpoint stopped until an operator acts is not healthy.
+func TestFailedWebhookFailsTheControl(t *testing.T) {
+	f := prodFacts()
+	f.Webhooks = Webhooks{Active: 2, Failed: 1}
+	got := byID(Evaluate(f))["install-webhooks"]
+	if got.Status != Fail || !strings.Contains(got.Evidence, "1 failed and stopped") {
+		t.Fatalf("%s: %s", got.Status, got.Evidence)
+	}
+}

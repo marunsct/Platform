@@ -169,7 +169,7 @@
             "uuid": "def2cdb5-fb0e-5fb9-b90b-04db89488326"
           },
           {
-            "description": "2 active endpoints, 1 failing, 3 events dropped after 24 h in total. Fix: Check the failing endpoints (GET /admin/v1/apps/{slug}/webhooks): fix the receiver or its URL, then send a test event.",
+            "description": "2 active endpoints, 1 failing, 0 failed and stopped, 3 events dropped after 24 h in total. Fix: Check the failing and failed endpoints (GET /admin/v1/apps/{slug}/webhooks): fix the receiver or its URL, then send a test event. A failed endpoint also needs resuming or restarting.",
             "related-observations": [
               {
                 "observation-uuid": "97cc078c-fe01-5381-89c0-2ca30452e14e"
@@ -764,7 +764,7 @@
           },
           {
             "collected": "2026-10-17T09:30:00Z",
-            "description": "2 active endpoints, 1 failing, 3 events dropped after 24 h in total",
+            "description": "2 active endpoints, 1 failing, 0 failed and stopped, 3 events dropped after 24 h in total",
             "links": [
               {
                 "href": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#install-webhooks",

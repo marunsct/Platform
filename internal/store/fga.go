@@ -157,7 +157,7 @@ func (s *Store) FGAFacts(ctx context.Context) (AccessFacts, error) {
 	}
 	var out AccessFacts
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, `SELECT coalesce(max(seq), 0) FROM outbox`).Scan(&out.Cursor); err != nil {
+		if err := tx.QueryRow(ctx, feedHead).Scan(&out.Cursor); err != nil {
 			return err
 		}
 		rows, err := tx.Query(ctx, `SELECT `+memberCols+` FROM membership m JOIN app_user u ON u.id = m.user_id

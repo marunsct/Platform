@@ -29,13 +29,14 @@ Prometheus the content of `spec`.
 | `matura_uptime_seconds` | gauge | seconds since this replica started |
 | `matura_database_up` | gauge | 1 when this scrape's database query worked |
 | `matura_events_unsequenced` | gauge | changes without a change-feed position |
-| `matura_webhook_lag_events` | gauge | events the furthest-behind endpoint that is not disabled still has to pass |
+| `matura_webhook_lag_events` | gauge | events the furthest-behind active or failing endpoint still has to pass |
 | `matura_webhooks_failing` | gauge | endpoints in the `failing` state |
+| `matura_webhooks_failed` | gauge | endpoints in the `failed` state: stopped until an operator acts |
 | `matura_emails_pending` | gauge | emails waiting to be sent |
 | `matura_email_oldest_pending_seconds` | gauge | age of the oldest of them |
 | `matura_billing_dead_letters` | gauge | usage the billing provider refused, awaiting replay |
 
-The last six come from the database, so every replica reports the same value (aggregate with `max`). They are missing
+The last seven come from the database, so every replica reports the same value (aggregate with `max`). They are missing
 from a scrape when `matura_database_up` is 0.
 
 ### What these alerts do not cover
@@ -160,11 +161,46 @@ secret does not open.
    ```
 
 4. Dropped events are still in the change feed for 30 days: the app reads them with its next catch-up.
+5. An endpoint that takes nothing for 30 days becomes `failed` ([below](#maturawebhooksfailed)).
+
+## MaturaWebhooksFailed
+
+Warning. An endpoint is `failed`: maturad sends it nothing until you act. Either events it had not received are older
+than the change feed keeps (30 days) and were pruned, or nothing could be delivered to it for 30 days. The app is
+missing changes, removals among them, unless it reads the change feed itself.
+
+1. `curl -s -H "Authorization: Bearer $OPERATOR_TOKEN" "$MATURA/admin/v1/apps/$APP/webhooks"`: read `failed_reason`,
+   `failed_at`, `last_error` and `cursor`.
+2. Fix the receiver, its address or the key first, and check it with `POST …/webhooks/$ID/test`.
+3. Try to resume where it stopped, which loses nothing more:
+
+   ```sh
+   curl -sX PATCH -H "Authorization: Bearer $OPERATOR_TOKEN" -H 'Content-Type: application/json' \
+        -d '{"status":"active"}' "$MATURA/admin/v1/apps/$APP/webhooks/$ID"
+   ```
+
+4. A 409 means the feed no longer reaches that far. Restart from the current end of the feed. **This skips the missed
+   events: they are never sent to the endpoint.**
+
+   ```sh
+   curl -sX POST -H "Authorization: Bearer $OPERATOR_TOKEN" -H 'Content-Type: application/json' \
+        -d '{"skip_missed_events":true}' "$MATURA/admin/v1/apps/$APP/webhooks/$ID:restart"
+   ```
+
+   The answer's `skipped` says how far it went: `from_cursor`, `to_cursor`, `positions` (of all apps),
+   `retained_events` (the app's events among them still in its feed) and `history_pruned`.
+5. Tell the app's owner. With `history_pruned`, the app takes a snapshot of each tenant
+   (`GET /v1/apps/{app}/snapshot`) and removes what the snapshot no longer has. Otherwise reading its change feed from
+   `from_cursor` is enough.
+6. If the endpoint is no longer wanted, disable or delete it.
+
+The restart is in the installation audit log (`app.webhook.restarted`), as is the failure (`app.webhook.failed`).
+These steps have tests in maturad but have not been exercised against a running installation.
 
 ## MaturaWebhookLag
 
 Warning. An endpoint has more than 100 events to receive for 30 minutes. This is the **early** sign of a broken
-receiver: `MaturaWebhooksFailing` follows only after 24 hours. On a quiet installation a broken endpoint may stay under
+receiver: `MaturaWebhooksFailing` follows only after 24 hours. Failed and disabled endpoints are not counted. On a quiet installation a broken endpoint may stay under
 the threshold, so lower it if every event matters.
 
 1. List the endpoints (above): the one with a low `cursor` and `last_error` is behind.

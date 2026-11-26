@@ -155,6 +155,8 @@ func (m *Registry) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			gauge(&b, "matura_events_unsequenced", "Changes not yet given a change-feed position.", float64(bl.UnsequencedEvents))
 			gauge(&b, "matura_webhook_lag_events", "Events the furthest-behind active webhook endpoint has not received.", float64(bl.WebhookLag))
 			gauge(&b, "matura_webhooks_failing", "Webhook endpoints in the failing state.", float64(bl.WebhooksFailing))
+			gauge(&b, "matura_webhooks_failed", "Webhook endpoints stopped until an operator restarts them.",
+				float64(bl.WebhooksFailed))
 			gauge(&b, "matura_emails_pending", "Emails waiting to be sent.", float64(bl.EmailsPending))
 			gauge(&b, "matura_email_oldest_pending_seconds", "Age of the oldest email waiting to be sent.", bl.OldestEmailAge)
 			gauge(&b, "matura_billing_dead_letters", "Usage events the billing provider refused, waiting for a replay.",

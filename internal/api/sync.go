@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -181,6 +182,34 @@ func (s *Server) deleteWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// webhookAction serves POST …/webhooks/{id}:restart: a failed endpoint starts again at the current end of the feed.
+// The body must say that what it missed is skipped.
+func (s *Server) webhookAction(w http.ResponseWriter, r *http.Request) {
+	raw, found := strings.CutSuffix(r.PathValue("id"), ":restart")
+	id, err := uuid.Parse(raw)
+	if !found || err != nil {
+		problem(w, http.StatusNotFound, "not-found", "not found")
+		return
+	}
+	var in struct {
+		SkipMissedEvents bool `json:"skip_missed_events"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if !in.SkipMissedEvents {
+		problem(w, http.StatusUnprocessableEntity, "invalid", "a restart never sends the events the endpoint "+
+			"missed; confirm with skip_missed_events: true")
+		return
+	}
+	hook, skipped, err := s.store.RestartWebhook(r.Context(), operatorScope(r), r.PathValue("slug"), id)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"webhook": hook, "skipped": skipped})
 }
 
 // testWebhook sends a signed matura.ping event to the endpoint now and reports what the receiver answered.

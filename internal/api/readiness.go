@@ -66,7 +66,8 @@ func (s *Server) readinessFacts(ctx context.Context) (readiness.Facts, error) {
 	if err != nil {
 		return f, err
 	}
-	f.Webhooks = readiness.Webhooks{Active: w.Active, Failing: w.Failing, Disabled: w.Disabled, Dropped: w.Dropped}
+	f.Webhooks = readiness.Webhooks{Active: w.Active, Failing: w.Failing, Failed: w.Failed,
+		Disabled: w.Disabled, Dropped: w.Dropped}
 	since := f.Now.Add(-90 * 24 * time.Hour)
 	for kind := range readiness.EvidenceKinds {
 		latest, err := s.store.ListEvidence(ctx, op, kind, nil, 1)

@@ -135,7 +135,8 @@ maturad, which only a database superuser or the owner role can do.
 
 ### install-webhooks
 
-Passes when no app webhook endpoint is in the `failing` state; not applicable without endpoints. The evidence also
+Passes when no app webhook endpoint is in the `failing` or `failed` state; not applicable without endpoints
+([runbooks](alerts.md#maturawebhooksfailed)). The evidence also
 counts events dropped after 24 hours (apps catch up from the change feed). Not mapped: it is operational.
 
 ### install-restore-test

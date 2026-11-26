@@ -15,6 +15,8 @@ tests:
         values: '0+0x60'
       - series: 'matura_webhooks_failing{namespace="test-ns",job="matura",instance="a:6006"}'
         values: '0+0x60'
+      - series: 'matura_webhooks_failed{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '0+0x60'
       - series: 'matura_webhook_lag_events{namespace="test-ns",job="matura",instance="a:6006"}'
         values: '3+0x60'
       - series: 'matura_email_oldest_pending_seconds{namespace="test-ns",job="matura",instance="a:6006"}'
@@ -182,6 +184,19 @@ tests:
         eval_time: 20m
         exp_samples:
           - labels: '{alertname="MaturaWebhooksFailing"}'
+            value: 1
+  # a stopped endpoint
+  - interval: 1m
+    input_series:
+      - series: 'up{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '1+0x60'
+      - series: 'matura_webhooks_failed{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '1+0x10'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 6m
+        exp_samples:
+          - labels: '{alertname="MaturaWebhooksFailed"}'
             value: 1
   # an endpoint far behind
   - interval: 1m

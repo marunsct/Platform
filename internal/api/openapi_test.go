@@ -42,6 +42,7 @@ var openAPIAliases = map[string]string{
 	"POST /v1/tenants/{tid}/access-reviews/{id}:cancel":    "POST /v1/tenants/{tid}/access-reviews/{id}",
 	"POST /v1/tenants/{tid}/domains/{domain}:verify":       "POST /v1/tenants/{tid}/domains/{domain}",
 	"POST /admin/v1/billing/dead-letters/{id}:replay":      "POST /admin/v1/billing/dead-letters/{id}",
+	"POST /admin/v1/apps/{slug}/webhooks/{id}:restart":     "POST /admin/v1/apps/{slug}/webhooks/{id}",
 }
 
 var openAPIMethods = []string{"get", "put", "post", "delete", "patch", "head", "options", "trace"}

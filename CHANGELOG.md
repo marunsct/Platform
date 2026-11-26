@@ -65,6 +65,11 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   token tenant.
 - **Metric labels:** `route` is the router's pattern or `unmatched`, never the request path, and unknown methods are
   `other`. Update dashboards and rules that matched paths.
+- A webhook endpoint that can no longer catch up is now `failed` (migrations 0033 and 0034): its next event was
+  pruned from the 30-day change feed, or nothing could be delivered to it for 30 days. Nothing is sent to it until an
+  operator resumes it (`PATCH`) or, skipping what it missed, calls
+  `POST /admin/v1/apps/{app}/webhooks/{id}:restart`. New alert `MaturaWebhooksFailed`, metric `matura_webhooks_failed`;
+  `install-webhooks` fails for it. Endpoints already past the horizon become `failed` after the upgrade.
 - Only a tenant's owners change its `support_access`; operators no longer can.
 - User import (`POST /admin/v1/users:import`, `matura import`) gives no new owner to a tenant that has an active
   owner; the person is reported under `issues` and nothing of that entry is imported. A tenant without an active owner
@@ -98,6 +103,9 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 ### Fixed
 
 - One unreadable audit destination stopped audit streaming for every tenant.
+- A webhook endpoint past the change-feed horizon stayed `active`, delivered nothing and only wrote a log line. A
+  failing endpoint showed `active` again after a round with only other apps' events. After 30 idle days, new webhook
+  endpoints and snapshots started at an expired cursor.
 - Billing export could skip usage for good, and one refused record blocked all export. Refused records are now dead
   letters with replay (`/admin/v1/billing/dead-letters`, `matura_billing_dead_letters`).
 - A slow tenant key server could exhaust the database pool; slow webhook and audit receivers delayed everyone.
