@@ -1627,6 +1627,13 @@ id so the same report gives the same document. `--min-score N` exits 1 below N; 
 `--policies DIR --out DIR --set k=v` fills `{{placeholder}}`s in every `*.md` template except `README.md` from the
 report's summary and `--set`, and lists the ones left. Golden files in `cmd/matura/testdata` pin the three outputs.
 
+`cmd/matura` also has `app apply [--dry-run] [--json] FILE…` (RL-1): each file is a manifest in YAML or JSON (`-`:
+standard input; one document, with `slug`), all read and checked for a distinct slug before the first is sent to
+`PUT /admin/v1/apps/{slug}` (§6.1) with the same credentials. It prints each app's outcome and changes, follows no
+redirect, and refuses to report a dry run that the server did not confirm (`dry_run: true`). Exit 0: applied or
+unchanged; 1: a manifest refused (400, 409, 422), the others still sent; 2: anything else, which stops it. There are
+no tenant commands (plan 23, D9).
+
 ### 15.4 Trust page
 
 `GET /trust` and `GET /trust.json` (no authentication) serve `readiness.Public(report)`: public controls only, each

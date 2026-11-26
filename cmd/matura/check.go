@@ -97,13 +97,7 @@ func fetchReport(ctx context.Context, base, token string) (readiness.Report, err
 		return rep, err
 	}
 	req.Header.Set("Accept", "application/json")
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	} else if u := os.Getenv("MATURA_DEV_USER"); u != "" {
-		// development installs (MATURA_AUTH=dev) only
-		req.Header.Set("X-Matura-Dev-User", u)
-		req.Header.Set("X-Matura-Dev-Operator", "true")
-	}
+	authorize(req, token)
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return rep, err
@@ -124,6 +118,17 @@ func fetchReport(ctx context.Context, base, token string) (readiness.Report, err
 		return rep, fmt.Errorf("reading the report: %w", err)
 	}
 	return rep, nil
+}
+
+// authorize signs req as the operator: with MATURA_TOKEN, or on a development install as MATURA_DEV_USER.
+func authorize(req *http.Request, token string) {
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	} else if u := os.Getenv("MATURA_DEV_USER"); u != "" {
+		// development installs (MATURA_AUTH=dev) only
+		req.Header.Set("X-Matura-Dev-User", u)
+		req.Header.Set("X-Matura-Dev-Operator", "true")
+	}
 }
 
 func writeIndented(w io.Writer, v any) {

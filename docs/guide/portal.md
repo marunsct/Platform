@@ -101,7 +101,8 @@ through the API (`PUT /admin/v1/plans/{id}`) and are kept.
 it and lists each setting that would be added, changed or removed (before and after), and what happens to the roles;
 a role edited in Matura is marked as kept. Nothing is stored until **Register** or **Apply changes**, which applies
 exactly the text previewed (editing it asks for a new preview). The same manifest again reports **No changes**, and a
-manifest Matura refuses shows why. Registering an app does not create
+manifest Matura refuses shows why. Scripts and pipelines use
+[`matura app apply`](designing-apps-for-matura.md#registering-the-app). Registering an app does not create
 its sign-in client in Keycloak: create that under the manifest's `client_id`, with the `matura-token-mapper`.
 
 **Secrets and webhooks.** **New secret** gives the app's backend a secret for its change feed and database

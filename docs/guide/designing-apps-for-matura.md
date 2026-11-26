@@ -54,6 +54,35 @@ Two rules make it fast and robust (doc 17): **the request path never calls Matur
 are enough), and **the app keeps working when Matura is down** (tokens stay valid until they expire; events queue
 and the feed catches up).
 
+### Registering the app
+
+An installation operator registers your app from its manifest, and applies it again whenever it changes: in the portal
+(**Installation → Apps**, [portal](portal.md#the-operator-area)), or from a script or pipeline with `matura app apply`:
+
+```sh
+go build -o matura ./cmd/matura
+export MATURA_URL=https://matura.example.com
+export MATURA_TOKEN=<an operator's access token>      # kubernetes.md, "Scripts and CI"
+matura app apply --dry-run matura.yaml                # what would change; stores nothing
+matura app apply matura.yaml                          # register or update
+```
+
+```text
+notes: updated
+  changed  name: "Notes" -> "Notes 2"
+  added    roles.editor: {"name":"editor","permissions":["note.write"]}
+  role editor added: note.write
+```
+
+The file is YAML or JSON (`-` reads standard input) holding what `PUT /admin/v1/apps/{slug}` takes, with its `slug`
+([api/openapi.yaml](../../api/openapi.yaml), schema `Manifest`); an unknown setting is refused. Several files may be
+given: all are read before the first is sent. Applying the same manifest again changes nothing and says `no changes`.
+A role edited in Matura is reported as kept, not overwritten. `--json` prints Matura's answers as a JSON array. Exit
+status: 0 applied or nothing to change, 1 Matura refused a manifest (the others are still applied), 2 anything else
+(usage, an unreadable file, Matura unreachable, not signed in as an operator). On a development installation
+(`MATURA_AUTH=dev`) set `MATURA_DEV_USER` to any UUID instead of a token. Applying a manifest does not create the
+app's sign-in client in Keycloak: create it under the manifest's `client_id` with the `matura-token-mapper`.
+
 ## 4. Pick your integration level
 
 You can adopt Matura in steps; each level works in any language (ADR 0009).
