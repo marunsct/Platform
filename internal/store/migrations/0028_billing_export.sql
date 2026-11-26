@@ -1,6 +1,8 @@
 -- Billing export order (technical specification §22.3). usage_event.seq is drawn when a row is inserted, not when its
 -- transaction commits, so a cursor over it passed rows that committed late. export_seq is assigned by the exporter's
 -- sequencer to rows it sees committed, as the outbox's seq is (0004), and the export cursor counts in it.
+-- usage_event is new in this release (0020), so the backfill and the index builds below have next to nothing to do on
+-- an upgrade from the previous one.
 ALTER TABLE usage_event ADD COLUMN export_seq bigint;
 CREATE SEQUENCE usage_export_seq;
 

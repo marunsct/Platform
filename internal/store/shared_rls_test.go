@@ -95,3 +95,15 @@ func TestSharedTableRowSecurity(t *testing.T) {
 		t.Errorf("operator scope sees %d webhook endpoints, want 1", n)
 	}
 }
+
+// TestConstraintsAreValidated: no migration leaves a NOT VALID constraint behind.
+func TestConstraintsAreValidated(t *testing.T) {
+	var left []string
+	if err := testdb.New(t).QueryRow(context.Background(), `SELECT coalesce(array_agg(conname::text), '{}')
+		FROM pg_constraint WHERE NOT convalidated`).Scan(&left); err != nil {
+		t.Fatal(err)
+	}
+	if len(left) > 0 {
+		t.Errorf("constraints never validated: %v", left)
+	}
+}
