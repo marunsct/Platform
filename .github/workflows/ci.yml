@@ -70,6 +70,8 @@ jobs:
   sdk-typescript:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      MATURA_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
@@ -78,6 +80,8 @@ jobs:
           node-version-file: .node-version
           cache: npm
           cache-dependency-path: sdk/typescript/package-lock.json
+      - name: Start Postgres
+        run: scripts/ci/service.sh postgres matura-ci-postgres -p 127.0.0.1:5432:5432
       - run: npm ci
         working-directory: sdk/typescript
       - run: npm run typecheck

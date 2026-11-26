@@ -586,6 +586,40 @@ async def test_one_fastapi_handler_serves_all_three_modes(fake, tenants):
         _cleanup(fake, tenants, kind)
 
 
+@pytest.mark.parametrize("kind", ["async", "sync"])
+async def test_a_failed_commit_is_not_answered_with_success(fake, tenants, kind):
+    from fastapi import Depends, FastAPI
+
+    from matura import Verifier
+    from matura.fastapi import MaturaFastAPI
+    from matura.testing import FakeIssuer
+
+    a = tenants["database"][0]
+    h = Harness(fake, kind)
+    issuer = FakeIssuer(audience=fake.app)
+    matura = MaturaFastAPI(Verifier(issuer.issuer, fake.app, jwks=issuer.jwks), tenants=h.router)
+    app = FastAPI()
+    # a constraint checked only at commit
+    statements = ["CREATE TEMPORARY TABLE one (id int UNIQUE DEFERRABLE INITIALLY DEFERRED) ON COMMIT DROP",
+                  "INSERT INTO one VALUES (1), (1)"]
+    if kind == "async":
+        @app.post("/x")
+        async def add(db=Depends(matura.tenant_session)):
+            for s in statements:
+                await db.execute(text(s))
+    else:
+        @app.post("/x")
+        def add_sync(db=Depends(matura.tenant_session)):
+            for s in statements:
+                db.execute(text(s))
+    transport = httpx.ASGITransport(app, raise_app_exceptions=False)
+    async with httpx.AsyncClient(transport=transport, base_url="http://app") as client:
+        r = await client.post("/x", headers={"authorization": "Bearer " + issuer.token(tenant_id=a)})
+    assert r.status_code == 500, r.text
+    assert await h.rows(a) == ["of " + a]
+    await h.close()
+
+
 def _cleanup(fake, tenants, kind):
     from sqlalchemy import create_engine
     from sqlalchemy.pool import NullPool

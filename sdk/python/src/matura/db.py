@@ -245,7 +245,8 @@ class TenantRouter(_Router):
 
     async def _dispose(self, engines: list[Any]) -> None:
         for engine in engines:
-            await self._shielded(engine.dispose())
+            with contextlib.suppress(Exception):  # an old pool that will not close is no reason to refuse a tenant
+                await self._shielded(engine.dispose())
 
     async def _shielded(self, coroutine: Any) -> None:
         """Run clean-up to the end even if the caller is cancelled (again) while it runs."""
