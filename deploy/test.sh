@@ -156,6 +156,12 @@ import json,sys
 ports=[(n,p) for n,s in json.load(sys.stdin)[\"services\"].items() for p in s.get(\"ports\",[])]
 assert ports and all(p.get(\"host_ip\")==\"127.0.0.1\" for _,p in ports), ports'"
 
+echo "# images"
+check "C5 every base and third-party image is pinned by digest" bash -c "! {
+  grep -hE '^FROM ' Dockerfile keycloak/Dockerfile; grep -hE '^ +image: ' $compose;
+  helm template matura $chart ${base[*]} --set openfga.enabled=true --set openfga.datastore.existingSecret=x |
+    grep -E 'image: .*openfga'; } | grep -vE '@sha256:[0-9a-f]{64}'"
+
 if [ "${1:-}" = --live ]; then
   echo "# keycloak image (live)"
   img=matura-deploytest-keycloak:check name=matura-deploytest-realm

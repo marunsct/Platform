@@ -116,7 +116,7 @@ openfga:
   presharedKeySecret: ""                # key: key; sent by maturad, required by the chart's OpenFGA when set
   image:
     repository: openfga/openfga
-    tag: v1.22.0
+    tag: v1.22.0@sha256:9cf9a20af32a40434cd3a788c429879439ee9ea9abf65c9c200ee17cd43f769e
   replicaCount: 2
   datastore:
     engine: postgres                    # postgres, or memory for a throwaway test install (one replica, lost on restart)

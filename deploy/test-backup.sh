@@ -8,7 +8,7 @@ cleanup() { docker rm -f -v $n-pg $n-fga >/dev/null 2>&1 || true; docker network
 trap cleanup EXIT; cleanup
 docker network create $n >/dev/null
 docker run -d --name $n-pg --network $n -e POSTGRES_PASSWORD=postgres-dev \
-  -v "$PWD/deploy/compose/init-db.sql:/docker-entrypoint-initdb.d/init-db.sql:ro" -v "$PWD/scripts:/scripts:ro" postgres:16 >/dev/null
+  -v "$PWD/deploy/compose/init-db.sql:/docker-entrypoint-initdb.d/init-db.sql:ro" -v "$PWD/scripts:/scripts:ro" "$(sed -n 's/.*image: \(postgres:[^ ]*\).*/\1/p' deploy/compose/compose.yaml | head -n1)" >/dev/null
 until docker exec $n-pg pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; do read -t 1 <> <(:) || true; done
 image=$(sed -n 's/.*image: \(openfga\/openfga:[^ ]*\).*/\1/p' deploy/compose/compose.yaml | head -n1)
 fga() { # fga <database>: (re)starts OpenFGA on it

@@ -9,7 +9,7 @@
 name: matura
 services:
   postgres:
-    image: postgres:16
+    image: postgres:16@sha256:07abc3f43c9395b0bdbbab36bc25ddb0e8d83cd4fcafb5fb7d6abe14ff156dd8
     environment:
       POSTGRES_PASSWORD: postgres-dev
     volumes:
@@ -57,13 +57,13 @@ services:
       keycloak: { condition: service_started }
 
   mailpit:                        # catches sign-up and invitation emails: http://localhost:6003
-    image: axllent/mailpit:v1.27
+    image: axllent/mailpit:v1.27@sha256:e22dce5b36f93c77082e204a3942fb6b283b7896e057458400a4c88344c3df68
     environment:
       MP_UI_BIND_ADDR: 0.0.0.0:6003
     ports: ["127.0.0.1:6003:6003"]
 
   openfga-migrate:                # creates or upgrades OpenFGA's tables, then exits
-    image: openfga/openfga:v1.22.0
+    image: openfga/openfga:v1.22.0@sha256:9cf9a20af32a40434cd3a788c429879439ee9ea9abf65c9c200ee17cd43f769e
     command: ["migrate"]
     environment: &openfga-db
       OPENFGA_DATASTORE_ENGINE: postgres
@@ -72,7 +72,7 @@ services:
       postgres: { condition: service_healthy }
 
   openfga:                        # fine-grained permissions (TS11); remove it and MATURA_OPENFGA_URL to run without
-    image: openfga/openfga:v1.22.0
+    image: openfga/openfga:v1.22.0@sha256:9cf9a20af32a40434cd3a788c429879439ee9ea9abf65c9c200ee17cd43f769e
     command: ["run"]
     environment:
       <<: *openfga-db
