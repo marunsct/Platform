@@ -415,9 +415,44 @@ type BillableUsage struct {
 	Time           time.Time
 }
 
+const usageSequencerLock = 7351018
+
+// sequenceUsage gives committed usage its export position (export_seq), in the order the sequencer sees it. The
+// insert-time seq follows insert order, not commit order, so a cursor over it would pass a row whose transaction
+// commits late. Only one sequencer runs at a time (advisory lock); a caller that finds it busy leaves the work to it.
+func (s *Store) sequenceUsage(ctx context.Context) error {
+	return s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+		var got bool
+		if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock($1)`, usageSequencerLock).Scan(&got); err != nil || !got {
+			return err
+		}
+		rows, err := tx.Query(ctx, `SELECT seq FROM usage_event WHERE export_seq IS NULL ORDER BY seq LIMIT 5000 FOR UPDATE`)
+		if err != nil {
+			return err
+		}
+		seqs, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil || len(seqs) == 0 {
+			return err
+		}
+		var last int64
+		// only the lock holder draws from usage_export_seq, so these values are consecutive
+		if err := tx.QueryRow(ctx, `SELECT max(nextval('usage_export_seq')) FROM generate_series(1, $1)`, len(seqs)).
+			Scan(&last); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE usage_event u SET export_seq = $2::bigint - $3::bigint + x.rn
+			FROM (SELECT seq, row_number() OVER (ORDER BY seq) AS rn FROM unnest($1::bigint[]) AS seq) x
+			WHERE u.seq = x.seq`, seqs, last, len(seqs))
+		return err
+	})
+}
+
 // PendingUsage returns usage after the provider's export cursor (at most limit events), with the billing customer
 // of each tenant linked to that provider; events of tenants not linked are counted as skipped.
 func (s *Store) PendingUsage(ctx context.Context, provider string, limit int) (items []BillableUsage, cursor int64, err error) {
+	if err := s.sequenceUsage(ctx); err != nil {
+		return nil, 0, err
+	}
 	err = s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `INSERT INTO billing_export (provider) VALUES ($1) ON CONFLICT DO NOTHING`, provider); err != nil {
 			return err
@@ -425,10 +460,10 @@ func (s *Store) PendingUsage(ctx context.Context, provider string, limit int) (i
 		if err := tx.QueryRow(ctx, `SELECT cursor FROM billing_export WHERE provider = $1`, provider).Scan(&cursor); err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `SELECT u.seq, u.tenant_id::text || ':' || u.app_id::text || ':' || u.event_id, u.tenant_id,
+		rows, err := tx.Query(ctx, `SELECT u.export_seq, u.tenant_id::text || ':' || u.app_id::text || ':' || u.event_id, u.tenant_id,
 			coalesce(b.customer_id, ''), coalesce(b.subscription_id, ''), u.meter, u.quantity, u.occurred_at
 			FROM usage_event u LEFT JOIN billing_customer b ON b.tenant_id = u.tenant_id AND b.provider = $1
-			WHERE u.seq > $2 ORDER BY u.seq LIMIT $3`, provider, cursor, limit)
+			WHERE u.export_seq > $2 ORDER BY u.export_seq LIMIT $3`, provider, cursor, limit)
 		if err != nil {
 			return err
 		}
@@ -472,7 +507,7 @@ func (s *Store) BillingExports(ctx context.Context) ([]BillingExportStatus, erro
 	var out []BillingExportStatus
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT provider, cursor, exported, skipped,
-			(SELECT count(*) FROM usage_event WHERE seq > b.cursor), last_error, last_run_at FROM billing_export b ORDER BY provider`)
+			(SELECT count(*) FROM usage_event WHERE export_seq IS NULL OR export_seq > b.cursor), last_error, last_run_at FROM billing_export b ORDER BY provider`)
 		if err != nil {
 			return err
 		}

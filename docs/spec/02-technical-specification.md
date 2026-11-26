@@ -1260,7 +1260,9 @@ limited or used meter's current period under `usage.meters`.
 Billing is optional: the installation picks one provider with `MATURA_BILLING_PROVIDER` (`stripe`, `lago` or
 `openmeter`), `MATURA_BILLING_API_KEY` and `MATURA_BILLING_URL` (default the provider's cloud). Operators link a
 tenant with `PUT /admin/v1/tenants/{tid}/billing {provider, customer_id, subscription_id?}`. One leader exports
-usage in `usage_event.seq` order from a cursor per provider (`billing_export`). Usage of tenants not linked to that
+usage in `usage_event.export_seq` order from a cursor per provider (`billing_export`). `export_seq` is given to rows
+once they are committed (a sequencer under advisory lock 7351018, migration 0028), as the change feed numbers the
+outbox, so usage whose transaction commits late is still after the cursor. Usage of tenants not linked to that
 provider is counted as `skipped` and not sent; it is not sent later either. A failure keeps the cursor at the first
 unsent event, and the next round (every 30 s) resumes there. Every record carries a stable id,
 `<tenant>:<app>:<event id>`, so the provider counts a resent event once.
