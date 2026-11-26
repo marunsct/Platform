@@ -14,17 +14,27 @@ it at **`/portal/`**; there is nothing else to deploy. Technical details: [spec 
 | App access | enable or disable apps; grant a member an app role for the whole organisation or one workspace; revoke | everyone sees it; owners and admins change it |
 | Workspaces | list, create, rename | everyone sees them; owners and admins change them |
 | Roles | each app's roles, the permissions they grant and which is the default | everyone; installation operators also create, edit and delete roles (they apply in every organisation) |
-| Agents | create service accounts and AI agents (client secret shown once); rotate the secret; deactivate (kill switch) or reactivate; delete | owners and admins |
-| Single sign-on | verify email domains (TXT record shown to copy, check now); connect an OIDC or SAML identity provider and copy the redirect URI, entity ID and metadata for its administrator; disconnect | owners and admins |
-| Directory sync | SCIM base URL and tokens (created, shown once, revoked); map identity-provider groups to app roles | owners manage tokens; owners and admins manage mappings |
-| Audit log | filter by actor and action; open an event for its details and hashes; verify the hash chain | owners and admins |
+| Agents | create service accounts and AI agents (client secret shown once); rotate the secret (asks first); deactivate (kill switch) or reactivate; delete | owners and admins |
+| Single sign-on | verify email domains (TXT record shown to copy; check now, which says when the record is not found yet and shows why); connect an OIDC or SAML identity provider and copy the redirect URI, entity ID and metadata for its administrator; disconnect | owners and admins |
+| Directory sync | SCIM base URL and tokens (created, shown once, revoked); map identity-provider groups to app roles (removing a mapping asks first) | owners manage tokens; owners and admins manage mappings |
+| Audit log | filter by actor and action; open an event for its details and hashes (its action is a button, so the keyboard works); verify the hash chain | owners and admins |
 | My account | your profile as Matura knows it, a link to edit it at the identity provider, your organisations | everyone |
 
 The organisation switcher at the top of the sidebar lists your organisations (operators see all of them) and keeps
 you on the same page when you switch. Theme (light, dark, system) is in the user menu at the bottom.
 
+Pages marked "owners and admins" are left out of other people's sidebar; opening one by its address says that admin
+access is needed.
+
+People join through invitations, including those who already have an account. Adding an account directly or with a
+temporary password is an API call limited to operators and the organisation's verified domains; the portal does not
+offer it, and where the server refuses something on those grounds it shows the server's reason and points to a normal
+invitation.
+
 When an invitation is sent the portal also shows its link once, so you can pass it on yourself if this server has
-no SMTP relay (`MATURA_SMTP_ADDR`).
+no SMTP relay (`MATURA_SMTP_ADDR`). Dialogs that show something only once (this link, an agent secret, a SCIM token)
+do not close on a click outside them. If the server says such a request already ran and its secret cannot be shown
+again, check the list and rotate, create or resend to get a new one.
 
 ## Running it
 
@@ -41,6 +51,17 @@ URIs must include `<public origin>/portal/*` and its post-logout redirect URIs t
 | `MATURA_PORTAL_CLIENT_ID` | the public client (default `matura-console`) |
 | `MATURA_AUTH=dev` | development only: the portal asks which user id, email and name to act as (and whether as an operator) and sends `X-Matura-Dev-*` headers instead of signing in |
 
+**Operators.** In an organisation you are not a member of, you can rename it; its admin pages open only with support
+access it approved, are read-only, and say so when that access is missing. Where you are a member, you act as that
+member.
+
+**A sign-in the server refuses.** If the API still answers 401 right after signing in again (a wrong
+`MATURA_ISSUER` or audience, a clock far off, a disabled account), the portal stops redirecting and shows the
+server's reason with a **Sign out** button.
+
+When the server limits the request rate (429), the portal says how long to wait. Pages that only read try again by
+themselves when the wait is at most 30 seconds; nothing that changes data is repeated without you.
+
 Tokens stay in memory. Reloading the page sends the browser through Keycloak again, which returns straight away
 while its session lasts, so you rarely see a login form twice.
 
@@ -53,7 +74,7 @@ Source: `web/portal` (React 19, Vite, TypeScript, Tailwind CSS 4, TanStack Route
 cd web/portal
 npm ci
 npm run dev        # http://localhost:6005/portal/, API proxied to maturad on :6001 (MATURAD_URL to change)
-npm test           # vitest: PKCE, sign-in flow, API client
+npm test           # vitest: PKCE, sign-in flow, API client, and pages rendered in jsdom (src/test/harness.tsx)
 npm run typecheck
 npm run build      # writes ../../internal/portal/dist; commit it with your change
 ```

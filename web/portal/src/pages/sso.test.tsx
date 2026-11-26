@@ -1,0 +1,37 @@
+// @vitest-environment jsdom
+import { fireEvent, screen } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import { problem, renderPortal, signedIn } from "../test/harness";
+
+const domain = { domain: "acme.test", verified: false, verified_at: null, record_name: "_matura-challenge.acme.test", record_value: "matura-verification=x" };
+
+describe("checking a domain", () => {
+  it("treats domain-not-verified as 'not yet' and shows the new last error", async () => {
+    let lastError = "old error";
+    renderPortal("/t/t1/sso", {
+      ...signedIn("owner"),
+      "GET /v1/tenants/t1/domains": () => ({ body: { items: [{ ...domain, last_error: lastError }] } }),
+      "POST /v1/tenants/t1/domains/acme.test:verify": () => {
+        lastError = "no TXT record found";
+        return problem(422, "domain-not-verified", "no TXT record at _matura-challenge.acme.test");
+      },
+    });
+    await screen.findByText("old error");
+    fireEvent.click(screen.getByRole("button", { name: "Check now" }));
+    await screen.findByText("acme.test is not verified yet");
+    await screen.findByText("no TXT record found");
+    expect(screen.queryByText("Couldn't check the domain")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("still reports other failures as errors", async () => {
+    renderPortal("/t/t1/sso", {
+      ...signedIn("owner"),
+      "GET /v1/tenants/t1/domains": { body: { items: [domain] } },
+      "POST /v1/tenants/t1/domains/acme.test:verify": problem(500, "internal", "something broke"),
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Check now" }));
+    await screen.findByText("Couldn't check the domain");
+    await screen.findByText("something broke");
+  });
+});

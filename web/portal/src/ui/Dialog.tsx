@@ -12,11 +12,13 @@ export interface DialogProps {
   footer?: ReactNode;
   /** When set, the body is a form and Enter submits it. */
   onSubmit?: () => void;
+  /** False keeps a click outside from closing the dialog, for content that cannot be shown again. */
+  backdropClose?: boolean;
   className?: string;
 }
 
 /** A modal on the native <dialog> element: focus trap, Escape and the top layer come from the browser. */
-export function Dialog({ open, onClose, title, description, children, footer, onSubmit, className }: DialogProps) {
+export function Dialog({ open, onClose, title, description, children, footer, onSubmit, backdropClose = true, className }: DialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const d = ref.current;
@@ -47,7 +49,7 @@ export function Dialog({ open, onClose, title, description, children, footer, on
         e.preventDefault();
         onClose();
       }}
-      onClick={(e) => e.target === ref.current && onClose()}
+      onClick={(e) => backdropClose && e.target === ref.current && onClose()}
       className={cx(
         "fade-in m-auto w-[min(440px,calc(100vw-32px))] overflow-hidden rounded-[10px] border border-border bg-bg-elevated p-0 text-fg",
         className,

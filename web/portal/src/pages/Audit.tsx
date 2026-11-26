@@ -1,12 +1,14 @@
 import { useState } from "react";
 import { useInfiniteQuery, useMutation } from "@tanstack/react-query";
-import { BadgeCheck, ScrollText, Search } from "lucide-react";
+import { BadgeCheck, ChevronRight, ScrollText, Search } from "lucide-react";
+import { AdminPage } from "../app/AdminPage";
 import { useApp } from "../app/context";
 import { keys, useCurrentTenant } from "../app/queries";
-import { ErrorState, LoadingRows, NeedAdmin, PageHeader, errorText } from "../app/states";
+import { useDebounced } from "../app/useDebounced";
+import { ErrorState, Forbidden, LoadingRows, PageHeader, errorText } from "../app/states";
 import { ApiError } from "../lib/api";
 import type { AuditEvent } from "../lib/types";
-import { Badge, Button, EmptyState, Input, Table, Td, Th, THead, Tr, useToast } from "../ui";
+import { Badge, Button, EmptyState, Input, Table, Td, Th, THead, Tr, useToast, cx } from "../ui";
 
 function actorLabel(e: AuditEvent): string {
   const a = e.actor;
@@ -14,17 +16,26 @@ function actorLabel(e: AuditEvent): string {
 }
 
 export function AuditPage() {
+  return (
+    <AdminPage title="Audit log" what="read the audit log">
+      <AuditContent />
+    </AdminPage>
+  );
+}
+
+function AuditContent() {
   const { ep } = useApp();
-  const { tid, canManage } = useCurrentTenant();
+  const { tid } = useCurrentTenant();
   const toast = useToast();
   const [actor, setActor] = useState("");
   const [action, setAction] = useState("");
   const [open, setOpen] = useState<number | null>(null);
+  // the log is fetched when typing pauses, not at each keystroke
+  const filter = { actor: useDebounced(actor), action: useDebounced(action) };
   const log = useInfiniteQuery({
-    queryKey: keys.audit(tid, actor, action),
-    enabled: canManage,
+    queryKey: keys.audit(tid, filter.actor, filter.action),
     initialPageParam: "",
-    queryFn: ({ pageParam }) => ep.audit(tid, { actor, action, cursor: pageParam }),
+    queryFn: ({ pageParam }) => ep.audit(tid, { ...filter, cursor: pageParam }),
     getNextPageParam: (p) => p.next_cursor ?? undefined,
   });
   const verify = useMutation({
@@ -34,7 +45,6 @@ export function AuditPage() {
     onError: (e) => toast.error("Couldn't verify", errorText(e)),
   });
 
-  if (!canManage) return <><PageHeader title="Audit log" /><NeedAdmin what="read the audit log" /></>;
   const events = log.data?.pages.flatMap((p) => p.items) ?? [];
   return (
     <>
@@ -57,7 +67,7 @@ export function AuditPage() {
       {log.isPending ? (
         <LoadingRows />
       ) : log.isError ? (
-        log.error instanceof ApiError && log.error.forbidden ? <NeedAdmin what="read the audit log" /> : <ErrorState error={log.error} onRetry={() => void log.refetch()} />
+        log.error instanceof ApiError && log.error.forbidden ? <Forbidden error={log.error} what="read the audit log" /> : <ErrorState error={log.error} onRetry={() => void log.refetch()} />
       ) : events.length === 0 ? (
         <EmptyState icon={<ScrollText />} title="No events match" />
       ) : (
@@ -82,9 +92,22 @@ export function AuditPage() {
                     </div>
                   </Td>
                   <Td>
-                    <code className="text-xs">{e.action}</code>
+                    <button
+                      type="button"
+                      aria-expanded={open === e.id}
+                      aria-controls={open === e.id ? `audit-event-${e.id}` : undefined}
+                      title="Show or hide the event's details"
+                      onClick={(ev) => {
+                        ev.stopPropagation(); // the row toggles too
+                        setOpen(open === e.id ? null : e.id);
+                      }}
+                      className="flex items-center gap-1 rounded text-left"
+                    >
+                      <ChevronRight aria-hidden className={cx("size-3.5 shrink-0 text-fg-subtle", open === e.id && "rotate-90")} />
+                      <code className="text-xs">{e.action}</code>
+                    </button>
                     {open === e.id ? (
-                      <pre className="mt-2 max-w-xl overflow-x-auto rounded-md bg-bg-muted p-2 text-[11px] whitespace-pre-wrap">
+                      <pre id={`audit-event-${e.id}`} className="mt-2 max-w-xl overflow-x-auto rounded-md bg-bg-muted p-2 text-[11px] whitespace-pre-wrap">
                         {JSON.stringify({ target: e.target, ip: e.ip, request_id: e.request_id, seq: e.seq, hash: e.hash, data: e.data }, null, 2)}
                       </pre>
                     ) : null}

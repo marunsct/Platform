@@ -6,9 +6,10 @@ import "./styles.css";
 import { AppContext, type AppContextValue } from "./app/context";
 import { BASE_PATH, makeRouter } from "./app/router";
 import { applyTheme, readTheme } from "./app/theme";
-import { ApiError, createApiClient } from "./lib/api";
+import { createApiClient } from "./lib/api";
 import { DevAuth, OidcAuth, RedirectingError, type PortalConfig } from "./lib/auth";
 import { endpoints } from "./lib/endpoints";
+import { retryDelay, shouldRetry } from "./lib/retry";
 import { DevSignIn } from "./pages/DevSignIn";
 import { Button, Spinner, ToastProvider } from "./ui";
 
@@ -30,13 +31,8 @@ function Failure({ title, detail }: { title: string; detail: string }) {
   );
 }
 
-function retry(count: number, err: unknown): boolean {
-  if (err instanceof ApiError && err.status >= 400 && err.status < 500) return false;
-  return !(err instanceof RedirectingError) && count < 2;
-}
-
 function App({ ctx }: { ctx: AppContextValue }) {
-  const [qc] = useState(() => new QueryClient({ defaultOptions: { queries: { retry, refetchOnWindowFocus: true, staleTime: 15_000 }, mutations: { retry: false } } }));
+  const [qc] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: shouldRetry, retryDelay, refetchOnWindowFocus: true, staleTime: 15_000 }, mutations: { retry: false } } }));
   const [router] = useState(makeRouter);
   return (
     <StrictMode>

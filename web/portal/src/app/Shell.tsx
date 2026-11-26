@@ -24,21 +24,22 @@ import {
 } from "lucide-react";
 import { useApp } from "./context";
 import { useCurrentTenant, useMe, useTenants } from "./queries";
-import { Avatar } from "./states";
+import { Avatar, ErrorState } from "./states";
 import { applyTheme, lastTenant, readTheme, rememberTenant, type ThemeChoice } from "./theme";
-import { Badge, Menu, MenuItem, MenuLabel, MenuSeparator, Skeleton, cx } from "../ui";
+import { permissions } from "../lib/permissions";
+import { Badge, Button, Menu, MenuItem, MenuLabel, MenuSeparator, Skeleton, cx } from "../ui";
 
 const tenantNav = [
   { to: "/t/$tid", label: "Overview", icon: LayoutDashboard, exact: true },
   { to: "/t/$tid/members", label: "Members", icon: Users },
-  { to: "/t/$tid/invitations", label: "Invitations", icon: Mail },
+  { to: "/t/$tid/invitations", label: "Invitations", icon: Mail, admin: true },
   { to: "/t/$tid/apps", label: "App access", icon: AppWindow },
   { to: "/t/$tid/workspaces", label: "Workspaces", icon: FolderKanban },
   { to: "/t/$tid/roles", label: "Roles", icon: ShieldCheck },
-  { to: "/t/$tid/agents", label: "Agents", icon: Bot },
-  { to: "/t/$tid/sso", label: "Single sign-on", icon: KeyRound },
-  { to: "/t/$tid/scim", label: "Directory sync", icon: RefreshCw },
-  { to: "/t/$tid/audit", label: "Audit log", icon: ScrollText },
+  { to: "/t/$tid/agents", label: "Agents", icon: Bot, admin: true },
+  { to: "/t/$tid/sso", label: "Single sign-on", icon: KeyRound, admin: true },
+  { to: "/t/$tid/scim", label: "Directory sync", icon: RefreshCw, admin: true },
+  { to: "/t/$tid/audit", label: "Audit log", icon: ScrollText, admin: true },
 ] as const;
 
 function NavLink({ to, params, icon: Icon, label, exact, onNavigate }: { to: string; params?: Record<string, string>; icon: typeof Users; label: string; exact?: boolean; onNavigate?: () => void }) {
@@ -169,7 +170,9 @@ function UserMenu() {
 
 function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
   const { config } = useApp();
-  const { tid } = useNavTenant();
+  const { tid, entry } = useNavTenant();
+  const { canView } = permissions(entry?.tenant_role);
+  const nav = tenantNav.filter((n) => canView || !("admin" in n));
   return (
     <nav aria-label="Main" className="flex h-full flex-col gap-4 p-3">
       <div className="flex h-7 items-center gap-2 px-1">
@@ -179,7 +182,7 @@ function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
       <TenantSwitcher />
       {tid ? (
         <div className="flex flex-col gap-0.5">
-          {tenantNav.map((n) => (
+          {nav.map((n) => (
             <NavLink key={n.to} to={n.to} params={{ tid }} icon={n.icon} label={n.label} exact={"exact" in n && n.exact} onNavigate={onNavigate} />
           ))}
         </div>
@@ -197,7 +200,12 @@ function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
 
 export function Shell({ children }: { children?: ReactNode }) {
   const [open, setOpen] = useState(false);
-  const { tid } = useCurrentTenant();
+  const { auth } = useApp();
+  const { tid, role, loading } = useCurrentTenant();
+  const me = useMe();
+  const tenants = useTenants();
+  // without knowing who is signed in and their organisations, no page can be shown
+  const failed = me.isLoadingError ? me : tenants.isLoadingError ? tenants : null;
   useEffect(() => {
     if (tid) rememberTenant(tid);
   }, [tid]);
@@ -221,7 +229,21 @@ export function Shell({ children }: { children?: ReactNode }) {
           </button>
           <span className="text-[13px] font-semibold">Matura</span>
         </header>
-        <main className={cx("mx-auto w-full max-w-5xl flex-1 px-4 py-8 md:px-8")}>{children ?? <Outlet />}</main>
+        <main className={cx("mx-auto w-full max-w-5xl flex-1 px-4 py-8 md:px-8")}>
+          {failed ? (
+            <ErrorState error={failed.error} onRetry={() => void failed.refetch()} extra={<Button onClick={() => auth.signOut()}>Sign out</Button>} />
+          ) : (
+            <>
+              {tid && !loading && role === "operator" ? (
+                <p role="note" className="mb-6 rounded-md border border-border bg-bg-subtle px-3 py-2 text-[13px] text-fg-muted">
+                  You are not a member of this organisation. As an installation operator you can rename it; its other pages open only
+                  with support access it approved, and are read-only.
+                </p>
+              ) : null}
+              {children ?? <Outlet />}
+            </>
+          )}
+        </main>
       </div>
     </div>
   );

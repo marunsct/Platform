@@ -2,9 +2,12 @@ import { useState } from "react";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Copy, Mail, Send, UserPlus } from "lucide-react";
+import { AdminPage } from "../app/AdminPage";
 import { useApp } from "../app/context";
+import { JoinPolicy } from "../app/JoinPolicy";
 import { keys, useCurrentTenant } from "../app/queries";
-import { NeedAdmin, PageHeader, QueryView, errorText, formatDate, relative } from "../app/states";
+import { PageHeader, QueryView, errorText, formatDate, relative } from "../app/states";
+import { needsInvitation } from "../lib/errors";
 import { TENANT_ROLES, type Invitation, type InvitationState, type InvitedRole, type TenantRole } from "../lib/types";
 import { Badge, Button, ConfirmDialog, Dialog, EmptyState, Field, Input, Select, Table, Td, Th, THead, Tr, useToast, type Tone } from "../ui";
 
@@ -50,7 +53,10 @@ function InviteDialog({ open, onClose, onSent }: { open: boolean; onClose: () =>
       setRole("member");
       onSent(inv);
     },
-    onError: (e) => setError(errorText(e)),
+    onError: (e) => {
+      void qc.invalidateQueries({ queryKey: keys.invitations(tid) }); // it may have been sent though the reply was lost
+      setError(errorText(e));
+    },
   });
   return (
     <Dialog
@@ -114,6 +120,7 @@ function LinkDialog({ inv, onClose }: { inv: Invitation | null; onClose: () => v
     <Dialog
       open={inv !== null}
       onClose={onClose}
+      backdropClose={false}
       title="Invitation sent"
       description={inv ? `We emailed ${inv.deliver_to ?? inv.email}. If email is not set up on this server, send them this link yourself; it is shown only now.` : undefined}
       footer={<Button variant="primary" onClick={onClose}>Done</Button>}
@@ -139,6 +146,14 @@ function LinkDialog({ inv, onClose }: { inv: Invitation | null; onClose: () => v
 }
 
 export function InvitationsPage() {
+  return (
+    <AdminPage title="Invitations" what="see and send invitations">
+      <InvitationsContent />
+    </AdminPage>
+  );
+}
+
+function InvitationsContent() {
   const { ep } = useApp();
   const { tid, canManage } = useCurrentTenant();
   const qc = useQueryClient();
@@ -149,7 +164,7 @@ export function InvitationsPage() {
   const [revoking, setRevoking] = useState<Invitation | null>(null);
   const inviting = !!search.invite;
   const setInviting = (v: boolean) => void navigate({ to: "/t/$tid/invitations", params: { tid }, search: v ? { invite: true } : {}, replace: true });
-  const invitations = useQuery({ queryKey: keys.invitations(tid), queryFn: () => ep.invitations(tid), enabled: canManage });
+  const invitations = useQuery({ queryKey: keys.invitations(tid), queryFn: () => ep.invitations(tid) });
 
   const resend = useMutation({
     mutationFn: (inv: Invitation) => ep.resendInvitation(tid, inv.id),
@@ -157,7 +172,10 @@ export function InvitationsPage() {
       void qc.invalidateQueries({ queryKey: keys.invitations(tid) });
       setSent(inv);
     },
-    onError: (e) => toast.error("Couldn't resend", errorText(e)),
+    onError: (e) => {
+      void qc.invalidateQueries({ queryKey: keys.invitations(tid) });
+      toast.error("Couldn't resend", errorText(e) + (needsInvitation(e) ? " Use Invite people to send them a normal invitation instead." : ""));
+    },
   });
   const revoke = useMutation({
     mutationFn: (inv: Invitation) => ep.revokeInvitation(tid, inv.id),
@@ -182,70 +200,67 @@ export function InvitationsPage() {
           ) : undefined
         }
       />
-      {!canManage ? (
-        <NeedAdmin what="see and send invitations" />
-      ) : (
-        <QueryView query={invitations} forbidden="see and send invitations">
-          {(list) =>
-            list.length === 0 ? (
-              <EmptyState icon={<Mail />} title="No invitations yet" action={<Button variant="primary" onClick={() => setInviting(true)}>Invite people</Button>}>
-                Invited people show here until they join, and afterwards as accepted.
-              </EmptyState>
-            ) : (
-              <Table>
-                <THead>
-                  <tr>
-                    <Th>Email</Th>
-                    <Th>Roles</Th>
-                    <Th>State</Th>
-                    <Th className="hidden md:table-cell">Expires</Th>
-                    <Th className="w-40" aria-label="Actions" />
-                  </tr>
-                </THead>
-                <tbody>
-                  {list.map((inv) => (
-                    <Tr key={inv.id}>
-                      <Td>
-                        <div className="font-medium text-fg">{inv.email}</div>
-                        <div className="text-xs text-fg-muted">
-                          sent {inv.sent_count}× · {formatDate(inv.created_at)}
-                          {inv.deliver_to ? ` · to ${inv.deliver_to}` : ""}
-                        </div>
-                      </Td>
-                      <Td>
-                        <div className="flex flex-wrap gap-1">
-                          <Badge tone={inv.tenant_role === "member" ? "neutral" : "accent"}>{inv.tenant_role}</Badge>
-                          {inv.app_roles.map((r) => (
-                            <Badge key={r.app + r.role}>
-                              {r.app}: {r.role}
-                            </Badge>
-                          ))}
-                        </div>
-                      </Td>
-                      <Td>
-                        <StateBadge state={inv.state} />
-                      </Td>
-                      <Td className="hidden text-fg-muted md:table-cell">{inv.state === "pending" ? relative(inv.expires_at) : "—"}</Td>
-                      <Td className="text-right whitespace-nowrap">
-                        {inv.state === "pending" || inv.state === "expired" ? (
-                          <Button size="sm" variant="ghost" loading={resend.isPending && resend.variables?.id === inv.id} onClick={() => resend.mutate(inv)}>
-                            Resend
-                          </Button>
-                        ) : null}
-                        {inv.state === "pending" ? (
-                          <Button size="sm" variant="ghost" onClick={() => setRevoking(inv)}>
-                            Revoke
-                          </Button>
-                        ) : null}
-                      </Td>
-                    </Tr>
-                  ))}
-                </tbody>
-              </Table>
-            )
-          }
-        </QueryView>
-      )}
+      {canManage ? <JoinPolicy /> : null}
+      <QueryView query={invitations} forbidden="see and send invitations">
+        {(list) =>
+          list.length === 0 ? (
+            <EmptyState icon={<Mail />} title="No invitations yet" action={<Button variant="primary" onClick={() => setInviting(true)}>Invite people</Button>}>
+              Invited people show here until they join, and afterwards as accepted.
+            </EmptyState>
+          ) : (
+            <Table>
+              <THead>
+                <tr>
+                  <Th>Email</Th>
+                  <Th>Roles</Th>
+                  <Th>State</Th>
+                  <Th className="hidden md:table-cell">Expires</Th>
+                  <Th className="w-40" aria-label="Actions" />
+                </tr>
+              </THead>
+              <tbody>
+                {list.map((inv) => (
+                  <Tr key={inv.id}>
+                    <Td>
+                      <div className="font-medium text-fg">{inv.email}</div>
+                      <div className="text-xs text-fg-muted">
+                        sent {inv.sent_count}× · {formatDate(inv.created_at)}
+                        {inv.deliver_to ? ` · to ${inv.deliver_to}` : ""}
+                      </div>
+                    </Td>
+                    <Td>
+                      <div className="flex flex-wrap gap-1">
+                        <Badge tone={inv.tenant_role === "member" ? "neutral" : "accent"}>{inv.tenant_role}</Badge>
+                        {inv.app_roles.map((r) => (
+                          <Badge key={r.app + r.role}>
+                            {r.app}: {r.role}
+                          </Badge>
+                        ))}
+                      </div>
+                    </Td>
+                    <Td>
+                      <StateBadge state={inv.state} />
+                    </Td>
+                    <Td className="hidden text-fg-muted md:table-cell">{inv.state === "pending" ? relative(inv.expires_at) : "—"}</Td>
+                    <Td className="text-right whitespace-nowrap">
+                      {inv.state === "pending" || inv.state === "expired" ? (
+                        <Button size="sm" variant="ghost" loading={resend.isPending && resend.variables?.id === inv.id} onClick={() => resend.mutate(inv)}>
+                          Resend
+                        </Button>
+                      ) : null}
+                      {inv.state === "pending" ? (
+                        <Button size="sm" variant="ghost" onClick={() => setRevoking(inv)}>
+                          Revoke
+                        </Button>
+                      ) : null}
+                    </Td>
+                  </Tr>
+                ))}
+              </tbody>
+            </Table>
+          )
+        }
+      </QueryView>
       {canManage ? (
         <InviteDialog
           open={inviting}

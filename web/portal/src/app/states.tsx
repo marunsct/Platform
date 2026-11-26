@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { CircleAlert, Lock } from "lucide-react";
 import { ApiError } from "../lib/api";
+import { errorText, forbiddenMessage, needsAdmin } from "../lib/errors";
 import { Button, EmptyState, Skeleton } from "../ui";
 
 export function PageHeader({ title, description, actions }: { title: string; description?: ReactNode; actions?: ReactNode }) {
@@ -38,13 +39,31 @@ export function NeedAdmin({ what }: { what: string }) {
   );
 }
 
-export function ErrorState({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
-  const msg = error instanceof Error ? error.message : "Something went wrong.";
+/** A 403: "you need admin access" when the role is too low, else the reason. */
+export function Forbidden({ error, what }: { error: ApiError; what: string }) {
+  if (needsAdmin(error)) return <NeedAdmin what={what} />;
+  const { title, text } = forbiddenMessage(error);
+  return (
+    <EmptyState icon={<Lock />} title={title}>
+      {text}
+    </EmptyState>
+  );
+}
+
+export function ErrorState({ error, onRetry, extra }: { error: unknown; onRetry?: () => void; extra?: ReactNode }) {
+  const msg = error instanceof Error ? errorText(error) : "Something went wrong.";
   return (
     <EmptyState
       icon={<CircleAlert />}
       title={error instanceof ApiError && error.notFound ? "Not found" : "Couldn't load this"}
-      action={onRetry ? <Button onClick={onRetry}>Try again</Button> : undefined}
+      action={
+        onRetry || extra ? (
+          <div className="flex gap-2">
+            {onRetry ? <Button onClick={onRetry}>Try again</Button> : null}
+            {extra}
+          </div>
+        ) : undefined
+      }
     >
       {error instanceof ApiError && error.notFound ? "It may have been removed, or you are not a member of this organisation." : msg}
     </EmptyState>
@@ -55,16 +74,13 @@ export function ErrorState({ error, onRetry }: { error: unknown; onRetry?: () =>
 export function QueryView<T>({ query, children, forbidden = "see this", rows }: { query: UseQueryResult<T>; children: (data: T) => ReactNode; forbidden?: string; rows?: number }) {
   if (query.isPending) return <LoadingRows rows={rows} />;
   if (query.isError) {
-    if (query.error instanceof ApiError && query.error.forbidden) return <NeedAdmin what={forbidden} />;
+    if (query.error instanceof ApiError && query.error.forbidden) return <Forbidden error={query.error} what={forbidden} />;
     return <ErrorState error={query.error} onRetry={() => void query.refetch()} />;
   }
   return <>{children(query.data)}</>;
 }
 
-export function errorText(err: unknown): string {
-  if (err instanceof ApiError && err.forbidden) return "You need admin access for this.";
-  return err instanceof Error ? err.message : String(err);
-}
+export { errorText };
 
 export function formatDate(iso: string | null | undefined): string {
   if (!iso) return "—";

@@ -1,0 +1,41 @@
+// @vitest-environment jsdom
+import { screen, waitFor, within } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import { renderPortal, signedIn } from "../test/harness";
+
+const adminPages = [
+  ["/t/t1/invitations", "see and send invitations"],
+  ["/t/t1/agents", "manage agents"],
+  ["/t/t1/sso", "manage single sign-on"],
+  ["/t/t1/scim", "manage directory sync"],
+  ["/t/t1/audit", "read the audit log"],
+] as const;
+const adminNav = ["Invitations", "Agents", "Single sign-on", "Directory sync", "Audit log"];
+
+const nav = () => within(screen.getAllByRole("navigation", { name: "Main" })[0]!);
+
+describe("admin pages", () => {
+  it.each(adminPages)("%s tells a member they need admin access, without loading it", async (path, what) => {
+    const { calls } = renderPortal(path, signedIn("member"));
+    await screen.findByText("You need admin access");
+    expect(screen.getByText(new RegExp(`can ${what}`))).toBeTruthy();
+    expect(screen.queryByLabelText("Loading")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Add domain|New agent|New mapping|Invite people/ })).toBeNull();
+    expect(calls.filter((c) => c.includes("/v1/tenants/t1/"))).toEqual([]);
+  });
+
+  it("are left out of a member's navigation", async () => {
+    renderPortal("/t/t1/agents", signedIn("member"));
+    await screen.findByText("You need admin access");
+    expect(nav().getByRole("link", { name: "Members" })).toBeTruthy();
+    for (const name of adminNav) expect(nav().queryByRole("link", { name })).toBeNull();
+  });
+
+  it("are in an admin's navigation, and open", async () => {
+    renderPortal("/t/t1/sso", { ...signedIn("admin"), "GET /v1/tenants/t1/domains": { body: { items: [] } } });
+    await screen.findByRole("button", { name: "Add domain" });
+    await waitFor(() => expect(nav().getByRole("link", { name: "Audit log" })).toBeTruthy());
+    for (const name of adminNav) expect(nav().getByRole("link", { name })).toBeTruthy();
+    expect(screen.queryByText("You need admin access")).toBeNull();
+  });
+});

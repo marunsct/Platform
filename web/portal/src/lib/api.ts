@@ -1,5 +1,6 @@
 // HTTP client for maturad's API on the same origin. Errors come back as problem+json (RFC 9457) and surface as
-// ApiError; a 401 starts signing in again; every POST carries an Idempotency-Key so a retry never runs twice.
+// ApiError; a 401 starts signing in again (once: see Auth.reauthenticate); every POST carries an Idempotency-Key so
+// a retry never runs twice.
 import type { Auth } from "./auth";
 
 export class ApiError extends Error {
@@ -7,6 +8,8 @@ export class ApiError extends Error {
     readonly status: number,
     readonly type: string,
     readonly detail: string,
+    /** Seconds to wait, from Retry-After. */
+    readonly retryAfter?: number,
   ) {
     super(detail || `request failed (${status})`);
     this.name = "ApiError";
@@ -71,8 +74,13 @@ export function createApiClient(o: ApiClientOptions): ApiClient {
       throw new ApiError(0, "network", "Could not reach the server. Check your connection and try again.");
     }
     if (res.status === 401) {
-      o.auth.reauthenticate();
-      throw new ApiError(401, "unauthenticated", "Your session ended. Signing you in again…");
+      if (o.auth.reauthenticate()) throw new ApiError(401, "unauthenticated", "Your session ended. Signing you in again…");
+      const { detail } = await toError(res);
+      throw new ApiError(
+        401,
+        "session-rejected",
+        `The server still refuses your sign-in after signing in again (${detail}). Sign out and try again, or ask your administrator.`,
+      );
     }
     if (!res.ok) throw await toError(res);
     if (res.status === 204) return undefined as T;
@@ -100,5 +108,14 @@ async function toError(res: Response): Promise<ApiError> {
   } catch {
     // not problem+json: keep the status
   }
-  return new ApiError(res.status, type, detail || res.statusText || `request failed (${res.status})`);
+  const retryAfter = parseRetryAfter(res.headers.get("Retry-After"));
+  return new ApiError(res.status, type, detail || res.statusText || `request failed (${res.status})`, retryAfter);
+}
+
+/** Retry-After in seconds: a number of seconds or an HTTP date. */
+export function parseRetryAfter(v: string | null, now = Date.now()): number | undefined {
+  if (!v) return undefined;
+  if (/^\s*\d+\s*$/.test(v)) return Number(v);
+  const at = Date.parse(v);
+  return Number.isNaN(at) ? undefined : Math.max(0, Math.ceil((at - now) / 1000));
 }

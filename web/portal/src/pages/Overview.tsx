@@ -20,14 +20,14 @@ function Stat({ label, value, to, tid, icon: Icon }: { label: string; value: num
 
 export function OverviewPage() {
   const { ep } = useApp();
-  const { tid, canManage, role } = useCurrentTenant();
+  const { tid, canView, canEditTenant, role } = useCurrentTenant();
   const qc = useQueryClient();
   const toast = useToast();
   const tenant = useQuery({ queryKey: keys.tenant(tid), queryFn: () => ep.tenant(tid) });
   const members = useQuery({ queryKey: keys.members(tid), queryFn: () => ep.members(tid) });
   const apps = useQuery({ queryKey: keys.tenantApps(tid), queryFn: () => ep.tenantApps(tid) });
   const workspaces = useQuery({ queryKey: keys.workspaces(tid), queryFn: () => ep.workspaces(tid) });
-  const invitations = useQuery({ queryKey: keys.invitations(tid), queryFn: () => ep.invitations(tid), enabled: canManage });
+  const invitations = useQuery({ queryKey: keys.invitations(tid), queryFn: () => ep.invitations(tid), enabled: canView });
   const [renaming, setRenaming] = useState(false);
   const [name, setName] = useState("");
   const rename = useMutation({
@@ -56,7 +56,7 @@ export function OverviewPage() {
               </span>
             }
             actions={
-              canManage ? (
+              canEditTenant ? (
                 <Button
                   icon={<Pencil className="size-3.5" />}
                   onClick={() => {
@@ -70,10 +70,12 @@ export function OverviewPage() {
             }
           />
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <Stat tid={tid} to="/t/$tid/members" icon={Users} label="Members" value={members.data?.filter((m) => m.status === "active").length} />
-            <Stat tid={tid} to="/t/$tid/invitations" icon={Mail} label="Pending invitations" value={canManage ? invitations.data?.filter((i) => i.state === "pending").length : "—"} />
-            <Stat tid={tid} to="/t/$tid/apps" icon={AppWindow} label="Apps enabled" value={apps.data?.filter((a) => a.status === "enabled").length} />
-            <Stat tid={tid} to="/t/$tid/workspaces" icon={FolderKanban} label="Workspaces" value={workspaces.data?.filter((w) => w.status === "active").length} />
+            <Stat tid={tid} to="/t/$tid/members" icon={Users} label="Members" value={members.isError ? "—" : members.data?.filter((m) => m.status === "active").length} />
+            {canView ? (
+              <Stat tid={tid} to="/t/$tid/invitations" icon={Mail} label="Pending invitations" value={invitations.isError ? "—" : invitations.data?.filter((i) => i.state === "pending").length} />
+            ) : null}
+            <Stat tid={tid} to="/t/$tid/apps" icon={AppWindow} label="Apps enabled" value={apps.isError ? "—" : apps.data?.filter((a) => a.status === "enabled").length} />
+            <Stat tid={tid} to="/t/$tid/workspaces" icon={FolderKanban} label="Workspaces" value={workspaces.isError ? "—" : workspaces.data?.filter((w) => w.status === "active").length} />
           </div>
           <Card className="mt-6 divide-y divide-border">
             {[

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bot, Copy, KeyRound, Plus } from "lucide-react";
+import { AdminPage } from "../app/AdminPage";
 import { useApp } from "../app/context";
 import { keys, useCurrentTenant } from "../app/queries";
 import { PageHeader, QueryView, errorText, formatDate } from "../app/states";
@@ -13,6 +14,7 @@ function SecretDialog({ agent, onClose }: { agent: AgentWithSecret | null; onClo
     <Dialog
       open={agent !== null}
       onClose={onClose}
+      backdropClose={false}
       title={`Credentials for ${agent?.name ?? ""}`}
       description="Copy the secret now. It is shown once and cannot be retrieved later; rotate it if lost."
       footer={<Button variant="primary" onClick={onClose}>Done</Button>}
@@ -51,7 +53,10 @@ function CreateDialog({ open, onClose, onCreated }: { open: boolean; onClose: ()
       onClose();
       onCreated(a);
     },
-    onError: (e) => setError(errorText(e)),
+    onError: (e) => {
+      void qc.invalidateQueries({ queryKey: keys.agents(tid) }); // it may have been made though the reply was lost
+      setError(errorText(e));
+    },
   });
   return (
     <Dialog
@@ -87,6 +92,14 @@ function CreateDialog({ open, onClose, onCreated }: { open: boolean; onClose: ()
 }
 
 export function AgentsPage() {
+  return (
+    <AdminPage title="Agents" what="manage agents">
+      <AgentsContent />
+    </AdminPage>
+  );
+}
+
+function AgentsContent() {
   const { ep } = useApp();
   const { tid, canManage } = useCurrentTenant();
   const qc = useQueryClient();
@@ -94,7 +107,8 @@ export function AgentsPage() {
   const [creating, setCreating] = useState(false);
   const [secret, setSecret] = useState<AgentWithSecret | null>(null);
   const [deleting, setDeleting] = useState<Agent | null>(null);
-  const agents = useQuery({ queryKey: keys.agents(tid), queryFn: () => ep.agents(tid), enabled: canManage });
+  const [rotating, setRotating] = useState<Agent | null>(null);
+  const agents = useQuery({ queryKey: keys.agents(tid), queryFn: () => ep.agents(tid) });
   const refresh = () => qc.invalidateQueries({ queryKey: keys.agents(tid) });
   const toggle = useMutation({
     mutationFn: (a: Agent) => ep.setAgentStatus(tid, a.id, a.status === "active" ? "deactivated" : "active", a.version),
@@ -107,10 +121,15 @@ export function AgentsPage() {
   const rotate = useMutation({
     mutationFn: (a: Agent) => ep.rotateAgentSecret(tid, a.id),
     onSuccess: (a) => {
+      setRotating(null);
       void refresh();
       setSecret(a);
     },
-    onError: (e) => toast.error("Couldn't rotate", errorText(e)),
+    onError: (e) => {
+      setRotating(null);
+      void refresh();
+      toast.error("Couldn't rotate", errorText(e));
+    },
   });
   const remove = useMutation({
     mutationFn: (a: Agent) => ep.deleteAgent(tid, a.id),
@@ -163,7 +182,7 @@ export function AgentsPage() {
                     <Td className="hidden text-fg-muted md:table-cell">{formatDate(a.secret_rotated_at)}</Td>
                     <Td className="text-right">
                       <div className="flex justify-end gap-1">
-                        <Button size="sm" variant="ghost" icon={<KeyRound className="size-3.5" />} loading={rotate.isPending && rotate.variables?.id === a.id} onClick={() => rotate.mutate(a)}>
+                        <Button size="sm" variant="ghost" icon={<KeyRound className="size-3.5" />} loading={rotate.isPending && rotate.variables?.id === a.id} onClick={() => setRotating(a)}>
                           Rotate
                         </Button>
                         <Button size="sm" variant="ghost" loading={toggle.isPending && toggle.variables?.id === a.id} onClick={() => toggle.mutate(a)}>
@@ -181,6 +200,16 @@ export function AgentsPage() {
       </QueryView>
       <CreateDialog open={creating} onClose={() => setCreating(false)} onCreated={setSecret} />
       <SecretDialog agent={secret} onClose={() => setSecret(null)} />
+      <ConfirmDialog
+        open={rotating !== null}
+        onClose={() => setRotating(null)}
+        onConfirm={() => rotating && rotate.mutate(rotating)}
+        loading={rotate.isPending}
+        danger
+        title={`Rotate the secret of ${rotating?.name ?? ""}?`}
+        description="The current secret stops working at once. Anything that uses it fails until you give it the new one, which is shown only once."
+        confirmLabel="Rotate secret"
+      />
       <ConfirmDialog
         open={deleting !== null}
         onClose={() => setDeleting(null)}

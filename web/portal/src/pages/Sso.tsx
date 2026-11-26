@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Copy, Globe, KeyRound, Plus, RefreshCw } from "lucide-react";
+import { AdminPage } from "../app/AdminPage";
 import { useApp } from "../app/context";
 import { keys, useCurrentTenant } from "../app/queries";
 import { Card, PageHeader, QueryView, errorText, formatDate } from "../app/states";
@@ -35,7 +36,7 @@ function DomainsSection() {
   const [adding, setAdding] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [removing, setRemoving] = useState<string | null>(null);
-  const domains = useQuery({ queryKey: keys.domains(tid), queryFn: () => ep.domains(tid), enabled: canManage });
+  const domains = useQuery({ queryKey: keys.domains(tid), queryFn: () => ep.domains(tid) });
   const refresh = () => qc.invalidateQueries({ queryKey: keys.domains(tid) });
   const add = useMutation({
     mutationFn: (d: string) => ep.addDomain(tid, d),
@@ -47,12 +48,14 @@ function DomainsSection() {
   });
   const verify = useMutation({
     mutationFn: (d: string) => ep.verifyDomain(tid, d),
-    onSuccess: (d) => {
-      void refresh();
-      if (d.verified) toast.success(`${d.domain} is verified`);
-      else toast.error(`${d.domain} is not verified yet`, d.last_error ?? "The TXT record was not found. DNS changes can take a while.");
+    onSuccess: (d) => toast.success(`${d.domain} is verified`),
+    onError: (e, d) => {
+      // 422 domain-not-verified is the expected answer until the record is published
+      if (e instanceof ApiError && e.code === "domain-not-verified") {
+        toast.info(`${d} is not verified yet`, `${e.detail}. DNS changes can take a while.`);
+      } else toast.error("Couldn't check the domain", errorText(e));
     },
-    onError: (e) => toast.error("Couldn't check the domain", errorText(e)),
+    onSettled: refresh, // the server records each check's error on the domain
   });
   const remove = useMutation({
     mutationFn: (d: string) => ep.deleteDomain(tid, d),
@@ -66,7 +69,7 @@ function DomainsSection() {
     <section className="mb-8">
       <div className="mb-2 flex items-center justify-between">
         <h2 className="text-sm font-semibold text-fg">Verified domains</h2>
-        <Button icon={<Plus className="size-3.5" />} onClick={() => { setError(""); setAdding(""); }}>Add domain</Button>
+        {canManage ? <Button icon={<Plus className="size-3.5" />} onClick={() => { setError(""); setAdding(""); }}>Add domain</Button> : null}
       </div>
       <p className="mb-3 text-[13px] text-fg-muted">
         Sign-ins through your identity provider are accepted only for email addresses in domains you verify.
@@ -85,12 +88,12 @@ function DomainsSection() {
                       {d.verified ? <Badge tone="success">verified</Badge> : <Badge tone="warning">not verified</Badge>}
                     </div>
                     <div className="flex gap-1">
-                      {!d.verified ? (
+                      {canManage && !d.verified ? (
                         <Button size="sm" icon={<RefreshCw className="size-3.5" />} loading={verify.isPending && verify.variables === d.domain} onClick={() => verify.mutate(d.domain)}>
                           Check now
                         </Button>
                       ) : null}
-                      <Button size="sm" variant="ghost" onClick={() => setRemoving(d.domain)}>Remove</Button>
+                      {canManage ? <Button size="sm" variant="ghost" onClick={() => setRemoving(d.domain)}>Remove</Button> : null}
                     </div>
                   </div>
                   {d.verified ? (
@@ -146,8 +149,6 @@ function ConnectionSection() {
   const [removing, setRemoving] = useState(false);
   const conn = useQuery({
     queryKey: keys.sso(tid),
-    enabled: canManage,
-    retry: (n, e) => !(e instanceof ApiError && e.notFound) && n < 2,
     queryFn: async () => {
       try {
         return await ep.sso(tid);
@@ -198,7 +199,7 @@ function ConnectionSection() {
             <EmptyState
               icon={<KeyRound />}
               title="Not connected"
-              action={<Button variant="primary" icon={<Plus className="size-3.5" />} onClick={() => { setError(""); setForm({ ...blank }); }}>Connect an identity provider</Button>}
+              action={canManage ? <Button variant="primary" icon={<Plus className="size-3.5" />} onClick={() => { setError(""); setForm({ ...blank }); }}>Connect an identity provider</Button> : undefined}
             >
               Okta, Microsoft Entra ID, Google Workspace, JumpCloud or any OIDC or SAML provider.
             </EmptyState>
@@ -209,7 +210,7 @@ function ConnectionSection() {
                   {c.display_name}
                   <Badge>{c.protocol.toUpperCase()}</Badge>
                 </div>
-                <Button size="sm" variant="ghost" onClick={() => setRemoving(true)}>Disconnect</Button>
+                {canManage ? <Button size="sm" variant="ghost" onClick={() => setRemoving(true)}>Disconnect</Button> : null}
               </div>
               <p className="mb-3 text-[13px] text-fg-muted">
                 Give these to your identity provider's administrator. New people join as <strong>{c.default_tenant_role}</strong>.
@@ -282,10 +283,10 @@ function ConnectionSection() {
 
 export function SsoPage() {
   return (
-    <>
+    <AdminPage title="Single sign-on" what="manage single sign-on">
       <PageHeader title="Single sign-on" description="Let your people sign in with your company's identity provider." />
       <DomainsSection />
       <ConnectionSection />
-    </>
+    </AdminPage>
   );
 }
