@@ -22,7 +22,7 @@ what is built first and how. The app-facing part is in the [app integration cont
 
 | Component | Built in | Responsibility now | Later |
 |---|---|---|---|
-| `maturad` | Go 1.24, `net/http` + chi-style router, pgx v5 | REST API, outbox, webhook relay, change feed, placement provisioner, job runner | split relay and provisioner into `matura-worker`; Temporal for long flows (M5) |
+| `maturad` | Go 1.27, `net/http` + chi-style router, pgx v5 | REST API, outbox, webhook relay, change feed, placement provisioner, job runner | split relay and provisioner into `matura-worker`; Temporal for long flows (M5) |
 | Postgres 16 `matura` | SQL migrations (embedded, applied at start) | control-plane data, RLS, outbox, jobs | CloudNativePG (M5) |
 | Keycloak 26 | realm-as-code JSON, Java SPI | sign-in, sign-up, social login, sessions, tokens | MFA, passkeys, SSO brokering (M3–M4) |
 | Python SDK | `sdk/python`, FastAPI first | verify, principal, contract tables, sync, routing | Django, TypeScript, Go SDKs |

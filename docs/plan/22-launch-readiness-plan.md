@@ -249,7 +249,9 @@ Rules for the development sessions:
 
 | Step | Status |
 |---|---|
-| 1 to 8 | build started 2026-11-26 |
+| 1: T1, T2, T3 | done 2026-11-26 (Go 1.27.4, the newest release; 1.25 is also out of support since 1.27 shipped) |
+| 1: B1 | waiting for the owner: needs push access |
+| 1: T4, and 2 to 8 | build started 2026-11-26 |
 
 ## 11. Sources for the version findings
 

@@ -58,9 +58,13 @@ func TestPlatformManagedPlacements(t *testing.T) {
 
 	u, _ := url.Parse(os.Getenv("MATURA_TEST_DATABASE_URL"))
 	port, _ := strconv.Atoi(u.Port())
+	password, ok := u.User.Password()
+	if !ok {
+		password = "unused-in-trust-auth"
+	}
 	op.must(http.StatusCreated, "POST", "/admin/v1/db-servers", map[string]any{
 		"name": "pg-" + sfx, "host": u.Hostname(), "port": port, "admin_user": u.User.Username(),
-		"admin_password": "unused-in-trust-auth", "sslmode": "disable"})
+		"admin_password": password, "sslmode": "disable"})
 	op.must(http.StatusOK, "PUT", "/admin/v1/apps/"+slug, map[string]any{
 		"slug": slug, "name": "Placement test",
 		"auth":  map[string]any{"redirect_uris": []string{"http://localhost:9000/cb"}, "public_client": true},

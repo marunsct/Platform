@@ -86,7 +86,7 @@ func TestPortalServed(t *testing.T) {
 			t.Errorf("%s: %d, want 404 rather than the index", path, res.StatusCode)
 		}
 	}
-	if res, _ := get("/portal"); res.StatusCode != http.StatusMovedPermanently || res.Header.Get("Location") != "/portal/" {
+	if res, _ := get("/portal"); res.StatusCode != http.StatusTemporaryRedirect || res.Header.Get("Location") != "/portal/" {
 		t.Errorf("/portal: %d to %q, want a redirect to /portal/", res.StatusCode, res.Header.Get("Location"))
 	}
 	if res, _ := get("/portal/../v1/me"); res.StatusCode == http.StatusOK {

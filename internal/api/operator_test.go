@@ -43,16 +43,26 @@ func TestDBServers(t *testing.T) {
 		t.Fatal(err)
 	}
 	port, _ := strconv.Atoi(u.Port())
+	// the test server's real password (a stand-in on trust-auth servers), so the connection test passes on both
+	password, ok := u.User.Password()
+	if !ok {
+		password = "s3cret-value"
+	}
 	created := op.must(http.StatusCreated, "POST", "/admin/v1/db-servers", map[string]any{
 		"name": "pg-test", "host": u.Hostname(), "port": port, "admin_user": u.User.Username(),
-		"admin_password": "s3cret-value", "sslmode": "disable"})
+		"admin_password": password, "sslmode": "disable"})
 	id := created["id"].(string)
 	if _, leaked := created["admin_password"]; leaked || created["admin_secret_fingerprint"] == "" {
 		t.Fatalf("create response: %v", created)
 	}
-	list, _ := json.Marshal(op.must(http.StatusOK, "GET", "/admin/v1/db-servers", nil))
-	if bytes.Contains(list, []byte("s3cret-value")) {
-		t.Fatal("list returns the admin password")
+	servers := op.must(http.StatusOK, "GET", "/admin/v1/db-servers", nil)
+	for _, item := range servers["items"].([]any) {
+		server := item.(map[string]any)
+		delete(server, "admin_user") // a test server's user and password are often the same word
+		list, _ := json.Marshal(server)
+		if _, leaked := server["admin_password"]; leaked || bytes.Contains(list, []byte(`"`+password+`"`)) {
+			t.Fatalf("list returns the admin password: %s", list)
+		}
 	}
 	check := op.must(http.StatusOK, "POST", "/admin/v1/db-servers/"+id+"/test", nil)
 	if check["ok"] != true || check["server_version"] == "" {
