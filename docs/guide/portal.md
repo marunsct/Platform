@@ -33,7 +33,8 @@ invitation.
 
 When an invitation is sent the portal also shows its link once, so you can pass it on yourself if this server has
 no SMTP relay (`MATURA_SMTP_ADDR`). Dialogs that show something only once (this link, an agent secret, a SCIM token)
-do not close on a click outside them.
+do not close on a click outside them. If the server says such a request already ran and its secret cannot be shown
+again, check the list and rotate, create or resend to get a new one.
 
 ## Running it
 

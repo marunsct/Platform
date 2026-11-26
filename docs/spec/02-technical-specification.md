@@ -220,7 +220,8 @@ this format ([migration guide](../guide/migrating.md)).
   An operator who is not a member of the organisation is told so, gets no controls the server would refuse, and may
   rename it. The audit filters query once typing pauses (300 ms). The portal onboards people by invitation link
   only; the members and invitations pages say so. On 429 the portal says how long to wait (`Retry-After`); reads are
-  tried again after that wait when it is at most 30 s, changes never by themselves.
+  tried again after that wait when it is at most 30 s, changes never by themselves. A 409 for a replayed or
+  still-running `Idempotency-Key` is explained, and the list is fetched again after any failed request for a secret.
 - **Roles:** the admin pages (invitations, agents, single sign-on, directory sync, audit log) are in the sidebar
   only for owners, admins and operators; for others they show the same state without calling the API.
 

@@ -53,7 +53,10 @@ function CreateDialog({ open, onClose, onCreated }: { open: boolean; onClose: ()
       onClose();
       onCreated(a);
     },
-    onError: (e) => setError(errorText(e)),
+    onError: (e) => {
+      void qc.invalidateQueries({ queryKey: keys.agents(tid) }); // it may have been made though the reply was lost
+      setError(errorText(e));
+    },
   });
   return (
     <Dialog
@@ -124,6 +127,7 @@ function AgentsContent() {
     },
     onError: (e) => {
       setRotating(null);
+      void refresh();
       toast.error("Couldn't rotate", errorText(e));
     },
   });

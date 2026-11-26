@@ -43,7 +43,10 @@ function ScimContent() {
       setTokenName(null);
       setCreated(t);
     },
-    onError: (e) => setError(errorText(e)),
+    onError: (e) => {
+      void qc.invalidateQueries({ queryKey: keys.scimTokens(tid) }); // it may have been made though the reply was lost
+      setError(errorText(e));
+    },
   });
   const revoke = useMutation({
     mutationFn: (id: string) => ep.revokeScimToken(tid, id),

@@ -48,6 +48,14 @@ function tooMany(seconds: number | undefined): string {
 
 export function errorText(err: unknown): string {
   if (err instanceof ApiError && err.status === 429) return tooMany(err.retryAfter);
+  if (err instanceof ApiError && err.status === 409) {
+    if (err.code === "idempotency-in-flight") {
+      return "The same request is still running. Wait a moment, then check the list before trying again.";
+    }
+    if (/idempot|replay/.test(err.code)) {
+      return "This request already ran, and its reply held a secret that cannot be shown again. If the list shows the result, replace it: rotate the secret, create a new token or resend the invitation.";
+    }
+  }
   if (needsAdmin(err)) return "You need admin access for this.";
   if (err instanceof ApiError && err.forbidden) return forbiddenMessage(err).text;
   return err instanceof Error ? err.message : String(err);

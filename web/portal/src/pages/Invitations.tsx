@@ -53,7 +53,10 @@ function InviteDialog({ open, onClose, onSent }: { open: boolean; onClose: () =>
       setRole("member");
       onSent(inv);
     },
-    onError: (e) => setError(errorText(e)),
+    onError: (e) => {
+      void qc.invalidateQueries({ queryKey: keys.invitations(tid) }); // it may have been sent though the reply was lost
+      setError(errorText(e));
+    },
   });
   return (
     <Dialog
@@ -169,8 +172,10 @@ function InvitationsContent() {
       void qc.invalidateQueries({ queryKey: keys.invitations(tid) });
       setSent(inv);
     },
-    onError: (e) =>
-      toast.error("Couldn't resend", errorText(e) + (needsInvitation(e) ? " Use Invite people to send them a normal invitation instead." : "")),
+    onError: (e) => {
+      void qc.invalidateQueries({ queryKey: keys.invitations(tid) });
+      toast.error("Couldn't resend", errorText(e) + (needsInvitation(e) ? " Use Invite people to send them a normal invitation instead." : ""));
+    },
   });
   const revoke = useMutation({
     mutationFn: (inv: Invitation) => ep.revokeInvitation(tid, inv.id),
