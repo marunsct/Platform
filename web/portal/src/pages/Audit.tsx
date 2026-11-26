@@ -1,13 +1,13 @@
 import { useState } from "react";
 import { useInfiniteQuery, useMutation } from "@tanstack/react-query";
-import { BadgeCheck, ScrollText, Search } from "lucide-react";
+import { BadgeCheck, ChevronRight, ScrollText, Search } from "lucide-react";
 import { AdminPage } from "../app/AdminPage";
 import { useApp } from "../app/context";
 import { keys, useCurrentTenant } from "../app/queries";
 import { ErrorState, LoadingRows, NeedAdmin, PageHeader, errorText } from "../app/states";
 import { ApiError } from "../lib/api";
 import type { AuditEvent } from "../lib/types";
-import { Badge, Button, EmptyState, Input, Table, Td, Th, THead, Tr, useToast } from "../ui";
+import { Badge, Button, EmptyState, Input, Table, Td, Th, THead, Tr, useToast, cx } from "../ui";
 
 function actorLabel(e: AuditEvent): string {
   const a = e.actor;
@@ -89,9 +89,22 @@ function AuditContent() {
                     </div>
                   </Td>
                   <Td>
-                    <code className="text-xs">{e.action}</code>
+                    <button
+                      type="button"
+                      aria-expanded={open === e.id}
+                      aria-controls={open === e.id ? `audit-event-${e.id}` : undefined}
+                      title="Show or hide the event's details"
+                      onClick={(ev) => {
+                        ev.stopPropagation(); // the row toggles too
+                        setOpen(open === e.id ? null : e.id);
+                      }}
+                      className="flex items-center gap-1 rounded text-left"
+                    >
+                      <ChevronRight aria-hidden className={cx("size-3.5 shrink-0 text-fg-subtle", open === e.id && "rotate-90")} />
+                      <code className="text-xs">{e.action}</code>
+                    </button>
                     {open === e.id ? (
-                      <pre className="mt-2 max-w-xl overflow-x-auto rounded-md bg-bg-muted p-2 text-[11px] whitespace-pre-wrap">
+                      <pre id={`audit-event-${e.id}`} className="mt-2 max-w-xl overflow-x-auto rounded-md bg-bg-muted p-2 text-[11px] whitespace-pre-wrap">
                         {JSON.stringify({ target: e.target, ip: e.ip, request_id: e.request_id, seq: e.seq, hash: e.hash, data: e.data }, null, 2)}
                       </pre>
                     ) : null}
