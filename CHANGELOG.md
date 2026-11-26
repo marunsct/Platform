@@ -91,6 +91,7 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Security
 
+- An admin could reactivate, demote or remove a deactivated owner; only owners can now.
 - A tenant admin could sign in as an owner, past the owner's second factor, by connecting an identity provider they
   controlled.
 - A tenant could send the installation's cloud identity to its own host through bring-your-own-key.
@@ -107,6 +108,7 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Fixed
 
+- A failed audit export no longer returns a complete-looking file.
 - A restored suspended tenant keeps its suspension reason.
 - The invitation page says when a plan is full instead of "Something went wrong".
 - A new user's simultaneous first requests no longer fail with 409.
@@ -150,6 +152,10 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   policy call. The pool gets nine more connections unless the URL sets `pool_max_conns`.
 
 ### Added
+- Portal: security policy and SSO-only (owners) on Settings; member deactivation, sessions, sign-out and
+  second-factor reset; audit export and streaming destinations. Operators can lift an IP allow-list, manage users and
+  read the installation audit log. Operators' tenant actions are now also recorded there (`operator.*`).
+- `GET /admin/v1/users/{uid}` lists the user's tenants.
 - Operator area: delete and restore tenants; create a tenant for an owner's email address without joining it
   (`owner_email`, owner invitation); plans and per-tenant limits; app roles under Installation > Apps (tenant Roles
   pages are now read-only).
