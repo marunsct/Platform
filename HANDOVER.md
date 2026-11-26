@@ -1,6 +1,6 @@
 # Handover
 
-*Last updated 2026-10-16. Read this first when starting work on Matura in a new project or session. Update it at the
+*Last updated 2026-10-18. Read this first when starting work on Matura in a new project or session. Update it at the
 end of every sprint.*
 
 ## 1. What Matura is
@@ -88,6 +88,8 @@ self-hosted, open standards, nothing phones home).
   Keycloak (SSO-only enforcement with break-glass and step-up `acr` need Java work in `keycloak/extensions`); real
   cloud KMS and billing-provider accounts; a Kubernetes install, load tests at doc 17 scale, a DR game day, an
   external pen test, and the 1.0 release. DevFlow (TS7d) only when the owner asks.
+- **2026-10-18, account move:** the owner is continuing from another account. What is pending (AgentCanvas#36,
+  Dependabot PRs, DevFlow branches), the merge order and next steps: [docs/handover/2026-10-18-account-move.md](docs/handover/2026-10-18-account-move.md).
 - `main` holds LICENSE, SECURITY.md, CONTRIBUTING.md.
 
 ## 3. Where to read

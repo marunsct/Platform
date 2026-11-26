@@ -351,7 +351,7 @@ people set a new one (--send-password-email mails them the link). Run with --dry
 		return 2
 	}
 	source := args[0]
-	base := fs.String("url", envOr("MATURA_URL", "http://localhost:8080"), "maturad's address")
+	base := fs.String("url", envOr("MATURA_URL", "http://localhost:6001"), "maturad's address")
 	usersFile := fs.String("users", "", "the export file")
 	membersFile := fs.String("memberships", "", "clerk: organization memberships (GET /v1/organization_memberships)")
 	tenant := fs.String("tenant", "", "put everyone without an organisation in the export into this tenant (slug)")
