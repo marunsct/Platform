@@ -60,6 +60,7 @@ class MigrationTarget:
     mode: str
     database: str
     schema: str | None = None
+    search_path: str | None = field(default=None, repr=False)  # what the session's search_path is set to
 
 
 Upgrade = Callable[[Connection, MigrationTarget], None]
@@ -210,7 +211,9 @@ class Migrator:
             return url, dict(self.engine_options), MigrationTarget(tenant, mode, url.database or "", schema)
         credentials = Credentials.from_response(tenant, self.api.credentials(tenant, migrate=True))
         url, kwargs = engine_arguments(credentials, self.driver, "matura-migrate", self.engine_options)
-        return url, kwargs, MigrationTarget(tenant, credentials.mode, credentials.database, credentials.search_path)
+        path = credentials.search_path_setting if credentials.search_path else None
+        return url, kwargs, MigrationTarget(tenant, credentials.mode, credentials.database,
+                                            credentials.search_path, path)
 
     def _run(self, url: URL, kwargs: dict[str, Any], target: MigrationTarget,
              done: dict[Any, str | None] | None) -> None:
@@ -230,8 +233,9 @@ class Migrator:
                 connection.execute(text("SELECT pg_advisory_lock(hashtextextended(:k, 0))"),
                                    {"k": "matura.migrate:" + (target.schema or "")})
                 if target.schema:
-                    connection.execute(text("SELECT set_config('search_path', :p, false)"),
-                                       {"p": '"' + target.schema.replace('"', '""') + '"'})
+                    # the app's own storage: its schema alone, since its public may hold what every tenant shares
+                    path = target.search_path or '"' + target.schema.replace('"', '""') + '"'
+                    connection.execute(text("SELECT set_config('search_path', :p, false)"), {"p": path})
                 connection.commit()
                 if self.contract_tables:
                     with connection.begin():

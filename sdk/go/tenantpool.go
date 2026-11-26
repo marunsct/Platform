@@ -192,7 +192,9 @@ func (t *TenantPool) scope(ctx context.Context, tx pgx.Tx, tid string, cr Creden
 	args := []any{tid, workspace, user, application}
 	if cr.Mode == "schema" {
 		sql += `, set_config('search_path', $5, true)`
-		args = append(args, pgx.Identifier{cr.SearchPath}.Sanitize())
+		// public is where the provisioner puts the app's extensions; the tenant's role cannot create anything there,
+		// and without extensions it may not use it at all
+		args = append(args, pgx.Identifier{cr.SearchPath}.Sanitize()+", public")
 	}
 	_, err := tx.Exec(ctx, sql, args...)
 	return err

@@ -515,7 +515,7 @@ Each takes a principal, or a tenant id for background jobs, and gives a transact
 | Mode | Pool | Every transaction starts with |
 |---|---|---|
 | `shared` | one for all shared tenants (their roles are common) | `set_config` (transaction-local) of `matura.tenant_id`, `matura.workspace_id`, `matura.user_id`, `application_name` = `<app>:<tenant>` |
-| `schema` | one per tenant: each has its own role and password | the same, and `search_path` set to the tenant's schema |
+| `schema` | one per tenant: each has its own role and password | the same, and `search_path` set to the tenant's schema, then `public` (§7.7) |
 | `database` | one per tenant database | the same as `shared` |
 
 Rules every SDK keeps:
@@ -580,8 +580,10 @@ allow-list, `MATURA_POSTGRES_EXTENSIONS` (empty by default): applying a manifest
 one that is no longer allowed makes provisioning fail before anything is created. The provisioner creates them (with
 `CREATE EXTENSION IF NOT EXISTS`, in the listed order, without `CASCADE`) in the shared database, in the `schema`
 mode database or in the tenant's database, in schema `public` unless the extension names its own. In `schema` mode the
-tenant's role is also given `USAGE` (not `CREATE`) on `public` and the `search_path` `t_<tenant>, public`; the
-credentials call still names the tenant's schema only, so code that sets `search_path` itself keeps `public` in it.
+tenant's role is also given `USAGE` (not `CREATE`) on `public` and the `search_path` `t_<tenant>, public`. The
+credentials call names the tenant's schema only; the SDKs and the migration helper set `search_path` to that schema
+followed by `public`, and code that sets it itself does the same. A role without `USAGE` (an app with no extensions)
+finds nothing there.
 The extension must be installed on the server, and an admin that is not a superuser can create only the extensions
 Postgres marks trusted, or those the managed service lets it. Extensions are created when storage is provisioned: one
 added to a manifest later is not created for existing `schema` and `database` placements (in `shared` mode, the next

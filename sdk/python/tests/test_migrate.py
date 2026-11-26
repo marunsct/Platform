@@ -180,6 +180,20 @@ def test_the_migrating_session_is_not_under_the_plans_timeouts(fake):
     assert result.status == "failed" and "statement timeout" in result.detail, result
 
 
+def test_a_schema_migration_finds_the_extensions(fake):
+    tid = fake.tenant("schema")
+    fake.extension(tid)
+    schema = fake.tenants[tid]["schema"]
+
+    def upgrade(connection, target):
+        connection.execute(text("CREATE TABLE item (name text)"))
+        connection.execute(text("CREATE INDEX item_name ON item USING gin (name gin_trgm_ops)"))
+
+    result = Migrator(api(fake), upgrade).migrate_tenant(tid)
+    assert result.status == "migrated", result
+    assert query(fake, tid, "SELECT schemaname FROM pg_tables WHERE tablename = 'item'") == [(schema,)]
+
+
 def test_env_py_that_ignores_the_connection_reports_nothing_ready(fake, tmp_path):
     tid = fake.tenant("database")
     result = Migrator(api(fake), alembic_upgrade(project(tmp_path, ENV_OWN))).migrate_tenant(tid)

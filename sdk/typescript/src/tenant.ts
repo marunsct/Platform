@@ -337,7 +337,9 @@ export class TenantClients {
           + "set_config('matura.user_id', $3, true), set_config('application_name', $4, true)";
         if (route.mode === "schema") {
           scope += ", set_config('search_path', $5, true)";
-          values.push(`"${route.searchPath.replaceAll('"', '""')}"`);
+          // public is where the provisioner puts the app's extensions; the tenant's role cannot create anything
+          // there, and without extensions it may not use it at all
+          values.push(`"${route.searchPath.replaceAll('"', '""')}", public`);
         }
         await client.query(scope, values);
         const result = await fn(db);

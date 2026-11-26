@@ -104,7 +104,7 @@ err = tenants.WithTenant(ctx, job.TenantID, run)
 
 - The transaction commits when the function returns nil and rolls back otherwise; the `pgx.Tx` refuses everything
   afterwards (do not keep what its `Conn` returns). It starts with `matura.tenant_id`, `application_name`
-  (`<app>:<tenant>`), `search_path` in schema mode and, from the request's principal, `matura.user_id` and
+  (`<app>:<tenant>`), `search_path` in schema mode (the tenant's schema, then `public`, for extensions) and, from the request's principal, `matura.user_id` and
   `matura.workspace_id`.
 - Shared mode relies on your row-level security policies; write them with
   `nullif(current_setting('matura.tenant_id', true), '')::uuid`. A shared connection is reset (settings, temporary

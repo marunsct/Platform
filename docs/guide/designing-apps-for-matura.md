@@ -273,7 +273,7 @@ const docs = await tenants.tenantClient(principal, async (db) => (await db.query
 ```
 
 The session is a transaction for the caller's tenant: shared mode sets the tenant for your policies, schema mode the
-`search_path`, database mode connects to the tenant's database. A tenant whose placement is not ready gets
+`search_path` (the tenant's schema, then `public` for your extensions), database mode connects to the tenant's database. A tenant whose placement is not ready gets
 `503 tenant-not-ready`, a suspended one `403 tenant-suspended`; pass your events to `tenants.handle_event` so both
 take effect at once (without that, within a minute; `tenants.HandleEvent` in Go, `tenants.handleEvent` in
 TypeScript). Options and limits: the SDK's README and technical

@@ -7,7 +7,7 @@
 mode       pool                             every transaction starts with
 =========  ===============================  ==================================================
 shared     one for all shared tenants       ``set_config`` of the tenant, workspace and user
-schema     one per tenant (its own role)    the same, and ``search_path`` set to its schema
+schema     one per tenant (its own role)    the same; ``search_path``: its schema, ``public``
 database   one per tenant database          the same
 =========  ===============================  ==================================================
 """
@@ -136,7 +136,7 @@ class _Router:
         statement = _SCOPE
         if credentials.mode == "schema":
             statement = _SCOPE_SCHEMA
-            params["search_path"] = '"' + str(credentials.search_path).replace('"', '""') + '"'
+            params["search_path"] = credentials.search_path_setting
 
         def begin(_session: Any, _transaction: Any, connection: Any) -> None:
             connection.execute(text(statement), params)

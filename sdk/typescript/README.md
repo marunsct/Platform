@@ -145,7 +145,7 @@ await tenants.tenantClient(job.tenantId, run, { signal: AbortSignal.timeout(30_0
 
 - The transaction commits when the function resolves and rolls back when it rejects; `db` refuses queries afterwards.
   It starts with `matura.tenant_id`, `matura.workspace_id`, `matura.user_id`, `application_name` (`<app>:<tenant>`)
-  and, in schema mode, `search_path`. Await every query inside the function.
+  and, in schema mode, `search_path` (the tenant's schema, then `public`, for extensions). Await every query inside the function.
 - An aborted `signal` closes the connection. If the commit was already under way, whether it happened is unknown.
 - Shared mode relies on your row-level security policies; write them with
   `nullif(current_setting('matura.tenant_id', true), '')::uuid`. A shared connection is reset (settings, temporary

@@ -79,7 +79,7 @@ Synchronous code uses `SyncTenantRouter(SyncMaturaAPI(...))` and `with tenants.t
 
 - The session commits when the block (or the handler, before the response is sent) ends, rolls back when it raises, and
   cannot be used afterwards. Every transaction, also one after your own `commit()`, starts with `matura.tenant_id`,
-  `matura.workspace_id`, `matura.user_id`, `application_name` (`<app>:<tenant>`) and, in schema mode, `search_path`.
+  `matura.workspace_id`, `matura.user_id`, `application_name` (`<app>:<tenant>`) and, in schema mode, `search_path` (the tenant's schema, then `public`, for extensions).
 - Shared mode relies on your row-level security policies; write them with
   `nullif(current_setting('matura.tenant_id', true), '')::uuid`, so a statement outside a tenant session sees nothing.
   Connections of the shared pool are reset (settings, temporary tables, cursors, listens, advisory locks) before the

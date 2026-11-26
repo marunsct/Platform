@@ -113,6 +113,12 @@ class Credentials:
                    database=str(c["database"]), user=str(c["user"]), password=str(c["password"]), mode=c["mode"],
                    search_path=c.get("search_path") or None, expires_at=at)
 
+    @property
+    def search_path_setting(self) -> str:
+        """The ``search_path`` of a schema tenant: its schema, then ``public``, where the provisioner puts the app's
+        extensions. The tenant's role cannot create anything there, and without extensions it may not use it at all."""
+        return '"' + str(self.search_path).replace('"', '""') + '", public'
+
     def pool_key(self, tenant: str) -> tuple[Any, ...]:
         """Which pool serves these credentials. Only shared-mode tenants can have the same key."""
         owner = None if self.mode == "shared" else tenant

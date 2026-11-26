@@ -77,6 +77,23 @@ describe("tenantClient", { skip: adminUrl ? false : "MATURA_TEST_DATABASE_URL is
     assert.equal(c.poolCount, 5, "one pool for the shared tenants and one for each other");
   });
 
+  it("finds the app's extensions in every mode", async () => {
+    const c = clients();
+    for (const m of MODES) {
+      const t = by[m][0];
+      await fake.run(t.database, ["SET search_path = public", "CREATE EXTENSION IF NOT EXISTS pg_trgm"]);
+      if (m === "schema") {
+        await fake.run(t.database, [`GRANT USAGE ON SCHEMA public TO ${t.user}`,
+          `ALTER ROLE ${t.user} IN DATABASE ${t.database} SET search_path = ${t.schema}, public`]);
+      }
+      const row = (await c.tenantClient(t.id, (db) => db.query<Record<string, unknown>>(
+        "SELECT similarity('abc', 'abc') AS score, current_schema() AS schema, "
+        + "has_schema_privilege('public', 'CREATE') AS may_create"))).rows[0]!;
+      assert.equal(Number(row["score"]), 1, m);
+      if (m === "schema") assert.deepEqual([row["schema"], row["may_create"]], [t.schema, false]);
+    }
+  });
+
   it("scopes to the principal's tenant, user and workspace", async () => {
     const c = clients();
     const [a] = by.shared;

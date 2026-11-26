@@ -98,6 +98,15 @@ class FakeMatura:
         self.tenants[tid] = t
         return tid
 
+    def extension(self, tid: str, name: str = "pg_trgm") -> None:
+        """What the provisioner does for an app that lists an extension: it lives in ``public``, which a schema
+        tenant's role may use and find, not create in."""
+        t = self.tenants[tid]
+        self._run(t["database"], "SET search_path = public", f"CREATE EXTENSION IF NOT EXISTS {name}")
+        if t["mode"] == "schema":
+            self._run(t["database"], f"GRANT USAGE ON SCHEMA public TO {t['user']}",
+                      f"ALTER ROLE {t['user']} IN DATABASE {t['database']} SET search_path = {t['schema']}, public")
+
     def rotate(self, tid: str) -> None:
         user = self.tenants[tid]["user"]
         self._passwords[user] = uuid.uuid4().hex
