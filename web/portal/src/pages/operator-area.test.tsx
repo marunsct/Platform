@@ -139,6 +139,48 @@ describe("a tenant's record", () => {
   });
 });
 
+describe("an app's roles", () => {
+  const routes: Routes = {
+    ...signedIn("owner", true),
+    "GET /v1/apps": { body: { items: [{ id: "a1", slug: "notes", name: "Notes", client_id: "notes", status: "active", version: 1, manifest: { slug: "notes", name: "Notes", default_role: "viewer", permissions: [{ name: "doc.read" }, { name: "doc.edit" }] } }] } },
+    "GET /v1/apps/notes/roles": { body: { items: [{ name: "viewer", description: "", permissions: ["doc.read"], is_default: true, origin: "manifest", edited: false }] } },
+    "GET /v1/tenants/t1/apps": { body: { items: [] } },
+  };
+
+  it("are changed in the operator area, without opening a tenant", async () => {
+    let sent: unknown;
+    const { calls } = renderPortal("/operator/apps", {
+      ...routes,
+      "POST /admin/v1/apps/notes/roles": (body) => {
+        sent = body;
+        return { status: 201, body: { name: "editor", description: "", permissions: ["doc.edit"] } };
+      },
+    });
+    fireEvent.click(await screen.findByRole("link", { name: "Notes" }));
+    fireEvent.click(await screen.findByRole("button", { name: "New role" }));
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "editor" } });
+    fireEvent.click(screen.getByLabelText("doc.edit"));
+    fireEvent.click(screen.getByRole("button", { name: "Create role" }));
+    await screen.findByText("Role editor created");
+    expect(sent).toEqual({ name: "editor", description: "", permissions: ["doc.edit"] });
+    expect(calls.some((c) => c.includes("/v1/tenants/"))).toBe(false);
+  });
+
+  it("are read-only on a tenant's Roles page, for an operator too", async () => {
+    renderPortal("/t/t1/roles", routes);
+    await screen.findByText("viewer");
+    const main = screen.getByRole("main");
+    for (const name of ["New role", "Edit", "Delete"]) expect(within(main).queryByRole("button", { name })).toBeNull();
+    within(main).getByRole("link", { name: "Edit roles under Installation" });
+  });
+
+  it("App access shows no API route to a tenant's admins", async () => {
+    renderPortal("/t/t1/apps", { ...signedIn("owner"), "GET /v1/apps": { body: { items: [] } }, "GET /v1/tenants/t1/apps": { body: { items: [] } } });
+    await screen.findByText("No apps registered");
+    expect(screen.getByRole("main").textContent).not.toContain("/admin/v1");
+  });
+});
+
 describe("plans", () => {
   // what the editor does not show must survive a save: a PUT replaces the whole plan
   const stored = {

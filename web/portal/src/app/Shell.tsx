@@ -53,6 +53,7 @@ const tenantNav = [
 const operatorNav = [
   { to: "/operator", label: "Dashboard", icon: LayoutDashboard, exact: true },
   { to: "/operator/tenants", label: "Tenants", icon: Building2 },
+  { to: "/operator/apps", label: "Apps", icon: AppWindow },
   { to: "/operator/plans", label: "Plans", icon: Tags },
 ] as const;
 

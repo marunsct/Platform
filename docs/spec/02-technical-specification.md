@@ -296,7 +296,11 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   organisations (`GET /v1/me/tenants`), operators included; they reach other organisations from the area. Anyone
   else gets "Page not found" there. The area is a view: the server's `/admin/v1` rules (§5.3) are what protect it.
   It reads a tenant only through `/admin/v1` and the routes on which operators have operator scope (record,
-  entitlements, placements), never its members, invitations, grants, workspaces or audit log.
+  entitlements, placements), never its members, invitations (but the owner invitation of a tenant waiting for its
+  owner, §5.3), grants, workspaces or audit log. It creates a tenant for an owner's email, deletes (after the address
+  name is typed) and restores it, sets its plan and overrides, defines plans, and edits apps' roles; a tenant's own
+  Roles page is read-only. A plan and a tenant's overrides are replaced whole by their `PUT`s, so the portal reads
+  what is stored and changes only the fields the operator changed.
 
 ### 5.3 Operator console: tenant lifecycle, entitlements and support access (TS10)
 

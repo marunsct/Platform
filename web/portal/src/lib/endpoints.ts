@@ -84,12 +84,6 @@ export function endpoints(api: ApiClient) {
       api.patch<Workspace>(`${t(tid)}/workspaces/${wid}`, { name }),
 
     roles: (app: string) => items(api.get<Items<Role>>(`/v1/apps/${encodeURIComponent(app)}/roles`)),
-    createRole: (app: string, body: { name: string; description: string; permissions: string[] }) =>
-      api.post<Role>(`/admin/v1/apps/${encodeURIComponent(app)}/roles`, body),
-    updateRole: (app: string, name: string, body: { name?: string; description?: string; permissions?: string[] }) =>
-      api.patch<Role>(`/admin/v1/apps/${encodeURIComponent(app)}/roles/${encodeURIComponent(name)}`, body),
-    deleteRole: (app: string, name: string) =>
-      api.del(`/admin/v1/apps/${encodeURIComponent(app)}/roles/${encodeURIComponent(name)}`),
 
     agents: (tid: string) => items(api.get<Items<Agent>>(`${t(tid)}/agents`)),
     createAgent: (
