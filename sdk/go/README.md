@@ -175,6 +175,11 @@ answers 204 although a storage could not be written, so **run `CatchUp` periodic
 
 ## Data placement
 
+An app with more than one service (technical specification §7.9) uses `Bindings`, `Binding`, `RegisterBinding`,
+`BindingReady`, `BindingDeleted` and `BindingCredentials(ctx, app, tenant, service, purpose)`; the placement calls are
+those of the service `main`. `AppBindingCredentials` returns the login the app's shared tenants use, which no tenant
+narrows.
+
 ```go
 pl, err := client.Placement(ctx, "notes", tenantID)                            // Mode, Manager, State
 cr, err := client.Credentials(ctx, "notes", tenantID, matura.PurposeMigrate)   // platform-managed; keep in memory

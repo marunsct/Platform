@@ -447,6 +447,11 @@ level works without a Matura SDK.
 | **2 Directory** | run the contract SQL file; receive signed events at one URL; read the change feed at start-up and hourly; upsert by `version` | its migration tool, an HTTP endpoint, an HTTP client |
 | **3 Data placement** | ask for its placement and credentials per tenant; route connections; refuse tenants that are not ready or are suspended; run migrations on `placement.provisioned`; confirm ready and deleted | the placement API; in shared mode, one `set_config` per transaction |
 
+**More than one service.** An app whose manifest lists `services` does the same per binding with
+`/v1/apps/{app}/bindings` (technical specification §7.9): ask for each service's binding and credentials, migrate it,
+confirm `:ready` and, for a tenant being deleted, `:deleted` for every service. `matura.binding.*` events name the
+service. The SDKs have clients for these calls; their routers and the migration helper cover the service `main`.
+
 **Level 3 with an SDK.** The SDKs route platform-managed placements in all three modes and refuse tenants that are not
 ready or are suspended (§8, technical specification §7.5), and the Python SDK's `python -m matura.migrate` migrates
 every tenant's storage and reports it ready (§7.6); apps in other languages do those steps with their own migration

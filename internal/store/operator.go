@@ -362,15 +362,28 @@ func (s *Store) CheckDBServer(ctx context.Context, sc Scope, km secrets.KeyManag
 	}
 	defer conn.Close(context.WithoutCancel(ctx))
 	var c ServerCheck
-	err = conn.QueryRow(ctx, `SELECT current_setting('server_version'),
+	var version int
+	err = conn.QueryRow(ctx, `SELECT current_setting('server_version'), current_setting('server_version_num')::int,
 			rolsuper OR rolcreatedb, rolsuper OR rolcreaterole FROM pg_roles WHERE rolname = current_user`).
-		Scan(&c.ServerVersion, &c.CanCreateDB, &c.CanCreateRole)
+		Scan(&c.ServerVersion, &version, &c.CanCreateDB, &c.CanCreateRole)
 	if err != nil {
 		return ServerCheck{Error: "connected, but could not read the role's privileges"}, nil
 	}
-	c.OK = c.CanCreateDB && c.CanCreateRole
-	if !c.OK {
-		c.Error = "the admin role needs CREATEDB and CREATEROLE"
-	}
+	c.Error = serverProblem(version, c.CanCreateDB && c.CanCreateRole)
+	c.OK = c.Error == ""
 	return c, nil
+}
+
+// minPostgres is the oldest registered server maturad supports (ADR 0010), as server_version_num says it.
+const minPostgres = 150000
+
+// serverProblem is why provisioning cannot use a server, or "".
+func serverProblem(version int, privileged bool) string {
+	switch {
+	case version < minPostgres:
+		return "PostgreSQL 15 or newer is required"
+	case !privileged:
+		return "the admin role needs CREATEDB and CREATEROLE"
+	}
+	return ""
 }

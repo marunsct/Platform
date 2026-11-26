@@ -67,7 +67,7 @@ it does not know, so a newer extension gets no tokens from an older maturad (fro
 to `token-context`: until every maturad pod runs it, new Keycloak pods are refused). An older extension works with a
 newer maturad.
 
-## Linked services: migrations 0046 and 0047
+## Linked services: migrations 0046 to 0048
 
 For an upgrade from a build that already has migration 0042. `db_server` becomes `service_instance` and `placement`
 becomes `binding`, keeping every row, id and sealed secret; views with the old names stay for older replicas. No
@@ -76,6 +76,11 @@ re-sealing and no action is needed. The control-plane database must be PostgreSQ
 - `maturad migrate` locks the two tables while `0046` runs: it renames them, writes one column of every placement row
   and builds two indexes on them. Requests that read placements (token issue among them) wait for it. The time on a
   large installation is **unmeasured**. Should it end in a deadlock with a running replica, run it again.
+- `0048` adds two columns and an index to `binding` for the hourly drift check. An hour after the upgrade the new
+  replicas start checking every platform-managed database, schema and role, close what is open to `PUBLIC`, and set a
+  tenant role's login back to what the tenant's status says. If you changed these by hand on purpose, expect them to be
+  reverted; `placement.drift.*` and `binding.drift.*` in the audit log say what was done. Registered servers older
+  than PostgreSQL 15 now fail the connection test.
 - A rolling upgrade works: replicas of the earlier build read and write through the views, statements they had prepared
   included. Their placement and database-server tests pass against the new schema.
 - Apply manifests that list `services`, and plans with `limits.services`, only once every replica runs the new

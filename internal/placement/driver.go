@@ -30,6 +30,18 @@ type Driver interface {
 	Rotate(ctx context.Context, instance uuid.UUID, change func(SetPasswords) error) error
 	// Drop removes a retired binding's namespace and credentials. What the app's shared tenants use stays.
 	Drop(ctx context.Context, j store.PlacementJob) error
+	// Observe says whether what a binding names still exists and is still closed to others. It changes nothing.
+	Observe(ctx context.Context, j store.DriftJob) ([]Finding, error)
+}
+
+// Finding is one way an instance differs from what a binding says.
+type Finding struct {
+	What string
+	// Repair puts it right without creating or removing data; nil when only the operator can.
+	Repair func(context.Context) error
+	// Access marks a tenant's role that may log in when it should not, or the reverse: the provisioner's role step
+	// sets it again.
+	Access bool
 }
 
 // Login is what a binding is to log in with. For a shared namespace that exists already they are the passwords its

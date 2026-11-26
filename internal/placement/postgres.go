@@ -253,6 +253,134 @@ func (p *Postgres) Ensure(ctx context.Context, server uuid.UUID, j store.Placeme
 	return out, nil
 }
 
+// Observe looks for the binding's roles, database and schema, and at who may connect to them. A missing one is only
+// reported: creating it again would hide that its data is gone.
+func (p *Postgres) Observe(ctx context.Context, j store.DriftJob) ([]Finding, error) {
+	if j.Database == nil {
+		return nil, fmt.Errorf("binding %s names no database", j.BindingID)
+	}
+	db := *j.Database
+	c, err := p.connect(ctx, j.Instance, "postgres")
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close(context.WithoutCancel(ctx))
+	var found []Finding
+	report := func(format string, a ...any) { found = append(found, Finding{What: fmt.Sprintf(format, a...)}) }
+	// repair runs a statement in a database of the instance, on a connection of its own
+	repair := func(what, database, statement string) {
+		found = append(found, Finding{What: what, Repair: func(ctx context.Context) error {
+			c, err := p.connect(ctx, j.Instance, database)
+			if err != nil {
+				return err
+			}
+			defer c.Close(context.WithoutCancel(ctx))
+			_, err = c.Exec(ctx, statement)
+			return err
+		}})
+	}
+
+	roles := []string{j.Role}
+	if j.OwnerRole != nil {
+		roles = append(roles, *j.OwnerRole)
+	}
+	var runtime bool // whether the runtime role exists
+	for i, role := range roles {
+		var login, privileged bool
+		err := c.QueryRow(ctx, `SELECT rolcanlogin, rolsuper OR rolbypassrls OR rolcreatedb OR rolcreaterole
+			FROM pg_roles WHERE rolname = $1`, role).Scan(&login, &privileged)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			report("role %q is missing", role)
+			continue
+		case err != nil:
+			return nil, err
+		}
+		runtime = runtime || i == 0
+		if privileged {
+			report("role %q is a superuser, bypasses row-level security or may create databases or roles", role)
+		}
+		switch {
+		case j.Mode == "shared" && !login:
+			report("role %q cannot log in", role)
+		case j.Mode != "shared" && login == j.LoginDisabled:
+			what := "role %q cannot log in, though its tenant is not suspended"
+			if j.LoginDisabled {
+				what = "role %q of a suspended tenant can log in"
+			}
+			found = append(found, Finding{What: fmt.Sprintf(what, role), Access: true})
+		}
+	}
+
+	var owner string
+	var open bool
+	err = c.QueryRow(ctx, `SELECT pg_get_userbyid(datdba)::text, has_database_privilege('public', oid, 'CONNECT')
+		OR has_database_privilege('public', oid, 'TEMPORARY') OR has_database_privilege('public', oid, 'CREATE')
+		FROM pg_database WHERE datname = $1`, db).Scan(&owner, &open)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		report("database %q is missing", db)
+		return found, nil
+	case err != nil:
+		return nil, err
+	}
+	if open {
+		repair(fmt.Sprintf("database %q is open to PUBLIC", db), "postgres",
+			"REVOKE ALL ON DATABASE "+q(db)+" FROM PUBLIC")
+	}
+	switch {
+	case j.Mode == "shared" && j.OwnerRole != nil && owner != *j.OwnerRole:
+		report("database %q belongs to role %q, not %q", db, owner, *j.OwnerRole)
+	case j.Mode == "database" && owner != j.Role:
+		report("database %q belongs to role %q, not %q", db, owner, j.Role)
+	}
+	if runtime {
+		var may bool
+		if err := c.QueryRow(ctx, `SELECT has_database_privilege($1::name, $2::text, 'CONNECT')`, j.Role, db).
+			Scan(&may); err != nil {
+			return nil, err
+		}
+		if !may {
+			repair(fmt.Sprintf("role %q may not connect to database %q", j.Role, db), "postgres",
+				"GRANT CONNECT ON DATABASE "+q(db)+" TO "+q(j.Role))
+		}
+	}
+	if j.Mode != "schema" || j.Schema == nil {
+		return found, nil
+	}
+	in, err := p.connect(ctx, j.Instance, db)
+	if err != nil {
+		return nil, err
+	}
+	defer in.Close(context.WithoutCancel(ctx))
+	if err := in.QueryRow(ctx, `SELECT has_schema_privilege('public', 'public', 'USAGE')
+		OR has_schema_privilege('public', 'public', 'CREATE')`).Scan(&open); err != nil {
+		return nil, err
+	}
+	if open {
+		repair(fmt.Sprintf("schema public of database %q is open to PUBLIC", db), db,
+			"REVOKE ALL ON SCHEMA public FROM PUBLIC")
+	}
+	err = in.QueryRow(ctx, `SELECT pg_get_userbyid(nspowner)::text, has_schema_privilege('public', oid, 'USAGE')
+		OR has_schema_privilege('public', oid, 'CREATE') FROM pg_namespace WHERE nspname = $1`, *j.Schema).
+		Scan(&owner, &open)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		report("schema %q is missing from database %q", *j.Schema, db)
+		return found, nil
+	case err != nil:
+		return nil, err
+	}
+	if owner != j.Role {
+		report("schema %q belongs to role %q, not %q", *j.Schema, owner, j.Role)
+	}
+	if open { // the schema's owner, whose privileges the admin has, may revoke
+		repair(fmt.Sprintf("schema %q is open to PUBLIC", *j.Schema), db,
+			"REVOKE ALL ON SCHEMA "+q(*j.Schema)+" FROM PUBLIC")
+	}
+	return found, nil
+}
+
 // Drop removes a retired tenant's schema or database and role. Shared mode keeps the shared database: the app
 // already deleted the tenant's rows.
 func (p *Postgres) Drop(ctx context.Context, j store.PlacementJob) error {

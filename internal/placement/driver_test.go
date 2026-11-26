@@ -78,6 +78,11 @@ func (f *fake) Drop(_ context.Context, j store.PlacementJob) error {
 	return nil
 }
 
+func (f *fake) Observe(_ context.Context, j store.DriftJob) ([]placement.Finding, error) {
+	f.note("observe %s", j.Mode)
+	return nil, nil
+}
+
 func (f *fake) count(prefix string) (n int) {
 	for _, c := range f.calls {
 		if strings.HasPrefix(c, prefix) {

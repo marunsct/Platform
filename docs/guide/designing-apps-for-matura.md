@@ -323,8 +323,10 @@ specification §7.7).
 kind `postgres` with its own `modes`, `default`, `manager` and `extensions`; each tenant then gets a binding per
 service, with storage and logins of its own, announced by `matura.binding.*` events that name the service. The
 contract tables, `pmode` and the placement API stay about `main`. A tenant is ready for your app when all its bindings
-are, and deleting a tenant waits until you confirmed each (technical specification §7.9). Upgrade every `maturad`
-replica before you apply a manifest with `services`.
+are, and deleting a tenant waits until you confirmed each (technical specification §7.9). For those services call
+`/v1/apps/{app}/bindings` (SDK: `bindings`, `binding_credentials`, `binding_ready`, `binding_deleted`) and connect and
+migrate with your own code: the SDK routers and the migration helper cover `main` only. The credentials use the Service
+Binding key names, with a ready `uri`. Upgrade every `maturad` replica before you apply a manifest with `services`.
 
 ### 7.4 Migrations
 

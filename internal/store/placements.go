@@ -7,6 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -187,70 +191,201 @@ type Credentials struct {
 // password the server refuses would look like a fault to the app.
 func (s *Store) PlacementCredentials(ctx context.Context, km secrets.KeyManager, app App, tenantID uuid.UUID,
 	migrate bool) (Credentials, error) {
-	var c Credentials
-	var p Placement
-	var role, owner *string
-	var sealed, ownerSealed []byte
-	var changed time.Time
-	var pending bool
+	l, err := s.tenantLogin(ctx, km, app, tenantID, MainService, migrate)
+	if err != nil {
+		return Credentials{}, err
+	}
+	return l.Credentials, nil
+}
+
+// login is what a platform-managed binding logs in with, and what the binding is.
+type login struct {
+	Credentials
+	kind string
+}
+
+// storedLogin is a binding's login as it is stored.
+type storedLogin struct {
+	id                  uuid.UUID
+	database            *string
+	role, owner         *string
+	secret, ownerSecret []byte
+	changed             time.Time
+	pending             bool
+	host, sslmode       string
+	port                int
+}
+
+const storedLoginCols = `p.id, p.database_name, s.host, s.port, s.sslmode, p.role_name, p.role_secret,
+	p.owner_role_name, p.owner_role_secret, p.password_changed_at, p.pending_role_secret IS NOT NULL`
+
+func scanStoredLogin(row pgx.Row) (storedLogin, error) {
+	var l storedLogin
+	err := row.Scan(&l.id, &l.database, &l.host, &l.port, &l.sslmode, &l.role, &l.secret, &l.owner, &l.ownerSecret,
+		&l.changed, &l.pending)
+	return l, mapErr(err)
+}
+
+// open opens the login's password, or with migrate the owner's.
+func (s *Store) open(km secrets.KeyManager, l storedLogin, migrate bool) (Credentials, error) {
+	role, sealed, purpose := l.role, l.secret, "runtime"
+	if migrate && l.owner != nil {
+		role, sealed, purpose = l.owner, l.ownerSecret, "owner"
+	}
+	if role != nil && sealed == nil && l.database != nil { // see RepairPasswords
+		return Credentials{}, conflictf("the storage's password is being restored; try again shortly")
+	}
+	if role == nil || sealed == nil || l.database == nil {
+		return Credentials{}, fmt.Errorf("placement %s has no stored credentials", l.id)
+	}
+	pw, err := km.Open(sealed, placementAAD(l.id, purpose))
+	if err != nil {
+		return Credentials{}, err
+	}
+	c := Credentials{Host: l.host, Port: l.port, SSLMode: l.sslmode, Database: *l.database, User: *role,
+		Password: string(pw)}
+	c.ExpiresAt = s.credentialsExpiry(time.Now(), l.changed, l.pending).UTC().Truncate(time.Second)
+	return c, nil
+}
+
+// tenantLogin is the login of a tenant's binding of a service, refused as PlacementCredentials says.
+func (s *Store) tenantLogin(ctx context.Context, km secrets.KeyManager, app App, tenantID uuid.UUID, service string,
+	migrate bool) (login, error) {
+	var b Binding
+	var stored storedLogin
 	err := s.tx(ctx, Scope{TenantID: tenantID, Operator: true}, func(tx pgx.Tx) error {
 		var err error
-		p, err = scanPlacement(tx.QueryRow(ctx, `SELECT `+placementCols+` FROM binding
-			WHERE tenant_id = $1 AND app_id = $2 AND service = 'main'`, tenantID, app.ID))
-		if err != nil {
+		if b, err = serviceBinding(ctx, tx, tenantID, app.ID, service, ""); err != nil {
 			return err
 		}
-		if p.Manager != "platform" {
-			return fmt.Errorf("%w: the app manages this tenant's storage itself", ErrConflict)
+		if b.Manager != "platform" {
+			return conflictf("the app manages this tenant's storage itself")
 		}
 		var suspended, closed bool
 		if err := tx.QueryRow(ctx, `SELECT `+loginDisabled+`, p.login_disabled OR p.access_pending
 				FROM tenant t
-			JOIN binding p ON p.tenant_id = t.id AND p.id = $2 WHERE t.id = $1`, tenantID, p.ID).
+			JOIN binding p ON p.tenant_id = t.id AND p.id = $2 WHERE t.id = $1`, tenantID, b.ID).
 			Scan(&suspended, &closed); err != nil {
 			return mapErr(err)
 		}
 		if suspended {
 			return ErrTenantSuspended
 		}
-		switch p.State {
+		switch b.State {
 		case "provisioned", "migrating", "ready":
 		default:
-			return stateErr(p.State, "provisioned or ready")
+			return stateErr(b.State, "provisioned or ready")
 		}
 		if closed {
-			return fmt.Errorf("%w: access to the organisation's storage is being restored; try again shortly",
-				ErrConflict)
+			return conflictf("access to the organisation's storage is being restored; try again shortly")
 		}
 		// the lock waits for a password change under way, so that a replaced password is never handed out
-		return tx.QueryRow(ctx, `SELECT s.host, s.port, s.sslmode, p.role_name, p.role_secret, p.owner_role_name,
-				p.owner_role_secret, p.password_changed_at, p.pending_role_secret IS NOT NULL
-			FROM binding p JOIN service_instance s ON s.id = p.instance_id WHERE p.id = $1 FOR SHARE OF p`, p.ID).
-			Scan(&c.Host, &c.Port, &c.SSLMode, &role, &sealed, &owner, &ownerSealed, &changed, &pending)
+		stored, err = scanStoredLogin(tx.QueryRow(ctx, `SELECT `+storedLoginCols+`
+			FROM binding p JOIN service_instance s ON s.id = p.instance_id WHERE p.id = $1 FOR SHARE OF p`, b.ID))
+		return err
 	})
 	if err != nil {
-		return Credentials{}, err
+		return login{}, err
 	}
-	purpose := "runtime"
-	if migrate && owner != nil {
-		role, sealed, purpose = owner, ownerSealed, "owner"
-	}
-	if role != nil && sealed == nil && p.DatabaseName != nil { // see RepairPasswords
-		return Credentials{}, fmt.Errorf("%w: the storage's password is being restored; try again shortly", ErrConflict)
-	}
-	if role == nil || sealed == nil || p.DatabaseName == nil {
-		return Credentials{}, fmt.Errorf("placement %s has no stored credentials", p.ID)
-	}
-	pw, err := km.Open(sealed, placementAAD(p.ID, purpose))
+	c, err := s.open(km, stored, migrate)
 	if err != nil {
-		return Credentials{}, err
+		return login{}, err
 	}
-	c.Database, c.User, c.Password, c.Mode = *p.DatabaseName, *role, string(pw), p.Mode
-	if p.SchemaName != nil {
-		c.SearchPath = *p.SchemaName
+	c.Mode = b.Mode
+	if b.SchemaName != nil {
+		c.SearchPath = *b.SchemaName
 	}
-	c.ExpiresAt = s.credentialsExpiry(time.Now(), changed, pending).UTC().Truncate(time.Second)
-	return c, nil
+	return login{Credentials: c, kind: b.Kind}, nil
+}
+
+// appLogin is the app binding of a service: what its shared tenants log in with, on the instance that has held them
+// longest. It belongs to no tenant, so no tenant's suspension refuses it.
+func (s *Store) appLogin(ctx context.Context, km secrets.KeyManager, app App, service string,
+	migrate bool) (login, error) {
+	const held = `app_id = $1 AND service = $2 AND manager = 'platform' AND mode = 'shared' AND state <> 'deleted'
+		AND role_name IS NOT NULL AND instance_id IS NOT NULL`
+	var kind string
+	var holders []storedLogin
+	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+		var instance uuid.UUID
+		err := tx.QueryRow(ctx, `SELECT instance_id, kind FROM binding WHERE `+held+`
+			ORDER BY created_at, id LIMIT 1`, app.ID, service).Scan(&instance, &kind)
+		if errors.Is(err, pgx.ErrNoRows) {
+			if app.Manifest.service(service).Name == "" {
+				return ErrNotFound
+			}
+			return conflictf("no organisation shares storage of the service %q yet", service)
+		}
+		if err != nil {
+			return err
+		}
+		// the lock waits for a password change under way
+		rows, err := tx.Query(ctx, `SELECT `+storedLoginCols+`
+			FROM binding p JOIN service_instance s ON s.id = p.instance_id
+			WHERE `+held+` AND p.instance_id = $3
+			ORDER BY p.role_secret IS NULL, p.updated_at DESC LIMIT 20 FOR SHARE OF p`, app.ID, service, instance)
+		if err != nil {
+			return err
+		}
+		holders, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (storedLogin, error) { return scanStoredLogin(r) })
+		return err
+	})
+	if err != nil {
+		return login{}, err
+	}
+	// every holder has the same password, sealed under its own tenant's key: any that opens will do
+	err = conflictf("no organisation shares storage of the service %q yet", service)
+	for _, h := range holders {
+		var c Credentials
+		if c, err = s.open(km, h, migrate); err == nil {
+			c.Mode = "shared"
+			return login{Credentials: c, kind: kind}, nil
+		}
+	}
+	return login{}, err
+}
+
+// ServiceCredentials connect an app to a platform-managed binding under the key names of the Service Binding
+// Specification 1.1.0 (technical specification §7.9.5).
+type ServiceCredentials struct {
+	Type       string    `json:"type"`     // the client protocol
+	Provider   string    `json:"provider"` // the engine
+	Host       string    `json:"host"`
+	Port       int       `json:"port"`
+	Username   string    `json:"username"`
+	Password   string    `json:"password"`
+	URI        string    `json:"uri"`
+	Database   string    `json:"database"`
+	SSLMode    string    `json:"sslmode"`
+	SearchPath string    `json:"search_path,omitempty"`
+	Service    string    `json:"service"`
+	Mode       string    `json:"mode"`
+	ExpiresAt  time.Time `json:"expires_at"`
+}
+
+// BindingCredentials returns the login of a tenant's binding of a service, or without a tenant (uuid.Nil) of the app
+// binding that the app's shared tenants use. With migrate it is the role that owns the tables.
+func (s *Store) BindingCredentials(ctx context.Context, km secrets.KeyManager, app App, tenantID uuid.UUID,
+	service string, migrate bool) (ServiceCredentials, error) {
+	var l login
+	var err error
+	if tenantID == uuid.Nil {
+		l, err = s.appLogin(ctx, km, app, service, migrate)
+	} else {
+		l, err = s.tenantLogin(ctx, km, app, tenantID, service, migrate)
+	}
+	if err != nil {
+		return ServiceCredentials{}, err
+	}
+	if l.kind != "postgres" {
+		return ServiceCredentials{}, fmt.Errorf("no credential format for a %s binding", l.kind)
+	}
+	uri := url.URL{Scheme: "postgresql", User: url.UserPassword(l.User, l.Password),
+		Host: net.JoinHostPort(strings.Trim(l.Host, "[]"), strconv.Itoa(l.Port)), Path: "/" + l.Database,
+		RawQuery: "sslmode=" + url.QueryEscape(l.SSLMode)}
+	return ServiceCredentials{Type: "postgresql", Provider: "postgresql", Host: l.Host, Port: l.Port, Username: l.User,
+		Password: l.Password, URI: uri.String(), Database: l.Database, SSLMode: l.SSLMode, SearchPath: l.SearchPath,
+		Service: service, Mode: l.Mode, ExpiresAt: l.ExpiresAt}, nil
 }
 
 // --- the provisioner's side ------------------------------------------------------------------------------------------
@@ -453,7 +588,7 @@ func (s *Store) PlacementProvisioned(ctx context.Context, km secrets.KeyManager,
 				owner_role_name = $7, owner_role_secret = $8, location_label = $9, attempts = 0, version = $10,
 				role_limits = $11, updated_at = now(),
 				pending_role_secret = NULL, pending_owner_secret = NULL, rotation_attempts = 0,
-				rotation_attempt_at = now(),
+				rotation_attempt_at = now(), drift = NULL, drift_check_at = now() + $12::interval,
 				-- shared mode's passwords are as old as the roles', which this tenant joins
 				password_changed_at = coalesce((SELECT min(o.password_changed_at) FROM binding o
 					WHERE binding.mode = 'shared' AND o.mode = 'shared' AND o.manager = 'platform' AND o.id <> $1
@@ -462,7 +597,7 @@ func (s *Store) PlacementProvisioned(ctx context.Context, km secrets.KeyManager,
 			WHERE id = $1 AND state IN ('requested', 'failed') AND (instance_id IS NULL OR instance_id = $2)
 			RETURNING `+bindingCols,
 			j.ID, in.DBServerID, nullable(in.Database), nullable(in.Schema), in.Role, sealed, owner, ownerSealed, in.Label, v,
-			limits))
+			limits, driftEvery))
 		if err != nil {
 			// ErrNotFound: the tenant started deleting meanwhile (the next round drops it), or another server was
 			// assigned (the next round uses it)

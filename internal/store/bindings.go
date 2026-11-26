@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 
 	"github.com/google/uuid"
@@ -33,17 +34,18 @@ type Binding struct {
 	LocationLabel *string    `json:"location_label"`
 	State         string     `json:"state"`
 	Error         *string    `json:"error,omitempty"`
+	Drift         *string    `json:"drift,omitempty"` // what the last drift check found and could not repair
 	Dedicated     bool       `json:"dedicated,omitempty"`
 	Version       int64      `json:"version"`
 }
 
 const bindingCols = `id, tenant_id, app_id, service, kind, mode, manager, instance_id, database_name, schema_name,
-	location_label, state, error, version, dedicated`
+	location_label, state, error, version, dedicated, drift`
 
 func scanBinding(row pgx.Row) (Binding, error) {
 	var b Binding
 	err := row.Scan(&b.ID, &b.TenantID, &b.AppID, &b.Service, &b.Kind, &b.Mode, &b.Manager, &b.InstanceID,
-		&b.DatabaseName, &b.SchemaName, &b.LocationLabel, &b.State, &b.Error, &b.Version, &b.Dedicated)
+		&b.DatabaseName, &b.SchemaName, &b.LocationLabel, &b.State, &b.Error, &b.Version, &b.Dedicated, &b.Drift)
 	return b, mapErr(err)
 }
 
@@ -79,6 +81,32 @@ func emitBinding(ctx context.Context, tx pgx.Tx, event, appSlug string, b Bindin
 	}
 	return emit(ctx, tx, b.Version, b.TenantID, "placement."+event,
 		"tenants/"+b.TenantID.String()+"/apps/"+appSlug+"/placement", b.Placement())
+}
+
+// AppBindings are the calling app's bindings for a tenant, "main" first.
+func (s *Store) AppBindings(ctx context.Context, app App, tenantID uuid.UUID) ([]Binding, error) {
+	var out []Binding
+	err := s.tx(ctx, Scope{TenantID: tenantID, Operator: true}, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT `+bindingCols+` FROM binding WHERE tenant_id = $1 AND app_id = $2
+			ORDER BY service <> 'main', service`, tenantID, app.ID)
+		if err != nil {
+			return err
+		}
+		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (Binding, error) { return scanBinding(r) })
+		return err
+	})
+	return out, err
+}
+
+// AppBinding is the calling app's binding of a service for a tenant.
+func (s *Store) AppBinding(ctx context.Context, app App, tenantID uuid.UUID, service string) (Binding, error) {
+	var out Binding
+	err := s.tx(ctx, Scope{TenantID: tenantID, Operator: true}, func(tx pgx.Tx) error {
+		var err error
+		out, err = serviceBinding(ctx, tx, tenantID, app.ID, service, "")
+		return err
+	})
+	return out, err
 }
 
 // serviceBinding is the app's binding of a service for a tenant, locked when asked.
@@ -332,6 +360,7 @@ func ensureBindings(ctx context.Context, tx pgx.Tx, t Tenant, app App, enabling 
 				manager = EXCLUDED.manager, state = 'requested', instance_id = NULL, database_name = NULL,
 				schema_name = NULL, role_name = NULL, role_secret = NULL, owner_role_secret = NULL,
 				pending_role_secret = NULL, pending_owner_secret = NULL, location_label = NULL, error = EXCLUDED.error,
+				drift = NULL,
 				dedicated = EXCLUDED.dedicated, version = EXCLUDED.version, updated_at = now()
 			RETURNING `+bindingCols, ids.New(), t.ID, app.ID, svc.Name, svc.Kind, mode, svc.Manager, v, dedicated,
 			waiting))
@@ -401,6 +430,7 @@ func (s *Store) ReconcileBindings(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	n := 0
+	var failed []error // one tenant's failure does not stop the others
 	for _, m := range lacking {
 		made := 0
 		err := s.tx(ctx, Scope{TenantID: m.tenant, Operator: true}, func(tx pgx.Tx) error {
@@ -422,7 +452,8 @@ func (s *Store) ReconcileBindings(ctx context.Context) (int, error) {
 			return err
 		})
 		if err != nil {
-			return n, err
+			failed = append(failed, fmt.Errorf("bindings of %s for tenant %s: %w", m.app, m.tenant, err))
+			continue
 		}
 		n += made
 	}
@@ -430,11 +461,12 @@ func (s *Store) ReconcileBindings(ctx context.Context) (int, error) {
 		if err := s.tx(ctx, Scope{TenantID: tid, Operator: true}, func(tx pgx.Tx) error {
 			return retireBindings(ctx, tx, tid)
 		}); err != nil {
-			return n, err
+			failed = append(failed, fmt.Errorf("retiring the bindings of tenant %s: %w", tid, err))
+			continue
 		}
 		n++
 	}
-	return n, nil
+	return n, errors.Join(failed...)
 }
 
 // checkBindingPlans refuses a manifest with a service that a tenant already using the app cannot be given: its plan

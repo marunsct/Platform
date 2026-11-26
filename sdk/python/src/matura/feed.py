@@ -14,6 +14,22 @@ class CursorExpired(Exception):
     """The stored cursor is older than the feed keeps (30 days): take a snapshot (``Sync.bootstrap``)."""
 
 
+def _storage(location_label: str, database_name: str | None, schema_name: str | None) -> dict[str, Any]:
+    body: dict[str, Any] = {"location_label": location_label}
+    if database_name:
+        body["database_name"] = database_name
+    if schema_name:
+        body["schema_name"] = schema_name
+    return body
+
+
+def _tenant(tenant: str) -> str:
+    # an empty tenant must not turn into a request for the app binding, which no tenant narrows
+    if not tenant:
+        raise ValueError("a tenant id is required; app_binding_credentials asks for the app binding")
+    return tenant
+
+
 class MaturaAPI:
     """maturad's app endpoints, authenticated with the app's client id and secret (HTTP Basic)."""
 
@@ -58,11 +74,7 @@ class MaturaAPI:
     async def register_placement(self, tenant: str, location_label: str, *, database_name: str | None = None,
                                  schema_name: str | None = None) -> dict[str, Any]:
         """Record storage the app created itself (manager ``app``); the placement becomes ``provisioned``."""
-        body: dict[str, Any] = {"location_label": location_label}
-        if database_name:
-            body["database_name"] = database_name
-        if schema_name:
-            body["schema_name"] = schema_name
+        body = _storage(location_label, database_name, schema_name)
         return await self._send("PUT", f"/v1/apps/{self.app}/placements/{tenant}", body)
 
     async def credentials(self, tenant: str, *, migrate: bool = False) -> dict[str, Any]:
@@ -79,6 +91,45 @@ class MaturaAPI:
     async def placement_deleted(self, tenant: str) -> dict[str, Any]:
         """The app deleted a retiring tenant's data; Matura then drops platform-managed storage."""
         return await self._send("POST", f"/v1/apps/{self.app}/placements/{tenant}:deleted")
+
+    # --- bindings: each tenant's share of each service the app declares (technical specification §7.9) ---
+
+    def _bindings(self, service: str | None = None) -> str:
+        return f"/v1/apps/{self.app}/bindings" + (f"/{service}" if service else "")
+
+    async def bindings(self, tenant: str) -> list[dict[str, Any]]:
+        """The tenant's binding of each of the app's services, ``main`` (its placement) first."""
+        return (await self._get(self._bindings(), {"tenant": tenant}))["items"]
+
+    async def binding(self, tenant: str, service: str) -> dict[str, Any]:
+        return await self._get(self._bindings(service), {"tenant": tenant})
+
+    async def register_binding(self, tenant: str, service: str, location_label: str, *,
+                               database_name: str | None = None, schema_name: str | None = None) -> dict[str, Any]:
+        """Record storage the app created itself for a service; the binding becomes ``provisioned``."""
+        body = _storage(location_label, database_name, schema_name)
+        return await self._send("PUT", self._bindings(service), {"tenant": tenant, **body})
+
+    async def binding_ready(self, tenant: str, service: str) -> dict[str, Any]:
+        """The app migrated the binding's storage and serves it."""
+        return await self._send("POST", self._bindings(service) + ":ready", {"tenant": tenant})
+
+    async def binding_deleted(self, tenant: str, service: str) -> dict[str, Any]:
+        """The app deleted a retiring binding's data."""
+        return await self._send("POST", self._bindings(service) + ":deleted", {"tenant": tenant})
+
+    async def binding_credentials(self, tenant: str, service: str, *, migrate: bool = False) -> dict[str, Any]:
+        """Connection of a tenant's platform-managed binding under the Service Binding key names (``type``,
+        ``username``, ``password``, ``uri``, ...). ``migrate`` returns the role that owns the tables. Keep it in
+        memory only and ask again after ``expires_at``."""
+        return await self._send("POST", self._bindings(service) + "/credentials",
+                                {"tenant": _tenant(tenant), "purpose": "migrate" if migrate else "runtime"})
+
+    async def app_binding_credentials(self, service: str, *, migrate: bool = False) -> dict[str, Any]:
+        """Connection of the app binding: what the app's shared tenants use, for work that belongs to no tenant. It is
+        not narrowed to any tenant."""
+        return await self._send("POST", self._bindings(service) + "/credentials",
+                                {"purpose": "migrate" if migrate else "runtime"})
 
     # --- fine-grained permissions (TS11, technical specification §18) ---
     # Objects are "type:id" of a type in the app's authorization model; users are "user:<id>", "type:id#relation"
@@ -122,7 +173,7 @@ class MaturaAPI:
 
 
 class SyncMaturaAPI:
-    """The data-placement calls of :class:`MaturaAPI` for synchronous code (:class:`matura.db.SyncTenantRouter`,
+    """The data-placement and binding calls of :class:`MaturaAPI` for synchronous code (:class:`matura.db.SyncTenantRouter`,
     :mod:`matura.migrate`)."""
 
     def __init__(self, base_url: str, app: str, client_id: str, client_secret: str, *,
@@ -150,6 +201,35 @@ class SyncMaturaAPI:
 
     def placement_ready(self, tenant: str) -> dict[str, Any]:
         return self._send("POST", f"/v1/apps/{self.app}/placements/{tenant}:ready")
+
+    # bindings: see the calls of the same names in MaturaAPI
+    def _bindings(self, service: str | None = None) -> str:
+        return f"/v1/apps/{self.app}/bindings" + (f"/{service}" if service else "")
+
+    def bindings(self, tenant: str) -> list[dict[str, Any]]:
+        return self._send("GET", self._bindings(), params={"tenant": tenant})["items"]
+
+    def binding(self, tenant: str, service: str) -> dict[str, Any]:
+        return self._send("GET", self._bindings(service), params={"tenant": tenant})
+
+    def register_binding(self, tenant: str, service: str, location_label: str, *,
+                         database_name: str | None = None, schema_name: str | None = None) -> dict[str, Any]:
+        body = _storage(location_label, database_name, schema_name)
+        return self._send("PUT", self._bindings(service), body={"tenant": tenant, **body})
+
+    def binding_ready(self, tenant: str, service: str) -> dict[str, Any]:
+        return self._send("POST", self._bindings(service) + ":ready", body={"tenant": tenant})
+
+    def binding_deleted(self, tenant: str, service: str) -> dict[str, Any]:
+        return self._send("POST", self._bindings(service) + ":deleted", body={"tenant": tenant})
+
+    def binding_credentials(self, tenant: str, service: str, *, migrate: bool = False) -> dict[str, Any]:
+        return self._send("POST", self._bindings(service) + "/credentials",
+                          body={"tenant": _tenant(tenant), "purpose": "migrate" if migrate else "runtime"})
+
+    def app_binding_credentials(self, service: str, *, migrate: bool = False) -> dict[str, Any]:
+        return self._send("POST", self._bindings(service) + "/credentials",
+                          body={"purpose": "migrate" if migrate else "runtime"})
 
     def close(self) -> None:
         self._client.close()

@@ -84,7 +84,7 @@ func (p *Provisioner) Round(ctx context.Context) (int, error) {
 	// bindings the loop owes: a service added to an app, or a deletion an older replica started. They are requested
 	// here and provisioned below, so they are not counted.
 	if _, err := p.Store.ReconcileBindings(ctx); err != nil {
-		return 0, err
+		p.Log.Warn("reconciling bindings failed", "err", err) // nothing else waits behind it
 	}
 	done := 0
 	for done < 100 {
@@ -119,7 +119,13 @@ func (p *Provisioner) Round(ctx context.Context) (int, error) {
 		}
 		j, err := p.Store.NextPlacementJob(ctx, kinds...)
 		if errors.Is(err, store.ErrNotFound) {
-			return done, nil
+			// the drift pass comes last: nothing waits for it
+			checked, err := p.checkDrift(ctx, kinds)
+			if err != nil || !checked {
+				return done, err
+			}
+			done++
+			continue
 		}
 		if err != nil {
 			return done, err
@@ -247,4 +253,43 @@ func (p *Provisioner) drop(ctx context.Context, j store.PlacementJob) error {
 		return err
 	}
 	return p.Store.PlacementDropped(ctx, j)
+}
+
+// checkDrift makes the next drift check that is due, repairs what it can and records it, and says whether there was
+// one.
+func (p *Provisioner) checkDrift(ctx context.Context, kinds []string) (bool, error) {
+	j, err := p.Store.NextDriftJob(ctx, kinds...)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	d, err := p.driver(j.Kind)
+	var findings []Finding
+	if err == nil {
+		findings, err = d.Observe(ctx, j)
+	}
+	if err != nil {
+		p.Log.Warn("drift check failed", "binding", j.BindingID, "instance", j.Instance, "err", err)
+		return true, p.Store.DriftFailed(ctx, j)
+	}
+	var seen store.Drift
+	for _, f := range findings {
+		switch {
+		case f.Access:
+			seen.ReapplyAccess = true
+			seen.Repaired = append(seen.Repaired, f.What)
+		case f.Repair == nil:
+			seen.Found = append(seen.Found, f.What)
+		default:
+			if err := f.Repair(ctx); err != nil {
+				seen.Found = append(seen.Found, f.What+" (the repair failed: "+err.Error()+")")
+				continue
+			}
+			seen.Repaired = append(seen.Repaired, f.What)
+		}
+		p.Log.Warn("drift", "binding", j.BindingID, "app", j.AppSlug, "service", j.Service, "found", f.What)
+	}
+	return true, p.Store.DriftChecked(ctx, j, seen)
 }

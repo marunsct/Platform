@@ -46,6 +46,18 @@ export type Placement = Record<string, unknown>;
 /** Connection for platform-managed storage: host, port, database, user, password, search_path, expires_at. */
 export type Credentials = Record<string, unknown>;
 
+/**
+ * One tenant's share of one of the app's services: service, kind, mode, manager, state, the namespace and more. The
+ * binding of the service `main` is the tenant's placement.
+ */
+export type Binding = Record<string, unknown>;
+
+/**
+ * Connection of a platform-managed binding under the Service Binding key names: type, provider, host, port, username,
+ * password, uri, database, sslmode, search_path, service, mode, expires_at.
+ */
+export type BindingCredentials = Record<string, unknown>;
+
 export interface StorageRegistration {
   locationLabel: string;
   databaseName?: string;
@@ -62,6 +74,13 @@ export interface MaturaAPIOptions {
   timeoutMs?: number;
   /** `fetch` implementation (default: the global one). */
   fetch?: typeof fetch;
+}
+
+function storageBody(storage: StorageRegistration): Record<string, string> {
+  const body: Record<string, string> = { location_label: storage.locationLabel };
+  if (storage.databaseName) body["database_name"] = storage.databaseName;
+  if (storage.schemaName) body["schema_name"] = storage.schemaName;
+  return body;
 }
 
 /** maturad's app endpoints, authenticated with the app's client id and secret (HTTP Basic). */
@@ -138,10 +157,7 @@ export class MaturaAPI {
 
   /** Record storage the app created itself (manager `app`); the placement becomes `provisioned`. */
   registerPlacement(app: string, tenantId: string, storage: StorageRegistration): Promise<Placement> {
-    const body: Record<string, string> = { location_label: storage.locationLabel };
-    if (storage.databaseName) body["database_name"] = storage.databaseName;
-    if (storage.schemaName) body["schema_name"] = storage.schemaName;
-    return this.request("PUT", this.placementPath(app, tenantId), { body });
+    return this.request("PUT", this.placementPath(app, tenantId), { body: storageBody(storage) });
   }
 
   /**
@@ -160,6 +176,59 @@ export class MaturaAPI {
   /** The app deleted a retiring tenant's data; Matura then drops platform-managed storage. */
   placementDeleted(app: string, tenantId: string): Promise<Placement> {
     return this.request("POST", this.placementPath(app, tenantId) + ":deleted");
+  }
+
+  // --- bindings: each tenant's share of each service the app declares (technical specification §7.9) ---
+
+  private bindingsPath(app: string, service?: string): string {
+    return `/v1/apps/${MaturaAPI.seg(app)}/bindings` + (service === undefined ? "" : "/" + MaturaAPI.seg(service));
+  }
+
+  /** The tenant's binding of each of the app's services, `main` first. */
+  async bindings(app: string, tenantId: string): Promise<Binding[]> {
+    const r = await this.request<{ items: Binding[] }>("GET", this.bindingsPath(app), { query: { tenant: tenantId } });
+    return r.items;
+  }
+
+  /** The tenant's binding of one service. */
+  binding(app: string, tenantId: string, service: string): Promise<Binding> {
+    return this.request("GET", this.bindingsPath(app, service), { query: { tenant: tenantId } });
+  }
+
+  /** Record storage the app created itself for a service; the binding becomes `provisioned`. */
+  registerBinding(app: string, tenantId: string, service: string, storage: StorageRegistration): Promise<Binding> {
+    return this.request("PUT", this.bindingsPath(app, service), { body: { tenant: tenantId, ...storageBody(storage) } });
+  }
+
+  /** The app migrated the binding's storage and serves it. */
+  bindingReady(app: string, tenantId: string, service: string): Promise<Binding> {
+    return this.request("POST", this.bindingsPath(app, service) + ":ready", { body: { tenant: tenantId } });
+  }
+
+  /** The app deleted a retiring binding's data. */
+  bindingDeleted(app: string, tenantId: string, service: string): Promise<Binding> {
+    return this.request("POST", this.bindingsPath(app, service) + ":deleted", { body: { tenant: tenantId } });
+  }
+
+  /**
+   * Connection of a tenant's platform-managed binding. `migrate` returns the role that owns the tables. Keep it in
+   * memory only and ask again after `expires_at`.
+   */
+  async bindingCredentials(app: string, tenantId: string, service: string,
+    purpose: "runtime" | "migrate" = "runtime"): Promise<BindingCredentials> {
+    // an empty tenant must not turn into a request for the app binding, which no tenant narrows
+    if (!tenantId) throw new TypeError("a tenant id is required; appBindingCredentials asks for the app binding");
+    return this.request("POST", this.bindingsPath(app, service) + "/credentials",
+      { body: { tenant: tenantId, purpose } });
+  }
+
+  /**
+   * Connection of the app binding: what the app's shared tenants use, for work that belongs to no tenant. It is not
+   * narrowed to any tenant.
+   */
+  appBindingCredentials(app: string, service: string,
+    purpose: "runtime" | "migrate" = "runtime"): Promise<BindingCredentials> {
+    return this.request("POST", this.bindingsPath(app, service) + "/credentials", { body: { purpose } });
   }
 
   // --- fine-grained permissions (technical specification §18); maturad answers 501 without OpenFGA ---

@@ -157,6 +157,7 @@ that mode unless `MATURA_ENV=development`.
 | App roles | `GET /v1/apps/{slug}/roles`; operators: `POST /admin/v1/apps/{slug}/roles`, `PATCH/DELETE /admin/v1/apps/{slug}/roles/{name}` (RL-8 to RL-11) |
 | Grants | `GET/POST /v1/tenants/{tid}/grants`, `DELETE …/{id}` |
 | Users | `GET /v1/me`, `GET /v1/me/tenants[?app=&q=]` (§6), `GET /v1/me/export`, `DELETE /v1/me` (§14.2); operators: `GET /admin/v1/users`, `GET/PATCH/DELETE /admin/v1/users/{uid}`, `POST …/{uid}:revoke-tokens` (§5.3) |
+| Bindings | app: `GET /v1/apps/{app}/bindings[/{service}]?tenant=`, `PUT …/{service}`, `POST …/{service}:ready`, `:deleted`, `/credentials`; operators: `PUT /admin/v1/tenants/{tid}/apps/{app}/bindings/{service}/instance` (§7.9) |
 | Database servers | `POST/GET /admin/v1/db-servers`, `PATCH/DELETE …/{id}`, `POST …/{id}/test`, `PUT /admin/v1/tenants/{tid}/apps/{app}/db-server` (§7.1) |
 | Placements | `GET /v1/tenants/{tid}/placements`; app: `GET /v1/apps/{app}/placements/{tid}`, `PUT` (app-managed register), `POST …:ready`, `POST …:deleted`; app: `POST /v1/apps/{app}/placements/{tid}/credentials` (connection details, §7.4) |
 | Sync | `GET /v1/apps/{app}/changes`, `GET /v1/apps/{app}/snapshot?tenant=` |
@@ -816,9 +817,12 @@ placement already `deleted` are written nowhere.
 ### 7.9 Services, bindings and drivers
 
 **Partly built** ([ADR 0010](../adr/0010-services-bindings-and-drivers.md), [plan 24](../plan/24-data-service-tenancy.md)
-phase B): the data model, the driver interface with the Postgres driver, and `services` of kind `postgres` with their
-bindings and events. **Not built:** the `valkey` and `celery` kinds, `/admin/v1/service-instances` (B6), the bindings
-API and its credential format, and the drift pass (`Observe`). What is marked planned below cannot be relied on.
+phase B, B2–B5): the data model, the driver interface with the Postgres driver, `services` of kind `postgres` with
+their bindings and events, the bindings API and credential format with clients in the Go, Python and TypeScript SDKs,
+and the drift pass. **Planned:** the `valkey` and `celery` kinds, `/admin/v1/service-instances`, credentials as files
+(`matura bind`), sizes and connection counts from `Observe`, retiring a removed service's bindings, and SDK routing
+(`tenant_session`, `TenantPool`, `tenantClient`) for services other than `main`. What is marked planned cannot be
+relied on.
 
 #### 7.9.1 Terms
 
@@ -901,15 +905,31 @@ driver:
 
 | Operation | Contract |
 |---|---|
-| `Check(instance)` | the instance is reachable, of a supported version, and the admin credentials can do what provisioning needs. Postgres 15 or newer; Valkey, or Redis 7 or newer |
+| `Check(instance)` | the instance is reachable, of a supported version, and the admin credentials can do what provisioning needs. Postgres 15 or newer (the connection test, `POST /admin/v1/db-servers/{id}/test`, says so); Valkey, or Redis 7 or newer (planned) |
 | `Ensure(binding)` | the namespace and credentials exist and are closed to others; safe to repeat after any partial failure |
 | `Suspend(binding)`, `Resume(binding)` | own-namespace rungs: the credentials stop working and open connections end; the reverse. Shared rungs: nothing |
 | `Rotate(binding)` | the next password, stored before the engine is told, applied in place (§7.4) |
 | `Drop(binding)` | namespace and credentials are removed. Valkey: delete the user and unlink the prefix |
-| `Observe(binding)` | size and connections where the engine reports them, and drift |
+| `Observe(binding)` | drift; size and connections where the engine reports them (planned) |
 
-An hourly drift pass checks that what each binding names still exists and is still closed, repairs it and records the
-repair in the audit log.
+**Drift.** Hourly (first an hour after provisioning, or after the upgrade that added the pass) the loop checks what
+each platform-managed binding in `provisioned` or `ready` names, a shared namespace once for all its tenants, after
+all other work. For Postgres:
+
+| Found | Done |
+|---|---|
+| the database open to `PUBLIC`; in `schema` mode the schema or `public` open to `PUBLIC` | repaired (`REVOKE`) |
+| the runtime role may not connect to its database | repaired (`GRANT CONNECT`) |
+| a tenant's own role can log in while it should not, or the reverse | the role step of §7.3 sets it again, ending sessions |
+| a role, database or schema is missing | reported only: one created again would be empty and hide the loss |
+| a database or schema has another owner; a role is a superuser, bypasses row-level security or may create databases or roles; a shared role cannot log in | reported only |
+
+Repairs are audited as `<prefix>.drift.repaired` and findings that need the operator as `<prefix>.drift.found`, once
+until they change; the binding shows the latter as `drift` until a check finds nothing. The prefix is `placement` for a
+tenant's `main`, `binding` otherwise; a shared namespace is recorded in the installation's log
+(`apps/{app}/services/{service}`). A check that cannot be made (the instance is unreachable) is logged and tried
+again after 5 minutes. What Matura does not check is not repaired: privileges inside the schemas and tables, memberships
+of other roles, role limits, extensions.
 
 Enabling an app creates one binding per service. The tenant is ready for the app when every binding is.
 
@@ -965,13 +985,16 @@ The answer uses the key names of the [Service Binding Specification](https://ser
 }
 ```
 
-- `purpose: migrate` returns the owner of the tables, for Postgres only.
+- `purpose: migrate` returns the owner of the tables, for Postgres only. `uri` carries `sslmode`; code that uses the
+  `uri` in `schema` mode still sets `search_path`.
 - In a shared rung every tenant is answered with the app binding's login; `key_prefix` is the tenant's. A call without
   `tenant` returns the app binding itself (no `key_prefix` narrower than the app's), for what belongs to no tenant,
-  such as a job broker.
+  such as a job broker. For Postgres it exists once a tenant shares storage of the service (`409 conflict` before):
+  the shared database and roles on the instance that has held them longest. No tenant's suspension refuses it. The SDKs
+  ask for it by a call of its own, and refuse a tenant's call without a tenant id.
 - A suspended tenant is refused (`409 tenant-suspended`) in every rung; a binding that is not ready answers
   `409 conflict`.
-- **As files.** An app binding can also be written as one directory per service under
+- **As files** (planned). An app binding can also be written as one directory per service under
   `$SERVICE_BINDING_ROOT/<service>/`, a file per key above holding its value as text, by a `matura bind` command or
   init container, which must run again to follow a rotation. Tenant bindings are only given by the API. Credentials
   are not written to disk by the SDKs.
