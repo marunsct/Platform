@@ -249,6 +249,7 @@ type TenantBundle struct {
 	Grants         []Grant        `json:"grants"`
 	Roles          []Role         `json:"roles"` // the app roles the grants use
 	Placements     []Placement    `json:"placements"`
+	Bindings       []Binding      `json:"bindings,omitempty"` // of services other than "main", which placements are
 	SecurityPolicy SecurityPolicy `json:"security_policy"`
 	Retention      Retention      `json:"retention"`
 	Audit          BundleAudit    `json:"audit"`
@@ -327,6 +328,13 @@ func (s *Store) BuildTenantBundle(ctx context.Context, tenantID, exportID uuid.U
 					func(r pgx.CollectableRow) error {
 						p, err := scanPlacement(r)
 						b.Placements = append(b.Placements, p)
+						return err
+					}},
+				{`SELECT ` + bindingCols + ` FROM binding WHERE tenant_id = $1 AND service <> 'main'
+					ORDER BY created_at, service`,
+					func(r pgx.CollectableRow) error {
+						x, err := scanBinding(r)
+						b.Bindings = append(b.Bindings, x)
 						return err
 					}},
 			}

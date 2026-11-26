@@ -47,15 +47,16 @@ type PasswordJob struct {
 	DBServerID  uuid.UUID
 	Shared      bool
 	Kind        string // the engine
+	Service     string // shared mode's group
 	Due         bool   // the rotation period has passed
 	Pending     bool   // a change was started and not finished
 	Attempts    int
 }
 
-// members selects a job's placements ($1: placement id, or zero; $2: app; $3: server).
+// members selects a job's bindings ($1: binding id, or zero; $2: app; $3: server; $4: service).
 const members = `(($1::uuid <> '00000000-0000-0000-0000-000000000000' AND p.id = $1)
 	OR ($1::uuid = '00000000-0000-0000-0000-000000000000' AND p.app_id = $2 AND p.instance_id = $3
-		AND p.mode = 'shared' AND p.manager = 'platform' AND p.state <> 'deleted' AND p.role_name IS NOT NULL))`
+		AND p.service = $4 AND p.mode = 'shared' AND p.manager = 'platform' AND p.state <> 'deleted' AND p.role_name IS NOT NULL))`
 
 // NextPasswordJob returns the next password change due, to be finished or to be copied to a placement that lacks it,
 // among the engines named (none: all), or ErrNotFound. A suspended tenant's own role waits until it returns, and a tenant being deleted keeps the password
@@ -67,7 +68,7 @@ func (s *Store) NextPasswordJob(ctx context.Context, kinds ...string) (PasswordJ
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, `SELECT p.id, p.app_id, p.instance_id,
 				$2 AND p.password_changed_at <= now() - $3::interval, p.pending_role_secret IS NOT NULL,
-				p.rotation_attempts, p.kind
+				p.rotation_attempts, p.kind, p.service
 			FROM binding p JOIN tenant t ON t.id = p.tenant_id
 			WHERE `+ofKinds+` AND p.manager = 'platform' AND p.mode IN ('schema', 'database') AND p.role_name IS NOT NULL
 			  AND p.instance_id IS NOT NULL AND p.state IN ('provisioned', 'migrating', 'ready')
@@ -75,30 +76,30 @@ func (s *Store) NextPasswordJob(ctx context.Context, kinds ...string) (PasswordJ
 			  AND (p.pending_role_secret IS NOT NULL OR ($2 AND p.password_changed_at <= now() - $3::interval
 					AND NOT p.login_disabled AND NOT p.access_pending AND NOT `+loginDisabled+`))
 			ORDER BY p.rotation_attempt_at, p.id LIMIT 1`, kinds, rotating, period).
-			Scan(&j.PlacementID, &j.AppID, &j.DBServerID, &j.Due, &j.Pending, &j.Attempts, &j.Kind)
+			Scan(&j.PlacementID, &j.AppID, &j.DBServerID, &j.Due, &j.Pending, &j.Attempts, &j.Kind, &j.Service)
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 		j = PasswordJob{Shared: true}
 		return mapErr(tx.QueryRow(ctx, `SELECT p.app_id, p.instance_id,
 				$2 AND min(p.password_changed_at) <= now() - $3::interval,
-				bool_or(p.pending_role_secret IS NOT NULL), max(p.rotation_attempts), min(p.kind)
+				bool_or(p.pending_role_secret IS NOT NULL), max(p.rotation_attempts), min(p.kind), p.service
 			FROM binding p
 			WHERE `+ofKinds+` AND p.manager = 'platform' AND p.mode = 'shared' AND p.role_name IS NOT NULL
 			  AND p.instance_id IS NOT NULL AND p.state <> 'deleted'
-			GROUP BY p.app_id, p.instance_id
+			GROUP BY p.app_id, p.instance_id, p.service
 			HAVING max(p.rotation_attempt_at) <= now()
 			   AND (bool_or(p.pending_role_secret IS NOT NULL) OR bool_or(p.role_secret IS NULL)
 					OR ($2 AND min(p.password_changed_at) <= now() - $3::interval))
-			ORDER BY max(p.rotation_attempt_at), p.app_id LIMIT 1`, kinds, rotating, period).
-			Scan(&j.AppID, &j.DBServerID, &j.Due, &j.Pending, &j.Attempts, &j.Kind))
+			ORDER BY max(p.rotation_attempt_at), p.app_id, p.service LIMIT 1`, kinds, rotating, period).
+			Scan(&j.AppID, &j.DBServerID, &j.Due, &j.Pending, &j.Attempts, &j.Kind, &j.Service))
 	})
 	return j, err
 }
 
 type passwordHolder struct {
 	id, tenant            uuid.UUID
-	app                   string
+	app, service          string
 	role                  string
 	owner                 *string
 	secret, ownerSecret   []byte
@@ -107,16 +108,16 @@ type passwordHolder struct {
 
 func passwordHolders(ctx context.Context, tx pgx.Tx, j PasswordJob, lock string) ([]passwordHolder, error) {
 	rows, err := tx.Query(ctx, `SELECT p.id, p.tenant_id, a.slug, p.role_name, p.owner_role_name, p.role_secret,
-			p.owner_role_secret, p.pending_role_secret, p.pending_owner_secret
+			p.owner_role_secret, p.pending_role_secret, p.pending_owner_secret, p.service
 		FROM binding p JOIN app a ON a.id = p.app_id WHERE `+members+` ORDER BY p.id `+lock,
-		j.PlacementID, j.AppID, j.DBServerID)
+		j.PlacementID, j.AppID, j.DBServerID, j.Service)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (passwordHolder, error) {
 		var h passwordHolder
 		return h, r.Scan(&h.id, &h.tenant, &h.app, &h.role, &h.owner, &h.secret, &h.ownerSecret, &h.pending,
-			&h.ownerPending)
+			&h.ownerPending, &h.service)
 	})
 }
 
@@ -253,8 +254,9 @@ func (s *Store) ApplyPasswords(ctx context.Context, km secrets.KeyManager, j Pas
 			if err := setTenant(ctx, tx, h.tenant); err != nil {
 				return err
 			}
-			if err := audit(ctx, tx, h.tenant, "placement.password.rotated",
-				"tenants/"+h.tenant.String()+"/apps/"+h.app+"/placement", map[string]any{"role": h.role}); err != nil {
+			prefix, subject := auditNames(h.tenant, h.app, h.service)
+			if err := audit(ctx, tx, h.tenant, prefix+".password.rotated", subject,
+				map[string]any{"role": h.role}); err != nil {
 				return err
 			}
 		}
@@ -323,8 +325,8 @@ func (s *Store) PasswordFailed(ctx context.Context, j PasswordJob, cause error) 
 	wait := min(5*time.Second<<min(j.Attempts, 6), 5*time.Minute)
 	msg := storable(cause.Error(), 500)
 	return s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `UPDATE binding p SET error = $4, rotation_attempts = rotation_attempts + 1,
-			rotation_attempt_at = now() + $5::interval WHERE `+members, j.PlacementID, j.AppID, j.DBServerID, msg,
+		_, err := tx.Exec(ctx, `UPDATE binding p SET error = $5, rotation_attempts = rotation_attempts + 1,
+			rotation_attempt_at = now() + $6::interval WHERE `+members, j.PlacementID, j.AppID, j.DBServerID, j.Service, msg,
 			fmt.Sprintf("%d seconds", int(wait.Seconds())))
 		return err
 	})

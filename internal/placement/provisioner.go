@@ -81,6 +81,11 @@ func (p *Provisioner) Round(ctx context.Context) (int, error) {
 	if len(kinds) == 0 {
 		return 0, errors.New("the provisioner has no driver")
 	}
+	// bindings the loop owes: a service added to an app, or a deletion an older replica started. They are requested
+	// here and provisioned below, so they are not counted.
+	if _, err := p.Store.ReconcileBindings(ctx); err != nil {
+		return 0, err
+	}
 	done := 0
 	for done < 100 {
 		r, err := p.Store.NextRoleJob(ctx, kinds...)
@@ -214,7 +219,7 @@ func (p *Provisioner) provision(ctx context.Context, j store.PlacementJob) error
 	login := Login{Password: password()}
 	if j.Mode == "shared" {
 		// tenants in this mode share the logins: keep the passwords the others were given
-		runtime, owner, found, err := p.Store.SharedRolePasswords(ctx, p.Keys, j.AppID, instance)
+		runtime, owner, found, err := p.Store.SharedRolePasswords(ctx, p.Keys, j.AppID, instance, j.Service)
 		if err != nil {
 			return err
 		}

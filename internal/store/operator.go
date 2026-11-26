@@ -44,18 +44,27 @@ func (s *Store) PutPlan(ctx context.Context, sc Scope, p Plan) (Plan, error) {
 	if p.DataModeDefault == "" {
 		p.DataModeDefault = "shared"
 	}
-	if p.Dedicated && (p.DataModeRequired == nil || *p.DataModeRequired != "database") {
-		return Plan{}, invalid("a dedicated plan needs data_mode_required \"database\": each tenant gets a database " +
-			"on a server of its own")
-	}
 	if len(p.Limits) == 0 {
 		p.Limits = json.RawMessage(`{}`)
 	}
-	if _, err := ParseLimits(p.Limits); err != nil {
+	limits, err := ParseLimits(p.Limits)
+	if err != nil {
 		return Plan{}, err
 	}
+	required := p.DataModeRequired
+	pg := limits.Services["postgres"]
+	if pg.Mode != "" {
+		if required != nil && *required != pg.Mode {
+			return Plan{}, invalid("data_mode_required and limits.services.postgres.mode say different modes")
+		}
+		required = &pg.Mode
+	}
+	if (p.Dedicated || pg.Dedicated) && (required == nil || *required != "database") {
+		return Plan{}, invalid("a dedicated plan needs data_mode_required \"database\": each tenant gets a database " +
+			"on a server of its own")
+	}
 	var out Plan
-	err := s.tx(ctx, sc, func(tx pgx.Tx) error {
+	err = s.tx(ctx, sc, func(tx pgx.Tx) error {
 		if err := mapErr(tx.QueryRow(ctx, `INSERT INTO plan (id, name, data_mode_required, data_mode_default, limits, dedicated)
 			VALUES ($1, $2, $3, $4, $5, $6)
 			ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, data_mode_required = EXCLUDED.data_mode_required,

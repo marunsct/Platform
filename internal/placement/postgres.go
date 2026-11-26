@@ -4,6 +4,8 @@ package placement
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,6 +29,8 @@ import (
 //	schema:   database <app>_bridge once per server; schema t_<tenant> owned by role <app>_t_<id>, whose
 //	          search_path is that schema; the role can connect to the bridge database and use nothing else
 //	database: database <app>_t_<tenant> (see databaseName) owned by role <app>_t_<id>; CONNECT revoked from PUBLIC
+//
+// For a service other than "main", <app> in these names is <app>$<service> (see prefix).
 //
 // A schema or database tenant's role carries the Postgres limits of the tenant's plan, and cannot log in while the
 // tenant is suspended or waiting for deletion; shared mode's roles, common to the app's shared tenants, are left alone.
@@ -132,7 +136,7 @@ func (p *Postgres) Ensure(ctx context.Context, server uuid.UUID, j store.Placeme
 	defer c.Close(context.WithoutCancel(ctx))
 	switch j.Mode {
 	case "shared":
-		out.Database, out.Owner, out.Role = ident(j.AppSlug, "shared"), ident(j.AppSlug, "owner"), ident(j.AppSlug, "app")
+		out.Database, out.Owner, out.Role = ident(prefix(j), "shared"), ident(prefix(j), "owner"), ident(prefix(j), "app")
 		// tenants in this mode share the roles
 		out.OwnerPassword = login.OwnerPassword
 		if err := ensureRole(ctx, c, out.Owner, out.OwnerPassword); err != nil {
@@ -170,7 +174,7 @@ func (p *Postgres) Ensure(ctx context.Context, server uuid.UUID, j store.Placeme
 			}
 		}
 	case "schema":
-		out.Database, out.Role = ident(j.AppSlug, "bridge"), ident(j.AppSlug, "t", shortID(j))
+		out.Database, out.Role = ident(prefix(j), "bridge"), ident(prefix(j), "t", shortID(j))
 		out.Schema = ident("t", j.TenantSlug)
 		if err := ensureRole(ctx, c, out.Role, out.RolePassword); err != nil {
 			return out, err
@@ -209,7 +213,7 @@ func (p *Postgres) Ensure(ctx context.Context, server uuid.UUID, j store.Placeme
 			}
 		}
 	case "database":
-		out.Database, out.Role = databaseName(j), ident(j.AppSlug, "t", shortID(j))
+		out.Database, out.Role = databaseName(j), ident(prefix(j), "t", shortID(j))
 		if err := ensureRole(ctx, c, out.Role, out.RolePassword); err != nil {
 			return out, err
 		}
@@ -300,7 +304,26 @@ func (p *Postgres) Drop(ctx context.Context, j store.PlacementJob) error {
 	return nil
 }
 
-var nonName = regexp.MustCompile(`[^a-z0-9_]+`)
+// nonName is what a slug may hold that an identifier made here does not. "$" is kept: only prefix writes it.
+var nonName = regexp.MustCompile(`[^a-z0-9_$]+`)
+
+// maxPrefix leaves a prefix, "_t_" and a tenant's short id within 63 bytes with room to spare.
+const maxPrefix = 30
+
+// prefix is what the names of a binding's databases and roles start with: the app's slug, and for a service other
+// than "main" also the service, after a "$", which no slug or service name can hold, so that no two services of any
+// apps share a name. A long one is cut and marked "$$" and a hash of the whole.
+func prefix(j store.PlacementJob) string {
+	if j.Service == store.MainService || j.Service == "" {
+		return j.AppSlug
+	}
+	p := j.AppSlug + "$" + j.Service
+	if len(p) > maxPrefix {
+		sum := sha256.Sum256([]byte(p))
+		p = p[:maxPrefix-14] + "$$" + hex.EncodeToString(sum[:6])
+	}
+	return p
+}
 
 // ident turns slugs into a Postgres identifier: lower case, [a-z0-9_], at most 63 bytes.
 func ident(parts ...string) string {
@@ -319,8 +342,8 @@ func shortID(j store.PlacementJob) string {
 // databaseName is a database-mode tenant's database, <app>_t_<tenant>. When that is longer than Postgres keeps, its
 // end is replaced by the tenant's short id, so tenants whose slugs start alike do not get the same database.
 func databaseName(j store.PlacementJob) string {
-	name := ident(j.AppSlug, "t", j.TenantSlug)
-	if len(j.AppSlug)+len("_t_")+len(j.TenantSlug) > len(name) {
+	name := ident(prefix(j), "t", j.TenantSlug)
+	if len(prefix(j))+len("_t_")+len(j.TenantSlug) > len(name) {
 		id := shortID(j)
 		name = name[:len(name)-len(id)-1] + "_" + id
 	}

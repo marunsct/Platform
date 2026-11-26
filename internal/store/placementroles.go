@@ -31,6 +31,7 @@ type RoleJob struct {
 	AppSlug     string
 	DBServerID  uuid.UUID
 	Kind        string // the engine
+	Service     string
 	Role        string
 	Disabled    bool // whether the role's login should be disabled
 	WasDisabled bool
@@ -44,7 +45,8 @@ func (s *Store) NextRoleJob(ctx context.Context, kinds ...string) (RoleJob, erro
 	var j RoleJob
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
 		return mapErr(tx.QueryRow(ctx, `SELECT p.id, p.tenant_id, a.slug, p.instance_id, p.role_name, `+loginDisabled+`,
-				p.login_disabled, `+roleLimits+`, p.access_pending OR p.role_limits <> `+roleLimits+`, p.attempts, p.kind
+				p.login_disabled, `+roleLimits+`, p.access_pending OR p.role_limits <> `+roleLimits+`, p.attempts, p.kind,
+				p.service
 			FROM binding p JOIN app a ON a.id = p.app_id JOIN tenant t ON t.id = p.tenant_id
 				LEFT JOIN plan pl ON pl.id = t.plan
 			WHERE `+ofKinds+` AND p.manager = 'platform' AND p.mode IN ('schema', 'database') AND p.state <> 'deleted'
@@ -52,7 +54,7 @@ func (s *Store) NextRoleJob(ctx context.Context, kinds ...string) (RoleJob, erro
 			  AND (p.access_pending OR p.login_disabled <> `+loginDisabled+` OR p.role_limits <> `+roleLimits+`)
 			ORDER BY p.next_attempt_at, p.id LIMIT 1`, kinds).
 			Scan(&j.PlacementID, &j.TenantID, &j.AppSlug, &j.DBServerID, &j.Role, &j.Disabled, &j.WasDisabled, &j.Limits,
-				&j.SetLimits, &j.Attempts, &j.Kind))
+				&j.SetLimits, &j.Attempts, &j.Kind, &j.Service))
 	})
 	return j, err
 }
@@ -77,12 +79,12 @@ func (s *Store) RoleApplied(ctx context.Context, j RoleJob) error {
 		if err != nil || tag.RowsAffected() == 0 || j.Disabled == j.WasDisabled {
 			return err
 		}
-		action := "placement.access.resumed"
+		prefix, subject := auditNames(j.TenantID, j.AppSlug, j.Service)
+		action := prefix + ".access.resumed"
 		if j.Disabled {
-			action = "placement.access.suspended"
+			action = prefix + ".access.suspended"
 		}
-		return audit(ctx, tx, j.TenantID, action,
-			"tenants/"+j.TenantID.String()+"/apps/"+j.AppSlug+"/placement", map[string]any{"role": j.Role})
+		return audit(ctx, tx, j.TenantID, action, subject, map[string]any{"role": j.Role})
 	})
 }
 

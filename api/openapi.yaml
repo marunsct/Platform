@@ -50,6 +50,8 @@ tags:
     description: App role grants to members.
   - name: placements
     description: Where tenant data lives.
+  - name: bindings
+    description: Each tenant's share of each service an app declares (ADR 0010).
   - name: audit
     description: The tamper-evident audit log and its streaming destinations.
   - name: security
@@ -2792,6 +2794,9 @@ paths:
                 limits:
                   type: object
                   additionalProperties: true
+                  description: |
+                    `services.postgres.{mode, dedicated}` say what the plan requires of every Postgres service, as
+                    `data_mode_required` and `dedicated` do (give one of the two forms, or the same in both). Plans only.
       responses:
         '200':
           description: The plan.
@@ -2839,6 +2844,50 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Placement'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /admin/v1/tenants/{tid}/apps/{app}/bindings/{service}/instance:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+      - $ref: '#/components/parameters/app'
+      - $ref: '#/components/parameters/service'
+    put:
+      operationId: assignBindingInstance
+      summary: Assign the instance of a binding
+      description: |
+        Operators. As `assignDBServer`, for any of the app's services (that call is this one for `main`): says which
+        instance a platform-managed binding is created on, while it is `requested` or `failed`. A dedicated binding
+        takes only a dedicated instance that holds no other tenant's data.
+      tags: [operator, bindings]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [instance_id]
+              properties:
+                instance_id:
+                  type: string
+                  format: uuid
+      responses:
+        '200':
+          description: The binding.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Binding'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -6872,6 +6921,14 @@ components:
       description: A tenant's SCIM token (`POST /v1/tenants/{tid}/scim/tokens`); valid only under that tenant's path.
 
   parameters:
+    service:
+      name: service
+      in: path
+      required: true
+      description: A service's name in the app's manifest.
+      schema:
+        type: string
+        pattern: '^[a-z][a-z0-9-]{0,30}$'
     scimId:
       name: id
       in: path
@@ -7804,7 +7861,7 @@ components:
     Manifest:
       type: object
       description: The part of an app manifest maturad stores and enforces.
-      required: [name, auth, default_role, tenancy]
+      required: [name, auth, default_role]
       properties:
         slug:
           type: string
@@ -7859,6 +7916,11 @@ components:
           description: Role tenant owners and admins get implicitly.
         tenancy:
           type: object
+          description: |
+            The storage of the service `main`. Without `services`, the defaults are `shared` mode managed by the app.
+            With a `services` entry named `main` it may only repeat what that entry says (or hold `workspace_scoped`),
+            and a manifest as stored has it filled from the entry. An app whose `services` do not include `main` and
+            whose tenancy says nothing about storage has no `main`: no placement and no `pmode` claim.
           properties:
             workspace_scoped:
               type: boolean
@@ -7886,6 +7948,14 @@ components:
                 operator's allow-list (`MATURA_POSTGRES_EXTENSIONS`), or applying the manifest answers 422.
               items:
                 type: string
+        services:
+          type: array
+          description: |
+            What the app needs, by name (technical specification §7.9.2). A tenant that enables the app gets one
+            binding of each; a service added later is bound for tenants that already enabled the app. Removing one from
+            the manifest removes no data.
+          items:
+            $ref: '#/components/schemas/Service'
         authorization:
           type: object
           description: |
@@ -7898,6 +7968,81 @@ components:
               oneOf:
                 - type: string
                 - type: object
+
+    Service:
+      type: object
+      additionalProperties: false
+      required: [name, kind]
+      properties:
+        name:
+          type: string
+          pattern: '^[a-z][a-z0-9-]{0,30}$'
+          description: The binding's name; unique in the app. `main` is the service `tenancy` describes.
+        kind:
+          type: string
+          enum: [postgres]
+          description: '`valkey` and `celery` are specified and not supported yet (422).'
+        modes:
+          type: array
+          items:
+            $ref: '#/components/schemas/DataMode'
+          description: Default `[shared]`.
+        default:
+          $ref: '#/components/schemas/DataMode'
+        manager:
+          type: string
+          enum: [app, platform]
+          description: Default `app`.
+        extensions:
+          type: array
+          items:
+            type: string
+          description: As `tenancy.extensions`.
+    Binding:
+      type: object
+      description: What Matura made for one tenant, app and service (technical specification §7.9).
+      required: [id, tenant_id, app_id, service, kind, mode, manager, instance_id, database_name, schema_name,
+        location_label, state, version]
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        app_id:
+          type: string
+          format: uuid
+        service:
+          type: string
+        kind:
+          type: string
+          enum: [postgres, valkey]
+        mode:
+          $ref: '#/components/schemas/DataMode'
+        manager:
+          type: string
+          enum: [app, platform]
+        instance_id:
+          type: [string, 'null']
+          format: uuid
+        database_name:
+          type: [string, 'null']
+        schema_name:
+          type: [string, 'null']
+        location_label:
+          type: [string, 'null']
+        state:
+          type: string
+          enum: [requested, provisioning, provisioned, migrating, ready, moving, retiring, deleted, failed]
+        error:
+          type: string
+        dedicated:
+          type: boolean
+          description: Present and true when the tenant's plan asks for an instance of its own.
+        version:
+          type: integer
+          format: int64
 
     App:
       type: object

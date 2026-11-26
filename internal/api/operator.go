@@ -137,6 +137,31 @@ func (s *Server) assignDBServer(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+// assignInstance says which instance a tenant's binding of one of an app's services is created on.
+func (s *Server) assignInstance(w http.ResponseWriter, r *http.Request) {
+	tid, ok := pathUUID(w, r, "tid")
+	if !ok {
+		return
+	}
+	var in struct {
+		InstanceID uuid.UUID `json:"instance_id"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if in.InstanceID == uuid.Nil {
+		problem(w, http.StatusUnprocessableEntity, "invalid", "instance_id is required")
+		return
+	}
+	out, err := s.store.AssignInstance(r.Context(), operatorScope(r), tid, r.PathValue("app"), r.PathValue("service"),
+		in.InstanceID)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
 // testDBServer connects with the stored admin credentials and reports whether provisioning can use the server.
 func (s *Server) testDBServer(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathUUID(w, r, "id")

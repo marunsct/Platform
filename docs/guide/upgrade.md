@@ -78,6 +78,11 @@ re-sealing and no action is needed. The control-plane database must be PostgreSQ
   large installation is **unmeasured**. Should it end in a deadlock with a running replica, run it again.
 - A rolling upgrade works: replicas of the earlier build read and write through the views, statements they had prepared
   included. Their placement and database-server tests pass against the new schema.
+- Apply manifests that list `services`, and plans with `limits.services`, only once every replica runs the new
+  build: an older one drops `services` from a manifest it applies, retires only the service `main` of a tenant it
+  purges (the newer loop retires the rest), and ignores the new plan keys.
+- While an older replica holds the provisioner's lock, bindings of other services wait. Do not remove an earlier
+  key-encryption key while replicas of both builds run: an older one counts and rewraps `main`'s secrets only.
 - Roles maturad did not grant (a reporting role with `SELECT` on `placement`) get the same grant on the view; grants
   on single columns are not copied.
 

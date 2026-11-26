@@ -536,7 +536,7 @@ next apply unless the manifest drops it too.
 
 ## 7. Data placement
 
-This section says what is built. What is marked **planned** is not: moving a tenant between modes or servers (M5), and linked services other than the one Postgres store (§7.9). Matura creates
+This section says what is built. What is marked **planned** is not: moving a tenant between modes or servers (M5), and engines other than Postgres (§7.9). An app may declare more than one Postgres service (§7.9.2); §7.1–§7.8 are about the service `main`, whose binding is the placement, and apply to the others where §7.9 says so. Matura creates
 storage, hands out credentials and drops the storage; it never creates tables, runs migrations or reads app data, and
 it does not back up the databases it creates.
 
@@ -585,8 +585,8 @@ placement the flag is information for the app, which Matura cannot enforce.
 ```
 
 `modes` defaults to `["shared"]`, `managers` to `["app"]`, and `default` to the first of each; `extensions` is
-described in §7.7. An app declares one Postgres store this way. A `services` list for more than one, and for other
-engines, is specified in §7.9 and not built.
+described in §7.7. This describes the service `main`. A `services` list declares more than one (§7.9.2); other
+engines are specified there and not built.
 
 ### 7.3 Lifecycle
 
@@ -815,10 +815,10 @@ placement already `deleted` are written nowhere.
 
 ### 7.9 Services, bindings and drivers
 
-**Partly built:** the data model (§7.9.4, plan 24 B2) and the driver interface with the Postgres driver (B3); of `Check`
-to `Observe`, `Observe` and the version check are not built. Everything else here is **not built**. This section is the accepted design ([ADR 0010](../adr/0010-services-bindings-and-drivers.md),
-[plan 24](../plan/24-data-service-tenancy.md) phase B) that the next changes implement. Until then §7.1–§7.8 describe
-what exists, and nothing below can be relied on.
+**Partly built** ([ADR 0010](../adr/0010-services-bindings-and-drivers.md), [plan 24](../plan/24-data-service-tenancy.md)
+phase B): the data model, the driver interface with the Postgres driver, and `services` of kind `postgres` with their
+bindings and events. **Not built:** the `valkey` and `celery` kinds, `/admin/v1/service-instances` (B6), the bindings
+API and its credential format, and the drift pass (`Observe`). What is marked planned below cannot be relied on.
 
 #### 7.9.1 Terms
 
@@ -853,16 +853,26 @@ spec:
 ```
 
 - `spec.tenancy` stays valid and means one Postgres service named `main`. A manifest with both `tenancy` and a
-  `services` entry named `main` is refused (422).
+  `services` entry named `main` is refused (422), unless `tenancy` holds only `workspace_scoped` or says exactly what
+  the entry says: the manifest is stored with `tenancy` filled from the entry, for the contract and for older replicas,
+  and can be applied again as stored. A manifest whose `services` have no `main` has one when `tenancy` says how data
+  is placed. Without `services`, `main` is there as before, with the defaults of §7.2.
+- Each service lists `modes` (default `shared`), a `default` (the first), a `manager` (default `app`) and, for
+  Postgres, `extensions` (§7.7). Kinds `valkey` and `celery` are planned and answer 422 today.
 - The contract tables (§7.8), the token's `pmode` claim and `matura_tenant.data_mode` follow the Postgres service
   named `main`. An app without one has no contract data mode.
 - A `celery` service creates no binding: it names the bindings the SDK uses, which must exist in the same manifest with
   those kinds.
 - A plan may require per kind a mode (`limits.services.<kind>.mode`) and a dedicated instance
-  (`limits.services.<kind>.dedicated`). Today's `data_mode_required` and `dedicated` mean the same for `postgres`.
+  (`limits.services.<kind>.dedicated`, which needs database mode). Today's `data_mode_required` and `dedicated` mean
+  the same for `postgres` and apply to every Postgres service; a plan that gives both forms gives the same mode. A
+  tenant cannot enable an app one of whose services lacks the required mode. Entitlement overrides cannot set them.
+  The tenant's default mode applies to Postgres services. `limits.postgres` (§7.7) bounds every own-namespace role.
 - The choice of mode is made when the tenant enables the app, by the rule of §7.3, and is not changed afterwards.
-- A service added to a manifest gets a binding for tenants that already enabled the app. Removing one retires its
-  bindings only through an explicit operator action; applying a manifest never deletes data.
+- A service added to a manifest gets a binding for tenants that already enabled the app (and have not disabled it),
+  within seconds. Applying the manifest answers 422 when such a tenant's plan requires a mode the new service lacks.
+  Removing a service from a manifest keeps its bindings; applying a manifest never deletes data. Retiring them by an
+  explicit operator action is planned; until then they go with the tenant.
 
 #### 7.9.3 Modes
 
@@ -903,6 +913,14 @@ repair in the audit log.
 
 Enabling an app creates one binding per service. The tenant is ready for the app when every binding is.
 
+**As built.** The loop takes work only for engines it has a driver for. Before each round it requests missing
+bindings and retires those of a tenant being deleted that are not retiring (a replica from before linked services
+retires `main` only). Rotation, suspension, limits and drops are per binding; shared mode's logins are common to the
+shared tenants of one (app, service, instance) and are rotated together. There is no separate row for an app binding:
+it is what those shared bindings hold. The Postgres names of a service other than `main` start `<app>$<service>`
+instead of `<app>` (cut, with a hash, beyond 30 bytes); `$` is in no slug or service name, so no two services share a
+name. What the audit log calls `placement.*` for `main` it calls `binding.*` for other services.
+
 | Call (app credentials) | Does |
 |---|---|
 | `GET /v1/apps/{app}/bindings?tenant={tid}` | the tenant's bindings |
@@ -911,11 +929,14 @@ Enabling an app creates one binding per service. The tenant is ready for the app
 | `POST /v1/apps/{app}/bindings/{service}:ready` and `:deleted` `{tenant}` | as for placements |
 | `POST /v1/apps/{app}/bindings/{service}/credentials` `{tenant, purpose}` | the credentials below |
 
-Operators register instances under `/admin/v1/service-instances` and assign dedicated ones per tenant, app and service.
+Operators register instances under `/admin/v1/service-instances` (planned) and assign dedicated ones per tenant, app
+and service (`PUT /admin/v1/tenants/{tid}/apps/{app}/bindings/{service}/instance` `{instance_id}`, with the rules of
+§7.1; Postgres instances are registered under `/admin/v1/db-servers`).
 The placement and `db-servers` calls remain through 1.x as aliases for the `main` Postgres service and Postgres
 instances, with their present answers. Events are `matura.binding.requested`, `.provisioned`, `.ready`, `.retiring` and
 `.deleted`, carrying the service's name; for the `main` Postgres service the `matura.placement.*` events are sent as
-well, through 1.x.
+well, through 1.x. The two events of one change of `main` carry one version, `binding.*` first, and the change is
+audited once, as `placement.*`. A tenant data export lists the bindings of other services as `bindings`.
 
 #### 7.9.5 Credential format
 

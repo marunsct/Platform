@@ -210,7 +210,8 @@ func TestWebhooksDeliverInOrderAndCatchUp(t *testing.T) {
 	}
 	// the tenant's earlier events become visible to the app once it is enabled, so the app learns its history
 	n := len(rc.got)
-	if n < 2 || rc.got[n-2].Type != "matura.tenant_app.enabled" || rc.got[n-1].Type != "matura.placement.requested" ||
+	if n < 3 || rc.got[n-3].Type != "matura.tenant_app.enabled" || rc.got[n-2].Type != "matura.binding.requested" ||
+		rc.got[n-1].Type != "matura.placement.requested" ||
 		rc.got[0].Type != "matura.user.created" {
 		t.Fatalf("delivered: %v", feedOf(rc.got))
 	}

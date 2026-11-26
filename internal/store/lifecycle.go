@@ -172,7 +172,7 @@ func (s *Store) PurgeDueTenants(ctx context.Context) (int, error) {
 				WHERE tenant_id = $1 AND state IN ('pending', 'approved')`, id); err != nil {
 				return err
 			}
-			return retirePlacements(ctx, tx, id)
+			return retireBindings(ctx, tx, id)
 		})
 		if errors.Is(err, ErrNotFound) { // restored meanwhile
 			continue

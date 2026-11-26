@@ -319,6 +319,13 @@ mode. To use Postgres extensions such as `pg_trgm` or `vector`, list them in `te
 allow each, and they are created when a tenant's storage is, so list them before tenants enable the app (technical
 specification §7.7).
 
+**More than one Postgres store.** Besides `tenancy` (the store named `main`), a manifest may list `services`, each of
+kind `postgres` with its own `modes`, `default`, `manager` and `extensions`; each tenant then gets a binding per
+service, with storage and logins of its own, announced by `matura.binding.*` events that name the service. The
+contract tables, `pmode` and the placement API stay about `main`. A tenant is ready for your app when all its bindings
+are, and deleting a tenant waits until you confirmed each (technical specification §7.9). Upgrade every `maturad`
+replica before you apply a manifest with `services`.
+
 ### 7.4 Migrations
 
 - Run migrations per placement, as the role that owns the tables. In Python, run

@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/marunsct/Platform/internal/fga"
 	"github.com/marunsct/Platform/internal/ids"
@@ -23,6 +24,8 @@ type Manifest struct {
 	DefaultRole string          `json:"default_role"`
 	OwnerRole   string          `json:"owner_role,omitempty"` // role tenant owners and admins get implicitly
 	Tenancy     Tenancy         `json:"tenancy"`
+	// Services are what the app needs, by name (ADR 0010, §7.9.2). The one named "main" is what tenancy describes.
+	Services []Service `json:"services,omitempty"`
 	// Conformance is read by matura-conformance (docs/guide/conformance.md); maturad keeps it but does not use it.
 	Conformance json.RawMessage `json:"conformance,omitempty"`
 	// Authorization is the app's resource permission model for OpenFGA (TS11, technical specification §18).
@@ -69,12 +72,56 @@ type RoleDef struct {
 
 type Tenancy struct {
 	WorkspaceScoped bool             `json:"workspace_scoped"`
-	Modes           []string         `json:"modes"`
-	Managers        []string         `json:"managers"`
-	Default         PlacementDefault `json:"default"`
+	Modes           []string         `json:"modes,omitempty"` // empty only for an app without the service "main"
+	Managers        []string         `json:"managers,omitempty"`
+	Default         PlacementDefault `json:"default,omitzero"`
 	// Extensions are Postgres extensions Matura creates in the storage it provisions; each must be on the operator's
 	// allow-list.
 	Extensions []string `json:"extensions,omitempty"`
+}
+
+// MainService is the name of the Postgres service that tenancy describes, whose binding is the tenant's placement.
+const MainService = "main"
+
+// Service is one thing an app needs: for each tenant that enables the app Matura makes a binding of it.
+type Service struct {
+	Name    string   `json:"name"`
+	Kind    string   `json:"kind"`
+	Modes   []string `json:"modes,omitempty"`
+	Default string   `json:"default,omitempty"` // a mode
+	Manager string   `json:"manager,omitempty"` // platform or app
+	// Extensions are the Postgres extensions of the service, as tenancy.extensions are of "main".
+	Extensions []string `json:"extensions,omitempty"`
+	// Broker, Results and Database name the services a celery recipe uses (not supported yet).
+	Broker   string `json:"broker,omitempty"`
+	Results  string `json:"results,omitempty"`
+	Database string `json:"database,omitempty"`
+}
+
+// StorageServices are the services a tenant gets a binding of: "main" first, when the app has it (tenancy), and then
+// the others the manifest lists.
+func (m Manifest) StorageServices() []Service {
+	var out []Service
+	if t := m.Tenancy; len(t.Modes) > 0 {
+		out = append(out, Service{Name: MainService, Kind: "postgres", Modes: t.Modes, Default: t.Default.Mode,
+			Manager: t.Default.Manager, Extensions: t.Extensions})
+	}
+	for _, s := range m.Services {
+		if s.Name != MainService {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// service returns the storage service of a name, or a zero Service.
+func (m Manifest) service(name string) Service {
+	for _, s := range m.StorageServices() {
+		if s.Name == name {
+			return s
+		}
+	}
+	return Service{}
 }
 
 type PlacementDefault struct {
@@ -83,6 +130,7 @@ type PlacementDefault struct {
 }
 
 var (
+	serviceRE    = regexp.MustCompile(`^[a-z][a-z0-9-]{0,30}$`)
 	roleNameRE   = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,39}$`)
 	permissionRE = regexp.MustCompile(`^(\*|[a-z][a-z0-9_-]*(\.[a-z0-9_*-]+)*)$`)
 	allModes     = []string{"shared", "schema", "database"}
@@ -173,7 +221,71 @@ func (m *Manifest) Normalize() error {
 		}
 		a.Model, _ = json.Marshal(own)
 	}
+	return m.normalizeStorage()
+}
+
+// normalizeStorage fills defaults and validates tenancy and services. A manifest that lists no services has "main",
+// from tenancy. One that lists services has "main" when it lists it, from which tenancy is then filled (older replicas
+// and the contract tables read tenancy), or when tenancy says how data is placed; it may not say both, except for
+// tenancy saying again exactly what the service says, as in a stored manifest applied again.
+func (m *Manifest) normalizeStorage() error {
 	t := &m.Tenancy
+	declared := len(t.Modes) > 0 || len(t.Managers) > 0 || t.Default != (PlacementDefault{}) || len(t.Extensions) > 0
+	if len(m.Services) == 0 {
+		m.Services = nil
+		return t.normalize()
+	}
+	var main *Service
+	for i := range m.Services {
+		s := &m.Services[i]
+		if !serviceRE.MatchString(s.Name) {
+			return invalid("service name %q must be a lower-case letter followed by at most 30 letters, digits or "+
+				"hyphens", s.Name)
+		}
+		if slices.ContainsFunc(m.Services[:i], func(o Service) bool { return o.Name == s.Name }) {
+			return invalid("service %q is listed twice", s.Name)
+		}
+		switch s.Kind {
+		case "postgres":
+		case "valkey", "celery":
+			return invalid("service %q: %s services are not supported yet", s.Name, s.Kind)
+		default:
+			return invalid("service %q: kind %q is not a kind of service (postgres)", s.Name, s.Kind)
+		}
+		if s.Broker != "" || s.Results != "" || s.Database != "" {
+			return invalid("service %q: broker, results and database belong to a celery service", s.Name)
+		}
+		as := Tenancy{Modes: s.Modes, Default: PlacementDefault{Mode: s.Default, Manager: s.Manager},
+			Extensions: s.Extensions}
+		if s.Manager != "" {
+			as.Managers = []string{s.Manager}
+		}
+		if err := as.normalize(); err != nil {
+			return invalid("service %q: %s", s.Name, strings.TrimPrefix(err.Error(), "tenancy "))
+		}
+		s.Modes, s.Default, s.Manager = as.Modes, as.Default.Mode, as.Default.Manager
+		if s.Name == MainService {
+			main = s
+		}
+	}
+	switch {
+	case main != nil:
+		want := Tenancy{WorkspaceScoped: t.WorkspaceScoped, Modes: main.Modes, Managers: []string{main.Manager},
+			Default: PlacementDefault{Mode: main.Default, Manager: main.Manager}, Extensions: main.Extensions}
+		if declared {
+			if !slices.Equal(t.Modes, want.Modes) || !slices.Equal(t.Managers, want.Managers) ||
+				t.Default != want.Default || !slices.Equal(t.Extensions, want.Extensions) {
+				return invalid("tenancy and the service \"main\" describe the same storage: give one of them")
+			}
+		}
+		*t = want
+	case declared:
+		return t.normalize()
+	}
+	return nil
+}
+
+func (t *Tenancy) normalize() error {
 	if len(t.Modes) == 0 {
 		t.Modes = []string{"shared"}
 	}

@@ -347,6 +347,7 @@ Delivered as signed webhooks (TS7c) and, from M5, NATS subjects `matura.<tenant>
 | `matura.tenant_app.enabled`, `.disabled` | the tenant turned this app on or off |
 | `matura.grant.added`, `.revoked`, `.updated` | app role grants (only this app's); `.updated` follows a role rename (§5) |
 | `matura.placement.requested`, `.provisioned`, `.ready`, `.moving`, `.retiring`, `.deleted` | data placements (doc 02 §7) |
+| `matura.binding.requested`, `.provisioned`, `.ready`, `.retiring`, `.deleted` | one tenant's binding of one of the app's services, named in `service` (doc 02 §7.9); for the service `main` sent beside the placement event. They change no contract table |
 | `matura.app.manifest.updated` | the app's manifest (permission catalogue, settings) changed |
 | `matura.app.role.created`, `.updated`, `.deleted` | a role was created or edited in Matura; the app updates `matura_app_role`, and new tokens carry the new `perms` |
 | `matura.revocation.created` | tokens were revoked before they expire (technical specification §21): refuse tokens whose `sub` or `act.sub` is `user_id`, whose `tid` is `tenant_id` and `sid` is `session_id` when those are set, and whose `iat` is at or before `not_before`. Nothing to store in the contract tables; the SDKs keep these in memory for 15 minutes. `GET /v1/apps/{app}/revocations` lists the recent ones at start-up |
