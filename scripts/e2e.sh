@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# Runs the whole product end to end against its own copy of the Compose stack (docs/guide/end-to-end-tests.md):
+#   scripts/e2e.sh                       everything
+#   scripts/e2e.sh portal [playwright arguments…]   only the portal's browser tests
+#   scripts/e2e.sh scripts               only the onboarding, identity and Python SDK scripts
+#   scripts/e2e.sh conformance           only matura-conformance against the Python SDK sample app (no stack)
+# Needs Docker with Compose, Node 24, uv, curl; Linux (the conformance checker built in Docker runs on this machine).
+#
+#   E2E_PORT_BASE   first of the ports used, default 27000: maturad +1, Keycloak +2, Mailpit +3, OpenFGA +4, the mock
+#                   identity provider +5, the sample app +8, the conformance issuer +9
+#   E2E_PROJECT     Compose project name, default matura-e2e. Its containers and VOLUMES are removed before and after.
+#   E2E_KEEP=1      leave the stack running afterwards (and reuse its data on the next run)
+#   E2E_INSTALL_DEPS=1  also install the browser's system packages (CI; needs root)
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
+
+what=${1:-all}
+[ $# -eq 0 ] || shift
+case $what in all | portal | scripts | conformance) ;; *) echo "usage: $0 [all|portal|scripts|conformance]" >&2; exit 2 ;; esac
+
+project=${E2E_PROJECT:-matura-e2e}
+[ "$project" != matura ] || { echo "E2E_PROJECT=matura is the development stack; this script deletes its volumes" >&2; exit 2; }
+base=${E2E_PORT_BASE:-27000}
+export MATURA_COMPOSE_PORT=$((base + 1)) MATURA_COMPOSE_KEYCLOAK_PORT=$((base + 2))
+export MATURA_COMPOSE_MAILPIT_PORT=$((base + 3)) MATURA_COMPOSE_OPENFGA_PORT=$((base + 4))
+export MATURA_E2E_IDP_PORT=$((base + 5))
+export MATURA_E2E_MATURAD=http://localhost:$MATURA_COMPOSE_PORT
+export MATURA_E2E_KEYCLOAK=http://localhost:$MATURA_COMPOSE_KEYCLOAK_PORT
+export MATURA_E2E_MAILPIT=http://localhost:$MATURA_COMPOSE_MAILPIT_PORT
+export MATURA_E2E_MOCKIDP=http://localhost:$MATURA_E2E_IDP_PORT
+export MATURA_E2E_PSQL="docker exec -i $project-postgres-1 psql -U postgres -d matura"
+export PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-$root/e2e/.browsers}
+
+compose() { docker compose -p "$project" -f deploy/compose/compose.yaml -f e2e/compose.yaml "$@"; }
+step() { printf '\n== %s\n' "$*"; }
+# wait_for <url>: up to three minutes
+wait_for() {
+  local i
+  for i in $(seq 180); do
+    curl -fsS -m 2 -o /dev/null "$1" 2>/dev/null && return
+    sleep 1
+  done
+  echo "no answer from $1" >&2
+  return 1
+}
+
+app_pid=
+stack=
+cleanup() {
+  status=$?
+  if [ -n "$app_pid" ]; then
+    kill "$app_pid" 2>/dev/null || true
+    wait "$app_pid" 2>/dev/null || true
+  fi
+  if [ -n "$stack" ]; then
+    if [ $status -ne 0 ]; then
+      mkdir -p e2e/test-results
+      compose logs --no-color >e2e/test-results/compose.log 2>&1 || true
+      echo "the stack's logs are in e2e/test-results/compose.log" >&2
+    fi
+    if [ -n "${E2E_KEEP:-}" ]; then
+      echo "the stack is still running: docker compose -p $project down -v removes it" >&2
+    else
+      compose down -v --remove-orphans >/dev/null 2>&1 || true
+    fi
+  fi
+  exit $status
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+# start_stack <dev|oidc>: how maturad authenticates
+start_stack() {
+  stack=1
+  MATURA_COMPOSE_AUTH=$1 compose up -d --build --quiet-pull
+  wait_for "$MATURA_E2E_MATURAD/healthz/ready"
+  compose wait keycloak-dev-setup >/dev/null || { compose logs keycloak-dev-setup >&2; return 1; }
+  wait_for "$MATURA_E2E_MOCKIDP/.well-known/openid-configuration"
+}
+
+if [ "$what" != conformance ]; then
+  step "browser"
+  (cd e2e && npm ci --no-audit --no-fund && npx playwright install ${E2E_INSTALL_DEPS:+--with-deps} chromium)
+  step "stack ($project, maturad on $MATURA_E2E_MATURAD)"
+  [ -n "${E2E_KEEP:-}" ] || compose down -v --remove-orphans >/dev/null 2>&1 || true
+  start_stack oidc
+fi
+
+if [ "$what" = all ] || [ "$what" = portal ]; then
+  step "portal browser tests"
+  (cd e2e && npx playwright test "$@")
+fi
+
+if [ "$what" = all ] || [ "$what" = scripts ]; then
+  step "onboarding: sign-up, invitation, token claims"
+  PLAYWRIGHT_MODULE="$root/e2e/node_modules/playwright/index.mjs" node scripts/e2e_invite_signup.mjs
+  step "identity: second factors, sessions, single sign-on"
+  uv run --no-project --with requests --with beautifulsoup4 python scripts/e2e_identity.py
+  step "Python SDK: bootstrap and change feed (maturad in development authentication)"
+  start_stack dev
+  uv run --project sdk/python --frozen python scripts/e2e_python_sdk.py "$MATURA_E2E_MATURAD"
+fi
+
+if [ "$what" = all ] || [ "$what" = conformance ]; then
+  step "conformance: the Python SDK's sample app"
+  mkdir -p e2e/.cache
+  image=$project-tools
+  docker build -q -f e2e/tools.Dockerfile -t "$image" . >/dev/null
+  tools=$(docker create "$image")
+  docker cp "$tools:/matura-conformance" e2e/.cache/matura-conformance
+  docker rm "$tools" >/dev/null
+  export MATURA_ISSUER=http://127.0.0.1:$((base + 9))/realms/conformance MATURA_AUDIENCE=notes
+  export MATURA_WEBHOOK_SECRET=whsec_e2e_conformance
+  uv run --project sdk/python --frozen --extra fastapi --extra sqlalchemy --with uvicorn \
+    uvicorn --app-dir e2e/fixtures notes_app:app --port $((base + 8)) --log-level warning &
+  app_pid=$!
+  e2e/.cache/matura-conformance --app "http://127.0.0.1:$((base + 8))" --manifest e2e/fixtures/notes-manifest.json \
+    --webhook-secret "$MATURA_WEBHOOK_SECRET" --issuer-addr "127.0.0.1:$((base + 9))" --wait 60s
+fi
+
+step "end to end: passed"

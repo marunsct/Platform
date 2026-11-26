@@ -1,0 +1,83 @@
+// What the tests need beside the browser: Keycloak's admin API, maturad's API with a signed-in user's token, the
+// token endpoint (to prove a secret works) and Mailpit.
+import { expect } from "@playwright/test";
+import { KEYCLOAK, MAILPIT, MATURA, PASSWORD, REALM } from "./env";
+
+async function json<T>(res: Response, what: string): Promise<T> {
+  const text = await res.text();
+  if (!res.ok) throw new Error(`${what}: ${res.status} ${text}`);
+  return (text ? JSON.parse(text) : undefined) as T;
+}
+
+export async function keycloakAdmin() {
+  const t = await json<{ access_token: string }>(
+    await fetch(`${KEYCLOAK}/realms/master/protocol/openid-connect/token`, {
+      method: "POST",
+      body: new URLSearchParams({ grant_type: "password", client_id: "admin-cli", username: "admin", password: "admin" }),
+    }),
+    "Keycloak admin token",
+  );
+  const headers = { Authorization: `Bearer ${t.access_token}`, "Content-Type": "application/json" };
+  const base = `${KEYCLOAK}/admin/realms/matura`;
+  return {
+    /** A user with a verified email and PASSWORD; operator adds the realm role matura-operator. */
+    async createUser(email: string, firstName: string, operator = false) {
+      const res = await fetch(`${base}/users`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ username: email, email, firstName, lastName: "E2E", enabled: true, emailVerified: true, credentials: [{ type: "password", value: PASSWORD, temporary: false }] }),
+      });
+      if (res.status !== 201) throw new Error(`create ${email}: ${res.status} ${await res.text()}`);
+      if (!operator) return;
+      const id = res.headers.get("Location")!.split("/").pop()!;
+      const role = await json(await fetch(`${base}/roles/matura-operator`, { headers }), "operator role");
+      await json(await fetch(`${base}/users/${id}/role-mappings/realm`, { method: "POST", headers, body: JSON.stringify([role]) }), "grant operator");
+    },
+  };
+}
+
+/** maturad's API as the owner of token. */
+export function api(token: string) {
+  return async <T = any>(method: string, path: string, body?: unknown): Promise<T> =>
+    json<T>(
+      await fetch(MATURA + path, {
+        method,
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      }),
+      `${method} ${path}`,
+    );
+}
+
+/** The status of a client-credentials request: 200 while the secret works, 401 once it does not. */
+export async function clientCredentials(clientId: string, secret: string): Promise<number> {
+  const res = await fetch(`${REALM}/protocol/openid-connect/token`, {
+    method: "POST",
+    // an agent without app roles names the audience it wants a token for
+    body: new URLSearchParams({ grant_type: "client_credentials", client_id: clientId, client_secret: secret, audience: "matura-api" }),
+  });
+  return res.status;
+}
+
+/** The text of the newest message to address whose subject contains part. */
+export async function mailTo(address: string, part: string): Promise<string> {
+  let text = "";
+  await expect
+    .poll(
+      async () => {
+        const list = await json<{ messages?: { ID: string; Subject: string }[] }>(await fetch(`${MAILPIT}/api/v1/search?query=${encodeURIComponent(`to:${address}`)}`), "search mail");
+        const m = list.messages?.find((x) => x.Subject.includes(part));
+        if (m) text = (await json<{ Text: string }>(await fetch(`${MAILPIT}/api/v1/message/${m.ID}`), "read mail")).Text;
+        return !!m;
+      },
+      { message: `an email to ${address} about "${part}"`, timeout: 30_000 },
+    )
+    .toBe(true);
+  return text;
+}
+
+export function linkIn(text: string, prefix: string): string {
+  const link = text.split(/\s+/).find((w) => w.startsWith(prefix));
+  if (!link) throw new Error(`no link starting ${prefix} in:\n${text}`);
+  return link;
+}

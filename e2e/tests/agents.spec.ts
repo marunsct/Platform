@@ -1,0 +1,58 @@
+import { clientCredentials } from "../support/api";
+import { REALM } from "../support/env";
+import { clickBackdrop, expect, seed, test, visit, type Role } from "../support/portal";
+
+for (const role of ["owner", "admin"] as Role[]) {
+  test(`${role}: create an agent, rotate its secret and delete it`, async ({ as }) => {
+    const { tenant } = seed();
+    const page = await as(role);
+    await visit(page, `/t/${tenant.id}/agents`, "Agents");
+    const name = `Reporter ${role}`;
+
+    await page.getByRole("button", { name: "New agent" }).click();
+    await page.getByRole("dialog").getByLabel("Name").fill(name);
+    await page.getByRole("dialog").getByRole("button", { name: "Create" }).click();
+    const credentials = page.getByRole("dialog").filter({ hasText: `Credentials for ${name}` });
+    await expect(credentials).toBeVisible();
+    await expect(credentials).toContainText(`Token endpoint: ${REALM}/protocol/openid-connect/token`);
+    const clientId = await credentials.getByLabel("Client ID").inputValue();
+    const first = await credentials.getByLabel("Client secret").inputValue();
+    await clickBackdrop(page); // the secret is shown once: a stray click must not lose it
+    await expect(credentials).toBeVisible();
+    await credentials.getByRole("button", { name: "Done" }).click();
+    await expect(credentials).toBeHidden();
+    await expect(page.locator("body")).not.toContainText(first);
+    expect(await clientCredentials(clientId, first)).toBe(200);
+
+    const row = page.getByRole("row", { name: new RegExp(name) });
+    const confirm = page.getByRole("dialog").filter({ hasText: `Rotate the secret of ${name}?` });
+    await row.getByRole("button", { name: "Rotate" }).click();
+    await confirm.getByRole("button", { name: "Cancel" }).click();
+    await expect(confirm).toBeHidden();
+    await row.getByRole("button", { name: "Rotate" }).click();
+    await page.keyboard.press("Escape");
+    await expect(confirm).toBeHidden();
+    expect(await clientCredentials(clientId, first), "cancelling leaves the secret alone").toBe(200);
+
+    await row.getByRole("button", { name: "Rotate" }).click();
+    await confirm.getByRole("button", { name: "Rotate secret" }).click();
+    await expect(credentials).toBeVisible();
+    const second = await credentials.getByLabel("Client secret").inputValue();
+    expect(second).not.toBe(first);
+    await clickBackdrop(page);
+    await expect(credentials).toBeVisible();
+    await credentials.getByRole("button", { name: "Done" }).click();
+    expect(await clientCredentials(clientId, first), "the old secret").toBe(401);
+    expect(await clientCredentials(clientId, second), "the new secret").toBe(200);
+
+    await row.getByRole("button", { name: "Deactivate" }).click();
+    await expect(row.getByText("deactivated")).toBeVisible();
+    await row.getByRole("button", { name: "Reactivate" }).click();
+    await expect(row.getByText("active", { exact: true })).toBeVisible();
+
+    await row.getByRole("button", { name: "Delete" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Delete" }).click();
+    await expect(row).toHaveCount(0);
+    expect(await clientCredentials(clientId, second), "a deleted agent's secret").toBe(401);
+  });
+}

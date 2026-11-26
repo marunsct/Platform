@@ -1,4 +1,4 @@
-.PHONY: build test test-db vet up down keycloak-ext portal portal-test
+.PHONY: build test test-db vet up down keycloak-ext portal portal-test e2e
 
 build:
 	go build ./...
@@ -29,3 +29,7 @@ portal:
 
 portal-test:
 	cd web/portal && npm ci && npm run typecheck && npm test
+
+# the whole product against its own copy of the Compose stack (docs/guide/end-to-end-tests.md)
+e2e:
+	scripts/e2e.sh

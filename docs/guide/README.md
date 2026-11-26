@@ -11,6 +11,7 @@
 | [Metering, quotas and billing](billing.md) | operators putting meters in plans and sending usage to Stripe, Lago or OpenMeter; developers consuming quota and reporting usage |
 | [Moving from Auth0, Clerk or Keycloak](migrating.md) | operators importing people, organisations and roles with `matura import` |
 | [Customer portal](portal.md) | anyone running, using or developing the customer admin portal served at `/portal/` |
+| [End-to-end tests](end-to-end-tests.md) | contributors running the whole product (portal browser tests, scripts, conformance) with one command |
 | [Readiness](readiness.md) | operators checking which security controls are in place (`matura check`), recording evidence, exporting OSCAL, turning on the trust page and filling the policy templates |
 | [Conformance kit](conformance.md) | anyone checking that an app, in any language, refuses bad tokens and missing permissions, keeps tenants apart and verifies signed events |
 

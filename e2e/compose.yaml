@@ -1,0 +1,16 @@
+# Test-only additions to deploy/compose/compose.yaml (scripts/e2e.sh): matura-mockidp, the identity provider of the
+# single sign-on test. It shares Keycloak's network, so http://localhost:27005 is the same address for Keycloak and
+# for the browser. It signs in whoever asks: never run it where real people sign in.
+# Relative paths here resolve against deploy/compose, the first file's directory.
+services:
+  keycloak:
+    ports: ["127.0.0.1:${MATURA_E2E_IDP_PORT:-27005}:${MATURA_E2E_IDP_PORT:-27005}"]
+  mockidp:
+    build: { context: ../.., dockerfile: e2e/tools.Dockerfile }
+    command:
+      - -addr=:${MATURA_E2E_IDP_PORT:-27005}
+      - -issuer=http://localhost:${MATURA_E2E_IDP_PORT:-27005}
+      - -user=dana@sso.e2e.test:Dana Sso
+    network_mode: "service:keycloak"
+    depends_on:
+      keycloak: { condition: service_started }
