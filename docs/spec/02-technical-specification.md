@@ -1114,6 +1114,15 @@ person's consent (§20.5).
 id also finds what agents did for them. Delegated calls and agents never manage a tenant (they are members at most)
 and are never operators, and a delegated call from a deactivated agent answers 403.
 
+Both kinds of token, the agent's own and a delegated one, are bound to the tenant in their `tid`:
+
+- a tenant route for any other tenant, or any tenant route with a token that has no `tid`, answers 403
+  `token-tenant-mismatch`, whether or not the person or agent belongs to that tenant;
+- `GET /v1/tenants` and `GET /v1/me/tenants` list the token's tenant only;
+- only a person acting themselves may call `/v1/me/*` other than `GET /v1/me` and `GET /v1/me/tenants` (sessions,
+  second factors, token revocation, consents, data export and erasure), create a tenant, accept an invitation or
+  leave a tenant; others get 403.
+
 ### 20.4 MCP and protected-resource metadata
 
 maturad serves `GET /.well-known/oauth-protected-resource` (RFC 9728): `resource` = `MATURA_PUBLIC_URL`,

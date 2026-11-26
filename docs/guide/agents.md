@@ -175,6 +175,11 @@ maturad does the same for its own API. `GET /.well-known/oauth-protected-resourc
 401 answers point to it. An agent asks for `audience=<MATURA_AUDIENCE>` (default `matura-api`) to call maturad. On
 maturad's API, agents act as tenant members and never as admins or operators.
 
+A token for maturad, the agent's own or a delegated one, works only in the agent's organisation (403
+`token-tenant-mismatch` elsewhere). It cannot act on the person's account (sessions, second factors, consents,
+export, erasure), create an organisation, accept an invitation or leave an organisation: the person does those
+themselves.
+
 ## 6. Human oversight
 
 When a person approves, rejects, overrides, interrupts or stops something an agent did, have the app record it:

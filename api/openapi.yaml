@@ -7,7 +7,9 @@ info:
     Tenants, workspaces, members, invitations, app enablement, role grants, data placement and the app change feed.
 
     - Users and operators send an OIDC access token from Keycloak (`bearer`). Endpoints under `/admin/v1` need the
-      operator realm role.
+      operator realm role. Agent tokens, their own or delegated, work only in the tenant of their `tid` (403
+      `token-tenant-mismatch` elsewhere) and not on `/v1/me/*` (except `GET /v1/me` and `/v1/me/tenants`),
+      `POST /v1/tenants` or `POST /v1/invitations:accept`.
     - App backends send HTTP Basic with their client id and secret (`appBasic`) to `/v1/apps/{app}/changes`,
       `/snapshot`, `/placements` and `/tenants/{tid}` (resource permissions). Another app's slug answers 404.
     - Keycloak's Matura extension calls `/internal/v1` with the shared `MATURA_INTERNAL_TOKEN` (`internalToken`).

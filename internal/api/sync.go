@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -17,10 +18,14 @@ import (
 // --- profile ------------------------------------------------------------------------------------------------------
 
 func (s *Server) myTenants(w http.ResponseWriter, r *http.Request) {
-	out, err := s.store.ListMyTenants(r.Context(), principalFrom(r.Context()).UserID)
+	p := principalFrom(r.Context())
+	out, err := s.store.ListMyTenants(r.Context(), p.UserID)
 	if err != nil {
 		s.fail(w, r, err)
 		return
+	}
+	if !p.isPerson() { // an agent learns of its token's organisation only
+		out = slices.DeleteFunc(out, func(t store.MyTenant) bool { return t.ID != p.TokenTenant })
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": nonNil(out)})
 }

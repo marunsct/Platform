@@ -31,6 +31,10 @@ type Principal struct {
 	TokenTenant   uuid.UUID // the token's tid, when it has one
 }
 
+// isPerson says the caller is a person acting themselves: not an agent or service account, and not an agent acting
+// for someone.
+func (p Principal) isPerson() bool { return p.Actor == nil && kindOf(p.Kind) == "human" }
+
 // Actor is the agent a delegated token names in its act claim.
 type Actor struct {
 	ID       uuid.UUID

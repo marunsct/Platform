@@ -197,6 +197,7 @@ func TestAgents(t *testing.T) {
 		req, _ := http.NewRequest(method, srv.URL+path, r)
 		req.Header.Set("X-Matura-Dev-User", user.String())
 		req.Header.Set("X-Matura-Dev-Act", agentID)
+		req.Header.Set("X-Matura-Dev-Tenant", aid)
 		res, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)

@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -29,6 +30,9 @@ func (s *Server) listTenants(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.fail(w, r, err)
 		return
+	}
+	if !p.isPerson() { // an agent learns of its token's organisation only
+		ts = slices.DeleteFunc(ts, func(t store.Tenant) bool { return t.ID != p.TokenTenant })
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": nonNil(ts)})
 }
@@ -417,6 +421,10 @@ func (s *Server) removeMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := principalFrom(r.Context())
+	if uid == p.UserID && !p.isPerson() { // leaving an organisation is the person's own decision
+		person(w, r)
+		return
+	}
 	// anyone may leave a tenant; removing others needs owner or admin
 	sc, m, err := s.tenantAccess(r, tid, uid != p.UserID)
 	if err != nil {
