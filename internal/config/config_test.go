@@ -268,3 +268,19 @@ func TestPostgresExtensions(t *testing.T) {
 		t.Fatalf("a bad name: %v", err)
 	}
 }
+
+func TestTenantSignup(t *testing.T) {
+	t.Setenv("MATURA_DATABASE_URL", "postgres://x")
+	t.Setenv("MATURA_ENV", "development")
+	t.Setenv("MATURA_AUTH", "dev")
+	for set, want := range map[string]string{"": "open", "open": "open", "Operators": "operators"} {
+		t.Setenv("MATURA_TENANT_SIGNUP", set)
+		if c, err := FromEnv(); err != nil || c.TenantSignup != want {
+			t.Fatalf("MATURA_TENANT_SIGNUP=%q: %q, %v", set, c.TenantSignup, err)
+		}
+	}
+	t.Setenv("MATURA_TENANT_SIGNUP", "closed")
+	if _, err := FromEnv(); err == nil {
+		t.Fatal("MATURA_TENANT_SIGNUP=closed accepted")
+	}
+}

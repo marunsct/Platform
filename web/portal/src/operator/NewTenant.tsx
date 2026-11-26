@@ -3,8 +3,8 @@
 import { useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { slugify } from "../app/CreateTenant";
 import { errorText } from "../app/states";
-import { slugify } from "../pages/Home";
 import { Button, Dialog, Field, Input, Select, useToast } from "../ui";
 import { operatorKeys, useOperatorApi } from "./api";
 

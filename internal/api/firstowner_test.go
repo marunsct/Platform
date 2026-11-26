@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/marunsct/Platform/internal/api"
 	"github.com/marunsct/Platform/internal/ids"
 	"github.com/marunsct/Platform/internal/store"
 )
@@ -193,4 +194,29 @@ func TestFirstOwnerOnce(t *testing.T) {
 	tid, _ = create("stopped", "")
 	op.must(http.StatusOK, "POST", "/admin/v1/tenants/"+tid+":suspend", map[string]any{"reason": "x"})
 	op.problem(http.StatusConflict, "conflict", "POST", "/admin/v1/tenants/"+tid+"/owner-invitation", nil)
+}
+
+// TestTenantSignup: with MATURA_TENANT_SIGNUP=operators only operators create tenants, and /v1/me says which it is.
+func TestTenantSignup(t *testing.T) {
+	body := map[string]any{"slug": "acme", "name": "Acme"}
+	open := setup(t)
+	person := client{t: t, srv: open, user: ids.New()}
+	if got := person.must(http.StatusOK, "GET", "/v1/me", nil); got["tenant_signup"] != "open" {
+		t.Fatalf("me: %v", got)
+	}
+	person.must(http.StatusCreated, "POST", "/v1/tenants", body)
+
+	closed, _, _, _ := setupPool(t, func(s *api.Server) { s.SetTenantSignup("operators") })
+	person = client{t: t, srv: closed, user: ids.New()}
+	op := client{t: t, srv: closed, user: ids.New(), op: true}
+	if got := person.must(http.StatusOK, "GET", "/v1/me", nil); got["tenant_signup"] != "operators" {
+		t.Fatalf("me: %v", got)
+	}
+	person.problem(http.StatusForbidden, "tenant-signup-closed", "POST", "/v1/tenants", body)
+	if got := person.must(http.StatusOK, "GET", "/v1/me/tenants", nil)["items"]; len(got.([]any)) != 0 {
+		t.Fatalf("created all the same: %v", got)
+	}
+	op.must(http.StatusCreated, "POST", "/v1/tenants", body)
+	op.must(http.StatusCreated, "POST", "/v1/tenants",
+		map[string]any{"slug": "globex", "name": "Globex", "owner_email": emailOf(person)})
 }

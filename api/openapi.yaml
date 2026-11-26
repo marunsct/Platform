@@ -307,12 +307,17 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [user, operator]
+                required: [user, operator, tenant_signup]
                 properties:
                   user:
                     $ref: '#/components/schemas/User'
                   operator:
                     type: boolean
+                  tenant_signup:
+                    type: string
+                    enum: [open, operators]
+                    description: |
+                      Who may create tenants here (`MATURA_TENANT_SIGNUP`): any signed-in person, or operators only.
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -526,7 +531,8 @@ paths:
       summary: Create a tenant
       description: |
         The caller becomes its owner. Only operators may set `plan`, `owner_id`, `owner_email` or a `kind` other than
-        `company`. With `owner_email` (not together with `owner_id`) the tenant is created without any member,
+        `company`. With `MATURA_TENANT_SIGNUP=operators` anyone else is refused (403 `tenant-signup-closed`).
+        With `owner_email` (not together with `owner_id`) the tenant is created without any member,
         `awaiting_owner`, and an owner invitation is emailed to that address; the operator does not join it.
       tags: [tenants]
       parameters:

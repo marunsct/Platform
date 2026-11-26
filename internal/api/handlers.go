@@ -23,7 +23,7 @@ func (s *Server) getMe(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"user": u, "operator": p.Operator})
+	writeJSON(w, http.StatusOK, map[string]any{"user": u, "operator": p.Operator, "tenant_signup": s.tenantSignup()})
 }
 
 // --- tenants ------------------------------------------------------------------------------------------------------
@@ -55,6 +55,12 @@ func (s *Server) createTenant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := principalFrom(r.Context())
+	if s.operatorSignup && !p.Operator {
+		s.auditDenied(r, "tenant-signup-closed")
+		problem(w, http.StatusForbidden, "tenant-signup-closed",
+			"only the installation's operators create organisations here; ask one of them")
+		return
+	}
 	owner := p.UserID
 	if !p.Operator && (in.Plan != "" || in.OwnerID != nil || in.OwnerEmail != nil ||
 		(in.Kind != "" && in.Kind != "company")) {

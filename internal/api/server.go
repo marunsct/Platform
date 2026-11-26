@@ -40,6 +40,7 @@ type Server struct {
 	routes         []string    // patterns registered by the last Handler call, for Routes
 	invites        Invitations // invitation links and accept page (TS6)
 	deleteGrace    time.Duration
+	operatorSignup bool // only operators create tenants (MATURA_TENANT_SIGNUP=operators)
 	trustedProxies []netip.Prefix
 	policies       sync.Map         // tenant id -> cachedPolicy, for the IP allow-list
 	kc             *keycloak.Client // admin API of the realm (TS12, TS13); nil: those endpoints answer 503
@@ -87,6 +88,18 @@ func (s *Server) SetDeletionGrace(d time.Duration) {
 	if d >= 0 {
 		s.deleteGrace = d
 	}
+}
+
+// SetTenantSignup says who may create tenants: "operators" keeps it to operators; otherwise (the default) any
+// signed-in person may.
+func (s *Server) SetTenantSignup(who string) { s.operatorSignup = who == "operators" }
+
+// tenantSignup is the setting as the API reports it.
+func (s *Server) tenantSignup() string {
+	if s.operatorSignup {
+		return "operators"
+	}
+	return "open"
 }
 
 // SetOutbound says which private targets URLs supplied by tenants may point at (MATURA_OUTBOUND_ALLOW).

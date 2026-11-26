@@ -318,6 +318,9 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   status. In events and snapshots a `pending_deletion` tenant appears as `suspended` (contract statuses are
   unchanged) with `purge_after`, and the operator's `status_reason` is left out; `GET /v1/me/tenants` and member
   reads leave it out too.
+- **Who creates tenants.** With `MATURA_TENANT_SIGNUP=open` (default) any signed-in person may, and becomes its
+  owner; with `operators` only operators may. The portal offers **Create organisation** (in the switcher, and to a
+  person with no organisation) only when it is `open`.
 - **A tenant for a customer.** `POST /v1/tenants` with `owner_email` (operators; not with `owner_id`) creates the
   tenant and its default workspace with no member, marks it `awaiting_owner`, and emails an owner invitation to the
   address, all in one transaction. The operator does not join it. While it waits, operators read and send that
@@ -863,6 +866,7 @@ URLs operators supply, app webhook endpoints (`/admin/v1/apps/{app}/webhooks`) a
 | `MATURA_KEYCLOAK_CLIENT_ID` | default `matura-admin` |
 | `MATURA_KEYCLOAK_URL` | Keycloak base URL maturad calls (default: from `MATURA_ISSUER`; the realm is always the issuer's) |
 | `MATURA_POSTGRES_EXTENSIONS` | comma-separated Postgres extensions apps may have created in the storage Matura provisions (§7.7); unset: none |
+| `MATURA_TENANT_SIGNUP` | who may create tenants (`POST /v1/tenants`): `open` (any signed-in person, default) or `operators` (anyone else gets 403 `tenant-signup-closed`; `GET /v1/me` reports the setting as `tenant_signup`) |
 | `MATURA_TENANT_DELETE_GRACE` | how long a deleted tenant can be restored before it is purged (Go duration, default `720h`) |
 | `MATURA_RATE_LIMIT_PUBLIC`, `_AUTH_FAILURES`, `_APP`, `_SCIM`, `_USER` | rate limits, `<per second>:<burst>` or `off` (§9.4) |
 | `MATURA_TRUSTED_PROXIES` | comma-separated addresses or CIDR ranges of reverse proxies whose `X-Forwarded-For` is believed; unset: the connection's address is the client's |

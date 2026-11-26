@@ -22,7 +22,9 @@ it at **`/portal/`**; there is nothing else to deploy. Technical details: [spec 
 | My account | your profile as Matura knows it, a link to edit it at the identity provider, your organisations | everyone |
 
 The organisation switcher at the top of the sidebar lists your own organisations (operators too) and keeps
-you on the same page when you switch. Theme (light, dark, system) is in the user menu at the bottom.
+you on the same page when you switch. At its bottom, **Create organisation** makes another one that you own; a person
+with no organisation is offered the same. Both show only while the installation lets anyone create organisations
+(`MATURA_TENANT_SIGNUP`, below). Theme (light, dark, system) is in the user menu at the bottom.
 
 **When an operator asks for support access**, every active owner gets an email with the operator's address, the
 reason, the duration and a link to Settings, and owners and admins see a banner on every page of the organisation
@@ -101,6 +103,7 @@ stack also adds the portal dev server's `http://localhost:6005/*` (`deploy/compo
 |---|---|
 | `MATURA_ISSUER` | the issuer the portal signs in with, given to the browser in `/portal/config.json`; its origin is added to the CSP `connect-src` |
 | `MATURA_PORTAL_CLIENT_ID` | the public client (default `matura-console`) |
+| `MATURA_TENANT_SIGNUP` | `open` (default): anyone signed in may create organisations; `operators`: only operators do, for installations where you onboard each customer (**New tenant**) |
 | `MATURA_AUTH=dev` | development only: the portal asks which user id, email and name to act as (and whether as an operator) and sends `X-Matura-Dev-*` headers instead of signing in |
 
 **Operators.** In an organisation you are not a member of, you can rename it; its admin pages open only with support

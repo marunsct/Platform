@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // @vitest-environment jsdom
-import { fireEvent, screen } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { problem, renderPortal, signedIn } from "../test/harness";
 
@@ -32,5 +32,42 @@ describe("onboarding", () => {
     renderPortal("/t/t1/invitations", { ...invitations, "POST /v1/tenants/t1/invitations/i1:resend": problem(403, "forbidden", "you do not have permission to do this") });
     fireEvent.click(await screen.findByRole("button", { name: "Resend" }));
     await screen.findByText("You need admin access for this.");
+  });
+});
+
+describe("creating an organisation", () => {
+  const me = (tenant_signup: string, operator = false) => ({ "GET /v1/me": { body: { user: { id: "u1", email: "ann@acme.test", display_name: "Ann" }, operator, tenant_signup } } });
+
+  it("is offered in the switcher to someone who has one already, when sign-up is open", async () => {
+    let sent: unknown;
+    renderPortal("/account", {
+      ...signedIn("owner"),
+      ...me("open"),
+      "POST /v1/tenants": (body) => {
+        sent = body;
+        return { status: 201, body: { id: "t2", slug: "second", name: "Second" } };
+      },
+    });
+    fireEvent.click(await screen.findByRole("button", { name: /Acme/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Create organisation" }));
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Second" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(sent).toEqual({ name: "Second", slug: "second" }));
+  });
+
+  it("is not offered when only operators create them", async () => {
+    renderPortal("/account", { ...signedIn("owner", true), ...me("operators", true) });
+    fireEvent.click(await screen.findByRole("button", { name: /Acme/ }));
+    screen.getByRole("menuitem", { name: "Installation" });
+    expect(screen.queryByRole("menuitem", { name: "Create organisation" })).toBeNull();
+  });
+
+  it("is offered to a person with none only when sign-up is open", async () => {
+    renderPortal("/", { ...signedIn(null), ...me("open") });
+    await screen.findByRole("button", { name: "Create an organisation" });
+    cleanup();
+    renderPortal("/", { ...signedIn(null), ...me("operators") });
+    await screen.findByText("You are not in any organisation yet");
+    expect(screen.queryByRole("button", { name: "Create an organisation" })).toBeNull();
   });
 });

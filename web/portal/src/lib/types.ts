@@ -19,6 +19,8 @@ export interface User {
 export interface Me {
   user: User;
   operator: boolean;
+  /** Who may create organisations here (MATURA_TENANT_SIGNUP). */
+  tenant_signup?: "open" | "operators";
 }
 
 export interface Tenant {
