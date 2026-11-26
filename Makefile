@@ -1,11 +1,21 @@
-.PHONY: build test test-db vet fmt-check up down keycloak-ext portal portal-test portal-dist-check sdk-check \
-	deploy-check vulncheck audit actionlint
+.PHONY: build bin test test-db vet fmt-check up down keycloak-ext portal portal-test portal-dist-check sdk-check \
+	deploy-check vulncheck audit actionlint release-check
+
+# what `maturad version` and `matura version` report for binaries built by `make bin`
+VERSION ?= $(shell git describe --tags --match 'v[0-9]*' --dirty 2>/dev/null || echo dev)
+COMMIT ?= $(shell git rev-parse HEAD 2>/dev/null)
+LDFLAGS = -s -w -X github.com/marunsct/Platform/internal/version.Version=$(VERSION) \
+	-X github.com/marunsct/Platform/internal/version.Commit=$(COMMIT)
 
 GOVULNCHECK = golang.org/x/vuln/cmd/govulncheck@v1.10.0
 ACTIONLINT = rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
 
 build:
 	go build ./...
+
+# release-like binaries in bin/
+bin:
+	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/ ./cmd/maturad ./cmd/matura
 
 vet:
 	go vet ./...
@@ -62,3 +72,8 @@ audit:
 
 actionlint:
 	docker run --rm -v "$(CURDIR)":/repo:ro -w /repo $(ACTIONLINT) -color
+
+# whether a tag could be released, and the release scripts' own tests: make release-check TAG=v1.0.0
+release-check:
+	scripts/release/test.sh
+	scripts/release/check.sh "$(TAG)"

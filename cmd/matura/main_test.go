@@ -221,3 +221,13 @@ func TestCheckAgainstMaturad(t *testing.T) {
 }
 
 func timep(t time.Time) *time.Time { return &t }
+
+func TestVersionCommand(t *testing.T) {
+	for _, arg := range []string{"version", "--version"} {
+		var out, errOut bytes.Buffer
+		if code := run([]string{arg}, &out, &errOut); code != 0 || !strings.HasPrefix(out.String(), "matura ") ||
+			!strings.Contains(out.String(), "(commit ") {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q", arg, code, out.String(), errOut.String())
+		}
+	}
+}

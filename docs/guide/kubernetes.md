@@ -5,7 +5,9 @@ Keycloak with Matura's extension. PostgreSQL is not in the chart: use a managed 
 
 ## Before you install
 
-1. **Images.** Build and push maturad (`Dockerfile`) and Keycloak with the extension
+1. **Images.** A [release](releasing.md) publishes signed images and this chart to `ghcr.io`; install that chart
+   (`oci://ghcr.io/marunsct/charts/matura`) and there is nothing to build. To run your own build instead, build and
+   push maturad (`Dockerfile`) and Keycloak with the extension
    (`docker build -f keycloak/Dockerfile -t <registry>/matura-keycloak:<tag> .`, from the repository root; it is
    already optimised for PostgreSQL with health and metrics on, which is what `start --optimized` needs),
    and set `image.repository` and `keycloak.image.repository`.

@@ -1,9 +1,10 @@
-# Every check of the repository.
+# Every check of the repository. The release workflow calls this one, so a tag is released only if all of it passes.
 # Actions are pinned by commit SHA (scripts/ci/check-action-pins.sh); Dependabot proposes updates.
 name: ci
 on:
   push: { branches: [main] }
   pull_request:
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -176,8 +177,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - run: docker build -f Dockerfile .
-      - run: docker build -f keycloak/Dockerfile .
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Both images build for every released platform
+        run: |
+          docker buildx build --platform linux/amd64,linux/arm64 -f Dockerfile .
+          docker buildx build --platform linux/amd64,linux/arm64 -f keycloak/Dockerfile .
+      - name: The maturad image reports the version it was built with
+        run: |
+          docker buildx build --load -t maturad:ci --build-arg VERSION=0.0.0-ci --build-arg COMMIT="$GITHUB_SHA" .
+          docker run --rm maturad:ci version | tee /dev/stderr | grep -qF "maturad 0.0.0-ci (commit $GITHUB_SHA,"
 
   workflows:
     runs-on: ubuntu-24.04
@@ -185,7 +193,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with: { version: v3.22.1 }
       - name: actionlint
         run: make actionlint
       - name: Actions are pinned by commit SHA
         run: scripts/ci/check-action-pins.sh
+      - name: Release scripts
+        run: scripts/release/test.sh

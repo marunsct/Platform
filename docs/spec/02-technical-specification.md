@@ -679,6 +679,15 @@ rotation, then closes its listener and gives requests in progress up to 20 s. A 
 once. The orchestrator's grace period must exceed the delay plus those 20 s (and any `preStop` wait): Kubernetes'
 default of 30 s fits the default delay without a long `preStop`.
 
+### 10.3 Versions
+
+`maturad version` and `matura version` print the version, the commit, the Go release and the platform, and need no
+configuration; `maturad` also logs the version and commit when it starts. A release sets both with
+`-ldflags -X github.com/marunsct/Platform/internal/version.Version=…` and `….Commit=…` (the `Dockerfile` takes them as
+the build arguments `VERSION` and `COMMIT`; `make bin` takes them from git). A build without them reports what Go
+recorded in the binary, or `dev` and `unknown`. Releases are made from tags `vX.Y.Z`
+([releasing](../guide/releasing.md)).
+
 ## 11. Testing
 
 | Level | What |
