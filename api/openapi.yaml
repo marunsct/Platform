@@ -592,8 +592,8 @@ paths:
       operationId: updateTenant
       summary: Update a tenant
       description: |
-        Owners and admins may rename; only owners (and operators) set `support_access`; only operators change `plan`
-        or `status` (`suspended` with a `reason`, or `active`: the same as `:suspend` and `:resume`). A suspended
+        Owners and admins may rename; only the tenant's owners set `support_access` (403 for operators who are not
+        owners of it); only operators change `plan` or `status` (`suspended` with a `reason`, or `active`: the same as `:suspend` and `:resume`). A suspended
         tenant answers 403 `tenant-suspended` to its members.
       tags: [tenants]
       parameters:

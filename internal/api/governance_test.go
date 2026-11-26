@@ -110,3 +110,32 @@ func TestSCIMDoesNotGovernForeignAccounts(t *testing.T) {
 		t.Fatal("a foreign account was signed out")
 	}
 }
+
+// TestOnlyOwnersSetSupportAccess (S4): operators cannot open the door to themselves.
+func TestOnlyOwnersSetSupportAccess(t *testing.T) {
+	srv := setup(t)
+	alice := client{t: t, srv: srv, user: ids.New()}
+	op := client{t: t, srv: srv, user: ids.New(), op: true}
+	base := "/v1/tenants/" + alice.must(http.StatusCreated, "POST", "/v1/tenants",
+		map[string]any{"slug": "acme", "name": "Acme"})["id"].(string)
+	setting := func() any { return alice.must(http.StatusOK, "GET", base, nil)["support_access"] }
+
+	op.must(http.StatusForbidden, "PATCH", base, map[string]any{"support_access": "allowed"})
+	op.must(http.StatusForbidden, "PATCH", base, map[string]any{"support_access": "allowed", "name": "Taken"})
+	if got := alice.must(http.StatusOK, "GET", base, nil); got["support_access"] != "approval" || got["name"] != "Acme" {
+		t.Fatalf("changed by an operator: %v", got)
+	}
+	op.must(http.StatusOK, "PATCH", base, map[string]any{"name": "Acme Inc"}) // operators still manage the record
+	// an operator who is only an admin of the tenant is not an owner either
+	op.must(http.StatusOK, "GET", "/v1/me", nil)
+	alice.asOperator().must(http.StatusCreated, "POST", base+"/members",
+		map[string]any{"user_id": op.user, "tenant_role": "admin"})
+	op.must(http.StatusForbidden, "PATCH", base, map[string]any{"support_access": "allowed"})
+	if got := setting(); got != "approval" {
+		t.Fatalf("support_access: %v", got)
+	}
+	alice.must(http.StatusOK, "PATCH", base, map[string]any{"support_access": "off"})
+	// an operator who is an owner decides as an owner
+	alice.must(http.StatusOK, "PATCH", base+"/members/"+op.user.String(), map[string]any{"tenant_role": "owner"})
+	op.must(http.StatusOK, "PATCH", base, map[string]any{"support_access": "approval"})
+}

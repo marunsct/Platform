@@ -108,10 +108,24 @@ func (s *Server) patchTenant(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	if (in.Plan != nil || in.Status != nil) && !sc.Operator ||
-		in.SupportAccess != nil && !sc.Operator && m.TenantRole != "owner" {
+	if (in.Plan != nil || in.Status != nil) && !sc.Operator {
 		s.fail(w, r, errForbidden)
 		return
+	}
+	if in.SupportAccess != nil {
+		// the tenant's owners decide about support access (§5.3): operator scope does not, so an operator needs to be
+		// an owner here, not merely to hold the operator role
+		if sc.Operator {
+			m, err = s.store.MembershipOf(r.Context(), tid, principalFrom(r.Context()).UserID)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				s.fail(w, r, err)
+				return
+			}
+		}
+		if m.TenantRole != "owner" {
+			s.fail(w, r, errForbidden)
+			return
+		}
 	}
 	ver, err := ifMatch(r)
 	if err != nil {

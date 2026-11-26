@@ -260,7 +260,8 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   /v1/tenants/{tid}/entitlements` returns `plan`, effective `limits`, `plan_limits`, `overrides` and `usage`
   (members, workspaces, enabled apps).
 - **Support access.** `POST /admin/v1/tenants/{tid}/support-access {reason, duration_minutes ≤ 480}`. The tenant's
-  `support_access` setting (owners set it with `PATCH /v1/tenants/{tid}`): `approval` (default) — the request is
+  `support_access` setting (only its owners set it, with `PATCH /v1/tenants/{tid}`; 403 for everyone else,
+  operators included, unless they are owners of that tenant): `approval` (default) — the request is
   `pending` until an owner approves (`:approve`; the window starts then) or denies it, and lapses after 24 hours;
   `allowed` — it starts at once (`auto_approved`); `off` — 403 `support-access-off`. Owners `:revoke`, the operator
   who asked `:end`s; it expires at `expires_at`. Listed states: `pending`, `active`, `expired`, `denied`,
