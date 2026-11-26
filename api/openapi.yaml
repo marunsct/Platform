@@ -16,6 +16,8 @@ info:
     Errors are `application/problem+json`. Ids of other tenants, and ids that are not UUIDs, answer 404 so they
     cannot be probed. Request bodies reject unknown fields (400). A POST under `/v1` or `/admin/v1` may carry an
     `Idempotency-Key`; a retry with the same key and body gets the stored response with `Idempotency-Replayed: true`.
+    A response holding a one-time secret (`Cache-Control: no-store`) is not stored: its retry answers 409
+    `idempotency-not-replayable`.
   license:
     name: Apache-2.0
     identifier: Apache-2.0
@@ -6281,7 +6283,10 @@ components:
       in: header
       description: |
         Makes the POST safe to retry for 24 hours. A retry with the same key and body gets the stored response with
-        `Idempotency-Replayed: true`; one sent while the first is still running answers 409.
+        `Idempotency-Replayed: true`; one sent while the first is still running answers 409. A response that holds a
+        one-time secret (sent with `Cache-Control: no-store`) is not stored: its retry answers 409
+        `idempotency-not-replayable` with `original_status`, and does not run again. Keys belong to the caller; a
+        delegated call has keys separate from the person's own.
       schema:
         type: string
         maxLength: 255

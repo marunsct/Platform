@@ -41,6 +41,13 @@ interface until TS17).
 - Times are `timestamptz` UTC. Slugs: `^[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])$`, reserved words refused.
 - API: JSON, `application/problem+json` errors, cursor pagination (`?cursor=&limit=`), `Idempotency-Key` on POST,
   `If-Match` with `version` on PATCH and DELETE.
+- Idempotency keys: a key belongs to the caller (user, app or SCIM token; a delegated call, with `act`, has its own
+  keys apart from the person's), is bound to the method, path and body, and lasts 24 hours. A replay is served
+  before the handler's tenant checks, which is why it only ever returns a caller its own earlier response. A
+  response that holds a one-time secret is sent with `Cache-Control: no-store` (SCIM tokens, agent and app client
+  secrets, webhook and audit-sink signing secrets, invitation links and bulk results, temporary passwords, data
+  keys, placement credentials) and is **never stored**: the retry answers 409 `idempotency-not-replayable` with
+  `original_status` and does not run again. A handler that returns a secret must set that header.
 
 ## 3. Control-plane schema
 
@@ -72,7 +79,8 @@ webhook_endpoint(id, app_id, url, secret (encrypted), events text[], status, fai
 outbox(id bigserial, version, tenant_id, type, subject, payload jsonb, created_at)
 webhook_delivery(endpoint_id, outbox_id, attempts, next_attempt_at, last_status, delivered_at)
 job(id, kind, payload jsonb, run_after, attempts, locked_by, locked_until, last_error, done_at)
-idempotency_key(key, principal, request_hash, response jsonb, created_at)          pruned after 24 h
+idempotency_key(principal, key, request_hash, status, response bytea NULL, content_type, replayable bool,
+                created_at)                                                        pruned after 24 h
 deletion_confirmation(tenant_id, app_id, confirmed_by, confirmed_at, note)
 support_access(id, tenant_id → tenant, operator_id → app_user, reason, duration_minutes ≤ 480, state, auto_approved,
                requested_at, decided_by, decided_at, starts_at, expires_at, ended_by, ended_at, last_used_at, uses)
