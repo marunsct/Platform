@@ -49,6 +49,7 @@ func (s *Server) EnableInternal(token string) {
 func (s *Server) internalHandlers() []route {
 	return []route{
 		{"POST /internal/v1/token-context", s.tokenContext},
+		{"POST /internal/v1/tenant-choices", s.tenantChoices},
 		{"POST /internal/v1/mfa-policy", s.mfaPolicy},
 		{"POST /internal/v1/sign-in-policy", s.signInPolicy},
 		{"POST /internal/v1/sso-login", s.ssoLogin},
@@ -94,6 +95,29 @@ func (s *Server) tokenContext(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.seen.Delete(in.UserID)
+	writeJSON(w, http.StatusOK, out)
+}
+
+// tenantChoices answers the extension's organisation chooser: which organisations the user may choose between when
+// signing in to this client, and which to preselect. It grants nothing: token-context decides at every token.
+func (s *Server) tenantChoices(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		UserID   uuid.UUID `json:"user_id"`
+		ClientID string    `json:"client_id"`
+		IDPAlias string    `json:"idp_alias"` // the identity provider just signed in through, if any
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if in.UserID == uuid.Nil || in.ClientID == "" {
+		problem(w, http.StatusBadRequest, "bad-request", "user_id and client_id are required")
+		return
+	}
+	out, err := s.store.SignInChoices(r.Context(), in.UserID, in.ClientID, in.IDPAlias)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 

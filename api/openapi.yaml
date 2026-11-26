@@ -494,11 +494,31 @@ paths:
     get:
       operationId: listMyTenants
       summary: Tenants the signed-in user belongs to
-      description: Active memberships in tenants that are not being deleted, with the user's role; for tenant switchers.
+      description: |
+        Active memberships in tenants that are not being deleted, with the user's role; for tenant switchers and
+        choosers. The tenant used last comes first when it can be chosen, then the other selectable ones by name,
+        then the rest by name. The list informs a chooser; every token and request is still checked.
       tags: [me]
+      parameters:
+        - name: app
+          in: query
+          description: |
+            An app's client id or slug. Adds `app_enabled`, and a tenant without the app is not selectable. 404 when
+            no active app has that name.
+          schema:
+            type: string
+        - name: q
+          in: query
+          description: Only tenants whose name or slug contains this, whatever the case.
+          schema:
+            type: string
       responses:
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '200':
-          description: The tenants, by name.
+          description: The tenants.
           content:
             application/json:
               schema:
@@ -5795,6 +5815,65 @@ paths:
           $ref: '#/components/responses/PermissionsNotConfigured'
         '503':
           $ref: '#/components/responses/PermissionsUnavailable'
+  /internal/v1/tenant-choices:
+    post:
+      operationId: getTenantChoices
+      summary: Organisations a sign-in may choose between, for Keycloak's chooser
+      description: |
+        The list of `GET /v1/me/tenants?app=` for a user and a client, with how many can be chosen and which to
+        preselect. It grants nothing: token-context decides at every token. Served only when `MATURA_INTERNAL_TOKEN`
+        is set.
+      tags: [internal]
+      security:
+        - internalToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [user_id, client_id]
+              properties:
+                user_id:
+                  type: string
+                  format: uuid
+                client_id:
+                  type: string
+                idp_alias:
+                  type: string
+                  description: The identity provider the user has just signed in through, if any.
+      responses:
+        '200':
+          description: The choices.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [mode, items, preselected]
+                properties:
+                  mode:
+                    type: string
+                    enum: [fixed, none, one, several]
+                    description: |
+                      `fixed`: nothing to choose (an agent's client, or a client that is not an app). Otherwise how
+                      many items are selectable.
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/MyTenant'
+                  preselected:
+                    type: [string, 'null']
+                    format: uuid
+                    description: |
+                      The selectable tenant whose identity provider is `idp_alias`, else the first selectable one
+                      (the one used last when it is selectable).
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /internal/v1/token-context:
     post:
       operationId: getTokenContext
@@ -7571,14 +7650,30 @@ components:
                   tenants:
                     type: integer
     MyTenant:
-      description: A tenant with the caller's role in it.
+      description: A tenant with the caller's role in it, and whether it can be chosen at sign-in.
       allOf:
         - $ref: '#/components/schemas/Tenant'
         - type: object
-          required: [tenant_role]
+          required: [tenant_role, last_used, selectable, requires_mfa]
           properties:
             tenant_role:
               $ref: '#/components/schemas/TenantRole'
+            last_used:
+              type: boolean
+              description: The tenant an app token was last issued for, or the invitation last accepted.
+            app_enabled:
+              type: boolean
+              description: Whether the tenant enabled the app; only when `app` was given.
+            selectable:
+              type: boolean
+              description: Whether a token for the app (without `app`, the tenant at all) can be had now.
+            reason:
+              type: string
+              enum: [suspended, pending_deletion, app_not_enabled, inactive]
+              description: Why it is not selectable.
+            requires_mfa:
+              type: boolean
+              description: The tenant's security policy requires a second factor.
     MyTenantList:
       type: object
       required: [items]

@@ -462,6 +462,10 @@ func acceptPending(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, inv Invit
 	case err != nil && !errors.Is(err, ErrConflict):
 		return inv, err
 	}
+	// the organisation just joined is the one the person's next sign-in opens, or preselects (TS5)
+	if _, err := tx.Exec(ctx, `UPDATE app_user SET last_tenant_id = $2 WHERE id = $1`, userID, tenantID); err != nil {
+		return inv, err
+	}
 	named := map[string]bool{}
 	for _, r := range inv.AppRoles {
 		named[r.App] = true

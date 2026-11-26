@@ -117,6 +117,11 @@ func TestAgents(t *testing.T) {
 		kc["protocolMappers"].([]any)[0].(map[string]any)["protocolMapper"] != "matura-token-mapper" {
 		t.Fatalf("keycloak client: %v", kc)
 	}
+	// an agent's organisation is its own: Keycloak's chooser has nothing to ask (TestTenantChoices)
+	if code, o := internalPost(t, srv.URL, "/internal/v1/tenant-choices", map[string]any{"user_id": alice.user,
+		"client_id": clientID}); code != http.StatusOK || o["mode"] != "fixed" || len(o["items"].([]any)) != 0 {
+		t.Errorf("agent client: %d %v", code, o)
+	}
 	fake.Lock()
 	if fake.ServiceUser[kc["id"].(string)] != agentID || fake.Secrets[kc["id"].(string)] != secret {
 		t.Error("agent id is not the service-account user, or the secret differs")

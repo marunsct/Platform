@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -22,13 +23,27 @@ import (
 
 func (s *Server) myTenants(w http.ResponseWriter, r *http.Request) {
 	p := principalFrom(r.Context())
-	out, err := s.store.ListMyTenants(r.Context(), p.UserID)
+	appID := uuid.Nil
+	if name := r.URL.Query().Get("app"); name != "" {
+		app, err := s.store.FindApp(r.Context(), name)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		appID = app.ID
+	}
+	q := r.URL.Query().Get("q")
+	if !utf8.ValidString(q) || strings.ContainsRune(q, 0) {
+		problem(w, http.StatusBadRequest, "bad-request", "q is not text")
+		return
+	}
+	out, err := s.store.TenantChoices(r.Context(), p.UserID, appID, q)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
 	if !p.isPerson() { // an agent learns of its token's organisation only
-		out = slices.DeleteFunc(out, func(t store.MyTenant) bool { return t.ID != p.TokenTenant })
+		out = slices.DeleteFunc(out, func(t store.TenantChoice) bool { return t.ID != p.TokenTenant })
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": nonNil(out)})
 }

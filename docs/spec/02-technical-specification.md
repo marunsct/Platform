@@ -150,7 +150,7 @@ that mode unless `MATURA_ENV=development`.
 | Apps | `PUT /admin/v1/apps/{slug}` (apply manifest), `GET /v1/apps`, `GET /v1/tenants/{tid}/apps`, `PUT/DELETE /v1/tenants/{tid}/apps/{app}` |
 | App roles | `GET /v1/apps/{slug}/roles`; operators: `POST /admin/v1/apps/{slug}/roles`, `PATCH/DELETE /admin/v1/apps/{slug}/roles/{name}` (RL-8 to RL-11) |
 | Grants | `GET/POST /v1/tenants/{tid}/grants`, `DELETE …/{id}` |
-| Users | `GET /v1/me`, `GET /v1/me/tenants`, `GET /v1/me/export`, `DELETE /v1/me` (§14.2), `GET/PATCH/DELETE /admin/v1/users/{uid}` |
+| Users | `GET /v1/me`, `GET /v1/me/tenants[?app=&q=]` (§6), `GET /v1/me/export`, `DELETE /v1/me` (§14.2), `GET/PATCH/DELETE /admin/v1/users/{uid}` |
 | Database servers | `POST/GET /admin/v1/db-servers`, `PATCH/DELETE …/{id}`, `POST …/{id}/test`, `PUT /admin/v1/tenants/{tid}/apps/{app}/db-server` (§7.1) |
 | Placements | `GET /v1/tenants/{tid}/placements`; app: `GET /v1/apps/{app}/placements/{tid}`, `PUT` (app-managed register), `POST …:ready`, `POST …:deleted`; app: `POST /v1/apps/{app}/placements/{tid}/credentials` (connection details, §7.4) |
 | Sync | `GET /v1/apps/{app}/changes`, `GET /v1/apps/{app}/snapshot?tenant=` |
@@ -162,7 +162,7 @@ that mode unless `MATURA_ENV=development`.
 | Enterprise SSO | `GET/POST /v1/tenants/{tid}/domains`, `POST …/domains/{domain}:verify`, `DELETE …/domains/{domain}`, `GET/POST/DELETE /v1/tenants/{tid}/sso`; public: `GET /v1/sso/discover?email=` (§17) |
 | Privacy | `GET/POST /v1/tenants/{tid}/exports`, `GET …/exports/{id}`, `GET …/exports/{id}/download` (§14.1); `GET/PUT /v1/tenants/{tid}/retention` (§14.4) |
 | Readiness | operators: `GET /admin/v1/readiness`, `GET/POST /admin/v1/evidence`; unauthenticated, off by default: `GET /trust`, `GET /trust.json` (§15) |
-| Internal (Keycloak) | `POST /internal/v1/token-context` `{user_id, email, email_verified, name, locale, client_id, tenant, workspace, session_started, session_last_use}` → claims for the mapper, or `403 {error: access_denied, error_description}`; `POST /internal/v1/mfa-policy {user_id}` → `{required, tenants}`; `POST /internal/v1/sso-login {alias, email, user_id?, name}` → `{tid, tenant, joined}` or 403; bearer `MATURA_INTERNAL_TOKEN` |
+| Internal (Keycloak) | `POST /internal/v1/tenant-choices {user_id, client_id, idp_alias?}` → `{mode, items, preselected}` (§6); `POST /internal/v1/token-context` `{user_id, email, email_verified, name, locale, client_id, tenant, workspace, session_started, session_last_use}` → claims for the mapper, or `403 {error: access_denied, error_description}`; `POST /internal/v1/mfa-policy {user_id}` → `{required, tenants}`; `POST /internal/v1/sso-login {alias, email, user_id?, name}` → `{tid, tenant, joined}` or 403; bearer `MATURA_INTERNAL_TOKEN` |
 | Health | `GET /healthz/live`, `GET /healthz/ready` |
 
 The OpenAPI 3.1 document lives in `api/openapi.yaml` and is the source for generated clients;
@@ -402,6 +402,16 @@ keeps one client session per sign-in session and client, and the organisation is
 authorisation request that names another organisation (a second tab) replaces the note, and the first tab's next
 refresh returns a token for the second organisation: tabs cross over. A `matura_tenant` form parameter on the token
 request is ignored.
+
+**The list of organisations.** One function answers which organisations a person can open in an app and which is
+preselected (`store.TenantChoices`): `GET /v1/me/tenants?app=<client id or slug>&q=` gives the person's active
+memberships (not those being deleted) with `last_used`, `app_enabled` (with `app` only), `selectable`, `reason`
+(`suspended`, `pending_deletion`, `app_not_enabled`, `inactive`) and `requires_mfa`; the one used last comes first
+when it is selectable, then the other selectable ones by name, then the rest. `POST /internal/v1/tenant-choices`
+gives Keycloak the same list with `mode` (`fixed`: an agent's client or a client that is not an app, with no items;
+otherwise `none`, `one` or `several` selectable) and `preselected`: the organisation whose identity provider the
+person has just used, else the first selectable one. Neither grants anything. The organisation used last is stored
+per person (`app_user.last_tenant_id`), set at every app token and when an invitation is accepted.
 
 ### 6.1 Roles in the manifest and in Matura (ADR 0008)
 
