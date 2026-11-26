@@ -5,6 +5,9 @@ fine-grained permissions are on, OpenFGA (`openfga`: the permission tuples apps 
 their own data; back those up as well, and note that an app restored to an older point catches up from Matura's
 change feed on its next sync (contract §6).
 
+That includes the databases and schemas Matura created for tenants on registered database servers
+(technical specification §7): `scripts/backup.sh` neither dumps nor lists them. Back those servers up yourself.
+
 ## Compose and VM installs
 
 `scripts/backup.sh` uses `pg_dump` and `pg_restore` (PostgreSQL client 16 or newer):

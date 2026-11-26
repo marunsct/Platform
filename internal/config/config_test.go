@@ -4,6 +4,7 @@ package config
 
 import (
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -245,5 +246,25 @@ func TestInviteAcceptURLOutsideDevelopment(t *testing.T) {
 	dev.Env, dev.InviteAcceptURL = "development", "http://localhost:3000/join"
 	if err := dev.Validate(); err != nil {
 		t.Fatalf("localhost in development: %v", err)
+	}
+}
+
+// TestPostgresExtensions: no extension is allowed unless the operator names it, and a name that is not one stops the
+// server.
+func TestPostgresExtensions(t *testing.T) {
+	t.Setenv("MATURA_ENV", "development")
+	t.Setenv("MATURA_AUTH", "dev")
+	t.Setenv("MATURA_DATABASE_URL", "postgres://x@localhost/y")
+	c, err := FromEnv()
+	if err != nil || len(c.PostgresExtensions) != 0 {
+		t.Fatalf("default: %v %v", c.PostgresExtensions, err)
+	}
+	t.Setenv("MATURA_POSTGRES_EXTENSIONS", " vector, pg_trgm ,uuid-ossp,")
+	if c, err = FromEnv(); err != nil || !slices.Equal(c.PostgresExtensions, []string{"vector", "pg_trgm", "uuid-ossp"}) {
+		t.Fatalf("listed: %v %v", c.PostgresExtensions, err)
+	}
+	t.Setenv("MATURA_POSTGRES_EXTENSIONS", "vector;DROP")
+	if _, err = FromEnv(); err == nil || !strings.Contains(err.Error(), "MATURA_POSTGRES_EXTENSIONS") {
+		t.Fatalf("a bad name: %v", err)
 	}
 }

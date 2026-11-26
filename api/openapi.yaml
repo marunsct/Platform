@@ -2743,6 +2743,12 @@ paths:
                     - type: 'null'
                 data_mode_default:
                   $ref: '#/components/schemas/DataMode'
+                dedicated:
+                  type: boolean
+                  default: false
+                  description: |
+                    Each tenant's data goes on a database server of its own, which an operator assigns. Needs
+                    `data_mode_required: database`.
                 limits:
                   type: object
                   additionalProperties: true
@@ -2759,6 +2765,50 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /admin/v1/tenants/{tid}/apps/{app}/db-server:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+      - $ref: '#/components/parameters/app'
+    put:
+      operationId: assignDBServer
+      summary: Assign the database server of a placement
+      description: |
+        Operators. Says which server a platform-managed placement is created on, while it is `requested` or `failed`;
+        the provisioner then uses that server and no other. A placement of a dedicated plan waits for this call and
+        takes only a dedicated server that holds no other tenant's data; other placements only a server that is not
+        dedicated. Existing storage is never moved.
+      tags: [operator]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [db_server_id]
+              properties:
+                db_server_id:
+                  type: string
+                  format: uuid
+      responses:
+        '200':
+          description: The placement.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Placement'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
   /admin/v1/db-servers:
@@ -4510,7 +4560,9 @@ paths:
       summary: Get database credentials
       description: |
         Short-lived connection details for a platform-managed placement (`Cache-Control: no-store`). `purpose: migrate`
-        returns the role that owns the tables. The body may be empty.
+        returns the role that owns the tables. The body may be empty. For a tenant that is suspended or waiting for
+        deletion, in any mode, it answers 409 with problem type `…/tenant-suspended`; a placement that is not
+        provisioned yet, or is app-managed, answers 409 `…/conflict`.
       tags: [app-backend, placements]
       security:
         - appBasic: []
@@ -7317,6 +7369,21 @@ components:
           description: '`<app slug>.<meter>` → limit per period (§22). A missing or negative `limit` is unlimited.'
           additionalProperties:
             $ref: '#/components/schemas/MeterLimit'
+        postgres:
+          type: object
+          additionalProperties: false
+          description: |
+            Limits on a tenant's own database role (platform-managed schema and database mode; shared mode's roles are
+            not changed). The connection limit is enforced by the server; the timeouts are the role's defaults, which
+            its own sessions can change. A missing value, or a negative number, means no limit, as does a timeout of 0.
+          properties:
+            connection_limit:
+              type: integer
+              description: At least 1.
+            statement_timeout_ms:
+              type: integer
+            idle_in_transaction_session_timeout_ms:
+              type: integer
     MeterLimit:
       type: object
       properties:
@@ -7592,6 +7659,13 @@ components:
                 manager:
                   type: string
                   enum: [app, platform]
+            extensions:
+              type: array
+              description: |
+                Postgres extensions Matura creates in the storage it provisions for the app. Each must be on the
+                operator's allow-list (`MATURA_POSTGRES_EXTENSIONS`), or applying the manifest answers 422.
+              items:
+                type: string
         authorization:
           type: object
           description: |
@@ -7732,6 +7806,9 @@ components:
           enum: [requested, provisioning, provisioned, migrating, ready, moving, retiring, deleted, failed]
         error:
           type: string
+        dedicated:
+          type: boolean
+          description: Present and true when the tenant's plan asks for a database server of its own.
         version:
           type: integer
           format: int64
@@ -8034,6 +8111,8 @@ components:
             - type: 'null'
         data_mode_default:
           $ref: '#/components/schemas/DataMode'
+        dedicated:
+          type: boolean
         limits:
           type: [object, 'null']
           additionalProperties: true

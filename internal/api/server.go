@@ -57,6 +57,8 @@ type Server struct {
 	ring           *secrets.Ring     // the key ring, when keys is one (key rotation, tenant keys)
 	draining       atomic.Bool       // shutting down: readiness fails
 	limits         limits            // rate limits (§9.4); off until SetRateLimits
+	// postgresExtensions are the extensions app manifests may list
+	postgresExtensions []string
 }
 
 // seenProfile remembers a profile already written; it is re-checked after a minute so a deactivated account stops
@@ -76,6 +78,9 @@ func New(st *store.Store, auth Authenticator, keys secrets.KeyManager, log *slog
 	return &Server{store: st, auth: auth, keys: keys, ring: ring, log: log, source: "matura://installation/main",
 		deleteGrace: 30 * 24 * time.Hour, install: readiness.Install{Product: "Matura"}}
 }
+
+// SetPostgresExtensions sets the extensions an app's manifest may list (MATURA_POSTGRES_EXTENSIONS); none by default.
+func (s *Server) SetPostgresExtensions(names []string) { s.postgresExtensions = names }
 
 // SetDeletionGrace sets how long a deleted tenant can be restored before the purger deletes it (default 30 days).
 func (s *Server) SetDeletionGrace(d time.Duration) {
@@ -268,6 +273,7 @@ func (s *Server) Handler() http.Handler {
 	s.handle(api, "POST /admin/v1/tenants/{tid}", s.adminTenantAction) // {tid}:suspend, :resume, :restore
 	s.handle(api, "DELETE /admin/v1/tenants/{tid}", s.adminDeleteTenant)
 	s.handle(api, "PUT /admin/v1/tenants/{tid}/plan", s.putTenantPlan)
+	s.handle(api, "PUT /admin/v1/tenants/{tid}/apps/{app}/db-server", s.assignDBServer)
 	s.handle(api, "GET /admin/v1/tenants/{tid}/support-access", s.adminListSupportAccess)
 	s.handle(api, "POST /admin/v1/tenants/{tid}/support-access", s.requestSupportAccess)
 	s.handle(api, "POST /admin/v1/tenants/{tid}/support-access/{id}", s.endSupportAccess) // {id}:end
@@ -546,6 +552,8 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 			ext["max"], ext["used"] = *lim.Max, lim.Used
 		}
 		problemWith(w, http.StatusPaymentRequired, "plan-limit", lim.Msg, ext)
+	case errors.Is(err, store.ErrTenantSuspended): // to an app's backend; members get errTenantSuspended (403)
+		problem(w, http.StatusConflict, "tenant-suspended", err.Error())
 	case errors.Is(err, store.ErrTenantKeyDestroyed):
 		problem(w, http.StatusGone, "tenant-key-destroyed", err.Error())
 	case errors.As(err, new(*store.TenantKeyUnavailableError)):

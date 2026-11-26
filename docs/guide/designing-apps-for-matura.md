@@ -40,7 +40,7 @@ link to the Matura portal instead (§9).
  │ 1. verify token (JWKS, issuer, audience = your client id)  │
  │ 2. Principal { user, tenant, workspace, perms }            │
  │ 3. require_permission("doc.edit")                          │
- │ 4. tenant session: route to tenant's placement, set        │
+ │ 4. tenant session: connect to the tenant's placement, set  │
  │    matura.tenant_id for the transaction                    │
  │ 5. business logic on your tables (tenant_id on every row)  │
  │                                                            │
@@ -63,7 +63,7 @@ You can adopt Matura in steps; each level works in any language (ADR 0009).
 | 0 Gateway | sign-in and tenant headers with no code change | trust only the gateway; read `X-Matura-*` headers |
 | 1 Sign-in | users, tenants, roles and permissions on every request | an OIDC login, a JWT check, `perms` checks |
 | 2 Directory | names, emails and members of people who are not signed in; removals | contract tables, one webhook endpoint, a feed reader |
-| 3 Data placement | tenants on shared, schema or database storage, created by Matura or by you | ask for the placement, route connections, migrate on `placement.provisioned` |
+| 3 Data placement | tenants on shared, schema or database storage, created by Matura or by you | ask for the placement, route connections yourself (§7.3), migrate on `placement.provisioned` |
 
 Most apps want level 2: any screen that lists people ("assigned to", "created by", a members picker) needs it.
 
@@ -240,9 +240,9 @@ Write the app once; the mode changes only where the connection goes.
 
 | Mode | Use for | Your app does |
 |---|---|---|
-| `shared` | most tenants, free and standard plans | one connection pool; `set_config` each transaction |
-| `schema` | larger tenants wanting separation without many databases | `SET LOCAL search_path` to the tenant's schema (SDK does it) |
-| `database` | enterprise, residency, customer-managed keys | one small pool per tenant database (SDK keeps an LRU) |
+| `shared` | most tenants, free and standard plans | one connection pool; `set_config` each transaction; policies on every tenant-owned table |
+| `schema` | larger tenants wanting separation without many databases | connects with the tenant's credentials, whose role starts in its schema |
+| `database` | enterprise tenants; with a dedicated plan, a server of their own | one small pool per tenant database, closing idle ones |
 
 The SDK does this routing for platform-managed storage. In Python:
 
@@ -280,8 +280,31 @@ TypeScript). Options and limits: the SDK's README and technical
 specification §7.5. App-managed storage you connect to yourself.
 
 Who creates the storage is the **manager**: `platform` (Matura creates the database or schema and a role for it,
-and hands your app short-lived credentials) or `app` (you create it and register it with Matura). Prefer `platform`
-unless you already run per-tenant databases.
+and hands your app the credentials) or `app` (you create it and register it with Matura). Prefer `platform` unless
+you already run per-tenant databases. A tenant's mode is fixed when it enables the app: changing its plan moves no
+data.
+
+**Connecting today.** The SDKs do not route connections yet (planned). Your app:
+
+1. Reads the placement (`GET /v1/apps/{app}/placements/{tid}`) and serves the tenant only when it is `ready`;
+   otherwise answer `503` with `Retry-After`. Cache it and refresh on `placement.*` events.
+2. For `platform` storage, asks for credentials (`POST …/placements/{tid}/credentials`), keeps them in memory, asks
+   again after `expires_at` and when the database refuses them, and connects to the `host`, `database` and `user`
+   returned. If you set `search_path` yourself in schema mode, use the returned one, followed by `public` when your
+   app lists extensions.
+3. In every mode sets `matura.tenant_id` in each transaction (Go: `matura.WithTenant`). In shared mode this and your
+   policies are the whole boundary between tenants, and every tenant's credentials are the same two roles.
+4. Refuses a suspended tenant (`matura_tenant.status`). The credentials call answers `409 tenant-suspended`. For a
+   schema or database tenant Matura also disables its role and ends its sessions, within seconds, so drop that
+   tenant's pool and ask again after it resumes; in shared mode nothing but your check stops it.
+
+**What the operator can set.** A plan can require a mode; ask for a server of the tenant's own (`dedicated`, with
+database mode: the placement waits until the operator assigns the server); and limit a tenant's role
+(`limits.postgres`: connections, enforced by the server; statement and idle-in-transaction timeouts, which are
+defaults your sessions can change, so set `statement_timeout = 0` for long migrations). Limits do not apply to shared
+mode. To use Postgres extensions such as `pg_trgm` or `vector`, list them in `tenancy.extensions`; the operator must
+allow each, and they are created when a tenant's storage is, so list them before tenants enable the app (technical
+specification §7.7).
 
 ### 7.4 Migrations
 
@@ -295,8 +318,10 @@ unless you already run per-tenant databases.
   `matura.tenant_id` tenant by tenant, or it changes no rows without saying so.
 - Use **expand and contract**: tenants upgrade one after another, so old and new code run against both shapes for a
   while. Add a column nullable, backfill, then make it required in a later release.
-- Report readiness: call `POST /v1/apps/{app}/placements/{tid}:ready` after migrating a new placement. Until then
-  requests for that tenant get `503 tenant-not-ready`.
+- Report readiness: call `POST /v1/apps/{app}/placements/{tid}:ready` after migrating a new placement, and serve the
+  tenant only after that.
+- A suspended tenant gets no credentials (`409 tenant-suspended`): skip it and migrate it when it resumes. In shared
+  mode the tenants share one database, so migrating through any active one covers it.
 
 ## 8. Keeping the directory in sync (level 2)
 
@@ -311,7 +336,7 @@ unless you already run per-tenant databases.
 |---|---|
 | `membership.removed`, `user.deactivated` | unassign open tasks, stop scheduled jobs owned by the user |
 | `user.deleted` | nothing to do: the row stays with name and email cleared, your foreign keys still work |
-| `tenant.suspended` | stop background work for the tenant; requests are already refused at sign-in |
+| `tenant.suspended` | stop background work for the tenant and close its database pool; sign-in is refused, but tokens already issued last up to 5 minutes |
 | `tenant.deleting` | delete the tenant's data and objects, then call `POST …/placements/{tid}:deleted` |
 | `placement.provisioned` | run migrations on the new storage, then `:ready` |
 | `app.role.updated` | nothing: new tokens carry the new `perms`; refresh `matura_app_role` for `perms_ref` |

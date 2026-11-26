@@ -27,6 +27,7 @@ type Plan struct {
 	Name             string          `json:"name"`
 	DataModeRequired *string         `json:"data_mode_required"`
 	DataModeDefault  string          `json:"data_mode_default"`
+	Dedicated        bool            `json:"dedicated"` // each tenant's data on a database server of its own
 	Limits           json.RawMessage `json:"limits"`
 }
 
@@ -43,6 +44,10 @@ func (s *Store) PutPlan(ctx context.Context, sc Scope, p Plan) (Plan, error) {
 	if p.DataModeDefault == "" {
 		p.DataModeDefault = "shared"
 	}
+	if p.Dedicated && (p.DataModeRequired == nil || *p.DataModeRequired != "database") {
+		return Plan{}, invalid("a dedicated plan needs data_mode_required \"database\": each tenant gets a database " +
+			"on a server of its own")
+	}
 	if len(p.Limits) == 0 {
 		p.Limits = json.RawMessage(`{}`)
 	}
@@ -51,13 +56,13 @@ func (s *Store) PutPlan(ctx context.Context, sc Scope, p Plan) (Plan, error) {
 	}
 	var out Plan
 	err := s.tx(ctx, sc, func(tx pgx.Tx) error {
-		if err := mapErr(tx.QueryRow(ctx, `INSERT INTO plan (id, name, data_mode_required, data_mode_default, limits)
-			VALUES ($1, $2, $3, $4, $5)
+		if err := mapErr(tx.QueryRow(ctx, `INSERT INTO plan (id, name, data_mode_required, data_mode_default, limits, dedicated)
+			VALUES ($1, $2, $3, $4, $5, $6)
 			ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, data_mode_required = EXCLUDED.data_mode_required,
-				data_mode_default = EXCLUDED.data_mode_default, limits = EXCLUDED.limits
-			RETURNING id, name, data_mode_required, data_mode_default, limits`,
-			p.ID, p.Name, p.DataModeRequired, p.DataModeDefault, []byte(p.Limits)).
-			Scan(&out.ID, &out.Name, &out.DataModeRequired, &out.DataModeDefault, &out.Limits)); err != nil {
+				data_mode_default = EXCLUDED.data_mode_default, limits = EXCLUDED.limits, dedicated = EXCLUDED.dedicated
+			RETURNING id, name, data_mode_required, data_mode_default, limits, dedicated`,
+			p.ID, p.Name, p.DataModeRequired, p.DataModeDefault, []byte(p.Limits), p.Dedicated).
+			Scan(&out.ID, &out.Name, &out.DataModeRequired, &out.DataModeDefault, &out.Limits, &out.Dedicated)); err != nil {
 			return err
 		}
 		return audit(ctx, tx, uuid.Nil, "plan.updated", "plans/"+out.ID, out)
@@ -68,13 +73,14 @@ func (s *Store) PutPlan(ctx context.Context, sc Scope, p Plan) (Plan, error) {
 func (s *Store) ListPlans(ctx context.Context) ([]Plan, error) {
 	var out []Plan
 	err := s.tx(ctx, Scope{}, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT id, name, data_mode_required, data_mode_default, limits FROM plan ORDER BY id`)
+		rows, err := tx.Query(ctx, `SELECT id, name, data_mode_required, data_mode_default, limits, dedicated FROM plan
+			ORDER BY id`)
 		if err != nil {
 			return err
 		}
 		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (Plan, error) {
 			var p Plan
-			err := r.Scan(&p.ID, &p.Name, &p.DataModeRequired, &p.DataModeDefault, &p.Limits)
+			err := r.Scan(&p.ID, &p.Name, &p.DataModeRequired, &p.DataModeDefault, &p.Limits, &p.Dedicated)
 			return p, err
 		})
 		return err
@@ -235,6 +241,11 @@ func (s *Store) UpdateDBServer(ctx context.Context, sc Scope, km secrets.KeyMana
 		if len(p.Labels) > 0 {
 			labels = []byte(p.Labels)
 		}
+		if p.Dedicated != nil {
+			if err := checkDedicatedChange(ctx, tx, id, *p.Dedicated); err != nil {
+				return err
+			}
+		}
 		out, err = scanDBServer(tx.QueryRow(ctx, `UPDATE db_server SET status = coalesce($2, status),
 			region = coalesce($3, region), dedicated = coalesce($4, dedicated), labels = coalesce($5::jsonb, labels),
 			admin_secret = coalesce($6, admin_secret), admin_secret_fingerprint = coalesce($7, admin_secret_fingerprint),
@@ -246,6 +257,27 @@ func (s *Store) UpdateDBServer(ctx context.Context, sc Scope, km secrets.KeyMana
 		return audit(ctx, tx, uuid.Nil, "db_server.updated", "db-servers/"+out.ID.String(), out)
 	})
 	return out, err
+}
+
+// checkDedicatedChange refuses to flag a server one way while it holds placements that need the other: a dedicated
+// tenant never shares a server, and no other tenant's data goes onto a dedicated one. It locks the server's row, which
+// assigning and recording a placement also take.
+func checkDedicatedChange(ctx context.Context, tx pgx.Tx, id uuid.UUID, dedicated bool) error {
+	if err := tx.QueryRow(ctx, `SELECT 1 FROM db_server WHERE id = $1 FOR UPDATE`, id).Scan(new(int)); err != nil {
+		return mapErr(err)
+	}
+	var n int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM placement WHERE db_server_id = $1 AND state <> 'deleted'
+		AND dedicated <> $2`, id, dedicated).Scan(&n); err != nil {
+		return err
+	}
+	switch {
+	case n == 0:
+		return nil
+	case dedicated:
+		return invalid("%d placements that are not dedicated use this server, so it cannot become dedicated", n)
+	}
+	return invalid("%d dedicated placements use this server, so it must stay dedicated", n)
 }
 
 // DeleteDBServer removes a server no placement uses.

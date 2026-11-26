@@ -4,6 +4,7 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -518,6 +519,13 @@ func (s *Server) applyApp(w http.ResponseWriter, r *http.Request) {
 	if m.Slug != r.PathValue("slug") {
 		problem(w, http.StatusUnprocessableEntity, "invalid", "manifest slug and URL differ")
 		return
+	}
+	for _, name := range m.Tenancy.Extensions {
+		if !slices.Contains(s.postgresExtensions, name) {
+			problem(w, http.StatusUnprocessableEntity, "invalid", fmt.Sprintf(
+				"tenancy extension %q is not on this installation's allow-list (MATURA_POSTGRES_EXTENSIONS)", name))
+			return
+		}
 	}
 	p := principalFrom(r.Context())
 	app, changed, err := s.store.ApplyApp(r.Context(), store.Scope{UserID: p.UserID, Operator: true}, m)

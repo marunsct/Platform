@@ -72,6 +72,9 @@ type Tenancy struct {
 	Modes           []string         `json:"modes"`
 	Managers        []string         `json:"managers"`
 	Default         PlacementDefault `json:"default"`
+	// Extensions are Postgres extensions Matura creates in the storage it provisions; each must be on the operator's
+	// allow-list.
+	Extensions []string `json:"extensions,omitempty"`
 }
 
 type PlacementDefault struct {
@@ -185,6 +188,14 @@ func (m *Manifest) Normalize() error {
 	for _, mg := range t.Managers {
 		if !slices.Contains(allManagers, mg) {
 			return invalid("tenancy manager %q must be app or platform", mg)
+		}
+	}
+	for i, name := range t.Extensions {
+		if !ValidExtensionName(name) {
+			return invalid("tenancy extension %q is not a Postgres extension name", name)
+		}
+		if slices.Contains(t.Extensions[:i], name) {
+			return invalid("tenancy extension %q is listed twice", name)
 		}
 	}
 	if t.Default.Mode == "" {
