@@ -4,8 +4,10 @@ import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/rea
 import { Copy, Mail, Send, UserPlus } from "lucide-react";
 import { AdminPage } from "../app/AdminPage";
 import { useApp } from "../app/context";
+import { JoinPolicy } from "../app/JoinPolicy";
 import { keys, useCurrentTenant } from "../app/queries";
 import { PageHeader, QueryView, errorText, formatDate, relative } from "../app/states";
+import { needsInvitation } from "../lib/errors";
 import { TENANT_ROLES, type Invitation, type InvitationState, type InvitedRole, type TenantRole } from "../lib/types";
 import { Badge, Button, ConfirmDialog, Dialog, EmptyState, Field, Input, Select, Table, Td, Th, THead, Tr, useToast, type Tone } from "../ui";
 
@@ -167,7 +169,8 @@ function InvitationsContent() {
       void qc.invalidateQueries({ queryKey: keys.invitations(tid) });
       setSent(inv);
     },
-    onError: (e) => toast.error("Couldn't resend", errorText(e)),
+    onError: (e) =>
+      toast.error("Couldn't resend", errorText(e) + (needsInvitation(e) ? " Use Invite people to send them a normal invitation instead." : "")),
   });
   const revoke = useMutation({
     mutationFn: (inv: Invitation) => ep.revokeInvitation(tid, inv.id),
@@ -192,6 +195,7 @@ function InvitationsContent() {
           ) : undefined
         }
       />
+      {canManage ? <JoinPolicy /> : null}
       <QueryView query={invitations} forbidden="see and send invitations">
         {(list) =>
           list.length === 0 ? (

@@ -218,7 +218,8 @@ this format ([migration guide](../guide/migrating.md)).
   sends `If-Match`. A 403 saying the caller's role is too low shows a "you need admin access" state rather than an
   error; any other 403 shows its reason (support access needed, read-only support access, suspended organisation …).
   An operator who is not a member of the organisation is told so, gets no controls the server would refuse, and may
-  rename it. The audit filters query once typing pauses (300 ms).
+  rename it. The audit filters query once typing pauses (300 ms). The portal onboards people by invitation link
+  only; the members and invitations pages say so.
 - **Roles:** the admin pages (invitations, agents, single sign-on, directory sync, audit log) are in the sidebar
   only for owners, admins and operators; for others they show the same state without calling the API.
 

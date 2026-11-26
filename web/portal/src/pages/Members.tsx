@@ -3,6 +3,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Search, UserPlus, Users } from "lucide-react";
 import { useApp } from "../app/context";
+import { JoinPolicy } from "../app/JoinPolicy";
 import { keys, useCurrentTenant } from "../app/queries";
 import { Avatar, PageHeader, QueryView, errorText, formatDate } from "../app/states";
 import { TENANT_ROLES, type Member, type TenantRole } from "../lib/types";
@@ -76,6 +77,7 @@ export function MembersPage() {
           ) : undefined
         }
       />
+      {canManage ? <JoinPolicy /> : null}
       <QueryView query={members} forbidden="see the member list">
         {(list) => {
           const needle = q.trim().toLowerCase();

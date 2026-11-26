@@ -33,6 +33,14 @@ export function forbiddenMessage(err: ApiError): { title: string; text: string }
   return forbidden[err.code] ?? { title: "Not allowed", text: sentence(err.detail) };
 }
 
+/**
+ * A refusal to onboard someone without their consent: adding an existing account directly, or creating one with a
+ * temporary password, is for operators and verified domains only (spec §5.1). Everyone else sends an invitation.
+ */
+export function needsInvitation(err: unknown): boolean {
+  return err instanceof ApiError && err.forbidden && !needsAdmin(err) && !(err.code in forbidden) && !err.code.startsWith("tenant-");
+}
+
 export function errorText(err: unknown): string {
   if (needsAdmin(err)) return "You need admin access for this.";
   if (err instanceof ApiError && err.forbidden) return forbiddenMessage(err).text;

@@ -26,6 +26,11 @@ you on the same page when you switch. Theme (light, dark, system) is in the user
 Pages marked "owners and admins" are left out of other people's sidebar; opening one by its address says that admin
 access is needed.
 
+People join through invitations, including those who already have an account. Adding an account directly or with a
+temporary password is an API call limited to operators and the organisation's verified domains; the portal does not
+offer it, and where the server refuses something on those grounds it shows the server's reason and points to a normal
+invitation.
+
 When an invitation is sent the portal also shows its link once, so you can pass it on yourself if this server has
 no SMTP relay (`MATURA_SMTP_ADDR`). Dialogs that show something only once (this link, an agent secret, a SCIM token)
 do not close on a click outside them.
