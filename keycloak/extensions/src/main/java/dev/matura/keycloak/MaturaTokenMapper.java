@@ -22,9 +22,10 @@ import java.util.Map;
 
 /**
  * Adds tid, tenant, wid, troles, roles, perms (or perms_ref), ver and pmode to access tokens, from maturad
- * (technical specification §6). The tenant comes from the authorisation request parameter {@code matura_tenant}
- * (slug or id), else the one the user used last; the workspace from {@code matura_workspace}. A user outside the
- * tenant, or a tenant that has not enabled the app, gets {@code access_denied} with the reason as description.
+ * (technical specification §6). The tenant comes from the parameter {@code matura_tenant} (slug or id) of the token
+ * request (a code exchange or a refresh), else of the authorisation request, else it is the one the user used last;
+ * the workspace comes from {@code matura_workspace} of the authorisation request. A user outside the tenant, or a
+ * tenant that has not enabled the app, gets {@code access_denied} with the reason as description.
  *
  * <p>On an agent's client (TS15) it also sends the audience the request asked for ({@code matura_app},
  * {@code audience} or {@code resource} parameter), and maturad answers with the agent's tenant, the app's client id
@@ -36,6 +37,8 @@ public class MaturaTokenMapper extends AbstractOIDCProtocolMapper implements OID
     public static final String ID = "matura-token-mapper";
     static final String TENANT_NOTE = "client_request_param_matura_tenant";
     static final String WORKSPACE_NOTE = "client_request_param_matura_workspace";
+    /** Client-session notes, one per organisation: the workspace its tokens were last asked for. */
+    static final String WORKSPACE_OF_NOTE = "matura.workspace:";
     /** User-session note: when the mapper last issued a token in the session (Unix ms), for idle timeouts. */
     static final String LAST_USE_NOTE = "matura.last_token";
 
@@ -69,9 +72,15 @@ public class MaturaTokenMapper extends AbstractOIDCProtocolMapper implements OID
         UserModel user = userSession.getUser();
         String name = String.join(" ", nz(user.getFirstName()), nz(user.getLastName())).trim();
         long lastUse = parseLong(userSession.getNote(LAST_USE_NOTE));
+        // The organisation this token request names wins over the one the client session remembers, which another
+        // authorisation request in the same sign-in session (a second tab) may have replaced.
+        String asked = requestedTenant(session);
+        String tenant = asked == null ? cs.getNote(TENANT_NOTE) : asked;
+        // a workspace belongs to one organisation: with one named here, only the workspace remembered for it
+        String workspace = asked == null ? cs.getNote(WORKSPACE_NOTE) : cs.getNote(WORKSPACE_OF_NOTE + asked);
         MaturaClient.Request req = new MaturaClient.Request(user.getId(), user.getEmail(), user.isEmailVerified(), name,
-                user.getFirstAttribute("locale"), cs.getClient().getClientId(), cs.getNote(TENANT_NOTE),
-                cs.getNote(WORKSPACE_NOTE), userSession.getStarted() * 1000L, lastUse, requestedAudience(session));
+                user.getFirstAttribute("locale"), cs.getClient().getClientId(), tenant,
+                workspace, userSession.getStarted() * 1000L, lastUse, requestedAudience(session));
         MaturaClient.Answer answer;
         try {
             answer = client().tokenContext(req);
@@ -88,8 +97,69 @@ public class MaturaTokenMapper extends AbstractOIDCProtocolMapper implements OID
             throw new ErrorResponseException(OAuthErrorException.ACCESS_DENIED, answer.refusal(), Response.Status.FORBIDDEN);
         }
         userSession.setNote(LAST_USE_NOTE, Long.toString(System.currentTimeMillis()));
+        remember(cs, asked, workspace, answer.claims());
         MaturaClaims.apply(token, answer.claims());
         return token;
+    }
+
+    /**
+     * After a token is issued (never after a refusal, so a refused switch changes nothing): an organisation named by
+     * the token request becomes the client session's, so later refreshes without the parameter stay in it, and the
+     * workspace used is remembered for that organisation.
+     */
+    private static void remember(AuthenticatedClientSessionModel cs, String asked, String workspace,
+                                 Map<String, Object> claims) {
+        if (!(claims.get("tid") instanceof String tid)) {
+            return;
+        }
+        if (asked != null) {
+            cs.setNote(TENANT_NOTE, tid);
+            if (workspace == null) {
+                cs.removeNote(WORKSPACE_NOTE);
+            } else {
+                cs.setNote(WORKSPACE_NOTE, workspace);
+            }
+        }
+        if (workspace != null) {
+            cs.setNote(WORKSPACE_OF_NOTE + tid, workspace);
+            if (claims.get("tenant") instanceof String slug) {
+                cs.setNote(WORKSPACE_OF_NOTE + slug, workspace);
+            }
+        }
+    }
+
+    /**
+     * The {@code matura_tenant} form parameter of a code exchange or refresh at the token endpoint; null otherwise,
+     * so that no other endpoint that runs mappers can move a session to another organisation.
+     */
+    static String requestedTenant(KeycloakSession session) {
+        try {
+            HttpRequest req = session.getContext().getHttpRequest();
+            if (req == null || !"POST".equals(req.getHttpMethod())) {
+                return null;
+            }
+            return tokenRequestTenant(session.getContext().getUri().getPath(), req.getDecodedFormParameters());
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    static final String TOKEN_PATH = "/protocol/openid-connect/token";
+
+    static String tokenRequestTenant(String path, Map<String, List<String>> form) {
+        if (path == null || !path.endsWith(TOKEN_PATH) || form == null) {
+            return null;
+        }
+        String grant = first(form, "grant_type");
+        if (!"authorization_code".equals(grant) && !"refresh_token".equals(grant)) {
+            return null;
+        }
+        return first(form, "matura_tenant");
+    }
+
+    private static String first(Map<String, List<String>> form, String name) {
+        List<String> v = form.get(name);
+        return v == null || v.isEmpty() || v.get(0) == null || v.get(0).isBlank() ? null : v.get(0).trim();
     }
 
     /** Audience parameters an agent's client may send: Matura's own, RFC 8693's and RFC 8707's (in that order). */
@@ -111,9 +181,9 @@ public class MaturaTokenMapper extends AbstractOIDCProtocolMapper implements OID
 
     static String firstAudience(Map<String, List<String>> form) {
         for (String name : AUDIENCE_PARAMS) {
-            List<String> v = form.get(name);
-            if (v != null && !v.isEmpty() && v.get(0) != null && !v.get(0).isBlank()) {
-                return v.get(0).trim();
+            String v = first(form, name);
+            if (v != null) {
+                return v;
             }
         }
         return null;

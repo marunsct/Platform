@@ -5908,7 +5908,9 @@ paths:
                   type: string
                 tenant:
                   type: string
-                  description: Tenant slug or id; empty means the tenant used last, else the first one.
+                  description: |
+                    Tenant slug or id. Empty, `@last` or `@choose` names none: the tenant used last, else the first
+                    one.
                 workspace:
                   type: string
                   description: Workspace id; empty means the tenant's default workspace.

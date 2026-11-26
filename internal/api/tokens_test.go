@@ -112,6 +112,15 @@ func TestTokenContext(t *testing.T) {
 	if _, c := ask(alice.user, "agentcanvas", "", ""); c["tenant"] != "acme" {
 		t.Fatalf("last used: %v", c)
 	}
+	// "@last" and "@choose" name no organisation (they speak to Keycloak's chooser)
+	for _, none := range []string{"@last", "@choose"} {
+		if code, c := ask(alice.user, "agentcanvas", none, ""); code != 200 || c["tenant"] != "acme" {
+			t.Errorf("%s: %d %v", none, code, c)
+		}
+	}
+	if code, c := ask(alice.user, "agentcanvas", "@other", ""); code != http.StatusForbidden || c["error_description"] != "not_a_member" {
+		t.Errorf("@other: %d %v", code, c)
+	}
 	// a brand-new user with no tenant gets a token without tid, for onboarding
 	if code, c := ask(ids.New(), "agentcanvas", "", ""); code != 200 || c["tid"] != nil || len(c["roles"].([]any)) != 0 {
 		t.Fatalf("new user: %d %v", code, c)

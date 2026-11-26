@@ -389,7 +389,8 @@ The Java mapper (`keycloak/extensions`, provider id `matura-token-mapper`, attac
 protocol mapper; a realm import that lists its own client scopes would replace Keycloak's built-in ones, such as
 `basic`, which carries `sub`) calls `POST /internal/v1/token-context` once per token issue (5-second in-memory cache)
 and adds the claims in contract §2. It fails closed: if `maturad` cannot be reached, no token is issued. Tenant
-choice comes from the authorisation request parameter `matura_tenant=<slug|id>`, else the user's last-used tenant;
+choice comes from `matura_tenant=<slug|id>` of the token request (below), else of the authorisation request, else
+the user's last-used tenant;
 `matura_workspace=<id>` picks a workspace, else the tenant's default. A user without a
 membership in the requested tenant gets `access_denied`. A tenant that has not enabled the app gets
 `access_denied` with `error_description=app_not_enabled`. A suspended tenant gets `tenant_suspended`, one pending deletion `tenant_pending_deletion` (§5.3). The mapper also sends the Keycloak session's start and the
@@ -397,11 +398,24 @@ time it last issued a token in that session (user-session note `matura.last_toke
 `session_max_age` or `idle_timeout` (§13.4) is exceeded maturad refuses with `session_expired` and the mapper ends
 the session, so the next authorisation request signs in again.
 
-**Two requests in one sign-in session** (measured on Keycloak 26.8.2, `scripts/e2e_organisations.py`). Keycloak
-keeps one client session per sign-in session and client, and the organisation is a note on it. A second
-authorisation request that names another organisation (a second tab) replaces the note, and the first tab's next
-refresh returns a token for the second organisation: tabs cross over. A `matura_tenant` form parameter on the token
-request is ignored.
+**Switching, and two requests in one sign-in session.** Keycloak keeps one client session per sign-in session and
+client, and the organisation is a note on it (`client_request_param_matura_tenant`). A second authorisation request
+that names another organisation (a second tab) replaces the note, so the first tab's next refresh returns a token
+for the second organisation (measured on Keycloak 26.8.2). The mapper therefore also reads `matura_tenant` from the
+form of the **token request** (grant `authorization_code` or `refresh_token`, at the token endpoint only) and prefers
+it to the note:
+
+- an app switches with one refresh call, no redirect: the answer is a token for the organisation named, or a refusal
+  (`access_denied` with the reasons above), after which the same refresh token still works;
+- after a switch the note holds that organisation's id, so later refreshes without the parameter stay in it;
+- an app that sends its organisation with every refresh cannot be crossed over by another tab; it compares `tid`
+  (contract §2);
+- a workspace does not follow a switch: the token has the workspace the client session last used in that
+  organisation, else the default one.
+
+A refresh token thereby yields tokens for any organisation of its person; every check above still runs for each, the
+realm rotates refresh tokens and refuses reuse, and the browser session could already switch by redirect (plan 25,
+D4). `matura_tenant=@last` and `@choose` name no organisation to a token (`@` cannot occur in a slug).
 
 **The list of organisations.** One function answers which organisations a person can open in an app and which is
 preselected (`store.TenantChoices`): `GET /v1/me/tenants?app=<client id or slug>&q=` gives the person's active

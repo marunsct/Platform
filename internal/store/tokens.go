@@ -19,7 +19,7 @@ const MaxPermsInToken = 40
 type TokenRequest struct {
 	User      UserProfile
 	ClientID  string
-	Tenant    string // slug or id; empty means the tenant used last, else the first one
+	Tenant    string // slug or id; empty, TenantLast or TenantChoose: the tenant used last, else the first one
 	Workspace string // id; empty means the tenant's default workspace
 	// The Keycloak session the token is issued from: when it started and when the mapper last issued a token in
 	// it. Zero values skip the tenant's session limits.
@@ -32,6 +32,13 @@ type TokenRequest struct {
 	// APIAudience is maturad's own API audience (MATURA_AUDIENCE): an agent may ask for a token for it.
 	APIAudience string
 }
+
+// The values of matura_tenant that name no organisation. "@" cannot occur in a slug. TenantChoose asks Keycloak's
+// chooser to show its page and TenantLast not to; to a token they both mean none named.
+const (
+	TenantLast   = "@last"
+	TenantChoose = "@choose"
+)
 
 // TokenContext is the Matura part of an access token (contract §2).
 type TokenContext struct {
@@ -192,6 +199,9 @@ func chooseTenant(ctx context.Context, tx pgx.Tx, userID uuid.UUID, want string)
 		FROM membership m JOIN tenant t ON t.id = m.tenant_id
 		WHERE m.user_id = $1 AND m.status = 'active' AND t.status <> 'deleted'`
 	var args = []any{userID}
+	if want == TenantLast || want == TenantChoose {
+		want = ""
+	}
 	switch {
 	case want != "":
 		if id, err := uuid.Parse(want); err == nil {

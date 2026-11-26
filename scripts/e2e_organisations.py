@@ -10,7 +10,7 @@ Without MATURA_E2E_PSQL, psql is run on MATURA_E2E_DATABASE (a superuser, so the
 Needs requests and beautifulsoup4. It turns on direct grants for matura-console (to get tokens for maturad) and
 creates two public app clients with Matura's mapper. Do not run it against a shared realm.
 """
-import base64, hashlib, json, os, secrets, shlex, subprocess, sys, urllib.parse, uuid
+import base64, hashlib, json, os, secrets, shlex, subprocess, sys, time, urllib.parse, uuid
 
 import requests
 from bs4 import BeautifulSoup
@@ -218,8 +218,8 @@ globex = organisation("globex", "Globex")
 initech = organisation("initech", "Initech")  # nobody below is a member of it
 ACME, GLOBEX, INITECH = acme["slug"], globex["slug"], initech["slug"]
 
-# --- T0: two organisations in one sign-in session ---------------------------------------------------------------------
-sam, _ = person("sam", acme, globex)
+# --- two organisations in one sign-in session, and switching with a token request (T0, T2) ----------------------------
+sam, sam_id = person("sam", acme, globex)
 b = Browser()
 first = b.tokens(b.sign_in(sam, matura_tenant=ACME))
 check(tenant_of(first) == ACME, f"the authorisation request names the organisation: {tenant_of(first)}")
@@ -228,13 +228,61 @@ check(signed_in(again), "a second request in the session is silent")
 second = b.tokens(again)
 check(tenant_of(second) == GLOBEX, f"and its token is for the organisation it names: {tenant_of(second)}")
 check(claims(first)["sid"] == claims(second)["sid"], "both belong to one Keycloak session")
-crossed = refresh(first)
-# Today's behaviour (plan 25, gap 4): the organisation is one note on the client session, so the first tab's refresh
-# answers for the organisation the second tab asked for.
-check(tenant_of(crossed) == GLOBEX, f"T0: the first tab's refresh is crossed over to: {tenant_of(crossed)}")
-# Today a matura_tenant form parameter on the token request is ignored.
-asked = refresh(crossed, matura_tenant=ACME)
-check(tenant_of(asked) == GLOBEX, f"T0: matura_tenant on a refresh is ignored: {tenant_of(asked)}")
+first = refresh(first)
+# The organisation is one note on the client session: a tab that does not name its organisation when it refreshes
+# gets the one the last authorisation request asked for.
+check(tenant_of(first) == GLOBEX, f"a refresh without matura_tenant is crossed over to: {tenant_of(first)}")
+
+first = refresh(first, matura_tenant=ACME)
+check(tenant_of(first) == ACME and claims(first)["tid"] == acme["id"],
+      f"a refresh with matura_tenant switches: {tenant_of(first)}")
+for round in (1, 2, 3):
+    second = refresh(second, matura_tenant=GLOBEX)
+    first = refresh(first, matura_tenant=ACME)
+    check((tenant_of(first), tenant_of(second)) == (ACME, GLOBEX),
+          f"round {round}: two tabs that name their organisation never cross: {tenant_of(first)}, {tenant_of(second)}")
+second = refresh(second, matura_tenant=globex["id"])
+check(tenant_of(second) == GLOBEX, f"by id as by slug: {tenant_of(second)}")
+stayed = refresh(second)
+check(tenant_of(stayed) == GLOBEX, f"a switch stays for refreshes without the parameter: {tenant_of(stayed)}")
+
+for wanted, why in ((INITECH, "not_a_member"), (initech["id"], "not_a_member"), ("no-such-org", "not_a_member")):
+    refused = refresh(stayed, matura_tenant=wanted)
+    check(refused.get("error") == "access_denied" and refused.get("error_description") == why,
+          f"switching to an organisation the person is not in is refused: {refused}")
+kept = refresh(stayed)
+check(tenant_of(kept) == GLOBEX, f"after a refusal the old refresh token still works, same organisation: {tenant_of(kept)}")
+none = refresh(kept, matura_tenant="@last")
+check(tenant_of(none) == GLOBEX, f"@last names none: the one used last: {tenant_of(none)}")
+
+# an organisation that cannot be had refuses the switch too
+nobill = organisation("nobill", "No Billing", apps=(OTHER,))
+join(sam_id, nobill)
+refused = refresh(none, matura_tenant=nobill["slug"])
+check(refused.get("error_description") == "app_not_enabled", f"app not enabled: {refused}")
+must(OP.post(f"{MD}/admin/v1/tenants/{nobill['id']}:suspend", json={"reason": "test"}))
+time.sleep(6)  # the extension caches an answer for five seconds
+refused = refresh(none, matura_tenant=nobill["slug"])
+check(refused.get("error_description") == "tenant_suspended", f"suspended: {refused}")
+
+# the code exchange may name it as well
+b = Browser()
+t = b.tokens(b.sign_in(sam, matura_tenant=ACME), matura_tenant=GLOBEX)
+check(tenant_of(t) == GLOBEX, f"matura_tenant on the code exchange wins over the authorisation request: {tenant_of(t)}")
+
+# a workspace belongs to its organisation: it does not follow a switch, and comes back with its organisation
+lab = must(OWNER.post(f"{MD}/v1/tenants/{acme['id']}/workspaces", json={"name": "Lab"},
+                      headers={"Idempotency-Key": str(uuid.uuid4())}))
+b = Browser()
+t = b.tokens(b.sign_in(sam, matura_tenant=ACME, matura_workspace=lab["id"]))
+check(claims(t).get("wid") == lab["id"], f"the workspace asked for: {tenant_of(t)}")
+t = refresh(t, matura_tenant=GLOBEX)
+check(tenant_of(t) == GLOBEX and claims(t).get("wid") != lab["id"], f"switching leaves the workspace: {tenant_of(t)}")
+t = refresh(t, matura_tenant=ACME)
+check(tenant_of(t) == ACME and claims(t).get("wid") == lab["id"], f"switching back finds it again: {tenant_of(t)}")
+t = refresh(t, matura_tenant=GLOBEX)
+t = refresh(t)
+check(tenant_of(t) == GLOBEX, f"and no stale workspace breaks a plain refresh: {tenant_of(t)}")
 
 print("ALL PASS" if ok else "SOME FAILED")
 sys.exit(0 if ok else 1)
