@@ -5,7 +5,7 @@
 //	          (the app's row-level security separates tenants)
 //	schema:   database <app>_bridge once per server; schema t_<tenant> owned by role <app>_t_<id>, whose
 //	          search_path is that schema; the role can connect to the bridge database and use nothing else
-//	database: database <app>_t_<tenant> owned by role <app>_t_<id>; CONNECT revoked from PUBLIC
+//	database: database <app>_t_<tenant> (see databaseName) owned by role <app>_t_<id>; CONNECT revoked from PUBLIC
 //
 // Every step checks before it creates, so a step that failed halfway is safe to run again.
 package placement
@@ -121,6 +121,17 @@ func shortID(j store.PlacementJob) string {
 	return h[len(h)-12:] // the random end of a UUIDv7
 }
 
+// databaseName is a database-mode tenant's database, <app>_t_<tenant>. When that is longer than Postgres keeps, its
+// end is replaced by the tenant's short id, so tenants whose slugs start alike do not get the same database.
+func databaseName(j store.PlacementJob) string {
+	name := ident(j.AppSlug, "t", j.TenantSlug)
+	if len(j.AppSlug)+len("_t_")+len(j.TenantSlug) > len(name) {
+		id := shortID(j)
+		name = name[:len(name)-len(id)-1] + "_" + id
+	}
+	return name
+}
+
 func password() string {
 	b := make([]byte, 24)
 	if _, err := rand.Read(b); err != nil {
@@ -177,22 +188,30 @@ func ensureRole(ctx context.Context, c *pgx.Conn, role, pw string, login bool) e
 	return err
 }
 
+// ensureDatabase creates db, owned by owner when given, and closes it to PUBLIC. One that exists is taken over, as
+// left by an earlier attempt, only when owner owns it: another role's database is another tenant's or app's.
 func ensureDatabase(ctx context.Context, c *pgx.Conn, db, owner string) error {
-	ok, err := exists(ctx, c, `SELECT 1 FROM pg_database WHERE datname = $1`, db)
-	if err != nil || ok {
-		return err
-	}
-	stmt := "CREATE DATABASE " + q(db)
-	if owner != "" {
-		// the admin must be a member of the owner role to give it a database (Postgres 16 rule)
-		if _, err := c.Exec(ctx, "GRANT "+q(owner)+" TO CURRENT_USER"); err != nil {
+	var current string
+	err := c.QueryRow(ctx, `SELECT pg_get_userbyid(datdba)::text FROM pg_database WHERE datname = $1`, db).Scan(&current)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		stmt := "CREATE DATABASE " + q(db)
+		if owner != "" {
+			// the admin must be a member of the owner role to give it a database (Postgres 16 rule)
+			if _, err := c.Exec(ctx, "GRANT "+q(owner)+" TO CURRENT_USER"); err != nil {
+				return err
+			}
+			stmt += " OWNER " + q(owner)
+		}
+		if _, err := c.Exec(ctx, stmt); err != nil {
 			return err
 		}
-		stmt += " OWNER " + q(owner)
-	}
-	if _, err := c.Exec(ctx, stmt); err != nil {
+	case err != nil:
 		return err
+	case owner != "" && current != owner:
+		return fmt.Errorf("database %q already exists and belongs to role %q, not %q", db, current, owner)
 	}
+	// every time: an earlier attempt may have stopped between creating the database and this
 	_, err = c.Exec(ctx, "REVOKE ALL ON DATABASE "+q(db)+" FROM PUBLIC")
 	return err
 }
@@ -273,7 +292,7 @@ func (p *Provisioner) provision(ctx context.Context, j store.PlacementJob) error
 			}
 		}
 	case "database":
-		out.Database, out.Role = ident(j.AppSlug, "t", j.TenantSlug), ident(j.AppSlug, "t", shortID(j))
+		out.Database, out.Role = databaseName(j), ident(j.AppSlug, "t", shortID(j))
 		if err := ensureRole(ctx, c, out.Role, out.RolePassword, true); err != nil {
 			return err
 		}
