@@ -33,12 +33,12 @@ export function DashboardPage() {
   const stats = useQuery({ queryKey: operatorKeys.stats, queryFn: api.stats });
   return (
     <>
-      <PageHeader title="Dashboard" description="Organisations, users and apps of this installation." />
+      <PageHeader title="Dashboard" description="Tenants, users and apps of this installation." />
       <QueryView query={stats}>
         {(s) => (
           <>
             <div className="grid gap-3 sm:grid-cols-3">
-              <Count label="Organisations" icon={Building2} counts={s.tenants} />
+              <Count label="Tenants" icon={Building2} counts={s.tenants} />
               <Count label="Users" icon={Users} counts={s.users} />
               <Count label="Apps" icon={AppWindow} counts={{ total: s.apps.total }} />
             </div>
@@ -51,7 +51,7 @@ export function DashboardPage() {
                   <tr>
                     <Th>App</Th>
                     <Th>Status</Th>
-                    <Th className="text-right">Organisations using it</Th>
+                    <Th className="text-right">Tenants using it</Th>
                   </tr>
                 </THead>
                 <tbody>

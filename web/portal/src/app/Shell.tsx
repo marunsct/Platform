@@ -45,7 +45,10 @@ const tenantNav = [
   { to: "/t/$tid/audit", label: "Audit log", icon: ScrollText, admin: true },
 ] as const;
 
-const operatorNav = [{ to: "/operator", label: "Dashboard", icon: LayoutDashboard, exact: true }] as const;
+const operatorNav = [
+  { to: "/operator", label: "Dashboard", icon: LayoutDashboard, exact: true },
+  { to: "/operator/tenants", label: "Tenants", icon: Building2 },
+] as const;
 
 /** Whether the page shown is in the operator area, for an operator (others get Not found there). */
 function useInOperatorArea(): boolean {

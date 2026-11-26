@@ -45,7 +45,8 @@ what you do there is about the whole installation. Anyone else who opens the add
 
 | Page | What you can do |
 |---|---|
-| Dashboard | how many organisations and users there are, by status, and each app with the number of organisations using it |
+| Dashboard | how many tenants (organisations) and users there are, by status, and each app with the number of tenants using it |
+| Tenants | every organisation by address name, with status, plan, members and creation date; search by name or address name; filter by status (deleted ones show only when you ask for them); **Load more** after the first 50; a name opens the tenant's record |
 
 ## Running it
 

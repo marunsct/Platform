@@ -14,7 +14,7 @@ test("operator: Installation in the switcher, with the installation's counts", a
   await menu.getByRole("menuitem", { name: "Installation" }).click();
   await loaded(page, "Dashboard");
   await expect(page).toHaveURL(/\/portal\/operator\/?$/);
-  await expect(page.getByRole("region", { name: "Organisations" })).toContainText("active");
+  await expect(page.getByRole("region", { name: "Tenants" })).toContainText("active");
   await expect(page.getByRole("region", { name: "Users" })).toContainText("active");
   await expect(page.getByRole("row", { name: /agentcanvas/ })).toBeVisible();
   await expect(nav.getByRole("link", { name: "Members" })).toHaveCount(0);
