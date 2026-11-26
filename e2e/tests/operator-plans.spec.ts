@@ -34,7 +34,7 @@ test("operator: a member limit below usage is saved, and the next acceptance say
   await page.getByRole("button", { name: `Edit Small ${run}` }).click();
   await page.getByLabel("Max members").fill("0"); // below the one member it has
   await page.getByRole("button", { name: "Save" }).click();
-  await expect(page.getByRole("row", { name: new RegExp(plan) })).toContainText("0");
+  await expect(page.getByRole("dialog")).toBeHidden(); // closed once saved; the plan's name may itself hold a "0"
   const stored = (await operator("GET", "/admin/v1/plans")).items.find((p: { id: string }) => p.id === plan);
   expect(stored.limits).toEqual({ max_members: 0, features: { sso: true } }); // what the page does not show is kept
 
