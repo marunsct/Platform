@@ -274,7 +274,7 @@ type RolePatch struct {
 // UpdateRole edits a role in Matura (RL-8). The role is marked edited, so manifests stop changing it (RL-10).
 func (s *Store) UpdateRole(ctx context.Context, sc Scope, appSlug, name string, p RolePatch) (Role, error) {
 	var out Role
-	err := s.tx(ctx, sc, func(tx pgx.Tx) error {
+	change := func(tx pgx.Tx) error {
 		app, err := getAppBySlug(ctx, tx, appSlug)
 		if err != nil {
 			return err
@@ -300,6 +300,12 @@ func (s *Store) UpdateRole(ctx context.Context, sc Scope, appSlug, name string, 
 		if p.IsDefault != nil && !*p.IsDefault {
 			return invalid("make another role the default instead of unsetting this one")
 		}
+		var tenants []uuid.UUID
+		if newName != cur.Name {
+			if tenants, err = lockRenamedRows(ctx, tx, app, cur.Name, newName); err != nil {
+				return err
+			}
+		}
 		v, err := nextVersion(ctx, tx)
 		if err != nil {
 			return err
@@ -308,6 +314,11 @@ func (s *Store) UpdateRole(ctx context.Context, sc Scope, appSlug, name string, 
 			permissions = $6, edited = true, version = $7 WHERE app_id = $1 AND name = $2`,
 			app.ID, cur.Name, newName, p.Description != nil, p.Description, perms, v); err != nil {
 			return mapErr(err)
+		}
+		if newName != cur.Name {
+			if err := lockRenameChains(ctx, tx, tenants); err != nil {
+				return err
+			}
 		}
 		if p.IsDefault != nil {
 			if _, err := tx.Exec(ctx, `UPDATE app_role SET is_default = (name = $2) WHERE app_id = $1`, app.ID, newName); err != nil {
@@ -334,7 +345,8 @@ func (s *Store) UpdateRole(ctx context.Context, sc Scope, appSlug, name string, 
 			return err
 		}
 		return renameRoleInInvitations(ctx, tx, app.Slug, cur.Name, newName, v)
-	})
+	}
+	err := retryBusy(ctx, func() error { return s.tx(ctx, sc, change) })
 	return out, err
 }
 

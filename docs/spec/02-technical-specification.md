@@ -111,6 +111,11 @@ limited to its caller (`principal = matura.user_id`) or operator scope, which cl
 - `app_secret` is read to authenticate an app before any scope exists, by the hash of the presented secret. It holds
   only hashes, and its management routes are operator-only.
 
+A role rename (`PATCH /admin/v1/apps/{slug}/roles/{name}`) writes grants, invitations, SCIM mappings and audit
+chains of every tenant that uses the role, in one transaction. Tenant changes lock those in other orders, so the
+rename takes them with `NOWAIT`: when one stays busy for 200 ms it rolls back and starts again, and so never
+deadlocks with them. After 20 attempts it answers 409 and the role keeps its name.
+
 ## 4. Authentication of callers to `maturad`
 
 | Caller | Credential | Scope |

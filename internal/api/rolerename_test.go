@@ -376,3 +376,92 @@ func TestRoleRenamesLeaveNoTuplesBehind(t *testing.T) {
 		})
 	}
 }
+
+// A member change locks its tenant (or only the tenant's audit chain) before it reaches the grants. A rename locks
+// grants and audit chains, so it must give way: neither side may be refused as a deadlock.
+func TestRoleRenameDoesNotDeadlockWithTenantChanges(t *testing.T) {
+	const (
+		tenantLock = `SELECT 1 FROM tenant WHERE id = $1 FOR UPDATE`
+		chainLock  = `SELECT 1 FROM audit_chain WHERE chain = $1 FOR UPDATE`
+		grantLock  = `SELECT 1 FROM role_grant WHERE tenant_id = $1 FOR UPDATE`
+		inviteLock = `SELECT 1 FROM invitation WHERE tenant_id = $1 FOR UPDATE`
+	)
+	// each change takes its locks in this order, the rename starting after all but the last
+	for name, locks := range map[string][]string{
+		"member removal":        {tenantLock, chainLock, grantLock},
+		"audited grant change":  {chainLock, grantLock},
+		"invitation acceptance": {inviteLock, tenantLock, chainLock},
+		"invitation revocation": {inviteLock, chainLock},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv, _, _, pool := setupPool(t)
+			op := client{t: t, srv: srv, user: ids.New(), op: true}
+			op.must(http.StatusOK, "PUT", "/admin/v1/apps/devflow", manifest)
+			owner := client{t: t, srv: srv, user: ids.New()}
+			tid := owner.must(http.StatusCreated, "POST", "/v1/tenants",
+				map[string]any{"slug": "acme", "name": "Acme"})["id"].(string)
+			owner.must(http.StatusOK, "PUT", "/v1/tenants/"+tid+"/apps/devflow", nil)
+			owner.must(http.StatusCreated, "POST", "/v1/tenants/"+tid+"/grants",
+				map[string]any{"app": "devflow", "user_id": owner.user, "role": "admin"})
+			owner.must(http.StatusCreated, "POST", "/v1/tenants/"+tid+"/invitations", map[string]any{
+				"email": "dee@example.test", "app_roles": []any{map[string]any{"app": "devflow", "role": "admin"}}})
+
+			ctx := context.Background()
+			change, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = change.Rollback(ctx) }()
+			if _, err := change.Exec(ctx, `SELECT set_config('matura.scope', 'operator', true)`); err != nil {
+				t.Fatal(err)
+			}
+			lock := func(q string) error { _, err := change.Exec(ctx, q, tid); return err }
+			for _, q := range locks[:len(locks)-1] {
+				if err := lock(q); err != nil {
+					t.Fatal(err)
+				}
+			}
+			type answer struct {
+				code int
+				body map[string]any
+			}
+			renamed := make(chan answer, 1)
+			go func() {
+				code, body := op.do("PATCH", "/admin/v1/apps/devflow/roles/admin", map[string]any{"name": "chief"})
+				renamed <- answer{code, body}
+			}()
+			time.Sleep(500 * time.Millisecond)
+			if err := lock(locks[len(locks)-1]); err != nil {
+				t.Errorf("the tenant's change: %v", err)
+			} else if err := change.Commit(ctx); err != nil {
+				t.Errorf("committing the tenant's change: %v", err)
+			}
+			_ = change.Rollback(ctx)
+			if a := <-renamed; a.code != http.StatusOK {
+				t.Errorf("the rename: %d %v", a.code, a.body)
+			}
+		})
+	}
+}
+
+// A change that never lets go ends the rename with a conflict, and leaves the role as it was.
+func TestRoleRenameGivesUpOnBusyGrants(t *testing.T) {
+	srv, _, _, pool := setupPool(t)
+	op := client{t: t, srv: srv, user: ids.New(), op: true}
+	op.must(http.StatusOK, "PUT", "/admin/v1/apps/devflow", manifest)
+	ctx := context.Background()
+	held, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = held.Rollback(ctx) }()
+	// the installation's audit chain, which every rename writes
+	if _, err := held.Exec(ctx, `SELECT 1 FROM audit_chain WHERE chain = $1 FOR UPDATE`, uuid.Nil); err != nil {
+		t.Fatal(err)
+	}
+	op.must(http.StatusConflict, "PATCH", "/admin/v1/apps/devflow/roles/admin", map[string]any{"name": "chief"})
+	if err := held.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	op.must(http.StatusOK, "PATCH", "/admin/v1/apps/devflow/roles/admin", map[string]any{"name": "chief"})
+}
