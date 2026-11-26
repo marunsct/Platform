@@ -285,7 +285,14 @@ unless you already run per-tenant databases.
 
 ### 7.4 Migrations
 
-- Run migrations per placement: `matura migrate --all-tenants` or on each `placement.provisioned` event.
+- Run migrations per placement, as the role that owns the tables. In Python, run
+  `python -m matura.migrate --all-tenants --alembic alembic.ini` at each release (it creates the contract tables,
+  upgrades every tenant's storage and reports new placements ready; one failing tenant does not stop the others), and
+  pass `placement.provisioned` events to `Migrator.handle_event` for new tenants. The SDK's README shows the
+  `env.py` this needs. In other languages, do the same with your tool: for each tenant, credentials with
+  `{"purpose": "migrate"}`, migrate, `:ready`.
+- In shared mode the owning role is subject to `FORCE ROW LEVEL SECURITY` too: a data migration must set
+  `matura.tenant_id` tenant by tenant, or it changes no rows without saying so.
 - Use **expand and contract**: tenants upgrade one after another, so old and new code run against both shapes for a
   while. Add a column nullable, backfill, then make it required in a later release.
 - Report readiness: call `POST /v1/apps/{app}/placements/{tid}:ready` after migrating a new placement. Until then

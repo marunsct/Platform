@@ -8,7 +8,7 @@ import json
 from collections.abc import Callable
 from typing import Any
 
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 
 from .contract import Contract
@@ -121,14 +121,17 @@ class MaturaFastAPI:
 
 
 def webhook_router(secret: str | bytes, contract: Contract, begin: Any, path: str = "/matura/events", *,
-                   revocations: Any = None) -> APIRouter:
+                   revocations: Any = None, after_commit: Callable[[dict[str, Any]], Any] | None = None) -> APIRouter:
     """``POST /matura/events``: verify the signature, then apply the event in one transaction (contract §10.2).
 
-    ``revocations`` (a :class:`matura.Revocations`) gets each revocation event, so revoked tokens stop at once."""
+    ``revocations`` (a :class:`matura.Revocations`) gets each revocation event, so revoked tokens stop at once.
+
+    ``after_commit`` gets each event that was new, in a background task once it is committed and answered: for slow
+    work such as :meth:`matura.migrate.Migrator.handle_event`, or ``router.handle_event`` of a tenant router."""
     router = APIRouter()
 
     @router.post(path, include_in_schema=False)
-    async def receive(request: Request) -> Response:
+    async def receive(request: Request, background: BackgroundTasks) -> Response:
         body = await request.body()
         try:
             verify(secret, request.headers.get("matura-signature"), body)
@@ -141,7 +144,9 @@ def webhook_router(secret: str | bytes, contract: Contract, begin: Any, path: st
         if revocations is not None:
             revocations.apply(event)
         async with begin() as conn:
-            await contract.apply(conn, event)
+            new = await contract.apply(conn, event)
+        if new and after_commit is not None:
+            background.add_task(after_commit, event)
         return Response(status_code=204)
 
     return router

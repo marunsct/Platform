@@ -290,13 +290,21 @@ class Contract:
 
     async def create(self, conn: Any, *, rls: bool = False) -> None:
         """Create the contract tables (idempotent) on a sync or async SQLAlchemy connection."""
+        for stmt, params in self._create_statements(rls):
+            await _maybe(conn.execute(stmt, params))
+
+    def create_sync(self, conn: Any, *, rls: bool = False) -> None:
+        """:meth:`create` for synchronous code and a sync connection (migration scripts)."""
+        for stmt, params in self._create_statements(rls):
+            conn.execute(stmt, params)
+
+    def _create_statements(self, rls: bool) -> list[tuple[Any, dict[str, Any]]]:
         from sqlalchemy import text
 
-        for stmt in ddl(self.dialect, rls=rls):
-            await _maybe(conn.execute(text(stmt)))
-        await _maybe(conn.execute(
-            text("INSERT INTO matura_contract (version, applied_at) VALUES (:v, :t) ON CONFLICT (version) DO NOTHING"),
-            {"v": CONTRACT_VERSION, "t": self._d.ts(None)}))
+        out: list[tuple[Any, dict[str, Any]]] = [(text(s), {}) for s in ddl(self.dialect, rls=rls)]
+        out.append((text("INSERT INTO matura_contract (version, applied_at) VALUES (:v, :t) "
+                         "ON CONFLICT (version) DO NOTHING"), {"v": CONTRACT_VERSION, "t": self._d.ts(None)}))
+        return out
 
     async def apply(self, conn: Any, event: dict[str, Any], *, dedupe: bool = True) -> bool:
         """Apply one event and run its hooks. Returns False for an event id already applied (``matura_inbox``)."""

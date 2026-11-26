@@ -261,7 +261,7 @@ so the app's foreign keys stay valid and the UI shows "deleted user".
    tenant.
 3. Columns naming a person reference `matura_user(id)`: `created_by`, `updated_by`, `assigned_to`.
 4. In `shared` mode each table gets `ENABLE` and `FORCE ROW LEVEL SECURITY` and the policy
-   `USING (tenant_id = current_setting('matura.tenant_id', true)::uuid)`. The SDK's Alembic helper
+   `USING (tenant_id = nullif(current_setting('matura.tenant_id', true), '')::uuid)`. The SDK's Alembic helper
    `op.matura_tenant_table("runs")` adds columns, keys, index and policy; `matura lint-db` fails CI if a table lacks them.
 5. Indexes lead with `tenant_id` (and `workspace_id`).
 6. Never add columns to `matura_*` tables; app-specific user data goes in the app's own table keyed by `user_id`

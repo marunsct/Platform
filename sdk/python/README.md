@@ -94,7 +94,41 @@ Synchronous code uses `SyncTenantRouter(SyncMaturaAPI(...))` and `with tenants.t
   `idle_seconds` (10 minutes).
 - The app-managed manager is not routed (`RoutingError`): connect to storage you created with your own code.
 
+## Migrations
+
+Run your Alembic migrations in every tenant's storage and report new placements ready, with the `migrate` extra:
+
+```sh
+MATURA_API=https://id.example.com MATURA_APP=agentcanvas MATURA_CLIENT_SECRET=… \
+    python -m matura.migrate --all-tenants --alembic alembic.ini     # or: matura-migrate …; --tenant <id>
+```
+
+`env.py` must migrate on the connection it is given (the command refuses to report a tenant ready otherwise):
+
+```python
+connection = config.attributes.get("connection")
+if connection is None:
+    ...                                   # your usual engine, for development
+else:
+    context.configure(connection=connection, target_metadata=target_metadata)
+    with context.begin_transaction():
+        context.run_migrations()
+```
+
+- Each tenant is migrated as the role that owns its tables, after the contract tables (with row-level security in
+  shared mode). The shared database is migrated once per run. A failing tenant is reported and the others go on; exit
+  status 1. Tenants not provisioned, suspended or being deleted are skipped.
+- In shared mode the owner is subject to forced row-level security: a data migration sets `matura.tenant_id` tenant by
+  tenant, or it changes nothing.
+- New tenants: `webhook_router(secret, contract, begin, after_commit=migrator.handle_event)`, with
+  `migrator = Migrator(SyncMaturaAPI(...), alembic_upgrade("alembic.ini"))`. Not from a `contract.on` hook: that runs
+  inside the event's transaction. A failure there is logged; the next run of the command picks the tenant up.
+- App-managed storage: `Migrator(..., app_managed=lambda placement: url)`.
+- With `after_commit` taken, give a tenant router the events too:
+  `after_commit=lambda e: (tenants.handle_event(e), migrator.handle_event(e))`.
+
 Tests: `matura.testing.FakeIssuer` mints tokens for any tenant, roles and permissions; pass `issuer.jwks` to
 `Verifier(..., jwks=...)`.
 
-Run the SDK's own tests: `uv run pytest` (set `MATURA_TEST_DATABASE_URL` to also test on PostgreSQL).
+Run the SDK's own tests: `uv run pytest` (set `MATURA_TEST_DATABASE_URL`, a PostgreSQL superuser, to also test on
+PostgreSQL, tenant routing and migrations included).

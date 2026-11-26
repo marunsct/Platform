@@ -476,9 +476,20 @@ database tenants' roles are additionally disabled by Matura.
 
 ### 7.6 Migrations
 
-The app owns its migrations in every mode. The SDK provides `matura migrate --all-tenants` which walks every
-`ready` and `provisioned` placement of the app, runs the app's Alembic upgrade against it (contract tables first),
-and reports `ready`. Expand-and-contract migrations are required, since tenants upgrade one after another.
+The app owns its migrations in every mode. The Python SDK's `python -m matura.migrate --all-tenants` (installed also
+as `matura-migrate`; not a command of the `matura` binary) walks every tenant that enabled the app, and for each
+placement in `provisioned`, `migrating` or `ready`:
+
+1. asks for the credentials with `purpose: migrate`,
+2. in the tenant's storage, under an advisory lock, creates or updates the contract tables (row-level security in
+   shared mode) and runs the app's Alembic upgrade on that connection (once per run for the shared database),
+3. calls `:ready` when the placement was not `ready` yet.
+
+A tenant that fails is reported and the others go on (exit status 1); tenants not provisioned yet, suspended or being
+deleted are skipped. App-managed storage is migrated only through the library, which is told where it is.
+`Migrator.handle_event` does the same for one tenant on `placement.provisioned`, outside the event's transaction; if
+it fails, the next run of the command picks the tenant up. Apps in other languages implement these three steps with
+their own migration tool. Expand-and-contract migrations are required, since tenants upgrade one after another.
 
 ## 8. Outbox, webhooks and change feed
 
