@@ -17,7 +17,7 @@ it at **`/portal/`**; there is nothing else to deploy. Technical details: [spec 
 | Agents | create service accounts and AI agents (client secret shown once); rotate the secret (asks first); deactivate (kill switch) or reactivate; delete | owners and admins |
 | Single sign-on | verify email domains (TXT record shown to copy; check now, which says when the record is not found yet and shows why); connect an OIDC or SAML identity provider and copy the redirect URI, entity ID and metadata for its administrator; disconnect | owners and admins |
 | Directory sync | SCIM base URL and tokens (created, shown once, revoked); map identity-provider groups to app roles (removing a mapping asks first) | owners manage tokens; owners and admins manage mappings |
-| Audit log | filter by actor and action; open an event for its details and hashes (its action is a button, so the keyboard works); verify the hash chain | owners and admins |
+| Audit log | filter by actor, action and dates; open an event for its details and hashes (its action is a button, so the keyboard works); verify the hash chain; **Export** the chosen dates; **Streaming destinations** (below) | owners and admins |
 | Settings | security policy: require a second factor, longest sign-in and idle time, email domains that may be invited, IP allow-list (a list that leaves out your own address is refused); **Require single sign-on** (owners only; needs a connected identity provider); plan and usage against its limits (read-only); owners delete the organisation (typing its name); support access: choose whether operators need an owner's approval (default), may start without it, or are refused; see every request with who answered and how often it was used; approve, deny, revoke | owners and admins change the security policy; owners require single sign-on, delete the organisation, and change and answer support access; admins see those |
 | My account | your profile as Matura knows it, a link to edit it at the identity provider, your organisations | everyone |
 
@@ -31,6 +31,15 @@ this organisation at once and refuses them new tokens for it until you **Reactiv
 them out and resetting their second factors concern their whole account, so they are offered only for accounts your
 organisation governs (it verified their email domain, or created the account); otherwise the dialog shows the server's
 reason. Signing out ends every session of theirs.
+
+**Exporting and streaming the audit log.** **Export** downloads the events of the dates chosen under **From** and
+**To** (all of them without dates), oldest first, one JSON object per line with its hashes; the actor and action
+filters narrow the list on screen only. A download that fails is reported and no file is saved. Under **Streaming
+destinations**, **Add destination** takes an HTTPS address (optionally sending the events recorded so far) and shows
+the signing secret once. Each destination shows whether it is delivering, how much it received, or the last error
+(`unreachable`, or what the receiver answered); there is no separate test button, since adding one records an event
+that is delivered at once. **Pause** and **Resume** stop and restart delivery without losing events; **Delete** removes
+it.
 
 **Deleting an organisation.** An owner deletes it on Settings. It is then pending deletion: every one of its pages
 says so, with the date after which its data is deleted for good, and until then an owner restores it from there.
@@ -177,6 +186,6 @@ flow works there against a local Keycloak. With a maturad in dev mode no Keycloa
 ## Not built yet
 
 From doc 05 and TS8/TS9: API keys and service accounts, groups, per-workspace member lists, bulk CSV invitations and temporary passwords in the portal (the API has both), tenant-scoped custom roles (RL-7; operators edit an app's roles today, under Installation),
-audit sinks and export, agent grants and expiry, webhooks, branding, and translations. Doc 18's wider gates (Storybook, axe,
+agent grants and expiry, webhooks, branding, and translations. Doc 18's wider gates (Storybook, axe,
 size-limit and Lighthouse in CI, DTCG tokens through Style Dictionary, Base UI, view transitions, command palette)
 are still to come.

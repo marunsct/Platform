@@ -33,6 +33,7 @@ export class ApiError extends Error {
 export interface RequestOptions {
   body?: unknown;
   version?: number; // sent as If-Match for optimistic concurrency
+  file?: boolean; // the reply is a file: resolve to its Blob
   signal?: AbortSignal;
 }
 
@@ -43,6 +44,8 @@ export interface ApiClient {
   put<T>(path: string, body?: unknown): Promise<T>;
   patch<T>(path: string, body: unknown, version?: number): Promise<T>;
   del(path: string): Promise<void>;
+  /** A file the server sends. A reply cut off part-way is an error, never a shorter file. */
+  download(path: string): Promise<Blob>;
 }
 
 export interface ApiClientOptions {
@@ -85,6 +88,13 @@ export function createApiClient(o: ApiClientOptions): ApiClient {
     }
     if (!res.ok) throw await toError(res);
     if (res.status === 204) return undefined as T;
+    if (opts.file) {
+      try {
+        return (await res.blob()) as T;
+      } catch {
+        throw new ApiError(0, "network", "The download was cut off. Try again.");
+      }
+    }
     const text = await res.text();
     return (text ? JSON.parse(text) : undefined) as T;
   }
@@ -96,6 +106,7 @@ export function createApiClient(o: ApiClientOptions): ApiClient {
     put: (path, body) => request("PUT", path, { body }),
     patch: (path, body, version) => request("PATCH", path, { body, version }),
     del: (path) => request<void>("DELETE", path),
+    download: (path) => request<Blob>("GET", path, { file: true }),
   };
 }
 

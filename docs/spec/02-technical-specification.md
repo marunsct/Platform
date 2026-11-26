@@ -291,6 +291,12 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   active member the organisation governs (§16.3), list their sessions, sign them out and reset their second factors,
   each after a confirmation; the last two are offered only once the sessions could be read. Nothing is offered on
   oneself, nor to an admin for an owner.
+- **Audit log in the organisation:** the list narrows by action prefix, actor and a range of days (the viewer's own
+  time zone, the last day included); **Export** downloads that range (not the actor and action filters, which the
+  export does not take) through the API client, as `audit-<slug>….ndjson`. **Streaming destinations** are added
+  (signing secret shown once), paused, resumed, retried and deleted by owners and admins, with each one's state and
+  last error, read again every 5 s while shown. There is no test call: the `audit.sink.created` event itself is the
+  first delivery.
 - **Security in the organisation:** **Settings** has the security policy (§13.4), changed by owners and admins and
   shown read-only to others who may read it; the portal sends the whole policy with the version it read
   (`If-Match`), times typed in minutes and left in seconds as stored when untouched, and shows the server's reason for
@@ -1019,7 +1025,8 @@ api/openapi.yaml
   (default 100, at most 1000), `cursor` (`next_cursor` of the previous page, null on the last), filters `actor`
   (user or app id, or email, case-insensitive), `action` (prefix), `from`/`to` (RFC 3339, `to` exclusive).
 - **Export** (`GET …/audit/export?from=&to=`): the chain oldest first as `application/x-ndjson`, one event per line
-  with its hashes, streamed in pages of 1000.
+  with its hashes, streamed in pages of 1000. A failure before the first line answers an error; a later one drops
+  the connection, so a client never takes a cut-off file for the whole range.
 - **Streaming destinations** (`audit_sink`, at most 10 per tenant, `kind: webhook`, HTTPS): the streamer (one active
   replica, advisory lock 7351006; up to 16 destinations at once, two per tenant, one delivery in flight per
   destination, 10 s each, destinations that were slow last time sharing at most half) POSTs new events in chain order, up to 100 per request, as NDJSON with

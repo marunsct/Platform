@@ -1779,7 +1779,9 @@ paths:
       summary: Export the tenant's audit log
       description: |
         Owners and admins. Streams the chain oldest first as NDJSON, one `AuditEvent` per line with its hashes, so
-        the receiver can check the chain itself. The export is itself recorded (`audit.exported`).
+        the receiver can check the chain itself. The export is itself recorded (`audit.exported`). An export that
+        fails before its first line answers an error; one that fails later has its connection dropped, so a file cut
+        short is never a complete response.
       tags: [audit]
       parameters:
         - $ref: '#/components/parameters/auditFrom'

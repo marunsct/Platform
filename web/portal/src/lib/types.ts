@@ -232,6 +232,29 @@ export interface AuditPage {
   next_cursor: string | null;
 }
 
+/** What narrows a list of audit events; empty strings narrow nothing. from and to are RFC 3339, to exclusive. */
+export interface AuditFilter {
+  actor: string;
+  action: string;
+  from: string;
+  to: string;
+}
+
+/** A destination the audit log streams to (spec §13.3). */
+export interface AuditSink {
+  id: string;
+  url: string;
+  secret?: string; // only when created
+  status: "active" | "failing" | "disabled";
+  cursor: number;
+  attempts: number;
+  next_attempt_at: string;
+  last_status: number | null;
+  last_error: string | null;
+  delivered: number;
+  created_at: string;
+}
+
 export interface AuditVerification {
   ok: boolean;
   events: number;

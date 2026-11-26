@@ -12,7 +12,9 @@ import type {
   SecurityPolicyBody,
   AgentWithSecret,
   App,
+  AuditFilter,
   AuditPage,
+  AuditSink,
   AuditVerification,
   GroupMapping,
   ScimTokenList,
@@ -35,6 +37,8 @@ import type {
 } from "./types";
 
 const t = (tid: string) => `/v1/tenants/${encodeURIComponent(tid)}`;
+/** The parameters that have a value. */
+export const query = (q: object) => new URLSearchParams(Object.entries(q).filter(([, v]) => v) as [string, string][]);
 const items = <T>(p: Promise<Items<T>>) => p.then((r) => r.items);
 
 export function endpoints(api: ApiClient) {
@@ -107,11 +111,16 @@ export function endpoints(api: ApiClient) {
     rotateAgentSecret: (tid: string, id: string) => api.post<AgentWithSecret>(`${t(tid)}/agents/${id}:rotate-secret`),
     deleteAgent: (tid: string, id: string) => api.del(`${t(tid)}/agents/${id}`),
 
-    audit: (tid: string, q: { actor?: string; action?: string; cursor?: string }) => {
-      const p = new URLSearchParams({ limit: "50" });
-      for (const [k, v] of Object.entries(q)) if (v) p.set(k, v);
-      return api.get<AuditPage>(`${t(tid)}/audit?${p}`);
+    audit: (tid: string, q: Partial<AuditFilter> & { cursor?: string }) => api.get<AuditPage>(`${t(tid)}/audit?${query({ limit: "50", ...q })}`),
+    /** The chain's events of the range as NDJSON, oldest first. */
+    exportAudit: (tid: string, range: { from: string; to: string }) => {
+      const p = query(range);
+      return api.download(`${t(tid)}/audit/export${p.size ? `?${p}` : ""}`);
     },
+    auditSinks: (tid: string) => items(api.get<Items<AuditSink>>(`${t(tid)}/audit/sinks`)),
+    createAuditSink: (tid: string, url: string, backfill: boolean) => api.post<AuditSink>(`${t(tid)}/audit/sinks`, { url, backfill }),
+    setAuditSinkStatus: (tid: string, id: string, status: "active" | "disabled") => api.patch<AuditSink>(`${t(tid)}/audit/sinks/${id}`, { status }),
+    deleteAuditSink: (tid: string, id: string) => api.del(`${t(tid)}/audit/sinks/${id}`),
     verifyAudit: (tid: string) => api.get<AuditVerification>(`${t(tid)}/audit:verify`),
 
     scimTokens: (tid: string) => api.get<ScimTokenList>(`${t(tid)}/scim/tokens`),
