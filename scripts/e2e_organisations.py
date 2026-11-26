@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""End-to-end check of how a token gets its organisation (technical specification §6) against Keycloak with the Matura
+"""End-to-end check of how a token gets its organisation, the chooser and switching (technical specification §6) against Keycloak with the Matura
 extension and the realm from keycloak/realm, and a maturad that uses it (MATURA_AUTH=oidc).
 
     MATURA_E2E_KEYCLOAK=http://localhost:6002 MATURA_E2E_MATURAD=http://localhost:6001 \
@@ -8,7 +8,9 @@ extension and the realm from keycloak/realm, and a maturad that uses it (MATURA_
 
 Without MATURA_E2E_PSQL, psql is run on MATURA_E2E_DATABASE (a superuser, so the script can seed rows).
 Needs requests and beautifulsoup4. It turns on direct grants for matura-console (to get tokens for maturad) and
-creates two public app clients with Matura's mapper. Do not run it against a shared realm.
+creates two public app clients with Matura's mapper, and a throwaway realm as an organisation's identity provider,
+which it deletes (maturad needs Keycloak's admin API: MATURA_KEYCLOAK_CLIENT_SECRET). Do not run it against a shared
+realm.
 """
 import base64, hashlib, json, os, secrets, shlex, subprocess, sys, time, urllib.parse, uuid
 
@@ -140,6 +142,20 @@ def chooser(r):
 
 def choose(browser, page, tenant_id):
     return browser.submit(page, {"tenant": tenant_id}, "matura-organisations")
+
+
+def preselected(r):
+    """The tenant id the chooser focuses, so that Enter continues with it."""
+    button = BeautifulSoup(r.text, "html.parser").find("button", {"name": "tenant", "autofocus": True})
+    return button["value"] if button else None
+
+
+def answer(r, name="error"):
+    """A parameter of the redirect back to the app, or None when r is not one."""
+    if r.status_code not in (302, 303) or not r.headers["Location"].startswith(CALLBACK):
+        return None
+    values = urllib.parse.parse_qs(urllib.parse.urlparse(r.headers["Location"]).query).get(name)
+    return values[0] if values else None
 
 
 def page_of(r):
@@ -340,6 +356,146 @@ r = b.sign_in(kim, matura_tenant=ACME)
 check(signed_in(r) and tenant_of(b.tokens(r)) == ACME, f"an organisation named by the app is not asked about: {page_of(r)}")
 grant = token({"client_id": "matura-console", "grant_type": "password", "username": kim, "password": PASSWORD})
 check("access_token" in grant, f"the password grant is not held up by the chooser: {grant.get('error_description')}")
+
+# --- every way in (K2) --------------------------------------------------------------------------------------------------
+# silent sign-in by cookie into a second app: the choice made in this session, not the one used last
+lee, lee_id = person("lee", acme, globex)
+b = Browser()
+page = b.sign_in(lee)
+first = b.tokens(choose(b, page, globex["id"]))
+check(tenant_of(refresh(first, matura_tenant=ACME)) == ACME, "switch away, so that the one used last is another")
+r = b.authorize(OTHER)
+check(signed_in(r), f"a second app in the session is not asked again: {page_of(r)}")
+t = b.tokens(r)
+check(tenant_of(t) == GLOBEX and claims(t)["sid"] == claims(first)["sid"],
+      f"and gets the organisation chosen in this session: {tenant_of(t)}")
+r = b.authorize()
+check(signed_in(r) and tenant_of(b.tokens(r)) == GLOBEX, f"the same app again: {page_of(r)}")
+
+# @choose asks again, and the answer becomes the session's
+r = b.authorize(matura_tenant="@choose")
+check(chooser(r) is not None, f"@choose shows the page: {page_of(r)}")
+if chooser(r):
+    t = b.tokens(choose(b, r, acme["id"]))
+    check(tenant_of(t) == ACME, f"@choose switches: {tenant_of(t)}")
+    r = b.authorize(OTHER)
+    check(signed_in(r) and tenant_of(b.tokens(r)) == ACME, "and later apps follow the new choice")
+
+# an app the chosen organisation lacks: one other can be chosen (no page), or several (page)
+only_b = organisation("only-b", "Only B", apps=(OTHER,))
+pat, pat_id = person("pat", acme, only_b)
+b = Browser()
+page = b.sign_in(pat, OTHER)
+offered = chooser(page)
+check(offered is not None and len(offered) == 2, f"two organisations have the second app: {page_of(page)}")
+if offered:
+    b.tokens(choose(b, page, only_b["id"]))
+    r = b.authorize()
+    check(signed_in(r) and tenant_of(b.tokens(r)) == ACME,
+          f"the first app, which the choice lacks, takes the only one that has it: {page_of(r)}")
+    join(pat_id, globex)
+    r = b.authorize()
+    check(chooser(r) is not None and set(chooser(r)) == {acme["id"], globex["id"]},
+          f"with two that have it, the app asks: {page_of(r)} {chooser(r)}")
+
+# a session in which nobody chose: the second app asks, on the cookie path
+mia, _ = person("mia", acme, globex)
+b = Browser()
+first = b.tokens(b.sign_in(mia, matura_tenant=GLOBEX))
+r = b.authorize(OTHER)
+check(chooser(r) is not None and preselected(r) == globex["id"],
+      f"signed in already, a second app still asks, preselecting the one used last: {page_of(r)} {preselected(r)}")
+if chooser(r):
+    r = choose(b, r, acme["id"])
+    check(signed_in(r), f"choosing on the cookie path finishes: {page_of(r)}")
+    t = b.tokens(r)
+    check(tenant_of(t) == ACME and claims(t)["sid"] == claims(first)["sid"],
+          f"in the same Keycloak session: {tenant_of(t)}")
+    first = refresh(first)
+    check(tenant_of(first) == GLOBEX, f"the first app keeps its organisation: {tenant_of(first)}")
+
+# prompt=none never shows a page
+noa, _ = person("noa", acme, globex)
+b = Browser()
+r = b.authorize(prompt="none")
+check(answer(r) == "login_required", f"prompt=none without a session: {page_of(r)}")
+b.tokens(b.sign_in(noa, matura_tenant=GLOBEX))
+r = b.authorize(OTHER, prompt="none")
+check(signed_in(r) and tenant_of(b.tokens(r)) == GLOBEX,
+      f"prompt=none, nobody chose: no page, the one used last: {page_of(r)}")
+r = b.authorize(prompt="none", matura_tenant="@choose")
+check(answer(r) == "interaction_required", f"prompt=none with @choose: {page_of(r)}")
+r = b.authorize(prompt="none", matura_tenant="@last")
+check(signed_in(r) and tenant_of(b.tokens(r)) == GLOBEX, f"prompt=none with @last: {page_of(r)}")
+r = b.authorize(prompt="none", matura_tenant=ACME)
+check(signed_in(r) and tenant_of(b.tokens(r)) == ACME, f"prompt=none with a name: {page_of(r)}")
+b.tokens(choose(b, b.authorize(matura_tenant="@choose"), globex["id"]))
+b.tokens(b.authorize(matura_tenant=ACME))
+r = b.authorize(OTHER, prompt="none")
+check(signed_in(r) and tenant_of(b.tokens(r)) == GLOBEX,
+      f"prompt=none after a choice: that choice: {page_of(r)}")
+
+# @last: no page, today's rule
+b = Browser()
+r = b.sign_in(noa, matura_tenant="@last")
+check(signed_in(r), f"@last shows no page: {page_of(r)}")
+t = b.tokens(r)
+check(tenant_of(t) == GLOBEX and tenant_of(refresh(t)) == GLOBEX, f"@last gives the one used last: {tenant_of(t)}")
+
+# nobody to be: a person in no organisation gets a token without one
+zed, _ = person("zed")
+b = Browser()
+r = b.sign_in(zed)
+check(signed_in(r), f"a person in no organisation sees no page: {page_of(r)}")
+t = b.tokens(r)
+check("access_token" in t and "tid" not in claims(t), f"and gets a token without tid: {tenant_of(t)}")
+r = b.authorize(matura_tenant="@choose")
+check(signed_in(r), f"@choose with nothing to choose: {page_of(r)}")
+
+# an agent's organisation is the agent's
+agent = must(OWNER.post(f"{MD}/v1/tenants/{acme['id']}/agents", headers={"Idempotency-Key": str(uuid.uuid4())},
+                        json={"kind": "agent", "name": f"bot-{RUN}", "grants": [{"app": APP, "role": "reader"}]}))
+for wanted in (None, "@choose", GLOBEX):
+    got = token({"grant_type": "client_credentials", "client_id": agent["client_id"],
+                 "client_secret": agent["client_secret"], **({"matura_tenant": wanted} if wanted else {})})
+    check(tenant_of(got) == ACME, f"an agent's token is its organisation's (matura_tenant {wanted}): {tenant_of(got)}")
+
+# through an organisation's own identity provider: the page, with that organisation preselected
+idp_realm, domain = f"orgs-idp-{RUN}", f"sso-{RUN}.orgs.e2e.test"
+a = admin()
+a.post(f"{KC}/admin/realms", json={"realm": idp_realm, "enabled": True, "clients": [{
+    "clientId": "matura", "enabled": True, "publicClient": False, "secret": "idp-secret",
+    "standardFlowEnabled": True, "redirectUris": [f"{KC}/realms/matura/broker/*"]}]}).raise_for_status()
+sue = f"sue@{domain}"
+r = a.post(f"{KC}/admin/realms/{idp_realm}/users", json={"username": sue, "email": sue, "emailVerified": True,
+           "enabled": True, "firstName": "Sue", "lastName": "Sso",
+           "credentials": [{"type": "password", "value": PASSWORD, "temporary": False}]})
+r.raise_for_status()
+sue_id = kc_user(sue)  # the account the first sign-in through the provider is linked to
+sql(f"""INSERT INTO app_user (id, email, email_verified, status, version)
+    VALUES ('{sue_id}', '{sue}', true, 'active', nextval('matura_version_seq'));
+    UPDATE app_user SET last_tenant_id = '{globex['id']}' WHERE id = '{sue_id}'""")
+join(sue_id, globex)
+sql(f"""INSERT INTO tenant_domain (tenant_id, domain, challenge, verified_at, version)
+    VALUES ('{acme['id']}', '{domain}', 'c', now(), nextval('matura_version_seq'))""")
+must(OWNER.post(f"{MD}/v1/tenants/{acme['id']}/sso", headers={"Idempotency-Key": str(uuid.uuid4())}, json={
+    "protocol": "oidc", "discovery_url": f"{KC}/realms/{idp_realm}", "client_id": "matura",
+    "client_secret": "idp-secret"}))
+alias = f"t-{ACME}"
+for time_ in ("first", "repeat"):
+    b = Browser()
+    r = b.password(b.authorize(kc_idp_hint=alias), sue)
+    check(chooser(r) is not None and set(chooser(r)) == {acme["id"], globex["id"]},
+          f"{time_} sign-in through Acme's provider asks: {page_of(r)}")
+    check(preselected(r) == acme["id"], f"{time_}: Acme preselected, whatever was used last: {preselected(r)}")
+    if chooser(r):
+        r = choose(b, r, globex["id"])
+        check(signed_in(r) and tenant_of(b.tokens(r)) == GLOBEX, f"{time_}: and the person may pick the other: {page_of(r)}")
+b = Browser()
+r = b.password(b.authorize(kc_idp_hint=alias, matura_tenant=ACME), sue)
+check(signed_in(r) and tenant_of(b.tokens(r)) == ACME, f"discovery that names the organisation asks nothing: {page_of(r)}")
+must(OWNER.delete(f"{MD}/v1/tenants/{acme['id']}/sso"))
+admin().delete(f"{KC}/admin/realms/{idp_realm}")
 
 print("ALL PASS" if ok else "SOME FAILED")
 sys.exit(0 if ok else 1)
