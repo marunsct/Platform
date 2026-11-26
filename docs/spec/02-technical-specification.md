@@ -288,6 +288,8 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   organisation switcher offers it as **Installation** to operators and otherwise lists the signed-in person's own
   organisations (`GET /v1/me/tenants`), operators included; they reach other organisations from the area. Anyone
   else gets "Page not found" there. The area is a view: the server's `/admin/v1` rules (§5.3) are what protect it.
+  It reads a tenant only through `/admin/v1` and the routes on which operators have operator scope (record,
+  entitlements, placements), never its members, invitations, grants, workspaces or audit log.
 
 ### 5.3 Operator console: tenant lifecycle, entitlements and support access (TS10)
 

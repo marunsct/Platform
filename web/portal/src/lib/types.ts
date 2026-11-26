@@ -29,6 +29,9 @@ export interface Tenant {
   status: string;
   plan: string | null;
   data_mode_default: string;
+  /** Why it is suspended or pending deletion; only operators are told. */
+  status_reason?: string;
+  purge_after?: string | null;
   version: number;
   created_at: string;
   updated_at: string;

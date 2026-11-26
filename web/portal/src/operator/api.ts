@@ -4,7 +4,7 @@
 import { useMemo } from "react";
 import { useApp } from "../app/context";
 import type { ApiClient } from "../lib/api";
-import type { Tenant } from "../lib/types";
+import type { Placement, Tenant } from "../lib/types";
 
 export interface Stats {
   tenants: Record<string, number>; // by status, plus "total"
@@ -21,10 +21,46 @@ export interface TenantList {
   next_cursor?: string; // present while more remain
 }
 
+export interface Limits {
+  max_members?: number; // missing or negative: no limit
+  max_workspaces?: number;
+  max_agents?: number;
+  apps?: string[]; // missing or containing "*": every app
+  features?: Record<string, boolean>;
+}
+
+export interface Entitlements {
+  tenant_id: string;
+  plan: { id: string; name: string } | null;
+  limits: Limits; // the plan's with the tenant's overrides applied
+  overrides: Limits | null;
+  usage: {
+    members: number;
+    workspaces: number;
+    agents: number;
+    apps: string[];
+    meters: { meter: string; period: string; used: number; limit: number | null; hard: boolean }[];
+  };
+}
+
+export interface TenantPlacement extends Placement {
+  id: string;
+  app_id: string;
+  database_name: string | null;
+  schema_name: string | null;
+  error?: string;
+}
+
 export const operatorKeys = {
+  all: ["operator"] as const,
+  entitlements: (tid: string) => ["operator", "tenant", tid, "entitlements"] as const,
+  placements: (tid: string) => ["operator", "tenant", tid, "placements"] as const,
   stats: ["operator", "stats"] as const,
   tenants: (q: string, status: string) => ["operator", "tenants", q, status] as const,
 };
+
+const tenantPath = (tid: string) => `/v1/tenants/${encodeURIComponent(tid)}`;
+const adminPath = (tid: string) => `/admin/v1/tenants/${encodeURIComponent(tid)}`;
 
 function operatorEndpoints(api: ApiClient) {
   return {
@@ -35,6 +71,11 @@ function operatorEndpoints(api: ApiClient) {
       for (const [k, v] of Object.entries(query)) if (v) p.set(k, v);
       return api.get<TenantList>(`/admin/v1/tenants${p.size ? `?${p}` : ""}`);
     },
+    suspend: (tid: string, reason: string) => api.post<Tenant>(`${adminPath(tid)}:suspend`, { reason }),
+    resume: (tid: string) => api.post<Tenant>(`${adminPath(tid)}:resume`),
+    // tenant routes on which operators act with operator scope (spec §5.3)
+    entitlements: (tid: string) => api.get<Entitlements>(`${tenantPath(tid)}/entitlements`),
+    placements: (tid: string) => api.get<{ items: TenantPlacement[] }>(`${tenantPath(tid)}/placements`).then((r) => r.items),
   };
 }
 

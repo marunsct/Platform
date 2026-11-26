@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // One tenant as operator scope sees it. Nothing here reads what is the tenant's own business (members, invitations,
 // grants, workspaces, its audit log): that needs support access (spec §5.3).
+import type { ReactNode } from "react";
 import { Link, useParams } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft } from "lucide-react";
@@ -9,23 +10,27 @@ import { keys } from "../app/queries";
 import { Card, PageHeader, QueryView, formatDate } from "../app/states";
 import type { Tenant } from "../lib/types";
 import { TenantStatus } from "./status";
+import { TenantActions } from "./TenantActions";
+import { TenantPlacements, TenantUsage } from "./TenantUsage";
 
 function Record({ tenant: t }: { tenant: Tenant }) {
-  const rows = [
+  const rows: [string, ReactNode][] = [
     ["Status", <TenantStatus status={t.status} />],
+    ...(t.status_reason ? [["Reason", t.status_reason] as [string, ReactNode]] : []),
+    ...(t.purge_after ? [["Deleted for good on", formatDate(t.purge_after)] as [string, ReactNode]] : []),
     ["Plan", t.plan ?? "none"],
     ["Kind", t.kind],
     ["Default data placement", t.data_mode_default],
     ["Created", formatDate(t.created_at)],
     ["Tenant id", <span className="font-mono text-xs select-all">{t.id}</span>],
-  ] as const;
+  ];
   return (
     <Card>
       <dl className="divide-y divide-border">
         {rows.map(([k, v]) => (
           <div key={k} className="flex items-center justify-between gap-4 px-4 py-3">
             <dt className="text-fg-muted">{k}</dt>
-            <dd className="text-right text-fg">{v}</dd>
+            <dd className="min-w-0 text-right break-words text-fg">{v}</dd>
           </div>
         ))}
       </dl>
@@ -45,8 +50,10 @@ export function TenantDetailPage() {
       <QueryView query={tenant}>
         {(t) => (
           <>
-            <PageHeader title={t.name} description={<span className="font-mono text-xs">{t.slug}</span>} />
+            <PageHeader title={t.name} description={<span className="font-mono text-xs">{t.slug}</span>} actions={<TenantActions tenant={t} />} />
             <Record tenant={t} />
+            <TenantUsage tid={t.id} />
+            <TenantPlacements tid={t.id} />
           </>
         )}
       </QueryView>

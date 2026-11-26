@@ -47,6 +47,11 @@ what you do there is about the whole installation. Anyone else who opens the add
 |---|---|
 | Dashboard | how many tenants (organisations) and users there are, by status, and each app with the number of tenants using it |
 | Tenants | every organisation by address name, with status, plan, members and creation date; search by name or address name; filter by status (deleted ones show only when you ask for them); **Load more** after the first 50; a name opens the tenant's record |
+| a tenant | its record, with the reason while it is suspended or pending deletion; usage against its limits; where each app keeps its data (read-only); rename; suspend (a reason is required) and resume |
+
+Nothing in the operator area reads what is a tenant's own business (its members, invitations, grants, workspaces or
+audit log); that takes support access. Members of a suspended organisation are told that it is suspended, without the
+operator's reason.
 
 ## Running it
 

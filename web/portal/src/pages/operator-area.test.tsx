@@ -2,7 +2,7 @@
 // @vitest-environment jsdom
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { renderPortal, signedIn, type Routes } from "../test/harness";
+import { problem, renderPortal, signedIn, type Routes } from "../test/harness";
 
 const stats: Routes = {
   "GET /admin/v1/stats": {
@@ -85,5 +85,64 @@ describe("the tenants table", () => {
     fireEvent.click(await screen.findByRole("link", { name: "ALPHA" }));
     await screen.findByRole("heading", { level: 1, name: "ALPHA" });
     expect(screen.queryByRole("note")).toBeNull(); // not a visit to the organisation's own pages
+  });
+});
+
+const entitlements = {
+  tenant_id: "alpha", plan: { id: "team", name: "Team" }, limits: { max_members: 3, apps: ["notes"] }, overrides: {},
+  usage: { members: 3, workspaces: 1, agents: 0, apps: ["notes"], meters: [] },
+};
+
+describe("a tenant's record", () => {
+  const routes = (record: () => { body: unknown }): Routes => ({
+    ...signedIn(null, true),
+    "GET /v1/tenants/alpha": record,
+    "GET /v1/tenants/alpha/entitlements": { body: entitlements },
+    "GET /v1/tenants/alpha/placements": { body: { items: [{ id: "p1", app_id: "a1", mode: "shared", manager: "platform", state: "ready", location_label: "eu-1", database_name: "notes", schema_name: null }] } },
+    "GET /v1/apps": { body: { items: [{ id: "a1", slug: "notes" }] } },
+  });
+
+  it("shows usage against limits and placements, and never reads the tenant's own data", async () => {
+    const { calls } = renderPortal("/operator/tenants/alpha", routes(() => ({ body: tenantRow("alpha") })));
+    const members = await screen.findByRole("row", { name: /^Members/ });
+    expect(members.textContent).toContain("at the limit");
+    expect(screen.getByRole("row", { name: /^Workspaces/ }).textContent).toContain("no limit");
+    expect((await screen.findByRole("row", { name: /ready/ })).textContent).toContain("eu-1 / notes");
+    for (const private_ of ["/members", "/invitations", "/grants", "/workspaces", "/audit"]) {
+      expect(calls.some((c) => c.includes(private_))).toBe(false);
+    }
+  });
+
+  it("is suspended with a reason, which it then shows, and resumed", async () => {
+    let record = tenantRow("alpha") as Record<string, unknown>;
+    const change = (to: Record<string, unknown>) => () => {
+      record = tenantRow("alpha", to);
+      return { body: record };
+    };
+    const { calls } = renderPortal("/operator/tenants/alpha", {
+      ...routes(() => ({ body: record })),
+      "POST /admin/v1/tenants/alpha:suspend": change({ status: "suspended", status_reason: "unpaid invoice", version: 2 }),
+      "POST /admin/v1/tenants/alpha:resume": change({ version: 3 }),
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Suspend" }));
+    const confirm = screen.getByRole("button", { name: "Suspend tenant" });
+    expect(confirm).toHaveProperty("disabled", true); // a reason is required
+    fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "unpaid invoice" } });
+    fireEvent.click(confirm);
+    await screen.findByText("unpaid invoice");
+    expect(screen.queryByRole("button", { name: "Suspend" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+    fireEvent.click(screen.getByRole("button", { name: "Resume tenant" }));
+    await screen.findByRole("button", { name: "Suspend" });
+    expect(screen.queryByText("unpaid invoice")).toBeNull();
+    expect(calls).toContain("POST /admin/v1/tenants/alpha:resume");
+  });
+});
+
+describe("a member of a suspended organisation", () => {
+  it("is told that it is suspended", async () => {
+    const refused = problem(403, "tenant-suspended", "this organisation is suspended; contact the installation's operators");
+    renderPortal("/t/t1", { ...signedIn("member"), "GET /v1/tenants/t1": refused });
+    await screen.findByText("Organisation suspended");
   });
 });
