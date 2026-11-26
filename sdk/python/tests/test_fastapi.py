@@ -1,3 +1,4 @@
+import time
 import uuid
 
 import httpx
@@ -34,6 +35,10 @@ async def test_permissions_and_webhooks(db):
         body, headers = signed_event("whsec_1", event)
         forged = {**headers, "Matura-Signature": "t=1,v1=00"}
         assert (await client.post("/matura/events", content=body, headers=forged)).status_code == 401
+        now = str(int(time.time())).encode()
+        for hostile in (b"t=" + now + b",v1=\xe9", b"t=\xb2,v1=00", b"t=" + b"9" * 400 + b",v1=00"):
+            r = await client.post("/matura/events", content=body, headers={"Matura-Signature": hostile})
+            assert r.status_code == 401, hostile
         assert (await client.post("/matura/events", content=body, headers=headers)).status_code == 204
         assert (await client.post("/matura/events", content=body, headers=headers)).status_code == 204
     async with engine.connect() as c:
