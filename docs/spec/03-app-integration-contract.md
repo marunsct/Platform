@@ -491,6 +491,14 @@ level works without a Matura SDK.
 confirm `:ready` and, for a tenant being deleted, `:deleted` for every service. `matura.binding.*` events name the
 service. The SDKs have clients for these calls; their routers and the migration helper cover the service `main`.
 
+**Caches and queued work.** A `valkey` binding names a `key_prefix`; the app starts every key and channel of that
+tenant with it (§7.9.7 of the technical specification). In `shared` mode nothing else keeps its tenants apart. Work the
+app queues carries its tenant with the message, set by the code that queues it, never read from the task's arguments;
+the worker runs it only for a tenant whose binding of the broker service gets credentials, and drops it for one that is
+suspended, deleted or not using the app. With Celery the tenant is the message header `matura_tenant`, which the Python
+SDK writes and checks (`matura.celery`, technical specification §7.9.8); apps in other languages do the same with the
+header or field their queue has.
+
 **Level 3 with an SDK.** The SDKs route platform-managed placements in all three modes and refuse tenants that are not
 ready or are suspended (§8, technical specification §7.5), and the Python SDK's `python -m matura.migrate` migrates
 every tenant's storage and reports it ready (§7.6); apps in other languages do those steps with their own migration
@@ -563,6 +571,11 @@ tokens from a built-in test issuer for two tenants, sends signed events, and che
   manifest's `conformance` section, then reads them as B);
 - accepts signed events, takes a repeated one without error, and refuses unsigned, altered or stale ones. Checking
   that events are applied in version order and that the app catches up from the change feed is **planned**;
+- with a throw-away Valkey (`--valkey`) and `cache` or `tasks` in the manifest (level 3): answers the app's bindings
+  calls as Matura does and watches what the app sends the server. Every key and channel of a tenant's requests and tasks
+  is under its `key_prefix` (or Celery's own in the broker); a tenant does not read what another cached under the same
+  name or what another's tasks made; task messages in Celery's format name their tenant; and copies of a message with no
+  tenant, an unknown one or a suspended one are not run;
 - answers `tenant-not-ready` before its placement is ready (level 3; **planned**: the kit does not check it yet).
 
 ## 11. Resource permissions (optional, TS11)

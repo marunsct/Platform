@@ -28,12 +28,33 @@ type Manifest struct {
 	DefaultRole string       `json:"default_role,omitempty"`
 	OwnerRole   string       `json:"owner_role,omitempty"`
 	Conformance *Conformance `json:"conformance,omitempty"`
+	Services    []struct {
+		Name string `json:"name"`
+		Kind string `json:"kind"`
+	} `json:"services,omitempty"`
 }
 
 // Conformance is the manifest's conformance section.
 type Conformance struct {
 	WebhookPath string     `json:"webhook_path,omitempty"`
 	Resources   []Resource `json:"resources"`
+	Cache       *Cache     `json:"cache,omitempty"`
+	Tasks       *Tasks     `json:"tasks,omitempty"`
+}
+
+// Cache is how the checker has the app write to and read from a cache (level 3).
+type Cache struct {
+	Service string   `json:"service"` // a valkey service of the manifest
+	Write   Endpoint `json:"write"`   // stores something carrying {{marker}} under the same name for every tenant
+	Read    Endpoint `json:"read"`    // answers what is stored under that name
+}
+
+// Tasks is how the checker has the app queue work (level 3).
+type Tasks struct {
+	Service  string   `json:"service"`            // the broker: a valkey service of the manifest
+	Keyspace string   `json:"keyspace,omitempty"` // what Celery's keys are called in it; default celery
+	Start    Endpoint `json:"start"`              // queues a task that makes a record carrying {{marker}}
+	List     Endpoint `json:"list"`               // lists the records tasks made
 }
 
 // Resource is one kind of tenant-owned record the app exposes through its API.
@@ -109,6 +130,33 @@ func ParseManifest(raw []byte) (*Manifest, error) {
 			}
 		}
 	}
+	valkey := func(section, name string) error {
+		for _, s := range m.Services {
+			if s.Name == name && s.Kind == "valkey" {
+				return nil
+			}
+		}
+		return fmt.Errorf("conformance %s: service %q is not a valkey service of the manifest", section, name)
+	}
+	if c := m.Conformance.Cache; c != nil {
+		if err := valkey("cache", c.Service); err != nil {
+			return nil, err
+		}
+		if err := errors.Join(c.Write.fill("POST"), c.Read.fill("GET")); err != nil {
+			return nil, fmt.Errorf("conformance cache: %w", err)
+		}
+	}
+	if t := m.Conformance.Tasks; t != nil {
+		if err := valkey("tasks", t.Service); err != nil {
+			return nil, err
+		}
+		if err := errors.Join(t.Start.fill("POST"), t.List.fill("GET")); err != nil {
+			return nil, fmt.Errorf("conformance tasks: %w", err)
+		}
+		if t.Keyspace == "" {
+			t.Keyspace = "celery"
+		}
+	}
 	return &m, nil
 }
 
@@ -147,6 +195,12 @@ func (m *Manifest) AllPermissions() []string {
 		}
 	}
 	if m.Conformance != nil {
+		if c := m.Conformance.Cache; c != nil {
+			set[c.Write.Permission], set[c.Read.Permission] = true, true
+		}
+		if t := m.Conformance.Tasks; t != nil {
+			set[t.Start.Permission], set[t.List.Permission] = true, true
+		}
 		for _, r := range m.Conformance.Resources {
 			set[r.Create.Permission] = true
 			set[r.List.Permission] = true

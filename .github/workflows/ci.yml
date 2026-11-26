@@ -115,7 +115,7 @@ jobs:
         env:
           MATURA_TEST_VALKEY_IMAGE: ${{ matrix.image }}
       - name: The Valkey driver and its API
-        run: go test -count=1 -race -run Valkey ./internal/placement ./internal/api
+        run: go test -count=1 -race -run Valkey ./internal/placement ./internal/api ./internal/conformance
 
   portal:
     runs-on: ubuntu-24.04

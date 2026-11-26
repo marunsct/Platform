@@ -29,6 +29,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 	secret := fs.String("webhook-secret", "", "webhook signing secret the app uses (generated when empty)")
 	audience := fs.String("audience", "", "token audience (defaults to the manifest's client_id, else its slug)")
 	wait := fs.Duration("wait", 30*time.Second, "how long to wait for the app to answer before checking")
+	valkey := fs.String("valkey", "", "redis:// URL of an administrator of a throw-away Valkey or Redis 7+ server, for "+
+		"the checks of cache keys and tasks (level 3); empty skips them")
+	valkeyListen := fs.String("valkey-listen", "127.0.0.1:8098", "address the app is given as its Valkey instance: the "+
+		"checker forwards it to --valkey and watches")
+	taskWait := fs.Duration("task-wait", 30*time.Second, "how long a queued task may take to show its work")
 	asJSON := fs.Bool("json", false, "print a machine-readable JSON report on stdout")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -56,12 +61,32 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	defer iss.Close()
 
+	// made before the app starts: with linked services the checker answers the app's calls to Matura from here on
+	c, err := conformance.New(conformance.Config{
+		App: *app, Manifest: m, Issuer: iss, Audience: *audience, WebhookSecret: *secret,
+		Valkey: *valkey, ValkeyListen: *valkeyListen, TaskWait: *taskWait,
+	})
+	if err != nil {
+		fmt.Fprintln(stderr, "matura-conformance:", err)
+		return 2
+	}
+	defer func() {
+		if err := c.Close(); err != nil {
+			fmt.Fprintln(stderr, "matura-conformance:", err)
+		}
+	}()
+
 	info := stdout
 	if *asJSON {
 		info = stderr
 	}
-	fmt.Fprintf(info, "Test issuer running. Start the app with:\n\n  MATURA_ISSUER=%s MATURA_AUDIENCE=%s MATURA_WEBHOOK_SECRET=%s\n\n",
-		iss.URL(), *audience, *secret)
+	env := fmt.Sprintf("MATURA_ISSUER=%s MATURA_AUDIENCE=%s MATURA_WEBHOOK_SECRET=%s", iss.URL(), *audience, *secret)
+	if *valkey != "" {
+		id, clientSecret := c.ClientCredentials()
+		env += fmt.Sprintf(" MATURA_URL=%s MATURA_APP=%s MATURA_CLIENT_ID=%s MATURA_CLIENT_SECRET=%s", iss.Base(), m.Slug,
+			id, clientSecret)
+	}
+	fmt.Fprintf(info, "Test issuer running. Start the app with:\n\n  %s\n\n", env)
 	fmt.Fprintf(info, "Waiting up to %s for %s ...\n", *wait, *app)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -69,13 +94,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if err := conformance.WaitForApp(ctx, *app, *wait); err != nil {
 		fmt.Fprintln(stderr, "matura-conformance:", err)
 		return 1
-	}
-	c, err := conformance.New(conformance.Config{
-		App: *app, Manifest: m, Issuer: iss, Audience: *audience, WebhookSecret: *secret,
-	})
-	if err != nil {
-		fmt.Fprintln(stderr, "matura-conformance:", err)
-		return 2
 	}
 	rep := c.Run(ctx)
 	if *asJSON {

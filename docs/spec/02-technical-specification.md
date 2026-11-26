@@ -863,10 +863,11 @@ placement already `deleted` are written nowhere.
 ### 7.9 Services, bindings and drivers
 
 **Partly built** ([ADR 0010](../adr/0010-services-bindings-and-drivers.md), [plan 24](../plan/24-data-service-tenancy.md)
-phase B, B2–B8): the data model, the driver interface with the Postgres and Valkey drivers, `services` of kind
+phase B, B2–B9 and B11): the data model, the driver interface with the Postgres and Valkey drivers, `services` of kind
 `postgres` and `valkey` with their bindings and events, the instance and bindings APIs, the credential format with
 clients in the Go, Python and TypeScript SDKs, the drift pass, the SDKs' cache helpers (§7.9.7), the `celery` kind and
-the Python Celery integration (§7.9.8). **Planned:** credentials as files (`matura bind`), sizes and connection counts from `Observe`, retiring a removed service's bindings, and SDK routing
+the Python Celery integration (§7.9.8), a Compose
+profile with Valkey (`--profile valkey`) and level 3 conformance checks of cache keys and tasks (contract §10.4). **Planned:** credentials as files (`matura bind`), sizes and connection counts from `Observe`, retiring a removed service's bindings, and SDK routing
 (`tenant_session`, `TenantPool`, `tenantClient`) for Postgres services other than `main`. What is marked planned cannot
 be relied on.
 
