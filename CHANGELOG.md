@@ -7,6 +7,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Upgrading: do these first
 
+- Database passwords of platform-managed roles now change every 30 days. Upgrade app SDKs before the first change, and
+  check hand-written clients and pooler user lists, or set `MATURA_POSTGRES_PASSWORD_ROTATION=off`.
 - **Rotate the `matura-admin` client secret.** Every earlier Kubernetes and Compose install imported the development
   secret printed in this repository, whatever was configured, and kept it. That client manages users, clients and
   identity providers. Set your own, then check the realm's admin events and users
@@ -152,6 +154,10 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   policy call. The pool gets nine more connections unless the URL sets `pool_max_conns`.
 
 ### Added
+- SDKs: `TenantSync` keeps the `matura_*` tables in every tenant's storage in schema and database modes; one
+  unavailable tenant neither blocks others nor loses events. Run `catch_up` at start-up and at least hourly.
+- Database passwords of platform-managed roles rotate in place with a true `expires_at`; SDKs retry a refused login.
+- ADR 0010 and the specification of linked services, bindings, drivers and the credential format (not yet built).
 - Portal: security policy and SSO-only (owners) on Settings; member deactivation, sessions, sign-out and
   second-factor reset; audit export and streaming destinations. Operators can lift an IP allow-list, manage users and
   read the installation audit log. Operators' tenant actions are now also recorded there (`operator.*`).
