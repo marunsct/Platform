@@ -7,7 +7,11 @@ info:
     Tenants, workspaces, members, invitations, app enablement, role grants, data placement and the app change feed.
 
     - Users and operators send an OIDC access token from Keycloak (`bearer`). Endpoints under `/admin/v1` need the
-      operator realm role. Agent tokens, their own or delegated, work only in the tenant of their `tid` (403
+      operator realm role, from a person's own sign-in with a second factor (`acr` 2). Every request that uses operator
+      power, here and under `/v1/tenants`, is otherwise refused: 403 `operator-second-factor-required` (sign in with
+      `acr_values=2`; off on installations upgraded until `MATURA_OPERATOR_SECOND_FACTOR=required`), or 403
+      `operator-service-account` for a client's service account unless the installation allows it
+      (`MATURA_OPERATOR_SERVICE_ACCOUNTS`; technical specification §4). Agent tokens, their own or delegated, work only in the tenant of their `tid` (403
       `token-tenant-mismatch` elsewhere) and not on `/v1/me/*` (except `GET /v1/me` and `/v1/me/tenants`),
       `POST /v1/tenants` or `POST /v1/invitations:accept`.
     - App backends send HTTP Basic with their client id and secret (`appBasic`) to `/v1/apps/{app}/changes`,
@@ -315,6 +319,12 @@ paths:
                     $ref: '#/components/schemas/User'
                   operator:
                     type: boolean
+                    description: Whether this request has operator access.
+                  operator_second_factor_required:
+                    type: boolean
+                    description: |
+                      Present and true when the account holds the operator role and this sign-in shows no second
+                      factor, so it has no operator access: sign in again with `acr_values=2`.
                   tenant_signup:
                     type: string
                     enum: [open, operators]
@@ -2336,6 +2346,11 @@ paths:
         Operators. The manifest's `slug` must match the URL (or be left out). Applying the same manifest again
         changes nothing. With `dry_run=true` every check runs and the answer is what an apply would answer now, but
         nothing is stored (the `app` in it is not registered or updated).
+
+        The app's Keycloak client is created or updated too (technical specification §6.2), when maturad has admin
+        access to the realm; `client` says what happened, or with `dry_run` what would. The manifest is stored
+        whatever happens to the client. A confidential client's secret is in the answer that creates it only
+        (`Cache-Control: no-store`).
       tags: [operator, apps]
       parameters:
         - name: dry_run
@@ -7322,8 +7337,10 @@ components:
       scheme: bearer
       bearerFormat: JWT
       description: |
-        OIDC access token from Keycloak. Endpoints under `/admin/v1` need the operator realm role (403 otherwise).
-        A deactivated account answers 403.
+        OIDC access token from Keycloak. Endpoints under `/admin/v1` need the operator realm role (403 otherwise),
+        held by a person who gave a second factor (403 `operator-second-factor-required` or
+        `operator-service-account`; the same answer such a caller under `/v1/tenants` when a request needs operator
+        access). A deactivated account answers 403.
     appBasic:
       type: http
       scheme: basic
@@ -8312,8 +8329,10 @@ components:
 
     AppApplyResult:
       type: object
-      required: [app, changed, created, dry_run, changes, roles]
+      required: [app, changed, created, dry_run, changes, roles, client]
       properties:
+        client:
+          $ref: '#/components/schemas/AppClientResult'
         app:
           $ref: '#/components/schemas/App'
         changed:
@@ -8361,6 +8380,39 @@ components:
                 type: array
                 items:
                   type: string
+    AppClientResult:
+      type: object
+      description: What an apply did to the app's Keycloak client, or with a dry run would do.
+      required: [client_id, state, changes]
+      properties:
+        client_id:
+          type: string
+        state:
+          type: string
+          description: |
+            `unmanaged`: it exists and Matura did not create it for this app, so it is left as it is. `refused`: its
+            id is Keycloak's or Matura's own, or a redirect URI reaches too far. `failed`: Keycloak could not be asked
+            or refused; apply again. `not-configured`: maturad has no admin access to Keycloak.
+          enum: [created, updated, unchanged, unmanaged, refused, failed, not-configured]
+        detail:
+          type: string
+        changes:
+          type: array
+          description: The settings Matura manages that differ (`redirect_uris`, `web_origins`, `public_client`, ...).
+          items:
+            type: object
+            required: [path, action]
+            properties:
+              path:
+                type: string
+              action:
+                type: string
+                enum: [added, changed]
+              before: {}
+              after: {}
+        secret:
+          type: string
+          description: A confidential client's secret, in the answer that created it (or made it confidential) only.
     Manifest:
       type: object
       description: The part of an app manifest maturad stores and enforces.
@@ -8386,6 +8438,13 @@ components:
                 type: string
             public_client:
               type: boolean
+            web_origins:
+              type: array
+              description: |
+                Origins whose pages may call Keycloak for this app (CORS). Unset: the origins of the redirect URIs for
+                a public client, none for a confidential one.
+              items:
+                type: string
         permissions:
           type: array
           description: The permission catalogue; derived from roles when empty.

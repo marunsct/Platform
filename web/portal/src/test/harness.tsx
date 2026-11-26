@@ -54,6 +54,8 @@ export function renderPortal(path: string, routes: Routes, auth: Partial<Auth> =
     reauthenticate: vi.fn(() => true),
     identity: () => null,
     signOut: vi.fn(),
+    stepUp: vi.fn(),
+    steppedUp: () => false,
     ...auth,
   };
   const api = createApiClient({

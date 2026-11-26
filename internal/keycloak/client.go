@@ -3,8 +3,8 @@
 // Package keycloak is maturad's client for Keycloak's admin REST API, for one realm (technical specification §5.3).
 //
 // It signs in with the client-credentials grant of a confidential client whose service account holds only the
-// realm-management roles it needs (view-users, manage-users, view-identity-providers, manage-identity-providers;
-// the `matura-admin` client in keycloak/realm/matura-realm.json). The access token is cached until shortly before
+// realm-management roles it needs (view-users, manage-users, view-identity-providers, manage-identity-providers,
+// view-clients, manage-clients; the `matura-admin` client in keycloak/realm/matura-realm.json). The access token is cached until shortly before
 // it expires and fetched again once when Keycloak answers 401.
 package keycloak
 

@@ -98,7 +98,7 @@ func TestAgents(t *testing.T) {
 	// a grant that cannot be saved leaves no Keycloak client behind
 	alice.must(http.StatusUnprocessableEntity, "POST", base+"/agents", map[string]any{"kind": "agent", "name": "x",
 		"grants": []map[string]any{{"app": "agentcanvas", "role": "nope"}}})
-	if fake.Lock(); len(fake.Clients) != 0 {
+	if fake.Lock(); len(fake.Clients) != 1 { // the app's own, which applying its manifest made
 		fake.Unlock()
 		t.Fatal("a Keycloak client was left behind after a failed save")
 	}

@@ -12,7 +12,7 @@
     },
     "results": [
       {
-        "description": "13 of 21 applicable controls pass (61.9%). Readiness shows which controls are in place on this installation and the evidence for them. It is not an audit and does not certify compliance with any framework; mappings are indicative and an auditor decides.",
+        "description": "14 of 22 applicable controls pass (63.6%). Readiness shows which controls are in place on this installation and the evidence for them. It is not an audit and does not certify compliance with any framework; mappings are indicative and an auditor decides.",
         "end": "2026-10-17T09:30:00Z",
         "findings": [
           {
@@ -82,6 +82,23 @@
             },
             "title": "People sign in through OpenID Connect",
             "uuid": "0804a541-55ff-52a2-a359-824f606cd5c2"
+          },
+          {
+            "description": "operator access takes a person's own sign-in that had a second factor; a client's service account is refused. Fix: Set MATURA_OPERATOR_SECOND_FACTOR=required, leave MATURA_OPERATOR_SERVICE_ACCOUNTS off and give scripts a person's access token.",
+            "related-observations": [
+              {
+                "observation-uuid": "67528e19-3a41-5192-9207-015712d440c5"
+              }
+            ],
+            "target": {
+              "status": {
+                "state": "satisfied"
+              },
+              "target-id": "install-operator-sign-in",
+              "type": "objective-id"
+            },
+            "title": "Operator access takes a person's sign-in with a second factor",
+            "uuid": "84fcec2a-ee76-5f2f-86ac-495d52ad7537"
           },
           {
             "description": "MATURA_ENV=production. Fix: Set MATURA_ENV=production (or staging for a test installation).",
@@ -593,6 +610,48 @@
               "control-objective"
             ],
             "uuid": "70f01c43-c6ea-5727-97ae-5587ccc0326e"
+          },
+          {
+            "collected": "2026-10-17T09:30:00Z",
+            "description": "operator access takes a person's own sign-in that had a second factor; a client's service account is refused",
+            "links": [
+              {
+                "href": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#install-operator-sign-in",
+                "rel": "reference"
+              }
+            ],
+            "methods": [
+              "TEST"
+            ],
+            "props": [
+              {
+                "name": "matura-status",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "pass"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "ISO/IEC 27001:2022 A.8.2"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "ISO/IEC 27001:2022 A.8.5"
+              }
+            ],
+            "subjects": [
+              {
+                "subject-uuid": "169313e3-1e15-5a04-a747-ef1d7e5a5c55",
+                "title": "Acme Cloud",
+                "type": "component"
+              }
+            ],
+            "title": "Operator access takes a person's sign-in with a second factor",
+            "types": [
+              "control-objective"
+            ],
+            "uuid": "67528e19-3a41-5192-9207-015712d440c5"
           },
           {
             "collected": "2026-10-17T09:30:00Z",

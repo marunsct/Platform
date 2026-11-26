@@ -55,6 +55,23 @@ Upgrading does not change an existing Keycloak realm. To require a second factor
 realm does, follow [An existing realm](kubernetes.md#an-existing-realm) after the upgrade: it names who would be asked
 before anything changes, and scripts that use an operator's password grant must send a one-time code from then on.
 
+**App clients.** From this release, applying a manifest creates the app's Keycloak client if there is none and keeps
+the ones it created ([technical specification §6.2](../spec/02-technical-specification.md#62-the-apps-keycloak-client-rl-1)).
+Clients you made by hand are not touched. It needs the `matura-admin` roles and realm settings the realm file already
+has; a realm imported earlier without `view-clients` and `manage-clients`, or without the token mapper among
+`allowedProtocolMapperTypesForClientAdministrators`, reports the client as `failed`
+([kubernetes.md](kubernetes.md#upgrading-keycloak-from-264-to-268)).
+
+**Operator access** changes in two ways with migration 0052:
+
+- A client's **service account** that holds the operator role is refused at once (403 `operator-service-account`).
+  Move such jobs to an account of their own first, or set `MATURA_OPERATOR_SERVICE_ACCOUNTS=on` before upgrading
+  ([kubernetes.md](kubernetes.md#scripts-and-ci)).
+- maturad can require **proof of a second factor** from operators. An installation anybody had signed in to keeps it
+  **off**; turn it on with `MATURA_OPERATOR_SECOND_FACTOR=required` once Keycloak runs this release's image and the
+  realm's flows are current, as step 5 of [An existing realm](kubernetes.md#an-existing-realm) says. New installations
+  require it.
+
 ## Check the result
 
 ```sh

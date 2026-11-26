@@ -27,6 +27,7 @@ import {
 import { useApp } from "./context";
 import { CreateTenant } from "./CreateTenant";
 import { NotMember } from "./NotMember";
+import { SecondFactorNeeded } from "./SecondFactor";
 import { OrganisationSwitcher } from "./OrganisationSwitcher";
 import { findOrganisation } from "./organisations";
 import { PendingDeletion } from "./PendingDeletion";
@@ -61,10 +62,16 @@ const operatorNav = [
   { to: "/operator/audit", label: "Audit log", icon: ScrollText },
 ] as const;
 
+/** Whether the account holds the operator role, usable now or after a second factor. */
+function useOperatorAccount() {
+  const me = useMe().data;
+  return !!me?.operator || !!me?.operator_second_factor_required;
+}
+
 /** Whether the page shown is in the operator area, for an operator (others get Not found there). */
 function useInOperatorArea(): boolean {
   const matches = useMatches();
-  const operator = !!useMe().data?.operator;
+  const operator = useOperatorAccount();
   return operator && !!matches.at(-1)?.routeId.startsWith("/operator");
 }
 
@@ -104,6 +111,7 @@ function TenantSwitcher() {
   const operator = !!me?.operator;
   const [creating, setCreating] = useState(false);
   const installation = useInOperatorArea();
+  const operatorAccount = useOperatorAccount();
   // an operator may be looking at an organisation that is not in their list: its name comes from its record
   const other = useQuery({ queryKey: keys.tenant(tid), queryFn: () => ep.tenant(tid), enabled: operator && !!tid && !entry && tenants.isSuccess });
   const name = installation ? "Installation" : (entry?.name ?? other.data?.name ?? (tid ? "Organisation" : "Choose organisation"));
@@ -117,7 +125,7 @@ function TenantSwitcher() {
         tid={tid}
         name={name}
         installation={installation}
-        operator={operator}
+        operator={operatorAccount}
         onCreate={me?.tenant_signup === "open" ? () => setCreating(true) : undefined}
       />
     </>
@@ -253,6 +261,8 @@ export function Shell({ children }: { children?: ReactNode }) {
             <ErrorState error={failed.error} onRetry={() => void failed.refetch()} extra={<Button onClick={() => auth.signOut()}>Sign out</Button>} />
           ) : named ? (
             <Navigate to={routeId as "/t/$tid"} params={{ tid: named.id }} search={true as never} hash={true} replace />
+          ) : foreign && me.data?.operator_second_factor_required ? (
+            <SecondFactorNeeded />
           ) : foreign ? (
             <NotMember key={tid} />
           ) : (

@@ -78,10 +78,23 @@ The file is YAML or JSON (`-` reads standard input) holding what `PUT /admin/v1/
 ([api/openapi.yaml](../../api/openapi.yaml), schema `Manifest`); an unknown setting is refused. Several files may be
 given: all are read before the first is sent. Applying the same manifest again changes nothing and says `no changes`.
 A role edited in Matura is reported as kept, not overwritten. `--json` prints Matura's answers as a JSON array. Exit
-status: 0 applied or nothing to change, 1 Matura refused a manifest (the others are still applied), 2 anything else
-(usage, an unreadable file, Matura unreachable, not signed in as an operator). On a development installation
-(`MATURA_AUTH=dev`) set `MATURA_DEV_USER` to any UUID instead of a token. Applying a manifest does not create the
-app's sign-in client in Keycloak: create it under the manifest's `client_id` with the `matura-token-mapper`.
+status: 0 applied or nothing to change, 1 Matura refused a manifest or its client (the others are still applied),
+2 anything else (usage, an unreadable file, Matura or Keycloak unreachable, not signed in as an operator). On a
+development installation (`MATURA_AUTH=dev`) set `MATURA_DEV_USER` to any UUID instead of a token.
+
+**The app's sign-in client.** Applying a manifest creates it in Keycloak under `client_id` (default: the slug) and
+keeps it in step: authorization code with PKCE (`S256`), your `auth.redirect_uris` and
+`auth.post_logout_redirect_uris`, `auth.web_origins` (unset: the origins of the redirect URIs for a public client,
+none otherwise), no realm roles in its tokens, and Matura's token mapper; your app is the audience of its tokens
+([technical specification §6.2](../spec/02-technical-specification.md#62-the-apps-keycloak-client-rl-1)). A `*` may
+only end a redirect URI's path. For a confidential client (`public_client: false`) the secret is printed **once**, by
+the apply that makes the client: put it in your secret store at once, and keep it out of CI logs. Other settings you
+make on the client in Keycloak stay.
+
+A client that already exists, made by hand, is **left as it is** and reported: it needs the `matura-token-mapper`, an
+audience mapper for itself and your redirect URIs, as before. To hand such a client to Matura, delete it and apply
+again (users sign in again, a confidential client gets a new secret). An installation whose maturad has no Keycloak
+admin access says so; create the client yourself.
 
 ## 4. Pick your integration level
 

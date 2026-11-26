@@ -41,23 +41,29 @@ type Server struct {
 	invites        Invitations // invitation links and accept page (TS6)
 	deleteGrace    time.Duration
 	operatorSignup bool // only operators create tenants (MATURA_TENANT_SIGNUP=operators)
-	trustedProxies []netip.Prefix
-	policies       sync.Map         // tenant id -> cachedPolicy, for the IP allow-list
-	kc             *keycloak.Client // admin API of the realm (TS12, TS13); nil: those endpoints answer 503
-	issuer         string           // public realm URL, for the SSO details shown to tenant admins
-	resolver       TXTResolver      // DNS for domain verification
-	outbound       outbound.Policy  // where tenant-supplied URLs may point (default: public addresses only)
-	portal         *portal.Portal
-	directory      UserDirectory     // identity provider accounts of erased users (TS17); nil skips
-	install        readiness.Install // this installation's configuration, for readiness (TS24)
-	trust          trustCache        // rendered trust page (TS25)
-	access         *access.Service   // OpenFGA (TS11); nil: permission endpoints answer 501
-	resource       string            // maturad's public URL as an OAuth protected resource (TS15)
-	apiAudience    string            // the token audience maturad's API accepts
-	revocations    revocationCache   // recent token revocations (§21)
-	ring           *secrets.Ring     // the key ring, when keys is one (key rotation, tenant keys)
-	draining       atomic.Bool       // shutting down: readiness fails
-	limits         limits            // rate limits (§9.4); off until SetRateLimits
+	// operatorServiceAccounts gives operator access to clients' service accounts that hold the operator role
+	// (MATURA_OPERATOR_SERVICE_ACCOUNTS=on)
+	operatorServiceAccounts bool
+	// operatorWithoutSecondFactor gives operator access to sign-ins that show no second factor
+	// (MATURA_OPERATOR_SECOND_FACTOR=off)
+	operatorWithoutSecondFactor bool
+	trustedProxies              []netip.Prefix
+	policies                    sync.Map         // tenant id -> cachedPolicy, for the IP allow-list
+	kc                          *keycloak.Client // admin API of the realm (TS12, TS13); nil: those endpoints answer 503
+	issuer                      string           // public realm URL, for the SSO details shown to tenant admins
+	resolver                    TXTResolver      // DNS for domain verification
+	outbound                    outbound.Policy  // where tenant-supplied URLs may point (default: public addresses only)
+	portal                      *portal.Portal
+	directory                   UserDirectory     // identity provider accounts of erased users (TS17); nil skips
+	install                     readiness.Install // this installation's configuration, for readiness (TS24)
+	trust                       trustCache        // rendered trust page (TS25)
+	access                      *access.Service   // OpenFGA (TS11); nil: permission endpoints answer 501
+	resource                    string            // maturad's public URL as an OAuth protected resource (TS15)
+	apiAudience                 string            // the token audience maturad's API accepts
+	revocations                 revocationCache   // recent token revocations (§21)
+	ring                        *secrets.Ring     // the key ring, when keys is one (key rotation, tenant keys)
+	draining                    atomic.Bool       // shutting down: readiness fails
+	limits                      limits            // rate limits (§9.4); off until SetRateLimits
 	// postgresExtensions are the extensions app manifests may list
 	postgresExtensions []string
 }
@@ -93,6 +99,16 @@ func (s *Server) SetDeletionGrace(d time.Duration) {
 // SetTenantSignup says who may create tenants: "operators" keeps it to operators; otherwise (the default) any
 // signed-in person may.
 func (s *Server) SetTenantSignup(who string) { s.operatorSignup = who == "operators" }
+
+// AllowOperatorServiceAccounts gives operator access to a client's service account that holds the operator role
+// (MATURA_OPERATOR_SERVICE_ACCOUNTS=on); by default it is refused, since its secret alone signs it in.
+func (s *Server) AllowOperatorServiceAccounts(allow bool) { s.operatorServiceAccounts = allow }
+
+// RequireOperatorSecondFactor says whether operator access takes proof of a second factor
+// (MATURA_OPERATOR_SECOND_FACTOR); it does unless this turns it off.
+func (s *Server) RequireOperatorSecondFactor(required bool) {
+	s.operatorWithoutSecondFactor = !required
+}
 
 // tenantSignup is the setting as the API reports it.
 func (s *Server) tenantSignup() string {
@@ -492,6 +508,7 @@ func (s *Server) authenticate(next, appNext http.Handler) http.Handler {
 		if p.Actor != nil || p.Kind != "human" { // installation operators are people acting themselves
 			p.Operator = false
 		}
+		s.checkOperator(&p)
 		actor.Kind, actor.ID, actor.Email = "user", p.UserID, p.Email
 		switch {
 		case p.Actor != nil: // an agent acting for the person in sub
@@ -515,6 +532,10 @@ func (s *Server) authenticate(next, appNext http.Handler) http.Handler {
 			info.OnBehalfOf = actor.OnBehalfOf.String()
 		}
 		if strings.HasPrefix(r.URL.Path, "/admin/") && !p.Operator {
+			if p.refused != nil {
+				s.fail(w, r, p.refused)
+				return
+			}
 			s.auditDenied(r, "operator-only")
 			problem(w, http.StatusForbidden, "operator-only", "this endpoint is for installation operators")
 			return
@@ -550,6 +571,24 @@ func (s *Server) appOfToken(w http.ResponseWriter, r *http.Request, p Principal,
 		return app, false
 	}
 	return app, true
+}
+
+// checkOperator takes operator access from an account that holds the operator role but may not use it here, and
+// notes why. The caller goes on as anyone else would: what they may do as a member of an organisation, they still may.
+func (s *Server) checkOperator(p *Principal) {
+	switch {
+	case !p.Operator:
+	case p.ServiceAccount && !s.operatorServiceAccounts:
+		p.Operator, p.refused = false, errOperatorServiceAccount
+	// an allowed service account signs in with its secret: there is no second factor to ask it for
+	case !p.SecondFactor && !s.operatorWithoutSecondFactor && !(p.NamedServiceAccount && s.operatorServiceAccounts):
+		p.Operator, p.refused = false, errOperatorSecondFactor
+	}
+}
+
+// operatorRoute says whether r is on a route outside /admin/v1 where an operator may do more than anyone else.
+func operatorRoute(pattern string) bool {
+	return operatorTenantRoutes[pattern] || pattern == "POST /v1/tenants"
 }
 
 func (s *Server) unauthenticated(w http.ResponseWriter, detail string) {
@@ -602,6 +641,14 @@ var (
 		"operators see a tenant's admin views only with support access the tenant approved"}
 	errSupportReadOnly = &apiProblem{http.StatusForbidden, "support-access-read-only",
 		"support access is read-only; change tenants through /admin/v1"}
+	errOperatorServiceAccount = &apiProblem{http.StatusForbidden, "operator-service-account",
+		"this token is not a person's sign-in: a client's service account is refused operator access, whatever roles " +
+			"it holds. Use a person's access token; an installation that accepts service accounts sets " +
+			"MATURA_OPERATOR_SERVICE_ACCOUNTS=on"}
+	errOperatorSecondFactor = &apiProblem{http.StatusForbidden, "operator-second-factor-required",
+		"operator access needs a second factor, and this sign-in shows none (the token's acr is not 2). In a browser, " +
+			"sign in again with acr_values=2, as the portal offers; a script sends the account's one-time code as totp " +
+			"with the password grant (docs/guide/kubernetes.md, \"A second factor for operators\")"}
 	errTokenTenant = &apiProblem{http.StatusForbidden, "token-tenant-mismatch",
 		"an agent's token, delegated ones included, works only in the organisation it was issued for"}
 )
@@ -610,9 +657,14 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	var inv *store.InvalidError
 	var lim *store.LimitError
 	var ap *apiProblem
+	// what the caller's role in an organisation does not allow, their operator role would have
+	if p := principalFrom(r.Context()); p.refused != nil && errors.Is(err, errForbidden) && operatorRoute(r.Pattern) {
+		err = p.refused
+	}
 	switch {
 	case errors.As(err, &ap):
-		if ap == errSupportAccessRequired || ap == errSupportReadOnly ||
+		if ap == errSupportAccessRequired || ap == errSupportReadOnly || ap == errOperatorServiceAccount ||
+			ap == errOperatorSecondFactor ||
 			ap == errDirectAdd || ap == errTempPasswordDomain {
 			s.auditDenied(r, ap.typ)
 		}
@@ -708,6 +760,23 @@ var pendingDeletionRoutes = map[string]bool{"GET /v1/tenants/{tid}": true, "POST
 // on operatorTenantRoutes; elsewhere they act as members of tenants they belong to, and otherwise need active
 // support access, which allows reads only, in the tenant's own scope.
 func (s *Server) tenantAccess(r *http.Request, tid uuid.UUID, manage bool) (store.Scope, store.Membership, error) {
+	sc, m, err := s.tenantScope(r, tid, manage)
+	// An operator whose operator access was refused acts as anyone else. When that is not enough, because they are no
+	// member here (support access is the operator's) or the route is one operators have more on, say why.
+	if refused := principalFrom(r.Context()).refused; refused != nil && err != nil &&
+		(errors.Is(err, store.ErrNotFound) || (operatorTenantRoutes[r.Pattern] && isRefusal(err))) {
+		err = refused
+	}
+	return sc, m, err
+}
+
+// isRefusal says whether err is a decision about the caller, not a failure to decide.
+func isRefusal(err error) bool {
+	return errors.Is(err, errForbidden) || errors.Is(err, errIPNotAllowed) || errors.As(err, new(*apiProblem))
+}
+
+// tenantScope is tenantAccess before it explains a refused operator.
+func (s *Server) tenantScope(r *http.Request, tid uuid.UUID, manage bool) (store.Scope, store.Membership, error) {
 	p := principalFrom(r.Context())
 	// an agent's token, its own or one delegated to it, is good in the tenant it was issued for and nowhere else
 	// (§20.3); the answer is the same whether or not the person or agent belongs to the other tenant

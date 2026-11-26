@@ -30,8 +30,9 @@ import java.util.Map;
  * user has one, it raises the level of authentication the sign-in must reach to
  * {@value #SECOND_FACTOR_LEVEL}, so the flow's level-2 sub-flow challenges the factor (or enrols one) and the token
  * says {@code acr: "2"}. It never lowers the level an app asked for.</li>
- * <li>{@code direct_grant}: refuses when a second factor is required and the grant could not have checked one, and
- * notes on the session a one-time code that was checked, for the token mapper.</li>
+ * <li>{@code direct_grant}: refuses when a second factor is required and the grant could not have checked one. A
+ * one-time code that was checked gives the grant level {@value #SECOND_FACTOR_LEVEL} ({@code acr: "2"}) and is noted
+ * on the session, for the token mapper.</li>
  * </ul>
  *
  * The execution's {@code second_factor_role} setting names a realm role whose holders need a second factor whatever
@@ -124,8 +125,12 @@ public class MaturaSignInPolicyAuthenticator implements Authenticator {
                 return;
             }
             if (checked) {
-                context.getAuthenticationSession()
-                        .setUserSessionNote(MaturaTokenMapper.SECOND_FACTOR_NOTE, "true");
+                AuthenticationSessionModel auth = context.getAuthenticationSession();
+                auth.setUserSessionNote(MaturaTokenMapper.SECOND_FACTOR_NOTE, "true");
+                // the level the grant reached, so that its tokens and their refreshes say acr "2" like a browser
+                // sign-in that gave a factor; maturad asks it of operators. The authentication note, not a client
+                // note: Keycloak sets the client session's level from it when it attaches the session.
+                auth.setAuthNote(Constants.LEVEL_OF_AUTHENTICATION, Integer.toString(SECOND_FACTOR_LEVEL));
             }
         } else {
             AuthenticationSessionModel auth = context.getAuthenticationSession();

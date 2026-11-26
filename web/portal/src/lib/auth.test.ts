@@ -165,6 +165,23 @@ describe("decodeJwt", () => {
   });
 });
 
+describe("stepping up", () => {
+  it("asks for a second factor and remembers having asked until sign-out", async () => {
+    const s = setup([json({ access_token: jwt({ sub: "u" }), expires_in: 300 })]);
+    await signIn(s);
+    s.navigate.mockClear();
+    expect(s.auth.steppedUp()).toBe(false);
+    s.auth.stepUp();
+    await vi.waitFor(() => expect(s.navigate).toHaveBeenCalledOnce());
+    const url = new URL(s.navigate.mock.calls[0]![0]);
+    expect(url.searchParams.get("acr_values")).toBe("2");
+    expect(url.searchParams.get("prompt")).toBeNull();
+    expect(s.auth.steppedUp()).toBe(true);
+    s.auth.signOut();
+    expect(s.auth.steppedUp()).toBe(false);
+  });
+});
+
 describe("DevAuth", () => {
   it("sends the X-Matura-Dev headers of the chosen identity", async () => {
     const storage = new MemoryStore();

@@ -24,7 +24,11 @@ func (s *Server) getMe(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"user": u, "operator": p.Operator, "tenant_signup": s.tenantSignup()})
+	out := map[string]any{"user": u, "operator": p.Operator, "tenant_signup": s.tenantSignup()}
+	if p.refused == errOperatorSecondFactor { // the portal leads them to give one
+		out["operator_second_factor_required"] = true
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // --- tenants ------------------------------------------------------------------------------------------------------
@@ -56,6 +60,11 @@ func (s *Server) createTenant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := principalFrom(r.Context())
+	extras := in.Plan != "" || in.OwnerID != nil || in.OwnerEmail != nil || (in.Kind != "" && in.Kind != "company")
+	if p.refused != nil && (s.operatorSignup || extras) {
+		s.fail(w, r, p.refused)
+		return
+	}
 	if s.operatorSignup && !p.Operator {
 		s.auditDenied(r, "tenant-signup-closed")
 		problem(w, http.StatusForbidden, "tenant-signup-closed",
@@ -63,8 +72,7 @@ func (s *Server) createTenant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	owner := p.UserID
-	if !p.Operator && (in.Plan != "" || in.OwnerID != nil || in.OwnerEmail != nil ||
-		(in.Kind != "" && in.Kind != "company")) {
+	if !p.Operator && extras {
 		s.fail(w, r, errForbidden)
 		return
 	}
@@ -570,12 +578,17 @@ func (s *Server) applyApp(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	p := principalFrom(r.Context())
-	res, err := s.store.ApplyManifest(r.Context(), store.Scope{UserID: p.UserID, Operator: true}, m, dryRun)
+	sc := store.Scope{UserID: p.UserID, Operator: true}
+	res, err := s.store.ApplyManifest(r.Context(), sc, m, dryRun)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, res)
+	client := s.applyClient(r.Context(), sc, res, dryRun)
+	if client.Secret != "" {
+		w.Header().Set("Cache-Control", "no-store")
+	}
+	writeJSON(w, http.StatusOK, appliedManifest{res, client})
 }
 
 func (s *Server) listTenantApps(w http.ResponseWriter, r *http.Request) {

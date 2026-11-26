@@ -3,7 +3,8 @@ import type { ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { CircleAlert, Lock } from "lucide-react";
 import { ApiError } from "../lib/api";
-import { errorText, forbiddenMessage, needsAdmin } from "../lib/errors";
+import { errorText, forbiddenMessage, needsAdmin, SECOND_FACTOR } from "../lib/errors";
+import { StepUpButton } from "./SecondFactor";
 import { Button, EmptyState, Skeleton } from "../ui";
 
 export function PageHeader({ title, description, actions }: { title: string; description?: ReactNode; actions?: ReactNode }) {
@@ -45,7 +46,7 @@ export function Forbidden({ error, what }: { error: ApiError; what: string }) {
   if (needsAdmin(error)) return <NeedAdmin what={what} />;
   const { title, text } = forbiddenMessage(error);
   return (
-    <EmptyState icon={<Lock />} title={title}>
+    <EmptyState icon={<Lock />} title={title} action={error.code === SECOND_FACTOR ? <StepUpButton /> : undefined}>
       {text}
     </EmptyState>
   );
@@ -53,13 +54,15 @@ export function Forbidden({ error, what }: { error: ApiError; what: string }) {
 
 export function ErrorState({ error, onRetry, extra }: { error: unknown; onRetry?: () => void; extra?: ReactNode }) {
   const msg = error instanceof Error ? errorText(error) : "Something went wrong.";
+  const stepUp = error instanceof ApiError && error.code === SECOND_FACTOR;
   return (
     <EmptyState
       icon={<CircleAlert />}
       title={error instanceof ApiError && error.notFound ? "Not found" : "Couldn't load this"}
       action={
-        onRetry || extra ? (
+        onRetry || extra || stepUp ? (
           <div className="flex gap-2">
+            {stepUp ? <StepUpButton /> : null}
             {onRetry ? <Button onClick={onRetry}>Try again</Button> : null}
             {extra}
           </div>

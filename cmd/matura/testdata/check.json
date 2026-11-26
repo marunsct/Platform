@@ -2,8 +2,8 @@
   "generated_at": "2026-10-17T09:30:00Z",
   "product": "Acme Cloud",
   "notice": "Readiness shows which controls are in place on this installation and the evidence for them. It is not an audit and does not certify compliance with any framework; mappings are indicative and an auditor decides.",
-  "score": 61.9,
-  "passed": 13,
+  "score": 63.6,
+  "passed": 14,
   "failed": 8,
   "not_applicable": 4,
   "controls": [
@@ -112,6 +112,27 @@
         {
           "framework": "SOC 2",
           "id": "CC6.1"
+        },
+        {
+          "framework": "ISO/IEC 27001:2022",
+          "id": "A.8.5"
+        }
+      ]
+    },
+    {
+      "id": "install-operator-sign-in",
+      "title": "Operator access takes a person's sign-in with a second factor",
+      "scope": "installation",
+      "status": "pass",
+      "evidence": "operator access takes a person's own sign-in that had a second factor; a client's service account is refused",
+      "fix": "Set MATURA_OPERATOR_SECOND_FACTOR=required, leave MATURA_OPERATOR_SERVICE_ACCOUNTS off and give scripts a person's access token.",
+      "docs": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#install-operator-sign-in",
+      "public": false,
+      "optional": false,
+      "refs": [
+        {
+          "framework": "ISO/IEC 27001:2022",
+          "id": "A.8.2"
         },
         {
           "framework": "ISO/IEC 27001:2022",

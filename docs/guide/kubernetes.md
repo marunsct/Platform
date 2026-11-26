@@ -156,6 +156,18 @@ through a group or through a composite role, for a second factor, whatever their
 | Forgotten password | The factor is asked for before the new password; one is set up if there is none |
 | Password grant | Refused (`access_denied`) without a one-time code set up; afterwards the request must carry it as `totp` |
 
+**maturad asks too.** Every request that uses operator access must come with a token that shows the factor
+(`acr` `"2"`; [technical specification §4](../spec/02-technical-specification.md#4-authentication-of-callers-to-maturad)),
+or it answers 403 `operator-second-factor-required`. That also covers what Keycloak's flows leave open: a sign-in
+through an organisation's identity provider, a session opened before the role was given and a token exchange all say
+`"1"`. The portal then offers **Continue with your second factor**, which signs in again with `acr_values=2` (an
+operator who came through an identity provider is asked for Keycloak's code a second time). Everything the person may
+do as a member of an organisation works without it. `MATURA_OPERATOR_SECOND_FACTOR` (chart:
+`maturad.operatorSecondFactor`) is `required` or `off`; a new installation needs no setting and requires it, an
+upgraded one has it off until you set it ([below](#an-existing-realm)). Set `off` if your own Keycloak does not say
+`acr` `"2"` after a second factor: its flows need Keycloak's level-of-authentication condition with level 2, as the
+shipped realm's have.
+
 Nobody is locked out of the browser: an operator without a factor is led through setting one up. **Do that as soon as
 the role is given**: until then, whoever knows the password (or can reset it by email) can set up their own. A session
 that was open before the role was given is not asked again; end it (admin console → Users → the user → Sessions). An
@@ -187,9 +199,18 @@ export MATURA_TOKEN=$(curl -fsS <keycloak URL>/realms/matura/protocol/openid-con
 
 A code works once: wait for the next 30-second step before asking for another token with it. A token lives five
 minutes. The password, the client secret and the key together are the account: a script holding all three has no
-second factor in any practical sense, so give them to as few jobs as possible and rotate them. A client's **service
-account** given the operator role is not asked for a second factor at all (it signs in with the client secret alone):
-do not give it the role unless that is what you mean.
+second factor in any practical sense, so give them to as few jobs as possible and rotate them.
+
+**A client's service account is not an operator.** It signs in with the client secret alone, so maturad refuses it
+operator access even when it holds the role (403 `operator-service-account`): a script signs in as an account of its
+own, as above. An installation that has to use one sets `MATURA_OPERATOR_SERVICE_ACCOUNTS=on`
+(`maturad.operatorServiceAccounts: true` in the chart); `matura check` then reports it. A client that scripts or
+people sign in through for operator work needs Keycloak's default client scopes `basic` and `profile` (a new client
+has them): maturad tells a person's token by its `sid` and `preferred_username`
+([technical specification §4](../spec/02-technical-specification.md#4-authentication-of-callers-to-maturad)).
+
+**Upgrading with a service account in use:** its operator calls stop with this version. Move the job to an account of
+its own first, or set the setting before you upgrade (older versions ignore it).
 
 ### An existing realm
 
@@ -207,6 +228,10 @@ Nothing changes by upgrading alone. In this order:
 3. Have each of them set one up (`<keycloak URL>/realms/matura/account` → Account security → Signing in → Set up
    Authenticator application), and change scripts that use the password grant to send `totp` ([above](#scripts-and-ci)).
 4. Run it again with `--apply`, then sign the operators out so that open sessions end.
+5. Have maturad ask for the factor too: set `MATURA_OPERATOR_SECOND_FACTOR=required` (chart:
+   `maturad.operatorSecondFactor: required`) and restart it. Do this last: the password grant says `acr` `"2"` only
+   with the Keycloak image of this release, and the browser only with the current flows. To check before you do, sign in
+   with a one-time code and decode the access token: it must hold `"acr":"2"`. Setting it back to `off` undoes it.
 
 By hand instead: in the admin console, realm `matura` → Authentication, open each **Matura sign-in policy** step's
 settings (in `matura browser`, `matura post broker login`, `matura reset credentials` and `matura direct grant`) and
@@ -289,8 +314,10 @@ yourself. Shut every Keycloak pod down and start the new ones together (`kubectl
 `helm upgrade`): 26.8 does not support a rolling upgrade from older releases.
 
 The realm is imported only once, so an existing `matura` realm needs two changes by hand, after the new version has
-started. Without the first, maturad's session, MFA, SSO and agent calls fail with 401; without the second, creating
-an agent fails with 403.
+started. Without the first, maturad's session, MFA, SSO, agent and app-client calls fail with 401; without the
+second, creating an agent or an app's client fails with 403. Agents and app clients also need the realm-management
+roles `view-clients` and `manage-clients` on the service account `service-account-matura-admin`, as the realm file
+gives it.
 
 ```sh
 kcadm.sh config credentials --server <keycloak URL> --realm master --user <admin>

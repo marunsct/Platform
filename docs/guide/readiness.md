@@ -60,6 +60,7 @@ a large installation takes a while; the trust page keeps its result for five min
 | [install-tenant-keys](#install-tenant-keys) | Each tenant's secrets are sealed under its own key, destroyed when it is deleted | installation | yes | | A.8.10, A.8.24 | Art. 17, Art. 32(1)(a) | | |
 | [install-database-role](#install-database-role) | The database enforces tenant isolation on maturad's role | installation | yes | CC6.1 | A.8.3 | Art. 32(1)(b) | | |
 | [install-oidc](#install-oidc) | People sign in through OpenID Connect | installation | yes | CC6.1 | A.8.5 | | | |
+| [install-operator-sign-in](#install-operator-sign-in) | Operator access takes a person's sign-in with a second factor | installation | | | A.8.2, A.8.5 | | | |
 | [install-production](#install-production) | Development mode is off | installation | yes | | A.8.31 | | | |
 | [install-tls](#install-tls) | The public address uses HTTPS | installation | yes | CC6.7 | A.8.24 | Art. 32(1)(a) | | |
 | [install-smtp](#install-smtp) | Outgoing email is configured | installation | | | | | | |
@@ -117,6 +118,15 @@ maturad refuses to start otherwise. Fix: run maturad as the runtime role (`matur
 ### install-oidc
 
 Passes when `MATURA_AUTH=oidc`. `dev` trusts `X-Matura-Dev-*` headers. Fix: `MATURA_AUTH=oidc` with `MATURA_ISSUER`.
+
+### install-operator-sign-in
+
+Passes when maturad gives operator access only to a person's sign-in that had a second factor
+([kubernetes.md](kubernetes.md#a-second-factor-for-operators)): proof of the factor is asked
+(`MATURA_OPERATOR_SECOND_FACTOR`, which is `off` on an installation upgraded from before it until you set it
+`required`) and a client's service account that holds the operator role is refused. Fix:
+`MATURA_OPERATOR_SECOND_FACTOR=required`, `MATURA_OPERATOR_SERVICE_ACCOUNTS` off, and a person's access token for
+scripts.
 
 ### install-production
 

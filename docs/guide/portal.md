@@ -80,7 +80,10 @@ Installation operators (the Keycloak realm role `matura-operator`) have a second
 first entry, **Installation**, of the organisation switcher. A coloured strip across the top says that you are in it:
 what you do there is about the whole installation. Anyone else who opens the address is told the page does not exist
 (the server refuses `/admin/v1` to them in any case). The shipped realm asks operators for a
-[second factor](kubernetes.md#a-second-factor-for-operators) at sign-in.
+[second factor](kubernetes.md#a-second-factor-for-operators) at sign-in. An operator whose sign-in shows none (it went
+through an organisation's identity provider, or the role was given afterwards) uses the portal as anyone else; the
+operator area, and any page that needs operator access, shows **Second factor needed** with **Continue with your second
+factor**, which signs in again asking for it and returns to the same page.
 
 | Page | What you can do |
 |---|---|
@@ -102,8 +105,11 @@ it and lists each setting that would be added, changed or removed (before and af
 a role edited in Matura is marked as kept. Nothing is stored until **Register** or **Apply changes**, which applies
 exactly the text previewed (editing it asks for a new preview). The same manifest again reports **No changes**, and a
 manifest Matura refuses shows why. Scripts and pipelines use
-[`matura app apply`](designing-apps-for-matura.md#registering-the-app). Registering an app does not create
-its sign-in client in Keycloak: create that under the manifest's `client_id`, with the `matura-token-mapper`.
+[`matura app apply`](designing-apps-for-matura.md#registering-the-app). The preview also says what happens to the
+app's **sign-in client** in Keycloak, which applying creates and updates
+([the app's sign-in client](designing-apps-for-matura.md#registering-the-app)); a client made by hand is left alone.
+A confidential client's secret is shown **once**, after the apply that creates it. If Keycloak could not be reached,
+the dialog says so: apply the same manifest again.
 
 **Secrets and webhooks.** **New secret** gives the app's backend a secret for its change feed and database
 credentials, and **Add webhook** an HTTPS address that receives its events, with a signing key. Each is shown **once**:

@@ -135,7 +135,7 @@ deadlocks with them. After 20 attempts it answers 409 and the role keeps its nam
 |---|---|---|
 | Console user / end user | Keycloak access token with `aud: matura-api` | tenant from `tid`; tenant role decides what they may change |
 | App, for its user | the access token the app received for that user (`aud`: an active app's client id) | `GET /v1/me/tenants` only, about that user and that app (§6); 401 on every other route |
-| Operator | Keycloak token with realm role `matura-operator` | `operator` scope; every operator action is logged with a reason header for destructive calls; the shipped realm requires a second factor to sign in (§16.2) |
+| Operator | Keycloak token with realm role `matura-operator`, from a person's own sign-in with a second factor (`acr: "2"`) | `operator` scope; every operator action is logged with a reason header for destructive calls; the shipped realm requires the factor to sign in (§16.2) and maturad asks the token for it |
 | App backend | client-credentials token of the app's confidential client | that app only; tenant given per call and checked against `tenant_app` |
 | Keycloak SPI | client-credentials token of `matura-keycloak` | internal endpoints `/internal/v1/*` only |
 
@@ -144,6 +144,42 @@ by the rule apps apply ([contract §2.1](03-app-integration-contract.md)): an ID
 answers 401, also when it carries maturad's audience. Local development can run with
 `MATURA_AUTH=dev`, which accepts `X-Matura-Dev-User` and `X-Matura-Dev-Scope` headers; the server refuses to start in
 that mode unless `MATURA_ENV=development`.
+
+**Operator access is a person's.** Holding the operator role is not enough. An agent's token and a delegated one
+never have operator access (§20.3), and neither does an app's token (above). A token must also show that a person
+signed in, or it is a **service account's**: it has no `sid` (the client-credentials grant opens no sign-in session,
+and neither does an exchange of its token), it has no `preferred_username`, or that username starts
+`service-account-` (the name Keycloak gives a client's service account, which a session opened for it
+with `client_credentials.use_refresh_token` and every exchange keep). A client that signs people in needs Keycloak's
+default scopes `basic` and `profile`, which carry both. These claims cannot be changed by holding a client's secret,
+nor by choosing its settings or scopes; whoever can add protocol mappers to a client can write any claim, `sub`
+included, and is trusted as the realm's administrator is. `MATURA_OPERATOR_SERVICE_ACCOUNTS=on` (default `off`) gives
+clients' service accounts that hold the role operator access; it never gives it to Matura's tenant service accounts
+and agents.
+
+**Operator access takes a second factor.** maturad asks every request that uses operator power for proof of one:
+the token's `acr` must be a number of at least 2, the level Matura's flows give a sign-in that used a factor (§16.2).
+A browser sign-in with a factor or a recovery code, its refreshes and later sign-ins of the same session say `"2"`, and
+so does a password grant whose one-time code was checked. A sign-in through an organisation's identity provider says
+`"1"`, even for an operator who gave Matura's factor during it, as does a session opened before the role was given,
+and every token exchange, also of a token that had `"2"`: such a person signs in again with `acr_values=2`, which the
+portal offers. A service account the setting above allows is not asked (it has no factor to give); that excuses only
+a token without an email whose `preferred_username` starts `service-account-`.
+
+`MATURA_OPERATOR_SECOND_FACTOR` is `required` or `off`. Unset, the installation's default applies, which migration
+0052 decides once: `required` for an installation new then, `off` for one anybody had signed in to (it has an
+account), so that an upgrade locks nobody out before the realm and the Keycloak image can report a factor
+([guide](../guide/kubernetes.md#an-existing-realm)). maturad logs which applies at start, and the readiness report
+shows `off` as a gap. With `MATURA_AUTH=dev` a request has a second factor unless it sends
+`X-Matura-Dev-Second-Factor: false`.
+
+A caller refused operator access, for either reason, goes on as anyone else: what their membership of an organisation
+allows, they may still do. A request that needs more answers 403 `operator-second-factor-required` or
+`operator-service-account` (everything under `/admin/v1`; under `/v1/tenants`, an organisation they are not a member
+of, support access included, and what the operator routes would allow them beyond their membership; creating an
+organisation with an operator's settings) and is written to the audit log. `GET /v1/tenants` lists such a caller's own
+organisations. `GET /v1/me` answers `operator: false`, with `operator_second_factor_required: true` when a second
+factor is all that is missing.
 
 ## 5. API (v1)
 
@@ -579,6 +615,50 @@ A manifest without `permissions` gets a catalogue made of every permission its r
 leaves every other role alone, adds new catalogue entries, and fails with the list of roles concerned if it would
 remove a permission a role still uses or a role someone holds. A starter role deleted in Matura comes back on the
 next apply unless the manifest drops it too.
+
+### 6.2 The app's Keycloak client (RL-1)
+
+Applying a manifest keeps the app's sign-in client in the realm, when maturad has admin access to Keycloak (§16.1).
+It uses the roles maturad's client already has (`view-clients`, `manage-clients`) and adds one protocol mapper type,
+the only one the realm lets that client add (`allowedProtocolMapperTypesForClientAdministrators`), so nothing is
+widened.
+
+| Setting | A client Matura creates |
+|---|---|
+| client id, name | the manifest's `client_id` (default: the slug) and `name` |
+| `public_client` | `auth.public_client`; a confidential client has a secret |
+| flows | authorization code with PKCE `S256` required; no password grant, implicit flow, service account, device flow or token exchange; no flow at all without redirect URIs |
+| redirect URIs, post-logout redirect URIs | the manifest's |
+| web origins | `auth.web_origins`; unset: `+` (the origins of the redirect URIs) for a public client, none for a confidential one |
+| tokens | no realm roles (`fullScopeAllowed: false`); the `matura-token-mapper`; Keycloak's default client scopes |
+| attribute `matura.app` | the app's id: the mark that Matura made it |
+
+The audience: the client has no audience mapper, which maturad may not add. For a client it created (`app_client`,
+migration 0053), `token-context` answers `aud` with the app's client id and the mapper adds it (contract §2). maturad
+never names its own audience this way, and adds nothing for a client made by hand.
+
+**What it changes afterwards.** Only a client whose `matura.app` is the id of the app being applied, and of that only
+the settings in the table that come from the manifest, `public_client`, the browser flow, PKCE and a missing token
+mapper. Everything else made by hand stays: enabled or not, other attributes, mappers and scopes, flows switched on,
+lifetimes. A hand edit of a managed setting is undone by the next apply, which reports it. A client that exists
+without the mark is `unmanaged` and left as it is, whatever it is named. Keycloak's own clients (`account`,
+`account-console`, `admin-cli`, `broker`, `realm-management`, `security-admin-console`, `*-realm`), those of the
+shipped realm (`matura-admin`, `matura-api`, `matura-console`) and the installation's audience, portal and admin
+clients are `refused`: neither created nor changed. So is a redirect URI that reaches further than an app's pages: a
+`*` anywhere but at the end of the path (after the host and a `/`), a relative URI, a `javascript:`, `data:`, `file:`,
+`vbscript:`, `blob:` or `about:` URI, or one with a fragment or user name. A changed `client_id` makes a new client;
+the old one is left (delete it in Keycloak).
+
+**The answer.** `PUT /admin/v1/apps/{slug}` adds `client: {client_id, state, detail?, changes, secret?}`. `state` is
+`created`, `updated`, `unchanged`, `unmanaged`, `refused`, `failed` or `not-configured`; with `dry_run=true` it says
+what an apply would do and nothing is written to Keycloak. The manifest is stored whatever happens to the client:
+after `failed` (Keycloak unreachable or refusing) the same apply again retries. A confidential client's `secret` is in
+the answer that created it (or made it confidential) and nowhere else (`Cache-Control: no-store`, never logged or
+audited); if it is lost, take or regenerate it in the Keycloak admin console. It is not the app's Matura secret
+(`/admin/v1/apps/{slug}/secrets`), which its backend uses with maturad. Creating and changing a client is audited in
+the installation's log (`app.client.created`, `app.client.updated`). Applies of one app take turns across replicas,
+and each reconciles the client with the manifest stored then. Without admin access the state is `not-configured`: the
+operator makes the client (with the mapper and an audience mapper).
 
 ## 7. Data placement
 
@@ -1400,6 +1480,9 @@ Valkey instance announces), may be private and are not filtered; webhooks never 
 | `MATURA_KEYCLOAK_URL` | Keycloak base URL maturad calls (default: from `MATURA_ISSUER`; the realm is always the issuer's) |
 | `MATURA_POSTGRES_PASSWORD_ROTATION` | how often the passwords of platform-managed database roles and Valkey users are replaced (§7.4): a Go duration of at least `1h` (default `720h`, 30 days), or `off` |
 | `MATURA_POSTGRES_EXTENSIONS` | comma-separated Postgres extensions apps may have created in the storage Matura provisions (§7.7); unset: none |
+| `MATURA_OPERATOR_ROLE` | the realm role that grants operator access (default `matura-operator`) |
+| `MATURA_OPERATOR_SECOND_FACTOR` | `required` or `off`: whether operator access takes proof of a second factor (`acr` 2); unset: `required` on an installation new at migration 0052, `off` on one upgraded to it (§4) |
+| `MATURA_OPERATOR_SERVICE_ACCOUNTS` | `off` (default) refuses operator access to a client's service account that holds the operator role (§4); `on` allows it |
 | `MATURA_TENANT_SIGNUP` | who may create tenants (`POST /v1/tenants`): `open` (any signed-in person, default) or `operators` (anyone else gets 403 `tenant-signup-closed`; `GET /v1/me` reports the setting as `tenant_signup`) |
 | `MATURA_TENANT_DELETE_GRACE` | how long a deleted tenant can be restored before it is purged (Go duration, default `720h`) |
 | `MATURA_RATE_LIMIT_PUBLIC`, `_AUTH_FAILURES`, `_APP`, `_SCIM`, `_USER` | rate limits, `<per second>:<burst>` or `off` (§9.4) |
@@ -1769,7 +1852,8 @@ sub-flows guarded by Keycloak's level-of-authentication condition (both levels l
    `CONFIGURE_RECOVERY_AUTHN_CODES` when the user has no recovery codes: everyone who has or enrols a second factor
    is asked to save them (Keycloak's set of 12 single-use codes) at that sign-in.
 
-**Step-up.** A token's `acr` is `"2"` when the session reached level 2 and `"1"` otherwise. An app asks for level 2
+**Step-up.** A token's `acr` is `"2"` when the session reached level 2 and `"1"` otherwise; a password grant whose
+one-time code was checked reaches level 2. An app asks for level 2
 with `acr_values=2` (or, to insist, `claims={"id_token":{"acr":{"essential":true,"values":["2"]}}}`); a signed-in
 user is then asked only for the second factor, enrolling one first if they have none. Apps check the claim in the
 token they receive: a request parameter alone guarantees nothing. `amr` is not issued.
@@ -1781,7 +1865,7 @@ The other ways in run the same checks:
 | `matura post broker login` (social providers) | level 1: sign-in policy, `method=social`; level 2 as above |
 | `matura sso post login` (tenant IdPs) | `matura-sso` (§17), then level 1. The customer's IdP is responsible for MFA, so the token has `acr` `"1"`; step-up asks for a factor held by Keycloak. For a holder of the operator role, a conditional sub-flow then challenges or enrols a factor held by Keycloak (`acr` stays `"1"`) |
 | `matura reset credentials` (forgotten password) | emailed link, sign-in policy `method=reset`, levels 1 and 2 (a user with a second factor gives it before choosing a new password; Keycloak's default step that replaces the OTP is not used), new password |
-| `matura direct grant` (password grant; no Matura client allows it) | password, one-time code if configured, sign-in policy `method=direct_grant`: refused when a factor is required and no code could be checked |
+| `matura direct grant` (password grant; no Matura client allows it) | password, one-time code if configured (a checked code gives `acr` `"2"`), sign-in policy `method=direct_grant`: refused when a factor is required and no code could be checked |
 | `matura registration` | Keycloak's form with `matura-sso-registration` (`method=registration`) |
 
 **Operators.** The sign-in policy step's setting `second_factor_role` (empty: none) names a realm role whose
@@ -1789,9 +1873,10 @@ holders need a second factor whatever their tenants say; the realm file sets it 
 steps (the chart writes `maturad.operatorRole` there). The extension decides it, from the user's role (direct, group
 or composite): at level 1 (`password`, `social`, `reset`) it raises the level to 2, so the factor is challenged or
 enrolled; the `direct_grant` step refuses unless a one-time code is set up and was checked. Tenant IdP sign-ins have
-no policy step, hence the sub-flow in the table. maturad itself does not check the level of an operator's token, a
-session opened before the role was given is not asked again, and a client's service account that holds the role
-signs in with its secret alone. Realms imported earlier have the rule only once it is added
+no policy step, hence the sub-flow in the table. A session opened before the role was
+given is not asked again by Keycloak, and a tenant IdP sign-in keeps `acr` `"1"`; maturad asks the token for `acr`
+`"2"` (§4), so both step up. A client's service account that holds the role signs in with its secret alone, so maturad
+refuses it operator access unless the installation says otherwise (§4). Realms imported earlier have the rule only once it is added
 ([guide](../guide/kubernetes.md#an-existing-realm), `keycloak/require_operator_second_factor.py`).
 
 All of them fail closed when maturad is unreachable. A user who lost every second factor signs in with a recovery
