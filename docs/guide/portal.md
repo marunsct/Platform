@@ -21,8 +21,10 @@ it at **`/portal/`**; there is nothing else to deploy. Technical details: [spec 
 | Settings | security policy: require a second factor, longest sign-in and idle time, email domains that may be invited, IP allow-list (a list that leaves out your own address is refused); **Require single sign-on** (owners only; needs a connected identity provider); plan and usage against its limits (read-only); owners delete the organisation (typing its name); support access: choose whether operators need an owner's approval (default), may start without it, or are refused; see every request with who answered and how often it was used; approve, deny, revoke | owners and admins change the security policy; owners require single sign-on, delete the organisation, and change and answer support access; admins see those |
 | My account | your profile as Matura knows it, a link to edit it at the identity provider, your organisations | everyone |
 
-The organisation switcher at the top of the sidebar lists your own organisations (operators too) and keeps
-you on the same page when you switch. At its bottom, **Create organisation** makes another one that you own; a person
+The organisation switcher at the top of the sidebar lists your own organisations (operators too), marks suspended
+and deleted ones, and keeps you on the same page when you switch. With more than seven, type part of a name or
+address name; arrow keys and Enter choose, Escape closes. At its bottom, **All organisations** opens the full list
+and **Create organisation** makes another one that you own; a person
 with no organisation is offered the same. Both show only while the installation lets anyone create organisations
 (`MATURA_TENANT_SIGNUP`, below). Theme (light, dark, system) is in the user menu at the bottom.
 

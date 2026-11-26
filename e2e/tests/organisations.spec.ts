@@ -5,7 +5,8 @@ import AxeBuilder from "@axe-core/playwright";
 import type { Browser, Page } from "@playwright/test";
 import { api, keycloakAdmin } from "../support/api";
 import { MATURA } from "../support/env";
-import { expect, loaded, seed, signIn, test } from "../support/portal";
+import { tokenOf } from "../support/people";
+import { expect, loaded, seed, signIn, stateFile, test } from "../support/portal";
 
 export interface Org { id: string; slug: string; name: string }
 
@@ -28,8 +29,12 @@ async function personWith(browser: Browser, who: string, names: string[], operat
   return { email, orgs, api: mine };
 }
 
-async function accessible(page: Page) {
-  const found = await new AxeBuilder({ page }).analyze();
+/** No axe violation on the page, or in one part of it. */
+async function accessible(page: Page, part?: string) {
+  // what is still fading in has no final colours yet
+  await page.evaluate(() => Promise.all(document.getAnimations().filter((a) => a.effect?.getComputedTiming().iterations !== Infinity).map((a) => a.finished)));
+  const axe = new AxeBuilder({ page });
+  const found = await (part ? axe.include(part) : axe).analyze();
   expect(found.violations.map((v) => `${v.id}: ${v.help} (${v.nodes.map((n) => n.target.join(" ")).join(", ")})`)).toEqual([]);
 }
 
@@ -72,7 +77,7 @@ test("a link into someone else's organisation says who is signed in", async ({ a
   const page = await as("member");
   for (const ref of ["00000000-0000-4000-8000-000000000000", "no-such-organisation"]) {
     await page.goto(`/portal/t/${ref}/members`);
-    await expect(page.getByText("Not a member of this organisation")).toBeVisible();
+    await expect(page.getByText("Not a member of this organisation", { exact: true })).toBeVisible();
     await expect(page.getByText(`You are signed in as ${people.member.email}`)).toBeVisible();
   }
   await accessible(page);
@@ -92,4 +97,54 @@ test("an operator sees Installation first", async ({ browser, fresh }) => {
   await expect(entries(page)).toHaveCount(3);
   await expect(entries(page).first()).toContainText("Installation");
   await accessible(page);
+});
+
+test("the switcher finds one of thirty organisations by typing and keeps the page", async ({ browser, fresh, problems }) => {
+  test.setTimeout(120_000);
+  const names = Array.from({ length: 30 }, (_, i) => `Many ${String(i + 1).padStart(2, "0")}`);
+  const { email, orgs } = await personWith(browser, "many", names);
+  const [first, wanted, stopped] = [orgs[0]!, orgs[16]!, orgs[29]!];
+  const operator = await browser.newContext({ baseURL: MATURA, storageState: stateFile("operator") });
+  await api(await tokenOf(await operator.newPage()))("POST", `/admin/v1/tenants/${stopped.id}:suspend`, { reason: "browser test" });
+  await operator.close();
+
+  const page = await fresh();
+  await page.goto(`/portal/t/${first.id}/members`);
+  await signIn(page, email);
+  await loaded(page, "Members");
+  const trigger = page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: new RegExp(first.name) });
+  await trigger.click();
+  const popup = page.getByRole("dialog", { name: "Switch organisation" });
+  const box = popup.getByRole("combobox", { name: "Search organisations" });
+  await expect(box).toBeFocused();
+  await expect(popup.getByRole("option")).toHaveCount(30);
+  await expect(popup.getByRole("option").filter({ hasText: stopped.name })).toContainText("suspended");
+  await accessible(page, "nav[aria-label=Main]");
+  await box.press("End");
+  await expect(popup.getByRole("option").last()).toHaveAttribute("aria-selected", "true");
+  await expect(popup.getByRole("option").last()).toBeInViewport();
+  await box.press("Escape");
+  await expect(popup).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+
+  await page.keyboard.press("Enter");
+  await box.fill(wanted.slug);
+  await expect(popup.getByRole("option")).toHaveCount(1);
+  await accessible(page, "nav[aria-label=Main]");
+  await box.press("Enter");
+  await expect(popup).toHaveCount(0);
+  await loaded(page, "Members");
+  await expect(page).toHaveURL(new RegExp(`/portal/t/${wanted.id}/members$`));
+
+  await page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: new RegExp(wanted.name) }).click();
+  await popup.getByRole("link", { name: "All organisations" }).click();
+  await loaded(page, "Organisations");
+  await page.getByRole("searchbox", { name: "Search organisations" }).fill(stopped.slug);
+  await expect(entries(page)).toHaveCount(1);
+  await expect(entries(page)).toContainText("suspended");
+  await accessible(page);
+  // a suspended organisation can be opened: it says so
+  problems.expectHttp(403, /\/v1\/tenants\//);
+  await entries(page).click();
+  await expect(page.getByText(/this organisation is suspended/i).first()).toBeVisible();
 });

@@ -49,7 +49,7 @@ describe("creating an organisation", () => {
       },
     });
     fireEvent.click(await screen.findByRole("button", { name: /Acme/ }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "Create organisation" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create organisation" }));
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Second" } });
     fireEvent.click(screen.getByRole("button", { name: "Create" }));
     await waitFor(() => expect(sent).toEqual({ name: "Second", slug: "second" }));
@@ -58,8 +58,8 @@ describe("creating an organisation", () => {
   it("is not offered when only operators create them", async () => {
     renderPortal("/account", { ...signedIn("owner", true), ...me("operators", true) });
     fireEvent.click(await screen.findByRole("button", { name: /Acme/ }));
-    screen.getByRole("menuitem", { name: "Installation" });
-    expect(screen.queryByRole("menuitem", { name: "Create organisation" })).toBeNull();
+    screen.getByRole("button", { name: "Installation" });
+    expect(screen.queryByRole("button", { name: "Create organisation" })).toBeNull();
   });
 
   it("is offered to a person with none only when sign-up is open", async () => {

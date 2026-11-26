@@ -122,3 +122,65 @@ describe("links into an organisation", () => {
     await heading("Organisations");
   });
 });
+
+describe("the switcher", () => {
+  const many = [
+    ...Array.from({ length: 30 }, (_, i) => org(`t${i}`, `company-${String(i).padStart(2, "0")}`)),
+    org("ts", "stopped", { status: "suspended" }),
+  ];
+  const open = async (name: RegExp) => {
+    fireEvent.click(await screen.findByRole("button", { name }));
+    return within(screen.getByRole("dialog", { name: "Switch organisation" }));
+  };
+  const key = (el: Element, k: string) => fireEvent.keyDown(el, { key: k });
+
+  it("filters as one types and switches on Enter, keeping the page", async () => {
+    renderPortal("/t/t0/members", mine(many), session("s1"));
+    const popup = await open(/Company-00/);
+    const box = popup.getByRole("combobox", { name: "Search organisations" });
+    expect(document.activeElement).toBe(box);
+    const active = () => document.getElementById(box.getAttribute("aria-activedescendant")!)!.textContent;
+    expect(active()).toContain("Company-00");
+    key(box, "ArrowDown");
+    expect(active()).toContain("Company-01");
+    key(box, "End");
+    expect(active()).toContain("Stopped");
+    expect(active()).toContain("suspended");
+    key(box, "ArrowDown"); // round to the top
+    expect(active()).toContain("Company-00");
+    key(box, "ArrowUp");
+    key(box, "Home");
+    expect(active()).toContain("Company-00");
+    fireEvent.change(box, { target: { value: "nowhere" } });
+    expect(popup.getByRole("status").textContent).toBe("No organisation matches your search.");
+    expect(box.getAttribute("aria-activedescendant")).toBeNull();
+    key(box, "Enter"); // nothing to choose
+    fireEvent.change(box, { target: { value: "company-17" } });
+    expect(popup.getAllByRole("option")).toHaveLength(1);
+    key(box, "Enter");
+    expect(screen.queryByRole("dialog", { name: "Switch organisation" })).toBeNull();
+    await screen.findByRole("button", { name: /Company-17/ });
+    await waitFor(() => expect(screen.getByRole("link", { name: "Members" }).getAttribute("aria-current")).toBe("page"));
+    expect(screen.getByRole("link", { name: "Members" }).getAttribute("href")).toBe("/portal/t/t17/members");
+    expect(localStorage.getItem("matura.portal.tenant")).toBe("t17");
+  });
+
+  it("works from the keyboard without a search, closes on Escape and leads to all organisations", async () => {
+    renderPortal("/t/t1/members", mine(two), session("s1"));
+    let popup = await open(/Acme/);
+    const list = popup.getByRole("listbox", { name: "Organisations" });
+    expect(popup.queryByRole("combobox")).toBeNull();
+    expect(document.activeElement).toBe(list);
+    expect(popup.getByRole("option", { name: /Acme/ }).getAttribute("aria-current")).toBe("true");
+    key(list, "Escape");
+    expect(screen.queryByRole("dialog", { name: "Switch organisation" })).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: /Acme/ }));
+    popup = await open(/Acme/);
+    key(popup.getByRole("listbox"), "ArrowDown");
+    key(popup.getByRole("listbox"), "Enter");
+    await screen.findByRole("button", { name: /Globex/ });
+    popup = await open(/Globex/);
+    fireEvent.click(popup.getByRole("link", { name: "All organisations" }));
+    await heading("Organisations");
+  });
+});

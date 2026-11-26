@@ -15,19 +15,22 @@ export function NotMember() {
   // the list may be older than a membership just given: read it once more
   useEffect(() => void refetch(), [refetch]);
   return (
-    <EmptyState
-      icon={<Lock />}
-      title="Not a member of this organisation"
-      action={
-        <div className="flex flex-wrap items-center justify-center gap-3">
-          <Link to="/organisations" className="text-[13px] text-accent hover:underline">
-            Choose an organisation
-          </Link>
-          <Button onClick={() => auth.signOut()}>Sign in as someone else</Button>
-        </div>
-      }
-    >
-      You are signed in{who ? ` as ${who}` : ""} and are not a member of this organisation.
-    </EmptyState>
+    <>
+      <h1 className="sr-only">Organisation</h1>
+      <EmptyState
+        icon={<Lock />}
+        title="Not a member of this organisation"
+        action={
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            <Link to="/organisations" className="text-[13px] text-accent hover:underline">
+              Choose an organisation
+            </Link>
+            <Button onClick={() => auth.signOut()}>Sign in as someone else</Button>
+          </div>
+        }
+      >
+        You are signed in{who ? ` as ${who}` : ""} and are not a member of this organisation.
+      </EmptyState>
+    </>
   );
 }

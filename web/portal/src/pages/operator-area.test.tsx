@@ -28,13 +28,15 @@ describe("the operator area", () => {
     await screen.findByText("Page not found");
     expect(calls.some((c) => c.includes("/admin/v1/"))).toBe(false);
     fireEvent.click(await screen.findByRole("button", { name: /Acme/ }));
-    expect(screen.queryByRole("menuitem", { name: "Installation" })).toBeNull();
+    screen.getByRole("dialog", { name: "Switch organisation" });
+    expect(screen.queryByRole("button", { name: "Installation" })).toBeNull();
   });
 
   it("is first in an operator's switcher, which lists their own organisations only", async () => {
     const { calls } = renderPortal("/account", { ...signedIn("owner", true), ...stats });
     fireEvent.click(await screen.findByRole("button", { name: /Acme/ }));
-    const items = within(screen.getByRole("menu")).getAllByRole("menuitem");
+    const popup = within(screen.getByRole("dialog", { name: "Switch organisation" }));
+    const items = [popup.getAllByRole("button")[0]!, ...popup.getAllByRole("option")];
     expect(items.map((i) => i.textContent)).toEqual(["Installation", "Acmeowner"]);
     expect(calls).not.toContain("GET /v1/tenants");
     fireEvent.click(items[0]!);

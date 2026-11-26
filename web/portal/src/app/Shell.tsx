@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useEffect, useState, type ReactNode } from "react";
-import { Link, Navigate, Outlet, useMatches, useNavigate } from "@tanstack/react-router";
+import { Link, Navigate, Outlet, useMatches } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import {
   AppWindow,
   Building2,
-  Check,
-  ChevronsUpDown,
   Bot,
   FolderKanban,
   KeyRound,
@@ -16,10 +14,8 @@ import {
   Menu as MenuIcon,
   Monitor,
   Moon,
-  Plus,
   RefreshCw,
   ScrollText,
-  Server,
   Settings,
   ShieldCheck,
   Sun,
@@ -31,6 +27,7 @@ import {
 import { useApp } from "./context";
 import { CreateTenant } from "./CreateTenant";
 import { NotMember } from "./NotMember";
+import { OrganisationSwitcher } from "./OrganisationSwitcher";
 import { findOrganisation } from "./organisations";
 import { PendingDeletion } from "./PendingDeletion";
 import { keys, useCurrentTenant, useMe, useTenants } from "./queries";
@@ -102,10 +99,6 @@ function useNavTenant() {
 function TenantSwitcher() {
   const tenants = useTenants();
   const { tid, entry } = useNavTenant();
-  const navigate = useNavigate();
-  const matches = useMatches();
-  const routeId = matches.at(-1)?.routeId ?? "/t/$tid/";
-  const section = routeId.startsWith("/t/$tid") ? routeId : "/t/$tid/";
   const { ep } = useApp();
   const me = useMe().data;
   const operator = !!me?.operator;
@@ -116,82 +109,17 @@ function TenantSwitcher() {
   const name = installation ? "Installation" : (entry?.name ?? other.data?.name ?? (tid ? "Organisation" : "Choose organisation"));
 
   if (tenants.isPending) return <Skeleton className="h-9 w-full" />;
-  const list = tenants.data ?? [];
   return (
     <>
       <CreateTenant open={creating} onClose={() => setCreating(false)} />
-      <Menu
-        className="w-full"
-        trigger={({ open, toggle }) => (
-          <button
-            onClick={toggle}
-            aria-expanded={open}
-            aria-haspopup="menu"
-            className="flex h-9 w-full items-center gap-2 rounded-md border border-border bg-bg-elevated px-2 text-left hover:bg-bg-muted"
-          >
-            <span className="inline-flex size-5 shrink-0 items-center justify-center rounded bg-accent text-[10px] font-semibold text-accent-fg">
-              {installation ? <Server className="size-3" aria-hidden /> : (entry?.name ?? other.data?.name ?? "?").slice(0, 1).toUpperCase()}
-            </span>
-            <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{name}</span>
-            <ChevronsUpDown className="size-3.5 shrink-0 text-fg-subtle" aria-hidden />
-          </button>
-        )}
-      >
-        {(close) => (
-          <>
-            {operator ? (
-              <>
-                <MenuItem
-                  active={installation}
-                  icon={installation ? <Check /> : <Server />}
-                  onSelect={() => {
-                    close();
-                    void navigate({ to: "/operator" });
-                  }}
-                >
-                  Installation
-                </MenuItem>
-                <MenuSeparator />
-              </>
-            ) : null}
-            <MenuLabel>Organisations</MenuLabel>
-            <div className="max-h-72 overflow-y-auto">
-              {list.length === 0 ? <p className="px-2 py-1.5 text-xs text-fg-muted">You are not a member of any organisation yet.</p> : null}
-              {list.map((t) => (
-                <MenuItem
-                  key={t.id}
-                  active={!installation && t.id === tid}
-                  icon={!installation && t.id === tid ? <Check /> : <Building2 />}
-                  onSelect={() => {
-                    close();
-                    rememberTenant(t.id);
-                    void navigate({ to: section as "/t/$tid", params: { tid: t.id } });
-                  }}
-                >
-                  <span className="flex items-center justify-between gap-2">
-                    <span className="truncate">{t.name}</span>
-                    <span className="text-[11px] text-fg-subtle">{t.tenant_role}</span>
-                  </span>
-                </MenuItem>
-              ))}
-            </div>
-            {me?.tenant_signup === "open" ? (
-              <>
-                <MenuSeparator />
-                <MenuItem
-                  icon={<Plus />}
-                  onSelect={() => {
-                    close();
-                    setCreating(true);
-                  }}
-                >
-                  Create organisation
-                </MenuItem>
-              </>
-            ) : null}
-          </>
-        )}
-      </Menu>
+      <OrganisationSwitcher
+        list={tenants.data ?? []}
+        tid={tid}
+        name={name}
+        installation={installation}
+        operator={operator}
+        onCreate={me?.tenant_signup === "open" ? () => setCreating(true) : undefined}
+      />
     </>
   );
 }
@@ -268,7 +196,7 @@ function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
         </div>
       ) : null}
       <div className="flex flex-col gap-0.5">
-        <div className="px-2 pb-1 text-[11px] font-medium tracking-wide text-fg-subtle uppercase">You</div>
+        <div className="px-2 pb-1 text-[11px] font-medium tracking-wide text-fg-muted uppercase">You</div>
         <NavLink to="/account" icon={UserRound} label="My account" onNavigate={onNavigate} />
       </div>
       <div className="mt-auto">

@@ -321,6 +321,11 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   setting (changed by owners, with `If-Match`; shown to admins) and every request with its state, who answered and
   how often it was used; owners approve, deny and revoke. While a request is pending, owners and admins of an active
   organisation see a banner on each of its pages (looked at every 60 s), with **Approve** and **Deny** for owners.
+- **Switcher:** the button at the top of the sidebar opens a small dialog: **Installation** for operators, the
+  person's organisations as a listbox with role and, when not active, status in words, **All organisations** (the
+  Organisations page) and **Create organisation**. Above seven there is a search by name or address name (an ARIA
+  combobox controlling the listbox, the number of matches announced). Arrow keys, Home and End move, Enter switches
+  keeping the page, Escape closes and returns to the button; tabbing or clicking outside closes it.
 - **Operator area:** `/portal/operator/…` is for installation operators, loaded as a chunk of its own. The
   organisation switcher offers it as **Installation** to operators and otherwise lists the signed-in person's own
   organisations (`GET /v1/me/tenants`), operators included; they reach other organisations from the area. Anyone
