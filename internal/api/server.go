@@ -60,6 +60,10 @@ type seenProfile struct {
 }
 
 func New(st *store.Store, auth Authenticator, keys secrets.KeyManager, log *slog.Logger) *Server {
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	log = slog.New(reqinfo.LogHandler(log.Handler()))
 	return &Server{store: st, auth: auth, keys: keys, log: log, source: "matura://installation/main",
 		deleteGrace: 30 * 24 * time.Hour, install: readiness.Install{Product: "Matura"}}
 }
@@ -280,13 +284,12 @@ func (s *Server) Handler() http.Handler {
 	}
 	// A write on this replica may have revoked tokens (§21): check the database again on the next request rather
 	// than after the cache's second.
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r, _ = reqinfo.Ensure(r)
+	return s.observe(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mux.ServeHTTP(w, r)
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
 			s.revocations.forget()
 		}
-	})
+	}))
 }
 
 type route struct {
@@ -301,6 +304,7 @@ func (s *Server) handle(mux *http.ServeMux, pattern string, h http.HandlerFunc) 
 	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 		if info := reqinfo.From(r.Context()); info != nil {
 			info.Route = route
+			noteTenant(info, r.PathValue("tid"))
 		}
 		h(w, r)
 	})
@@ -358,6 +362,7 @@ func (s *Server) authenticate(next, appNext http.Handler) http.Handler {
 				return
 			}
 			actor.Kind, actor.ID = "app", app.ID
+			noteCaller(r, actor.Kind, actor.ID)
 			ctx := store.WithActor(withPrincipal(r.Context(), Principal{AppID: app.ID}), actor)
 			appNext.ServeHTTP(w, r.WithContext(withApp(ctx, app)))
 			return
@@ -367,6 +372,10 @@ func (s *Server) authenticate(next, appNext http.Handler) http.Handler {
 			w.Header().Set("WWW-Authenticate", s.bearerChallenge())
 			problem(w, http.StatusUnauthorized, "unauthenticated", err.Error())
 			return
+		}
+		noteCaller(r, "user", p.UserID)
+		if info := reqinfo.From(r.Context()); info != nil && p.TokenTenant != uuid.Nil {
+			info.Tenant = p.TokenTenant.String() // replaced by the path's tenant, when the route has one
 		}
 		if gone, err := s.revoked(r.Context(), p); err != nil {
 			s.fail(w, r, err)
@@ -413,6 +422,10 @@ func (s *Server) authenticate(next, appNext http.Handler) http.Handler {
 			actor.Kind = "operator"
 		}
 		r = r.WithContext(store.WithActor(withPrincipal(r.Context(), p), actor))
+		noteCaller(r, actor.Kind, actor.ID)
+		if info := reqinfo.From(r.Context()); info != nil && actor.OnBehalfOf != uuid.Nil {
+			info.OnBehalfOf = actor.OnBehalfOf.String()
+		}
 		if strings.HasPrefix(r.URL.Path, "/admin/") && !p.Operator {
 			s.auditDenied(r, "operator-only")
 			problem(w, http.StatusForbidden, "operator-only", "this endpoint is for installation operators")

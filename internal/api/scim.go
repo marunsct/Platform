@@ -132,6 +132,7 @@ func (s *Server) scim(h func(http.ResponseWriter, *http.Request, uuid.UUID)) htt
 		}
 		actor.ID = tok.ID
 		actor.Email = "scim:" + tok.Name
+		noteCaller(r, actor.Kind, actor.ID)
 		ctx := context.WithValue(store.WithActor(r.Context(), actor), scimTokenKey{}, tok)
 		r = r.WithContext(ctx)
 		if r.Method == http.MethodPost && r.Header.Get("Idempotency-Key") != "" {

@@ -480,6 +480,24 @@ download opens them, and the recorded SHA-256 is of the plain bundle.
 
 Not built yet: tenant export bundles are still stored unsealed until downloaded or expired; PKCS#11.
 
+### 9.3 Request log and failures
+
+Every request gets an id: the caller's `X-Request-Id` when it is at most 128 printable ASCII characters, else a new
+one. The response carries it, the audit log records it, and every log line written while serving the request has it as
+`request_id`. `maturad` writes JSON lines to standard output, one `request` line per request:
+
+| Field | Meaning |
+|---|---|
+| `request_id`, `method`, `status`, `duration_ms` | |
+| `route` | the matched router pattern (`/v1/tenants/{tid}/members`), or `unmatched` |
+| `tenant` | the tenant id in the path, else the token's `tid` |
+| `principal_kind`, `principal_id`, `on_behalf_of` | the authenticated caller (`user`, `operator`, `app`, `agent`, `service`, `directory`, `internal`) and the person an agent acts for |
+
+The line never holds the path's values, the query string, headers, tokens or bodies. Successful health probes are
+logged at debug level (not written by default); 5xx answers at error level. A handler panic answers `500`
+(`internal` problem) and puts `panic` and `stack` on the request's line; when the response had already started, the
+connection is dropped instead (`aborted`). A request that panicked releases its `Idempotency-Key`.
+
 ## 10. Configuration
 
 | Variable | Meaning |

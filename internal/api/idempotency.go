@@ -84,8 +84,15 @@ func (s *Server) idempotent(next http.Handler) http.Handler {
 		}
 
 		rec := &recorder{ResponseWriter: w}
-		next.ServeHTTP(rec, r)
 		ctx := context.WithoutCancel(r.Context())
+		returned := false
+		defer func() {
+			if !returned { // a panic is a server error too: the retry runs
+				_ = s.store.ReleaseIdempotencyKey(ctx, principal, key)
+			}
+		}()
+		next.ServeHTTP(rec, r)
+		returned = true
 		if rec.status >= 500 || rec.status == 0 {
 			_ = s.store.ReleaseIdempotencyKey(ctx, principal, key)
 			return

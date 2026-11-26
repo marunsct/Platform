@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/marunsct/Platform/internal/reqinfo"
 	"github.com/marunsct/Platform/internal/store"
 )
 
@@ -61,6 +62,9 @@ func (s *Server) clientIP(r *http.Request) netip.Addr {
 
 // requestID keeps a caller's X-Request-Id when it is short and printable, else makes one.
 func requestID(r *http.Request) string {
+	if info := reqinfo.From(r.Context()); info != nil && info.RequestID != "" {
+		return info.RequestID
+	}
 	if v := r.Header.Get("X-Request-Id"); v != "" && len(v) <= 128 &&
 		strings.IndexFunc(v, func(c rune) bool { return c < 0x21 || c > 0x7e }) < 0 {
 		return v

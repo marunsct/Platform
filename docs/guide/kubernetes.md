@@ -83,6 +83,13 @@ only maturad reach it. `openfga.datastore.engine=memory` is for throwaway test i
 its facts again when the store disappears, but tuples apps wrote are lost). How tenants and apps share the store:
 [technical specification §18](../spec/02-technical-specification.md).
 
+## Logs
+
+maturad writes JSON lines to standard output. Each request is one `request` line with `request_id` (also in the
+`X-Request-Id` response header and the audit log), `route`, `status`, `duration_ms`, `tenant` and the caller; paths,
+query strings, tokens and bodies are never written. Successful health probes are left out
+([technical specification §9.3](../spec/02-technical-specification.md)).
+
 ## What the chart sets up
 
 - Pods run as non-root with a read-only root filesystem, no capabilities and the runtime-default seccomp profile.
