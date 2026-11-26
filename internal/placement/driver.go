@@ -30,7 +30,8 @@ type Driver interface {
 	Rotate(ctx context.Context, instance uuid.UUID, change func(SetPasswords) error) error
 	// Drop removes a retired binding's namespace and credentials. What the app's shared tenants use stays.
 	Drop(ctx context.Context, j store.PlacementJob) error
-	// Observe says whether what a binding names still exists and is still closed to others. It changes nothing.
+	// Observe says whether what a binding names still exists and is still closed to others. It changes nothing a
+	// binding or the app sees.
 	Observe(ctx context.Context, j store.DriftJob) ([]Finding, error)
 }
 

@@ -17,7 +17,7 @@ import (
 // The passwords of platform-managed database roles change in place on a schedule (technical specification §7.4). The
 // next password is stored first (pending), then the server is told it while the placements are locked, and then it
 // becomes the current one; a credentials call waits for that, so it never hands out a password already replaced.
-// A schema or database tenant's role is its own; shared mode's two roles are common to the app's shared tenants on a
+// A schema, database or tenant mode binding's login is its own; shared mode's two roles are common to the app's shared tenants on a
 // server, whose placements therefore change together.
 
 // SetPasswordRotation sets how often the passwords of platform-managed roles change; zero, the default, never.
@@ -42,7 +42,7 @@ func (s *Store) credentialsExpiry(now, changed time.Time, pending bool) time.Tim
 
 // PasswordJob is a role, or shared mode's pair of roles on a server, whose password needs work.
 type PasswordJob struct {
-	PlacementID uuid.UUID // schema and database mode; zero for shared mode's group
+	PlacementID uuid.UUID // a binding with a login of its own; zero for shared mode's group
 	AppID       uuid.UUID
 	DBServerID  uuid.UUID
 	Shared      bool
@@ -70,7 +70,7 @@ func (s *Store) NextPasswordJob(ctx context.Context, kinds ...string) (PasswordJ
 				$2 AND p.password_changed_at <= now() - $3::interval, p.pending_role_secret IS NOT NULL,
 				p.rotation_attempts, p.kind, p.service
 			FROM binding p JOIN tenant t ON t.id = p.tenant_id
-			WHERE `+ofKinds+` AND p.manager = 'platform' AND p.mode IN ('schema', 'database') AND p.role_name IS NOT NULL
+			WHERE `+ofKinds+` AND p.manager = 'platform' AND p.mode IN ('schema', 'database', 'tenant') AND p.role_name IS NOT NULL
 			  AND p.instance_id IS NOT NULL AND p.state IN ('provisioned', 'migrating', 'ready')
 			  AND p.rotation_attempt_at <= now()
 			  AND (p.pending_role_secret IS NOT NULL OR ($2 AND p.password_changed_at <= now() - $3::interval

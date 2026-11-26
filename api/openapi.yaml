@@ -2803,7 +2803,9 @@ paths:
                   additionalProperties: true
                   description: |
                     `services.postgres.{mode, dedicated}` say what the plan requires of every Postgres service, as
-                    `data_mode_required` and `dedicated` do (give one of the two forms, or the same in both). Plans only.
+                    `data_mode_required` and `dedicated` do (give one of the two forms, or the same in both).
+                    `services.valkey.{mode, dedicated}` do the same for Valkey services: `mode` is `shared` or `tenant`,
+                    and `dedicated` needs `tenant`. Plans only.
       responses:
         '200':
           description: The plan.
@@ -2907,6 +2909,186 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+  /admin/v1/service-instances:
+    get:
+      operationId: listServiceInstances
+      summary: List service instances
+      description: |
+        Operators. The engines registered for bindings (technical specification §7.9), of every kind or of one. Admin
+        passwords are never returned. `/admin/v1/db-servers` shows the Postgres ones.
+      tags: [operator, bindings]
+      parameters:
+        - name: kind
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [postgres, valkey]
+      responses:
+        '200':
+          description: The instances.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceInstanceList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      operationId: createServiceInstance
+      summary: Register a service instance
+      description: |
+        Operators. The admin password is stored encrypted. The address may be private: it is not filtered, as database
+        servers are not (technical specification §9.5). Valkey, or Redis 7 or newer, needs an ACL file and a default
+        user that has a password or is off; `…/test` says whether an instance can be used.
+      tags: [operator, bindings]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [kind, name, host, admin_user, admin_password]
+              properties:
+                kind:
+                  type: string
+                  enum: [postgres, valkey]
+                name:
+                  type: string
+                host:
+                  type: string
+                port:
+                  type: integer
+                  description: Default 5432 (`postgres`) or 6379 (`valkey`).
+                admin_user:
+                  type: string
+                admin_password:
+                  type: string
+                  format: password
+                sslmode:
+                  $ref: '#/components/schemas/SSLMode'
+                  description: |
+                    Default `require` for `postgres` and `verify-full` for `valkey`, which takes `disable`, `require`
+                    (encrypted, the server not verified) or `verify-full`.
+                region:
+                  type: string
+                dedicated:
+                  type: boolean
+                labels:
+                  type: object
+                  additionalProperties: true
+      responses:
+        '201':
+          description: The instance.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceInstance'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /admin/v1/service-instances/{id}:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    patch:
+      operationId: updateServiceInstance
+      summary: Change a service instance
+      description: Operators. Drain or disable it, move it, or rotate the admin password.
+      tags: [operator, bindings]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                status:
+                  type: string
+                  enum: [active, draining, disabled]
+                region:
+                  type: string
+                dedicated:
+                  type: boolean
+                labels:
+                  type: object
+                  additionalProperties: true
+                admin_password:
+                  type: string
+                  format: password
+      responses:
+        '200':
+          description: The updated instance.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceInstance'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+    delete:
+      operationId: deleteServiceInstance
+      summary: Remove a service instance
+      description: Operators. Refused (422) while bindings use it; drain it first.
+      tags: [operator, bindings]
+      responses:
+        '204':
+          description: Removed.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /admin/v1/service-instances/{id}/test:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    post:
+      operationId: testServiceInstance
+      summary: Test a service instance
+      description: |
+        Operators. Connects with the stored admin credentials, to every server of a cluster or primary with replicas,
+        and reports whether bindings can be made on the instance.
+      tags: [operator, bindings]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: The check result (also when the connection failed).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceInstanceCheck'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /admin/v1/db-servers:
     get:
       operationId: listDBServers
@@ -4810,7 +4992,7 @@ paths:
         (`Cache-Control: no-store`). With `tenant`, that tenant's binding, refused as the placement credentials are
         (409 `tenant-suspended` or `conflict`). Without `tenant`, the app binding that the app's shared tenants use, on the
         instance that has held them longest; 409 while no tenant shares storage of the service. Ask again at `expires_at`
-        and whenever the database refuses the login.
+        and whenever the server refuses the login. `purpose: migrate` is about Postgres (422 for a Valkey service).
       tags: [app-backend, bindings]
       security:
         - appBasic: []
@@ -7653,6 +7835,10 @@ components:
     DataMode:
       type: string
       enum: [shared, schema, database]
+    BindingMode:
+      type: string
+      enum: [shared, schema, database, tenant]
+      description: '`schema` and `database` are Postgres modes; `tenant` (a user of the tenant''s own) a Valkey one.'
     TenantRole:
       type: string
       enum: [owner, admin, billing, member]
@@ -8234,18 +8420,19 @@ components:
         name:
           type: string
           pattern: '^[a-z][a-z0-9-]{0,30}$'
-          description: The binding's name; unique in the app. `main` is the service `tenancy` describes.
+          description: |
+            The binding's name; unique in the app. `main` is the service `tenancy` describes, which is Postgres.
         kind:
           type: string
-          enum: [postgres]
-          description: '`valkey` and `celery` are specified and not supported yet (422).'
+          enum: [postgres, valkey]
+          description: '`valkey` is Valkey or Redis 7 or newer. `celery` is specified and not supported yet (422).'
         modes:
           type: array
           items:
-            $ref: '#/components/schemas/DataMode'
-          description: Default `[shared]`.
+            $ref: '#/components/schemas/BindingMode'
+          description: 'Default `[shared]`. Postgres: `shared`, `schema`, `database`. Valkey: `shared`, `tenant`.'
         default:
-          $ref: '#/components/schemas/DataMode'
+          $ref: '#/components/schemas/BindingMode'
         manager:
           type: string
           enum: [app, platform]
@@ -8254,7 +8441,7 @@ components:
           type: array
           items:
             type: string
-          description: As `tenancy.extensions`.
+          description: As `tenancy.extensions` (Postgres only).
     Binding:
       type: object
       description: What Matura made for one tenant, app and service (technical specification §7.9).
@@ -8276,7 +8463,7 @@ components:
           type: string
           enum: [postgres, valkey]
         mode:
-          $ref: '#/components/schemas/DataMode'
+          $ref: '#/components/schemas/BindingMode'
         manager:
           type: string
           enum: [app, platform]
@@ -8289,6 +8476,9 @@ components:
           type: [string, 'null']
         location_label:
           type: [string, 'null']
+        key_prefix:
+          type: string
+          description: '`valkey`, once provisioned: what every key and channel of the tenant starts with.'
         state:
           type: string
           enum: [requested, provisioning, provisioned, migrating, ready, moving, retiring, deleted, failed]
@@ -8349,14 +8539,16 @@ components:
           default: runtime
     BindingCredentials:
       type: object
-      required: [type, provider, host, port, username, password, uri, database, sslmode, service, mode, expires_at]
+      required: [type, provider, host, port, username, password, uri, sslmode, service, mode, expires_at]
       properties:
         type:
           type: string
-          enum: [postgresql]
+          enum: [postgresql, redis]
+          description: The client protocol.
         provider:
           type: string
-          enum: [postgresql]
+          enum: [postgresql, valkey, redis]
+          description: The engine.
         host:
           type: string
         port:
@@ -8369,18 +8561,27 @@ components:
         uri:
           type: string
           format: uri
-          description: The same login as one `postgresql://` URL, with `sslmode`; the password percent-encoded.
+          description: |
+            The same login as one URL, the password percent-encoded: `postgresql://…?sslmode=…`, or for Valkey
+            `rediss://…` (`redis://` when `sslmode` is `disable`).
         database:
           type: string
+          description: 'Postgres: the database.'
         sslmode:
           $ref: '#/components/schemas/SSLMode'
         search_path:
           type: string
           description: '`schema` mode: the tenant''s schema.'
+        key_prefix:
+          type: string
+          description: |
+            Valkey: what every key and channel of the tenant starts with; without a tenant, what every key and channel
+            of the app's service starts with. In the `shared` mode the engine does not hold the app to the tenant's
+            prefix: its code (the SDK helpers) does.
         service:
           type: string
         mode:
-          $ref: '#/components/schemas/DataMode'
+          $ref: '#/components/schemas/BindingMode'
         expires_at:
           type: string
           format: date-time
@@ -8888,6 +9089,43 @@ components:
           type: boolean
         can_create_roles:
           type: boolean
+        error:
+          type: string
+
+    ServiceInstance:
+      allOf:
+        - $ref: '#/components/schemas/DBServer'
+        - type: object
+          required: [kind]
+          properties:
+            kind:
+              type: string
+              enum: [postgres, valkey]
+    ServiceInstanceList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ServiceInstance'
+    ServiceInstanceCheck:
+      type: object
+      required: [ok, kind]
+      properties:
+        ok:
+          type: boolean
+        kind:
+          type: string
+          enum: [postgres, valkey]
+        provider:
+          type: string
+          enum: [postgresql, valkey, redis]
+        server_version:
+          type: string
+        cluster:
+          type: boolean
+          description: Present and true for a cluster.
         error:
           type: string
 

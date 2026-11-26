@@ -74,8 +74,9 @@ invitation(id, tenant_id, email, tenant_role, app_roles jsonb, delivery, deliver
 plan(id, name, data_mode_required NULL, data_mode_default, dedicated bool, limits jsonb)
 service_instance(id, kind postgres|valkey, name UNIQUE, host, port, admin_user, admin_secret bytea (encrypted),
           sslmode, region, dedicated bool, labels jsonb, status, version, …)        (migration 0046: was db_server)
-binding(id, tenant_id, app_id, service, kind, mode, manager, instance_id NULL, database_name, schema_name, role_name,
-        role_secret bytea (encrypted) NULL, location_label, state, error, dedicated bool, login_disabled bool,
+binding(id, tenant_id, app_id, service, kind, mode shared|schema|database|tenant, manager, instance_id NULL,
+        database_name, schema_name, key_prefix NULL, provider NULL, role_name, role_secret bytea (encrypted) NULL,
+        location_label, state, error, dedicated bool, login_disabled bool,
         role_limits jsonb, version, …)                (0046: was placement)       UNIQUE(tenant_id, app_id, service)
 webhook_endpoint(id, app_id, url, secret (encrypted), events text[], status, failing_since, failed_at, failed_reason, …)
 outbox(id bigserial, version, tenant_id, type, subject, payload jsonb, created_at)
@@ -159,6 +160,7 @@ that mode unless `MATURA_ENV=development`.
 | Grants | `GET/POST /v1/tenants/{tid}/grants`, `DELETE …/{id}` |
 | Users | `GET /v1/me`, `GET /v1/me/tenants[?app=&q=]` (§6), `GET /v1/me/export`, `DELETE /v1/me` (§14.2); operators: `GET /admin/v1/users`, `GET/PATCH/DELETE /admin/v1/users/{uid}`, `POST …/{uid}:revoke-tokens` (§5.3) |
 | Bindings | app: `GET /v1/apps/{app}/bindings[/{service}]?tenant=`, `PUT …/{service}`, `POST …/{service}:ready`, `:deleted`, `/credentials`; operators: `PUT /admin/v1/tenants/{tid}/apps/{app}/bindings/{service}/instance` (§7.9) |
+| Service instances | operators: `POST/GET /admin/v1/service-instances`, `PATCH/DELETE …/{id}`, `POST …/{id}/test` (§7.9.4) |
 | Database servers | `POST/GET /admin/v1/db-servers`, `PATCH/DELETE …/{id}`, `POST …/{id}/test`, `PUT /admin/v1/tenants/{tid}/apps/{app}/db-server` (§7.1) |
 | Placements | `GET /v1/tenants/{tid}/placements`; app: `GET /v1/apps/{app}/placements/{tid}`, `PUT` (app-managed register), `POST …:ready`, `POST …:deleted`; app: `POST /v1/apps/{app}/placements/{tid}/credentials` (connection details, §7.4) |
 | Sync | `GET /v1/apps/{app}/changes`, `GET /v1/apps/{app}/snapshot?tenant=` |
@@ -566,7 +568,7 @@ next apply unless the manifest drops it too.
 
 ## 7. Data placement
 
-This section says what is built. What is marked **planned** is not: moving a tenant between modes or servers (M5), and engines other than Postgres (§7.9). An app may declare more than one Postgres service (§7.9.2); §7.1–§7.8 are about the service `main`, whose binding is the placement, and apply to the others where §7.9 says so. Matura creates
+This section says what is built. What is marked **planned** is not: moving a tenant between modes or servers (M5), and engines other than Postgres and Valkey (§7.9). An app may declare more than one service (§7.9.2); §7.1–§7.8 are about the service `main`, whose binding is the placement, and apply to the others where §7.9 says so. Matura creates
 storage, hands out credentials and drops the storage; it never creates tables, runs migrations or reads app data, and
 it does not back up the databases it creates.
 
@@ -672,7 +674,8 @@ or database, so it is the same role). In shared mode every tenant gets the same 
 the app's row-level security. `search_path` is present in schema mode. Keep credentials in memory only. App-managed
 placements answer `409`, as do suspended tenants (§7.3).
 
-**Rotation.** Every `MATURA_POSTGRES_PASSWORD_ROTATION` (30 days by default; `off` for never) the provisioner gives each
+**Rotation.** Every `MATURA_POSTGRES_PASSWORD_ROTATION` (30 days by default; `off` for never; despite its name it covers
+Valkey users too, §7.9.4) the provisioner gives each
 platform-managed role a new password in place: `ALTER ROLE … PASSWORD`, which ends no session. `expires_at` is when
 that is next due, at least a minute ahead while it is overdue or under way; with rotation off it is one hour ahead and
 only says when to ask again.
@@ -846,12 +849,12 @@ placement already `deleted` are written nowhere.
 ### 7.9 Services, bindings and drivers
 
 **Partly built** ([ADR 0010](../adr/0010-services-bindings-and-drivers.md), [plan 24](../plan/24-data-service-tenancy.md)
-phase B, B2–B5): the data model, the driver interface with the Postgres driver, `services` of kind `postgres` with
-their bindings and events, the bindings API and credential format with clients in the Go, Python and TypeScript SDKs,
-and the drift pass. **Planned:** the `valkey` and `celery` kinds, `/admin/v1/service-instances`, credentials as files
+phase B, B2–B6): the data model, the driver interface with the Postgres and Valkey drivers, `services` of kind
+`postgres` and `valkey` with their bindings and events, the instance and bindings APIs, the credential format with
+clients in the Go, Python and TypeScript SDKs, and the drift pass. **Planned:** the `celery` kind, credentials as files
 (`matura bind`), sizes and connection counts from `Observe`, retiring a removed service's bindings, and SDK routing
-(`tenant_session`, `TenantPool`, `tenantClient`) for services other than `main`. What is marked planned cannot be
-relied on.
+(`tenant_session`, `TenantPool`, `tenantClient`) for Postgres services other than `main`. What is marked planned cannot
+be relied on.
 
 #### 7.9.1 Terms
 
@@ -891,7 +894,8 @@ spec:
   and can be applied again as stored. A manifest whose `services` have no `main` has one when `tenancy` says how data
   is placed. Without `services`, `main` is there as before, with the defaults of §7.2.
 - Each service lists `modes` (default `shared`), a `default` (the first), a `manager` (default `app`) and, for
-  Postgres, `extensions` (§7.7). Kinds `valkey` and `celery` are planned and answer 422 today.
+  Postgres, `extensions` (§7.7). A `valkey` service has the modes `shared` and `tenant` and cannot be named `main`.
+  The kind `celery` is planned and answers 422 today.
 - The contract tables (§7.8), the token's `pmode` claim and `matura_tenant.data_mode` follow the Postgres service
   named `main`. An app without one has no contract data mode.
 - A `celery` service creates no binding: it names the bindings the SDK uses, which must exist in the same manifest with
@@ -911,7 +915,7 @@ spec:
 
 | Rung | `postgres` | `valkey` (and Redis) | Enforced by the engine |
 |---|---|---|---|
-| shared | `shared`: one database per app and instance, row-level security | `shared`: one ACL user per app; keys and channels `<app>:<tenant>:…`, set by the SDK | Postgres: if the app's policies are right. Valkey: **no** |
+| shared | `shared`: one database per app and instance, row-level security | `shared`: one ACL user per app, service and instance; keys and channels `<app>:<service>:<tenant>:…`, set by the app with the SDK | Postgres: if the app's policies are right. Valkey: **no** |
 | own namespace, shared instance | `schema`, `database` | `tenant`: an ACL user per tenant, limited to its key and channel prefix | yes |
 | dedicated instance | `database` on a `dedicated` instance | `tenant` on a `dedicated` instance | yes, and resources too |
 
@@ -919,11 +923,31 @@ Later engines follow the same rungs (RabbitMQ: a vhost per app, then per tenant;
 bucket per tenant). The credentials of a shared rung are always confined to the app (its own database; the key and
 channel patterns of the app), so that one app can never reach another's data whatever its code does.
 
-**Valkey users.** A user is allowed the key pattern and the channel pattern of its namespace and is denied, by name or
-category, every command that reaches beyond keys it may name, `FLUSHALL`, `FLUSHDB`, `SCAN`, `KEYS`, `CONFIG`, `ACL`
-and the dangerous and admin categories among them: key patterns do not restrict commands without key arguments. On a
-cluster the prefix is a hash tag (`{<app>:<tenant>}:`) so that one tenant's keys share a slot, and the patterns are
-written for that form (an app user's `~{<app>:*`, not `~<app>:*`). Numbered databases are not a tenant unit.
+**Valkey namespaces and users.**
+
+| Mode | User | Every key and channel of a tenant starts with | The user's patterns |
+|---|---|---|---|
+| `shared` | `<app>.<service>.app` | `<app>:<service>:<tenant-id>:` | `~<app>:<service>:*` and `&<app>:<service>:*` |
+| `tenant` | `<app>.<service>.t.<tenant-id without hyphens>` | `<app>$<service>:<tenant-id>:` | `~` and `&` of that prefix and `*` |
+
+The two modes differ in the first separator, so the app's shared user reaches no key of a tenant that has a user of its
+own; `:` and `$` are in no slug or service name. On a cluster the prefix is a hash tag
+(`{<app>:<service>:<tenant-id>}:`), so one tenant's keys share a slot, and the shared user's patterns are
+`{<app>:<service>:*`. Numbered databases are not a tenant unit.
+
+Key and channel patterns do not restrict commands that name neither, so a user starts from `-@all` and is given: the
+string, hash, list, set, sorted-set, stream, bitmap, HyperLogLog, geo and transaction categories (not `PFDEBUG`,
+`PFSELFTEST`); `DEL`, `UNLINK`, `EXISTS`, `TYPE`, `TTL`, `PTTL`, the expiry commands, `PERSIST`, `RENAME`, `RENAMENX`,
+`COPY`, `TOUCH`, `DUMP`, `OBJECT ENCODING|FREQ|IDLETIME|REFCOUNT`; `AUTH`, `HELLO`, `PING`, `ECHO`, `SELECT`, `QUIT`,
+`RESET`, `WAIT`, `READONLY`, `READWRITE`, `ASKING`, `CLIENT SETNAME|GETNAME|ID|INFO|SETINFO`, `COMMAND`,
+`CLUSTER SLOTS|SHARDS|KEYSLOT`; the subscribe and publish commands, sharded ones included; and `EVAL`, `EVALSHA`, their
+read-only forms, `SCRIPT LOAD|EXISTS` (a script's every command and channel is checked against the same rules).
+Everything else is refused, among it `SCAN`, `KEYS`, `RANDOMKEY`, `DBSIZE`, `FLUSHDB`, `FLUSHALL`, `SWAPDB`, `MOVE`,
+`CLIENT TRACKING|LIST|KILL|PAUSE|UNBLOCK` (tracking in broadcast mode would tell a user the names of another's keys),
+`PUBSUB` (it lists others' channels), `FUNCTION` and `FCALL` (libraries are shared by all users), `SCRIPT FLUSH|KILL`,
+`INFO`, `CONFIG`, `ACL` and `MONITOR`. `SORT` runs without `BY` and `GET` patterns (the engine's own rule), and a
+pattern subscription only with the user's own channel pattern, letter for letter. A test asks the server for every
+command it has and fails when a binding's user may run an unreviewed one that names no key.
 
 #### 7.9.4 Data model and API
 
@@ -934,11 +958,11 @@ driver:
 
 | Operation | Contract |
 |---|---|
-| `Check(instance)` | the instance is reachable, of a supported version, and the admin credentials can do what provisioning needs. Postgres 15 or newer (the connection test, `POST /admin/v1/db-servers/{id}/test`, says so); Valkey, or Redis 7 or newer (planned) |
+| `Check(instance)` | the instance is reachable, of a supported version, and the admin credentials can do what provisioning needs (`POST /admin/v1/service-instances/{id}/test`, for Postgres also `…/db-servers/{id}/test`). Postgres 15 or newer; Valkey 7.2 or newer, or Redis 7 or newer, on every server of a cluster or primary with replicas, each with an ACL file and no password-less default user |
 | `Ensure(binding)` | the namespace and credentials exist and are closed to others; safe to repeat after any partial failure |
 | `Suspend(binding)`, `Resume(binding)` | own-namespace rungs: the credentials stop working and open connections end; the reverse. Shared rungs: nothing |
 | `Rotate(binding)` | the next password, stored before the engine is told, applied in place (§7.4) |
-| `Drop(binding)` | namespace and credentials are removed. Valkey: delete the user and unlink the prefix |
+| `Drop(binding)` | namespace and credentials are removed. Valkey `tenant` mode: delete the user, then unlink the prefix in every numbered database of every primary; `shared` mode: unlink the tenant's prefix (the app's user stays) |
 | `Observe(binding)` | drift; size and connections where the engine reports them (planned) |
 
 **Drift.** Hourly (first an hour after provisioning, or after the upgrade that added the pass) the loop checks what
@@ -962,6 +986,23 @@ of other roles, role limits, extensions.
 
 Enabling an app creates one binding per service. The tenant is ready for the app when every binding is.
 
+**Valkey, as built.**
+
+- ACL users are not replicated by the engine. Each change is made on the registered server and on every cluster node, or
+  every replica the primary lists, then saved with `ACL SAVE`. Provisioning, rotation and drops wait until all of them
+  can be reached; a suspension is applied to those that can and retried (up to every 5 minutes) until all have it. A
+  replica that is disconnected when a change is made is not listed and misses it until a drift check finds it again.
+- Nothing is created on a server whose default user needs no password, or that has no ACL file.
+- Suspension runs `ACL SETUSER <user> off`, then `CLIENT KILL USER`: turning a user off alone leaves its connections
+  working. Rotation replaces the password hash and ends no connection. Resume (and the drift check) makes a user again
+  where a server lost it.
+- Passwords are sent to the server as SHA-256 hashes (`#…`), except the administrator's own `AUTH`.
+- Drift: a missing user is made again; a user whose rules or passwords differ from its binding's is set again; a tenant
+  user that is on or off against its tenant's status is corrected; a shared user that is off, an open default user and a
+  missing ACL file are reported. To compare rules as the server words them, the check creates `<user>.check`, a user
+  that is off, and deletes it.
+- Valkey has no per-user connection or memory limit; plan limits apply to Postgres only.
+
 **As built.** The loop takes work only for engines it has a driver for. Before each round it requests missing
 bindings and retires those of a tenant being deleted that are not retiring (a replica from before linked services
 retires `main` only). Rotation, suspension, limits and drops are per binding; shared mode's logins are common to the
@@ -978,9 +1019,12 @@ name. What the audit log calls `placement.*` for `main` it calls `binding.*` for
 | `POST /v1/apps/{app}/bindings/{service}:ready` and `:deleted` `{tenant}` | as for placements |
 | `POST /v1/apps/{app}/bindings/{service}/credentials` `{tenant, purpose}` | the credentials below |
 
-Operators register instances under `/admin/v1/service-instances` (planned) and assign dedicated ones per tenant, app
+Operators register instances under `/admin/v1/service-instances` (`{kind, name, host, port, admin_user,
+admin_password, sslmode, region, dedicated, labels}`; the password is sealed like a database server's, and the address
+may be private, §9.5. `sslmode` of a Valkey instance is `disable`, `require` (encrypted, unverified) or `verify-full`,
+the default) and assign dedicated ones per tenant, app
 and service (`PUT /admin/v1/tenants/{tid}/apps/{app}/bindings/{service}/instance` `{instance_id}`, with the rules of
-§7.1; Postgres instances are registered under `/admin/v1/db-servers`).
+§7.1).
 The placement and `db-servers` calls remain through 1.x as aliases for the `main` Postgres service and Postgres
 instances, with their present answers. Events are `matura.binding.requested`, `.provisioned`, `.ready`, `.retiring` and
 `.deleted`, carrying the service's name; for the `main` Postgres service the `matura.placement.*` events are sent as
@@ -1000,26 +1044,27 @@ The answer uses the key names of the [Service Binding Specification](https://ser
 | `username`, `password` | the login of this binding |
 | `uri` | the same as one URL (`postgresql://…`, `redis://…` or `rediss://…`), the password percent-encoded |
 | `database` | Postgres: the database |
-| `sslmode` | Postgres: as today. Valkey: TLS is said by the `uri` scheme |
+| `sslmode` | Postgres: as today. Valkey: the instance's (`disable`, `require`, `verify-full`); the `uri` scheme says whether to use TLS |
 | `search_path` | Postgres `schema` mode: the tenant's schema |
-| `key_prefix` | Valkey: what every key and channel of this tenant starts with |
+| `key_prefix` | Valkey: what every key and channel of this tenant starts with; without a tenant, the app's namespace for the service |
 | `service`, `mode` | the service's name and the binding's mode |
 | `expires_at` | when the password is next replaced (§7.4) |
 
 ```json
 {
   "type": "redis", "provider": "valkey", "host": "valkey.internal", "port": 6379,
-  "username": "notes_app", "password": "…", "uri": "rediss://notes_app:…@valkey.internal:6379",
-  "key_prefix": "notes:0192f6c1-…:", "service": "cache", "mode": "shared", "expires_at": "2027-01-01T00:00:00Z"
+  "username": "notes.cache.app", "password": "…", "uri": "rediss://notes.cache.app:…@valkey.internal:6379",
+  "sslmode": "verify-full", "key_prefix": "notes:cache:0192f6c1-…:", "service": "cache", "mode": "shared", "expires_at": "2027-01-01T00:00:00Z"
 }
 ```
 
-- `purpose: migrate` returns the owner of the tables, for Postgres only. `uri` carries `sslmode`; code that uses the
+- `purpose: migrate` returns the owner of the tables, for Postgres only (422 for a Valkey service). `uri` carries `sslmode`; code that uses the
   `uri` in `schema` mode still sets `search_path`.
 - In a shared rung every tenant is answered with the app binding's login; `key_prefix` is the tenant's. A call without
   `tenant` returns the app binding itself (no `key_prefix` narrower than the app's), for what belongs to no tenant,
   such as a job broker. For Postgres it exists once a tenant shares storage of the service (`409 conflict` before):
-  the shared database and roles on the instance that has held them longest. No tenant's suspension refuses it. The SDKs
+  the shared database and roles, or shared user, on the instance that has held them longest. A Valkey service whose
+  tenants are all in `tenant` mode therefore has no app binding. No tenant's suspension refuses it. The SDKs
   ask for it by a call of its own, and refuse a tenant's call without a tenant id.
 - A suspended tenant is refused (`409 tenant-suspended`) in every rung; a binding that is not ready answers
   `409 conflict`.
@@ -1033,10 +1078,15 @@ The answer uses the key names of the [Service Binding Specification](https://ser
 | Guaranteed, and tested | Not guaranteed |
 |---|---|
 | one app's credentials cannot reach another app's data, in every kind and mode | shared rung of cache and jobs: separation of an app's tenants depends on the app using the SDK helpers |
-| own-namespace and dedicated rungs: a tenant's credentials cannot read, write, list or subscribe to another's | shared Postgres: only as good as the app's forced policies; unique and foreign-key errors can reveal that a value exists |
+| own-namespace and dedicated rungs: a tenant's credentials cannot read, write, list, subscribe or publish to, flush or script across another's | shared Postgres: only as good as the app's forced policies; unique and foreign-key errors can reveal that a value exists |
 | a suspended or deleted tenant's own credentials stop working | on a shared instance: any fairness of CPU, memory or I/O; a full cache evicts or refuses for everyone |
 | dropping a binding removes the namespace and the credentials | hidden names: a Postgres role can list other schemas' and roles' names |
 | | fair scheduling of jobs between tenants; dedicated queues are the lever |
+
+On a shared Valkey instance a long script blocks every user, memory pressure evicts or refuses for everyone, the
+number of connections is not limited per user, `SCRIPT EXISTS` tells whether anybody has loaded a script of a given
+hash, and all users share one scripting engine (keep servers patched). The suites behind the first table run against
+Valkey 8 and 9 and Redis 7 (`internal/placement/valkey_test.go`).
 
 Celery under a restricted ACL user, with every key and channel inside the app's prefix, has to be proven by test
 before it is promised (plan 24 B8).
@@ -1272,8 +1322,9 @@ URLs a tenant supplies are reached through one guarded client (`internal/outboun
   endpoints found in the document, and refuses the connection if any is not allowed. A name that changes its address
   after that check is not caught here, so restrict Keycloak's egress too.
 
-URLs operators supply, app webhook endpoints (`/admin/v1/apps/{app}/webhooks`) and database servers
-(`/admin/v1/db-servers`), may be private and are not filtered; webhooks never follow redirects.
+URLs and addresses operators supply, app webhook endpoints (`/admin/v1/apps/{app}/webhooks`), database servers and
+service instances (`/admin/v1/db-servers`, `/admin/v1/service-instances`, with the replica and cluster node addresses a
+Valkey instance announces), may be private and are not filtered; webhooks never follow redirects.
 
 ## 10. Configuration
 
@@ -1304,7 +1355,7 @@ URLs operators supply, app webhook endpoints (`/admin/v1/apps/{app}/webhooks`) a
 | `MATURA_KEYCLOAK_CLIENT_SECRET` | secret of the realm's `matura-admin` client; unset: the session, MFA and SSO endpoints answer 503 and erasure does not delete Keycloak accounts |
 | `MATURA_KEYCLOAK_CLIENT_ID` | default `matura-admin` |
 | `MATURA_KEYCLOAK_URL` | Keycloak base URL maturad calls (default: from `MATURA_ISSUER`; the realm is always the issuer's) |
-| `MATURA_POSTGRES_PASSWORD_ROTATION` | how often the passwords of platform-managed database roles are replaced (§7.4): a Go duration of at least `1h` (default `720h`, 30 days), or `off` |
+| `MATURA_POSTGRES_PASSWORD_ROTATION` | how often the passwords of platform-managed database roles and Valkey users are replaced (§7.4): a Go duration of at least `1h` (default `720h`, 30 days), or `off` |
 | `MATURA_POSTGRES_EXTENSIONS` | comma-separated Postgres extensions apps may have created in the storage Matura provisions (§7.7); unset: none |
 | `MATURA_TENANT_SIGNUP` | who may create tenants (`POST /v1/tenants`): `open` (any signed-in person, default) or `operators` (anyone else gets 403 `tenant-signup-closed`; `GET /v1/me` reports the setting as `tenant_signup`) |
 | `MATURA_TENANT_DELETE_GRACE` | how long a deleted tenant can be restored before it is purged (Go duration, default `720h`) |

@@ -13,9 +13,9 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The roles of platform-managed placements follow their tenant (technical specification §7.3). Only a tenant's own
-// role, in schema and database mode, is changed: shared mode's roles belong to every tenant of the app that shares
-// them.
+// The logins of platform-managed bindings follow their tenant (technical specification §7.3, §7.9.3). Only a tenant's
+// own login, in schema, database and tenant mode, is changed: shared mode's logins belong to every tenant of the app
+// that shares them.
 
 // ErrTenantSuspended refuses credentials for a tenant that is suspended or waiting for deletion.
 var ErrTenantSuspended = errors.New("the tenant is suspended")
@@ -49,7 +49,7 @@ func (s *Store) NextRoleJob(ctx context.Context, kinds ...string) (RoleJob, erro
 				p.service
 			FROM binding p JOIN app a ON a.id = p.app_id JOIN tenant t ON t.id = p.tenant_id
 				LEFT JOIN plan pl ON pl.id = t.plan
-			WHERE `+ofKinds+` AND p.manager = 'platform' AND p.mode IN ('schema', 'database') AND p.state <> 'deleted'
+			WHERE `+ofKinds+` AND p.manager = 'platform' AND p.mode IN ('schema', 'database', 'tenant') AND p.state <> 'deleted'
 			  AND p.role_name IS NOT NULL AND p.instance_id IS NOT NULL AND p.next_attempt_at <= now()
 			  AND (p.access_pending OR p.login_disabled <> `+loginDisabled+` OR p.role_limits <> `+roleLimits+`)
 			ORDER BY p.next_attempt_at, p.id LIMIT 1`, kinds).

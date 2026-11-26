@@ -34,6 +34,7 @@ type DriftJob struct {
 	Schema    *string
 	Role      string
 	OwnerRole *string
+	KeyPrefix *string // valkey
 	// LoginDisabled is whether the role of a tenant's own namespace should be unable to log in, as last applied.
 	LoginDisabled bool
 	Found         *string // what the last check could not repair
@@ -52,14 +53,15 @@ func (s *Store) NextDriftJob(ctx context.Context, kinds ...string) (DriftJob, er
 	var j DriftJob
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
 		return mapErr(tx.QueryRow(ctx, `SELECT p.id, p.tenant_id, p.app_id, a.slug, p.service, p.kind, p.mode,
-				p.instance_id, p.database_name, p.schema_name, p.role_name, p.owner_role_name, p.login_disabled, p.drift
+				p.instance_id, p.database_name, p.schema_name, p.role_name, p.owner_role_name, p.login_disabled, p.drift,
+				p.key_prefix
 			FROM binding p JOIN app a ON a.id = p.app_id
 			WHERE `+ofKinds+` AND p.manager = 'platform' AND p.state IN ('provisioned', 'migrating', 'ready')
 			  AND p.drift_check_at <= now() AND p.instance_id IS NOT NULL AND p.role_name IS NOT NULL
 			  AND NOT p.access_pending
 			ORDER BY p.drift_check_at, p.id LIMIT 1`, kinds).
 			Scan(&j.BindingID, &j.TenantID, &j.AppID, &j.AppSlug, &j.Service, &j.Kind, &j.Mode, &j.Instance, &j.Database,
-				&j.Schema, &j.Role, &j.OwnerRole, &j.LoginDisabled, &j.Found))
+				&j.Schema, &j.Role, &j.OwnerRole, &j.LoginDisabled, &j.Found, &j.KeyPrefix))
 	})
 	return j, err
 }
@@ -93,6 +95,9 @@ func (s *Store) DriftChecked(ctx context.Context, j DriftJob, d Drift) error {
 			return err
 		}
 		detail := map[string]any{"role": j.Role, "database": j.Database, "instance_id": j.Instance}
+		if j.KeyPrefix != nil {
+			detail = map[string]any{"role": j.Role, "key_prefix": *j.KeyPrefix, "instance_id": j.Instance}
+		}
 		if len(d.Repaired) > 0 {
 			detail["repaired"] = d.Repaired
 			if err := audit(ctx, tx, tenant, prefix+".drift.repaired", subject, detail); err != nil {

@@ -32,6 +32,7 @@ type Binding struct {
 	DatabaseName  *string    `json:"database_name"`
 	SchemaName    *string    `json:"schema_name"`
 	LocationLabel *string    `json:"location_label"`
+	KeyPrefix     *string    `json:"key_prefix,omitempty"` // valkey: what the tenant's keys and channels start with
 	State         string     `json:"state"`
 	Error         *string    `json:"error,omitempty"`
 	Drift         *string    `json:"drift,omitempty"` // what the last drift check found and could not repair
@@ -40,12 +41,13 @@ type Binding struct {
 }
 
 const bindingCols = `id, tenant_id, app_id, service, kind, mode, manager, instance_id, database_name, schema_name,
-	location_label, state, error, version, dedicated, drift`
+	location_label, state, error, version, dedicated, drift, key_prefix`
 
 func scanBinding(row pgx.Row) (Binding, error) {
 	var b Binding
 	err := row.Scan(&b.ID, &b.TenantID, &b.AppID, &b.Service, &b.Kind, &b.Mode, &b.Manager, &b.InstanceID,
-		&b.DatabaseName, &b.SchemaName, &b.LocationLabel, &b.State, &b.Error, &b.Version, &b.Dedicated, &b.Drift)
+		&b.DatabaseName, &b.SchemaName, &b.LocationLabel, &b.State, &b.Error, &b.Version, &b.Dedicated, &b.Drift,
+		&b.KeyPrefix)
 	return b, mapErr(err)
 }
 
@@ -360,7 +362,7 @@ func ensureBindings(ctx context.Context, tx pgx.Tx, t Tenant, app App, enabling 
 				manager = EXCLUDED.manager, state = 'requested', instance_id = NULL, database_name = NULL,
 				schema_name = NULL, role_name = NULL, role_secret = NULL, owner_role_secret = NULL,
 				pending_role_secret = NULL, pending_owner_secret = NULL, location_label = NULL, error = EXCLUDED.error,
-				drift = NULL,
+				drift = NULL, key_prefix = NULL, provider = NULL,
 				dedicated = EXCLUDED.dedicated, version = EXCLUDED.version, updated_at = now()
 			RETURNING `+bindingCols, ids.New(), t.ID, app.ID, svc.Name, svc.Kind, mode, svc.Manager, v, dedicated,
 			waiting))

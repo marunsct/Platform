@@ -32,7 +32,7 @@ type Provisioner struct {
 	// Extensions is the operator's allow-list of Postgres extensions (MATURA_POSTGRES_EXTENSIONS), for the Postgres
 	// driver.
 	Extensions []string
-	// Drivers are the engines by kind; nil means Postgres alone. Bindings of other kinds are left untouched.
+	// Drivers are the engines by kind; nil means Postgres and Valkey. Bindings of other kinds are left untouched.
 	Drivers map[string]Driver
 }
 
@@ -159,7 +159,8 @@ func (p *Provisioner) drivers() map[string]Driver {
 	if p.Drivers != nil {
 		return p.Drivers
 	}
-	return map[string]Driver{"postgres": &Postgres{Store: p.Store, Keys: p.Keys, Extensions: p.Extensions}}
+	return map[string]Driver{"postgres": &Postgres{Store: p.Store, Keys: p.Keys, Extensions: p.Extensions},
+		"valkey": &Valkey{Store: p.Store, Keys: p.Keys}}
 }
 
 // driver is the driver of an engine; the loop is only given work for engines it has one for.

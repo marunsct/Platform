@@ -48,7 +48,7 @@ func TestAppServicesAndTheirEvents(t *testing.T) {
 		t.Fatalf("an extension that is not allowed: %v", body)
 	}
 	op.must(http.StatusUnprocessableEntity, "PUT", "/admin/v1/apps/pair", apps("pair", map[string]any{
-		"services": []any{map[string]any{"name": "cache", "kind": "valkey"}}}))
+		"services": []any{map[string]any{"name": "jobs", "kind": "celery"}}}))
 	op.must(http.StatusOK, "PUT", "/admin/v1/apps/pair", apps("pair", map[string]any{
 		"services": []any{svc("main", nil), svc("logs", nil)}}))
 	op.must(http.StatusOK, "PUT", "/admin/v1/apps/solo", apps("solo", map[string]any{

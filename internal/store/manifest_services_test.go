@@ -36,6 +36,9 @@ func TestManifestServices(t *testing.T) {
 			"modes":["shared","database"],"default":"database","manager":"platform","extensions":["vector"]}]`,
 			"main:shared+database:database:platform"},
 		{"no main", `,"services":[{"name":"logs","kind":"postgres","manager":"platform"}]`, "logs:shared:shared:platform"},
+		{"a cache", `,"services":[{"name":"cache","kind":"valkey","modes":["shared","tenant"],"manager":"platform"}]`,
+			"cache:shared+tenant:shared:platform"},
+		{"a cache of the app's own", `,"services":[{"name":"cache","kind":"valkey"}]`, "cache:shared:shared:app"},
 	} {
 		m, err := parse(c.in)
 		if err != nil || names(m) != c.want {
@@ -61,7 +64,10 @@ func TestManifestServices(t *testing.T) {
 	}
 	for _, c := range []struct{ in, want string }{
 		{`,"tenancy":{"modes":["schema"]},"services":[{"name":"main","kind":"postgres"}]`, "same storage"},
-		{`,"services":[{"name":"main","kind":"valkey"}]`, "not supported yet"},
+		{`,"services":[{"name":"main","kind":"valkey"}]`, "Postgres storage"},
+		{`,"services":[{"name":"cache","kind":"valkey","modes":["schema"]}]`, "one of shared, tenant"},
+		{`,"services":[{"name":"cache","kind":"valkey","extensions":["vector"]}]`, "postgres service"},
+		{`,"services":[{"name":"cache","kind":"valkey","default":"tenant"}]`, "default"},
 		{`,"services":[{"name":"jobs","kind":"celery","broker":"cache"}]`, "not supported yet"},
 		{`,"services":[{"name":"q","kind":"mysql"}]`, "not a kind"},
 		{`,"services":[{"name":"Main","kind":"postgres"}]`, "service name"},

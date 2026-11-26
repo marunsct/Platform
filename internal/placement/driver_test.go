@@ -109,6 +109,7 @@ func TestLoopIsEngineNeutral(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	e.prov.Drivers = map[string]placement.Driver{"postgres": &placement.Postgres{Store: e.st, Keys: e.keys}}
 	e.round(0) // a provisioner that has only Postgres does not touch them
 	if p := e.placement(one); p.State != "requested" || p.Error != nil {
 		t.Fatalf("a binding of an engine without a driver: %+v", p)

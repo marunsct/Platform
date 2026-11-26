@@ -213,6 +213,11 @@ func (s *Server) Handler() http.Handler {
 	s.handle(api, "PATCH /admin/v1/db-servers/{id}", s.patchDBServer)
 	s.handle(api, "DELETE /admin/v1/db-servers/{id}", s.deleteDBServer)
 	s.handle(api, "POST /admin/v1/db-servers/{id}/test", s.testDBServer)
+	s.handle(api, "GET /admin/v1/service-instances", s.listInstances)
+	s.handle(api, "POST /admin/v1/service-instances", s.createInstance)
+	s.handle(api, "PATCH /admin/v1/service-instances/{id}", s.patchInstance)
+	s.handle(api, "DELETE /admin/v1/service-instances/{id}", s.deleteInstance)
+	s.handle(api, "POST /admin/v1/service-instances/{id}/test", s.testInstance)
 
 	s.handle(api, "GET /v1/me/tenants", s.myTenants)
 	s.handle(api, "POST /v1/me/tokens:revoke", s.revokeMyTokens)

@@ -67,6 +67,12 @@ it does not know, so a newer extension gets no tokens from an older maturad (fro
 to `token-context`: until every maturad pod runs it, new Keycloak pods are refused). An older extension works with a
 newer maturad.
 
+## Valkey bindings: migrations 0050 and 0051
+
+`0050` adds two empty columns to `binding` and lets its mode be `tenant`; `0051` checks the existing rows. No action is
+needed. Apply manifests with `valkey` services, register Valkey instances and set `limits.services.valkey` only once
+every replica runs the new build: an older one refuses such a manifest and has no driver for the bindings, which wait.
+
 ## Linked services: migrations 0046 to 0048
 
 For an upgrade from a build that already has migration 0042. `db_server` becomes `service_instance` and `placement`
