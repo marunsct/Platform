@@ -4,6 +4,7 @@ export { AppAdminPage, AppsAdminPage } from "./Apps";
 export { InstallationAuditPage } from "./Audit";
 export { DashboardPage } from "./Dashboard";
 export { PlansPage } from "./Plans";
+export { ServicesPage } from "./Services";
 export { TenantDetailPage } from "./TenantDetail";
 export { TenantsPage } from "./Tenants";
 export { UserDetailPage } from "./UserDetail";

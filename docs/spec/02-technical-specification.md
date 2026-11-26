@@ -162,6 +162,7 @@ that mode unless `MATURA_ENV=development`.
 | Bindings | app: `GET /v1/apps/{app}/bindings[/{service}]?tenant=`, `PUT …/{service}`, `POST …/{service}:ready`, `:deleted`, `/credentials`; operators: `PUT /admin/v1/tenants/{tid}/apps/{app}/bindings/{service}/instance` (§7.9) |
 | Service instances | operators: `POST/GET /admin/v1/service-instances`, `PATCH/DELETE …/{id}`, `POST …/{id}/test` (§7.9.4) |
 | Database servers | `POST/GET /admin/v1/db-servers`, `PATCH/DELETE …/{id}`, `POST …/{id}/test`, `PUT /admin/v1/tenants/{tid}/apps/{app}/db-server` (§7.1) |
+| Tenant bindings | members and operators: `GET /v1/tenants/{tid}/bindings`, the tenant's binding of every app and service, without credentials; `error`, `drift` and `instance_id` for operators only (§7.9) |
 | Placements | `GET /v1/tenants/{tid}/placements`; app: `GET /v1/apps/{app}/placements/{tid}`, `PUT` (app-managed register), `POST …:ready`, `POST …:deleted`; app: `POST /v1/apps/{app}/placements/{tid}/credentials` (connection details, §7.4) |
 | Sync | `GET /v1/apps/{app}/changes`, `GET /v1/apps/{app}/snapshot?tenant=` |
 | Permissions | app: `POST /v1/apps/{app}/tenants/{tid}/relations`, `POST …/tenants/{tid}:check`, `:batch-check`, `:list-objects` (§18; 501 without OpenFGA) |
@@ -863,11 +864,12 @@ placement already `deleted` are written nowhere.
 ### 7.9 Services, bindings and drivers
 
 **Partly built** ([ADR 0010](../adr/0010-services-bindings-and-drivers.md), [plan 24](../plan/24-data-service-tenancy.md)
-phase B, B2–B9 and B11): the data model, the driver interface with the Postgres and Valkey drivers, `services` of kind
+phase B, B2–B11): the data model, the driver interface with the Postgres and Valkey drivers, `services` of kind
 `postgres` and `valkey` with their bindings and events, the instance and bindings APIs, the credential format with
 clients in the Go, Python and TypeScript SDKs, the drift pass, the SDKs' cache helpers (§7.9.7), the `celery` kind and
 the Python Celery integration (§7.9.8), a Compose
-profile with Valkey (`--profile valkey`) and level 3 conformance checks of cache keys and tasks (contract §10.4). **Planned:** credentials as files (`matura bind`), sizes and connection counts from `Observe`, retiring a removed service's bindings, and SDK routing
+profile with Valkey (`--profile valkey`), level 3 conformance checks of cache keys and tasks (contract §10.4) and the
+portal's pages for instances and bindings. **Planned:** credentials as files (`matura bind`), sizes and connection counts from `Observe`, retiring a removed service's bindings, and SDK routing
 (`tenant_session`, `TenantPool`, `tenantClient`) for Postgres services other than `main`. What is marked planned cannot
 be relied on.
 

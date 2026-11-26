@@ -43,6 +43,21 @@ func (s *Store) ListPlacements(ctx context.Context, sc Scope, tenantID uuid.UUID
 	return out, err
 }
 
+// ListTenantBindings are the tenant's bindings of every app and service, by app, "main" first.
+func (s *Store) ListTenantBindings(ctx context.Context, sc Scope, tenantID uuid.UUID) ([]Binding, error) {
+	var out []Binding
+	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT `+bindingCols+` FROM binding WHERE tenant_id = $1
+			ORDER BY app_id, service <> 'main', service`, tenantID)
+		if err != nil {
+			return err
+		}
+		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (Binding, error) { return scanBinding(r) })
+		return err
+	})
+	return out, err
+}
+
 // AppPlacement is the calling app's placement for a tenant.
 func (s *Store) AppPlacement(ctx context.Context, app App, tenantID uuid.UUID) (Placement, error) {
 	var out Placement

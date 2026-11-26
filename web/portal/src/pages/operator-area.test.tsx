@@ -100,7 +100,7 @@ describe("a tenant's record", () => {
     ...signedIn(null, true),
     "GET /v1/tenants/alpha": record,
     "GET /v1/tenants/alpha/entitlements": { body: entitlements },
-    "GET /v1/tenants/alpha/placements": { body: { items: [{ id: "p1", app_id: "a1", mode: "shared", manager: "platform", state: "ready", location_label: "eu-1", database_name: "notes", schema_name: null }] } },
+    "GET /v1/tenants/alpha/bindings": { body: { items: [{ id: "p1", app_id: "a1", service: "main", kind: "postgres", mode: "shared", manager: "platform", state: "ready", location_label: "eu-1", database_name: "notes", schema_name: null }] } },
     "GET /v1/apps": { body: { items: [{ id: "a1", slug: "notes" }] } },
   });
 

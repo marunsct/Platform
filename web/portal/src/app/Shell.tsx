@@ -3,6 +3,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Link, Navigate, Outlet, useMatches } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import {
+  Database,
   AppWindow,
   Building2,
   Bot,
@@ -58,6 +59,7 @@ const operatorNav = [
   { to: "/operator/users", label: "Users", icon: Users },
   { to: "/operator/apps", label: "Apps", icon: AppWindow },
   { to: "/operator/plans", label: "Plans", icon: Tags },
+  { to: "/operator/services", label: "Services", icon: Database },
   { to: "/operator/audit", label: "Audit log", icon: ScrollText },
 ] as const;
 

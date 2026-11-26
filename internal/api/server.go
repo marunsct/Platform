@@ -183,6 +183,7 @@ func (s *Server) Handler() http.Handler {
 	s.handle(api, "DELETE /v1/tenants/{tid}/agents/{id}", s.deleteAgent)
 	s.handle(api, "POST /v1/tenants/{tid}/agents/{id}", s.agentAction) // {id}:rotate-secret
 	s.handle(api, "GET /v1/tenants/{tid}/placements", s.listPlacements)
+	s.handle(api, "GET /v1/tenants/{tid}/bindings", s.listTenantBindings)
 	s.handle(api, "GET /v1/tenants/{tid}/invitations", s.listInvitations)
 	s.handle(api, "POST /v1/tenants/{tid}/invitations", s.createInvitation)
 	s.handle(api, "POST /v1/tenants/{tid}/invitations:bulk", s.bulkInvitations)
@@ -691,7 +692,7 @@ func ifMatch(r *http.Request) (int64, error) {
 // operators see it only through support access (read-only).
 var operatorTenantRoutes = map[string]bool{
 	"GET /v1/tenants/{tid}": true, "PATCH /v1/tenants/{tid}": true, "DELETE /v1/tenants/{tid}": true,
-	"POST /v1/tenants/{tid}": true, "GET /v1/tenants/{tid}/placements": true,
+	"POST /v1/tenants/{tid}": true, "GET /v1/tenants/{tid}/placements": true, "GET /v1/tenants/{tid}/bindings": true,
 	"GET /v1/tenants/{tid}/entitlements": true,
 	// an operator can lift an IP allow-list that locked a tenant out
 	"GET /v1/tenants/{tid}/security-policy": true, "PUT /v1/tenants/{tid}/security-policy": true,

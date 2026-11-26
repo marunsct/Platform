@@ -2,7 +2,7 @@
 
 Status: accepted · 2026-11-26 (the owner accepted every recommendation of
 [plan 24](../plan/24-data-service-tenancy.md) §7). Specified in the
-[technical specification §7.9](../spec/02-technical-specification.md); built up to the SDK cache helpers (plan 24 B2–B7); B8–B11 are not built yet.
+[technical specification §7.9](../spec/02-technical-specification.md); built (plan 24 B2–B11).
 
 ## Context
 A placement (ADR 0006) gives a tenant's Postgres storage for an app: one store per (tenant, app), one engine. Apps also

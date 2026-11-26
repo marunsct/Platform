@@ -5,7 +5,7 @@ import { useMemo } from "react";
 import { useApp } from "../app/context";
 import type { ApiClient } from "../lib/api";
 import { query as params } from "../lib/endpoints";
-import type { App, AuditFilter, AuditPage, AuditVerification, Entitlements, Invitation, Limits, Placement, Role, SupportAccess, Tenant, User } from "../lib/types";
+import type { App, AuditFilter, AuditPage, AuditVerification, Entitlements, Invitation, Limits, Role, SupportAccess, Tenant, User } from "../lib/types";
 
 export type { Entitlements };
 
@@ -22,14 +22,6 @@ export interface TenantSummary extends Tenant {
 export interface TenantList {
   items: TenantSummary[];
   next_cursor?: string; // present while more remain
-}
-
-export interface TenantPlacement extends Placement {
-  id: string;
-  app_id: string;
-  database_name: string | null;
-  schema_name: string | null;
-  error?: string;
 }
 
 export interface Plan {
@@ -102,7 +94,6 @@ export interface WebhookTest {
 export const operatorKeys = {
   all: ["operator"] as const,
   entitlements: (tid: string) => ["operator", "tenant", tid, "entitlements"] as const,
-  placements: (tid: string) => ["operator", "tenant", tid, "placements"] as const,
   stats: ["operator", "stats"] as const,
   audit: ["operator", "audit"] as const,
   users: (q: string) => ["operator", "users", q] as const,
@@ -181,7 +172,6 @@ function operatorEndpoints(api: ApiClient) {
       api.post<SupportAccess>(`${adminPath(tid)}/support-access`, { reason, duration_minutes }),
     // tenant routes on which operators act with operator scope (spec §5.3)
     entitlements: (tid: string) => api.get<Entitlements>(`${tenantPath(tid)}/entitlements`),
-    placements: (tid: string) => api.get<{ items: TenantPlacement[] }>(`${tenantPath(tid)}/placements`).then((r) => r.items),
   };
 }
 

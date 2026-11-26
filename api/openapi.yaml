@@ -1565,6 +1565,30 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /v1/tenants/{tid}/bindings:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+    get:
+      operationId: listTenantBindings
+      summary: What each app was given for this organisation
+      description: |
+        Members, and operators. One binding per enabled app and service (technical specification §7.9), without
+        credentials. `error`, `drift` and `instance_id` are given to operators only.
+      tags: [bindings]
+      responses:
+        '200':
+          description: The bindings, by app, `main` first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BindingList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
   # --- invitations ------------------------------------------------------------------------------------------------
   /v1/tenants/{tid}/invitations:
     parameters:
