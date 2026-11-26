@@ -107,19 +107,22 @@ func TestIdempotencyKeepsNoSecrets(t *testing.T) {
 	}
 }
 
-// TestIdempotencyKeyIsPerActor: an agent acting for a person does not get the person's stored responses, nor the
-// other way round.
-func TestIdempotencyKeyIsPerActor(t *testing.T) {
+// TestIdempotencyKeyIsPerCaller: a stored response is replayed only to a token with the same user, actor and token
+// tenant. An agent acting for a person, or a token bound to a tenant, does not get what the person's own token got.
+func TestIdempotencyKeyIsPerCaller(t *testing.T) {
 	srv := setup(t)
-	user, agent := ids.New(), ids.New()
+	user, agent, tenant, other := ids.New(), ids.New(), ids.New(), ids.New()
 	client{t: t, srv: srv, user: agent}.must(http.StatusOK, "GET", "/v1/me", nil)
-	post := func(actor uuid.UUID) (*http.Response, string) {
+	post := func(actor, tid uuid.UUID) (*http.Response, string) {
 		req, _ := http.NewRequest("POST", srv.URL+"/v1/tenants", strings.NewReader(`{"slug":"initech","name":"Initech"}`))
 		req.Header.Set("X-Matura-Dev-User", user.String())
 		req.Header.Set("X-Matura-Dev-Email", user.String()[24:]+"@example.test")
 		req.Header.Set("Idempotency-Key", "k")
 		if actor != uuid.Nil {
 			req.Header.Set("X-Matura-Dev-Act", actor.String())
+		}
+		if tid != uuid.Nil {
+			req.Header.Set("X-Matura-Dev-Tenant", tid.String())
 		}
 		res, err := http.DefaultClient.Do(req)
 		if err != nil {
@@ -129,10 +132,25 @@ func TestIdempotencyKeyIsPerActor(t *testing.T) {
 		b, _ := io.ReadAll(res.Body)
 		return res, string(b)
 	}
-	if res, body := post(uuid.Nil); res.StatusCode != http.StatusCreated {
+	if res, body := post(uuid.Nil, uuid.Nil); res.StatusCode != http.StatusCreated {
 		t.Fatalf("%d %s", res.StatusCode, body)
 	}
-	if res, body := post(agent); res.Header.Get("Idempotency-Replayed") != "" {
-		t.Fatalf("the agent got the person's stored response: %d %s", res.StatusCode, body)
+	for _, c := range []struct {
+		name       string
+		actor, tid uuid.UUID
+	}{
+		{"an agent acting for the person", agent, uuid.Nil},
+		{"a token bound to a tenant", uuid.Nil, tenant},
+		{"a token bound to another tenant", uuid.Nil, other},
+		{"an agent with a tenant token", agent, tenant},
+		// the same value as actor and as tenant must not collide
+		{"a tenant equal to the agent's id", uuid.Nil, agent},
+	} {
+		if res, body := post(c.actor, c.tid); res.Header.Get("Idempotency-Replayed") != "" {
+			t.Errorf("%s got the person's stored response: %d %s", c.name, res.StatusCode, body)
+		}
+		if res, body := post(c.actor, c.tid); res.Header.Get("Idempotency-Replayed") != "true" {
+			t.Errorf("%s does not get its own response again: %d %s", c.name, res.StatusCode, body)
+		}
 	}
 }

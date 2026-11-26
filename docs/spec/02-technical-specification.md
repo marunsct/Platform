@@ -41,8 +41,9 @@ interface until TS17).
 - Times are `timestamptz` UTC. Slugs: `^[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])$`, reserved words refused.
 - API: JSON, `application/problem+json` errors, cursor pagination (`?cursor=&limit=`), `Idempotency-Key` on POST,
   `If-Match` with `version` on PATCH and DELETE.
-- Idempotency keys: a key belongs to the caller (user, app or SCIM token; a delegated call, with `act`, has its own
-  keys apart from the person's), is bound to the method, path and body, and lasts 24 hours. A replay is served
+- Idempotency keys: a key belongs to the caller (app, SCIM token, or the combination of user, actor `act` and
+  token tenant `tid`, so a delegated or tenant-bound token never reads what another of the user's tokens stored), is
+  bound to the method, path and body, and lasts 24 hours. A replay is served
   before the handler's tenant checks, which is why it only ever returns a caller its own earlier response. A
   response that holds a one-time secret is sent with `Cache-Control: no-store` (SCIM tokens, agent and app client
   secrets, webhook and audit-sink signing secrets, invitation links and bulk results, temporary passwords, data

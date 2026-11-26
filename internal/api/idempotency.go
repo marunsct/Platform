@@ -34,13 +34,27 @@ func (r *recorder) Write(b []byte) (int, error) {
 	return r.ResponseWriter.Write(b)
 }
 
+// keyOwner is whose idempotency keys a caller uses. A token that names an actor or a tenant has keys of its own for
+// each combination of user, actor and token tenant: it may do less than the user's other tokens, and a replay is
+// served before the handler checks that.
+func keyOwner(principal uuid.UUID, p Principal) uuid.UUID {
+	var actor uuid.UUID
+	if p.Actor != nil {
+		actor = p.Actor.ID
+	}
+	if actor == uuid.Nil && p.TokenTenant == uuid.Nil {
+		return principal
+	}
+	return uuid.NewSHA1(principal, append(actor[:], p.TokenTenant[:]...))
+}
+
 // idempotent makes a POST with an Idempotency-Key safe to retry (technical specification §2): the first request
 // runs, its response is stored for 24 hours, and a retry with the same key and body gets the same response
 // (`Idempotency-Replayed: true`) without running again. A server error releases the key so the retry runs.
 //
 // A response sent with `Cache-Control: no-store` holds a one-time secret: it is never stored, and a retry gets 409
-// `idempotency-not-replayable`. Keys belong to the caller, and a delegated call (an agent acting for a person) has
-// keys of its own, so replaying before the handler's tenant checks only ever returns a caller its own response.
+// `idempotency-not-replayable`. Keys belong to the caller (keyOwner), so replaying before the handler's tenant checks
+// only ever returns a caller its own response.
 func (s *Server) idempotent(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		key := r.Header.Get("Idempotency-Key")
@@ -69,9 +83,7 @@ func (s *Server) idempotent(next http.Handler) http.Handler {
 		if principal == uuid.Nil {
 			principal = scimTokenFrom(r.Context()).ID
 		}
-		if p.Actor != nil {
-			principal = uuid.NewSHA1(principal, p.Actor.ID[:])
-		}
+		principal = keyOwner(principal, p)
 
 		stored, err := s.store.ClaimIdempotencyKey(r.Context(), principal, key, h.Sum(nil))
 		switch {

@@ -6408,8 +6408,8 @@ components:
         Makes the POST safe to retry for 24 hours. A retry with the same key and body gets the stored response with
         `Idempotency-Replayed: true`; one sent while the first is still running answers 409. A response that holds a
         one-time secret (sent with `Cache-Control: no-store`) is not stored: its retry answers 409
-        `idempotency-not-replayable` with `original_status`, and does not run again. Keys belong to the caller; a
-        delegated call has keys separate from the person's own.
+        `idempotency-not-replayable` with `original_status`, and does not run again. Keys belong to the caller: for a
+        user's token, to the combination of user, actor (`act`) and token tenant (`tid`).
       schema:
         type: string
         maxLength: 255
