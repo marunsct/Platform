@@ -7,6 +7,12 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Upgrading: do these first
 
+- Scripts that use a client's service account as operator stop working: `maturad` refuses it
+  (403 `operator-service-account`) unless `MATURA_OPERATOR_SERVICE_ACCOUNTS=on`. Operator clients need the `basic` and
+  `profile` scopes.
+- Existing installations do not require a second factor on operator requests until you set
+  `MATURA_OPERATOR_SECOND_FACTOR=required`, after upgrading the Keycloak image and the realm's flows. New installations
+  require it.
 - New realms require a second factor of operators; existing realms change only after running
   `keycloak/require_operator_second_factor.py`. Enrol operators and update scripts first
   ([how](docs/guide/kubernetes.md)).
@@ -109,6 +115,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Security
 
+- A client's service account holding the operator role no longer has operator access by default, and `maturad` can
+  require proof of a second factor on every operator request.
 - An admin could reactivate, demote or remove a deactivated owner; only owners can now.
 - A tenant admin could sign in as an owner, past the owner's second factor, by connecting an identity provider they
   controlled.
@@ -171,6 +179,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   policy call. The pool gets nine more connections unless the URL sets `pool_max_conns`.
 
 ### Added
+- Applying a manifest (API, CLI, portal) creates and updates the app's Keycloak client (PKCE; optional
+  `auth.web_origins`); hand-made clients are left alone.
 - Valkey and Redis 7+ services: an access-control user per app or per tenant, with suspension, rotation, drift repair
   and deletion, registered under `/admin/v1/service-instances`. In shared mode only the key prefix separates tenants.
 - SDK cache helpers give each tenant its own keys and channels (Python client, Go and TypeScript key helpers). The

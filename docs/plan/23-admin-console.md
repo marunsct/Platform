@@ -228,6 +228,8 @@ phase 2, then C1 to C3.
 - F2: `maturad` itself requires that an operator's request carries proof of a second factor.
 - F3: applying an app manifest creates and updates the app's Keycloak client, as RL-1 and plan 06 promise.
 
+F1 to F3 were built and merged on 2026-11-27.
+
 ## 6. Decisions for the owner
 
 **Decided by the owner on 2026-11-26: every recommendation below is accepted.**
