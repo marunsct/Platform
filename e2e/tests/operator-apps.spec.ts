@@ -2,8 +2,9 @@
 // An app's roles are edited in the operator area; a tenant's Roles page only shows them.
 import { expect, seed, test, visit } from "../support/portal";
 
-test("operator: creates, edits and deletes an app's role without opening a tenant", async ({ as }) => {
+test("operator: creates, edits and deletes an app's role without opening a tenant", async ({ as, problems }) => {
   const { run, tenant } = seed();
+  problems.expectHttp(403, /\/v1\/tenants\/[^/]+\/apps$/); // which apps the organisation enabled is its own business
   const role = `e2e-${run}`;
   const page = await as("operator");
   await visit(page, "/operator/apps", "Apps");
