@@ -152,7 +152,7 @@ that mode unless `MATURA_ENV=development`.
 | Grants | `GET/POST /v1/tenants/{tid}/grants`, `DELETE …/{id}` |
 | Users | `GET /v1/me`, `GET /v1/me/tenants`, `GET /v1/me/export`, `DELETE /v1/me` (§14.2), `GET/PATCH/DELETE /admin/v1/users/{uid}` |
 | Database servers | `POST/GET /admin/v1/db-servers`, `PATCH/DELETE …/{id}`, `POST …/{id}/test`, `PUT /admin/v1/tenants/{tid}/apps/{app}/db-server` (§7.1) |
-| Placements | `GET /v1/tenants/{tid}/placements`; app: `GET /v1/apps/{app}/placements/{tid}`, `PUT` (app-managed register), `POST …:ready`, `POST …:deleted`; app: `POST /v1/apps/{app}/placements/{tid}/credentials` (short-lived connection) |
+| Placements | `GET /v1/tenants/{tid}/placements`; app: `GET /v1/apps/{app}/placements/{tid}`, `PUT` (app-managed register), `POST …:ready`, `POST …:deleted`; app: `POST /v1/apps/{app}/placements/{tid}/credentials` (connection details, §7.4) |
 | Sync | `GET /v1/apps/{app}/changes`, `GET /v1/apps/{app}/snapshot?tenant=` |
 | Permissions | app: `POST /v1/apps/{app}/tenants/{tid}/relations`, `POST …/tenants/{tid}:check`, `:batch-check`, `:list-objects` (§18; 501 without OpenFGA) |
 | Webhooks | `POST/GET /admin/v1/apps/{app}/webhooks`, `PATCH/DELETE …/{id}`, `POST …/{id}/test`, `…/{id}:restart` (§8) |
@@ -379,26 +379,30 @@ next apply unless the manifest drops it too.
 
 ## 7. Data placement
 
+This section says what is built. What is marked **planned** is not: the SDKs' routing and migration helpers (§7.5,
+§7.6), password rotation (§7.4), moving a tenant between modes or servers (M5), and services other than Postgres
+([plan 24](../plan/24-data-service-tenancy.md)). Matura creates storage, hands out credentials and drops the storage;
+it never creates tables, runs migrations or reads app data, and it does not back up the databases it creates.
+
 ### 7.1 Modes and managers
 
 | | `manager: app` | `manager: platform` |
 |---|---|---|
-| `shared` | the app's own database; Matura records `location_label` | Matura creates `<app>_shared` once per server, an owner role and a runtime role without `BYPASSRLS`; every pool tenant gets a placement row pointing at it |
-| `schema` | the app creates a schema per tenant | Matura creates `<app>_bridge` once per server, then schema `t_<tenant-slug>` and role `<app>_t_<short-id>` with `USAGE, CREATE` on that schema only and `search_path` set to it |
-| `database` | the app creates a database per tenant | Matura creates database `<app>_<tenant-slug>` on a server (dedicated if the plan says so) owned by role `<app>_t_<short-id>`; `CONNECT` revoked from `PUBLIC` |
+| `shared` | the app's own database; Matura records `location_label` | Matura creates `<app>_shared` once per server, an owner role and a runtime role without `BYPASSRLS`; every shared tenant gets a placement row pointing at it. The app creates the row-level security policies; Matura neither creates nor checks them |
+| `schema` | the app creates a schema per tenant | Matura creates `<app>_bridge` once per server, then schema `t_<tenant-slug>`, owned by role `<app>_t_<short-id>` whose `search_path` is that schema; `public` is closed |
+| `database` | the app creates a database per tenant | Matura creates database `<app>_t_<tenant-slug>` owned by role `<app>_t_<short-id>`; `CONNECT` revoked from `PUBLIC` |
 
 Names are lower-case, at most 63 bytes, built only from slugs and ids that `maturad` validates, and always quoted
 with `pgx.Identifier` when used in DDL.
 
-As built (TS7b, `internal/placement`): database mode names the database `<app>_t_<tenant-slug>` (so a tenant slug can
-never collide with `<app>_shared` or `<app>_bridge`). A name longer than 63 bytes ends in `_<short-id>` instead of
-the rest of the tenant slug, so tenants whose slugs start alike get a database each. A database that already exists is
-taken over only when the placement's own role owns it (otherwise the step fails), and `CONNECT` is revoked from
-`PUBLIC` on every attempt. A new placement goes to the active, non-dedicated server with the fewest placements; shared
-mode reuses the server that already holds the app's shared database. Its two roles are common to every shared tenant
-there, so a later tenant is given their existing passwords rather than new ones. A failed step records `error`, sets
-`failed` and is retried after 1 minute, doubling to 1 hour. One `maturad` replica provisions at a time (advisory lock
-7351004).
+In database mode the name starts `<app>_t_` so that a tenant slug can never collide with `<app>_shared` or
+`<app>_bridge`. A name longer than 63 bytes ends in `_<short-id>` instead of the rest of the tenant slug, so tenants
+whose slugs start alike get a database each. A database that already exists is taken over only when the placement's
+own role owns it (otherwise the step fails), and `CONNECT` is revoked from `PUBLIC` on every attempt. A new placement
+goes to the active, non-dedicated server with the fewest placements; shared mode reuses the server that already holds
+the app's shared database. Its two roles are common to every shared tenant there, so a later tenant is given their
+existing passwords rather than new ones. A failed step records `error`, sets `failed` and is retried after 1 minute,
+doubling to 1 hour. One `maturad` replica provisions at a time (advisory lock 7351004).
 
 **Dedicated servers.** A plan with `dedicated: true` (which needs `data_mode_required: database`) asks for a database
 server of the tenant's own. The placement is marked `dedicated` when it is requested and keeps that, whatever the plan
@@ -414,38 +418,47 @@ placement the flag is information for the app, which Matura cannot enforce.
 
 ### 7.2 Manifest section
 
-```yaml
-spec:
-  tenancy:
-    workspaceScoped: true
-    modes: [shared, schema, database]
-    managers: [platform, app]
-    default: { mode: shared, manager: platform }
-    migrations: { trigger: event }        # event: app migrates on placement.provisioned
+```json
+"tenancy": {
+  "workspace_scoped": true,
+  "modes": ["shared", "schema", "database"],
+  "managers": ["platform", "app"],
+  "default": { "mode": "shared", "manager": "platform" },
+  "extensions": ["pg_trgm"]
+}
 ```
+
+`modes` defaults to `["shared"]`, `managers` to `["app"]`, and `default` to the first of each; `extensions` is
+described in §7.7. An app declares one Postgres store this way. A `services` list for more than one, and for other
+engines, is planned.
 
 ### 7.3 Lifecycle
 
 ```
-requested ─► provisioning ─► provisioned ─► migrating ─► ready ─► retiring ─► deleted
-                 │                │                         │
-                 └─► failed ◄─────┘                         └─► moving (M5)
+requested ─► provisioned ─► ready ─► retiring ─► deleted
+    │             ▲
+    └─► failed ───┘          (the states provisioning, migrating and moving are reserved: nothing sets them)
 ```
 
-1. `tenant_app` is enabled → placement row `requested` with mode and manager from the tenant's plan, else the
-   app's default.
-2. `platform` manager: a `provision_placement` job creates database/schema/roles idempotently (`IF NOT EXISTS`
-   checks, safe to re-run), stores the runtime role password encrypted, sets `provisioned`, writes the outbox event.
-   `app` manager: the placement waits in `requested` until the app calls `PUT …/placements/{tid}`, which sets
-   `provisioned`.
-3. The app receives `placement.provisioned`, asks for credentials if platform-managed, runs its migrations
-   (including the contract tables) and calls `POST …:ready`. `maturad` sets `ready`; the mapper's `pmode` claim and
-   the SDK's placement cache now route requests there.
-4. Requests for a tenant whose placement is not `ready` get `503` with `Retry-After` and problem type
-   `tenant-not-ready` from the SDK.
+1. `tenant_app` is enabled → placement row `requested`. The mode is the one the tenant's plan requires, else the
+   tenant's default when the app supports it, else the app's default; the manager is the app's default. Neither
+   changes afterwards: a plan change moves no data (moves are planned).
+2. `platform` manager: the provisioner (a loop in `maturad`) creates the database, schema and roles, checking for
+   each before creating it so that a half-done attempt is safe to repeat, stores the passwords encrypted, sets
+   `provisioned` and writes the outbox event. `app` manager: the placement waits in `requested` until the app calls
+   `PUT …/placements/{tid}`, which sets `provisioned`.
+3. The app receives `placement.provisioned` (webhook, change feed or snapshot), asks for credentials if
+   platform-managed, runs its migrations (including the contract tables) and calls `POST …:ready`, which sets
+   `ready`. The token's `pmode` claim carries the placement's mode in every state, so it is not a sign of readiness.
+4. **Planned (SDKs):** requests for a tenant whose placement is not `ready` get `503` with `Retry-After` and problem
+   type `tenant-not-ready`. Until then the app checks the placement's state itself. Matura's credentials call
+   answers `409` `conflict` for a placement that is not `provisioned` or `ready`.
 5. Tenant deletion: placement `retiring` → `tenant.deleting` event → the app deletes its data and calls
-   `POST …:deleted` → for platform-managed storage, a job drops the schema or database and the role (shared mode:
-   the app deleted the rows) → `deleted`.
+   `POST …:deleted` → for platform-managed storage, the provisioner drops the schema or database and the role (shared
+   mode: only the app's deletion of the rows removes them) → `deleted`. Storage left by an attempt that never reached
+   `provisioned` is not dropped.
+
+Disabling an app for a tenant keeps its placement, data and credentials.
 
 **Suspend and resume.** While a tenant is `suspended` or `pending_deletion`, the credentials call answers `409` with
 problem type `tenant-suspended` for its platform-managed placements in every mode. In `schema` and `database` mode the
@@ -465,31 +478,42 @@ default). Roles it did not create need `ADMIN OPTION` granted to it.
 ### 7.4 Credentials
 
 `POST /v1/apps/{app}/placements/{tid}/credentials` returns `{host, port, sslmode, database, user, password,
-search_path, mode, expires_at}` for the runtime role; `{"purpose": "migrate"}` returns the role that owns the tables
-(`<app>_owner` in shared mode; in schema and database mode the tenant's role owns its schema or database, so it is the
-same role). In M1 the password is the placement's stored one and `expires_at` is when the
-SDK should ask again (1 h); in M5 OpenBao's database secrets engine issues per-request dynamic roles. The SDK keeps
-credentials in memory only.
+search_path, mode, expires_at}` for the runtime role (`Cache-Control: no-store`); `{"purpose": "migrate"}` returns the
+role that owns the tables (`<app>_owner` in shared mode; in schema and database mode the tenant's role owns its schema
+or database, so it is the same role). In shared mode every tenant gets the same two roles, so the tenant boundary is
+the app's row-level security. `search_path` is present in schema mode. The password is the placement's stored one and
+does not change; `expires_at`, one hour ahead, is when to ask again. Keep credentials in memory only. App-managed
+placements answer `409`, as do suspended tenants (§7.3).
+
+**Planned:** rotating the password in place on a schedule, with a true `expires_at` and SDKs that fetch again when
+authentication fails (plan 24 A9); later, per-request roles from OpenBao's database secrets engine.
 
 ### 7.5 SDK routing
 
-`matura.tenant_session(principal)`:
+**Planned** (plan 24 A4 to A6): none of the following is in an SDK yet. Today the SDKs offer the calls of §5 for
+placements and credentials, and the Go SDK also `SetTenant`, `WithTenant` and `WithPrincipalTenant`, which set
+`matura.tenant_id` for one transaction (shared mode).
 
-- `shared`: one engine for the app's shared database; begins a transaction and runs
+`matura.tenant_session(principal)` and its Go and TypeScript equivalents:
+
+- `shared`: one pool for the app's shared database; each transaction runs
   `set_config('matura.tenant_id', tid, true), set_config('matura.workspace_id', wid, true),
   set_config('matura.user_id', uid, true)`.
-- `schema`: one engine per database server/database pair, sessions run `SET LOCAL search_path = t_<slug>` and the
-  same `set_config` calls (policies stay as a second layer).
-- `database`: one engine per tenant database, kept in an LRU (default 200 engines, small pools of 2–5 connections,
-  idle engines closed after 10 min). Large installations put PgBouncer in front.
+- `schema`: one pool per database server and database, sessions set `search_path` to the tenant's schema (keeping
+  `public` when the app has extensions, §7.7) and make the same `set_config` calls (policies stay as a second layer).
+- `database`: one small pool per tenant database, kept in an LRU; large installations put a pooler in front.
 
-Placement lookups are cached (placement id, mode, server, version) and refreshed by `placement.*` events.
+Placement lookups are cached and refreshed by `placement.*` events; a tenant that is suspended or not ready is
+refused.
 
 ### 7.6 Migrations
 
-The app owns its migrations in every mode. The SDK provides `matura migrate --all-tenants` which walks every
-`ready` and `provisioned` placement of the app, runs the app's Alembic upgrade against it (contract tables first),
-and reports `ready`. Expand-and-contract migrations are required, since tenants upgrade one after another.
+The app owns its migrations in every mode, and runs them with its own tooling: on `placement.provisioned`, and over
+every placement it knows (from the feed or the snapshot) when its schema changes, then it calls `:ready`. Use expand
+and contract, since tenants upgrade one after another.
+
+**Planned** (plan 24 A7): a Python helper that walks every placement, runs the app's Alembic upgrade and reports
+`ready`. There is no `matura migrate` command.
 
 ### 7.7 Role limits and extensions
 
@@ -830,7 +854,7 @@ recorded in the binary, or `dev` and `unknown`. Releases are made from tags `vX.
 | API | `httptest` server over the store: CRUD, problem+json errors, last-owner rule, idempotency keys |
 | Cross-tenant | every tenant route called as tenant B with tenant A's ids returns 404 |
 | Provisioner | creates, suspends and drops a shared database, a schema and a database on the test server, with a superuser and with an admin that has only `CREATEDB` and `CREATEROLE`; the runtime role cannot read another tenant's schema or database; CI runs these on password-auth Postgres 16 and 18 |
-| SDK | fake issuer, contract apply with shuffled duplicated events, routing in all three modes |
+| SDK | fake issuer, contract apply with shuffled duplicated events; routing in all three modes (planned, §7.5) |
 | Permissions | `internal/fga` unit tests and an in-memory fake (`fga/fgatest`); the same client and API suites run against a real OpenFGA when `MATURA_TEST_OPENFGA_URL` is set (`openfga run --datastore-engine memory`) |
 | Keycloak | `internal/keycloak` against an in-memory fake (`keycloaktest`, also used by the API tests); with `MATURA_TEST_KEYCLOAK_URL` against a real Keycloak 26.8 in a throwaway realm (sessions, credentials, identity providers, the realm export when the server has the extension) |
 | End to end | Compose stack with Keycloak and the example app (TS7); `scripts/e2e_identity.py` (MFA enrolment and challenge, recovery codes, step-up, member MFA reset, tenant OIDC IdP with JIT join, auto-link and a refused foreign domain, social sign-in, SSO-only with break-glass, and a SAML IdP brokered through Keycloak with `matura-mockidp`, including a refused altered response) |

@@ -270,3 +270,44 @@ func TestRunProvisionsUntilStopped(t *testing.T) {
 	}
 	release()
 }
+
+// TestServerChoiceRetryCapAndDisable: a new placement goes to the server with the fewest placements; the retry wait
+// stops growing at an hour; and disabling an app leaves the tenant's credentials working, for an hour at a time.
+func TestServerChoiceRetryCapAndDisable(t *testing.T) {
+	e := newEnv(t, false)
+	first := e.serverNamed("a-"+e.sfx, false)
+	one := e.tenant("one-"+e.sfx, "database")
+	e.round(1)
+	second := e.serverNamed("b-"+e.sfx, false)
+	two := e.tenant("two-"+e.sfx, "database")
+	e.round(1)
+	if a, b := *e.provisioned(one).DBServerID, *e.provisioned(two).DBServerID; a != first.ID || b != second.ID {
+		t.Fatalf("placed on %s and %s, want %s and %s", a, b, first.ID, second.ID)
+	}
+
+	if err := e.st.DisableApp(ctx, operator, one, e.app.Slug); err != nil {
+		t.Fatal(err)
+	}
+	c := e.credentials(one, false)
+	e.connect(c)
+	if d := time.Until(c.ExpiresAt); d < 59*time.Minute || d > time.Hour {
+		t.Errorf("expires in %s", d)
+	}
+
+	draining := "draining"
+	for _, id := range []uuid.UUID{first.ID, second.ID} {
+		if _, err := e.st.UpdateDBServer(ctx, operator, e.keys, id, store.DBServerPatch{Status: &draining}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tid := e.tenant("late-"+e.sfx, "database")
+	if _, err := e.su.Exec(ctx, `UPDATE placement SET attempts = 20 WHERE tenant_id = $1`, tid); err != nil {
+		t.Fatal(err)
+	}
+	e.round(1)
+	var wait time.Duration
+	if err := e.su.QueryRow(ctx, `SELECT next_attempt_at - now() FROM placement WHERE tenant_id = $1`, tid).
+		Scan(&wait); err != nil || wait <= 59*time.Minute || wait > time.Hour {
+		t.Fatalf("after many failures the next attempt is in %s (%v)", wait, err)
+	}
+}

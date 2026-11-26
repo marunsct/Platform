@@ -355,7 +355,7 @@ app.add_middleware(matura.fastapi_middleware())
 
 @app.get("/runs")
 async def list_runs(p: Principal = Depends(require_permission("run.read")),
-                    db: AsyncSession = Depends(matura.tenant_session)):   # routed + scoped to p.tenant_id
+                    db: AsyncSession = Depends(matura.tenant_session)):   # planned: routed + scoped to p.tenant_id
     return (await db.execute(select(Run))).scalars().all()               # RLS limits rows in shared mode
 
 app.include_router(matura.webhook_router())   # POST /matura/events
@@ -386,7 +386,15 @@ level works without a Matura SDK.
 | **0 Gateway** | nothing in code: `matura-gateway` (an identity-aware reverse proxy) signs users in and forwards `X-Matura-User`, `X-Matura-Tenant`, `X-Matura-Roles`, `X-Matura-Perms` and the token | the gateway in front of the app; the app trusts only the gateway |
 | **1 Sign-in** | sign users in with OIDC; verify the access token (and that it is one, §2.1); read `sub`, `tid`, `wid`, `perms`; refuse requests without the needed permission | any OIDC client and JWT library |
 | **2 Directory** | run the contract SQL file; receive signed events at one URL; read the change feed at start-up and hourly; upsert by `version` | its migration tool, an HTTP endpoint, an HTTP client |
-| **3 Data placement** | ask for its placement and credentials per tenant; route connections; run migrations on `placement.provisioned`; confirm ready and deleted | the placement API; in shared mode, one `set_config` per transaction |
+| **3 Data placement** | ask for its placement and credentials per tenant; route connections; refuse tenants that are not ready or are suspended; run migrations on `placement.provisioned`; confirm ready and deleted | the placement API; in shared mode, one `set_config` per transaction |
+
+**Level 3 today.** The app does the routing itself: the SDKs call the placement API (the Go SDK also scopes a
+transaction to a tenant for shared mode), but connection routing by mode, the `tenant-not-ready` answer and a
+migration helper are **planned** (technical specification §7.5 and §7.6). The credentials call
+(`POST /v1/apps/{app}/placements/{tid}/credentials`) answers `409` with a problem type ending `/tenant-suspended` for
+a suspended tenant, or one waiting for deletion, and `/conflict` for a placement that is not ready for it. In `shared`
+mode, and for storage the app manages, nothing but the app keeps a suspended tenant out of its data: read
+`matura_tenant.status`.
 
 ### 10.1 The same check in four stacks (level 1)
 
@@ -449,7 +457,7 @@ tokens from a built-in test issuer for two tenants, sends signed events, and che
 - never returns tenant A's records to tenant B (it creates records as A through the app's own API, listed in the
   manifest's `conformance` section, then reads them as B);
 - applies events idempotently and in version order, and catches up from the change feed;
-- answers `tenant-not-ready` before its placement is ready (level 3).
+- answers `tenant-not-ready` before its placement is ready (level 3; **planned**: the kit does not check it yet).
 
 ## 11. Resource permissions (optional, TS11)
 

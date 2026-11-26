@@ -94,6 +94,10 @@ func TestPlanLimitsOnTenantRoles(t *testing.T) {
 			}
 			e.wantRole(creds[sh].User, -1)
 			e.wantRole(creds[free].User, -1)
+			// the timeout is a default: the session may change it, as a long migration does
+			if _, err := e.connect(creds[free]).Exec(ctx, `SET statement_timeout = 0`); err != nil {
+				t.Error(err)
+			}
 
 			// an override replaces the plan's value key by key
 			if _, err := e.st.SetTenantPlan(ctx, operator, da, "small-db",
@@ -231,5 +235,37 @@ func TestUnlistedExtensionIsRefused(t *testing.T) {
 		if _, _, err := e.st.ApplyApp(ctx, operator, m); !isInvalid(err) {
 			t.Errorf("extensions %q: %v", bad, err)
 		}
+	}
+}
+
+// TestExtensionsAreCreatedWithStorage: an extension listed after a tenant's storage was made is not added to it; in
+// shared mode the next shared tenant's provisioning creates it in the shared database.
+func TestExtensionsAreCreatedWithStorage(t *testing.T) {
+	e := newEnv(t, false)
+	e.server("")
+	e.prov.Extensions = []string{"pg_trgm"}
+	own, shared := e.tenant("own-"+e.sfx, "database"), e.tenant("sh1-"+e.sfx, "")
+	e.round(2)
+	m := e.app.Manifest
+	m.Tenancy.Extensions = []string{"pg_trgm"}
+	if _, _, err := e.st.ApplyApp(ctx, operator, m); err != nil {
+		t.Fatal(err)
+	}
+	has := func(tid uuid.UUID) (ok bool) {
+		t.Helper()
+		if err := e.connect(e.credentials(tid, false)).QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_extension
+			WHERE extname = 'pg_trgm')`).Scan(&ok); err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	e.round(0)
+	if has(own) || has(shared) {
+		t.Fatal("an extension appeared without provisioning")
+	}
+	e.tenant("sh2-"+e.sfx, "")
+	e.round(1)
+	if has(own) || !has(shared) {
+		t.Fatalf("after another shared tenant: own database %v, shared %v", has(own), has(shared))
 	}
 }

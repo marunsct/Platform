@@ -211,6 +211,21 @@ func TestPlatformManagedPlacements(t *testing.T) {
 		conn.Close(ctx)
 	}
 
+	// credentials are not to be stored, and only the two purposes exist
+	req, _ := http.NewRequest("POST", srv.URL+"/v1/apps/"+slug+"/placements/"+tenants["sa"]+"/credentials", nil)
+	req.SetBasicAuth(app.clientID, app.pass)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK || res.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("credentials: %d, Cache-Control %q", res.StatusCode, res.Header.Get("Cache-Control"))
+	}
+	if code, _ := app.do("POST", "/v1/apps/"+slug+"/placements/"+tenants["sa"]+"/credentials", `{"purpose":"root"}`); code != http.StatusUnprocessableEntity {
+		t.Fatalf("an unknown purpose: %d", code)
+	}
+
 	// ready, then the tenant is deleted: retiring until the app confirms, then dropped
 	if code, p := app.do("POST", "/v1/apps/"+slug+"/placements/"+tenants["da"]+":ready", ""); code != http.StatusOK || p["state"] != "ready" {
 		t.Fatalf("ready: %d %v", code, p)

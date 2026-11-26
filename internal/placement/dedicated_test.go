@@ -101,6 +101,32 @@ func TestDedicatedTenantWaitsForItsServer(t *testing.T) {
 		t.Fatalf("assigning storage that exists: %v", err)
 	}
 
+	// the same tenant's other apps may use its server; one that manages its own storage has nothing to assign
+	other := func(suffix, manager string) store.App {
+		m := e.app.Manifest
+		m.Slug, m.ClientID = e.app.Slug+suffix, ""
+		m.Tenancy.Managers, m.Tenancy.Default.Manager = []string{manager}, manager
+		app, _, err := e.st.ApplyApp(ctx, operator, m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.st.EnableApp(ctx, operator, silo, app.Slug); err != nil {
+			t.Fatal(err)
+		}
+		return app
+	}
+	more, own2 := other("-more", "platform"), other("-self", "app")
+	if _, err := e.st.AssignDBServer(ctx, operator, silo, more.Slug, own.ID); err != nil {
+		t.Fatalf("the tenant's second app on its server: %v", err)
+	}
+	e.round(1)
+	if p, err := e.st.AppPlacement(ctx, own2, silo); err != nil || !p.Dedicated || p.Error != nil || p.State != "requested" {
+		t.Fatalf("an app-managed dedicated placement: %+v %v", p, err)
+	}
+	if _, err := e.st.AssignDBServer(ctx, operator, silo, own2.Slug, own.ID); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("a server for app-managed storage: %v", err)
+	}
+
 	second := e.tenant("silo2-"+e.sfx, "silo")
 	if err := e.assign(second, own.ID); !errors.Is(err, store.ErrConflict) {
 		t.Fatalf("a second tenant on a dedicated server: %v", err)
