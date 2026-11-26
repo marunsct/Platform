@@ -34,7 +34,7 @@ func TestMyTenants(t *testing.T) {
 	if err != nil || len(got) != 2 {
 		t.Fatalf("%v %v", got, err)
 	}
-	want := matura.MyTenant{ID: "t1", Slug: "acme", Name: "Acme", Kind: "company", Status: "active", TenantRole: "owner",
+	want := matura.MyTenant{ID: "t1", Slug: "acme", Name: "Acme", Status: "active", TenantRole: "owner",
 		LastUsed: true, AppEnabled: true, Selectable: true, RequiresMFA: true}
 	if got[0] != want || got[1].Selectable || got[1].Reason != "app_not_enabled" {
 		t.Errorf("%+v", got)

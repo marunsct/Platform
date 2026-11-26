@@ -14,7 +14,6 @@ type MyTenant struct {
 	ID         string `json:"id"`
 	Slug       string `json:"slug"` // name it in matura_tenant
 	Name       string `json:"name"`
-	Kind       string `json:"kind"`        // company, shared or personal
 	Status     string `json:"status"`      // active, suspended, pending_deletion, …
 	TenantRole string `json:"tenant_role"` // the user's role in it
 	LastUsed   bool   `json:"last_used"`   // the one an app token was last issued for

@@ -507,7 +507,9 @@ per person (`app_user.last_tenant_id`), set at every app token and when an invit
 **An app reads the list with its user's token.** `GET /v1/me/tenants`, and no other route or method, also accepts an
 access token whose `aud` holds the client id of an active app (the one in `azp` when several do), checked in
 everything else as maturad's own tokens are (issuer, signature, expiry, access tokens only, revocations §21, the
-user's request budget). The answer is about the token's app: `app` may be omitted or name that app, and any other name
+user's request budget). Each item carries `id`, `slug`, `name`, `status`, `tenant_role`, `last_used`,
+`app_enabled`, `selectable`, `reason` and `requires_mfa`, and nothing else of the tenant's record. The answer is about
+the token's app: `app` may be omitted or name that app, and any other name
 is 403. The user must be known and active (403 `user-inactive`); an app's token is never an operator's and changes
 nothing, the stored profile included. An agent's token, delegated ones included, lists its own organisation only
 (§20.3). Apps get no maturad audience, so their tokens cannot manage anything (plan 25, D8); there are no CORS headers,
