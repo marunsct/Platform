@@ -9,6 +9,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/marunsct/Platform/internal/ratelimit"
 )
 
 type Config struct {
@@ -16,6 +18,7 @@ type Config struct {
 	DatabaseURL        string // runtime role, subject to row-level security
 	MigrateDatabaseURL string // owner role, runs migrations at start-up
 	RuntimeRole        string // role that receives table privileges after migrations
+	WorkerDatabaseURL  string // direct connection for the background loops' locks; default DatabaseURL
 	HTTPAddr           string
 	MetricsAddr        string // separate listener for /metrics; empty turns it off
 	Issuer             string // Keycloak realm URL
@@ -33,7 +36,9 @@ type Config struct {
 	SMTPFrom           string
 	SMTPUser           string
 	SMTPPassword       string
-	DeleteGrace        time.Duration  // how long a deleted tenant can be restored; default 30 days
+	DeleteGrace        time.Duration // how long a deleted tenant can be restored; default 30 days
+	ShutdownDelay      time.Duration // how long maturad keeps serving after readiness fails on shutdown
+	RateLimits         RateLimits
 	TrustedProxies     []netip.Prefix // reverse proxies whose X-Forwarded-For is believed (IP allow-lists, audit)
 	KeycloakURL        string         // Keycloak base URL maturad calls (default: from Issuer)
 	KeycloakClientID   string         // confidential client whose service account manages the realm
@@ -46,11 +51,29 @@ type Config struct {
 	OpenFGAStore       string         // name of the installation's OpenFGA store
 }
 
+// RateLimits are each replica's request limits (technical specification §9.4); a zero Limit is off.
+type RateLimits struct {
+	Public       ratelimit.Limit // MATURA_RATE_LIMIT_PUBLIC
+	AuthFailures ratelimit.Limit // MATURA_RATE_LIMIT_AUTH_FAILURES
+	Apps         ratelimit.Limit // MATURA_RATE_LIMIT_APP
+	SCIM         ratelimit.Limit // MATURA_RATE_LIMIT_SCIM
+}
+
 func getenv(key, def string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
 	}
 	return def
+}
+
+// Migration reads the settings `maturad migrate` needs: the owner URL and the runtime role to grant. It requires
+// nothing else, so a migration job holds no other secret.
+func Migration() (url, runtimeRole string, err error) {
+	url = os.Getenv("MATURA_MIGRATE_DATABASE_URL")
+	if url == "" {
+		return "", "", errors.New("MATURA_MIGRATE_DATABASE_URL is required: the owner role that runs migrations")
+	}
+	return url, getenv("MATURA_RUNTIME_ROLE", "matura_app"), nil
 }
 
 func FromEnv() (Config, error) {
@@ -59,6 +82,7 @@ func FromEnv() (Config, error) {
 		DatabaseURL:        os.Getenv("MATURA_DATABASE_URL"),
 		MigrateDatabaseURL: os.Getenv("MATURA_MIGRATE_DATABASE_URL"),
 		RuntimeRole:        getenv("MATURA_RUNTIME_ROLE", "matura_app"),
+		WorkerDatabaseURL:  getenv("MATURA_WORKER_DATABASE_URL", os.Getenv("MATURA_DATABASE_URL")),
 		HTTPAddr:           getenv("MATURA_HTTP_ADDR", ":6001"),
 		MetricsAddr:        metricsAddr(),
 		Issuer:             os.Getenv("MATURA_ISSUER"),
@@ -98,6 +122,28 @@ func FromEnv() (Config, error) {
 		return c, fmt.Errorf("MATURA_TENANT_DELETE_GRACE must be a duration such as 720h (30 days), got %q", grace)
 	}
 	c.DeleteGrace = d
+	// Kubernetes takes a few seconds to stop routing to a terminating pod; a developer's machine has nothing to wait for
+	delay := "5s"
+	if c.Env == "development" {
+		delay = "0s"
+	}
+	delay = getenv("MATURA_SHUTDOWN_DELAY", delay)
+	if c.ShutdownDelay, err = time.ParseDuration(delay); err != nil || c.ShutdownDelay < 0 {
+		return c, fmt.Errorf("MATURA_SHUTDOWN_DELAY must be a duration such as 5s or 0s, got %q", delay)
+	}
+	for _, l := range []struct {
+		name, def string
+		to        *ratelimit.Limit
+	}{
+		{"MATURA_RATE_LIMIT_PUBLIC", "10:40", &c.RateLimits.Public},
+		{"MATURA_RATE_LIMIT_AUTH_FAILURES", "1:30", &c.RateLimits.AuthFailures},
+		{"MATURA_RATE_LIMIT_APP", "500:1000", &c.RateLimits.Apps},
+		{"MATURA_RATE_LIMIT_SCIM", "50:200", &c.RateLimits.SCIM},
+	} {
+		if *l.to, err = ratelimit.Parse(getenv(l.name, l.def)); err != nil {
+			return c, fmt.Errorf("%s: %w", l.name, err)
+		}
+	}
 	for _, raw := range strings.Split(os.Getenv("MATURA_TRUSTED_PROXIES"), ",") {
 		if raw = strings.TrimSpace(raw); raw == "" {
 			continue
@@ -155,6 +201,35 @@ func (c Config) Validate() error {
 		}
 	default:
 		return fmt.Errorf("MATURA_AUTH must be oidc or dev, got %q", c.Auth)
+	}
+	if c.Env != "development" {
+		// people follow these: invitation links, sign-in, token issuer
+		if err := publicHTTPS("MATURA_PUBLIC_URL", c.PublicURL); err != nil {
+			return err
+		}
+		if err := publicHTTPS("MATURA_ISSUER", c.Issuer); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// publicHTTPS requires an https URL whose host is not this machine.
+func publicHTTPS(name, raw string) error {
+	u, err := url.Parse(raw)
+	ok := err == nil && u.Scheme == "https" && u.Hostname() != ""
+	if ok {
+		host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+		if a, err := netip.ParseAddr(host); err == nil {
+			a = a.Unmap()
+			ok = !a.IsLoopback() && !a.IsUnspecified()
+		} else {
+			ok = host != "localhost" && !strings.HasSuffix(host, ".localhost")
+		}
+	}
+	if !ok {
+		return fmt.Errorf("%s must be an https URL that people can reach (not localhost or a loopback address) "+
+			"outside MATURA_ENV=development, got %q", name, raw)
 	}
 	return nil
 }

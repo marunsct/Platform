@@ -37,6 +37,9 @@ func (s *Server) readinessFacts(ctx context.Context) (readiness.Facts, error) {
 		return f, err
 	}
 	f.Installation = chain(v)
+	if f.DatabaseRole, err = s.store.RuntimeRoleProblem(ctx); err != nil {
+		return f, err
+	}
 	postures, err := s.store.TenantPostures(ctx)
 	if err != nil {
 		return f, err

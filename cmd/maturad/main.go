@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -16,7 +17,6 @@ import (
 	"time"
 
 	"github.com/MicahParks/keyfunc/v3"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/marunsct/Platform/internal/access"
 	"github.com/marunsct/Platform/internal/api"
@@ -39,31 +39,45 @@ import (
 
 func main() {
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-	if err := run(log); err != nil {
+	slog.SetDefault(log) // the store and libraries log through it
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	context.AfterFunc(ctx, stop) // a second signal ends the process at once
+	if err := command(ctx, log, os.Args[1:]); err != nil {
 		log.Error("maturad stopped", "err", err)
 		os.Exit(1)
 	}
 }
 
-func run(log *slog.Logger) error {
+// command runs the subcommand in args: none serves, `migrate` migrates the database and exits.
+func command(ctx context.Context, log *slog.Logger, args []string) error {
+	switch {
+	case len(args) == 0:
+		return run(ctx, log)
+	case len(args) == 1 && args[0] == "migrate":
+		url, role, err := config.Migration()
+		if err != nil {
+			return err
+		}
+		return migrate(ctx, log, url, role)
+	}
+	return fmt.Errorf("unknown arguments %q: run maturad to serve, or maturad migrate", args)
+}
+
+// run serves until ctx ends.
+func run(ctx context.Context, log *slog.Logger) error {
 	cfg, err := config.FromEnv()
 	if err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	// cancelled on every return, so the background loops let go of their connections before the pools close
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 
 	if cfg.MigrateDatabaseURL != "" {
-		conn, err := pgx.Connect(ctx, cfg.MigrateDatabaseURL)
-		if err != nil {
+		if err := migrate(ctx, log, cfg.MigrateDatabaseURL, cfg.RuntimeRole); err != nil {
 			return err
 		}
-		err = store.Migrate(ctx, conn, cfg.RuntimeRole)
-		conn.Close(ctx)
-		if err != nil {
-			return err
-		}
-		log.Info("migrations applied")
 	}
 
 	pool, err := store.Open(ctx, cfg.DatabaseURL)
@@ -71,6 +85,17 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	defer pool.Close()
+	defer cancel() // runs before pool.Close, which waits for the connections the loops hold
+	if err := checkRuntimeRole(ctx, cfg, pool, "MATURA_DATABASE_URL", log); err != nil {
+		return err
+	}
+	// without the owner URL (a migration job runs `maturad migrate`), never serve on a schema that lacks something
+	if cfg.MigrateDatabaseURL == "" {
+		if err := store.New(pool).CheckSchema(ctx); err != nil {
+			return fmt.Errorf("refusing to start: %w; run `maturad migrate` with MATURA_MIGRATE_DATABASE_URL, "+
+				"or set that variable here to migrate at start-up", err)
+		}
+	}
 
 	kek := cfg.KEK
 	if kek == "" && (cfg.KEKProvider == "" || cfg.KEKProvider == "local") { // only in development (config.Validate)
@@ -103,7 +128,10 @@ func run(log *slog.Logger) error {
 		if v := os.Getenv("MATURA_JWKS_URL"); v != "" {
 			jwks = v
 		}
-		kf, err := keyfunc.NewDefaultCtx(ctx, []string{jwks})
+		// not ctx: requests are still verified, and new signing keys fetched, while a shutdown drains them
+		keysCtx, stopKeys := context.WithCancel(context.WithoutCancel(ctx))
+		defer stopKeys()
+		kf, err := keyfunc.NewDefaultCtx(keysCtx, []string{jwks})
 		if err != nil {
 			return err
 		}
@@ -112,6 +140,16 @@ func run(log *slog.Logger) error {
 	}
 
 	st := store.New(pool)
+	if cfg.WorkerDatabaseURL != "" && cfg.WorkerDatabaseURL != cfg.DatabaseURL {
+		locks, err := openLockPool(ctx, cfg, log)
+		if err != nil {
+			return err
+		}
+		defer locks.Close()
+		defer cancel() // as for pool: the loops let go before it closes
+		st.UseLockPool(locks)
+		log.Info("background loops take their locks on MATURA_WORKER_DATABASE_URL")
+	}
 	store.AllowHTTPWebhooks = cfg.Env == "development"
 	relay := &events.Relay{Store: st, Keys: keys, Log: log, Source: cfg.EventSource}
 	go relay.Run(ctx)
@@ -153,6 +191,7 @@ func run(log *slog.Logger) error {
 	}
 	server.SetSource(cfg.EventSource)
 	server.SetTrustedProxies(cfg.TrustedProxies)
+	server.SetRateLimits(api.RateLimits(cfg.RateLimits))
 	server.EnableInternal(cfg.InternalToken)
 	server.SetProtectedResource(cfg.PublicURL, cfg.Audience, cfg.Issuer)
 	if cfg.KeycloakSecret != "" {
@@ -192,40 +231,28 @@ func run(log *slog.Logger) error {
 	}
 	reg := metrics.New()
 	reg.Backlog = st.Backlog
+	var metricsFailed <-chan error
 	if cfg.MetricsAddr != "" {
-		go func() {
-			mux := http.NewServeMux()
-			mux.Handle("GET /metrics", reg)
-			msrv := &http.Server{Addr: cfg.MetricsAddr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
-			log.Info("metrics listening", "addr", cfg.MetricsAddr)
-			if err := msrv.ListenAndServe(); err != nil {
-				log.Error("metrics listener stopped", "err", err)
-			}
-		}()
+		stopMetrics, failed, err := listenMetrics(cfg.MetricsAddr, reg, log)
+		if err != nil {
+			return err
+		}
+		defer stopMetrics() // after serving: metrics stay up while requests drain
+		metricsFailed = failed
 	}
 	srv := &http.Server{
-		Addr:              cfg.HTTPAddr,
 		Handler:           reg.Wrap(server.Handler()),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       120 * time.Second,
+		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
 	}
-	errc := make(chan error, 1)
-	go func() {
-		log.Info("maturad listening", "addr", cfg.HTTPAddr)
-		errc <- srv.ListenAndServe()
-	}()
-	select {
-	case err := <-errc:
-		if !errors.Is(err, http.ErrServerClosed) {
-			return err
-		}
-	case <-ctx.Done():
+	ln, err := net.Listen("tcp", cfg.HTTPAddr)
+	if err != nil {
+		return fmt.Errorf("MATURA_HTTP_ADDR: %w", err)
 	}
-	shutdown, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	return srv.Shutdown(shutdown)
+	return serve(ctx, log, srv, ln, metricsFailed, server.Drain, cfg.ShutdownDelay)
 }
 
 // billingAdapter reads MATURA_BILLING_PROVIDER (stripe, lago or openmeter; unset: no export), MATURA_BILLING_API_KEY,

@@ -28,6 +28,7 @@ func (s *Server) EnableInternal(token string) {
 				problem(w, http.StatusUnauthorized, "unauthenticated", "internal endpoints need the internal token")
 				return
 			}
+			noteCaller(r, "internal", uuid.Nil)
 			h(w, r)
 		}
 	}

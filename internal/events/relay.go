@@ -55,12 +55,12 @@ func (r *Relay) defaults() {
 func (r *Relay) Run(ctx context.Context) {
 	r.defaults()
 	for ctx.Err() == nil {
-		release, ok, err := r.Store.TryLeader(ctx, relayLock)
+		lctx, release, ok, err := r.Store.TryLeader(ctx, relayLock)
 		if err != nil && ctx.Err() == nil {
 			r.Log.Warn("relay: leader check failed", "err", err)
 		}
 		if ok {
-			r.lead(ctx)
+			r.lead(lctx)
 			release()
 		}
 		select {

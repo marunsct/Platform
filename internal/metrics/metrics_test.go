@@ -2,25 +2,48 @@ package metrics
 
 import (
 	"context"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/marunsct/Platform/internal/api"
 	"github.com/marunsct/Platform/internal/store"
 )
 
-func TestRoute(t *testing.T) {
-	for in, want := range map[string]string{
-		"/v1/tenants/0b4d1a52-6a0e-4f43-9a3e-2b8f1c9a7d10/members":                                                 "/v1/tenants/{id}/members",
-		"/v1/tenants/0b4d1a52-6a0e-4f43-9a3e-2b8f1c9a7d10/invitations/0b4d1a52-6a0e-4f43-9a3e-2b8f1c9a7d10:resend": "/v1/tenants/{id}/invitations/{id}:resend",
-		"/admin/v1/apps/agentcanvas/roles/builder":                                                                 "/admin/v1/apps/{name}/roles/{name}",
-		"/v1/invitations:accept":      "/v1/invitations:accept",
-		"/portal/assets/index-abc.js": "/portal/*",
-	} {
-		if got := Route(in); got != want {
-			t.Errorf("Route(%q) = %q, want %q", in, got, want)
-		}
+// Series are labelled by route pattern, so paths and methods callers make up cannot grow the registry (the whole
+// API is mounted, including the routes behind authentication).
+func TestRandomRequestsCreateOneSeries(t *testing.T) {
+	m := New()
+	h := m.Wrap(api.New(nil, api.DevAuthenticator{}, nil, slog.New(slog.DiscardHandler)).Handler())
+	do := func(method, path string) {
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(method, path, nil))
+	}
+	for i := range 10_000 {
+		do("GET", fmt.Sprintf("/random-%d/%d", i, i))
+	}
+	if len(m.reqs) != 1 {
+		t.Fatalf("%d series after 10,000 random paths", len(m.reqs))
+	}
+	// under the authenticated prefixes, and with made-up methods
+	for i := range 1_000 {
+		do("GET", fmt.Sprintf("/v1/random-%d", i))
+		do("GET", fmt.Sprintf("/admin/v1/random-%d", i))
+		do(fmt.Sprintf("METHOD%d", i), fmt.Sprintf("/random-%d", i))
+		do("GET", fmt.Sprintf("/v1/tenants/not-a-uuid-%d", i))
+		do("CONNECT", fmt.Sprintf("/portal-%d", i))
+	}
+	var got []string
+	for k := range m.reqs {
+		got = append(got, k.method+" "+k.route+" "+k.class)
+	}
+	slices.Sort(got)
+	want := []string{"GET /v1/tenants/{tid} 4xx", "GET unmatched 4xx", "other unmatched 4xx"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("series: %v, want %v", got, want)
 	}
 }
 
@@ -29,13 +52,9 @@ func TestExposition(t *testing.T) {
 	m.Backlog = func(context.Context) (store.Backlog, error) {
 		return store.Backlog{EmailsPending: 3, WebhookLag: 7}, nil
 	}
-	h := m.Wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/missing" {
-			http.NotFound(w, r)
-			return
-		}
-		_, _ = w.Write([]byte("ok"))
-	}))
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/me", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("ok")) })
+	h := m.Wrap(mux)
 	for _, p := range []string{"/v1/me", "/v1/me", "/missing"} {
 		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", p, nil))
 	}
@@ -44,7 +63,7 @@ func TestExposition(t *testing.T) {
 	out := rec.Body.String()
 	for _, want := range []string{
 		`matura_http_requests_total{method="GET",route="/v1/me",code="2xx"} 2`,
-		`matura_http_requests_total{method="GET",route="/missing",code="4xx"} 1`,
+		`matura_http_requests_total{method="GET",route="unmatched",code="4xx"} 1`,
 		`matura_http_request_duration_seconds_bucket{method="GET",route="/v1/me",code="2xx",le="+Inf"} 2`,
 		"matura_emails_pending 3", "matura_webhook_lag_events 7", "matura_database_up 1",
 	} {

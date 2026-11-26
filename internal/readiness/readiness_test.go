@@ -65,7 +65,7 @@ func TestDevInstallFailsTheProductionControls(t *testing.T) {
 			t.Errorf("%s: %s, want not-applicable", id, got[id].Status)
 		}
 	}
-	if r.Passed != 2 || r.Failed != 9 || r.Score != 18.2 {
+	if r.Passed != 3 || r.Failed != 9 || r.Score != 25 {
 		t.Fatalf("score %v (%d passed, %d failed)", r.Score, r.Passed, r.Failed)
 	}
 	for _, c := range r.Controls {

@@ -31,6 +31,9 @@ Keycloak with Matura's extension. PostgreSQL is not in the chart: use a managed 
 
 ## Install
 
+Outside `env: development`, maturad starts only when `publicURL` and the issuer (`keycloak.hostname` or
+`keycloak.issuer`) are https URLs that are not localhost, so set both.
+
 ```sh
 helm install matura deploy/helm/matura \
   --set publicURL=https://id.example.com \
@@ -42,12 +45,20 @@ helm install matura deploy/helm/matura \
   --set smtp.addr=smtp.example.com:587 --set smtp.from=no-reply@example.com
 ```
 
-maturad migrates the database on start-up under an advisory lock, so replicas can start together. Background work
+Migrations run with `maturad migrate`, which needs only `MATURA_MIGRATE_DATABASE_URL` (the owner role) and
+`MATURA_RUNTIME_ROLE`: run it before each install and upgrade, so that the serving pods hold the runtime credential
+only. A server without the owner URL refuses to start while the schema is behind. With the owner URL set, maturad
+instead migrates on start-up under an advisory lock, so replicas can start together. Background work
 (event relay, webhooks, provisioning, email, audit streaming, purges) runs on one replica at a time, chosen by
 Postgres advisory locks; there is nothing to configure.
 
 Add the redirect URIs of your hosts to the `matura-console` client in the realm (`keycloak/realm/matura-realm.json`)
 before installing, or in Keycloak's admin console afterwards.
+
+**Connection poolers.** The locks above belong to a database session. If `MATURA_DATABASE_URL` goes through
+PgBouncer in transaction mode or a similar pooler, set `MATURA_WORKER_DATABASE_URL` to a direct connection (same
+database and runtime role), and keep the migration URL direct too. A loop that finds its lock gone stops and is
+elected again; the log says so.
 
 ## Drop-in mode: your own Keycloak
 
@@ -71,6 +82,28 @@ two replicas against its own Postgres database (an init container runs `openfga 
 only maturad reach it. `openfga.datastore.engine=memory` is for throwaway test installs (one replica; maturad writes
 its facts again when the store disappears, but tuples apps wrote are lost). How tenants and apps share the store:
 [technical specification §18](../spec/02-technical-specification.md).
+
+## Rollouts
+
+On `SIGTERM` maturad fails its readiness probe, keeps serving for `MATURA_SHUTDOWN_DELAY` (5 s by default; set it
+with `maturad.extraEnv`) so that endpoints and ingress controllers stop sending requests, then finishes what is in
+progress for up to 20 s. Keep `terminationGracePeriodSeconds` above the sum of any `preStop` wait, the delay and
+20 s.
+
+## Rate limits and the ingress
+
+maturad limits public lookups and app and SCIM credentials per replica
+([technical specification §9.4](../spec/02-technical-specification.md)). Behind an ingress, set
+`MATURA_TRUSTED_PROXIES` (with `maturad.extraEnv`) to the ingress's addresses, or every client shares one budget and
+tenant IP allow-lists see only the ingress. Change a limit with `MATURA_RATE_LIMIT_PUBLIC`, `_AUTH_FAILURES`, `_APP`
+or `_SCIM` (`<per second>:<burst>`, or `off`).
+
+## Logs
+
+maturad writes JSON lines to standard output. Each request is one `request` line with `request_id` (also in the
+`X-Request-Id` response header and the audit log), `route`, `status`, `duration_ms`, `tenant` and the caller; paths,
+query strings, tokens and bodies are never written. Successful health probes are left out
+([technical specification §9.3](../spec/02-technical-specification.md)).
 
 ## What the chart sets up
 

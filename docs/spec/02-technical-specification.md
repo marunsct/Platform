@@ -419,15 +419,33 @@ and reports `ready`. Expand-and-contract migrations are required, since tenants 
   `id`. Outbox rows are kept 30 days (feed horizon); older cursors get `410 Gone` and must take a snapshot.
 - Events are filtered per app: an app sees only tenants that enabled it and only its own grants.
 
+### 8.1 Leader election
+
+Each background loop (relay, provisioner, purger, audit streamer, privacy worker, email, permission sync, billing
+export) runs on the replica that holds its session-level advisory lock, on a connection kept for that purpose. Such a
+lock needs one server session for its whole life, so behind PgBouncer in transaction mode (or any pooler that
+re-assigns sessions) it can give two leaders: set `MATURA_WORKER_DATABASE_URL` to a direct connection to Postgres.
+The same holds for `MATURA_MIGRATE_DATABASE_URL`, whose migrations run under a session lock. The lock connections
+count against `max_connections`: up to eight per replica.
+
+A leader checks every 2 s, with a 5 s time limit, that its connection's session still holds the lock. When the
+connection has died or the lock is not there, it cancels the work in progress, drops the connection and stands for
+election again. Postgres frees the lock of a dead connection on its own schedule, so for those few seconds two
+replicas can both be working: loops must stay safe to repeat.
+
 ## 9. Security
 
 - Secrets (`db_server.admin_secret`, `placement.role_secret`, webhook secrets) are encrypted with AES-256-GCM
   using a data key per row, wrapped by the key-encryption key (§9.1) through the `KeyManager` interface.
   Associated data binds each ciphertext to its row id. Tenant secrets are sealed under tenant keys (§9.2).
+- The role in `MATURA_DATABASE_URL` must be bound by row-level security. Outside development `maturad` refuses to
+  start when that role is (or is a member of) a superuser or a `BYPASSRLS` role, or owns, directly or through
+  membership, a table with row-level security. In development it logs a warning. The same check is the readiness
+  control `install-database-role` (§15), which `matura check` lists.
 - DDL on registered servers runs with identifiers built by `pgx.Identifier{…}.Sanitize()` from validated slugs and
   ids; no user-supplied SQL ever reaches a server.
 - Invitation tokens: 32 random bytes, only the SHA-256 is stored, single use.
-- Rate limits per tenant and per IP on invitation and sign-up endpoints.
+- Rate limits on public lookups and on app and SCIM credentials (§9.4).
 - Every change, operator action and refused request is recorded in the tenant's hash-chained audit log (§13).
 - Behind a reverse proxy, `MATURA_TRUSTED_PROXIES` names the proxies whose `X-Forwarded-For` is believed; the
   client address (for IP allow-lists and the audit log) is the right-most hop that is not one of them.
@@ -482,23 +500,63 @@ download opens them, and the recorded SHA-256 is of the plain bundle.
 
 Not built yet: tenant export bundles are still stored unsealed until downloaded or expired; PKCS#11.
 
+### 9.3 Request log and failures
+
+Every request gets an id: the caller's `X-Request-Id` when it is at most 128 printable ASCII characters, else a new
+one. The response carries it, the audit log records it, and every log line written while serving the request has it as
+`request_id`. `maturad` writes JSON lines to standard output, one `request` line per request:
+
+| Field | Meaning |
+|---|---|
+| `request_id`, `method`, `status`, `duration_ms` | |
+| `route` | the matched router pattern (`/v1/tenants/{tid}/members`), or `unmatched` |
+| `tenant` | the tenant id in the path, else the token's `tid` |
+| `principal_kind`, `principal_id`, `on_behalf_of` | the authenticated caller (`user`, `operator`, `app`, `agent`, `service`, `directory`, `internal`) and the person an agent acts for |
+
+The line never holds the path's values, the query string, headers, tokens or bodies. Successful health probes are
+logged at debug level (not written by default); 5xx answers at error level. A handler panic answers `500`
+(`internal` problem) and puts `panic` and `stack` on the request's line; when the response had already started, the
+connection is dropped instead (`aborted`). A request that panicked releases its `Idempotency-Key`.
+
+### 9.4 Rate limits
+
+Token buckets in memory, so each replica counts on its own: with N replicas a caller can reach about N times a limit.
+A limit is `<requests per second>:<burst>`, or `off`. A refused request answers `429` (`rate-limited`; a SCIM error
+under `/scim/v2`) with `Retry-After` in seconds.
+
+| Setting | Default | Counts |
+|---|---|---|
+| `MATURA_RATE_LIMIT_PUBLIC` | `10:40` | `GET /v1/sso/discover` and `GET /invitations/preview` together, per client address |
+| `MATURA_RATE_LIMIT_AUTH_FAILURES` | `1:30` | refused app (HTTP Basic) and SCIM credentials, per client address and kind. While an address has none left, a credential this replica has not accepted in the last 15 minutes is not looked up. Accepted credentials do not count |
+| `MATURA_RATE_LIMIT_APP` | `500:1000` | all requests of one app |
+| `MATURA_RATE_LIMIT_SCIM` | `50:200` | all requests with one SCIM token (a bulk request counts once) |
+
+The client address is the connection's, or behind `MATURA_TRUSTED_PROXIES` the right-most `X-Forwarded-For` hop
+that is not one of them, so a caller cannot choose it; IPv6 addresses are counted by their /64. **Behind a reverse
+proxy set `MATURA_TRUSTED_PROXIES`**: otherwise all clients share the proxy's budgets (maturad logs a warning when it
+sees `X-Forwarded-For` from an untrusted peer). These limits protect single replicas; keep a limit at the ingress for
+floods. Signed-in users' tokens, `/internal/v1` and static pages are not limited here.
+
 ## 10. Configuration
 
 | Variable | Meaning |
 |---|---|
 | `MATURA_ENV` | `development`, `staging`, `production` |
 | `MATURA_DATABASE_URL` | control-plane database, runtime role |
-| `MATURA_MIGRATE_DATABASE_URL` | same database, owner role (migrations at start-up) |
+| `MATURA_MIGRATE_DATABASE_URL` | same database, owner role: used by `maturad migrate`, and, when set while serving, to migrate at start-up. A direct connection (migrations hold a session advisory lock) |
+| `MATURA_RUNTIME_ROLE` | role that receives table privileges after migrations (default `matura_app`) |
+| `MATURA_WORKER_DATABASE_URL` | same database, runtime role, over a direct (unpooled) connection: where the background loops hold their locks (§8.1); default `MATURA_DATABASE_URL`. Set it whenever `MATURA_DATABASE_URL` goes through a transaction pooler |
 | `MATURA_HTTP_ADDR` | default `:6001` |
-| `MATURA_METRICS_ADDR` | default `:6006`; serves Prometheus `/metrics` (request counts and latency by route, queue backlogs) on its own listener; empty turns it off |
-| `MATURA_ISSUER` | Keycloak realm URL |
+| `MATURA_SHUTDOWN_DELAY` | how long maturad keeps serving after `SIGTERM` once readiness fails (Go duration; default `5s`, `0s` in development; §10.2) |
+| `MATURA_METRICS_ADDR` | default `:6006`; serves Prometheus `/metrics` (request counts and latency, queue backlogs) on its own listener; empty turns it off. An address that cannot be opened stops maturad. The `route` label is the router's pattern (`/v1/tenants/{tid}/members`), or `unmatched`; `method` is a standard method or `other` |
+| `MATURA_ISSUER` | Keycloak realm URL. Outside development: https, and not localhost or a loopback address |
 | `MATURA_AUTH` | `oidc` (default) or `dev` |
 | `MATURA_KEK` | base64 local key-encryption key (with another provider: an earlier KEK kept to open old secrets) |
 | `MATURA_KEK_PROVIDER` | `local` (default), `transit`, `awskms`, `gcpkms` or `azurekv`, with that provider's settings (§9.1) |
 | `MATURA_KEK_PREVIOUS` | comma-separated earlier local KEKs that still open old secrets until `POST /admin/v1/keys:rewrap` |
 | `MATURA_TENANT_KEYS` | `on` (default) seals tenant secrets under per-tenant keys destroyed on deletion; `off` (§9.2) |
 | `MATURA_BYOK_PROVIDERS` | comma-separated providers tenants may bring their own key from (`transit`, `awskms`, `gcpkms`, `azurekv`); unset: off |
-| `MATURA_PUBLIC_URL` | where people reach maturad, for links in emails (default `http://localhost:6001`) |
+| `MATURA_PUBLIC_URL` | where people reach maturad, for links in emails (default `http://localhost:6001`, for development). Outside development required: https, and not localhost or a loopback address |
 | `MATURA_INVITE_ACCEPT_URL` | page invitation links open (default `<MATURA_PUBLIC_URL>/invitations/accept`) |
 | `MATURA_PORTAL_CLIENT_ID` | public Keycloak client the portal and the accept page sign in with (default `matura-console`) |
 | `MATURA_SMTP_ADDR` | `host:port` of the mail relay; unset: emails are queued, not sent |
@@ -507,6 +565,7 @@ Not built yet: tenant export bundles are still stored unsealed until downloaded 
 | `MATURA_KEYCLOAK_CLIENT_ID` | default `matura-admin` |
 | `MATURA_KEYCLOAK_URL` | Keycloak base URL maturad calls (default: from `MATURA_ISSUER`; the realm is always the issuer's) |
 | `MATURA_TENANT_DELETE_GRACE` | how long a deleted tenant can be restored before it is purged (Go duration, default `720h`) |
+| `MATURA_RATE_LIMIT_PUBLIC`, `_AUTH_FAILURES`, `_APP`, `_SCIM` | rate limits, `<per second>:<burst>` or `off` (§9.4) |
 | `MATURA_TRUSTED_PROXIES` | comma-separated addresses or CIDR ranges of reverse proxies whose `X-Forwarded-For` is believed; unset: the connection's address is the client's |
 | `MATURA_PRODUCT_NAME` | name on the trust page and in readiness reports (default `Matura`) |
 | `MATURA_TRUST_PAGE` | `on` serves the public trust page at `/trust` and `/trust.json`; `off` (default) answers 404 |
@@ -514,6 +573,23 @@ Not built yet: tenant export bundles are still stored unsealed until downloaded 
 | `MATURA_OPENFGA_URL` | OpenFGA's HTTP API, e.g. `http://openfga:6004`; unset: fine-grained permissions are off (§18) |
 | `MATURA_OPENFGA_TOKEN` | OpenFGA preshared key, sent as a bearer token, when OpenFGA requires one |
 | `MATURA_OPENFGA_STORE` | name of the installation's OpenFGA store (default `matura`) |
+
+### 10.1 Migrations
+
+`maturad migrate` applies pending migrations as the owner in `MATURA_MIGRATE_DATABASE_URL`, grants
+`MATURA_RUNTIME_ROLE` its privileges (including `SELECT` on `schema_migrations`) and exits, with status 0 on success.
+It reads no other setting, so a migration job holds only the owner credential and the serving pods only the runtime
+one. A server started without `MATURA_MIGRATE_DATABASE_URL` does not migrate: it refuses to start while any of its
+own migrations is not applied (a database that is ahead is accepted, so old replicas keep running during a rolling
+upgrade). With the variable set it migrates at start-up, which suits single-machine and development installs.
+
+### 10.2 Shutdown
+
+On `SIGTERM` or `SIGINT` the background loops stop and `GET /healthz/ready` answers `503` (`shutting-down`).
+maturad keeps accepting and serving requests for `MATURA_SHUTDOWN_DELAY`, while load balancers take it out of their
+rotation, then closes its listener and gives requests in progress up to 20 s. A second signal ends the process at
+once. The orchestrator's grace period must exceed the delay plus those 20 s (and any `preStop` wait): Kubernetes'
+default of 30 s fits the default delay without a long `preStop`.
 
 ## 11. Testing
 

@@ -161,3 +161,9 @@ curl "$MATURA/scim/v2/tenants/$TID/ServiceProviderConfig" -H "Authorization: Bea
 Bulk requests (`POST …/Bulk`, up to 1000 operations) are supported; a later operation can refer to a user or group
 created earlier in the same request as `bulkId:<id>`. Each change is audited as the connection that made it
 (`scim:<token name>`). Matura does not support sorting or `or`/`co`/`sw` filters; Okta and Entra need neither.
+
+## Rate limits
+
+Each replica allows a token 50 requests a second with bursts of 200 (`MATURA_RATE_LIMIT_SCIM`), which is above what
+identity providers send. Beyond that, and after repeated wrong tokens from one address, maturad answers `429` with
+`Retry-After`; provisioning clients retry.

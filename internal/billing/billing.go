@@ -243,9 +243,9 @@ func (e *Exporter) Run(ctx context.Context) {
 	t := time.NewTicker(e.Interval)
 	defer t.Stop()
 	for {
-		release, ok, err := e.Store.TryLeader(ctx, exportLock)
+		lctx, release, ok, err := e.Store.TryLeader(ctx, exportLock)
 		if err == nil && ok {
-			if _, err := e.Round(ctx); err != nil && ctx.Err() == nil && e.Log != nil {
+			if _, err := e.Round(lctx); err != nil && lctx.Err() == nil && e.Log != nil {
 				e.Log.Warn("billing export failed", "provider", e.Adapter.Name(), "err", err)
 			}
 			release()

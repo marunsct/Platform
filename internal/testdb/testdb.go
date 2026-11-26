@@ -36,8 +36,26 @@ func withUser(raw, user, db string) string {
 	return u.String()
 }
 
-// New returns a pool for the runtime role on a fresh database.
+// URLs are connections to one fresh database as its different roles.
+type URLs struct {
+	Runtime string // the runtime role maturad runs as
+	Owner   string // the owner that runs migrations
+	Super   string // the test server's superuser
+}
+
+// New returns a pool for the runtime role on a fresh, migrated database.
 func New(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	pool, err := store.Open(context.Background(), NewURLs(t, true).Runtime)
+	if err != nil {
+		t.Fatalf("runtime pool: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	return pool
+}
+
+// NewURLs creates a fresh database and returns how to connect to it; migrate says whether to apply the migrations.
+func NewURLs(t *testing.T, migrate bool) URLs {
 	t.Helper()
 	admin := os.Getenv("MATURA_TEST_DATABASE_URL")
 	if admin == "" {
@@ -72,7 +90,16 @@ func New(t *testing.T) *pgxpool.Pool {
 		_, _ = c.Exec(context.Background(), `DROP DATABASE IF EXISTS `+db+` WITH (FORCE)`)
 	})
 
-	owner, err := pgx.Connect(ctx, withUser(admin, ownerRole, db))
+	su, err := url.Parse(admin)
+	if err != nil {
+		t.Fatalf("MATURA_TEST_DATABASE_URL: %v", err)
+	}
+	su.Path = "/" + db
+	urls := URLs{Runtime: withUser(admin, runtimeRole, db), Owner: withUser(admin, ownerRole, db), Super: su.String()}
+	if !migrate {
+		return urls
+	}
+	owner, err := pgx.Connect(ctx, urls.Owner)
 	if err != nil {
 		t.Fatalf("connect as owner: %v", err)
 	}
@@ -82,10 +109,5 @@ func New(t *testing.T) *pgxpool.Pool {
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	pool, err := store.Open(ctx, withUser(admin, runtimeRole, db))
-	if err != nil {
-		t.Fatalf("runtime pool: %v", err)
-	}
-	t.Cleanup(pool.Close)
-	return pool
+	return urls
 }

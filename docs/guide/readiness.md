@@ -56,6 +56,7 @@ a large installation takes a while; the trust page keeps its result for five min
 |---|---|---|---|---|---|---|---|---|
 | [install-kek](#install-kek) | Stored secrets are encrypted under an operator-held key | installation | yes | CC6.1 | A.8.24 | Art. 32(1)(a) | | |
 | [install-tenant-keys](#install-tenant-keys) | Each tenant's secrets are sealed under its own key, destroyed when it is deleted | installation | yes | | A.8.10, A.8.24 | Art. 17, Art. 32(1)(a) | | |
+| [install-database-role](#install-database-role) | The database enforces tenant isolation on maturad's role | installation | yes | CC6.1 | A.8.3 | Art. 32(1)(b) | | |
 | [install-oidc](#install-oidc) | People sign in through OpenID Connect | installation | yes | CC6.1 | A.8.5 | | | |
 | [install-production](#install-production) | Development mode is off | installation | yes | | A.8.31 | | | |
 | [install-tls](#install-tls) | The public address uses HTTPS | installation | yes | CC6.7 | A.8.24 | Art. 32(1)(a) | | |
@@ -94,6 +95,13 @@ database backups, or move the key to a KMS.
 Passes when tenant keys are on (`MATURA_TENANT_KEYS`, on by default): each tenant's secrets and the data keys its
 apps encrypt fields with are sealed under a key of its own, which is destroyed when the tenant is deleted, so its
 sealed data cannot be read again, from backups either (§9.2). Fix: remove `MATURA_TENANT_KEYS=off`.
+
+### install-database-role
+
+Passes when row-level security binds the role in `MATURA_DATABASE_URL`: it is not a superuser, has no `BYPASSRLS`,
+is not a member of such a role and does not own (or belong to the owner of) the protected tables. Outside development
+maturad refuses to start otherwise. Fix: run maturad as the runtime role (`matura_app` in
+`deploy/compose/init-db.sql`); only `MATURA_MIGRATE_DATABASE_URL` uses the owner.
 
 ### install-oidc
 

@@ -3,15 +3,56 @@ package store
 import (
 	"context"
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
+	"slices"
 	"sort"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 //go:embed migrations/*.sql
 var migrationFiles embed.FS
+
+// CheckSchema fails when the database lacks a migration this build needs. A database that is ahead, as during a
+// rolling upgrade, passes. It needs only SELECT on schema_migrations, which Migrate grants the runtime role.
+func (s *Store) CheckSchema(ctx context.Context) error {
+	names, err := fs.Glob(migrationFiles, "migrations/*.sql")
+	if err != nil {
+		return err
+	}
+	sort.Strings(names)
+	rows, err := s.pool.Query(ctx, `SELECT name FROM schema_migrations`)
+	var applied []string
+	if err == nil {
+		applied, err = pgx.CollectRows(rows, pgx.RowTo[string])
+	}
+	var pg *pgconn.PgError
+	switch {
+	case errors.As(err, &pg) && pg.Code == "42P01": // no such table: nothing was ever migrated
+		return fmt.Errorf("%w: it has no migrations yet", ErrSchemaBehind)
+	case errors.As(err, &pg) && pg.Code == "42501": // migrated by a version that did not grant read access
+		return fmt.Errorf("%w: the runtime role cannot read schema_migrations", ErrSchemaBehind)
+	case err != nil:
+		return fmt.Errorf("reading the schema version: %w", err)
+	}
+	var missing []string
+	for _, n := range names {
+		if !slices.Contains(applied, n) {
+			missing = append(missing, strings.TrimPrefix(n, "migrations/"))
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("%w: %d migrations are not applied, from %s", ErrSchemaBehind, len(missing), missing[0])
+	}
+	return nil
+}
+
+// ErrSchemaBehind means the database needs `maturad migrate` before this build can serve.
+var ErrSchemaBehind = errors.New("the database schema is behind this version of maturad")
 
 // Migrate applies pending migrations in file-name order, each in its own transaction, under an advisory lock so
 // several maturad replicas starting together do not race. It then grants the runtime role access to every table,
@@ -70,7 +111,9 @@ func Migrate(ctx context.Context, conn *pgx.Conn, runtimeRole string) error {
 	for _, stmt := range []string{
 		`GRANT USAGE ON SCHEMA public TO ` + role,
 		`GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ` + role,
+		// read-only: maturad compares it with its own migrations before it serves
 		`REVOKE ALL ON schema_migrations FROM ` + role,
+		`GRANT SELECT ON schema_migrations TO ` + role,
 		// the audit log is append-only (technical specification §13)
 		`REVOKE UPDATE, DELETE, TRUNCATE ON audit_event FROM ` + role,
 		// retention deletes only through this function, which decides what may go (§14.4)

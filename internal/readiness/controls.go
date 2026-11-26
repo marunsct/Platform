@@ -77,6 +77,16 @@ var Catalogue = []Control{
 		},
 	},
 	{
+		ID: "install-database-role", Title: "The database enforces tenant isolation on maturad's role", Scope: scIns,
+		Public: true,
+		Fix: "Point MATURA_DATABASE_URL at a role with LOGIN NOSUPERUSER NOBYPASSRLS that owns no tables, not at the " +
+			"owner that runs migrations.",
+		Refs: refs(soc2, "CC6.1", iso, "A.8.3", gdpr, "Art. 32(1)(b)"),
+		install: func(f Facts) (Status, string) {
+			return check(f.DatabaseRole == "", "row-level security binds maturad's database role", f.DatabaseRole)
+		},
+	},
+	{
 		ID: "install-oidc", Title: "People sign in through OpenID Connect", Scope: scIns, Public: true,
 		Fix:  "Set MATURA_AUTH=oidc and MATURA_ISSUER to the Keycloak realm URL.",
 		Refs: refs(soc2, "CC6.1", iso, "A.8.5"),

@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,6 +20,7 @@ import (
 	"github.com/marunsct/Platform/internal/keycloak"
 	"github.com/marunsct/Platform/internal/portal"
 	"github.com/marunsct/Platform/internal/readiness"
+	"github.com/marunsct/Platform/internal/reqinfo"
 	"github.com/marunsct/Platform/internal/secrets"
 	"github.com/marunsct/Platform/internal/store"
 )
@@ -49,6 +51,8 @@ type Server struct {
 	apiAudience    string            // the token audience maturad's API accepts
 	revocations    revocationCache   // recent token revocations (§21)
 	ring           *secrets.Ring     // the key ring, when keys is one (key rotation, tenant keys)
+	draining       atomic.Bool       // shutting down: readiness fails
+	limits         limits            // rate limits (§9.4); off until SetRateLimits
 }
 
 // seenProfile remembers a profile already written; it is re-checked after a minute so a deactivated account stops
@@ -59,6 +63,10 @@ type seenProfile struct {
 }
 
 func New(st *store.Store, auth Authenticator, keys secrets.KeyManager, log *slog.Logger) *Server {
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	log = slog.New(reqinfo.LogHandler(log.Handler()))
 	return &Server{store: st, auth: auth, keys: keys, log: log, source: "matura://installation/main",
 		deleteGrace: 30 * 24 * time.Hour, install: readiness.Install{Product: "Matura"}}
 }
@@ -92,8 +100,8 @@ func (s *Server) Handler() http.Handler {
 	s.handle(mux, "GET /healthz/ready", s.ready)
 	s.handle(mux, "GET /invitations/accept", s.acceptPageHandler)
 	s.handle(mux, "GET /agents/consent", s.consentPageHandler)
-	s.handle(mux, "GET /invitations/preview", s.previewInvitation)
-	s.handle(mux, "GET /v1/sso/discover", s.discoverSSO) // public: home-realm discovery for sign-in pages
+	s.handle(mux, "GET /invitations/preview", s.limitPublic(s.previewInvitation))
+	s.handle(mux, "GET /v1/sso/discover", s.limitPublic(s.discoverSSO)) // public: home-realm discovery for sign-in pages
 	s.handle(mux, "GET /portal/config.json", s.portal.ConfigJSON)
 	s.handle(mux, "GET /portal/", s.portal.Files)
 	s.handle(mux, "GET /trust", s.trustPage(false))
@@ -271,7 +279,7 @@ func (s *Server) Handler() http.Handler {
 	s.handle(appAPI, "POST /v1/apps/{app}/tenants/{tid}/relations", s.appRelations)
 	s.handle(appAPI, "POST /v1/apps/{app}/tenants/{tid}", s.appPermissionAction) // {tid}:check, :batch-check, :list-objects
 
-	authed := s.authenticate(s.idempotent(api), s.idempotent(appAPI))
+	authed := routed(api, appAPI, s.authenticate(s.idempotent(api), s.idempotent(appAPI)))
 	mux.Handle("/v1/", authed)
 	mux.Handle("/admin/v1/", authed)
 	for _, rt := range s.internalRoutes {
@@ -279,12 +287,12 @@ func (s *Server) Handler() http.Handler {
 	}
 	// A write on this replica may have revoked tokens (§21): check the database again on the next request rather
 	// than after the cache's second.
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return s.observe(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mux.ServeHTTP(w, r)
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
 			s.revocations.forget()
 		}
-	})
+	}))
 }
 
 type route struct {
@@ -295,7 +303,30 @@ type route struct {
 // handle registers h on mux and records the pattern for Routes.
 func (s *Server) handle(mux *http.ServeMux, pattern string, h http.HandlerFunc) {
 	s.routes = append(s.routes, pattern)
-	mux.HandleFunc(pattern, h)
+	route := reqinfo.Route(pattern)
+	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+		if info := reqinfo.From(r.Context()); info != nil {
+			info.Route = route
+			noteTenant(info, r.PathValue("tid"))
+		}
+		h(w, r)
+	})
+}
+
+// routed records which route of the authenticated API a request is for before next runs, so that requests refused
+// before they reach their router are labelled too.
+func routed(users, apps *http.ServeMux, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if info := reqinfo.From(r.Context()); info != nil {
+			mux := users
+			if _, _, basic := r.BasicAuth(); basic {
+				mux = apps
+			}
+			_, pattern := mux.Handler(r)
+			info.Route = reqinfo.Route(pattern)
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // Routes returns every "METHOD /path" pattern maturad serves, as registered with http.ServeMux. The /internal/v1
@@ -311,7 +342,15 @@ func (s *Server) Routes() []string {
 	return out
 }
 
+// Drain makes the readiness probe fail from now on, so that load balancers stop sending requests before maturad
+// stops accepting them. Other requests are served as before.
+func (s *Server) Drain() { s.draining.Store(true) }
+
 func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
+	if s.draining.Load() {
+		problem(w, http.StatusServiceUnavailable, "shutting-down", "maturad is shutting down")
+		return
+	}
 	if err := s.store.Ping(r.Context()); err != nil {
 		problem(w, http.StatusServiceUnavailable, "not-ready", "database unreachable")
 		return
@@ -327,13 +366,29 @@ func (s *Server) authenticate(next, appNext http.Handler) http.Handler {
 		actor := store.Actor{RequestID: requestID(r), IP: s.clientIP(r).String(), UserAgent: r.UserAgent()}
 		w.Header().Set("X-Request-Id", actor.RequestID)
 		if id, secret, ok := r.BasicAuth(); ok {
+			check, retry, allowed := s.checkCredential(r, "app", id, secret)
+			if !allowed {
+				rateLimited(w, retry)
+				return
+			}
 			app, err := s.store.AuthenticateApp(r.Context(), id, secret)
 			if err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					check.refused()
+				} else {
+					check.undecided()
+				}
 				w.Header().Set("WWW-Authenticate", `Basic realm="matura-apps"`)
 				problem(w, http.StatusUnauthorized, "unauthenticated", "unknown client id or secret")
 				return
 			}
+			check.accepted()
 			actor.Kind, actor.ID = "app", app.ID
+			noteCaller(r, actor.Kind, actor.ID)
+			if ok, retry := s.limits.apps.Take(app.ID.String()); !ok {
+				rateLimited(w, retry)
+				return
+			}
 			ctx := store.WithActor(withPrincipal(r.Context(), Principal{AppID: app.ID}), actor)
 			appNext.ServeHTTP(w, r.WithContext(withApp(ctx, app)))
 			return
@@ -343,6 +398,10 @@ func (s *Server) authenticate(next, appNext http.Handler) http.Handler {
 			w.Header().Set("WWW-Authenticate", s.bearerChallenge())
 			problem(w, http.StatusUnauthorized, "unauthenticated", err.Error())
 			return
+		}
+		noteCaller(r, "user", p.UserID)
+		if info := reqinfo.From(r.Context()); info != nil && p.TokenTenant != uuid.Nil {
+			info.Tenant = p.TokenTenant.String() // replaced by the path's tenant, when the route has one
 		}
 		if gone, err := s.revoked(r.Context(), p); err != nil {
 			s.fail(w, r, err)
@@ -389,6 +448,10 @@ func (s *Server) authenticate(next, appNext http.Handler) http.Handler {
 			actor.Kind = "operator"
 		}
 		r = r.WithContext(store.WithActor(withPrincipal(r.Context(), p), actor))
+		noteCaller(r, actor.Kind, actor.ID)
+		if info := reqinfo.From(r.Context()); info != nil && actor.OnBehalfOf != uuid.Nil {
+			info.OnBehalfOf = actor.OnBehalfOf.String()
+		}
 		if strings.HasPrefix(r.URL.Path, "/admin/") && !p.Operator {
 			s.auditDenied(r, "operator-only")
 			problem(w, http.StatusForbidden, "operator-only", "this endpoint is for installation operators")
