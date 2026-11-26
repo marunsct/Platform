@@ -85,6 +85,39 @@ func TestBatchesPutOwnersFirst(t *testing.T) {
 	}
 }
 
+// The owners of a tenant, and those linked to them through other tenants, are sent in one request: once a tenant has
+// an owner, maturad refuses it another from a later one.
+func TestBatchesKeepOwnersOfATenantTogether(t *testing.T) {
+	owner := func(email string, slugs ...string) ImportUser {
+		u := ImportUser{Email: email}
+		for _, s := range slugs {
+			u.Tenants = append(u.Tenants, ImportTenant{Slug: s, TenantRole: "owner"})
+		}
+		return u
+	}
+	users := []ImportUser{owner("a1", "a"), owner("b1", "b"), {Email: "m1"}, owner("c1", "c"), owner("a2", "a", "c"),
+		owner("a3", "a"), {Email: "m2"}}
+	got := map[string]int{}
+	total := 0
+	for i, b := range batches(users, 2) {
+		for _, u := range b {
+			got[u.Email] = i
+			total++
+		}
+	}
+	if total != len(users) || got["a1"] != got["a2"] || got["a1"] != got["a3"] || got["a1"] != got["c1"] ||
+		got["m1"] < got["b1"] || got["m1"] < got["a1"] {
+		t.Fatalf("%v", got)
+	}
+	many := make([]ImportUser, maxBatch+1)
+	for i := range many {
+		many[i] = owner("o", "big")
+	}
+	if b := batches(many, 500); len(b) != 2 || len(b[0]) != maxBatch || len(b[1]) != 1 {
+		t.Fatalf("an oversized group: %d requests", len(b))
+	}
+}
+
 func TestImportCommand(t *testing.T) {
 	var got []map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

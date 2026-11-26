@@ -49,8 +49,9 @@ type NewTenant struct {
 	Plan string
 }
 
-// CreateTenant creates the tenant, its default workspace and the owner's membership in one transaction.
-func (s *Store) CreateTenant(ctx context.Context, sc Scope, in NewTenant, ownerID uuid.UUID) (Tenant, error) {
+// CreateTenant creates the tenant, its default workspace and the owners' memberships in one transaction.
+func (s *Store) CreateTenant(ctx context.Context, sc Scope, in NewTenant, ownerID uuid.UUID,
+	coOwners ...uuid.UUID) (Tenant, error) {
 	if !ids.ValidSlug(in.Slug) {
 		return Tenant{}, invalid("slug %q must be 3-40 lower-case letters, digits or inner hyphens, and not reserved", in.Slug)
 	}
@@ -92,8 +93,12 @@ func (s *Store) CreateTenant(ctx context.Context, sc Scope, in NewTenant, ownerI
 		if _, err := createWorkspace(ctx, tx, id, "Default", true); err != nil {
 			return err
 		}
-		_, err = addMember(ctx, tx, id, ownerID, "owner", false)
-		return err
+		for _, owner := range append([]uuid.UUID{ownerID}, coOwners...) {
+			if _, err := addMember(ctx, tx, id, owner, "owner", false); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	return out, err
 }

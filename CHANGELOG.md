@@ -65,7 +65,15 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   token tenant.
 - **Metric labels:** `route` is the router's pattern or `unmatched`, never the request path, and unknown methods are
   `other`. Update dashboards and rules that matched paths.
+- A webhook endpoint that can no longer catch up is now `failed` (migrations 0033 and 0034): its next event was
+  pruned from the 30-day change feed, or nothing could be delivered to it for 30 days. Nothing is sent to it until an
+  operator resumes it (`PATCH`) or, skipping what it missed, calls
+  `POST /admin/v1/apps/{app}/webhooks/{id}:restart`. New alert `MaturaWebhooksFailed`, metric `matura_webhooks_failed`;
+  `install-webhooks` fails for it. Endpoints already past the horizon become `failed` after the upgrade.
 - Only a tenant's owners change its `support_access`; operators no longer can.
+- User import (`POST /admin/v1/users:import`, `matura import`) gives no new owner to a tenant that has an active
+  owner; the person is reported under `issues` and nothing of that entry is imported. A tenant without an active owner
+  can still be recovered this way (audited as `tenant.owner_recovered`).
 - URLs that tenants supply (audit destinations, their own transit key, SSO metadata) may reach public addresses only,
   without redirects or proxy, unless listed in `MATURA_OUTBOUND_ALLOW`; failures are reported as `unreachable` or the
   receiver's status.
@@ -83,7 +91,7 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - A tenant could send the installation's cloud identity to its own host through bring-your-own-key.
 - Agent and delegated tokens worked on other tenants and on the person's own account.
 - A self-made tenant could add any account as a member and then control its sessions and second factors.
-- Operators could grant themselves support access.
+- Operators could grant themselves support access, directly or by making themselves owner through user import.
 - The idempotency store kept one-time secrets in clear text; the email outbox kept invitation links and temporary
   passwords. `idempotency_key` and `webhook_endpoint` now have row-level security.
 - Audit destinations allowed blind requests into the network, with error text as an oracle.
@@ -95,6 +103,9 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 ### Fixed
 
 - One unreadable audit destination stopped audit streaming for every tenant.
+- A webhook endpoint past the change-feed horizon stayed `active`, delivered nothing and only wrote a log line. A
+  failing endpoint showed `active` again after a round with only other apps' events. After 30 idle days, new webhook
+  endpoints and snapshots started at an expired cursor.
 - Billing export could skip usage for good, and one refused record blocked all export. Refused records are now dead
   letters with replay (`/admin/v1/billing/dead-letters`, `matura_billing_dead_letters`).
 - A slow tenant key server could exhaust the database pool; slow webhook and audit receivers delayed everyone.

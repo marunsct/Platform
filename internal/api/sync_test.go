@@ -243,6 +243,58 @@ func TestWebhooksDeliverInOrderAndCatchUp(t *testing.T) {
 	}
 }
 
+// TestRestartFailedWebhook (D9): the API shows why an endpoint failed; an operator restarts it only by confirming
+// that what it missed is skipped, is told how far it skipped, and the installation audit log records it.
+func TestRestartFailedWebhook(t *testing.T) {
+	srv, st, _ := setupFull(t)
+	op := client{t: t, srv: srv, user: ids.New(), op: true}
+	op.must(http.StatusOK, "PUT", "/admin/v1/apps/devflow", manifest)
+	hid := op.must(http.StatusCreated, "POST", "/admin/v1/apps/devflow/webhooks",
+		map[string]any{"url": "https://app.example.test/hook"})["id"].(string)
+	path := "/admin/v1/apps/devflow/webhooks/" + hid
+	confirm := map[string]any{"skip_missed_events": true}
+	op.must(http.StatusConflict, "POST", path+":restart", confirm) // it has missed nothing
+	alice := client{t: t, srv: srv, user: ids.New()}
+	aid := alice.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "acme", "name": "Acme"})["id"].(string)
+	alice.must(http.StatusOK, "PUT", "/v1/tenants/"+aid+"/apps/devflow", nil)
+	ctx := context.Background()
+	if _, err := st.Sequence(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PruneOutbox(ctx, 0); err != nil { // as if everything were past the horizon
+		t.Fatal(err)
+	}
+	if _, err := st.FailLostWebhooks(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	h := op.must(http.StatusOK, "GET", "/admin/v1/apps/devflow/webhooks", nil)["items"].([]any)[0].(map[string]any)
+	if h["status"] != "failed" || h["failed_at"] == nil || !strings.Contains(h["failed_reason"].(string), "pruned") {
+		t.Fatalf("endpoint: %v", h)
+	}
+	op.must(http.StatusConflict, "PATCH", path, map[string]any{"status": "active"})
+	op.must(http.StatusUnprocessableEntity, "PATCH", path, map[string]any{"status": "failed"})
+	alice.must(http.StatusForbidden, "POST", path+":restart", confirm)
+	op.must(http.StatusUnprocessableEntity, "POST", path+":restart", map[string]any{})
+	op.must(http.StatusNotFound, "POST", path+":resume", confirm)
+	op.must(http.StatusNotFound, "POST", "/admin/v1/apps/devflow/webhooks/"+ids.New().String()+":restart", confirm)
+	out := op.must(http.StatusOK, "POST", path+":restart", confirm)
+	hook, skipped := out["webhook"].(map[string]any), out["skipped"].(map[string]any)
+	if hook["status"] != "active" || hook["failed_reason"] != nil || skipped["history_pruned"] != true ||
+		skipped["positions"].(float64) <= 0 || skipped["to_cursor"] != hook["cursor"] ||
+		skipped["from_cursor"].(float64)+skipped["positions"].(float64) != skipped["to_cursor"] {
+		t.Fatalf("restart: %v", out)
+	}
+	page := op.must(http.StatusOK, "GET", "/admin/v1/audit?action=app.webhook.restarted", nil)["items"].([]any)
+	if len(page) != 1 {
+		t.Fatalf("audit: %v", page)
+	}
+	e := page[0].(map[string]any)
+	if e["actor"].(map[string]any)["id"] != op.user.String() ||
+		e["data"].(map[string]any)["skipped"].(map[string]any)["positions"] != skipped["positions"] {
+		t.Fatalf("audit event: %v", e)
+	}
+}
+
 func feedOf(es []events.Envelope) []string {
 	var out []string
 	for _, e := range es {

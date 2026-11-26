@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/marunsct/Platform/internal/api"
 	"github.com/marunsct/Platform/internal/ids"
@@ -53,6 +54,12 @@ func (d *fakeDNS) set(name, value string) {
 
 // setupIdentity is setup with a fake Keycloak admin API and fake DNS.
 func setupIdentity(t *testing.T) (*httptest.Server, *keycloaktest.Server, *fakeDNS) {
+	srv, fake, dns, _ := setupIdentityPool(t)
+	return srv, fake, dns
+}
+
+// setupIdentityPool also returns the database, for states the API does not allow.
+func setupIdentityPool(t *testing.T) (*httptest.Server, *keycloaktest.Server, *fakeDNS, *pgxpool.Pool) {
 	pool := testdb.New(t)
 	keys, err := secrets.NewLocal(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)))
 	if err != nil {
@@ -76,7 +83,7 @@ func setupIdentity(t *testing.T) (*httptest.Server, *keycloaktest.Server, *fakeD
 	server.SetOutbound(allowing(t, "*.test")) // the made-up identity providers do not resolve
 	srv := httptest.NewServer(server.Handler())
 	t.Cleanup(srv.Close)
-	return srv, fake, dns
+	return srv, fake, dns, pool
 }
 
 func internalCall(t *testing.T, base, path string, body any) (int, map[string]any) {

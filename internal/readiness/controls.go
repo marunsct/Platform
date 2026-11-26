@@ -146,14 +146,15 @@ var Catalogue = []Control{
 	},
 	{
 		ID: "install-webhooks", Title: "Webhook deliveries to apps are healthy", Scope: scIns,
-		Fix: "Check the failing endpoints (GET /admin/v1/apps/{slug}/webhooks): fix the receiver or its URL, then send a test event.",
+		Fix: "Check the failing and failed endpoints (GET /admin/v1/apps/{slug}/webhooks): fix the receiver or its URL, then send a test event. A failed endpoint also needs resuming or restarting.",
 		install: func(f Facts) (Status, string) {
 			w := f.Webhooks
 			if w.Active == 0 {
 				return NotApplicable, "no webhook endpoints"
 			}
-			ev := fmt.Sprintf("%d active endpoints, %d failing, %d events dropped after 24 h in total", w.Active, w.Failing, w.Dropped)
-			return check(w.Failing == 0, ev, ev)
+			ev := fmt.Sprintf("%d active endpoints, %d failing, %d failed and stopped, %d events dropped after 24 h in total",
+				w.Active, w.Failing, w.Failed, w.Dropped)
+			return check(w.Failing == 0 && w.Failed == 0, ev, ev)
 		},
 	},
 	{

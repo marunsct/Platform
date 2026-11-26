@@ -29,8 +29,29 @@ Other flags:
   tenant if it is not already.
 - `--batch`: how many people go in each request (default 500).
 
-An organisation is created by the first owner the import lists for it, so make sure each new organisation has one:
-use `--owners` with `--tenant`, or include an owner in the export. Disabled or blocked accounts are imported
+An organisation is created with the owners the import lists for it, so make sure each new organisation has one:
+use `--owners` with `--tenant`, or include an owner in the export. The command sends an organisation's owners in one
+request, even when that makes the request larger than `--batch`. If you call the API yourself, do the same.
+
+An import gives no new owner to an organisation that already has one: only its owners make owners (portal, Members).
+This applies to a person added to an export after the first run, to someone whose owner role was removed since, and
+to an owner whose account failed in the first run while another owner's succeeded. Each is listed with `not made
+owner`, and nothing else of that entry is imported; an existing owner can add them. Running the same import again
+with unchanged owners reports nothing.
+
+An organisation with no active owner (no active membership with the owner role) is recovered by an operator with the
+same import, listing the new owner:
+
+```sh
+curl --fail -H "Authorization: Bearer $MATURA_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"users": [{"email": "ana@acme.com", "tenants": [{"slug": "acme", "tenant_role": "owner"}]}]}' \
+  "$MATURA_URL/admin/v1/users:import"
+```
+
+The organisation's audit log records it as `tenant.owner_recovered`. An owner whose account is only deactivated
+still counts as the owner: reactivate the account (`PATCH /admin/v1/users/{id}`) instead.
+
+Disabled or blocked accounts are imported
 deactivated. Keycloak service accounts are skipped; make them agents instead
 ([agents guide](agents.md)). The imported accounts carry `matura_import_source` and `matura_import_id`
 attributes, so you can trace them back to the old system.

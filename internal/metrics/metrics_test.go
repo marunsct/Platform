@@ -52,7 +52,7 @@ func TestRandomRequestsCreateOneSeries(t *testing.T) {
 func TestExposition(t *testing.T) {
 	m := New()
 	m.Backlog = func(context.Context) (store.Backlog, error) {
-		return store.Backlog{EmailsPending: 3, WebhookLag: 7}, nil
+		return store.Backlog{EmailsPending: 3, WebhookLag: 7, WebhooksFailed: 2}, nil
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/me", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("ok")) })
@@ -67,7 +67,7 @@ func TestExposition(t *testing.T) {
 		`matura_http_requests_total{method="GET",route="/v1/me",code="2xx"} 2`,
 		`matura_http_requests_total{method="GET",route="unmatched",code="4xx"} 1`,
 		`matura_http_request_duration_seconds_bucket{method="GET",route="/v1/me",code="2xx",le="+Inf"} 2`,
-		"matura_emails_pending 3", "matura_webhook_lag_events 7", "matura_database_up 1",
+		"matura_emails_pending 3", "matura_webhook_lag_events 7", "matura_webhooks_failed 2", "matura_database_up 1",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in\n%s", want, out)

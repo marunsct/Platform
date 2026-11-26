@@ -76,7 +76,7 @@ db_server(id, name UNIQUE, host, port, admin_user, admin_secret bytea (encrypted
           labels jsonb, status, version, …)
 placement(id, tenant_id, app_id, mode, manager, db_server_id NULL, database_name, schema_name, role_name,
           role_secret bytea (encrypted) NULL, location_label, state, error, version, …) UNIQUE(tenant_id, app_id)
-webhook_endpoint(id, app_id, url, secret (encrypted), events text[], status, failing_since, …)
+webhook_endpoint(id, app_id, url, secret (encrypted), events text[], status, failing_since, failed_at, failed_reason, …)
 outbox(id bigserial, version, tenant_id, type, subject, payload jsonb, created_at)
 webhook_delivery(endpoint_id, outbox_id, attempts, next_attempt_at, last_status, delivered_at)
 job(id, kind, payload jsonb, run_after, attempts, locked_by, locked_until, last_error, done_at)
@@ -154,7 +154,7 @@ that mode unless `MATURA_ENV=development`.
 | Placements | `GET /v1/tenants/{tid}/placements`; app: `GET /v1/apps/{app}/placements/{tid}`, `PUT` (app-managed register), `POST …:ready`, `POST …:deleted`; app: `POST /v1/apps/{app}/placements/{tid}/credentials` (short-lived connection) |
 | Sync | `GET /v1/apps/{app}/changes`, `GET /v1/apps/{app}/snapshot?tenant=` |
 | Permissions | app: `POST /v1/apps/{app}/tenants/{tid}/relations`, `POST …/tenants/{tid}:check`, `:batch-check`, `:list-objects` (§18; 501 without OpenFGA) |
-| Webhooks | `POST/GET /admin/v1/apps/{app}/webhooks`, `PATCH/DELETE …/{id}`, `POST …/{id}/test` |
+| Webhooks | `POST/GET /admin/v1/apps/{app}/webhooks`, `PATCH/DELETE …/{id}`, `POST …/{id}/test`, `…/{id}:restart` (§8) |
 | Audit | `GET /v1/tenants/{tid}/audit`, `GET …/audit/export` (NDJSON), `GET …/audit:verify`, `GET/POST …/audit/sinks`, `PATCH/DELETE …/audit/sinks/{id}`; operators: `GET /admin/v1/audit`, `GET /admin/v1/audit:verify` (§13) |
 | Security policy | `GET/PUT /v1/tenants/{tid}/security-policy` (§13.4) |
 | Sessions and MFA | `GET /v1/me/sessions`, `DELETE /v1/me/sessions[?keep_current=true]`, `DELETE /v1/me/sessions/{id}`, `GET /v1/me/mfa`; owners and admins: `GET /v1/tenants/{tid}/members/{uid}/sessions`, `POST …/members/{uid}:sign-out`, `POST …/members/{uid}:reset-mfa` (§16) |
@@ -220,13 +220,24 @@ request) works in three passes:
 1. Each person's Keycloak account is found by email or created. A created account has the required action
    `UPDATE_PASSWORD` and the attributes `matura_import_source` and `matura_import_id`, and gets an
    execute-actions email when asked. The person's maturad user is recorded, and is deactivated when `disabled`.
-2. Tenants that do not exist are created by their first `owner` in the request.
+2. Owners. A tenant that does not exist is created with every `owner` the request lists for it, in one
+   transaction. In a tenant that exists, only its owners make owners: where it has an active owner (an active
+   membership with the role `owner`, whether or not that account is deactivated), the import gives nobody else the
+   role. Otherwise an operator could make themself owner and then allow support access (§5.3). A refused entry
+   changes nothing for that person in that tenant (no membership, role change or app roles), is reported in their
+   `issues` and is audited in the tenant as `authz.denied` (reason `owner-import-refused`). People who are active
+   owners already are left as they are. Where a tenant has no active owner, the operator recovers it this way: every
+   owner listed is added, or promoted and reactivated if already a member, and each is audited in the tenant as
+   `tenant.owner_recovered` with the previous role and status. A deactivated account is not made owner of such a
+   tenant. This check and the assignment run under the tenant's membership lock.
 3. Everyone joins their tenants with their tenant role, and gets their app roles; an app that is not enabled for
-   the tenant is enabled first.
+   the tenant is enabled first. This pass never assigns `owner`, and leaves an existing member's role as it is.
 
 Each result reports `created`, `existing` or `error`, plus the memberships and roles that could not be made. A
-rerun changes nothing it already made. `matura import auth0|clerk|keycloak` converts those systems' exports into
-this format ([migration guide](../guide/migrating.md)).
+rerun changes nothing it already made; a rerun that lists as owner someone who is no longer one reports them.
+Because a later request cannot add an owner to a tenant an earlier one created, `matura import` sends each tenant's
+owners in one request. `matura import auth0|clerk|keycloak` converts those systems' exports into this format
+([migration guide](../guide/migrating.md)).
 
 ### 5.1.2 Adding members directly
 
@@ -456,8 +467,29 @@ and reports `ready`. Expand-and-contract migrations are required, since tenants 
   so a slow endpoint delays neither the others nor sequencing; after 10 s an endpoint's turn ends and the rest waits
   for the next one. Endpoints that were slow last time share at most half the workers. A signing secret that does not
   open marks that endpoint `failing` without dropping events.
+- An endpoint is `active`, `failing` (delivery meets errors but goes on: an event was skipped after 24 hours, or the
+  secret does not open), `failed` or `disabled`. Only a delivery, or a secret that opens again, ends `failing`.
+  `failing_since` is the first failure since the last successful delivery.
+- `failed` endpoints are sent nothing until an operator acts; `failed_at` and `failed_reason` say since when and why.
+  An endpoint is marked failed when:
+  - the feed has pruned past its position, so its next event no longer exists. The relay checks this on every round,
+    also for endpoints waiting in backoff. Disabled endpoints are checked once enabled;
+  - at the end of an event's 24 hours, nothing has been delivered for as long as the feed keeps events (30 days since
+    `failing_since`). The event is kept, not skipped. This catches an endpoint on a quiet feed, which keeps up by
+    skipping and never falls past the horizon;
+  - its secret still does not open 30 days after `failing_since`.
+- `PATCH {status: active}` resumes a failed endpoint where it stopped, if the feed still reaches that far (409
+  otherwise). `POST …/webhooks/{id}:restart {skip_missed_events: true}` makes a failed endpoint, or one the feed has
+  pruned past, active at the end of the feed; anything else answers 409. The answer says what was skipped: the two
+  cursors, the positions between them, how many of the app's events among them the feed still holds, and whether some
+  were pruned. The app reads those with its feed, or takes a snapshot when pruned. Marking and restarting are audited
+  in the installation chain (`app.webhook.failed`, `app.webhook.restarted`).
+- Metrics `matura_webhooks_failing` and `matura_webhooks_failed` count both states; `matura_webhook_lag_events`
+  leaves out failed and disabled endpoints. The readiness control `install-webhooks` fails while any endpoint is
+  failing or failed.
 - The change feed reads `outbox` ordered by `id` filtered to tenants that enabled the app; the cursor is the last
-  `id`. Outbox rows are kept 30 days (feed horizon); older cursors get `410 Gone` and must take a snapshot.
+  `id`. Outbox rows are kept 30 days (feed horizon); older cursors get `410 Gone` and must take a snapshot. When
+  every row has been pruned, the end of the feed stays at the pruned position, so new readers start there.
 - Events are filtered per app: an app sees only tenants that enabled it and only its own grants.
 
 ### 8.1 Leader election
@@ -744,7 +776,7 @@ api/openapi.yaml
 - **One hook.** `emit()` writes the outbox row and calls `audit()` in the same transaction, so every contract change
   (tenants, workspaces, members, grants, apps, roles, placements, users) is recorded with the change or not at all.
   Changes that are not contract events call `audit()` directly: invitations created, resent, revoked and accepted;
-  app secrets created and revoked; webhook endpoints created, changed and deleted; plans; database servers; security
+  app secrets created and revoked; webhook endpoints created, changed, failed, restarted and deleted; plans; database servers; security
   policies; audit destinations; exports (`audit.exported`); tenant lifecycle actions, plan changes and support
   access (§5.3). A request refused with 403 (`forbidden`,
   `ip-not-allowed`, `operator-only`) is recorded as `authz.denied` in its own transaction.

@@ -30,8 +30,10 @@ type Relay struct {
 	Log      *slog.Logger
 	Interval time.Duration // between rounds; default 500 ms
 	GiveUp   time.Duration // retry one event this long, then skip it; default 24 h
-	Keep     time.Duration // outbox retention (feed horizon); default 30 days
-	Workers  int           // endpoints delivered to at once; default 16
+	// Keep is the outbox retention (feed horizon), default 30 days. An endpoint the feed has pruned past, or to which
+	// nothing could be delivered for this long, is marked failed.
+	Keep    time.Duration
+	Workers int // endpoints delivered to at once; default 16
 	// Budget is how long one turn may go on starting deliveries to an endpoint before it gives up its worker;
 	// default 10 s.
 	Budget time.Duration
@@ -137,6 +139,13 @@ func (r *Relay) dispatch(ctx context.Context, pool *Pool, start func(receiver, g
 	if _, err := r.Store.Sequence(ctx); err != nil {
 		return err
 	}
+	lost, err := r.Store.FailLostWebhooks(ctx, pool.Busy())
+	if err != nil {
+		return err
+	}
+	for _, id := range lost {
+		r.Log.Error("webhook endpoint failed: events it had not received were pruned from the change feed", "endpoint", id)
+	}
 	due, err := r.Store.DueWebhooks(ctx, pool.Busy(), 500)
 	if err != nil {
 		return err
@@ -154,7 +163,7 @@ func (r *Relay) dispatch(ctx context.Context, pool *Pool, start func(receiver, g
 
 // deliver sends an endpoint its next events, one at a time and in order.
 func (r *Relay) deliver(ctx context.Context, h store.DueWebhook) error {
-	key, err := r.Store.DueWebhookKey(ctx, r.Keys, h)
+	key, err := r.Store.DueWebhookKey(ctx, r.Keys, h, r.Keep)
 	if err != nil {
 		return err
 	}
@@ -182,7 +191,7 @@ func (r *Relay) deliver(ctx context.Context, h store.DueWebhook) error {
 				return nil // interrupted, not the receiver's failure
 			}
 			r.Log.Info("webhook delivery failed", "endpoint", h.ID, "event", c.ID, "status", status, "err", err)
-			return r.Store.WebhookFailed(keep, h.ID, c.Seq, status, err.Error(), r.GiveUp)
+			return r.Store.WebhookFailed(keep, h.ID, c.Seq, status, err.Error(), r.GiveUp, r.Keep)
 		}
 		done++
 	}

@@ -392,7 +392,7 @@
     },
     {
       "id": 11,
-      "title": "Failing webhook endpoints",
+      "title": "Failing and failed webhook endpoints",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -419,6 +419,15 @@
           },
           "expr": "max(matura_webhooks_failing{namespace=~\"$namespace\",job=~\"$job\"})",
           "legendFormat": "failing"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max(matura_webhooks_failed{namespace=~\"$namespace\",job=~\"$job\"})",
+          "legendFormat": "failed"
         }
       ]
     },

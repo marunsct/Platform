@@ -104,6 +104,16 @@ spec:
             {{- if $runbook }}
             runbook_url: {{ printf "%s#maturawebhooksfailing" $runbook | quote }}
             {{- end }}
+        - alert: MaturaWebhooksFailed
+          expr: {{ printf "max(matura_webhooks_failed{%s}) > 0" $sel | quote }}
+          for: 5m
+          labels: { severity: warning }
+          annotations:
+            summary: A webhook endpoint has stopped
+            description: {{ "{{ $value }} webhook endpoints are failed: nothing is sent to them until an operator resumes or restarts them." | quote }}
+            {{- if $runbook }}
+            runbook_url: {{ printf "%s#maturawebhooksfailed" $runbook | quote }}
+            {{- end }}
         - alert: MaturaWebhookLag
           expr: {{ printf "max(matura_webhook_lag_events{%s}) > %v" $sel $t.webhookLagEvents | quote }}
           for: 30m

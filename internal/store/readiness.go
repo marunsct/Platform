@@ -66,6 +66,7 @@ func (s *Store) TenantPostures(ctx context.Context) ([]TenantPosture, error) {
 type WebhookHealth struct {
 	Active   int // not disabled
 	Failing  int
+	Failed   int // stopped until an operator restarts them
 	Disabled int
 	Dropped  int64 // events given up on, summed over endpoints that are not disabled
 }
@@ -74,9 +75,10 @@ func (s *Store) WebhookHealth(ctx context.Context) (WebhookHealth, error) {
 	var h WebhookHealth
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE status <> 'disabled'),
-				count(*) FILTER (WHERE status = 'failing'), count(*) FILTER (WHERE status = 'disabled'),
+				count(*) FILTER (WHERE status = 'failing'), count(*) FILTER (WHERE status = 'failed'),
+				count(*) FILTER (WHERE status = 'disabled'),
 				coalesce(sum(dropped) FILTER (WHERE status <> 'disabled'), 0)
-			FROM webhook_endpoint`).Scan(&h.Active, &h.Failing, &h.Disabled, &h.Dropped)
+			FROM webhook_endpoint`).Scan(&h.Active, &h.Failing, &h.Failed, &h.Disabled, &h.Dropped)
 	})
 	return h, err
 }

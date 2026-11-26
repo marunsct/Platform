@@ -259,6 +259,7 @@ func (s *Server) Handler() http.Handler {
 	s.handle(api, "POST /admin/v1/apps/{slug}/webhooks", s.createWebhook)
 	s.handle(api, "PATCH /admin/v1/apps/{slug}/webhooks/{id}", s.patchWebhook)
 	s.handle(api, "DELETE /admin/v1/apps/{slug}/webhooks/{id}", s.deleteWebhook)
+	s.handle(api, "POST /admin/v1/apps/{slug}/webhooks/{id}", s.webhookAction) // {id}:restart
 	s.handle(api, "POST /admin/v1/apps/{slug}/webhooks/{id}/test", s.testWebhook)
 	s.handle(api, "GET /admin/v1/tenants", s.adminListTenants)
 	s.handle(api, "POST /admin/v1/tenants/{tid}", s.adminTenantAction) // {tid}:suspend, :resume, :restore

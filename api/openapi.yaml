@@ -2573,7 +2573,10 @@ paths:
     patch:
       operationId: updateWebhook
       summary: Change a webhook endpoint
-      description: Operators. Change the URL, or disable and re-enable delivery.
+      description: |
+        Operators. Change the URL, or disable and re-enable delivery. Setting `active` retries at once, where the
+        endpoint stopped. A `failed` endpoint whose position the change feed has pruned past cannot resume: 409, use
+        `:restart`. A disabled endpoint in that position becomes `failed` on the next delivery round.
       tags: [operator, apps]
       requestBody:
         required: true
@@ -2588,7 +2591,7 @@ paths:
                   format: uri
                 status:
                   type: string
-                  enum: [active, failing, disabled]
+                  enum: [active, disabled]
       responses:
         '200':
           description: The updated endpoint.
@@ -2622,6 +2625,51 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+  /admin/v1/apps/{slug}/webhooks/{id}:restart:
+    parameters:
+      - $ref: '#/components/parameters/slug'
+      - $ref: '#/components/parameters/id'
+    post:
+      operationId: restartWebhook
+      summary: Restart a failed endpoint, skipping what it missed
+      description: |
+        Operators (§8). A `failed` endpoint (or one the change feed has pruned past) becomes `active` at the current
+        end of the feed. The events between are never sent to it; the response says how far it skipped, and the
+        installation audit log records it as `app.webhook.restarted`. The app should take a snapshot.
+      tags: [operator, apps]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [skip_missed_events]
+              properties:
+                skip_missed_events:
+                  type: boolean
+                  const: true
+      responses:
+        '200':
+          description: The restarted endpoint and what was skipped.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookRestart'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
   /admin/v1/apps/{slug}/webhooks/{id}/test:
     parameters:
       - $ref: '#/components/parameters/slug'
@@ -3621,7 +3669,10 @@ paths:
       summary: Import people with their organisations and roles
       description: |
         Operators (§5.1.1). Accounts are found by email or created at Keycloak (with `UPDATE_PASSWORD`), tenants are
-        created by their first owner in the request, then everyone joins with their roles. A rerun changes nothing it
+        created with the owners the request lists, then everyone joins with their roles. A tenant that exists and has
+        an active owner gets no further owner from an import: such an entry changes nothing and is reported in the
+        person's `issues` ("not made owner"). A tenant with no active owner is recovered by listing its new owner,
+        audited as `tenant.owner_recovered`. Send a new tenant's owners in one request. A rerun changes nothing it
         made. `matura import` converts Auth0, Clerk and Keycloak exports to this format.
       tags: [operator]
       requestBody:
@@ -8030,7 +8081,7 @@ components:
     Webhook:
       type: object
       required: [id, app, url, status, cursor, attempts, first_failed_at, next_attempt_at, last_status, last_error,
-        delivered, dropped, created_at]
+        failing_since, failed_at, failed_reason, delivered, dropped, created_at]
       properties:
         id:
           type: string
@@ -8045,7 +8096,8 @@ components:
           description: Signing secret; only in the create response.
         status:
           type: string
-          enum: [active, failing, disabled]
+          enum: [active, failing, failed, disabled]
+          description: '`failing`: delivery meets errors but goes on. `failed`: stopped until an operator acts.'
         cursor:
           type: integer
           format: int64
@@ -8062,6 +8114,16 @@ components:
           type: [integer, 'null']
         last_error:
           type: [string, 'null']
+        failing_since:
+          type: [string, 'null']
+          format: date-time
+          description: The first failure since the last successful delivery.
+        failed_at:
+          type: [string, 'null']
+          format: date-time
+        failed_reason:
+          type: [string, 'null']
+          description: Why a `failed` endpoint stopped.
         delivered:
           type: integer
           format: int64
@@ -8071,6 +8133,37 @@ components:
         created_at:
           type: string
           format: date-time
+    WebhookRestart:
+      type: object
+      required: [webhook, skipped]
+      properties:
+        webhook:
+          $ref: '#/components/schemas/Webhook'
+        skipped:
+          type: object
+          required: [from_cursor, to_cursor, positions, retained_events, history_pruned, pruned_through]
+          properties:
+            from_cursor:
+              type: integer
+              format: int64
+            to_cursor:
+              type: integer
+              format: int64
+            positions:
+              type: integer
+              format: int64
+              description: Feed positions passed over, those of all apps.
+            retained_events:
+              type: integer
+              format: int64
+              description: The app's events among them that its change feed still holds.
+            history_pruned:
+              type: boolean
+              description: Events were pruned as well, in a number that is no longer known; the app needs a snapshot.
+            pruned_through:
+              type: integer
+              format: int64
+              description: The change feed holds nothing up to this position.
     WebhookList:
       type: object
       required: [items]

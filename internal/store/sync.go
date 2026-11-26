@@ -75,6 +75,10 @@ const appChangeFilter = `(o.type NOT LIKE 'matura.scim_group.%' AND (
 		AND (NOT o.payload ? 'app_id' OR o.payload->>'app_id' = $1::text))
 ))`
 
+// feedHead is the position of the newest event the feed has had: pruning every row must not move it back, or a
+// reader starting there would be told its cursor expired.
+const feedHead = `SELECT greatest(coalesce(max(seq), 0), (SELECT pruned_through FROM outbox_horizon)) FROM outbox`
+
 // Changes returns the app's changes after the cursor, in feed order, and the cursor to continue from.
 func (s *Store) Changes(ctx context.Context, app App, after int64, limit int) ([]Change, int64, error) {
 	if _, err := s.Sequence(ctx); err != nil {
@@ -85,8 +89,8 @@ func (s *Store) Changes(ctx context.Context, app App, after int64, limit int) ([
 	next := after
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
 		var pruned, head int64
-		if err := tx.QueryRow(ctx, `SELECT pruned_through, (SELECT coalesce(max(seq), 0) FROM outbox)
-			FROM outbox_horizon`).Scan(&pruned, &head); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT pruned_through, (`+feedHead+`) FROM outbox_horizon`).
+			Scan(&pruned, &head); err != nil {
 			return err
 		}
 		if after < pruned {
@@ -167,7 +171,7 @@ func (s *Store) AppSnapshot(ctx context.Context, app App, tenantID uuid.UUID) (S
 	}
 	var out Snapshot
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, `SELECT coalesce(max(seq), 0) FROM outbox`).Scan(&out.Cursor); err != nil {
+		if err := tx.QueryRow(ctx, feedHead).Scan(&out.Cursor); err != nil {
 			return err
 		}
 		var err error

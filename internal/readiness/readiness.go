@@ -66,6 +66,7 @@ type Tenant struct {
 type Webhooks struct {
 	Active   int   // not disabled
 	Failing  int   // in the failing state
+	Failed   int   // stopped until an operator restarts them
 	Dropped  int64 // events given up on after 24 hours, over all endpoints
 	Disabled int
 }

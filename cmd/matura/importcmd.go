@@ -13,7 +13,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"sort"
 	"strings"
 	"time"
 )
@@ -315,26 +314,76 @@ func fromKeycloak(raw []byte, o importOptions) ([]ImportUser, error) {
 	return out, o.appRoles(out)
 }
 
-// batches orders users so each tenant's owners come first, then splits into requests of at most size.
+// batches orders users so each tenant's owners come first, then splits into requests of at most size. The owners of
+// a tenant go in one request, even if that makes it larger than size (never larger than maxBatch): once a tenant
+// has an owner, a later request cannot give it another.
 func batches(users []ImportUser, size int) [][]ImportUser {
-	rank := func(u ImportUser) int {
+	// group owners that share a tenant, directly or through other owners (union-find over users)
+	parent := make([]int, len(users))
+	for i := range parent {
+		parent[i] = i
+	}
+	find := func(i int) int {
+		for parent[i] != i {
+			parent[i] = parent[parent[i]]
+			i = parent[i]
+		}
+		return i
+	}
+	ownerOf := map[string]int{} // slug → an owner of it
+	owner := make([]bool, len(users))
+	for i, u := range users {
 		for _, t := range u.Tenants {
-			if t.TenantRole == "owner" {
-				return 0
+			if t.TenantRole != "owner" {
+				continue
+			}
+			owner[i] = true
+			if j, ok := ownerOf[t.Slug]; ok {
+				parent[find(i)] = find(j)
+			} else {
+				ownerOf[t.Slug] = i
 			}
 		}
-		return 1
 	}
-	sorted := append([]ImportUser{}, users...)
-	sort.SliceStable(sorted, func(i, j int) bool { return rank(sorted[i]) < rank(sorted[j]) })
+	groups := map[int][]ImportUser{}
+	var order []int
+	var rest []ImportUser
+	for i, u := range users {
+		if !owner[i] {
+			rest = append(rest, u)
+			continue
+		}
+		root := find(i)
+		if groups[root] == nil {
+			order = append(order, root)
+		}
+		groups[root] = append(groups[root], u)
+	}
 	var out [][]ImportUser
-	for len(sorted) > 0 {
-		n := min(size, len(sorted))
-		out = append(out, sorted[:n])
-		sorted = sorted[n:]
+	var cur []ImportUser
+	add := func(group []ImportUser) {
+		if len(cur) > 0 && len(cur)+len(group) > size {
+			out, cur = append(out, cur), nil
+		}
+		for len(group) > maxBatch { // too many linked owners for one request: maturad reports those it refuses
+			out, group = append(out, group[:maxBatch]), group[maxBatch:]
+		}
+		cur = append(cur, group...)
+	}
+	for _, root := range order {
+		add(groups[root])
+	}
+	for _, u := range rest {
+		add([]ImportUser{u})
+	}
+	if len(cur) > 0 {
+		out = append(out, cur)
 	}
 	return out
 }
+
+// maxBatch is the most people POST /admin/v1/users:import takes in one request.
+const maxBatch = 1000
 
 func importCmd(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("matura import", flag.ContinueOnError)
@@ -343,7 +392,8 @@ func importCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprint(stderr, `usage: matura import <auth0|clerk|keycloak> --users FILE [flags]
 
 Moves people, their organisations and roles into Matura (POST /admin/v1/users:import). Passwords are not moved:
-people set a new one (--send-password-email mails them the link). Run with --dry-run first.
+people set a new one (--send-password-email mails them the link). An organisation that already has an owner gets
+no further owner from an import. Run with --dry-run first.
 
 `)
 		fs.PrintDefaults()
@@ -366,7 +416,7 @@ people set a new one (--send-password-email mails them the link). Run with --dry
 	groupPrefix := fs.String("group-prefix", "", "keycloak: groups under this path become tenants, e.g. /orgs")
 	sendEmail := fs.Bool("send-password-email", false, "email new accounts a link to set their password")
 	dryRun := fs.Bool("dry-run", false, "print what would be imported (JSON) and send nothing")
-	size := fs.Int("batch", 500, "people per request (at most 1000)")
+	size := fs.Int("batch", 500, "people per request (at most 1000; an organisation's owners are not split)")
 	timeout := fs.Duration("timeout", 10*time.Minute, "how long to wait for maturad")
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
@@ -418,7 +468,7 @@ people set a new one (--send-password-email mails them the link). Run with --dry
 		writeIndented(stdout, map[string]any{"users": users, "send_password_email": *sendEmail})
 		return 0
 	}
-	if *size <= 0 || *size > 1000 {
+	if *size <= 0 || *size > maxBatch {
 		*size = 500
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
