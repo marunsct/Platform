@@ -48,12 +48,14 @@ function DomainsSection() {
   });
   const verify = useMutation({
     mutationFn: (d: string) => ep.verifyDomain(tid, d),
-    onSuccess: (d) => {
-      void refresh();
-      if (d.verified) toast.success(`${d.domain} is verified`);
-      else toast.error(`${d.domain} is not verified yet`, d.last_error ?? "The TXT record was not found. DNS changes can take a while.");
+    onSuccess: (d) => toast.success(`${d.domain} is verified`),
+    onError: (e, d) => {
+      // 422 domain-not-verified is the expected answer until the record is published
+      if (e instanceof ApiError && e.code === "domain-not-verified") {
+        toast.info(`${d} is not verified yet`, `${e.detail}. DNS changes can take a while.`);
+      } else toast.error("Couldn't check the domain", errorText(e));
     },
-    onError: (e) => toast.error("Couldn't check the domain", errorText(e)),
+    onSettled: refresh, // the server records each check's error on the domain
   });
   const remove = useMutation({
     mutationFn: (d: string) => ep.deleteDomain(tid, d),

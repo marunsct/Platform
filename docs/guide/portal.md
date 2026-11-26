@@ -15,7 +15,7 @@ it at **`/portal/`**; there is nothing else to deploy. Technical details: [spec 
 | Workspaces | list, create, rename | everyone sees them; owners and admins change them |
 | Roles | each app's roles, the permissions they grant and which is the default | everyone; installation operators also create, edit and delete roles (they apply in every organisation) |
 | Agents | create service accounts and AI agents (client secret shown once); rotate the secret; deactivate (kill switch) or reactivate; delete | owners and admins |
-| Single sign-on | verify email domains (TXT record shown to copy, check now); connect an OIDC or SAML identity provider and copy the redirect URI, entity ID and metadata for its administrator; disconnect | owners and admins |
+| Single sign-on | verify email domains (TXT record shown to copy; check now, which says when the record is not found yet and shows why); connect an OIDC or SAML identity provider and copy the redirect URI, entity ID and metadata for its administrator; disconnect | owners and admins |
 | Directory sync | SCIM base URL and tokens (created, shown once, revoked); map identity-provider groups to app roles | owners manage tokens; owners and admins manage mappings |
 | Audit log | filter by actor and action; open an event for its details and hashes; verify the hash chain | owners and admins |
 | My account | your profile as Matura knows it, a link to edit it at the identity provider, your organisations | everyone |
