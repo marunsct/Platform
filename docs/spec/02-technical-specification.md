@@ -981,18 +981,44 @@ until 30 s before it expires and fetched again once on a 401. Every call has a t
 (`ErrNotFound`, `ErrConflict`, `ErrForbidden`, `ErrUnavailable`, `*Error` with status and Keycloak's message). The API
 answers 503 `keycloak-unavailable` when Keycloak does not answer and 502 `keycloak-error` when it refuses.
 
-### 16.2 MFA enforcement
+### 16.2 MFA enforcement, step-up and recovery codes
 
-The realm's browser flow is `matura browser`: cookie, identity-provider redirector (`kc_idp_hint`), then password
-form, a conditional second-factor step (OTP, WebAuthn security key, passkey or recovery code, for users who have
-one) and the extension's `matura-mfa-policy` authenticator. That authenticator asks `POST /internal/v1/mfa-policy`
-whether the user is an active member of an active tenant whose policy has `require_mfa`; if so and the user has no
-OTP, WebAuthn or passkey credential, it adds the `CONFIGURE_TOTP` required action to the sign-in (SPI option
-`enrol-action` can name `webauthn-register` instead), so the sign-in finishes only after enrolment. It fails closed
-when maturad is unreachable. Social identity providers (Google, GitHub) run the same two steps as their post-login
-flow `matura post broker login`. Tenant SSO sign-ins are not challenged by Keycloak: the customer's IdP is
-responsible for MFA. Known gaps: a session started before the policy changed keeps working until it ends (sign
-members out to force it); step-up (`acr`) and recovery-code enrolment prompts are not built.
+The realm's browser flow is `matura browser`: cookie, identity-provider redirector (`kc_idp_hint`), then two
+sub-flows guarded by Keycloak's level-of-authentication condition (both levels last 36000 s, the longest session):
+
+1. **Level 1:** password or passkey, then the extension's `matura-sign-in-policy`. It calls
+   `POST /internal/v1/sign-in-policy` (`{user_id, email, method}`), which refuses what the tenant's SSO-only setting
+   forbids (§17) and says whether a second factor is required: the user is an active member of an active tenant whose
+   policy has `require_mfa`, or is signing in by break-glass. If it is required, or the user has a second factor or
+   recovery codes, the step raises the level the sign-in must reach to 2. It never lowers a requested level.
+2. **Level 2:** the challenge for users who have a second factor (OTP, WebAuthn security key, passkey or recovery
+   code), then `matura-second-factor`, which adds the `CONFIGURE_TOTP` required action when the user has none, so the
+   sign-in finishes only after enrolment (the SPI option `enrol-action` of `matura-second-factor`, and of
+   `matura-mfa-policy`, can name `webauthn-register` instead). The same step adds
+   `CONFIGURE_RECOVERY_AUTHN_CODES` when the user has no recovery codes: everyone who has or enrols a second factor
+   is asked to save them (Keycloak's set of 12 single-use codes) at that sign-in.
+
+**Step-up.** A token's `acr` is `"2"` when the session reached level 2 and `"1"` otherwise. An app asks for level 2
+with `acr_values=2` (or, to insist, `claims={"id_token":{"acr":{"essential":true,"values":["2"]}}}`); a signed-in
+user is then asked only for the second factor, enrolling one first if they have none. Apps check the claim in the
+token they receive: a request parameter alone guarantees nothing. `amr` is not issued.
+
+The other ways in run the same checks:
+
+| Flow (realm setting) | Steps |
+|---|---|
+| `matura post broker login` (social providers) | level 1: sign-in policy, `method=social`; level 2 as above |
+| `matura sso post login` (tenant IdPs) | `matura-sso` (§17), then level 1. The customer's IdP is responsible for MFA, so the token has `acr` `"1"`; step-up asks for a factor held by Keycloak |
+| `matura reset credentials` (forgotten password) | emailed link, sign-in policy `method=reset`, levels 1 and 2 (a user with a second factor gives it before choosing a new password; Keycloak's default step that replaces the OTP is not used), new password |
+| `matura direct grant` (password grant; no Matura client allows it) | password, one-time code if configured, sign-in policy `method=direct_grant`: refused when a factor is required and no code could be checked |
+| `matura registration` | Keycloak's form with `matura-sso-registration` (`method=registration`) |
+
+All of them fail closed when maturad is unreachable. A user who lost every second factor signs in with a recovery
+code; without one an owner or admin resets their factors (§16.3). Realms imported before these flows keep their old
+ones: `matura-mfa-policy` (`POST /internal/v1/mfa-policy`) still enforces `require_mfa` there and now prompts for
+recovery codes, but there is no step-up and SSO-only cannot be turned on until the operator updates the flows
+([SSO guide](../guide/sso.md#updating-a-realm-imported-earlier)). Known gap: a session started before a policy changed
+keeps working until it ends (sign members out to force it).
 
 ### 16.3 Sessions and resets
 
@@ -1013,10 +1039,10 @@ access tokens already issued are revoked (§21): maturad refuses them within a s
 tenant_domain(tenant_id, domain, challenge, verified_at, last_checked_at, last_error, version, created_at)
               PK(tenant_id, domain); UNIQUE(domain) WHERE verified_at IS NOT NULL
 tenant_sso(tenant_id PK, alias UNIQUE, protocol oidc|saml, display_name, config jsonb, client_secret bytea (sealed,
-           AAD "tenant_sso:<tenant id>"), default_tenant_role, version, created_by, created_at, updated_at)
+           AAD "tenant_sso:<tenant id>"), default_tenant_role, sso_only, version, created_by, created_at, updated_at)
 ```
 
-Both have forced RLS (migration 0011).
+Both have forced RLS (migration 0011; `sso_only` is migration 0032).
 
 - **Domains:** owners and admins claim a domain and publish `TXT _matura-challenge.<domain>` =
   `matura-verification=<challenge>` (24 random bytes). `POST …:verify` looks it up (`net.Resolver`, 10 s) and marks
@@ -1038,9 +1064,18 @@ Both have forced RLS (migration 0011).
 - **Home-realm discovery:** `GET /v1/sso/discover?email=` (public) returns `{sso, idp_hint, tenant}` for a verified
   domain of an active tenant with a connection; sign-in pages add `kc_idp_hint=<idp_hint>` (and
   `matura_tenant=<tenant>`) to the authorisation request. The Keycloak login theme does not do this itself yet.
-- **Not built yet:** SSO-only enforcement with break-glass, group-to-role mapping from groups asserted at sign-in
-  (SCIM groups map to roles, §19), Ory Polis, certificate expiry
-  warnings, test-connection trace, the portal wizard and the mock IdP.
+- **SSO only:** `PATCH /v1/tenants/{tid}/sso {"sso_only": true}` (owners and admins; `If-Match` optional; audited
+  `sso.updated`). While the tenant is active, an address in one of its verified domains can sign in only through the
+  connection: the sign-in policy (§16.2) refuses password, passkey, social sign-in, the forgotten-password link, the
+  password grant and sign-up with 403 `sso_required`. **Break-glass:** the tenant's active owners keep password and
+  passkey sign-in in the browser and the forgotten-password link, always with a second factor (enrolled at that
+  sign-in if they have none); each use is audited in the tenant's log as `sso.break_glass`, written when the first
+  factor is accepted. The rule goes by the account's address: it does not cover an account that moved to an address
+  outside the domains. Existing sessions continue until they end. Turning it on answers 422 without a verified domain,
+  and 422 `realm-outdated` when the realm lacks the `matura reset credentials` flow that came with these checks (the
+  admin role maturad holds can list flows, not read their steps or bindings). Deleting the connection ends it.
+- **Not built yet:** group-to-role mapping from groups asserted at sign-in (SCIM groups map to roles, §19), Ory Polis,
+  certificate expiry warnings, test-connection trace and the portal wizard (including its SSO-only switch).
 
 ## 18. Fine-grained permissions (TS11)
 

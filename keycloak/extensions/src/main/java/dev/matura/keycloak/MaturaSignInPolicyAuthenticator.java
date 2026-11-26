@@ -1,0 +1,113 @@
+package dev.matura.keycloak;
+
+import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.core.Response;
+import org.keycloak.authentication.AuthenticationFlowContext;
+import org.keycloak.authentication.AuthenticationFlowError;
+import org.keycloak.authentication.Authenticator;
+import org.keycloak.models.AuthenticatorConfigModel;
+import org.keycloak.models.Constants;
+import org.keycloak.models.KeycloakSession;
+import org.keycloak.models.RealmModel;
+import org.keycloak.models.UserModel;
+import org.keycloak.models.credential.OTPCredentialModel;
+import org.keycloak.sessions.AuthenticationSessionModel;
+
+import java.util.Map;
+
+/**
+ * Runs after a sign-in with credentials Keycloak itself holds, or with a social account: it asks maturad whether the
+ * user may sign in that way at all (a tenant that requires single sign-on refuses it for addresses in its domains,
+ * except for its owners, the break-glass accounts) and whether a second factor is required. The execution's
+ * {@code method} setting says where it runs:
+ *
+ * <ul>
+ * <li>{@code password}, {@code social}, {@code reset} (forgotten password): when a second factor is required, or the
+ * user has one, it raises the level of authentication the sign-in must reach to
+ * {@value #SECOND_FACTOR_LEVEL}, so the flow's level-2 sub-flow challenges the factor (or enrols one) and the token
+ * says {@code acr: "2"}. It never lowers the level an app asked for.</li>
+ * <li>{@code direct_grant}: refuses when a second factor is required and the grant could not have checked one.</li>
+ * </ul>
+ *
+ * If maturad cannot be reached, sign-in fails (closed).
+ */
+public class MaturaSignInPolicyAuthenticator implements Authenticator {
+
+    static final String METHOD = "method";
+    static final int SECOND_FACTOR_LEVEL = 2;
+
+    static String method(AuthenticatorConfigModel config) {
+        String m = config == null || config.getConfig() == null ? null : config.getConfig().get(METHOD);
+        return m == null || m.isBlank() ? "password" : m.trim();
+    }
+
+    /** The level the sign-in must reach: at least 2 with a second factor to ask for, else what was requested. */
+    static String requiredLevel(String requested, boolean secondFactor) {
+        if (!secondFactor) {
+            return requested;
+        }
+        try {
+            if (requested != null && Integer.parseInt(requested) >= SECOND_FACTOR_LEVEL) {
+                return requested;
+            }
+        } catch (NumberFormatException e) {
+            // not a level: replaced below
+        }
+        return Integer.toString(SECOND_FACTOR_LEVEL);
+    }
+
+    @Override
+    public void authenticate(AuthenticationFlowContext context) {
+        String method = method(context.getAuthenticatorConfig());
+        UserModel user = context.getUser();
+        if (user == null) {
+            context.attempted(); // as a required step this ends the flow
+            return;
+        }
+        MaturaClient.Answer answer;
+        try {
+            answer = MaturaTokenMapper.client().signInPolicy(user.getId(), user.getEmail(), method);
+        } catch (Exception e) {
+            fail(context, method, AuthenticationFlowError.INTERNAL_ERROR, Response.Status.SERVICE_UNAVAILABLE,
+                    "temporarily_unavailable", "Sign-in is unavailable right now. Try again in a minute.");
+            return;
+        }
+        if (answer.refused()) {
+            fail(context, method, AuthenticationFlowError.ACCESS_DENIED, Response.Status.FORBIDDEN, "access_denied",
+                    answer.detail());
+            return;
+        }
+        boolean required = Boolean.TRUE.equals(answer.claims().get("mfa_required"));
+        if ("direct_grant".equals(method)) {
+            if (required && !user.credentialManager().isConfiguredFor(OTPCredentialModel.TYPE)) {
+                fail(context, method, AuthenticationFlowError.ACCESS_DENIED, Response.Status.FORBIDDEN,
+                        "access_denied", "This account must sign in with a second factor, in a browser.");
+                return;
+            }
+        } else {
+            AuthenticationSessionModel auth = context.getAuthenticationSession();
+            String requested = auth.getClientNote(Constants.REQUESTED_LEVEL_OF_AUTHENTICATION);
+            String level = requiredLevel(requested, required || SecondFactors.canBeChallenged(user));
+            if (level != null) {
+                auth.setClientNote(Constants.REQUESTED_LEVEL_OF_AUTHENTICATION, level);
+            }
+        }
+        context.success();
+    }
+
+    private static void fail(AuthenticationFlowContext context, String method, AuthenticationFlowError error,
+                             Response.Status status, String code, String message) {
+        if ("direct_grant".equals(method)) {
+            context.failure(error, Response.status(status).type(MediaType.APPLICATION_JSON_TYPE)
+                    .entity(Map.of("error", code, "error_description", message)).build());
+            return;
+        }
+        context.failure(error, context.form().setError(message).createErrorPage(status));
+    }
+
+    @Override public void action(AuthenticationFlowContext context) { context.success(); }
+    @Override public boolean requiresUser() { return false; }
+    @Override public boolean configuredFor(KeycloakSession session, RealmModel realm, UserModel user) { return true; }
+    @Override public void setRequiredActions(KeycloakSession session, RealmModel realm, UserModel user) {}
+    @Override public void close() {}
+}

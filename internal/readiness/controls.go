@@ -257,7 +257,7 @@ var Catalogue = []Control{
 			if t.Kind == "personal" {
 				return NotApplicable, "personal tenant"
 			}
-			return check(t.RequireMFA, "require_mfa is set; Keycloak's matura-mfa-policy step enforces it at sign-in",
+			return check(t.RequireMFA, "require_mfa is set; Keycloak's Matura sign-in flows enforce it",
 				"require_mfa is off")
 		},
 	},

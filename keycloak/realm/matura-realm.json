@@ -14,6 +14,9 @@
   "refreshTokenMaxReuse": 0,
   "passwordPolicy": "length(12) and notUsername and notEmail",
   "browserFlow": "matura browser",
+  "registrationFlow": "matura registration",
+  "resetCredentialsFlow": "matura reset credentials",
+  "directGrantFlow": "matura direct grant",
   "attributes": {
     "allowedProtocolMapperTypesForClientAdministrators": "matura-token-mapper"
   },
@@ -154,7 +157,30 @@
     },
     {
       "alias": "matura browser forms",
-      "description": "Password (or passkey), then a second factor when the user has one or a tenant requires one",
+      "description": "Level 1: password or passkey. Level 2 (acr 2): a second factor, when the app asks for it, the user has one or a policy requires one",
+      "providerId": "basic-flow",
+      "topLevel": false,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "requirement": "CONDITIONAL",
+          "priority": 10,
+          "userSetupAllowed": false,
+          "authenticatorFlow": true,
+          "flowAlias": "matura browser level 1"
+        },
+        {
+          "requirement": "CONDITIONAL",
+          "priority": 20,
+          "userSetupAllowed": false,
+          "authenticatorFlow": true,
+          "flowAlias": "matura browser level 2"
+        }
+      ]
+    },
+    {
+      "alias": "matura browser level 1",
+      "description": "Password or passkey, then Matura's sign-in policy (SSO only, MFA)",
       "providerId": "basic-flow",
       "topLevel": false,
       "builtIn": false,
@@ -163,8 +189,41 @@
           "requirement": "REQUIRED",
           "priority": 10,
           "userSetupAllowed": false,
+          "authenticator": "conditional-level-of-authentication",
+          "authenticatorFlow": false,
+          "authenticatorConfig": "matura level 1"
+        },
+        {
+          "requirement": "REQUIRED",
+          "priority": 20,
+          "userSetupAllowed": false,
           "authenticator": "auth-username-password-form",
           "authenticatorFlow": false
+        },
+        {
+          "requirement": "REQUIRED",
+          "priority": 30,
+          "userSetupAllowed": false,
+          "authenticator": "matura-sign-in-policy",
+          "authenticatorFlow": false,
+          "authenticatorConfig": "matura sign-in password"
+        }
+      ]
+    },
+    {
+      "alias": "matura browser level 2",
+      "description": "Step-up: the second factor, enrolled first when the user has none",
+      "providerId": "basic-flow",
+      "topLevel": false,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "requirement": "REQUIRED",
+          "priority": 10,
+          "userSetupAllowed": false,
+          "authenticator": "conditional-level-of-authentication",
+          "authenticatorFlow": false,
+          "authenticatorConfig": "matura level 2"
         },
         {
           "requirement": "CONDITIONAL",
@@ -177,14 +236,14 @@
           "requirement": "REQUIRED",
           "priority": 30,
           "userSetupAllowed": false,
-          "authenticator": "matura-mfa-policy",
+          "authenticator": "matura-second-factor",
           "authenticatorFlow": false
         }
       ]
     },
     {
       "alias": "matura browser second factor",
-      "description": "Second factor for users who have one: TOTP, security key, passkey or recovery code",
+      "description": "Challenge for users who have a second factor: TOTP, security key, passkey or recovery code",
       "providerId": "basic-flow",
       "topLevel": false,
       "builtIn": false,
@@ -228,7 +287,7 @@
     },
     {
       "alias": "matura post broker login",
-      "description": "After a social sign-in: second factor and Matura's MFA policy",
+      "description": "After a social sign-in: Matura's sign-in policy, then the second factor as in the browser flow",
       "providerId": "basic-flow",
       "topLevel": true,
       "builtIn": false,
@@ -238,20 +297,76 @@
           "priority": 10,
           "userSetupAllowed": false,
           "authenticatorFlow": true,
-          "flowAlias": "matura post broker second factor"
+          "flowAlias": "matura post broker level 1"
+        },
+        {
+          "requirement": "CONDITIONAL",
+          "priority": 20,
+          "userSetupAllowed": false,
+          "authenticatorFlow": true,
+          "flowAlias": "matura post broker level 2"
+        }
+      ]
+    },
+    {
+      "alias": "matura post broker level 1",
+      "description": "The social sign-in counts as level 1, unless Matura's sign-in policy refuses it",
+      "providerId": "basic-flow",
+      "topLevel": false,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "requirement": "REQUIRED",
+          "priority": 10,
+          "userSetupAllowed": false,
+          "authenticator": "conditional-level-of-authentication",
+          "authenticatorFlow": false,
+          "authenticatorConfig": "matura level 1"
         },
         {
           "requirement": "REQUIRED",
           "priority": 20,
           "userSetupAllowed": false,
-          "authenticator": "matura-mfa-policy",
+          "authenticator": "matura-sign-in-policy",
+          "authenticatorFlow": false,
+          "authenticatorConfig": "matura sign-in social"
+        }
+      ]
+    },
+    {
+      "alias": "matura post broker level 2",
+      "description": "The second factor, enrolled first when the user has none",
+      "providerId": "basic-flow",
+      "topLevel": false,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "requirement": "REQUIRED",
+          "priority": 10,
+          "userSetupAllowed": false,
+          "authenticator": "conditional-level-of-authentication",
+          "authenticatorFlow": false,
+          "authenticatorConfig": "matura level 2"
+        },
+        {
+          "requirement": "CONDITIONAL",
+          "priority": 20,
+          "userSetupAllowed": false,
+          "authenticatorFlow": true,
+          "flowAlias": "matura post broker second factor"
+        },
+        {
+          "requirement": "REQUIRED",
+          "priority": 30,
+          "userSetupAllowed": false,
+          "authenticator": "matura-second-factor",
           "authenticatorFlow": false
         }
       ]
     },
     {
       "alias": "matura post broker second factor",
-      "description": "Second factor for users who have one: TOTP, security key, passkey or recovery code",
+      "description": "Challenge for users who have a second factor: TOTP, security key, passkey or recovery code",
       "providerId": "basic-flow",
       "topLevel": false,
       "builtIn": false,
@@ -352,8 +467,338 @@
           "userSetupAllowed": false,
           "authenticator": "matura-sso",
           "authenticatorFlow": false
+        },
+        {
+          "requirement": "CONDITIONAL",
+          "priority": 20,
+          "userSetupAllowed": false,
+          "authenticatorFlow": true,
+          "flowAlias": "matura sso level 1"
         }
       ]
+    },
+    {
+      "alias": "matura sso level 1",
+      "description": "A sign-in through the tenant's identity provider counts as level 1",
+      "providerId": "basic-flow",
+      "topLevel": false,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "requirement": "REQUIRED",
+          "priority": 10,
+          "userSetupAllowed": false,
+          "authenticator": "conditional-level-of-authentication",
+          "authenticatorFlow": false,
+          "authenticatorConfig": "matura level 1"
+        },
+        {
+          "requirement": "REQUIRED",
+          "priority": 20,
+          "userSetupAllowed": false,
+          "authenticator": "allow-access-authenticator",
+          "authenticatorFlow": false
+        }
+      ]
+    },
+    {
+      "alias": "matura reset credentials",
+      "description": "Forgotten password: the emailed link, the second factor when the user has one or must have one, then the new password",
+      "providerId": "basic-flow",
+      "topLevel": true,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "requirement": "REQUIRED",
+          "priority": 10,
+          "userSetupAllowed": false,
+          "authenticator": "reset-credentials-choose-user",
+          "authenticatorFlow": false
+        },
+        {
+          "requirement": "REQUIRED",
+          "priority": 20,
+          "userSetupAllowed": false,
+          "authenticator": "reset-credential-email",
+          "authenticatorFlow": false
+        },
+        {
+          "requirement": "REQUIRED",
+          "priority": 30,
+          "userSetupAllowed": false,
+          "authenticator": "matura-sign-in-policy",
+          "authenticatorFlow": false,
+          "authenticatorConfig": "matura sign-in reset"
+        },
+        {
+          "requirement": "CONDITIONAL",
+          "priority": 40,
+          "userSetupAllowed": false,
+          "authenticatorFlow": true,
+          "flowAlias": "matura reset level 1"
+        },
+        {
+          "requirement": "CONDITIONAL",
+          "priority": 50,
+          "userSetupAllowed": false,
+          "authenticatorFlow": true,
+          "flowAlias": "matura reset level 2"
+        },
+        {
+          "requirement": "REQUIRED",
+          "priority": 60,
+          "userSetupAllowed": false,
+          "authenticator": "reset-password",
+          "authenticatorFlow": false
+        }
+      ]
+    },
+    {
+      "alias": "matura reset level 1",
+      "description": "The emailed link counts as level 1",
+      "providerId": "basic-flow",
+      "topLevel": false,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "requirement": "REQUIRED",
+          "priority": 10,
+          "userSetupAllowed": false,
+          "authenticator": "conditional-level-of-authentication",
+          "authenticatorFlow": false,
+          "authenticatorConfig": "matura level 1"
+        },
+        {
+          "requirement": "REQUIRED",
+          "priority": 20,
+          "userSetupAllowed": false,
+          "authenticator": "allow-access-authenticator",
+          "authenticatorFlow": false
+        }
+      ]
+    },
+    {
+      "alias": "matura reset level 2",
+      "description": "The second factor, enrolled first when the user has none",
+      "providerId": "basic-flow",
+      "topLevel": false,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "requirement": "REQUIRED",
+          "priority": 10,
+          "userSetupAllowed": false,
+          "authenticator": "conditional-level-of-authentication",
+          "authenticatorFlow": false,
+          "authenticatorConfig": "matura level 2"
+        },
+        {
+          "requirement": "CONDITIONAL",
+          "priority": 20,
+          "userSetupAllowed": false,
+          "authenticatorFlow": true,
+          "flowAlias": "matura reset second factor"
+        },
+        {
+          "requirement": "REQUIRED",
+          "priority": 30,
+          "userSetupAllowed": false,
+          "authenticator": "matura-second-factor",
+          "authenticatorFlow": false
+        }
+      ]
+    },
+    {
+      "alias": "matura reset second factor",
+      "description": "Challenge for users who have a second factor: TOTP, security key, passkey or recovery code",
+      "providerId": "basic-flow",
+      "topLevel": false,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "requirement": "REQUIRED",
+          "priority": 10,
+          "userSetupAllowed": false,
+          "authenticator": "conditional-user-configured",
+          "authenticatorFlow": false
+        },
+        {
+          "requirement": "ALTERNATIVE",
+          "priority": 20,
+          "userSetupAllowed": false,
+          "authenticator": "auth-otp-form",
+          "authenticatorFlow": false
+        },
+        {
+          "requirement": "ALTERNATIVE",
+          "priority": 30,
+          "userSetupAllowed": false,
+          "authenticator": "webauthn-authenticator",
+          "authenticatorFlow": false
+        },
+        {
+          "requirement": "ALTERNATIVE",
+          "priority": 40,
+          "userSetupAllowed": false,
+          "authenticator": "webauthn-authenticator-passwordless",
+          "authenticatorFlow": false
+        },
+        {
+          "requirement": "ALTERNATIVE",
+          "priority": 50,
+          "userSetupAllowed": false,
+          "authenticator": "auth-recovery-authn-code-form",
+          "authenticatorFlow": false
+        }
+      ]
+    },
+    {
+      "alias": "matura direct grant",
+      "description": "Password grant, for clients that allow it (Matura's own do not)",
+      "providerId": "basic-flow",
+      "topLevel": true,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "requirement": "REQUIRED",
+          "priority": 10,
+          "userSetupAllowed": false,
+          "authenticator": "direct-grant-validate-username",
+          "authenticatorFlow": false
+        },
+        {
+          "requirement": "REQUIRED",
+          "priority": 20,
+          "userSetupAllowed": false,
+          "authenticator": "direct-grant-validate-password",
+          "authenticatorFlow": false
+        },
+        {
+          "requirement": "CONDITIONAL",
+          "priority": 30,
+          "userSetupAllowed": false,
+          "authenticatorFlow": true,
+          "flowAlias": "matura direct grant otp"
+        },
+        {
+          "requirement": "REQUIRED",
+          "priority": 40,
+          "userSetupAllowed": false,
+          "authenticator": "matura-sign-in-policy",
+          "authenticatorFlow": false,
+          "authenticatorConfig": "matura sign-in direct grant"
+        }
+      ]
+    },
+    {
+      "alias": "matura direct grant otp",
+      "description": "The one-time code, for users who have one",
+      "providerId": "basic-flow",
+      "topLevel": false,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "requirement": "REQUIRED",
+          "priority": 10,
+          "userSetupAllowed": false,
+          "authenticator": "conditional-user-configured",
+          "authenticatorFlow": false
+        },
+        {
+          "requirement": "REQUIRED",
+          "priority": 20,
+          "userSetupAllowed": false,
+          "authenticator": "direct-grant-validate-otp",
+          "authenticatorFlow": false
+        }
+      ]
+    },
+    {
+      "alias": "matura registration",
+      "description": "Sign-up, refused for addresses whose organisation requires single sign-on",
+      "providerId": "basic-flow",
+      "topLevel": true,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "requirement": "REQUIRED",
+          "priority": 10,
+          "userSetupAllowed": false,
+          "authenticator": "registration-page-form",
+          "authenticatorFlow": true,
+          "flowAlias": "matura registration form"
+        }
+      ]
+    },
+    {
+      "alias": "matura registration form",
+      "description": "The registration form",
+      "providerId": "form-flow",
+      "topLevel": false,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "requirement": "REQUIRED",
+          "priority": 20,
+          "userSetupAllowed": false,
+          "authenticator": "registration-user-creation",
+          "authenticatorFlow": false
+        },
+        {
+          "requirement": "REQUIRED",
+          "priority": 30,
+          "userSetupAllowed": false,
+          "authenticator": "matura-sso-registration",
+          "authenticatorFlow": false
+        },
+        {
+          "requirement": "REQUIRED",
+          "priority": 50,
+          "userSetupAllowed": false,
+          "authenticator": "registration-password-action",
+          "authenticatorFlow": false
+        }
+      ]
+    }
+  ],
+  "authenticatorConfig": [
+    {
+      "alias": "matura level 1",
+      "config": {
+        "loa-condition-level": "1",
+        "loa-max-age": "36000"
+      }
+    },
+    {
+      "alias": "matura level 2",
+      "config": {
+        "loa-condition-level": "2",
+        "loa-max-age": "36000"
+      }
+    },
+    {
+      "alias": "matura sign-in password",
+      "config": {
+        "method": "password"
+      }
+    },
+    {
+      "alias": "matura sign-in social",
+      "config": {
+        "method": "social"
+      }
+    },
+    {
+      "alias": "matura sign-in reset",
+      "config": {
+        "method": "reset"
+      }
+    },
+    {
+      "alias": "matura sign-in direct grant",
+      "config": {
+        "method": "direct_grant"
+      }
     }
   ]
 }

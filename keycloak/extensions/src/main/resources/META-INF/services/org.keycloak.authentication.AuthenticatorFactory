@@ -1,2 +1,4 @@
 dev.matura.keycloak.MaturaMfaPolicyAuthenticatorFactory
 dev.matura.keycloak.MaturaSsoAuthenticatorFactory
+dev.matura.keycloak.MaturaSignInPolicyAuthenticatorFactory
+dev.matura.keycloak.MaturaSecondFactorAuthenticatorFactory

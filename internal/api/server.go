@@ -208,6 +208,7 @@ func (s *Server) Handler() http.Handler {
 	s.handle(api, "POST /v1/tenants/{tid}/members/{uid}", s.memberAction) // {uid}:sign-out, {uid}:reset-mfa
 	s.handle(api, "GET /v1/tenants/{tid}/sso", s.getSSO)
 	s.handle(api, "POST /v1/tenants/{tid}/sso", s.createSSO)
+	s.handle(api, "PATCH /v1/tenants/{tid}/sso", s.updateSSO)
 	s.handle(api, "DELETE /v1/tenants/{tid}/sso", s.deleteSSO)
 	s.handle(api, "GET /v1/tenants/{tid}/domains", s.listDomains)
 	s.handle(api, "POST /v1/tenants/{tid}/domains", s.addDomain)

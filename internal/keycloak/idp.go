@@ -116,3 +116,19 @@ func (c *Client) PutIdentityProvider(ctx context.Context, idp IdentityProvider, 
 }
 
 func isNotFound(err error) bool { return errors.Is(err, ErrNotFound) }
+
+// FlowExists reports whether the realm has an authentication flow with this alias.
+func (c *Client) FlowExists(ctx context.Context, alias string) (bool, error) {
+	var flows []struct {
+		Alias string `json:"alias"`
+	}
+	if err := c.do(ctx, http.MethodGet, "authentication/flows", nil, &flows); err != nil {
+		return false, err
+	}
+	for _, f := range flows {
+		if f.Alias == alias {
+			return true, nil
+		}
+	}
+	return false, nil
+}

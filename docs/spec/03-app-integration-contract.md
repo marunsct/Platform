@@ -54,7 +54,7 @@ Issued by Keycloak with the Matura mapper (TS5). JWT, ES256 or RS256, 5-minute l
 | `perms_ref` | string | instead of `perms` when they would exceed 40 entries: read them from `matura_app_role` for `roles` |
 | `ver` | object | `{"u": 12, "m": 40, "t": 7}`: versions of the user, membership and tenant rows that produced the token |
 | `pmode` | string | placement mode for this app and tenant: `shared`, `schema` or `database` (routing hint; the SDK still checks its placement cache) |
-| `acr`, `amr` | | MFA level and methods |
+| `acr`, `amr` | | `acr` `"2"`: the session includes a second factor; `"1"` or `"0"`: it does not. To require one, send `acr_values=2` in the authorisation request and check the claim (§2.3). Matura's realm issues no `amr` |
 | `sid` | string | session id, for back-channel logout |
 | `kind` | string | what `sub` is: `human`, `service` (a tenant service account) or `agent` (an AI agent); absent in tokens from before TS15, which count as `human` (or `service` when they have `client_id` and no `email`) |
 | `act` | object | delegated tokens only: `{"sub": <agent id>, "kind": "agent", "client_id": "agent-…"}`, the agent acting for `sub` (RFC 8693 §4.1); `perms` are then only those both the person and the agent have |
@@ -118,6 +118,16 @@ good keys while the endpoint is unreachable.
   An app that runs one process may rely on those alone.
 - An action that must not run on a revoked token even for those minutes needs its own check against Matura; the token
   alone cannot give it.
+
+### 2.3 Step-up authentication
+
+For a sensitive action, check that the token has `acr` `"2"` (the SDKs' `mfa`). When it does not, send the user to the
+authorisation endpoint again with `acr_values=2`, adding
+`claims={"id_token":{"acr":{"essential":true,"values":["2"]}}}` if a weaker answer should be an error. A signed-in
+user is asked only for their second factor and enrols one first if they have none. Check the claim of the new token:
+anyone can remove a parameter from a request. A sign-in through a company's own identity provider has `acr` `"1"`,
+whatever that provider asked for, until a step-up. `acr` says that the session used a second factor, not how recently;
+use `max_age` for a fresh sign-in.
 
 ## 3. Contract tables
 

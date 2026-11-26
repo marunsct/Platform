@@ -165,19 +165,20 @@ type SSOConnection struct {
 	Config            map[string]string `json:"config"`
 	SealedSecret      []byte            `json:"-"`
 	DefaultTenantRole string            `json:"default_tenant_role"`
+	SSOOnly           bool              `json:"sso_only"` // domain addresses must use the identity provider
 	Version           int64             `json:"version"`
 	CreatedAt         time.Time         `json:"created_at"`
 	UpdatedAt         time.Time         `json:"updated_at"`
 }
 
-const ssoCols = `tenant_id, alias, protocol, display_name, config, client_secret, default_tenant_role, version,
-	created_at, updated_at`
+const ssoCols = `tenant_id, alias, protocol, display_name, config, client_secret, default_tenant_role, sso_only,
+	version, created_at, updated_at`
 
 func scanSSO(row pgx.Row) (SSOConnection, error) {
 	var c SSOConnection
 	var cfg []byte
 	err := row.Scan(&c.TenantID, &c.Alias, &c.Protocol, &c.DisplayName, &cfg, &c.SealedSecret, &c.DefaultTenantRole,
-		&c.Version, &c.CreatedAt, &c.UpdatedAt)
+		&c.SSOOnly, &c.Version, &c.CreatedAt, &c.UpdatedAt)
 	if err == nil {
 		err = json.Unmarshal(cfg, &c.Config)
 	}
@@ -245,6 +246,124 @@ func (s *Store) DeleteSSO(ctx context.Context, sc Scope, tenantID uuid.UUID) err
 		}
 		return audit(ctx, tx, tenantID, "sso.deleted", ssoTarget(tenantID), c)
 	})
+}
+
+// SetSSOOnly turns SSO-only on or off for the tenant's connection. Turning it on needs a verified domain: it applies
+// to the addresses in those. ifVersion, when not 0, must be the connection's version; no change keeps the version.
+func (s *Store) SetSSOOnly(ctx context.Context, sc Scope, tenantID uuid.UUID, only bool, ifVersion int64) (SSOConnection, error) {
+	var out SSOConnection
+	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
+		cur, err := scanSSO(tx.QueryRow(ctx, `SELECT `+ssoCols+` FROM tenant_sso WHERE tenant_id = $1 FOR UPDATE`,
+			tenantID))
+		if err != nil {
+			return err
+		}
+		if ifVersion != 0 && cur.Version != ifVersion {
+			return ErrVersion
+		}
+		if cur.SSOOnly == only {
+			out = cur
+			return nil
+		}
+		if only {
+			var verified bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM tenant_domain WHERE tenant_id = $1
+				AND verified_at IS NOT NULL)`, tenantID).Scan(&verified); err != nil {
+				return err
+			}
+			if !verified {
+				return invalid("verify an email domain first: single sign-on is required for addresses in verified domains")
+			}
+		}
+		v, err := nextVersion(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if out, err = scanSSO(tx.QueryRow(ctx, `UPDATE tenant_sso SET sso_only = $2, version = $3, updated_at = now()
+			WHERE tenant_id = $1 RETURNING `+ssoCols, tenantID, only, v)); err != nil {
+			return err
+		}
+		return audit(ctx, tx, tenantID, "sso.updated", ssoTarget(tenantID), out)
+	})
+	return out, err
+}
+
+// The ways of signing in that Keycloak asks about (SignInPolicy). SSO through a tenant's identity provider is
+// checked by SSOLogin instead.
+const (
+	SignInPassword     = "password" // a password or passkey in the browser
+	SignInSocial       = "social"   // Google, GitHub
+	SignInReset        = "reset"    // forgotten password
+	SignInRegistration = "registration"
+	SignInDirectGrant  = "direct_grant" // the password grant
+)
+
+// SignInPolicy is what a sign-in that does not go through a tenant's identity provider must meet.
+type SignInPolicy struct {
+	MFARequired bool `json:"mfa_required"`
+	// BreakGlass: the address must use SSO, but the user is an owner of that tenant, who keeps this way in.
+	BreakGlass bool `json:"break_glass"`
+}
+
+// SignInPolicy decides a sign-in with credentials Keycloak holds, or a social account (TS13). When an active tenant
+// with SSO-only has verified the address's domain, it is refused (*TokenRefusal sso_required), except for that
+// tenant's active owners: they are its break-glass accounts, in the browser (password, passkey or forgotten
+// password) and with a second factor. A second factor is required of them, and of members of a tenant whose policy
+// requires one. Each break-glass use is audited in the tenant's log. It reads across tenants (operator scope); only
+// the internal API calls it. userID is zero at registration.
+func (s *Store) SignInPolicy(ctx context.Context, userID uuid.UUID, email, method string) (SignInPolicy, error) {
+	var out SignInPolicy
+	var tenantID uuid.UUID
+	var slug string
+	var owner bool
+	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+		if email == "" && userID != uuid.Nil {
+			if err := tx.QueryRow(ctx, `SELECT coalesce(email, '') FROM app_user WHERE id = $1`, userID).
+				Scan(&email); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		}
+		domain := EmailDomain(email)
+		if domain == "" {
+			return nil
+		}
+		err := tx.QueryRow(ctx, `SELECT t.id, t.slug, EXISTS (SELECT 1 FROM membership m WHERE m.tenant_id = t.id
+				AND m.user_id = $2 AND m.tenant_role = 'owner' AND m.status = 'active')
+			FROM tenant_domain d
+			JOIN tenant t ON t.id = d.tenant_id AND t.status = 'active'
+			JOIN tenant_sso c ON c.tenant_id = d.tenant_id AND c.sso_only
+			WHERE d.domain = $1 AND d.verified_at IS NOT NULL`, domain, userID).Scan(&tenantID, &slug, &owner)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
+	if err != nil {
+		return out, err
+	}
+	if tenantID != uuid.Nil {
+		if !owner || (method != SignInPassword && method != SignInReset) {
+			return out, refuse("sso_required", "your organisation requires single sign-on: sign in through your "+
+				"organisation's identity provider")
+		}
+		out.BreakGlass, out.MFARequired = true, true
+	}
+	if userID == uuid.Nil {
+		return out, nil
+	}
+	if !out.MFARequired {
+		tenants, err := s.TenantsRequiringMFA(ctx, userID)
+		if err != nil {
+			return out, err
+		}
+		out.MFARequired = len(tenants) > 0
+	}
+	if out.BreakGlass {
+		actor := WithActor(ctx, Actor{Kind: "user", ID: userID, Email: email})
+		err = s.RecordAudit(actor, Scope{Operator: true}, tenantID, "sso.break_glass", ssoTarget(tenantID),
+			map[string]any{"user_id": userID, "method": method, "tenant": slug})
+	}
+	return out, err
 }
 
 // Discovery is where home-realm discovery sends an address.

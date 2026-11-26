@@ -7,32 +7,21 @@ import org.keycloak.authentication.Authenticator;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RealmModel;
 import org.keycloak.models.UserModel;
-import org.keycloak.models.credential.OTPCredentialModel;
-import org.keycloak.models.credential.WebAuthnCredentialModel;
-
-import java.util.List;
 
 /**
- * Enforces tenant MFA policies (TS12). It runs after the password and the conditional second-factor step of
- * Matura's browser flow, and in the post-login flow of social identity providers. It asks maturad whether the user
+ * Enforces tenant MFA policies (TS12) in realms whose flows were imported before the step-up flows, which use
+ * {@code matura-sign-in-policy} and {@code matura-second-factor} instead. It runs after the password and the
+ * conditional second-factor step, and in the post-login flow of social identity providers. It asks maturad whether the user
  * belongs to a tenant whose security policy requires MFA; if so and the user has no second factor yet, it adds the
  * required action that enrols one (TOTP by default), so the sign-in cannot finish without it. Users who already have
  * a second factor were challenged for it by the step before. If maturad cannot be reached, sign-in fails (closed).
  */
 public class MaturaMfaPolicyAuthenticator implements Authenticator {
 
-    /** Credential types that count as a second factor and that Matura's flows challenge. */
-    static final List<String> SECOND_FACTORS = List.of(OTPCredentialModel.TYPE,
-            WebAuthnCredentialModel.TYPE_TWOFACTOR, WebAuthnCredentialModel.TYPE_PASSWORDLESS);
-
     private final String enrolAction;
 
     MaturaMfaPolicyAuthenticator(String enrolAction) {
         this.enrolAction = enrolAction;
-    }
-
-    static boolean hasSecondFactor(UserModel user) {
-        return SECOND_FACTORS.stream().anyMatch(t -> user.credentialManager().isConfiguredFor(t));
     }
 
     @Override
@@ -51,8 +40,10 @@ public class MaturaMfaPolicyAuthenticator implements Authenticator {
                     .createErrorPage(Response.Status.SERVICE_UNAVAILABLE));
             return;
         }
-        if (required && !hasSecondFactor(user)) {
-            context.getAuthenticationSession().addRequiredAction(enrolAction);
+        if (required) {
+            SecondFactors.enrolIfMissing(context, user, enrolAction);
+        } else if (SecondFactors.has(user)) {
+            SecondFactors.promptForRecoveryCodes(context, user);
         }
         context.success();
     }
