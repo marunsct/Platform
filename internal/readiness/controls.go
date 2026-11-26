@@ -72,7 +72,8 @@ var Catalogue = []Control{
 		Refs: refs(iso, "A.8.10", iso, "A.8.24", gdpr, "Art. 17", gdpr, "Art. 32(1)(a)"),
 		install: func(f Facts) (Status, string) {
 			return check(f.Install.TenantKeys, "tenant keys are on: deleting a tenant destroys its keys, so its sealed data "+
-				"cannot be read again, from backups either (crypto-shredding)",
+				"cannot be read from the live installation again; backups can open it until they expire, unless the tenant "+
+				"brought its own key and destroyed it",
 				"tenant keys are off (MATURA_TENANT_KEYS=off): tenant secrets are sealed under the installation key only")
 		},
 	},

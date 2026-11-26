@@ -93,7 +93,9 @@ database backups, or move the key to a KMS.
 
 Passes when tenant keys are on (`MATURA_TENANT_KEYS`, on by default): each tenant's secrets and the data keys its
 apps encrypt fields with are sealed under a key of its own, which is destroyed when the tenant is deleted, so its
-sealed data cannot be read again, from backups either (§9.2). Fix: remove `MATURA_TENANT_KEYS=off`.
+sealed data cannot be read from the live installation again. Backups taken earlier can still open it until they
+expire, unless the tenant brought its own key and destroyed it ([backup guide](backup.md#deleted-tenants-and-backups),
+technical specification §9.2). Fix: remove `MATURA_TENANT_KEYS=off`.
 
 ### install-oidc
 

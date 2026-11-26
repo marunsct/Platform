@@ -477,10 +477,23 @@ download opens them, and the recorded SHA-256 is of the plain bundle.
   keys back to the ring (the tenant's key must still work).
 - **Crypto-shredding:** when a deleted tenant is finished (`tenant.deleted`, §5.3) its key versions are erased
   (`wrapped` set to NULL, `status` destroyed) and its key provider forgotten, in the same transaction, audited as
-  `tenant_key.destroyed`. From then on nothing sealed under them opens — copies in backups included, since backups
-  hold only sealed keys: data keys answer 410 `tenant-key-destroyed`, and an app's field-encrypted data is gone.
+  `tenant_key.destroyed`. From then on nothing sealed under them opens in the live installation: data keys answer 410
+  `tenant-key-destroyed`, and an app's field-encrypted data cannot be read.
+- **Backups, and what shredding does not do (decision D5):** only **bring-your-own-key gives full crypto-shredding**.
+  - With the installation's key, a database backup taken before the deletion holds the tenant keys sealed by the
+    ring. Whoever restores it and has the KEK can open the tenant's sealed data again. The data is beyond recovery
+    only when every such backup, with its write-ahead log, has expired: **backup retention bounds the window**,
+    counted from `tenant_key.destroyed` (after the deletion grace period), not from the deletion request.
+  - With the tenant's own key, backups taken while it was in use hold tenant keys that only that key opens. They are
+    unreadable once the **tenant destroys the key**. Deleting the tenant in Matura does not destroy it, and revoking
+    maturad's access is not enough: access can be granted again, and a backup holds the (ring-sealed) provider
+    settings. Backups taken before the tenant set its key, or after it went back to the installation's, still hold
+    ring-sealed copies of the versions that existed then, until they expire.
+  - Either way, shredding covers only what is sealed under tenant keys (tenant secrets, export bundles, data apps
+    encrypt with data keys). Everything else, such as members, invitations and the audit log, is in backups in the
+    clear until they expire. How to set retention: [backup guide](../guide/backup.md#deleted-tenants-and-backups).
 
-Not built yet: tenant export bundles are still stored unsealed until downloaded or expired; PKCS#11.
+Not built yet: PKCS#11.
 
 ## 10. Configuration
 
