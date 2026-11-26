@@ -107,6 +107,9 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Fixed
 
+- A restored suspended tenant keeps its suspension reason.
+- The invitation page says when a plan is full instead of "Something went wrong".
+- A new user's simultaneous first requests no longer fail with 409.
 - Schema-mode sessions and migrations resolve the app's Postgres extensions.
 - The Python migration helper no longer runs under the plan's timeouts.
 - Shared mode: Matura's changes can be applied under row-level security. The `matura_*` contract tables no longer force
@@ -147,6 +150,11 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   policy call. The pool gets nine more connections unless the URL sets `pool_max_conns`.
 
 ### Added
+- Operator area: delete and restore tenants; create a tenant for an owner's email address without joining it
+  (`owner_email`, owner invitation); plans and per-tenant limits; app roles under Installation > Apps (tenant Roles
+  pages are now read-only).
+- `MATURA_TENANT_SIGNUP=open|operators` controls who creates organisations (default `open`).
+- Owners can see plan usage, delete their organisation and restore it in the portal.
 - Portal: an operator area (Installation) with a dashboard, a searchable and paged tenant table, and each tenant's
   record with usage and data placements; operators rename, suspend and resume tenants there. The organisation switcher
   no longer lists every tenant to operators.
