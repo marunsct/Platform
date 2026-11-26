@@ -4564,7 +4564,8 @@ paths:
         Short-lived connection details for a platform-managed placement (`Cache-Control: no-store`). `purpose: migrate`
         returns the role that owns the tables. The body may be empty. For a tenant that is suspended or waiting for
         deletion, in any mode, it answers 409 with problem type `…/tenant-suspended`; a placement that is not
-        provisioned yet, or is app-managed, answers 409 `…/conflict`.
+        provisioned yet, or is app-managed, answers 409 `…/conflict`, as does a tenant just resumed until its database
+        role may log in again (try again shortly).
       tags: [app-backend, placements]
       security:
         - appBasic: []

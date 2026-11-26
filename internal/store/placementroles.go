@@ -56,10 +56,14 @@ func (s *Store) NextRoleJob(ctx context.Context) (RoleJob, error) {
 	return j, err
 }
 
-// RoleChanging records, before the server is touched, that the role may no longer be as recorded.
+// RoleChanging records, before the server is touched, that the role may no longer be as recorded: access_pending
+// when its login may be closed (no credentials are handed out then), and no known limits ('null', which no plan asks
+// for) when those change, so that an interrupted change is applied again.
 func (s *Store) RoleChanging(ctx context.Context, j RoleJob) error {
 	return s.tx(ctx, Scope{TenantID: j.TenantID, Operator: true}, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `UPDATE placement SET access_pending = true WHERE id = $1`, j.PlacementID)
+		_, err := tx.Exec(ctx, `UPDATE placement SET access_pending = access_pending OR $2,
+			role_limits = CASE WHEN $3 THEN 'null'::jsonb ELSE role_limits END WHERE id = $1`,
+			j.PlacementID, j.Disabled || j.WasDisabled, j.SetLimits)
 		return err
 	})
 }

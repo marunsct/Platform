@@ -481,12 +481,14 @@ Disabling an app for a tenant keeps its placement, data and credentials.
 **Suspend and resume.** While a tenant is `suspended` or `pending_deletion`, the credentials call answers `409` with
 problem type `tenant-suspended` for its platform-managed placements in every mode. In `schema` and `database` mode the
 provisioner also sets the tenant's role `NOLOGIN` and then ends its sessions (`pg_terminate_backend`), normally within
-seconds of the change; resuming, or restoring to `active`, sets `LOGIN` again with the same password. A restore to
-`suspended` keeps it closed. A tenant being deleted (`deleting`) can log in again, so that the app can remove what
-refers to its data before it calls `:deleted`. `shared` mode's roles belong to all of the app's shared tenants and are
-never changed: there, and with app-managed storage, the app refuses a suspended tenant itself (from `matura_tenant`).
-A change that fails (the server cannot be reached) is recorded in the placement's `error` and retried after 1 minute,
-doubling to 5. Both changes are audited (`placement.access.suspended`, `placement.access.resumed`).
+seconds of the change; resuming, or restoring to `active`, sets `LOGIN` again with the same password. Until it has, the
+credentials call answers `409` `conflict` (to apps: not ready yet), so that no password the server would refuse is
+handed out; that holds too for a tenant resumed while its role was still being disabled. A restore to `suspended` keeps
+it closed. A tenant being deleted (`deleting`) can log in again, so that the app can remove what refers to its data
+before it calls `:deleted`. `shared` mode's roles belong to all of the app's shared tenants and are never changed:
+there, and with app-managed storage, the app refuses a suspended tenant itself (from `matura_tenant`). A change that
+fails (the server cannot be reached) is recorded in the placement's `error` and retried after 1 minute, doubling to 5.
+Both changes are audited (`placement.access.suspended`, `placement.access.resumed`).
 
 **What the admin role needs.** The role registered for a database server needs `CREATEDB` and `CREATEROLE`, not
 superuser, so a managed Postgres admin works. It grants itself membership, with inheritance, of the roles it creates,

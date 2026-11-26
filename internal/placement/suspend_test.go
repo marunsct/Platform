@@ -106,6 +106,16 @@ func TestSuspensionClosesTheTenantsRole(t *testing.T) {
 			for _, name := range suspended {
 				e.act(tenants[name], "resume")
 			}
+			// until the role may log in again, no password the server would refuse is handed out
+			for _, name := range []string{"sa", "da"} {
+				for _, migrate := range []bool{false, true} {
+					if _, err := e.st.PlacementCredentials(ctx, e.keys, e.app, tenants[name], migrate); !errors.Is(err,
+						store.ErrConflict) {
+						t.Errorf("%s credentials (migrate %v) before its role is open again: %v", name, migrate, err)
+					}
+				}
+			}
+			e.credentials(tenants["sh1"], false) // shared mode's roles were never closed
 			e.round(2)
 			for _, name := range suspended {
 				c := e.credentials(tenants[name], false)
@@ -230,4 +240,55 @@ func TestSuspensionCatchesUp(t *testing.T) {
 	if p := e.placement(tid); p.Error != nil || login() {
 		t.Fatalf("after the retry: %+v, can log in %v", p, login())
 	}
+}
+
+// TestResumeDuringASuspension: a tenant resumed while its role is still being disabled gets no credentials until the
+// role is open again; a change of limits alone never withholds them.
+func TestResumeDuringASuspension(t *testing.T) {
+	e := newEnv(t, false)
+	e.server("")
+	tid := e.tenant("quick-"+e.sfx, "schema")
+	e.round(1)
+	c := e.credentials(tid, false)
+
+	limits := func(raw string) {
+		t.Helper()
+		if _, err := e.su.Exec(ctx, `UPDATE tenant SET entitlement_overrides = $2::jsonb WHERE id = $1`, tid,
+			raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	limits(`{"postgres": {"connection_limit": 7}}`)
+	j, err := e.st.NextRoleJob(ctx)
+	if err != nil || j.Disabled || !j.SetLimits {
+		t.Fatalf("job %+v, %v", j, err)
+	}
+	if err := e.st.RoleChanging(ctx, j); err != nil {
+		t.Fatal(err)
+	}
+	e.credentials(tid, false) // the limits are being changed, or that failed: the tenant is served
+	limits(`{}`)              // and what may be half applied is applied again, though the plan asks what it asked before
+	if again, err := e.st.NextRoleJob(ctx); err != nil || !again.SetLimits {
+		t.Fatalf("an interrupted change of limits is forgotten: %+v, %v", again, err)
+	}
+	e.round(1)
+
+	e.act(tid, "suspend")
+	j, err = e.st.NextRoleJob(ctx)
+	if err != nil || !j.Disabled {
+		t.Fatalf("job %+v, %v", j, err)
+	}
+	if err := e.st.RoleChanging(ctx, j); err != nil {
+		t.Fatal(err)
+	}
+	// the provisioner has closed the login and is still ending sessions
+	if _, err := e.su.Exec(ctx, `ALTER ROLE `+pgx.Identifier{c.User}.Sanitize()+` NOLOGIN`); err != nil {
+		t.Fatal(err)
+	}
+	e.act(tid, "resume")
+	if _, err := e.st.PlacementCredentials(ctx, e.keys, e.app, tid, false); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("credentials while the role may be closed: %v", err)
+	}
+	e.round(1)
+	e.connect(e.credentials(tid, false))
 }

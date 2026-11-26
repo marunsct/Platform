@@ -271,7 +271,8 @@ type Credentials struct {
 
 // PlacementCredentials returns the runtime credentials of a platform-managed placement, or with migrate the role
 // that owns the tables (the same role except in shared mode). A suspended tenant gets none (ErrTenantSuspended),
-// whatever its mode.
+// whatever its mode, and one just resumed none (ErrConflict) until the provisioner has let its role log in again: a
+// password the server refuses would look like a fault to the app.
 func (s *Store) PlacementCredentials(ctx context.Context, km secrets.KeyManager, app App, tenantID uuid.UUID,
 	migrate bool) (Credentials, error) {
 	var c Credentials
@@ -288,9 +289,11 @@ func (s *Store) PlacementCredentials(ctx context.Context, km secrets.KeyManager,
 		if p.Manager != "platform" {
 			return fmt.Errorf("%w: the app manages this tenant's storage itself", ErrConflict)
 		}
-		var suspended bool
-		if err := tx.QueryRow(ctx, `SELECT `+loginDisabled+` FROM tenant t WHERE t.id = $1`, tenantID).
-			Scan(&suspended); err != nil {
+		var suspended, closed bool
+		if err := tx.QueryRow(ctx, `SELECT `+loginDisabled+`, p.login_disabled OR p.access_pending
+				FROM tenant t
+			JOIN placement p ON p.tenant_id = t.id AND p.id = $2 WHERE t.id = $1`, tenantID, p.ID).
+			Scan(&suspended, &closed); err != nil {
 			return mapErr(err)
 		}
 		if suspended {
@@ -300,6 +303,10 @@ func (s *Store) PlacementCredentials(ctx context.Context, km secrets.KeyManager,
 		case "provisioned", "migrating", "ready":
 		default:
 			return stateErr(p, "provisioned or ready")
+		}
+		if closed {
+			return fmt.Errorf("%w: access to the organisation's storage is being restored; try again shortly",
+				ErrConflict)
 		}
 		return tx.QueryRow(ctx, `SELECT s.host, s.port, s.sslmode, p.role_name, p.role_secret, p.owner_role_name,
 				p.owner_role_secret
