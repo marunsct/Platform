@@ -732,6 +732,7 @@ Readiness evaluates controls against the installation's real state and reports g
 the record is an event in the installation audit chain with action `evidence.<kind>`, target `evidence/<kind>` and
 data `{kind, passed, details}`, so it is hash-chained, append-only and exported with the chain. The response and
 `GET /admin/v1/evidence?kind=&limit=` give `{id, kind, passed, details, recorded_at, recorded_by, seq, hash}`.
+`scripts/backup.sh` covers the `matura`, `keycloak` and `openfga` databases (the last when the server has it).
 `scripts/backup.sh restore-test <dir> --report <url>` posts its result with `MATURA_TOKEN` (passed or not, with each
 database's outcome, the backup directory and its `created_at`).
 
