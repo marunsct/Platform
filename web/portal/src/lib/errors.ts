@@ -41,7 +41,13 @@ export function needsInvitation(err: unknown): boolean {
   return err instanceof ApiError && err.forbidden && !needsAdmin(err) && !(err.code in forbidden) && !err.code.startsWith("tenant-");
 }
 
+function tooMany(seconds: number | undefined): string {
+  if (!seconds) return "Too many requests. Wait a moment and try again.";
+  return `Too many requests. Try again in ${seconds} second${seconds === 1 ? "" : "s"}.`;
+}
+
 export function errorText(err: unknown): string {
+  if (err instanceof ApiError && err.status === 429) return tooMany(err.retryAfter);
   if (needsAdmin(err)) return "You need admin access for this.";
   if (err instanceof ApiError && err.forbidden) return forbiddenMessage(err).text;
   return err instanceof Error ? err.message : String(err);

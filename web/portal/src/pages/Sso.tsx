@@ -149,7 +149,6 @@ function ConnectionSection() {
   const [removing, setRemoving] = useState(false);
   const conn = useQuery({
     queryKey: keys.sso(tid),
-    retry: (n, e) => !(e instanceof ApiError && e.notFound) && n < 2,
     queryFn: async () => {
       try {
         return await ep.sso(tid);

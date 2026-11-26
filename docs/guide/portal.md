@@ -58,6 +58,9 @@ member.
 `MATURA_ISSUER` or audience, a clock far off, a disabled account), the portal stops redirecting and shows the
 server's reason with a **Sign out** button.
 
+When the server limits the request rate (429), the portal says how long to wait. Pages that only read try again by
+themselves when the wait is at most 30 seconds; nothing that changes data is repeated without you.
+
 Tokens stay in memory. Reloading the page sends the browser through Keycloak again, which returns straight away
 while its session lasts, so you rarely see a login form twice.
 

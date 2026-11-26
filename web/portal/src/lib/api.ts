@@ -8,6 +8,8 @@ export class ApiError extends Error {
     readonly status: number,
     readonly type: string,
     readonly detail: string,
+    /** Seconds to wait, from Retry-After. */
+    readonly retryAfter?: number,
   ) {
     super(detail || `request failed (${status})`);
     this.name = "ApiError";
@@ -106,5 +108,14 @@ async function toError(res: Response): Promise<ApiError> {
   } catch {
     // not problem+json: keep the status
   }
-  return new ApiError(res.status, type, detail || res.statusText || `request failed (${res.status})`);
+  const retryAfter = parseRetryAfter(res.headers.get("Retry-After"));
+  return new ApiError(res.status, type, detail || res.statusText || `request failed (${res.status})`, retryAfter);
+}
+
+/** Retry-After in seconds: a number of seconds or an HTTP date. */
+export function parseRetryAfter(v: string | null, now = Date.now()): number | undefined {
+  if (!v) return undefined;
+  if (/^\s*\d+\s*$/.test(v)) return Number(v);
+  const at = Date.parse(v);
+  return Number.isNaN(at) ? undefined : Math.max(0, Math.ceil((at - now) / 1000));
 }
