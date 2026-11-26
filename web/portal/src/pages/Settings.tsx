@@ -8,6 +8,7 @@ import { keys, useCurrentTenant } from "../app/queries";
 import { Card, PageHeader, QueryView, errorText } from "../app/states";
 import { spoken, until, useSupportDecision } from "../app/support";
 import { UsageTable } from "../app/UsageTable";
+import { SecuritySettings } from "./Security";
 import type { SupportAccess, SupportPolicy, Tenant } from "../lib/types";
 import { Badge, Button, Dialog, EmptyState, Field, Input, Select, Table, Td, Th, THead, Tr, useToast, type Tone } from "../ui";
 
@@ -244,6 +245,7 @@ function SettingsContent() {
           <Requests tid={tid} owner={isOwner} />
         </div>
       </section>
+      <SecuritySettings tid={tid} />
       <PlanAndUsage tid={tid} />
       {isOwner && tenant.data ? <DeleteOrganisation tenant={tenant.data} /> : null}
     </>

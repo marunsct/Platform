@@ -18,7 +18,7 @@ it at **`/portal/`**; there is nothing else to deploy. Technical details: [spec 
 | Single sign-on | verify email domains (TXT record shown to copy; check now, which says when the record is not found yet and shows why); connect an OIDC or SAML identity provider and copy the redirect URI, entity ID and metadata for its administrator; disconnect | owners and admins |
 | Directory sync | SCIM base URL and tokens (created, shown once, revoked); map identity-provider groups to app roles (removing a mapping asks first) | owners manage tokens; owners and admins manage mappings |
 | Audit log | filter by actor and action; open an event for its details and hashes (its action is a button, so the keyboard works); verify the hash chain | owners and admins |
-| Settings | plan and usage against its limits (read-only); owners delete the organisation (typing its name); support access: choose whether operators need an owner's approval (default), may start without it, or are refused; see every request with who answered and how often it was used; approve, deny, revoke | owners change it and answer; admins see it |
+| Settings | security policy: require a second factor, longest sign-in and idle time, email domains that may be invited, IP allow-list (a list that leaves out your own address is refused); **Require single sign-on** (owners only; needs a connected identity provider); plan and usage against its limits (read-only); owners delete the organisation (typing its name); support access: choose whether operators need an owner's approval (default), may start without it, or are refused; see every request with who answered and how often it was used; approve, deny, revoke | owners and admins change the security policy; owners require single sign-on, delete the organisation, and change and answer support access; admins see those |
 | My account | your profile as Matura knows it, a link to edit it at the identity provider, your organisations | everyone |
 
 The organisation switcher at the top of the sidebar lists your own organisations (operators too) and keeps
@@ -61,7 +61,7 @@ what you do there is about the whole installation. Anyone else who opens the add
 | Tenants | every organisation by address name, with status, plan, members and creation date; search by name or address name; filter by status (deleted ones show only when you ask for them); **Load more** after the first 50; a name opens the tenant's record; **New tenant** (below) |
 | Apps | every registered app; an app's page lists its roles, with **New role**, **Edit** and **Delete**, which apply in every organisation using it |
 | Plans | each plan with its member, workspace and agent limits, apps and data placement; **New plan**; **Edit** the name, those limits and the apps |
-| a tenant | its record, with the reason while it is suspended or pending deletion; usage against its limits, with **Change plan** (the plan, and limits of the tenant's own on top of it); where each app keeps its data (read-only); rename; suspend (a reason is required) and resume; delete and restore (below); support access (below) |
+| a tenant | its record, with the reason while it is suspended or pending deletion; usage against its limits, with **Change plan** (the plan, and limits of the tenant's own on top of it); where each app keeps its data (read-only); **Lift IP allow-list** for an organisation that locked itself out (the rest of its security policy stays); rename; suspend (a reason is required) and resume; delete and restore (below); support access (below) |
 
 **Plans and limits.** A limit may be set below what a tenant already uses: nothing is removed, and the next addition
 is refused (someone accepting an invitation is told that the plan is full). Saving changes only the fields you changed:
@@ -172,6 +172,6 @@ flow works there against a local Keycloak. With a maturad in dev mode no Keycloa
 
 From doc 05 and TS8/TS9: API keys and service accounts, groups, per-workspace member lists, member deactivation,
 bulk CSV invitations and temporary passwords in the portal (the API has both), tenant-scoped custom roles (RL-7; operators edit an app's roles today, under Installation),
-sessions, security policies, audit sinks and export, agent grants and expiry, webhooks, branding, and translations. Doc 18's wider gates (Storybook, axe,
+sessions, audit sinks and export, agent grants and expiry, webhooks, branding, and translations. Doc 18's wider gates (Storybook, axe,
 size-limit and Lighthouse in CI, DTCG tokens through Style Dictionary, Base UI, view transitions, command palette)
 are still to come.

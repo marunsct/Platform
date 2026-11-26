@@ -298,6 +298,8 @@ export interface SSOConnection {
   version: number;
   created_at: string;
   updated_at: string;
+  /** Addresses in the verified domains can sign in only through this connection. */
+  sso_only: boolean;
   idp_hint: string;
   redirect_uri: string;
   entity_id?: string;
@@ -314,6 +316,21 @@ export interface SSOInput {
   metadata_url?: string;
   default_tenant_role?: TenantRole;
 }
+
+/** A tenant's security settings (spec §13.4). version 0: none was ever set. */
+export interface SecurityPolicy {
+  tenant_id: string;
+  require_mfa: boolean;
+  session_max_age: number | null; // seconds; null: installation default
+  idle_timeout: number | null; // seconds; null: installation default
+  allowed_email_domains: string[];
+  ip_allowlist: string[];
+  version: number;
+  updated_at: string | null;
+}
+
+/** A policy as PUT takes it: the whole of it. */
+export type SecurityPolicyBody = Pick<SecurityPolicy, "require_mfa" | "session_max_age" | "idle_timeout" | "allowed_email_domains" | "ip_allowlist">;
 
 export interface Limits {
   max_members?: number; // missing or negative: no limit

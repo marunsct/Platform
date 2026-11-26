@@ -287,6 +287,12 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   still-running `Idempotency-Key` is explained, and the list is fetched again after any failed request for a secret.
 - **Roles:** the admin pages (invitations, agents, single sign-on, directory sync, audit log, settings) are in the
   sidebar only for owners, admins and operators; for others they show the same state without calling the API.
+- **Security in the organisation:** **Settings** has the security policy (§13.4), changed by owners and admins and
+  shown read-only to others who may read it; the portal sends the whole policy with the version it read
+  (`If-Match`), times typed in minutes and left in seconds as stored when untouched, and shows the server's reason for
+  a refusal. **Require single sign-on** (§17) is offered to owners only, asks before turning on, and is disabled
+  while there is no connection. The operator area's tenant page can only empty the `ip_allowlist`, sending the rest
+  of the policy back as read.
 - **Plan and deletion in the organisation:** **Settings** shows the plan and usage (read-only) and lets owners delete
   the organisation (name typed, `If-Match`). While it is pending deletion, a screen with `purge_after` stands in for
   all its pages, and owners restore it there.
@@ -299,7 +305,7 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   organisations (`GET /v1/me/tenants`), operators included; they reach other organisations from the area. Anyone
   else gets "Page not found" there. The area is a view: the server's `/admin/v1` rules (§5.3) are what protect it.
   It reads a tenant only through `/admin/v1` and the routes on which operators have operator scope (record,
-  entitlements, placements), never its members, invitations (but the owner invitation of a tenant waiting for its
+  entitlements, placements, security policy), never its members, invitations (but the owner invitation of a tenant waiting for its
   owner, §5.3), grants, workspaces or audit log. It creates a tenant for an owner's email, deletes (after the address
   name is typed) and restores it, sets its plan and overrides, defines plans, and edits apps' roles; a tenant's own
   Roles page is read-only. A plan and a tenant's overrides are replaced whole by their `PUT`s, so the portal reads
@@ -1309,7 +1315,7 @@ Both have forced RLS (migration 0011; `sso_only` is migration 0032).
   and 422 `realm-outdated` when the realm lacks the `matura reset credentials` flow that came with these checks (the
   admin role maturad holds can list flows, not read their steps or bindings). Deleting the connection ends it.
 - **Not built yet:** group-to-role mapping from groups asserted at sign-in (SCIM groups map to roles, §19), Ory Polis,
-  certificate expiry warnings, test-connection trace and the portal wizard (including its SSO-only switch).
+  certificate expiry warnings, test-connection trace and the portal wizard.
 - **Mock identity provider:** `cmd/matura-mockidp` is an OpenID Connect and SAML 2.0 provider for tests and CI
   ([guide](../guide/sso.md#testing-sign-in-in-ci-the-mock-identity-provider)). Its XML signatures come from
   `github.com/russellhaering/goxmldsig` (Apache-2.0; with `github.com/beevik/etree`, BSD-2-Clause), the maintained

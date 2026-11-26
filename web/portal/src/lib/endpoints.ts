@@ -7,6 +7,8 @@ import type {
   Entitlements,
   SSOConnection,
   SSOInput,
+  SecurityPolicy,
+  SecurityPolicyBody,
   AgentWithSecret,
   App,
   AuditPage,
@@ -123,6 +125,12 @@ export function endpoints(api: ApiClient) {
     sso: (tid: string) => api.get<SSOConnection>(`${t(tid)}/sso`),
     createSSO: (tid: string, body: SSOInput) => api.post<SSOConnection>(`${t(tid)}/sso`, body),
     deleteSSO: (tid: string) => api.del(`${t(tid)}/sso`),
+    setSSOOnly: (tid: string, sso_only: boolean, version: number) => api.patch<SSOConnection>(`${t(tid)}/sso`, { sso_only }, version),
+
+    securityPolicy: (tid: string) => api.get<SecurityPolicy>(`${t(tid)}/security-policy`),
+    /** Replaces the whole policy; version 0 (none was ever set) is not checked by the server. */
+    putSecurityPolicy: (tid: string, body: SecurityPolicyBody, version: number) =>
+      api.request<SecurityPolicy>("PUT", `${t(tid)}/security-policy`, { body, version }),
   };
 }
 

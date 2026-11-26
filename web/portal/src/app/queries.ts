@@ -21,6 +21,7 @@ export const keys = {
   groupMappings: (tid: string) => ["tenant", tid, "scim", "mappings"] as const,
   domains: (tid: string) => ["tenant", tid, "domains"] as const,
   sso: (tid: string) => ["tenant", tid, "sso"] as const,
+  securityPolicy: (tid: string) => ["tenant", tid, "security-policy"] as const,
   supportAccess: (tid: string) => ["tenant", tid, "support-access"] as const,
   entitlements: (tid: string) => ["tenant", tid, "entitlements"] as const,
   roles: (app: string) => ["roles", app] as const,

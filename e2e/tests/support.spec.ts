@@ -45,6 +45,7 @@ test("the whole loop: the owner is emailed, answers in the portal and revokes; a
   test.setTimeout(120_000);
   problems.expectHttp(403, /\/support-access$/); // the refused request
   problems.expectHttp(403, /\/v1\/tenants\//); // the operator's pages once the access is revoked
+  problems.expectHttp(404, /\/sso$/); // Settings: no identity provider may be connected
   const { tenant, people } = seed();
   const settings = `/portal/t/${tenant.id}/settings`;
   const reason = `ticket ${Date.now().toString(36)}: sign-in fails`;
@@ -70,8 +71,11 @@ test("the whole loop: the owner is emailed, answers in the portal and revokes; a
   await visit(admin, `/t/${tenant.id}/settings`, "Settings");
   await expect(admin.getByRole("region", { name: "Support access request" })).toContainText(reason);
   await expect(admin.getByRole("row", { name: new RegExp(reason) })).toContainText("pending");
-  await expect(admin.locator("main").getByRole("button")).toHaveCount(0);
-  await expect(admin.locator("main").getByRole("combobox")).toHaveCount(0);
+  // the rest of Settings has the security policy, which admins change
+  for (const part of [admin.getByRole("region", { name: "Support access", exact: true }), admin.getByRole("region", { name: "Support access request" })]) {
+    await expect(part.getByRole("button")).toHaveCount(0);
+    await expect(part.getByRole("combobox")).toHaveCount(0);
+  }
 
   const owner = await as("owner");
   await visit(owner, `/t/${tenant.id}/members`, "Members"); // the banner is on every page

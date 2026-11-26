@@ -7,6 +7,7 @@ import { tokenOf } from "../support/people";
 test("owner: deletes an organisation, its member sees the purge date, and the owner restores it", async ({ fresh, problems }) => {
   test.setTimeout(120_000);
   problems.expectHttp(403, /\/v1\/tenants\//); // pages open while it changes under them
+  problems.expectHttp(404, /\/sso$/); // Settings: no identity provider is connected
   const { run } = seed();
   const name = `Leaving ${run}`;
   // people of this test's own, so that no other test's person gains an organisation

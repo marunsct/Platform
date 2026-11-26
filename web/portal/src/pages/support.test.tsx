@@ -64,9 +64,11 @@ describe("a pending support access request", () => {
     renderPortal("/t/t1/settings", routes("admin", { now: "pending" }));
     await screen.findByRole("region", { name: "Support access request" });
     await screen.findByRole("row", { name: /op@host.test/ });
-    const main = screen.getByRole("main");
-    expect(within(main).queryAllByRole("button")).toEqual([]);
-    expect(within(main).queryByRole("combobox")).toBeNull();
+    // the rest of Settings has the security policy, which admins change
+    const section = screen.getByRole("region", { name: "Support access" });
+    expect(within(section).queryAllByRole("button")).toEqual([]);
+    expect(within(section).queryByRole("combobox")).toBeNull();
+    expect(within(screen.getByRole("region", { name: "Support access request" })).queryAllByRole("button")).toEqual([]);
     screen.getByText("With an owner's approval");
   });
 
