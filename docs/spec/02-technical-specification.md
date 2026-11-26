@@ -444,8 +444,7 @@ next apply unless the manifest drops it too.
 
 ## 7. Data placement
 
-This section says what is built. What is marked **planned** is not: password rotation (§7.4), moving a tenant between
-modes or servers (M5), and services other than Postgres ([plan 24](../plan/24-data-service-tenancy.md)). Matura creates
+This section says what is built. What is marked **planned** is not: moving a tenant between modes or servers (M5), and linked services other than the one Postgres store (§7.9). Matura creates
 storage, hands out credentials and drops the storage; it never creates tables, runs migrations or reads app data, and
 it does not back up the databases it creates.
 
@@ -495,7 +494,7 @@ placement the flag is information for the app, which Matura cannot enforce.
 
 `modes` defaults to `["shared"]`, `managers` to `["app"]`, and `default` to the first of each; `extensions` is
 described in §7.7. An app declares one Postgres store this way. A `services` list for more than one, and for other
-engines, is planned.
+engines, is specified in §7.9 and not built.
 
 ### 7.3 Lifecycle
 
@@ -548,12 +547,29 @@ default). Roles it did not create need `ADMIN OPTION` granted to it.
 search_path, mode, expires_at}` for the runtime role (`Cache-Control: no-store`); `{"purpose": "migrate"}` returns the
 role that owns the tables (`<app>_owner` in shared mode; in schema and database mode the tenant's role owns its schema
 or database, so it is the same role). In shared mode every tenant gets the same two roles, so the tenant boundary is
-the app's row-level security. `search_path` is present in schema mode. The password is the placement's stored one and
-does not change; `expires_at`, one hour ahead, is when to ask again. Keep credentials in memory only. App-managed
+the app's row-level security. `search_path` is present in schema mode. Keep credentials in memory only. App-managed
 placements answer `409`, as do suspended tenants (§7.3).
 
-**Planned:** rotating the password in place on a schedule, with a true `expires_at` and SDKs that fetch again when
-authentication fails (plan 24 A9); later, per-request roles from OpenBao's database secrets engine.
+**Rotation.** Every `MATURA_POSTGRES_PASSWORD_ROTATION` (30 days by default; `off` for never) the provisioner gives each
+platform-managed role a new password in place: `ALTER ROLE … PASSWORD`, which ends no session. `expires_at` is when
+that is next due, at least a minute ahead while it is overdue or under way; with rotation off it is one hour ahead and
+only says when to ask again.
+
+1. The new password is stored first, sealed like the current one, then the server is told it while the placement's row
+   is locked, and then it becomes current. A credentials call made meanwhile waits and answers with the new password. A
+   change interrupted at any point is finished with the same password, even if rotation has been turned off since. If
+   the server was told and recording it failed, calls answer the old password until the retry, a few seconds later.
+2. Shared mode's two roles are common to the app's shared tenants on a server: their passwords change together, in one
+   transaction on the server and one in Matura, and a tenant that joins later is given the same. A tenant whose key is
+   unavailable at that moment does not hold the others back: it has no password (`409 conflict`) until its key returns.
+3. A suspended or pending-deletion tenant's own role is left until the tenant returns; a placement being retired keeps
+   its password, since its app is given no other.
+4. A failed change is recorded in the placement's `error` and retried after 5 seconds, doubling to 5 minutes. Each
+   change is audited (`placement.password.rotated`).
+
+Whoever connects must therefore ask again when the server refuses a login: the SDKs do (§7.5 rule 6). Anything else
+that was given a password (a pooler's user list, a dashboard) must be given the new one. Later: per-request roles from
+OpenBao's database secrets engine.
 
 ### 7.5 SDK routing
 
@@ -578,10 +594,13 @@ Rules every SDK keeps:
 3. Cached credentials are asked for again after 60 s (configurable) or at `expires_at`, whichever comes first, and at
    once when the app passes the tenant's `tenant.*`, `placement.*` or `tenant_app.*` event to the router. A refusal
    discards them. While maturad cannot be reached (network error, `429`, `5xx` other than a tenant key's) they are
-   used until `expires_at`.
+   used until `expires_at`, at most an hour after they were fetched.
 4. Pools of schema and database tenants are small (at most 5 connections; Python keeps 2 open), at most 200 pools are
    kept, least recently used closed first, unused ones after 10 minutes, and never one in use. Large installations put PgBouncer in front.
 5. App-managed placements are not routed: the app connects to its own storage.
+6. A login the server refuses (`28P01`, `28000`) is not passed on at once: the credentials are asked for again and the
+   connection retried, at once and then after 0.2 s and 1 s, before the app's code runs. A rotation (§7.4) therefore
+   fails no request; `TenantSync` and the Python migration helper do the same.
 
 A suspension therefore reaches a shared-mode tenant within the 60 s of rule 3 (at once with the event); schema and
 database tenants' roles are additionally disabled by Matura.
@@ -638,6 +657,223 @@ Postgres marks trusted, or those the managed service lets it. Extensions are cre
 added to a manifest later is not created for existing `schema` and `database` placements (in `shared` mode, the next
 shared tenant's provisioning creates it). Nothing is dropped when one leaves the list. The list governs what Matura
 creates; it does not stop a database's owner from creating trusted extensions itself.
+
+### 7.8 Contract tables in every storage
+
+In `schema` and `database` mode the contract tables are in each tenant's storage (contract §3). The Python
+`matura.tenantsync.TenantSync`, Go `matura.TenantSync` and TypeScript `TenantSync` take the app's one feed and its
+webhooks to all of them. An app whose tenants are all in `shared` mode can keep using `Sync`; one that has any other
+mode uses `TenantSync` for every mode, on a shared database that `Sync` never wrote other tenants' rows into.
+
+**Where a change goes.** The destinations are the storages of the tenants that enabled the app, found from each
+tenant's placement: all shared tenants of one database are one storage, every schema or database tenant has its own.
+They are written as the owner (`{"purpose": "migrate"}`; app-managed storage through a URL the app gives).
+
+| Change | Written to |
+|---|---|
+| of one tenant (`tenant`, `workspace`, `membership`, `grant`, `placement`, `tenant_app`) | that tenant's storage |
+| the app's roles and manifest | every storage |
+| a `user` | the storages that already have a row for the user; a membership that brings a user the storage knows nothing about also reads the profile from the tenant's snapshot |
+| without a tenant otherwise (revocations of a user, pings) | none; the SDK's in-memory handling still sees it |
+
+**Nothing crosses.** An event that writes rows and names no tenant, or whose payload and envelope name different
+tenants, is written nowhere. A snapshot with another tenant's rows is refused. Credentials must lead to the database
+and schema the placement names. A schema tenant's tables must be in its schema (never found through `public`). A
+tenant's own storage that holds another tenant's row in `matura_tenant` is not written, and two such tenants resolving
+to one storage are both refused.
+
+**One storage never holds another back.** Each storage keeps its own place in the feed (`matura_sync_cursor`, stream
+`changes`): every change up to it is in that storage. `catch_up` reads the feed from the lowest place and gives each
+storage what is newer than its own; the place moves only after those changes are committed there. A storage that cannot
+be written keeps its place and gets the same changes again later, hooks included:
+
+| The storage | Reported | Until |
+|---|---|---|
+| unreachable, or a transaction fails | `failed` | it can be written |
+| `schema` or `database` tenant suspended (no credentials, role disabled) | `waiting` | the tenant resumes; until then its rows still say `active`, and Matura's disabled role is what keeps the app out |
+| contract tables missing (not migrated yet) | `waiting` | the migration |
+| a hook raises, in `shared` storage | `failed`, for that tenant | the hook succeeds; the other shared tenants' changes go on being applied, and are replayed (and ignored as already applied) until then |
+
+When a tenant's placement cannot be read, its storage may be any shared one, so no shared storage moves its place in
+that run: changes are still applied, and read again next time.
+
+Shared storage is written with any serving shared tenant's credentials (their roles are common), so a suspended shared
+tenant's status arrives at once; when every tenant of it is suspended, credentials already held are used while valid.
+
+**Full copies.** A storage with no place in the feed, and a tenant without the note `copy:<tenant>` naming the storage
+it is in, get the tenant's snapshot: so does new storage, storage the tenant moved to (the note names the old place if
+the data came along), a tenant that enables the app again, and a storage whose place is older than the feed keeps
+(`410`). A copy runs the app's hooks with the snapshot's events (`matura.<object>.updated`, no event id), not with the
+history, so hooks for changes before a storage existed are not delivered to it.
+
+**Webhooks** (`tenant_webhook_router`, Go `NewTenantWebhookHandler`, TypeScript `webhookHandler({tenants})`) apply the
+event where it belongs, within 5 s overall, and move no storage's place. They answer `204` also when a storage cannot
+be written: Matura delivers to an endpoint in order, so refusing would hold up every tenant behind one. The next
+`catch_up` delivers it, so **`catch_up` must run at start-up and at least hourly**; without it, an acknowledged event
+for an unavailable storage is lost. A storage that just failed is not tried again by webhooks for 30 s. `401` is a bad
+signature, `400` an event that is malformed or names no tenant it should. Inbox rows and the version rule make the same
+event by webhook and feed apply once (while `matura_inbox` keeps its id, 7 days if pruned).
+
+**Not covered.** A tenant being deleted has its `schema` or `database` storage dropped by Matura and is given no
+credentials for it: `catch_up` lists it under `retiring` on every run until the app confirms with `:deleted`, and
+`tenant.deleting` runs no database hook there. A tenant that has disabled the app is no longer listed; its
+`tenant_app.disabled` event is written to its storage if that can be written at the time, and is not repeated otherwise.
+Events for a tenant whose placement is not yet provisioned are covered by its later full copy, and those of a
+placement already `deleted` are written nowhere.
+
+### 7.9 Services, bindings and drivers
+
+**Not built.** This section is the accepted design ([ADR 0010](../adr/0010-services-bindings-and-drivers.md),
+[plan 24](../plan/24-data-service-tenancy.md) phase B) that the next changes implement. Until then §7.1–§7.8 describe
+what exists, and nothing below can be relied on.
+
+#### 7.9.1 Terms
+
+| Term | Meaning | Today |
+|---|---|---|
+| service instance | a running engine an operator registers with admin credentials: `kind` (`postgres`, `valkey`; later `rabbitmq`, `s3`), endpoint, TLS mode, region, `dedicated`, labels, status. May be a managed service. Matura does not run it | `db_server` |
+| service | what an app declares it needs, by name, in its manifest | `spec.tenancy`, one Postgres store |
+| binding | what Matura made for one (tenant, app, service): mode, manager, instance, namespace (database, schema, key prefix), credentials, state | `placement` |
+| app binding | the binding of an (app, service, instance) without a tenant: the namespace and credentials the app's shared tenants use | the common roles of shared placements |
+| driver | the code in `maturad` that knows one engine | `internal/placement` |
+
+#### 7.9.2 Manifest
+
+```yaml
+spec:
+  services:
+    - name: main                      # the binding's name; [a-z][a-z0-9-]{0,30}, unique in the app
+      kind: postgres
+      modes: [shared, schema, database]
+      default: shared
+      manager: platform               # or app: the app creates the storage and registers a label
+      extensions: [vector]            # §7.7
+    - name: cache
+      kind: valkey
+      modes: [shared, tenant]
+      default: shared
+    - name: jobs
+      kind: celery                    # not an engine: a recipe over two other services
+      broker: cache                   # a valkey service (later also rabbitmq)
+      results: cache
+      database: main                  # the session a task gets
+```
+
+- `spec.tenancy` stays valid and means one Postgres service named `main`. A manifest with both `tenancy` and a
+  `services` entry named `main` is refused (422).
+- The contract tables (§7.8), the token's `pmode` claim and `matura_tenant.data_mode` follow the Postgres service
+  named `main`. An app without one has no contract data mode.
+- A `celery` service creates no binding: it names the bindings the SDK uses, which must exist in the same manifest with
+  those kinds.
+- A plan may require per kind a mode (`limits.services.<kind>.mode`) and a dedicated instance
+  (`limits.services.<kind>.dedicated`). Today's `data_mode_required` and `dedicated` mean the same for `postgres`.
+- The choice of mode is made when the tenant enables the app, by the rule of §7.3, and is not changed afterwards.
+- A service added to a manifest gets a binding for tenants that already enabled the app. Removing one retires its
+  bindings only through an explicit operator action; applying a manifest never deletes data.
+
+#### 7.9.3 Modes
+
+| Rung | `postgres` | `valkey` (and Redis) | Enforced by the engine |
+|---|---|---|---|
+| shared | `shared`: one database per app and instance, row-level security | `shared`: one ACL user per app; keys and channels `<app>:<tenant>:…`, set by the SDK | Postgres: if the app's policies are right. Valkey: **no** |
+| own namespace, shared instance | `schema`, `database` | `tenant`: an ACL user per tenant, limited to its key and channel prefix | yes |
+| dedicated instance | `database` on a `dedicated` instance | `tenant` on a `dedicated` instance | yes, and resources too |
+
+Later engines follow the same rungs (RabbitMQ: a vhost per app, then per tenant; object storage: a prefix, then a
+bucket per tenant). The credentials of a shared rung are always confined to the app (its own database; the key and
+channel patterns of the app), so that one app can never reach another's data whatever its code does.
+
+**Valkey users.** A user is allowed the key pattern and the channel pattern of its namespace and is denied, by name or
+category, every command that reaches beyond keys it may name, `FLUSHALL`, `FLUSHDB`, `SCAN`, `KEYS`, `CONFIG`, `ACL`
+and the dangerous and admin categories among them: key patterns do not restrict commands without key arguments. On a
+cluster the prefix is a hash tag (`{<app>:<tenant>}:`) so that one tenant's keys share a slot, and the patterns are
+written for that form (an app user's `~{<app>:*`, not `~<app>:*`). Numbered databases are not a tenant unit.
+
+#### 7.9.4 Data model and API
+
+`service_instance` generalises `db_server` and `binding` generalises `placement`, keeping their rows, ids and sealed
+secrets; `binding` is unique on (tenant, app, service). States are those of §7.3. The reconciling loop is today's, with
+its leader lock, check-before-create steps, back-off, suspension, limits and rotation (§7.3, §7.4, §7.7), calling a
+driver:
+
+| Operation | Contract |
+|---|---|
+| `Check(instance)` | the instance is reachable, of a supported version, and the admin credentials can do what provisioning needs. Postgres 15 or newer; Valkey, or Redis 7 or newer |
+| `Ensure(binding)` | the namespace and credentials exist and are closed to others; safe to repeat after any partial failure |
+| `Suspend(binding)`, `Resume(binding)` | own-namespace rungs: the credentials stop working and open connections end; the reverse. Shared rungs: nothing |
+| `Rotate(binding)` | the next password, stored before the engine is told, applied in place (§7.4) |
+| `Drop(binding)` | namespace and credentials are removed. Valkey: delete the user and unlink the prefix |
+| `Observe(binding)` | size and connections where the engine reports them, and drift |
+
+An hourly drift pass checks that what each binding names still exists and is still closed, repairs it and records the
+repair in the audit log.
+
+Enabling an app creates one binding per service. The tenant is ready for the app when every binding is.
+
+| Call (app credentials) | Does |
+|---|---|
+| `GET /v1/apps/{app}/bindings?tenant={tid}` | the tenant's bindings |
+| `GET /v1/apps/{app}/bindings/{service}?tenant={tid}` | one binding: mode, manager, state, namespace |
+| `PUT /v1/apps/{app}/bindings/{service}` `{tenant, location_label, …}` | `manager: app`: register the storage |
+| `POST /v1/apps/{app}/bindings/{service}:ready` and `:deleted` `{tenant}` | as for placements |
+| `POST /v1/apps/{app}/bindings/{service}/credentials` `{tenant, purpose}` | the credentials below |
+
+Operators register instances under `/admin/v1/service-instances` and assign dedicated ones per tenant, app and service.
+The placement and `db-servers` calls remain through 1.x as aliases for the `main` Postgres service and Postgres
+instances, with their present answers. Events are `matura.binding.requested`, `.provisioned`, `.ready`, `.retiring` and
+`.deleted`, carrying the service's name; for the `main` Postgres service the `matura.placement.*` events are sent as
+well, through 1.x.
+
+#### 7.9.5 Credential format
+
+The answer uses the key names of the [Service Binding Specification](https://servicebinding.io/spec/core/1.1.0/) 1.1.0
+(`Cache-Control: no-store`):
+
+| Key | Value |
+|---|---|
+| `type` | the client protocol: `postgresql`, `redis` |
+| `provider` | the engine: `postgresql`, `valkey`, `redis` |
+| `host`, `port` | the instance |
+| `username`, `password` | the login of this binding |
+| `uri` | the same as one URL (`postgresql://…`, `redis://…` or `rediss://…`), the password percent-encoded |
+| `database` | Postgres: the database |
+| `sslmode` | Postgres: as today. Valkey: TLS is said by the `uri` scheme |
+| `search_path` | Postgres `schema` mode: the tenant's schema |
+| `key_prefix` | Valkey: what every key and channel of this tenant starts with |
+| `service`, `mode` | the service's name and the binding's mode |
+| `expires_at` | when the password is next replaced (§7.4) |
+
+```json
+{
+  "type": "redis", "provider": "valkey", "host": "valkey.internal", "port": 6379,
+  "username": "notes_app", "password": "…", "uri": "rediss://notes_app:…@valkey.internal:6379",
+  "key_prefix": "notes:0192f6c1-…:", "service": "cache", "mode": "shared", "expires_at": "2027-01-01T00:00:00Z"
+}
+```
+
+- `purpose: migrate` returns the owner of the tables, for Postgres only.
+- In a shared rung every tenant is answered with the app binding's login; `key_prefix` is the tenant's. A call without
+  `tenant` returns the app binding itself (no `key_prefix` narrower than the app's), for what belongs to no tenant,
+  such as a job broker.
+- A suspended tenant is refused (`409 tenant-suspended`) in every rung; a binding that is not ready answers
+  `409 conflict`.
+- **As files.** An app binding can also be written as one directory per service under
+  `$SERVICE_BINDING_ROOT/<service>/`, a file per key above holding its value as text, by a `matura bind` command or
+  init container, which must run again to follow a rotation. Tenant bindings are only given by the API. Credentials
+  are not written to disk by the SDKs.
+
+#### 7.9.6 What is guaranteed
+
+| Guaranteed, and tested | Not guaranteed |
+|---|---|
+| one app's credentials cannot reach another app's data, in every kind and mode | shared rung of cache and jobs: separation of an app's tenants depends on the app using the SDK helpers |
+| own-namespace and dedicated rungs: a tenant's credentials cannot read, write, list or subscribe to another's | shared Postgres: only as good as the app's forced policies; unique and foreign-key errors can reveal that a value exists |
+| a suspended or deleted tenant's own credentials stop working | on a shared instance: any fairness of CPU, memory or I/O; a full cache evicts or refuses for everyone |
+| dropping a binding removes the namespace and the credentials | hidden names: a Postgres role can list other schemas' and roles' names |
+| | fair scheduling of jobs between tenants; dedicated queues are the lever |
+
+Celery under a restricted ACL user, with every key and channel inside the app's prefix, has to be proven by test
+before it is promised (plan 24 B8).
 
 ## 8. Outbox, webhooks and change feed
 
@@ -902,6 +1138,7 @@ URLs operators supply, app webhook endpoints (`/admin/v1/apps/{app}/webhooks`) a
 | `MATURA_KEYCLOAK_CLIENT_SECRET` | secret of the realm's `matura-admin` client; unset: the session, MFA and SSO endpoints answer 503 and erasure does not delete Keycloak accounts |
 | `MATURA_KEYCLOAK_CLIENT_ID` | default `matura-admin` |
 | `MATURA_KEYCLOAK_URL` | Keycloak base URL maturad calls (default: from `MATURA_ISSUER`; the realm is always the issuer's) |
+| `MATURA_POSTGRES_PASSWORD_ROTATION` | how often the passwords of platform-managed database roles are replaced (§7.4): a Go duration of at least `1h` (default `720h`, 30 days), or `off` |
 | `MATURA_POSTGRES_EXTENSIONS` | comma-separated Postgres extensions apps may have created in the storage Matura provisions (§7.7); unset: none |
 | `MATURA_TENANT_SIGNUP` | who may create tenants (`POST /v1/tenants`): `open` (any signed-in person, default) or `operators` (anyone else gets 403 `tenant-signup-closed`; `GET /v1/me` reports the setting as `tenant_signup`) |
 | `MATURA_TENANT_DELETE_GRACE` | how long a deleted tenant can be restored before it is purged (Go duration, default `720h`) |

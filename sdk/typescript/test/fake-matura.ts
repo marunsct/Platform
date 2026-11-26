@@ -33,8 +33,8 @@ export class FakeMatura {
   /** Answer every placement call with this tenant's placement. */
   otherAs: string | undefined;
   private readonly databases: string[] = [];
-  private readonly passwords = new Map<string, string>();
-  private readonly admin = new URL(adminUrl!);
+  readonly passwords = new Map<string, string>();
+  readonly admin = new URL(adminUrl!);
 
   readonly api = new MaturaAPI({
     baseUrl: "http://matura", clientId: this.app, clientSecret: "s",
@@ -66,7 +66,7 @@ export class FakeMatura {
       + `PASSWORD '${password.replaceAll("'", "''")}'`]);
   }
 
-  private async database(name: string, owner?: string): Promise<boolean> {
+  async database(name: string, owner?: string): Promise<boolean> {
     if (this.databases.includes(name)) return false;
     await this.run(null, owner ? [`GRANT ${owner} TO CURRENT_USER`, `CREATE DATABASE ${name} OWNER ${owner}`]
       : [`CREATE DATABASE ${name}`]);
@@ -144,7 +144,7 @@ export class FakeMatura {
     this.otherAs = undefined;
   }
 
-  private async handle(url: URL, _init: RequestInit): Promise<Response> {
+  async handle(url: URL, init: RequestInit): Promise<Response> {
     if (this.down) throw new TypeError("fetch failed");
     const parts = url.pathname.split("/"); // "", v1, apps, <app>, placements, <tenant>[, credentials]
     const id = parts[5]!;
@@ -158,13 +158,17 @@ export class FakeMatura {
     if (!t) return problem(404, "not-found");
     if (what === "placement") {
       const p = this.otherAs ? this.tenants.get(this.otherAs)! : t;
-      return answer(200, { tenant_id: p.id, mode: p.mode, manager: p.manager, state: p.state, version: 1 });
+      return answer(200, {
+        tenant_id: p.id, mode: p.mode, manager: p.manager, state: p.state, version: 1, db_server_id: "server-1",
+        database_name: p.database, schema_name: p.schema ?? null,
+      });
     }
     if (t.suspended) return problem(409, "tenant-suspended");
-    if (t.state !== "ready") return problem(409, "conflict");
+    if (t.state !== "ready" && t.state !== "provisioned") return problem(409, "conflict");
+    const user = String(init.body ?? "").includes('"migrate"') ? t.owner : t.user;
     return answer(200, {
       host: this.admin.hostname, port: Number(this.admin.port || 5432), sslmode: "disable", database: t.database,
-      user: t.user, password: this.passwords.get(t.user), mode: t.mode,
+      user, password: this.passwords.get(user), mode: t.mode,
       ...(t.schema ? { search_path: t.schema } : {}),
       expires_at: new Date(Date.now() + 3_600_000).toISOString(),
     });

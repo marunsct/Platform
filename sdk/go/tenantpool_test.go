@@ -253,18 +253,27 @@ func (f *fakeMatura) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if f.otherAs != "" {
 			t = f.tenants[f.otherAs]
 		}
-		_ = json.NewEncoder(w).Encode(matura.Placement{TenantID: t.id, Mode: t.mode, Manager: t.manager, State: t.state})
+		_ = json.NewEncoder(w).Encode(matura.Placement{TenantID: t.id, Mode: t.mode, Manager: t.manager, State: t.state,
+			DBServerID: "server-1", DatabaseName: t.database, SchemaName: t.schema})
 	case t.suspended:
 		problem(http.StatusConflict, "tenant-suspended")
-	case t.state != "ready":
+	case t.state != "ready" && t.state != "provisioned":
 		problem(http.StatusConflict, "conflict")
 	default:
+		var in struct {
+			Purpose string `json:"purpose"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		user := t.user
+		if in.Purpose == matura.PurposeMigrate {
+			user = t.owner
+		}
 		port, _ := strconv.Atoi(f.admin.Port())
 		if port == 0 {
 			port = 5432
 		}
 		_ = json.NewEncoder(w).Encode(matura.Credentials{Host: f.admin.Hostname(), Port: port, SSLMode: "disable",
-			Database: t.database, User: t.user, Password: f.passwords[t.user], SearchPath: t.schema, Mode: t.mode,
+			Database: t.database, User: user, Password: f.passwords[user], SearchPath: t.schema, Mode: t.mode,
 			ExpiresAt: time.Now().Add(time.Hour)})
 	}
 }
@@ -817,6 +826,36 @@ func TestTenantPoolCacheRaces(t *testing.T) {
 	p.Close()
 	if err := checkTenant(bg, p, f.app, a); err == nil {
 		t.Error("a closed pool served a transaction")
+	}
+}
+
+// TestTenantPoolReplacedPassword: Matura changes a password in place and says nothing (spec §7.4): the next
+// connection is refused, the password asked for again and the connection retried, so that no transaction fails.
+func TestTenantPoolReplacedPassword(t *testing.T) {
+	f, by, _ := suite(t)
+	p := f.pool(&matura.TenantPoolOptions{MaxAge: time.Hour, MaxConns: 2, SharedMaxConns: 2})
+	for mode, pair := range by {
+		a, b := pair[0], pair[1]
+		must(t, checkTenant(bg, p, f.app, a))
+		asked := f.asked("credentials", a.id)
+		for i := range 2 {
+			pw := fmt.Sprintf("replaced-%s-%d", mode, i)
+			f.mu.Lock()
+			f.passwords[a.user] = pw
+			f.mu.Unlock()
+			f.run("", "ALTER ROLE "+a.user+" PASSWORD '"+pw+"'",
+				"SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE usename = '"+a.user+"'")
+			// a pooled connection the server ended is found out at its first use or on acquiring it
+			err := checkTenant(bg, p, f.app, a)
+			for tries := 0; err != nil && strings.Contains(err.Error(), "terminating connection") && tries < 3; tries++ {
+				err = checkTenant(bg, p, f.app, a)
+			}
+			must(t, err)
+		}
+		if f.asked("credentials", a.id) <= asked {
+			t.Errorf("%s: the password was not asked for again", mode)
+		}
+		must(t, checkTenant(bg, p, f.app, b))
 	}
 }
 

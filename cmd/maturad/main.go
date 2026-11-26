@@ -160,6 +160,7 @@ func run(ctx context.Context, log *slog.Logger) error {
 		st.UseLockPool(locks)
 		log.Info("background loops take their locks on MATURA_WORKER_DATABASE_URL")
 	}
+	st.SetPasswordRotation(cfg.PostgresPasswordRotation)
 	store.AllowHTTPWebhooks = cfg.Env == "development"
 	// beside the start-up, so a slow key service does not delay it
 	go checkStoredKeys(ctx, log, st, keys)

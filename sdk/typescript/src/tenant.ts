@@ -125,7 +125,7 @@ export interface TenantClientsOptions {
   now?: () => number;
 }
 
-interface Route {
+export interface Route {
   host: string;
   port: number;
   sslmode: string;
@@ -160,6 +160,16 @@ const RESET = "RESET SESSION AUTHORIZATION; RESET ALL; CLOSE ALL; UNLISTEN *; SE
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const RETRY_MS = 5_000;
+/** Credentials held are used no longer than this while maturad cannot be reached. */
+const STALE_MS = 3_600_000;
+/** The waits before each further attempt to log in; the first retry is at once. */
+export const LOGIN_DELAYS_MS = [0, 200, 1_000];
+
+/** The server turned the login away (invalid_password, invalid_authorization_specification). */
+export function refusedLogin(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null)?.code;
+  return code === "28P01" || code === "28000";
+}
 
 function tenantIdOf(who: Principal | string | null | undefined): string {
   const raw = typeof who === "string" ? who : who?.tenantId;
@@ -169,7 +179,7 @@ function tenantIdOf(who: Principal | string | null | undefined): string {
   return id;
 }
 
-function routeOf(tenant: string, c: Credentials): Route {
+export function routeOf(tenant: string, c: Credentials): Route {
   const text = (k: string): string => (typeof c[k] === "string" ? (c[k] as string) : "");
   const port = Number(c["port"]);
   const mode = text("mode");
@@ -188,7 +198,7 @@ function routeOf(tenant: string, c: Credentials): Route {
 }
 
 /** libpq's `sslmode` as `pg` understands it. `prefer` and `allow` are treated as `require`: never in the clear. */
-function sslOf(sslmode: string): false | Record<string, unknown> {
+export function sslOf(sslmode: string): false | Record<string, unknown> {
   switch (sslmode) {
     case "disable":
       return false;
@@ -205,7 +215,7 @@ function sslOf(sslmode: string): false | Record<string, unknown> {
  * What a failed call to maturad means: the refusal it amounts to (or null), and whether the failure may pass, so that
  * credentials already held may still be used.
  */
-function classify(tenant: string, err: unknown): { refusal: TenantError | null; passing: boolean } {
+export function classify(tenant: string, err: unknown): { refusal: TenantError | null; passing: boolean } {
   if (err instanceof MaturaAPIError) {
     const body = (err.body && typeof err.body === "object" ? err.body : {}) as { type?: unknown; detail?: unknown };
     const name = String(body.type ?? "").replace(/\/+$/, "").split("/").pop() ?? "";
@@ -289,20 +299,38 @@ export class TenantClients {
     const { signal } = options;
     const tenant = tenantIdOf(who);
     signal?.throwIfAborted();
-    const route = await abortable(this.route(tenant), signal);
-    const state = this.lease(tenant, route);
+    const { route, state, client } = await this.acquire(tenant, signal);
     try {
-      const connecting = state.pool.connect();
-      let client: PgClient;
-      try {
-        client = await abortable(connecting, signal);
-      } catch (err) {
-        connecting.then((late) => late.release(), ignore); // nobody used it
-        throw err;
-      }
       return await this.transaction(client, who, tenant, route, fn, signal);
     } finally {
       this.release(state);
+    }
+  }
+
+  /**
+   * A connection for the tenant. When the server refuses the password, which Matura replaces from time to time
+   * (§7.4), the credentials are asked for again and the connection retried, before `fn` runs. The caller releases
+   * `state`.
+   */
+  private async acquire(
+    tenant: string, signal: AbortSignal | undefined,
+  ): Promise<{ route: Route; state: PoolState; client: PgClient }> {
+    for (let attempt = 0; ; attempt++) {
+      const route = await abortable(this.route(tenant), signal);
+      const state = this.lease(tenant, route);
+      let connecting: Promise<PgClient> | undefined;
+      try {
+        connecting = state.pool.connect();
+        return { route, state, client: await abortable(connecting, signal) };
+      } catch (err) {
+        connecting?.then((late) => late.release(), ignore); // nobody used it
+        this.release(state);
+        const delay = LOGIN_DELAYS_MS[attempt];
+        if (!refusedLogin(err) || delay === undefined) throw err;
+        await abortable(new Promise((resolve) => setTimeout(resolve, delay)), signal);
+        const held = this.entries.get(tenant);
+        if (held && held.route.password === route.password) held.refreshAt = 0;
+      }
     }
   }
 
@@ -440,7 +468,7 @@ export class TenantClients {
       if ((this.generation.get(tenant) ?? 0) !== generation) continue;
       const now = this.now();
       const left = Math.max(route.expiresAt - now, 0);
-      this.entries.set(tenant, { route, refreshAt: now + Math.min(this.o.maxAgeMs ?? 60_000, left), staleUntil: now + left });
+      this.entries.set(tenant, { route, refreshAt: now + Math.min(this.o.maxAgeMs ?? 60_000, left), staleUntil: now + Math.min(left, STALE_MS) });
       return route;
     }
     throw new TenantNotReady(tenant, "the organisation's data placement is changing; try again");

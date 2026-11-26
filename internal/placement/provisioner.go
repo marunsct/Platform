@@ -87,8 +87,9 @@ func (p *Provisioner) Run(ctx context.Context) {
 	}
 }
 
-// Round handles every role and placement that is due and returns how many it handled (tests call it directly). Roles
-// come first each time: a suspension does not wait behind storage being created.
+// Round handles every role, password and placement that is due and returns how many it handled (tests call it
+// directly). Roles come first each time: a suspension does not wait behind storage being created. Passwords come
+// next, so that shared mode's next tenant is given the password its roles have.
 func (p *Provisioner) Round(ctx context.Context) (int, error) {
 	p.defaults()
 	done := 0
@@ -98,6 +99,21 @@ func (p *Provisioner) Round(ctx context.Context) (int, error) {
 			if err := p.changeRole(ctx, r); err != nil {
 				p.Log.Warn("changing a placement's role failed", "placement", r.PlacementID, "disable", r.Disabled, "err", err)
 				if ferr := p.Store.RoleFailed(ctx, r, err); ferr != nil {
+					return done, ferr
+				}
+			}
+			done++
+			continue
+		}
+		if !errors.Is(err, store.ErrNotFound) {
+			return done, err
+		}
+		w, err := p.Store.NextPasswordJob(ctx)
+		if err == nil {
+			if err := p.changePassword(ctx, w); err != nil {
+				p.Log.Warn("changing a database password failed", "app", w.AppID, "server", w.DBServerID,
+					"shared", w.Shared, "err", err)
+				if ferr := p.Store.PasswordFailed(ctx, w, err); ferr != nil {
 					return done, ferr
 				}
 			}
@@ -216,6 +232,42 @@ func ensureRole(ctx context.Context, c *pgx.Conn, role, pw string) error {
 	}
 	_, err = c.Exec(ctx, stmt)
 	return err
+}
+
+// passwordTimeout bounds the statements that change a password: credentials calls wait while they run.
+const passwordTimeout = 10 * time.Second
+
+// changePassword gives a role (shared mode: the app's two roles) a new password in place. Sessions already open are
+// not affected.
+func (p *Provisioner) changePassword(ctx context.Context, j store.PasswordJob) error {
+	if !j.Due && !j.Pending {
+		return p.Store.RepairPasswords(ctx, p.Keys, j)
+	}
+	// connected first: the placements are locked only while the server is told
+	c, err := p.connect(ctx, j.DBServerID, "postgres")
+	if err != nil {
+		return err
+	}
+	defer c.Close(context.WithoutCancel(ctx))
+	if !j.Pending {
+		if err := p.Store.PreparePasswords(ctx, p.Keys, j, password(), password()); err != nil {
+			return err
+		}
+	}
+	return p.Store.ApplyPasswords(ctx, p.Keys, j, func(role, ownerRole, runtime, owner string) error {
+		ctx, cancel := context.WithTimeout(ctx, passwordTimeout)
+		defer cancel()
+		return pgx.BeginFunc(ctx, c, func(tx pgx.Tx) error { // shared mode's two roles change together or not at all
+			if _, err := tx.Exec(ctx, "ALTER ROLE "+q(role)+" PASSWORD "+lit(runtime)); err != nil {
+				return err
+			}
+			if ownerRole == "" {
+				return nil
+			}
+			_, err := tx.Exec(ctx, "ALTER ROLE "+q(ownerRole)+" PASSWORD "+lit(owner))
+			return err
+		})
+	})
 }
 
 // changeRole disables a tenant's own role and ends its sessions, or enables it again.

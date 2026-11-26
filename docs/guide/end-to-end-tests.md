@@ -55,8 +55,12 @@ publish, so it marks the domain verified in the database.
 of its own (port 27532) and runs `maturad` against it with the server registered for platform-managed storage. For each
 SDK, in `shared`, `schema` and `database` mode: the Python migration helper migrates every tenant (suspended ones are
 skipped; the plan's `statement_timeout` does not cut a migration short); sessions are routed and see their tenant's rows
-only; an extension resolves; the contract tables take the change feed and a token's rows under row-level security; a
-suspended tenant is refused and, once resumed, served again without a failed login. It needs Docker, uv, Node 24 and,
+only; an extension resolves; `TenantSync` fills every tenant's contract tables from the real snapshot and feed, each
+storage holding its own tenants only, while one database refuses connections and one tenant is suspended (the others go
+on, both miss nothing), by webhook events too, and a newly provisioned storage gets its full copy; a token's rows are
+written under row-level security; a
+suspended tenant is refused and, once resumed, served again without a failed login; and a load in all three modes runs
+through three password changes with no failed request. It needs Docker, uv, Node 24 and,
 unless Go is installed, a Go image; Linux. `ROUTING_SKIP="go typescript"` runs the Python SDK alone; the script's
 header lists the other settings.
 

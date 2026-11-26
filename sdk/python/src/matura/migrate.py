@@ -37,6 +37,7 @@ from sqlalchemy.pool import NullPool
 from .contract import Contract
 from .db import engine_arguments
 from .feed import SyncMaturaAPI
+from .logins import log_in_again
 from .placements import Credentials, TenantNotReady, TenantSuspended, classify, tenant_id_of
 
 __all__ = ["MigrationError", "MigrationReport", "MigrationTarget", "Migrator", "TenantResult", "alembic_upgrade",
@@ -175,7 +176,7 @@ class Migrator:
             url, kwargs, target = self._connection(tid, placement)
             if url is None:
                 return TenantResult(tid, "skipped", "app-managed storage: no app_managed URL for it", mode)
-            self._run(url, kwargs, target, done)
+            self._run(url, kwargs, target, done, self._renewal(tid) if placement.get("manager") == "platform" else None)
         except Exception as exc:  # noqa: BLE001 - one tenant's failure must not stop the others
             return self._outcome(str(tenant), exc, mode)
         if state == "ready":
@@ -215,14 +216,19 @@ class Migrator:
         return url, kwargs, MigrationTarget(tenant, credentials.mode, credentials.database,
                                             credentials.search_path, path)
 
+    def _renewal(self, tenant: str) -> Callable[[str], str]:
+        return lambda _refused: str(self.api.credentials(tenant, migrate=True)["password"])
+
     def _run(self, url: URL, kwargs: dict[str, Any], target: MigrationTarget,
-             done: dict[Any, str | None] | None) -> None:
+             done: dict[Any, str | None] | None, renew: Callable[[str], str] | None = None) -> None:
         key = (url.host, url.port, url.database, url.username, target.schema)
         if done is not None and key in done:
             if done[key] is not None:
                 raise MigrationError(done[key])
             return
         engine = create_engine(url, poolclass=NullPool, **kwargs)
+        if renew is not None:
+            log_in_again(engine, renew)
         try:
             with engine.connect() as connection:
                 # first, so that neither the wait for the lock nor the migration runs under the plan's limits

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import logging
 from collections.abc import Callable
 from typing import Any
 
@@ -12,10 +13,12 @@ from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, HTTPException,
 from fastapi.responses import JSONResponse
 
 from .contract import Contract
-from .placements import TenantError
+from .placements import RoutingError, TenantError
 from .principal import Principal
 from .signatures import BadSignature, verify
 from .tokens import InvalidToken, Verifier, bearer
+
+log = logging.getLogger("matura.fastapi")
 
 
 class TenantHTTPError(HTTPException):
@@ -132,15 +135,7 @@ def webhook_router(secret: str | bytes, contract: Contract, begin: Any, path: st
 
     @router.post(path, include_in_schema=False)
     async def receive(request: Request, background: BackgroundTasks) -> Response:
-        body = await request.body()
-        try:
-            verify(secret, request.headers.get("matura-signature"), body)
-        except BadSignature as exc:
-            raise HTTPException(401, str(exc)) from None
-        try:
-            event = json.loads(body)
-        except ValueError:
-            raise HTTPException(400, "body is not JSON") from None
+        event = await _signed_event(secret, request)
         if revocations is not None:
             revocations.apply(event)
         async with begin() as conn:
@@ -150,3 +145,47 @@ def webhook_router(secret: str | bytes, contract: Contract, begin: Any, path: st
         return Response(status_code=204)
 
     return router
+
+
+def tenant_webhook_router(secret: str | bytes, sync: Any, path: str = "/matura/events", *,
+                          after_response: Callable[[dict[str, Any]], Any] | None = None) -> APIRouter:
+    """``POST /matura/events`` for contract tables in every tenant's storage: verify the signature, then give the event
+    to ``sync`` (a :class:`matura.tenantsync.TenantSync`), which writes it where it belongs.
+
+    The answer is 204 also when a tenant's storage cannot be written now: refusing the event would hold up every other
+    tenant's events behind it. The storage gets it from the change feed, so ``sync.catch_up()`` must run at start-up
+    and at least hourly. 401 for a bad signature, 400 for a body that is no event or names no tenant it should.
+
+    ``after_response`` gets every accepted event in a background task (it may see one again): for
+    ``router.handle_event`` of a tenant router or :meth:`matura.migrate.Migrator.handle_event`."""
+    router = APIRouter()
+
+    @router.post(path, include_in_schema=False)
+    async def receive(request: Request, background: BackgroundTasks) -> Response:
+        event = await _signed_event(secret, request)
+        try:
+            report = await sync.apply(event)
+        except RoutingError as exc:
+            raise HTTPException(400, str(exc)) from None
+        for tenant, why in {**report.waiting, **report.failed}.items():
+            log.warning("matura: event %s left to the next catch-up for %s: %s", event.get("id"), tenant, why)
+        if after_response is not None:
+            background.add_task(after_response, event)
+        return Response(status_code=204)
+
+    return router
+
+
+async def _signed_event(secret: str | bytes, request: Request) -> dict[str, Any]:
+    body = await request.body()
+    try:
+        verify(secret, request.headers.get("matura-signature"), body)
+    except BadSignature as exc:
+        raise HTTPException(401, str(exc)) from None
+    try:
+        event = json.loads(body)
+    except ValueError:
+        raise HTTPException(400, "body is not JSON") from None
+    if not isinstance(event, dict):
+        raise HTTPException(400, "body is not a CloudEvent")
+    return event

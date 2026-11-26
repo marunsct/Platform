@@ -167,9 +167,10 @@ class _Entry:
 class CredentialCache:
     """Credentials by tenant. Asked for again after ``max_age`` seconds or their ``expires_at``, whichever is first, so
     a suspension is noticed within ``max_age`` even if no event arrives. While maturad cannot be reached, credentials
-    already held are used until ``expires_at``. Thread safe."""
+    already held are used until ``expires_at``, at most ``STALE`` seconds after they were fetched. Thread safe."""
 
     RETRY = 5.0
+    STALE = 3600.0
 
     def __init__(self, max_age: float = 60.0, clock: Callable[[], float] = time.monotonic):
         self.max_age = max_age
@@ -204,13 +205,20 @@ class CredentialCache:
                 return False
             now = self.clock()
             left = (credentials.expires_at - datetime.now(UTC)).total_seconds() if credentials.expires_at else 0.0
-            left = max(left, 0.0)
+            left = min(max(left, 0.0), self.STALE)
             self._entries[tenant] = _Entry(credentials, now + min(self.max_age, left), now + left)
             return True
 
     def drop(self, tenant: str) -> None:
         with self._lock:
             self._entries.pop(tenant, None)
+
+    def expire(self, tenant: str, password: str) -> None:
+        """The server refused this password: ask maturad again before it is used for another connection."""
+        with self._lock:
+            e = self._entries.get(tenant)
+            if e and e.credentials.password == password:
+                e.refresh_at = 0.0
 
     def invalidate(self, tenant: str) -> None:
         """Forget the tenant, including any answer still on its way."""

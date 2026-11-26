@@ -364,6 +364,22 @@ describe("tenantClient", { skip: adminUrl ? false : "MATURA_TEST_DATABASE_URL is
     assert.equal(fake.asked("credentials", a.id), 1);
   });
 
+  it("asks again for a password the server refuses, in every mode, before the work runs", async () => {
+    // Matura changes a password in place and says nothing (spec §7.4); one-use connections force a new one each time
+    const c = clients({ maxAgeMs: 3_600_000, poolConfig: { maxUses: 1 } });
+    for (const mode of MODES) {
+      const [a, b] = by[mode];
+      await check(c, a);
+      const asked = fake.asked("credentials", a.id);
+      for (let i = 0; i < 2; i++) {
+        await fake.rotate(a);
+        await check(c, a);
+      }
+      assert.ok(fake.asked("credentials", a.id) > asked, mode);
+      await check(c, b); // shared mode: the other tenant held the old password too
+    }
+  });
+
   it("opens a new pool for a new password, and none once closed", async () => {
     const c = clients();
     const [, a] = by.database;

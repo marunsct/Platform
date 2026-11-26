@@ -289,7 +289,8 @@ data.
 1. Reads the placement (`GET /v1/apps/{app}/placements/{tid}`) and serves the tenant only when it is `ready`;
    otherwise answer `503` with `Retry-After`. Cache it and refresh on `placement.*` events.
 2. For `platform` storage, asks for credentials (`POST …/placements/{tid}/credentials`), keeps them in memory, asks
-   again after `expires_at` and when the database refuses them, and connects to the `host`, `database` and `user`
+   again at `expires_at` and, since Matura replaces passwords in place, whenever the database refuses a login
+   (`28P01`, `28000`; then retry the connection), and connects to the `host`, `database` and `user`
    returned. If you set `search_path` yourself in schema mode, use the returned one, followed by `public` for your
    extensions.
 3. In every mode sets `matura.tenant_id` in each transaction (Go: `matura.WithTenant`). In shared mode this and your
@@ -334,6 +335,22 @@ specification §7.7).
    with `{"purpose": "migrate"}`); the runtime role sees and writes one tenant's rows per transaction.
 3. Read the change feed at start-up and every hour from the stored cursor. If the cursor is too old (`410`), take a
    snapshot.
+   **In `schema` or `database` mode** the contract tables are in each tenant's storage. Use `TenantSync` instead of
+   steps 2 and 3 on one database: it writes every change to its tenant's storage, copies new and moved storage, and
+   catches up a tenant whose storage was unavailable without holding up the others (technical specification §7.8).
+
+   ```python
+   sync = TenantSync(MaturaAPI(...), contract)                      # matura.tenantsync; one per process
+   app.include_router(tenant_webhook_router(WEBHOOK_SECRET, sync))  # POST /matura/events
+   report = await sync.catch_up()                                   # at start-up and at least hourly
+   for tenant in report.retiring:                                   # delete its data, then placement_deleted
+       ...
+   ```
+
+   Its webhook receiver acknowledges an event even when a tenant's storage cannot be written, so the periodic
+   `catch_up` is not optional. Log or alert on `report.failed`. In Go it is `matura.TenantSync` with
+   `NewTenantWebhookHandler`; in TypeScript `new TenantSync({..., Client: pg.Client})` with
+   `webhookHandler({secret, tenants})`.
 4. React to events that matter to your logic:
 
 | Event | Typical reaction |

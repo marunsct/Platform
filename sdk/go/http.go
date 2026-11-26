@@ -125,10 +125,14 @@ func RequireTenant() func(http.Handler) http.Handler {
 // WebhookHandler receives Matura's signed events (POST /matura/events): it verifies the signature, parses the
 // CloudEvent and applies it in one transaction (contract §10.2). It answers 204 (applied, or already applied), 401
 // (bad signature), 400 (not a Matura event) or 500 (database error, so Matura retries).
+//
+// With Tenants set, the event goes to the storage of the tenant it is about (TenantSync.Apply) instead of DB, and a
+// storage that cannot be written is still answered 204: TenantSync.CatchUp brings it up to date.
 type WebhookHandler struct {
-	Secrets   [][]byte   // the endpoint's signing secret (whsec_…); several during a rotation
-	Contract  *Contract  // applies the event and runs its hooks
-	DB        TxBeginner // each event is applied in one transaction
+	Secrets   [][]byte    // the endpoint's signing secret (whsec_…); several during a rotation
+	Contract  *Contract   // applies the event and runs its hooks
+	DB        TxBeginner  // each event is applied in one transaction
+	Tenants   *TenantSync // contract tables in every tenant's storage; Contract and DB are then not used
 	Tolerance time.Duration
 	Now       func() time.Time
 	MaxBytes  int64                            // largest body accepted (default 1 MiB)
@@ -141,6 +145,11 @@ type WebhookHandler struct {
 // NewWebhookHandler returns a handler for one signing secret.
 func NewWebhookHandler(secret string, contract *Contract, db TxBeginner) *WebhookHandler {
 	return &WebhookHandler{Secrets: [][]byte{[]byte(secret)}, Contract: contract, DB: db}
+}
+
+// NewTenantWebhookHandler returns a handler for contract tables in every tenant's storage.
+func NewTenantWebhookHandler(secret string, tenants *TenantSync) *WebhookHandler {
+	return &WebhookHandler{Secrets: [][]byte{[]byte(secret)}, Tenants: tenants}
 }
 
 func (h *WebhookHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -183,12 +192,24 @@ func (h *WebhookHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if h.Revocations != nil {
 		h.Revocations.Apply(&e)
 	}
-	err = pgx.BeginFunc(r.Context(), h.DB, func(tx pgx.Tx) error {
-		_, err := h.Contract.Apply(r.Context(), tx, &e)
-		return err
-	})
+	if h.Tenants != nil {
+		var report *SyncReport
+		if report, err = h.Tenants.Apply(r.Context(), &e); err == nil {
+			for _, behind := range []map[string]string{report.Waiting, report.Failed} {
+				for tenant, why := range behind {
+					h.Tenants.log().Warn("matura: event left to the next catch-up", "event", e.ID, "tenant", tenant,
+						"reason", why)
+				}
+			}
+		}
+	} else {
+		err = pgx.BeginFunc(r.Context(), h.DB, func(tx pgx.Tx) error {
+			_, err := h.Contract.Apply(r.Context(), tx, &e)
+			return err
+		})
+	}
 	switch {
-	case errors.Is(err, ErrInvalidEvent):
+	case errors.Is(err, ErrInvalidEvent), errors.Is(err, ErrNotRouted):
 		problem(w, http.StatusBadRequest, err.Error())
 	case err != nil:
 		if h.OnError != nil {

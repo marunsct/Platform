@@ -83,6 +83,11 @@ Apps that need Postgres extensions in the storage Matura creates for them (`spec
 named in `MATURA_POSTGRES_EXTENSIONS` (none by default), also set through `maturad.extraEnv`, for example
 `vector,pg_trgm`. The extension must be installed on the registered database server (technical specification §7.7).
 
+The passwords of the database roles Matura creates are replaced every 30 days
+(`MATURA_POSTGRES_PASSWORD_ROTATION`, for example `168h` or `off`). Apps that use the SDKs' routing need nothing; turn
+it off if anything else holds those passwords, such as a pooler's user list (technical specification §7.4). Upgrade
+the apps' SDKs before the first change is due, 30 days after the upgrade.
+
 ## Install
 
 `publicURL` and `keycloak.hostname` (or, with your own Keycloak, `keycloak.issuer`) are required. Unless

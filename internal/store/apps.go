@@ -195,7 +195,8 @@ func (s *Store) EnableApp(ctx context.Context, sc Scope, tenantID uuid.UUID, app
 			VALUES ($1, $2, $3, $4, $5, 'requested', $6, $7, $8)
 			ON CONFLICT (tenant_id, app_id) DO UPDATE SET mode = EXCLUDED.mode, manager = EXCLUDED.manager,
 				state = 'requested', db_server_id = NULL, database_name = NULL, schema_name = NULL, role_name = NULL,
-				role_secret = NULL, location_label = NULL, error = EXCLUDED.error, dedicated = EXCLUDED.dedicated,
+				role_secret = NULL, owner_role_secret = NULL, pending_role_secret = NULL,
+				pending_owner_secret = NULL, location_label = NULL, error = EXCLUDED.error, dedicated = EXCLUDED.dedicated,
 				version = EXCLUDED.version, updated_at = now()
 			RETURNING `+placementCols, ids.New(), tenantID, app.ID, mode, manager, pv, dedicated, waiting))
 		if err != nil {
