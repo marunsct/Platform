@@ -33,11 +33,16 @@ export interface Tenant {
   status_reason?: string;
   purge_after?: string | null;
   /** Operators' read-only access: with an owner's approval, without one, or not at all. */
-  support_access?: "approval" | "allowed" | "off";
+  support_access?: SupportPolicy;
   version: number;
   created_at: string;
   updated_at: string;
 }
+
+export type SupportPolicy = "approval" | "allowed" | "off";
+
+/** What an owner can do with a support access request. */
+export type SupportDecision = "approve" | "deny" | "revoke";
 
 /** An operator's request for read-only access to a tenant's admin views (spec §5.3). */
 export interface SupportAccess {

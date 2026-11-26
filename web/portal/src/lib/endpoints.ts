@@ -22,6 +22,8 @@ import type {
   MyTenant,
   Role,
   SupportAccess,
+  SupportDecision,
+  SupportPolicy,
   Tenant,
   TenantApp,
   TenantRole,
@@ -41,6 +43,13 @@ export function endpoints(api: ApiClient) {
     createTenant: (name: string, slug: string) => api.post<Tenant>("/v1/tenants", { name, slug }),
     tenant: (tid: string) => api.get<Tenant>(t(tid)),
     renameTenant: (tid: string, name: string, version: number) => api.patch<Tenant>(t(tid), { name }, version),
+
+    // support access, the organisation's side: every request, its owners' answers and the setting
+    supportAccess: (tid: string) => items(api.get<Items<SupportAccess>>(`${t(tid)}/support-access`)),
+    decideSupport: (tid: string, id: string, action: SupportDecision) =>
+      api.post<SupportAccess>(`${t(tid)}/support-access/${id}:${action}`),
+    setSupportPolicy: (tid: string, support_access: SupportPolicy, version: number) =>
+      api.patch<Tenant>(t(tid), { support_access }, version),
 
     // support access, the operator's side: what they asked of this tenant (every operator's requests), and ending it
     operatorSupport: (tid: string) =>

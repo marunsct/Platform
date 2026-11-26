@@ -1,11 +1,34 @@
 // SPDX-License-Identifier: Apache-2.0
-// An operator's support access to one tenant, as the operator sees it.
+// Support access to one tenant (spec §5.3), as its owners see it and as the operator does.
 import { useEffect, useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useApp } from "./context";
 import { keys, useMe } from "./queries";
 import { errorText } from "./states";
+import type { SupportDecision } from "../lib/types";
 import { useToast } from "../ui";
+
+/** "1 hour 30 minutes". */
+export function spoken(minutes: number): string {
+  const part = (n: number, unit: string) => (n ? `${n} ${unit}${n === 1 ? "" : "s"}` : "");
+  return [part(Math.floor(minutes / 60), "hour"), part(minutes % 60, "minute")].filter(Boolean).join(" ");
+}
+
+const decided: Record<SupportDecision, string> = { approve: "Support access approved", deny: "Support access denied", revoke: "Support access revoked" };
+
+/** An owner's answer to a support access request. */
+export function useSupportDecision(tid: string) {
+  const { ep } = useApp();
+  const qc = useQueryClient();
+  const toast = useToast();
+  return useMutation({
+    mutationFn: ({ id, action }: { id: string; action: SupportDecision }) => ep.decideSupport(tid, id, action),
+    onSuccess: (_, { action }) => toast.success(decided[action]),
+    onError: (e) => toast.error("Couldn't answer the request", errorText(e)),
+    // also after a refusal: the request may have lapsed or been withdrawn meanwhile
+    onSettled: () => qc.invalidateQueries({ queryKey: keys.supportAccess(tid) }),
+  });
+}
 
 /** "14:30", with the date when that is not today. */
 export function until(iso: string): string {

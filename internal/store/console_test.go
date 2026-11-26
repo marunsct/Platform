@@ -20,7 +20,7 @@ func TestSupportAccessIsolated(t *testing.T) {
 	acme := tenant(t, st, a, "acme")
 	globex := tenant(t, st, b, "globex")
 
-	req, err := st.RequestSupportAccess(ctx, store.Scope{UserID: op, Operator: true}, acme.ID, op, "ticket 42", 30)
+	req, err := st.RequestSupportAccess(ctx, store.Scope{UserID: op, Operator: true}, acme.ID, op, "ticket 42", 30, nil)
 	if err != nil || req.State != "pending" {
 		t.Fatalf("request: %v %v", req, err)
 	}

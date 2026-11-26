@@ -18,10 +18,17 @@ it at **`/portal/`**; there is nothing else to deploy. Technical details: [spec 
 | Single sign-on | verify email domains (TXT record shown to copy; check now, which says when the record is not found yet and shows why); connect an OIDC or SAML identity provider and copy the redirect URI, entity ID and metadata for its administrator; disconnect | owners and admins |
 | Directory sync | SCIM base URL and tokens (created, shown once, revoked); map identity-provider groups to app roles (removing a mapping asks first) | owners manage tokens; owners and admins manage mappings |
 | Audit log | filter by actor and action; open an event for its details and hashes (its action is a button, so the keyboard works); verify the hash chain | owners and admins |
+| Settings | support access: choose whether operators need an owner's approval (default), may start without it, or are refused; see every request with who answered and how often it was used; approve, deny, revoke | owners change it and answer; admins see it |
 | My account | your profile as Matura knows it, a link to edit it at the identity provider, your organisations | everyone |
 
 The organisation switcher at the top of the sidebar lists your own organisations (operators too) and keeps
 you on the same page when you switch. Theme (light, dark, system) is in the user menu at the bottom.
+
+**When an operator asks for support access**, every active owner gets an email with the operator's address, the
+reason, the duration and a link to Settings, and owners and admins see a banner on every page of the organisation
+until the request is answered or lapses (24 hours); owners **Approve** or **Deny** it there. Approved access is
+read-only, ends by itself, and can be revoked at once. The email needs an SMTP relay (below). Owners of a suspended
+organisation, or one pending deletion, cannot use it and so cannot answer; the email says so.
 
 Pages marked "owners and admins" are left out of other people's sidebar; opening one by its address says that admin
 access is needed.

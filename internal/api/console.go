@@ -170,7 +170,8 @@ func (s *Server) requestSupportAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := principalFrom(r.Context())
-	out, err := s.store.RequestSupportAccess(r.Context(), operatorScope(r), tid, p.UserID, in.Reason, in.DurationMinutes)
+	out, err := s.store.RequestSupportAccess(r.Context(), operatorScope(r), tid, p.UserID, in.Reason, in.DurationMinutes,
+		s.composeSupport)
 	if err != nil {
 		s.fail(w, r, err)
 		return

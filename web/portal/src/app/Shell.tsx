@@ -19,6 +19,7 @@ import {
   RefreshCw,
   ScrollText,
   Server,
+  Settings,
   ShieldCheck,
   Sun,
   UserRound,
@@ -28,6 +29,7 @@ import {
 import { useApp } from "./context";
 import { keys, useCurrentTenant, useMe, useTenants } from "./queries";
 import { Avatar, ErrorState } from "./states";
+import { SupportBanner } from "./SupportBanner";
 import { SupportNote } from "./SupportNote";
 import { applyTheme, lastTenant, readTheme, rememberTenant, type ThemeChoice } from "./theme";
 import { permissions } from "../lib/permissions";
@@ -44,6 +46,7 @@ const tenantNav = [
   { to: "/t/$tid/sso", label: "Single sign-on", icon: KeyRound, admin: true },
   { to: "/t/$tid/scim", label: "Directory sync", icon: RefreshCw, admin: true },
   { to: "/t/$tid/audit", label: "Audit log", icon: ScrollText, admin: true },
+  { to: "/t/$tid/settings", label: "Settings", icon: Settings, admin: true },
 ] as const;
 
 const operatorNav = [
@@ -246,7 +249,7 @@ function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
 export function Shell({ children }: { children?: ReactNode }) {
   const [open, setOpen] = useState(false);
   const { auth } = useApp();
-  const { tid, role, loading } = useCurrentTenant();
+  const { tid, role, loading, entry } = useCurrentTenant();
   const me = useMe();
   const tenants = useTenants();
   const installation = useInOperatorArea();
@@ -282,6 +285,7 @@ export function Shell({ children }: { children?: ReactNode }) {
           ) : (
             <>
               {tid && !loading && role === "operator" ? <SupportNote tid={tid} /> : null}
+              {tid && (role === "owner" || role === "admin") && entry?.status === "active" ? <SupportBanner key={tid} tid={tid} owner={role === "owner"} /> : null}
               {children ?? <Outlet />}
             </>
           )}
