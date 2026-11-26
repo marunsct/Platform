@@ -190,6 +190,10 @@ does). To turn the chooser off for the whole installation, disable it
 (`kcadm.sh update authentication/required-actions/matura-select-organisation -r matura -s enabled=false`); one app
 opts out by sending `matura_tenant=@last` with its authorisation requests.
 
+A tenant's second-factor rule is checked again at every token an app asks for (`mfa_required`) only when the realm's
+browser flow has the step-up levels of the current realm file; with older flows the rule is applied at sign-in alone,
+and Keycloak logs a warning. [Update the flows](sso.md#updating-a-realm-imported-earlier) to close that.
+
 ## Drop-in mode: your own Keycloak
 
 Set `keycloak.enabled=false` and `keycloak.issuer=https://your-keycloak/realms/<realm>`. Install the Matura extension

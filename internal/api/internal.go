@@ -73,6 +73,9 @@ func (s *Server) tokenContext(w http.ResponseWriter, r *http.Request) {
 		SessionLastUse int64 `json:"session_last_use"`
 		// what an agent's client asked a token for (audience, resource or matura_app parameter)
 		Audience string `json:"audience"`
+		// the session's level of authentication (absent: the realm has no step-up) and identity provider
+		ACRLevel *int   `json:"acr_level"`
+		IDPAlias string `json:"idp_alias"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -86,7 +89,7 @@ func (s *Server) tokenContext(w http.ResponseWriter, r *http.Request) {
 			Locale: in.Locale},
 		ClientID: in.ClientID, Tenant: in.Tenant, Workspace: in.Workspace,
 		SessionStarted: unixMilli(in.SessionStarted), SessionLastUse: unixMilli(in.SessionLastUse),
-		App: in.Audience, APIAudience: s.apiAudience})
+		App: in.Audience, APIAudience: s.apiAudience, ACRLevel: in.ACRLevel, IDPAlias: in.IDPAlias})
 	if refusal(w, err) {
 		return
 	}

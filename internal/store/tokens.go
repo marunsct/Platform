@@ -26,6 +26,12 @@ type TokenRequest struct {
 	SessionStarted time.Time
 	SessionLastUse time.Time
 	Now            time.Time // default time.Now()
+	// ACRLevel is the Keycloak session's level of authentication (2: a second factor was given in it); nil when the
+	// realm cannot say, having no step-up flows, and then a tenant's second-factor rule is not asked of the token.
+	ACRLevel *int
+	// IDPAlias is the identity provider the session was signed in through, if any: a tenant's own provider is
+	// responsible for the second factor of the sessions it opens (technical specification §16.2).
+	IDPAlias string
 	// App is the audience an agent's client asked for (audience, resource or matura_app parameter): an app's client
 	// id or one of its manifest's auth resources. Empty: the one app the agent has grants for.
 	App string
@@ -128,6 +134,10 @@ func (s *Store) TokenContextFor(ctx context.Context, req TokenRequest) (TokenCon
 		if !enabled {
 			return refuse("app_not_enabled", "this organisation has not enabled "+app.Name)
 		}
+		// after the checks a second factor would not change, so nobody is sent to give one for nothing
+		if err := checkSecondFactor(ctx, tx, t.ID, req); err != nil {
+			return err
+		}
 		wid, err := chooseWorkspace(ctx, tx, t.ID, req.Workspace)
 		if err != nil {
 			return err
@@ -189,6 +199,31 @@ func checkSessionLimits(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, req 
 		return refuse("session_expired", "you were inactive for longer than this organisation allows; sign in again")
 	}
 	return nil
+}
+
+// SecondFactorLevel is the level of authentication at which a second factor was given (contract §2, `acr`).
+const SecondFactorLevel = 2
+
+// checkSecondFactor refuses a token for a tenant that requires a second factor from a session that had none, however
+// the person came to the tenant: signing in, switching, joining during the session, or the rule being turned on
+// (security policy, TS12). A session signed in through the tenant's own identity provider is that provider's to
+// secure.
+func checkSecondFactor(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, req TokenRequest) error {
+	if req.ACRLevel == nil || *req.ACRLevel >= SecondFactorLevel {
+		return nil
+	}
+	p, err := getPolicy(ctx, tx, tenantID)
+	if err != nil || !p.RequireMFA {
+		return err
+	}
+	if req.IDPAlias != "" {
+		var own bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM tenant_sso WHERE tenant_id = $1 AND alias = $2)`,
+			tenantID, req.IDPAlias).Scan(&own); err != nil || own {
+			return err
+		}
+	}
+	return refuse("mfa_required", "this organisation requires a second factor; sign in again with acr_values=2")
 }
 
 // chooseTenant picks the tenant named in the request, else an active one (the last used first, then by name), so a

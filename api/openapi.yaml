@@ -1991,7 +1991,8 @@ paths:
         Owners and admins. maturad enforces `allowed_email_domains` on new invitations (422 otherwise) and
         `ip_allowlist` on every tenant API call by members (403 `ip-not-allowed`; operators are exempt; replicas
         pick a change up within 5 s). The allow-list must include the caller's own address. `require_mfa`,
-        `session_max_age` and `idle_timeout` are stored for Keycloak to enforce.
+        `session_max_age` and `idle_timeout` are stored for Keycloak to enforce; `require_mfa` is also checked at every
+        app token (`mfa_required`).
       tags: [security]
       parameters:
         - $ref: '#/components/parameters/IfMatch'
@@ -5928,6 +5929,16 @@ paths:
                     For an agent's client: the `matura_app`, `audience` or `resource` parameter of the token
                     request, an app's client id or one of its manifest's `auth.resources` (or maturad's own
                     audience). Empty: the only app the agent holds grants in.
+                acr_level:
+                  type: integer
+                  description: |
+                    The Keycloak session's level of authentication; 2 or more: a second factor was given in it. A
+                    tenant whose security policy requires a second factor refuses a lower one with `mfa_required`,
+                    unless `idp_alias` is the tenant's own identity provider. Absent when the realm has no step-up
+                    flows: the rule is then not checked here.
+                idp_alias:
+                  type: string
+                  description: The identity provider the session was signed in through, if any.
       responses:
         '429':
           $ref: '#/components/responses/RateLimited'

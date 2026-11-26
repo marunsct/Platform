@@ -79,6 +79,9 @@ func (s *Store) agentTokenContext(ctx context.Context, ag Agent, req TokenReques
 			if err := checkSessionLimits(ctx, tx, t.ID, req); err != nil {
 				return err
 			}
+			if err := checkSecondFactor(ctx, tx, t.ID, req); err != nil {
+				return err
+			}
 			m = um
 			out.Act = &TokenActor{Sub: ag.ID, Kind: ag.Kind, ClientID: ag.ClientID}
 			if ag.Consent == "required" { // §20.5: the person must have approved this agent

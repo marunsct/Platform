@@ -43,10 +43,18 @@ public final class MaturaClient {
     /**
      * What the mapper knows about the token being issued. {@code audience} is what an agent's client asked a token
      * for (the {@code matura_app}, {@code audience} or {@code resource} parameter); maturad ignores it for apps.
+     * {@code acrLevel} is the session's level of authentication (null: the realm has no step-up) and {@code idpAlias}
+     * the identity provider it was signed in through, if any.
      */
     public record Request(String userId, String email, boolean emailVerified, String name, String locale,
                           String clientId, String tenant, String workspace, long sessionStarted, long sessionLastUse,
-                          String audience) {
+                          String audience, Integer acrLevel, String idpAlias) {
+        public Request(String userId, String email, boolean emailVerified, String name, String locale,
+                       String clientId, String tenant, String workspace, long sessionStarted, long sessionLastUse,
+                       String audience) {
+            this(userId, email, emailVerified, name, locale, clientId, tenant, workspace, sessionStarted, sessionLastUse,
+                    audience, null, null);
+        }
         public Request(String userId, String email, boolean emailVerified, String name, String locale,
                        String clientId, String tenant, String workspace, long sessionStarted, long sessionLastUse) {
             this(userId, email, emailVerified, name, locale, clientId, tenant, workspace, sessionStarted, sessionLastUse,
@@ -57,7 +65,8 @@ public final class MaturaClient {
             this(userId, email, emailVerified, name, locale, clientId, tenant, workspace, 0, 0, null);
         }
         String key() {
-            return userId + "|" + clientId + "|" + tenant + "|" + workspace + "|" + sessionStarted + "|" + audience;
+            return userId + "|" + clientId + "|" + tenant + "|" + workspace + "|" + sessionStarted + "|" + audience
+                    + "|" + acrLevel + "|" + idpAlias;
         }
     }
 
@@ -111,6 +120,12 @@ public final class MaturaClient {
         body.put("session_last_use", req.sessionLastUse());
         if (req.audience() != null && !req.audience().isBlank()) {
             body.put("audience", req.audience());
+        }
+        if (req.acrLevel() != null) {
+            body.put("acr_level", req.acrLevel());
+        }
+        if (req.idpAlias() != null && !req.idpAlias().isBlank()) {
+            body.put("idp_alias", req.idpAlias());
         }
         Answer answer = post(endpoint, body);
         cache.put(req.key(), new Cached(answer, now + ttl.toMillis()));

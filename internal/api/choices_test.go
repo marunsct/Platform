@@ -98,7 +98,7 @@ func TestTenantChoices(t *testing.T) {
 	out := sam.must(http.StatusOK, "GET", "/v1/me/tenants?app=devflow", nil)
 	wantChoices(t, "last used suspended", out, "acme", "beta", "closed no suspended last",
 		"gone no pending_deletion", "noapp no app_not_enabled")
-	if code, o := token("beta"); code != http.StatusOK && o["error_description"] != "mfa_required" {
+	if code, o := token("beta"); code != http.StatusOK {
 		t.Fatalf("beta: %d %v", code, o)
 	}
 	if code, o := token("acme"); code != http.StatusOK {

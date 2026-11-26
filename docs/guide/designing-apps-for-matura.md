@@ -84,6 +84,11 @@ Most apps want level 2: any screen that lists people ("assigned to", "created by
 6. **A person in several organisations is asked.** When your authorisation request names none, the sign-in shows a
    page to choose one, once per sign-in session. `matura_tenant=@choose` shows it again (a "Switch organisation"
    button); `matura_tenant=@last` never shows it and gives the organisation used last.
+7. **Handle a refused token.** A code exchange or refresh may answer `access_denied`; `error_description` says why.
+   On `mfa_required` redirect with `acr_values=2&matura_tenant=<slug>` (the organisation requires a second factor);
+   on `session_expired` sign in again with `matura_tenant`; on `not_a_member`, `tenant_suspended`,
+   `tenant_pending_deletion` or `app_not_enabled`, let the person choose another organisation
+   (`matura_tenant=@choose`).
 
 ## 6. Authorisation: design rules
 

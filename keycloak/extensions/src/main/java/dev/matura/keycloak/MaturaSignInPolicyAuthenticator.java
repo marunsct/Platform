@@ -13,6 +13,7 @@ import org.keycloak.models.RealmModel;
 import org.keycloak.models.UserModel;
 import org.keycloak.models.credential.OTPCredentialModel;
 import org.keycloak.sessions.AuthenticationSessionModel;
+import org.keycloak.sessions.CommonClientSessionModel;
 
 import java.util.Map;
 
@@ -27,7 +28,8 @@ import java.util.Map;
  * user has one, it raises the level of authentication the sign-in must reach to
  * {@value #SECOND_FACTOR_LEVEL}, so the flow's level-2 sub-flow challenges the factor (or enrols one) and the token
  * says {@code acr: "2"}. It never lowers the level an app asked for.</li>
- * <li>{@code direct_grant}: refuses when a second factor is required and the grant could not have checked one.</li>
+ * <li>{@code direct_grant}: refuses when a second factor is required and the grant could not have checked one, and
+ * notes on the session a one-time code that was checked, for the token mapper.</li>
  * </ul>
  *
  * If maturad cannot be reached, sign-in fails (closed).
@@ -36,6 +38,8 @@ public class MaturaSignInPolicyAuthenticator implements Authenticator {
 
     static final String METHOD = "method";
     static final int SECOND_FACTOR_LEVEL = 2;
+    /** Keycloak's step that checks the one-time code of a password grant. */
+    static final String OTP_GRANT_STEP = "direct-grant-validate-otp";
 
     static String method(AuthenticatorConfigModel config) {
         String m = config == null || config.getConfig() == null ? null : config.getConfig().get(METHOD);
@@ -85,6 +89,10 @@ public class MaturaSignInPolicyAuthenticator implements Authenticator {
                         "access_denied", "This account must sign in with a second factor, in a browser.");
                 return;
             }
+            if (checkedOneTimeCode(context)) {
+                context.getAuthenticationSession()
+                        .setUserSessionNote(MaturaTokenMapper.SECOND_FACTOR_NOTE, "true");
+            }
         } else {
             AuthenticationSessionModel auth = context.getAuthenticationSession();
             String requested = auth.getClientNote(Constants.REQUESTED_LEVEL_OF_AUTHENTICATION);
@@ -94,6 +102,15 @@ public class MaturaSignInPolicyAuthenticator implements Authenticator {
             }
         }
         context.success();
+    }
+
+    /** Whether a step of this password grant checked a one-time code, which then counts as a second factor. */
+    private static boolean checkedOneTimeCode(AuthenticationFlowContext context) {
+        RealmModel realm = context.getRealm();
+        return context.getAuthenticationSession().getExecutionStatus().entrySet().stream()
+                .filter(e -> e.getValue() == CommonClientSessionModel.ExecutionStatus.SUCCESS)
+                .map(e -> realm.getAuthenticationExecutionById(e.getKey()))
+                .anyMatch(e -> e != null && OTP_GRANT_STEP.equals(e.getAuthenticator()));
     }
 
     private static void fail(AuthenticationFlowContext context, String method, AuthenticationFlowError error,

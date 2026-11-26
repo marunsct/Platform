@@ -12,7 +12,7 @@ creates two public app clients with Matura's mapper, and a throwaway realm as an
 which it deletes (maturad needs Keycloak's admin API: MATURA_KEYCLOAK_CLIENT_SECRET). Do not run it against a shared
 realm.
 """
-import base64, hashlib, json, os, secrets, shlex, subprocess, sys, time, urllib.parse, uuid
+import base64, hashlib, hmac, json, os, secrets, shlex, struct, subprocess, sys, time, urllib.parse, uuid
 
 import requests
 from bs4 import BeautifulSoup
@@ -166,6 +166,28 @@ def page_of(r):
         return r.headers["Location"]
     title = BeautifulSoup(r.text, "html.parser").find(id="kc-page-title")
     return " ".join(title.get_text(" ").split()) if title else f"{r.status_code} {r.text[:200]}"
+
+
+def totp(secret):
+    counter = int(time.time() // 30)
+    digest = hmac.new(secret.encode(), struct.pack(">Q", counter), hashlib.sha1).digest()
+    at = digest[-1] & 0x0F
+    return "%06d" % ((struct.unpack(">I", digest[at:at + 4])[0] & 0x7FFFFFFF) % 1000000)
+
+
+def field(r, name):
+    found = BeautifulSoup(r.text, "html.parser").find("input", {"name": name}) if r.status_code == 200 else None
+    return found.get("value", "") if found else None
+
+
+def enrol(browser, page):
+    """Enrols the second factor a step-up asks a person without one for, saving the recovery codes; returns the
+    one-time code secret and where the sign-in ended."""
+    secret = field(page, "totpSecret")
+    r = browser.submit(page, {"totp": totp(secret), "userLabel": "phone"})
+    if field(r, "generatedRecoveryAuthnCodes") is not None:
+        r = browser.submit(r, {"userLabel": "codes"}, "kc-recovery-codes-settings-form")
+    return secret, r
 
 
 # --- seed: an operator, two apps, three organisations and people in them ----------------------------------------------
@@ -494,8 +516,85 @@ for time_ in ("first", "repeat"):
 b = Browser()
 r = b.password(b.authorize(kc_idp_hint=alias, matura_tenant=ACME), sue)
 check(signed_in(r) and tenant_of(b.tokens(r)) == ACME, f"discovery that names the organisation asks nothing: {page_of(r)}")
+
+# an organisation that requires a second factor trusts the sessions its own identity provider opened, and no other
+OWNER = api(owner)  # the portal's tokens live five minutes
+strict = organisation("strict", "Strict")
+join(sue_id, strict)
+for org in (strict, acme):
+    must(OWNER.put(f"{MD}/v1/tenants/{org['id']}/security-policy", json={"require_mfa": True}))
+b = Browser()
+r = b.password(b.authorize(kc_idp_hint=alias, matura_tenant=ACME), sue)
+t = b.tokens(r)
+check(tenant_of(t) == ACME and claims(t).get("acr") == "1",
+      f"through Acme's own provider, Acme's second-factor rule is the provider's to keep: {tenant_of(t)}")
+refused = refresh(t, matura_tenant=strict["slug"])
+check(refused.get("error_description") == "mfa_required",
+      f"switching from there into another organisation that requires one is refused: {refused}")
+check(tenant_of(refresh(t, matura_tenant=GLOBEX)) == GLOBEX, "and into one that does not, allowed")
+must(OWNER.put(f"{MD}/v1/tenants/{acme['id']}/security-policy", json={"require_mfa": False}))
 must(OWNER.delete(f"{MD}/v1/tenants/{acme['id']}/sso"))
 admin().delete(f"{KC}/admin/realms/{idp_realm}")
+
+# --- the second factor at every token issue (T3) ------------------------------------------------------------------------
+val, val_id = person("val", acme)
+b = Browser()
+t = b.tokens(b.sign_in(val))
+check(tenant_of(t) == ACME and claims(t)["acr"] == "1", f"a password session: {tenant_of(t)}")
+join(val_id, strict)  # joined during the session, which never gave a second factor
+refused = refresh(t, matura_tenant=strict["slug"])
+check(refused.get("error") == "access_denied" and refused.get("error_description") == "mfa_required",
+      f"switching into an organisation that requires a second factor is refused: {refused}")
+t = refresh(t)
+check(tenant_of(t) == ACME, f"the old refresh token still works: {tenant_of(t)}")
+r = b.authorize(matura_tenant=strict["slug"])
+check(signed_in(r) and b.tokens(r).get("error_description") == "mfa_required",
+      f"a redirect that names it without acr_values gets no token either: {page_of(r)}")
+r = b.authorize(OTHER)
+check(chooser(r) is not None, f"a second app asks: {page_of(r)}")
+if chooser(r):
+    got = b.tokens(choose(b, r, strict["id"]))
+    check(got.get("error_description") == "mfa_required", f"choosing it on the page gets no token either: {got}")
+# a step-up that is started and left gives nothing
+r = b.authorize(acr_values="2", matura_tenant=strict["slug"])
+check(field(r, "totpSecret") is not None, f"acr_values=2 asks for a second factor: {page_of(r)}")
+refused = refresh(t, matura_tenant=strict["slug"])
+check(refused.get("error_description") == "mfa_required", f"abandoning the enrolment changes nothing: {refused}")
+r = b.authorize(acr_values="2", matura_tenant=strict["slug"])
+secret, r = enrol(b, r)
+check(signed_in(r), f"the step-up finishes: {page_of(r)}")
+t2 = b.tokens(r)
+check(tenant_of(t2) == strict["slug"] and claims(t2)["acr"] == "2", f"and the token is issued: {tenant_of(t2)}")
+t2 = refresh(refresh(t2, matura_tenant=ACME), matura_tenant=strict["slug"])
+check(tenant_of(t2) == strict["slug"], f"switching away and back needs nothing more: {tenant_of(t2)}")
+r = b.authorize(OTHER, matura_tenant=ACME)
+other = b.tokens(r)
+other = refresh(other, OTHER, matura_tenant=strict["slug"])
+check(tenant_of(other) == strict["slug"], f"another app of the same session may switch into it: {tenant_of(other)}")
+# a client whose own sign-in was at level 1, switching after the session stepped up elsewhere
+ned, ned_id = person("ned", acme)
+b = Browser()
+low = b.tokens(b.sign_in(ned))
+join(ned_id, strict)
+check(refresh(low, matura_tenant=strict["slug"]).get("error_description") == "mfa_required", "refused before")
+_, r = enrol(b, b.authorize(OTHER, acr_values="2", matura_tenant=ACME))
+b.client = OTHER
+check(signed_in(r), f"the second app steps up: {page_of(r)}")
+switched = refresh(low, matura_tenant=strict["slug"])
+check(tenant_of(switched) == strict["slug"], f"the factor counts for the session: {tenant_of(switched)}")
+
+# the password grant with a one-time code is a sign-in with a second factor
+a = admin()
+cid = a.get(f"{KCA}/clients", params={"clientId": APP}).json()[0]["id"]
+a.put(f"{KCA}/clients/{cid}", json={"clientId": APP, "directAccessGrantsEnabled": True}).raise_for_status()
+time.sleep(31 - time.time() % 30)  # a code may be used only once
+grant = token({"client_id": APP, "grant_type": "password", "username": val, "password": PASSWORD, "totp": totp(secret),
+               "scope": "openid"})
+check(tenant_of(grant) == strict["slug"], f"password grant with a one-time code: {tenant_of(grant)}")
+check(tenant_of(refresh(grant)) == strict["slug"], "and its refresh")
+grant = token({"client_id": APP, "grant_type": "password", "username": val, "password": PASSWORD, "scope": "openid"})
+check("access_token" not in grant, f"none without the code: {grant.get('error_description')}")
+a.put(f"{KCA}/clients/{cid}", json={"clientId": APP, "directAccessGrantsEnabled": False}).raise_for_status()
 
 print("ALL PASS" if ok else "SOME FAILED")
 sys.exit(0 if ok else 1)
