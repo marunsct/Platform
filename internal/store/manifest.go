@@ -92,11 +92,15 @@ type Service struct {
 	Manager string   `json:"manager,omitempty"` // platform or app
 	// Extensions are the Postgres extensions of the service, as tenancy.extensions are of "main".
 	Extensions []string `json:"extensions,omitempty"`
-	// Broker, Results and Database name the services a celery recipe uses (not supported yet).
+	// Broker, Results and Database name the services a celery recipe uses (§7.9.8). A celery service is no storage of
+	// its own: it has no modes or manager, and no bindings.
 	Broker   string `json:"broker,omitempty"`
 	Results  string `json:"results,omitempty"`
 	Database string `json:"database,omitempty"`
 }
+
+// celeryKind is the kind of a service that names other services for Celery to use.
+const celeryKind = "celery"
 
 // StorageServices are the services a tenant gets a binding of: "main" first, when the app has it (tenancy), and then
 // the others the manifest lists.
@@ -107,7 +111,7 @@ func (m Manifest) StorageServices() []Service {
 			Manager: t.Default.Manager, Extensions: t.Extensions})
 	}
 	for _, s := range m.Services {
-		if s.Name != MainService {
+		if s.Name != MainService && s.Kind != celeryKind {
 			out = append(out, s)
 		}
 	}
@@ -257,10 +261,18 @@ func (m *Manifest) normalizeStorage() error {
 			if len(s.Extensions) > 0 {
 				return invalid("service %q: extensions belong to a postgres service", s.Name)
 			}
-		case "celery":
-			return invalid("service %q: %s services are not supported yet", s.Name, s.Kind)
+		case celeryKind:
+			if s.Name == MainService {
+				return invalid("service %q is the app's Postgres storage (what tenancy describes): give a %s service "+
+					"another name", s.Name, s.Kind)
+			}
+			if len(s.Modes) > 0 || s.Default != "" || s.Manager != "" || len(s.Extensions) > 0 {
+				return invalid("service %q: a celery service has a broker, results and a database; modes, default, "+
+					"manager and extensions belong to the services it names", s.Name)
+			}
+			continue
 		default:
-			return invalid("service %q: kind %q is not a kind of service (postgres, valkey)", s.Name, s.Kind)
+			return invalid("service %q: kind %q is not a kind of service (postgres, valkey, celery)", s.Name, s.Kind)
 		}
 		if s.Broker != "" || s.Results != "" || s.Database != "" {
 			return invalid("service %q: broker, results and database belong to a celery service", s.Name)
@@ -290,7 +302,43 @@ func (m *Manifest) normalizeStorage() error {
 		}
 		*t = want
 	case declared:
-		return t.normalize()
+		if err := t.normalize(); err != nil {
+			return err
+		}
+	}
+	return m.checkRecipes()
+}
+
+// checkRecipes checks what each celery service names, once every other service is complete. The SDK takes the
+// broker's and the results' login from their app binding, which exists only for a platform-managed service in the
+// shared mode.
+func (m Manifest) checkRecipes() error {
+	for _, s := range m.Services {
+		if s.Kind != celeryKind {
+			continue
+		}
+		if s.Broker == "" {
+			return invalid("service %q: a celery service names its broker, a valkey service", s.Name)
+		}
+		for _, use := range []struct{ field, name string }{{"broker", s.Broker}, {"results", s.Results}} {
+			if use.name == "" {
+				continue
+			}
+			named := m.service(use.name)
+			switch {
+			case named.Kind != "valkey":
+				return invalid("service %q: %s %q is not a valkey service of the app", s.Name, use.field, use.name)
+			case !slices.Contains(named.Modes, "shared"):
+				return invalid("service %q: the %s %q needs the mode shared: Celery logs in with the app binding, "+
+					"which only shared storage has", s.Name, use.field, use.name)
+			case named.Manager != "platform":
+				return invalid("service %q: the %s %q needs the manager platform: Matura holds no login of storage the "+
+					"app manages", s.Name, use.field, use.name)
+			}
+		}
+		if s.Database != "" && m.service(s.Database).Kind != "postgres" {
+			return invalid("service %q: database %q is not a postgres service of the app", s.Name, s.Database)
+		}
 	}
 	return nil
 }

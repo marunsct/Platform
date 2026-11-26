@@ -53,6 +53,9 @@ var valkeyRules = []string{
 	"+del", "+unlink", "+exists", "+type", "+ttl", "+pttl", "+expire", "+pexpire", "+expireat", "+pexpireat",
 	"+expiretime", "+pexpiretime", "+persist", "+rename", "+renamenx", "+copy", "+touch", "+dump",
 	"+object|encoding", "+object|freq", "+object|idletime", "+object|refcount",
+	// the server's clock, which names no key: kombu's Redis transport runs it in the script that records the queues
+	// of an expiring binding, so without it Celery's remote control and event consumers fail (§7.9.8)
+	"+time",
 	// the connection's own business
 	"+ping", "+echo", "+select", "+quit", "+reset", "+auth", "+hello", "+wait", "+readonly", "+readwrite", "+asking",
 	"+client|setname", "+client|getname", "+client|id", "+client|info", "+command",

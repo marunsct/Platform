@@ -315,3 +315,40 @@ func dropNamed(t *testing.T, prefix string) {
 		}
 	}
 }
+
+// TestCeleryServiceHasNoBinding: a celery service names other services; enabling the app, also later, binds those and
+// nothing for itself, and asking for its binding finds none.
+func TestCeleryServiceHasNoBinding(t *testing.T) {
+	srv, st, _ := setupFull(t)
+	op := client{t: t, srv: srv, user: ids.New(), op: true}
+	alice := client{t: t, srv: srv, user: ids.New()}
+	slug := "cl" + strings.ReplaceAll(ids.New().String()[24:], "-", "")[:8]
+	queue := map[string]any{"name": "queue", "kind": "valkey", "manager": "platform"}
+	manifest := func(services ...any) map[string]any {
+		return map[string]any{"slug": slug, "name": "Jobs", "auth": map[string]any{"public_client": true},
+			"roles": []any{map[string]any{"name": "user", "permissions": []any{"a.read"}}}, "default_role": "user",
+			"services": services}
+	}
+	op.must(http.StatusOK, "PUT", "/admin/v1/apps/"+slug, manifest(queue))
+	tid := alice.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": slug, "name": "Acme"})["id"].(string)
+	alice.must(http.StatusOK, "PUT", "/v1/tenants/"+tid+"/apps/"+slug, nil)
+	// added after the tenant enabled the app: the reconciler has nothing to request for it
+	op.must(http.StatusOK, "PUT", "/admin/v1/apps/"+slug, manifest(queue,
+		map[string]any{"name": "jobs", "kind": "celery", "broker": "queue", "results": "queue"}))
+	if _, err := st.ReconcileBindings(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	sec := op.must(http.StatusCreated, "POST", "/admin/v1/apps/"+slug+"/secrets", map[string]any{"label": "b"})
+	app := appClient{t: t, srv: srv, clientID: slug, pass: sec["secret"].(string)}
+	code, out := app.get("/v1/apps/" + slug + "/bindings?tenant=" + tid)
+	items, _ := out["items"].([]any)
+	if code != http.StatusOK || len(items) != 1 || items[0].(map[string]any)["service"] != "queue" {
+		t.Fatalf("bindings: %d %v", code, out)
+	}
+	if code, out := app.get("/v1/apps/" + slug + "/bindings/jobs?tenant=" + tid); code != http.StatusNotFound {
+		t.Fatalf("the celery service's binding: %d %v", code, out)
+	}
+	if code, out := app.do("POST", "/v1/apps/"+slug+"/bindings/jobs/credentials", ""); code != http.StatusNotFound {
+		t.Fatalf("the celery service's credentials: %d %v", code, out)
+	}
+}

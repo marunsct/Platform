@@ -473,7 +473,9 @@ var keyless = []string{"asking", "auth", "client|getname", "client|id", "client|
 	"hello",
 	"himport|discard", "himport|discardall", "himport|prepare", // Redis 8.10: field names kept for the connection
 	"multi", "ping", "psubscribe", "publish", "punsubscribe", "quit", "readonly", "readwrite", "reset",
-	"script|exists", "script|load", "select", "spublish", "ssubscribe", "subscribe", "sunsubscribe", "unsubscribe",
+	"script|exists", "script|load", "select", "spublish", "ssubscribe", "subscribe", "sunsubscribe",
+	"time", // reads the server's clock
+	"unsubscribe",
 	"unwatch", "wait", "xgroup|help", "xinfo|help"}
 
 // TestValkeyCommandsWithoutKeys asks the server for every command it has and checks that a binding's user may run

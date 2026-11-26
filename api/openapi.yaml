@@ -8484,8 +8484,10 @@ components:
             The binding's name; unique in the app. `main` is the service `tenancy` describes, which is Postgres.
         kind:
           type: string
-          enum: [postgres, valkey]
-          description: '`valkey` is Valkey or Redis 7 or newer. `celery` is specified and not supported yet (422).'
+          enum: [postgres, valkey, celery]
+          description: |
+            `valkey` is Valkey or Redis 7 or newer. `celery` names the services a Celery app uses (technical
+            specification §7.9.8): it has `broker`, `results` and `database` only, and gets no binding.
         modes:
           type: array
           items:
@@ -8502,6 +8504,15 @@ components:
           items:
             type: string
           description: As `tenancy.extensions` (Postgres only).
+        broker:
+          type: string
+          description: '`celery` only, required: a `valkey` service with the mode `shared` and the manager `platform`.'
+        results:
+          type: string
+          description: '`celery` only: the result backend, a service like the broker.'
+        database:
+          type: string
+          description: '`celery` only: the `postgres` service whose sessions tasks get.'
     Binding:
       type: object
       description: What Matura made for one tenant, app and service (technical specification §7.9).

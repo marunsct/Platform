@@ -71,6 +71,11 @@ same names give each tenant its own keys; a tenant with a user of its own is ref
 published message reaches its own tenant only; a suspended tenant is refused and served again; and passwords replaced in
 place fail no request. `ROUTING_VALKEY_IMAGE` chooses the engine (Valkey 9 by default; Valkey 8 and Redis 7 work too).
 
+On the single server it first runs `matura.celery` with Celery's own worker, beat and command line, logged in as the
+user the driver made (`scripts/e2e_sdk_jobs.py`): canvas, retries, remote control, revoke, events, redelivery after a
+lost worker and after the visibility timeout, refusals and suspension, password replacement, and that the server refused
+the user nothing and no key left the app's key space.
+
 It needs Docker, uv, Node 24 and,
 unless Go is installed, a Go image; Linux. `ROUTING_SKIP="go typescript"` runs the Python SDK alone, `valkey` in it
 leaves the cache checks out; the script's

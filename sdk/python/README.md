@@ -130,6 +130,30 @@ in as one user and this prefix is the only thing that keeps them apart; in the `
 anything outside it. Your logins cannot `SCAN`, `KEYS` or flush, and only a `tenant` login can subscribe by pattern
 (`cache.pattern()`). Pass your events to `caches.handle_event`; a suspended tenant raises `TenantSuspended`.
 
+## Celery for many tenants
+
+With a `celery` service in the manifest (`pip install matura[celery]`):
+
+```python
+from matura.celery import MaturaCelery
+
+jobs = MaturaCelery("notes", api=api, broker="queue", results="queue", database=router)  # sync API and router
+
+@jobs.task
+def digest() -> None:
+    with jobs.session() as db:
+        ...
+
+with jobs.acting_for(principal):
+    digest.delay()
+```
+
+The broker and result backend come from the app binding; the tenant, workspace and user travel in message headers and
+are set again around the task. A task without a tenant is refused unless `tenantless=True`; tasks of suspended or
+deleted tenants are not run. `for_each_tenant`, `dedicated_queues=True` and `with jobs.eager(principal):` for tests are
+there too. The headers are not signed: whoever holds the app's broker login can publish for any of its tenants
+(technical specification §7.9.8).
+
 ## Migrations
 
 Run your Alembic migrations in every tenant's storage and report new placements ready, with the `migrate` extra:

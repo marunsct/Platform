@@ -863,10 +863,10 @@ placement already `deleted` are written nowhere.
 ### 7.9 Services, bindings and drivers
 
 **Partly built** ([ADR 0010](../adr/0010-services-bindings-and-drivers.md), [plan 24](../plan/24-data-service-tenancy.md)
-phase B, B2–B7): the data model, the driver interface with the Postgres and Valkey drivers, `services` of kind
+phase B, B2–B8): the data model, the driver interface with the Postgres and Valkey drivers, `services` of kind
 `postgres` and `valkey` with their bindings and events, the instance and bindings APIs, the credential format with
-clients in the Go, Python and TypeScript SDKs, the drift pass and the SDKs' cache helpers (§7.9.7). **Planned:** the
-`celery` kind, credentials as files (`matura bind`), sizes and connection counts from `Observe`, retiring a removed service's bindings, and SDK routing
+clients in the Go, Python and TypeScript SDKs, the drift pass, the SDKs' cache helpers (§7.9.7), the `celery` kind and
+the Python Celery integration (§7.9.8). **Planned:** credentials as files (`matura bind`), sizes and connection counts from `Observe`, retiring a removed service's bindings, and SDK routing
 (`tenant_session`, `TenantPool`, `tenantClient`) for Postgres services other than `main`. What is marked planned cannot
 be relied on.
 
@@ -907,13 +907,15 @@ spec:
   the entry says: the manifest is stored with `tenancy` filled from the entry, for the contract and for older replicas,
   and can be applied again as stored. A manifest whose `services` have no `main` has one when `tenancy` says how data
   is placed. Without `services`, `main` is there as before, with the defaults of §7.2.
-- Each service lists `modes` (default `shared`), a `default` (the first), a `manager` (default `app`) and, for
-  Postgres, `extensions` (§7.7). A `valkey` service has the modes `shared` and `tenant` and cannot be named `main`.
-  The kind `celery` is planned and answers 422 today.
+- Each `postgres` and `valkey` service lists `modes` (default `shared`), a `default` (the first), a `manager`
+  (default `app`) and, for Postgres, `extensions` (§7.7). A `valkey` service has the modes `shared` and `tenant` and
+  cannot be named `main`.
 - The contract tables (§7.8), the token's `pmode` claim and `matura_tenant.data_mode` follow the Postgres service
   named `main`. An app without one has no contract data mode.
-- A `celery` service creates no binding: it names the bindings the SDK uses, which must exist in the same manifest with
-  those kinds.
+- A `celery` service creates no binding and has no `modes`, `default`, `manager` or `extensions`: it names the
+  bindings the SDK uses (§7.9.8). `broker` (required) and `results` (optional) are `valkey` services of the same
+  manifest with the mode `shared` and the manager `platform`; `database` (optional) is a `postgres` service of it.
+  Anything else answers 422.
 - A plan may require per kind a mode (`limits.services.<kind>.mode`) and a dedicated instance
   (`limits.services.<kind>.dedicated`, which needs database mode). Today's `data_mode_required` and `dedicated` mean
   the same for `postgres` and apply to every Postgres service; a plan that gives both forms gives the same mode. A
@@ -954,7 +956,7 @@ string, hash, list, set, sorted-set, stream, bitmap, HyperLogLog, geo and transa
 `PFSELFTEST`); `DEL`, `UNLINK`, `EXISTS`, `TYPE`, `TTL`, `PTTL`, the expiry commands, `PERSIST`, `RENAME`, `RENAMENX`,
 `COPY`, `TOUCH`, `DUMP`, `OBJECT ENCODING|FREQ|IDLETIME|REFCOUNT`; `AUTH`, `HELLO`, `PING`, `ECHO`, `SELECT`, `QUIT`,
 `RESET`, `WAIT`, `READONLY`, `READWRITE`, `ASKING`, `CLIENT SETNAME|GETNAME|ID|INFO|SETINFO`, `COMMAND`,
-`CLUSTER SLOTS|SHARDS|KEYSLOT`; the subscribe and publish commands, sharded ones included; and `EVAL`, `EVALSHA`, their
+`CLUSTER SLOTS|SHARDS|KEYSLOT`; `TIME` (the server's clock; §7.9.8 says why); the subscribe and publish commands, sharded ones included; and `EVAL`, `EVALSHA`, their
 read-only forms, `SCRIPT LOAD|EXISTS` (a script's every command and channel is checked against the same rules).
 Everything else is refused, among it `SCAN`, `KEYS`, `RANDOMKEY`, `DBSIZE`, `FLUSHDB`, `FLUSHALL`, `SWAPDB`, `MOVE`,
 `CLIENT TRACKING|LIST|KILL|PAUSE|UNBLOCK` (tracking in broadcast mode would tell a user the names of another's keys),
@@ -1102,9 +1104,6 @@ number of connections is not limited per user, `SCRIPT EXISTS` tells whether any
 hash, and all users share one scripting engine (keep servers patched). The suites behind the first table run against
 Valkey 8 and 9 and Redis 7 (`internal/placement/valkey_test.go`).
 
-Celery under a restricted ACL user, with every key and channel inside the app's prefix, has to be proven by test
-before it is promised (plan 24 B8).
-
 #### 7.9.7 Cache helpers
 
 For a `valkey` service the SDKs add the tenant's `key_prefix` to names. In the shared mode that is the whole boundary
@@ -1133,6 +1132,67 @@ between an app's tenants.
 
 `scripts/e2e-routing.sh` runs a cross-tenant suite for the three SDKs against a real `maturad`, its driver and one
 server and a one-node cluster of Valkey (CI), in both modes: reads, publish and subscribe, suspension and rotation.
+
+#### 7.9.8 Celery
+
+`matura.celery.MaturaCelery` (Python, `matura[celery]`: Celery and kombu 5.7, redis-py 8.0 or newer) is a
+`celery.Celery` whose broker, result backend and task context come from Matura. The Go and TypeScript SDKs have none.
+
+**Connection.** Broker and results log in with the **app binding** of the named `valkey` services (§7.9.5, a call
+without a tenant): the app's shared user. Every key and channel Celery makes starts `<app>:<service>:celery:`
+(`keyspace=` names the last part), which no tenant's prefix does. The login is asked for when a connection is made,
+kept for 60 s at most, asked for again when refused (passwords are replaced in place) and used while `maturad` cannot be
+reached, as §7.9.7 says. The app binding exists once a tenant shares storage of the service: until then a worker waits
+and a publisher fails. It is on one instance; if it moves to another (all tenants of the first deleted), restart the
+processes. A cluster is refused: kombu has no cluster transport. kombu subscribes the fanout channels of remote control
+and events as patterns, which Valkey allows a user for its whole channel pattern only (§7.9.3), so the transport
+subscribes them by name (`fanout_patterns` off); no user's rules are widened. One command was added to the users' list,
+`TIME`: kombu's script that records the queues of an expiring binding (remote control replies, event consumers) reads
+the server's clock; it names no key. Only JSON is accepted.
+
+**Publishing.** The tenant, workspace and user go into the headers `matura_tenant`, `matura_workspace` and
+`matura_user`, from the context only: the task being run, or `acting_for(principal)`. Headers a caller supplies are
+replaced; headers naming another tenant than the context are refused (`CrossTenant`). A task published without a tenant
+is refused (`NoTenant`) unless declared `tenantless=True` (`send_task` of a task this process does not know takes
+`tenantless=True` itself). What a task publishes (chain, group, chord body, callbacks, errbacks, retries, its own
+tasks) is its tenant's. A canvas belongs to one tenant: a chord whose header mixes tenants runs its body as whichever
+finished last.
+
+**Running.** Every task of the app is a `MaturaTask`, also one with a base class of its own. Before the body, for a
+task that is not tenantless:
+
+| Found | Done |
+|---|---|
+| no tenant header, one that is no UUID, two that disagree | rejected (not run, not requeued), logged as an error |
+| the tenant does not use the app (404), is suspended, or its binding is `retiring` or `deleted`; with `database=`, `matura_tenant.status` is `suspended`, `deleting` or `deleted` | dropped: acknowledged, not run, logged |
+| the binding is not ready, `maturad` cannot be reached and nothing is remembered, no `matura_tenant` row yet | retried after 5 s, doubling to 5 minutes, `admission_retries` (20) times, then dropped. These count among the task's retries |
+
+The question is the credentials call of the broker service for that tenant, a yes kept 60 s per process (an hour while
+`maturad` cannot be reached); `handle_event` forgets it at once. So a suspension stops tasks within a minute, and
+tasks already running finish. A dropped task of a chord's header leaves the chord unfinished. Disabling an app for a
+tenant stops no task (its credentials are still given). `jobs.session()` is `tenant_session` of the database router for
+the task's tenant. The worker never reads a tenant from task arguments.
+
+**Dedicated queues, periodic tasks, tests.** With `dedicated_queues=True` the tasks of a tenant any of whose bindings
+is dedicated are published to the queue `t.<tenant-id>`, for workers the operator starts with `-Q`; without such a
+worker they wait. Everyone else shares the default queues; Celery schedules nobody fairly. `for_each_tenant(task)`
+publishes one task for each tenant that uses the app and may run it; beat publishes the built-in tenantless task
+`matura.for_each_tenant` with the task's name, so there are no per-tenant beat entries. `with jobs.eager(principal):`
+runs tasks at once in the process, without broker or `maturad`, with the publishing rules in force.
+
+**What stops a forged or replayed tenant header.** Only the login: whoever can write to the broker chooses the tenant.
+
+| Stopped | Not stopped |
+|---|---|
+| another app, whose user reaches no key or channel of this one | anybody with this app's client secret or shared login: publishing for any tenant that may run, replaying a message, revoking, inspecting (task arguments are visible), shutting workers down |
+| a tenant with a Valkey user of its own (`tenant` mode): it reaches nothing under the app's namespace | in the `shared` mode of a service that is also the app's cache, code of the app that writes a raw key under `celery:` |
+| a header naming an unknown, suspended or deleted tenant, or one not using the app | the headers are not signed; the user and workspace headers are the publisher's word, and no permission travels with a task |
+| a tenant taken from a task's arguments | a message delivered twice (visibility timeout, lost worker): Celery is at-least-once, so tasks must be safe to repeat |
+
+Results are kept by task id in the app's key space: an app that hands out ids must check that the caller's tenant owns
+the task before it returns a result. The suite in `scripts/e2e_sdk_jobs.py` (`scripts/e2e-routing.sh`, CI) runs worker,
+beat, remote control, revoke, events, canvas, visibility timeout, results, rotation and suspension against a real
+`maturad` and driver, and fails if the server refused the user anything.
 
 ## 8. Outbox, webhooks and change feed
 
