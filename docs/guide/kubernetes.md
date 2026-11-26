@@ -172,13 +172,32 @@ kcadm.sh update realms/matura -s 'attributes.allowedProtocolMapperTypesForClient
 
 Also new in these releases: people who register themselves verify their email before they choose a password.
 
+## Adding the organisation chooser to an existing realm
+
+A person in several organisations who signs in to an app that names none is now asked which one
+(`matura-select-organisation`, [technical specification §6](../spec/02-technical-specification.md)). The realm file
+registers the step; an existing `matura` realm needs it registered once, after the new Keycloak image has started.
+Until then nobody is asked and tokens are for the organisation used last, as before.
+
+```sh
+kcadm.sh config credentials --server <keycloak URL> --realm master --user <admin>
+kcadm.sh create authentication/register-required-action -r matura \
+  -s providerId=matura-select-organisation -s 'name=Matura: choose an organisation'
+```
+
+It must stay enabled, not be a default action, and come after every other required action (a newly registered one
+does). To turn the chooser off for the whole installation, disable it
+(`kcadm.sh update authentication/required-actions/matura-select-organisation -r matura -s enabled=false`); one app
+opts out by sending `matura_tenant=@last` with its authorisation requests.
+
 ## Drop-in mode: your own Keycloak
 
 Set `keycloak.enabled=false` and `keycloak.issuer=https://your-keycloak/realms/<realm>`. Install the Matura extension
 jar (`make keycloak-ext`) in that Keycloak's `providers/` (the extension is built for Keycloak 26.8), set `MATURA_URL`
 and `MATURA_INTERNAL_TOKEN` there, give the `matura-admin` client the `kc-admin-api` default client scope, set the
 realm's allowed protocol mapper types for client administrators to `matura-token-mapper`, and add
-the Matura token mapper to the clients of apps that use Matura. Existing users keep signing in as before; they join
+the Matura token mapper to the clients of apps that use Matura. For the organisation chooser, register its required
+action ([above](#adding-the-organisation-chooser-to-an-existing-realm)). Existing users keep signing in as before; they join
 tenants when invited or added.
 
 ## Fine-grained permissions (OpenFGA, optional)

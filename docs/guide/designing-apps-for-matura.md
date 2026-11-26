@@ -77,8 +77,13 @@ Most apps want level 2: any screen that lists people ("assigned to", "created by
    the OIDC client library. If you keep a server-side session, store the refresh token, not user data.
 4. **Machine callers are users too.** Background workers and other services use their own client credentials; the
    token's `azp` names them and `perms` limits them. Never reuse a human's token in a job.
-5. **Tenant switching is a new token.** To change tenant, redirect to sign-in with `matura_tenant=<slug>`; never
-   accept a tenant id from a request header or body as the source of truth.
+5. **Tenant switching is a new token.** To change tenant, refresh with the form parameter `matura_tenant=<slug>`
+   (no redirect; a refusal says why), or redirect to sign-in with it; never accept a tenant id from a request header
+   or body as the source of truth. If your app can be open in several tabs, send `matura_tenant` with every refresh
+   and compare `tid` afterwards.
+6. **A person in several organisations is asked.** When your authorisation request names none, the sign-in shows a
+   page to choose one, once per sign-in session. `matura_tenant=@choose` shows it again (a "Switch organisation"
+   button); `matura_tenant=@last` never shows it and gives the organisation used last.
 
 ## 6. Authorisation: design rules
 

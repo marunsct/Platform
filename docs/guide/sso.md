@@ -139,7 +139,8 @@ flows: `require_mfa` still works, step-up does not, and turning SSO-only on answ
 and the Keycloak image first, then, in the admin console, recreate from `keycloak/realm/matura-realm.json` every flow
 whose alias starts with `matura` (each execution with its requirement, order and settings), and bind
 `matura browser`, `matura registration`, `matura reset credentials` and `matura direct grant` as the realm's flows.
-Check that the required action "Recovery Authentication Codes" is enabled. Social providers keep using
+Check that the required action "Recovery Authentication Codes" is enabled, and register the
+[organisation chooser](kubernetes.md#adding-the-organisation-chooser-to-an-existing-realm). Social providers keep using
 `matura post broker login` and tenant providers `matura sso post login`, so those two are changed in place. Bind the
 new flows only when all are complete, and test a sign-in with an administrator session left open.
 

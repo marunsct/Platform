@@ -417,6 +417,29 @@ A refresh token thereby yields tokens for any organisation of its person; every 
 realm rotates refresh tokens and refuses reuse, and the browser session could already switch by redirect (plan 25,
 D4). `matura_tenant=@last` and `@choose` name no organisation to a token (`@` cannot occur in a slug).
 
+**The chooser.** When a browser sign-in to an app names no organisation, the extension's required action
+`matura-select-organisation` (registered by the realm file, last in order) settles one before the sign-in finishes.
+Being a required action added by the step itself, it runs after a password or passkey sign-in, a silent sign-in by
+cookie, both identity-provider flows and the other browser ways in, with no step in the flows; it does not run for
+token requests (the password grant, token exchange) or for links that only update the account.
+
+| The authorisation request has | Result |
+|---|---|
+| `matura_tenant=<slug or id>` | No page; as above. Deep links and SSO discovery use this. |
+| nothing, or `matura_tenant=@choose` | The rule below. `@choose` shows the page whenever the list has two or more entries and one can be chosen. |
+| `matura_tenant=@last` | No page; the organisation used last, else the first one. For apps that draw their own chooser. |
+| `prompt=none` | Never a page: the rule without it (the preselected organisation). With `@choose` and a page to show, `interaction_required`. |
+
+The rule, from `POST /internal/v1/tenant-choices`: nothing to choose (`fixed`, `none`) continues; exactly one
+selectable organisation is used; else the one already chosen on the page in this sign-in session (user-session note
+`matura.tenant`), if it is selectable for this app; else the page, with the organisation whose identity provider was
+just used preselected, else the one used last. The result is written to the client session's
+`client_request_param_matura_tenant`, so the mapper treats it like a request that named it; a choice made on the page
+is also remembered in the session note. The page only asks: it accepts only an organisation of the person's that can
+be chosen, and token-context decides at every token whatever was submitted. If maturad cannot answer, the step is
+skipped (the mapper then fails closed, or the token is for the organisation used last). A realm without the required
+action shows no page ([existing realms](../guide/kubernetes.md#adding-the-organisation-chooser-to-an-existing-realm)).
+
 **The list of organisations.** One function answers which organisations a person can open in an app and which is
 preselected (`store.TenantChoices`): `GET /v1/me/tenants?app=<client id or slug>&q=` gives the person's active
 memberships (not those being deleted) with `last_used`, `app_enabled` (with `app` only), `selectable`, `reason`

@@ -12,20 +12,32 @@ import java.net.http.HttpResponse;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Calls maturad's internal API (technical specification §6): {@code POST /internal/v1/token-context}, whose answers
  * are cached for a few seconds so a burst of token requests for the same user, app and tenant costs one call, and the
- * sign-in checks {@code /internal/v1/sign-in-policy}, {@code /internal/v1/mfa-policy} and
- * {@code /internal/v1/sso-login}, which are not cached.
+ * sign-in checks {@code /internal/v1/sign-in-policy}, {@code /internal/v1/mfa-policy},
+ * {@code /internal/v1/sso-login} and {@code /internal/v1/tenant-choices}, which are not cached.
  */
 public final class MaturaClient {
 
     /** What maturad answered: claims to add, or why no token may be issued. */
     public record Answer(Map<String, Object> claims, String refusal, String detail) {
         public boolean refused() { return refusal != null; }
+    }
+
+    /**
+     * The organisations a sign-in may choose between ({@code /internal/v1/tenant-choices}): how many can be chosen
+     * ({@code fixed}, {@code none}, {@code one}, {@code several}), each with the fields the chooser's page shows, and
+     * the one to preselect.
+     */
+    public record Choices(String mode, List<Map<String, Object>> items, String preselected) {
+        public boolean selectable(String tenantId) {
+            return items.stream().anyMatch(i -> tenantId.equals(i.get("id")) && Boolean.TRUE.equals(i.get("selectable")));
+        }
     }
 
     /**
@@ -106,6 +118,28 @@ public final class MaturaClient {
             cache.entrySet().removeIf(e -> e.getValue().expiresAt() <= now);
         }
         return answer;
+    }
+
+    /**
+     * The organisations the user may choose between when signing in to the client, not cached. {@code idpAlias} is
+     * the identity provider just signed in through, or null.
+     */
+    public Choices tenantChoices(String userId, String clientId, String idpAlias)
+            throws IOException, InterruptedException {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("user_id", userId);
+        body.put("client_id", clientId);
+        if (idpAlias != null) {
+            body.put("idp_alias", idpAlias);
+        }
+        Answer a = post(URI.create(base + "/internal/v1/tenant-choices"), body);
+        if (a.refused() || !(a.claims().get("mode") instanceof String mode)) {
+            throw new IOException("maturad gave no organisation choices");
+        }
+        List<Map<String, Object>> items = JSON.convertValue(a.claims().getOrDefault("items", List.of()),
+                new TypeReference<List<Map<String, Object>>>() {});
+        Object preselected = a.claims().get("preselected");
+        return new Choices(mode, items, preselected == null ? null : preselected.toString());
     }
 
     /** Whether the user must sign in with a second factor (a tenant of theirs requires MFA). */

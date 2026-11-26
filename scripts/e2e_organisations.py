@@ -127,6 +127,31 @@ def signed_in(r):
         and "code=" in r.headers["Location"]
 
 
+def chooser(r):
+    """The organisations the chooser page offers, as {tenant id: button text}, or None when r is not that page."""
+    if r.status_code != 200:
+        return None
+    form = BeautifulSoup(r.text, "html.parser").find("form", id="matura-organisations")
+    if form is None:
+        return None
+    return {b["value"]: " ".join(b.get_text(" ").split()) for b in form.find_all("button", {"name": "tenant"})
+            if not b.has_attr("disabled")}
+
+
+def choose(browser, page, tenant_id):
+    return browser.submit(page, {"tenant": tenant_id}, "matura-organisations")
+
+
+def page_of(r):
+    """What a sign-in stopped at, for messages."""
+    if signed_in(r):
+        return "signed in"
+    if r.status_code in (302, 303):
+        return r.headers["Location"]
+    title = BeautifulSoup(r.text, "html.parser").find(id="kc-page-title")
+    return " ".join(title.get_text(" ").split()) if title else f"{r.status_code} {r.text[:200]}"
+
+
 # --- seed: an operator, two apps, three organisations and people in them ----------------------------------------------
 def admin():
     s = requests.Session()
@@ -283,6 +308,38 @@ check(tenant_of(t) == ACME and claims(t).get("wid") == lab["id"], f"switching ba
 t = refresh(t, matura_tenant=GLOBEX)
 t = refresh(t)
 check(tenant_of(t) == GLOBEX, f"and no stale workspace breaks a plain refresh: {tenant_of(t)}")
+
+# --- the chooser after a password sign-in (K1) --------------------------------------------------------------------------
+kim, _ = person("kim", acme, globex)
+b = Browser()
+page = b.sign_in(kim)
+offered = chooser(page)
+check(offered is not None and set(offered) == {acme["id"], globex["id"]},
+      f"a person in two organisations who signs in to an app is asked which: {page_of(page)} {offered}")
+if offered:
+    check("Signed in as " + kim in " ".join(BeautifulSoup(page.text, "html.parser").get_text(" ").split()),
+          "the page says who is signed in")
+    check(offered[acme["id"]].startswith("Acme") and "Member" in offered[acme["id"]],
+          f"each entry has name and role: {offered}")
+    r = choose(b, page, initech["id"])  # forged: not theirs
+    check(chooser(r) is not None, f"posting an organisation the person is not in asks again: {page_of(r)}")
+    r = choose(b, r, globex["id"])
+    check(signed_in(r), f"choosing finishes the sign-in: {page_of(r)}")
+    t = b.tokens(r)
+    check(tenant_of(t) == GLOBEX and claims(t)["tid"] == globex["id"], f"the token is for the choice: {tenant_of(t)}")
+    t = refresh(t)
+    check(tenant_of(t) == GLOBEX, f"and stays so on refresh: {tenant_of(t)}")
+
+solo, _ = person("solo", acme)
+b = Browser()
+r = b.sign_in(solo)
+check(signed_in(r), f"a person in one organisation sees no page: {page_of(r)}")
+check(tenant_of(b.tokens(r)) == ACME, "and gets its token")
+b = Browser()
+r = b.sign_in(kim, matura_tenant=ACME)
+check(signed_in(r) and tenant_of(b.tokens(r)) == ACME, f"an organisation named by the app is not asked about: {page_of(r)}")
+grant = token({"client_id": "matura-console", "grant_type": "password", "username": kim, "password": PASSWORD})
+check("access_token" in grant, f"the password grant is not held up by the chooser: {grant.get('error_description')}")
 
 print("ALL PASS" if ok else "SOME FAILED")
 sys.exit(0 if ok else 1)

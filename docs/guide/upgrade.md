@@ -82,7 +82,8 @@ pre-1.0 `maturad`, and Keycloak 26.8 cannot run beside 26.4.
 5. Apply the by-hand realm changes: [rotate the old `matura-admin` secret](kubernetes.md#rotate-the-old-matura-admin-secret),
    the [Keycloak 26.8 steps](kubernetes.md#upgrading-keycloak-from-264-to-268), delete the demo client and unused
    providers ([Kubernetes guide](kubernetes.md#install)), and update the `matura-console` redirect URIs if your
-   addresses or ports changed.
+   addresses or ports changed, and register the
+   [organisation chooser](kubernetes.md#adding-the-organisation-chooser-to-an-existing-realm).
 6. Check the result.
 
 Expected after this upgrade: a retry that reuses an `Idempotency-Key` from before the upgrade on a request that had
