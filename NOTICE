@@ -1,0 +1,8 @@
+Matura
+https://github.com/marunsct/Platform
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+It is built with, and its binaries and images include, third-party open-source software under that software's own
+licences. The dependencies are listed in go.mod, sdk/go/go.mod, web/portal/package.json,
+sdk/typescript/package.json, sdk/python/pyproject.toml and keycloak/extensions/pom.xml.
