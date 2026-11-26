@@ -216,3 +216,31 @@ func TestOutboundAllow(t *testing.T) {
 		t.Fatal("a URL was accepted as an allow-list entry")
 	}
 }
+
+// Invitation links carry the invitation token, so the page they open follows the rule of the public URL.
+func TestInviteAcceptURLOutsideDevelopment(t *testing.T) {
+	good := Config{DatabaseURL: "postgres://x", Auth: "oidc", KEK: "k", Env: "production",
+		PublicURL: "https://id.example.com", Issuer: "https://login.example.com/realms/matura"}
+	for _, u := range []string{"", "https://app.example.com/join"} { // unset: maturad's own page
+		c := good
+		c.InviteAcceptURL = u
+		if err := c.Validate(); err != nil {
+			t.Errorf("MATURA_INVITE_ACCEPT_URL=%q: %v", u, err)
+		}
+	}
+	for _, env := range []string{"production", "staging"} {
+		for _, u := range []string{"app.example.com/join", "/join", "http://app.example.com/join",
+			"https://localhost/join", "https://127.0.0.1/join", "https://[::1]/join", "https://0.0.0.0"} {
+			c := good
+			c.Env, c.InviteAcceptURL = env, u
+			if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "MATURA_INVITE_ACCEPT_URL") {
+				t.Errorf("%s MATURA_INVITE_ACCEPT_URL=%q: %v", env, u, err)
+			}
+		}
+	}
+	dev := good
+	dev.Env, dev.InviteAcceptURL = "development", "http://localhost:3000/join"
+	if err := dev.Validate(); err != nil {
+		t.Fatalf("localhost in development: %v", err)
+	}
+}

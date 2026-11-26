@@ -633,7 +633,7 @@ URLs operators supply, app webhook endpoints (`/admin/v1/apps/{app}/webhooks`) a
 | `MATURA_BYOK_PROVIDERS` | preview: comma-separated providers tenants may bring their own key from (`transit`, `awskms`, `gcpkms`, `azurekv`); unset: off |
 | `MATURA_OUTBOUND_ALLOW` | private targets tenant-supplied URLs may reach: comma-separated CIDR ranges, addresses, host names, `*.suffix`; unset: public addresses only (§9.5) |
 | `MATURA_PUBLIC_URL` | where people reach maturad, for links in emails (default `http://localhost:6001`) |
-| `MATURA_INVITE_ACCEPT_URL` | page invitation links open (default `<MATURA_PUBLIC_URL>/invitations/accept`) |
+| `MATURA_INVITE_ACCEPT_URL` | page invitation links open (default `<MATURA_PUBLIC_URL>/invitations/accept`). Outside development, when set: https, and not localhost or a loopback address |
 | `MATURA_PORTAL_CLIENT_ID` | public Keycloak client the portal and the accept page sign in with (default `matura-console`) |
 | `MATURA_SMTP_ADDR` | `host:port` of the mail relay; unset: emails are queued, not sent |
 | `MATURA_SMTP_FROM`, `MATURA_SMTP_USER`, `MATURA_SMTP_PASSWORD` | sender address (default `no-reply@matura.local`) and optional login |

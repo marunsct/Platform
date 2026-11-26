@@ -221,6 +221,11 @@ func (c Config) Validate() error {
 		if err := publicHTTPS("MATURA_ISSUER", c.Issuer); err != nil {
 			return err
 		}
+		if c.InviteAcceptURL != "" { // the link carries the invitation token
+			if err := publicHTTPS("MATURA_INVITE_ACCEPT_URL", c.InviteAcceptURL); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }

@@ -47,7 +47,8 @@ Keycloak fetches single sign-on metadata itself, so restrict its egress as well 
 ## Install
 
 Outside `env: development`, maturad starts only when `publicURL` and the issuer (`keycloak.hostname` or
-`keycloak.issuer`) are https URLs that are not localhost, so set both.
+`keycloak.issuer`) are https URLs that are not localhost, so set both. `MATURA_INVITE_ACCEPT_URL`, if you set it, must
+be one too.
 
 ```sh
 helm install matura deploy/helm/matura \
