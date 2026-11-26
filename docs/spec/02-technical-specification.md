@@ -676,7 +676,7 @@ default of 30 s fits the default delay without a long `preStop`.
 | Provisioner | creates and drops a shared database, a schema and a database on the test server; the runtime role cannot read another tenant's schema or database |
 | SDK | fake issuer, contract apply with shuffled duplicated events, routing in all three modes |
 | Permissions | `internal/fga` unit tests and an in-memory fake (`fga/fgatest`); the same client and API suites run against a real OpenFGA when `MATURA_TEST_OPENFGA_URL` is set (`openfga run --datastore-engine memory`) |
-| Keycloak | `internal/keycloak` against an in-memory fake (`keycloaktest`, also used by the API tests); with `MATURA_TEST_KEYCLOAK_URL` against a real Keycloak 26.4 in a throwaway realm (sessions, credentials, identity providers, the realm export when the server has the extension) |
+| Keycloak | `internal/keycloak` against an in-memory fake (`keycloaktest`, also used by the API tests); with `MATURA_TEST_KEYCLOAK_URL` against a real Keycloak 26.8 in a throwaway realm (sessions, credentials, identity providers, the realm export when the server has the extension) |
 | End to end | Compose stack with Keycloak and the example app (TS7); `scripts/e2e_identity.py` (MFA enrolment and challenge, member MFA reset, tenant OIDC IdP with JIT join, auto-link and a refused foreign domain) |
 
 ## 12. Repository layout (first sprints)
@@ -698,13 +698,14 @@ internal/readiness/     control catalogue, evaluation, OSCAL and trust-page view
 cmd/matura/             operator CLI: `matura check` (TS24)
 keycloak/realm/         realm-as-code
 keycloak/extensions/    Java SPIs (TS5)
+keycloak/Dockerfile     production Keycloak image: extension, kc.sh build
 internal/portal/        embedded portal build and its handler (TS8)
 web/portal/             customer portal source: React, Vite, Tailwind (TS3, TS8)
 sdk/python/             matura SDK (TS7)
 sdk/typescript/         @matura/sdk (TS7e)
 sdk/go/                 Go SDK, its own module (TS7e)
 docs/templates/         policy templates filled by `matura check --policies` (TS25)
-deploy/compose/         docker compose
+deploy/compose/         docker compose: development only, ports on 127.0.0.1
 api/openapi.yaml
 ```
 
@@ -909,6 +910,7 @@ Readiness evaluates controls against the installation's real state and reports g
 the record is an event in the installation audit chain with action `evidence.<kind>`, target `evidence/<kind>` and
 data `{kind, passed, details}`, so it is hash-chained, append-only and exported with the chain. The response and
 `GET /admin/v1/evidence?kind=&limit=` give `{id, kind, passed, details, recorded_at, recorded_by, seq, hash}`.
+`scripts/backup.sh` covers the `matura`, `keycloak` and `openfga` databases (the last when the server has it).
 `scripts/backup.sh restore-test <dir> --report <url>` posts its result with `MATURA_TOKEN` (passed or not, with each
 database's outcome, the backup directory and its `created_at`).
 
@@ -940,7 +942,22 @@ nosniff` and `Referrer-Policy: no-referrer`. `/trust.json` allows any origin.
 `internal/keycloak` is maturad's client for one realm's admin REST API. It signs in with the client-credentials grant
 of the confidential client `matura-admin` (realm export), whose service account holds only the realm-management
 roles `view-users`, `manage-users`, `view-identity-providers`, `manage-identity-providers`, and `view-clients` and
-`manage-clients` for agent clients (§20). The token is cached
+`manage-clients` for agent clients (§20). Keycloak 26.8 (the version the image and the extension are built on)
+asks two more things of the realm export: the client has the default client scope `kc-admin-api` (without it the
+admin API answers 401), and the realm attribute `allowedProtocolMapperTypesForClientAdministrators` is
+`matura-token-mapper` (without it, creating an agent client answers 403; the service account does not need
+`manage-realm`). The client's secret has no default: the realm import reads `${MATURA_KEYCLOAK_CLIENT_SECRET}`, and
+Matura's image refuses `--import-realm` when that is unset or shorter than 32 characters, and `start` (production)
+with the development secret of the Compose stack.
+The chart gives maturad pods a 5 s `preStop` sleep,
+`MATURA_SHUTDOWN_DELAY=5s` and a 45 s termination grace period. Keycloak and OpenFGA pods are hardened like
+maturad's, port 6006 is open to the monitoring namespace only, and an ingress outside development needs TLS.
+`trustedProxies` sets
+`MATURA_TRUSTED_PROXIES` and Keycloak's `KC_PROXY_TRUSTED_ADDRESSES`. The chart runs `maturad migrate` as a pre-install and pre-upgrade Job; its serving pods get
+`MATURA_DATABASE_URL` (and `MATURA_WORKER_DATABASE_URL` when the database Secret has `workerUrl`) but never the owner
+URL. The chart refuses to render without `publicURL` and `keycloak.hostname`
+(https and not loopback outside development). The portal's redirect URIs are `${MATURA_PUBLIC_URL}/portal/*` and `…/invitations/accept`; the realm export carries no
+demo client and no social provider (the chart adds Google or GitHub when configured, Compose adds the demo client). The token is cached
 until 30 s before it expires and fetched again once on a 401. Every call has a timeout (10 s); errors are typed
 (`ErrNotFound`, `ErrConflict`, `ErrForbidden`, `ErrUnavailable`, `*Error` with status and Keycloak's message). The API
 answers 503 `keycloak-unavailable` when Keycloak does not answer and 502 `keycloak-error` when it refuses.

@@ -4,8 +4,8 @@
 #     --set database.existingSecret=matura-db --set secrets.existingSecret=matura-secrets
 # See docs/guide/kubernetes.md for the secrets each existingSecret must hold.
 
-publicURL: http://localhost:6001        # where people reach maturad (invitation links, portal)
-env: production
+publicURL: ""                           # required: where people reach maturad (invitation links, portal), https
+env: production                         # development, staging or production; only development allows http and localhost
 
 image:
   repository: ghcr.io/marunsct/maturad
@@ -21,20 +21,42 @@ maturad:
   portalClientID: matura-console
   eventSource: ""                       # default: matura://installation/<release>
   extraEnv: []
+  # Rollouts and node drains. A stopping pod waits preStopSeconds (Kubernetes 1.30+; 0: off), then fails readiness and
+  # keeps serving for shutdownDelay (MATURA_SHUTDOWN_DELAY, whole seconds), then finishes requests for up to 20 s.
+  # The grace period must be longer than the three together.
+  preStopSeconds: 5
+  shutdownDelay: 5s
+  terminationGracePeriodSeconds: 45
   resources:
     requests: { cpu: 100m, memory: 128Mi }
     limits: { memory: 512Mi }
 
-# Control-plane database. maturad needs two roles: the runtime role (no BYPASSRLS) and the owner that runs migrations.
+# Control-plane database. maturad needs two roles, both made by you before installing: the owner that runs migrations,
+# and the runtime role it serves as, which must not be a superuser, have BYPASSRLS, own the tables or be a member of
+# the owner. A pre-install and pre-upgrade Job runs the migrations with the owner's URL; the serving pods never see it.
 database:
-  # Secret with keys: url (runtime role) and migrateUrl (owner role).
+  # Secret with keys: url (runtime role), migrateUrl (owner role) and optionally workerUrl.
   existingSecret: ""
+  migrateSecret: ""                     # keeps migrateUrl in a Secret of its own (default: existingSecret)
   url: ""                               # used only when existingSecret is empty (not for production)
-  migrateUrl: ""
+  migrateUrl: ""                        # direct connection, not a transaction-mode pooler
+  # With a pooler such as PgBouncer in url: the runtime role over a direct connection, where the background loops hold
+  # their locks (up to 8 connections per replica). Secret key workerUrl, or here with a chart-made Secret.
+  workerUrl: ""
   runtimeRole: matura_app
+  migrate:
+    activeDeadlineSeconds: 600
+    backoffLimit: 3
+    resources:
+      requests: { cpu: 50m, memory: 64Mi }
+      limits: { memory: 256Mi }
 
 # Secret with keys: kek (base64 32 bytes, openssl rand -base64 32), internalToken (openssl rand -hex 32) and
-# keycloakClientSecret (secret of the realm's matura-admin client, used by maturad for sessions, MFA and SSO).
+# keycloakClientSecret (openssl rand -hex 32; at least 32 characters). The last is the secret of the realm's
+# matura-admin client, used by maturad for sessions, MFA and SSO; required when keycloak.enabled.
+# The chart never generates one. Without existingSecret, give all three here (an upgrade that leaves one out keeps the
+# installed value). Changing one restarts the pods; the realm is imported only once, so change the matura-admin
+# client's secret in Keycloak too.
 secrets:
   existingSecret: ""
   kek: ""
@@ -68,15 +90,20 @@ smtp:
 keycloak:
   enabled: true                         # false: point issuer at your own Keycloak with the Matura extension (drop-in mode)
   issuer: ""                            # default: <hostname>/realms/matura
-  hostname: http://localhost:6002
+  hostname: ""                          # required when enabled: where people reach Keycloak, https
   image:
-    repository: ghcr.io/marunsct/matura-keycloak   # deploy/compose/keycloak.Dockerfile
+    repository: ghcr.io/marunsct/matura-keycloak   # built from keycloak/Dockerfile
     tag: ""
   replicaCount: 2
   database:
     existingSecret: ""                  # keys: url (jdbc:postgresql://...), username, password
   adminSecret: ""                       # keys: username, password (bootstrap admin)
-  importRealm: true
+  importRealm: true                     # imported once, at the first start; later changes are made in Keycloak
+  # Social sign-in, left out of the realm unless configured. Secret keys: clientId, clientSecret. Register
+  # <hostname>/realms/matura/broker/<google|github>/endpoint as the redirect URI with the provider.
+  socialProviders:
+    google: { existingSecret: "" }
+    github: { existingSecret: "" }
   resources:
     requests: { cpu: 500m, memory: 1Gi }
     limits: { memory: 2Gi }
@@ -89,7 +116,7 @@ openfga:
   presharedKeySecret: ""                # key: key; sent by maturad, required by the chart's OpenFGA when set
   image:
     repository: openfga/openfga
-    tag: v1.22.0
+    tag: v1.22.0@sha256:9cf9a20af32a40434cd3a788c429879439ee9ea9abf65c9c200ee17cd43f769e
   replicaCount: 2
   datastore:
     engine: postgres                    # postgres, or memory for a throwaway test install (one replica, lost on restart)
@@ -97,6 +124,11 @@ openfga:
   resources:
     requests: { cpu: 100m, memory: 128Mi }
     limits: { memory: 512Mi }
+
+# Addresses or CIDR ranges of the reverse proxies in front of maturad and Keycloak, usually the ingress controller's
+# pods, whose X-Forwarded-For is believed. Without it every client behind the ingress looks like the ingress: tenant IP
+# allow-lists and audit addresses are wrong, and all clients share one rate-limit budget.
+trustedProxies: []                      # e.g. [10.244.0.0/16]
 
 service:
   type: ClusterIP
@@ -110,7 +142,9 @@ ingress:
     host: id.example.com
   keycloak:
     host: login.example.com
-  tls: []
+  tls: []                               # required outside development when enabled, listing both hosts:
+  #  - { secretName: matura-tls, hosts: [id.example.com, login.example.com] }  (secretName may be omitted if your
+  #    ingress controller holds the certificate)
 
 autoscaling:
   enabled: false
@@ -120,10 +154,13 @@ autoscaling:
 
 podDisruptionBudget:
   enabled: true
-  minAvailable: 1
+  minAvailable: 1                       # maturad; Keycloak and OpenFGA allow one pod at a time to be unavailable
 
 networkPolicy:
   enabled: true
+  metricsFrom:                          # who may reach maturad's metrics port (6006); null: nobody
+    - namespaceSelector:
+        matchLabels: { kubernetes.io/metadata.name: monitoring }
 
 metrics:
   serviceMonitor:

@@ -1,6 +1,6 @@
 // End-to-end check of M1's onboarding path against running services: an owner signs in, registers AgentCanvas,
 // creates a tenant and invites a colleague; the colleague opens the emailed link, creates an account on the
-// invitation page, verifies their email and lands in the tenant with the invited AgentCanvas role, which then shows
+// invitation page, verifies their email, chooses a password and lands in the tenant with the invited AgentCanvas role, which then shows
 // in their AgentCanvas access token.
 //
 // Needs: Keycloak with the matura realm and the extension on :6002 (admin/admin), maturad on :6001 with
@@ -86,17 +86,22 @@ await page.waitForSelector("text=Join Acme");
 if (page.url().includes("token=")) throw new Error("token left in the address bar");
 log("accept page:", await page.textContent("#title"), "/", await page.textContent("#message"));
 await page.click("#signup");
-await page.waitForSelector("#password");
+await page.waitForSelector("#email");
 log("registration form, email prefilled:", await page.inputValue("#email").catch(() => "?"));
 await page.fill("#email", bobEmail);
-await page.fill("#password", "Bob-pass-123456");
-await page.fill("#password-confirm", "Bob-pass-123456");
+// with verifyEmail on, Keycloak 26.7 and later ask for the password only after the address is verified
+if (await page.$("#password")) throw new Error("the registration form asks for a password before the email is verified");
 if (await page.$("#firstName")) { await page.fill("#firstName", "Bob"); await page.fill("#lastName", "Builder"); }
 await page.click("input[type=submit], button[type=submit]");
 const verify = await mailTo(bobEmail, "erif");
 const vlink = verify.Text.match(/http:\/\/localhost:6002\S+/)[0];
 log("verification email arrived");
 await page.goto(vlink);
+await page.waitForSelector("#password-new");
+log("address verified, choosing a password");
+await page.fill("#password-new", "Bob-pass-123456");
+await page.fill("#password-confirm", "Bob-pass-123456");
+await page.click("input[type=submit], button[type=submit]");
 await page.waitForSelector("text=You're in", { timeout: 20000 }).catch(async (e) => {
   console.log(await page.content()); throw e; });
 log("accept page:", await page.textContent("#title"), "/", await page.textContent("#message"));

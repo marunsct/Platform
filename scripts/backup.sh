@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Backs up Matura's databases (control plane and Keycloak) to a directory, or restores and checks them.
+# Backs up Matura's databases (control plane, Keycloak and OpenFGA) to a directory, or restores and checks them.
 #
 #   scripts/backup.sh backup  <dir>                 pg_dump each database, write SHA-256 sums and a manifest
 #   scripts/backup.sh verify  <dir>                 check the sums
@@ -9,12 +9,14 @@
 #   scripts/backup.sh restore <dir> <db> <target>   restore one dump into an existing empty database
 #
 # Connection: MATURA_BACKUP_URL is a superuser (or owner) URL without a database name, e.g.
-# postgres://postgres@db:5432 . MATURA_BACKUP_DATABASES lists the databases (default "matura keycloak").
+# postgres://postgres@db:5432 . MATURA_BACKUP_DATABASES lists the databases (default "matura keycloak openfga";
+# with the default, a server without an openfga database is backed up without it, and restore-test checks the
+# databases the backup holds).
 # --report needs MATURA_TOKEN, an operator's access token (POST /admin/v1/evidence, kind restore-test).
 # This covers Compose and VM installs; on Kubernetes use CloudNativePG backups (docs/guide/backup.md).
 set -euo pipefail
 
-usage() { sed -n 2,14p "$0"; exit 2; }
+usage() { sed -n 2,16p "$0"; exit 2; }
 cmd="${1:-}"; dir="${2:-}"
 [ -n "$cmd" ] && [ -n "$dir" ] || usage
 report=""
@@ -32,7 +34,7 @@ if [ "$cmd" = restore-test ]; then
   fi
 fi
 base="${MATURA_BACKUP_URL:?set MATURA_BACKUP_URL, e.g. postgres://postgres@localhost:5432}"
-dbs="${MATURA_BACKUP_DATABASES:-matura keycloak}"
+dbs="${MATURA_BACKUP_DATABASES:-matura keycloak openfga}"
 url() { echo "${base%/}/$1"; }
 json_str() { local s="${1//\\/\\\\}"; s="${s//\"/\\\"}"; printf '"%s"' "$s"; }
 
@@ -55,6 +57,13 @@ counts() { # row counts of every user table, sorted, for comparing a restore wit
 
 case "$cmd" in
 backup)
+  if [ -z "${MATURA_BACKUP_DATABASES:-}" ]; then # openfga is there only when fine-grained permissions are
+    found="$(psql -X -At -d "$(url postgres)" -c "SELECT 1 FROM pg_database WHERE datname = 'openfga'")"
+    if [ "$found" != 1 ]; then
+      echo "no openfga database on this server: backing up without it (if OpenFGA keeps its data elsewhere, back it up there)"
+      dbs="matura keycloak"
+    fi
+  fi
   mkdir -p "$dir"
   for db in $dbs; do
     pg_dump --format=custom --no-owner --no-privileges --file="$dir/$db.dump" "$(url "$db")"
@@ -74,6 +83,10 @@ restore)
   ;;
 restore-test)
   status=0; results=""
+  if [ -z "${MATURA_BACKUP_DATABASES:-}" ]; then # what the backup says it holds
+    held="$(sed -n 's/.*"databases":"\([^"]*\)".*/\1/p' "$dir/manifest.json" 2>/dev/null || true)"
+    dbs="${held:-$dbs}"
+  fi
   if (cd "$dir" && sha256sum --quiet -c SHA256SUMS); then
     for db in $dbs; do
       tmp="restore_test_${db}_$$"

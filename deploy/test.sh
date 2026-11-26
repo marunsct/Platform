@@ -1,0 +1,228 @@
+#!/usr/bin/env bash
+# Checks the deployment files: the Helm chart, the realm and the Compose file.
+#   deploy/test.sh          static checks (needs helm, docker compose and python3)
+#   deploy/test.sh --live   also builds the Keycloak image and imports the realm into a throwaway container
+set -uo pipefail
+cd "$(dirname "$0")/.."
+chart=deploy/helm/matura
+base=(-f "$chart/ci/values.yaml")
+failed=0
+pass() { echo "ok    $1"; }
+fail() { echo "FAIL  $1"; failed=1; }
+check() { local what=$1; shift; if "$@" >/dev/null 2>&1; then pass "$what"; else fail "$what"; fi; }
+render() { helm template matura "$chart" "${base[@]}" "$@" 2>&1; }
+# refuses <what> <expected message> <helm args…>: rendering must fail and say why
+refuses() {
+  local what=$1 want=$2 out; shift 2
+  if out=$(render "$@"); then fail "$what: rendered"; elif grep -qF -- "$want" <<<"$out"; then pass "$what"
+  else fail "$what: wrong message: $(tail -n1 <<<"$out")"; fi
+}
+has() { local what=$1 pattern=$2; shift 2; if render "$@" | grep -qE -- "$pattern"; then pass "$what"; else fail "$what"; fi; }
+lacks() {
+  local what=$1 pattern=$2 out; shift 2
+  if ! out=$(render "$@"); then fail "$what: does not render: $(tail -n1 <<<"$out")"
+  elif grep -qE -- "$pattern" <<<"$out"; then fail "$what"; else pass "$what"; fi
+}
+long=0123456789abcdef0123456789abcdef
+
+echo "# chart"
+check "helm lint" helm lint "$chart" "${base[@]}"
+check "helm template" helm template matura "$chart" "${base[@]}"
+
+# S11: no known Keycloak admin secret
+refuses "S11 chart-made secrets need keycloakClientSecret" "secrets.keycloakClientSecret" \
+  --set secrets.existingSecret= --set secrets.kek=a2Vr --set secrets.internalToken=$long
+refuses "S11 a short keycloakClientSecret is refused" "at least 32 characters" \
+  --set secrets.existingSecret= --set secrets.kek=a2Vr --set secrets.internalToken=$long --set secrets.keycloakClientSecret=short
+lacks "S11 the client secret is not an optional key" 'key: keycloakClientSecret, optional: true'
+
+# S12: nothing in the chart changes between two renders; secrets come from values or the installed release
+own=(--set secrets.existingSecret= --set secrets.kek=a2Vr --set secrets.internalToken=$long --set secrets.keycloakClientSecret=$long)
+check "S12 two renders are identical" bash -c "diff <(helm template matura $chart ${base[*]} ${own[*]}) <(helm template matura $chart ${base[*]} ${own[*]})"
+check "S12 no template generates random values" bash -c "! grep -rnE 'rand(AlphaNum|Alpha|Numeric|Ascii|Bytes)|uuidv4' $chart/templates"
+refuses "S12 chart-made secrets need internalToken" "secrets.internalToken" \
+  --set secrets.existingSecret= --set secrets.kek=a2Vr --set secrets.keycloakClientSecret=$long
+refuses "S12 a short internalToken is refused" "at least 32 characters" "${own[@]}" --set secrets.internalToken=short
+has "S12 pods restart when the secrets change" 'checksum/secrets: [0-9a-f]{16}' "${own[@]}"
+check "S12 the checksum follows the secrets" bash -c "! diff <(helm template matura $chart ${base[*]} ${own[*]} | grep checksum/secrets) <(helm template matura $chart ${base[*]} ${own[*]} --set secrets.internalToken=${long}x | grep checksum/secrets)"
+
+# S14: outside development the public URL and the issuer are https and not this machine
+refuses "S14 publicURL is required" "set publicURL" --set publicURL=
+refuses "S14 keycloak.hostname is required" "set keycloak.hostname" --set keycloak.hostname=
+for url in http://id.example.com https://localhost https://localhost:6001 https://127.0.0.1 'https://[::1]:6001' \
+  https://app.localhost https://0.0.0.0 id.example.com; do
+  refuses "S14 publicURL $url is refused in production" "publicURL must be an https URL" --set-string "publicURL=$url"
+done
+refuses "S14 publicURL is checked in staging too" "publicURL must be an https URL" --set env=staging --set publicURL=http://x.test
+refuses "S14 a localhost Keycloak hostname is refused" "must be an https URL" --set keycloak.hostname=http://localhost:6002
+refuses "S14 a localhost issuer is refused" "issuer must be an https URL" --set keycloak.issuer=https://127.0.0.1/realms/matura
+refuses "S14 drop-in mode needs an issuer" "set keycloak.issuer" --set keycloak.enabled=false --set keycloak.hostname=
+has "S14 drop-in mode renders with an issuer" 'MATURA_ISSUER, value: "https://kc.example.com/realms/x"' \
+  --set keycloak.enabled=false --set keycloak.hostname= --set keycloak.issuer=https://kc.example.com/realms/x
+has "S14 development may use localhost" 'MATURA_PUBLIC_URL, value: "http://localhost:6001"' \
+  --set env=development --set publicURL=http://localhost:6001 --set keycloak.hostname=http://localhost:6002
+
+# S15: only the migration job holds the database owner's credential
+only() { local what=$1 file=$2 mode=$3 pattern=$4 out; shift 4
+  if ! out=$(render "$@" --show-only "templates/$file"); then fail "$what: $(tail -n1 <<<"$out")"
+  elif grep -qE -- "$pattern" <<<"$out"; then [ "$mode" = has ] && pass "$what" || fail "$what"
+  else [ "$mode" = lacks ] && pass "$what" || fail "$what"; fi; }
+db=(--set database.existingSecret= --set database.url=postgres://app@db/matura --set database.migrateUrl=postgres://owner@db/matura)
+only "S15 the serving pods have no owner URL" maturad.yaml lacks 'MIGRATE_DATABASE_URL|key: migrateUrl'
+only "S15 a job runs maturad migrate" migrate.yaml has 'args: \["migrate"\]'
+only "S15 the job runs before install and upgrade" migrate.yaml has 'helm.sh/hook: pre-install,pre-upgrade'
+only "S15 the job has the owner URL" migrate.yaml has 'MATURA_MIGRATE_DATABASE_URL'
+only "S15 the job grants the runtime role" migrate.yaml has 'MATURA_RUNTIME_ROLE, value: "matura_app"'
+only "S15 the job holds no other secret" migrate.yaml lacks 'MATURA_KEK|INTERNAL_TOKEN|key: url$'
+only "S15 the job's pods are not behind maturad's service" migrate.yaml lacks 'component: maturad'
+only "S15 the owner URL may have a Secret of its own" migrate.yaml has 'name: owner-db, key: migrateUrl' --set database.migrateSecret=owner-db
+only "S15 a chart-made owner Secret exists before the job" migrate.yaml has 'helm.sh/hook-weight: "-5"' "${db[@]}"
+only "S15 the runtime Secret holds no owner URL" secrets.yaml lacks 'postgres://owner@db' "${db[@]}" "${own[@]}"
+only "S15 the workers' direct connection is offered" maturad.yaml has 'MATURA_WORKER_DATABASE_URL'
+only "S15 a chart-made Secret carries the workers' URL" secrets.yaml has 'workerUrl: "postgres://app@direct/matura"' \
+  "${db[@]}" "${own[@]}" --set database.workerUrl=postgres://app@direct/matura
+
+# R10: pods stop receiving requests before they stop serving them
+only "R10 a preStop wait" maturad.yaml has 'sleep: \{ seconds: 5 \}'
+only "R10 the shutdown delay is set" maturad.yaml has 'MATURA_SHUTDOWN_DELAY, value: "5s"'
+only "R10 the grace period covers the wait, the delay and the 20 s drain" maturad.yaml has 'terminationGracePeriodSeconds: 45'
+only "R10 the preStop wait can be turned off" maturad.yaml lacks 'preStop' --set maturad.preStopSeconds=0
+refuses "R10 a grace period that is too short is refused" "terminationGracePeriodSeconds must be more than" \
+  --set maturad.terminationGracePeriodSeconds=30
+refuses "R10 the delay is in whole seconds" "whole seconds" --set maturad.shutdownDelay=1m
+refuses "R10 a cluster without the sleep hook is told what to do" "maturad.preStopSeconds=0" --kube-version 1.29.0
+
+# R14: behind an ingress, the proxies whose X-Forwarded-For is believed
+tp=(--set 'trustedProxies={10.0.0.0/8,192.168.1.5}')
+only "R14 maturad gets the trusted proxies" maturad.yaml has 'MATURA_TRUSTED_PROXIES, value: "10.0.0.0/8,192.168.1.5"' "${tp[@]}"
+only "R14 so does Keycloak" keycloak.yaml has 'KC_PROXY_TRUSTED_ADDRESSES, value: "10.0.0.0/8,192.168.1.5"' "${tp[@]}"
+lacks "R14 unset by default" 'TRUSTED_PROXIES|PROXY_TRUSTED'
+
+# R15: Keycloak and OpenFGA are held to maturad's standard; metrics and plain HTTP are not open to all
+fga=(--set openfga.enabled=true --set openfga.datastore.existingSecret=openfga-db --set openfga.presharedKeySecret=openfga-key)
+only "R15 Keycloak has a read-only root filesystem" keycloak.yaml has 'readOnlyRootFilesystem: true'
+only "R15 Keycloak has a liveness probe" keycloak.yaml has 'livenessProbe'
+for t in keycloak openfga; do
+  only "R15 $t has a disruption budget" $t.yaml has 'kind: PodDisruptionBudget' "${fga[@]}"
+  only "R15 $t spreads across nodes" $t.yaml has 'topologySpreadConstraints' "${fga[@]}"
+done
+only "R15 metrics are open to the monitoring namespace only" networkpolicy.yaml has 'kubernetes.io/metadata.name: monitoring'
+check "R15 port 6006 is not open to every namespace" bash -c "! helm template matura $chart ${base[*]} --show-only templates/networkpolicy.yaml | grep -qE 'ports: \[\{ port: 6001 \}, \{ port: 6006 \}\]'"
+only "R15 the metrics namespace is configurable" networkpolicy.yaml has 'team: observability' \
+  --set networkPolicy.metricsFrom[0].namespaceSelector.matchLabels.team=observability
+only "R15 metrics can be closed" networkpolicy.yaml lacks '6006' --set networkPolicy.metricsFrom=null
+ing=(--set ingress.enabled=true)
+refuses "R15 an ingress without TLS is refused in production" "ingress.tls" "${ing[@]}"
+refuses "R15 every ingress host needs TLS" "login.example.com" "${ing[@]}" --set 'ingress.tls[0].hosts={id.example.com}'
+has "R15 TLS hosts satisfy it" 'secretName: tls' "${ing[@]}" --set 'ingress.tls[0].hosts={id.example.com,login.example.com}' --set 'ingress.tls[0].secretName=tls'
+has "R15 a wildcard host satisfies it" 'secretName: tls' "${ing[@]}" --set 'ingress.tls[0].hosts={*.example.com}' --set 'ingress.tls[0].secretName=tls'
+has "R15 development may skip TLS" 'kind: Ingress' "${ing[@]}" --set env=development
+check "R15 the maturad image names its user by number (runAsNonRoot needs it)" grep -qE '^USER [0-9]+(:[0-9]+)?$' Dockerfile
+
+# manifests against the API schemas, and kube-score
+full=("${fga[@]}" "${ing[@]}" --set 'ingress.tls[0].hosts={id.example.com,login.example.com}' --set 'ingress.tls[0].secretName=tls'
+  --set autoscaling.enabled=true --set metrics.serviceMonitor.enabled=false)
+if command -v docker >/dev/null; then
+  check "R15 kubeconform: manifests match the Kubernetes schemas" bash -c "set -o pipefail; helm template matura $chart $(printf '%q ' "${base[@]}" "${full[@]}") | docker run --rm -i ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary -kubernetes-version 1.32.0"
+  # ignored: a pull policy of Always, ephemeral-storage and CPU limits, UIDs above 10000 (the images set their own
+  # non-root user), egress rules (databases, mail and identity providers are installation-specific), host anti-affinity
+  # (topology spread is used) and the migration Job's TTL (Helm deletes it)
+  score=(score --output-format ci --exit-one-on-warning
+    --ignore-test container-image-pull-policy --ignore-test container-ephemeral-storage-request-and-limit
+    --ignore-test container-resources --ignore-test container-security-context-user-group-id
+    --ignore-test pod-networkpolicy --ignore-test deployment-has-host-podantiaffinity --ignore-test job-has-ttlsecondsafterfinished
+    --kubernetes-version v1.32 -)
+  check "R15 kube-score" bash -c "set -o pipefail; helm template matura $chart $(printf '%q ' "${base[@]}" "${full[@]}") | docker run --rm -i zegl/kube-score:v1.20.0 $(printf '%q ' "${score[@]}")"
+fi
+
+echo "# realm"
+realm=keycloak/realm/matura-realm.json
+check "S11 the realm holds no default secret" bash -c "! grep -E '\"secret\"[^,]*:[^\"]*\"[^\"]*:' $realm && ! grep -q development-secret $realm"
+check "S11 placeholders use the form Keycloak resolves (\${VAR}, not \${env.VAR})" bash -c "! grep -qF '\${env.' $realm"
+
+check "S13 no localhost in the production realm" bash -c "! grep -qE 'localhost|127\.0\.0\.1' $realm"
+check "S13 no demo client and no unconfigured provider" bash -c "! grep -qE 'agentcanvas|set-me' $realm"
+check "S13 the portal's redirect URIs come from the public URL" grep -qF '"${MATURA_PUBLIC_URL}/portal/*"' $realm
+has "S13 the chart gives Keycloak the public URL" 'MATURA_PUBLIC_URL, value: "https://id.example.com"' --set publicURL=https://id.example.com/
+lacks "S13 no social provider unless configured" 'identityProviders'
+has "S13 a configured provider is added to the realm" '"alias": "google"' --set keycloak.socialProviders.google.existingSecret=g
+has "S13 its credentials come from the secret" 'name: MATURA_GOOGLE_CLIENT_SECRET' --set keycloak.socialProviders.google.existingSecret=g
+
+echo "# compose"
+compose=deploy/compose/compose.yaml
+check "compose file is valid" docker compose -f $compose config -q
+check "S16 every published port is bound to 127.0.0.1" bash -c "docker compose -f $compose config --format json | python3 -I -c '
+import json,sys
+ports=[(n,p) for n,s in json.load(sys.stdin)[\"services\"].items() for p in s.get(\"ports\",[])]
+assert ports and all(p.get(\"host_ip\")==\"127.0.0.1\" for _,p in ports), ports'"
+
+echo "# images"
+check "C5 every base and third-party image is pinned by digest" bash -c "! {
+  grep -hE '^FROM ' Dockerfile keycloak/Dockerfile; grep -hE '^ +image: ' $compose;
+  helm template matura $chart ${base[*]} --set openfga.enabled=true --set openfga.datastore.existingSecret=x |
+    grep -E 'image: .*openfga'; } | grep -vE '@sha256:[0-9a-f]{64}'"
+
+if [ "${1:-}" = --live ]; then
+  echo "# keycloak image (live)"
+  img=matura-deploytest-keycloak:check name=matura-deploytest-realm
+  check "image builds" docker build -q -f keycloak/Dockerfile -t $img .
+  env=(-e KC_BOOTSTRAP_ADMIN_USERNAME=admin -e KC_BOOTSTRAP_ADMIN_PASSWORD=admin -e MATURA_INTERNAL_TOKEN=$long)
+  # refused <what> <message> <docker args…>: the container must stop before importing anything
+  refused() {
+    local what=$1 want=$2 out; shift 2
+    docker rm -f $name >/dev/null 2>&1
+    if out=$(timeout 60 docker run --rm --name $name "${env[@]}" "$@" 2>&1); then fail "$what: started"
+    elif grep -qF -- "$want" <<<"$out"; then pass "$what"; else fail "$what: $(tail -n1 <<<"$out")"; fi
+    docker rm -f $name >/dev/null 2>&1
+  }
+  refused "S11 import without the secret is refused" MATURA_KEYCLOAK_CLIENT_SECRET $img start-dev --import-realm
+  refused "S11 import with an empty secret is refused" MATURA_KEYCLOAK_CLIENT_SECRET \
+    -e MATURA_KEYCLOAK_CLIENT_SECRET= $img start-dev --import-realm
+  refused "S11 production refuses the published development secret" "development secret" \
+    -e MATURA_KEYCLOAK_CLIENT_SECRET=matura-admin-development-secret-0001 $img start --import-realm
+
+  docker rm -f $name >/dev/null 2>&1
+  docker create --name $name "${env[@]}" -e MATURA_KEYCLOAK_CLIENT_SECRET=$long \
+    -e MATURA_PUBLIC_URL=https://id.example.com -e MATURA_KEYCLOAK_SMTP_HOST=smtp.example.com \
+    -e MATURA_GOOGLE_CLIENT_ID=google-id -e MATURA_GOOGLE_CLIENT_SECRET=google-secret \
+    $img start-dev --import-realm --http-host=0.0.0.0 >/dev/null
+  # the realm exactly as the chart renders it with Google configured
+  tmp=$(mktemp -d "$PWD/deploy/.realm.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
+  helm template matura $chart "${base[@]}" --set keycloak.socialProviders.google.existingSecret=g \
+    --show-only templates/keycloak.yaml | python3 -I -c '
+import sys, textwrap
+doc = sys.stdin.read().split("matura-realm.json: |-\n", 1)[1].split("\n---", 1)[0]
+sys.stdout.write(textwrap.dedent(doc))' > "$tmp/matura-realm.json"
+  chmod 755 "$tmp"; chmod 644 "$tmp/matura-realm.json"
+  docker cp "$tmp/." $name:/opt/keycloak/data/import
+  docker start $name >/dev/null
+  kcadm() { docker exec $name /opt/keycloak/bin/kcadm.sh "$@" --config /tmp/kcadm.config; }
+  for _ in $(seq 90); do
+    kcadm config credentials --server http://localhost:8080 --realm master --user admin --password admin >/dev/null 2>&1 && break
+    docker inspect -f '{{.State.Running}}' $name | grep -q true || break
+    read -t 2 <> <(:)
+  done
+  clients=$(kcadm get clients -r matura 2>/dev/null)
+  smtp=$(kcadm get realms/matura 2>/dev/null)
+  idps=$(kcadm get identity-provider/instances -r matura 2>/dev/null)
+  live() { local what=$1; shift; if python3 -I -c "$1" "$clients" "$smtp" "$idps" >/dev/null 2>&1; then pass "$what"; else fail "$what"; fi; }
+  live "S11 matura-admin has the secret from the environment" "
+import json,sys; c={x['clientId']:x for x in json.loads(sys.argv[1])}; assert c['matura-admin']['secret']=='$long'"
+  live "S11 SMTP settings come from the environment" "
+import json,sys; assert json.loads(sys.argv[2])['smtpServer']['host']=='smtp.example.com'"
+  live "S13 the portal's redirect URIs follow the public URL" "
+import json,sys; c={x['clientId']:x for x in json.loads(sys.argv[1])}
+assert sorted(c['matura-console']['redirectUris'])==['https://id.example.com/invitations/accept','https://id.example.com/portal/*']
+assert c['matura-console']['attributes']['post.logout.redirect.uris']=='https://id.example.com/portal/*'
+assert 'agentcanvas' not in c"
+  check "S13 a portal sign-in request on the public URL is accepted" bash -c "docker exec $name bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080; printf \"GET /realms/matura/protocol/openid-connect/auth?client_id=matura-console&response_type=code&scope=openid&code_challenge_method=S256&code_challenge=47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU&redirect_uri=https%%3A%%2F%%2Fid.example.com%%2Fportal%%2Fcallback HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n\" >&3; head -n1 <&3' | grep -q ' 200 '"
+  live "S13 the configured social provider imports with its credentials" "
+import json,sys; p={x['alias']:x for x in json.loads(sys.argv[3])}
+assert list(p)==['google'] and p['google']['config']['clientId']=='google-id'"
+  check "the token mapper is loaded" bash -c "docker logs $name 2>&1 | grep -q 'matura-token-mapper'"
+  [ $failed -eq 0 ] || docker logs $name 2>&1 | grep -E 'ERROR' | head
+  docker rm -f $name >/dev/null
+fi
+
+[ $failed -eq 0 ] && echo "all checks passed" || echo "some checks failed"
+exit $failed

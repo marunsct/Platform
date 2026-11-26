@@ -38,12 +38,13 @@ again, check the list and rotate, create or resend to get a new one.
 
 ## Running it
 
-Nothing extra: `go build ./cmd/maturad` embeds the built portal (`internal/portal/dist` is committed). Point a
+Nothing extra (for local development, the Compose stack publishes its ports on 127.0.0.1 only): `go build ./cmd/maturad` embeds the built portal (`internal/portal/dist` is committed). Point a
 browser at `http://localhost:6001/portal/`.
 
 Sign-in uses the realm's public client `matura-console` with authorization code and PKCE. The client's redirect
-URIs must include `<public origin>/portal/*` and its post-logout redirect URIs the same; the realm export in
-`keycloak/realm` has `http://localhost:6001/portal/*`. Settings:
+URIs must include `<public URL>/portal/*` and its post-logout redirect URIs the same; the realm in `keycloak/realm`
+takes them from Keycloak's `MATURA_PUBLIC_URL` when it is first imported (the chart and Compose set it). The Compose
+stack also adds the portal dev server's `http://localhost:6005/*` (`deploy/compose/dev-realm`). Settings:
 
 | Variable | Used for |
 |---|---|

@@ -14,6 +14,9 @@
   "refreshTokenMaxReuse": 0,
   "passwordPolicy": "length(12) and notUsername and notEmail",
   "browserFlow": "matura browser",
+  "attributes": {
+    "allowedProtocolMapperTypesForClientAdministrators": "matura-token-mapper"
+  },
   "otpPolicyType": "totp",
   "otpPolicyAlgorithm": "HmacSHA1",
   "otpPolicyDigits": 6,
@@ -25,9 +28,9 @@
   "webAuthnPolicyPasswordlessRequireResidentKey": "Yes",
   "webAuthnPolicyPasswordlessPasskeysEnabled": true,
   "smtpServer": {
-    "host": "${env.MATURA_KEYCLOAK_SMTP_HOST:mailpit}",
-    "port": "${env.MATURA_KEYCLOAK_SMTP_PORT:1025}",
-    "from": "${env.MATURA_KEYCLOAK_SMTP_FROM:no-reply@matura.local}"
+    "host": "${MATURA_KEYCLOAK_SMTP_HOST:mailpit}",
+    "port": "${MATURA_KEYCLOAK_SMTP_PORT:1025}",
+    "from": "${MATURA_KEYCLOAK_SMTP_FROM:no-reply@matura.local}"
   },
   "roles": {
     "realm": [
@@ -45,12 +48,13 @@
       "enabled": true,
       "publicClient": false,
       "clientAuthenticatorType": "client-secret",
-      "secret": "${env.MATURA_KEYCLOAK_CLIENT_SECRET:matura-admin-development-secret-0001}",
+      "secret": "${MATURA_KEYCLOAK_CLIENT_SECRET}",
       "serviceAccountsEnabled": true,
       "standardFlowEnabled": false,
       "directAccessGrantsEnabled": false,
       "implicitFlowEnabled": false,
-      "frontchannelLogout": false
+      "frontchannelLogout": false,
+      "defaultClientScopes": ["web-origins", "service_account", "acr", "profile", "roles", "basic", "email", "kc-admin-api"]
     },
     {
       "clientId": "matura-api",
@@ -66,17 +70,13 @@
       "standardFlowEnabled": true,
       "directAccessGrantsEnabled": false,
       "redirectUris": [
-        "http://localhost:6005/*",
-        "http://localhost:6001/invitations/accept",
-        "http://localhost:6001/portal/*"
+        "${MATURA_PUBLIC_URL}/invitations/accept",
+        "${MATURA_PUBLIC_URL}/portal/*"
       ],
-      "webOrigins": [
-        "http://localhost:6005",
-        "http://localhost:6001"
-      ],
+      "webOrigins": ["+"],
       "attributes": {
         "pkce.code.challenge.method": "S256",
-        "post.logout.redirect.uris": "http://localhost:6005/*##http://localhost:6001/portal/*"
+        "post.logout.redirect.uris": "${MATURA_PUBLIC_URL}/portal/*"
       },
       "protocolMappers": [
         {
@@ -89,71 +89,6 @@
           }
         }
       ]
-    },
-    {
-      "clientId": "agentcanvas",
-      "name": "AgentCanvas",
-      "enabled": true,
-      "publicClient": true,
-      "standardFlowEnabled": true,
-      "directAccessGrantsEnabled": false,
-      "redirectUris": [
-        "http://localhost:7777/*",
-        "http://localhost:6005/*"
-      ],
-      "webOrigins": [
-        "http://localhost:7777",
-        "http://localhost:6005"
-      ],
-      "attributes": {
-        "pkce.code.challenge.method": "S256",
-        "post.logout.redirect.uris": "http://localhost:7777/*##http://localhost:6005/*"
-      },
-      "protocolMappers": [
-        {
-          "name": "audience agentcanvas",
-          "protocol": "openid-connect",
-          "protocolMapper": "oidc-audience-mapper",
-          "config": {
-            "included.client.audience": "agentcanvas",
-            "access.token.claim": "true"
-          }
-        },
-        {
-          "name": "matura tenant and permissions",
-          "protocol": "openid-connect",
-          "protocolMapper": "matura-token-mapper",
-          "config": {}
-        }
-      ]
-    }
-  ],
-  "identityProviders": [
-    {
-      "alias": "google",
-      "providerId": "google",
-      "enabled": false,
-      "trustEmail": true,
-      "firstBrokerLoginFlowAlias": "first broker login",
-      "config": {
-        "clientId": "${env.MATURA_GOOGLE_CLIENT_ID:set-me}",
-        "clientSecret": "${env.MATURA_GOOGLE_CLIENT_SECRET:set-me}",
-        "syncMode": "IMPORT"
-      },
-      "postBrokerLoginFlowAlias": "matura post broker login"
-    },
-    {
-      "alias": "github",
-      "providerId": "github",
-      "enabled": false,
-      "trustEmail": false,
-      "firstBrokerLoginFlowAlias": "first broker login",
-      "config": {
-        "clientId": "${env.MATURA_GITHUB_CLIENT_ID:set-me}",
-        "clientSecret": "${env.MATURA_GITHUB_CLIENT_SECRET:set-me}",
-        "syncMode": "IMPORT"
-      },
-      "postBrokerLoginFlowAlias": "matura post broker login"
     }
   ],
   "users": [

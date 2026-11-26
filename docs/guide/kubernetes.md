@@ -6,7 +6,8 @@ Keycloak with Matura's extension. PostgreSQL is not in the chart: use a managed 
 ## Before you install
 
 1. **Images.** Build and push maturad (`Dockerfile`) and Keycloak with the extension
-   (`deploy/compose/keycloak.Dockerfile`, then run `kc.sh build` in a derived image so `start --optimized` works),
+   (`docker build -f keycloak/Dockerfile -t <registry>/matura-keycloak:<tag> .`, from the repository root; it is
+   already optimised for PostgreSQL with health and metrics on, which is what `start --optimized` needs),
    and set `image.repository` and `keycloak.image.repository`.
 2. **Databases.** Create the control-plane database with two roles, as `deploy/compose/init-db.sql` does: an owner that
    runs migrations, and `matura_app` with `NOBYPASSRLS` that maturad runs as. Create a separate `keycloak` database.
@@ -14,11 +15,17 @@ Keycloak with Matura's extension. PostgreSQL is not in the chart: use a managed 
 
    | Secret | Keys |
    |---|---|
-   | `database.existingSecret` | `url` (runtime role), `migrateUrl` (owner role) |
-   | `secrets.existingSecret` | `kek` (`openssl rand -base64 32`), `internalToken` (`openssl rand -hex 32`) |
+   | `database.existingSecret` | `url` (runtime role), `migrateUrl` (owner role, direct connection), `workerUrl` (optional) |
+   | `secrets.existingSecret` | `kek` (`openssl rand -base64 32`), `internalToken` (`openssl rand -hex 32`), `keycloakClientSecret` (`openssl rand -hex 32`: the secret of the realm's `matura-admin` client, which can manage users, clients and identity providers) |
    | `keycloak.database.existingSecret` | `url` (`jdbc:postgresql://…/keycloak`), `username`, `password` |
    | `keycloak.adminSecret` | `username`, `password` (bootstrap admin; remove after first sign-in) |
    | `smtp.existingSecret` (optional) | `user`, `password` |
+
+   The chart generates no secret, so upgrades never change one: put them in `secrets.existingSecret`, or pass
+   `secrets.kek`, `secrets.internalToken` and `secrets.keycloakClientSecret`. An installation whose secrets an earlier
+   chart generated keeps them on upgrade (read from the release's Secret; `helm template` and tools that render
+   without the cluster need them in the values). Pods restart when a value changes. The realm is imported only once:
+   after changing `keycloakClientSecret`, set the same secret on the `matura-admin` client in Keycloak.
 
    Keep the KEK somewhere other than the database backups: without it, stored app secrets and webhook keys cannot be read.
    Better, keep it out of maturad altogether: set `keys.provider` to `transit` (OpenBao or Vault, with
@@ -46,8 +53,9 @@ Keycloak fetches single sign-on metadata itself, so restrict its egress as well 
 
 ## Install
 
-Outside `env: development`, maturad starts only when `publicURL` and the issuer (`keycloak.hostname` or
-`keycloak.issuer`) are https URLs that are not localhost, so set both.
+`publicURL` and `keycloak.hostname` (or, with your own Keycloak, `keycloak.issuer`) are required. Unless
+`env=development`, they must be https URLs that are not localhost or a loopback address: the chart refuses anything
+else, and so does maturad.
 
 ```sh
 helm install matura deploy/helm/matura \
@@ -57,28 +65,76 @@ helm install matura deploy/helm/matura \
   --set keycloak.database.existingSecret=keycloak-db --set keycloak.adminSecret=keycloak-admin \
   --set ingress.enabled=true --set ingress.className=nginx \
   --set ingress.maturad.host=id.example.com --set ingress.keycloak.host=login.example.com \
+  --set 'ingress.tls[0].secretName=matura-tls' --set 'ingress.tls[0].hosts={id.example.com,login.example.com}' \
   --set smtp.addr=smtp.example.com:587 --set smtp.from=no-reply@example.com
 ```
 
-Migrations run with `maturad migrate`, which needs only `MATURA_MIGRATE_DATABASE_URL` (the owner role) and
-`MATURA_RUNTIME_ROLE`: run it before each install and upgrade, so that the serving pods hold the runtime credential
-only. A server without the owner URL refuses to start while the schema is behind. With the owner URL set, maturad
-instead migrates on start-up under an advisory lock, so replicas can start together. Background work
-(event relay, webhooks, provisioning, email, audit streaming, purges) runs on one replica at a time, chosen by
-Postgres advisory locks; there is nothing to configure.
+A Job (`maturad migrate`, a pre-install and pre-upgrade hook) migrates the database with the owner's URL before
+anything else changes; the serving pods hold the runtime role's URL only, and refuse to start on a database that lacks
+a migration. If the Job fails, the install or upgrade stops: read `kubectl logs job/<release>-matura-migrate`. The
+database and both roles must exist beforehand. The runtime role must not be a superuser, have `BYPASSRLS`, own the
+tables or be a member of the owner role. To keep the owner URL apart from what the pods can reference, put it in
+`database.migrateSecret`.
 
-Add the redirect URIs of your hosts to the `matura-console` client in the realm (`keycloak/realm/matura-realm.json`)
-before installing, or in Keycloak's admin console afterwards.
+Background work (event relay, webhooks, provisioning, email, audit streaming, purges) runs on one replica at a time,
+chosen by Postgres advisory locks. A lock belongs to a database session: if `url` goes through PgBouncer in
+transaction mode or a similar pooler, add `workerUrl`, the same database and runtime role over a direct connection
+(up to 8 connections per replica). Keep the migration URL direct too. A loop that finds its lock gone stops
+and is elected again; the log says so.
 
-**Connection poolers.** The locks above belong to a database session. If `MATURA_DATABASE_URL` goes through
-PgBouncer in transaction mode or a similar pooler, set `MATURA_WORKER_DATABASE_URL` to a direct connection (same
-database and runtime role), and keep the migration URL direct too. A loop that finds its lock gone stops and is
-elected again; the log says so.
+The realm needs no editing. The portal's redirect URIs on the `matura-console` client come from `publicURL`, and
+social sign-in is off unless you configure it: create a Secret with the keys `clientId` and `clientSecret` and set
+`keycloak.socialProviders.google.existingSecret` or `keycloak.socialProviders.github.existingSecret` (redirect URI to
+register with the provider: `<keycloak.hostname>/realms/matura/broker/google/endpoint`, or `github`).
+
+Keycloak imports the realm only when it does not exist yet. If you change `publicURL` or add a social provider later,
+make the same change in Keycloak's admin console. A realm imported by an earlier version also holds the demo client
+`agentcanvas` (redirect URIs on localhost) and the unconfigured `google` and `github` providers: delete them unless you
+use them.
+
+## Rotate the old `matura-admin` secret
+
+Installations whose realm was imported by an earlier chart or Compose file have the development secret
+`matura-admin-development-secret-0001` on the `matura-admin` client, **whatever secret you configured**: the realm
+file used a placeholder form that Keycloak does not resolve. Anyone who can reach Keycloak can use it to manage users,
+clients and identity providers. Set your own at once (Keycloak admin console → realm `matura` → Clients →
+`matura-admin` → Credentials, or the commands below), put the same value in `keycloakClientSecret`, restart maturad,
+and check the realm's admin events and users for changes you did not make.
+
+```sh
+CID=$(kcadm.sh get clients -r matura -q clientId=matura-admin --fields id --format csv --noquotes)
+kcadm.sh update "clients/$CID" -r matura -s "secret=$NEW_SECRET"
+```
+
+The same applies to the realm's SMTP settings, which were imported as `mailpit:1025` (Realm settings → Email).
+
+## Upgrading Keycloak from 26.4 to 26.8
+
+The image moves to Keycloak 26.8. Back up the `keycloak` database first, and read Keycloak's
+[upgrading guide](https://www.keycloak.org/docs/latest/upgrading/index.html) for what applies to settings you added
+yourself. Shut every Keycloak pod down and start the new ones together (`kubectl scale --replicas=0` before
+`helm upgrade`): 26.8 does not support a rolling upgrade from older releases.
+
+The realm is imported only once, so an existing `matura` realm needs two changes by hand, after the new version has
+started. Without the first, maturad's session, MFA, SSO and agent calls fail with 401; without the second, creating
+an agent fails with 403.
+
+```sh
+kcadm.sh config credentials --server <keycloak URL> --realm master --user <admin>
+CID=$(kcadm.sh get clients -r matura -q clientId=matura-admin --fields id --format csv --noquotes)
+SCOPE=$(kcadm.sh get client-scopes -r matura --fields id,name --format csv --noquotes | sed -n 's/,kc-admin-api$//p')
+kcadm.sh update "clients/$CID/default-client-scopes/$SCOPE" -r matura
+kcadm.sh update realms/matura -s 'attributes.allowedProtocolMapperTypesForClientAdministrators=matura-token-mapper'
+```
+
+Also new in these releases: people who register themselves verify their email before they choose a password.
 
 ## Drop-in mode: your own Keycloak
 
 Set `keycloak.enabled=false` and `keycloak.issuer=https://your-keycloak/realms/<realm>`. Install the Matura extension
-jar (`make keycloak-ext`) in that Keycloak's `providers/`, set `MATURA_URL` and `MATURA_INTERNAL_TOKEN` there, and add
+jar (`make keycloak-ext`) in that Keycloak's `providers/` (the extension is built for Keycloak 26.8), set `MATURA_URL`
+and `MATURA_INTERNAL_TOKEN` there, give the `matura-admin` client the `kc-admin-api` default client scope, set the
+realm's allowed protocol mapper types for client administrators to `matura-token-mapper`, and add
 the Matura token mapper to the clients of apps that use Matura. Existing users keep signing in as before; they join
 tenants when invited or added.
 
@@ -98,35 +154,53 @@ only maturad reach it. `openfga.datastore.engine=memory` is for throwaway test i
 its facts again when the store disappears, but tuples apps wrote are lost). How tenants and apps share the store:
 [technical specification §18](../spec/02-technical-specification.md).
 
-## Rollouts
+## Client addresses behind the ingress
 
-On `SIGTERM` maturad fails its readiness probe, keeps serving for `MATURA_SHUTDOWN_DELAY` (5 s by default; set it
-with `maturad.extraEnv`) so that endpoints and ingress controllers stop sending requests, then finishes what is in
-progress for up to 20 s. Keep `terminationGracePeriodSeconds` above the sum of any `preStop` wait, the delay and
-20 s.
+Set `trustedProxies` to the addresses or CIDR ranges your ingress controller connects from (often the cluster's pod
+network):
 
-## Rate limits and the ingress
+```sh
+  --set 'trustedProxies={10.244.0.0/16}'
+```
 
-maturad limits public lookups and app and SCIM credentials per replica
-([technical specification §9.4](../spec/02-technical-specification.md)). Behind an ingress, set
-`MATURA_TRUSTED_PROXIES` (with `maturad.extraEnv`) to the ingress's addresses, or every client shares one budget and
-tenant IP allow-lists see only the ingress. Change a limit with `MATURA_RATE_LIMIT_PUBLIC`, `_AUTH_FAILURES`, `_APP`
-or `_SCIM` (`<per second>:<burst>`, or `off`).
+maturad then takes the client address from `X-Forwarded-For` (`MATURA_TRUSTED_PROXIES`), and Keycloak believes
+forwarded headers only from those addresses (`KC_PROXY_TRUSTED_ADDRESSES`). Without it, tenant IP allow-lists and the
+audit log see the ingress pod, and every client shares one rate-limit budget. List only addresses that clients cannot
+connect from directly.
+
+## Rollouts without dropped requests
+
+A stopping maturad pod first waits `maturad.preStopSeconds` (5; needs Kubernetes 1.30, set 0 on older clusters), so
+endpoints and ingress controllers stop sending to it, then fails its readiness probe and keeps serving for
+`maturad.shutdownDelay` (`5s`), then finishes what is in progress for up to 20 s.
+`maturad.terminationGracePeriodSeconds` (45) must exceed the three together.
+
+## Rate limits
+
+maturad limits public lookups, signed-in users, and app and SCIM credentials per replica
+([technical specification §9.4](../spec/02-technical-specification.md)). Behind an ingress, set `trustedProxies`
+(above), or every client shares one budget. Change a limit with `MATURA_RATE_LIMIT_PUBLIC`, `_AUTH_FAILURES`, `_USER`,
+`_APP` or `_SCIM` in `maturad.extraEnv` (`<per second>:<burst>`, or `off`).
 
 ## Logs
 
 maturad writes JSON lines to standard output. Each request is one `request` line with `request_id` (also in the
 `X-Request-Id` response header and the audit log), `route`, `status`, `duration_ms`, `tenant` and the caller; paths,
 query strings, tokens and bodies are never written. Successful health probes are left out
-([technical specification §9.5](../spec/02-technical-specification.md)).
+([technical specification §9.3](../spec/02-technical-specification.md)).
 
 ## What the chart sets up
 
-- Pods run as non-root with a read-only root filesystem, no capabilities and the runtime-default seccomp profile.
-- A pod disruption budget keeps one maturad running during node drains; replicas spread across nodes.
+- Pods (maturad, the migration Job, Keycloak and OpenFGA) run as non-root with a read-only root filesystem, no
+  capabilities and the runtime-default seccomp profile. Keycloak writes to `emptyDir` volumes only.
+- maturad, Keycloak and OpenFGA have readiness and liveness probes, spread their replicas across nodes and have a pod
+  disruption budget.
 - Network policies allow only the HTTP ports, Keycloak's cache port between Keycloak pods, and OpenFGA from maturad.
+  maturad's metrics port (6006) is reachable from the `monitoring` namespace only; change that with
+  `networkPolicy.metricsFrom` (a list of NetworkPolicy peers).
+- With `ingress.enabled`, outside `env=development`, `ingress.tls` must list both hosts.
 - `autoscaling.enabled` adds a CPU-based autoscaler; `metrics.serviceMonitor.enabled` scrapes `/metrics` on port 6006
   (`MATURA_METRICS_ADDR`) with the Prometheus Operator.
 
-Check the chart with `helm lint deploy/helm/matura` and `helm template … | kubeconform -strict`.
+Check the chart with `deploy/test.sh` (`helm lint`, `helm template`, refusals, kubeconform and kube-score).
 Backups: [backup.md](backup.md).

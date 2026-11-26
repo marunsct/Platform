@@ -20,10 +20,89 @@ app.kubernetes.io/component: {{ .component }}
 {{- .Values.keycloak.issuer | default (printf "%s/realms/matura" (trimSuffix "/" .Values.keycloak.hostname)) }}
 {{- end }}
 
+{{/* The realm to import: the repository's, plus the social sign-in providers that have a client configured. */}}
+{{- define "matura.realm" -}}
+{{- $raw := .Files.Get "files/matura-realm.json" -}}
+{{- $providers := list -}}
+{{- range $provider := list "google" "github" -}}
+{{- if (index $.Values.keycloak.socialProviders $provider).existingSecret -}}
+{{- $env := printf "MATURA_%s_CLIENT" (upper $provider) -}}
+{{- $providers = append $providers (dict "alias" $provider "providerId" $provider "enabled" true
+      "trustEmail" (eq $provider "google")
+      "firstBrokerLoginFlowAlias" "first broker login" "postBrokerLoginFlowAlias" "matura post broker login"
+      "config" (dict "clientId" (printf "${%s_ID}" $env) "clientSecret" (printf "${%s_SECRET}" $env) "syncMode" "IMPORT")) -}}
+{{- end -}}
+{{- end -}}
+{{- if $providers -}}
+{{- $realm := fromJson $raw -}}
+{{- $_ := set $realm "identityProviders" $providers -}}
+{{- toPrettyJson $realm -}}
+{{- else -}}
+{{- $raw -}}
+{{- end -}}
+{{- end }}
+
 {{- define "matura.dbSecret" -}}
 {{- .Values.database.existingSecret | default (printf "%s-db" (include "matura.fullname" .)) }}
 {{- end }}
 
 {{- define "matura.secrets" -}}
 {{- .Values.secrets.existingSecret | default (printf "%s-secrets" (include "matura.fullname" .)) }}
+{{- end }}
+
+{{/*
+The control plane's secrets as the pods will see them (YAML), for the Secret the chart makes and for the pods'
+checksum. Nothing is generated: a value comes from the chart's values, else from the Secret the release already has
+(so an upgrade without the value keeps it). With existingSecret it is that Secret's data, when the cluster is readable.
+*/}}
+{{- define "matura.secretData" -}}
+{{- $data := dict -}}
+{{- if .Values.secrets.existingSecret -}}
+{{- $data = (lookup "v1" "Secret" .Release.Namespace .Values.secrets.existingSecret).data | default dict -}}
+{{- else -}}
+{{- $old := (lookup "v1" "Secret" .Release.Namespace (include "matura.secrets" .)).data | default dict -}}
+{{- range $key := list "kek" "internalToken" "keycloakClientSecret" -}}
+{{- $_ := set $data $key (get $.Values.secrets $key | default (get $old $key | default "" | b64dec)) -}}
+{{- end -}}
+{{- end -}}
+{{- toYaml $data -}}
+{{- end }}
+
+{{/*
+Fails unless the URL (list "setting" url) is https and its host is not this machine: what maturad requires of its
+public URL and issuer outside development.
+*/}}
+{{- define "matura.requirePublicURL" -}}
+{{- $name := index . 0 -}}
+{{- $url := index . 1 -}}
+{{- $u := urlParse $url -}}
+{{- $host := regexReplaceAll ":[0-9]*$" (lower $u.host) "" | trimSuffix "." -}}
+{{- if or (ne $u.scheme "https") (not $host)
+      (regexMatch "^(localhost|.*[.]localhost|127([.][0-9]+){3}|0[.]0[.]0[.]0|\\[::1?\\]|\\[::ffff:127[.].*\\])$" $host) -}}
+{{- fail (printf "%s must be an https URL that people can reach (not localhost or a loopback address) outside env=development, got %q" $name $url) -}}
+{{- end -}}
+{{- end }}
+
+{{/* Spread a component's replicas over nodes (list root component). */}}
+{{- define "matura.spread" -}}
+- maxSkew: 1
+  topologyKey: kubernetes.io/hostname
+  whenUnsatisfiable: ScheduleAnyway
+  labelSelector:
+    matchLabels: {{- include "matura.selector" (dict "root" (index . 0) "component" (index . 1)) | nindent 6 }}
+{{- end }}
+
+{{/* A disruption budget that lets nodes drain one pod at a time, whatever the replica count (list root component). */}}
+{{- define "matura.pdb" -}}
+{{- $root := index . 0 -}}
+{{- $component := index . 1 -}}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "matura.fullname" $root }}-{{ $component }}
+  labels: {{- include "matura.labels" $root | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: {{- include "matura.selector" (dict "root" $root "component" $component) | nindent 6 }}
 {{- end }}
