@@ -16,4 +16,5 @@ RUN /opt/keycloak/bin/kc.sh build
 
 FROM quay.io/keycloak/keycloak:26.8.2
 COPY --from=build /opt/keycloak/ /opt/keycloak/
-ENTRYPOINT ["/opt/keycloak/bin/kc.sh"]
+COPY --chmod=0755 keycloak/matura-kc.sh /opt/keycloak/bin/matura-kc.sh
+ENTRYPOINT ["/opt/keycloak/bin/matura-kc.sh"]

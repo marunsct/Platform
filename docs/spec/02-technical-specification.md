@@ -767,7 +767,9 @@ roles `view-users`, `manage-users`, `view-identity-providers`, `manage-identity-
 asks two more things of the realm export: the client has the default client scope `kc-admin-api` (without it the
 admin API answers 401), and the realm attribute `allowedProtocolMapperTypesForClientAdministrators` is
 `matura-token-mapper` (without it, creating an agent client answers 403; the service account does not need
-`manage-realm`). The token is cached
+`manage-realm`). The client's secret has no default: the realm import reads `${MATURA_KEYCLOAK_CLIENT_SECRET}`, and
+Matura's image refuses `--import-realm` when that is unset or shorter than 32 characters, and `start` (production)
+with the development secret of the Compose stack. The token is cached
 until 30 s before it expires and fetched again once on a 401. Every call has a timeout (10 s); errors are typed
 (`ErrNotFound`, `ErrConflict`, `ErrForbidden`, `ErrUnavailable`, `*Error` with status and Keycloak's message). The API
 answers 503 `keycloak-unavailable` when Keycloak does not answer and 502 `keycloak-error` when it refuses.

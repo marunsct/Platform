@@ -16,7 +16,7 @@ Keycloak with Matura's extension. PostgreSQL is not in the chart: use a managed 
    | Secret | Keys |
    |---|---|
    | `database.existingSecret` | `url` (runtime role), `migrateUrl` (owner role) |
-   | `secrets.existingSecret` | `kek` (`openssl rand -base64 32`), `internalToken` (`openssl rand -hex 32`) |
+   | `secrets.existingSecret` | `kek` (`openssl rand -base64 32`), `internalToken` (`openssl rand -hex 32`), `keycloakClientSecret` (`openssl rand -hex 32`: the secret of the realm's `matura-admin` client, which can manage users, clients and identity providers) |
    | `keycloak.database.existingSecret` | `url` (`jdbc:postgresql://…/keycloak`), `username`, `password` |
    | `keycloak.adminSecret` | `username`, `password` (bootstrap admin; remove after first sign-in) |
    | `smtp.existingSecret` (optional) | `user`, `password` |
@@ -49,6 +49,22 @@ Postgres advisory locks; there is nothing to configure.
 
 Add the redirect URIs of your hosts to the `matura-console` client in the realm (`keycloak/realm/matura-realm.json`)
 before installing, or in Keycloak's admin console afterwards.
+
+## Rotate the old `matura-admin` secret
+
+Installations whose realm was imported by an earlier chart or Compose file have the development secret
+`matura-admin-development-secret-0001` on the `matura-admin` client, **whatever secret you configured**: the realm
+file used a placeholder form that Keycloak does not resolve. Anyone who can reach Keycloak can use it to manage users,
+clients and identity providers. Set your own at once (Keycloak admin console → realm `matura` → Clients →
+`matura-admin` → Credentials, or the commands below), put the same value in `keycloakClientSecret`, restart maturad,
+and check the realm's admin events and users for changes you did not make.
+
+```sh
+CID=$(kcadm.sh get clients -r matura -q clientId=matura-admin --fields id --format csv --noquotes)
+kcadm.sh update "clients/$CID" -r matura -s "secret=$NEW_SECRET"
+```
+
+The same applies to the realm's SMTP settings, which were imported as `mailpit:1025` (Realm settings → Email).
 
 ## Upgrading Keycloak from 26.4 to 26.8
 

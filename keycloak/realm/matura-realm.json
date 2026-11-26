@@ -28,9 +28,9 @@
   "webAuthnPolicyPasswordlessRequireResidentKey": "Yes",
   "webAuthnPolicyPasswordlessPasskeysEnabled": true,
   "smtpServer": {
-    "host": "${env.MATURA_KEYCLOAK_SMTP_HOST:mailpit}",
-    "port": "${env.MATURA_KEYCLOAK_SMTP_PORT:1025}",
-    "from": "${env.MATURA_KEYCLOAK_SMTP_FROM:no-reply@matura.local}"
+    "host": "${MATURA_KEYCLOAK_SMTP_HOST:mailpit}",
+    "port": "${MATURA_KEYCLOAK_SMTP_PORT:1025}",
+    "from": "${MATURA_KEYCLOAK_SMTP_FROM:no-reply@matura.local}"
   },
   "roles": {
     "realm": [
@@ -48,7 +48,7 @@
       "enabled": true,
       "publicClient": false,
       "clientAuthenticatorType": "client-secret",
-      "secret": "${env.MATURA_KEYCLOAK_CLIENT_SECRET:matura-admin-development-secret-0001}",
+      "secret": "${MATURA_KEYCLOAK_CLIENT_SECRET}",
       "serviceAccountsEnabled": true,
       "standardFlowEnabled": false,
       "directAccessGrantsEnabled": false,
@@ -140,8 +140,8 @@
       "trustEmail": true,
       "firstBrokerLoginFlowAlias": "first broker login",
       "config": {
-        "clientId": "${env.MATURA_GOOGLE_CLIENT_ID:set-me}",
-        "clientSecret": "${env.MATURA_GOOGLE_CLIENT_SECRET:set-me}",
+        "clientId": "${MATURA_GOOGLE_CLIENT_ID:set-me}",
+        "clientSecret": "${MATURA_GOOGLE_CLIENT_SECRET:set-me}",
         "syncMode": "IMPORT"
       },
       "postBrokerLoginFlowAlias": "matura post broker login"
@@ -153,8 +153,8 @@
       "trustEmail": false,
       "firstBrokerLoginFlowAlias": "first broker login",
       "config": {
-        "clientId": "${env.MATURA_GITHUB_CLIENT_ID:set-me}",
-        "clientSecret": "${env.MATURA_GITHUB_CLIENT_SECRET:set-me}",
+        "clientId": "${MATURA_GITHUB_CLIENT_ID:set-me}",
+        "clientSecret": "${MATURA_GITHUB_CLIENT_SECRET:set-me}",
         "syncMode": "IMPORT"
       },
       "postBrokerLoginFlowAlias": "matura post broker login"

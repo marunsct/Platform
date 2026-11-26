@@ -1,0 +1,10 @@
+# The smallest values a production install needs, for helm lint and helm template in checks (deploy/test.sh).
+# Every value is a placeholder.
+database:
+  existingSecret: matura-db
+secrets:
+  existingSecret: matura-secrets
+keycloak:
+  database:
+    existingSecret: keycloak-db
+  adminSecret: keycloak-admin
