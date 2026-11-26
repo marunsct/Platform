@@ -6,7 +6,8 @@ Keycloak with Matura's extension. PostgreSQL is not in the chart: use a managed 
 ## Before you install
 
 1. **Images.** Build and push maturad (`Dockerfile`) and Keycloak with the extension
-   (`deploy/compose/keycloak.Dockerfile`, then run `kc.sh build` in a derived image so `start --optimized` works),
+   (`docker build -f keycloak/Dockerfile -t <registry>/matura-keycloak:<tag> .`, from the repository root; it is
+   already optimised for PostgreSQL with health and metrics on, which is what `start --optimized` needs),
    and set `image.repository` and `keycloak.image.repository`.
 2. **Databases.** Create the control-plane database with two roles, as `deploy/compose/init-db.sql` does: an owner that
    runs migrations, and `matura_app` with `NOBYPASSRLS` that maturad runs as. Create a separate `keycloak` database.

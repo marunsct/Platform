@@ -18,7 +18,7 @@ services:
       retries: 30
 
   keycloak:
-    build: { context: ../.., dockerfile: deploy/compose/keycloak.Dockerfile }
+    build: { context: ../.., dockerfile: keycloak/Dockerfile }
     command: ["start-dev", "--import-realm"]
     environment:
       MATURA_URL: http://maturad:6001

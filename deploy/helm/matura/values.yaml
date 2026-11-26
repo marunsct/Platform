@@ -70,7 +70,7 @@ keycloak:
   issuer: ""                            # default: <hostname>/realms/matura
   hostname: http://localhost:6002
   image:
-    repository: ghcr.io/marunsct/matura-keycloak   # deploy/compose/keycloak.Dockerfile
+    repository: ghcr.io/marunsct/matura-keycloak   # built from keycloak/Dockerfile
     tag: ""
   replicaCount: 2
   database:
