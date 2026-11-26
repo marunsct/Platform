@@ -358,6 +358,91 @@ are, and deleting a tenant waits until you confirmed each (technical specificati
 migrate with your own code: the SDK routers and the migration helper cover `main` only. The credentials use the Service
 Binding key names, with a ready `uri`. Upgrade every `maturad` replica before you apply a manifest with `services`.
 
+**A cache or queue on Valkey.** A service of kind `valkey` (Valkey, or Redis 7 or newer) gives each tenant a part of an
+instance the operator registered:
+
+```yaml
+spec:
+  services:
+    - name: cache
+      kind: valkey
+      modes: [shared, tenant]
+      default: shared
+      manager: platform
+```
+
+Use the SDK's helper, and **start every key and channel with it**:
+
+```python
+caches = TenantCaches(api, service="cache")      # pip install matura[cache]; one per process
+
+async with caches.for_tenant(principal) as cache:
+    await cache.client.set(cache.key("greeting"), "hello", ex=60)
+    await cache.client.publish(cache.channel("events"), "changed")
+```
+
+Go (`matura.NewTenantKeys(client, "notes", "cache", nil)`) and TypeScript (`new TenantKeys({api, app: "notes"})`) give
+the same names and the login for your own client library. Without an SDK, ask for credentials
+(`binding_credentials(tenant, "cache")`), connect with `uri`, and start every name with the `key_prefix` of that
+answer. Give the helpers your Matura events (`handle_event`), so that a suspension takes effect at once; otherwise it
+takes up to a minute in `shared` mode. What the two modes give you:
+
+| | `shared` | `tenant` |
+|---|---|---|
+| Login | one for all your shared tenants | one per tenant |
+| Who keeps tenants apart | **your code, by using the prefix**. A hand-built key reaches another tenant's data; Valkey will not stop it | Valkey: the tenant's login cannot read, write, list, subscribe or publish to, flush or script across anything outside its prefix |
+| Connections | one pool | one per tenant |
+| While a tenant is suspended | Matura refuses its credentials call. Connections and the login keep working: refuse the tenant yourself (`matura_tenant.status`) | its login is turned off and its connections closed, within seconds |
+
+In both modes your login reaches no other app, no other service of yours and, in `shared` mode, none of your tenants
+that have logins of their own. Call `…/credentials` without a tenant for work that belongs to none; it exists once a
+tenant is in `shared` mode.
+
+What your logins cannot do, in either mode:
+
+- `SCAN` and `KEYS`, also within your own prefix: keep a set of the keys you need to list. A library that scans (for
+  "delete by pattern") does not work.
+- `FLUSHDB`, `FLUSHALL`, `INFO`, `CONFIG`, `DBSIZE`, `RANDOMKEY`, `PUBSUB`, `FUNCTION`, `MONITOR`, client-side caching
+  (`CLIENT TRACKING`) and keyspace notifications.
+- `PSUBSCRIBE` other than your own whole pattern, letter for letter: `<key_prefix>*` for a tenant login; for the shared
+  login the app binding's `key_prefix` followed by `*`, which receives the messages of all your shared tenants: in
+  `shared` mode subscribe to channels by name.
+- `SORT` with `BY` or `GET`.
+
+Lua scripts run, and each command in them is checked like your own; name every key and channel with the prefix. On a
+cluster the prefix is a hash tag, so one tenant's keys share a slot; use a cluster client. Ask for credentials again at
+`expires_at` and whenever Valkey answers `WRONGPASS`: passwords are replaced in place and open connections go on.
+When a tenant is deleted, call `…:deleted` when your app is done with it; Matura then removes its keys. A shared
+instance divides nothing: another tenant's heavy use or long script slows you, and a full instance evicts or refuses
+writes for everyone.
+
+**Operators: registering a Valkey instance.** Run the server with:
+
+- an ACL file (`aclfile /path/users.acl`): Matura saves its users there, and refuses a server without one, since they
+  would be gone after a restart. `ACL SAVE` rewrites the file, so load your own edits (`ACL LOAD`) before Matura's next
+  change;
+- a default user that has a password or is `off`. Matura refuses a server anybody can reach without logging in. Give
+  apps' networks no other credentials than theirs;
+- an administrator for Matura, which can do anything it likes with ACLs, so guard it like any administrator:
+  `ACL SETUSER matura-admin on >… ~* -@all +acl +client|kill +client|list +select +scan +unlink +info +config|get
+  +command|info +cluster|nodes +ping`. On a cluster or with replicas the same user, password and ACL file setting on
+  **every** server: users are not replicated, Matura makes them on each, and it must reach each at the address the
+  primary or the cluster announces (with `verify-full`, the certificate must name that address);
+- eviction and memory settings you choose: they apply to all tenants together.
+
+Register it (`POST /admin/v1/service-instances` with `kind: valkey`; `sslmode` defaults to `verify-full`, with
+`maturad`'s system certificate roots) and run `…/{id}/test`. A plan can require `tenant` mode
+(`limits.services.valkey.mode`) and an instance of the tenant's own (`.dedicated`; assign it with
+`PUT /admin/v1/tenants/{tid}/apps/{app}/bindings/{service}/instance`). Managed services that refuse `ACL SETUSER`,
+`ACL SAVE` or `CONFIG GET` cannot be used; none was tested. Limits to know:
+
+- A replica that is disconnected while Matura changes a user gets the change at the next hourly drift check. If it is
+  promoted before that, a suspended tenant's login may work on it for up to that hour.
+- While a server of the instance is unreachable, new bindings, rotations and drops on it wait; remove a node that is
+  gone for good (`CLUSTER FORGET`).
+- Deleting a tenant scans the whole keyspace of each primary for its prefix.
+- Back up the data yourself, and the ACL file with it.
+
 ### 7.4 Migrations
 
 - Run migrations per placement, as the role that owns the tables. In Python, run

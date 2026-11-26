@@ -130,17 +130,17 @@ func (s *Store) AssignInstance(ctx context.Context, sc Scope, tenantID uuid.UUID
 			instance).Scan(&name, &status, &dedicated, &kind)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
-			return invalid("database server %s does not exist", instance)
+			return invalid("%s %s does not exist", instanceNoun(b.Kind), instance)
 		case err != nil:
 			return err
 		case kind != b.Kind:
 			return invalid("instance %q is %s; the service %q needs %s", name, kind, service, b.Kind)
 		case status != "active":
-			return invalid("database server %q is %s; assign an active one", name, status)
+			return invalid("%s %q is %s; assign an active one", instanceNoun(b.Kind), name, status)
 		case b.Dedicated && !dedicated:
 			return invalid("the tenant needs a dedicated server, and %q is not one", name)
 		case !b.Dedicated && dedicated:
-			return invalid("database server %q is dedicated; this placement is not", name)
+			return invalid("%s %q is dedicated; this placement is not", instanceNoun(b.Kind), name)
 		}
 		if dedicated {
 			var taken bool
@@ -198,10 +198,18 @@ func (s *Store) PlacementCredentials(ctx context.Context, km secrets.KeyManager,
 	return l.Credentials, nil
 }
 
+// instanceNoun is what messages call an instance of an engine.
+func instanceNoun(kind string) string {
+	if kind == "postgres" {
+		return "database server"
+	}
+	return kind + " instance"
+}
+
 // login is what a platform-managed binding logs in with, and what the binding is.
 type login struct {
 	Credentials
-	kind string
+	kind, provider, keyPrefix string
 }
 
 // storedLogin is a binding's login as it is stored.
@@ -214,15 +222,18 @@ type storedLogin struct {
 	pending             bool
 	host, sslmode       string
 	port                int
+	kind                string
+	provider, keyPrefix *string
 }
 
 const storedLoginCols = `p.id, p.database_name, s.host, s.port, s.sslmode, p.role_name, p.role_secret,
-	p.owner_role_name, p.owner_role_secret, p.password_changed_at, p.pending_role_secret IS NOT NULL`
+	p.owner_role_name, p.owner_role_secret, p.password_changed_at, p.pending_role_secret IS NOT NULL, p.kind,
+	p.provider, p.key_prefix`
 
 func scanStoredLogin(row pgx.Row) (storedLogin, error) {
 	var l storedLogin
 	err := row.Scan(&l.id, &l.database, &l.host, &l.port, &l.sslmode, &l.role, &l.secret, &l.owner, &l.ownerSecret,
-		&l.changed, &l.pending)
+		&l.changed, &l.pending, &l.kind, &l.provider, &l.keyPrefix)
 	return l, mapErr(err)
 }
 
@@ -232,18 +243,25 @@ func (s *Store) open(km secrets.KeyManager, l storedLogin, migrate bool) (Creden
 	if migrate && l.owner != nil {
 		role, sealed, purpose = l.owner, l.ownerSecret, "owner"
 	}
-	if role != nil && sealed == nil && l.database != nil { // see RepairPasswords
+	// a Postgres login is one into a database, a Valkey login one limited to a key prefix
+	namespace := l.database
+	if l.kind == "valkey" {
+		namespace = l.keyPrefix
+	}
+	if role != nil && sealed == nil && namespace != nil { // see RepairPasswords
 		return Credentials{}, conflictf("the storage's password is being restored; try again shortly")
 	}
-	if role == nil || sealed == nil || l.database == nil {
+	if role == nil || sealed == nil || namespace == nil {
 		return Credentials{}, fmt.Errorf("placement %s has no stored credentials", l.id)
 	}
 	pw, err := km.Open(sealed, placementAAD(l.id, purpose))
 	if err != nil {
 		return Credentials{}, err
 	}
-	c := Credentials{Host: l.host, Port: l.port, SSLMode: l.sslmode, Database: *l.database, User: *role,
-		Password: string(pw)}
+	c := Credentials{Host: l.host, Port: l.port, SSLMode: l.sslmode, User: *role, Password: string(pw)}
+	if l.database != nil {
+		c.Database = *l.database
+	}
 	c.ExpiresAt = s.credentialsExpiry(time.Now(), l.changed, l.pending).UTC().Truncate(time.Second)
 	return c, nil
 }
@@ -295,7 +313,19 @@ func (s *Store) tenantLogin(ctx context.Context, km secrets.KeyManager, app App,
 	if b.SchemaName != nil {
 		c.SearchPath = *b.SchemaName
 	}
-	return login{Credentials: c, kind: b.Kind}, nil
+	return stored.as(c), nil
+}
+
+// as is the stored login with its password opened.
+func (l storedLogin) as(c Credentials) login {
+	out := login{Credentials: c, kind: l.kind}
+	if l.provider != nil {
+		out.provider = *l.provider
+	}
+	if l.keyPrefix != nil {
+		out.keyPrefix = *l.keyPrefix
+	}
+	return out
 }
 
 // appLogin is the app binding of a service: what its shared tenants log in with, on the instance that has held them
@@ -304,12 +334,11 @@ func (s *Store) appLogin(ctx context.Context, km secrets.KeyManager, app App, se
 	migrate bool) (login, error) {
 	const held = `app_id = $1 AND service = $2 AND manager = 'platform' AND mode = 'shared' AND state <> 'deleted'
 		AND role_name IS NOT NULL AND instance_id IS NOT NULL`
-	var kind string
 	var holders []storedLogin
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
 		var instance uuid.UUID
-		err := tx.QueryRow(ctx, `SELECT instance_id, kind FROM binding WHERE `+held+`
-			ORDER BY created_at, id LIMIT 1`, app.ID, service).Scan(&instance, &kind)
+		err := tx.QueryRow(ctx, `SELECT instance_id FROM binding WHERE `+held+`
+			ORDER BY created_at, id LIMIT 1`, app.ID, service).Scan(&instance)
 		if errors.Is(err, pgx.ErrNoRows) {
 			if app.Manifest.service(service).Name == "" {
 				return ErrNotFound
@@ -339,7 +368,11 @@ func (s *Store) appLogin(ctx context.Context, km secrets.KeyManager, app App, se
 		var c Credentials
 		if c, err = s.open(km, h, migrate); err == nil {
 			c.Mode = "shared"
-			return login{Credentials: c, kind: kind}, nil
+			out := h.as(c)
+			if out.keyPrefix != "" { // not narrower than the app's namespace
+				out.keyPrefix = ValkeyNamespace(app.Slug, service, c.Mode, strings.HasPrefix(out.keyPrefix, "{"))
+			}
+			return out, nil
 		}
 	}
 	return login{}, err
@@ -348,25 +381,31 @@ func (s *Store) appLogin(ctx context.Context, km secrets.KeyManager, app App, se
 // ServiceCredentials connect an app to a platform-managed binding under the key names of the Service Binding
 // Specification 1.1.0 (technical specification §7.9.5).
 type ServiceCredentials struct {
-	Type       string    `json:"type"`     // the client protocol
-	Provider   string    `json:"provider"` // the engine
-	Host       string    `json:"host"`
-	Port       int       `json:"port"`
-	Username   string    `json:"username"`
-	Password   string    `json:"password"`
-	URI        string    `json:"uri"`
-	Database   string    `json:"database"`
-	SSLMode    string    `json:"sslmode"`
-	SearchPath string    `json:"search_path,omitempty"`
-	Service    string    `json:"service"`
-	Mode       string    `json:"mode"`
-	ExpiresAt  time.Time `json:"expires_at"`
+	Type       string `json:"type"`     // the client protocol
+	Provider   string `json:"provider"` // the engine
+	Host       string `json:"host"`
+	Port       int    `json:"port"`
+	Username   string `json:"username"`
+	Password   string `json:"password"`
+	URI        string `json:"uri"`
+	Database   string `json:"database,omitempty"` // postgres
+	SSLMode    string `json:"sslmode"`
+	SearchPath string `json:"search_path,omitempty"`
+	// KeyPrefix is what every key and channel of the tenant starts with, or without a tenant of the app (valkey).
+	KeyPrefix string    `json:"key_prefix,omitempty"`
+	Service   string    `json:"service"`
+	Mode      string    `json:"mode"`
+	ExpiresAt time.Time `json:"expires_at"`
 }
 
 // BindingCredentials returns the login of a tenant's binding of a service, or without a tenant (uuid.Nil) of the app
-// binding that the app's shared tenants use. With migrate it is the role that owns the tables.
+// binding that the app's shared tenants use. With migrate it is the role that owns the tables, which only Postgres
+// has.
 func (s *Store) BindingCredentials(ctx context.Context, km secrets.KeyManager, app App, tenantID uuid.UUID,
 	service string, migrate bool) (ServiceCredentials, error) {
+	if migrate && app.Manifest.service(service).Kind == "valkey" {
+		return ServiceCredentials{}, invalid("purpose migrate is about postgres: a valkey binding has one login")
+	}
 	var l login
 	var err error
 	if tenantID == uuid.Nil {
@@ -377,15 +416,25 @@ func (s *Store) BindingCredentials(ctx context.Context, km secrets.KeyManager, a
 	if err != nil {
 		return ServiceCredentials{}, err
 	}
-	if l.kind != "postgres" {
+	out := ServiceCredentials{Host: l.Host, Port: l.Port, Username: l.User, Password: l.Password, SSLMode: l.SSLMode,
+		Service: service, Mode: l.Mode, ExpiresAt: l.ExpiresAt}
+	uri := url.URL{User: url.UserPassword(l.User, l.Password),
+		Host: net.JoinHostPort(strings.Trim(l.Host, "[]"), strconv.Itoa(l.Port))}
+	switch l.kind {
+	case "postgres":
+		out.Type, out.Provider, out.Database, out.SearchPath = "postgresql", "postgresql", l.Database, l.SearchPath
+		uri.Scheme, uri.Path, uri.RawQuery = "postgresql", "/"+l.Database, "sslmode="+url.QueryEscape(l.SSLMode)
+	case "valkey":
+		out.Type, out.Provider, out.KeyPrefix = "redis", l.provider, l.keyPrefix
+		uri.Scheme = "rediss"
+		if l.SSLMode == "disable" {
+			uri.Scheme = "redis"
+		}
+	default:
 		return ServiceCredentials{}, fmt.Errorf("no credential format for a %s binding", l.kind)
 	}
-	uri := url.URL{Scheme: "postgresql", User: url.UserPassword(l.User, l.Password),
-		Host: net.JoinHostPort(strings.Trim(l.Host, "[]"), strconv.Itoa(l.Port)), Path: "/" + l.Database,
-		RawQuery: "sslmode=" + url.QueryEscape(l.SSLMode)}
-	return ServiceCredentials{Type: "postgresql", Provider: "postgresql", Host: l.Host, Port: l.Port, Username: l.User,
-		Password: l.Password, URI: uri.String(), Database: l.Database, SSLMode: l.SSLMode, SearchPath: l.SearchPath,
-		Service: service, Mode: l.Mode, ExpiresAt: l.ExpiresAt}, nil
+	out.URI = uri.String()
+	return out, nil
 }
 
 // --- the provisioner's side ------------------------------------------------------------------------------------------
@@ -402,6 +451,7 @@ type PlacementJob struct {
 	// for Retire: what was created
 	RoleName      *string
 	OwnerRoleName *string
+	KeyPrefix     *string
 	// for provisioning
 	Extensions []string        // the Postgres extensions the app's manifest lists for the service
 	RoleLimits json.RawMessage // what the tenant's plan and overrides ask of its own role
@@ -415,7 +465,7 @@ func (s *Store) NextPlacementJob(ctx context.Context, kinds ...string) (Placemen
 		row := tx.QueryRow(ctx, `SELECT p.id, p.tenant_id, p.app_id, p.mode, p.manager, p.instance_id,
 				p.database_name, p.schema_name, p.location_label, p.state, p.error, p.version,
 				a.slug, t.slug, p.attempts, p.state = 'retiring', p.role_name, p.owner_role_name, p.dedicated,
-				a.manifest, `+roleLimits+`, p.kind, p.service
+				a.manifest, `+roleLimits+`, p.kind, p.service, p.key_prefix
 			FROM binding p JOIN app a ON a.id = p.app_id JOIN tenant t ON t.id = p.tenant_id
 				LEFT JOIN plan pl ON pl.id = t.plan
 			WHERE `+ofKinds+` AND p.manager = 'platform' AND p.next_attempt_at <= now()
@@ -427,7 +477,7 @@ func (s *Store) NextPlacementJob(ctx context.Context, kinds ...string) (Placemen
 		err := mapErr(row.Scan(&j.ID, &j.TenantID, &j.AppID, &j.Mode, &j.Manager, &j.DBServerID, &j.DatabaseName,
 			&j.SchemaName, &j.LocationLabel, &j.State, &j.Error, &j.Version, &j.AppSlug, &j.TenantSlug, &j.Attempts,
 			&j.Retire, &j.RoleName, &j.OwnerRoleName, &j.Dedicated, rawManifest{&m}, &j.RoleLimits,
-			&j.Kind, &j.Service))
+			&j.Kind, &j.Service, &j.KeyPrefix))
 		j.Extensions = m.service(j.Service).Extensions
 		return err
 	})
@@ -450,7 +500,7 @@ func (s *Store) PlacementServer(ctx context.Context, j PlacementJob) (uuid.UUID,
 			return mapErr(err)
 		}
 		if status != "active" {
-			return invalid("the assigned database server %q is %s; activate it or assign another", name, status)
+			return invalid("the assigned %s %q is %s; activate it or assign another", instanceNoun(j.Kind), name, status)
 		}
 		return nil
 	})
@@ -466,7 +516,7 @@ func (s *Store) PickInstance(ctx context.Context, j PlacementJob) (uuid.UUID, er
 		if mode == "shared" {
 			err := tx.QueryRow(ctx, `SELECT p.instance_id FROM binding p JOIN service_instance s ON s.id = p.instance_id
 				WHERE p.app_id = $1 AND p.mode = 'shared' AND p.manager = 'platform' AND s.status = 'active'
-					AND s.kind = $2 AND p.service = $3 AND NOT s.dedicated AND p.database_name IS NOT NULL
+					AND s.kind = $2 AND p.service = $3 AND NOT s.dedicated AND p.role_name IS NOT NULL
 				ORDER BY p.created_at LIMIT 1`, appID, kind, j.Service).Scan(&id)
 			if err == nil {
 				return nil
@@ -481,7 +531,8 @@ func (s *Store) PickInstance(ctx context.Context, j PlacementJob) (uuid.UUID, er
 			LIMIT 1`, kind).Scan(&id)
 		if err == pgx.ErrNoRows {
 			if kind != "postgres" {
-				return invalid("no active %s instance is registered", kind)
+				return invalid("no active %s instance is registered; an operator adds one at /admin/v1/service-instances",
+					kind)
 			}
 			return invalid("no active database server is registered; an operator adds one at /admin/v1/db-servers")
 		}
@@ -548,6 +599,7 @@ type Provisioned struct {
 	RolePassword            string
 	OwnerPassword           string
 	RoleLimits              json.RawMessage // applied to the tenant's own role; empty in shared mode
+	KeyPrefix, Provider     string          // valkey
 }
 
 // PlacementProvisioned stores what was created (passwords sealed) and marks the placement provisioned.
@@ -577,7 +629,7 @@ func (s *Store) PlacementProvisioned(ctx context.Context, km secrets.KeyManager,
 			return mapErr(err)
 		}
 		if dedicated != j.Dedicated {
-			return invalid("the database server's dedicated flag changed while the storage was being created")
+			return invalid("the %s's dedicated flag changed while the storage was being created", instanceNoun(j.Kind))
 		}
 		v, err := nextVersion(ctx, tx)
 		if err != nil {
@@ -586,7 +638,7 @@ func (s *Store) PlacementProvisioned(ctx context.Context, km secrets.KeyManager,
 		out, err := scanBinding(tx.QueryRow(ctx, `UPDATE binding SET state = 'provisioned', error = NULL,
 				instance_id = $2, database_name = $3, schema_name = $4, role_name = $5, role_secret = $6,
 				owner_role_name = $7, owner_role_secret = $8, location_label = $9, attempts = 0, version = $10,
-				role_limits = $11, updated_at = now(),
+				role_limits = $11, key_prefix = $13, provider = $14, updated_at = now(),
 				pending_role_secret = NULL, pending_owner_secret = NULL, rotation_attempts = 0,
 				rotation_attempt_at = now(), drift = NULL, drift_check_at = now() + $12::interval,
 				-- shared mode's passwords are as old as the roles', which this tenant joins
@@ -597,7 +649,7 @@ func (s *Store) PlacementProvisioned(ctx context.Context, km secrets.KeyManager,
 			WHERE id = $1 AND state IN ('requested', 'failed') AND (instance_id IS NULL OR instance_id = $2)
 			RETURNING `+bindingCols,
 			j.ID, in.DBServerID, nullable(in.Database), nullable(in.Schema), in.Role, sealed, owner, ownerSealed, in.Label, v,
-			limits, driftEvery))
+			limits, driftEvery, nullable(in.KeyPrefix), nullable(in.Provider)))
 		if err != nil {
 			// ErrNotFound: the tenant started deleting meanwhile (the next round drops it), or another server was
 			// assigned (the next round uses it)

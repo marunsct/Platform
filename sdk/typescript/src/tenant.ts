@@ -171,7 +171,7 @@ export function refusedLogin(err: unknown): boolean {
   return code === "28P01" || code === "28000";
 }
 
-function tenantIdOf(who: Principal | string | null | undefined): string {
+export function tenantIdOf(who: Principal | string | null | undefined): string {
   const raw = typeof who === "string" ? who : who?.tenantId;
   if (!raw) throw new NoTenant();
   const id = raw.toLowerCase();

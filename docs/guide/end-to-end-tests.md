@@ -52,7 +52,7 @@ The sample app's test needs the app, which the script stops when it ends; withou
 Without `MATURA_E2E_PSQL` the single sign-on test is skipped: a domain is verified through DNS, which a test cannot
 publish, so it marks the domain verified in the database.
 
-## SDK database routing
+## SDK database routing and cache helpers
 
 `scripts/e2e-routing.sh` (CI job `sdk-routing`) is separate from the stack above. It builds `maturad`, starts a Postgres
 of its own (port 27532) and runs `maturad` against it with the server registered for platform-managed storage. For each
@@ -63,8 +63,17 @@ storage holding its own tenants only, while one database refuses connections and
 on, both miss nothing), by webhook events too, and a newly provisioned storage gets its full copy; a token's rows are
 written under row-level security; a
 suspended tenant is refused and, once resumed, served again without a failed login; and a load in all three modes runs
-through three password changes with no failed request. It needs Docker, uv, Node 24 and,
-unless Go is installed, a Go image; Linux. `ROUTING_SKIP="go typescript"` runs the Python SDK alone; the script's
+through three password changes with no failed request.
+
+It also starts a Valkey server and a cluster of one node (ports 27533 and 27534) and, for each SDK on both, checks the
+cache helpers against the users the Valkey driver made, with two tenants in each mode (`scripts/e2e_sdk_cache.py`): the
+same names give each tenant its own keys; a tenant with a user of its own is refused every other's keys and channels; a
+published message reaches its own tenant only; a suspended tenant is refused and served again; and passwords replaced in
+place fail no request. `ROUTING_VALKEY_IMAGE` chooses the engine (Valkey 9 by default; Valkey 8 and Redis 7 work too).
+
+It needs Docker, uv, Node 24 and,
+unless Go is installed, a Go image; Linux. `ROUTING_SKIP="go typescript"` runs the Python SDK alone, `valkey` in it
+leaves the cache checks out; the script's
 header lists the other settings.
 
 ## When something fails

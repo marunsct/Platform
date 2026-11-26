@@ -82,6 +82,41 @@ jobs:
       - name: Provisioner, placements and database servers
         run: go test -count=1 -race ./internal/placement ./internal/api ./internal/store
 
+  # the Valkey driver against the engines it supports (scripts/test-valkey.sh starts a server, a replicated pair and a
+  # cluster of each on the runner's network)
+  valkey:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: Valkey 9
+            image: valkey/valkey:9-alpine@sha256:3ad5a213cb1bc2fd4a113c89b6248a88655a6bf1dda69519d04e03cd3e3d2742
+          - engine: Valkey 8
+            image: valkey/valkey:8-alpine@sha256:9971099af41c36e887aabdfe22b80c0fe45df949163dfc9cb434febc57cfc3fc
+          - engine: Redis 7
+            image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    env:
+      MATURA_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: "**/go.sum"
+      - name: Start Postgres
+        run: scripts/ci/service.sh postgres matura-ci-postgres -p 127.0.0.1:5432:5432
+      - name: Start ${{ matrix.engine }}
+        run: |
+          scripts/test-valkey.sh > "$RUNNER_TEMP/valkey.env"
+          sed 's/^export //' "$RUNNER_TEMP/valkey.env" >> "$GITHUB_ENV"
+        env:
+          MATURA_TEST_VALKEY_IMAGE: ${{ matrix.image }}
+      - name: The Valkey driver and its API
+        run: go test -count=1 -race -run Valkey ./internal/placement ./internal/api
+
   portal:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -147,7 +182,8 @@ jobs:
       - run: uv run --locked pytest -rs
         working-directory: sdk/python
 
-  # the three SDKs' tenant database routing against a real maturad, its provisioner and Postgres
+  # the three SDKs' tenant database routing and cache helpers against a real maturad, its provisioner, Postgres and
+  # Valkey
   sdk-routing:
     runs-on: ubuntu-24.04
     timeout-minutes: 20

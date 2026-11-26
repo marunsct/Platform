@@ -17,14 +17,15 @@ type Binding struct {
 	TenantID      string `json:"tenant_id"`
 	AppID         string `json:"app_id"`
 	Service       string `json:"service"`
-	Kind          string `json:"kind"`    // postgres
-	Mode          string `json:"mode"`    // shared, schema or database
+	Kind          string `json:"kind"`    // postgres or valkey
+	Mode          string `json:"mode"`    // shared, schema, database or tenant
 	Manager       string `json:"manager"` // platform or app
 	InstanceID    string `json:"instance_id,omitempty"`
 	DatabaseName  string `json:"database_name,omitempty"`
 	SchemaName    string `json:"schema_name,omitempty"`
 	LocationLabel string `json:"location_label,omitempty"`
-	State         string `json:"state"` // requested, provisioned, ready, retiring, deleted, failed
+	KeyPrefix     string `json:"key_prefix,omitempty"` // valkey
+	State         string `json:"state"`                // requested, provisioned, ready, retiring, deleted, failed
 	Error         string `json:"error,omitempty"`
 	Drift         string `json:"drift,omitempty"` // what Matura's last check found wrong and could not repair
 	Dedicated     bool   `json:"dedicated,omitempty"`
@@ -34,19 +35,22 @@ type Binding struct {
 // BindingCredentials connect to a platform-managed binding, under the key names of the Service Binding
 // Specification. Keep them in memory only, and ask again after ExpiresAt or when a login is refused.
 type BindingCredentials struct {
-	Type       string    `json:"type"`
-	Provider   string    `json:"provider"`
-	Host       string    `json:"host"`
-	Port       int       `json:"port"`
-	Username   string    `json:"username"`
-	Password   string    `json:"password"`
-	URI        string    `json:"uri"`
-	Database   string    `json:"database"`
-	SSLMode    string    `json:"sslmode"`
-	SearchPath string    `json:"search_path,omitempty"`
-	Service    string    `json:"service"`
-	Mode       string    `json:"mode"`
-	ExpiresAt  time.Time `json:"expires_at"`
+	Type       string `json:"type"`
+	Provider   string `json:"provider"`
+	Host       string `json:"host"`
+	Port       int    `json:"port"`
+	Username   string `json:"username"`
+	Password   string `json:"password"`
+	URI        string `json:"uri"`
+	Database   string `json:"database,omitempty"` // postgres
+	SSLMode    string `json:"sslmode"`
+	SearchPath string `json:"search_path,omitempty"`
+	// KeyPrefix is what every key and channel of the tenant starts with (valkey); without a tenant, what every one of
+	// the app's does.
+	KeyPrefix string    `json:"key_prefix,omitempty"`
+	Service   string    `json:"service"`
+	Mode      string    `json:"mode"`
+	ExpiresAt time.Time `json:"expires_at"`
 }
 
 var errNoTenant = errors.New("matura: a tenant id is required; AppBindingCredentials asks for the app binding")

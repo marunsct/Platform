@@ -140,8 +140,8 @@ class MaturaAPI:
 
     async def binding_credentials(self, tenant: str, service: str, *, migrate: bool = False) -> dict[str, Any]:
         """Connection of a tenant's platform-managed binding under the Service Binding key names (``type``,
-        ``username``, ``password``, ``uri``, ...). ``migrate`` returns the role that owns the tables. Keep it in
-        memory only and ask again after ``expires_at``."""
+        ``username``, ``password``, ``uri``, ...; for Valkey also ``key_prefix``). ``migrate`` returns the role that
+        owns the tables (Postgres only). Keep it in memory only and ask again after ``expires_at``."""
         return await self._send("POST", self._bindings(service) + "/credentials",
                                 {"tenant": _tenant(tenant), "purpose": "migrate" if migrate else "runtime"})
 

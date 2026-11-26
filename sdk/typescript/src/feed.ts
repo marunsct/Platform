@@ -54,7 +54,7 @@ export type Binding = Record<string, unknown>;
 
 /**
  * Connection of a platform-managed binding under the Service Binding key names: type, provider, host, port, username,
- * password, uri, database, sslmode, search_path, service, mode, expires_at.
+ * password, uri, database, sslmode, search_path, service, mode, expires_at, and for valkey key_prefix (no database).
  */
 export type BindingCredentials = Record<string, unknown>;
 

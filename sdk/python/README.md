@@ -111,6 +111,25 @@ Synchronous code uses `SyncTenantRouter(SyncMaturaAPI(...))` and `with tenants.t
   `idle_seconds` (10 minutes).
 - The app-managed manager is not routed (`RoutingError`): connect to storage you created with your own code.
 
+## A cache per tenant (Valkey or Redis 7+)
+
+For a service of kind `valkey` in the manifest (`pip install matura[cache]`):
+
+```python
+from matura.cache import TenantCaches          # SyncTenantCaches for synchronous code
+
+caches = TenantCaches(api, service="cache")    # one per process
+
+async with caches.for_tenant(principal) as cache:
+    await cache.client.set(cache.key("greeting"), "hello", ex=60)
+    await cache.client.publish(cache.channel("events"), "changed")
+```
+
+Start **every** key and channel with `cache.key()` and `cache.channel()`. In the `shared` mode all shared tenants log
+in as one user and this prefix is the only thing that keeps them apart; in the `tenant` mode the server refuses
+anything outside it. Your logins cannot `SCAN`, `KEYS` or flush, and only a `tenant` login can subscribe by pattern
+(`cache.pattern()`). Pass your events to `caches.handle_event`; a suspended tenant raises `TenantSuspended`.
+
 ## Migrations
 
 Run your Alembic migrations in every tenant's storage and report new placements ready, with the `migrate` extra:

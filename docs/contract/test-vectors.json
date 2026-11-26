@@ -1509,6 +1509,38 @@
           "status": 409,
           "detail": "the tenant is suspended"
         }
+      },
+      {
+        "operation": "binding_credentials",
+        "args": {
+          "tenant": "0192b7a4-6000-7000-8000-000000000001",
+          "service": "cache",
+          "purpose": "runtime"
+        },
+        "request": {
+          "method": "POST",
+          "path": "/v1/apps/notes/bindings/cache/credentials",
+          "query": {},
+          "body": {
+            "tenant": "0192b7a4-6000-7000-8000-000000000001",
+            "purpose": "runtime"
+          }
+        },
+        "status": 200,
+        "response": {
+          "type": "redis",
+          "provider": "valkey",
+          "host": "valkey.internal",
+          "port": 6379,
+          "username": "notes.cache.app",
+          "password": "s3cret/+=",
+          "uri": "rediss://notes.cache.app:s3cret%2F+=@valkey.internal:6379",
+          "sslmode": "verify-full",
+          "key_prefix": "notes:cache:0192b7a4-6000-7000-8000-000000000001:",
+          "service": "cache",
+          "mode": "shared",
+          "expires_at": "2027-01-01T00:00:00Z"
+        }
       }
     ]
   }

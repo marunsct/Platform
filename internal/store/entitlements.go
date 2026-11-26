@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -77,11 +78,16 @@ func ParseLimits(raw json.RawMessage) (Limits, error) {
 		return l, err
 	}
 	for kind, s := range l.Services {
-		if kind != "postgres" {
+		modes := allModes
+		switch kind {
+		case "postgres":
+		case "valkey":
+			modes = ValkeyModes
+		default:
 			return l, invalid("limits.services: %q is not a supported kind of service", kind)
 		}
-		if s.Mode != "" && !slices.Contains(allModes, s.Mode) {
-			return l, invalid("limits.services.%s.mode must be one of shared, schema, database", kind)
+		if s.Mode != "" && !slices.Contains(modes, s.Mode) {
+			return l, invalid("limits.services.%s.mode must be one of %s", kind, strings.Join(modes, ", "))
 		}
 	}
 	return l, nil

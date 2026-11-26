@@ -16,6 +16,7 @@ dependencies = [
 fastapi = ["fastapi>=0.110"]
 sqlalchemy = ["sqlalchemy[asyncio]>=2.0.30"]
 postgres = ["sqlalchemy[asyncio]>=2.0.30", "asyncpg>=0.29", "psycopg[binary]>=3.2"]
+cache = ["redis>=8.0"]
 migrate = ["sqlalchemy[asyncio]>=2.0.30", "alembic>=1.13", "psycopg[binary]>=3.2"]
 
 [project.scripts]
@@ -31,6 +32,7 @@ dev = [
   "asyncpg>=0.29",
   "psycopg[binary]>=3.2",
   "alembic>=1.13",
+  "redis>=8.0",
   "ruff>=0.6",
 ]
 

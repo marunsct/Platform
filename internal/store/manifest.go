@@ -245,12 +245,22 @@ func (m *Manifest) normalizeStorage() error {
 		if slices.ContainsFunc(m.Services[:i], func(o Service) bool { return o.Name == s.Name }) {
 			return invalid("service %q is listed twice", s.Name)
 		}
+		modes := allModes
 		switch s.Kind {
 		case "postgres":
-		case "valkey", "celery":
+		case "valkey":
+			modes = ValkeyModes
+			if s.Name == MainService {
+				return invalid("service %q is the app's Postgres storage (what tenancy describes): give a %s service "+
+					"another name", s.Name, s.Kind)
+			}
+			if len(s.Extensions) > 0 {
+				return invalid("service %q: extensions belong to a postgres service", s.Name)
+			}
+		case "celery":
 			return invalid("service %q: %s services are not supported yet", s.Name, s.Kind)
 		default:
-			return invalid("service %q: kind %q is not a kind of service (postgres)", s.Name, s.Kind)
+			return invalid("service %q: kind %q is not a kind of service (postgres, valkey)", s.Name, s.Kind)
 		}
 		if s.Broker != "" || s.Results != "" || s.Database != "" {
 			return invalid("service %q: broker, results and database belong to a celery service", s.Name)
@@ -260,7 +270,7 @@ func (m *Manifest) normalizeStorage() error {
 		if s.Manager != "" {
 			as.Managers = []string{s.Manager}
 		}
-		if err := as.normalize(); err != nil {
+		if err := as.normalizeModes(modes); err != nil {
 			return invalid("service %q: %s", s.Name, strings.TrimPrefix(err.Error(), "tenancy "))
 		}
 		s.Modes, s.Default, s.Manager = as.Modes, as.Default.Mode, as.Default.Manager
@@ -285,7 +295,10 @@ func (m *Manifest) normalizeStorage() error {
 	return nil
 }
 
-func (t *Tenancy) normalize() error {
+func (t *Tenancy) normalize() error { return t.normalizeModes(allModes) }
+
+// normalizeModes is normalize for a service whose kind has the modes allowed.
+func (t *Tenancy) normalizeModes(allowed []string) error {
 	if len(t.Modes) == 0 {
 		t.Modes = []string{"shared"}
 	}
@@ -293,8 +306,8 @@ func (t *Tenancy) normalize() error {
 		t.Managers = []string{"app"}
 	}
 	for _, mode := range t.Modes {
-		if !slices.Contains(allModes, mode) {
-			return invalid("tenancy mode %q must be one of shared, schema, database", mode)
+		if !slices.Contains(allowed, mode) {
+			return invalid("tenancy mode %q must be one of %s", mode, strings.Join(allowed, ", "))
 		}
 	}
 	for _, mg := range t.Managers {
