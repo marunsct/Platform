@@ -59,8 +59,9 @@ async def main() -> None:
         # changes after the bootstrap arrive through the feed
         # adding without an invitation takes the operator role (or a verified email domain)
         await call("POST", f"/v1/tenants/{t1['id']}/members", as_user(alice, True), {"user_id": str(bob)}, 201)
+        # joining gives each enabled app's default role (viewer); a further role is granted by hand
         await call("POST", f"/v1/tenants/{t1['id']}/grants", as_user(alice),
-                   {"app": SLUG, "user_id": str(bob), "role": "viewer"}, 201)
+                   {"app": SLUG, "user_id": str(bob), "role": "admin"}, 201)
         await call("PATCH", f"/v1/tenants/{t1['id']}", as_user(alice), {"name": "A Corp"}, 200)
         await sync.catch_up()
 
@@ -73,7 +74,8 @@ async def main() -> None:
         checks = {
             "only the tenant that enabled the app": [tuple(t) for t in tenants] == [(t1["id"], "A Corp")],
             "both members": sorted(m[1] for m in members) == ["member", "owner"],
-            "bob's grant": [tuple(g) for g in grants] == [(str(bob), "viewer", "active")],
+            "bob's grants": sorted(tuple(g) for g in grants)
+            == [(str(bob), "admin", "active"), (str(bob), "viewer", "active")],
             "roles": roles == ["admin", "viewer"],
             "tenant B absent": t2["id"] not in [t[0] for t in tenants],
         }

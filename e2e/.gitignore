@@ -1,0 +1,8 @@
+/node_modules/
+/.auth/
+/.browsers/
+/.cache/
+/.tmp/
+/test-results/
+/playwright-report/
+__pycache__/

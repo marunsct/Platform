@@ -6,6 +6,9 @@
 #   Keycloak  http://localhost:6002   (admin / admin; realm "matura")
 #   Mailpit   http://localhost:6003   (every email maturad and Keycloak send)
 #   OpenFGA   http://localhost:6004   (fine-grained permissions; preshared key below, development only)
+# To run a second copy beside it, give it a project name (-p) and other ports: MATURA_COMPOSE_PORT,
+# MATURA_COMPOSE_KEYCLOAK_PORT, MATURA_COMPOSE_MAILPIT_PORT and MATURA_COMPOSE_OPENFGA_PORT; MATURA_COMPOSE_AUTH=oidc
+# makes maturad require Keycloak sign-in (scripts/e2e.sh does all of this).
 name: matura
 services:
   postgres:
@@ -25,7 +28,7 @@ services:
     command: ["start-dev", "--import-realm"]
     environment:
       MATURA_URL: http://maturad:6001
-      MATURA_PUBLIC_URL: &public-url http://localhost:6001  # the realm's portal redirect URIs come from it
+      MATURA_PUBLIC_URL: &public-url http://localhost:${MATURA_COMPOSE_PORT:-6001}  # the realm's portal redirect URIs come from it
       MATURA_INTERNAL_TOKEN: &internal-token matura-internal-development-token-0001  # development only
       MATURA_KEYCLOAK_CLIENT_SECRET: &kc-admin-secret matura-admin-development-secret-0001  # development only
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
@@ -34,12 +37,12 @@ services:
       KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
       KC_DB_USERNAME: keycloak
       KC_DB_PASSWORD: keycloak-dev
-      KC_HTTP_PORT: "6002"
+      KC_HTTP_PORT: "${MATURA_COMPOSE_KEYCLOAK_PORT:-6002}"  # the same inside and out, so the issuer works from both
       KC_HTTP_HOST: 0.0.0.0       # dev mode listens on localhost only unless told otherwise
-      KC_HOSTNAME: http://localhost:6002
+      KC_HOSTNAME: http://localhost:${MATURA_COMPOSE_KEYCLOAK_PORT:-6002}
     volumes:
       - ../../keycloak/realm:/opt/keycloak/data/import:ro
-    ports: ["127.0.0.1:6002:6002"]
+    ports: ["127.0.0.1:${MATURA_COMPOSE_KEYCLOAK_PORT:-6002}:${MATURA_COMPOSE_KEYCLOAK_PORT:-6002}"]
     depends_on:
       postgres: { condition: service_healthy }
 
@@ -47,7 +50,7 @@ services:
     build: { context: ../.., dockerfile: keycloak/Dockerfile }
     entrypoint: ["/bin/bash", "/dev-realm/setup.sh"]
     environment:
-      KEYCLOAK_URL: http://keycloak:6002
+      KEYCLOAK_URL: http://keycloak:${MATURA_COMPOSE_KEYCLOAK_PORT:-6002}
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
       KC_BOOTSTRAP_ADMIN_PASSWORD: admin
       MATURA_PUBLIC_URL: *public-url
@@ -60,7 +63,7 @@ services:
     image: axllent/mailpit:v1.27@sha256:e22dce5b36f93c77082e204a3942fb6b283b7896e057458400a4c88344c3df68
     environment:
       MP_UI_BIND_ADDR: 0.0.0.0:6003
-    ports: ["127.0.0.1:6003:6003"]
+    ports: ["127.0.0.1:${MATURA_COMPOSE_MAILPIT_PORT:-6003}:6003"]
 
   openfga-migrate:                # creates or upgrades OpenFGA's tables, then exits
     image: openfga/openfga:v1.22.0@sha256:9cf9a20af32a40434cd3a788c429879439ee9ea9abf65c9c200ee17cd43f769e
@@ -80,7 +83,7 @@ services:
       OPENFGA_AUTHN_METHOD: preshared
       OPENFGA_HTTP_ADDR: 0.0.0.0:6004
       OPENFGA_AUTHN_PRESHARED_KEYS: &openfga-key matura-openfga-development-key-0001  # development only
-    ports: ["127.0.0.1:6004:6004"]
+    ports: ["127.0.0.1:${MATURA_COMPOSE_OPENFGA_PORT:-6004}:6004"]
     depends_on:
       openfga-migrate: { condition: service_completed_successfully }
 
@@ -88,21 +91,21 @@ services:
     build: { context: ../.., dockerfile: Dockerfile }
     environment:
       MATURA_ENV: development
-      MATURA_AUTH: dev            # switch to oidc once the realm's users exist; see docs/spec/02 §4
-      MATURA_ISSUER: http://localhost:6002/realms/matura
-      MATURA_JWKS_URL: http://keycloak:6002/realms/matura/protocol/openid-connect/certs
+      MATURA_AUTH: ${MATURA_COMPOSE_AUTH:-dev}  # switch to oidc once the realm's users exist; see docs/spec/02 §4
+      MATURA_ISSUER: http://localhost:${MATURA_COMPOSE_KEYCLOAK_PORT:-6002}/realms/matura
+      MATURA_JWKS_URL: http://keycloak:${MATURA_COMPOSE_KEYCLOAK_PORT:-6002}/realms/matura/protocol/openid-connect/certs
       MATURA_DATABASE_URL: postgres://matura_app:matura-app-dev@postgres:5432/matura?sslmode=disable
       MATURA_MIGRATE_DATABASE_URL: postgres://matura_owner:matura-owner-dev@postgres:5432/matura?sslmode=disable
       MATURA_KEK: bWF0dXJhLWRldmVsb3BtZW50LW9ubHkta2V5LTAwMDE=  # development only; production: openssl rand -base64 32
       MATURA_INTERNAL_TOKEN: *internal-token
-      MATURA_KEYCLOAK_URL: http://keycloak:6002       # admin API for sessions, MFA and SSO
+      MATURA_KEYCLOAK_URL: http://keycloak:${MATURA_COMPOSE_KEYCLOAK_PORT:-6002}       # admin API for sessions, MFA and SSO
       MATURA_KEYCLOAK_CLIENT_SECRET: *kc-admin-secret
       MATURA_PUBLIC_URL: *public-url                  # invitation links point here
       MATURA_SMTP_ADDR: mailpit:1025                  # invitation emails land in Mailpit
       MATURA_SMTP_FROM: no-reply@matura.local
       MATURA_OPENFGA_URL: http://openfga:6004         # fine-grained permissions; unset: those endpoints answer 501
       MATURA_OPENFGA_TOKEN: *openfga-key
-    ports: ["127.0.0.1:6001:6001"]
+    ports: ["127.0.0.1:${MATURA_COMPOSE_PORT:-6001}:6001"]
     depends_on:
       postgres: { condition: service_healthy }
       openfga: { condition: service_started }

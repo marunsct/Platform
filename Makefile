@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 .PHONY: build bin test test-db vet fmt-check up down keycloak-ext portal portal-test portal-dist-check sdk-check \
-	deploy-check vulncheck audit actionlint release-check
+	deploy-check vulncheck audit actionlint release-check e2e
 
 # what `maturad version` and `matura version` report for binaries built by `make bin`
 VERSION ?= $(shell git describe --tags --match 'v[0-9]*' --dirty 2>/dev/null || echo dev)
@@ -78,3 +78,7 @@ actionlint:
 release-check:
 	scripts/release/test.sh
 	scripts/release/check.sh "$(TAG)"
+
+# the whole product against its own copy of the Compose stack (docs/guide/end-to-end-tests.md)
+e2e:
+	scripts/e2e.sh

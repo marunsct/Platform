@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { useEffect, useRef, type FormEvent, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { Button } from "./Button";
 import { cx } from "./cx";
@@ -21,11 +21,17 @@ export interface DialogProps {
 /** A modal on the native <dialog> element: focus trap, Escape and the top layer come from the browser. */
 export function Dialog({ open, onClose, title, description, children, footer, onSubmit, backdropClose = true, className }: DialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
+  // The content is mounted only after showModal(): a browser ignores focus() on anything inside a closed <dialog>, so
+  // an autoFocus field mounted earlier would lose the focus to the Close button.
+  const [shown, setShown] = useState(false);
+  // a selection dragged out of the dialog ends in a click on the dialog itself: such a click is not one on the backdrop
+  const pressedInside = useRef(false);
+  useLayoutEffect(() => {
     const d = ref.current;
     if (!d) return;
     if (open && !d.open) d.showModal();
     if (!open && d.open) d.close();
+    setShown(open);
   }, [open]);
 
   const body = (
@@ -50,13 +56,14 @@ export function Dialog({ open, onClose, title, description, children, footer, on
         e.preventDefault();
         onClose();
       }}
-      onClick={(e) => backdropClose && e.target === ref.current && onClose()}
+      onPointerDown={(e) => (pressedInside.current = e.target !== ref.current)}
+      onClick={(e) => backdropClose && !pressedInside.current && e.target === ref.current && onClose()}
       className={cx(
         "fade-in m-auto w-[min(440px,calc(100vw-32px))] overflow-hidden rounded-[10px] border border-border bg-bg-elevated p-0 text-fg",
         className,
       )}
     >
-      {open ? (
+      {open && shown ? (
         onSubmit ? (
           <form
             onSubmit={(e: FormEvent) => {
@@ -102,7 +109,7 @@ export function ConfirmDialog({
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
-          <Button variant={danger ? "danger" : "primary"} onClick={onConfirm} loading={loading} autoFocus>
+          <Button variant={danger ? "danger" : "primary"} onClick={onConfirm} loading={loading} autoFocus={!danger}>
             {confirmLabel}
           </Button>
         </>

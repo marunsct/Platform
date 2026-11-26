@@ -7,12 +7,16 @@
 // Needs: Keycloak with the matura realm and the extension on :6002 (admin/admin), maturad on :6001 with
 // MATURA_AUTH=oidc and MATURA_SMTP_ADDR pointing at Mailpit, Mailpit's API on :6003 (deploy/compose runs all three;
 // switch maturad to MATURA_AUTH=oidc there). Run: node scripts/e2e_invite_signup.mjs
-// PLAYWRIGHT_MODULE overrides where Playwright is imported from; AGENTCANVAS_MANIFEST where the manifest is.
+// MATURA_E2E_KEYCLOAK, MATURA_E2E_MATURAD and MATURA_E2E_MAILPIT override the three addresses (scripts/e2e.sh runs
+// this against its own copy of the stack). PLAYWRIGHT_MODULE overrides where Playwright is imported from;
+// AGENTCANVAS_MANIFEST names AgentCanvas's own manifest instead of the copy in e2e/fixtures.
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright");
 import crypto from "node:crypto";
 import fs from "node:fs";
 
-const KC = "http://localhost:6002", REALM = KC + "/realms/matura", API = "http://localhost:6001", MAIL = "http://localhost:6003";
+const KC = process.env.MATURA_E2E_KEYCLOAK ?? "http://localhost:6002", REALM = KC + "/realms/matura";
+const API = process.env.MATURA_E2E_MATURAD ?? "http://localhost:6001", MAIL = process.env.MATURA_E2E_MAILPIT ?? "http://localhost:6003";
+const MANIFEST = process.env.AGENTCANVAS_MANIFEST ?? new URL("../e2e/fixtures/agentcanvas-manifest.json", import.meta.url);
 const log = (...a) => console.log("•", ...a);
 const must = async (res, what) => { if (!res.ok) throw new Error(`${what}: ${res.status} ${await res.text()}`); return res.status === 204 ? null : res.json(); };
 const form = (o) => ({ method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(o) });
@@ -56,7 +60,7 @@ const asAlice = (method, path, body) => fetch(API + path, { method, headers: { A
   "Content-Type": "application/json" }, body: body && JSON.stringify(body) });
 log("owner signed in; token aud", claims(aliceToken).aud);
 
-await must(await asAlice("PUT", "/admin/v1/apps/agentcanvas", JSON.parse(fs.readFileSync(process.env.AGENTCANVAS_MANIFEST ?? "../AgentCanvas/matura/manifest.json"))), "register app");
+await must(await asAlice("PUT", "/admin/v1/apps/agentcanvas", JSON.parse(fs.readFileSync(MANIFEST))), "register app");
 const acme = await must(await asAlice("POST", "/v1/tenants", { slug: "acme-" + Date.now() % 100000, name: "Acme" }), "create tenant");
 await must(await asAlice("PUT", `/v1/tenants/${acme.id}/apps/agentcanvas`), "enable app");
 const bobEmail = `bob${Date.now() % 100000}@example.test`;
@@ -74,7 +78,8 @@ async function mailTo(addr, subjectPart) {
   throw new Error("no email to " + addr + " about " + subjectPart);
 }
 const invMail = await mailTo(bobEmail, "invited you to Acme");
-const link = invMail.Text.match(/http:\/\/localhost:6001\/invitations\/accept\?token=\S+/)[0];
+const linkIn = (text, prefix) => text.split(/\s+/).find((w) => w.startsWith(prefix));
+const link = linkIn(invMail.Text, API + "/invitations/accept?token=");
 if (link !== inv.accept_url) throw new Error("email link differs from accept_url");
 log("invitation email arrived:", invMail.Subject);
 
@@ -95,7 +100,7 @@ if (await page.$("#password")) throw new Error("the registration form asks for a
 if (await page.$("#firstName")) { await page.fill("#firstName", "Bob"); await page.fill("#lastName", "Builder"); }
 await page.click("input[type=submit], button[type=submit]");
 const verify = await mailTo(bobEmail, "erif");
-const vlink = verify.Text.match(/http:\/\/localhost:6002\S+/)[0];
+const vlink = linkIn(verify.Text, KC + "/");
 log("verification email arrived");
 await page.goto(vlink);
 await page.waitForSelector("#password-new");

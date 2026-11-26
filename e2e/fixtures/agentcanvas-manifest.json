@@ -1,0 +1,19 @@
+{
+  "slug": "agentcanvas",
+  "name": "AgentCanvas",
+  "client_id": "agentcanvas",
+  "auth": {"redirect_uris": ["http://localhost:7777/*"], "public_client": true},
+  "permissions": [
+    {"name": "canvas.read", "description": "See projects and workflows"},
+    {"name": "workflow.build", "description": "Build and run workflows"},
+    {"name": "org.admin", "description": "Change organisation settings"}
+  ],
+  "roles": [
+    {"name": "viewer", "permissions": ["canvas.read"]},
+    {"name": "builder", "permissions": ["canvas.read", "workflow.build"]},
+    {"name": "admin", "permissions": ["canvas.read", "workflow.build", "org.admin"]}
+  ],
+  "default_role": "viewer",
+  "owner_role": "admin",
+  "tenancy": {"modes": ["shared"], "managers": ["app"]}
+}

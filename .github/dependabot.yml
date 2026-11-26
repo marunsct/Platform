@@ -13,7 +13,7 @@ updates:
         patterns: ["*"]
         update-types: [minor, patch]
   - package-ecosystem: npm
-    directories: ["/web/portal", "/sdk/typescript"]
+    directories: ["/web/portal", "/sdk/typescript", "/e2e"]
     schedule: { interval: weekly }
     groups:
       minor-and-patch:
