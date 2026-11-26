@@ -171,12 +171,16 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   policy call. The pool gets nine more connections unless the URL sets `pool_max_conns`.
 
 ### Added
+- Valkey and Redis 7+ services: an access-control user per app or per tenant, with suspension, rotation, drift repair
+  and deletion, registered under `/admin/v1/service-instances`. In shared mode only the key prefix separates tenants.
+- SDK cache helpers give each tenant its own keys and channels (Python client, Go and TypeScript key helpers). The
+  Python helper needs redis-py 8.0 or newer.
 - Operators register and update apps in the portal with a preview of the changes, see which organisations use each,
   and manage secrets and webhooks. `PUT /admin/v1/apps/{slug}?dry_run=true`, `GET /admin/v1/tenants?app=`.
 - `matura app apply` registers and updates apps from manifest files.
 - Linked services: apps can declare several Postgres services; each tenant gets a binding of each, announced by
   `matura.binding.*` events; a bindings API with Service Binding credential names and SDK clients. Database servers and
-  placements are now stored as service instances and bindings. Valkey and Celery are not built yet.
+  placements are now stored as service instances and bindings.
 - Portal: choose an organisation after sign-in; searchable switcher with each organisation's status; links by address
   name; a clear page for organisations you are not in; the invitation page ends with a link into the organisation.
 - Apps can list their user's organisations with the user's token, learning each one's name, status, role and whether
