@@ -142,7 +142,9 @@ ingress:
     host: id.example.com
   keycloak:
     host: login.example.com
-  tls: []
+  tls: []                               # required outside development when enabled, listing both hosts:
+  #  - { secretName: matura-tls, hosts: [id.example.com, login.example.com] }  (secretName may be omitted if your
+  #    ingress controller holds the certificate)
 
 autoscaling:
   enabled: false
@@ -152,10 +154,13 @@ autoscaling:
 
 podDisruptionBudget:
   enabled: true
-  minAvailable: 1
+  minAvailable: 1                       # maturad; Keycloak and OpenFGA allow one pod at a time to be unavailable
 
 networkPolicy:
   enabled: true
+  metricsFrom:                          # who may reach maturad's metrics port (6006); null: nobody
+    - namespaceSelector:
+        matchLabels: { kubernetes.io/metadata.name: monitoring }
 
 metrics:
   serviceMonitor:

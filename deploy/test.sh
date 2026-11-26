@@ -98,6 +98,43 @@ only "R14 maturad gets the trusted proxies" maturad.yaml has 'MATURA_TRUSTED_PRO
 only "R14 so does Keycloak" keycloak.yaml has 'KC_PROXY_TRUSTED_ADDRESSES, value: "10.0.0.0/8,192.168.1.5"' "${tp[@]}"
 lacks "R14 unset by default" 'TRUSTED_PROXIES|PROXY_TRUSTED'
 
+# R15: Keycloak and OpenFGA are held to maturad's standard; metrics and plain HTTP are not open to all
+fga=(--set openfga.enabled=true --set openfga.datastore.existingSecret=openfga-db --set openfga.presharedKeySecret=openfga-key)
+only "R15 Keycloak has a read-only root filesystem" keycloak.yaml has 'readOnlyRootFilesystem: true'
+only "R15 Keycloak has a liveness probe" keycloak.yaml has 'livenessProbe'
+for t in keycloak openfga; do
+  only "R15 $t has a disruption budget" $t.yaml has 'kind: PodDisruptionBudget' "${fga[@]}"
+  only "R15 $t spreads across nodes" $t.yaml has 'topologySpreadConstraints' "${fga[@]}"
+done
+only "R15 metrics are open to the monitoring namespace only" networkpolicy.yaml has 'kubernetes.io/metadata.name: monitoring'
+check "R15 port 6006 is not open to every namespace" bash -c "! helm template matura $chart ${base[*]} --show-only templates/networkpolicy.yaml | grep -qE 'ports: \[\{ port: 6001 \}, \{ port: 6006 \}\]'"
+only "R15 the metrics namespace is configurable" networkpolicy.yaml has 'team: observability' \
+  --set networkPolicy.metricsFrom[0].namespaceSelector.matchLabels.team=observability
+only "R15 metrics can be closed" networkpolicy.yaml lacks '6006' --set networkPolicy.metricsFrom=null
+ing=(--set ingress.enabled=true)
+refuses "R15 an ingress without TLS is refused in production" "ingress.tls" "${ing[@]}"
+refuses "R15 every ingress host needs TLS" "login.example.com" "${ing[@]}" --set 'ingress.tls[0].hosts={id.example.com}'
+has "R15 TLS hosts satisfy it" 'secretName: tls' "${ing[@]}" --set 'ingress.tls[0].hosts={id.example.com,login.example.com}' --set 'ingress.tls[0].secretName=tls'
+has "R15 a wildcard host satisfies it" 'secretName: tls' "${ing[@]}" --set 'ingress.tls[0].hosts={*.example.com}' --set 'ingress.tls[0].secretName=tls'
+has "R15 development may skip TLS" 'kind: Ingress' "${ing[@]}" --set env=development
+check "R15 the maturad image names its user by number (runAsNonRoot needs it)" grep -qE '^USER [0-9]+(:[0-9]+)?$' Dockerfile
+
+# manifests against the API schemas, and kube-score
+full=("${fga[@]}" "${ing[@]}" --set 'ingress.tls[0].hosts={id.example.com,login.example.com}' --set 'ingress.tls[0].secretName=tls'
+  --set autoscaling.enabled=true --set metrics.serviceMonitor.enabled=false)
+if command -v docker >/dev/null; then
+  check "R15 kubeconform: manifests match the Kubernetes schemas" bash -c "set -o pipefail; helm template matura $chart $(printf '%q ' "${base[@]}" "${full[@]}") | docker run --rm -i ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary -kubernetes-version 1.32.0"
+  # ignored: a pull policy of Always, ephemeral-storage and CPU limits, UIDs above 10000 (the images set their own
+  # non-root user), egress rules (databases, mail and identity providers are installation-specific), host anti-affinity
+  # (topology spread is used) and the migration Job's TTL (Helm deletes it)
+  score=(score --output-format ci --exit-one-on-warning
+    --ignore-test container-image-pull-policy --ignore-test container-ephemeral-storage-request-and-limit
+    --ignore-test container-resources --ignore-test container-security-context-user-group-id
+    --ignore-test pod-networkpolicy --ignore-test deployment-has-host-podantiaffinity --ignore-test job-has-ttlsecondsafterfinished
+    --kubernetes-version v1.32 -)
+  check "R15 kube-score" bash -c "set -o pipefail; helm template matura $chart $(printf '%q ' "${base[@]}" "${full[@]}") | docker run --rm -i zegl/kube-score:v1.20.0 $(printf '%q ' "${score[@]}")"
+fi
+
 echo "# realm"
 realm=keycloak/realm/matura-realm.json
 check "S11 the realm holds no default secret" bash -c "! grep -E '\"secret\"[^,]*:[^\"]*\"[^\"]*:' $realm && ! grep -q development-secret $realm"

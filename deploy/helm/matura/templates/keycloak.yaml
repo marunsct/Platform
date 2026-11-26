@@ -33,13 +33,12 @@ spec:
     spec:
       automountServiceAccountToken: false
       securityContext: {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      topologySpreadConstraints: {{- include "matura.spread" (list . "keycloak") | nindent 8 }}
       containers:
         - name: keycloak
           image: "{{ .Values.keycloak.image.repository }}:{{ .Values.keycloak.image.tag | default .Chart.AppVersion }}"
           args: ["start", "--optimized"{{ if .Values.keycloak.importRealm }}, "--import-realm"{{ end }}]
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities: { drop: [ALL] }
+          securityContext: {{- toYaml .Values.securityContext | nindent 12 }}
           ports:
             - { name: http, containerPort: 6002 }
             - { name: management, containerPort: 9000 }
@@ -88,19 +87,35 @@ spec:
             {{- end }}
           readinessProbe:
             httpGet: { path: /health/ready, port: management }
-          startupProbe:
+          livenessProbe:
+            httpGet: { path: /health/live, port: management }
+            periodSeconds: 10
+            timeoutSeconds: 5
+          startupProbe:                         # the first start after an upgrade migrates Keycloak's database
             httpGet: { path: /health/started, port: management }
-            failureThreshold: 90
+            failureThreshold: 300
             periodSeconds: 2
           resources: {{- toYaml .Values.keycloak.resources | nindent 12 }}
-          {{- if .Values.keycloak.importRealm }}
-          volumeMounts:
+          volumeMounts:                         # the root filesystem is read-only
+            - { name: tmp, mountPath: /tmp }
+            - { name: data, mountPath: /opt/keycloak/data }
+            {{- if .Values.keycloak.importRealm }}
             - { name: realm, mountPath: /opt/keycloak/data/import, readOnly: true }
-          {{- end }}
-      {{- if .Values.keycloak.importRealm }}
+            {{- end }}
       volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: data
+          emptyDir: {}
+        {{- if .Values.keycloak.importRealm }}
         - name: realm
           configMap: { name: {{ $fullname }}-realm }
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
       {{- end }}
 ---
 apiVersion: v1
@@ -112,4 +127,8 @@ spec:
   selector: {{- include "matura.selector" (dict "root" . "component" "keycloak") | nindent 4 }}
   ports:
     - { name: http, port: 6002, targetPort: http }
+{{- if .Values.podDisruptionBudget.enabled }}
+---
+{{ include "matura.pdb" (list . "keycloak") }}
+{{- end }}
 {{- end }}

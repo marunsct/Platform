@@ -29,3 +29,19 @@
 {{- if and (gt (int .Values.maturad.preStopSeconds) 0) (semverCompare "<1.30.0-0" .Capabilities.KubeVersion.Version) }}
 {{- fail "the preStop sleep needs Kubernetes 1.30 or newer: set maturad.preStopSeconds=0 and raise maturad.shutdownDelay" }}
 {{- end }}
+{{- /* in production every ingress host is served over TLS */}}
+{{- if and .Values.ingress.enabled (ne .Values.env "development") }}
+{{- $hosts := list .Values.ingress.maturad.host }}
+{{- if .Values.keycloak.enabled }}
+{{- $hosts = append $hosts .Values.ingress.keycloak.host }}
+{{- end }}
+{{- $tls := list }}
+{{- range .Values.ingress.tls }}
+{{- $tls = concat $tls (.hosts | default list) }}
+{{- end }}
+{{- range $host := $hosts }}
+{{- if not (or (has $host $tls) (has (regexReplaceAll "^[^.]+" $host "*") $tls)) }}
+{{- fail (printf "ingress.tls must list %s: outside env=development every ingress host is served over TLS" $host) }}
+{{- end }}
+{{- end }}
+{{- end }}

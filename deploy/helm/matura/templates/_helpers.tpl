@@ -82,3 +82,27 @@ public URL and issuer outside development.
 {{- fail (printf "%s must be an https URL that people can reach (not localhost or a loopback address) outside env=development, got %q" $name $url) -}}
 {{- end -}}
 {{- end }}
+
+{{/* Spread a component's replicas over nodes (list root component). */}}
+{{- define "matura.spread" -}}
+- maxSkew: 1
+  topologyKey: kubernetes.io/hostname
+  whenUnsatisfiable: ScheduleAnyway
+  labelSelector:
+    matchLabels: {{- include "matura.selector" (dict "root" (index . 0) "component" (index . 1)) | nindent 6 }}
+{{- end }}
+
+{{/* A disruption budget that lets nodes drain one pod at a time, whatever the replica count (list root component). */}}
+{{- define "matura.pdb" -}}
+{{- $root := index . 0 -}}
+{{- $component := index . 1 -}}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "matura.fullname" $root }}-{{ $component }}
+  labels: {{- include "matura.labels" $root | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: {{- include "matura.selector" (dict "root" $root "component" $component) | nindent 6 }}
+{{- end }}

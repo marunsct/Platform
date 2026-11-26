@@ -771,7 +771,9 @@ admin API answers 401), and the realm attribute `allowedProtocolMapperTypesForCl
 Matura's image refuses `--import-realm` when that is unset or shorter than 32 characters, and `start` (production)
 with the development secret of the Compose stack.
 The chart gives maturad pods a 5 s `preStop` sleep,
-`MATURA_SHUTDOWN_DELAY=5s` and a 45 s termination grace period. `trustedProxies` sets
+`MATURA_SHUTDOWN_DELAY=5s` and a 45 s termination grace period. Keycloak and OpenFGA pods are hardened like
+maturad's, port 6006 is open to the monitoring namespace only, and an ingress outside development needs TLS.
+`trustedProxies` sets
 `MATURA_TRUSTED_PROXIES` and Keycloak's `KC_PROXY_TRUSTED_ADDRESSES`. The chart runs `maturad migrate` as a pre-install and pre-upgrade Job; its serving pods get
 `MATURA_DATABASE_URL` (and `MATURA_WORKER_DATABASE_URL` when the database Secret has `workerUrl`) but never the owner
 URL. The chart refuses to render without `publicURL` and `keycloak.hostname`

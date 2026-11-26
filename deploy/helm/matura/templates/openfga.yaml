@@ -28,12 +28,14 @@ spec:
     spec:
       automountServiceAccountToken: false
       securityContext: {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      topologySpreadConstraints: {{- include "matura.spread" (list . "openfga") | nindent 8 }}
       {{- if eq .Values.openfga.datastore.engine "postgres" }}
       initContainers:
         - name: migrate                           # creates or upgrades OpenFGA's tables; safe to repeat
           image: "{{ .Values.openfga.image.repository }}:{{ .Values.openfga.image.tag }}"
           args: ["migrate"]
           securityContext: {{- toYaml .Values.securityContext | nindent 12 }}
+          resources: {{- toYaml .Values.openfga.resources | nindent 12 }}
           env:
             - { name: OPENFGA_DATASTORE_ENGINE, value: postgres }
             - name: OPENFGA_DATASTORE_URI
@@ -62,8 +64,8 @@ spec:
           readinessProbe:
             httpGet: { path: /healthz, port: http }
             periodSeconds: 5
-          livenessProbe:
-            httpGet: { path: /healthz, port: http }
+          livenessProbe:                        # not /healthz: a database outage must not restart every pod
+            tcpSocket: { port: http }
             periodSeconds: 10
           resources: {{- toYaml .Values.openfga.resources | nindent 12 }}
       {{- with .Values.nodeSelector }}
@@ -83,4 +85,8 @@ spec:
   selector: {{- include "matura.selector" (dict "root" . "component" "openfga") | nindent 4 }}
   ports:
     - { name: http, port: 6004, targetPort: http }
+{{- if .Values.podDisruptionBudget.enabled }}
+---
+{{ include "matura.pdb" (list . "openfga") }}
+{{- end }}
 {{- end }}

@@ -50,6 +50,7 @@ helm install matura deploy/helm/matura \
   --set keycloak.database.existingSecret=keycloak-db --set keycloak.adminSecret=keycloak-admin \
   --set ingress.enabled=true --set ingress.className=nginx \
   --set ingress.maturad.host=id.example.com --set ingress.keycloak.host=login.example.com \
+  --set 'ingress.tls[0].secretName=matura-tls' --set 'ingress.tls[0].hosts={id.example.com,login.example.com}' \
   --set smtp.addr=smtp.example.com:587 --set smtp.from=no-reply@example.com
 ```
 
@@ -160,11 +161,16 @@ endpoints and ingress controllers stop sending to it, then fails its readiness p
 
 ## What the chart sets up
 
-- Pods run as non-root with a read-only root filesystem, no capabilities and the runtime-default seccomp profile.
-- A pod disruption budget keeps one maturad running during node drains; replicas spread across nodes.
+- Pods (maturad, the migration Job, Keycloak and OpenFGA) run as non-root with a read-only root filesystem, no
+  capabilities and the runtime-default seccomp profile. Keycloak writes to `emptyDir` volumes only.
+- maturad, Keycloak and OpenFGA have readiness and liveness probes, spread their replicas across nodes and have a pod
+  disruption budget.
 - Network policies allow only the HTTP ports, Keycloak's cache port between Keycloak pods, and OpenFGA from maturad.
+  maturad's metrics port (6006) is reachable from the `monitoring` namespace only; change that with
+  `networkPolicy.metricsFrom` (a list of NetworkPolicy peers).
+- With `ingress.enabled`, outside `env=development`, `ingress.tls` must list both hosts.
 - `autoscaling.enabled` adds a CPU-based autoscaler; `metrics.serviceMonitor.enabled` scrapes `/metrics` on port 6006
   (`MATURA_METRICS_ADDR`) with the Prometheus Operator.
 
-Check the chart with `helm lint deploy/helm/matura` and `helm template … | kubeconform -strict`.
+Check the chart with `deploy/test.sh` (`helm lint`, `helm template`, refusals, kubeconform and kube-score).
 Backups: [backup.md](backup.md).
