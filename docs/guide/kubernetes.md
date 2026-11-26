@@ -137,6 +137,13 @@ only maturad reach it. `openfga.datastore.engine=memory` is for throwaway test i
 its facts again when the store disappears, but tuples apps wrote are lost). How tenants and apps share the store:
 [technical specification §18](../spec/02-technical-specification.md).
 
+## Rollouts without dropped requests
+
+A stopping maturad pod first waits `maturad.preStopSeconds` (5; needs Kubernetes 1.30, set 0 on older clusters), so
+endpoints and ingress controllers stop sending to it, then fails its readiness probe and keeps serving for
+`maturad.shutdownDelay` (`5s`), then finishes what is in progress for up to 20 s.
+`maturad.terminationGracePeriodSeconds` (45) must exceed the three together.
+
 ## What the chart sets up
 
 - Pods run as non-root with a read-only root filesystem, no capabilities and the runtime-default seccomp profile.

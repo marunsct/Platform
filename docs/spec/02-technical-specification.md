@@ -770,7 +770,8 @@ admin API answers 401), and the realm attribute `allowedProtocolMapperTypesForCl
 `manage-realm`). The client's secret has no default: the realm import reads `${MATURA_KEYCLOAK_CLIENT_SECRET}`, and
 Matura's image refuses `--import-realm` when that is unset or shorter than 32 characters, and `start` (production)
 with the development secret of the Compose stack.
-The chart runs `maturad migrate` as a pre-install and pre-upgrade Job; its serving pods get
+The chart gives maturad pods a 5 s `preStop` sleep,
+`MATURA_SHUTDOWN_DELAY=5s` and a 45 s termination grace period. The chart runs `maturad migrate` as a pre-install and pre-upgrade Job; its serving pods get
 `MATURA_DATABASE_URL` (and `MATURA_WORKER_DATABASE_URL` when the database Secret has `workerUrl`) but never the owner
 URL. The chart refuses to render without `publicURL` and `keycloak.hostname`
 (https and not loopback outside development). The portal's redirect URIs are `${MATURA_PUBLIC_URL}/portal/*` and `…/invitations/accept`; the realm export carries no

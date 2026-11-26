@@ -21,6 +21,12 @@ maturad:
   portalClientID: matura-console
   eventSource: ""                       # default: matura://installation/<release>
   extraEnv: []
+  # Rollouts and node drains. A stopping pod waits preStopSeconds (Kubernetes 1.30+; 0: off), then fails readiness and
+  # keeps serving for shutdownDelay (MATURA_SHUTDOWN_DELAY, whole seconds), then finishes requests for up to 20 s.
+  # The grace period must be longer than the three together.
+  preStopSeconds: 5
+  shutdownDelay: 5s
+  terminationGracePeriodSeconds: 45
   resources:
     requests: { cpu: 100m, memory: 128Mi }
     limits: { memory: 512Mi }

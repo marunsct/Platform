@@ -82,6 +82,16 @@ only "S15 the workers' direct connection is offered" maturad.yaml has 'MATURA_WO
 only "S15 a chart-made Secret carries the workers' URL" secrets.yaml has 'workerUrl: "postgres://app@direct/matura"' \
   "${db[@]}" "${own[@]}" --set database.workerUrl=postgres://app@direct/matura
 
+# R10: pods stop receiving requests before they stop serving them
+only "R10 a preStop wait" maturad.yaml has 'sleep: \{ seconds: 5 \}'
+only "R10 the shutdown delay is set" maturad.yaml has 'MATURA_SHUTDOWN_DELAY, value: "5s"'
+only "R10 the grace period covers the wait, the delay and the 20 s drain" maturad.yaml has 'terminationGracePeriodSeconds: 45'
+only "R10 the preStop wait can be turned off" maturad.yaml lacks 'preStop' --set maturad.preStopSeconds=0
+refuses "R10 a grace period that is too short is refused" "terminationGracePeriodSeconds must be more than" \
+  --set maturad.terminationGracePeriodSeconds=30
+refuses "R10 the delay is in whole seconds" "whole seconds" --set maturad.shutdownDelay=1m
+refuses "R10 a cluster without the sleep hook is told what to do" "maturad.preStopSeconds=0" --kube-version 1.29.0
+
 echo "# realm"
 realm=keycloak/realm/matura-realm.json
 check "S11 the realm holds no default secret" bash -c "! grep -E '\"secret\"[^,]*:[^\"]*\"[^\"]*:' $realm && ! grep -q development-secret $realm"
