@@ -66,6 +66,9 @@ temporary password is an API call limited to operators and the organisation's ve
 offer it, and where the server refuses something on those grounds it shows the server's reason and points to a normal
 invitation.
 
+Once someone accepts, the page offers **Open** with the organisation's name, which takes them into it in the portal;
+their next sign-in to an app starts with it preselected.
+
 When an invitation is sent the portal also shows its link once, so you can pass it on yourself if this server has
 no SMTP relay (`MATURA_SMTP_ADDR`). Dialogs that show something only once (this link, an agent secret, a SCIM token)
 do not close on a click outside them. If the server says such a request already ran and its secret cannot be shown

@@ -202,7 +202,8 @@ The OpenAPI 3.1 document lives in `api/openapi.yaml` and is the source for gener
 - **Accept page:** `GET /invitations/accept` is a self-contained page served by maturad. It shows the tenant and
   address (`/invitations/preview`), signs in or registers (`prompt=create`) at Keycloak with authorization code + PKCE
   as the public client `MATURA_PORTAL_CLIENT_ID` (default `matura-console`, whose redirect URIs must include the
-  page), then accepts. It sends no referrer and removes the token from the address bar. The customer portal (TS8)
+  page), then accepts and ends with **Open {organisation}**, a link to `/portal/t/{id}` (the accepted organisation
+  is also the one used last, §6, so the next app sign-in preselects it). It sends no referrer and removes the token from the address bar. The customer portal (TS8)
   can replace it via `MATURA_INVITE_ACCEPT_URL`.
 - **Email outbox:** `email_outbox` rows are written in the same transaction as the invitation (anyone may insert;
   only operator scope reads). The mailer (one active replica, advisory lock 7351005) sends due rows over SMTP

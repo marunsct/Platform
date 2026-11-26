@@ -4,6 +4,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import type { Browser, Page } from "@playwright/test";
 import { api, keycloakAdmin } from "../support/api";
+import { APP, authorize } from "../support/app";
 import { MATURA } from "../support/env";
 import { tokenOf } from "../support/people";
 import { expect, loaded, seed, signIn, stateFile, test } from "../support/portal";
@@ -147,4 +148,39 @@ test("the switcher finds one of thirty organisations by typing and keeps the pag
   problems.expectHttp(403, /\/v1\/tenants\//);
   await entries(page).click();
   await expect(page.getByText(/this organisation is suspended/i).first()).toBeVisible();
+});
+
+test("after accepting an invitation: open the organisation, and the next app sign-in preselects it", async ({ browser, fresh }) => {
+  const { run, tenant } = seed();
+  // the invited person has an organisation of their own, with the app, which they used last
+  const own = await personWith(browser, "joiner", ["Own"]);
+  await own.api("PUT", `/v1/tenants/${own.orgs[0]!.id}/apps/${APP}`);
+  const before = await fresh();
+  const used = await authorize(before);
+  await signIn(before, own.email);
+  expect((await used()).tenant).toBe(own.orgs[0]!.slug);
+
+  const owner = await browser.newContext({ baseURL: MATURA, storageState: stateFile("owner") });
+  const invitation = await api(await tokenOf(await owner.newPage()))<{ accept_url: string }>(
+    "POST", `/v1/tenants/${tenant.id}/invitations`, { email: own.email });
+  await owner.close();
+  const page = await fresh();
+  await page.goto(invitation.accept_url);
+  await page.locator("#signin").click();
+  await signIn(page, own.email);
+  await expect(page.getByText("You're in")).toBeVisible({ timeout: 20_000 });
+  const open = page.getByRole("link", { name: `Open ${tenant.name}` });
+  await accessible(page);
+  await open.click();
+  await loaded(page, tenant.name);
+  await expect(page).toHaveURL(new RegExp(`/portal/t/${tenant.id}$`));
+
+  const app = await fresh();
+  const finish = await authorize(app);
+  await signIn(app, own.email);
+  await expect(app.getByRole("heading", { level: 1, name: "Choose an organisation" })).toBeVisible();
+  const preselected = app.locator("#matura-organisations button[name=tenant]:focus");
+  await expect(preselected).toContainText(`Portal ${run}`);
+  await app.keyboard.press("Enter");
+  expect(await finish()).toEqual({ error: undefined, tenant: tenant.slug });
 });
