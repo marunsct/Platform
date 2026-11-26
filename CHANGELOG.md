@@ -135,6 +135,11 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   policy call. The pool gets nine more connections unless the URL sets `pool_max_conns`.
 
 ### Added
+- Python SDK: database sessions routed and scoped per tenant, for shared, schema and database tenants (sync, async,
+  FastAPI).
+- Go SDK: `TenantPool` for all three storage modes.
+- TypeScript SDK: `TenantClients.tenantClient` for `pg`.
+- Python SDK: `matura-migrate` migrates every tenant's storage and reports it ready.
 - Switching the installation's key: earlier keys of any key service can be kept as open-only previous keys
   (`MATURA_KEK_PREVIOUS_<n>_*`, chart `keys.previous`), so a move to another provider, to a local key, to another key
   or to a new Azure Key Vault key version keeps stored secrets opening. `GET /admin/v1/keys`, start-up warnings and
