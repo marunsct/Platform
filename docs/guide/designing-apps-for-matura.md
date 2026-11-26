@@ -198,7 +198,7 @@ CREATE INDEX docs_ws ON docs (tenant_id, workspace_id, created_at DESC);
 ALTER TABLE docs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE docs FORCE ROW LEVEL SECURITY;
 CREATE POLICY tenant_isolation ON docs
-  USING (tenant_id = current_setting('matura.tenant_id', true)::uuid);
+  USING (tenant_id = nullif(current_setting('matura.tenant_id', true), '')::uuid);
 
 CREATE TABLE doc_comments (
     tenant_id  uuid NOT NULL,
@@ -218,7 +218,8 @@ Rules behind it:
 3. People columns reference `matura_user(id)`.
 4. Indexes lead with `tenant_id`.
 5. Row-level security in shared mode, set per transaction with `set_config('matura.tenant_id', …, true)`.
-   `current_setting(…, true)` returns NULL when nothing is set, so a forgotten tenant returns **no rows**, not all.
+   `nullif(current_setting(…, true), '')` is NULL when nothing is set (a connection that had a setting before reads
+   it back as an empty string), so a forgotten tenant returns **no rows**, not all.
 6. The app connects as a role **without** `BYPASSRLS` that owns no tables; migrations run as the owner role.
 7. Tables that are not tenant-owned (feature catalogues, country lists) have no `tenant_id` and no policy; keep them
    few and obviously global.
@@ -242,6 +243,24 @@ Write the app once; the mode changes only where the connection goes.
 | `shared` | most tenants, free and standard plans | one connection pool; `set_config` each transaction |
 | `schema` | larger tenants wanting separation without many databases | `SET LOCAL search_path` to the tenant's schema (SDK does it) |
 | `database` | enterprise, residency, customer-managed keys | one small pool per tenant database (SDK keeps an LRU) |
+
+The SDK does this routing for platform-managed storage. In Python:
+
+```python
+tenants = TenantRouter(MaturaAPI(...))                  # matura.db, one per process
+matura = MaturaFastAPI(verifier, tenants=tenants)
+matura.install(app)
+
+@app.get("/docs")
+async def docs(db: AsyncSession = Depends(matura.tenant_session)):
+    return (await db.execute(select(Doc))).scalars().all()
+```
+
+The session is a transaction for the caller's tenant: shared mode sets the tenant for your policies, schema mode the
+`search_path`, database mode connects to the tenant's database. A tenant whose placement is not ready gets
+`503 tenant-not-ready`, a suspended one `403 tenant-suspended`; pass your events to `tenants.handle_event` so both
+take effect at once (without that, within a minute). Options and limits: the SDK's README and technical
+specification §7.5. App-managed storage you connect to yourself.
 
 Who creates the storage is the **manager**: `platform` (Matura creates the database or schema and a role for it,
 and hands your app short-lived credentials) or `app` (you create it and register it with Matura). Prefer `platform`

@@ -3,27 +3,88 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 from collections.abc import Callable
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
 
 from .contract import Contract
+from .placements import TenantError
 from .principal import Principal
 from .signatures import BadSignature, verify
 from .tokens import InvalidToken, Verifier, bearer
+
+
+class TenantHTTPError(HTTPException):
+    """A :class:`matura.TenantError` as an HTTP answer: 503 with ``Retry-After`` while the tenant's data is not ready,
+    403 when it is suspended or the token names no tenant."""
+
+    def __init__(self, error: TenantError):
+        headers = {"Retry-After": str(error.retry_after)} if error.retry_after else None
+        super().__init__(error.status, error.detail, headers=headers)
+        self.problem = error.problem
+
+
+async def tenant_problem(_request: Request, exc: Exception) -> JSONResponse:
+    """Exception handler: problem+json with the problem type, for example ``…/problems/tenant-not-ready``."""
+    e = exc if isinstance(exc, TenantHTTPError) else TenantHTTPError(exc)  # type: ignore[arg-type]
+    return JSONResponse({"type": "https://matura.dev/problems/" + e.problem, "status": e.status_code,
+                         "detail": e.detail}, status_code=e.status_code, headers=e.headers,
+                        media_type="application/problem+json")
+
+
+def _tenant_session(matura: MaturaFastAPI, router: Any) -> Callable[..., Any]:
+    if router is None:
+        def unconfigured() -> None:
+            raise RuntimeError("tenant_session needs MaturaFastAPI(verifier, tenants=TenantRouter(...))")
+        return unconfigured
+
+    if inspect.iscoroutinefunction(router.credentials):
+        async def opened(p: Principal = Depends(matura.principal)):
+            try:
+                async with router.tenant_session(p) as session:
+                    yield session
+            except TenantError as exc:
+                raise TenantHTTPError(exc) from exc
+    else:
+        def opened(p: Principal = Depends(matura.principal)):
+            try:
+                with router.tenant_session(p) as session:
+                    yield session
+            except TenantError as exc:
+                raise TenantHTTPError(exc) from exc
+
+    # scope="function" (FastAPI 0.121+) commits before the response is sent, so a failed commit is not answered 2xx
+    scope = {"scope": "function"} if "scope" in inspect.signature(Depends).parameters else {}
+
+    async def tenant_session(session: Any = Depends(opened, **scope)) -> Any:
+        return session
+
+    return tenant_session
 
 
 class MaturaFastAPI:
     """``principal`` is a FastAPI dependency; ``require_permission("workflow.write")`` another.
 
     ``on_principal`` (optional) runs after verification, for example to write the just-in-time contract rows.
+
+    With ``tenants`` (a :class:`matura.db.TenantRouter` or ``SyncTenantRouter``), ``Depends(matura.tenant_session)`` is
+    a database session routed and scoped to the caller's tenant; call :meth:`install` to answer its refusals as
+    problem+json.
     """
 
-    def __init__(self, verifier: Verifier, *, on_principal: Callable[[Request, Principal], Any] | None = None):
+    def __init__(self, verifier: Verifier, *, on_principal: Callable[[Request, Principal], Any] | None = None,
+                 tenants: Any = None):
         self.verifier = verifier
         self.on_principal = on_principal
+        self.tenant_session = _tenant_session(self, tenants)
+
+    def install(self, app: FastAPI) -> None:
+        app.add_exception_handler(TenantHTTPError, tenant_problem)
+        app.add_exception_handler(TenantError, tenant_problem)
 
     async def principal(self, request: Request) -> Principal:
         cached = getattr(request.state, "matura_principal", None)

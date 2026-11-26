@@ -427,7 +427,7 @@ requested ─► provisioning ─► provisioned ─► migrating ─► ready �
    `provisioned`.
 3. The app receives `placement.provisioned`, asks for credentials if platform-managed, runs its migrations
    (including the contract tables) and calls `POST …:ready`. `maturad` sets `ready`; the mapper's `pmode` claim and
-   the SDK's placement cache now route requests there.
+   the SDK now route requests there.
 4. Requests for a tenant whose placement is not `ready` get `503` with `Retry-After` and problem type
    `tenant-not-ready` from the SDK.
 5. Tenant deletion: placement `retiring` → `tenant.deleting` event → the app deletes its data and calls
@@ -445,17 +445,33 @@ credentials in memory only.
 
 ### 7.5 SDK routing
 
-`matura.tenant_session(principal)`:
+`tenant_session(principal)` (Python, `matura.db.TenantRouter` and `SyncTenantRouter`) routes platform-managed
+placements. It takes a principal, or a tenant id for background jobs, and gives a transaction scoped to that tenant.
 
-- `shared`: one engine for the app's shared database; begins a transaction and runs
-  `set_config('matura.tenant_id', tid, true), set_config('matura.workspace_id', wid, true),
-  set_config('matura.user_id', uid, true)`.
-- `schema`: one engine per database server/database pair, sessions run `SET LOCAL search_path = t_<slug>` and the
-  same `set_config` calls (policies stay as a second layer).
-- `database`: one engine per tenant database, kept in an LRU (default 200 engines, small pools of 2–5 connections,
-  idle engines closed after 10 min). Large installations put PgBouncer in front.
+| Mode | Pool | Every transaction starts with |
+|---|---|---|
+| `shared` | one for all shared tenants (their roles are common) | `set_config` (transaction-local) of `matura.tenant_id`, `matura.workspace_id`, `matura.user_id`, `application_name` = `<app>:<tenant>` |
+| `schema` | one per tenant: each has its own role and password | the same, and `search_path` set to the tenant's schema |
+| `database` | one per tenant database | the same as `shared` |
 
-Placement lookups are cached (placement id, mode, server, version) and refreshed by `placement.*` events.
+Rules every SDK keeps:
+
+1. Credentials and pools are cached by tenant id; only the shared pool serves more than one tenant. A connection of the
+   shared pool is reset before reuse (session settings and role, temporary tables, cursors, listens, advisory locks);
+   one that was cancelled or cannot be reset is closed.
+2. A session needs a placement in state `ready`; otherwise `tenant-not-ready` (503, `Retry-After`). A `409` of type
+   `tenant-suspended` from the credentials call is its own refusal (403, `tenant-suspended`); any other `404` or `409`
+   is `tenant-not-ready`.
+3. Cached credentials are asked for again after 60 s (configurable) or at `expires_at`, whichever comes first, and at
+   once when the app passes the tenant's `tenant.*`, `placement.*` or `tenant_app.*` event to the router. A refusal
+   discards them. While maturad cannot be reached (network error, `429`, `5xx` other than a tenant key's) they are
+   used until `expires_at`.
+4. Pools of schema and database tenants are small (2 connections, up to 5), at most 200 are kept, least recently used
+   closed first, unused ones after 10 minutes, and never one in use. Large installations put PgBouncer in front.
+5. App-managed placements are not routed: the app connects to its own storage.
+
+A suspension therefore reaches a shared-mode tenant within the 60 s of rule 3 (at once with the event); schema and
+database tenants' roles are additionally disabled by Matura.
 
 ### 7.6 Migrations
 
