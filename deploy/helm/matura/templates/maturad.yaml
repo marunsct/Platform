@@ -50,8 +50,9 @@ spec:
             - { name: MATURA_EVENT_SOURCE, value: {{ .Values.maturad.eventSource | default (printf "matura://installation/%s" .Release.Name) | quote }} }
             - name: MATURA_DATABASE_URL
               valueFrom: { secretKeyRef: { name: {{ include "matura.dbSecret" . }}, key: url } }
-            - name: MATURA_MIGRATE_DATABASE_URL
-              valueFrom: { secretKeyRef: { name: {{ include "matura.dbSecret" . }}, key: migrateUrl } }
+            # the owner role's URL is the migration job's alone (templates/migrate.yaml)
+            - name: MATURA_WORKER_DATABASE_URL    # unset: the background loops use MATURA_DATABASE_URL
+              valueFrom: { secretKeyRef: { name: {{ include "matura.dbSecret" . }}, key: workerUrl, optional: true } }
             - name: MATURA_KEK
               valueFrom: { secretKeyRef: { name: {{ include "matura.secrets" . }}, key: kek, optional: {{ ne .Values.keys.provider "local" }} } }
             - { name: MATURA_KEK_PROVIDER, value: {{ .Values.keys.provider | quote }} }
@@ -107,7 +108,7 @@ spec:
           livenessProbe:
             httpGet: { path: /healthz/live, port: http }
             periodSeconds: 10
-          startupProbe:                         # migrations run at start-up
+          startupProbe:
             httpGet: { path: /healthz/live, port: http }
             failureThreshold: 60
             periodSeconds: 2

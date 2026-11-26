@@ -62,6 +62,26 @@ has "S14 drop-in mode renders with an issuer" 'MATURA_ISSUER, value: "https://kc
 has "S14 development may use localhost" 'MATURA_PUBLIC_URL, value: "http://localhost:6001"' \
   --set env=development --set publicURL=http://localhost:6001 --set keycloak.hostname=http://localhost:6002
 
+# S15: only the migration job holds the database owner's credential
+only() { local what=$1 file=$2 mode=$3 pattern=$4 out; shift 4
+  if ! out=$(render "$@" --show-only "templates/$file"); then fail "$what: $(tail -n1 <<<"$out")"
+  elif grep -qE -- "$pattern" <<<"$out"; then [ "$mode" = has ] && pass "$what" || fail "$what"
+  else [ "$mode" = lacks ] && pass "$what" || fail "$what"; fi; }
+db=(--set database.existingSecret= --set database.url=postgres://app@db/matura --set database.migrateUrl=postgres://owner@db/matura)
+only "S15 the serving pods have no owner URL" maturad.yaml lacks 'MIGRATE_DATABASE_URL|key: migrateUrl'
+only "S15 a job runs maturad migrate" migrate.yaml has 'args: \["migrate"\]'
+only "S15 the job runs before install and upgrade" migrate.yaml has 'helm.sh/hook: pre-install,pre-upgrade'
+only "S15 the job has the owner URL" migrate.yaml has 'MATURA_MIGRATE_DATABASE_URL'
+only "S15 the job grants the runtime role" migrate.yaml has 'MATURA_RUNTIME_ROLE, value: "matura_app"'
+only "S15 the job holds no other secret" migrate.yaml lacks 'MATURA_KEK|INTERNAL_TOKEN|key: url$'
+only "S15 the job's pods are not behind maturad's service" migrate.yaml lacks 'component: maturad'
+only "S15 the owner URL may have a Secret of its own" migrate.yaml has 'name: owner-db, key: migrateUrl' --set database.migrateSecret=owner-db
+only "S15 a chart-made owner Secret exists before the job" migrate.yaml has 'helm.sh/hook-weight: "-5"' "${db[@]}"
+only "S15 the runtime Secret holds no owner URL" secrets.yaml lacks 'postgres://owner@db' "${db[@]}" "${own[@]}"
+only "S15 the workers' direct connection is offered" maturad.yaml has 'MATURA_WORKER_DATABASE_URL'
+only "S15 a chart-made Secret carries the workers' URL" secrets.yaml has 'workerUrl: "postgres://app@direct/matura"' \
+  "${db[@]}" "${own[@]}" --set database.workerUrl=postgres://app@direct/matura
+
 echo "# realm"
 realm=keycloak/realm/matura-realm.json
 check "S11 the realm holds no default secret" bash -c "! grep -E '\"secret\"[^,]*:[^\"]*\"[^\"]*:' $realm && ! grep -q development-secret $realm"

@@ -25,13 +25,25 @@ maturad:
     requests: { cpu: 100m, memory: 128Mi }
     limits: { memory: 512Mi }
 
-# Control-plane database. maturad needs two roles: the runtime role (no BYPASSRLS) and the owner that runs migrations.
+# Control-plane database. maturad needs two roles, both made by you before installing: the owner that runs migrations,
+# and the runtime role it serves as, which must not be a superuser, have BYPASSRLS, own the tables or be a member of
+# the owner. A pre-install and pre-upgrade Job runs the migrations with the owner's URL; the serving pods never see it.
 database:
-  # Secret with keys: url (runtime role) and migrateUrl (owner role).
+  # Secret with keys: url (runtime role), migrateUrl (owner role) and optionally workerUrl.
   existingSecret: ""
+  migrateSecret: ""                     # keeps migrateUrl in a Secret of its own (default: existingSecret)
   url: ""                               # used only when existingSecret is empty (not for production)
-  migrateUrl: ""
+  migrateUrl: ""                        # direct connection, not a transaction-mode pooler
+  # With a pooler such as PgBouncer in url: the runtime role over a direct connection, where the background loops hold
+  # their locks (up to 8 connections per replica). Secret key workerUrl, or here with a chart-made Secret.
+  workerUrl: ""
   runtimeRole: matura_app
+  migrate:
+    activeDeadlineSeconds: 600
+    backoffLimit: 3
+    resources:
+      requests: { cpu: 50m, memory: 64Mi }
+      limits: { memory: 256Mi }
 
 # Secret with keys: kek (base64 32 bytes, openssl rand -base64 32), internalToken (openssl rand -hex 32) and
 # keycloakClientSecret (openssl rand -hex 32; at least 32 characters). The last is the secret of the realm's

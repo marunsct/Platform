@@ -15,7 +15,7 @@ Keycloak with Matura's extension. PostgreSQL is not in the chart: use a managed 
 
    | Secret | Keys |
    |---|---|
-   | `database.existingSecret` | `url` (runtime role), `migrateUrl` (owner role) |
+   | `database.existingSecret` | `url` (runtime role), `migrateUrl` (owner role, direct connection), `workerUrl` (optional) |
    | `secrets.existingSecret` | `kek` (`openssl rand -base64 32`), `internalToken` (`openssl rand -hex 32`), `keycloakClientSecret` (`openssl rand -hex 32`: the secret of the realm's `matura-admin` client, which can manage users, clients and identity providers) |
    | `keycloak.database.existingSecret` | `url` (`jdbc:postgresql://…/keycloak`), `username`, `password` |
    | `keycloak.adminSecret` | `username`, `password` (bootstrap admin; remove after first sign-in) |
@@ -53,9 +53,17 @@ helm install matura deploy/helm/matura \
   --set smtp.addr=smtp.example.com:587 --set smtp.from=no-reply@example.com
 ```
 
-maturad migrates the database on start-up under an advisory lock, so replicas can start together. Background work
-(event relay, webhooks, provisioning, email, audit streaming, purges) runs on one replica at a time, chosen by
-Postgres advisory locks; there is nothing to configure.
+A Job (`maturad migrate`, a pre-install and pre-upgrade hook) migrates the database with the owner's URL before
+anything else changes; the serving pods hold the runtime role's URL only, and refuse to start on a database that lacks
+a migration. If the Job fails, the install or upgrade stops: read `kubectl logs job/<release>-matura-migrate`. The
+database and both roles must exist beforehand. The runtime role must not be a superuser, have `BYPASSRLS`, own the
+tables or be a member of the owner role. To keep the owner URL apart from what the pods can reference, put it in
+`database.migrateSecret`.
+
+Background work (event relay, webhooks, provisioning, email, audit streaming, purges) runs on one replica at a time,
+chosen by Postgres advisory locks. A lock belongs to a database session: if `url` goes through PgBouncer in
+transaction mode or a similar pooler, add `workerUrl`, the same database and runtime role over a direct connection
+(up to 8 connections per replica).
 
 The realm needs no editing. The portal's redirect URIs on the `matura-console` client come from `publicURL`, and
 social sign-in is off unless you configure it: create a Secret with the keys `clientId` and `clientSecret` and set

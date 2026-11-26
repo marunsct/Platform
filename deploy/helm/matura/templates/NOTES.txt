@@ -1,4 +1,4 @@
-Matura is starting. maturad runs its database migrations on start-up.
+Matura is starting. The database was migrated by the Job that runs before each install and upgrade.
 
   maturad:  {{ .Values.publicURL }}
   portal:   {{ .Values.publicURL }}/portal/
