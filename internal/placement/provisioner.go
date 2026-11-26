@@ -198,13 +198,16 @@ func exists(ctx context.Context, c *pgx.Conn, sql string, args ...any) (bool, er
 // ensureRole creates a login role or, when it exists, sets its password to the one that will be stored. Altering a
 // role names no SUPERUSER or BYPASSRLS attribute, not even to deny it: Postgres lets only a superuser do that, and a
 // managed server's admin is none. A role that has either is refused instead.
+//
+// The roles are INHERIT because some own a database: on Postgres 15 a NOINHERIT owner does not get the privileges of
+// pg_database_owner, which owns the database's public schema. Matura makes them members of no other role.
 func ensureRole(ctx context.Context, c *pgx.Conn, role, pw string) error {
 	var privileged bool
 	err := c.QueryRow(ctx, `SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = $1`, role).Scan(&privileged)
-	stmt := "ALTER ROLE " + q(role) + " LOGIN NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD " + lit(pw)
+	stmt := "ALTER ROLE " + q(role) + " LOGIN NOCREATEDB NOCREATEROLE INHERIT PASSWORD " + lit(pw)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		stmt = "CREATE ROLE " + q(role) + " LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT PASSWORD " +
+		stmt = "CREATE ROLE " + q(role) + " LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT PASSWORD " +
 			lit(pw)
 	case err != nil:
 		return err

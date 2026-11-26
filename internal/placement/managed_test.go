@@ -48,6 +48,7 @@ func TestNonSuperuserAdmin(t *testing.T) {
 	e.round(6)
 	for _, tid := range tenants {
 		e.provisioned(tid)
+		// the owner of a tenant's database or schema creates tables (in database mode, in public)
 		conn := e.connect(e.credentials(tid, true))
 		if _, err := conn.Exec(ctx, `CREATE TABLE IF NOT EXISTS t`+tid.String()[24:]+` (id int)`); err != nil {
 			t.Errorf("migrating: %v", err)

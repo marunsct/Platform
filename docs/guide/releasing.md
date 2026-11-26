@@ -76,6 +76,7 @@ docker run --rm ghcr.io/<owner>/maturad:X.Y.Z version
 | Job | Locally |
 |---|---|
 | `go` | `make fmt-check vet`, `go test -race ./...` here and in `sdk/go`, with `MATURA_TEST_DATABASE_URL` and `MATURA_TEST_OPENFGA_URL` (`scripts/ci/service.sh`) |
+| `provisioner` | `go test -race` of `internal/placement`, `internal/api` and `internal/store` on password-auth Postgres 16 and 18 (the versions tested for registered database servers) |
 | `portal` | `npm run typecheck && npm test` in `web/portal`, then `make portal-dist-check` |
 | `sdk-typescript`, `sdk-python` | `npm test` in `sdk/typescript`; `uv run pytest` in `sdk/python` |
 | `sdk-packages` | `make sdk-check` |

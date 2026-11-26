@@ -829,7 +829,7 @@ recorded in the binary, or `dev` and `unknown`. Releases are made from tags `vX.
 | Store | against a real Postgres (started by the test harness, or `MATURA_TEST_DATABASE_URL`): migrations, RLS fails closed with no tenant set, a tenant cannot read another's rows, version sequence monotonic |
 | API | `httptest` server over the store: CRUD, problem+json errors, last-owner rule, idempotency keys |
 | Cross-tenant | every tenant route called as tenant B with tenant A's ids returns 404 |
-| Provisioner | creates and drops a shared database, a schema and a database on the test server; the runtime role cannot read another tenant's schema or database |
+| Provisioner | creates, suspends and drops a shared database, a schema and a database on the test server, with a superuser and with an admin that has only `CREATEDB` and `CREATEROLE`; the runtime role cannot read another tenant's schema or database; CI runs these on password-auth Postgres 16 and 18 |
 | SDK | fake issuer, contract apply with shuffled duplicated events, routing in all three modes |
 | Permissions | `internal/fga` unit tests and an in-memory fake (`fga/fgatest`); the same client and API suites run against a real OpenFGA when `MATURA_TEST_OPENFGA_URL` is set (`openfga run --datastore-engine memory`) |
 | Keycloak | `internal/keycloak` against an in-memory fake (`keycloaktest`, also used by the API tests); with `MATURA_TEST_KEYCLOAK_URL` against a real Keycloak 26.8 in a throwaway realm (sessions, credentials, identity providers, the realm export when the server has the extension) |
