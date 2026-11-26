@@ -547,6 +547,8 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 			ext["max"], ext["used"] = *lim.Max, lim.Used
 		}
 		problemWith(w, http.StatusPaymentRequired, "plan-limit", lim.Msg, ext)
+	case errors.Is(err, store.ErrTenantSuspended): // to an app's backend; members get errTenantSuspended (403)
+		problem(w, http.StatusConflict, "tenant-suspended", err.Error())
 	case errors.Is(err, store.ErrTenantKeyDestroyed):
 		problem(w, http.StatusGone, "tenant-key-destroyed", err.Error())
 	case errors.As(err, new(*store.TenantKeyUnavailableError)):

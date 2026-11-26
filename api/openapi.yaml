@@ -4560,7 +4560,9 @@ paths:
       summary: Get database credentials
       description: |
         Short-lived connection details for a platform-managed placement (`Cache-Control: no-store`). `purpose: migrate`
-        returns the role that owns the tables. The body may be empty.
+        returns the role that owns the tables. The body may be empty. For a tenant that is suspended or waiting for
+        deletion, in any mode, it answers 409 with problem type `…/tenant-suspended`; a placement that is not
+        provisioned yet, or is app-managed, answers 409 `…/conflict`.
       tags: [app-backend, placements]
       security:
         - appBasic: []

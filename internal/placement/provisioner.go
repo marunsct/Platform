@@ -9,6 +9,9 @@
 //	          search_path is that schema; the role can connect to the bridge database and use nothing else
 //	database: database <app>_t_<tenant> (see databaseName) owned by role <app>_t_<id>; CONNECT revoked from PUBLIC
 //
+// A schema or database tenant's role cannot log in while the tenant is suspended or waiting for deletion; shared
+// mode's roles, common to the app's shared tenants, are left alone.
+//
 // Every step checks before it creates, so a step that failed halfway is safe to run again.
 package placement
 
@@ -79,11 +82,26 @@ func (p *Provisioner) Run(ctx context.Context) {
 	}
 }
 
-// Round handles every placement that is due and returns how many it handled (tests call it directly).
+// Round handles every role and placement that is due and returns how many it handled (tests call it directly). Roles
+// come first each time: a suspension does not wait behind storage being created.
 func (p *Provisioner) Round(ctx context.Context) (int, error) {
 	p.defaults()
 	done := 0
 	for done < 100 {
+		r, err := p.Store.NextRoleJob(ctx)
+		if err == nil {
+			if err := p.changeRole(ctx, r); err != nil {
+				p.Log.Warn("changing a placement's role failed", "placement", r.PlacementID, "disable", r.Disabled, "err", err)
+				if ferr := p.Store.RoleFailed(ctx, r, err); ferr != nil {
+					return done, ferr
+				}
+			}
+			done++
+			continue
+		}
+		if !errors.Is(err, store.ErrNotFound) {
+			return done, err
+		}
 		j, err := p.Store.NextPlacementJob(ctx)
 		if errors.Is(err, store.ErrNotFound) {
 			return done, nil
@@ -172,22 +190,91 @@ func exists(ctx context.Context, c *pgx.Conn, sql string, args ...any) (bool, er
 	return ok, err
 }
 
-// ensureRole creates a login role or, when it exists, sets its password to the one that will be stored.
-func ensureRole(ctx context.Context, c *pgx.Conn, role, pw string, login bool) error {
-	ok, err := exists(ctx, c, `SELECT 1 FROM pg_roles WHERE rolname = $1`, role)
+// ensureRole creates a login role or, when it exists, sets its password to the one that will be stored. Altering a
+// role names no SUPERUSER or BYPASSRLS attribute, not even to deny it: Postgres lets only a superuser do that, and a
+// managed server's admin is none. A role that has either is refused instead.
+func ensureRole(ctx context.Context, c *pgx.Conn, role, pw string) error {
+	var privileged bool
+	err := c.QueryRow(ctx, `SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = $1`, role).Scan(&privileged)
+	stmt := "ALTER ROLE " + q(role) + " LOGIN NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD " + lit(pw)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		stmt = "CREATE ROLE " + q(role) + " LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT PASSWORD " +
+			lit(pw)
+	case err != nil:
+		return err
+	case privileged:
+		return fmt.Errorf("role %q already exists and is a superuser or bypasses row-level security", role)
+	}
+	_, err = c.Exec(ctx, stmt)
+	return err
+}
+
+// changeRole disables a tenant's own role and ends its sessions, or enables it again.
+func (p *Provisioner) changeRole(ctx context.Context, j store.RoleJob) error {
+	if err := p.Store.RoleChanging(ctx, j); err != nil {
+		return err
+	}
+	c, err := p.connect(ctx, j.DBServerID, "postgres")
 	if err != nil {
 		return err
 	}
-	opts := "LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT PASSWORD " + lit(pw)
-	if !login {
-		opts = "NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS"
+	defer c.Close(context.WithoutCancel(ctx))
+	ok, err := exists(ctx, c, `SELECT 1 FROM pg_roles WHERE rolname = $1`, j.Role)
+	if err != nil {
+		return err
 	}
-	verb := "CREATE"
-	if ok {
-		verb = "ALTER"
+	if ok { // one already dropped has nothing left to change
+		login := "LOGIN"
+		if j.Disabled {
+			login = "NOLOGIN"
+		}
+		// first, so that no session starts while the others are ended
+		if _, err := c.Exec(ctx, "ALTER ROLE "+q(j.Role)+" "+login); err != nil {
+			return err
+		}
+		if j.Disabled {
+			if err := endSessions(ctx, c, j.Role); err != nil {
+				return err
+			}
+		}
 	}
-	_, err = c.Exec(ctx, verb+" ROLE "+q(role)+" "+opts)
+	return p.Store.RoleApplied(ctx, j)
+}
+
+// actAs gives the admin a role's privileges, which creating the role does not (Postgres 16).
+func actAs(ctx context.Context, c *pgx.Conn, role string) error {
+	var version int
+	if err := c.QueryRow(ctx, `SELECT current_setting('server_version_num')::int`).Scan(&version); err != nil {
+		return err
+	}
+	stmt := "GRANT " + q(role) + " TO CURRENT_USER"
+	if version >= 160000 {
+		stmt += " WITH INHERIT TRUE, SET TRUE"
+	}
+	_, err := c.Exec(ctx, stmt)
 	return err
+}
+
+// endSessions ends every session of a role and fails while one is left.
+func endSessions(ctx context.Context, c *pgx.Conn, role string) error {
+	// signalling another role's session needs that role's privileges (or pg_signal_backend)
+	if err := actAs(ctx, c, role); err != nil {
+		return err
+	}
+	if _, err := c.Exec(ctx, `SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity
+		WHERE usename = $1 AND pid <> pg_backend_pid()`, role); err != nil {
+		return fmt.Errorf("end the sessions of role %q: %w", role, err)
+	}
+	var left int
+	if err := c.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE usename = $1 AND pid <> pg_backend_pid()`,
+		role).Scan(&left); err != nil {
+		return err
+	}
+	if left > 0 {
+		return fmt.Errorf("%d sessions of role %q have not ended yet", left, role)
+	}
+	return nil
 }
 
 // ensureDatabase creates db, owned by owner when given, and closes it to PUBLIC. One that exists is taken over, as
@@ -200,7 +287,7 @@ func ensureDatabase(ctx context.Context, c *pgx.Conn, db, owner string) error {
 		stmt := "CREATE DATABASE " + q(db)
 		if owner != "" {
 			// the admin must be a member of the owner role to give it a database (Postgres 16 rule)
-			if _, err := c.Exec(ctx, "GRANT "+q(owner)+" TO CURRENT_USER"); err != nil {
+			if err := actAs(ctx, c, owner); err != nil {
 				return err
 			}
 			stmt += " OWNER " + q(owner)
@@ -242,10 +329,10 @@ func (p *Provisioner) provision(ctx context.Context, j store.PlacementJob) error
 		} else {
 			out.OwnerPassword = password()
 		}
-		if err := ensureRole(ctx, c, out.Owner, out.OwnerPassword, true); err != nil {
+		if err := ensureRole(ctx, c, out.Owner, out.OwnerPassword); err != nil {
 			return err
 		}
-		if err := ensureRole(ctx, c, out.Role, out.RolePassword, true); err != nil {
+		if err := ensureRole(ctx, c, out.Role, out.RolePassword); err != nil {
 			return err
 		}
 		if err := ensureDatabase(ctx, c, out.Database, out.Owner); err != nil {
@@ -273,20 +360,18 @@ func (p *Provisioner) provision(ctx context.Context, j store.PlacementJob) error
 	case "schema":
 		out.Database, out.Role = ident(j.AppSlug, "bridge"), ident(j.AppSlug, "t", shortID(j))
 		out.Schema = ident("t", j.TenantSlug)
-		if err := ensureRole(ctx, c, out.Role, out.RolePassword, true); err != nil {
+		if err := ensureRole(ctx, c, out.Role, out.RolePassword); err != nil {
 			return err
 		}
 		if err := ensureDatabase(ctx, c, out.Database, ""); err != nil {
 			return err
 		}
 		// the admin must be a member of the role to give it a schema (Postgres 16 rule)
-		for _, stmt := range []string{
-			"GRANT CONNECT ON DATABASE " + q(out.Database) + " TO " + q(out.Role),
-			"GRANT " + q(out.Role) + " TO CURRENT_USER",
-		} {
-			if _, err := c.Exec(ctx, stmt); err != nil {
-				return err
-			}
+		if _, err := c.Exec(ctx, "GRANT CONNECT ON DATABASE "+q(out.Database)+" TO "+q(out.Role)); err != nil {
+			return err
+		}
+		if err := actAs(ctx, c, out.Role); err != nil {
+			return err
 		}
 		db, err := p.connect(ctx, server, out.Database)
 		if err != nil {
@@ -304,7 +389,7 @@ func (p *Provisioner) provision(ctx context.Context, j store.PlacementJob) error
 		}
 	case "database":
 		out.Database, out.Role = databaseName(j), ident(j.AppSlug, "t", shortID(j))
-		if err := ensureRole(ctx, c, out.Role, out.RolePassword, true); err != nil {
+		if err := ensureRole(ctx, c, out.Role, out.RolePassword); err != nil {
 			return err
 		}
 		if err := ensureDatabase(ctx, c, out.Database, out.Role); err != nil {

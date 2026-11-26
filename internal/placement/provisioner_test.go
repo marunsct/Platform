@@ -100,7 +100,8 @@ func dropStorage(t *testing.T, prefix string) {
 	defer admin.Close(ctx)
 	for _, kind := range []struct{ list, drop, suffix string }{
 		{`SELECT datname::text FROM pg_database WHERE datname LIKE $1`, "DROP DATABASE IF EXISTS ", " WITH (FORCE)"},
-		{`SELECT rolname::text FROM pg_roles WHERE rolname LIKE $1`, "DROP ROLE IF EXISTS ", ""},
+		// ordered, so that the admin role managedServer makes (…zz_admin) goes after the roles it granted
+		{`SELECT rolname::text FROM pg_roles WHERE rolname LIKE $1 ORDER BY rolname COLLATE "C"`, "DROP ROLE IF EXISTS ", ""},
 	} {
 		rows, _ := admin.Query(ctx, kind.list, prefix+"%")
 		names, _ := pgx.CollectRows(rows, pgx.RowTo[string])

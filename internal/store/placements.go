@@ -170,7 +170,7 @@ func retirePlacements(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) error 
 			return err
 		}
 		out, err := scanPlacement(tx.QueryRow(ctx, `UPDATE placement SET state = 'retiring', version = $2,
-			updated_at = now() WHERE id = $1 RETURNING `+placementCols, p.ID, v))
+			next_attempt_at = now(), attempts = 0, updated_at = now() WHERE id = $1 RETURNING `+placementCols, p.ID, v))
 		if err != nil {
 			return err
 		}
@@ -269,7 +269,8 @@ type Credentials struct {
 }
 
 // PlacementCredentials returns the runtime credentials of a platform-managed placement, or with migrate the role
-// that owns the tables (the same role except in shared mode).
+// that owns the tables (the same role except in shared mode). A suspended tenant gets none (ErrTenantSuspended),
+// whatever its mode.
 func (s *Store) PlacementCredentials(ctx context.Context, km secrets.KeyManager, app App, tenantID uuid.UUID,
 	migrate bool) (Credentials, error) {
 	var c Credentials
@@ -285,6 +286,14 @@ func (s *Store) PlacementCredentials(ctx context.Context, km secrets.KeyManager,
 		}
 		if p.Manager != "platform" {
 			return fmt.Errorf("%w: the app manages this tenant's storage itself", ErrConflict)
+		}
+		var suspended bool
+		if err := tx.QueryRow(ctx, `SELECT `+loginDisabled+` FROM tenant t WHERE t.id = $1`, tenantID).
+			Scan(&suspended); err != nil {
+			return mapErr(err)
+		}
+		if suspended {
+			return ErrTenantSuspended
 		}
 		switch p.State {
 		case "provisioned", "migrating", "ready":

@@ -181,6 +181,35 @@ func TestPlatformManagedPlacements(t *testing.T) {
 	}
 	cr.Close(ctx)
 
+	// a suspended tenant gets no credentials, in any mode, and a type the SDKs know
+	for _, name := range []string{"sb", "sh"} {
+		op.must(http.StatusOK, "POST", "/admin/v1/tenants/"+tenants[name]+":suspend", map[string]any{"reason": "unpaid"})
+		code, p := app.do("POST", "/v1/apps/"+slug+"/placements/"+tenants[name]+"/credentials", "")
+		if code != http.StatusConflict || !strings.HasSuffix(fmt.Sprint(p["type"]), "/tenant-suspended") {
+			t.Fatalf("%s credentials while suspended: %d %v", name, code, p)
+		}
+	}
+	if n, err := prov.Round(ctx); err != nil || n != 1 { // sb's own role; the shared roles are left alone
+		t.Fatalf("suspend round: %d %v", n, err)
+	}
+	if c, err := connectAs(t, creds["sb"]); err == nil {
+		c.Close(ctx)
+		t.Fatal("a suspended tenant's role connected")
+	}
+	for _, name := range []string{"sb", "sh"} {
+		op.must(http.StatusOK, "POST", "/admin/v1/tenants/"+tenants[name]+":resume", nil)
+	}
+	if n, err := prov.Round(ctx); err != nil || n != 1 {
+		t.Fatalf("resume round: %d %v", n, err)
+	}
+	if code, c := app.do("POST", "/v1/apps/"+slug+"/placements/"+tenants["sb"]+"/credentials", ""); code != http.StatusOK {
+		t.Fatalf("credentials after resume: %d %v", code, c)
+	} else if conn, err := connectAs(t, c); err != nil {
+		t.Fatalf("connect after resume: %v", err)
+	} else {
+		conn.Close(ctx)
+	}
+
 	// ready, then the tenant is deleted: retiring until the app confirms, then dropped
 	if code, p := app.do("POST", "/v1/apps/"+slug+"/placements/"+tenants["da"]+":ready", ""); code != http.StatusOK || p["state"] != "ready" {
 		t.Fatalf("ready: %d %v", code, p)

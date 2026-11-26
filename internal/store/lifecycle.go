@@ -111,6 +111,10 @@ func (s *Store) ChangeTenantStatus(ctx context.Context, sc Scope, id uuid.UUID, 
 		if a.Do == "restore" && out.Status == "active" {
 			event = "tenant.reactivated"
 		}
+		// the provisioner closes or reopens the tenant's database roles at once
+		if err := placementsDue(ctx, tx, id); err != nil {
+			return err
+		}
 		if err := emit(ctx, tx, v, id, event, "tenants/"+id.String(), out.Contract()); err != nil {
 			return err
 		}

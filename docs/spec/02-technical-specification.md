@@ -75,8 +75,8 @@ plan(id, name, data_mode_required NULL, data_mode_default, dedicated bool, limit
 db_server(id, name UNIQUE, host, port, admin_user, admin_secret bytea (encrypted), region, dedicated bool,
           labels jsonb, status, version, …)
 placement(id, tenant_id, app_id, mode, manager, db_server_id NULL, database_name, schema_name, role_name,
-          role_secret bytea (encrypted) NULL, location_label, state, error, dedicated bool, version, …)
-          UNIQUE(tenant_id, app_id)
+          role_secret bytea (encrypted) NULL, location_label, state, error, dedicated bool, login_disabled bool,
+          version, …)                                                              UNIQUE(tenant_id, app_id)
 webhook_endpoint(id, app_id, url, secret (encrypted), events text[], status, failing_since, failed_at, failed_reason, …)
 outbox(id bigserial, version, tenant_id, type, subject, payload jsonb, created_at)
 webhook_delivery(endpoint_id, outbox_id, attempts, next_attempt_at, last_status, delivered_at)
@@ -446,6 +446,21 @@ requested ─► provisioning ─► provisioned ─► migrating ─► ready �
 5. Tenant deletion: placement `retiring` → `tenant.deleting` event → the app deletes its data and calls
    `POST …:deleted` → for platform-managed storage, a job drops the schema or database and the role (shared mode:
    the app deleted the rows) → `deleted`.
+
+**Suspend and resume.** While a tenant is `suspended` or `pending_deletion`, the credentials call answers `409` with
+problem type `tenant-suspended` for its platform-managed placements in every mode. In `schema` and `database` mode the
+provisioner also sets the tenant's role `NOLOGIN` and then ends its sessions (`pg_terminate_backend`), normally within
+seconds of the change; resuming, or restoring to `active`, sets `LOGIN` again with the same password. A restore to
+`suspended` keeps it closed. A tenant being deleted (`deleting`) can log in again, so that the app can remove what
+refers to its data before it calls `:deleted`. `shared` mode's roles belong to all of the app's shared tenants and are
+never changed: there, and with app-managed storage, the app refuses a suspended tenant itself (from `matura_tenant`).
+A change that fails (the server cannot be reached) is recorded in the placement's `error` and retried after 1 minute,
+doubling to 5. Both changes are audited (`placement.access.suspended`, `placement.access.resumed`).
+
+**What the admin role needs.** The role registered for a database server needs `CREATEDB` and `CREATEROLE`, not
+superuser, so a managed Postgres admin works. It grants itself membership, with inheritance, of the roles it creates,
+which is what lets it own their databases and end their sessions. On Postgres 15 it must itself be `INHERIT` (the
+default). Roles it did not create need `ADMIN OPTION` granted to it.
 
 ### 7.4 Credentials
 
