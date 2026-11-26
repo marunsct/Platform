@@ -8,7 +8,8 @@
 # Needs Docker with Compose, Node 24, uv, curl; Linux (the conformance checker built in Docker runs on this machine).
 #
 #   E2E_PORT_BASE   first of the ports used, default 27000: maturad +1, Keycloak +2, Mailpit +3, OpenFGA +4, the mock
-#                   identity providers +5 (OpenID Connect) and +6 (SAML), the sample app +8, the conformance issuer +9
+#                   identity providers +5 (OpenID Connect) and +6 (SAML), the sample app +7 (browser tests) and +8
+#                   (conformance), the conformance issuer +9
 #   E2E_PROJECT     Compose project name, default matura-e2e. Its containers and VOLUMES are removed before and after.
 #   E2E_KEEP=1      leave the stack running afterwards (and reuse its data on the next run)
 #   E2E_INSTALL_DEPS=1  also install the browser's system packages (CI; needs root)
@@ -32,6 +33,7 @@ export MATURA_E2E_MAILPIT=http://localhost:$MATURA_COMPOSE_MAILPIT_PORT
 export MATURA_E2E_MOCKIDP=http://localhost:$MATURA_E2E_IDP_PORT
 export MATURA_E2E_SAMLIDP_PORT=$((base + 6))
 export MATURA_E2E_SAMLIDP=http://localhost:$MATURA_E2E_SAMLIDP_PORT
+export MATURA_E2E_NOTES=http://localhost:$((base + 7))
 export MATURA_E2E_PSQL="docker exec -i $project-postgres-1 psql -U postgres -d matura"
 export PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-$root/e2e/.browsers}
 
@@ -49,12 +51,17 @@ wait_for() {
 }
 
 app_pid=
+notes_pid=
 stack=
 cleanup() {
   status=$?
   if [ -n "$app_pid" ]; then
     kill "$app_pid" 2>/dev/null || true
     wait "$app_pid" 2>/dev/null || true
+  fi
+  if [ -n "$notes_pid" ]; then
+    kill "$notes_pid" 2>/dev/null || true
+    wait "$notes_pid" 2>/dev/null || true
   fi
   if [ -n "$stack" ]; then
     if [ $status -ne 0 ]; then
@@ -92,8 +99,17 @@ if [ "$what" != conformance ]; then
 fi
 
 if [ "$what" = all ] || [ "$what" = portal ]; then
+  step "the sample app, for the browser tests of choosing an organisation ($MATURA_E2E_NOTES)"
+  MATURA_ISSUER=$MATURA_E2E_KEYCLOAK/realms/matura MATURA_AUDIENCE=notes MATURA_WEBHOOK_SECRET=whsec_e2e_notes \
+    MATURA_URL=$MATURA_E2E_MATURAD NOTES_URL=$MATURA_E2E_NOTES \
+    uv run --project sdk/python --frozen --extra fastapi --extra sqlalchemy --with uvicorn \
+    uvicorn --app-dir e2e/fixtures notes_app:app --port $((base + 7)) --log-level warning &
+  notes_pid=$!
+  wait_for "$MATURA_E2E_NOTES/openapi.json"
   step "portal browser tests"
   (cd e2e && npx playwright test "$@")
+  kill "$notes_pid" && { wait "$notes_pid" 2>/dev/null || true; }
+  notes_pid=
 fi
 
 if [ "$what" = all ] || [ "$what" = scripts ]; then

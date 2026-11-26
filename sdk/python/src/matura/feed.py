@@ -14,6 +14,17 @@ class CursorExpired(Exception):
     """The stored cursor is older than the feed keeps (30 days): take a snapshot (``Sync.bootstrap``)."""
 
 
+def _bearer(user_token: str) -> dict[str, str]:
+    if not user_token:
+        raise ValueError("my_tenants needs the user's access token")
+    return {"Authorization": f"Bearer {user_token}"}
+
+
+def _no_auth(request: httpx.Request) -> httpx.Request:
+    """Keeps a client's own ``auth`` off a request that carries the user's token."""
+    return request
+
+
 class MaturaAPI:
     """maturad's app endpoints, authenticated with the app's client id and secret (HTTP Basic)."""
 
@@ -30,6 +41,15 @@ class MaturaAPI:
             raise CursorExpired(r.json().get("detail", "cursor expired"))
         r.raise_for_status()
         return r.json()
+
+    async def my_tenants(self, user_token: str) -> list[dict[str, Any]]:
+        """The organisations of the user whose access token this app received (contract §2.4): ``id``, ``slug``,
+        ``name``, ``tenant_role``, ``last_used``, ``app_enabled``, ``selectable``, ``reason``, ``requires_mfa`` and
+        the tenant's other fields; the one used last first when it can be chosen. Sends the user's token, not the
+        app's secret, and answers for the token's app only; an agent's token lists its own organisation only."""
+        r = await self._client.get(self.base + "/v1/me/tenants", headers=_bearer(user_token), auth=_no_auth)
+        r.raise_for_status()
+        return r.json()["items"]
 
     async def changes(self, cursor: str | None = None, limit: int = 500) -> dict[str, Any]:
         params: dict[str, Any] = {"limit": limit}
@@ -137,6 +157,12 @@ class SyncMaturaAPI:
         r = self._client.request(method, self.base + path, params=params, json=body, auth=self._auth)
         r.raise_for_status()
         return r.json()
+
+    def my_tenants(self, user_token: str) -> list[dict[str, Any]]:
+        """:meth:`MaturaAPI.my_tenants`."""
+        r = self._client.get(self.base + "/v1/me/tenants", headers=_bearer(user_token), auth=_no_auth)
+        r.raise_for_status()
+        return r.json()["items"]
 
     def snapshot(self, tenant: str | None = None) -> dict[str, Any]:
         return self._send("GET", f"/v1/apps/{self.app}/snapshot", params={"tenant": tenant} if tenant else None)

@@ -80,7 +80,8 @@ Most apps want level 2: any screen that lists people ("assigned to", "created by
 5. **Tenant switching is a new token.** To change tenant, refresh with the form parameter `matura_tenant=<slug>`
    (no redirect; a refusal says why), or redirect to sign-in with it; never accept a tenant id from a request header
    or body as the source of truth. If your app can be open in several tabs, send `matura_tenant` with every refresh
-   and compare `tid` afterwards.
+   and compare `tid` afterwards. Everything an app sends and every refusal: [contract
+   §2.4](../spec/03-app-integration-contract.md); the recipes: [§9.1](#91-choosing-and-switching-organisation).
 6. **A person in several organisations is asked.** When your authorisation request names none, the sign-in shows a
    page to choose one, once per sign-in session. `matura_tenant=@choose` shows it again (a "Switch organisation"
    button); `matura_tenant=@last` never shows it and gives the organisation used last.
@@ -382,14 +383,42 @@ Go, `revs.poll(api, "notes", { signal })` in TypeScript, `asyncio.create_task(re
 ## 9. User interface
 
 1. **Sign-in button, not a sign-in form.** Redirect to Matura; it themes per tenant.
-2. **Tenant switcher.** Show the tenants from `GET /v1/me/tenants`; switching re-authenticates with
-   `matura_tenant=<slug>`.
+2. **Tenant switcher.** The least work is a "Switch organisation" button that redirects with
+   `matura_tenant=@choose`; to draw your own, see §9.1.
 3. **People pickers read `matura_user` joined with `matura_membership`** for the current tenant; never call Matura
    on each keystroke.
 4. **Link to the portal** for members, invitations, roles, SSO and security settings
-   (`https://<matura>/portal/<tenant>/members`), or embed the Matura widgets when they ship (TS7, `@matura/react`).
+   (`https://<matura>/portal/t/<slug>/members`; the tenant's id works in place of its slug), or embed the Matura widgets when they ship (TS7, `@matura/react`).
 5. **Explain refusals.** A 403 says which permission is missing, so a tenant admin knows which role to grant.
 6. **Show "deleted user"** when `matura_user.status = 'deleted'`.
+
+### 9.1 Choosing and switching organisation
+
+These work with any OpenID Connect library that lets you add a parameter to the authorisation request and to the token
+request. The sample app [`e2e/fixtures/notes_web.py`](../../e2e/fixtures/notes_web.py) does all of them over plain
+HTTP, and [`e2e/tests/notes-app.spec.ts`](../../e2e/tests/notes-app.spec.ts) runs it in a browser against Keycloak
+and maturad. Snippets for particular libraries are **planned**.
+
+1. **Switch button.** A link to your sign-in route that adds `matura_tenant=@choose` to the authorisation request.
+2. **A link that opens an organisation.** Put the slug in your address (`/t/<slug>/…`). If there is no session, or
+   the token's `tenant` claim differs, redirect to sign-in with `matura_tenant=<slug>`. While the person is signed
+   in, they see no page.
+3. **Your own switcher.** List the organisations from your backend with the user's access token, then refresh:
+
+   ```python
+   orgs = await api.my_tenants(access_token)   # Go: client.MyTenants; TypeScript: api.myTenants
+   ```
+
+   ```http
+   POST <issuer>/protocol/openid-connect/token
+   Content-Type: application/x-www-form-urlencoded
+
+   grant_type=refresh_token&client_id=<app>&refresh_token=…&matura_tenant=<slug>
+   ```
+
+   Offer the entries with `selectable`; show `reason` for the others. On `mfa_required` or `session_expired`,
+   redirect (contract §2.4); on another `access_denied`, keep the tokens you have and say why.
+4. **Several tabs.** Send `matura_tenant` with every refresh and check `tid` in what comes back.
 
 ## 10. Background jobs, APIs and agents
 

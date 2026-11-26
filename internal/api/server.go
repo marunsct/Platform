@@ -430,9 +430,14 @@ func (s *Server) authenticate(next, appNext http.Handler) http.Handler {
 			return
 		}
 		p, err := s.auth.Authenticate(r)
+		var forApp *tokenClients // set when the caller sent an app's token, on the one route that takes it
+		if a, ok := s.auth.(appTokenAuthenticator); err != nil && ok && appTokenRoute(r) {
+			if q, clients, appErr := a.AuthenticateAppToken(r); appErr == nil {
+				p, forApp, err = q, &clients, nil
+			}
+		}
 		if err != nil {
-			w.Header().Set("WWW-Authenticate", s.bearerChallenge())
-			problem(w, http.StatusUnauthorized, "unauthenticated", err.Error())
+			s.unauthenticated(w, err.Error())
 			return
 		}
 		noteCaller(r, "user", p.UserID)
@@ -453,7 +458,13 @@ func (s *Server) authenticate(next, appNext http.Handler) http.Handler {
 		}
 		profile := store.UserProfile{ID: p.UserID, Email: p.Email, EmailVerified: p.EmailVerified,
 			DisplayName: p.Name, Locale: p.Locale}
-		if last, ok := s.seen.Load(p.UserID); !ok || last.(seenProfile).profile != profile ||
+		if forApp != nil {
+			app, ok := s.appOfToken(w, r, p, *forApp)
+			if !ok {
+				return
+			}
+			r = r.WithContext(withTokenApp(r.Context(), app))
+		} else if last, ok := s.seen.Load(p.UserID); !ok || last.(seenProfile).profile != profile ||
 			time.Since(last.(seenProfile).at) > time.Minute {
 			u, err := s.store.UpsertUser(r.Context(), profile)
 			if err != nil {
@@ -499,6 +510,40 @@ func (s *Server) authenticate(next, appNext http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// appTokenRoute says whether r is the route an app may call with its own user's token: the list of that user's
+// organisations (technical specification §6). Every other route takes maturad's audience only.
+func appTokenRoute(r *http.Request) bool {
+	return r.Method == http.MethodGet && r.URL.Path == "/v1/me/tenants"
+}
+
+// appOfToken finds the active app the token is for and checks that its user may still call. It records nothing about
+// the user: an app's token reads, and its profile claims are the app's business.
+func (s *Server) appOfToken(w http.ResponseWriter, r *http.Request, p Principal, c tokenClients) (store.App, bool) {
+	app, err := s.store.AppOfAudience(r.Context(), c.audience, c.azp)
+	if errors.Is(err, store.ErrNotFound) {
+		s.unauthenticated(w, "invalid access token")
+		return app, false
+	}
+	var active bool
+	if err == nil {
+		active, err = s.store.UserActive(r.Context(), p.UserID)
+	}
+	if err != nil {
+		s.fail(w, r, err)
+		return app, false
+	}
+	if !active {
+		problem(w, http.StatusForbidden, "user-inactive", "this account is deactivated")
+		return app, false
+	}
+	return app, true
+}
+
+func (s *Server) unauthenticated(w http.ResponseWriter, detail string) {
+	w.Header().Set("WWW-Authenticate", s.bearerChallenge())
+	problem(w, http.StatusUnauthorized, "unauthenticated", detail)
 }
 
 // --- helpers ------------------------------------------------------------------------------------------------------

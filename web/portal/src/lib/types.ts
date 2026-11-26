@@ -71,6 +71,8 @@ export interface SupportAccess {
 
 export interface MyTenant extends Tenant {
   tenant_role: TenantRole;
+  /** The organisation an app token was last issued for, or that was last joined. */
+  last_used?: boolean;
 }
 
 export interface Workspace {

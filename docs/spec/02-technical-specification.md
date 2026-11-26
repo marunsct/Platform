@@ -127,6 +127,7 @@ deadlocks with them. After 20 attempts it answers 409 and the role keeps its nam
 | Caller | Credential | Scope |
 |---|---|---|
 | Console user / end user | Keycloak access token with `aud: matura-api` | tenant from `tid`; tenant role decides what they may change |
+| App, for its user | the access token the app received for that user (`aud`: an active app's client id) | `GET /v1/me/tenants` only, about that user and that app (§6); 401 on every other route |
 | Operator | Keycloak token with realm role `matura-operator` | `operator` scope; every operator action is logged with a reason header for destructive calls |
 | App backend | client-credentials token of the app's confidential client | that app only; tenant given per call and checked against `tenant_app` |
 | Keycloak SPI | client-credentials token of `matura-keycloak` | internal endpoints `/internal/v1/*` only |
@@ -202,7 +203,8 @@ The OpenAPI 3.1 document lives in `api/openapi.yaml` and is the source for gener
 - **Accept page:** `GET /invitations/accept` is a self-contained page served by maturad. It shows the tenant and
   address (`/invitations/preview`), signs in or registers (`prompt=create`) at Keycloak with authorization code + PKCE
   as the public client `MATURA_PORTAL_CLIENT_ID` (default `matura-console`, whose redirect URIs must include the
-  page), then accepts. It sends no referrer and removes the token from the address bar. The customer portal (TS8)
+  page), then accepts and ends with **Open {organisation}**, a link to `/portal/t/{id}` (the accepted organisation
+  is also the one used last, §6, so the next app sign-in preselects it). It sends no referrer and removes the token from the address bar. The customer portal (TS8)
   can replace it via `MATURA_INVITE_ACCEPT_URL`.
 - **Email outbox:** `email_outbox` rows are written in the same transaction as the invitation (anyone may insert;
   only operator scope reads). The mailer (one active replica, advisory lock 7351005) sends due rows over SMTP
@@ -297,6 +299,17 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   (signing secret shown once), paused, resumed, retried and deleted by owners and admins, with each one's state and
   last error, read again every 5 s while shown. There is no test call: the `audit.sink.created` event itself is the
   first delivery.
+- **Choosing an organisation (portal):** `/portal/` opens the person's only organisation. With several it shows
+  **Organisations** (`/portal/organisations`) once per sign-in session (the token's `sid` is not the one the browser
+  stored; opening any organisation, by a link too, stores it), and otherwise opens the one remembered in the browser,
+  else the one `GET /v1/me/tenants` marks `last_used`, else the first. A suspended or pending-deletion organisation is
+  never opened this way (when none is active, the page is shown). The page lists the same entries as the switcher with
+  role, address name and status in words, **Installation** first for operators, **Create organisation** while
+  signup is open, focus on the one used last, and a search above seven. An operator without an organisation goes to
+  the operator area. `/portal/t/<slug>/…` is accepted and replaced by the id form. An address of an organisation that
+  is not the person's own says who is signed in and that they are not a member, offering **Choose an organisation**
+  and **Sign in as someone else** (sign-out), without asking the API about it; operators get the support-access views
+  instead. The portal's token stays without an organisation.
 - **Security in the organisation:** **Settings** has the security policy (§13.4), changed by owners and admins and
   shown read-only to others who may read it; the portal sends the whole policy with the version it read
   (`If-Match`), times typed in minutes and left in seconds as stored when untouched, and shows the server's reason for
@@ -310,6 +323,11 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   setting (changed by owners, with `If-Match`; shown to admins) and every request with its state, who answered and
   how often it was used; owners approve, deny and revoke. While a request is pending, owners and admins of an active
   organisation see a banner on each of its pages (looked at every 60 s), with **Approve** and **Deny** for owners.
+- **Switcher:** the button at the top of the sidebar opens a small dialog: **Installation** for operators, the
+  person's organisations as a listbox with role and, when not active, status in words, **All organisations** (the
+  Organisations page) and **Create organisation**. Above seven there is a search by name or address name (an ARIA
+  combobox controlling the listbox, the number of matches announced). Arrow keys, Home and End move, Enter switches
+  keeping the page, Escape closes and returns to the button; tabbing or clicking outside closes it.
 - **Operator area:** `/portal/operator/…` is for installation operators, loaded as a chunk of its own. The
   organisation switcher offers it as **Installation** to operators and otherwise lists the signed-in person's own
   organisations (`GET /v1/me/tenants`), operators included; they reach other organisations from the area. Anyone
@@ -485,6 +503,15 @@ gives Keycloak the same list with `mode` (`fixed`: an agent's client or a client
 otherwise `none`, `one` or `several` selectable) and `preselected`: the organisation whose identity provider the
 person has just used, else the first selectable one. Neither grants anything. The organisation used last is stored
 per person (`app_user.last_tenant_id`), set at every app token and when an invitation is accepted.
+
+**An app reads the list with its user's token.** `GET /v1/me/tenants`, and no other route or method, also accepts an
+access token whose `aud` holds the client id of an active app (the one in `azp` when several do), checked in
+everything else as maturad's own tokens are (issuer, signature, expiry, access tokens only, revocations §21, the
+user's request budget). The answer is about the token's app: `app` may be omitted or name that app, and any other name
+is 403. The user must be known and active (403 `user-inactive`); an app's token is never an operator's and changes
+nothing, the stored profile included. An agent's token, delegated ones included, lists its own organisation only
+(§20.3). Apps get no maturad audience, so their tokens cannot manage anything (plan 25, D8); there are no CORS headers,
+so the call is made from the app's backend. The SDKs' `myTenants(userToken)` makes it.
 
 **What is checked at every token issue** (first issue, every refresh, every switch), whatever the chooser or the app
 asked. A refusal is `access_denied` with the code as description:

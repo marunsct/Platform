@@ -24,7 +24,15 @@ import (
 func (s *Server) myTenants(w http.ResponseWriter, r *http.Request) {
 	p := principalFrom(r.Context())
 	appID := uuid.Nil
-	if name := r.URL.Query().Get("app"); name != "" {
+	name := r.URL.Query().Get("app")
+	if app, ok := tokenAppFrom(r.Context()); ok { // an app's own token asks about that app
+		if name != "" && name != app.ClientID && name != app.Slug {
+			problem(w, http.StatusForbidden, "forbidden", "an app's token asks about its own app only")
+			return
+		}
+		appID, name = app.ID, ""
+	}
+	if name != "" {
 		app, err := s.store.FindApp(r.Context(), name)
 		if err != nil {
 			s.fail(w, r, err)

@@ -2,7 +2,7 @@
 """A small app built only on the Python SDK: what matura-conformance is run against (scripts/e2e.sh).
 
 Settings come from the environment, as the checker prints them: MATURA_ISSUER, MATURA_AUDIENCE, MATURA_WEBHOOK_SECRET.
-Notes live in memory, the contract tables in a throw-away SQLite file.
+With NOTES_URL set it also has pages to sign in and switch organisation (notes_web.py). Notes live in memory, the contract tables in a throw-away SQLite file.
 """
 
 # ruff: noqa: B008  (FastAPI dependencies are argument defaults)
@@ -32,6 +32,10 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(lifespan=lifespan)
 app.include_router(webhook_router(os.environ["MATURA_WEBHOOK_SECRET"], contract, engine.begin))
+if os.environ.get("NOTES_URL"):
+    from notes_web import router as web_router
+
+    app.include_router(web_router)
 notes: dict[str, dict[str, str]] = {}  # tenant id -> note id -> title
 
 

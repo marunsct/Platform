@@ -57,6 +57,17 @@ auth := matura.Middleware(verifier, matura.OnPrincipal(func(r *http.Request, p *
 }))
 ```
 
+## The user's organisations
+
+An app that draws its own switcher lists them from its backend with the user's access token (contract §2.4):
+
+```go
+client := matura.NewClient(maturaURL, "notes", secret)
+orgs, err := client.MyTenants(r.Context(), userToken) // orgs[i].Slug, .Name, .Selectable, .Reason
+```
+
+It answers for the token's app and user only; the app's secret is not sent.
+
 ## Create the contract tables
 
 ```go

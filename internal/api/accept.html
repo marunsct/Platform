@@ -12,8 +12,9 @@
   h1 { font-size: 1.4rem; margin: 0 0 .75rem; }
   p { margin: .5rem 0; } .muted { color: var(--muted); font-size: .9rem; }
   .actions { display: flex; gap: .75rem; margin-top: 1.25rem; flex-wrap: wrap; }
-  button { font: inherit; padding: .55rem 1rem; border-radius: 8px; border: 1px solid var(--accent); cursor: pointer;
-           background: var(--accent); color: #fff; } button.secondary { background: none; color: var(--accent); }
+  button, .actions a { font: inherit; padding: .55rem 1rem; border-radius: 8px; border: 1px solid var(--accent);
+           cursor: pointer; background: var(--accent); color: #fff; text-decoration: none; overflow-wrap: anywhere; }
+  button.secondary { background: none; color: var(--accent); }
   [hidden] { display: none; }
 </style>
 </head>
@@ -26,6 +27,7 @@
     <button id="signin">Sign in and accept</button>
     <button id="signup" class="secondary">Create an account</button>
   </div>
+  <div class="actions" id="done" hidden><a id="open"></a></div>
 </main>
 <script nonce="{{.Nonce}}">
 const cfg = {{.Config}};
@@ -115,8 +117,12 @@ async function finish(params) {
   }
   if (!res.ok) return show("Something went wrong", "Open the invitation link from your email again.");
   sessionStorage.removeItem(KEY);
+  const { membership } = await res.json();
   show("You're in", "You joined " + saved.tenant + " with the roles your admin chose.",
-    "You can close this page and open your apps; they will show the new organisation.");
+    "Your apps open it at your next sign-in, or ask which organisation you want.");
+  $("open").href = "/portal/t/" + encodeURIComponent(membership.tenant_id);
+  $("open").textContent = "Open " + saved.tenant;
+  $("done").hidden = false;
 }
 
 const params = new URLSearchParams(location.search);

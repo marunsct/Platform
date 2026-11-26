@@ -43,9 +43,9 @@ test("owner invites a person, who creates an account from the email and joins", 
   await invitee.locator("input[type=submit], button[type=submit]").click();
   await expect(invitee.getByText("You're in")).toBeVisible({ timeout: 20_000 });
 
-  await invitee.goto("/portal/");
-  if (await invitee.locator("#kc-login").isVisible().catch(() => false)) await signIn(invitee, email, password);
+  await invitee.getByRole("link", { name: `Open ${tenant.name}` }).click(); // the same sign-in session: no form
   await loaded(invitee, tenant.name);
+  await expect(invitee).toHaveURL(new RegExp(`/portal/t/${tenant.id}$`));
   await expect(invitee.getByText("you: member")).toBeVisible();
 
   await page.reload();

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { useId, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
+import { useId, type ComponentProps, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
 import { ChevronDown } from "lucide-react";
 import { cx } from "./cx";
 
@@ -8,7 +8,7 @@ const control =
   "outline-none transition-shadow focus:border-accent focus:ring-3 focus:ring-ring disabled:opacity-60 " +
   "aria-invalid:border-danger";
 
-export function Input({ className, ...rest }: InputHTMLAttributes<HTMLInputElement>) {
+export function Input({ className, ...rest }: ComponentProps<"input">) {
   return <input className={cx(control, className)} {...rest} />;
 }
 

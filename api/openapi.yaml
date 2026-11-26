@@ -498,13 +498,18 @@ paths:
         Active memberships in tenants that are not being deleted, with the user's role; for tenant switchers and
         choosers. The tenant used last comes first when it can be chosen, then the other selectable ones by name,
         then the rest by name. The list informs a chooser; every token and request is still checked.
+
+        An app's backend may send its user's access token (`aud`: the app's client id); this route alone takes it,
+        and every other route answers it 401. The list is then about that app and that user: `app` may be left out or
+        name the app (any other name is 403), `app_enabled` is present, the user must be active (403
+        `user-inactive`), and an agent's token lists its own tenant only.
       tags: [me]
       parameters:
         - name: app
           in: query
           description: |
             An app's client id or slug. Adds `app_enabled`, and a tenant without the app is not selectable. 404 when
-            no active app has that name.
+            no active app has that name. With an app's own token it is that app.
           schema:
             type: string
         - name: q

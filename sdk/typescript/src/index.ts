@@ -19,7 +19,7 @@ export {
 export {
   CursorExpired, MaturaAPI, MaturaAPIError, Sync, snapshotEvents, type ChangesPage, type CheckOptions,
   type CheckResult, type Credentials, type RelationTuple,
-  type MaturaAPIOptions, type Placement, type Snapshot, type StorageRegistration, type SyncOptions, type Transaction,
+  type MaturaAPIOptions, type MyTenant, type Placement, type Snapshot, type StorageRegistration, type SyncOptions, type Transaction,
 } from "./feed.js";
 export { TenantSync, type PgConnection, type SyncReport, type TenantSyncOptions } from "./tenant-sync.js";
 export {

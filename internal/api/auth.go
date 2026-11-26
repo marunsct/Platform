@@ -140,43 +140,71 @@ type actClaim struct {
 
 type claims struct {
 	jwt.RegisteredClaims
-	Email         string    `json:"email"`
-	EmailVerified bool      `json:"email_verified"`
-	Name          string    `json:"name"`
-	Locale        string    `json:"locale"`
-	SessionID     string    `json:"sid"`
-	Kind          string    `json:"kind"`
-	TenantID      string    `json:"tid"`
-	Act           *actClaim `json:"act"`
-	RealmAccess   struct {
+	Email           string    `json:"email"`
+	EmailVerified   bool      `json:"email_verified"`
+	Name            string    `json:"name"`
+	Locale          string    `json:"locale"`
+	SessionID       string    `json:"sid"`
+	Kind            string    `json:"kind"`
+	TenantID        string    `json:"tid"`
+	AuthorizedParty string    `json:"azp"`
+	Act             *actClaim `json:"act"`
+	RealmAccess     struct {
 		Roles []string `json:"roles"`
 	} `json:"realm_access"`
 }
 
 func (a JWTAuthenticator) Authenticate(r *http.Request) (Principal, error) {
+	p, _, err := a.authenticate(r, jwt.WithAudience(a.Audience))
+	return p, err
+}
+
+// appTokenAuthenticator is an Authenticator that can also verify the tokens apps receive for their users.
+type appTokenAuthenticator interface {
+	AuthenticateAppToken(r *http.Request) (Principal, tokenClients, error)
+}
+
+// tokenClients are the clients a token names: those it is for (aud) and the one it was issued to (azp).
+type tokenClients struct {
+	audience []string
+	azp      string
+}
+
+// AuthenticateAppToken verifies the bearer token as Authenticate does in everything but the audience, which the
+// caller must check: it says which app the token is for. Only appTokenRoute uses it.
+func (a JWTAuthenticator) AuthenticateAppToken(r *http.Request) (Principal, tokenClients, error) {
+	p, c, err := a.authenticate(r)
+	if err != nil {
+		return p, tokenClients{}, err
+	}
+	p.Operator = false // an app is never the installation's operator, whatever its user is
+	return p, tokenClients{audience: c.Audience, azp: c.AuthorizedParty}, nil
+}
+
+func (a JWTAuthenticator) authenticate(r *http.Request, audience ...jwt.ParserOption) (Principal, claims, error) {
 	h := r.Header.Get("Authorization")
 	token, ok := strings.CutPrefix(h, "Bearer ")
 	if !ok || token == "" {
-		return Principal{}, errNoCredentials
+		return Principal{}, claims{}, errNoCredentials
 	}
 	var c claims
-	parsed, err := jwt.ParseWithClaims(token, &c, a.Keyfunc,
-		jwt.WithIssuer(a.Issuer), jwt.WithAudience(a.Audience), jwt.WithExpirationRequired(),
+	parsed, err := jwt.ParseWithClaims(token, &c, a.Keyfunc, append(audience,
+		jwt.WithIssuer(a.Issuer), jwt.WithExpirationRequired(),
 		jwt.WithValidMethods([]string{"RS256", "RS384", "RS512", "ES256", "ES384", "PS256"}),
-		jwt.WithLeeway(30*time.Second))
+		jwt.WithLeeway(30*time.Second))...)
 	if err != nil {
-		return Principal{}, errors.New("invalid access token")
+		return Principal{}, claims{}, errors.New("invalid access token")
 	}
 	if !isAccessToken(parsed.Header, token) {
-		return Principal{}, errors.New("not an access token: send the access token, not an ID or refresh token")
+		return Principal{}, claims{}, errors.New("not an access token: send the access token, not an ID or refresh token")
 	}
 	id, err := uuid.Parse(c.Subject)
 	if err != nil {
-		return Principal{}, errors.New("token subject is not a user id")
+		return Principal{}, claims{}, errors.New("token subject is not a user id")
 	}
 	actor, err := actorOf(c.Act)
 	if err != nil {
-		return Principal{}, err
+		return Principal{}, claims{}, err
 	}
 	var issued time.Time
 	if c.IssuedAt != nil {
@@ -195,7 +223,7 @@ func (a JWTAuthenticator) Authenticate(r *http.Request) (Principal, error) {
 		Locale:        c.Locale,
 		Operator:      a.OperatorRole != "" && slices.Contains(c.RealmAccess.Roles, a.OperatorRole),
 		SessionID:     c.SessionID,
-	}, nil
+	}, c, nil
 }
 
 // isAccessToken refuses the other tokens the realm signs with the same keys (contract §2.1, the rule the SDKs apply):
@@ -241,6 +269,18 @@ func withApp(ctx context.Context, a store.App) context.Context {
 func appFrom(ctx context.Context) store.App {
 	a, _ := ctx.Value(appKey{}).(store.App)
 	return a
+}
+
+type tokenAppKey struct{}
+
+// withTokenApp records that the caller sent the token of this app, for its user.
+func withTokenApp(ctx context.Context, a store.App) context.Context {
+	return context.WithValue(ctx, tokenAppKey{}, a)
+}
+
+func tokenAppFrom(ctx context.Context) (store.App, bool) {
+	a, ok := ctx.Value(tokenAppKey{}).(store.App)
+	return a, ok
 }
 
 func withPrincipal(ctx context.Context, p Principal) context.Context {

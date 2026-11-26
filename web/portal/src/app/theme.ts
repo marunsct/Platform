@@ -39,3 +39,23 @@ export function rememberTenant(tid: string): void {
     // ignore
   }
 }
+
+// the sign-in session in which the person has already opened or been offered their organisations
+const CHOSEN_IN = "matura.portal.session";
+
+export function chosenInSession(): string | null {
+  try {
+    return localStorage.getItem(CHOSEN_IN);
+  } catch {
+    return null;
+  }
+}
+
+export function rememberSession(sid: string | undefined): void {
+  if (!sid) return;
+  try {
+    localStorage.setItem(CHOSEN_IN, sid);
+  } catch {
+    // private window: the person is asked again after a reload
+  }
+}

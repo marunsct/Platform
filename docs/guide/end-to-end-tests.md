@@ -11,7 +11,7 @@ built in Docker and runs on the host). The first run downloads Chromium and buil
 
 | Stage | Command alone | What it proves |
 |---|---|---|
-| Portal browser tests ([Playwright](../../e2e/tests)) | `scripts/e2e.sh portal` | Keycloak sign-in and sign-out; every page for an owner, an admin and a member without console errors or refused requests; what an operator who is not a member sees; agent secrets (create, rotate, deactivate, delete, and the secrets really working); SCIM tokens and group mappings; invitations through to a new account; single sign-on through `matura-mockidp`; confirmations and one-time dialogs; the organisation chooser inside sign-in (axe, keyboard, no JavaScript) |
+| Portal browser tests ([Playwright](../../e2e/tests)) | `scripts/e2e.sh portal` | Keycloak sign-in and sign-out; every page for an owner, an admin and a member without console errors or refused requests; what an operator who is not a member sees; agent secrets (create, rotate, deactivate, delete, and the secrets really working); SCIM tokens and group mappings; invitations through to a new account; single sign-on through `matura-mockidp`; confirmations and one-time dialogs; the organisation chooser inside sign-in (axe, keyboard, no JavaScript); the portal's Organisations page and switcher; the sample app switching organisation |
 | Scripts | `scripts/e2e.sh scripts` | sign-up and invitation with the claims of the app's token (`e2e_invite_signup.mjs`); second factors, sessions and tenant SSO (`e2e_identity.py`); which organisation a token is for, and the chooser (`e2e_organisations.py`); the Python SDK following the change feed (`e2e_python_sdk.py`) |
 | Conformance | `scripts/e2e.sh conformance` | [`matura-conformance`](conformance.md) against a small app written on the Python SDK (`e2e/fixtures/notes_app.py`); needs no stack |
 
@@ -28,6 +28,7 @@ It is its own Compose project (`matura-e2e`) on its own ports, so it runs beside
 | 27003 | Mailpit |
 | 27004 | OpenFGA |
 | 27005 | `matura-mockidp` ([e2e/compose.yaml](../../e2e/compose.yaml); it signs in whoever asks) |
+| 27007 | the sample app's pages, for the browser tests of choosing an organisation |
 | 27008, 27009 | the conformance stage's sample app and token issuer |
 
 | Variable | Effect |
@@ -45,6 +46,8 @@ E2E_KEEP=1 scripts/e2e.sh portal
 cd e2e && PLAYWRIGHT_BROWSERS_PATH=$PWD/.browsers \
   MATURA_E2E_PSQL="docker exec -i matura-e2e-postgres-1 psql -U postgres -d matura" npx playwright test sso
 ```
+
+The sample app's test needs the app, which the script stops when it ends; without `MATURA_E2E_NOTES` it is skipped.
 
 Without `MATURA_E2E_PSQL` the single sign-on test is skipped: a domain is verified through DNS, which a test cannot
 publish, so it marks the domain verified in the database.

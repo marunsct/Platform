@@ -29,6 +29,8 @@ export interface AuthEnv {
 
 export interface Identity {
   sub: string;
+  /** The sign-in session (the token's sid): it stays the same across reloads and silent sign-ins. */
+  sid?: string;
   email?: string;
   name?: string;
 }
@@ -239,7 +241,7 @@ export class OidcAuth implements Auth {
   identity(): Identity | null {
     const c = this.tokens && decodeJwt(this.tokens.idToken ?? this.tokens.accessToken);
     if (!c) return null;
-    return { sub: String(c.sub ?? ""), email: c.email as string | undefined, name: c.name as string | undefined };
+    return { sub: String(c.sub ?? ""), sid: c.sid as string | undefined, email: c.email as string | undefined, name: c.name as string | undefined };
   }
 
   signOut(): void {
@@ -308,7 +310,7 @@ export class DevAuth implements Auth {
 
   identity(): Identity | null {
     const id = this.current();
-    return id ? { sub: id.userId, email: id.email, name: id.name } : null;
+    return id ? { sub: id.userId, sid: id.userId, email: id.email, name: id.name } : null; // no sessions in development
   }
 
   signOut(): void {
