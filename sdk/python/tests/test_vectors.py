@@ -4,11 +4,12 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 
+import httpx
 import jwt.api_jwt
 import pytest
 from sqlalchemy import create_engine, text
 
-from matura import Verifier
+from matura import MaturaAPI, Revocations, Sync, Verifier
 from matura.contract import Contract, ddl
 from matura.tokens import InvalidToken
 
@@ -53,6 +54,28 @@ def test_token_vectors(case, frozen):
         (actor["sub"], actor["kind"], actor["client_id"]))
     for perm, ok in want["has"].items():
         assert p.has(perm) is ok, perm
+
+
+async def test_revocation_feed_vector(db, frozen):
+    """A revocation the app only reads from the change feed (no webhook) must stop the token (contract §6, §7)."""
+    t, r = VECTORS["tokens"], VECTORS["revocation"]
+    token = next(c["token"] for c in t["cases"] if c["name"] == r["token"])
+    revs = Revocations(now=lambda: t["now"])
+    v = Verifier(t["issuer"], t["audience"], jwks=t["jwks"], revocations=revs)
+    v.verify(token)
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        assert req.url.path == "/v1/apps/notes/changes"
+        return httpx.Response(200, json={"items": r["changes"], "next_cursor": "2", "has_more": False})
+
+    engine, contract = db
+    async with engine.begin() as conn:
+        await contract.save_cursor(conn, "1")
+    api = MaturaAPI("http://maturad", "notes", "notes", "s",
+                    client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    await Sync(api, contract, engine.begin, revocations=revs).catch_up()
+    with pytest.raises(InvalidToken, match="revoked"):
+        v.verify(token)
 
 
 async def test_apply_vectors():

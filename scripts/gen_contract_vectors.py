@@ -205,12 +205,25 @@ def apply_section() -> dict:
             "events": events, "applied": result["applied"], "rows": result["rows"]}
 
 
+def revocation_section() -> dict:
+    nb = "2026-10-17T09:26:00Z"  # NOW
+    event = ev(90, "revocation.created", "revocation", 60,
+               {"id": "0192b7a4-a000-7000-8000-0000000000d1", "tenant_id": T1, "user_id": U1, "actor_id": None,
+                "session_id": None, "not_before": nb, "reason": "membership_removed", "created_at": nb})
+    return {"description": "A revocation that arrives only in the change feed (contract §6, §7). With the clocks of the "
+                           "verifier and the revocation set at tokens.now: the token case named 'token' verifies; then a "
+                           "Sync that has the revocation set catches up from a stored cursor and reads 'changes'; then "
+                           "the same token is refused.",
+            "token": "valid", "changes": [event]}
+
+
 def main() -> None:
     vectors = json.loads(FILE.read_text())
     vectors["description"] = ("Test vectors for any Matura integration (contract §10): webhook signatures, access "
                               "tokens and applying events to the contract tables. Every SDK runs them.")
     vectors["tokens"] = tokens()
     vectors["apply"] = apply_section()
+    vectors["revocation"] = revocation_section()
     FILE.write_text(json.dumps(vectors, indent=2) + "\n")
 
 

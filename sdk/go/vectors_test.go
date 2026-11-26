@@ -2,7 +2,10 @@ package matura_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"sort"
 	"strings"
@@ -82,6 +85,55 @@ func TestTokenVectors(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A revocation the app only reads from the change feed (no webhook) must stop the token (contract §6, §7).
+func TestRevocationFeedVector(t *testing.T) {
+	all := loadVectors(t)
+	v, r := all.Tokens, all.Revocation
+	var token string
+	for _, c := range v.Cases {
+		if c.Name == r.Token {
+			token = c.Token
+		}
+	}
+	if token == "" || len(r.Changes) == 0 {
+		t.Fatal("the revocation vector is incomplete")
+	}
+	pool, _ := contractDB(t)
+	ctx := context.Background()
+	now := func() time.Time { return time.Unix(v.Now, 0) }
+	revs := matura.NewRevocations()
+	matura.SetRevocationsClock(revs, now)
+	jwks := v.JWKS
+	verifier, err := matura.NewVerifier(matura.VerifierOptions{Issuer: v.Issuer, Audience: v.Audience, JWKS: &jwks,
+		Now: now, Revocations: revs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := verifier.Verify(ctx, token); err != nil {
+		t.Fatalf("before the revocation: %v", err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path != "/v1/apps/notes/changes" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": r.Changes, "next_cursor": "2", "has_more": false})
+	}))
+	defer srv.Close()
+	c := matura.NewContract()
+	if err := c.SaveCursor(ctx, pool, "1", ""); err != nil {
+		t.Fatal(err)
+	}
+	s := &matura.Sync{Client: matura.NewClient(srv.URL, "notes", "secret"), App: "notes", Contract: c, DB: pool,
+		Revocations: revs}
+	if _, err := s.CatchUp(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := verifier.Verify(ctx, token); !errors.Is(err, matura.ErrInvalidToken) {
+		t.Fatalf("after the feed delivered the revocation: err = %v, want matura.ErrInvalidToken", err)
 	}
 }
 
