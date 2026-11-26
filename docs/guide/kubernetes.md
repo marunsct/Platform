@@ -88,6 +88,31 @@ The passwords of the database roles and Valkey users Matura creates are replaced
 it off if anything else holds those passwords, such as a pooler's user list (technical specification §7.4). Upgrade
 the apps' SDKs before the first change is due, 30 days after the upgrade.
 
+### Registering an existing Valkey
+
+The chart installs no Valkey and no broker, and takes no address of one: apps that declare a `valkey` service (a cache,
+or Celery's queue) use instances you run, in the cluster or managed, which an operator registers once maturad is up.
+Prepare the server first: Valkey 7.2 or newer, or Redis 7 or newer; an ACL file (`aclfile`), which keeps the users
+Matura creates across restarts; a password for the `default` user, or the user off; and an administrator who may run
+`ACL`, `CLIENT KILL` and `LIST`, `SCAN`, `UNLINK`, `SELECT`, `INFO` and `CONFIG GET`. Every replica or cluster node
+must be reachable from maturad under the address the server itself announces. A managed service that does not allow ACL
+users or an ACL file cannot be used. Then:
+
+```sh
+curl -fsS "$PUBLIC_URL/admin/v1/service-instances" -H "Authorization: Bearer $OPERATOR_TOKEN" \
+  -H 'Content-Type: application/json' -d '{"kind":"valkey","name":"eu-1","host":"valkey.data.svc","port":6379,
+  "admin_user":"matura","admin_password":"…","sslmode":"verify-full","region":"eu"}'
+curl -fsS -X POST "$PUBLIC_URL/admin/v1/service-instances/<id>/test" -H "Authorization: Bearer $OPERATOR_TOKEN"
+```
+
+`sslmode` is `verify-full` (default), `require` (encrypted, unverified) or `disable`. If a private authority signed the
+server's certificate, put its certificate in a Secret and set `trustedCA.existingSecret`; it is then trusted for every
+TLS connection maturad makes, and your apps need it too (`client_options={"ssl_ca_certs": …}` for the cache helpers,
+`tls={"ssl_ca_certs": …}` for `MaturaCelery`). Apps reach the instance at the registered `host` and `port`, so that name
+must resolve for them as well; with network policies of your own, allow both maturad and the apps to it. A Celery
+broker needs an instance that is not a cluster. For development, the Compose file has a Valkey behind
+`--profile valkey`.
+
 ## Install
 
 `publicURL` and `keycloak.hostname` (or, with your own Keycloak, `keycloak.issuer`) are required. Unless

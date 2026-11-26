@@ -728,6 +728,7 @@ cache = [
 celery = [
     { name = "celery" },
     { name = "kombu" },
+    { name = "packaging" },
     { name = "redis" },
 ]
 fastapi = [
@@ -771,6 +772,7 @@ requires-dist = [
     { name = "fastapi", marker = "extra == 'fastapi'", specifier = ">=0.110" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "kombu", marker = "extra == 'celery'", specifier = ">=5.7,<5.8" },
+    { name = "packaging", marker = "extra == 'celery'", specifier = ">=21" },
     { name = "psycopg", extras = ["binary"], marker = "extra == 'migrate'", specifier = ">=3.2" },
     { name = "psycopg", extras = ["binary"], marker = "extra == 'postgres'", specifier = ">=3.2" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.15.1" },

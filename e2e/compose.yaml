@@ -2,6 +2,17 @@
 # single sign-on test. It shares Keycloak's network, so http://localhost:27005 is the same address for Keycloak and
 # for the browser. It signs in whoever asks: never run it where real people sign in.
 # Relative paths here resolve against deploy/compose, the first file's directory.
+x-jobs-sample: &jobs
+  profiles: [jobs]
+  image: ${COMPOSE_PROJECT_NAME}-jobs-sample
+  build: { context: ../.., dockerfile: e2e/jobs.Dockerfile }
+  environment:
+    MATURA_URL: http://maturad:6001
+    MATURA_APP: ${MATURA_E2E_JOBS_APP:-jobs-sample}
+    MATURA_CLIENT_ID: ${MATURA_E2E_JOBS_CLIENT_ID:-}
+    MATURA_CLIENT_SECRET: ${MATURA_E2E_JOBS_SECRET:-}
+    MATURA_ISSUER: http://localhost:${MATURA_COMPOSE_KEYCLOAK_PORT:-6002}/realms/matura
+    MATURA_JWKS_URL: http://keycloak:${MATURA_COMPOSE_KEYCLOAK_PORT:-6002}/realms/matura/protocol/openid-connect/certs
 services:
   keycloak:
     ports:
@@ -27,3 +38,14 @@ services:
     network_mode: "service:keycloak"
     depends_on:
       keycloak: { condition: service_started }
+  # the sample FastAPI and Celery app (e2e/fixtures/jobs_app.py): scripts/e2e_jobs.py registers it and starts these
+  jobs-web:
+    <<: *jobs
+    command: ["uvicorn", "jobs_app:app", "--host", "0.0.0.0", "--port", "8000", "--log-level", "warning"]
+    ports: ["127.0.0.1:${MATURA_E2E_JOBS_PORT:-27010}:8000"]
+  jobs-worker:
+    <<: *jobs
+    command: ["celery", "-A", "jobs_app:jobs", "worker", "-l", "info", "-c", "2"]
+  jobs-beat:
+    <<: *jobs
+    command: ["celery", "-A", "jobs_app:jobs", "beat", "-l", "info", "-s", "/tmp/celerybeat-schedule"]

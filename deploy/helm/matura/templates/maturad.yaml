@@ -131,9 +131,17 @@ spec:
               valueFrom: { secretKeyRef: { name: {{ .Values.openfga.presharedKeySecret }}, key: key } }
             {{- end }}
             {{- end }}
+            {{- if .Values.trustedCA.existingSecret }}
+            # read besides the image's own bundle of public authorities
+            - { name: SSL_CERT_DIR, value: /etc/matura/ca }
+            {{- end }}
             {{- with .Values.maturad.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
+          {{- if .Values.trustedCA.existingSecret }}
+          volumeMounts:
+            - { name: trusted-ca, mountPath: /etc/matura/ca, readOnly: true }
+          {{- end }}
           {{- if gt (int .Values.maturad.preStopSeconds) 0 }}
           lifecycle:
             preStop:                            # keeps serving while endpoints and the ingress drop the pod
@@ -150,6 +158,11 @@ spec:
             failureThreshold: 60
             periodSeconds: 2
           resources: {{- toYaml .Values.maturad.resources | nindent 12 }}
+      {{- with .Values.trustedCA.existingSecret }}
+      volumes:
+        - name: trusted-ca
+          secret: { secretName: {{ . | quote }} }
+      {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector: {{- toYaml . | nindent 8 }}
       {{- end }}
