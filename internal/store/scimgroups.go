@@ -403,9 +403,8 @@ func (s *Store) CreateSCIMGroupMapping(ctx context.Context, sc Scope, tenantID u
 		if err != nil {
 			return err
 		}
-		var known bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM app_role WHERE app_id = $1 AND name = $2)`,
-			a.ID, role).Scan(&known); err != nil {
+		known, err := holdRole(ctx, tx, a.ID, role)
+		if err != nil {
 			return err
 		}
 		if !known {
@@ -457,6 +456,37 @@ func (s *Store) DeleteSCIMGroupMapping(ctx context.Context, sc Scope, tenantID, 
 		}
 		return audit(ctx, tx, tenantID, "scim.mapping_deleted", scimMappingTarget(m), m)
 	})
+}
+
+// renameRoleInSCIMMappings moves mappings to a role's new name, as its grants move: a mapping left behind would make
+// the next reconciliation revoke the grants it made. A mapping of the same group that already has the new name is one
+// a deleted role of that name left behind; it is removed, so that the two do not collide.
+func renameRoleInSCIMMappings(ctx context.Context, tx pgx.Tx, appID uuid.UUID, from, to string, v int64) error {
+	change := func(action, query string, args ...any) error {
+		rows, err := tx.Query(ctx, `WITH changed AS (`+query+` RETURNING mp.*)
+			SELECT `+scimMappingCols+` FROM changed mp JOIN app a ON a.id = mp.app_id
+			ORDER BY mp.tenant_id, mp.id`, args...)
+		if err != nil {
+			return err
+		}
+		mappings, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (SCIMGroupMapping, error) { return scanSCIMMapping(r) })
+		if err != nil {
+			return err
+		}
+		for _, m := range mappings {
+			if err := audit(ctx, tx, m.TenantID, action, scimMappingTarget(m), m); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := change("scim.mapping_deleted", `DELETE FROM scim_group_mapping mp WHERE mp.app_id = $1 AND mp.role = $3
+		AND EXISTS (SELECT 1 FROM scim_group_mapping o WHERE o.tenant_id = mp.tenant_id AND o.app_id = mp.app_id
+			AND lower(o.group_name) = lower(mp.group_name) AND o.role = $2)`, appID, from, to); err != nil {
+		return err
+	}
+	return change("scim.mapping_updated", `UPDATE scim_group_mapping mp SET role = $3, version = $4
+		WHERE mp.app_id = $1 AND mp.role = $2 AND `+liveTenant("mp"), appID, from, to, v)
 }
 
 // reconcileGroupGrants makes each user's group-made grants match the mappings of the groups they are in: a missing

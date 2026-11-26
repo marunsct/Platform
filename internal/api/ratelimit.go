@@ -13,27 +13,29 @@ import (
 	"github.com/marunsct/Platform/internal/ratelimit"
 )
 
-// Rate limits (technical specification §9.4): public routes per client address, failed app and SCIM credentials
-// per client address, and authenticated apps and SCIM connections per credential.
+// Rate limits (technical specification §9.4): public routes per client address, failed app, SCIM and internal
+// credentials per client address, and authenticated apps, SCIM connections and signed-in principals each on their
+// own.
 
 // RateLimits are the limits of one replica; a zero Limit is off.
 type RateLimits struct {
 	Public       ratelimit.Limit // unauthenticated lookups, per client address
-	AuthFailures ratelimit.Limit // refused app or SCIM credentials, per client address
+	AuthFailures ratelimit.Limit // refused app, SCIM or internal credentials, per client address
 	Apps         ratelimit.Limit // requests of one app
 	SCIM         ratelimit.Limit // requests with one SCIM token
+	Users        ratelimit.Limit // requests of one signed-in principal
 }
 
 type limits struct {
-	public, failures, apps, scim *ratelimit.Limiter
-	known                        knownCredentials
-	proxyWarning                 sync.Once
+	public, failures, apps, scim, users *ratelimit.Limiter
+	known                               knownCredentials
+	proxyWarning                        sync.Once
 }
 
 // SetRateLimits turns rate limiting on. Without it nothing is limited.
 func (s *Server) SetRateLimits(l RateLimits) {
 	s.limits = limits{public: ratelimit.New(l.Public), failures: ratelimit.New(l.AuthFailures),
-		apps: ratelimit.New(l.Apps), scim: ratelimit.New(l.SCIM)}
+		apps: ratelimit.New(l.Apps), scim: ratelimit.New(l.SCIM), users: ratelimit.New(l.Users)}
 }
 
 // addressKey is what per-address limits count: the client address as trusted proxies report it, with an IPv6
@@ -83,6 +85,16 @@ func (s *Server) limitPublic(h http.HandlerFunc) http.HandlerFunc {
 		}
 		h(w, r)
 	}
+}
+
+// takeUser takes one request from the budget of whoever is calling: the agent of a delegated token, so that an agent
+// running wild leaves the person it acts for able to work, else the token's user.
+func (s *Server) takeUser(p Principal) (ok bool, retry time.Duration) {
+	id := p.UserID
+	if p.Actor != nil {
+		id = p.Actor.ID
+	}
+	return s.limits.users.Take(id.String())
 }
 
 // credentialCheck is one check of an app or SCIM credential against the failure limit of its client address. A

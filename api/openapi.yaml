@@ -14,6 +14,8 @@ info:
       `/snapshot`, `/placements` and `/tenants/{tid}` (resource permissions). Another app's slug answers 404.
     - Keycloak's Matura extension calls `/internal/v1` with the shared `MATURA_INTERNAL_TOKEN` (`internalToken`).
       These routes are only served when that token is configured.
+    - Any `/v1` or `/admin/v1` request may answer 429 `rate-limited` with `Retry-After`: each signed-in principal and
+      each app has a request budget (technical specification §9.4).
 
     Errors are `application/problem+json`. Ids of other tenants, and ids that are not UUIDs, answer 404 so they
     cannot be probed. Request bodies reject unknown fields (400). A POST under `/v1` or `/admin/v1` may carry an
@@ -5559,6 +5561,8 @@ paths:
                     request, an app's client id or one of its manifest's `auth.resources` (or maturad's own
                     audience). Empty: the only app the agent holds grants in.
       responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '200':
           description: The claims.
           content:
@@ -5599,6 +5603,8 @@ paths:
                   type: string
                   format: uuid
       responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '200':
           description: The answer.
           content:
@@ -5646,6 +5652,8 @@ paths:
                 name:
                   type: string
       responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '200':
           description: Accepted.
           content:

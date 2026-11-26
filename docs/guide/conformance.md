@@ -11,7 +11,7 @@ calls your app's own API to see whether it keeps tenants apart and refuses what 
 |---|---|---|
 | seed | signed `matura.tenant.created`, `matura.workspace.created`, `matura.user.updated`, `matura.membership.added`, `matura.grant.added` for tenants A and B (increasing versions) | 2xx, so apps with contract tables know the test users |
 | authentication | each resource's list endpoint with a valid token | 2xx |
-| | … without a token, with an expired token, a token for another audience, a token signed by an unknown key, a token from another issuer | 401 |
+| | … without a token, with an expired token, a token for another audience, an ID token (right audience, `typ` `ID`), a token signed by an unknown key, a token from another issuer | 401 |
 | permissions | create and list with a valid token whose `perms` lack the endpoint's permission | 403 |
 | isolation | A creates a record carrying a unique marker | 2xx |
 | | A's list contains the marker; B's list does not | 2xx, marker present / absent |
@@ -19,7 +19,7 @@ calls your app's own API to see whether it keeps tenants apart and refuses what 
 | events | a validly signed event; the same event again | 2xx (the repeat must not be applied twice) |
 | | a changed body with the old signature; a timestamp 10 minutes old; another secret; no signature | 4xx |
 
-Seed and event checks run only when the manifest has a `webhook_path`. Tokens carry `iss`, `aud`, `azp`, `sub`,
+Seed and event checks run only when the manifest has a `webhook_path`. Tokens carry `typ` (`Bearer`), `iss`, `aud`, `azp`, `sub`,
 `iat`, `exp`, `email`, `email_verified`, `name`, `tid`, `tenant`, `wid`, `troles`, `roles`, `perms`, `ver` and
 `pmode` (contract §2); `perms` lists every permission the manifest names, so the app must not need `"*"`.
 

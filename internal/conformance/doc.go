@@ -8,7 +8,8 @@
 //  1. seeding: signed matura.tenant.created, matura.workspace.created, matura.user.updated,
 //     matura.membership.added and matura.grant.added events for two random tenants A and B are answered 2xx;
 //  2. authentication: every list endpoint answers 401 without a token, with an expired token, a token for another
-//     audience, a token signed by an unknown key and a token from another issuer (and 2xx with a valid one);
+//     audience, an ID token, a token signed by an unknown key and a token from another issuer (and 2xx with a valid
+//     one);
 //  3. permissions: a valid token whose perms lack the endpoint's permission gets 403 on create and list;
 //  4. isolation: a record A creates shows up in A's list but not in B's, and B cannot read it by id;
 //  5. events: a valid event is accepted, a repeat is accepted again (idempotent), and a changed body, a stale

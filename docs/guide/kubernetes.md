@@ -56,6 +56,7 @@ Keycloak fetches single sign-on metadata itself, so restrict its egress as well 
 `publicURL` and `keycloak.hostname` (or, with your own Keycloak, `keycloak.issuer`) are required. Unless
 `env=development`, they must be https URLs that are not localhost or a loopback address: the chart refuses anything
 else, and so does maturad.
+`MATURA_INVITE_ACCEPT_URL`, if you set it, must be such a URL too.
 
 ```sh
 helm install matura deploy/helm/matura \
@@ -177,10 +178,11 @@ endpoints and ingress controllers stop sending to it, then fails its readiness p
 
 ## Rate limits
 
-maturad limits public lookups, signed-in users, and app and SCIM credentials per replica
+maturad limits public lookups, app and SCIM credentials, signed-in requests and wrong internal tokens per replica
 ([technical specification §9.4](../spec/02-technical-specification.md)). Behind an ingress, set `trustedProxies`
 (above), or every client shares one budget. Change a limit with `MATURA_RATE_LIMIT_PUBLIC`, `_AUTH_FAILURES`, `_USER`,
-`_APP` or `_SCIM` in `maturad.extraEnv` (`<per second>:<burst>`, or `off`).
+`_APP` or `_SCIM` in `maturad.extraEnv` (`<per second>:<burst>`, or `off`). A script that works through many records
+with one operator token is held to `_USER` (50 a second, bursts of 200): honour `Retry-After` on a 429.
 
 ## Logs
 

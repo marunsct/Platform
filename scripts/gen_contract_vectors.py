@@ -31,6 +31,7 @@ W1 = "0192b7a4-7000-7000-8000-0000000000a1"
 G1 = "0192b7a4-8000-7000-8000-0000000000b1"
 G2 = "0192b7a4-8000-7000-8000-0000000000b2"
 G3 = "0192b7a4-8000-7000-8000-0000000000b3"
+G4 = "0192b7a4-8000-7000-8000-0000000000b4"
 A1 = "0192b7a4-9000-7000-8000-0000000000c1"  # an AI agent (TS15)
 
 
@@ -196,6 +197,17 @@ def apply_section() -> dict:
         ev(22, "app.role.updated", "app_role", 62, {"role": {"name": "reader", "description": "Reads notes",
                                                              "permissions": ["note.read"], "is_default": False},
                                                     "previous_name": "viewer"}, tenant=None),
+        # after a rename Matura sends every grant of the role again with a newer version (grant.updated), so an older
+        # grant event that arrives afterwards cannot bring the old name back
+        ev(23, "grant.updated", "grant", 63, {"id": G3, "tenant_id": T1, "workspace_id": W1, "subject_type": "user",
+                                              "subject_id": U1, "role": "reader", "status": "active",
+                                              "updated_at": ts}),
+        ev(24, "grant.updated", "grant", 63, {"id": G4, "tenant_id": T1, "workspace_id": None, "subject_type": "user",
+                                              "subject_id": U1, "role": "reader", "status": "revoked",
+                                              "updated_at": ts}),
+        ev(25, "grant.added", "grant", 55, {"id": G4, "tenant_id": T1, "workspace_id": None, "subject_type": "user",
+                                            "subject_id": U1, "role": "viewer", "status": "active",
+                                            "updated_at": ts}),
     ]
     queries = {
         "matura_tenant": ("SELECT id, slug, name, kind, status, plan, data_mode, version, placement_version "

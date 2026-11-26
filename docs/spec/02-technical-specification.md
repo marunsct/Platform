@@ -111,6 +111,11 @@ limited to its caller (`principal = matura.user_id`) or operator scope, which cl
 - `app_secret` is read to authenticate an app before any scope exists, by the hash of the presented secret. It holds
   only hashes, and its management routes are operator-only.
 
+A role rename (`PATCH /admin/v1/apps/{slug}/roles/{name}`) writes grants, invitations, SCIM mappings and audit
+chains of every tenant that uses the role, in one transaction. Tenant changes lock those in other orders, so the
+rename takes them with `NOWAIT`: when one stays busy for 200 ms it rolls back and starts again, and so never
+deadlocks with them. After 20 attempts it answers 409 and the role keeps its name.
+
 ## 4. Authentication of callers to `maturad`
 
 | Caller | Credential | Scope |
@@ -120,7 +125,9 @@ limited to its caller (`principal = matura.user_id`) or operator scope, which cl
 | App backend | client-credentials token of the app's confidential client | that app only; tenant given per call and checked against `tenant_app` |
 | Keycloak SPI | client-credentials token of `matura-keycloak` | internal endpoints `/internal/v1/*` only |
 
-`maturad` verifies tokens with the realm's JWKS (cached, refreshed on unknown `kid`). Local development can run with
+`maturad` verifies tokens with the realm's JWKS (cached, refreshed on unknown `kid`) and accepts access tokens only,
+by the rule apps apply ([contract §2.1](03-app-integration-contract.md)): an ID, refresh, logout or DPoP token
+answers 401, also when it carries maturad's audience. Local development can run with
 `MATURA_AUTH=dev`, which accepts `X-Matura-Dev-User` and `X-Matura-Dev-Scope` headers; the server refuses to start in
 that mode unless `MATURA_ENV=development`.
 
@@ -185,6 +192,7 @@ The OpenAPI 3.1 document lives in `api/openapi.yaml` and is the source for gener
   the invitation's app roles (one that can no longer be granted is skipped), each other enabled app's default role
   (RL-4), and the invitation marked accepted. Members added directly (`POST …/members`, §5.1.2) get default roles too.
   Membership and grant changes reach apps as usual; invitations themselves are not contract events.
+- **Role renames:** pending and expired invitations that name the role follow it (`invitation.updated`).
 - **Accept page:** `GET /invitations/accept` is a self-contained page served by maturad. It shows the tenant and
   address (`/invitations/preview`), signs in or registers (`prompt=create`) at Keycloak with authorization code + PKCE
   as the public client `MATURA_PORTAL_CLIENT_ID` (default `matura-console`, whose redirect URIs must include the
@@ -576,15 +584,17 @@ under `/scim/v2`) with `Retry-After` in seconds.
 | Setting | Default | Counts |
 |---|---|---|
 | `MATURA_RATE_LIMIT_PUBLIC` | `10:40` | `GET /v1/sso/discover` and `GET /invitations/preview` together, per client address |
-| `MATURA_RATE_LIMIT_AUTH_FAILURES` | `1:30` | refused app (HTTP Basic) and SCIM credentials, per client address and kind. While an address has none left, a credential this replica has not accepted in the last 15 minutes is not looked up. Accepted credentials do not count |
+| `MATURA_RATE_LIMIT_AUTH_FAILURES` | `1:30` | refused app (HTTP Basic), SCIM and `/internal/v1` credentials, per client address and kind. While an address has none left, an app or SCIM credential this replica has not accepted in the last 15 minutes is not looked up. Accepted credentials do not count. The right internal token is always served; a wrong one then answers 429 instead of 401 |
 | `MATURA_RATE_LIMIT_APP` | `500:1000` | all requests of one app |
 | `MATURA_RATE_LIMIT_SCIM` | `50:200` | all requests with one SCIM token (a bulk request counts once) |
+| `MATURA_RATE_LIMIT_USER` | `50:200` | all `/v1` and `/admin/v1` requests with a verified bearer token, per principal: the user in `sub`, or the agent in `act.sub` for a delegated token (one budget for all the people it acts for) |
 
 The client address is the connection's, or behind `MATURA_TRUSTED_PROXIES` the right-most `X-Forwarded-For` hop
 that is not one of them, so a caller cannot choose it; IPv6 addresses are counted by their /64. **Behind a reverse
 proxy set `MATURA_TRUSTED_PROXIES`**: otherwise all clients share the proxy's budgets (maturad logs a warning when it
 sees `X-Forwarded-For` from an untrusted peer). These limits protect single replicas; keep a limit at the ingress for
-floods. Signed-in users' tokens, `/internal/v1` and static pages are not limited here.
+floods. Requests with the right internal token (Keycloak asks on every token it issues), bearer tokens that fail
+verification and static pages are not limited here.
 
 ### 9.5 Requests to tenant-supplied URLs
 
@@ -631,7 +641,7 @@ URLs operators supply, app webhook endpoints (`/admin/v1/apps/{app}/webhooks`) a
 | `MATURA_BYOK_PROVIDERS` | preview: comma-separated providers tenants may bring their own key from (`transit`, `awskms`, `gcpkms`, `azurekv`); unset: off |
 | `MATURA_OUTBOUND_ALLOW` | private targets tenant-supplied URLs may reach: comma-separated CIDR ranges, addresses, host names, `*.suffix`; unset: public addresses only (§9.5) |
 | `MATURA_PUBLIC_URL` | where people reach maturad, for links in emails (default `http://localhost:6001`) |
-| `MATURA_INVITE_ACCEPT_URL` | page invitation links open (default `<MATURA_PUBLIC_URL>/invitations/accept`) |
+| `MATURA_INVITE_ACCEPT_URL` | page invitation links open (default `<MATURA_PUBLIC_URL>/invitations/accept`). Outside development, when set: https, and not localhost or a loopback address |
 | `MATURA_PORTAL_CLIENT_ID` | public Keycloak client the portal and the accept page sign in with (default `matura-console`) |
 | `MATURA_SMTP_ADDR` | `host:port` of the mail relay; unset: emails are queued, not sent |
 | `MATURA_SMTP_FROM`, `MATURA_SMTP_USER`, `MATURA_SMTP_PASSWORD` | sender address (default `no-reply@matura.local`) and optional login |
@@ -639,7 +649,7 @@ URLs operators supply, app webhook endpoints (`/admin/v1/apps/{app}/webhooks`) a
 | `MATURA_KEYCLOAK_CLIENT_ID` | default `matura-admin` |
 | `MATURA_KEYCLOAK_URL` | Keycloak base URL maturad calls (default: from `MATURA_ISSUER`; the realm is always the issuer's) |
 | `MATURA_TENANT_DELETE_GRACE` | how long a deleted tenant can be restored before it is purged (Go duration, default `720h`) |
-| `MATURA_RATE_LIMIT_PUBLIC`, `_AUTH_FAILURES`, `_APP`, `_SCIM` | rate limits, `<per second>:<burst>` or `off` (§9.4) |
+| `MATURA_RATE_LIMIT_PUBLIC`, `_AUTH_FAILURES`, `_APP`, `_SCIM`, `_USER` | rate limits, `<per second>:<burst>` or `off` (§9.4) |
 | `MATURA_TRUSTED_PROXIES` | comma-separated addresses or CIDR ranges of reverse proxies whose `X-Forwarded-For` is believed; unset: the connection's address is the client's |
 | `MATURA_PRODUCT_NAME` | name on the trust page and in readiness reports (default `Matura`) |
 | `MATURA_TRUST_PAGE` | `on` serves the public trust page at `/trust` and `/trust.json`; `off` (default) answers 404 |
@@ -1081,6 +1091,7 @@ sequence order from its own cursor (`fga_state.cursor`) and applies each change 
 | `grant.added/revoked` | `role:T/<app>/<role>[@W]#assignee@user:T/U` (or `group:T/G#member`) |
 | `scim_group.member_added/removed` | `group:T/G#member@user:T/U` (SCIM groups, §19) |
 | `app.role.updated` with `previous_name` | the role's grants move to the new name |
+| `grant.updated` (follows a rename) | the tuple under `previous_role` deleted, and the one under `role` written for an active grant; this removes names that a later rename had already replaced when the earlier one was read |
 | `app.manifest.updated` | the app's model is written if it changed |
 | `tenant.deleting` | every tuple of the tenant is deleted (one full read of the store) |
 
@@ -1212,7 +1223,9 @@ change: after every membership change, rename, deletion, mapping change, deactiv
 reconciles each affected person: for every mapped (app, role) of their groups, when they are an active member and
 the app is enabled, a tenant-wide grant is created unless they already hold that role, and remembered in
 `scim_managed_grant`; a remembered grant no longer backed by a group is revoked. Grants made by hand are never
-touched. A mapping made for an app the tenant enables later takes effect at the next change of the group.
+touched. A mapping made for an app the tenant enables later takes effect at the next change of the group. Renaming
+a role moves its mappings to the new name (`scim.mapping_updated`), so the grants they made stay; a mapping of the
+same group to the new name left behind by a deleted role is removed.
 Membership changes are also emitted as `scim_group.member_added` and `scim_group.member_removed` (payload
 `{tenant_id, group_id, user_id}`) for the OpenFGA syncer (§18.2); apps' change feeds and webhooks leave them out.
 

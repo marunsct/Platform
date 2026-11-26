@@ -119,6 +119,7 @@ one.
   are never touched.
 - A mapping for an app your organisation has not enabled takes effect at the next change to the group after you
   enable the app.
+- Renaming a role moves its mappings to the new name; the people keep their grants.
 - Group membership is also available to apps that use [fine-grained permissions](../spec/02-technical-specification.md#18-fine-grained-permissions-ts11)
   as `group:<id>#member`.
 

@@ -34,6 +34,7 @@ type leaks struct {
 	listIgnoresTenant bool
 	noPermissionCheck bool
 	anyAudience       bool
+	anyTokenType      bool
 	anyIssuer         bool
 	acceptBadWebhooks bool
 	readIgnoresTenant bool
@@ -59,6 +60,7 @@ type notesApp struct {
 
 type appClaims struct {
 	jwt.RegisteredClaims
+	Typ      string   `json:"typ"`
 	TenantID string   `json:"tid"`
 	Perms    []string `json:"perms"`
 }
@@ -112,7 +114,8 @@ func (a *notesApp) auth(w http.ResponseWriter, r *http.Request, perm string) (*a
 		opts = append(opts, jwt.WithAudience(a.audience))
 	}
 	var c appClaims
-	if _, err := jwt.ParseWithClaims(raw, &c, a.keyfunc, opts...); err != nil || c.TenantID == "" {
+	if _, err := jwt.ParseWithClaims(raw, &c, a.keyfunc, opts...); err != nil || c.TenantID == "" ||
+		(!a.leak.anyTokenType && c.Typ != "Bearer") { // an access token, not an ID token (contract §2.1)
 		w.WriteHeader(http.StatusUnauthorized)
 		return nil, false
 	}
@@ -274,8 +277,8 @@ func TestHonestAppPasses(t *testing.T) {
 		rep.WriteText(&sb)
 		t.Fatalf("honest app should pass every check:\n%s", sb.String())
 	}
-	if rep.Passed != 21 {
-		t.Errorf("passed = %d, want 21", rep.Passed)
+	if rep.Passed != 22 {
+		t.Errorf("passed = %d, want 22", rep.Passed)
 	}
 	// 2 tenants × 5 seed events + valid event; the duplicate and the refused ones are not applied.
 	if len(app.events) != 11 {
@@ -295,6 +298,7 @@ func TestLeakyAppsFailTheirChecks(t *testing.T) {
 		{"list ignores tenant", leaks{listIgnoresTenant: true}, []string{"isolation/notes/list-other"}},
 		{"no permission check", leaks{noPermissionCheck: true}, []string{"perm/notes/create", "perm/notes/list"}},
 		{"any audience", leaks{anyAudience: true}, []string{"auth/notes/wrong-audience"}},
+		{"any token type", leaks{anyTokenType: true}, []string{"auth/notes/id-token"}},
 		{"any issuer", leaks{anyIssuer: true}, []string{"auth/notes/other-issuer"}},
 		{"accepts bad webhooks", leaks{acceptBadWebhooks: true},
 			[]string{"events/changed-body", "events/stale-timestamp", "events/other-secret", "events/unsigned"}},
@@ -365,7 +369,7 @@ func TestReportJSON(t *testing.T) {
 	if err := json.Unmarshal(b, &back); err != nil {
 		t.Fatal(err)
 	}
-	if back.OK || back.Failed != 1 || len(back.Checks) != 21 {
+	if back.OK || back.Failed != 1 || len(back.Checks) != 22 {
 		t.Fatalf("report JSON: %s", b)
 	}
 	for _, c := range back.Checks {
@@ -403,7 +407,7 @@ func TestTokenClaims(t *testing.T) {
 		jwt.WithIssuer(iss.URL()), jwt.WithAudience("notes")); err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{"iss", "aud", "azp", "sub", "iat", "exp", "email", "email_verified", "name", "tid",
+	for _, k := range []string{"typ", "iss", "aud", "azp", "sub", "iat", "exp", "email", "email_verified", "name", "tid",
 		"tenant", "wid", "troles", "roles", "perms", "ver", "pmode"} {
 		if _, ok := claims[k]; !ok {
 			t.Errorf("claim %s missing", k)
