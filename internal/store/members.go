@@ -4,6 +4,7 @@ package store
 
 import (
 	"context"
+	"errors"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -225,6 +226,23 @@ func (s *Store) MembershipOf(ctx context.Context, tenantID, userID uuid.UUID) (M
 		return err
 	})
 	return out, err
+}
+
+// HeldRole is the organisation role of a member, active or deactivated: a deactivated owner is still an owner, whom
+// only owners change or remove. Empty when the user is not a member.
+func (s *Store) HeldRole(ctx context.Context, tenantID, userID uuid.UUID) (string, error) {
+	var role string
+	err := s.tx(ctx, Scope{TenantID: tenantID, UserID: userID}, func(tx pgx.Tx) error {
+		m, err := getMember(ctx, tx, tenantID, userID, false)
+		if err == nil && m.Status != "removed" {
+			role = m.TenantRole
+		}
+		if errors.Is(err, ErrNotFound) {
+			return nil
+		}
+		return err
+	})
+	return role, err
 }
 
 func (s *Store) ListMembers(ctx context.Context, sc Scope, tenantID uuid.UUID) ([]Membership, error) {

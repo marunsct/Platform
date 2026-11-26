@@ -6,6 +6,7 @@ import { Search, UserPlus, Users } from "lucide-react";
 import { useApp } from "../app/context";
 import { JoinPolicy } from "../app/JoinPolicy";
 import { keys, useCurrentTenant } from "../app/queries";
+import { ManageMember } from "./ManageMember";
 import { Avatar, PageHeader, QueryView, errorText, formatDate } from "../app/states";
 import { TENANT_ROLES, type Member, type TenantRole } from "../lib/types";
 import { Badge, Button, ConfirmDialog, EmptyState, Input, Select, Table, Td, Th, THead, Tr, useToast } from "../ui";
@@ -22,6 +23,7 @@ export function MembersPage() {
   const navigate = useNavigate();
   const [q, setQ] = useState("");
   const [removing, setRemoving] = useState<Member | null>(null);
+  const [managing, setManaging] = useState<string | null>(null);
   const members = useQuery({ queryKey: keys.members(tid), queryFn: () => ep.members(tid) });
   const grants = useQuery({ queryKey: keys.grants(tid), queryFn: () => ep.grants(tid) });
 
@@ -102,7 +104,7 @@ export function MembersPage() {
                       <Th className="w-36">Role</Th>
                       <Th className="hidden lg:table-cell">App roles</Th>
                       <Th className="hidden sm:table-cell">Joined</Th>
-                      <Th className="w-24" aria-label="Actions" />
+                      <Th className="w-40" aria-label="Actions" />
                     </tr>
                   </THead>
                   <tbody>
@@ -150,7 +152,12 @@ export function MembersPage() {
                             </div>
                           </Td>
                           <Td className="hidden text-fg-muted sm:table-cell">{formatDate(m.joined_at)}</Td>
-                          <Td className="text-right">
+                          <Td className="text-right whitespace-nowrap">
+                            {!self && !locked ? (
+                              <Button size="sm" variant="ghost" onClick={() => setManaging(m.user_id)}>
+                                Manage
+                              </Button>
+                            ) : null}
                             {self || !locked ? (
                               <Button size="sm" variant="ghost" onClick={() => setRemoving(m)}>
                                 {self ? "Leave" : "Remove"}
@@ -167,6 +174,7 @@ export function MembersPage() {
           );
         }}
       </QueryView>
+      <ManageMember tid={tid} member={members.data?.find((m) => m.user_id === managing) ?? null} onClose={() => setManaging(null)} />
       <ConfirmDialog
         open={removing !== null}
         onClose={() => setRemoving(null)}

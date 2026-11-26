@@ -332,6 +332,16 @@ export interface SecurityPolicy {
 /** A policy as PUT takes it: the whole of it. */
 export type SecurityPolicyBody = Pick<SecurityPolicy, "require_mfa" | "session_max_age" | "idle_timeout" | "allowed_email_domains" | "ip_allowlist">;
 
+/** A Keycloak session of a member (spec §16.3). */
+export interface Session {
+  id: string;
+  ip_address: string;
+  started_at: string;
+  last_access_at: string;
+  remember_me: boolean;
+  clients: string[] | null;
+}
+
 export interface Limits {
   max_members?: number; // missing or negative: no limit
   max_workspaces?: number;

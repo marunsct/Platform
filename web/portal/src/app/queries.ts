@@ -10,6 +10,7 @@ export const keys = {
   apps: ["apps"] as const,
   tenant: (tid: string) => ["tenant", tid] as const,
   members: (tid: string) => ["tenant", tid, "members"] as const,
+  memberSessions: (tid: string, uid: string) => ["tenant", tid, "members", uid, "sessions"] as const,
   invitations: (tid: string) => ["tenant", tid, "invitations"] as const,
   tenantApps: (tid: string) => ["tenant", tid, "apps"] as const,
   grants: (tid: string) => ["tenant", tid, "grants"] as const,

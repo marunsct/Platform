@@ -7,6 +7,7 @@ import type {
   Entitlements,
   SSOConnection,
   SSOInput,
+  Session,
   SecurityPolicy,
   SecurityPolicyBody,
   AgentWithSecret,
@@ -68,6 +69,10 @@ export function endpoints(api: ApiClient) {
     setMemberRole: (tid: string, uid: string, tenant_role: TenantRole) =>
       api.patch<Member>(`${t(tid)}/members/${uid}`, { tenant_role }),
     removeMember: (tid: string, uid: string) => api.del(`${t(tid)}/members/${uid}`),
+    setMemberStatus: (tid: string, uid: string, status: "active" | "deactivated") => api.patch<Member>(`${t(tid)}/members/${uid}`, { status }),
+    memberSessions: (tid: string, uid: string) => items(api.get<Items<Session>>(`${t(tid)}/members/${uid}/sessions`)),
+    signOutMember: (tid: string, uid: string) => api.post<void>(`${t(tid)}/members/${uid}:sign-out`),
+    resetMemberMFA: (tid: string, uid: string) => api.post<{ removed: number }>(`${t(tid)}/members/${uid}:reset-mfa`),
 
     invitations: (tid: string) => items(api.get<Items<Invitation>>(`${t(tid)}/invitations`)),
     invite: (tid: string, body: { email: string; tenant_role: TenantRole; app_roles: InvitedRole[] }) =>

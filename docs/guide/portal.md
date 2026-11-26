@@ -9,7 +9,7 @@ it at **`/portal/`**; there is nothing else to deploy. Technical details: [spec 
 | Page | What you can do | Who |
 |---|---|---|
 | Overview | organisation name, plan, status; counts of members, pending invitations, apps and workspaces; rename | everyone sees it; owners and admins rename |
-| Members | search; change a member's organisation role (owner, admin, member); remove a member; leave | everyone sees it; owners and admins change roles; only owners make or unmake owners; the last owner cannot be demoted or leave |
+| Members | search; change a member's organisation role (owner, admin, member); remove a member; leave; **Manage**: deactivate and reactivate, list their sessions, sign them out everywhere, reset their second factors (below) | everyone sees it; owners and admins change roles and manage members; only owners make, change or remove owners, deactivated ones included; the last owner cannot be demoted, deactivated or leave |
 | Invitations | invite by email with an organisation role and a role per enabled app; resend; revoke; state badges (pending, accepted, revoked, expired). Open invitations follow a role that is renamed | owners and admins |
 | App access | enable or disable apps; grant a member an app role for the whole organisation or one workspace; revoke | everyone sees it; owners and admins change it |
 | Workspaces | list, create, rename | everyone sees them; owners and admins change them |
@@ -25,6 +25,12 @@ The organisation switcher at the top of the sidebar lists your own organisations
 you on the same page when you switch. At its bottom, **Create organisation** makes another one that you own; a person
 with no organisation is offered the same. Both show only while the installation lets anyone create organisations
 (`MATURA_TENANT_SIGNUP`, below). Theme (light, dark, system) is in the user menu at the bottom.
+
+**Managing a member.** **Deactivate** keeps them a member, with their role and app roles, but ends their access to
+this organisation at once and refuses them new tokens for it until you **Reactivate** them. Their sessions, signing
+them out and resetting their second factors concern their whole account, so they are offered only for accounts your
+organisation governs (it verified their email domain, or created the account); otherwise the dialog shows the server's
+reason. Signing out ends every session of theirs.
 
 **Deleting an organisation.** An owner deletes it on Settings. It is then pending deletion: every one of its pages
 says so, with the date after which its data is deleted for good, and until then an owner restores it from there.
@@ -170,8 +176,7 @@ flow works there against a local Keycloak. With a maturad in dev mode no Keycloa
 
 ## Not built yet
 
-From doc 05 and TS8/TS9: API keys and service accounts, groups, per-workspace member lists, member deactivation,
-bulk CSV invitations and temporary passwords in the portal (the API has both), tenant-scoped custom roles (RL-7; operators edit an app's roles today, under Installation),
-sessions, audit sinks and export, agent grants and expiry, webhooks, branding, and translations. Doc 18's wider gates (Storybook, axe,
+From doc 05 and TS8/TS9: API keys and service accounts, groups, per-workspace member lists, bulk CSV invitations and temporary passwords in the portal (the API has both), tenant-scoped custom roles (RL-7; operators edit an app's roles today, under Installation),
+audit sinks and export, agent grants and expiry, webhooks, branding, and translations. Doc 18's wider gates (Storybook, axe,
 size-limit and Lighthouse in CI, DTCG tokens through Style Dictionary, Base UI, view transitions, command palette)
 are still to come.

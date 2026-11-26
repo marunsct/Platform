@@ -1021,7 +1021,10 @@ paths:
     patch:
       operationId: updateMember
       summary: Change a member's role or status
-      description: Owners and admins; only owners make, change or unmake owners.
+      description: |
+        Owners and admins; only owners make, change or unmake owners, active or deactivated. `status: deactivated`
+        keeps the member, their role and grants, but stops their tokens for this tenant at once and refuses new ones;
+        the last active owner cannot be deactivated (422).
       tags: [members]
       requestBody:
         required: true
@@ -1058,7 +1061,9 @@ paths:
     delete:
       operationId: removeMember
       summary: Remove a member
-      description: Anyone may leave; removing someone else needs owner or admin, and removing an owner needs an owner.
+      description: |
+        Anyone may leave; removing someone else needs owner or admin, and removing an owner (active or deactivated)
+        needs an owner.
       tags: [members]
       responses:
         '204':

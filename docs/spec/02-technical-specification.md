@@ -145,7 +145,7 @@ that mode unless `MATURA_ENV=development`.
 | Entitlements | `GET /v1/tenants/{tid}/entitlements`; operators: `PUT /admin/v1/tenants/{tid}/plan`, `GET/PUT /admin/v1/plans…` (§5.3) |
 | Support access | operators: `POST/GET /admin/v1/tenants/{tid}/support-access`, `POST …/{id}:end`; tenant: `GET /v1/tenants/{tid}/support-access`, `POST …/{id}:approve`, `:deny`, `:revoke` (§5.3) |
 | Workspaces | `GET/POST /v1/tenants/{tid}/workspaces`, `PATCH …/{wid}` (archive by status) |
-| Members | `GET/POST /v1/tenants/{tid}/members`, `PATCH/DELETE …/{uid}` |
+| Members | `GET/POST /v1/tenants/{tid}/members`, `PATCH/DELETE …/{uid}` (only owners and operators change, deactivate, reactivate or remove an owner, whether or not that membership is active; the last active owner stays) |
 | Invitations | `POST/GET /v1/tenants/{tid}/invitations`, `POST …/{id}:resend`, `DELETE …/{id}`, `POST /v1/invitations:accept`; unauthenticated: `GET /invitations/accept` (page), `GET /invitations/preview?token=` (§5.1) |
 | Apps | `PUT /admin/v1/apps/{slug}` (apply manifest), `GET /v1/apps`, `GET /v1/tenants/{tid}/apps`, `PUT/DELETE /v1/tenants/{tid}/apps/{app}` |
 | App roles | `GET /v1/apps/{slug}/roles`; operators: `POST /admin/v1/apps/{slug}/roles`, `PATCH/DELETE /admin/v1/apps/{slug}/roles/{name}` (RL-8 to RL-11) |
@@ -287,6 +287,10 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   still-running `Idempotency-Key` is explained, and the list is fetched again after any failed request for a secret.
 - **Roles:** the admin pages (invitations, agents, single sign-on, directory sync, audit log, settings) are in the
   sidebar only for owners, admins and operators; for others they show the same state without calling the API.
+- **Members:** owners and admins deactivate and reactivate members (`PATCH …/members/{uid}` `status`), and, for an
+  active member the organisation governs (§16.3), list their sessions, sign them out and reset their second factors,
+  each after a confirmation; the last two are offered only once the sessions could be read. Nothing is offered on
+  oneself, nor to an admin for an owner.
 - **Security in the organisation:** **Settings** has the security policy (§13.4), changed by owners and admins and
   shown read-only to others who may read it; the portal sends the whole policy with the version it read
   (`If-Match`), times typed in minutes and left in seconds as stored when untouched, and shows the server's reason for
