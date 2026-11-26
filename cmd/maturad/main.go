@@ -35,6 +35,7 @@ import (
 	"github.com/marunsct/Platform/internal/readiness"
 	"github.com/marunsct/Platform/internal/secrets"
 	"github.com/marunsct/Platform/internal/store"
+	"github.com/marunsct/Platform/internal/version"
 )
 
 func main() {
@@ -49,11 +50,15 @@ func main() {
 	}
 }
 
-// command runs the subcommand in args: none serves, `migrate` migrates the database and exits.
+// command runs the subcommand in args: none serves, `migrate` migrates the database and exits, `version` says which
+// build this is and needs no configuration.
 func command(ctx context.Context, log *slog.Logger, args []string) error {
 	switch {
 	case len(args) == 0:
 		return run(ctx, log)
+	case len(args) == 1 && (args[0] == "version" || args[0] == "--version"):
+		_, err := fmt.Println(version.Line("maturad"))
+		return err
 	case len(args) == 1 && args[0] == "migrate":
 		url, role, err := config.Migration()
 		if err != nil {
@@ -61,7 +66,7 @@ func command(ctx context.Context, log *slog.Logger, args []string) error {
 		}
 		return migrate(ctx, log, url, role)
 	}
-	return fmt.Errorf("unknown arguments %q: run maturad to serve, or maturad migrate", args)
+	return fmt.Errorf("unknown arguments %q: run maturad to serve, maturad migrate or maturad version", args)
 }
 
 // run serves until ctx ends.
@@ -70,6 +75,8 @@ func run(ctx context.Context, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	build := version.Get()
+	log.Info("maturad starting", "version", build.Version, "commit", build.Commit)
 	// cancelled on every return, so the background loops let go of their connections before the pools close
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()

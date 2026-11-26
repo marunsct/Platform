@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Writes the text of a GitHub release: the changelog's section, then what was published and how to check it.
+#
+#   scripts/release/notes.sh <version> <owner/repository> <commit>
+set -euo pipefail
+here="$(dirname "$0")"
+version="${1:?usage: notes.sh <version> <owner/repository> <commit>}"
+repo="${2:?owner/repository}"
+commit="${3:?commit}"
+owner="$(printf '%s' "${repo%%/*}" | tr '[:upper:]' '[:lower:]')" # registry names are lower case
+
+"$here/changelog.sh" "$version"
+cat <<NOTES
+
+## Artefacts
+
+| Artefact | Reference |
+|---|---|
+| Control plane image (amd64, arm64) | \`ghcr.io/$owner/maturad:$version\` |
+| Keycloak image (amd64, arm64) | \`ghcr.io/$owner/matura-keycloak:$version\` |
+| Helm chart | \`oci://ghcr.io/$owner/charts/matura\`, version \`$version\` |
+
+\`\`\`sh
+helm install matura oci://ghcr.io/$owner/charts/matura --version $version -f values.yaml
+\`\`\`
+
+The images and the chart are signed with [cosign](https://docs.sigstore.dev/) (keyless) by this repository's release
+workflow, and the images carry an SBOM and build provenance. Check a signature before you deploy:
+
+\`\`\`sh
+cosign verify ghcr.io/$owner/maturad:$version \\
+  --certificate-identity https://github.com/$repo/.github/workflows/release.yml@refs/tags/v$version \\
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+\`\`\`
+
+## Go SDK
+
+The Go SDK is a module of its own, versioned by tags named \`sdk/go/vX.Y.Z\`. This release does not create one. To
+publish the SDK as it is in this release, a maintainer runs:
+
+\`\`\`sh
+git tag sdk/go/v$version $commit
+git push origin sdk/go/v$version
+\`\`\`
+
+Never move or reuse such a tag: the Go module proxy keeps the first content it saw.
+NOTES

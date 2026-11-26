@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+
+	"github.com/marunsct/Platform/internal/version"
 )
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
@@ -15,6 +17,7 @@ const usage = `usage: matura <command> [flags]
 commands:
   check    readiness score, gaps and fixes for an installation (matura check -h)
   import   people, organisations and roles from Auth0, Clerk or Keycloak (matura import -h)
+  version  which build of matura this is
 
 environment:
   MATURA_URL     maturad's address (default http://localhost:6001)
@@ -31,6 +34,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return check(args[1:], stdout, stderr)
 	case "import":
 		return importCmd(args[1:], stdout, stderr)
+	case "version", "--version":
+		fmt.Fprintln(stdout, version.Line("matura"))
+		return 0
 	case "-h", "--help", "help":
 		fmt.Fprint(stdout, usage)
 		return 0

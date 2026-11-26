@@ -262,3 +262,12 @@ func TestAMetricsListenerThatCannotOpenIsFatal(t *testing.T) {
 		t.Fatalf("a free metrics address: %v", err)
 	}
 }
+
+func TestVersionNeedsNoConfiguration(t *testing.T) {
+	t.Setenv("MATURA_DATABASE_URL", "")
+	for _, arg := range []string{"version", "--version"} {
+		if err := command(context.Background(), slog.New(slog.DiscardHandler), []string{arg}); err != nil {
+			t.Errorf("%s: %v", arg, err)
+		}
+	}
+}
