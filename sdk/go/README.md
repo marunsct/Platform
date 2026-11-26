@@ -79,7 +79,10 @@ err := matura.WithPrincipalTenant(r.Context(), appPool, func(tx pgx.Tx) error { 
 ```
 
 Both run `set_config('matura.tenant_id', $1, true)` at the start of the transaction (`matura.SetTenant` does it in a
-transaction you already have). Connect `appPool` as a role that owns nothing and has no `BYPASSRLS`.
+transaction you already have). Connect `appPool` as a role that owns nothing and has no `BYPASSRLS`, and `ownerPool`
+as the owner of the tables: the contract tables' policies do not bind it, so the webhook handler and `Sync`, which
+write every tenant's rows, use it. `ApplyPrincipal` also works as the runtime role inside the principal's own
+tenant transaction.
 
 ## Every storage mode: TenantPool
 
@@ -104,7 +107,7 @@ err = tenants.WithTenant(ctx, job.TenantID, run)
 
 - The transaction commits when the function returns nil and rolls back otherwise; the `pgx.Tx` refuses everything
   afterwards (do not keep what its `Conn` returns). It starts with `matura.tenant_id`, `application_name`
-  (`<app>:<tenant>`), `search_path` in schema mode and, from the request's principal, `matura.user_id` and
+  (`<app>:<tenant>`), `search_path` in schema mode (the tenant's schema, then `public`, for extensions) and, from the request's principal, `matura.user_id` and
   `matura.workspace_id`.
 - Shared mode relies on your row-level security policies; write them with
   `nullif(current_setting('matura.tenant_id', true), '')::uuid`. A shared connection is reset (settings, temporary

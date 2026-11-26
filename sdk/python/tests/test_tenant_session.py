@@ -632,3 +632,35 @@ def _cleanup(fake, tenants, kind):
             conn.execute(text("SELECT set_config('matura.tenant_id', :t, true)"), {"t": tid})
             conn.execute(text("DELETE FROM note WHERE body = :b"), {"b": f"{kind} {tid}"})
         engine.dispose()
+
+
+@pytest.mark.parametrize("kind", ["async", "sync"])
+async def test_extensions_resolve_in_every_mode(fake, tenants, kind):
+    """The provisioner puts an app's extensions in ``public``; a schema tenant's search_path must reach it, and
+    reaching it must give the tenant nothing else."""
+    for tid in everyone(tenants):
+        fake.extension(tid)
+    h = Harness(fake, kind)
+
+    async def use(db):
+        score = (await db("SELECT similarity('abc', 'abc'), 'abc' % 'abc', current_schema()"))[0]
+        may_create = (await db("SELECT has_schema_privilege('public', 'CREATE')"))[0][0]
+        return score, may_create
+
+    try:
+        for mode in MODES:
+            tid = tenants[mode][0]
+            (score, matches, schema), may_create = await h.run(tid, use)
+            assert score == 1.0 and matches, mode
+            assert schema == (fake.tenants[tid]["schema"] if mode == "schema" else "public"), mode
+            if mode == "schema":
+                assert not may_create, "a schema tenant must not be able to put anything where others look"
+                other = fake.tenants[tenants[mode][1]]["schema"]
+
+                async def peek(db, other=other):
+                    return await db(f"SELECT body FROM {other}.note")
+
+                with pytest.raises(DBAPIError, match="permission denied"):
+                    await h.run(tid, peek)
+    finally:
+        await h.close()

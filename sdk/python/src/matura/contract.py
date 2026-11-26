@@ -59,19 +59,22 @@ CREATE TABLE IF NOT EXISTS matura_contract (version text PRIMARY KEY, applied_at
 """
 
 _PG_RLS = """
-ALTER TABLE matura_tenant ENABLE ROW LEVEL SECURITY; ALTER TABLE matura_tenant FORCE ROW LEVEL SECURITY;
+ALTER TABLE matura_tenant ENABLE ROW LEVEL SECURITY; ALTER TABLE matura_tenant NO FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS tenant_isolation ON matura_tenant;
 CREATE POLICY tenant_isolation ON matura_tenant USING (id = nullif(current_setting('matura.tenant_id', true), '')::uuid);
-ALTER TABLE matura_workspace ENABLE ROW LEVEL SECURITY; ALTER TABLE matura_workspace FORCE ROW LEVEL SECURITY;
+ALTER TABLE matura_workspace ENABLE ROW LEVEL SECURITY; ALTER TABLE matura_workspace NO FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS tenant_isolation ON matura_workspace;
 CREATE POLICY tenant_isolation ON matura_workspace USING (tenant_id = nullif(current_setting('matura.tenant_id', true), '')::uuid);
-ALTER TABLE matura_membership ENABLE ROW LEVEL SECURITY; ALTER TABLE matura_membership FORCE ROW LEVEL SECURITY;
+ALTER TABLE matura_membership ENABLE ROW LEVEL SECURITY; ALTER TABLE matura_membership NO FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS tenant_isolation ON matura_membership;
 CREATE POLICY tenant_isolation ON matura_membership USING (tenant_id = nullif(current_setting('matura.tenant_id', true), '')::uuid);
-ALTER TABLE matura_role_grant ENABLE ROW LEVEL SECURITY; ALTER TABLE matura_role_grant FORCE ROW LEVEL SECURITY;
+ALTER TABLE matura_role_grant ENABLE ROW LEVEL SECURITY; ALTER TABLE matura_role_grant NO FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS tenant_isolation ON matura_role_grant;
 CREATE POLICY tenant_isolation ON matura_role_grant USING (tenant_id = nullif(current_setting('matura.tenant_id', true), '')::uuid);
-ALTER TABLE matura_user ENABLE ROW LEVEL SECURITY; ALTER TABLE matura_user FORCE ROW LEVEL SECURITY;
+ALTER TABLE matura_user ENABLE ROW LEVEL SECURITY; ALTER TABLE matura_user NO FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS token_user ON matura_user;
+CREATE POLICY token_user ON matura_user FOR INSERT
+    WITH CHECK (version = 0 AND nullif(current_setting('matura.tenant_id', true), '') IS NOT NULL);
 DROP POLICY IF EXISTS tenant_isolation ON matura_user;
 CREATE POLICY tenant_isolation ON matura_user USING (EXISTS (SELECT 1 FROM matura_membership m
     WHERE m.user_id = matura_user.id AND m.tenant_id = nullif(current_setting('matura.tenant_id', true), '')::uuid));
@@ -158,10 +161,16 @@ def _upsert(table: str, key: list[str], cols: dict[str, Any],
     return sql, cols
 
 
+# matura_user's primary key is its only unique one. Naming it as the conflict target would make PostgreSQL ask that the
+# new row be visible, which in shared mode a user is not before the membership that follows (see the RLS policies).
+_NO_TARGET = ""
+
+
 def _placeholder(table: str, cols: dict[str, Any], key: str) -> tuple[str, dict[str, Any]]:
     names = list(cols)
+    target = f"({key}) " if key else ""
     sql = (f"INSERT INTO {table} ({', '.join(names)}) VALUES ({', '.join(':' + c for c in names)}) "
-           f"ON CONFLICT ({key}) DO NOTHING")
+           f"ON CONFLICT {target}DO NOTHING")
     return sql, cols
 
 
@@ -193,7 +202,7 @@ class Contract:
         d = self._d
         return _placeholder("matura_user", {"id": d.id(uid), "email": None, "email_verified": False,
                                             "display_name": None, "locale": None, "kind": "human",
-                                            "status": "active", "version": 0, "updated_at": d.ts(None)}, "id")
+                                            "status": "active", "version": 0, "updated_at": d.ts(None)}, _NO_TARGET)
 
     def statements(self, event: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
         """The SQL that applies one event (CloudEvents envelope as Matura sends it)."""
@@ -279,7 +288,7 @@ class Contract:
                 "id": d.id(principal.user_id), "email": principal.email or None,
                 "email_verified": principal.email_verified, "display_name": principal.name, "locale": None,
                 "kind": getattr(principal, "kind", "human"), "status": "active", "version": 0,
-                "updated_at": now}, "id"),
+                "updated_at": now}, _NO_TARGET),
             _placeholder("matura_membership", {
                 "tenant_id": d.id(principal.tenant_id), "user_id": d.id(principal.user_id),
                 "tenant_role": (principal.tenant_roles or ("member",))[0], "status": "active", "joined_at": now,

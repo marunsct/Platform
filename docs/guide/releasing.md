@@ -79,6 +79,7 @@ docker run --rm ghcr.io/<owner>/maturad:X.Y.Z version
 | `provisioner` | `go test -race` of `internal/placement`, `internal/api` and `internal/store` on password-auth Postgres 16 and 18 (the versions tested for registered database servers) |
 | `portal` | `npm run typecheck && npm test` in `web/portal`, then `make portal-dist-check` |
 | `sdk-typescript`, `sdk-python` | `npm test` in `sdk/typescript`; `uv run pytest` in `sdk/python` |
+| `sdk-routing` | `scripts/e2e-routing.sh`: the SDKs' routing against a real `maturad` and Postgres |
 | `sdk-packages` | `make sdk-check` |
 | `keycloak-extension` | `mvn verify` in `keycloak/extensions` |
 | `deploy` | `make deploy-check` |

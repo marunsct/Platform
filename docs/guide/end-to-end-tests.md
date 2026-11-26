@@ -49,6 +49,17 @@ cd e2e && PLAYWRIGHT_BROWSERS_PATH=$PWD/.browsers \
 Without `MATURA_E2E_PSQL` the single sign-on test is skipped: a domain is verified through DNS, which a test cannot
 publish, so it marks the domain verified in the database.
 
+## SDK database routing
+
+`scripts/e2e-routing.sh` (CI job `sdk-routing`) is separate from the stack above. It builds `maturad`, starts a Postgres
+of its own (port 27532) and runs `maturad` against it with the server registered for platform-managed storage. For each
+SDK, in `shared`, `schema` and `database` mode: the Python migration helper migrates every tenant (suspended ones are
+skipped; the plan's `statement_timeout` does not cut a migration short); sessions are routed and see their tenant's rows
+only; an extension resolves; the contract tables take the change feed and a token's rows under row-level security; a
+suspended tenant is refused and, once resumed, served again without a failed login. It needs Docker, uv, Node 24 and,
+unless Go is installed, a Go image; Linux. `ROUTING_SKIP="go typescript"` runs the Python SDK alone; the script's
+header lists the other settings.
+
 ## When something fails
 
 Playwright keeps a trace and a screenshot of each failed test in `e2e/test-results/`

@@ -397,10 +397,10 @@ next apply unless the manifest drops it too.
 
 ## 7. Data placement
 
-This section says what is built. What is marked **planned** is not: the SDKs' routing and migration helpers (§7.5,
-§7.6), password rotation (§7.4), moving a tenant between modes or servers (M5), and services other than Postgres
-([plan 24](../plan/24-data-service-tenancy.md)). Matura creates storage, hands out credentials and drops the storage;
-it never creates tables, runs migrations or reads app data, and it does not back up the databases it creates.
+This section says what is built. What is marked **planned** is not: password rotation (§7.4), moving a tenant between
+modes or servers (M5), and services other than Postgres ([plan 24](../plan/24-data-service-tenancy.md)). Matura creates
+storage, hands out credentials and drops the storage; it never creates tables, runs migrations or reads app data, and
+it does not back up the databases it creates.
 
 ### 7.1 Modes and managers
 
@@ -481,12 +481,14 @@ Disabling an app for a tenant keeps its placement, data and credentials.
 **Suspend and resume.** While a tenant is `suspended` or `pending_deletion`, the credentials call answers `409` with
 problem type `tenant-suspended` for its platform-managed placements in every mode. In `schema` and `database` mode the
 provisioner also sets the tenant's role `NOLOGIN` and then ends its sessions (`pg_terminate_backend`), normally within
-seconds of the change; resuming, or restoring to `active`, sets `LOGIN` again with the same password. A restore to
-`suspended` keeps it closed. A tenant being deleted (`deleting`) can log in again, so that the app can remove what
-refers to its data before it calls `:deleted`. `shared` mode's roles belong to all of the app's shared tenants and are
-never changed: there, and with app-managed storage, the app refuses a suspended tenant itself (from `matura_tenant`).
-A change that fails (the server cannot be reached) is recorded in the placement's `error` and retried after 1 minute,
-doubling to 5. Both changes are audited (`placement.access.suspended`, `placement.access.resumed`).
+seconds of the change; resuming, or restoring to `active`, sets `LOGIN` again with the same password. Until it has, the
+credentials call answers `409` `conflict` (to apps: not ready yet), so that no password the server would refuse is
+handed out; that holds too for a tenant resumed while its role was still being disabled. A restore to `suspended` keeps
+it closed. A tenant being deleted (`deleting`) can log in again, so that the app can remove what refers to its data
+before it calls `:deleted`. `shared` mode's roles belong to all of the app's shared tenants and are never changed:
+there, and with app-managed storage, the app refuses a suspended tenant itself (from `matura_tenant`). A change that
+fails (the server cannot be reached) is recorded in the placement's `error` and retried after 1 minute, doubling to 5.
+Both changes are audited (`placement.access.suspended`, `placement.access.resumed`).
 
 **What the admin role needs.** The role registered for a database server needs `CREATEDB` and `CREATEROLE`, not
 superuser, so a managed Postgres admin works. It grants itself membership, with inheritance, of the roles it creates,
@@ -515,7 +517,7 @@ Each takes a principal, or a tenant id for background jobs, and gives a transact
 | Mode | Pool | Every transaction starts with |
 |---|---|---|
 | `shared` | one for all shared tenants (their roles are common) | `set_config` (transaction-local) of `matura.tenant_id`, `matura.workspace_id`, `matura.user_id`, `application_name` = `<app>:<tenant>` |
-| `schema` | one per tenant: each has its own role and password | the same, and `search_path` set to the tenant's schema |
+| `schema` | one per tenant: each has its own role and password | the same, and `search_path` set to the tenant's schema, then `public` (§7.7) |
 | `database` | one per tenant database | the same as `shared` |
 
 Rules every SDK keeps:
@@ -530,8 +532,8 @@ Rules every SDK keeps:
    once when the app passes the tenant's `tenant.*`, `placement.*` or `tenant_app.*` event to the router. A refusal
    discards them. While maturad cannot be reached (network error, `429`, `5xx` other than a tenant key's) they are
    used until `expires_at`.
-4. Pools of schema and database tenants are small (2 connections, up to 5), at most 200 are kept, least recently used
-   closed first, unused ones after 10 minutes, and never one in use. Large installations put PgBouncer in front.
+4. Pools of schema and database tenants are small (at most 5 connections; Python keeps 2 open), at most 200 pools are
+   kept, least recently used closed first, unused ones after 10 minutes, and never one in use. Large installations put PgBouncer in front.
 5. App-managed placements are not routed: the app connects to its own storage.
 
 A suspension therefore reaches a shared-mode tenant within the 60 s of rule 3 (at once with the event); schema and
@@ -547,6 +549,9 @@ placement in `provisioned`, `migrating` or `ready`:
 2. in the tenant's storage, under an advisory lock, creates or updates the contract tables (row-level security in
    shared mode) and runs the app's Alembic upgrade on that connection (once per run for the shared database),
 3. calls `:ready` when the placement was not `ready` yet.
+
+The migrating session sets its own timeouts before the lock: no `statement_timeout` (or `--statement-timeout-ms`)
+and no idle-in-transaction timeout, whatever the plan gives the role (§7.7).
 
 A tenant that fails is reported and the others go on (exit status 1); tenants not provisioned yet, suspended or being
 deleted are skipped. App-managed storage is migrated only through the library, which is told where it is.
@@ -568,7 +573,8 @@ their own migration tool. Expand-and-contract migrations are required, since ten
 A missing value, or a negative number, means no limit, as does a timeout of 0; unknown keys are refused. A role is
 created with the limits, and a change of the plan, of the tenant's plan or of its overrides reaches existing roles
 within seconds. Timeouts apply to sessions that start afterwards. The same role migrates the tenant's storage, so a
-migration that may run longer sets `statement_timeout` for its own session. Shared mode's roles are common to every
+migrating session sets its own `statement_timeout` and `idle_in_transaction_session_timeout`; the Python migration
+helper does (§7.6). Shared mode's roles are common to every
 shared tenant of the app and get no limits. Neither limit divides a server's CPU, memory or disk between tenants.
 
 **Extensions.** `spec.tenancy.extensions` lists the Postgres extensions the app needs. Each must be on the operator's
@@ -576,8 +582,10 @@ allow-list, `MATURA_POSTGRES_EXTENSIONS` (empty by default): applying a manifest
 one that is no longer allowed makes provisioning fail before anything is created. The provisioner creates them (with
 `CREATE EXTENSION IF NOT EXISTS`, in the listed order, without `CASCADE`) in the shared database, in the `schema`
 mode database or in the tenant's database, in schema `public` unless the extension names its own. In `schema` mode the
-tenant's role is also given `USAGE` (not `CREATE`) on `public` and the `search_path` `t_<tenant>, public`; the
-credentials call still names the tenant's schema only, so code that sets `search_path` itself keeps `public` in it.
+tenant's role is also given `USAGE` (not `CREATE`) on `public` and the `search_path` `t_<tenant>, public`. The
+credentials call names the tenant's schema only; the SDKs and the migration helper set `search_path` to that schema
+followed by `public`, and code that sets it itself does the same. A role without `USAGE` (an app with no extensions)
+finds nothing there.
 The extension must be installed on the server, and an admin that is not a superuser can create only the extensions
 Postgres marks trusted, or those the managed service lets it. Extensions are created when storage is provisioned: one
 added to a manifest later is not created for existing `schema` and `database` placements (in `shared` mode, the next
@@ -893,7 +901,8 @@ recorded in the binary, or `dev` and `unknown`. Releases are made from tags `vX.
 | API | `httptest` server over the store: CRUD, problem+json errors, last-owner rule, idempotency keys |
 | Cross-tenant | every tenant route called as tenant B with tenant A's ids returns 404 |
 | Provisioner | creates, suspends and drops a shared database, a schema and a database on the test server, with a superuser and with an admin that has only `CREATEDB` and `CREATEROLE`; the runtime role cannot read another tenant's schema or database; CI runs these on password-auth Postgres 16 and 18 |
-| SDK | fake issuer, contract apply with shuffled duplicated events; routing in all three modes (planned, §7.5) |
+| SDK | fake issuer, contract apply with shuffled duplicated events; on a real Postgres, shared-mode row-level security, and routing in all three modes against a fake placement API (the migration helper too, in Python) |
+| SDK routing | `scripts/e2e-routing.sh` (CI job `sdk-routing`): the three SDKs against a real `maturad` and its provisioner in all three modes, with the migration helper, extensions, suspension and resumption |
 | Permissions | `internal/fga` unit tests and an in-memory fake (`fga/fgatest`); the same client and API suites run against a real OpenFGA when `MATURA_TEST_OPENFGA_URL` is set (`openfga run --datastore-engine memory`) |
 | Keycloak | `internal/keycloak` against an in-memory fake (`keycloaktest`, also used by the API tests); with `MATURA_TEST_KEYCLOAK_URL` against a real Keycloak 26.8 in a throwaway realm (sessions, credentials, identity providers, the realm export when the server has the extension) |
 | End to end | Compose stack with Keycloak and the example app (TS7); `scripts/e2e_identity.py` (MFA enrolment and challenge, recovery codes, step-up, member MFA reset, tenant OIDC IdP with JIT join, auto-link and a refused foreign domain, social sign-in, SSO-only with break-glass, and a SAML IdP brokered through Keycloak with `matura-mockidp`, including a refused altered response) |

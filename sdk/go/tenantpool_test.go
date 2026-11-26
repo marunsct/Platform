@@ -819,3 +819,31 @@ func TestTenantPoolCacheRaces(t *testing.T) {
 		t.Error("a closed pool served a transaction")
 	}
 }
+
+// TestTenantPoolFindsExtensions: the provisioner puts an app's extensions in public, which a schema tenant's
+// search_path must reach.
+func TestTenantPoolFindsExtensions(t *testing.T) {
+	f := newFakeMatura(t)
+	pool := matura.NewTenantPool(f.client, f.app, nil)
+	defer pool.Close()
+	for _, mode := range []string{"shared", "schema", "database"} {
+		tn := f.tenant(mode)
+		f.run(tn.database, "SET search_path = public", "CREATE EXTENSION IF NOT EXISTS pg_trgm")
+		if mode == "schema" {
+			f.run(tn.database, "GRANT USAGE ON SCHEMA public TO "+tn.user,
+				"ALTER ROLE "+tn.user+" IN DATABASE "+tn.database+" SET search_path = "+tn.schema+", public")
+		}
+		var score float32
+		var schema string
+		var create bool
+		if err := pool.WithTenant(context.Background(), tn.id, func(tx pgx.Tx) error {
+			return tx.QueryRow(context.Background(), `SELECT similarity('abc', 'abc'), current_schema(),
+				has_schema_privilege('public', 'CREATE')`).Scan(&score, &schema, &create)
+		}); err != nil {
+			t.Fatalf("%s: %v", mode, err)
+		}
+		if score != 1 || (mode == "schema" && (schema != tn.schema || create)) {
+			t.Errorf("%s: similarity %v in %s, may create in public %v", mode, score, schema, create)
+		}
+	}
+}

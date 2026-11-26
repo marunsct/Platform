@@ -79,7 +79,7 @@ Synchronous code uses `SyncTenantRouter(SyncMaturaAPI(...))` and `with tenants.t
 
 - The session commits when the block (or the handler, before the response is sent) ends, rolls back when it raises, and
   cannot be used afterwards. Every transaction, also one after your own `commit()`, starts with `matura.tenant_id`,
-  `matura.workspace_id`, `matura.user_id`, `application_name` (`<app>:<tenant>`) and, in schema mode, `search_path`.
+  `matura.workspace_id`, `matura.user_id`, `application_name` (`<app>:<tenant>`) and, in schema mode, `search_path` (the tenant's schema, then `public`, for extensions).
 - Shared mode relies on your row-level security policies; write them with
   `nullif(current_setting('matura.tenant_id', true), '')::uuid`, so a statement outside a tenant session sees nothing.
   Connections of the shared pool are reset (settings, temporary tables, cursors, listens, advisory locks) before the
@@ -118,8 +118,12 @@ else:
 - Each tenant is migrated as the role that owns its tables, after the contract tables (with row-level security in
   shared mode). The shared database is migrated once per run. A failing tenant is reported and the others go on; exit
   status 1. Tenants not provisioned, suspended or being deleted are skipped.
-- In shared mode the owner is subject to forced row-level security: a data migration sets `matura.tenant_id` tenant by
-  tenant, or it changes nothing.
+- A plan may give a tenant's role a `statement_timeout` and an idle-in-transaction timeout, and that role also
+  migrates. The migrating session sets its own: none, or `--statement-timeout-ms` / `statement_timeout_ms=`.
+- In shared mode the owner is subject to your tables' forced row-level security: a data migration sets
+  `matura.tenant_id` tenant by tenant, or it changes nothing. The contract tables do not force it on the owner, which
+  applies events, the feed and snapshots for every tenant: connect `webhook_router` and `Sync` as the owner
+  (`credentials(tenant, migrate=True)` for platform-managed storage), and requests as the runtime role.
 - New tenants: `webhook_router(secret, contract, begin, after_commit=migrator.handle_event)`, with
   `migrator = Migrator(SyncMaturaAPI(...), alembic_upgrade("alembic.ini"))`. Not from a `contract.on` hook: that runs
   inside the event's transaction. A failure there is logged; the next run of the command picks the tenant up.

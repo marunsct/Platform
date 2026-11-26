@@ -131,8 +131,10 @@ use `max_age` for a fresh sign-in.
 
 ## 3. Contract tables
 
-Created by the SDK's migration (`matura.contract.v1`, shipped as an Alembic operation, a plain SQL file and, later,
-Prisma and Goose files). Only the SDK writes to them; the app reads and references them.
+The tables are `matura.contract.v1`. Each SDK creates them (Python `Contract.create` / `create_sync`, which the
+migration helper calls; Go `Contract.Create`; TypeScript `ddl`), and the same SQL ships as files in `docs/contract/sql/`
+for other migration tools; an Alembic operation and Prisma and Goose files are **planned**. Only the SDK writes to
+them; the app reads and references them.
 
 Where they live:
 
@@ -235,19 +237,33 @@ CREATE TABLE matura_contract (                     -- which contract version thi
 );
 ```
 
-Row-level security on contract tables in `shared` mode (the SDK migration adds it):
+Row-level security on contract tables in `shared` mode (the SDK migration adds it;
+`docs/contract/sql/postgres-shared-rls.sql` is the file):
 
 ```sql
-ALTER TABLE matura_workspace  ENABLE ROW LEVEL SECURITY; ALTER TABLE matura_workspace  FORCE ROW LEVEL SECURITY;
+ALTER TABLE matura_workspace ENABLE ROW LEVEL SECURITY; ALTER TABLE matura_workspace NO FORCE ROW LEVEL SECURITY;
 CREATE POLICY tenant_isolation ON matura_workspace
-  USING (tenant_id = current_setting('matura.tenant_id', true)::uuid);
--- same policy on matura_membership and matura_role_grant;
--- matura_tenant: USING (id = current_setting('matura.tenant_id', true)::uuid)
+  USING (tenant_id = nullif(current_setting('matura.tenant_id', true), '')::uuid);
+-- the same for matura_membership and matura_role_grant;
+-- matura_tenant: USING (id = nullif(current_setting('matura.tenant_id', true), '')::uuid)
 -- matura_user:   USING (EXISTS (SELECT 1 FROM matura_membership m
 --                               WHERE m.user_id = matura_user.id
---                                 AND m.tenant_id = current_setting('matura.tenant_id', true)::uuid))
--- The SDK's sync writer runs as the app's owner role (no RLS) because it writes rows for every tenant.
+--                                 AND m.tenant_id = nullif(current_setting('matura.tenant_id', true), '')::uuid))
+--                and, for a user a token brings before any membership is stored:
+CREATE POLICY token_user ON matura_user FOR INSERT
+  WITH CHECK (version = 0 AND nullif(current_setting('matura.tenant_id', true), '') IS NOT NULL);
 ```
+
+Two roles use these tables:
+
+- The **owner** of the tables applies events, the change feed and snapshots (§5–§7). It writes rows of every tenant,
+  and a user before any membership, so the policies do not bind it (`NO FORCE`; your own tables keep `FORCE`, §4).
+  With platform-managed storage, connect the webhook receiver and the sync job with the credentials of
+  `{"purpose": "migrate"}`, and use them for nothing else at run time.
+- The **runtime** role owns nothing, is no member of the owner and has no `BYPASSRLS`. In a transaction it sees the
+  rows of the tenant it set, and none without one. It writes the rows a token creates (§5) inside that tenant's
+  transaction; for `matura_user` the insert must say `ON CONFLICT DO NOTHING` without a conflict target, because
+  naming one makes PostgreSQL require that the new row be visible.
 
 Deleted users keep their `id` row with `email`, `display_name` and `avatar_url` set to NULL and `status = 'deleted'`,
 so the app's foreign keys stay valid and the UI shows "deleted user".
@@ -261,8 +277,9 @@ so the app's foreign keys stay valid and the UI shows "deleted user".
    tenant.
 3. Columns naming a person reference `matura_user(id)`: `created_by`, `updated_by`, `assigned_to`.
 4. In `shared` mode each table gets `ENABLE` and `FORCE ROW LEVEL SECURITY` and the policy
-   `USING (tenant_id = nullif(current_setting('matura.tenant_id', true), '')::uuid)`. The SDK's Alembic helper
-   `op.matura_tenant_table("runs")` adds columns, keys, index and policy; `matura lint-db` fails CI if a table lacks them.
+   `USING (tenant_id = nullif(current_setting('matura.tenant_id', true), '')::uuid)`, written in your own migrations.
+   An Alembic helper `op.matura_tenant_table("runs")` that adds columns, keys, index and policy, and a `matura lint-db`
+   command that fails CI when a table lacks them, are **planned**.
 5. Indexes lead with `tenant_id` (and `workspace_id`).
 6. Never add columns to `matura_*` tables; app-specific user data goes in the app's own table keyed by `user_id`
    (e.g. `devflow_user_settings(tenant_id, user_id, …)`).
@@ -305,9 +322,11 @@ and arrives after it loses to the newer version, two renames applied out of orde
 snapshot repairs a row that kept an old name. An app applies `matura.grant.updated` like any other grant change (the
 row's `status` says whether it is active); it is not a new grant.
 
-From the token, the SDK upserts the user, tenant and membership only when the token's `ver` is newer than what it has
-cached (an in-process cache keyed by user and tenant, so most requests do no database write). Token claims carry
-fewer fields than events; a token-created row is completed by the next event or feed read.
+From the token, the SDK (`apply_principal`, Go `ApplyPrincipal`, TypeScript `applyPrincipal`) inserts the user, tenant
+and membership rows only where they are missing, with version 0, when the app calls it. Token claims carry fewer fields
+than events; a token-created row is completed by the next event or feed read. Skipping the call while the token's `ver`
+is no newer than one already seen, so that most requests do no database write, is **planned**; until then an app that
+cares remembers that itself.
 
 ## 6. Events
 
@@ -340,34 +359,57 @@ webhook response.
 
 `GET /v1/apps/{app}/changes?cursor=<opaque>&limit=500` with a client-credentials token. Returns changes in commit
 order across all tenants that use the app, and `next_cursor`. `GET /v1/apps/{app}/snapshot?tenant=<id>` returns the
-current state for bootstrap. In `schema` and `database` modes the SDK reads the feed once and writes each change to
-the right tenant's storage; cursors are kept per tenant.
+current state for bootstrap. The SDKs' `Sync` and webhook receivers write to the one database they are given. In
+`schema` and `database` modes the contract tables live in each tenant's storage (§3): reading the feed once and writing
+each change to the right tenant's storage, with a cursor per tenant, is **planned**. Until then the app does that
+routing itself, for example by applying `snapshot?tenant=<id>` (Python `snapshot_events`, Go `SnapshotEvents`,
+TypeScript `snapshotEvents`) on a connection to that tenant's storage, as the owner.
 
 ## 8. What the SDK gives the app (optional)
 
-The SDKs are shortcuts over §2–§7; §10 shows the same steps without one.
+The SDKs are shortcuts over §2–§7; §10 shows the same steps without one. In Python with FastAPI:
 
 ```python
-from matura import Matura, Principal, require_permission
+from fastapi import Depends, FastAPI
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
-matura = Matura.from_env()               # MATURA_ISSUER, MATURA_CLIENT_ID, MATURA_CLIENT_SECRET, MATURA_API
-app.add_middleware(matura.fastapi_middleware())
+from matura import Contract, MaturaAPI, Principal, SyncMaturaAPI, Verifier
+from matura.db import TenantRouter
+from matura.fastapi import MaturaFastAPI, webhook_router
+from matura.migrate import Migrator, alembic_upgrade
+
+tenants = TenantRouter(MaturaAPI(MATURA_URL, "devflow", CLIENT_ID, CLIENT_SECRET))   # one per process
+matura = MaturaFastAPI(Verifier(MATURA_ISSUER, "devflow"), tenants=tenants)
+app = FastAPI()
+matura.install(app)                      # answers tenant-not-ready and tenant-suspended as problem+json
 
 @app.get("/runs")
-async def list_runs(p: Principal = Depends(require_permission("run.read")),
-                    db: AsyncSession = Depends(matura.tenant_session)):   # planned: routed + scoped to p.tenant_id
+async def list_runs(p: Principal = matura.require_permission("run.read"),
+                    db: AsyncSession = Depends(matura.tenant_session)):   # routed and scoped to p.tenant_id
     return (await db.execute(select(Run))).scalars().all()               # RLS limits rows in shared mode
 
-app.include_router(matura.webhook_router())   # POST /matura/events
-matura.on("placement.provisioned", run_migrations_for_tenant)
+migrator = Migrator(SyncMaturaAPI(MATURA_URL, "devflow", CLIENT_ID, CLIENT_SECRET), alembic_upgrade("alembic.ini"))
+
+def committed(event):
+    tenants.handle_event(event)          # a suspension or placement change takes effect at once
+    migrator.handle_event(event)         # placement.provisioned: migrate the new tenant and report it ready
+
+# POST /matura/events; owner_engine connects as the owner of the contract tables (§3)
+app.include_router(webhook_router(WEBHOOK_SECRET, Contract("postgresql"), owner_engine.begin, after_commit=committed))
 ```
 
-`Principal`: `user_id`, `tenant_id`, `tenant_slug`, `workspace_id`, `tenant_roles`, `roles`, `permissions`,
-`mfa`, `session_id`, `is_service`, `kind` (`human`, `service`, `agent`), `actor` (the agent of a delegated token, or
-none). Helpers for apps that expose an MCP server or an API agents call: protected-resource metadata (RFC 9728) and
-the `WWW-Authenticate` challenge pointing to it. Helpers: `require_role`, `require_permission`, `require_tenant_role`,
-`require_mfa`. The verifier accepts access tokens only (§2.1). `Revocations` (load at start; poll it, or have the
-webhook handler and `Sync` feed it) makes the verifier refuse revoked tokens before they expire (§2.2, §6).
+Go (`TenantPool`) and TypeScript (`TenantClients`) route the same way; Go also has `Middleware` and webhook and
+`Sync` types, TypeScript `webhookHandler` and `Sync` (technical specification §7.5, the SDKs' READMEs).
+
+`Principal` (Python names): `user_id`, `tenant_id`, `tenant_slug`, `workspace_id`, `tenant_roles`, `roles`,
+`permissions`, `mfa`, `session_id`, `is_service`, `kind` (`human`, `service`, `agent`), `actor` (the agent of a
+delegated token, or none). Helpers for apps that expose an MCP server or an API agents call: protected-resource metadata
+(RFC 9728) and the `WWW-Authenticate` challenge pointing to it. Checks: a permission and a tenant in all three SDKs,
+role and tenant role in Go; requiring a second factor is the app's check of `mfa`, and further `require_*` helpers are
+**planned**. The verifier accepts access tokens only (§2.1). `Revocations` (load at start; poll it, or have the webhook
+handler and `Sync` feed it) makes the verifier refuse revoked tokens before they expire (§2.2, §6). A
+`Matura.from_env()` that configures all of this from environment variables is **planned**.
 
 ## 9. Adopting the contract in an existing app
 
@@ -383,18 +425,20 @@ level works without a Matura SDK.
 
 | Level | What the app does | What it needs |
 |---|---|---|
-| **0 Gateway** | nothing in code: `matura-gateway` (an identity-aware reverse proxy) signs users in and forwards `X-Matura-User`, `X-Matura-Tenant`, `X-Matura-Roles`, `X-Matura-Perms` and the token | the gateway in front of the app; the app trusts only the gateway |
+| **0 Gateway** (**planned**) | nothing in code: `matura-gateway` (an identity-aware reverse proxy) signs users in and forwards `X-Matura-User`, `X-Matura-Tenant`, `X-Matura-Roles`, `X-Matura-Perms` and the token | the gateway in front of the app; the app trusts only the gateway |
 | **1 Sign-in** | sign users in with OIDC; verify the access token (and that it is one, §2.1); read `sub`, `tid`, `wid`, `perms`; refuse requests without the needed permission | any OIDC client and JWT library |
 | **2 Directory** | run the contract SQL file; receive signed events at one URL; read the change feed at start-up and hourly; upsert by `version` | its migration tool, an HTTP endpoint, an HTTP client |
 | **3 Data placement** | ask for its placement and credentials per tenant; route connections; refuse tenants that are not ready or are suspended; run migrations on `placement.provisioned`; confirm ready and deleted | the placement API; in shared mode, one `set_config` per transaction |
 
-**Level 3 today.** The app does the routing itself: the SDKs call the placement API (the Go SDK also scopes a
-transaction to a tenant for shared mode), but connection routing by mode, the `tenant-not-ready` answer and a
-migration helper are **planned** (technical specification §7.5 and §7.6). The credentials call
-(`POST /v1/apps/{app}/placements/{tid}/credentials`) answers `409` with a problem type ending `/tenant-suspended` for
-a suspended tenant, or one waiting for deletion, and `/conflict` for a placement that is not ready for it. In `shared`
-mode, and for storage the app manages, nothing but the app keeps a suspended tenant out of its data: read
-`matura_tenant.status`.
+**Level 3 with an SDK.** The SDKs route platform-managed placements in all three modes and refuse tenants that are not
+ready or are suspended (§8, technical specification §7.5), and the Python SDK's `python -m matura.migrate` migrates
+every tenant's storage and reports it ready (§7.6); apps in other languages do those steps with their own migration
+tool. Storage the app manages it routes itself, and it confirms deletion (`:deleted`) itself in every case. The
+credentials call (`POST /v1/apps/{app}/placements/{tid}/credentials`) answers `409` with a problem type ending
+`/tenant-suspended` for a suspended tenant, or one waiting for deletion, and `/conflict` for a placement that is not
+ready for it. In `shared` mode, and for storage the app manages, nothing but this refusal (which the SDKs notice within
+a minute, or at once when given the event) and the app's own check of `matura_tenant.status` keeps a suspended tenant
+out of its data.
 
 ### 10.1 The same check in four stacks (level 1)
 
@@ -443,12 +487,12 @@ tested without a running Matura.
 |---|---|
 | Python (FastAPI, Django, Flask), TypeScript (Express, Fastify, Next.js), Go | official SDKs (TS7, TS7e) |
 | Java (Spring), .NET (ASP.NET Core) | SDKs after M2; until then the recipes above plus generated API clients |
-| Anything else (PHP, Ruby, Rust, Elixir, low-code) | recipes, OpenAPI-generated clients, contract SQL, test vectors, or the gateway |
+| Anything else (PHP, Ruby, Rust, Elixir, low-code) | recipes, OpenAPI-generated clients, contract SQL, test vectors; later the gateway (**planned**) |
 | Databases other than Postgres | contract tables for MySQL/MariaDB, SQL Server and SQLite (TS7e); no RLS there, so the app filters by `tenant_id` or uses schema or database mode |
 
 ### 10.4 Proving it: the conformance kit
 
-`matura conformance --app http://localhost:8000 --manifest matura.yaml` runs against any running app. It issues
+`matura-conformance --app http://localhost:8000 --manifest matura.yaml` runs against any running app. It issues
 tokens from a built-in test issuer for two tenants, sends signed events, and checks that the app:
 
 - refuses requests without a token, with an expired token, with a token for another audience, or with an ID token
@@ -456,7 +500,8 @@ tokens from a built-in test issuer for two tenants, sends signed events, and che
 - refuses an action whose permission is missing from `perms`;
 - never returns tenant A's records to tenant B (it creates records as A through the app's own API, listed in the
   manifest's `conformance` section, then reads them as B);
-- applies events idempotently and in version order, and catches up from the change feed;
+- accepts signed events, takes a repeated one without error, and refuses unsigned, altered or stale ones. Checking
+  that events are applied in version order and that the app catches up from the change feed is **planned**;
 - answers `tenant-not-ready` before its placement is ready (level 3; **planned**: the kit does not check it yet).
 
 ## 11. Resource permissions (optional, TS11)
