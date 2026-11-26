@@ -119,6 +119,44 @@ await api.placementReady("notes", tenantId);                           // after 
 await api.placementDeleted("notes", tenantId);                         // after deleting a retiring tenant's data
 ```
 
+## Database transactions per tenant
+
+With platform-managed placements (technical specification §7), `TenantClients` gives a `pg` transaction routed to the
+tenant's storage and scoped to it, in shared, schema and database mode. The SDK does not depend on `pg`: pass `pg.Pool`.
+
+```ts
+import pg from "pg";
+import { TenantClients, tenantProblem } from "@matura/sdk";
+
+const tenants = new TenantClients({ api, app: "notes", Pool: pg.Pool }); // one per process
+
+app.get("/notes", async (req, res, next) => {
+  try {
+    res.json(await tenants.tenantClient(req.principal, async (db) =>
+      (await db.query("SELECT id, title FROM note")).rows));   // this tenant's rows only
+  } catch (err) {
+    const p = tenantProblem(err);                              // 503 tenant-not-ready, 403 tenant-suspended
+    if (p) res.status(p.status).set(p.headers).send(p.body);
+    else next(err);
+  }
+});
+await tenants.tenantClient(job.tenantId, run, { signal: AbortSignal.timeout(30_000) }); // a background job
+```
+
+- The transaction commits when the function resolves and rolls back when it rejects; `db` refuses queries afterwards.
+  It starts with `matura.tenant_id`, `matura.workspace_id`, `matura.user_id`, `application_name` (`<app>:<tenant>`)
+  and, in schema mode, `search_path`. Await every query inside the function.
+- An aborted `signal` closes the connection. If the commit was already under way, whether it happened is unknown.
+- Shared mode relies on your row-level security policies; write them with
+  `nullif(current_setting('matura.tenant_id', true), '')::uuid`. A shared connection is reset (settings, temporary
+  tables, cursors, listens, advisory locks) before it is used again.
+- Credentials are kept in memory and asked for again after `maxAgeMs` (60 s). Pass every event you receive to
+  `tenants.handleEvent` and a change takes effect at once in that process. While maturad cannot be reached, a tenant
+  already served is served until its credentials expire (one hour).
+- `maxPools` (200, one in use is never closed), `idleMs` (10 minutes), `max` (5 per schema or database tenant),
+  `sharedMax` (10); `poolConfig` passes settings to `pg` (timeouts, your CA as `ssl`). The server's `sslmode` is
+  followed; `prefer` and `allow` are treated as `require`. App-managed storage is not routed (`RoutingError`).
+
 ## Resource permissions (OpenFGA)
 
 With an authorization model in the manifest (contract §11); maturad answers 501 when it runs without OpenFGA.
@@ -151,4 +189,5 @@ npm test           # compiles src and test to build-test/, runs node:test (inclu
 npm run typecheck
 ```
 
-The tests use `node:sqlite` (Node 22.5+), which prints an experimental warning.
+The tests use `node:sqlite` (Node 22.5+), which prints an experimental warning; set `MATURA_TEST_DATABASE_URL` (a
+PostgreSQL superuser) to also run the tenant routing tests.

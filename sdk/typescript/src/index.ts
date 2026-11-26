@@ -28,5 +28,9 @@ export {
 export {
   REVOCATION_WINDOW_SECONDS, Revocations, covers, type PollOptions, type Revocation,
 } from "./revocations.js";
+export {
+  NoTenant, RoutingError, TenantClients, TenantError, TenantNotReady, TenantSuspended, tenantProblem, type PgClient,
+  type PgPool, type PlacementSource, type QueryResult as TenantQueryResult, type TenantClientsOptions, type TenantDb,
+} from "./tenant.js";
 export { FakeIssuer, signedEvent, type TokenOptions } from "./testing.js";
 export { POSTGRES_SHARED_RLS_SQL, POSTGRES_SQL, SQLITE_SQL } from "./sql.js";

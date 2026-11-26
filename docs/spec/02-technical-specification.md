@@ -446,8 +446,8 @@ credentials in memory only.
 ### 7.5 SDK routing
 
 The SDKs route platform-managed placements: Python `tenant_session(principal)` (`matura.db.TenantRouter` and
-`SyncTenantRouter`) and Go `matura.TenantPool`. Each takes a principal, or a tenant id for background jobs, and gives
-a transaction scoped to that tenant.
+`SyncTenantRouter`), Go `matura.TenantPool` and TypeScript `tenantClient(principal, fn)` (`TenantClients`, for `pg`).
+Each takes a principal, or a tenant id for background jobs, and gives a transaction scoped to that tenant.
 
 | Mode | Pool | Every transaction starts with |
 |---|---|---|
