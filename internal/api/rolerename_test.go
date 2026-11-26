@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/marunsct/Platform/internal/ids"
 	"github.com/marunsct/Platform/internal/store"
 )
@@ -148,4 +150,95 @@ func TestRevokeDuringGrantChangeGetsTheNewerVersion(t *testing.T) {
 	if mine <= theirs || status != "revoked" {
 		t.Fatalf("revocation version %d (%s), the change it waited for had %d", mine, status, theirs)
 	}
+}
+
+// waitThenCommit runs request while a transaction that renames devflow's role is open, and commits the rename once
+// the request has had time to read the old name.
+func duringRename(t *testing.T, pool *pgxpool.Pool, from, to string, request func()) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `UPDATE app_role SET name = $2 WHERE name = $1`, from, to); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		request()
+	}()
+	select {
+	case <-done:
+	case <-time.After(500 * time.Millisecond):
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+}
+
+// SCIM group mappings name roles: they follow a rename, or the next reconciliation revokes the grants they made.
+func TestRoleRenameKeepsSCIMMappings(t *testing.T) {
+	e := setupSCIM(t)
+	op := client{t: t, srv: e.srv, user: ids.New(), op: true}
+	roles, mappings := "/admin/v1/apps/devflow/roles", "/v1/tenants/"+e.tid+"/scim/group-mappings"
+	mapGroup := func(role string) {
+		e.owner.must(http.StatusCreated, "POST", mappings,
+			map[string]any{"group": "Auditors", "app": "devflow", "role": role})
+	}
+	// a mapping left behind by a deleted role, whose name the renamed role then takes
+	op.must(http.StatusCreated, "POST", roles, map[string]any{"name": "reviewer", "permissions": []string{"run.start"}})
+	mapGroup("reviewer")
+	op.must(http.StatusNoContent, "DELETE", roles+"/reviewer", nil)
+	op.must(http.StatusCreated, "POST", roles, map[string]any{"name": "auditor", "permissions": []string{"run.start"}})
+	mapGroup("auditor")
+	uid := e.scim.must(http.StatusCreated, "POST", "/Users", map[string]any{"userName": "ana@acme.test"})["id"].(string)
+	group := func(name string) {
+		e.scim.must(http.StatusCreated, "POST", "/Groups", map[string]any{"displayName": name,
+			"members": []any{map[string]any{"value": uid}}})
+	}
+	group("Auditors")
+	grantID := func(role string) string {
+		for _, g := range e.owner.must(http.StatusOK, "GET", "/v1/tenants/"+e.tid+"/grants?user_id="+uid, nil)["items"].([]any) {
+			if g := g.(map[string]any); g["role"] == role {
+				return g["id"].(string)
+			}
+		}
+		t.Fatalf("no %s grant: %v", role, grantedRoles(t, e.owner, e.tid, uid))
+		return ""
+	}
+	before := grantID("auditor")
+
+	op.must(http.StatusOK, "PATCH", roles+"/auditor", map[string]any{"name": "reviewer"})
+	got := e.owner.must(http.StatusOK, "GET", mappings, nil)["items"].([]any)
+	if len(got) != 1 || got[0].(map[string]any)["role"] != "reviewer" {
+		t.Fatalf("mappings after the rename: %v", got)
+	}
+	group("Others") // any change of the person's groups reconciles their grants
+	if after := grantID("reviewer"); after != before {
+		t.Fatalf("the managed grant %s was replaced by %s", before, after)
+	}
+	log := e.owner.must(http.StatusOK, "GET", "/v1/tenants/"+e.tid+"/audit?action=scim.mapping_updated", nil)
+	if len(log["items"].([]any)) != 1 {
+		t.Errorf("audit: %v", log)
+	}
+}
+
+func TestSCIMMappingDuringRename(t *testing.T) {
+	srv, _, _, pool := setupPool(t)
+	op := client{t: t, srv: srv, user: ids.New(), op: true}
+	op.must(http.StatusOK, "PUT", "/admin/v1/apps/devflow", manifest)
+	owner := client{t: t, srv: srv, user: ids.New()}
+	tid := owner.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "acme", "name": "Acme"})["id"].(string)
+	owner.must(http.StatusOK, "PUT", "/v1/tenants/"+tid+"/apps/devflow", nil)
+	duringRename(t, pool, "operator", "runner", func() {
+		code, out := owner.do("POST", "/v1/tenants/"+tid+"/scim/group-mappings",
+			map[string]any{"group": "Ops", "app": "devflow", "role": "operator"})
+		if code != http.StatusUnprocessableEntity {
+			t.Errorf("a mapping to the old name: %d %v", code, out)
+		}
+	})
 }

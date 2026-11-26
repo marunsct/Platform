@@ -1199,7 +1199,9 @@ change: after every membership change, rename, deletion, mapping change, deactiv
 reconciles each affected person: for every mapped (app, role) of their groups, when they are an active member and
 the app is enabled, a tenant-wide grant is created unless they already hold that role, and remembered in
 `scim_managed_grant`; a remembered grant no longer backed by a group is revoked. Grants made by hand are never
-touched. A mapping made for an app the tenant enables later takes effect at the next change of the group.
+touched. A mapping made for an app the tenant enables later takes effect at the next change of the group. Renaming
+a role moves its mappings to the new name (`scim.mapping_updated`), so the grants they made stay; a mapping of the
+same group to the new name left behind by a deleted role is removed.
 Membership changes are also emitted as `scim_group.member_added` and `scim_group.member_removed` (payload
 `{tenant_id, group_id, user_id}`) for the OpenFGA syncer (§18.2); apps' change feeds and webhooks leave them out.
 

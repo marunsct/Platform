@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sort"
 
@@ -163,6 +164,22 @@ func syncManifestRoles(ctx context.Context, tx pgx.Tx, app App, m Manifest, v in
 	return nil
 }
 
+// holdRole reports whether the app has the role and keeps it from being renamed or deleted until tx ends, for
+// callers that store its name. A rename it waits for makes the old name unknown.
+func holdRole(ctx context.Context, tx pgx.Tx, appID uuid.UUID, name string) (bool, error) {
+	var one int
+	err := tx.QueryRow(ctx, `SELECT 1 FROM app_role WHERE app_id = $1 AND name = $2 FOR KEY SHARE`, appID, name).Scan(&one)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// liveTenant is the condition that the row aliased alias belongs to a tenant that is not being deleted.
+func liveTenant(alias string) string {
+	return `EXISTS (SELECT 1 FROM tenant t WHERE t.id = ` + alias + `.tenant_id AND t.status NOT IN ('deleting', 'deleted'))`
+}
+
 // deleteRole removes a role nobody holds. Revoked grants of it go too, since they reference it.
 func deleteRole(ctx context.Context, tx pgx.Tx, app App, r Role, v int64, defaultRole string) error {
 	if r.IsDefault && r.Name == defaultRole {
@@ -310,7 +327,10 @@ func (s *Store) UpdateRole(ctx context.Context, sc Scope, appSlug, name string, 
 		if newName == cur.Name {
 			return nil
 		}
-		return versionRenamedGrants(ctx, tx, app.ID, newName)
+		if err := versionRenamedGrants(ctx, tx, app.ID, newName); err != nil {
+			return err
+		}
+		return renameRoleInSCIMMappings(ctx, tx, app.ID, cur.Name, newName, v)
 	})
 	return out, err
 }
@@ -328,7 +348,7 @@ func versionRenamedGrants(ctx context.Context, tx pgx.Tx, appID uuid.UUID, role 
 	// in tenant order, the order their audit chains are then locked in
 	rows, err := tx.Query(ctx, `WITH up AS (
 			UPDATE role_grant g SET version = $3, updated_at = now() WHERE g.app_id = $1 AND g.role = $2
-				AND EXISTS (SELECT 1 FROM tenant t WHERE t.id = g.tenant_id AND t.status NOT IN ('deleting', 'deleted'))
+				AND `+liveTenant("g")+`
 			RETURNING g.*)
 		SELECT `+grantCols+` FROM up g JOIN app a ON a.id = g.app_id ORDER BY g.tenant_id, g.id`, appID, role, v)
 	if err != nil {
