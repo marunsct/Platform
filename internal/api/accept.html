@@ -107,6 +107,12 @@ async function finish(params) {
     $("signup").onclick = () => signIn(saved.token, saved.email, saved.tenant, { prompt: "create" });
     return;
   }
+  if (res.status === 402) {
+    // the plan's limit: say which, in the server's words
+    const detail = (await res.json().catch(() => ({}))).detail || "the plan's limit is reached";
+    return show("You cannot join " + saved.tenant + " yet", detail[0].toUpperCase() + detail.slice(1) + ".",
+      "Ask your admin to make room, then open the invitation link again.");
+  }
   if (!res.ok) return show("Something went wrong", "Open the invitation link from your email again.");
   sessionStorage.removeItem(KEY);
   show("You're in", "You joined " + saved.tenant + " with the roles your admin chose.",

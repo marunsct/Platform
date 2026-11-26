@@ -63,5 +63,6 @@ export function errorText(err: unknown): string {
   }
   if (needsAdmin(err)) return "You need admin access for this.";
   if (err instanceof ApiError && err.forbidden) return forbiddenMessage(err).text;
+  if (err instanceof ApiError && err.code === "plan-limit") return sentence(err.detail);
   return err instanceof Error ? err.message : String(err);
 }

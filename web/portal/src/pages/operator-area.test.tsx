@@ -139,6 +139,71 @@ describe("a tenant's record", () => {
   });
 });
 
+describe("plans", () => {
+  // what the editor does not show must survive a save: a PUT replaces the whole plan
+  const stored = {
+    id: "gold", name: "Gold", data_mode_required: "database", data_mode_default: "database", dedicated: true,
+    limits: { max_members: 10, max_agents: 2, apps: [], features: { sso: true }, meters: { "notes.runs": { limit: 5, period: "month" } }, postgres: { connection_limit: 20 }, seats_label: "gold" },
+  };
+
+  it("are listed, and editing one keeps everything the editor does not show", async () => {
+    let sent: unknown;
+    renderPortal("/operator/plans", {
+      ...signedIn(null, true),
+      "GET /admin/v1/plans": { body: { items: [stored] } },
+      "PUT /admin/v1/plans/gold": (body) => {
+        sent = body;
+        return { body: stored };
+      },
+    });
+    const row = await screen.findByRole("row", { name: /Gold/ });
+    expect(row.textContent).toContain("dedicated server");
+    fireEvent.click(within(row).getByRole("button", { name: "Edit Gold" }));
+    const members = screen.getByLabelText("Max members");
+    fireEvent.change(members, { target: { value: "lots" } });
+    expect(screen.getByRole("button", { name: "Save" })).toHaveProperty("disabled", true);
+    fireEvent.change(members, { target: { value: "1" } });
+    fireEvent.change(screen.getByLabelText("Max agents"), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByText("Plan Gold saved");
+    const { max_agents: _, ...rest } = stored.limits;
+    expect(sent).toEqual({ name: "Gold", data_mode_required: "database", data_mode_default: "database", dedicated: true, limits: { ...rest, max_members: 1 } });
+  });
+
+  it("do not replace an existing plan with a new one of the same id", async () => {
+    const { calls } = renderPortal("/operator/plans", { ...signedIn(null, true), "GET /admin/v1/plans": { body: { items: [stored] } } });
+    fireEvent.click(await screen.findByRole("button", { name: "New plan" }));
+    fireEvent.change(screen.getByLabelText("Plan id"), { target: { value: "gold" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create plan" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("already a plan gold");
+    expect(calls.some((c) => c.startsWith("PUT"))).toBe(false);
+  });
+
+  it("and a tenant's own limits are set on its record, keeping the other overrides", async () => {
+    let sent: unknown;
+    const e = { ...entitlements, overrides: { max_workspaces: 9, features: { byok: true } } };
+    renderPortal("/operator/tenants/alpha", {
+      ...signedIn(null, true),
+      "GET /v1/tenants/alpha": { body: tenantRow("alpha", { plan: "team" }) },
+      "GET /v1/tenants/alpha/entitlements": { body: e },
+      "GET /admin/v1/plans": { body: { items: [{ ...stored, id: "team", name: "Team" }, stored] } },
+      "PUT /admin/v1/tenants/alpha/plan": (body) => {
+        sent = body;
+        return { body: e };
+      },
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Change plan" }));
+    await screen.findByRole("option", { name: "Gold" });
+    fireEvent.change(screen.getByLabelText("Plan"), { target: { value: "gold" } });
+    fireEvent.change(screen.getByLabelText("Max members"), { target: { value: "-1" } });
+    fireEvent.change(screen.getByLabelText("Apps"), { target: { value: "list" } });
+    fireEvent.change(screen.getByLabelText("App slugs"), { target: { value: "notes, devflow" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByText("Plan saved");
+    expect(sent).toEqual({ plan: "gold", overrides: { max_workspaces: 9, features: { byok: true }, max_members: -1, apps: ["notes", "devflow"] } });
+  });
+});
+
 describe("creating a tenant for a customer", () => {
   const waiting = () => tenantRow("acme-corp", { name: "Acme Corp", awaiting_owner: true });
   const invitation = (email: string) => ({ id: "i1", email, tenant_role: "owner", app_roles: [], state: "pending", sent_count: 1, created_at: "2026-01-01T00:00:00Z", expires_at: "2026-01-08T00:00:00Z" });

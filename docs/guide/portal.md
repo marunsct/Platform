@@ -54,7 +54,13 @@ what you do there is about the whole installation. Anyone else who opens the add
 |---|---|
 | Dashboard | how many tenants (organisations) and users there are, by status, and each app with the number of tenants using it |
 | Tenants | every organisation by address name, with status, plan, members and creation date; search by name or address name; filter by status (deleted ones show only when you ask for them); **Load more** after the first 50; a name opens the tenant's record; **New tenant** (below) |
-| a tenant | its record, with the reason while it is suspended or pending deletion; usage against its limits; where each app keeps its data (read-only); rename; suspend (a reason is required) and resume; delete and restore (below); support access (below) |
+| Plans | each plan with its member, workspace and agent limits, apps and data placement; **New plan**; **Edit** the name, those limits and the apps |
+| a tenant | its record, with the reason while it is suspended or pending deletion; usage against its limits, with **Change plan** (the plan, and limits of the tenant's own on top of it); where each app keeps its data (read-only); rename; suspend (a reason is required) and resume; delete and restore (below); support access (below) |
+
+**Plans and limits.** A limit may be set below what a tenant already uses: nothing is removed, and the next addition
+is refused (someone accepting an invitation is told that the plan is full). Saving changes only the fields you changed:
+where a plan keeps data, its dedicated-server flag, features, meters, Postgres limits and any other keys are set
+through the API (`PUT /admin/v1/plans/{id}`) and are kept.
 
 **A tenant for a customer.** **New tenant** asks for the name, the address name (suggested from the name; it cannot
 be changed later), kind, plan and the owner's email. The tenant is created with no member, and you do not become one:

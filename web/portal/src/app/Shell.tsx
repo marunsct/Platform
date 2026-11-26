@@ -22,6 +22,7 @@ import {
   Settings,
   ShieldCheck,
   Sun,
+  Tags,
   UserRound,
   Users,
   X,
@@ -52,6 +53,7 @@ const tenantNav = [
 const operatorNav = [
   { to: "/operator", label: "Dashboard", icon: LayoutDashboard, exact: true },
   { to: "/operator/tenants", label: "Tenants", icon: Building2 },
+  { to: "/operator/plans", label: "Plans", icon: Tags },
 ] as const;
 
 /** Whether the page shown is in the operator area, for an operator (others get Not found there). */

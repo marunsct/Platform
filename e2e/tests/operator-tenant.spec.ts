@@ -41,7 +41,7 @@ test("operator: deletes a tenant with grace days and its typed address name, and
   const slug = `doomed-${run}`;
   const operatorPage = await as("operator");
   const operator = api(await tokenOf(operatorPage));
-  const tenant = await operator("POST", "/v1/tenants", { slug, name: `Doomed ${run}` });
+  const tenant = await operator("POST", "/v1/tenants", { slug, name: `Doomed ${run}`, owner_email: `doomed-${run}@portal.e2e.test` }); // no member
   await operator("POST", `/admin/v1/tenants/${tenant.id}:suspend`, { reason: "unpaid invoice" });
   try {
     await visit(operatorPage, `/operator/tenants/${tenant.id}`, tenant.name);

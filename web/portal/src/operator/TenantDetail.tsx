@@ -56,7 +56,7 @@ export function TenantDetailPage() {
             <Record tenant={t} />
             {t.awaiting_owner ? <OwnerInvitation tenant={t} /> : null}
             <TenantSupport tenant={t} />
-            <TenantUsage tid={t.id} />
+            <TenantUsage tid={t.id} editable={t.status !== "deleted"} />
             <TenantPlacements tid={t.id} />
           </>
         )}

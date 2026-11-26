@@ -7,6 +7,7 @@ import { keys } from "../app/queries";
 import { QueryView } from "../app/states";
 import { Badge, EmptyState, Table, Td, Th, THead, Tr } from "../ui";
 import { operatorKeys, useOperatorApi, type Entitlements } from "./api";
+import { ChangePlan } from "./TenantPlan";
 
 function rows(e: Entitlements) {
   const { limits, usage } = e;
@@ -31,7 +32,7 @@ function rows(e: Entitlements) {
   ];
 }
 
-export function TenantUsage({ tid }: { tid: string }) {
+export function TenantUsage({ tid, editable }: { tid: string; editable: boolean }) {
   const api = useOperatorApi();
   const entitlements = useQuery({ queryKey: operatorKeys.entitlements(tid), queryFn: () => api.entitlements(tid) });
   return (
@@ -40,10 +41,13 @@ export function TenantUsage({ tid }: { tid: string }) {
       <QueryView query={entitlements} rows={3}>
         {(e) => (
           <>
-            <p className="mb-2 text-[13px] text-fg-muted">
-              Plan: {e.plan ? e.plan.name || e.plan.id : "none"}
-              {e.overrides && Object.keys(e.overrides).length ? ", with limits of its own for this tenant" : ""}
-            </p>
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <p className="text-[13px] text-fg-muted">
+                Plan: {e.plan ? e.plan.name || e.plan.id : "none"}
+                {e.overrides && Object.keys(e.overrides).length ? ", with limits of its own for this tenant" : ""}
+              </p>
+              {editable ? <ChangePlan tid={tid} current={e} /> : null}
+            </div>
             <Table>
               <THead>
                 <tr>

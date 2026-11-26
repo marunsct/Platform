@@ -33,7 +33,7 @@ export interface Entitlements {
   tenant_id: string;
   plan: { id: string; name: string } | null;
   limits: Limits; // the plan's with the tenant's overrides applied
-  overrides: Limits | null;
+  overrides: (Limits & Record<string, unknown>) | null;
   usage: {
     members: number;
     workspaces: number;
@@ -59,6 +59,9 @@ export interface Plan {
   dedicated: boolean;
   limits: Limits & Record<string, unknown>; // keys the portal does not show are kept
 }
+
+/** A plan as PUT takes it: the whole of it, without its id. */
+export type PlanBody = Partial<Omit<Plan, "id" | "limits">> & { limits: Record<string, unknown> };
 
 export interface NewTenant {
   name: string;
@@ -95,6 +98,8 @@ function operatorEndpoints(api: ApiClient) {
     /** email "" sends it to the same address again. */
     sendOwnerInvitation: (tid: string, email: string) => api.post<Invitation>(`${adminPath(tid)}/owner-invitation`, email ? { email } : undefined),
     plans: () => api.get<{ items: Plan[] }>("/admin/v1/plans").then((r) => r.items),
+    putPlan: (id: string, body: PlanBody) => api.put<Plan>(`/admin/v1/plans/${encodeURIComponent(id)}`, body),
+    putTenantPlan: (tid: string, body: { plan: string; overrides: Record<string, unknown> }) => api.put<Entitlements>(`${adminPath(tid)}/plan`, body),
     suspend: (tid: string, reason: string) => api.post<Tenant>(`${adminPath(tid)}:suspend`, { reason }),
     resume: (tid: string) => api.post<Tenant>(`${adminPath(tid)}:resume`),
     /** graceDays "" is the installation's own grace period (MATURA_TENANT_DELETE_GRACE). */
