@@ -232,6 +232,7 @@ func run(ctx context.Context, log *slog.Logger) error {
 	}
 	api.AllowHTTPIdentityProviders = cfg.Env == "development"
 	server.SetDeletionGrace(cfg.DeleteGrace)
+	server.SetTenantSignup(cfg.TenantSignup)
 	server.SetInvitations(api.Invitations{AcceptURL: cfg.InviteAcceptURL, PublicURL: cfg.PublicURL,
 		Issuer: cfg.Issuer, ClientID: cfg.PortalClientID})
 	server.SetPortal(portal.Config{Auth: cfg.Auth, Issuer: cfg.Issuer, ClientID: cfg.PortalClientID})

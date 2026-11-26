@@ -23,7 +23,7 @@ func (s *Server) getMe(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"user": u, "operator": p.Operator})
+	writeJSON(w, http.StatusOK, map[string]any{"user": u, "operator": p.Operator, "tenant_signup": s.tenantSignup()})
 }
 
 // --- tenants ------------------------------------------------------------------------------------------------------
@@ -48,14 +48,32 @@ func (s *Server) createTenant(w http.ResponseWriter, r *http.Request) {
 		Kind    string     `json:"kind"`
 		Plan    string     `json:"plan"`
 		OwnerID *uuid.UUID `json:"owner_id"` // operators only: create on someone's behalf
+		// operators only: create it without a member and invite this address to be its owner
+		OwnerEmail *string `json:"owner_email"`
 	}
 	if !decode(w, r, &in) {
 		return
 	}
 	p := principalFrom(r.Context())
+	if s.operatorSignup && !p.Operator {
+		s.auditDenied(r, "tenant-signup-closed")
+		problem(w, http.StatusForbidden, "tenant-signup-closed",
+			"only the installation's operators create organisations here; ask one of them")
+		return
+	}
 	owner := p.UserID
-	if !p.Operator && (in.Plan != "" || in.OwnerID != nil || (in.Kind != "" && in.Kind != "company")) {
+	if !p.Operator && (in.Plan != "" || in.OwnerID != nil || in.OwnerEmail != nil ||
+		(in.Kind != "" && in.Kind != "company")) {
 		s.fail(w, r, errForbidden)
+		return
+	}
+	if in.OwnerEmail != nil {
+		if in.OwnerID != nil {
+			problem(w, http.StatusUnprocessableEntity, "invalid", "give owner_id or owner_email, not both")
+			return
+		}
+		s.createTenantAwaitingOwner(w, r, store.NewTenant{Slug: in.Slug, Name: in.Name, Kind: in.Kind, Plan: in.Plan},
+			*in.OwnerEmail)
 		return
 	}
 	if in.OwnerID != nil {

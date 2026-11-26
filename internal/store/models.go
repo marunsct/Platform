@@ -28,9 +28,10 @@ type Tenant struct {
 	Status          string     `json:"status"`
 	Plan            *string    `json:"plan"`
 	DataModeDefault string     `json:"data_mode_default"`
-	StatusReason    *string    `json:"status_reason,omitempty"` // operators only
-	PurgeAfter      *time.Time `json:"purge_after"`             // pending_deletion: when the purger deletes it
-	SupportAccess   string     `json:"support_access"`          // approval, allowed or off
+	StatusReason    *string    `json:"status_reason,omitempty"`  // operators only
+	PurgeAfter      *time.Time `json:"purge_after"`              // pending_deletion: when the purger deletes it
+	SupportAccess   string     `json:"support_access"`           // approval, allowed or off
+	AwaitingOwner   bool       `json:"awaiting_owner,omitempty"` // created by an operator; its owner has not accepted yet
 	Version         int64      `json:"version"`
 	CreatedAt       time.Time  `json:"created_at"`
 	UpdatedAt       time.Time  `json:"updated_at"`
@@ -44,6 +45,7 @@ func (t Tenant) Contract() Tenant {
 		t.Status = "suspended"
 	}
 	t.StatusReason = nil
+	t.AwaitingOwner = false // Matura's own business too
 	return t
 }
 

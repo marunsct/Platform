@@ -43,6 +43,7 @@ type Config struct {
 	SMTPUser           string
 	SMTPPassword       string
 	DeleteGrace        time.Duration // how long a deleted tenant can be restored; default 30 days
+	TenantSignup       string        // who may create tenants: open (anyone signed in, the default) or operators
 	ShutdownDelay      time.Duration // how long maturad keeps serving after readiness fails on shutdown
 	RateLimits         RateLimits
 	TrustedProxies     []netip.Prefix // reverse proxies whose X-Forwarded-For is believed (IP allow-lists, audit)
@@ -135,6 +136,10 @@ func FromEnv() (Config, error) {
 		return c, fmt.Errorf("MATURA_TENANT_DELETE_GRACE must be a duration such as 720h (30 days), got %q", grace)
 	}
 	c.DeleteGrace = d
+	c.TenantSignup = strings.ToLower(getenv("MATURA_TENANT_SIGNUP", "open"))
+	if c.TenantSignup != "open" && c.TenantSignup != "operators" {
+		return c, fmt.Errorf("MATURA_TENANT_SIGNUP must be open or operators, got %q", c.TenantSignup)
+	}
 	// Kubernetes takes a few seconds to stop routing to a terminating pod; a developer's machine has nothing to wait for
 	delay := "5s"
 	if c.Env == "development" {

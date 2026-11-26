@@ -216,6 +216,14 @@ func TestTenantDeletionGrace(t *testing.T) {
 		got["status_reason"] != "unpaid" {
 		t.Fatalf("restored a suspended tenant: %v", got)
 	}
+	// a reason given for the deletion is shown while it is pending, and the restore brings the suspension's back
+	if got := op.must(http.StatusAccepted, "DELETE", "/admin/v1/tenants/"+aid+"?reason=closing", nil); got["status_reason"] != "closing" {
+		t.Fatalf("deleted a suspended tenant: %v", got)
+	}
+	if got := op.must(http.StatusOK, "POST", "/admin/v1/tenants/"+aid+":restore", nil); got["status"] != "suspended" ||
+		got["status_reason"] != "unpaid" {
+		t.Fatalf("restored a tenant deleted with a reason: %v", got)
+	}
 	op.must(http.StatusOK, "POST", "/admin/v1/tenants/"+aid+":resume", nil)
 
 	// an operator deletes with no grace: the purger deletes it at once

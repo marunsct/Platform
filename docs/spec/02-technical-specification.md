@@ -58,7 +58,7 @@ migrations run as `matura_owner`.
 
 ```
 tenant(id, slug UNIQUE, name, kind, status, plan, data_mode_default, home_region, status_reason, purge_after,
-       restore_status, entitlement_overrides jsonb, support_access approval|allowed|off, version, created_at, updated_at)
+       restore_status, restore_reason, awaiting_owner, entitlement_overrides jsonb, support_access approval|allowed|off, version, created_at, updated_at)
 workspace(id, tenant_id → tenant, name, status, is_default, version, …)          UNIQUE(tenant_id, id)
 app_user(id = keycloak id, email UNIQUE (citext), email_verified, display_name, avatar_url, locale,
          kind, status, version, …)
@@ -141,7 +141,7 @@ that mode unless `MATURA_ENV=development`.
 
 | Area | Endpoints |
 |---|---|
-| Tenants | `POST/GET /v1/tenants`, `GET/PATCH/DELETE /v1/tenants/{tid}`, `POST /v1/tenants/{tid}:restore`; operators: `GET /admin/v1/tenants`, `POST /admin/v1/tenants/{tid}:suspend`, `:resume`, `:restore`, `DELETE /admin/v1/tenants/{tid}`, `GET /admin/v1/stats` (§5.3) |
+| Tenants | `POST/GET /v1/tenants`, `GET/PATCH/DELETE /v1/tenants/{tid}`, `POST /v1/tenants/{tid}:restore`; operators: `GET /admin/v1/tenants`, `GET`/`POST /admin/v1/tenants/{tid}/owner-invitation`, `POST /admin/v1/tenants/{tid}:suspend`, `:resume`, `:restore`, `DELETE /admin/v1/tenants/{tid}`, `GET /admin/v1/stats` (§5.3) |
 | Entitlements | `GET /v1/tenants/{tid}/entitlements`; operators: `PUT /admin/v1/tenants/{tid}/plan`, `GET/PUT /admin/v1/plans…` (§5.3) |
 | Support access | operators: `POST/GET /admin/v1/tenants/{tid}/support-access`, `POST …/{id}:end`; tenant: `GET /v1/tenants/{tid}/support-access`, `POST …/{id}:approve`, `:deny`, `:revoke` (§5.3) |
 | Workspaces | `GET/POST /v1/tenants/{tid}/workspaces`, `PATCH …/{wid}` (archive by status) |
@@ -287,6 +287,9 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   still-running `Idempotency-Key` is explained, and the list is fetched again after any failed request for a secret.
 - **Roles:** the admin pages (invitations, agents, single sign-on, directory sync, audit log, settings) are in the
   sidebar only for owners, admins and operators; for others they show the same state without calling the API.
+- **Plan and deletion in the organisation:** **Settings** shows the plan and usage (read-only) and lets owners delete
+  the organisation (name typed, `If-Match`). While it is pending deletion, a screen with `purge_after` stands in for
+  all its pages, and owners restore it there.
 - **Support access in the organisation:** **Settings** (`/portal/t/{tid}/settings`) has the `support_access`
   setting (changed by owners, with `If-Match`; shown to admins) and every request with its state, who answered and
   how often it was used; owners approve, deny and revoke. While a request is pending, owners and admins of an active
@@ -296,7 +299,11 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   organisations (`GET /v1/me/tenants`), operators included; they reach other organisations from the area. Anyone
   else gets "Page not found" there. The area is a view: the server's `/admin/v1` rules (§5.3) are what protect it.
   It reads a tenant only through `/admin/v1` and the routes on which operators have operator scope (record,
-  entitlements, placements), never its members, invitations, grants, workspaces or audit log.
+  entitlements, placements), never its members, invitations (but the owner invitation of a tenant waiting for its
+  owner, §5.3), grants, workspaces or audit log. It creates a tenant for an owner's email, deletes (after the address
+  name is typed) and restores it, sets its plan and overrides, defines plans, and edits apps' roles; a tenant's own
+  Roles page is read-only. A plan and a tenant's overrides are replaced whole by their `PUT`s, so the portal reads
+  what is stored and changes only the fields the operator changed.
 
 ### 5.3 Operator console: tenant lifecycle, entitlements and support access (TS10)
 
@@ -304,7 +311,9 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   `DELETE` (owners and operators) makes the tenant `pending_deletion` with `purge_after = now + grace` (default 30
   days, `MATURA_TENANT_DELETE_GRACE`; operators may pass `?grace_days=0…365` and `?reason=`); repeating it changes
   nothing. `:restore` (owners and operators) returns it to the status it had before (`restore_status`), so a
-  suspended tenant stays suspended. The **purger** (`internal/lifecycle`, one active replica, advisory lock 7351007,
+  suspended tenant stays suspended, with the reason it was suspended for: while the deletion is pending
+  `status_reason` shows the deletion's reason, if one was given, and the earlier one waits in `restore_reason`. The
+  **purger** (`internal/lifecycle`, one active replica, advisory lock 7351007,
   every minute) moves due tenants to `deleting` — `tenant.deleting` to every app, placements `retiring` (§7.3 step
   5), pending invitations revoked, support access ended — and marks a `deleting` tenant `deleted` (`tenant.deleted`)
   once none of its placements holds data. Events: `tenant.suspended`, `tenant.reactivated`, `tenant.updated` (plan,
@@ -312,6 +321,18 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   status. In events and snapshots a `pending_deletion` tenant appears as `suspended` (contract statuses are
   unchanged) with `purge_after`, and the operator's `status_reason` is left out; `GET /v1/me/tenants` and member
   reads leave it out too.
+- **Who creates tenants.** With `MATURA_TENANT_SIGNUP=open` (default) any signed-in person may, and becomes its
+  owner; with `operators` only operators may. The portal offers **Create organisation** (in the switcher, and to a
+  person with no organisation) only when it is `open`.
+- **A tenant for a customer.** `POST /v1/tenants` with `owner_email` (operators; not with `owner_id`) creates the
+  tenant and its default workspace with no member, marks it `awaiting_owner`, and emails an owner invitation to the
+  address, all in one transaction. The operator does not join it. While it waits, operators read and send that
+  invitation (`GET` and `POST /admin/v1/tenants/{tid}/owner-invitation`, the latter to the same or another address;
+  earlier links stop working; only while the tenant is `active`). The wait ends with the first owner, by that
+  invitation or another way (a user import, §5.1.1), which also revokes any open owner invitation, so no second
+  owner arrives through one; it never begins again. A tenant that has had an owner gets none from an operator (409):
+  a lost owner is recovered by import (§5.1.1). A member who accepts the owner invitation while the tenant waits
+  becomes its owner, and the plan's member limit does not apply to the first owner.
 - **Refusals.** The token mapper refuses a suspended tenant (`tenant_suspended`) and one pending deletion
   (`tenant_pending_deletion`) to everyone, owners included; without a named tenant it picks an active one first.
   Tokens already issued expire within their lifetime (5 min). The API answers members of a suspended tenant 403
@@ -856,6 +877,7 @@ URLs operators supply, app webhook endpoints (`/admin/v1/apps/{app}/webhooks`) a
 | `MATURA_KEYCLOAK_CLIENT_ID` | default `matura-admin` |
 | `MATURA_KEYCLOAK_URL` | Keycloak base URL maturad calls (default: from `MATURA_ISSUER`; the realm is always the issuer's) |
 | `MATURA_POSTGRES_EXTENSIONS` | comma-separated Postgres extensions apps may have created in the storage Matura provisions (§7.7); unset: none |
+| `MATURA_TENANT_SIGNUP` | who may create tenants (`POST /v1/tenants`): `open` (any signed-in person, default) or `operators` (anyone else gets 403 `tenant-signup-closed`; `GET /v1/me` reports the setting as `tenant_signup`) |
 | `MATURA_TENANT_DELETE_GRACE` | how long a deleted tenant can be restored before it is purged (Go duration, default `720h`) |
 | `MATURA_RATE_LIMIT_PUBLIC`, `_AUTH_FAILURES`, `_APP`, `_SCIM`, `_USER` | rate limits, `<per second>:<burst>` or `off` (§9.4) |
 | `MATURA_TRUSTED_PROXIES` | comma-separated addresses or CIDR ranges of reverse proxies whose `X-Forwarded-For` is believed; unset: the connection's address is the client's |

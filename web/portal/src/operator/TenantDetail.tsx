@@ -10,6 +10,7 @@ import { keys } from "../app/queries";
 import { Card, PageHeader, QueryView, formatDate } from "../app/states";
 import type { Tenant } from "../lib/types";
 import { TenantStatus } from "./status";
+import { OwnerInvitation } from "./OwnerInvitation";
 import { TenantActions } from "./TenantActions";
 import { TenantSupport } from "./TenantSupport";
 import { TenantPlacements, TenantUsage } from "./TenantUsage";
@@ -18,7 +19,7 @@ function Record({ tenant: t }: { tenant: Tenant }) {
   const rows: [string, ReactNode][] = [
     ["Status", <TenantStatus status={t.status} />],
     ...(t.status_reason ? [["Reason", t.status_reason] as [string, ReactNode]] : []),
-    ...(t.purge_after ? [["Deleted for good on", formatDate(t.purge_after)] as [string, ReactNode]] : []),
+    ...(t.purge_after ? [["Purge date", new Date(t.purge_after).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })] as [string, ReactNode]] : []),
     ["Plan", t.plan ?? "none"],
     ["Kind", t.kind],
     ["Default data placement", t.data_mode_default],
@@ -53,8 +54,9 @@ export function TenantDetailPage() {
           <>
             <PageHeader title={t.name} description={<span className="font-mono text-xs">{t.slug}</span>} actions={<TenantActions tenant={t} />} />
             <Record tenant={t} />
+            {t.awaiting_owner ? <OwnerInvitation tenant={t} /> : null}
             <TenantSupport tenant={t} />
-            <TenantUsage tid={t.id} />
+            <TenantUsage tid={t.id} editable={t.status !== "deleted"} />
             <TenantPlacements tid={t.id} />
           </>
         )}

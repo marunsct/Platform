@@ -19,6 +19,8 @@ export interface User {
 export interface Me {
   user: User;
   operator: boolean;
+  /** Who may create organisations here (MATURA_TENANT_SIGNUP). */
+  tenant_signup?: "open" | "operators";
 }
 
 export interface Tenant {
@@ -34,6 +36,8 @@ export interface Tenant {
   purge_after?: string | null;
   /** Operators' read-only access: with an owner's approval, without one, or not at all. */
   support_access?: SupportPolicy;
+  /** An operator created it and its owner has not accepted the invitation yet. */
+  awaiting_owner?: boolean;
   version: number;
   created_at: string;
   updated_at: string;
@@ -309,4 +313,26 @@ export interface SSOInput {
   client_secret?: string;
   metadata_url?: string;
   default_tenant_role?: TenantRole;
+}
+
+export interface Limits {
+  max_members?: number; // missing or negative: no limit
+  max_workspaces?: number;
+  max_agents?: number;
+  apps?: string[]; // missing or containing "*": every app
+  features?: Record<string, boolean>;
+}
+
+export interface Entitlements {
+  tenant_id: string;
+  plan: { id: string; name: string } | null;
+  limits: Limits; // the plan's with the tenant's overrides applied
+  overrides: (Limits & Record<string, unknown>) | null;
+  usage: {
+    members: number;
+    workspaces: number;
+    agents: number;
+    apps: string[];
+    meters: { meter: string; period: string; used: number; limit: number | null; hard: boolean }[];
+  };
 }

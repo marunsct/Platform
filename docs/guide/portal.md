@@ -13,16 +13,21 @@ it at **`/portal/`**; there is nothing else to deploy. Technical details: [spec 
 | Invitations | invite by email with an organisation role and a role per enabled app; resend; revoke; state badges (pending, accepted, revoked, expired). Open invitations follow a role that is renamed | owners and admins |
 | App access | enable or disable apps; grant a member an app role for the whole organisation or one workspace; revoke | everyone sees it; owners and admins change it |
 | Workspaces | list, create, rename | everyone sees them; owners and admins change them |
-| Roles | each app's roles, the permissions they grant and which is the default | everyone; installation operators also create, edit and delete roles (they apply in every organisation) |
+| Roles | each app's roles, the permissions they grant and which is the default (read-only: roles apply in every organisation, and operators change them in the operator area) | everyone |
 | Agents | create service accounts and AI agents (client secret shown once); rotate the secret (asks first); deactivate (kill switch) or reactivate; delete | owners and admins |
 | Single sign-on | verify email domains (TXT record shown to copy; check now, which says when the record is not found yet and shows why); connect an OIDC or SAML identity provider and copy the redirect URI, entity ID and metadata for its administrator; disconnect | owners and admins |
 | Directory sync | SCIM base URL and tokens (created, shown once, revoked); map identity-provider groups to app roles (removing a mapping asks first) | owners manage tokens; owners and admins manage mappings |
 | Audit log | filter by actor and action; open an event for its details and hashes (its action is a button, so the keyboard works); verify the hash chain | owners and admins |
-| Settings | support access: choose whether operators need an owner's approval (default), may start without it, or are refused; see every request with who answered and how often it was used; approve, deny, revoke | owners change it and answer; admins see it |
+| Settings | plan and usage against its limits (read-only); owners delete the organisation (typing its name); support access: choose whether operators need an owner's approval (default), may start without it, or are refused; see every request with who answered and how often it was used; approve, deny, revoke | owners change it and answer; admins see it |
 | My account | your profile as Matura knows it, a link to edit it at the identity provider, your organisations | everyone |
 
 The organisation switcher at the top of the sidebar lists your own organisations (operators too) and keeps
-you on the same page when you switch. Theme (light, dark, system) is in the user menu at the bottom.
+you on the same page when you switch. At its bottom, **Create organisation** makes another one that you own; a person
+with no organisation is offered the same. Both show only while the installation lets anyone create organisations
+(`MATURA_TENANT_SIGNUP`, below). Theme (light, dark, system) is in the user menu at the bottom.
+
+**Deleting an organisation.** An owner deletes it on Settings. It is then pending deletion: every one of its pages
+says so, with the date after which its data is deleted for good, and until then an owner restores it from there.
 
 **When an operator asks for support access**, every active owner gets an email with the operator's address, the
 reason, the duration and a link to Settings, and owners and admins see a banner on every page of the organisation
@@ -53,8 +58,28 @@ what you do there is about the whole installation. Anyone else who opens the add
 | Page | What you can do |
 |---|---|
 | Dashboard | how many tenants (organisations) and users there are, by status, and each app with the number of tenants using it |
-| Tenants | every organisation by address name, with status, plan, members and creation date; search by name or address name; filter by status (deleted ones show only when you ask for them); **Load more** after the first 50; a name opens the tenant's record |
-| a tenant | its record, with the reason while it is suspended or pending deletion; usage against its limits; where each app keeps its data (read-only); rename; suspend (a reason is required) and resume; support access (below) |
+| Tenants | every organisation by address name, with status, plan, members and creation date; search by name or address name; filter by status (deleted ones show only when you ask for them); **Load more** after the first 50; a name opens the tenant's record; **New tenant** (below) |
+| Apps | every registered app; an app's page lists its roles, with **New role**, **Edit** and **Delete**, which apply in every organisation using it |
+| Plans | each plan with its member, workspace and agent limits, apps and data placement; **New plan**; **Edit** the name, those limits and the apps |
+| a tenant | its record, with the reason while it is suspended or pending deletion; usage against its limits, with **Change plan** (the plan, and limits of the tenant's own on top of it); where each app keeps its data (read-only); rename; suspend (a reason is required) and resume; delete and restore (below); support access (below) |
+
+**Plans and limits.** A limit may be set below what a tenant already uses: nothing is removed, and the next addition
+is refused (someone accepting an invitation is told that the plan is full). Saving changes only the fields you changed:
+where a plan keeps data, its dedicated-server flag, features, meters, Postgres limits and any other keys are set
+through the API (`PUT /admin/v1/plans/{id}`) and are kept.
+
+**A tenant for a customer.** **New tenant** asks for the name, the address name (suggested from the name; it cannot
+be changed later), kind, plan and the owner's email. The tenant is created with no member, and you do not become one:
+the owner gets an invitation by email and has the organisation once they accept it, signed in with that address. Until
+then the tenant shows **waiting for its owner**, with **Resend** and **Change address** (each makes a new link, shown
+once so you can pass it on if this server has no SMTP relay; earlier links stop working). Once it has an owner,
+operators invite nobody into it.
+
+**Deleting a tenant.** **Delete** asks for the days until the purge (0 to 365; empty is the installation's grace
+period, `MATURA_TENANT_DELETE_GRACE`), an optional reason, and the tenant's address name typed out. Members lose
+access at once; the record shows the purge date, and **Restore** calls the deletion off until then, returning the
+tenant to the status it had before (a suspended one stays suspended, with its reason). After the purge date its data
+is deleted in every app and cannot be restored.
 
 **Support access.** The tenant's page says where yours stands: none, pending, active until a time, denied, expired,
 revoked, ended, or off. **Request support access** asks with a reason and a duration of up to 8 hours; an owner of
@@ -81,6 +106,7 @@ stack also adds the portal dev server's `http://localhost:6005/*` (`deploy/compo
 |---|---|
 | `MATURA_ISSUER` | the issuer the portal signs in with, given to the browser in `/portal/config.json`; its origin is added to the CSP `connect-src` |
 | `MATURA_PORTAL_CLIENT_ID` | the public client (default `matura-console`) |
+| `MATURA_TENANT_SIGNUP` | `open` (default): anyone signed in may create organisations; `operators`: only operators do, for installations where you onboard each customer (**New tenant**) |
 | `MATURA_AUTH=dev` | development only: the portal asks which user id, email and name to act as (and whether as an operator) and sends `X-Matura-Dev-*` headers instead of signing in |
 
 **Operators.** In an organisation you are not a member of, you can rename it; its admin pages open only with support
@@ -145,7 +171,7 @@ flow works there against a local Keycloak. With a maturad in dev mode no Keycloa
 ## Not built yet
 
 From doc 05 and TS8/TS9: API keys and service accounts, groups, per-workspace member lists, member deactivation,
-bulk CSV invitations and temporary passwords in the portal (the API has both), tenant-scoped custom roles (RL-7; operators edit an app's roles today),
+bulk CSV invitations and temporary passwords in the portal (the API has both), tenant-scoped custom roles (RL-7; operators edit an app's roles today, under Installation),
 sessions, security policies, audit sinks and export, agent grants and expiry, webhooks, branding, and translations. Doc 18's wider gates (Storybook, axe,
 size-limit and Lighthouse in CI, DTCG tokens through Style Dictionary, Base UI, view transitions, command palette)
 are still to come.

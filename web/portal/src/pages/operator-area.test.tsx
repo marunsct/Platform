@@ -139,6 +139,211 @@ describe("a tenant's record", () => {
   });
 });
 
+describe("an app's roles", () => {
+  const routes: Routes = {
+    ...signedIn("owner", true),
+    "GET /v1/apps": { body: { items: [{ id: "a1", slug: "notes", name: "Notes", client_id: "notes", status: "active", version: 1, manifest: { slug: "notes", name: "Notes", default_role: "viewer", permissions: [{ name: "doc.read" }, { name: "doc.edit" }] } }] } },
+    "GET /v1/apps/notes/roles": { body: { items: [{ name: "viewer", description: "", permissions: ["doc.read"], is_default: true, origin: "manifest", edited: false }] } },
+    "GET /v1/tenants/t1/apps": { body: { items: [] } },
+  };
+
+  it("are changed in the operator area, without opening a tenant", async () => {
+    let sent: unknown;
+    const { calls } = renderPortal("/operator/apps", {
+      ...routes,
+      "POST /admin/v1/apps/notes/roles": (body) => {
+        sent = body;
+        return { status: 201, body: { name: "editor", description: "", permissions: ["doc.edit"] } };
+      },
+    });
+    fireEvent.click(await screen.findByRole("link", { name: "Notes" }));
+    fireEvent.click(await screen.findByRole("button", { name: "New role" }));
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "editor" } });
+    fireEvent.click(screen.getByLabelText("doc.edit"));
+    fireEvent.click(screen.getByRole("button", { name: "Create role" }));
+    await screen.findByText("Role editor created");
+    expect(sent).toEqual({ name: "editor", description: "", permissions: ["doc.edit"] });
+    expect(calls.some((c) => c.includes("/v1/tenants/"))).toBe(false);
+  });
+
+  it("are read-only on a tenant's Roles page, for an operator too", async () => {
+    renderPortal("/t/t1/roles", routes);
+    await screen.findByText("viewer");
+    const main = screen.getByRole("main");
+    for (const name of ["New role", "Edit", "Delete"]) expect(within(main).queryByRole("button", { name })).toBeNull();
+    within(main).getByRole("link", { name: "Edit roles under Installation" });
+  });
+
+  it("App access shows no API route to a tenant's admins", async () => {
+    renderPortal("/t/t1/apps", { ...signedIn("owner"), "GET /v1/apps": { body: { items: [] } }, "GET /v1/tenants/t1/apps": { body: { items: [] } } });
+    await screen.findByText("No apps registered");
+    expect(screen.getByRole("main").textContent).not.toContain("/admin/v1");
+  });
+});
+
+describe("plans", () => {
+  // what the editor does not show must survive a save: a PUT replaces the whole plan
+  const stored = {
+    id: "gold", name: "Gold", data_mode_required: "database", data_mode_default: "database", dedicated: true,
+    limits: { max_members: 10, max_agents: 2, apps: [], features: { sso: true }, meters: { "notes.runs": { limit: 5, period: "month" } }, postgres: { connection_limit: 20 }, seats_label: "gold" },
+  };
+
+  it("are listed, and editing one keeps everything the editor does not show", async () => {
+    let sent: unknown;
+    renderPortal("/operator/plans", {
+      ...signedIn(null, true),
+      "GET /admin/v1/plans": { body: { items: [stored] } },
+      "PUT /admin/v1/plans/gold": (body) => {
+        sent = body;
+        return { body: stored };
+      },
+    });
+    const row = await screen.findByRole("row", { name: /Gold/ });
+    expect(row.textContent).toContain("dedicated server");
+    fireEvent.click(within(row).getByRole("button", { name: "Edit Gold" }));
+    const members = screen.getByLabelText("Max members");
+    fireEvent.change(members, { target: { value: "lots" } });
+    expect(screen.getByRole("button", { name: "Save" })).toHaveProperty("disabled", true);
+    fireEvent.change(members, { target: { value: "1" } });
+    fireEvent.change(screen.getByLabelText("Max agents"), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByText("Plan Gold saved");
+    const { max_agents: _, ...rest } = stored.limits;
+    expect(sent).toEqual({ name: "Gold", data_mode_required: "database", data_mode_default: "database", dedicated: true, limits: { ...rest, max_members: 1 } });
+  });
+
+  it("do not replace an existing plan with a new one of the same id", async () => {
+    const { calls } = renderPortal("/operator/plans", { ...signedIn(null, true), "GET /admin/v1/plans": { body: { items: [stored] } } });
+    fireEvent.click(await screen.findByRole("button", { name: "New plan" }));
+    fireEvent.change(screen.getByLabelText("Plan id"), { target: { value: "gold" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create plan" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("already a plan gold");
+    expect(calls.some((c) => c.startsWith("PUT"))).toBe(false);
+  });
+
+  it("and a tenant's own limits are set on its record, keeping the other overrides", async () => {
+    let sent: unknown;
+    const e = { ...entitlements, overrides: { max_workspaces: 9, features: { byok: true } } };
+    renderPortal("/operator/tenants/alpha", {
+      ...signedIn(null, true),
+      "GET /v1/tenants/alpha": { body: tenantRow("alpha", { plan: "team" }) },
+      "GET /v1/tenants/alpha/entitlements": { body: e },
+      "GET /admin/v1/plans": { body: { items: [{ ...stored, id: "team", name: "Team" }, stored] } },
+      "PUT /admin/v1/tenants/alpha/plan": (body) => {
+        sent = body;
+        return { body: e };
+      },
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Change plan" }));
+    await screen.findByRole("option", { name: "Gold" });
+    fireEvent.change(screen.getByLabelText("Plan"), { target: { value: "gold" } });
+    fireEvent.change(screen.getByLabelText("Max members"), { target: { value: "-1" } });
+    fireEvent.change(screen.getByLabelText("Apps"), { target: { value: "list" } });
+    fireEvent.change(screen.getByLabelText("App slugs"), { target: { value: "notes, devflow" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByText("Plan saved");
+    expect(sent).toEqual({ plan: "gold", overrides: { max_workspaces: 9, features: { byok: true }, max_members: -1, apps: ["notes", "devflow"] } });
+  });
+});
+
+describe("creating a tenant for a customer", () => {
+  const waiting = () => tenantRow("acme-corp", { name: "Acme Corp", awaiting_owner: true });
+  const invitation = (email: string) => ({ id: "i1", email, tenant_role: "owner", app_roles: [], state: "pending", sent_count: 1, created_at: "2026-01-01T00:00:00Z", expires_at: "2026-01-08T00:00:00Z" });
+
+  it("suggests the address name, sends the owner's email and plan, and shows the tenant waiting for its owner", async () => {
+    let to = "owner@acme.test";
+    const bodies: unknown[] = [];
+    const { calls } = renderPortal("/operator/tenants", {
+      ...signedIn(null, true),
+      "GET /admin/v1/tenants": { body: { items: [] } },
+      "GET /admin/v1/plans": { body: { items: [{ id: "team", name: "Team", data_mode_default: "shared", data_mode_required: null, dedicated: false, limits: {} }] } },
+      "POST /v1/tenants": (init) => {
+        bodies.push(init);
+        return { status: 201, body: waiting() };
+      },
+      "GET /v1/tenants/acme-corp": () => ({ body: waiting() }),
+      "GET /admin/v1/tenants/acme-corp/owner-invitation": () => ({ body: invitation(to) }),
+      "POST /admin/v1/tenants/acme-corp/owner-invitation": (init) => {
+        bodies.push(init);
+        to = (init as { email?: string } | undefined)?.email ?? to;
+        return { body: { ...invitation(to), accept_url: "http://matura.test/invitations/accept?token=abc" } };
+      },
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "New tenant" }));
+    const create = screen.getByRole("button", { name: "Create tenant" });
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Acme Corp" } });
+    expect(screen.getByLabelText("Address name")).toHaveProperty("value", "acme-corp");
+    expect(create).toHaveProperty("disabled", true); // an owner is needed
+    fireEvent.change(screen.getByLabelText("Owner's email"), { target: { value: "owner@acme.test" } });
+    await screen.findByRole("option", { name: "Team" });
+    fireEvent.change(screen.getByLabelText("Plan"), { target: { value: "team" } });
+    fireEvent.click(create);
+
+    const section = await screen.findByRole("region", { name: "Owner invitation" });
+    await within(section).findByText("owner@acme.test");
+    expect(bodies[0]).toEqual({ name: "Acme Corp", slug: "acme-corp", kind: "company", owner_email: "owner@acme.test", plan: "team" });
+
+    fireEvent.click(within(section).getByRole("button", { name: "Resend" }));
+    expect(await screen.findByLabelText("Invitation link")).toHaveProperty("value", "http://matura.test/invitations/accept?token=abc");
+    expect(bodies[1]).toBeUndefined();
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    fireEvent.click(within(section).getByRole("button", { name: "Change address" }));
+    fireEvent.change(screen.getByLabelText("Owner's email"), { target: { value: "other@acme.test" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send invitation" }));
+    await within(section).findByText("other@acme.test");
+    expect(bodies[2]).toEqual({ email: "other@acme.test" });
+    expect(calls.some((c) => c.includes("/v1/tenants/acme-corp/invitations"))).toBe(false);
+  });
+
+  it("asks for no invitation of a tenant that has an owner", async () => {
+    const { calls } = renderPortal("/operator/tenants/alpha", { ...signedIn(null, true), "GET /v1/tenants/alpha": { body: tenantRow("alpha") } });
+    await screen.findByRole("heading", { level: 1, name: "ALPHA" });
+    expect(screen.queryByRole("region", { name: "Owner invitation" })).toBeNull();
+    expect(calls.some((c) => c.includes("owner-invitation"))).toBe(false);
+  });
+});
+
+describe("deleting a tenant", () => {
+  it("needs the address name typed, sends the grace days, shows the purge date and restores", async () => {
+    let record = tenantRow("alpha", { status: "suspended", status_reason: "unpaid", version: 4 }) as Record<string, unknown>;
+    const change = (to: Record<string, unknown>) => () => {
+      record = tenantRow("alpha", to);
+      return { body: record };
+    };
+    const { calls } = renderPortal("/operator/tenants/alpha", {
+      ...signedIn(null, true),
+      "GET /v1/tenants/alpha": () => ({ body: record }),
+      "DELETE /admin/v1/tenants/alpha": change({ status: "pending_deletion", status_reason: "closing", purge_after: "2027-03-15T12:00:00Z", version: 5 }),
+      "POST /admin/v1/tenants/alpha:restore": change({ status: "suspended", status_reason: "unpaid", version: 6 }),
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    const confirm = screen.getByRole("button", { name: "Delete tenant" });
+    const slug = screen.getByLabelText("Type alpha to confirm");
+    expect(confirm).toHaveProperty("disabled", true);
+    fireEvent.change(slug, { target: { value: "alph" } });
+    expect(confirm).toHaveProperty("disabled", true);
+    fireEvent.change(slug, { target: { value: "alpha" } });
+    expect(confirm).toHaveProperty("disabled", false);
+    const days = screen.getByLabelText("Days until the purge");
+    for (const bad of ["366", "-1", "1.5", "soon"]) {
+      fireEvent.change(days, { target: { value: bad } });
+      expect(confirm).toHaveProperty("disabled", true);
+    }
+    fireEvent.change(days, { target: { value: "14" } });
+    fireEvent.change(screen.getByLabelText("Reason (optional)"), { target: { value: "closing" } });
+    fireEvent.click(confirm);
+    await screen.findByText("Purge date");
+    screen.getByText(/Mar 15, 2027|15 Mar 2027/);
+    expect(calls).toContain("DELETE /admin/v1/tenants/alpha?grace_days=14&reason=closing");
+    expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+    fireEvent.click(screen.getByRole("button", { name: "Restore tenant" }));
+    await screen.findByRole("button", { name: "Resume" }); // suspended again, as before
+    screen.getByText("unpaid");
+    expect(screen.queryByText("Purge date")).toBeNull();
+  });
+});
+
 describe("a member of a suspended organisation", () => {
   it("is told that it is suspended", async () => {
     const refused = problem(403, "tenant-suspended", "this organisation is suspended; contact the installation's operators");

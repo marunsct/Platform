@@ -16,19 +16,23 @@ import {
   Menu as MenuIcon,
   Monitor,
   Moon,
+  Plus,
   RefreshCw,
   ScrollText,
   Server,
   Settings,
   ShieldCheck,
   Sun,
+  Tags,
   UserRound,
   Users,
   X,
 } from "lucide-react";
 import { useApp } from "./context";
+import { CreateTenant } from "./CreateTenant";
+import { PendingDeletion } from "./PendingDeletion";
 import { keys, useCurrentTenant, useMe, useTenants } from "./queries";
-import { Avatar, ErrorState } from "./states";
+import { Avatar, ErrorState, LoadingRows } from "./states";
 import { SupportBanner } from "./SupportBanner";
 import { SupportNote } from "./SupportNote";
 import { applyTheme, lastTenant, readTheme, rememberTenant, type ThemeChoice } from "./theme";
@@ -52,6 +56,8 @@ const tenantNav = [
 const operatorNav = [
   { to: "/operator", label: "Dashboard", icon: LayoutDashboard, exact: true },
   { to: "/operator/tenants", label: "Tenants", icon: Building2 },
+  { to: "/operator/apps", label: "Apps", icon: AppWindow },
+  { to: "/operator/plans", label: "Plans", icon: Tags },
 ] as const;
 
 /** Whether the page shown is in the operator area, for an operator (others get Not found there). */
@@ -94,7 +100,9 @@ function TenantSwitcher() {
   const routeId = matches.at(-1)?.routeId ?? "/t/$tid/";
   const section = routeId.startsWith("/t/$tid") ? routeId : "/t/$tid/";
   const { ep } = useApp();
-  const operator = !!useMe().data?.operator;
+  const me = useMe().data;
+  const operator = !!me?.operator;
+  const [creating, setCreating] = useState(false);
   const installation = useInOperatorArea();
   // an operator may be looking at an organisation that is not in their list: its name comes from its record
   const other = useQuery({ queryKey: keys.tenant(tid), queryFn: () => ep.tenant(tid), enabled: operator && !!tid && !entry && tenants.isSuccess });
@@ -103,64 +111,81 @@ function TenantSwitcher() {
   if (tenants.isPending) return <Skeleton className="h-9 w-full" />;
   const list = tenants.data ?? [];
   return (
-    <Menu
-      className="w-full"
-      trigger={({ open, toggle }) => (
-        <button
-          onClick={toggle}
-          aria-expanded={open}
-          aria-haspopup="menu"
-          className="flex h-9 w-full items-center gap-2 rounded-md border border-border bg-bg-elevated px-2 text-left hover:bg-bg-muted"
-        >
-          <span className="inline-flex size-5 shrink-0 items-center justify-center rounded bg-accent text-[10px] font-semibold text-accent-fg">
-            {installation ? <Server className="size-3" aria-hidden /> : (entry?.name ?? other.data?.name ?? "?").slice(0, 1).toUpperCase()}
-          </span>
-          <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{name}</span>
-          <ChevronsUpDown className="size-3.5 shrink-0 text-fg-subtle" aria-hidden />
-        </button>
-      )}
-    >
-      {(close) => (
-        <>
-          {operator ? (
-            <>
-              <MenuItem
-                active={installation}
-                icon={installation ? <Check /> : <Server />}
-                onSelect={() => {
-                  close();
-                  void navigate({ to: "/operator" });
-                }}
-              >
-                Installation
-              </MenuItem>
-              <MenuSeparator />
-            </>
-          ) : null}
-          <MenuLabel>Organisations</MenuLabel>
-          <div className="max-h-72 overflow-y-auto">
-            {list.length === 0 ? <p className="px-2 py-1.5 text-xs text-fg-muted">You are not a member of any organisation yet.</p> : null}
-            {list.map((t) => (
-              <MenuItem
-                key={t.id}
-                active={!installation && t.id === tid}
-                icon={!installation && t.id === tid ? <Check /> : <Building2 />}
-                onSelect={() => {
-                  close();
-                  rememberTenant(t.id);
-                  void navigate({ to: section as "/t/$tid", params: { tid: t.id } });
-                }}
-              >
-                <span className="flex items-center justify-between gap-2">
-                  <span className="truncate">{t.name}</span>
-                  <span className="text-[11px] text-fg-subtle">{t.tenant_role}</span>
-                </span>
-              </MenuItem>
-            ))}
-          </div>
-        </>
-      )}
-    </Menu>
+    <>
+      <CreateTenant open={creating} onClose={() => setCreating(false)} />
+      <Menu
+        className="w-full"
+        trigger={({ open, toggle }) => (
+          <button
+            onClick={toggle}
+            aria-expanded={open}
+            aria-haspopup="menu"
+            className="flex h-9 w-full items-center gap-2 rounded-md border border-border bg-bg-elevated px-2 text-left hover:bg-bg-muted"
+          >
+            <span className="inline-flex size-5 shrink-0 items-center justify-center rounded bg-accent text-[10px] font-semibold text-accent-fg">
+              {installation ? <Server className="size-3" aria-hidden /> : (entry?.name ?? other.data?.name ?? "?").slice(0, 1).toUpperCase()}
+            </span>
+            <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{name}</span>
+            <ChevronsUpDown className="size-3.5 shrink-0 text-fg-subtle" aria-hidden />
+          </button>
+        )}
+      >
+        {(close) => (
+          <>
+            {operator ? (
+              <>
+                <MenuItem
+                  active={installation}
+                  icon={installation ? <Check /> : <Server />}
+                  onSelect={() => {
+                    close();
+                    void navigate({ to: "/operator" });
+                  }}
+                >
+                  Installation
+                </MenuItem>
+                <MenuSeparator />
+              </>
+            ) : null}
+            <MenuLabel>Organisations</MenuLabel>
+            <div className="max-h-72 overflow-y-auto">
+              {list.length === 0 ? <p className="px-2 py-1.5 text-xs text-fg-muted">You are not a member of any organisation yet.</p> : null}
+              {list.map((t) => (
+                <MenuItem
+                  key={t.id}
+                  active={!installation && t.id === tid}
+                  icon={!installation && t.id === tid ? <Check /> : <Building2 />}
+                  onSelect={() => {
+                    close();
+                    rememberTenant(t.id);
+                    void navigate({ to: section as "/t/$tid", params: { tid: t.id } });
+                  }}
+                >
+                  <span className="flex items-center justify-between gap-2">
+                    <span className="truncate">{t.name}</span>
+                    <span className="text-[11px] text-fg-subtle">{t.tenant_role}</span>
+                  </span>
+                </MenuItem>
+              ))}
+            </div>
+            {me?.tenant_signup === "open" ? (
+              <>
+                <MenuSeparator />
+                <MenuItem
+                  icon={<Plus />}
+                  onSelect={() => {
+                    close();
+                    setCreating(true);
+                  }}
+                >
+                  Create organisation
+                </MenuItem>
+              </>
+            ) : null}
+          </>
+        )}
+      </Menu>
+    </>
   );
 }
 
@@ -286,7 +311,14 @@ export function Shell({ children }: { children?: ReactNode }) {
             <>
               {tid && !loading && role === "operator" ? <SupportNote tid={tid} /> : null}
               {tid && (role === "owner" || role === "admin") && entry?.status === "active" ? <SupportBanner key={tid} tid={tid} owner={role === "owner"} /> : null}
-              {children ?? <Outlet />}
+              {/* an organisation's pages wait for its status: one pending deletion has none to show */}
+              {tid && loading ? (
+                <LoadingRows />
+              ) : tid && entry?.status === "pending_deletion" ? (
+                <PendingDeletion tenant={entry} owner={role === "owner"} />
+              ) : (
+                (children ?? <Outlet />)
+              )}
             </>
           )}
         </main>

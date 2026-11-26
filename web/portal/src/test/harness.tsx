@@ -25,7 +25,7 @@ afterEach(cleanup);
 
 export type Reply = { status?: number; body?: unknown; headers?: Record<string, string> };
 /** Keys are "METHOD /path" without the query string. */
-export type Routes = Record<string, Reply | (() => Reply)>;
+export type Routes = Record<string, Reply | ((body?: unknown) => Reply)>;
 
 export const problem = (status: number, code: string, detail: string, headers?: Record<string, string>): Reply => ({
   status,
@@ -63,7 +63,7 @@ export function renderPortal(path: string, routes: Routes, auth: Partial<Auth> =
       const key = `${init?.method ?? "GET"} ${url.split("?")[0]}`;
       calls.push(`${init?.method ?? "GET"} ${url}`);
       const r = routes[key];
-      const reply = typeof r === "function" ? r() : (r ?? problem(404, "not-found", "not found"));
+      const reply = typeof r === "function" ? r(init?.body ? JSON.parse(String(init.body)) : undefined) : (r ?? problem(404, "not-found", "not found"));
       const status = reply.status ?? 200;
       return new Response(status === 204 ? null : JSON.stringify(reply.body ?? {}), { status, headers: reply.headers });
     }) as typeof fetch,

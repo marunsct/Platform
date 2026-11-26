@@ -57,6 +57,15 @@ func newInvitationToken() (string, error) {
 
 // compose writes the invitation email in the inviter's words.
 func (s *Server) compose(r *http.Request, tid uuid.UUID, token string) store.Compose {
+	tenant := "a team"
+	if t, err := s.store.GetTenant(r.Context(), store.Scope{Operator: true}, tid); err == nil {
+		tenant = t.Name
+	}
+	return s.composeFor(r, tenant, token)
+}
+
+// composeFor is compose for a tenant whose name is at hand (one being created has no other way).
+func (s *Server) composeFor(r *http.Request, tenant, token string) store.Compose {
 	p := principalFrom(r.Context())
 	inviter := p.Name
 	if inviter == "" {
@@ -64,10 +73,6 @@ func (s *Server) compose(r *http.Request, tid uuid.UUID, token string) store.Com
 	}
 	if inviter == "" {
 		inviter = "Your administrator"
-	}
-	tenant := "a team"
-	if t, err := s.store.GetTenant(r.Context(), store.Scope{Operator: true}, tid); err == nil {
-		tenant = t.Name
 	}
 	return func(inv store.Invitation) store.Email {
 		return store.Email{

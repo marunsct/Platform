@@ -249,7 +249,7 @@ export function AppsPage() {
             {(all) =>
               all.length === 0 ? (
                 <EmptyState icon={<AppWindow />} title="No apps registered">
-                  An operator registers apps from their manifest (<span className="font-mono">PUT /admin/v1/apps/&#123;slug&#125;</span>).
+                  The installation's operators register apps. Ask one of them if you expected one here.
                 </EmptyState>
               ) : (
                 <div className="flex flex-col gap-3">

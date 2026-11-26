@@ -2,17 +2,19 @@
 import { useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { Building2, Search } from "lucide-react";
+import { Building2, Plus, Search } from "lucide-react";
 import { ErrorState, LoadingRows, PageHeader, formatDate } from "../app/states";
 import { useDebounced } from "../app/useDebounced";
-import { Button, EmptyState, Input, Select, Table, Td, Th, THead, Tr } from "../ui";
+import { Badge, Button, EmptyState, Input, Select, Table, Td, Th, THead, Tr } from "../ui";
 import { operatorKeys, useOperatorApi } from "./api";
+import { NewTenantDialog } from "./NewTenant";
 import { TENANT_STATUSES, TenantStatus, statusLabel } from "./status";
 
 export function TenantsPage() {
   const api = useOperatorApi();
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("");
+  const [creating, setCreating] = useState(false);
   const q = useDebounced(search.trim()); // the list is fetched when typing pauses
   const list = useInfiniteQuery({
     queryKey: operatorKeys.tenants(q, status),
@@ -23,7 +25,16 @@ export function TenantsPage() {
   const tenants = list.data?.pages.flatMap((p) => p.items) ?? [];
   return (
     <>
-      <PageHeader title="Tenants" description="Every organisation of this installation, by address name." />
+      <PageHeader
+        title="Tenants"
+        description="Every organisation of this installation, by address name."
+        actions={
+          <Button variant="primary" icon={<Plus className="size-3.5" />} onClick={() => setCreating(true)}>
+            New tenant
+          </Button>
+        }
+      />
+      <NewTenantDialog open={creating} onClose={() => setCreating(false)} />
       <div className="mb-3 flex flex-wrap gap-2">
         <div className="relative w-full max-w-xs">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-fg-subtle" aria-hidden />
@@ -66,7 +77,7 @@ export function TenantsPage() {
                     <div className="font-mono text-xs text-fg-muted">{t.slug}</div>
                   </Td>
                   <Td>
-                    <TenantStatus status={t.status} />
+                    <TenantStatus status={t.status} /> {t.awaiting_owner ? <Badge>waiting for its owner</Badge> : null}
                   </Td>
                   <Td className="hidden text-fg-muted sm:table-cell">{t.plan ?? "—"}</Td>
                   <Td className="text-right tabular-nums">{t.member_count}</Td>

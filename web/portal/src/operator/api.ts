@@ -4,7 +4,9 @@
 import { useMemo } from "react";
 import { useApp } from "../app/context";
 import type { ApiClient } from "../lib/api";
-import type { Placement, SupportAccess, Tenant } from "../lib/types";
+import type { Entitlements, Invitation, Limits, Placement, Role, SupportAccess, Tenant } from "../lib/types";
+
+export type { Entitlements };
 
 export interface Stats {
   tenants: Record<string, number>; // by status, plus "total"
@@ -21,28 +23,6 @@ export interface TenantList {
   next_cursor?: string; // present while more remain
 }
 
-export interface Limits {
-  max_members?: number; // missing or negative: no limit
-  max_workspaces?: number;
-  max_agents?: number;
-  apps?: string[]; // missing or containing "*": every app
-  features?: Record<string, boolean>;
-}
-
-export interface Entitlements {
-  tenant_id: string;
-  plan: { id: string; name: string } | null;
-  limits: Limits; // the plan's with the tenant's overrides applied
-  overrides: Limits | null;
-  usage: {
-    members: number;
-    workspaces: number;
-    agents: number;
-    apps: string[];
-    meters: { meter: string; period: string; used: number; limit: number | null; hard: boolean }[];
-  };
-}
-
 export interface TenantPlacement extends Placement {
   id: string;
   app_id: string;
@@ -51,11 +31,33 @@ export interface TenantPlacement extends Placement {
   error?: string;
 }
 
+export interface Plan {
+  id: string;
+  name: string;
+  data_mode_required: string | null;
+  data_mode_default: string;
+  dedicated: boolean;
+  limits: Limits & Record<string, unknown>; // keys the portal does not show are kept
+}
+
+/** A plan as PUT takes it: the whole of it, without its id. */
+export type PlanBody = Partial<Omit<Plan, "id" | "limits">> & { limits: Record<string, unknown> };
+
+export interface NewTenant {
+  name: string;
+  slug: string;
+  kind: string;
+  owner_email: string;
+  plan?: string;
+}
+
 export const operatorKeys = {
   all: ["operator"] as const,
   entitlements: (tid: string) => ["operator", "tenant", tid, "entitlements"] as const,
   placements: (tid: string) => ["operator", "tenant", tid, "placements"] as const,
   stats: ["operator", "stats"] as const,
+  plans: ["operator", "plans"] as const,
+  ownerInvitation: (tid: string) => ["operator", "tenant", tid, "owner-invitation"] as const,
   tenants: (q: string, status: string) => ["operator", "tenants", q, status] as const,
 };
 
@@ -71,8 +73,28 @@ function operatorEndpoints(api: ApiClient) {
       for (const [k, v] of Object.entries(query)) if (v) p.set(k, v);
       return api.get<TenantList>(`/admin/v1/tenants${p.size ? `?${p}` : ""}`);
     },
+    createTenant: (body: NewTenant) => api.post<Tenant>("/v1/tenants", body),
+    ownerInvitation: (tid: string) => api.get<Invitation>(`${adminPath(tid)}/owner-invitation`),
+    /** email "" sends it to the same address again. */
+    sendOwnerInvitation: (tid: string, email: string) => api.post<Invitation>(`${adminPath(tid)}/owner-invitation`, email ? { email } : undefined),
+    plans: () => api.get<{ items: Plan[] }>("/admin/v1/plans").then((r) => r.items),
+    createRole: (app: string, body: { name: string; description: string; permissions: string[] }) =>
+      api.post<Role>(`/admin/v1/apps/${encodeURIComponent(app)}/roles`, body),
+    updateRole: (app: string, name: string, body: { name?: string; description?: string; permissions?: string[] }) =>
+      api.patch<Role>(`/admin/v1/apps/${encodeURIComponent(app)}/roles/${encodeURIComponent(name)}`, body),
+    deleteRole: (app: string, name: string) => api.del(`/admin/v1/apps/${encodeURIComponent(app)}/roles/${encodeURIComponent(name)}`),
+    putPlan: (id: string, body: PlanBody) => api.put<Plan>(`/admin/v1/plans/${encodeURIComponent(id)}`, body),
+    putTenantPlan: (tid: string, body: { plan: string; overrides: Record<string, unknown> }) => api.put<Entitlements>(`${adminPath(tid)}/plan`, body),
     suspend: (tid: string, reason: string) => api.post<Tenant>(`${adminPath(tid)}:suspend`, { reason }),
     resume: (tid: string) => api.post<Tenant>(`${adminPath(tid)}:resume`),
+    /** graceDays "" is the installation's own grace period (MATURA_TENANT_DELETE_GRACE). */
+    remove: (tid: string, graceDays: string, reason: string, version: number) => {
+      const p = new URLSearchParams();
+      if (graceDays) p.set("grace_days", graceDays);
+      if (reason) p.set("reason", reason);
+      return api.request<Tenant>("DELETE", `${adminPath(tid)}${p.size ? `?${p}` : ""}`, { version });
+    },
+    restore: (tid: string) => api.post<Tenant>(`${adminPath(tid)}:restore`),
     requestSupport: (tid: string, reason: string, duration_minutes: number) =>
       api.post<SupportAccess>(`${adminPath(tid)}/support-access`, { reason, duration_minutes }),
     // tenant routes on which operators act with operator scope (spec §5.3)
