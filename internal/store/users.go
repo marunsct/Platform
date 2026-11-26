@@ -39,6 +39,17 @@ func nullable(s string) *string {
 // UpsertUser records the token's subject on first sight and refreshes the profile when it changed. The version
 // moves, and user.updated is emitted, only on a real change, so calling this on every request is cheap.
 func (s *Store) UpsertUser(ctx context.Context, p UserProfile) (User, error) {
+	out, err := s.upsertUser(ctx, p)
+	if errors.Is(err, ErrConflict) {
+		// A new subject's first requests arrive together: all find no account, and the ones that lose the race to
+		// insert it hit a unique index once the winner commits. A second look finds it. A lasting conflict (the
+		// address is another account's) fails again.
+		out, err = s.upsertUser(ctx, p)
+	}
+	return out, err
+}
+
+func (s *Store) upsertUser(ctx context.Context, p UserProfile) (User, error) {
 	var out User
 	err := s.tx(ctx, Scope{UserID: p.ID}, func(tx pgx.Tx) error {
 		cur, err := scanUser(tx.QueryRow(ctx, `SELECT `+userCols+` FROM app_user WHERE id = $1 FOR UPDATE`, p.ID))
