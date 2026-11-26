@@ -404,6 +404,10 @@ and reports `ready`. Expand-and-contract migrations are required, since tenants 
 - Secrets (`db_server.admin_secret`, `placement.role_secret`, webhook secrets) are encrypted with AES-256-GCM
   using a data key per row, wrapped by the key-encryption key (§9.1) through the `KeyManager` interface.
   Associated data binds each ciphertext to its row id. Tenant secrets are sealed under tenant keys (§9.2).
+- The role in `MATURA_DATABASE_URL` must be bound by row-level security. Outside development `maturad` refuses to
+  start when that role is (or is a member of) a superuser or a `BYPASSRLS` role, or owns, directly or through
+  membership, a table with row-level security. In development it logs a warning. The same check is the readiness
+  control `install-database-role` (§15), which `matura check` lists.
 - DDL on registered servers runs with identifiers built by `pgx.Identifier{…}.Sanitize()` from validated slugs and
   ids; no user-supplied SQL ever reaches a server.
 - Invitation tokens: 32 random bytes, only the SHA-256 is stored, single use.

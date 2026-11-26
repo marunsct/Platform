@@ -12,7 +12,7 @@
     },
     "results": [
       {
-        "description": "12 of 20 applicable controls pass (60.0%). Readiness shows which controls are in place on this installation and the evidence for them. It is not an audit and does not certify compliance with any framework; mappings are indicative and an auditor decides.",
+        "description": "13 of 21 applicable controls pass (61.9%). Readiness shows which controls are in place on this installation and the evidence for them. It is not an audit and does not certify compliance with any framework; mappings are indicative and an auditor decides.",
         "end": "2026-10-17T09:30:00Z",
         "findings": [
           {
@@ -48,6 +48,23 @@
             },
             "title": "Each tenant's secrets are sealed under its own key, destroyed when it is deleted",
             "uuid": "0edff757-6e96-5449-9abc-306ddb20fe63"
+          },
+          {
+            "description": "row-level security binds maturad's database role. Fix: Point MATURA_DATABASE_URL at a role with LOGIN NOSUPERUSER NOBYPASSRLS that owns no tables, not at the owner that runs migrations.",
+            "related-observations": [
+              {
+                "observation-uuid": "b1e06644-1a9a-568a-a184-5a97f9debe42"
+              }
+            ],
+            "target": {
+              "status": {
+                "state": "satisfied"
+              },
+              "target-id": "install-database-role",
+              "type": "objective-id"
+            },
+            "title": "The database enforces tenant isolation on maturad's role",
+            "uuid": "2c16eab0-ea6b-5b1d-a455-c7444831a6b7"
           },
           {
             "description": "MATURA_AUTH=oidc: bearer tokens are verified against the issuer's keys. Fix: Set MATURA_AUTH=oidc and MATURA_ISSUER to the Keycloak realm URL.",
@@ -455,6 +472,53 @@
               "control-objective"
             ],
             "uuid": "e5457d9b-2416-57fb-8513-22af7af3f2d0"
+          },
+          {
+            "collected": "2026-10-17T09:30:00Z",
+            "description": "row-level security binds maturad's database role",
+            "links": [
+              {
+                "href": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#install-database-role",
+                "rel": "reference"
+              }
+            ],
+            "methods": [
+              "TEST"
+            ],
+            "props": [
+              {
+                "name": "matura-status",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "pass"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "SOC 2 CC6.1"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "ISO/IEC 27001:2022 A.8.3"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "GDPR Art. 32(1)(b)"
+              }
+            ],
+            "subjects": [
+              {
+                "subject-uuid": "169313e3-1e15-5a04-a747-ef1d7e5a5c55",
+                "title": "Acme Cloud",
+                "type": "component"
+              }
+            ],
+            "title": "The database enforces tenant isolation on maturad's role",
+            "types": [
+              "control-objective"
+            ],
+            "uuid": "b1e06644-1a9a-568a-a184-5a97f9debe42"
           },
           {
             "collected": "2026-10-17T09:30:00Z",

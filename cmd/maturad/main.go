@@ -39,19 +39,23 @@ import (
 
 func main() {
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-	if err := run(log); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, log); err != nil {
 		log.Error("maturad stopped", "err", err)
 		os.Exit(1)
 	}
 }
 
-func run(log *slog.Logger) error {
+// run serves until ctx ends.
+func run(ctx context.Context, log *slog.Logger) error {
 	cfg, err := config.FromEnv()
 	if err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	// cancelled on every return, so the background loops let go of their connections before the pools close
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 
 	if cfg.MigrateDatabaseURL != "" {
 		conn, err := pgx.Connect(ctx, cfg.MigrateDatabaseURL)
@@ -71,6 +75,10 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	defer pool.Close()
+	defer cancel() // runs before pool.Close, which waits for the connections the loops hold
+	if err := checkRuntimeRole(ctx, cfg, pool, "MATURA_DATABASE_URL", log); err != nil {
+		return err
+	}
 
 	kek := cfg.KEK
 	if kek == "" && (cfg.KEKProvider == "" || cfg.KEKProvider == "local") { // only in development (config.Validate)
@@ -223,8 +231,8 @@ func run(log *slog.Logger) error {
 		}
 	case <-ctx.Done():
 	}
-	shutdown, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
+	shutdown, done := context.WithTimeout(context.Background(), 20*time.Second)
+	defer done()
 	return srv.Shutdown(shutdown)
 }
 

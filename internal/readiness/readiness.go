@@ -94,6 +94,8 @@ type Facts struct {
 	Installation Chain // the installation audit chain
 	Tenants      []Tenant
 	Webhooks     Webhooks
+	// DatabaseRole says why row-level security does not bind maturad's database role; empty when it does.
+	DatabaseRole string
 	Latest       map[string]*Evidence // newest evidence of each kind
 	Recent       map[string]int       // evidence of each kind in the last 90 days
 }

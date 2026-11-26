@@ -109,7 +109,7 @@ func TestCheckOutputs(t *testing.T) {
 	}
 	golden(t, "check.json", []byte(out))
 	var rep readiness.Report
-	if err := json.Unmarshal([]byte(out), &rep); err != nil || rep.Score != 60 || rep.Failed != 8 {
+	if err := json.Unmarshal([]byte(out), &rep); err != nil || rep.Score != 61.9 || rep.Failed != 8 {
 		t.Fatalf("report: score %v, %d failed, %v", rep.Score, rep.Failed, err)
 	}
 
@@ -135,7 +135,7 @@ func TestCheckMinScoreAndErrors(t *testing.T) {
 	srv := fakeMaturad(t)
 	t.Setenv("MATURA_URL", srv.URL)
 	t.Setenv("MATURA_TOKEN", "op-token")
-	if code, _, _ := runCheck(t, "--json", "--min-score", "60"); code != 0 {
+	if code, _, _ := runCheck(t, "--json", "--min-score", "61.9"); code != 0 {
 		t.Fatalf("score above the minimum: exit %d", code)
 	}
 	if code, _, stderr := runCheck(t, "--json", "--min-score", "70"); code != 1 || !strings.Contains(stderr, "below --min-score") {
