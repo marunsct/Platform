@@ -279,12 +279,24 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   sends `If-Match`. A 403 saying the caller's role is too low shows a "you need admin access" state rather than an
   error; any other 403 shows its reason (support access needed, read-only support access, suspended organisation …).
   An operator who is not a member of the organisation is told so, gets no controls the server would refuse, and may
-  rename it. The audit filters query once typing pauses (300 ms). The portal onboards people by invitation link
+  rename it; with active support access the note gives the time it ends and **End now**. The portal looks at the
+  access again every 15 s while it is pending or active, and when it starts or stops the organisation's pages are
+  dropped from memory and fetched anew. The audit filters query once typing pauses (300 ms). The portal onboards people by invitation link
   only; the members and invitations pages say so. On 429 the portal says how long to wait (`Retry-After`); reads are
   tried again after that wait when it is at most 30 s, changes never by themselves. A 409 for a replayed or
   still-running `Idempotency-Key` is explained, and the list is fetched again after any failed request for a secret.
-- **Roles:** the admin pages (invitations, agents, single sign-on, directory sync, audit log) are in the sidebar
-  only for owners, admins and operators; for others they show the same state without calling the API.
+- **Roles:** the admin pages (invitations, agents, single sign-on, directory sync, audit log, settings) are in the
+  sidebar only for owners, admins and operators; for others they show the same state without calling the API.
+- **Support access in the organisation:** **Settings** (`/portal/t/{tid}/settings`) has the `support_access`
+  setting (changed by owners, with `If-Match`; shown to admins) and every request with its state, who answered and
+  how often it was used; owners approve, deny and revoke. While a request is pending, owners and admins of an active
+  organisation see a banner on each of its pages (looked at every 60 s), with **Approve** and **Deny** for owners.
+- **Operator area:** `/portal/operator/…` is for installation operators, loaded as a chunk of its own. The
+  organisation switcher offers it as **Installation** to operators and otherwise lists the signed-in person's own
+  organisations (`GET /v1/me/tenants`), operators included; they reach other organisations from the area. Anyone
+  else gets "Page not found" there. The area is a view: the server's `/admin/v1` rules (§5.3) are what protect it.
+  It reads a tenant only through `/admin/v1` and the routes on which operators have operator scope (record,
+  entitlements, placements), never its members, invitations, grants, workspaces or audit log.
 
 ### 5.3 Operator console: tenant lifecycle, entitlements and support access (TS10)
 
@@ -331,6 +343,12 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   admins: `GET /v1/tenants/{tid}/support-access`) sees what was asked, who decided and when it was used. The rows
   are tenant-owned under RLS and never deleted. No token is issued and nobody is impersonated: the operator keeps
   their own identity, and the access only opens the GET routes above.
+- **Telling the owners.** An accepted request queues an email, in the same transaction (§5.1 outbox), to every
+  active owner of the tenant who has an address (people only; not admins, nor deactivated owners): who asks, for how
+  long and why, and `<MATURA_PUBLIC_URL>/portal/t/{tid}/settings`, to approve or deny it before it lapses, or, when
+  it started without approval, to revoke it. When the tenant is not active (suspended or pending deletion) the mail
+  says that its owners cannot answer until it is, and leaves out the operator's status reason. A refused request
+  sends nothing. Without `MATURA_SMTP_ADDR` the mail is queued but not sent; the request shows in the portal.
 - **Audit (§13).** Besides the contract events, `tenant.status.changed` records each lifecycle action with the real
   status, the operator's reason and `purge_after`; `tenant.plan.changed` the plan and overrides;
   `support_access.requested`, `.auto_approved`, `.approved`, `.denied`, `.revoked` and `.ended` each request and

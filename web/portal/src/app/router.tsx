@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-import { createRootRoute, createRoute, createRouter, Outlet, type RouterHistory } from "@tanstack/react-router";
+import { createRootRoute, createRoute, createRouter, lazyRouteComponent, Outlet, type RouterHistory } from "@tanstack/react-router";
+import { OperatorLayout } from "./OperatorLayout";
 import { Shell } from "./Shell";
 import { AccountPage } from "../pages/Account";
 import { AgentsPage } from "../pages/Agents";
@@ -12,6 +13,7 @@ import { NotFoundPage } from "../pages/NotFound";
 import { OverviewPage } from "../pages/Overview";
 import { RolesPage } from "../pages/Roles";
 import { ScimPage } from "../pages/Scim";
+import { SettingsPage } from "../pages/Settings";
 import { SsoPage } from "../pages/Sso";
 import { WorkspacesPage } from "../pages/Workspaces";
 
@@ -34,8 +36,16 @@ const agents = createRoute({ getParentRoute: () => tenant, path: "/agents", comp
 const audit = createRoute({ getParentRoute: () => tenant, path: "/audit", component: AuditPage });
 const scim = createRoute({ getParentRoute: () => tenant, path: "/scim", component: ScimPage });
 const sso = createRoute({ getParentRoute: () => tenant, path: "/sso", component: SsoPage });
+const settings = createRoute({ getParentRoute: () => tenant, path: "/settings", component: SettingsPage });
 
-const routeTree = root.addChildren([home, account, tenant.addChildren([overview, members, invitations, apps, workspaces, roles, agents, audit, scim, sso])]);
+// the operator area is a chunk of its own, so that other people do not download it
+const operatorPages = () => import("../operator/pages");
+const operator = createRoute({ getParentRoute: () => root, path: "/operator", component: OperatorLayout });
+const dashboard = createRoute({ getParentRoute: () => operator, path: "/", component: lazyRouteComponent(operatorPages, "DashboardPage") });
+const operatorTenants = createRoute({ getParentRoute: () => operator, path: "/tenants", component: lazyRouteComponent(operatorPages, "TenantsPage") });
+const operatorTenant = createRoute({ getParentRoute: () => operator, path: "/tenants/$tenantId", component: lazyRouteComponent(operatorPages, "TenantDetailPage") });
+
+const routeTree = root.addChildren([home, account, operator.addChildren([dashboard, operatorTenants, operatorTenant]), tenant.addChildren([overview, members, invitations, apps, workspaces, roles, agents, audit, scim, sso, settings])]);
 
 export const BASE_PATH = "/portal";
 

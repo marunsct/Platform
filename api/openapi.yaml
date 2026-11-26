@@ -3279,8 +3279,10 @@ paths:
       description: |
         Operators. Asks for read-only access to the tenant's admin views (its GET routes) for up to 8 hours. With
         the tenant's `support_access` `approval` (default) an owner must approve it within 24 hours; with `allowed`
-        it starts at once; with `off` it is refused (403 `support-access-off`). The tenant sees the request, the
-        decision and every use. No token is issued: the operator keeps their own identity.
+        it starts at once; with `off` it is refused (403 `support-access-off`). Each active owner of the tenant is
+        emailed about an accepted request, with a link to answer it (or, when it started at once, to revoke it). The
+        tenant sees the request, the decision and every use. No token is issued: the operator keeps their own
+        identity.
       tags: [operator, support-access]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'

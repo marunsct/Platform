@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: Apache-2.0
+// @vitest-environment jsdom
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import { problem, renderPortal, signedIn, type Routes } from "../test/harness";
+
+const stats: Routes = {
+  "GET /admin/v1/stats": {
+    body: { tenants: { total: 3, active: 2, suspended: 1 }, users: { total: 12, active: 12 }, apps: { total: 1, items: [{ app: "notes", status: "active", tenants: 2 }] } },
+  },
+};
+
+describe("the operator area", () => {
+  it("shows an operator the installation's counts", async () => {
+    renderPortal("/operator", { ...signedIn(null, true), ...stats });
+    await screen.findByRole("heading", { level: 1, name: "Dashboard" });
+    const orgs = await screen.findByRole("region", { name: "Tenants" });
+    expect(orgs.textContent).toContain("3");
+    expect(orgs.textContent).toContain("1 suspended");
+    expect(screen.getByRole("region", { name: "Users" }).textContent).toContain("12");
+    screen.getByRole("row", { name: /notes/ });
+    screen.getByRole("link", { name: "Dashboard" });
+    expect(screen.queryByRole("link", { name: "Members" })).toBeNull();
+  });
+
+  it("is not there for anyone else", async () => {
+    const { calls } = renderPortal("/operator", { ...signedIn("owner"), ...stats });
+    await screen.findByText("Page not found");
+    expect(calls.some((c) => c.includes("/admin/v1/"))).toBe(false);
+    fireEvent.click(await screen.findByRole("button", { name: /Acme/ }));
+    expect(screen.queryByRole("menuitem", { name: "Installation" })).toBeNull();
+  });
+
+  it("is first in an operator's switcher, which lists their own organisations only", async () => {
+    const { calls } = renderPortal("/account", { ...signedIn("owner", true), ...stats });
+    fireEvent.click(await screen.findByRole("button", { name: /Acme/ }));
+    const items = within(screen.getByRole("menu")).getAllByRole("menuitem");
+    expect(items.map((i) => i.textContent)).toEqual(["Installation", "Acmeowner"]);
+    expect(calls).not.toContain("GET /v1/tenants");
+    fireEvent.click(items[0]!);
+    await screen.findByRole("heading", { level: 1, name: "Dashboard" });
+  });
+
+  it("names an organisation the operator does not belong to", async () => {
+    renderPortal("/t/t1", signedIn(null, true));
+    await screen.findByRole("button", { name: /Acme/ });
+    screen.getByRole("link", { name: "Audit log" });
+  });
+});
+
+const tenantRow = (slug: string, over: Record<string, unknown> = {}) => ({
+  id: slug, slug, name: slug.toUpperCase(), kind: "company", status: "active", plan: null, data_mode_default: "shared", version: 1, member_count: 3, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", ...over,
+});
+
+describe("the tenants table", () => {
+  it("searches when typing pauses, filters by status and loads the next page", async () => {
+    let page = 0;
+    const { calls } = renderPortal("/operator/tenants", {
+      ...signedIn(null, true),
+      "GET /admin/v1/tenants": () => (page++ === 0 ? { body: { items: [tenantRow("alpha")], next_cursor: "YWxwaGE" } } : { body: { items: [tenantRow("beta", { status: "suspended" })] } }),
+      "GET /v1/tenants/alpha": { body: tenantRow("alpha") },
+    });
+    await screen.findByRole("link", { name: "ALPHA" });
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    await screen.findByRole("link", { name: "BETA" });
+    screen.getByRole("link", { name: "ALPHA" });
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+    const listed = () => calls.filter((c) => c.startsWith("GET /admin/v1/tenants"));
+    expect(listed()).toEqual(["GET /admin/v1/tenants", "GET /admin/v1/tenants?cursor=YWxwaGE"]);
+
+    const box = screen.getByLabelText("Search tenants");
+    for (const value of ["a", "al", "alp"]) fireEvent.change(box, { target: { value } });
+    await waitFor(() => expect(listed()).toContain("GET /admin/v1/tenants?q=alp"));
+    expect(listed()).toHaveLength(3);
+    fireEvent.change(screen.getByLabelText("Status"), { target: { value: "suspended" } });
+    await waitFor(() => expect(listed()).toContain("GET /admin/v1/tenants?q=alp&status=suspended"));
+  });
+
+  it("links to the tenant's record", async () => {
+    renderPortal("/operator/tenants", {
+      ...signedIn(null, true),
+      "GET /admin/v1/tenants": { body: { items: [tenantRow("alpha")] } },
+      "GET /v1/tenants/alpha": { body: tenantRow("alpha") },
+    });
+    fireEvent.click(await screen.findByRole("link", { name: "ALPHA" }));
+    await screen.findByRole("heading", { level: 1, name: "ALPHA" });
+    expect(screen.queryByRole("note")).toBeNull(); // not a visit to the organisation's own pages
+  });
+});
+
+const entitlements = {
+  tenant_id: "alpha", plan: { id: "team", name: "Team" }, limits: { max_members: 3, apps: ["notes"] }, overrides: {},
+  usage: { members: 3, workspaces: 1, agents: 0, apps: ["notes"], meters: [] },
+};
+
+describe("a tenant's record", () => {
+  const routes = (record: () => { body: unknown }): Routes => ({
+    ...signedIn(null, true),
+    "GET /v1/tenants/alpha": record,
+    "GET /v1/tenants/alpha/entitlements": { body: entitlements },
+    "GET /v1/tenants/alpha/placements": { body: { items: [{ id: "p1", app_id: "a1", mode: "shared", manager: "platform", state: "ready", location_label: "eu-1", database_name: "notes", schema_name: null }] } },
+    "GET /v1/apps": { body: { items: [{ id: "a1", slug: "notes" }] } },
+  });
+
+  it("shows usage against limits and placements, and never reads the tenant's own data", async () => {
+    const { calls } = renderPortal("/operator/tenants/alpha", routes(() => ({ body: tenantRow("alpha") })));
+    const members = await screen.findByRole("row", { name: /^Members/ });
+    expect(members.textContent).toContain("at the limit");
+    expect(screen.getByRole("row", { name: /^Workspaces/ }).textContent).toContain("no limit");
+    expect((await screen.findByRole("row", { name: /ready/ })).textContent).toContain("eu-1 / notes");
+    for (const private_ of ["/members", "/invitations", "/grants", "/workspaces", "/audit"]) {
+      expect(calls.some((c) => c.includes(private_))).toBe(false);
+    }
+  });
+
+  it("is suspended with a reason, which it then shows, and resumed", async () => {
+    let record = tenantRow("alpha") as Record<string, unknown>;
+    const change = (to: Record<string, unknown>) => () => {
+      record = tenantRow("alpha", to);
+      return { body: record };
+    };
+    const { calls } = renderPortal("/operator/tenants/alpha", {
+      ...routes(() => ({ body: record })),
+      "POST /admin/v1/tenants/alpha:suspend": change({ status: "suspended", status_reason: "unpaid invoice", version: 2 }),
+      "POST /admin/v1/tenants/alpha:resume": change({ version: 3 }),
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Suspend" }));
+    const confirm = screen.getByRole("button", { name: "Suspend tenant" });
+    expect(confirm).toHaveProperty("disabled", true); // a reason is required
+    fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "unpaid invoice" } });
+    fireEvent.click(confirm);
+    await screen.findByText("unpaid invoice");
+    expect(screen.queryByRole("button", { name: "Suspend" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+    fireEvent.click(screen.getByRole("button", { name: "Resume tenant" }));
+    await screen.findByRole("button", { name: "Suspend" });
+    expect(screen.queryByText("unpaid invoice")).toBeNull();
+    expect(calls).toContain("POST /admin/v1/tenants/alpha:resume");
+  });
+});
+
+describe("a member of a suspended organisation", () => {
+  it("is told that it is suspended", async () => {
+    const refused = problem(403, "tenant-suspended", "this organisation is suspended; contact the installation's operators");
+    renderPortal("/t/t1", { ...signedIn("member"), "GET /v1/tenants/t1": refused });
+    await screen.findByText("Organisation suspended");
+  });
+});
+
+const access = (state: string, over: Record<string, unknown> = {}) => ({
+  id: "s1", tenant_id: "t1", operator_id: "u1", operator_email: "ann@acme.test", reason: "ticket 7", duration_minutes: 60, state,
+  requested_at: new Date().toISOString(), starts_at: state === "active" ? new Date().toISOString() : null,
+  expires_at: state === "active" ? new Date(Date.now() + 3_600_000).toISOString() : null, uses: 0, ...over,
+});
+
+describe("support access, the operator's side", () => {
+  const record = { id: "t1", slug: "acme", name: "Acme", kind: "company", status: "active", plan: null, data_mode_default: "shared", support_access: "approval", version: 1, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z" };
+  const detail = (list: () => unknown[]): Routes => ({
+    ...signedIn(null, true),
+    "GET /v1/tenants/t1": { body: record },
+    "GET /admin/v1/tenants/t1/support-access": () => ({ body: { items: list() } }),
+  });
+
+  it("asks with a reason and a duration, and shows the request as pending", async () => {
+    let items: unknown[] = [access("active", { operator_id: "another" })]; // someone else's access is not mine
+    let sent = "";
+    renderPortal("/operator/tenants/t1", {
+      ...detail(() => items),
+      "POST /admin/v1/tenants/t1/support-access": () => {
+        items = [access("pending")];
+        sent = "yes";
+        return { status: 201, body: items[0] };
+      },
+    });
+    const section = await screen.findByRole("region", { name: "Support access" });
+    await within(section).findByText("none");
+    expect(within(section).queryByRole("link", { name: "Open organisation" })).toBeNull();
+    fireEvent.click(within(section).getByRole("button", { name: "Request support access" }));
+    fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "ticket 7" } });
+    fireEvent.change(screen.getByLabelText("For how long"), { target: { value: "120" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send request" }));
+    await within(section).findByText("pending");
+    within(section).getByRole("button", { name: "Withdraw request" });
+    expect(sent).toBe("yes");
+  });
+
+  it("shows the server's reason when the organisation has turned it off", async () => {
+    renderPortal("/operator/tenants/t1", {
+      ...detail(() => []),
+      "POST /admin/v1/tenants/t1/support-access": problem(403, "support-access-off", "this organisation does not allow support access"),
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Request support access" }));
+    fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "ticket 7" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send request" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("This organisation does not allow support access.");
+  });
+
+  it("shows until when the access lasts, and End now closes the organisation's pages", async () => {
+    let items = [access("active")];
+    let open = true;
+    renderPortal("/t/t1/members", {
+      ...detail(() => items),
+      "GET /v1/tenants/t1/members": () => (open ? { body: { items: [{ tenant_id: "t1", user_id: "u2", tenant_role: "owner", status: "active", joined_at: "2026-01-01T00:00:00Z", version: 1, updated_at: "2026-01-01T00:00:00Z", email: "olga@acme.test" }] } } : problem(403, "support-access-required", "operators see a tenant's admin views only with support access the tenant approved")),
+      "GET /v1/tenants/t1/grants": { body: { items: [] } },
+      "POST /admin/v1/tenants/t1/support-access/s1:end": () => {
+        items = [access("ended")];
+        open = false;
+        return { body: items[0] };
+      },
+    });
+    await screen.findByText(/Support access until .*, read-only/);
+    await screen.findByText("olga@acme.test");
+    const main = screen.getByRole("main");
+    expect(within(main).getAllByRole("button").map((b) => b.textContent)).toEqual(["End now"]);
+    fireEvent.click(within(main).getByRole("button", { name: "End now" }));
+    await screen.findByText("Support access needed");
+    expect(screen.queryByText("olga@acme.test")).toBeNull();
+    expect(screen.getByRole("note").textContent).not.toContain("Support access until");
+  });
+});

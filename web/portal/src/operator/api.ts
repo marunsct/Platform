@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: Apache-2.0
+// The operator area's API calls (/admin/v1 and the tenant routes operators have operator scope on). They live here,
+// not in lib/endpoints.ts, so that they load with the area.
+import { useMemo } from "react";
+import { useApp } from "../app/context";
+import type { ApiClient } from "../lib/api";
+import type { Placement, SupportAccess, Tenant } from "../lib/types";
+
+export interface Stats {
+  tenants: Record<string, number>; // by status, plus "total"
+  users: Record<string, number>;
+  apps: { total: number; items: { app: string; status: string; tenants: number }[] };
+}
+
+export interface TenantSummary extends Tenant {
+  member_count: number;
+}
+
+export interface TenantList {
+  items: TenantSummary[];
+  next_cursor?: string; // present while more remain
+}
+
+export interface Limits {
+  max_members?: number; // missing or negative: no limit
+  max_workspaces?: number;
+  max_agents?: number;
+  apps?: string[]; // missing or containing "*": every app
+  features?: Record<string, boolean>;
+}
+
+export interface Entitlements {
+  tenant_id: string;
+  plan: { id: string; name: string } | null;
+  limits: Limits; // the plan's with the tenant's overrides applied
+  overrides: Limits | null;
+  usage: {
+    members: number;
+    workspaces: number;
+    agents: number;
+    apps: string[];
+    meters: { meter: string; period: string; used: number; limit: number | null; hard: boolean }[];
+  };
+}
+
+export interface TenantPlacement extends Placement {
+  id: string;
+  app_id: string;
+  database_name: string | null;
+  schema_name: string | null;
+  error?: string;
+}
+
+export const operatorKeys = {
+  all: ["operator"] as const,
+  entitlements: (tid: string) => ["operator", "tenant", tid, "entitlements"] as const,
+  placements: (tid: string) => ["operator", "tenant", tid, "placements"] as const,
+  stats: ["operator", "stats"] as const,
+  tenants: (q: string, status: string) => ["operator", "tenants", q, status] as const,
+};
+
+const tenantPath = (tid: string) => `/v1/tenants/${encodeURIComponent(tid)}`;
+const adminPath = (tid: string) => `/admin/v1/tenants/${encodeURIComponent(tid)}`;
+
+function operatorEndpoints(api: ApiClient) {
+  return {
+    stats: () => api.get<Stats>("/admin/v1/stats"),
+    /** By slug, 50 at a time; status "" is every status but deleted. */
+    tenants: (query: { q: string; status: string; cursor: string }) => {
+      const p = new URLSearchParams();
+      for (const [k, v] of Object.entries(query)) if (v) p.set(k, v);
+      return api.get<TenantList>(`/admin/v1/tenants${p.size ? `?${p}` : ""}`);
+    },
+    suspend: (tid: string, reason: string) => api.post<Tenant>(`${adminPath(tid)}:suspend`, { reason }),
+    resume: (tid: string) => api.post<Tenant>(`${adminPath(tid)}:resume`),
+    requestSupport: (tid: string, reason: string, duration_minutes: number) =>
+      api.post<SupportAccess>(`${adminPath(tid)}/support-access`, { reason, duration_minutes }),
+    // tenant routes on which operators act with operator scope (spec §5.3)
+    entitlements: (tid: string) => api.get<Entitlements>(`${tenantPath(tid)}/entitlements`),
+    placements: (tid: string) => api.get<{ items: TenantPlacement[] }>(`${tenantPath(tid)}/placements`).then((r) => r.items),
+  };
+}
+
+export function useOperatorApi() {
+  const { ep } = useApp();
+  return useMemo(() => operatorEndpoints(ep.client), [ep]);
+}

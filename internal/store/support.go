@@ -80,9 +80,15 @@ func getSupport(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID) (Support
 		tenantID, id))
 }
 
+// ComposeSupport writes the email that tells a tenant's owner about a support access request; the API supplies it
+// because it knows the public URL. The recipient is filled in by the store.
+type ComposeSupport func(Tenant, SupportAccess) Email
+
 // RequestSupportAccess records an operator's request. With the tenant's support_access "allowed" it starts at
-// once; with "approval" it waits for an owner; with "off" it is refused.
-func (s *Store) RequestSupportAccess(ctx context.Context, sc Scope, tenantID, operatorID uuid.UUID, reason string, minutes int) (SupportAccess, error) {
+// once; with "approval" it waits for an owner; with "off" it is refused. With compose, each active owner of the
+// tenant is emailed, in the same transaction.
+func (s *Store) RequestSupportAccess(ctx context.Context, sc Scope, tenantID, operatorID uuid.UUID, reason string,
+	minutes int, compose ComposeSupport) (SupportAccess, error) {
 	reason = strings.TrimSpace(reason)
 	if reason == "" || len(reason) > 500 {
 		return SupportAccess{}, invalid("a reason is required (at most 500 characters); the tenant sees it")
@@ -92,13 +98,13 @@ func (s *Store) RequestSupportAccess(ctx context.Context, sc Scope, tenantID, op
 	}
 	var out SupportAccess
 	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
-		var status, policy string
-		if err := tx.QueryRow(ctx, `SELECT status, support_access FROM tenant WHERE id = $1`, tenantID).
-			Scan(&status, &policy); err != nil {
-			return mapErr(err)
+		tenant, err := scanTenant(tx.QueryRow(ctx, `SELECT `+tenantCols+` FROM tenant WHERE id = $1`, tenantID))
+		if err != nil {
+			return err
 		}
+		policy := tenant.SupportAccess
 		switch {
-		case status == "deleting" || status == "deleted":
+		case tenant.Status == "deleting" || tenant.Status == "deleted":
 			return ErrNotFound
 		case policy == "off":
 			return ErrSupportAccessOff
@@ -118,11 +124,34 @@ func (s *Store) RequestSupportAccess(ctx context.Context, sc Scope, tenantID, op
 		if policy == "allowed" {
 			what = "auto_approved"
 		}
-		var err error
-		out, err = supportAudited(ctx, tx, tenantID, id, what)
-		return err
+		if out, err = supportAudited(ctx, tx, tenantID, id, what); err != nil || compose == nil {
+			return err
+		}
+		return emailOwners(ctx, tx, tenantID, compose(tenant, out))
 	})
 	return out, err
+}
+
+// emailOwners queues mail for every active owner of the tenant who has an address.
+func emailOwners(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, mail Email) error {
+	rows, err := tx.Query(ctx, `SELECT u.email FROM membership m JOIN app_user u ON u.id = m.user_id
+		WHERE m.tenant_id = $1 AND m.tenant_role = 'owner' AND m.status = 'active' AND u.status = 'active'
+			AND u.kind = 'human' AND u.email <> ''
+		ORDER BY u.email`, tenantID)
+	if err != nil {
+		return err
+	}
+	owners, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	for _, to := range owners {
+		mail.To = to
+		if err := enqueueEmail(ctx, tx, tenantID, mail); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) ListSupportAccess(ctx context.Context, sc Scope, tenantID uuid.UUID) ([]SupportAccess, error) {

@@ -26,6 +26,10 @@ const forbidden: Record<string, { title: string; text: string }> = {
     title: "Support access is read-only",
     text: "Support access is read-only. An owner or admin of the organisation has to make this change.",
   },
+  "tenant-suspended": {
+    title: "Organisation suspended",
+    text: "This organisation is suspended. Contact the installation's operators.",
+  },
   "operator-only": { title: "Operators only", text: "Only installation operators can do this." },
 };
 

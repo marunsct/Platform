@@ -21,6 +21,9 @@ import type {
   Member,
   MyTenant,
   Role,
+  SupportAccess,
+  SupportDecision,
+  SupportPolicy,
   Tenant,
   TenantApp,
   TenantRole,
@@ -32,13 +35,27 @@ const items = <T>(p: Promise<Items<T>>) => p.then((r) => r.items);
 
 export function endpoints(api: ApiClient) {
   return {
+    /** The client itself, for the operator area's calls (operator/api.ts), which load with that area. */
+    client: api,
     me: () => api.get<Me>("/v1/me"),
     myTenants: () => items(api.get<Items<MyTenant>>("/v1/me/tenants")),
 
-    tenants: () => items(api.get<Items<Tenant>>("/v1/tenants")),
     createTenant: (name: string, slug: string) => api.post<Tenant>("/v1/tenants", { name, slug }),
     tenant: (tid: string) => api.get<Tenant>(t(tid)),
     renameTenant: (tid: string, name: string, version: number) => api.patch<Tenant>(t(tid), { name }, version),
+
+    // support access, the organisation's side: every request, its owners' answers and the setting
+    supportAccess: (tid: string) => items(api.get<Items<SupportAccess>>(`${t(tid)}/support-access`)),
+    decideSupport: (tid: string, id: string, action: SupportDecision) =>
+      api.post<SupportAccess>(`${t(tid)}/support-access/${id}:${action}`),
+    setSupportPolicy: (tid: string, support_access: SupportPolicy, version: number) =>
+      api.patch<Tenant>(t(tid), { support_access }, version),
+
+    // support access, the operator's side: what they asked of this tenant (every operator's requests), and ending it
+    operatorSupport: (tid: string) =>
+      items(api.get<Items<SupportAccess>>(`/admin/v1/tenants/${encodeURIComponent(tid)}/support-access`)),
+    endSupport: (tid: string, id: string) =>
+      api.post<SupportAccess>(`/admin/v1/tenants/${encodeURIComponent(tid)}/support-access/${id}:end`),
 
     members: (tid: string) => items(api.get<Items<Member>>(`${t(tid)}/members`)),
     setMemberRole: (tid: string, uid: string, tenant_role: TenantRole) =>

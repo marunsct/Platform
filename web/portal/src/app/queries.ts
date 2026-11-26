@@ -3,9 +3,6 @@ import { useQuery } from "@tanstack/react-query";
 import { useParams } from "@tanstack/react-router";
 import { useApp } from "./context";
 import { permissions } from "../lib/permissions";
-import type { Tenant, TenantRole } from "../lib/types";
-
-export type SwitcherTenant = Tenant & { tenant_role: TenantRole | "operator" };
 
 export const keys = {
   me: ["me"] as const,
@@ -24,7 +21,10 @@ export const keys = {
   groupMappings: (tid: string) => ["tenant", tid, "scim", "mappings"] as const,
   domains: (tid: string) => ["tenant", tid, "domains"] as const,
   sso: (tid: string) => ["tenant", tid, "sso"] as const,
+  supportAccess: (tid: string) => ["tenant", tid, "support-access"] as const,
   roles: (app: string) => ["roles", app] as const,
+  // not under ["tenant", tid]: those are reset when support access starts or ends
+  operatorSupport: (tid: string) => ["support", "operator", tid] as const,
 };
 
 export function useMe() {
@@ -32,22 +32,11 @@ export function useMe() {
   return useQuery({ queryKey: keys.me, queryFn: ep.me, staleTime: 60_000 });
 }
 
-/** Tenants for the switcher: the user's own; operators see every tenant (as "operator" where not a member). */
+/** The organisations the signed-in user belongs to, operators included: they reach other tenants from the operator area. */
 export function useTenants() {
   const { ep } = useApp();
   const me = useMe();
-  return useQuery({
-    queryKey: keys.tenants,
-    enabled: me.isSuccess,
-    staleTime: 60_000,
-    queryFn: async (): Promise<SwitcherTenant[]> => {
-      const mine: SwitcherTenant[] = await ep.myTenants();
-      if (!me.data?.operator) return mine;
-      const all = await ep.tenants();
-      const byId = new Map(mine.map((t) => [t.id, t]));
-      return all.map((t) => byId.get(t.id) ?? { ...t, tenant_role: "operator" });
-    },
-  });
+  return useQuery({ queryKey: keys.tenants, enabled: me.isSuccess, staleTime: 60_000, queryFn: ep.myTenants });
 }
 
 export function useTenantId(): string {

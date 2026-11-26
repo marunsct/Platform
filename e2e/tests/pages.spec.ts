@@ -13,6 +13,7 @@ const pages = [
   { path: "/sso", nav: "Single sign-on", heading: "Single sign-on", admin: true },
   { path: "/scim", nav: "Directory sync", heading: "Directory sync", admin: true },
   { path: "/audit", nav: "Audit log", heading: "Audit log", admin: true },
+  { path: "/settings", nav: "Settings", heading: "Settings", admin: true },
 ] as const;
 
 /** A tenant that has no identity provider answers 404, which the page shows as "Not connected". */
