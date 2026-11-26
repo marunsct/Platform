@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -22,9 +23,18 @@ var (
 	MaxExportBytes = 64 << 20
 	// ExportTTL is how long a ready bundle can be downloaded before the worker clears it.
 	ExportTTL = 24 * time.Hour
+	// MaxExportAttempts is how often an export is started before it is given up on.
+	MaxExportAttempts = 3
 	// ErrExportExpired is a bundle that was cleared.
 	ErrExportExpired = errors.New("this export has expired; start a new one")
+	// ErrExportTooLarge is a bundle over MaxExportBytes; its message is safe to show.
+	ErrExportTooLarge = errors.New("the export is too large")
 )
+
+func exportTooLarge() error {
+	return fmt.Errorf("%w: it is more than the %d bytes allowed; export the audit log separately "+
+		"(GET /v1/tenants/{tid}/audit/export)", ErrExportTooLarge, MaxExportBytes)
+}
 
 // ExportFormat names the bundle's layout; it changes only incompatibly.
 const ExportFormat = "matura.tenant-export/v1"
@@ -40,15 +50,16 @@ type TenantExport struct {
 	CreatedAt   time.Time  `json:"created_at"`
 	FinishedAt  *time.Time `json:"finished_at"`
 	ExpiresAt   *time.Time `json:"expires_at"`
+	Attempts    int        `json:"-"` // how often a worker has started it
 }
 
-const exportCols = `id, tenant_id, requested_by, state, size_bytes, sha256, error, created_at, finished_at, expires_at`
+const exportCols = `id, tenant_id, requested_by, state, size_bytes, sha256, error, created_at, finished_at, expires_at, attempts`
 
 func scanExport(row pgx.Row) (TenantExport, error) {
 	var e TenantExport
 	var sum []byte
 	err := row.Scan(&e.ID, &e.TenantID, &e.RequestedBy, &e.State, &e.SizeBytes, &sum, &e.Error, &e.CreatedAt,
-		&e.FinishedAt, &e.ExpiresAt)
+		&e.FinishedAt, &e.ExpiresAt, &e.Attempts)
 	if len(sum) > 0 {
 		h := hex.EncodeToString(sum)
 		e.SHA256 = &h
@@ -157,11 +168,13 @@ func (s *Store) openBundle(ctx context.Context, tid, id uuid.UUID, bundle []byte
 	return s.tenantKeys.OpenTenant(ctx, bundle, exportAAD(id))
 }
 
-// ClaimExport takes the oldest queued export (or one whose worker died while running it) for the privacy worker.
+// ClaimExport takes the oldest queued export (or one whose worker died while running it) for the privacy worker,
+// and counts the attempt; the worker gives up on one over MaxExportAttempts.
 func (s *Store) ClaimExport(ctx context.Context) (TenantExport, error) {
 	var out TenantExport
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) (err error) {
-		out, err = scanExport(tx.QueryRow(ctx, `UPDATE tenant_export SET state = 'running', started_at = now()
+		out, err = scanExport(tx.QueryRow(ctx, `UPDATE tenant_export SET state = 'running', started_at = now(),
+				attempts = attempts + 1
 			WHERE id = (SELECT id FROM tenant_export
 				WHERE state = 'queued' OR state = 'running' AND started_at < now() - interval '15 minutes'
 				ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED)
@@ -175,8 +188,7 @@ func (s *Store) ClaimExport(ctx context.Context) (TenantExport, error) {
 // export instead.
 func (s *Store) FinishExport(ctx context.Context, e TenantExport, bundle []byte) (TenantExport, error) {
 	if len(bundle) > MaxExportBytes {
-		return s.FailExport(ctx, e, fmt.Sprintf("the export is %d bytes, more than the %d allowed; export the audit "+
-			"log separately (GET /v1/tenants/{tid}/audit/export)", len(bundle), MaxExportBytes))
+		return s.FailExport(ctx, e, exportTooLarge().Error())
 	}
 	sum := sha256.Sum256(bundle)
 	stored, err := s.sealBundle(ctx, e.TenantID, e.ID, bundle)
@@ -249,9 +261,14 @@ type BundleAudit struct {
 	Events     []AuditEvent `json:"events"`
 }
 
-// BuildTenantBundle reads everything Matura holds about the tenant in one repeatable-read snapshot.
+// BuildTenantBundle reads everything Matura holds about the tenant in one repeatable-read snapshot. The audit chain,
+// which can be far larger than the rest, is encoded page by page, and reading stops with ErrExportTooLarge once the
+// bundle passes MaxExportBytes, so memory is bounded by the cap.
 func (s *Store) BuildTenantBundle(ctx context.Context, tenantID, exportID uuid.UUID) ([]byte, error) {
 	b := TenantBundle{Format: ExportFormat, ExportID: exportID, GeneratedAt: time.Now().UTC()}
+	var out bytes.Buffer
+	// the bundle ends with the audit events: the last field of the last field
+	const closing = `]}}`
 	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly},
 		func(tx pgx.Tx) error {
 			if err := setScope(ctx, tx, Scope{TenantID: tenantID}); err != nil {
@@ -334,7 +351,22 @@ func (s *Store) BuildTenantBundle(ctx context.Context, tenantID, exportID uuid.U
 				head = genesis
 			}
 			b.Audit.HeadHash, b.Audit.AnchorHash = hex.EncodeToString(head), hex.EncodeToString(anchor)
-			for after := b.Audit.AnchorSeq; ; {
+			b.Workspaces, b.Members, b.Invitations = nonNilSlice(b.Workspaces), nonNilSlice(b.Members), nonNilSlice(b.Invitations)
+			b.Grants, b.Roles, b.Placements = nonNilSlice(b.Grants), nonNilSlice(b.Roles), nonNilSlice(b.Placements)
+			b.Audit.Events = []AuditEvent{}
+			empty, err := json.Marshal(b)
+			if err != nil {
+				return err
+			}
+			opened, ok := bytes.CutSuffix(empty, []byte(closing))
+			if !ok {
+				return errors.New("the tenant bundle must end with its audit events")
+			}
+			out.Write(opened)
+			for after, first := b.Audit.AnchorSeq, true; ; {
+				if out.Len()+len(closing) > MaxExportBytes {
+					return exportTooLarge()
+				}
 				page, err := chainPage(ctx, tx, tenantID, after, 1000, nil, nil)
 				if err != nil {
 					return err
@@ -342,9 +374,21 @@ func (s *Store) BuildTenantBundle(ctx context.Context, tenantID, exportID uuid.U
 				for i := range page {
 					red.event(&page[i])
 					after = page[i].Seq
+					event, err := json.Marshal(page[i])
+					if err != nil {
+						return err
+					}
+					if !first {
+						out.WriteByte(',')
+					}
+					first = false
+					out.Write(event)
+					if out.Len()+len(closing) > MaxExportBytes {
+						return exportTooLarge()
+					}
 				}
-				b.Audit.Events = append(b.Audit.Events, page...)
 				if len(page) < 1000 {
+					out.WriteString(closing)
 					return nil
 				}
 			}
@@ -352,10 +396,7 @@ func (s *Store) BuildTenantBundle(ctx context.Context, tenantID, exportID uuid.U
 	if err != nil {
 		return nil, mapErr(err)
 	}
-	b.Workspaces, b.Members, b.Invitations = nonNilSlice(b.Workspaces), nonNilSlice(b.Members), nonNilSlice(b.Invitations)
-	b.Grants, b.Roles, b.Placements = nonNilSlice(b.Grants), nonNilSlice(b.Roles), nonNilSlice(b.Placements)
-	b.Audit.Events = nonNilSlice(b.Audit.Events)
-	return json.Marshal(b)
+	return out.Bytes(), nil
 }
 
 func nonNilSlice[T any](s []T) []T {

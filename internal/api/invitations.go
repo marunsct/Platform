@@ -131,6 +131,7 @@ func (s *Server) createInvitation(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusCreated, invitationOut{inv, s.acceptLink(token)})
 }
 
@@ -179,6 +180,7 @@ func (s *Server) invitationAction(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, invitationOut{inv, s.acceptLink(token)})
 }
 
@@ -472,5 +474,6 @@ func (s *Server) bulkInvitations(w http.ResponseWriter, r *http.Request) {
 		}
 		results = append(results, res)
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{"invited": invited, "failed": len(results) - invited, "results": results})
 }

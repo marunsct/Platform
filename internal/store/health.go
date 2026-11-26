@@ -13,6 +13,8 @@ type Backlog struct {
 	WebhooksFailing   int64   // endpoints in the failing state
 	EmailsPending     int64   // emails waiting to be sent
 	OldestEmailAge    float64 // seconds the oldest pending email has waited
+	// usage the billing provider refused, waiting for an operator
+	BillingDeadLetters int64
 }
 
 // Backlog reads the queue sizes in operator scope.
@@ -25,8 +27,10 @@ func (s *Store) Backlog(ctx context.Context) (Backlog, error) {
 				(SELECT coalesce(max(seq), 0) AS max_seq FROM outbox) h WHERE w.status <> 'disabled'), 0),
 			(SELECT count(*) FROM webhook_endpoint WHERE status = 'failing'),
 			(SELECT count(*) FROM email_outbox WHERE state = 'pending'),
-			coalesce((SELECT extract(epoch FROM now() - min(created_at)) FROM email_outbox WHERE state = 'pending'), 0)`).
-			Scan(&b.UnsequencedEvents, &b.WebhookLag, &b.WebhooksFailing, &b.EmailsPending, &b.OldestEmailAge)
+			coalesce((SELECT extract(epoch FROM now() - min(created_at)) FROM email_outbox WHERE state = 'pending'), 0),
+			(SELECT count(*) FROM billing_dead_letter)`).
+			Scan(&b.UnsequencedEvents, &b.WebhookLag, &b.WebhooksFailing, &b.EmailsPending, &b.OldestEmailAge,
+				&b.BillingDeadLetters)
 	})
 	return b, err
 }

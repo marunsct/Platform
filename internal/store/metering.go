@@ -415,9 +415,44 @@ type BillableUsage struct {
 	Time           time.Time
 }
 
+const usageSequencerLock = 7351018
+
+// sequenceUsage gives committed usage its export position (export_seq), in the order the sequencer sees it. The
+// insert-time seq follows insert order, not commit order, so a cursor over it would pass a row whose transaction
+// commits late. Only one sequencer runs at a time (advisory lock); a caller that finds it busy leaves the work to it.
+func (s *Store) sequenceUsage(ctx context.Context) error {
+	return s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+		var got bool
+		if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock($1)`, usageSequencerLock).Scan(&got); err != nil || !got {
+			return err
+		}
+		rows, err := tx.Query(ctx, `SELECT seq FROM usage_event WHERE export_seq IS NULL ORDER BY seq LIMIT 5000 FOR UPDATE`)
+		if err != nil {
+			return err
+		}
+		seqs, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil || len(seqs) == 0 {
+			return err
+		}
+		var last int64
+		// only the lock holder draws from usage_export_seq, so these values are consecutive
+		if err := tx.QueryRow(ctx, `SELECT max(nextval('usage_export_seq')) FROM generate_series(1, $1)`, len(seqs)).
+			Scan(&last); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE usage_event u SET export_seq = $2::bigint - $3::bigint + x.rn
+			FROM (SELECT seq, row_number() OVER (ORDER BY seq) AS rn FROM unnest($1::bigint[]) AS seq) x
+			WHERE u.seq = x.seq`, seqs, last, len(seqs))
+		return err
+	})
+}
+
 // PendingUsage returns usage after the provider's export cursor (at most limit events), with the billing customer
 // of each tenant linked to that provider; events of tenants not linked are counted as skipped.
 func (s *Store) PendingUsage(ctx context.Context, provider string, limit int) (items []BillableUsage, cursor int64, err error) {
+	if err := s.sequenceUsage(ctx); err != nil {
+		return nil, 0, err
+	}
 	err = s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `INSERT INTO billing_export (provider) VALUES ($1) ON CONFLICT DO NOTHING`, provider); err != nil {
 			return err
@@ -425,10 +460,10 @@ func (s *Store) PendingUsage(ctx context.Context, provider string, limit int) (i
 		if err := tx.QueryRow(ctx, `SELECT cursor FROM billing_export WHERE provider = $1`, provider).Scan(&cursor); err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `SELECT u.seq, u.tenant_id::text || ':' || u.app_id::text || ':' || u.event_id, u.tenant_id,
+		rows, err := tx.Query(ctx, `SELECT u.export_seq, u.tenant_id::text || ':' || u.app_id::text || ':' || u.event_id, u.tenant_id,
 			coalesce(b.customer_id, ''), coalesce(b.subscription_id, ''), u.meter, u.quantity, u.occurred_at
 			FROM usage_event u LEFT JOIN billing_customer b ON b.tenant_id = u.tenant_id AND b.provider = $1
-			WHERE u.seq > $2 ORDER BY u.seq LIMIT $3`, provider, cursor, limit)
+			WHERE u.export_seq > $2 ORDER BY u.export_seq LIMIT $3`, provider, cursor, limit)
 		if err != nil {
 			return err
 		}
@@ -441,9 +476,30 @@ func (s *Store) PendingUsage(ctx context.Context, provider string, limit int) (i
 	return items, cursor, err
 }
 
-// UsageExported moves the provider's cursor past what was sent (exported) and skipped (no customer).
-func (s *Store) UsageExported(ctx context.Context, provider string, cursor int64, exported, skipped int, sendErr error) error {
+// RejectedUsage is a usage event the billing provider refused for good.
+type RejectedUsage struct {
+	Seq    int64 // BillableUsage.Seq
+	Status int   // the provider's HTTP status
+	Error  string
+}
+
+// UsageExported moves the provider's cursor past what was sent (exported), skipped (no customer) and rejected; the
+// rejected events are kept as dead letters in the same transaction.
+func (s *Store) UsageExported(ctx context.Context, provider string, cursor int64, exported, skipped int,
+	rejected []RejectedUsage, sendErr error) error {
 	return s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+		for _, r := range rejected {
+			if len(r.Error) > 1000 {
+				r.Error = r.Error[:1000]
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO billing_dead_letter (provider, tenant_id, app_id, event_id, status, error)
+				SELECT $1, tenant_id, app_id, event_id, $3, $4 FROM usage_event WHERE export_seq = $2
+				ON CONFLICT (provider, tenant_id, app_id, event_id)
+				DO UPDATE SET status = EXCLUDED.status, error = EXCLUDED.error, failed_at = now()`,
+				provider, r.Seq, r.Status, strings.ToValidUTF8(r.Error, "?")); err != nil {
+				return err
+			}
+		}
 		var msg *string
 		if sendErr != nil {
 			m := sendErr.Error()
@@ -472,7 +528,7 @@ func (s *Store) BillingExports(ctx context.Context) ([]BillingExportStatus, erro
 	var out []BillingExportStatus
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT provider, cursor, exported, skipped,
-			(SELECT count(*) FROM usage_event WHERE seq > b.cursor), last_error, last_run_at FROM billing_export b ORDER BY provider`)
+			(SELECT count(*) FROM usage_event WHERE export_seq IS NULL OR export_seq > b.cursor), last_error, last_run_at FROM billing_export b ORDER BY provider`)
 		if err != nil {
 			return err
 		}
@@ -486,6 +542,67 @@ func (s *Store) BillingExports(ctx context.Context) ([]BillingExportStatus, erro
 		out = []BillingExportStatus{}
 	}
 	return out, err
+}
+
+// DeadLetter is usage set aside because the billing provider refused it.
+type DeadLetter struct {
+	ID       int64     `json:"id"`
+	Provider string    `json:"provider"`
+	TenantID uuid.UUID `json:"tenant_id"`
+	App      string    `json:"app"`
+	EventID  string    `json:"event_id"` // the app's id of the usage event
+	Meter    string    `json:"meter"`
+	Quantity int64     `json:"quantity"`
+	Time     time.Time `json:"time"`
+	Status   int       `json:"status"`
+	Error    string    `json:"error"`
+	FailedAt time.Time `json:"failed_at"`
+}
+
+// DeadLetters lists dead letters with an id over after, oldest first (operators).
+func (s *Store) DeadLetters(ctx context.Context, after int64, limit int) ([]DeadLetter, error) {
+	var out []DeadLetter
+	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT d.id, d.provider, d.tenant_id, a.slug, d.event_id, u.meter, u.quantity,
+			u.occurred_at, d.status, d.error, d.failed_at FROM billing_dead_letter d
+			JOIN usage_event u ON (u.tenant_id, u.app_id, u.event_id) = (d.tenant_id, d.app_id, d.event_id)
+			JOIN app a ON a.id = d.app_id WHERE d.id > $1 ORDER BY d.id LIMIT $2`, after, limit)
+		if err != nil {
+			return err
+		}
+		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (DeadLetter, error) {
+			var d DeadLetter
+			return d, r.Scan(&d.ID, &d.Provider, &d.TenantID, &d.App, &d.EventID, &d.Meter, &d.Quantity, &d.Time,
+				&d.Status, &d.Error, &d.FailedAt)
+		})
+		return err
+	})
+	return out, err
+}
+
+// ReplayDeadLetters puts the usage of one dead letter (id), or of all of them (id 0), back in the export queue: it
+// gets a new export position, so the exporter sends it again with the tenant's current billing link. It returns how
+// many were queued; a given id that does not exist is ErrNotFound.
+func (s *Store) ReplayDeadLetters(ctx context.Context, sc Scope, id int64) (int64, error) {
+	var n int64
+	err := s.tx(ctx, sc, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `WITH d AS (DELETE FROM billing_dead_letter WHERE $1 = 0 OR id = $1
+				RETURNING tenant_id, app_id, event_id)
+			UPDATE usage_event u SET export_seq = NULL FROM d
+			WHERE (u.tenant_id, u.app_id, u.event_id) = (d.tenant_id, d.app_id, d.event_id)`, id)
+		if err != nil {
+			return err
+		}
+		if n = tag.RowsAffected(); n == 0 {
+			if id != 0 {
+				return ErrNotFound
+			}
+			return nil
+		}
+		return audit(ctx, tx, uuid.Nil, "billing.usage_replayed", "billing/dead-letters",
+			map[string]any{"dead_letter": id, "events": n})
+	})
+	return n, err
 }
 
 // ErrQuotaExceeded is a refused quota consume (the API answers 200 with allowed false; this is for SDK helpers).

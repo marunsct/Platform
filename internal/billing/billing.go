@@ -1,7 +1,8 @@
 // Package billing exports metered usage to a billing system (TS18, technical specification §22.3): Stripe Billing
 // meter events, Lago events or OpenMeter CloudEvents. Matura never handles payment data; the billing system prices
 // usage, invoices and collects. Each adapter is a plain HTTP client; the exporter sends usage in order from a cursor
-// with one leader, so each event reaches the provider at least once and the event id makes it count once there.
+// with one leader, so each event reaches the provider at least once and the event id makes it count once there. An
+// event the provider refuses for good is set aside as a dead letter, so it does not hold back the others.
 package billing
 
 import (
@@ -33,10 +34,32 @@ type Error struct {
 	Provider string
 	Status   int
 	Body     string
+	Records  int // how many records the refused request held
 }
 
 func (e *Error) Error() string {
 	return fmt.Sprintf("%s: HTTP %d: %s", e.Provider, e.Status, e.Body)
+}
+
+// Rejected reports whether the provider refused the records themselves, so that sending them again cannot work: a 4xx
+// other than those that are about the installation (the API key, the URL, rate limits, timeouts), which are retried.
+func (e *Error) Rejected() bool {
+	switch e.Status {
+	case http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden, http.StatusNotFound,
+		http.StatusMethodNotAllowed, http.StatusProxyAuthRequired, http.StatusRequestTimeout,
+		http.StatusMisdirectedRequest, http.StatusLocked, http.StatusTooEarly, http.StatusTooManyRequests:
+		return false
+	}
+	return e.Status >= 400 && e.Status < 500
+}
+
+// refused records how many records the request that err answers held.
+func refused(err error, records int) error {
+	var e *Error
+	if errors.As(err, &e) {
+		e.Records = records
+	}
+	return err
 }
 
 func send(ctx context.Context, c *http.Client, provider string, req *http.Request) error {
@@ -104,7 +127,7 @@ func (s *Stripe) Send(ctx context.Context, records []store.BillableUsage) (int, 
 				strings.Contains(strings.ToLower(e.Body), "already") {
 				continue
 			}
-			return i, err
+			return i, refused(err, 1)
 		}
 	}
 	return len(records), nil
@@ -159,7 +182,7 @@ func (l *Lago) Send(ctx context.Context, records []store.BillableUsage) (int, er
 		req.Header.Set("Authorization", "Bearer "+l.APIKey)
 		req.Header.Set("Content-Type", "application/json")
 		if err := send(ctx, l.Client, "lago", req); err != nil {
-			return done, err
+			return done, refused(err, len(batch))
 		}
 		done += len(batch)
 	}
@@ -207,7 +230,7 @@ func (o *OpenMeter) Send(ctx context.Context, records []store.BillableUsage) (in
 		}
 		req.Header.Set("Content-Type", "application/cloudevents-batch+json")
 		if err := send(ctx, o.Client, "openmeter", req); err != nil {
-			return done, err
+			return done, refused(err, len(batch))
 		}
 		done += len(batch)
 	}
@@ -258,7 +281,8 @@ func (e *Exporter) Run(ctx context.Context) {
 	}
 }
 
-// Round exports one batch and returns how many events reached the provider.
+// Round exports one batch and returns how many events reached the provider. Events it refuses for good are set aside
+// as dead letters and passed over.
 func (e *Exporter) Round(ctx context.Context) (int, error) {
 	batch := e.Batch
 	if batch <= 0 {
@@ -274,25 +298,62 @@ func (e *Exporter) Round(ctx context.Context) (int, error) {
 			send = append(send, it)
 		}
 	}
-	n, sendErr := e.Adapter.Send(ctx, send)
-	// advance past everything up to the first unsent record (skipped ones before it included)
-	next, exported, skipped := cursor, 0, 0
-	sent := 0
+	settled, rejected, sendErr := e.deliver(ctx, send)
+	// advance past everything up to the first unsettled record (skipped ones before it included)
+	next, skipped, passed := cursor, 0, 0
 	for _, it := range items {
 		if it.CustomerID == "" {
 			skipped++
 			next = it.Seq
 			continue
 		}
-		if sent >= n {
+		if passed >= settled {
 			break
 		}
-		sent++
-		exported++
+		passed++
 		next = it.Seq
 	}
-	if err := e.Store.UsageExported(ctx, e.Adapter.Name(), next, exported, skipped, sendErr); err != nil {
+	exported := settled - len(rejected)
+	if err := e.Store.UsageExported(ctx, e.Adapter.Name(), next, exported, skipped, rejected, sendErr); err != nil {
 		return exported, err
 	}
+	if len(rejected) > 0 && e.Log != nil {
+		e.Log.Error("billing provider refused usage; it is kept as dead letters", "provider", e.Adapter.Name(),
+			"events", len(rejected), "status", rejected[0].Status, "err", rejected[0].Error)
+	}
 	return exported, sendErr
+}
+
+// deliver sends records in order. It returns how many, from the first, are settled: delivered, or listed in rejected.
+// A refused request of several records is halved until the refused record is alone, so the others still go. Any
+// other failure stops it.
+func (e *Exporter) deliver(ctx context.Context, records []store.BillableUsage) (settled int, rejected []store.RejectedUsage, err error) {
+	for settled < len(records) {
+		n, err := e.Adapter.Send(ctx, records[settled:])
+		settled += n
+		if err == nil {
+			break
+		}
+		var pe *Error
+		if !errors.As(err, &pe) || !pe.Rejected() || settled >= len(records) {
+			return settled, rejected, err
+		}
+		rest := records[settled:]
+		held := len(rest)
+		if pe.Records > 0 {
+			held = min(pe.Records, held)
+		}
+		if held == 1 {
+			rejected = append(rejected, store.RejectedUsage{Seq: rest[0].Seq, Status: pe.Status, Error: pe.Error()})
+			settled++
+			continue
+		}
+		n, r, err := e.deliver(ctx, rest[:held/2])
+		settled += n
+		rejected = append(rejected, r...)
+		if err != nil {
+			return settled, rejected, err
+		}
+	}
+	return settled, rejected, nil
 }

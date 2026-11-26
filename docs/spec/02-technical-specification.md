@@ -41,6 +41,14 @@ interface until TS17).
 - Times are `timestamptz` UTC. Slugs: `^[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])$`, reserved words refused.
 - API: JSON, `application/problem+json` errors, cursor pagination (`?cursor=&limit=`), `Idempotency-Key` on POST,
   `If-Match` with `version` on PATCH and DELETE.
+- Idempotency keys: a key belongs to the caller (app, SCIM token, or the combination of user, actor `act` and
+  token tenant `tid`, so a delegated or tenant-bound token never reads what another of the user's tokens stored), is
+  bound to the method, path and body, and lasts 24 hours. A replay is served
+  before the handler's tenant checks, which is why it only ever returns a caller its own earlier response. A
+  response that holds a one-time secret is sent with `Cache-Control: no-store` (SCIM tokens, agent and app client
+  secrets, webhook and audit-sink signing secrets, invitation links and bulk results, temporary passwords, data
+  keys, placement credentials) and is **never stored**: the retry answers 409 `idempotency-not-replayable` with
+  `original_status` and does not run again. A handler that returns a secret must set that header.
 
 ## 3. Control-plane schema
 
@@ -72,7 +80,8 @@ webhook_endpoint(id, app_id, url, secret (encrypted), events text[], status, fai
 outbox(id bigserial, version, tenant_id, type, subject, payload jsonb, created_at)
 webhook_delivery(endpoint_id, outbox_id, attempts, next_attempt_at, last_status, delivered_at)
 job(id, kind, payload jsonb, run_after, attempts, locked_by, locked_until, last_error, done_at)
-idempotency_key(key, principal, request_hash, response jsonb, created_at)          pruned after 24 h
+idempotency_key(principal, key, request_hash, status, response bytea NULL, content_type, replayable bool,
+                created_at)                                                        pruned after 24 h
 deletion_confirmation(tenant_id, app_id, confirmed_by, confirmed_at, note)
 support_access(id, tenant_id → tenant, operator_id → app_user, reason, duration_minutes ≤ 480, state, auto_approved,
                requested_at, decided_by, decided_at, starts_at, expires_at, ended_by, ended_at, last_used_at, uses)
@@ -92,6 +101,15 @@ Each request opens a transaction and runs `SELECT set_config('matura.tenant_id',
 set_config('matura.scope', $2, true)` first (safe behind PgBouncer transaction pooling). `scope` is `tenant` for
 tenant users and apps, `operator` only for operator tokens; a missing setting returns no rows. `app_user`, `app`,
 `app_role`, `plan` and `db_server` are installation-wide and guarded by the API layer (operator scope), not RLS.
+
+Two shared tables that belong to no tenant have forced RLS of their own (migration 0026): `idempotency_key` is
+limited to its caller (`principal = matura.user_id`) or operator scope, which clears expired keys, and
+`webhook_endpoint` to operator scope. Two have none, by design, because their readers are installation-scoped:
+
+- `outbox` is the change queue. Every tenant-scoped change inserts into it, and the sequencer, the change feed, the
+  webhook relay and the OpenFGA syncer read across tenants; apps are limited by the feed's own filter (§8).
+- `app_secret` is read to authenticate an app before any scope exists, by the hash of the presented secret. It holds
+  only hashes, and its management routes are operator-only.
 
 ## 4. Authentication of callers to `maturad`
 
@@ -174,8 +192,11 @@ The OpenAPI 3.1 document lives in `api/openapi.yaml` and is the source for gener
   can replace it via `MATURA_INVITE_ACCEPT_URL`.
 - **Email outbox:** `email_outbox` rows are written in the same transaction as the invitation (anyone may insert;
   only operator scope reads). The mailer (one active replica, advisory lock 7351005) sends due rows over SMTP
-  (STARTTLS when offered; credentials only over TLS or to localhost) and retries with backoff (1, 2, 4 … 64 minutes)
-  up to 8 attempts, then marks the row `failed`. Without `MATURA_SMTP_ADDR` mail is queued but not sent.
+  (STARTTLS when offered; credentials only over TLS or to localhost; each delivery, from dialling to acceptance, is
+  limited to 30 s and ends at shutdown) and retries with backoff (1, 2, 4 … 64 minutes)
+  up to 8 attempts, then marks the row `failed`. A row's body, which can hold an invitation link or a temporary
+  password, is cleared as soon as it is `sent` or `failed`; the purger (§5.3) deletes rows older than 30 days,
+  sent or not. Without `MATURA_SMTP_ADDR` mail is queued but not sent.
 
 ### 5.1.1 User import (TS27)
 
@@ -495,10 +516,23 @@ download opens them, and the recorded SHA-256 is of the plain bundle.
   keys back to the ring (the tenant's key must still work).
 - **Crypto-shredding:** when a deleted tenant is finished (`tenant.deleted`, §5.3) its key versions are erased
   (`wrapped` set to NULL, `status` destroyed) and its key provider forgotten, in the same transaction, audited as
-  `tenant_key.destroyed`. From then on nothing sealed under them opens — copies in backups included, since backups
-  hold only sealed keys: data keys answer 410 `tenant-key-destroyed`, and an app's field-encrypted data is gone.
+  `tenant_key.destroyed`. From then on nothing sealed under them opens in the live installation: data keys answer 410
+  `tenant-key-destroyed`, and an app's field-encrypted data cannot be read.
+- **Backups, and what shredding does not do (decision D5):** only **bring-your-own-key gives full crypto-shredding**.
+  - With the installation's key, a database backup taken before the deletion holds the tenant keys sealed by the
+    ring. Whoever restores it and has the KEK can open the tenant's sealed data again. The data is beyond recovery
+    only when every such backup, with its write-ahead log, has expired: **backup retention bounds the window**,
+    counted from `tenant_key.destroyed` (after the deletion grace period), not from the deletion request.
+  - With the tenant's own key, backups taken while it was in use hold tenant keys that only that key opens. They are
+    unreadable once the **tenant destroys the key**. Deleting the tenant in Matura does not destroy it, and revoking
+    maturad's access is not enough: access can be granted again, and a backup holds the (ring-sealed) provider
+    settings. Backups taken before the tenant set its key, or after it went back to the installation's, still hold
+    ring-sealed copies of the versions that existed then, until they expire.
+  - Either way, shredding covers only what is sealed under tenant keys (tenant secrets, export bundles, data apps
+    encrypt with data keys). Everything else, such as members, invitations and the audit log, is in backups in the
+    clear until they expire. How to set retention: [backup guide](../guide/backup.md#deleted-tenants-and-backups).
 
-Not built yet: tenant export bundles are still stored unsealed until downloaded or expired; PKCS#11.
+Not built yet: PKCS#11.
 
 ### 9.3 Request log and failures
 
@@ -725,8 +759,11 @@ destroys its keys. A person's erasure inside a tenant that lives on is still a p
 - The **privacy worker** (`internal/privacy`, one active replica, advisory lock 7351008) claims queued exports
   (`FOR UPDATE SKIP LOCKED`; one left `running` for 15 minutes is taken again), reads the tenant in a single
   repeatable-read, read-only transaction in the tenant's scope and stores the bundle in the row (`bytea`, at most
-  `store.MaxExportBytes`, 64 MiB; a larger one fails with a message pointing at the audit NDJSON export).
-  Success and failure are audited (`tenant_export.completed`, `tenant_export.failed`).
+  `store.MaxExportBytes`, 64 MiB; a larger one fails with a message pointing at the audit NDJSON export). The audit
+  chain is encoded page by page and reading stops at the cap, so the worker's memory does not grow with the chain.
+  An export is started at most 3 times (`store.MaxExportAttempts`, counted in `tenant_export.attempts`, migration
+  0029); one still unfinished after that is failed. Success and failure are audited (`tenant_export.completed`,
+  `tenant_export.failed`).
 - The bundle (`format: matura.tenant-export/v1`) holds `tenant`, `workspaces` (not deleted), `members` (not
   removed), `invitations`, active `grants` and the app `roles` they use, `placements` (never credentials),
   `security_policy`, `retention`, and `audit`: `{anchor_seq, anchor_hash, head_seq, head_hash, events}`, the chain
@@ -1348,9 +1385,16 @@ limited or used meter's current period under `usage.meters`.
 Billing is optional: the installation picks one provider with `MATURA_BILLING_PROVIDER` (`stripe`, `lago` or
 `openmeter`), `MATURA_BILLING_API_KEY` and `MATURA_BILLING_URL` (default the provider's cloud). Operators link a
 tenant with `PUT /admin/v1/tenants/{tid}/billing {provider, customer_id, subscription_id?}`. One leader exports
-usage in `usage_event.seq` order from a cursor per provider (`billing_export`). Usage of tenants not linked to that
+usage in `usage_event.export_seq` order from a cursor per provider (`billing_export`). `export_seq` is given to rows
+once they are committed (a sequencer under advisory lock 7351018, migration 0028), as the change feed numbers the
+outbox, so usage whose transaction commits late is still after the cursor. Usage of tenants not linked to that
 provider is counted as `skipped` and not sent; it is not sent later either. A failure keeps the cursor at the first
-unsent event, and the next round (every 30 s) resumes there. Every record carries a stable id,
+unsent event, and the next round (every 30 s) resumes there. The exception is a refusal of the records themselves: a
+4xx other than 401, 402, 403, 404, 405, 407, 408, 421, 423, 425 and 429 (those concern the API key, the URL or rate
+limits and are retried). A refused batch is halved until the refused event is alone; it is stored in
+`billing_dead_letter` in the transaction that moves the cursor past it, counted by the
+`matura_billing_dead_letters` metric, listed by `GET /admin/v1/billing/dead-letters` and queued again by
+`POST …/dead-letters/{id}:replay` or `…/dead-letters:replay` (the event gets a new `export_seq`). Every record carries a stable id,
 `<tenant>:<app>:<event id>`, so the provider counts a resent event once.
 
 | Provider | Call | Fields |

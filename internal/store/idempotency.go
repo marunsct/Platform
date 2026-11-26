@@ -13,6 +13,8 @@ type StoredResponse struct {
 	Status      int
 	Body        []byte
 	ContentType string
+	// Withheld: the response held a one-time secret, so only its status was kept and it cannot be replayed.
+	Withheld bool
 }
 
 var (
@@ -26,12 +28,16 @@ var (
 // same request already completed, ErrIdempotencyInFlight when it is still running, ErrIdempotencyMismatch when the
 // key was used for something else, and (nil, nil) when the caller should run the request.
 func (s *Store) ClaimIdempotencyKey(ctx context.Context, principal uuid.UUID, key string, requestHash []byte) (*StoredResponse, error) {
+	// keys live 24 hours; expired ones are cleared here rather than by a separate job, in operator scope because
+	// row-level security keeps a caller to its own keys
+	if err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `DELETE FROM idempotency_key WHERE created_at < now() - interval '24 hours'`)
+		return err
+	}); err != nil {
+		return nil, err
+	}
 	var out *StoredResponse
 	err := s.tx(ctx, Scope{UserID: principal}, func(tx pgx.Tx) error {
-		// keys live 24 hours; expired ones are cleared here rather than by a separate job
-		if _, err := tx.Exec(ctx, `DELETE FROM idempotency_key WHERE created_at < now() - interval '24 hours'`); err != nil {
-			return err
-		}
 		tag, err := tx.Exec(ctx, `INSERT INTO idempotency_key (principal, key, request_hash) VALUES ($1, $2, $3)
 			ON CONFLICT DO NOTHING`, principal, key, requestHash)
 		if err != nil {
@@ -43,8 +49,9 @@ func (s *Store) ClaimIdempotencyKey(ctx context.Context, principal uuid.UUID, ke
 		var hash, body []byte
 		var status *int
 		var ctype *string
-		if err := tx.QueryRow(ctx, `SELECT request_hash, status, response, content_type FROM idempotency_key
-			WHERE principal = $1 AND key = $2`, principal, key).Scan(&hash, &status, &body, &ctype); err != nil {
+		var replayable bool
+		if err := tx.QueryRow(ctx, `SELECT request_hash, status, response, content_type, replayable FROM idempotency_key
+			WHERE principal = $1 AND key = $2`, principal, key).Scan(&hash, &status, &body, &ctype, &replayable); err != nil {
 			return mapErr(err)
 		}
 		switch {
@@ -53,7 +60,7 @@ func (s *Store) ClaimIdempotencyKey(ctx context.Context, principal uuid.UUID, ke
 		case status == nil:
 			return ErrIdempotencyInFlight
 		}
-		out = &StoredResponse{Status: *status, Body: body}
+		out = &StoredResponse{Status: *status, Body: body, Withheld: !replayable}
 		if ctype != nil {
 			out.ContentType = *ctype
 		}
@@ -62,11 +69,15 @@ func (s *Store) ClaimIdempotencyKey(ctx context.Context, principal uuid.UUID, ke
 	return out, err
 }
 
-// CompleteIdempotencyKey stores the response for replays.
+// CompleteIdempotencyKey stores the response for replays. A Withheld response stores its status alone: the body is
+// never written.
 func (s *Store) CompleteIdempotencyKey(ctx context.Context, principal uuid.UUID, key string, r StoredResponse) error {
+	if r.Withheld {
+		r.Body, r.ContentType = nil, ""
+	}
 	return s.tx(ctx, Scope{UserID: principal}, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `UPDATE idempotency_key SET status = $3, response = $4, content_type = $5
-			WHERE principal = $1 AND key = $2`, principal, key, r.Status, r.Body, r.ContentType)
+		_, err := tx.Exec(ctx, `UPDATE idempotency_key SET status = $3, response = $4, content_type = $5, replayable = $6
+			WHERE principal = $1 AND key = $2`, principal, key, r.Status, r.Body, r.ContentType, !r.Withheld)
 		return err
 	})
 }

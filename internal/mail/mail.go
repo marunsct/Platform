@@ -3,6 +3,8 @@ package mail
 
 import (
 	"context"
+	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -18,6 +20,9 @@ import (
 
 const mailerLock = 7351005
 
+// sendTimeout bounds one delivery, from dialling to the server accepting the message.
+const sendTimeout = 30 * time.Second
+
 // Sender delivers one message.
 type Sender interface {
 	Send(ctx context.Context, to, subject, body string) error
@@ -25,6 +30,8 @@ type Sender interface {
 
 // SMTP sends through a relay such as Mailpit in development or the organisation's mail server. It upgrades to
 // TLS when the server offers STARTTLS; credentials are only sent over TLS (or to localhost), as net/smtp enforces.
+// A delivery ends at the context's deadline or after sendTimeout, whichever comes first, so a server that stops
+// answering cannot hold the mailer.
 type SMTP struct {
 	Addr     string // host:port
 	From     string
@@ -32,13 +39,16 @@ type SMTP struct {
 	Password string
 }
 
-func (s SMTP) Send(_ context.Context, to, subject, body string) error {
+func (s SMTP) Send(ctx context.Context, to, subject, body string) error {
 	if strings.ContainsAny(to, "\r\n") || strings.ContainsAny(subject, "\r\n") {
 		return fmt.Errorf("refusing a header with a line break")
 	}
+	host, _, err := net.SplitHostPort(s.Addr)
+	if err != nil {
+		return err
+	}
 	var auth smtp.Auth
 	if s.User != "" {
-		host, _, _ := net.SplitHostPort(s.Addr)
 		auth = smtp.PlainAuth("", s.User, s.Password, host)
 	}
 	domain := s.From[strings.LastIndexByte(s.From, '@')+1:]
@@ -51,7 +61,67 @@ func (s SMTP) Send(_ context.Context, to, subject, body string) error {
 		"Content-Type: text/plain; charset=utf-8\r\n" +
 		"Content-Transfer-Encoding: 8bit\r\n\r\n" +
 		strings.ReplaceAll(strings.ReplaceAll(body, "\r\n", "\n"), "\n", "\r\n")
-	return smtp.SendMail(s.Addr, auth, s.From, []string{to}, []byte(msg))
+	return s.deliver(ctx, host, auth, to, []byte(msg))
+}
+
+// deliver is smtp.SendMail on a connection that ends with ctx.
+func (s SMTP) deliver(ctx context.Context, host string, auth smtp.Auth, to string, msg []byte) (err error) {
+	ctx, cancel := context.WithTimeout(ctx, sendTimeout)
+	defer cancel()
+	defer func() {
+		if err != nil && ctx.Err() != nil {
+			err = fmt.Errorf("%w: %w", ctx.Err(), err)
+		}
+	}()
+	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", s.Addr)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	deadline, _ := ctx.Deadline()
+	if err := conn.SetDeadline(deadline); err != nil {
+		return err
+	}
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() }) // cancellation, such as shutdown
+	defer stop()
+	c, err := smtp.NewClient(conn, host)
+	if err != nil {
+		return err
+	}
+	if err := c.Hello("localhost"); err != nil {
+		return err
+	}
+	if ok, _ := c.Extension("STARTTLS"); ok {
+		if err := c.StartTLS(&tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}); err != nil {
+			return err
+		}
+	}
+	if auth != nil {
+		if ok, _ := c.Extension("AUTH"); !ok {
+			return errors.New("smtp: server doesn't support AUTH")
+		}
+		if err := c.Auth(auth); err != nil {
+			return err
+		}
+	}
+	if err := c.Mail(s.From); err != nil {
+		return err
+	}
+	if err := c.Rcpt(to); err != nil {
+		return err
+	}
+	w, err := c.Data()
+	if err != nil {
+		return err
+	}
+	if _, err := w.Write(msg); err != nil {
+		return err
+	}
+	if err := w.Close(); err != nil {
+		return err
+	}
+	_ = c.Quit() // the message is accepted: failing here would send it again
+	return nil
 }
 
 // Mailer works through the email outbox. Every maturad replica runs one; an advisory lock makes one active.

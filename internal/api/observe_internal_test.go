@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"log/slog"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/marunsct/Platform/internal/ids"
 	"github.com/marunsct/Platform/internal/store"
 	"github.com/marunsct/Platform/internal/testdb"
 )
@@ -40,6 +42,7 @@ func TestPanicAfterTheResponseStarted(t *testing.T) {
 func TestPanicReleasesTheIdempotencyKey(t *testing.T) {
 	s := New(store.New(testdb.New(t)), nil, nil, nil)
 	runs := 0
+	caller := ids.New()
 	h := s.observe(s.idempotent(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		runs++
 		panic("again")
@@ -47,6 +50,8 @@ func TestPanicReleasesTheIdempotencyKey(t *testing.T) {
 	for range 2 {
 		r := httptest.NewRequest("POST", "/v1/tenants", strings.NewReader("{}"))
 		r.Header.Set("Idempotency-Key", "k1")
+		// every route behind this middleware is authenticated, and a caller reaches only its own keys
+		r = r.WithContext(context.WithValue(r.Context(), ctxKey{}, Principal{UserID: caller}))
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
 		if w.Code != http.StatusInternalServerError {

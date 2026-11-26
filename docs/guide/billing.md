@@ -58,5 +58,20 @@ curl -X PUT "$MATURA/admin/v1/tenants/$TID/billing" -H "Authorization: Bearer $O
 curl "$MATURA/admin/v1/billing/exports" -H "Authorization: Bearer $OPERATOR_TOKEN"
 ```
 
-Usage from before a tenant is linked is not billed: it shows as `skipped`. If the provider is down, the exporter
-resumes where it stopped.
+Usage from before a tenant is linked is not billed: it shows as `skipped`. If the provider is down, rate-limits, or
+refuses the API key or URL (401, 403, 404, 429 and the like), the exporter resumes where it stopped.
+
+### Refused usage
+
+When the provider refuses an event itself (another 4xx, for example a meter it does not know or a customer that does
+not exist), the event is set aside as a dead letter and the export goes on. Alert on the metric
+`matura_billing_dead_letters` being above zero. Fix the cause, then replay:
+
+```sh
+curl "$MATURA/admin/v1/billing/dead-letters" -H "Authorization: Bearer $OPERATOR_TOKEN"
+curl -X POST "$MATURA/admin/v1/billing/dead-letters/42:replay" -H "Authorization: Bearer $OPERATOR_TOKEN"
+curl -X POST "$MATURA/admin/v1/billing/dead-letters:replay" -H "Authorization: Bearer $OPERATOR_TOKEN"   # all
+```
+
+A replayed event keeps its id, so the provider counts it once. It is sent with the tenant's current billing link.
+Stripe can remember an answer for an id for 24 hours: if a replay is refused again at once, repeat it later.
