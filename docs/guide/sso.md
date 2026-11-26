@@ -42,7 +42,9 @@ curl -X POST "$MATURA/v1/tenants/$TID/sso" -H "Authorization: Bearer $TOKEN" -H 
 }'
 ```
 
-`discovery_url` is the issuer or its `/.well-known/openid-configuration`. In the IdP, register the returned
+`discovery_url` is the issuer or its `/.well-known/openid-configuration`. The identity provider's URLs, and the endpoints its discovery document or metadata names, must be public
+addresses; for one on a private network, ask the operator to allow it (`MATURA_OUTBOUND_ALLOW`).
+In the IdP, register the returned
 `redirect_uri` (`https://<keycloak>/realms/matura/broker/t-<slug>/endpoint`) and grant the `openid email profile`
 scopes. The client secret is stored encrypted and never shown again.
 

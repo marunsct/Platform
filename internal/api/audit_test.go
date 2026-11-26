@@ -414,7 +414,7 @@ func TestAuditStreaming(t *testing.T) {
 		t.Fatalf("list: %v", items)
 	}
 
-	streamer := &audit.Streamer{Store: st, Keys: keys, Batch: 3}
+	streamer := &audit.Streamer{Store: st, Keys: keys, Batch: 3, Client: allowing(t, "127.0.0.1").Client(10 * time.Second)}
 	drain := func() {
 		for range 20 {
 			if err := streamer.Round(ctx); err != nil {

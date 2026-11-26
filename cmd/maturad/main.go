@@ -119,7 +119,7 @@ func run(log *slog.Logger) error {
 	go provisioner.Run(ctx)
 	purger := &lifecycle.Purger{Store: st, Log: log}
 	go purger.Run(ctx)
-	streamer := &audit.Streamer{Store: st, Keys: keys, Log: log}
+	streamer := &audit.Streamer{Store: st, Keys: keys, Log: log, Client: cfg.Outbound.Client(10 * time.Second)}
 	go streamer.Run(ctx)
 	privacyWorker := &privacy.Worker{Store: st, Log: log}
 	go privacyWorker.Run(ctx)
@@ -152,6 +152,7 @@ func run(log *slog.Logger) error {
 		log.Info("MATURA_OPENFGA_URL is not set: fine-grained permission endpoints answer 501")
 	}
 	server.SetSource(cfg.EventSource)
+	server.SetOutbound(cfg.Outbound)
 	server.SetTrustedProxies(cfg.TrustedProxies)
 	server.EnableInternal(cfg.InternalToken)
 	server.SetProtectedResource(cfg.PublicURL, cfg.Audience, cfg.Issuer)

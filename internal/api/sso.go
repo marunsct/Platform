@@ -224,6 +224,39 @@ func checkIdPURL(field, raw string) (string, error) {
 	return u.String(), nil
 }
 
+// idpServerURLs are the settings of an imported identity provider that Keycloak itself calls.
+var idpServerURLs = []string{"tokenUrl", "jwksUrl", "userInfoUrl", "logoutUrl", "tokenIntrospectionUrl",
+	"artifactResolutionServiceUrl", "metadataDescriptorUrl"}
+
+// importIdP has Keycloak read a tenant's discovery document or metadata. Keycloak does the fetching, so maturad
+// checks first that the URL, and then that the endpoints found there, are targets a tenant may name (§9.3). A refusal
+// reads like a document Keycloak could not read.
+func (s *Server) importIdP(ctx context.Context, protocol, fromURL string) (map[string]string, error) {
+	check := func(u string) error {
+		err := s.outbound.CheckURL(ctx, u)
+		if err != nil {
+			s.log.WarnContext(ctx, "identity provider URL refused", "url", u, "err", err)
+			return keycloak.ErrNotFound
+		}
+		return nil
+	}
+	if err := check(fromURL); err != nil {
+		return nil, err
+	}
+	cfg, err := s.kc.ImportConfig(ctx, protocol, fromURL)
+	if err != nil {
+		return nil, err
+	}
+	for _, k := range idpServerURLs {
+		if u := cfg[k]; u != "" {
+			if err := check(u); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return cfg, nil
+}
+
 // identityProvider builds the Keycloak identity provider and mappers for a tenant connection.
 func (s *Server) identityProvider(ctx context.Context, alias string, in ssoIn) (keycloak.IdentityProvider, []keycloak.IdentityProviderMapper, map[string]string, error) {
 	idp := keycloak.IdentityProvider{Alias: alias, DisplayName: in.DisplayName, ProviderID: in.Protocol, Enabled: true,
@@ -248,7 +281,7 @@ func (s *Server) identityProvider(ctx context.Context, alias string, in ssoIn) (
 		if in.ClientID == "" || in.ClientSecret == "" {
 			return idp, nil, nil, &store.InvalidError{Msg: "client_id and client_secret are required for OIDC"}
 		}
-		cfg, err := s.kc.ImportConfig(ctx, "oidc", u)
+		cfg, err := s.importIdP(ctx, "oidc", u)
 		if err != nil {
 			return idp, nil, nil, err
 		}
@@ -268,7 +301,7 @@ func (s *Server) identityProvider(ctx context.Context, alias string, in ssoIn) (
 		if err != nil {
 			return idp, nil, nil, err
 		}
-		cfg, err := s.kc.ImportConfig(ctx, "saml", u)
+		cfg, err := s.importIdP(ctx, "saml", u)
 		if err != nil {
 			return idp, nil, nil, err
 		}

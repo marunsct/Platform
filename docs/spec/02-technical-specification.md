@@ -462,6 +462,28 @@ download opens them, and the recorded SHA-256 is of the plain bundle.
 
 Not built yet: tenant export bundles are still stored unsealed until downloaded or expired; PKCS#11.
 
+### 9.3 Requests to tenant-supplied URLs
+
+URLs a tenant supplies are reached through one guarded client (`internal/outbound`): audit streaming destinations
+(§13.3), the address of a tenant's own transit key (§9.2) and single sign-on metadata (§17).
+
+- Only public addresses are dialled. Loopback, private (RFC 1918, `fc00::/7`), link-local (cloud metadata services),
+  unspecified, multicast, carrier-grade NAT, reserved and documentation ranges are refused, IPv4-mapped and NAT64
+  forms included. The check runs on the address actually connected to, after name resolution.
+- Redirects are never followed, and the `HTTP_PROXY`/`HTTPS_PROXY` environment is ignored for these requests: they
+  are dialled directly, so egress rules must permit that.
+- `MATURA_OUTBOUND_ALLOW` opens private targets: comma-separated CIDR ranges, addresses, host names and `*.suffix`
+  patterns (a name entry trusts whatever it resolves to). With `MATURA_ENV=development` the loopback and private
+  ranges are open too; link-local is not.
+- Tenants are told the class of a failure only (`unreachable`, or the receiver's HTTP status); details go to
+  maturad's log.
+- Single sign-on documents are fetched by Keycloak, not maturad: maturad resolves the URL, and the server-side
+  endpoints found in the document, and refuses the connection if any is not allowed. A name that changes its address
+  after that check is not caught here, so restrict Keycloak's egress too.
+
+URLs operators supply, app webhook endpoints (`/admin/v1/apps/{app}/webhooks`) and database servers
+(`/admin/v1/db-servers`), may be private and are not filtered; webhooks never follow redirects.
+
 ## 10. Configuration
 
 | Variable | Meaning |
@@ -478,6 +500,7 @@ Not built yet: tenant export bundles are still stored unsealed until downloaded 
 | `MATURA_KEK_PREVIOUS` | comma-separated earlier local KEKs that still open old secrets until `POST /admin/v1/keys:rewrap` |
 | `MATURA_TENANT_KEYS` | `on` (default) seals tenant secrets under per-tenant keys destroyed on deletion; `off` (§9.2) |
 | `MATURA_BYOK_PROVIDERS` | comma-separated providers tenants may bring their own key from (`transit`, `awskms`, `gcpkms`, `azurekv`); unset: off |
+| `MATURA_OUTBOUND_ALLOW` | private targets tenant-supplied URLs may reach: comma-separated CIDR ranges, addresses, host names, `*.suffix`; unset: public addresses only (§9.3) |
 | `MATURA_PUBLIC_URL` | where people reach maturad, for links in emails (default `http://localhost:6001`) |
 | `MATURA_INVITE_ACCEPT_URL` | page invitation links open (default `<MATURA_PUBLIC_URL>/invitations/accept`) |
 | `MATURA_PORTAL_CLIENT_ID` | public Keycloak client the portal and the accept page sign in with (default `matura-console`) |
@@ -595,7 +618,9 @@ api/openapi.yaml
   `Matura-Audit-Sink`, `Matura-Audit-Tenant` and `Matura-Audit-Seq: <first>-<last>`. A 2xx moves the destination's
   cursor to the last `seq`; anything else marks it `failing` and retries the same batch with backoff (1 s doubling
   to 1 h) without ever skipping events. Delivery is at least once: receivers de-duplicate on (`tenant_id`, `seq`).
-  A new destination starts after the newest event, or at `seq` 1 with `backfill: true`. Syslog over TLS, S3, Splunk
+  A new destination starts after the newest event, or at `seq` 1 with `backfill: true`. Destinations must be allowed
+  targets (§9.3); `last_error` is `unreachable` (refused, no connection, TLS failure or timeout) or
+  `receiver answered <status>`. Syslog over TLS, S3, Splunk
   HEC and the other doc 07 destinations are later kinds.
 
 ### 13.4 Security policies
@@ -807,7 +832,8 @@ Both have forced RLS (migration 0011).
   `matura-verification=<challenge>` (24 random bytes). `POST …:verify` looks it up (`net.Resolver`, 10 s) and marks
   the domain verified; only one tenant can hold a domain verified (409). Changes are audited (`domain.*`).
 - **Connection:** one per company tenant, after at least one domain is verified. maturad has Keycloak import the
-  OIDC discovery document or SAML metadata (`identity-provider/import-config`, https only outside development) and
+  OIDC discovery document or SAML metadata (`identity-provider/import-config`, https only outside development, from
+  an allowed target, §9.3) and
   creates identity provider `t-<slug>` (trust email, hidden on the login page, PKCE for OIDC, signed assertions for
   SAML, NameID email format) with email and name mappers, first-login flow `matura sso first login` and post-login
   flow `matura sso post login`. The OIDC client secret is sealed with the KEK and never returned. The response

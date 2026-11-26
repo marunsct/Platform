@@ -1821,7 +1821,8 @@ paths:
         Owners and admins; at most 10. maturad POSTs new events in chain order as NDJSON batches signed with
         `Matura-Signature` (as webhooks are), and retries until a 2xx; events are never skipped. It starts after the
         newest event, or at the start of the chain with `backfill`. The response carries the signing secret once
-        (`Cache-Control: no-store`).
+        (`Cache-Control: no-store`). Delivery only reaches public addresses, or private targets the operator allows
+        (`MATURA_OUTBOUND_ALLOW`), and follows no redirects.
       tags: [audit]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -4915,7 +4916,8 @@ paths:
       summary: Connect an identity provider
       description: |
         Owners and admins of a company tenant with at least one verified domain. Keycloak reads the OIDC discovery
-        document or SAML metadata (https only) and gets identity provider `t-<slug>` with email and name mappers.
+        document or SAML metadata (https only, from a public address or one the operator allows; so must the endpoints
+        it names be) and gets identity provider `t-<slug>` with email and name mappers.
         Sign-ins through it are accepted only for addresses in the tenant's verified domains; such users are linked
         to an existing account with the same email or created, and join the tenant with `default_tenant_role` and
         each enabled app's default role. The OIDC client secret is stored encrypted and never returned.
@@ -8024,6 +8026,7 @@ components:
           type: [integer, 'null']
         last_error:
           type: [string, 'null']
+          description: The class of the last failure only, `unreachable` or `receiver answered <status>`.
         delivered:
           type: integer
           format: int64

@@ -22,6 +22,7 @@ import (
 	"github.com/marunsct/Platform/internal/ids"
 	"github.com/marunsct/Platform/internal/keycloak"
 	"github.com/marunsct/Platform/internal/keycloak/keycloaktest"
+	"github.com/marunsct/Platform/internal/outbound"
 	"github.com/marunsct/Platform/internal/secrets"
 	"github.com/marunsct/Platform/internal/store"
 	"github.com/marunsct/Platform/internal/testdb"
@@ -70,6 +71,7 @@ func setupIdentity(t *testing.T) (*httptest.Server, *keycloaktest.Server, *fakeD
 	server.EnableInternal(internalToken)
 	server.SetKeycloak(kc, "https://id.example.test/realms/matura")
 	server.SetResolver(dns)
+	server.SetOutbound(allowing(t, "*.test")) // the made-up identity providers do not resolve
 	srv := httptest.NewServer(server.Handler())
 	t.Cleanup(srv.Close)
 	return srv, fake, dns
@@ -402,4 +404,14 @@ func TestSessionLimits(t *testing.T) {
 	if code, out := ask(30*time.Minute, time.Minute); code != 200 {
 		t.Fatalf("within limits: %d %v", code, out)
 	}
+}
+
+// allowing is the outbound policy with these private targets opened.
+func allowing(t *testing.T, entries ...string) outbound.Policy {
+	t.Helper()
+	p, err := outbound.Parse(entries...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
 }

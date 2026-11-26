@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/marunsct/Platform/internal/events"
+	"github.com/marunsct/Platform/internal/outbound"
 	"github.com/marunsct/Platform/internal/secrets"
 	"github.com/marunsct/Platform/internal/store"
 )
@@ -24,7 +25,7 @@ const streamLock = 7351006
 type Streamer struct {
 	Store    *store.Store
 	Keys     secrets.KeyManager
-	Client   *http.Client // 10 s timeout by default
+	Client   *http.Client // destinations are tenant-supplied: default outbound.Policy{} (public addresses), 10 s
 	Log      *slog.Logger
 	Interval time.Duration // between rounds; default 1 s
 	Batch    int           // events per request; default 100
@@ -32,8 +33,7 @@ type Streamer struct {
 
 func (s *Streamer) defaults() {
 	if s.Client == nil {
-		s.Client = &http.Client{Timeout: 10 * time.Second,
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		s.Client = outbound.Policy{}.Client(10 * time.Second)
 	}
 	if s.Interval == 0 {
 		s.Interval = time.Second
@@ -111,7 +111,12 @@ func (s *Streamer) deliver(ctx context.Context, d store.DueAuditSink) error {
 	status, err := s.post(ctx, d, first, last, body.Bytes())
 	if err != nil {
 		s.Log.Info("audit delivery failed", "sink", d.ID, "status", status, "err", err)
-		return s.Store.AuditSinkFailed(ctx, d.ID, status, err.Error())
+		// the tenant learns the class of failure only: dial and certificate errors would tell it about the network
+		msg := "unreachable"
+		if status != 0 {
+			msg = fmt.Sprintf("receiver answered %d", status)
+		}
+		return s.Store.AuditSinkFailed(ctx, d.ID, status, msg)
 	}
 	return s.Store.AuditSinkDelivered(ctx, d.ID, last, len(evs))
 }
