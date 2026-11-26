@@ -18,6 +18,7 @@ import (
 
 	"github.com/marunsct/Platform/internal/access"
 	"github.com/marunsct/Platform/internal/keycloak"
+	"github.com/marunsct/Platform/internal/outbound"
 	"github.com/marunsct/Platform/internal/portal"
 	"github.com/marunsct/Platform/internal/readiness"
 	"github.com/marunsct/Platform/internal/reqinfo"
@@ -42,6 +43,7 @@ type Server struct {
 	kc             *keycloak.Client // admin API of the realm (TS12, TS13); nil: those endpoints answer 503
 	issuer         string           // public realm URL, for the SSO details shown to tenant admins
 	resolver       TXTResolver      // DNS for domain verification
+	outbound       outbound.Policy  // where tenant-supplied URLs may point (default: public addresses only)
 	portal         *portal.Portal
 	directory      UserDirectory     // identity provider accounts of erased users (TS17); nil skips
 	install        readiness.Install // this installation's configuration, for readiness (TS24)
@@ -77,6 +79,9 @@ func (s *Server) SetDeletionGrace(d time.Duration) {
 		s.deleteGrace = d
 	}
 }
+
+// SetOutbound says which private targets URLs supplied by tenants may point at (MATURA_OUTBOUND_ALLOW).
+func (s *Server) SetOutbound(p outbound.Policy) { s.outbound = p }
 
 // SetSource sets the CloudEvents source this installation puts on events.
 func (s *Server) SetSource(src string) {
@@ -533,7 +538,6 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, store.ErrTenantKeyDestroyed):
 		problem(w, http.StatusGone, "tenant-key-destroyed", err.Error())
 	case errors.As(err, new(*store.TenantKeyUnavailableError)):
-		s.log.WarnContext(r.Context(), "tenant key unavailable", "err", err)
 		problem(w, http.StatusServiceUnavailable, "tenant-key-unavailable", err.Error())
 	case errors.Is(err, store.ErrSupportAccessOff):
 		s.auditDenied(r, "support-access-off")

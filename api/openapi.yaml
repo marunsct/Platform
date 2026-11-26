@@ -1831,7 +1831,8 @@ paths:
         Owners and admins; at most 10. maturad POSTs new events in chain order as NDJSON batches signed with
         `Matura-Signature` (as webhooks are), and retries until a 2xx; events are never skipped. It starts after the
         newest event, or at the start of the chain with `backfill`. The response carries the signing secret once
-        (`Cache-Control: no-store`).
+        (`Cache-Control: no-store`). Delivery only reaches public addresses, or private targets the operator allows
+        (`MATURA_OUTBOUND_ALLOW`), and follows no redirects.
       tags: [audit]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -4825,6 +4826,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '410':
           $ref: '#/components/responses/Gone'
   /v1/tenants/{tid}/keys/provider:
@@ -4832,14 +4835,17 @@ paths:
       - $ref: '#/components/parameters/tid'
     put:
       operationId: putTenantKeyProvider
-      summary: Bring your own key
+      summary: Bring your own key (preview)
       description: |
-        Owners. The tenant's own key-encryption key seals its tenant keys from now on: maturad checks it wraps and
+        Preview, off unless the installation enables a provider. Owners. The tenant's own key-encryption key seals its tenant keys from now on: maturad checks it wraps and
         unwraps, then wraps every live key version under it. Revoking the key at the provider makes the tenant's
         sealed data unreadable within a minute (the unwrapped-key cache). Providers the installation enabled
         (`MATURA_BYOK_PROVIDERS`): `transit` (`addr`, `token`, `mount`, `key`, `namespace`), `awskms` (`key_id` ARN,
         `region`), `gcpkms` (`key`), `azurekv` (`key_url`); cloud keys are reached with the installation's identity,
-        which the tenant grants use of the key. `config` is stored sealed and never returned.
+        which the tenant grants use of the key. `endpoint` is refused, `region` and `key` must be well formed, `key_url`
+        must be a `.vault.azure.net` or `.managedhsm.azure.net` key, and a transit `addr` must be a public address or
+        one the operator allows. A 422 does not repeat the key service's answer. `config` is stored sealed and never
+        returned.
       tags: [keys]
       requestBody:
         required: true
@@ -4868,6 +4874,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
     delete:
@@ -4886,6 +4894,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '503':
           $ref: '#/components/responses/TenantKeyUnavailable'
+        '409':
+          $ref: '#/components/responses/Conflict'
   /v1/tenants/{tid}/members/{uid}:revoke-tokens:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -5078,7 +5088,8 @@ paths:
       summary: Connect an identity provider
       description: |
         Owners and admins of a company tenant with at least one verified domain. Keycloak reads the OIDC discovery
-        document or SAML metadata (https only) and gets identity provider `t-<slug>` with email and name mappers.
+        document or SAML metadata (https only, from a public address or one the operator allows; so must the endpoints
+        it names be) and gets identity provider `t-<slug>` with email and name mappers.
         Sign-ins through it are accepted only for addresses in the tenant's verified domains; such users are linked
         to an existing account with the same email or created, and join the tenant with `default_tenant_role` and
         each enabled app's default role. The OIDC client secret is stored encrypted and never returned.
@@ -8258,6 +8269,9 @@ components:
           type: [integer, 'null']
         last_error:
           type: [string, 'null']
+          description: |
+            The class of the last failure only: `unreachable`, `receiver answered <status>`, or `signing secret
+            unavailable` (the tenant's own key refused).
         delivered:
           type: integer
           format: int64

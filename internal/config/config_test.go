@@ -1,6 +1,7 @@
 package config
 
 import (
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -181,5 +182,37 @@ func TestRateLimits(t *testing.T) {
 	t.Setenv("MATURA_RATE_LIMIT_SCIM", "lots")
 	if _, err = FromEnv(); err == nil || !strings.Contains(err.Error(), "MATURA_RATE_LIMIT_SCIM") {
 		t.Fatalf("a bad limit: %v", err)
+	}
+}
+
+// TestOutboundAllow: production opens no private target unless the operator names it; development reaches loopback
+// and private receivers, never the link-local metadata addresses.
+func TestOutboundAllow(t *testing.T) {
+	t.Setenv("MATURA_DATABASE_URL", "postgres://x")
+	t.Setenv("MATURA_ISSUER", "https://id.example.com/realms/matura")
+	t.Setenv("MATURA_PUBLIC_URL", "https://matura.example.com")
+	t.Setenv("MATURA_KEK", "k")
+	loopback, private, meta := netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("10.1.2.3"),
+		netip.MustParseAddr("169.254.169.254")
+	for _, env := range []string{"production", "staging"} {
+		t.Setenv("MATURA_ENV", env)
+		c, err := FromEnv()
+		if err != nil || c.Outbound.Allowed(loopback) || c.Outbound.Allowed(private) || c.Outbound.Allowed(meta) {
+			t.Fatalf("%s: %v", env, err)
+		}
+	}
+	t.Setenv("MATURA_OUTBOUND_ALLOW", "10.1.0.0/16")
+	c, err := FromEnv()
+	if err != nil || !c.Outbound.Allowed(private) || c.Outbound.Allowed(loopback) {
+		t.Fatalf("allow-list: %v", err)
+	}
+	t.Setenv("MATURA_OUTBOUND_ALLOW", "")
+	t.Setenv("MATURA_ENV", "development")
+	if c, err = FromEnv(); err != nil || !c.Outbound.Allowed(loopback) || !c.Outbound.Allowed(private) || c.Outbound.Allowed(meta) {
+		t.Fatalf("development: %v", err)
+	}
+	t.Setenv("MATURA_OUTBOUND_ALLOW", "http://siem")
+	if _, err := FromEnv(); err == nil {
+		t.Fatal("a URL was accepted as an allow-list entry")
 	}
 }

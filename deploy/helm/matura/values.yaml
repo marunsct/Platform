@@ -45,7 +45,7 @@ secrets:
 keys:
   provider: local                       # local (secrets.kek), transit, awskms, gcpkms or azurekv
   tenantKeys: true                      # seal tenant secrets under per-tenant keys, destroyed on deletion
-  byokProviders: []                     # providers tenants may bring their own key from, e.g. [awskms, transit]
+  byokProviders: []                     # preview: providers tenants may bring their own key from, e.g. [awskms, transit]
   transit:                              # OpenBao or Vault
     addr: ""
     mount: transit

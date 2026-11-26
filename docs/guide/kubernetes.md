@@ -27,7 +27,22 @@ Keycloak with Matura's extension. PostgreSQL is not in the chart: use a managed 
    `azurekv` (`keys.azure.keyUrl`, managed identity); `secrets.kek` is then optional. Moving an installation that
    already has secrets: keep the old `kek` in the Secret, switch the provider, then call
    `POST /admin/v1/keys:rewrap` and remove the old key (technical specification §9.1). `keys.byokProviders` lets
-   tenants bring their own key; `keys.tenantKeys` (on) gives each tenant its own key, destroyed when it is deleted.
+   tenants bring their own key: this is a **preview**, off by default and not yet verified against live cloud
+   accounts. Cloud keys are used at the providers' own addresses only; a tenant's transit server must be at a public
+   address or one in `MATURA_OUTBOUND_ALLOW`. `keys.tenantKeys` (on) gives each tenant its own key, destroyed when it is deleted.
+
+URLs that tenants supply (audit streaming destinations, their own transit key's address, single sign-on metadata)
+may only reach public addresses, with no redirects and no HTTP proxy. To let them reach a private target, such as a
+SIEM inside your network, set `MATURA_OUTBOUND_ALLOW` (CIDR ranges, addresses, host names or `*.suffix`) through
+`maturad.extraEnv`:
+
+```yaml
+maturad:
+  extraEnv:
+    - { name: MATURA_OUTBOUND_ALLOW, value: "siem.logging.svc.cluster.local,10.20.0.0/16" }
+```
+
+Keycloak fetches single sign-on metadata itself, so restrict its egress as well (technical specification §9.5).
 
 ## Install
 
@@ -103,7 +118,7 @@ or `_SCIM` (`<per second>:<burst>`, or `off`).
 maturad writes JSON lines to standard output. Each request is one `request` line with `request_id` (also in the
 `X-Request-Id` response header and the audit log), `route`, `status`, `duration_ms`, `tenant` and the caller; paths,
 query strings, tokens and bodies are never written. Successful health probes are left out
-([technical specification §9.3](../spec/02-technical-specification.md)).
+([technical specification §9.5](../spec/02-technical-specification.md)).
 
 ## What the chart sets up
 

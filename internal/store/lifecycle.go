@@ -211,6 +211,9 @@ func (s *Store) FinishDeletedTenants(ctx context.Context) (int, error) {
 			if err := destroyTenantKeys(ctx, tx, id); err != nil { // crypto-shred (§9.2)
 				return err
 			}
+			if err := disableAuditSinks(ctx, tx, id); err != nil {
+				return err
+			}
 			n++
 		}
 		return nil

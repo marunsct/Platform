@@ -435,7 +435,10 @@ and reports `ready`. Expand-and-contract migrations are required, since tenants 
 - Every write transaction inserts its change into `outbox` with the same `version` it gave the row.
 - The relay (goroutine in `maturad`, one leader by `pg_try_advisory_lock`, sharded later) reads new outbox rows,
   fans out one `webhook_delivery` per subscribed endpoint, and delivers with HMAC signatures, 10 s timeout and
-  exponential backoff (1 s → 1 h, 24 h total).
+  exponential backoff (1 s → 1 h, 24 h total). Up to 16 endpoints are delivered to at once and each to one at a time,
+  so a slow endpoint delays neither the others nor sequencing; after 10 s an endpoint's turn ends and the rest waits
+  for the next one. Endpoints that were slow last time share at most half the workers. A signing secret that does not
+  open marks that endpoint `failing` without dropping events.
 - The change feed reads `outbox` ordered by `id` filtered to tenants that enabled the app; the cursor is the last
   `id`. Outbox rows are kept 30 days (feed horizon); older cursors get `410 Gone` and must take a snapshot.
 - Events are filtered per app: an app sees only tenants that enabled it and only its own grants.
@@ -498,7 +501,11 @@ Each tenant has a 256-bit **tenant key** per version (`tenant_key`, migration 00
 the ring (associated data `tenant_key:<tenant>:<version>`) or by the tenant's own key. Tenant secrets — the SSO
 client secret, audit stream secrets and placement passwords — are sealed under it in format 3: `3 | tenant id |
 key version | nonce | AES-256-GCM(tenant key, value, aad + "|tenant:<id>")`. The ring hands format 3 to the
-tenant keys, so every place that opens secrets opens these too. Unwrapped tenant keys are cached for a minute.
+tenant keys, so every place that opens secrets opens these too. Unwrapped tenant keys are cached for a minute and
+then dropped from memory.
+No key service is called inside a database transaction, so a slow one holds no pool connection, and concurrent
+misses of one key share one call. Rotation and provider changes call the key service first and apply the result only
+if the keys are still as they read them, retrying twice and then answering 409.
 maturad turns tenant keys on by default (`MATURA_TENANT_KEYS=off` turns them off; existing secrets keep opening).
 Tenant export bundles (§19.5) are sealed under the tenant key at rest too (associated data `tenant_export:<id>`); the
 download opens them, and the recorded SHA-256 is of the plain bundle.
@@ -507,17 +514,25 @@ download opens them, and the recorded SHA-256 is of the plain bundle.
 - **Data keys for apps:** `POST /v1/apps/{app}/tenants/{tid}/data-keys` returns a fresh key and the same key sealed
   under the tenant key (associated data `app_data_key:<app id>`); the app encrypts fields with it, stores the sealed
   form, and opens it with `…/data-keys:unwrap` (the Go SDK's `FieldCipher` does both and caches).
-- **Customer-managed keys (BYOK):** owners `PUT /v1/tenants/{tid}/keys/provider` with a provider the installation
+- **Customer-managed keys (BYOK, preview):** off by default and not yet verified against live cloud accounts; do not
+  rely on it in production. Owners `PUT /v1/tenants/{tid}/keys/provider` with a provider the installation
   enabled in `MATURA_BYOK_PROVIDERS` (`transit`, `awskms`, `gcpkms`, `azurekv`). maturad checks the key wraps and
   unwraps, then wraps every live version under it; its settings are kept sealed by the ring and never returned.
-  Cloud keys are used with the installation's own identity, which the tenant grants use of its key. If the tenant
+  Cloud keys are used with the installation's own identity, which the tenant grants use of its key. A tenant's
+  settings cannot send that identity elsewhere: `endpoint` is refused; AWS is reached at
+  `kms.<region>.amazonaws.com` (`.com.cn` in China), Google at `cloudkms.googleapis.com` with a full key resource
+  name, and Azure `key_url` must be `https://<name>.vault.azure.net/keys/…` or `.managedhsm.azure.net`. A transit
+  `addr` is an allowed target (§9.5). No redirect is followed, and the key service's answer is logged, never returned.
+  If the tenant
   revokes or disables its key, everything sealed under its tenant keys stops opening within the cache minute: data
   keys answer 503 `tenant-key-unavailable`, and so do SSO and audit streaming. `DELETE …/keys/provider` moves the
   keys back to the ring (the tenant's key must still work).
 - **Crypto-shredding:** when a deleted tenant is finished (`tenant.deleted`, §5.3) its key versions are erased
   (`wrapped` set to NULL, `status` destroyed) and its key provider forgotten, in the same transaction, audited as
   `tenant_key.destroyed`. From then on nothing sealed under them opens in the live installation: data keys answer 410
-  `tenant-key-destroyed`, and an app's field-encrypted data cannot be read.
+  `tenant-key-destroyed`, and an app's field-encrypted data cannot be read. Other replicas may hold an unwrapped key for up to the cache
+  minute: data keys and export bundles check the key's status before using a cached one, so they stop at once; other
+  secrets sealed under it (SSO, audit stream and placement secrets) can still be opened there until it expires.
 - **Backups, and what shredding does not do (decision D5):** only **bring-your-own-key gives full crypto-shredding**.
   - With the installation's key, a database backup taken before the deletion holds the tenant keys sealed by the
     ring. Whoever restores it and has the KEK can open the tenant's sealed data again. The data is beyond recovery
@@ -571,6 +586,28 @@ proxy set `MATURA_TRUSTED_PROXIES`**: otherwise all clients share the proxy's bu
 sees `X-Forwarded-For` from an untrusted peer). These limits protect single replicas; keep a limit at the ingress for
 floods. Signed-in users' tokens, `/internal/v1` and static pages are not limited here.
 
+### 9.5 Requests to tenant-supplied URLs
+
+URLs a tenant supplies are reached through one guarded client (`internal/outbound`): audit streaming destinations
+(§13.3), the address of a tenant's own transit key (§9.2) and single sign-on metadata (§17).
+
+- Only public addresses are dialled. Loopback, private (RFC 1918, `fc00::/7`), link-local (cloud metadata services),
+  unspecified, multicast, carrier-grade NAT, reserved and documentation ranges are refused, IPv4-mapped and NAT64
+  forms included. The check runs on the address actually connected to, after name resolution.
+- Redirects are never followed, and the `HTTP_PROXY`/`HTTPS_PROXY` environment is ignored for these requests: they
+  are dialled directly, so egress rules must permit that.
+- `MATURA_OUTBOUND_ALLOW` opens private targets: comma-separated CIDR ranges, addresses, host names and `*.suffix`
+  patterns (a name entry trusts whatever it resolves to). With `MATURA_ENV=development` the loopback and private
+  ranges are open too; link-local is not.
+- Tenants are told the class of a failure only (`unreachable`, or the receiver's HTTP status); details go to
+  maturad's log.
+- Single sign-on documents are fetched by Keycloak, not maturad: maturad resolves the URL, and the server-side
+  endpoints found in the document, and refuses the connection if any is not allowed. A name that changes its address
+  after that check is not caught here, so restrict Keycloak's egress too.
+
+URLs operators supply, app webhook endpoints (`/admin/v1/apps/{app}/webhooks`) and database servers
+(`/admin/v1/db-servers`), may be private and are not filtered; webhooks never follow redirects.
+
 ## 10. Configuration
 
 | Variable | Meaning |
@@ -591,6 +628,9 @@ floods. Signed-in users' tokens, `/internal/v1` and static pages are not limited
 | `MATURA_TENANT_KEYS` | `on` (default) seals tenant secrets under per-tenant keys destroyed on deletion; `off` (§9.2) |
 | `MATURA_BYOK_PROVIDERS` | comma-separated providers tenants may bring their own key from (`transit`, `awskms`, `gcpkms`, `azurekv`); unset: off |
 | `MATURA_PUBLIC_URL` | where people reach maturad, for links in emails (default `http://localhost:6001`, for development). Outside development required: https, and not localhost or a loopback address |
+| `MATURA_BYOK_PROVIDERS` | preview: comma-separated providers tenants may bring their own key from (`transit`, `awskms`, `gcpkms`, `azurekv`); unset: off |
+| `MATURA_OUTBOUND_ALLOW` | private targets tenant-supplied URLs may reach: comma-separated CIDR ranges, addresses, host names, `*.suffix`; unset: public addresses only (§9.5) |
+| `MATURA_PUBLIC_URL` | where people reach maturad, for links in emails (default `http://localhost:6001`) |
 | `MATURA_INVITE_ACCEPT_URL` | page invitation links open (default `<MATURA_PUBLIC_URL>/invitations/accept`) |
 | `MATURA_PORTAL_CLIENT_ID` | public Keycloak client the portal and the accept page sign in with (default `matura-console`) |
 | `MATURA_SMTP_ADDR` | `host:port` of the mail relay; unset: emails are queued, not sent |
@@ -720,12 +760,17 @@ api/openapi.yaml
 - **Export** (`GET …/audit/export?from=&to=`): the chain oldest first as `application/x-ndjson`, one event per line
   with its hashes, streamed in pages of 1000.
 - **Streaming destinations** (`audit_sink`, at most 10 per tenant, `kind: webhook`, HTTPS): the streamer (one active
-  replica, advisory lock 7351006) POSTs new events in chain order, up to 100 per request, as NDJSON with
+  replica, advisory lock 7351006; up to 16 destinations at once, two per tenant, one delivery in flight per
+  destination, 10 s each, destinations that were slow last time sharing at most half) POSTs new events in chain order, up to 100 per request, as NDJSON with
   `Matura-Signature` (same scheme as webhooks, secret sealed with the `KeyManager` under `audit_sink:<id>`),
   `Matura-Audit-Sink`, `Matura-Audit-Tenant` and `Matura-Audit-Seq: <first>-<last>`. A 2xx moves the destination's
   cursor to the last `seq`; anything else marks it `failing` and retries the same batch with backoff (1 s doubling
   to 1 h) without ever skipping events. Delivery is at least once: receivers de-duplicate on (`tenant_id`, `seq`).
-  A new destination starts after the newest event, or at `seq` 1 with `backfill: true`. Syslog over TLS, S3, Splunk
+  A new destination starts after the newest event, or at `seq` 1 with `backfill: true`. Destinations must be allowed
+  targets (§9.5); `last_error` is `unreachable` (refused, no connection, TLS failure or timeout) or
+  `receiver answered <status>`. A destination whose signing secret does not open (the tenant's own key refuses) is
+  marked `failing` with `signing secret unavailable` and retried, and other destinations continue. Finishing a
+  tenant's deletion disables its destinations. Syslog over TLS, S3, Splunk
   HEC and the other doc 07 destinations are later kinds.
 
 ### 13.4 Security policies
@@ -941,7 +986,8 @@ Both have forced RLS (migration 0011).
   `matura-verification=<challenge>` (24 random bytes). `POST …:verify` looks it up (`net.Resolver`, 10 s) and marks
   the domain verified; only one tenant can hold a domain verified (409). Changes are audited (`domain.*`).
 - **Connection:** one per company tenant, after at least one domain is verified. maturad has Keycloak import the
-  OIDC discovery document or SAML metadata (`identity-provider/import-config`, https only outside development) and
+  OIDC discovery document or SAML metadata (`identity-provider/import-config`, https only outside development, from
+  an allowed target, §9.5) and
   creates identity provider `t-<slug>` (trust email, hidden on the login page, PKCE for OIDC, signed assertions for
   SAML, NameID email format) with email and name mappers, first-login flow `matura sso first login` and post-login
   flow `matura sso post login`. The OIDC client secret is sealed with the KEK and never returned. The response

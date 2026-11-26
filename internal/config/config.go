@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/marunsct/Platform/internal/outbound"
 	"github.com/marunsct/Platform/internal/ratelimit"
 )
 
@@ -49,6 +50,9 @@ type Config struct {
 	OpenFGAURL         string         // OpenFGA HTTP API; empty turns fine-grained permissions off (TS11)
 	OpenFGAToken       string         // OpenFGA preshared key, if it requires one
 	OpenFGAStore       string         // name of the installation's OpenFGA store
+	// Outbound says what URLs tenants supply may reach: public addresses, MATURA_OUTBOUND_ALLOW and, in
+	// development, loopback and private addresses.
+	Outbound outbound.Policy
 }
 
 // RateLimits are each replica's request limits (technical specification §9.4); a zero Limit is off.
@@ -157,6 +161,13 @@ func FromEnv() (Config, error) {
 			p = netip.PrefixFrom(a, a.BitLen())
 		}
 		c.TrustedProxies = append(c.TrustedProxies, p.Masked())
+	}
+	allow := []string{os.Getenv("MATURA_OUTBOUND_ALLOW")}
+	if c.Env == "development" {
+		allow = append(allow, outbound.Development)
+	}
+	if c.Outbound, err = outbound.Parse(allow...); err != nil {
+		return c, fmt.Errorf("MATURA_OUTBOUND_ALLOW: %w", err)
 	}
 	return c, c.Validate()
 }
