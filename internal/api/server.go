@@ -19,6 +19,7 @@ import (
 	"github.com/marunsct/Platform/internal/keycloak"
 	"github.com/marunsct/Platform/internal/portal"
 	"github.com/marunsct/Platform/internal/readiness"
+	"github.com/marunsct/Platform/internal/reqinfo"
 	"github.com/marunsct/Platform/internal/secrets"
 	"github.com/marunsct/Platform/internal/store"
 )
@@ -271,7 +272,7 @@ func (s *Server) Handler() http.Handler {
 	s.handle(appAPI, "POST /v1/apps/{app}/tenants/{tid}/relations", s.appRelations)
 	s.handle(appAPI, "POST /v1/apps/{app}/tenants/{tid}", s.appPermissionAction) // {tid}:check, :batch-check, :list-objects
 
-	authed := s.authenticate(s.idempotent(api), s.idempotent(appAPI))
+	authed := routed(api, appAPI, s.authenticate(s.idempotent(api), s.idempotent(appAPI)))
 	mux.Handle("/v1/", authed)
 	mux.Handle("/admin/v1/", authed)
 	for _, rt := range s.internalRoutes {
@@ -280,6 +281,7 @@ func (s *Server) Handler() http.Handler {
 	// A write on this replica may have revoked tokens (§21): check the database again on the next request rather
 	// than after the cache's second.
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r, _ = reqinfo.Ensure(r)
 		mux.ServeHTTP(w, r)
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
 			s.revocations.forget()
@@ -295,7 +297,29 @@ type route struct {
 // handle registers h on mux and records the pattern for Routes.
 func (s *Server) handle(mux *http.ServeMux, pattern string, h http.HandlerFunc) {
 	s.routes = append(s.routes, pattern)
-	mux.HandleFunc(pattern, h)
+	route := reqinfo.Route(pattern)
+	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+		if info := reqinfo.From(r.Context()); info != nil {
+			info.Route = route
+		}
+		h(w, r)
+	})
+}
+
+// routed records which route of the authenticated API a request is for before next runs, so that requests refused
+// before they reach their router are labelled too.
+func routed(users, apps *http.ServeMux, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if info := reqinfo.From(r.Context()); info != nil {
+			mux := users
+			if _, _, basic := r.BasicAuth(); basic {
+				mux = apps
+			}
+			_, pattern := mux.Handler(r)
+			info.Route = reqinfo.Route(pattern)
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // Routes returns every "METHOD /path" pattern maturad serves, as registered with http.ServeMux. The /internal/v1

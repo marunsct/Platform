@@ -490,7 +490,7 @@ Not built yet: tenant export bundles are still stored unsealed until downloaded 
 | `MATURA_RUNTIME_ROLE` | role that receives table privileges after migrations (default `matura_app`) |
 | `MATURA_WORKER_DATABASE_URL` | same database, runtime role, over a direct (unpooled) connection: where the background loops hold their locks (§8.1); default `MATURA_DATABASE_URL`. Set it whenever `MATURA_DATABASE_URL` goes through a transaction pooler |
 | `MATURA_HTTP_ADDR` | default `:6001` |
-| `MATURA_METRICS_ADDR` | default `:6006`; serves Prometheus `/metrics` (request counts and latency by route, queue backlogs) on its own listener; empty turns it off |
+| `MATURA_METRICS_ADDR` | default `:6006`; serves Prometheus `/metrics` (request counts and latency, queue backlogs) on its own listener; empty turns it off. The `route` label is the router's pattern (`/v1/tenants/{tid}/members`), or `unmatched`; `method` is a standard method or `other` |
 | `MATURA_ISSUER` | Keycloak realm URL |
 | `MATURA_AUTH` | `oidc` (default) or `dev` |
 | `MATURA_KEK` | base64 local key-encryption key (with another provider: an earlier KEK kept to open old secrets) |

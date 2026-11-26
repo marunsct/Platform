@@ -9,12 +9,12 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"regexp"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/marunsct/Platform/internal/reqinfo"
 	"github.com/marunsct/Platform/internal/store"
 )
 
@@ -39,33 +39,10 @@ type Registry struct {
 
 func New() *Registry { return &Registry{reqs: map[key]*series{}, start: time.Now()} }
 
-var (
-	idSegment  = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
-	slugParent = map[string]bool{"apps": true, "roles": true, "plans": true}
-)
-
-// Route turns a request path into a label with bounded values: ids become {id}, and names after apps/, roles/
-// and plans/ become {name}; an action suffix such as :resend stays.
-func Route(path string) string {
-	parts := strings.Split(path, "/")
-	for i, p := range parts {
-		base, action, _ := strings.Cut(p, ":")
-		switch {
-		case idSegment.MatchString(base):
-			base = "{id}"
-		case i > 0 && slugParent[parts[i-1]] && base != "":
-			base = "{name}"
-		}
-		if action != "" {
-			parts[i] = base + ":" + action
-		} else {
-			parts[i] = base
-		}
-	}
-	if strings.HasPrefix(path, "/portal/") {
-		return "/portal/*"
-	}
-	return strings.Join(parts, "/")
+// knownMethods are the methods that get a label of their own; a caller can send any other token.
+var knownMethods = map[string]bool{
+	http.MethodGet: true, http.MethodHead: true, http.MethodPost: true, http.MethodPut: true, http.MethodPatch: true,
+	http.MethodDelete: true, http.MethodOptions: true,
 }
 
 type recorder struct {
@@ -89,16 +66,26 @@ func (r *recorder) Write(b []byte) (int, error) {
 
 func (r *recorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
-// Wrap counts and times every request next serves.
+// Wrap counts and times every request next serves, labelled with the pattern its router matched, never with the
+// path: the number of series stays bounded whatever callers send.
 func (m *Registry) Wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		rec := &recorder{ResponseWriter: w}
+		r, info := reqinfo.Ensure(r)
 		next.ServeHTTP(rec, r)
 		if rec.status == 0 {
 			rec.status = http.StatusOK
 		}
-		m.observe(key{r.Method, Route(r.URL.Path), fmt.Sprintf("%dxx", rec.status/100)}, time.Since(start).Seconds())
+		route := info.Route
+		if route == "" {
+			route = reqinfo.Route(r.Pattern)
+		}
+		method := r.Method
+		if !knownMethods[method] {
+			method = "other"
+		}
+		m.observe(key{method, route, fmt.Sprintf("%dxx", rec.status/100)}, time.Since(start).Seconds())
 	})
 }
 
