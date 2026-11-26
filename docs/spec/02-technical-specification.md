@@ -127,6 +127,7 @@ deadlocks with them. After 20 attempts it answers 409 and the role keeps its nam
 | Caller | Credential | Scope |
 |---|---|---|
 | Console user / end user | Keycloak access token with `aud: matura-api` | tenant from `tid`; tenant role decides what they may change |
+| App, for its user | the access token the app received for that user (`aud`: an active app's client id) | `GET /v1/me/tenants` only, about that user and that app (§6); 401 on every other route |
 | Operator | Keycloak token with realm role `matura-operator` | `operator` scope; every operator action is logged with a reason header for destructive calls |
 | App backend | client-credentials token of the app's confidential client | that app only; tenant given per call and checked against `tenant_app` |
 | Keycloak SPI | client-credentials token of `matura-keycloak` | internal endpoints `/internal/v1/*` only |
@@ -502,6 +503,15 @@ gives Keycloak the same list with `mode` (`fixed`: an agent's client or a client
 otherwise `none`, `one` or `several` selectable) and `preselected`: the organisation whose identity provider the
 person has just used, else the first selectable one. Neither grants anything. The organisation used last is stored
 per person (`app_user.last_tenant_id`), set at every app token and when an invitation is accepted.
+
+**An app reads the list with its user's token.** `GET /v1/me/tenants`, and no other route or method, also accepts an
+access token whose `aud` holds the client id of an active app (the one in `azp` when several do), checked in
+everything else as maturad's own tokens are (issuer, signature, expiry, access tokens only, revocations §21, the
+user's request budget). The answer is about the token's app: `app` may be omitted or name that app, and any other name
+is 403. The user must be known and active (403 `user-inactive`); an app's token is never an operator's and changes
+nothing, the stored profile included. An agent's token, delegated ones included, lists its own organisation only
+(§20.3). Apps get no maturad audience, so their tokens cannot manage anything (plan 25, D8); there are no CORS headers,
+so the call is made from the app's backend. The SDKs' `myTenants(userToken)` makes it.
 
 **What is checked at every token issue** (first issue, every refresh, every switch), whatever the chooser or the app
 asked. A refusal is `access_denied` with the code as description:

@@ -134,6 +134,17 @@ through that organisation's own identity provider: the token request answers `ac
 `error_description` `mfa_required` (after a switch, a join, or the policy being turned on). Redirect with
 `acr_values=2&matura_tenant=<slug>`.
 
+### 2.4 Choosing and switching the tenant
+
+**Listing the user's organisations.** From its backend, an app may call `GET /v1/me/tenants` on Matura with the
+**user's access token it received** (`Authorization: Bearer …`), not with its client secret. It is the only Matura
+route that takes an app's token; every other one answers 401, so such a token can change nothing. The answer is about
+the token's app: `{"items": [{id, slug, name, kind, status, tenant_role, last_used, app_enabled, selectable, reason,
+requires_mfa, …}]}`, the one used last first when it can be chosen, then the other selectable ones, then the rest.
+`reason` is `suspended`, `pending_deletion`, `app_not_enabled` or `inactive`. `?q=` filters by name or slug. An
+agent's token lists its own organisation only. The list informs a chooser; every token is still checked. The SDKs call
+it `MyTenants` (Go), `my_tenants` (Python) and `myTenants` (TypeScript).
+
 ## 3. Contract tables
 
 The tables are `matura.contract.v1`. Each SDK creates them (Python `Contract.create` / `create_sync`, which the

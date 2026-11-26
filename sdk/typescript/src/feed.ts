@@ -52,6 +52,28 @@ export interface StorageRegistration {
   schemaName?: string;
 }
 
+/** One of the organisations of a token's user, as an app's own switcher shows it (contract §2.4). */
+export interface MyTenant {
+  id: string;
+  /** Name it in `matura_tenant`. */
+  slug: string;
+  name: string;
+  kind: "company" | "shared" | "personal";
+  status: string;
+  /** The user's role in it. */
+  tenant_role: string;
+  /** The one an app token was last issued for. */
+  last_used: boolean;
+  /** Whether it enabled this app. */
+  app_enabled: boolean;
+  /** Whether a token for this app can be had for it now. */
+  selectable: boolean;
+  reason?: "suspended" | "pending_deletion" | "app_not_enabled" | "inactive";
+  /** A token for it needs a second factor (redirect with `acr_values=2`). */
+  requires_mfa: boolean;
+  [k: string]: unknown;
+}
+
 export interface MaturaAPIOptions {
   /** maturad's base URL, e.g. `https://id.example.com`. */
   baseUrl: string;
@@ -78,10 +100,10 @@ export class MaturaAPI {
     this.fetchImpl = opts.fetch;
   }
 
-  private async request<T>(method: string, path: string, opts: { query?: Record<string, string>; body?: unknown; gone?: boolean } = {}): Promise<T> {
+  private async request<T>(method: string, path: string, opts: { query?: Record<string, string>; body?: unknown; gone?: boolean; authorization?: string } = {}): Promise<T> {
     const url = new URL(this.baseUrl + path);
     for (const [k, v] of Object.entries(opts.query ?? {})) url.searchParams.set(k, v);
-    const headers: Record<string, string> = { authorization: this.auth, accept: "application/json" };
+    const headers: Record<string, string> = { authorization: opts.authorization ?? this.auth, accept: "application/json" };
     let body: string | undefined;
     if (opts.body !== undefined) {
       headers["content-type"] = "application/json";
@@ -110,6 +132,18 @@ export class MaturaAPI {
 
   private placementPath(app: string, tenantId: string): string {
     return `/v1/apps/${MaturaAPI.seg(app)}/placements/${MaturaAPI.seg(tenantId)}`;
+  }
+
+  /**
+   * The organisations of the user whose access token this app received: the one used last first when it can be
+   * chosen, then the other selectable ones, then the rest. Sends the user's token, not the app's secret, and answers
+   * for the token's app only; an agent's token lists its own organisation only. Throws {@link MaturaAPIError} (401)
+   * for a refused token.
+   */
+  async myTenants(userToken: string): Promise<MyTenant[]> {
+    if (!userToken) throw new TypeError("myTenants needs the user's access token");
+    const r = await this.request<{ items: MyTenant[] }>("GET", "/v1/me/tenants", { authorization: `Bearer ${userToken}` });
+    return r.items;
   }
 
   /** Changes after `after` (an opaque cursor from `next_cursor`), in commit order. Throws {@link CursorExpired}. */

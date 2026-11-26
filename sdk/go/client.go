@@ -34,7 +34,7 @@ func (e *APIError) Error() string {
 }
 
 // Client calls maturad's app endpoints with the app's client id and secret (HTTP Basic): the change feed, snapshots
-// and data placement.
+// and data placement. MyTenants alone is called with a user's token.
 type Client struct {
 	BaseURL      string // maturad, e.g. https://id.example.com
 	ClientID     string
@@ -49,6 +49,13 @@ func NewClient(baseURL, clientID, clientSecret string) *Client {
 }
 
 func (c *Client) do(ctx context.Context, method, path string, query url.Values, body, out any, gone bool) error {
+	return c.send(ctx, func(r *http.Request) { r.SetBasicAuth(c.ClientID, c.ClientSecret) }, method, path, query, body,
+		out, gone)
+}
+
+// send makes one call with the credentials authorize puts on the request.
+func (c *Client) send(ctx context.Context, authorize func(*http.Request), method, path string, query url.Values,
+	body, out any, gone bool) error {
 	u := strings.TrimRight(c.BaseURL, "/") + path
 	if len(query) > 0 {
 		u += "?" + query.Encode()
@@ -65,7 +72,7 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 	if err != nil {
 		return err
 	}
-	req.SetBasicAuth(c.ClientID, c.ClientSecret)
+	authorize(req)
 	req.Header.Set("Accept", "application/json")
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")

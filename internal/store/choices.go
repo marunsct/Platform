@@ -101,6 +101,18 @@ func (s *Store) FindApp(ctx context.Context, name string) (App, error) {
 	return out, err
 }
 
+// AppOfAudience returns the active app a token with these audiences is for: the one it was issued to (azp) when that
+// is among them, else the first by client id. ErrNotFound when no audience is an active app's client id.
+func (s *Store) AppOfAudience(ctx context.Context, audience []string, azp string) (App, error) {
+	var out App
+	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) (err error) {
+		out, err = scanApp(tx.QueryRow(ctx, `SELECT `+appCols+` FROM app WHERE status = 'active' AND client_id = ANY($1)
+			ORDER BY client_id = $2 DESC, client_id LIMIT 1`, audience, azp))
+		return err
+	})
+	return out, mapErr(err)
+}
+
 // How many organisations a sign-in has to choose between (SignInChoices.Mode).
 const (
 	ChoiceFixed   = "fixed"   // nothing to choose: an agent's client, or a client that is not an app (the portal's)

@@ -49,6 +49,16 @@ const stop = new AbortController();
 void revocations.poll(api, "notes", { signal: stop.signal, onError: console.warn }); // now, then every 5 s
 ```
 
+## The user's organisations
+
+An app that draws its own switcher lists them from its backend with the user's access token (contract §2.4):
+
+```ts
+const orgs = await api.myTenants(userToken); // orgs[i].slug, .name, .selectable, .reason
+```
+
+It answers for the token's app and user only; the app's secret is not sent.
+
 ## Create the contract tables
 
 ```ts

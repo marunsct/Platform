@@ -51,6 +51,16 @@ allowed = await api.check(p.tenant_id, f"user:{p.user_id}", "editor", f"canvas:{
 results = await api.batch_check(p.tenant_id, [(f"user:{p.user_id}", "viewer", f"canvas:{c}") for c in ids])
 ```
 
+## The user's organisations
+
+An app that draws its own switcher lists them from its backend with the user's access token (contract §2.4):
+
+```python
+orgs = await api.my_tenants(user_token)   # orgs[i]["slug"], ["name"], ["selectable"], ["reason"]
+```
+
+It answers for the token's app and user only; the app's secret is not sent. `SyncMaturaAPI` has it too.
+
 ## Database sessions per tenant
 
 With platform-managed placements (technical specification §7), `matura.db` gives a SQLAlchemy session that is already
