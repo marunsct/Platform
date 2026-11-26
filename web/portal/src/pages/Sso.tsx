@@ -142,7 +142,7 @@ const blank: SSOInput = { protocol: "oidc", display_name: "", discovery_url: "",
 
 function ConnectionSection() {
   const { ep } = useApp();
-  const { tid, canManage } = useCurrentTenant();
+  const { tid, isOwner } = useCurrentTenant();
   const qc = useQueryClient();
   const toast = useToast();
   const [form, setForm] = useState<SSOInput | null>(null);
@@ -194,13 +194,18 @@ function ConnectionSection() {
   return (
     <section>
       <h2 className="mb-2 text-sm font-semibold text-fg">Identity provider</h2>
+      {isOwner ? null : (
+        <p className="mb-3 text-[13px] text-fg-muted">
+          Only owners can connect or disconnect it, because it decides who can sign in as your people.
+        </p>
+      )}
       <QueryView query={conn} forbidden="manage single sign-on">
         {(c) =>
           !c ? (
             <EmptyState
               icon={<KeyRound />}
               title="Not connected"
-              action={canManage ? <Button variant="primary" icon={<Plus className="size-3.5" />} onClick={() => { setError(""); setForm({ ...blank }); }}>Connect an identity provider</Button> : undefined}
+              action={isOwner ? <Button variant="primary" icon={<Plus className="size-3.5" />} onClick={() => { setError(""); setForm({ ...blank }); }}>Connect an identity provider</Button> : undefined}
             >
               Okta, Microsoft Entra ID, Google Workspace, JumpCloud or any OIDC or SAML provider.
             </EmptyState>
@@ -211,7 +216,7 @@ function ConnectionSection() {
                   {c.display_name}
                   <Badge>{c.protocol.toUpperCase()}</Badge>
                 </div>
-                {canManage ? <Button size="sm" variant="ghost" onClick={() => setRemoving(true)}>Disconnect</Button> : null}
+                {isOwner ? <Button size="sm" variant="ghost" onClick={() => setRemoving(true)}>Disconnect</Button> : null}
               </div>
               <p className="mb-3 text-[13px] text-fg-muted">
                 Give these to your identity provider's administrator. New people join as <strong>{c.default_tenant_role}</strong>.

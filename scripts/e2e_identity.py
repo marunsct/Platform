@@ -357,8 +357,22 @@ A.post(f"{KC}/admin/realms", json={"realm": idp_realm, "enabled": True, "clients
 kc_user(idp_realm, f"dana@{DOMAIN}", "idp-password-123")
 kc_user(idp_realm, "eve@evil.test", "idp-password-123")
 slug = sql(f"SELECT slug FROM tenant WHERE id = '{tid}'")
-r = M.post(f"{MD}/v1/tenants/{tid}/sso", json={"protocol": "oidc", "discovery_url": f"{KC}/realms/{idp_realm}",
-                                                "client_id": "matura", "client_secret": "idp-secret"})
+connection = {"protocol": "oidc", "discovery_url": f"{KC}/realms/{idp_realm}", "client_id": "matura",
+              "client_secret": "idp-secret"}
+# an identity provider can sign in as anyone in the domains, so an admin (who could point it at their own) may not
+adm_email = f"adm-{RUN}@{DOMAIN}"
+adm_id = kc_user("matura", adm_email, "correct-horse-battery")
+# the token first: acme requires a second factor, so its members get none from the password grant
+adm = sess()
+adm.headers["Authorization"] = "Bearer " + console_token(adm_email)
+sql(f"""INSERT INTO app_user (id, email, email_verified, status, version) VALUES ('{adm_id}', '{adm_email}', true, 'active', nextval('matura_version_seq'))
+  ON CONFLICT (id) DO NOTHING;
+INSERT INTO membership (tenant_id, user_id, tenant_role, status, version) VALUES ('{tid}', '{adm_id}', 'admin', 'active', nextval('matura_version_seq'))""")
+r = adm.post(f"{MD}/v1/tenants/{tid}/sso", json=connection)
+check(r.status_code == 403, f"an admin cannot connect an identity provider: {r.status_code} {r.text[:200]}")
+seen = adm.get(f"{MD}/v1/tenants/{tid}/domains")
+check(seen.status_code == 200, f"the admin's token works for what admins may do: {seen.status_code} {seen.text[:200]}")
+r = M.post(f"{MD}/v1/tenants/{tid}/sso", json=connection)
 check(r.status_code == 201, f"connect an OIDC IdP: {r.status_code} {r.text[:300]}")
 alias = f"t-{slug}"
 d = sess().get(f"{MD}/v1/sso/discover", params={"email": f"dana@{DOMAIN}"}).json()

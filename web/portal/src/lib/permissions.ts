@@ -10,7 +10,7 @@ export interface Permissions {
   canView: boolean;
   /** Change things in the organisation. */
   canManage: boolean;
-  /** Owner-only actions: SCIM tokens, making or unmaking owners. */
+  /** Owner-only actions: the identity provider, SCIM tokens, making or unmaking owners. */
   isOwner: boolean;
   /** Change the organisation record itself (its name). */
   canEditTenant: boolean;

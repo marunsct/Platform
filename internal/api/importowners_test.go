@@ -101,8 +101,23 @@ func TestImportCannotTakeOverAnOwnedTenant(t *testing.T) {
 		map[string]any{"email": "root@ops.test", "tenants": []any{map[string]any{"slug": "acme"},
 			map[string]any{"slug": "acme", "tenant_role": "owner"}}},
 	}})
-	if r := rolesIn(ana, tid)[op.user.String()]; r != "member/active" {
+	if r := rolesIn(ana, tid)[op.user.String()]; r != "" {
 		t.Fatalf("the operator is %q", r)
+	}
+	// nor do they join in any other role, or take an app role
+	for _, role := range []string{"member", "admin", "billing"} {
+		res := importOne(op, "root@ops.test", "acme", role)
+		if !strings.Contains(issuesOf(res), "only in organisations you own") || res["joined"] != nil {
+			t.Fatalf("self import as %s: %v", role, res)
+		}
+	}
+	check("refused self imports")
+	// the owners may add them, and an import still changes nothing about their access
+	ana.asOperator().must(http.StatusCreated, "POST", "/v1/tenants/"+tid+"/members",
+		map[string]any{"user_id": op.user.String(), "tenant_role": "member"})
+	res := importOne(op, "root@ops.test", "acme", "admin")
+	if !strings.Contains(issuesOf(res), "only in organisations you own") || res["joined"] != nil {
+		t.Fatalf("self import by a member: %v", res)
 	}
 	// as a member the operator still cannot make an owner, directly, by invitation or by changing a role
 	op.must(http.StatusForbidden, "PATCH", "/v1/tenants/"+tid+"/members/"+op.user.String(),
@@ -139,15 +154,12 @@ func TestImportCannotTakeOverAnOwnedTenant(t *testing.T) {
 		op.must(http.StatusOK, "PATCH", "/admin/v1/users/"+u, map[string]any{"status": "active"})
 	}
 	audit := ana.must(http.StatusOK, "GET", "/v1/tenants/"+tid+"/audit?action=authz.denied", nil)["items"].([]any)
-	refusals := 0
+	refusals := map[any]int{}
 	for _, e := range audit {
-		e := e.(map[string]any)
-		if e["data"].(map[string]any)["reason"] == "owner-import-refused" {
-			refusals++
-		}
+		refusals[e.(map[string]any)["data"].(map[string]any)["reason"]]++
 	}
-	if refusals != 5 {
-		t.Fatalf("refusals audited: %d %v", refusals, audit)
+	if refusals["owner-import-refused"] != 5 || refusals["self-import-refused"] != 5 {
+		t.Fatalf("refusals audited: %v %v", refusals, audit)
 	}
 }
 
@@ -208,5 +220,30 @@ func TestImportRecoversAnOwnerlessTenant(t *testing.T) {
 	// it has an owner again
 	if res := importOne(op, "late@acme.test", "acme", "owner"); !strings.Contains(issuesOf(res), "already has an owner") {
 		t.Fatalf("after recovery: %v", res)
+	}
+}
+
+// TestImportAddsTheOperatorWhereTheyOwn: the operator's own account joins, with app roles, a tenant the import makes
+// them an owner of, and no tenant it creates for someone else.
+func TestImportAddsTheOperatorWhereTheyOwn(t *testing.T) {
+	srv, fake, _ := setupIdentity(t)
+	op := client{t: t, srv: srv, user: ids.New(), op: true}
+	fake.Lock()
+	fake.Accounts[op.user.String()] = map[string]any{"id": op.user.String(), "email": "root@ops.test",
+		"username": "root@ops.test", "emailVerified": true, "enabled": true}
+	fake.Unlock()
+	if res := importOne(op, "root@ops.test", "ours", "owner"); issuesOf(res) != "" || len(res["joined"].([]any)) != 1 {
+		t.Fatalf("own tenant: %v", res)
+	}
+	if res := importOne(op, "root@ops.test", "ours", "admin"); issuesOf(res) != "" {
+		t.Fatalf("rerun in own tenant: %v", res)
+	}
+	out := op.must(http.StatusOK, "POST", "/admin/v1/users:import", map[string]any{"users": []any{
+		map[string]any{"email": "kim@cust.test", "tenants": []any{map[string]any{"slug": "cust", "tenant_role": "owner"}}},
+		map[string]any{"email": "root@ops.test", "tenants": []any{map[string]any{"slug": "cust", "tenant_role": "admin"}}},
+	}})
+	res := out["results"].([]any)[1].(map[string]any)
+	if !strings.Contains(issuesOf(res), "only in organisations you own") || res["joined"] != nil {
+		t.Fatalf("customer tenant: %v", res)
 	}
 }

@@ -3672,7 +3672,8 @@ paths:
         created with the owners the request lists, then everyone joins with their roles. A tenant that exists and has
         an active owner gets no further owner from an import: such an entry changes nothing and is reported in the
         person's `issues` ("not made owner"). A tenant with no active owner is recovered by listing its new owner,
-        audited as `tenant.owner_recovered`. Send a new tenant's owners in one request. A rerun changes nothing it
+        audited as `tenant.owner_recovered`. The operator's own account joins only tenants it owns ("not added"
+        otherwise). Send a new tenant's owners in one request. A rerun changes nothing it
         made. `matura import` converts Auth0, Clerk and Keycloak exports to this format.
       tags: [operator]
       requestBody:
@@ -5198,7 +5199,7 @@ paths:
       operationId: createSSO
       summary: Connect an identity provider
       description: |
-        Owners and admins of a company tenant with at least one verified domain. Keycloak reads the OIDC discovery
+        Owners of a company tenant with at least one verified domain. Keycloak reads the OIDC discovery
         document or SAML metadata (https only, from a public address or one the operator allows; so must the endpoints
         it names be) and gets identity provider `t-<slug>` with email and name mappers.
         Sign-ins through it are accepted only for addresses in the tenant's verified domains; such users are linked
@@ -5269,7 +5270,7 @@ paths:
       operationId: updateSSO
       summary: Require single sign-on, or stop requiring it
       description: |
-        Owners and admins. With `sso_only`, addresses in the tenant's verified domains can sign in only through this
+        Owners. With `sso_only`, addresses in the tenant's verified domains can sign in only through this
         identity provider: Keycloak refuses their passwords, passkeys, social sign-ins, sign-ups and forgotten-password
         links. The tenant's active owners are the exception (break-glass): they keep password and passkey sign-in in
         the browser and the forgotten-password link, always with a second factor, and each use is audited
@@ -5315,7 +5316,7 @@ paths:
     delete:
       operationId: deleteSSO
       summary: Disconnect the identity provider
-      description: Removes the Keycloak identity provider (and its account links) and the connection.
+      description: Owners. Removes the Keycloak identity provider (and its account links) and the connection.
       tags: [sso]
       responses:
         '204':

@@ -262,6 +262,7 @@ Rules for the development sessions:
 | 7: C2 | built; unproven until a tag runs on GitHub |
 | 7: C7 | runbooks written; not yet followed on a cluster |
 | D8, D9 and moving between key-management keys | done and merged |
+| Operator self-import, identity-provider takeover and the live Keycloak tests | decided and done (below) |
 | 8: V3 to V7 | need the owner: live provider accounts, a cluster, load and recovery environments, a penetration tester |
 
 `scripts/e2e.sh` passed on the merged tree on 2026-11-26: 22 browser tests, onboarding, identity (including SSO-only,
@@ -272,20 +273,26 @@ SCIM mappings, invitations and OpenFGA, and a deadlock in the fix (F2, F6 to F8)
 checked (F3); signed-in and internal routes not rate limited (F4). S11 was worse than written: Keycloak never resolves
 `${env.X:default}`, so every earlier install got the public admin secret whatever was configured.
 
+Decided by the owner and done afterwards:
+
+- An import adds the operator's own account only to tenants it owns. The operator can still import another account
+  they control; the tenant's audit log shows it.
+- A tenant admin could become owner by connecting their own identity provider (reproduced against Keycloak 26.8.2:
+  signed in as an owner who had a second factor). Only owners now create, change and delete the connection.
+- A deactivated owner still counts as owner, so a tenant whose only owner left is recovered by reactivating them.
+- The four live Keycloak tests (`TestAgainstKeycloak`, `TestRealmExportImports`, `TestAgentsAgainstKeycloak` and
+  `TestSCIMAgainstKeycloak`) are updated and pass against Keycloak 26.8.2. CI does not run them.
+
 Open:
 
-- **Owner decision:** D8 stops import assigning owners. An operator can still import themself as `admin` or `member`
-  of an owned tenant. Recommended: refuse that too.
-- **Owner decision (untested):** an admin may be able to become owner by connecting their own identity provider.
-  Recommended: confirm, then make single sign-on setup owner-only.
-- A deactivated owner still counts as owner, so a tenant whose only owner left is recovered by reactivating them.
+- Whoever runs a tenant's identity provider (the owners choose it; often a company IT administrator runs it) can sign
+  in as any account whose address is in a verified domain, without a second factor Keycloak holds, including an account
+  that also belongs to other tenants or is an operator's. Consider asking for that factor after single sign-on.
 - The portal has no switch for SSO-only. Existing realms do not receive the new sign-in flows (manual steps in the
   guide, untested). Every active owner is a break-glass account. Keycloak issues 12 recovery codes; plan 03 says 10.
 - Moving between key-management keys is tested against fakes only; an Azure key URL without a version is expected to
   stop opening old secrets (V3).
 - `SECURITY.md` needs a contact address and support period, and `NOTICE` a copyright holder.
-- The opt-in Keycloak Go tests `TestAgainstKeycloak`, `TestAgentsAgainstKeycloak` and `TestRealmExportImports` need
-  updating for Keycloak 26.8 and the new realm placeholders. Not changed: a build session was refused permission.
 - User import still links accounts by unverified email; account erasure still matches on unverified email.
 - BYOK stays preview: a tenant can still name any cloud key the installation's identity can use.
 - Keycloak fetches SSO metadata itself, so its egress must be restricted. The realm's SMTP has no authentication or

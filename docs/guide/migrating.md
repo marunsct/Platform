@@ -48,6 +48,9 @@ curl --fail -H "Authorization: Bearer $MATURA_TOKEN" -H 'Content-Type: applicati
   "$MATURA_URL/admin/v1/users:import"
 ```
 
+An import adds your own operator account only to organisations that account owns; for any other, ask one of its
+owners to add you.
+
 The organisation's audit log records it as `tenant.owner_recovered`. An owner whose account is only deactivated
 still counts as the owner: reactivate the account (`PATCH /admin/v1/users/{id}`) instead.
 

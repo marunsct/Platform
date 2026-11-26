@@ -148,6 +148,29 @@ func (s *Store) ImportOwners(ctx context.Context, sc Scope, tenantID uuid.UUID,
 	return refused, err
 }
 
+// SelfImportRefused is why an import leaves the operator who runs it without a membership or app role.
+const SelfImportRefused = "an import changes your own access only in organisations you own; ask one of its owners " +
+	"to add you"
+
+// ImportSelf says whether a user import may give its own operator a membership or app roles in the tenant: only if
+// they are an active owner of it (which the same import may have made them, §5.4). Otherwise an operator could add
+// themself to a customer's organisation without the support access its owners allow (§5.3). A refusal is audited.
+func (s *Store) ImportSelf(ctx context.Context, sc Scope, tenantID, userID uuid.UUID) (bool, error) {
+	var allowed bool
+	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
+		cur, err := getMember(ctx, tx, tenantID, userID, false)
+		if err != nil && err != ErrNotFound {
+			return err
+		}
+		if allowed = err == nil && cur.TenantRole == "owner" && cur.Status == "active"; allowed {
+			return nil
+		}
+		return audit(ctx, tx, tenantID, "authz.denied", memberSubject(tenantID, userID),
+			map[string]any{"reason": "self-import-refused", "detail": SelfImportRefused, "user_id": userID})
+	})
+	return allowed, err
+}
+
 // recoverOwner makes the user an active owner of a tenant that has none, in tx.
 func recoverOwner(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID, cur Membership, member bool) error {
 	previous := map[string]any{"user_id": userID, "previous_role": nil, "previous_status": nil}

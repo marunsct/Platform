@@ -26,7 +26,7 @@ import (
 	"github.com/marunsct/Platform/internal/testdb"
 )
 
-// TestSCIMAgainstKeycloak provisions through maturad's SCIM endpoint into a real Keycloak 26.4
+// TestSCIMAgainstKeycloak provisions through maturad's SCIM endpoint into a real Keycloak 26.8
 // (MATURA_TEST_KEYCLOAK_URL, master admin from MATURA_TEST_KEYCLOAK_ADMIN and MATURA_TEST_KEYCLOAK_PASSWORD, default admin/admin). It
 // uses a throwaway realm with the repository's matura-admin client and user profile (so employeeNumber and department
 // are kept), and deletes the realm at the end.
@@ -86,9 +86,13 @@ func TestSCIMAgainstKeycloak(t *testing.T) {
 	tk := alice.must(http.StatusCreated, "POST", "/v1/tenants/"+tid+"/scim/tokens", map[string]any{"name": "okta"})
 	c := scimClient{t: t, base: tk["scim_base_url"].(string), token: tk["token"].(string)}
 
-	// an account that exists in Keycloak is linked
+	// an account that exists in Keycloak is linked, once its address is verified: whoever made an unverified one may
+	// know its password
+	adm.call(t, "POST", r+"/users", map[string]any{"username": "squat@acme.test", "email": "squat@acme.test",
+		"enabled": true, "firstName": "Squat", "lastName": "Ter"}, nil, http.StatusCreated)
+	c.must(http.StatusConflict, "POST", "/Users", map[string]any{"userName": "squat@acme.test"})
 	adm.call(t, "POST", r+"/users", map[string]any{"username": "old@acme.test", "email": "old@acme.test",
-		"enabled": true, "firstName": "Old", "lastName": "Timer"}, nil, http.StatusCreated)
+		"emailVerified": true, "enabled": true, "firstName": "Old", "lastName": "Timer"}, nil, http.StatusCreated)
 	var found []map[string]any
 	adm.call(t, "GET", r+"/users?exact=true&email=old@acme.test", nil, &found, http.StatusOK)
 	linked := c.must(http.StatusCreated, "POST", "/Users", map[string]any{"userName": "OLD@acme.test"})

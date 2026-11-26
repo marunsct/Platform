@@ -208,6 +208,9 @@ func (s *Server) getSSO(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.toSSOOut(c))
 }
 
+// The connection decides who can sign in as the tenant's people, owners included: whoever runs the identity provider
+// can assert any address in a verified domain. So only owners create, change and delete it; admins read it.
+
 // updateSSO changes the connection's settings that need no change at Keycloak: whether SSO is required.
 func (s *Server) updateSSO(w http.ResponseWriter, r *http.Request) {
 	tid, ok := pathUUID(w, r, "tid")
@@ -220,7 +223,7 @@ func (s *Server) updateSSO(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	sc, _, err := s.tenantAccess(r, tid, true)
+	sc, err := s.ownerAccess(r, tid)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -396,7 +399,7 @@ func (s *Server) createSSO(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	sc, _, err := s.tenantAccess(r, tid, true)
+	sc, err := s.ownerAccess(r, tid)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -480,7 +483,7 @@ func (s *Server) deleteSSO(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	sc, _, err := s.tenantAccess(r, tid, true)
+	sc, err := s.ownerAccess(r, tid)
 	if err != nil {
 		s.fail(w, r, err)
 		return

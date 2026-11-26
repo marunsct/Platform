@@ -232,6 +232,11 @@ request) works in three passes:
    tenant. This check and the assignment run under the tenant's membership lock.
 3. Everyone joins their tenants with their tenant role, and gets their app roles; an app that is not enabled for
    the tenant is enabled first. This pass never assigns `owner`, and leaves an existing member's role as it is.
+   The operator's own account is the exception to this pass: it gets a membership or app roles only in tenants it is
+   an active owner of (including one this import made it an owner of), so an operator cannot add themself to a
+   customer's tenant without the support access its owners allow. A refused entry is reported in `issues` and audited
+   as `authz.denied` (reason `self-import-refused`). This stops the operator's own account only: operators are trusted
+   with accounts, and the tenant's audit log shows every membership an import adds.
 
 Each result reports `created`, `existing` or `error`, plus the memberships and roles that could not be made. A
 rerun changes nothing it already made; a rerun that lists as owner someone who is no longer one reports them.
@@ -1120,7 +1125,10 @@ Both have forced RLS (migration 0011; `sso_only` is migration 0032).
 - **Domains:** owners and admins claim a domain and publish `TXT _matura-challenge.<domain>` =
   `matura-verification=<challenge>` (24 random bytes). `POST …:verify` looks it up (`net.Resolver`, 10 s) and marks
   the domain verified; only one tenant can hold a domain verified (409). Changes are audited (`domain.*`).
-- **Connection:** one per company tenant, after at least one domain is verified. maturad has Keycloak import the
+- **Connection:** one per company tenant, after at least one domain is verified. Only owners create it, set
+  `sso_only` and delete it; admins read it. Whoever runs the identity provider can sign in as any account whose
+  address is in a verified domain (it is linked to the existing account, and no second factor Keycloak holds is asked
+  for), owners included, so an admin who could choose the provider could become an owner. maturad has Keycloak import the
   OIDC discovery document or SAML metadata (`identity-provider/import-config`, https only outside development, from
   an allowed target, §9.5) and
   creates identity provider `t-<slug>` (trust email, hidden on the login page, PKCE for OIDC, signed assertions for
@@ -1137,7 +1145,7 @@ Both have forced RLS (migration 0011; `sso_only` is migration 0032).
 - **Home-realm discovery:** `GET /v1/sso/discover?email=` (public) returns `{sso, idp_hint, tenant}` for a verified
   domain of an active tenant with a connection; sign-in pages add `kc_idp_hint=<idp_hint>` (and
   `matura_tenant=<tenant>`) to the authorisation request. The Keycloak login theme does not do this itself yet.
-- **SSO only:** `PATCH /v1/tenants/{tid}/sso {"sso_only": true}` (owners and admins; `If-Match` optional; audited
+- **SSO only:** `PATCH /v1/tenants/{tid}/sso {"sso_only": true}` (owners; `If-Match` optional; audited
   `sso.updated`). While the tenant is active, an address in one of its verified domains can sign in only through the
   connection: the sign-in policy (§16.2) refuses password, passkey, social sign-in, the forgotten-password link, the
   password grant and sign-up with 403 `sso_required`. **Break-glass:** the tenant's active owners keep password and

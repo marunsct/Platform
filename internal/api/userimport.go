@@ -47,8 +47,9 @@ type importResult struct {
 
 // POST /admin/v1/users:import {users, send_password_email}: accounts are created at Keycloak (or found by email),
 // then tenants are created for their owners, then everyone joins with their tenant and app roles. A tenant that
-// exists and has an active owner gets no further owner from an import (store.ImportOwners). Idempotent: running it
-// again finds the accounts and memberships it made.
+// exists and has an active owner gets no further owner from an import (store.ImportOwners), and the operator's own
+// account joins only tenants it owns (store.ImportSelf). Idempotent: running it again finds the accounts and
+// memberships it made.
 func (s *Server) importUsers(w http.ResponseWriter, r *http.Request) {
 	if !principalFrom(r.Context()).Operator {
 		problem(w, http.StatusForbidden, "forbidden", "operators only")
@@ -204,6 +205,7 @@ func (s *Server) importUsers(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 3. memberships and app roles
+	self := principalFrom(ctx).UserID
 	for i, u := range in.Users {
 		if ids[i] == uuid.Nil {
 			continue
@@ -220,7 +222,19 @@ func (s *Server) importUsers(w http.ResponseWriter, r *http.Request) {
 					res.Issues = append(res.Issues, t.Slug+": not made owner: "+why)
 					continue
 				}
-			} else {
+			}
+			if ids[i] == self {
+				allowed, err := s.store.ImportSelf(ctx, op, tid, self)
+				if err != nil {
+					res.Issues = append(res.Issues, t.Slug+": "+errorMessage(err))
+					continue
+				}
+				if !allowed {
+					res.Issues = append(res.Issues, t.Slug+": not added: "+store.SelfImportRefused)
+					continue
+				}
+			}
+			if t.TenantRole != "owner" {
 				role := t.TenantRole
 				if role == "" {
 					role = "member"

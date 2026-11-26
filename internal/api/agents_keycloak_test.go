@@ -27,7 +27,7 @@ import (
 	"github.com/marunsct/Platform/internal/testdb"
 )
 
-// TestAgentsAgainstKeycloak runs agent identity end to end against a real Keycloak 26.4 that has this repository's
+// TestAgentsAgainstKeycloak runs agent identity end to end against a real Keycloak 26.8 that has this repository's
 // extension deployed (MATURA_TEST_KEYCLOAK_URL; master admin admin/admin or MATURA_TEST_KEYCLOAK_ADMIN/_PASSWORD).
 // Keycloak's MATURA_URL must point at MATURA_TEST_KEYCLOAK_MATURA_ADDR, where this test serves maturad, and its
 // MATURA_INTERNAL_TOKEN must be MATURA_TEST_KEYCLOAK_INTERNAL_TOKEN. It works in a throwaway realm: maturad creates
@@ -53,7 +53,7 @@ func TestAgentsAgainstKeycloak(t *testing.T) {
 	mapper := map[string]any{"name": "matura", "protocol": "openid-connect", "protocolMapper": keycloak.MapperID,
 		"config": map[string]string{}}
 	adm.call(t, "POST", "/admin/realms", map[string]any{
-		"realm": realm, "enabled": true,
+		"realm": realm, "enabled": true, "attributes": export["attributes"], // lets maturad add its token mapper
 		"clients": []any{adminClient, map[string]any{"clientId": "itcanvas", "enabled": true, "publicClient": true,
 			"directAccessGrantsEnabled": true, "standardFlowEnabled": false, "protocolMappers": []any{mapper}}},
 		"users": append(export["users"].([]any), map[string]any{"username": "ana@acme.test", "email": "ana@acme.test",

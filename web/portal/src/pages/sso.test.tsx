@@ -36,3 +36,25 @@ describe("checking a domain", () => {
     await screen.findByText("something broke");
   });
 });
+
+describe("the identity provider", () => {
+  const routes = (role: "owner" | "admin") => ({
+    ...signedIn(role),
+    "GET /v1/tenants/t1/domains": { body: { items: [] } },
+    "GET /v1/tenants/t1/sso": problem(404, "not-found", "not found"),
+  });
+
+  it("can be connected by an owner", async () => {
+    renderPortal("/t/t1/sso", routes("owner"));
+    await screen.findByRole("button", { name: "Connect an identity provider" });
+    expect(screen.queryByText(/Only owners can connect/)).toBeNull();
+  });
+
+  it("is not offered to an admin, who still manages domains", async () => {
+    renderPortal("/t/t1/sso", routes("admin"));
+    await screen.findByText("Not connected");
+    await screen.findByText(/Only owners can connect/);
+    await screen.findByRole("button", { name: "Add domain" });
+    expect(screen.queryByRole("button", { name: "Connect an identity provider" })).toBeNull();
+  });
+});

@@ -1,6 +1,6 @@
 # Enterprise single sign-on
 
-This guide is for tenant administrators connecting their company's identity provider (IdP), and for app developers
+This guide is for tenant owners and administrators connecting their company's identity provider (IdP), and for app developers
 who want "Sign in with your company account" to work. Reference: [technical specification §16–17](../spec/02-technical-specification.md#17-enterprise-sso-ts13).
 
 ## 1. Prove you own your email domain
@@ -28,7 +28,12 @@ alone).
 
 ## 2. Connect the identity provider
 
-You need an owner or admin account and a verified domain. Create an application in your IdP first, using the
+You need an owner account and a verified domain. Admins can see the connection but not change it.
+
+**Who controls the identity provider controls the accounts.** It can sign in as anyone whose address is in your
+verified domains, your owners included, without asking for a second factor they set up in Matura. Give access to its
+administration only to people you would trust as owners. If an earlier version let an admin create your connection,
+an owner should check that it points where you expect (`sso.created` in the audit log shows who made it). Create an application in your IdP first, using the
 values Matura shows after you connect (you can delete and re-create the connection while you set it up).
 
 ### OIDC (Okta, Microsoft Entra ID, Google Workspace, Auth0, Keycloak…)
@@ -105,6 +110,8 @@ for a lost device. A forgotten password needs the second factor as well as the e
 `idle_timeout` end sign-ins that are too old or idle when an app asks for a new token.
 
 ## 6. Require single sign-on
+
+Owners only.
 
 ```sh
 curl -X PATCH "$MATURA/v1/tenants/$TID/sso" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \

@@ -80,11 +80,12 @@ func TestSSOOnly(t *testing.T) {
 	fake.Lock()
 	fake.Flows = flows
 	fake.Unlock()
-	on := admin.must(http.StatusOK, "PATCH", base, map[string]any{"sso_only": true})
+	admin.must(http.StatusForbidden, "PATCH", base, map[string]any{"sso_only": true})
+	on := owner.must(http.StatusOK, "PATCH", base, map[string]any{"sso_only": true})
 	if on["sso_only"] != true || on["version"] == c["version"] {
 		t.Fatalf("enabled: %v", on)
 	}
-	if again := admin.must(http.StatusOK, "PATCH", base, map[string]any{"sso_only": true}); again["version"] != on["version"] {
+	if again := owner.must(http.StatusOK, "PATCH", base, map[string]any{"sso_only": true}); again["version"] != on["version"] {
 		t.Fatalf("no change keeps the version: %v", again)
 	}
 

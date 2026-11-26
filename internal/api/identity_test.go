@@ -293,7 +293,23 @@ func TestDomainsAndSSO(t *testing.T) {
 		"issuer": "https://login.acme.test/", "authorizationUrl": "https://login.acme.test/authorize",
 		"tokenUrl": "https://login.acme.test/token", "jwksUrl": "https://login.acme.test/jwks"}
 	fake.Unlock()
+	// only owners connect an identity provider: it can sign in as anyone in the domains, owners included
+	adminID := fake.AddAccount("ada@ops.test", "Ada", "Admin")
+	ada := client{t: t, srv: srv, user: uuidOf(t, adminID)}
+	ada.must(http.StatusOK, "GET", "/v1/me", nil)
+	alice.asOperator().must(http.StatusCreated, "POST", "/v1/tenants/"+aid+"/members",
+		map[string]any{"user_id": adminID, "tenant_role": "admin"})
+	ada.must(http.StatusForbidden, "POST", "/v1/tenants/"+aid+"/sso", oidc)
+	fake.Lock()
+	if len(fake.IdPs) != 0 {
+		t.Fatalf("an admin's identity provider reached Keycloak: %v", fake.IdPs)
+	}
+	fake.Unlock()
 	c := alice.must(http.StatusCreated, "POST", "/v1/tenants/"+aid+"/sso", oidc)
+	// admins read the connection and change nothing in it
+	ada.must(http.StatusOK, "GET", "/v1/tenants/"+aid+"/sso", nil)
+	ada.must(http.StatusForbidden, "PATCH", "/v1/tenants/"+aid+"/sso", map[string]any{"sso_only": true})
+	ada.must(http.StatusForbidden, "DELETE", "/v1/tenants/"+aid+"/sso", nil)
 	if c["alias"] != "t-acme" || c["idp_hint"] != "t-acme" || c["has_client_secret"] != true ||
 		c["redirect_uri"] != "https://id.example.test/realms/matura/broker/t-acme/endpoint" || c["client_secret"] != nil {
 		t.Fatalf("connection: %v", c)
@@ -343,7 +359,7 @@ func TestDomainsAndSSO(t *testing.T) {
 		t.Fatalf("second sign-in: %v", out)
 	}
 	members := alice.must(http.StatusOK, "GET", "/v1/tenants/"+aid+"/members", nil)["items"].([]any)
-	if len(members) != 2 {
+	if len(members) != 3 {
 		t.Fatalf("members: %v", members)
 	}
 	if code, out := internalCall(t, srv.URL, "/internal/v1/sso-login", map[string]any{"alias": "t-nope", "email": "a@acme.test"}); code != 403 || out["error_description"] != "unknown_identity_provider" {

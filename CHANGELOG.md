@@ -71,9 +71,12 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   `POST /admin/v1/apps/{app}/webhooks/{id}:restart`. New alert `MaturaWebhooksFailed`, metric `matura_webhooks_failed`;
   `install-webhooks` fails for it. Endpoints already past the horizon become `failed` after the upgrade.
 - Only a tenant's owners change its `support_access`; operators no longer can.
+- Only a tenant's owners create, change (`sso_only`) and delete its SSO connection; admins can still read it and
+  manage domains. After upgrading, owners of a tenant whose connection an admin made should check it.
 - User import (`POST /admin/v1/users:import`, `matura import`) gives no new owner to a tenant that has an active
   owner; the person is reported under `issues` and nothing of that entry is imported. A tenant without an active owner
-  can still be recovered this way (audited as `tenant.owner_recovered`).
+  can still be recovered this way (audited as `tenant.owner_recovered`). The operator's own account is added only to
+  tenants it owns.
 - URLs that tenants supply (audit destinations, their own transit key, SSO metadata) may reach public addresses only,
   without redirects or proxy, unless listed in `MATURA_OUTBOUND_ALLOW`; failures are reported as `unreachable` or the
   receiver's status.
@@ -88,6 +91,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Security
 
+- A tenant admin could sign in as an owner, past the owner's second factor, by connecting an identity provider they
+  controlled.
 - A tenant could send the installation's cloud identity to its own host through bring-your-own-key.
 - Agent and delegated tokens worked on other tenants and on the person's own account.
 - A self-made tenant could add any account as a member and then control its sessions and second factors.
