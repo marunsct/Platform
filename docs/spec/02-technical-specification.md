@@ -418,7 +418,7 @@ next apply unless the manifest drops it too.
 
 ## 7. Data placement
 
-This section says what is built. What is marked **planned** is not: moving a tenant between modes or servers (M5), and services other than Postgres ([plan 24](../plan/24-data-service-tenancy.md)). Matura creates
+This section says what is built. What is marked **planned** is not: moving a tenant between modes or servers (M5), and linked services other than the one Postgres store (§7.9). Matura creates
 storage, hands out credentials and drops the storage; it never creates tables, runs migrations or reads app data, and
 it does not back up the databases it creates.
 
@@ -468,7 +468,7 @@ placement the flag is information for the app, which Matura cannot enforce.
 
 `modes` defaults to `["shared"]`, `managers` to `["app"]`, and `default` to the first of each; `extensions` is
 described in §7.7. An app declares one Postgres store this way. A `services` list for more than one, and for other
-engines, is planned.
+engines, is specified in §7.9 and not built.
 
 ### 7.3 Lifecycle
 
@@ -694,6 +694,160 @@ credentials for it: `catch_up` lists it under `retiring` on every run until the 
 `tenant_app.disabled` event is written to its storage if that can be written at the time, and is not repeated otherwise.
 Events for a tenant whose placement is not yet provisioned are covered by its later full copy, and those of a
 placement already `deleted` are written nowhere.
+
+### 7.9 Services, bindings and drivers
+
+**Not built.** This section is the accepted design ([ADR 0010](../adr/0010-services-bindings-and-drivers.md),
+[plan 24](../plan/24-data-service-tenancy.md) phase B) that the next changes implement. Until then §7.1–§7.8 describe
+what exists, and nothing below can be relied on.
+
+#### 7.9.1 Terms
+
+| Term | Meaning | Today |
+|---|---|---|
+| service instance | a running engine an operator registers with admin credentials: `kind` (`postgres`, `valkey`; later `rabbitmq`, `s3`), endpoint, TLS mode, region, `dedicated`, labels, status. May be a managed service. Matura does not run it | `db_server` |
+| service | what an app declares it needs, by name, in its manifest | `spec.tenancy`, one Postgres store |
+| binding | what Matura made for one (tenant, app, service): mode, manager, instance, namespace (database, schema, key prefix), credentials, state | `placement` |
+| app binding | the binding of an (app, service, instance) without a tenant: the namespace and credentials the app's shared tenants use | the common roles of shared placements |
+| driver | the code in `maturad` that knows one engine | `internal/placement` |
+
+#### 7.9.2 Manifest
+
+```yaml
+spec:
+  services:
+    - name: main                      # the binding's name; [a-z][a-z0-9-]{0,30}, unique in the app
+      kind: postgres
+      modes: [shared, schema, database]
+      default: shared
+      manager: platform               # or app: the app creates the storage and registers a label
+      extensions: [vector]            # §7.7
+    - name: cache
+      kind: valkey
+      modes: [shared, tenant]
+      default: shared
+    - name: jobs
+      kind: celery                    # not an engine: a recipe over two other services
+      broker: cache                   # a valkey service (later also rabbitmq)
+      results: cache
+      database: main                  # the session a task gets
+```
+
+- `spec.tenancy` stays valid and means one Postgres service named `main`. A manifest with both `tenancy` and a
+  `services` entry named `main` is refused (422).
+- The contract tables (§7.8), the token's `pmode` claim and `matura_tenant.data_mode` follow the Postgres service
+  named `main`. An app without one has no contract data mode.
+- A `celery` service creates no binding: it names the bindings the SDK uses, which must exist in the same manifest with
+  those kinds.
+- A plan may require per kind a mode (`limits.services.<kind>.mode`) and a dedicated instance
+  (`limits.services.<kind>.dedicated`). Today's `data_mode_required` and `dedicated` mean the same for `postgres`.
+- The choice of mode is made when the tenant enables the app, by the rule of §7.3, and is not changed afterwards.
+- A service added to a manifest gets a binding for tenants that already enabled the app. Removing one retires its
+  bindings only through an explicit operator action; applying a manifest never deletes data.
+
+#### 7.9.3 Modes
+
+| Rung | `postgres` | `valkey` (and Redis) | Enforced by the engine |
+|---|---|---|---|
+| shared | `shared`: one database per app and instance, row-level security | `shared`: one ACL user per app; keys and channels `<app>:<tenant>:…`, set by the SDK | Postgres: if the app's policies are right. Valkey: **no** |
+| own namespace, shared instance | `schema`, `database` | `tenant`: an ACL user per tenant, limited to its key and channel prefix | yes |
+| dedicated instance | `database` on a `dedicated` instance | `tenant` on a `dedicated` instance | yes, and resources too |
+
+Later engines follow the same rungs (RabbitMQ: a vhost per app, then per tenant; object storage: a prefix, then a
+bucket per tenant). The credentials of a shared rung are always confined to the app (its own database; the key and
+channel patterns of the app), so that one app can never reach another's data whatever its code does.
+
+**Valkey users.** A user is allowed the key pattern and the channel pattern of its namespace and is denied, by name or
+category, every command that reaches beyond keys it may name, `FLUSHALL`, `FLUSHDB`, `SCAN`, `KEYS`, `CONFIG`, `ACL`
+and the dangerous and admin categories among them: key patterns do not restrict commands without key arguments. On a
+cluster the prefix is a hash tag (`{<app>:<tenant>}:`) so that one tenant's keys share a slot, and the patterns are
+written for that form (an app user's `~{<app>:*`, not `~<app>:*`). Numbered databases are not a tenant unit.
+
+#### 7.9.4 Data model and API
+
+`service_instance` generalises `db_server` and `binding` generalises `placement`, keeping their rows, ids and sealed
+secrets; `binding` is unique on (tenant, app, service). States are those of §7.3. The reconciling loop is today's, with
+its leader lock, check-before-create steps, back-off, suspension, limits and rotation (§7.3, §7.4, §7.7), calling a
+driver:
+
+| Operation | Contract |
+|---|---|
+| `Check(instance)` | the instance is reachable, of a supported version, and the admin credentials can do what provisioning needs. Postgres 15 or newer; Valkey, or Redis 7 or newer |
+| `Ensure(binding)` | the namespace and credentials exist and are closed to others; safe to repeat after any partial failure |
+| `Suspend(binding)`, `Resume(binding)` | own-namespace rungs: the credentials stop working and open connections end; the reverse. Shared rungs: nothing |
+| `Rotate(binding)` | the next password, stored before the engine is told, applied in place (§7.4) |
+| `Drop(binding)` | namespace and credentials are removed. Valkey: delete the user and unlink the prefix |
+| `Observe(binding)` | size and connections where the engine reports them, and drift |
+
+An hourly drift pass checks that what each binding names still exists and is still closed, repairs it and records the
+repair in the audit log.
+
+Enabling an app creates one binding per service. The tenant is ready for the app when every binding is.
+
+| Call (app credentials) | Does |
+|---|---|
+| `GET /v1/apps/{app}/bindings?tenant={tid}` | the tenant's bindings |
+| `GET /v1/apps/{app}/bindings/{service}?tenant={tid}` | one binding: mode, manager, state, namespace |
+| `PUT /v1/apps/{app}/bindings/{service}` `{tenant, location_label, …}` | `manager: app`: register the storage |
+| `POST /v1/apps/{app}/bindings/{service}:ready` and `:deleted` `{tenant}` | as for placements |
+| `POST /v1/apps/{app}/bindings/{service}/credentials` `{tenant, purpose}` | the credentials below |
+
+Operators register instances under `/admin/v1/service-instances` and assign dedicated ones per tenant, app and service.
+The placement and `db-servers` calls remain through 1.x as aliases for the `main` Postgres service and Postgres
+instances, with their present answers. Events are `matura.binding.requested`, `.provisioned`, `.ready`, `.retiring` and
+`.deleted`, carrying the service's name; for the `main` Postgres service the `matura.placement.*` events are sent as
+well, through 1.x.
+
+#### 7.9.5 Credential format
+
+The answer uses the key names of the [Service Binding Specification](https://servicebinding.io/spec/core/1.1.0/) 1.1.0
+(`Cache-Control: no-store`):
+
+| Key | Value |
+|---|---|
+| `type` | the client protocol: `postgresql`, `redis` |
+| `provider` | the engine: `postgresql`, `valkey`, `redis` |
+| `host`, `port` | the instance |
+| `username`, `password` | the login of this binding |
+| `uri` | the same as one URL (`postgresql://…`, `redis://…` or `rediss://…`), the password percent-encoded |
+| `database` | Postgres: the database |
+| `sslmode` | Postgres: as today. Valkey: TLS is said by the `uri` scheme |
+| `search_path` | Postgres `schema` mode: the tenant's schema |
+| `key_prefix` | Valkey: what every key and channel of this tenant starts with |
+| `service`, `mode` | the service's name and the binding's mode |
+| `expires_at` | when the password is next replaced (§7.4) |
+
+```json
+{
+  "type": "redis", "provider": "valkey", "host": "valkey.internal", "port": 6379,
+  "username": "notes_app", "password": "…", "uri": "rediss://notes_app:…@valkey.internal:6379",
+  "key_prefix": "notes:0192f6c1-…:", "service": "cache", "mode": "shared", "expires_at": "2027-01-01T00:00:00Z"
+}
+```
+
+- `purpose: migrate` returns the owner of the tables, for Postgres only.
+- In a shared rung every tenant is answered with the app binding's login; `key_prefix` is the tenant's. A call without
+  `tenant` returns the app binding itself (no `key_prefix` narrower than the app's), for what belongs to no tenant,
+  such as a job broker.
+- A suspended tenant is refused (`409 tenant-suspended`) in every rung; a binding that is not ready answers
+  `409 conflict`.
+- **As files.** An app binding can also be written as one directory per service under
+  `$SERVICE_BINDING_ROOT/<service>/`, a file per key above holding its value as text, by a `matura bind` command or
+  init container, which must run again to follow a rotation. Tenant bindings are only given by the API. Credentials
+  are not written to disk by the SDKs.
+
+#### 7.9.6 What is guaranteed
+
+| Guaranteed, and tested | Not guaranteed |
+|---|---|
+| one app's credentials cannot reach another app's data, in every kind and mode | shared rung of cache and jobs: separation of an app's tenants depends on the app using the SDK helpers |
+| own-namespace and dedicated rungs: a tenant's credentials cannot read, write, list or subscribe to another's | shared Postgres: only as good as the app's forced policies; unique and foreign-key errors can reveal that a value exists |
+| a suspended or deleted tenant's own credentials stop working | on a shared instance: any fairness of CPU, memory or I/O; a full cache evicts or refuses for everyone |
+| dropping a binding removes the namespace and the credentials | hidden names: a Postgres role can list other schemas' and roles' names |
+| | fair scheduling of jobs between tenants; dedicated queues are the lever |
+
+Celery under a restricted ACL user, with every key and channel inside the app's prefix, has to be proven by test
+before it is promised (plan 24 B8).
 
 ## 8. Outbox, webhooks and change feed
 

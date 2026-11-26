@@ -11,5 +11,6 @@
 | [0007](0007-app-contract-tables.md) | One shared set of `matura_*` contract tables in every app, kept current by token, events and change feed | proposed |
 | [0008](0008-roles-managed-in-platform.md) | Roles are defined, edited and assigned in Matura; apps declare a permission catalogue and read `perms` from the token | proposed |
 | [0009](0009-language-neutral-integration.md) | Integration in open standards (OIDC, JWT, SQL, HTTPS, CloudEvents) with levels 0–3, SDKs optional, conformance kit | proposed |
+| [0010](0010-services-bindings-and-drivers.md) | Linked services: a binding per tenant, app and service, a driver per engine, Service Binding credentials | accepted |
 
 Format: context, decision, alternatives, consequences. Status moves to `accepted` when the owner approves the plan.
