@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { createHmac, generateKeyPairSync, sign as cryptoSign, constants, type KeyObject } from "node:crypto";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { describe, it } from "node:test";
 
 import { FakeIssuer, InvalidToken, Principal, Verifier, bearer, type Jwk } from "../src/index.js";
@@ -133,6 +135,58 @@ describe("Verifier", () => {
       assert.equal(srv.seen[0]!.url, "/certs");
     } finally {
       await srv.close();
+    }
+  });
+
+  it("makes one fetch per back-off window while the JWKS endpoint hangs", { timeout: 20_000 }, async () => {
+    const a = new FakeIssuer({ audience: "agentcanvas" });
+    const stranger = () => new FakeIssuer({ issuer: a.issuer, audience: "agentcanvas" }).token({ now });
+    let now = 1000;
+    let hang = false;
+    let fetches = 0;
+    const srv = createServer((_req, res) => {
+      fetches++;
+      if (!hang) res.end(JSON.stringify(a.jwks)); // else: never answer
+    });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    const jwksUrl = `http://127.0.0.1:${(srv.address() as AddressInfo).port}/certs`;
+    const opts = { issuer: a.issuer, audience: "agentcanvas", jwksUrl, now: () => now, jwksTimeoutSeconds: 0.5 };
+    const flood = (ver: Verifier) =>
+      Promise.all(Array.from({ length: 5 }, () => assert.rejects(ver.verify(stranger()), InvalidToken)));
+    try {
+      const ver = new Verifier(opts);
+      await ver.verify(a.token({ now }));
+      assert.equal(fetches, 1);
+
+      hang = true;
+      now += 11; // keys cached, an unknown kid: one attempt that times out, then a pause
+      await flood(ver);
+      await flood(ver);
+      await ver.verify(a.token({ now }));
+      assert.equal(fetches, 2);
+      now += 11;
+      await flood(ver);
+      await flood(ver);
+      assert.equal(fetches, 3);
+
+      now += 301; // the cache expired as well: still one attempt per window, and the known keys keep working
+      await ver.verify(a.token({ now }));
+      await flood(ver);
+      await ver.verify(a.token({ now }));
+      assert.equal(fetches, 4);
+
+      const cold = new Verifier(opts); // never fetched any key
+      await assert.rejects(cold.verify(a.token({ now })), /cannot find the token's signing key/);
+      await flood(cold);
+      await flood(cold);
+      assert.equal(fetches, 5);
+      hang = false;
+      now += 11;
+      await cold.verify(a.token({ now }));
+      assert.equal(fetches, 6);
+    } finally {
+      srv.closeAllConnections();
+      await new Promise<void>((r) => srv.close(() => r()));
     }
   });
 

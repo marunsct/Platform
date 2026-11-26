@@ -41,8 +41,10 @@ export interface VerifierOptions {
   leewaySeconds?: number;
   /** How long fetched keys are reused, in seconds (default 300). */
   jwksCacheSeconds?: number;
-  /** Minimum time between refetches caused by an unknown `kid`, in seconds (default 10). */
+  /** Minimum time between fetch attempts after an unknown `kid` or a failed fetch, in seconds (default 10). */
   jwksRefetchMinSeconds?: number;
+  /** How long one JWKS fetch may take, in seconds (default 10). */
+  jwksTimeoutSeconds?: number;
   /** Current time in Unix seconds, for tests. */
   now?: () => number;
   /** `fetch` implementation (default: the global one). */
@@ -88,7 +90,8 @@ function isNumber(v: unknown): v is number {
  * Verifies Matura access tokens: signature (JWKS, cached), issuer, audience (the app's client id), expiry.
  *
  * Keys come from the realm's JWKS endpoint, cached for `jwksCacheSeconds`; a token with an unknown `kid` triggers one
- * refetch (at most every `jwksRefetchMinSeconds`), so key rotation works without a restart.
+ * refetch (at most every `jwksRefetchMinSeconds`), so key rotation works without a restart. While the endpoint is
+ * down, the keys already known keep working and it is asked at most once every `jwksRefetchMinSeconds`.
  */
 export class Verifier {
   readonly issuer: string;
@@ -97,13 +100,16 @@ export class Verifier {
   readonly leewaySeconds: number;
   private readonly cacheSeconds: number;
   private readonly refetchMinSeconds: number;
+  private readonly timeoutMs: number;
   private readonly clock: () => number;
   private readonly fetchImpl: typeof fetch | undefined;
   private readonly isStatic: boolean;
   private readonly revocations: Revocations | undefined;
   private keys: Jwk[] = [];
-  private fetchedAt = -Infinity;
+  private fetchedAt = -Infinity; // last successful fetch
+  private triedAt = -Infinity; // last finished attempt
   private inflight: Promise<void> | null = null;
+  private lastError = "";
   private readonly keyObjects = new WeakMap<Jwk, KeyObject>();
 
   constructor(opts: VerifierOptions) {
@@ -113,6 +119,7 @@ export class Verifier {
     this.leewaySeconds = opts.leewaySeconds ?? 30;
     this.cacheSeconds = opts.jwksCacheSeconds ?? 300;
     this.refetchMinSeconds = opts.jwksRefetchMinSeconds ?? 10;
+    this.timeoutMs = Math.ceil((opts.jwksTimeoutSeconds ?? 10) * 1000);
     this.clock = opts.now ?? (() => Date.now() / 1000);
     this.fetchImpl = opts.fetch;
     this.isStatic = opts.jwks !== undefined;
@@ -195,13 +202,15 @@ export class Verifier {
     if (this.isStatic) {
       jwk = this.find(kid, alg);
     } else {
-      const now = this.clock();
-      if (now - this.fetchedAt > this.cacheSeconds) await this.refreshKeepingOld();
+      if (this.clock() - this.fetchedAt > this.cacheSeconds && this.mayFetch()) await this.refreshKeepingOld();
       jwk = this.find(kid, alg);
       // an unknown kid usually means the realm rotated its keys: refetch once, but not more than every few seconds
-      if (!jwk && this.clock() - this.fetchedAt >= this.refetchMinSeconds) {
+      if (!jwk && this.mayFetch()) {
         await this.refreshKeepingOld();
         jwk = this.find(kid, alg);
+      }
+      if (!jwk && this.keys.length === 0) {
+        throw new InvalidToken(`cannot find the token's signing key: ${this.lastError || "the JWKS has no keys"}`);
       }
     }
     if (!jwk) throw new InvalidToken("token signed with an unknown key");
@@ -217,6 +226,11 @@ export class Verifier {
     return ko;
   }
 
+  /** Whether the last attempt, successful or not, is long enough ago to ask the endpoint again. */
+  private mayFetch(): boolean {
+    return this.clock() - this.triedAt >= this.refetchMinSeconds;
+  }
+
   /** Refetch the keys; when that fails, keep using the ones already known (fail only when there are none). */
   private async refreshKeepingOld(): Promise<void> {
     try {
@@ -229,6 +243,7 @@ export class Verifier {
   private refresh(): Promise<void> {
     if (!this.inflight) {
       this.inflight = this.fetchJwks().finally(() => {
+        this.triedAt = this.clock();
         this.inflight = null;
       });
     }
@@ -239,17 +254,19 @@ export class Verifier {
     const f = this.fetchImpl ?? globalThis.fetch;
     let keys: unknown;
     try {
-      const r = await f(this.jwksUrl, { headers: { accept: "application/json" } });
+      const r = await f(this.jwksUrl, {
+        headers: { accept: "application/json" }, signal: AbortSignal.timeout(this.timeoutMs),
+      });
       if (!r.ok) throw new Error(`HTTP ${r.status} from ${this.jwksUrl}`);
       keys = ((await r.json()) as { keys?: unknown } | null)?.keys;
       if (!Array.isArray(keys)) throw new Error("the JWKS has no keys");
     } catch (err) {
-      // keep the old keys (if any) and try again after the minimum interval
-      this.fetchedAt = Math.max(this.fetchedAt, this.clock() - this.cacheSeconds + this.refetchMinSeconds);
-      throw new InvalidToken(`cannot find the token's signing key: ${(err as Error).message}`);
+      this.lastError = (err as Error).message; // the old keys (if any) stay
+      throw new InvalidToken(`cannot find the token's signing key: ${this.lastError}`);
     }
     this.keys = (keys as unknown[]).filter((k): k is Jwk => !!k && typeof k === "object");
     this.fetchedAt = this.clock();
+    this.lastError = "";
   }
 }
 
