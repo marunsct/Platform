@@ -31,6 +31,8 @@ import (
 type fakeTransit struct {
 	key     *secrets.Local
 	revoked atomic.Bool
+	calls   atomic.Int32
+	tarpit  atomic.Pointer[chan struct{}] // when set, requests wait until it is closed
 	srv     *httptest.Server
 }
 
@@ -38,6 +40,13 @@ func newFakeTransit(t *testing.T) *fakeTransit {
 	k, _ := secrets.NewLocal(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{42}, 32)))
 	f := &fakeTransit{key: k}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.calls.Add(1)
+		if hold := f.tarpit.Load(); hold != nil {
+			select {
+			case <-*hold:
+			case <-time.After(15 * time.Second):
+			}
+		}
 		if f.revoked.Load() || r.Header.Get("X-Vault-Token") != "tenant-token" {
 			http.Error(w, `{"errors":["permission denied"]}`, http.StatusForbidden)
 			return

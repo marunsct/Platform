@@ -4663,6 +4663,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '410':
           $ref: '#/components/responses/Gone'
   /v1/tenants/{tid}/keys/provider:
@@ -4709,6 +4711,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
     delete:
@@ -4727,6 +4731,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '503':
           $ref: '#/components/responses/TenantKeyUnavailable'
+        '409':
+          $ref: '#/components/responses/Conflict'
   /v1/tenants/{tid}/members/{uid}:revoke-tokens:
     parameters:
       - $ref: '#/components/parameters/tid'

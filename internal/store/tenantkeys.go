@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -10,12 +11,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/marunsct/Platform/internal/secrets"
 )
@@ -55,7 +58,13 @@ type TenantKeys struct {
 
 	mu    sync.Mutex
 	cache map[tenantKeyID]cachedKey
+
+	// flight makes concurrent misses of one key share one call to its key service
+	flight singleflight.Group
 }
+
+// keyTimeout bounds a shared load or creation of a tenant key, which outlives the request that started it.
+const keyTimeout = 15 * time.Second
 
 type tenantKeyID struct {
 	tenant  uuid.UUID
@@ -142,21 +151,37 @@ func (tk *TenantKeys) forget(tid uuid.UUID) {
 	}
 }
 
-// provider loads the tenant's own key wrapper, or nil when it has none.
-func (tk *TenantKeys) provider(ctx context.Context, tx pgx.Tx, tid uuid.UUID) (secrets.Wrapper, error) {
-	var provider string
-	var sealed []byte
-	err := tx.QueryRow(ctx, `SELECT provider, config FROM tenant_key_provider WHERE tenant_id = $1`, tid).Scan(&provider, &sealed)
+// No call to a key service (the installation's or a tenant's own) is made inside a database transaction: a slow one
+// would hold a pool connection for as long as it takes, and enough of them would leave none for other tenants. Each
+// operation reads what it needs, closes the transaction, calls out, and writes in a second one.
+
+// sealedProvider is a tenant's own key settings as stored.
+type sealedProvider struct {
+	provider string
+	config   []byte
+	version  int64
+}
+
+// readProvider reads the tenant's own key settings, or nil when it has none.
+func readProvider(ctx context.Context, tx pgx.Tx, tid uuid.UUID) (*sealedProvider, error) {
+	var p sealedProvider
+	err := tx.QueryRow(ctx, `SELECT provider, config, version FROM tenant_key_provider WHERE tenant_id = $1`, tid).
+		Scan(&p.provider, &p.config, &p.version)
 	if err == pgx.ErrNoRows {
 		return nil, nil
 	}
-	if err != nil {
-		return nil, err
+	return &p, err
+}
+
+// wrapper opens the settings and builds the tenant's own key wrapper, or nil when it has none.
+func (tk *TenantKeys) wrapper(ctx context.Context, tid uuid.UUID, p *sealedProvider) (secrets.Wrapper, error) {
+	if p == nil {
+		return nil, nil
 	}
 	if tk.customer == nil {
 		return nil, &TenantKeyUnavailableError{Err: errors.New("customer-managed keys are turned off on this installation")}
 	}
-	raw, err := tk.ring.OpenContext(ctx, sealed, providerAAD(tid))
+	raw, err := tk.ring.OpenContext(ctx, p.config, providerAAD(tid))
 	if err != nil {
 		return nil, err
 	}
@@ -164,11 +189,16 @@ func (tk *TenantKeys) provider(ctx context.Context, tx pgx.Tx, tid uuid.UUID) (s
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return nil, err
 	}
-	return tk.customer(provider, cfg)
+	w, err := tk.customer(p.provider, cfg)
+	if err != nil { // settings stored before they were refused, or a provider turned off since
+		return nil, tk.unavailable(ctx, tid, err)
+	}
+	return w, nil
 }
 
-func (tk *TenantKeys) wrap(ctx context.Context, tx pgx.Tx, tid uuid.UUID, v int, key []byte) ([]byte, string, error) {
-	w, err := tk.provider(ctx, tx, tid)
+// wrap seals a new key under the tenant's own key when it has one, else under the ring.
+func (tk *TenantKeys) wrap(ctx context.Context, tid uuid.UUID, p *sealedProvider, v int, key []byte) ([]byte, string, error) {
+	w, err := tk.wrapper(ctx, tid, p)
 	if err != nil {
 		return nil, "", err
 	}
@@ -183,22 +213,25 @@ func (tk *TenantKeys) wrap(ctx context.Context, tx pgx.Tx, tid uuid.UUID, v int,
 	return out, "installation", err
 }
 
-func (tk *TenantKeys) unwrap(ctx context.Context, tx pgx.Tx, tid uuid.UUID, v int, wrapped []byte, sealedBy string) ([]byte, error) {
-	if sealedBy == "customer" {
-		w, err := tk.provider(ctx, tx, tid)
-		if err != nil {
-			return nil, err
-		}
-		if w == nil {
-			return nil, &TenantKeyUnavailableError{Err: errors.New("the key was sealed by the organisation's own key, which is no longer configured")}
-		}
-		key, err := w.Unwrap(ctx, wrapped, []byte(tenantKeyAAD(tid, v)))
-		if err != nil {
-			return nil, tk.unavailable(ctx, tid, err)
-		}
-		return key, nil
+// unwrap opens a stored key; w is the tenant's own wrapper, used when the tenant's key sealed it.
+func (tk *TenantKeys) unwrap(ctx context.Context, tid uuid.UUID, w secrets.Wrapper, k storedKey) ([]byte, error) {
+	if k.sealedBy != "customer" {
+		return tk.ring.OpenContext(ctx, k.wrapped, tenantKeyAAD(tid, k.version))
 	}
-	return tk.ring.OpenContext(ctx, wrapped, tenantKeyAAD(tid, v))
+	if w == nil {
+		return nil, &TenantKeyUnavailableError{Err: errors.New("the key was sealed by the organisation's own key, which is no longer configured")}
+	}
+	key, err := w.Unwrap(ctx, k.wrapped, []byte(tenantKeyAAD(tid, k.version)))
+	if err != nil {
+		return nil, tk.unavailable(ctx, tid, err)
+	}
+	return key, nil
+}
+
+type storedKey struct {
+	version  int
+	wrapped  []byte
+	sealedBy string
 }
 
 // keyAt returns version v of the tenant's key (from the cache when fresh).
@@ -209,12 +242,36 @@ func (tk *TenantKeys) keyAt(ctx context.Context, tid uuid.UUID, v int) ([]byte, 
 	if ok && time.Since(c.at) < tk.ttl {
 		return c.key, nil
 	}
-	var key []byte
+	done := tk.flight.DoChan(tid.String()+":"+strconv.Itoa(v), func() (any, error) {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), keyTimeout)
+		defer cancel()
+		return tk.load(ctx, tid, v)
+	})
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case r := <-done:
+		if r.Err != nil {
+			return nil, r.Err
+		}
+		return r.Val.([]byte), nil
+	}
+}
+
+// load reads version v, unwraps it and caches it.
+func (tk *TenantKeys) load(ctx context.Context, tid uuid.UUID, v int) ([]byte, error) {
+	k := storedKey{version: v}
+	var p *sealedProvider
 	err := tk.st.tx(ctx, Scope{Operator: true, TenantID: tid}, func(tx pgx.Tx) error {
-		var wrapped []byte
-		var status, sealedBy string
-		err := tx.QueryRow(ctx, `SELECT wrapped, status, sealed_by FROM tenant_key WHERE tenant_id = $1 AND version = $2`,
-			tid, v).Scan(&wrapped, &status, &sealedBy)
+		var status string
+		var provider *string
+		var config []byte
+		var pv *int64
+		// one statement, so the key and the provider that sealed it are read as of the same moment
+		err := tx.QueryRow(ctx, `SELECT k.wrapped, k.status, k.sealed_by, p.provider, p.config, p.version
+			FROM tenant_key k LEFT JOIN tenant_key_provider p ON p.tenant_id = k.tenant_id
+			WHERE k.tenant_id = $1 AND k.version = $2`, tid, v).
+			Scan(&k.wrapped, &status, &k.sealedBy, &provider, &config, &pv)
 		if err == pgx.ErrNoRows {
 			return ErrTenantKeyDestroyed // no such key: never made, or the tenant row is gone
 		}
@@ -224,9 +281,21 @@ func (tk *TenantKeys) keyAt(ctx context.Context, tid uuid.UUID, v int) ([]byte, 
 		if status == "destroyed" {
 			return ErrTenantKeyDestroyed
 		}
-		key, err = tk.unwrap(ctx, tx, tid, v, wrapped, sealedBy)
-		return err
+		if provider != nil {
+			p = &sealedProvider{provider: *provider, config: config, version: *pv}
+		}
+		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	var w secrets.Wrapper
+	if k.sealedBy == "customer" {
+		if w, err = tk.wrapper(ctx, tid, p); err != nil {
+			return nil, err
+		}
+	}
+	key, err := tk.unwrap(ctx, tid, w, k)
 	if err != nil {
 		return nil, err
 	}
@@ -238,39 +307,84 @@ func (tk *TenantKeys) keyAt(ctx context.Context, tid uuid.UUID, v int) ([]byte, 
 
 // active returns the tenant's active key version, creating version 1 the first time.
 func (tk *TenantKeys) active(ctx context.Context, tid uuid.UUID) (int, []byte, error) {
-	var v int
+	var v int // 0: no key yet
 	err := tk.st.tx(ctx, Scope{Operator: true, TenantID: tid}, func(tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `SELECT version FROM tenant_key WHERE tenant_id = $1 AND status = 'active'`, tid).Scan(&v)
-		if err != pgx.ErrNoRows {
-			return err
-		}
-		var destroyed bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM tenant_key WHERE tenant_id = $1 AND status = 'destroyed')`,
-			tid).Scan(&destroyed); err != nil {
-			return err
-		}
-		if destroyed {
-			return ErrTenantKeyDestroyed
-		}
-		key := make([]byte, 32)
-		if _, err := rand.Read(key); err != nil {
-			return err
-		}
-		wrapped, by, err := tk.wrap(ctx, tx, tid, 1, key)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO tenant_key (tenant_id, version, wrapped, sealed_by, status)
-			VALUES ($1, 1, $2, $3, 'active') ON CONFLICT DO NOTHING`, tid, wrapped, by); err != nil {
-			return mapErr(err)
-		}
-		return tx.QueryRow(ctx, `SELECT version FROM tenant_key WHERE tenant_id = $1 AND status = 'active'`, tid).Scan(&v)
+		var err error
+		v, err = activeVersion(ctx, tx, tid)
+		return err
 	})
 	if err != nil {
 		return 0, nil, err
 	}
+	if v == 0 {
+		done := tk.flight.DoChan(tid.String()+":first", func() (any, error) {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), keyTimeout)
+			defer cancel()
+			return tk.createFirst(ctx, tid)
+		})
+		select {
+		case <-ctx.Done():
+			return 0, nil, ctx.Err()
+		case r := <-done:
+			if r.Err != nil {
+				return 0, nil, r.Err
+			}
+			v = r.Val.(int)
+		}
+	}
 	key, err := tk.keyAt(ctx, tid, v)
 	return v, key, err
+}
+
+// activeVersion is the tenant's active key version, 0 when it has none yet.
+func activeVersion(ctx context.Context, tx pgx.Tx, tid uuid.UUID) (int, error) {
+	var v int
+	err := tx.QueryRow(ctx, `SELECT version FROM tenant_key WHERE tenant_id = $1 AND status = 'active'`, tid).Scan(&v)
+	if err != pgx.ErrNoRows {
+		return v, err
+	}
+	var destroyed bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM tenant_key WHERE tenant_id = $1 AND status = 'destroyed')`,
+		tid).Scan(&destroyed); err != nil {
+		return 0, err
+	}
+	if destroyed {
+		return 0, ErrTenantKeyDestroyed
+	}
+	return 0, nil
+}
+
+// createFirst makes version 1, unless another replica did meanwhile.
+func (tk *TenantKeys) createFirst(ctx context.Context, tid uuid.UUID) (int, error) {
+	var p *sealedProvider
+	sc := Scope{Operator: true, TenantID: tid}
+	err := tk.st.tx(ctx, sc, func(tx pgx.Tx) (err error) {
+		p, err = readProvider(ctx, tx, tid)
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		return 0, err
+	}
+	wrapped, by, err := tk.wrap(ctx, tid, p, 1, key)
+	if err != nil {
+		return 0, err
+	}
+	var v int
+	err = tk.st.tx(ctx, sc, func(tx pgx.Tx) error {
+		// a tenant gets its own key only after it has a version 1, so p cannot be stale when this inserts
+		if _, err := tx.Exec(ctx, `INSERT INTO tenant_key (tenant_id, version, wrapped, sealed_by, status)
+			VALUES ($1, 1, $2, $3, 'active') ON CONFLICT DO NOTHING`, tid, wrapped, by); err != nil {
+			return mapErr(err)
+		}
+		var err error
+		v, err = activeVersion(ctx, tx, tid)
+		return err
+	})
+	return v, err
 }
 
 // Seal seals plain under the tenant's active key.
@@ -374,38 +488,111 @@ func (tk *TenantKeys) Info(ctx context.Context, sc Scope, tid uuid.UUID) (Tenant
 	return out, err
 }
 
-// Rotate makes a new key version active; earlier ones are retired but still open what they sealed.
-func (tk *TenantKeys) Rotate(ctx context.Context, sc Scope, tid uuid.UUID) (int, error) {
-	var v int
-	err := tk.st.tx(ctx, sc.InTenant(tid), func(tx pgx.Tx) error {
-		if err := lockTenant(ctx, tx, tid); err != nil {
+// keySet is a tenant's live keys and own key settings at one moment.
+type keySet struct {
+	keys     []storedKey // every version not destroyed, oldest first
+	provider *sealedProvider
+}
+
+// errKeysChanged: the keys changed while a key service was being called, so what it returned no longer applies.
+var errKeysChanged = fmt.Errorf("%w: the organisation's keys changed meanwhile; try again", ErrConflict)
+
+func readKeySet(ctx context.Context, tx pgx.Tx, tid uuid.UUID) (keySet, error) {
+	var set keySet
+	var destroyed bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM tenant_key WHERE tenant_id = $1 AND status = 'destroyed')`,
+		tid).Scan(&destroyed); err != nil {
+		return set, err
+	}
+	if destroyed {
+		return set, ErrTenantKeyDestroyed
+	}
+	rows, err := tx.Query(ctx, `SELECT version, wrapped, sealed_by FROM tenant_key WHERE tenant_id = $1
+		AND status <> 'destroyed' ORDER BY version`, tid)
+	if err != nil {
+		return set, err
+	}
+	if set.keys, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (storedKey, error) {
+		var k storedKey
+		return k, r.Scan(&k.version, &k.wrapped, &k.sealedBy)
+	}); err != nil {
+		return set, err
+	}
+	set.provider, err = readProvider(ctx, tx, tid)
+	return set, err
+}
+
+func (a keySet) same(b keySet) bool {
+	if (a.provider == nil) != (b.provider == nil) || a.provider != nil && a.provider.version != b.provider.version {
+		return false
+	}
+	return slices.EqualFunc(a.keys, b.keys, func(x, y storedKey) bool {
+		return x.version == y.version && x.sealedBy == y.sealedBy && bytes.Equal(x.wrapped, y.wrapped)
+	})
+}
+
+// change reads the tenant's keys, lets prepare call key services with no transaction open, then applies the result in
+// a transaction that holds the tenant's lock, provided the keys are still as read. It starts again when they are not.
+func (tk *TenantKeys) change(ctx context.Context, sc Scope, tid uuid.UUID,
+	prepare func(keySet) (apply func(pgx.Tx) error, err error)) error {
+	for attempt := 1; ; attempt++ {
+		var set keySet
+		err := tk.st.tx(ctx, sc.InTenant(tid), func(tx pgx.Tx) (err error) {
+			set, err = readKeySet(ctx, tx, tid)
 			return err
-		}
-		var destroyed bool
-		if err := tx.QueryRow(ctx, `SELECT coalesce(max(version), 0), coalesce(bool_or(status = 'destroyed'), false) FROM tenant_key
-			WHERE tenant_id = $1`, tid).Scan(&v, &destroyed); err != nil {
-			return err
-		}
-		if destroyed {
-			return ErrTenantKeyDestroyed
-		}
-		v++
-		key := make([]byte, 32)
-		if _, err := rand.Read(key); err != nil {
-			return err
-		}
-		wrapped, by, err := tk.wrap(ctx, tx, tid, v, key)
+		})
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE tenant_key SET status = 'retired' WHERE tenant_id = $1 AND status = 'active'`, tid); err != nil {
+		apply, err := prepare(set)
+		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO tenant_key (tenant_id, version, wrapped, sealed_by, status)
-			VALUES ($1, $2, $3, $4, 'active')`, tid, v, wrapped, by); err != nil {
-			return mapErr(err)
+		err = tk.st.tx(ctx, sc.InTenant(tid), func(tx pgx.Tx) error {
+			if err := lockTenant(ctx, tx, tid); err != nil {
+				return err
+			}
+			now, err := readKeySet(ctx, tx, tid)
+			if err != nil {
+				return err
+			}
+			if !set.same(now) {
+				return errKeysChanged
+			}
+			return apply(tx)
+		})
+		if err != errKeysChanged || attempt == 3 {
+			return err
 		}
-		return audit(ctx, tx, tid, "tenant_key.rotated", "tenants/"+tid.String()+"/keys", map[string]any{"version": v})
+	}
+}
+
+// Rotate makes a new key version active; earlier ones are retired but still open what they sealed.
+func (tk *TenantKeys) Rotate(ctx context.Context, sc Scope, tid uuid.UUID) (int, error) {
+	var v int
+	err := tk.change(ctx, sc, tid, func(set keySet) (func(pgx.Tx) error, error) {
+		v = 1
+		if n := len(set.keys); n > 0 {
+			v = set.keys[n-1].version + 1
+		}
+		key := make([]byte, 32)
+		if _, err := rand.Read(key); err != nil {
+			return nil, err
+		}
+		wrapped, by, err := tk.wrap(ctx, tid, set.provider, v, key)
+		if err != nil {
+			return nil, err
+		}
+		return func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `UPDATE tenant_key SET status = 'retired' WHERE tenant_id = $1 AND status = 'active'`, tid); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO tenant_key (tenant_id, version, wrapped, sealed_by, status)
+				VALUES ($1, $2, $3, $4, 'active')`, tid, v, wrapped, by); err != nil {
+				return mapErr(err)
+			}
+			return audit(ctx, tx, tid, "tenant_key.rotated", "tenants/"+tid.String()+"/keys", map[string]any{"version": v})
+		}, nil
 	})
 	return v, err
 }
@@ -441,32 +628,38 @@ func (tk *TenantKeys) SetProvider(ctx context.Context, sc Scope, tid uuid.UUID, 
 		return err
 	}
 	raw, _ := json.Marshal(config)
-	err = tk.st.tx(ctx, sc.InTenant(tid), func(tx pgx.Tx) error {
-		if err := lockTenant(ctx, tx, tid); err != nil {
-			return err
-		}
-		if err := tk.rewrapAll(ctx, tx, tid, func(v int, key []byte) ([]byte, string, error) {
+	sealed, err := tk.ring.SealContext(ctx, raw, providerAAD(tid))
+	if err != nil {
+		return err
+	}
+	err = tk.change(ctx, sc, tid, func(set keySet) (func(pgx.Tx) error, error) {
+		moved, err := tk.rewrap(ctx, tid, set, func(v int, key []byte) ([]byte, string, error) {
 			out, err := w.Wrap(ctx, key, []byte(tenantKeyAAD(tid, v)))
-			return out, "customer", err
-		}); err != nil {
-			return err
-		}
-		sealed, err := tk.ring.SealContext(ctx, raw, providerAAD(tid))
+			if err != nil {
+				return nil, "", tk.unavailable(ctx, tid, err)
+			}
+			return out, "customer", nil
+		})
 		if err != nil {
-			return err
+			return nil, err
 		}
-		v, err := nextVersion(ctx, tx)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO tenant_key_provider (tenant_id, provider, key_ref, config, version, created_by)
-			VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (tenant_id) DO UPDATE SET provider = EXCLUDED.provider,
-			key_ref = EXCLUDED.key_ref, config = EXCLUDED.config, version = EXCLUDED.version, updated_at = now()`,
-			tid, provider, keyRef, sealed, v, nilIfZero(sc.UserID)); err != nil {
-			return mapErr(err)
-		}
-		return audit(ctx, tx, tid, "tenant_key.provider_set", "tenants/"+tid.String()+"/keys",
-			map[string]any{"provider": provider, "key_ref": keyRef})
+		return func(tx pgx.Tx) error {
+			if err := storeKeys(ctx, tx, tid, moved); err != nil {
+				return err
+			}
+			v, err := nextVersion(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO tenant_key_provider (tenant_id, provider, key_ref, config, version, created_by)
+				VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (tenant_id) DO UPDATE SET provider = EXCLUDED.provider,
+				key_ref = EXCLUDED.key_ref, config = EXCLUDED.config, version = EXCLUDED.version, updated_at = now()`,
+				tid, provider, keyRef, sealed, v, nilIfZero(sc.UserID)); err != nil {
+				return mapErr(err)
+			}
+			return audit(ctx, tx, tid, "tenant_key.provider_set", "tenants/"+tid.String()+"/keys",
+				map[string]any{"provider": provider, "key_ref": keyRef})
+		}, nil
 	})
 	tk.forget(tid)
 	return err
@@ -474,61 +667,60 @@ func (tk *TenantKeys) SetProvider(ctx context.Context, sc Scope, tid uuid.UUID, 
 
 // ClearProvider seals the tenant keys under the installation's ring again (the tenant's own key must still work).
 func (tk *TenantKeys) ClearProvider(ctx context.Context, sc Scope, tid uuid.UUID) error {
-	err := tk.st.tx(ctx, sc.InTenant(tid), func(tx pgx.Tx) error {
-		if err := lockTenant(ctx, tx, tid); err != nil {
-			return err
+	err := tk.change(ctx, sc, tid, func(set keySet) (func(pgx.Tx) error, error) {
+		if set.provider == nil {
+			return nil, ErrNotFound
 		}
-		var exists bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM tenant_key_provider WHERE tenant_id = $1)`, tid).Scan(&exists); err != nil {
-			return err
-		}
-		if !exists {
-			return ErrNotFound
-		}
-		if err := tk.rewrapAll(ctx, tx, tid, func(v int, key []byte) ([]byte, string, error) {
+		moved, err := tk.rewrap(ctx, tid, set, func(v int, key []byte) ([]byte, string, error) {
 			out, err := tk.ring.SealContext(ctx, key, tenantKeyAAD(tid, v))
 			return out, "installation", err
-		}); err != nil {
-			return err
+		})
+		if err != nil {
+			return nil, err
 		}
-		if _, err := tx.Exec(ctx, `DELETE FROM tenant_key_provider WHERE tenant_id = $1`, tid); err != nil {
-			return err
-		}
-		return audit(ctx, tx, tid, "tenant_key.provider_removed", "tenants/"+tid.String()+"/keys", nil)
+		return func(tx pgx.Tx) error {
+			if err := storeKeys(ctx, tx, tid, moved); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `DELETE FROM tenant_key_provider WHERE tenant_id = $1`, tid); err != nil {
+				return err
+			}
+			return audit(ctx, tx, tid, "tenant_key.provider_removed", "tenants/"+tid.String()+"/keys", nil)
+		}, nil
 	})
 	tk.forget(tid)
 	return err
 }
 
-func (tk *TenantKeys) rewrapAll(ctx context.Context, tx pgx.Tx, tid uuid.UUID, wrap func(v int, key []byte) ([]byte, string, error)) error {
-	rows, err := tx.Query(ctx, `SELECT version, wrapped, sealed_by FROM tenant_key WHERE tenant_id = $1 AND status <> 'destroyed'
-		ORDER BY version FOR UPDATE`, tid)
-	if err != nil {
-		return err
-	}
-	type row struct {
-		v       int
-		wrapped []byte
-		by      string
-	}
-	list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (row, error) {
-		var x row
-		return x, r.Scan(&x.v, &x.wrapped, &x.by)
-	})
-	if err != nil {
-		return err
-	}
-	for _, x := range list {
-		key, err := tk.unwrap(ctx, tx, tid, x.v, x.wrapped, x.by)
-		if err != nil {
-			return err
+// rewrap unwraps every key of the set and wraps it again with wrap.
+func (tk *TenantKeys) rewrap(ctx context.Context, tid uuid.UUID, set keySet,
+	wrap func(v int, key []byte) ([]byte, string, error)) ([]storedKey, error) {
+	var old secrets.Wrapper
+	if slices.ContainsFunc(set.keys, func(k storedKey) bool { return k.sealedBy == "customer" }) {
+		var err error
+		if old, err = tk.wrapper(ctx, tid, set.provider); err != nil {
+			return nil, err
 		}
-		out, by, err := wrap(x.v, key)
+	}
+	out := make([]storedKey, 0, len(set.keys))
+	for _, k := range set.keys {
+		key, err := tk.unwrap(ctx, tid, old, k)
 		if err != nil {
-			return tk.unavailable(ctx, tid, err)
+			return nil, err
 		}
+		wrapped, by, err := wrap(k.version, key)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, storedKey{version: k.version, wrapped: wrapped, sealedBy: by})
+	}
+	return out, nil
+}
+
+func storeKeys(ctx context.Context, tx pgx.Tx, tid uuid.UUID, keys []storedKey) error {
+	for _, k := range keys {
 		if _, err := tx.Exec(ctx, `UPDATE tenant_key SET wrapped = $3, sealed_by = $4 WHERE tenant_id = $1 AND version = $2`,
-			tid, x.v, out, by); err != nil {
+			tid, k.version, k.wrapped, k.sealedBy); err != nil {
 			return err
 		}
 	}

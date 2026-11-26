@@ -440,6 +440,9 @@ the ring (associated data `tenant_key:<tenant>:<version>`) or by the tenant's ow
 client secret, audit stream secrets and placement passwords — are sealed under it in format 3: `3 | tenant id |
 key version | nonce | AES-256-GCM(tenant key, value, aad + "|tenant:<id>")`. The ring hands format 3 to the
 tenant keys, so every place that opens secrets opens these too. Unwrapped tenant keys are cached for a minute.
+No key service is called inside a database transaction, so a slow one holds no pool connection, and concurrent
+misses of one key share one call. Rotation and provider changes call the key service first and apply the result only
+if the keys are still as they read them, retrying twice and then answering 409.
 maturad turns tenant keys on by default (`MATURA_TENANT_KEYS=off` turns them off; existing secrets keep opening).
 Tenant export bundles (§19.5) are sealed under the tenant key at rest too (associated data `tenant_export:<id>`); the
 download opens them, and the recorded SHA-256 is of the plain bundle.
