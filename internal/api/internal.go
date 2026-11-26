@@ -25,6 +25,12 @@ func (s *Server) EnableInternal(token string) {
 			got, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 			sum := sha256.Sum256([]byte(got))
 			if subtle.ConstantTimeCompare(sum[:], want[:]) != 1 {
+				// Only refused tokens count, and the right one is served whatever its address has used up: a limit
+				// can never hold back Keycloak, which asks on every token it issues.
+				if ok, retry := s.limits.failures.Take("internal " + s.addressKey(r)); !ok {
+					rateLimited(w, retry)
+					return
+				}
 				problem(w, http.StatusUnauthorized, "unauthenticated", "internal endpoints need the internal token")
 				return
 			}

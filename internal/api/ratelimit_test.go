@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 
@@ -213,4 +214,95 @@ func TestSCIMLimits(t *testing.T) {
 			t.Fatalf("after three wrong tokens: %d %v", code, h)
 		}
 	}
+}
+
+func TestSignedInRequestsAreLimitedPerPrincipal(t *testing.T) {
+	srv := limited(t, api.RateLimits{Users: slow(5)}, true)
+	ana, bo := ids.New(), ids.New()
+	get := func(user uuid.UUID, path, from string) (int, http.Header) {
+		t.Helper()
+		req, _ := http.NewRequest("GET", srv.URL+path, nil)
+		req.Header.Set("X-Matura-Dev-User", user.String())
+		req.Header.Set("X-Forwarded-For", from)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		return res.StatusCode, res.Header
+	}
+	for i := range 5 {
+		if code, _ := get(ana, "/v1/me", "203.0.113.1"); code != http.StatusOK {
+			t.Fatalf("request %d: %d", i, code)
+		}
+	}
+	// one budget for every route, from any address
+	for _, path := range []string{"/v1/me", "/v1/tenants", "/admin/v1/stats"} {
+		code, h := get(ana, path, "203.0.113.2")
+		if code != http.StatusTooManyRequests || h.Get("Retry-After") == "" ||
+			h.Get("Content-Type") != "application/problem+json" {
+			t.Fatalf("%s over the limit: %d %v", path, code, h)
+		}
+	}
+	// someone else behind the same address has their own
+	if code, _ := get(bo, "/v1/me", "203.0.113.1"); code != http.StatusOK {
+		t.Fatalf("another person: %d", code)
+	}
+}
+
+func TestInternalTokenFailuresAreLimited(t *testing.T) {
+	local, err := secrets.NewLocal(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := api.New(store.New(testdb.New(t)), api.DevAuthenticator{}, secrets.NewRing(local),
+		slog.New(slog.NewTextHandler(io.Discard, nil)))
+	server.EnableInternal(internalToken)
+	server.SetTrustedProxies([]netip.Prefix{netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("::1/128")})
+	// every limit as small as it gets: none of them may hold Keycloak back
+	server.SetRateLimits(api.RateLimits{Public: slow(1), AuthFailures: slow(3), Apps: slow(1), SCIM: slow(1), Users: slow(1)})
+	srv := httptest.NewServer(server.Handler())
+	t.Cleanup(srv.Close)
+	call := func(path, from, token string) (int, http.Header) {
+		t.Helper()
+		req, _ := http.NewRequest("POST", srv.URL+path,
+			strings.NewReader(`{"user_id":"`+ids.New().String()+`"}`))
+		req.Header.Set("X-Forwarded-For", from)
+		req.Header.Set("Authorization", "Bearer "+token)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Error(err)
+			return 0, nil
+		}
+		defer res.Body.Close()
+		_, _ = io.Copy(io.Discard, res.Body)
+		return res.StatusCode, res.Header
+	}
+	const mfa = "/internal/v1/mfa-policy"
+	for i := range 3 {
+		if code, _ := call(mfa, "203.0.113.1", "wrong"+strconv.Itoa(i)); code != http.StatusUnauthorized {
+			t.Fatalf("wrong token %d: %d", i, code)
+		}
+	}
+	for _, path := range []string{mfa, "/internal/v1/token-context", "/internal/v1/sso-login"} {
+		code, h := call(path, "203.0.113.1", "wrong")
+		if code != http.StatusTooManyRequests || h.Get("Retry-After") == "" ||
+			h.Get("Content-Type") != "application/problem+json" {
+			t.Fatalf("%s after three wrong tokens: %d %v", path, code, h)
+		}
+	}
+	if code, _ := call(mfa, "203.0.113.2", "wrong"); code != http.StatusUnauthorized {
+		t.Fatalf("another address: %d", code)
+	}
+	// the right token is never limited, not even from the address that was guessing, nor on a replica that has not
+	// seen it before
+	var wg sync.WaitGroup
+	for range 60 {
+		wg.Go(func() {
+			if code, _ := call(mfa, "203.0.113.1", internalToken); code != http.StatusOK {
+				t.Errorf("the internal token: %d", code)
+			}
+		})
+	}
+	wg.Wait()
 }

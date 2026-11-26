@@ -61,6 +61,7 @@ type RateLimits struct {
 	AuthFailures ratelimit.Limit // MATURA_RATE_LIMIT_AUTH_FAILURES
 	Apps         ratelimit.Limit // MATURA_RATE_LIMIT_APP
 	SCIM         ratelimit.Limit // MATURA_RATE_LIMIT_SCIM
+	Users        ratelimit.Limit // MATURA_RATE_LIMIT_USER
 }
 
 func getenv(key, def string) string {
@@ -143,6 +144,7 @@ func FromEnv() (Config, error) {
 		{"MATURA_RATE_LIMIT_AUTH_FAILURES", "1:30", &c.RateLimits.AuthFailures},
 		{"MATURA_RATE_LIMIT_APP", "500:1000", &c.RateLimits.Apps},
 		{"MATURA_RATE_LIMIT_SCIM", "50:200", &c.RateLimits.SCIM},
+		{"MATURA_RATE_LIMIT_USER", "50:200", &c.RateLimits.Users},
 	} {
 		if *l.to, err = ratelimit.Parse(getenv(l.name, l.def)); err != nil {
 			return c, fmt.Errorf("%s: %w", l.name, err)

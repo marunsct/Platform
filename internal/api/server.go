@@ -408,6 +408,10 @@ func (s *Server) authenticate(next, appNext http.Handler) http.Handler {
 			return
 		}
 		noteCaller(r, "user", p.UserID)
+		if ok, retry := s.takeUser(p); !ok { // before anything reads the database
+			rateLimited(w, retry)
+			return
+		}
 		if info := reqinfo.From(r.Context()); info != nil && p.TokenTenant != uuid.Nil {
 			info.Tenant = p.TokenTenant.String() // replaced by the path's tenant, when the route has one
 		}

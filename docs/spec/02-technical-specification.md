@@ -578,15 +578,17 @@ under `/scim/v2`) with `Retry-After` in seconds.
 | Setting | Default | Counts |
 |---|---|---|
 | `MATURA_RATE_LIMIT_PUBLIC` | `10:40` | `GET /v1/sso/discover` and `GET /invitations/preview` together, per client address |
-| `MATURA_RATE_LIMIT_AUTH_FAILURES` | `1:30` | refused app (HTTP Basic) and SCIM credentials, per client address and kind. While an address has none left, a credential this replica has not accepted in the last 15 minutes is not looked up. Accepted credentials do not count |
+| `MATURA_RATE_LIMIT_AUTH_FAILURES` | `1:30` | refused app (HTTP Basic), SCIM and `/internal/v1` credentials, per client address and kind. While an address has none left, an app or SCIM credential this replica has not accepted in the last 15 minutes is not looked up. Accepted credentials do not count. The right internal token is always served; a wrong one then answers 429 instead of 401 |
 | `MATURA_RATE_LIMIT_APP` | `500:1000` | all requests of one app |
 | `MATURA_RATE_LIMIT_SCIM` | `50:200` | all requests with one SCIM token (a bulk request counts once) |
+| `MATURA_RATE_LIMIT_USER` | `50:200` | all `/v1` and `/admin/v1` requests with a verified bearer token, per principal: the user in `sub`, or the agent in `act.sub` for a delegated token (one budget for all the people it acts for) |
 
 The client address is the connection's, or behind `MATURA_TRUSTED_PROXIES` the right-most `X-Forwarded-For` hop
 that is not one of them, so a caller cannot choose it; IPv6 addresses are counted by their /64. **Behind a reverse
 proxy set `MATURA_TRUSTED_PROXIES`**: otherwise all clients share the proxy's budgets (maturad logs a warning when it
 sees `X-Forwarded-For` from an untrusted peer). These limits protect single replicas; keep a limit at the ingress for
-floods. Signed-in users' tokens, `/internal/v1` and static pages are not limited here.
+floods. Requests with the right internal token (Keycloak asks on every token it issues), bearer tokens that fail
+verification and static pages are not limited here.
 
 ### 9.5 Requests to tenant-supplied URLs
 
@@ -641,7 +643,7 @@ URLs operators supply, app webhook endpoints (`/admin/v1/apps/{app}/webhooks`) a
 | `MATURA_KEYCLOAK_CLIENT_ID` | default `matura-admin` |
 | `MATURA_KEYCLOAK_URL` | Keycloak base URL maturad calls (default: from `MATURA_ISSUER`; the realm is always the issuer's) |
 | `MATURA_TENANT_DELETE_GRACE` | how long a deleted tenant can be restored before it is purged (Go duration, default `720h`) |
-| `MATURA_RATE_LIMIT_PUBLIC`, `_AUTH_FAILURES`, `_APP`, `_SCIM` | rate limits, `<per second>:<burst>` or `off` (§9.4) |
+| `MATURA_RATE_LIMIT_PUBLIC`, `_AUTH_FAILURES`, `_APP`, `_SCIM`, `_USER` | rate limits, `<per second>:<burst>` or `off` (§9.4) |
 | `MATURA_TRUSTED_PROXIES` | comma-separated addresses or CIDR ranges of reverse proxies whose `X-Forwarded-For` is believed; unset: the connection's address is the client's |
 | `MATURA_PRODUCT_NAME` | name on the trust page and in readiness reports (default `Matura`) |
 | `MATURA_TRUST_PAGE` | `on` serves the public trust page at `/trust` and `/trust.json`; `off` (default) answers 404 |

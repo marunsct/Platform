@@ -170,7 +170,8 @@ func TestRateLimits(t *testing.T) {
 	t.Setenv("MATURA_AUTH", "dev")
 	c, err := FromEnv()
 	want := RateLimits{Public: ratelimit.Limit{Rate: 10, Burst: 40}, AuthFailures: ratelimit.Limit{Rate: 1, Burst: 30},
-		Apps: ratelimit.Limit{Rate: 500, Burst: 1000}, SCIM: ratelimit.Limit{Rate: 50, Burst: 200}}
+		Apps: ratelimit.Limit{Rate: 500, Burst: 1000}, SCIM: ratelimit.Limit{Rate: 50, Burst: 200},
+		Users: ratelimit.Limit{Rate: 50, Burst: 200}}
 	if err != nil || c.RateLimits != want {
 		t.Fatalf("defaults: %+v %v", c.RateLimits, err)
 	}

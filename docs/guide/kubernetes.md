@@ -108,11 +108,12 @@ progress for up to 20 s. Keep `terminationGracePeriodSeconds` above the sum of a
 
 ## Rate limits and the ingress
 
-maturad limits public lookups and app and SCIM credentials per replica
+maturad limits public lookups, app and SCIM credentials, signed-in requests and wrong internal tokens per replica
 ([technical specification §9.4](../spec/02-technical-specification.md)). Behind an ingress, set
 `MATURA_TRUSTED_PROXIES` (with `maturad.extraEnv`) to the ingress's addresses, or every client shares one budget and
-tenant IP allow-lists see only the ingress. Change a limit with `MATURA_RATE_LIMIT_PUBLIC`, `_AUTH_FAILURES`, `_APP`
-or `_SCIM` (`<per second>:<burst>`, or `off`).
+tenant IP allow-lists see only the ingress. Change a limit with `MATURA_RATE_LIMIT_PUBLIC`, `_AUTH_FAILURES`, `_APP`,
+`_SCIM` or `_USER` (`<per second>:<burst>`, or `off`). A script that works through many records with one operator
+token is held to `_USER` (50 a second, bursts of 200): honour `Retry-After` on a 429.
 
 ## Logs
 
