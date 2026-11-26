@@ -657,6 +657,11 @@ def main() -> int:
                                        env={**os.environ, "MATURA_ROUTING_E2E": json.dumps(w)})
                     if args.valkey:
                         import e2e_sdk_cache
+                        import e2e_sdk_jobs
+
+                        # first: the cache checks leave new bindings to the cluster
+                        e2e_sdk_jobs.checks(control, databases.url.set(database=databases.database).render_as_string(
+                            hide_password=False), args.valkey, str(ini), apps)
 
                         control_url = databases.url.set(database=databases.database).render_as_string(
                             hide_password=False)

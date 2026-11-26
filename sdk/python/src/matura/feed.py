@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 import httpx
@@ -201,7 +202,19 @@ class SyncMaturaAPI:
         self.base = base_url.rstrip("/")
         self.app = app
         self._auth = (client_id, client_secret)
-        self._client = client or httpx.Client(timeout=timeout)
+        self._timeout = timeout
+        self._pid = None if client else os.getpid()  # None: the caller's client, left alone
+        self._http = client or httpx.Client(timeout=timeout)
+        self._inherited: list[httpx.Client] = []
+
+    @property
+    def _client(self) -> httpx.Client:
+        # a forked worker (Celery, gunicorn) must not write to its parent's connections; the old client is kept, as
+        # closing it would close them for the parent too
+        if self._pid is not None and self._pid != os.getpid():
+            self._inherited.append(self._http)
+            self._http, self._pid = httpx.Client(timeout=self._timeout), os.getpid()
+        return self._http
 
     def _send(self, method: str, path: str, *, params: dict[str, Any] | None = None,
               body: dict[str, Any] | None = None) -> dict[str, Any]:

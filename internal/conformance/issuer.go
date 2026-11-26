@@ -11,6 +11,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -29,6 +30,7 @@ type Issuer struct {
 	url      string
 	ln       net.Listener
 	srv      *http.Server
+	mux      *http.ServeMux
 }
 
 // StartIssuer listens on addr (host:port; port 0 picks one) and serves the issuer until Close.
@@ -47,7 +49,8 @@ func StartIssuer(addr string) (*Issuer, error) {
 	}
 	i := &Issuer{key: key, stranger: stranger, kid: "conformance-" + uuid.NewString()[:8], ln: ln,
 		url: "http://" + ln.Addr().String() + RealmPath}
-	i.srv = &http.Server{Handler: i.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	i.mux = i.routes()
+	i.srv = &http.Server{Handler: i.mux, ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = i.srv.Serve(ln) }()
 	return i, nil
 }
@@ -67,8 +70,13 @@ func (i *Issuer) Close() error {
 	return err
 }
 
+// Base is the issuer's address without the realm's path: where the checker answers as maturad (MATURA_URL).
+func (i *Issuer) Base() string { return strings.TrimSuffix(i.url, RealmPath) }
+
 // Handler serves /realms/conformance/.well-known/openid-configuration and …/protocol/openid-connect/certs.
-func (i *Issuer) Handler() http.Handler {
+func (i *Issuer) Handler() http.Handler { return i.routes() }
+
+func (i *Issuer) routes() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+RealmPath+"/.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{

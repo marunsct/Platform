@@ -429,6 +429,65 @@ When a tenant is deleted, call `…:deleted` when your app is done with it; Matu
 instance divides nothing: another tenant's heavy use or long script slows you, and a full instance evicts or refuses
 writes for everyone.
 
+**Background jobs with Celery (Python).** Name the services in the manifest; a `celery` service gets no binding of its
+own:
+
+```yaml
+spec:
+  services:
+    - name: queue
+      kind: valkey
+      modes: [shared, tenant]       # shared is required: Celery logs in with the app's shared login
+      manager: platform
+    - name: jobs
+      kind: celery
+      broker: queue
+      results: queue
+      database: main
+```
+
+```python
+from matura.celery import MaturaCelery                   # pip install matura[celery]
+
+api = SyncMaturaAPI(url, "notes", client_id, client_secret)
+jobs = MaturaCelery("notes", api=api, broker="queue", results="queue", database=SyncTenantRouter(api))
+
+@jobs.task
+def digest() -> None:
+    with jobs.session() as db:                           # the tenant's data, as in a request
+        ...
+
+with jobs.acting_for(principal):                         # in a request handler
+    digest.delay()
+
+jobs.conf.beat_schedule = {"digest": {"task": "matura.for_each_tenant", "schedule": 3600.0,
+                                      "args": ["notes.tasks.digest"]}}
+```
+
+Run `celery -A notes.tasks worker` and one `celery beat` as usual. Do not set `CELERY_BROKER_URL` or
+`CELERY_RESULT_BACKEND`; the address and login come from the binding.
+
+- A task runs for the tenant it was published for, and what it publishes does too. Publishing without a tenant is
+  refused; declare work that belongs to none with `@jobs.task(tenantless=True)`. Never pass the tenant as an argument.
+- The worker drops (does not run) tasks of suspended and deleted tenants, within a minute of the change, and waits for a
+  tenant that is not ready. With `database=` it also reads `matura_tenant`, so keep the contract tables, or pass
+  `check_contract=False`.
+- Tasks can run twice (a lost worker, a task longer than the visibility timeout with `acks_late`): make them safe to
+  repeat. A retry because the tenant could not be checked counts against the task's retries.
+- Keep one chord, chain or group to one tenant.
+- Return a task's result to a user only after checking that the task is their tenant's: ids are not scoped.
+- Test with `with jobs.eager(fake_principal):`, which needs neither a broker nor Matura.
+- For tenants on dedicated plans, `dedicated_queues=True` publishes their tasks to `t.<tenant-id>`: run a worker with
+  `-Q t.<tenant-id>` for each, or their tasks wait.
+
+**Who could forge a task.** The tenant travels in unsigned message headers. Another app cannot reach your broker, and
+neither can a tenant that has a Valkey login of its own. Anyone with your app's client secret or shared Valkey login
+can publish or replay a task for any of your tenants, see task arguments, revoke tasks and stop workers; the worker only
+refuses tenants that do not exist, do not use your app or are suspended or deleted. So give the broker a service of its
+own (not your cache), give the client secret only to processes that need it, and check permissions where you publish:
+a task carries a user id but no permissions. A cluster instance cannot be a broker, and the queues of all tenants,
+including those with logins of their own, are in your app's key space.
+
 **Operators: registering a Valkey instance.** Run the server with:
 
 - an ACL file (`aclfile /path/users.acl`): Matura saves its users there, and refuses a server without one, since they

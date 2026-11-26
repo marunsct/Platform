@@ -6,6 +6,7 @@
 #   Keycloak  http://localhost:6002   (admin / admin; realm "matura")
 #   Mailpit   http://localhost:6003   (every email maturad and Keycloak send)
 #   OpenFGA   http://localhost:6004   (fine-grained permissions; preshared key below, development only)
+#   Valkey    only with --profile valkey: cache and job broker for apps, reached as valkey:6379 on this network
 # To run a second copy beside it, give it a project name (-p) and other ports: MATURA_COMPOSE_PORT,
 # MATURA_COMPOSE_KEYCLOAK_PORT, MATURA_COMPOSE_MAILPIT_PORT and MATURA_COMPOSE_OPENFGA_PORT; MATURA_COMPOSE_AUTH=oidc
 # makes maturad require Keycloak sign-in (scripts/e2e.sh does all of this).
@@ -87,6 +88,30 @@ services:
     depends_on:
       openfga-migrate: { condition: service_completed_successfully }
 
+  valkey:                         # cache and job broker for apps (docker compose --profile valkey ... up)
+    # Matura does not run Valkey in production: you register one you run (docs/guide/kubernetes.md). This one is for
+    # development. Register it once, as an operator, with
+    #   POST /admin/v1/service-instances {"kind":"valkey","name":"dev","host":"valkey","port":6379,
+    #     "admin_user":"default","admin_password":"matura-valkey-development-0001","sslmode":"disable"}
+    # Apps reach it, and the Postgres above, by these service names: run them on this Compose network.
+    profiles: [valkey]
+    image: valkey/valkey:9-alpine@sha256:3ad5a213cb1bc2fd4a113c89b6248a88655a6bf1dda69519d04e03cd3e3d2742
+    environment:
+      VALKEY_ADMIN_PASSWORD: matura-valkey-development-0001  # development only
+    # Matura needs an ACL file, where the users it creates are kept, and a default user that needs a password
+    command:
+      - sh
+      - -c
+      - >-
+        test -s /data/users.acl || printf 'user default on >%s ~* &* +@all\n' "$$VALKEY_ADMIN_PASSWORD" > /data/users.acl;
+        exec docker-entrypoint.sh valkey-server --aclfile /data/users.acl --appendonly yes
+    volumes:
+      - valkeydata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "valkey-cli --no-auth-warning -a \"$$VALKEY_ADMIN_PASSWORD\" ping | grep -q PONG"]
+      interval: 2s
+      retries: 30
+
   maturad:
     build: { context: ../.., dockerfile: Dockerfile }
     environment:
@@ -112,3 +137,4 @@ services:
 
 volumes:
   pgdata:
+  valkeydata:

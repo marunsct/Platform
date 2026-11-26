@@ -391,6 +391,7 @@ const missingBindings = `SELECT ta.tenant_id, a.slug
 		SELECT 1 FROM (
 			SELECT s->>'name' AS name, s->>'kind' AS kind, s->'modes' AS modes
 				FROM jsonb_array_elements(a.manifest->'services') s
+				WHERE s->>'kind' <> 'celery' -- a recipe over other services, with no bindings of its own
 			UNION ALL SELECT 'main', 'postgres', a.manifest->'tenancy'->'modes'
 				WHERE jsonb_typeof(a.manifest->'tenancy'->'modes') = 'array'
 		) svc

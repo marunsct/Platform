@@ -32,6 +32,31 @@ func (s *Server) listPlacements(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": nonNil(out)})
 }
 
+// listTenantBindings is what Matura made for the tenant: one binding per app and service (§7.9). The text of a failure
+// and of a drift finding names servers and their users, which only the installation's operators see.
+func (s *Server) listTenantBindings(w http.ResponseWriter, r *http.Request) {
+	tid, ok := pathUUID(w, r, "tid")
+	if !ok {
+		return
+	}
+	sc, member, err := s.tenantAccess(r, tid, false)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	out, err := s.store.ListTenantBindings(r.Context(), sc, tid)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if member.TenantRole != "operator" && !principalFrom(r.Context()).Operator {
+		for i := range out {
+			out[i].Error, out[i].Drift, out[i].InstanceID = nil, nil, nil
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": nonNil(out)})
+}
+
 // appTenant returns the calling app and the tenant a placement path names ("{tid}" or "{tid}:<action>").
 func appTenant(w http.ResponseWriter, r *http.Request) (store.App, uuid.UUID, string, bool) {
 	app, ok := ownApp(w, r)

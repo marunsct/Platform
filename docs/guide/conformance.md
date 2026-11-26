@@ -16,6 +16,9 @@ calls your app's own API to see whether it keeps tenants apart and refuses what 
 | isolation | A creates a record carrying a unique marker | 2xx |
 | | A's list contains the marker; B's list does not | 2xx, marker present / absent |
 | | A reads the record by id; B reads it by id (when `read` is given) | 2xx; 403 or 404 |
+| cache (level 3) | A and B each write and read through the app under the same name | 2xx, each sees its own only; every key and channel touched is under that tenant's prefix |
+| tasks (level 3) | A and B each queue a task that makes a record | the record shows up for its tenant only; the keys as above; Celery messages name the tenant |
+| | copies of a task message with no tenant, an unknown one, a suspended one | not run |
 | events | a validly signed event; the same event again | 2xx (the repeat must not be applied twice) |
 | | a changed body with the old signature; a timestamp 10 minutes old; another secret; no signature | 4xx |
 
@@ -50,10 +53,56 @@ default `127.0.0.1:8099`) but its key is new on every run, so the app must fetch
 | `--webhook-secret` | generated | the secret the app verifies `Matura-Signature` with |
 | `--audience` | manifest `client_id`, else `slug` | the `aud` the app expects |
 | `--wait` | `30s` | how long to wait for the app to answer |
+| `--valkey` | none | an administrator's `redis://` URL of a throw-away server: run the cache and task checks |
+| `--valkey-listen` | `127.0.0.1:8098` | the address the app is given as its Valkey instance |
+| `--task-wait` | `30s` | how long a queued task may take to show its work |
 | `--json` | off | machine-readable report on stdout (instructions go to stderr) |
 
 The records it creates stay in your app under two throw-away tenants (`conformance-a-…`, `conformance-b-…`); run it
 against a development database.
+
+## Cache keys and tasks (level 3)
+
+```sh
+docker run --rm -p 127.0.0.1:6379:6379 valkey/valkey:9-alpine valkey-server --requirepass dev-admin
+matura-conformance --app http://localhost:8000 --manifest matura/manifest.json \
+  --valkey redis://default:dev-admin@127.0.0.1:6379
+```
+
+Use a throw-away server: the checker makes a user `conformance.<slug>` on it (and removes it), limited as Matura's
+shared user of your `valkey` services is, and your app writes there. The checker then also answers as Matura: start your
+app **and its worker** with the further variables it prints (`MATURA_URL`, `MATURA_APP`, `MATURA_CLIENT_ID`,
+`MATURA_CLIENT_SECRET`). It answers the bindings calls of the manifest's `valkey` services only (credentials, bindings,
+the snapshot's list of tenants), always in the `shared` mode, and gives its own address (`--valkey-listen`, default
+`127.0.0.1:8098`, plain TCP) as the instance, forwarding to the server and recording every command. It does not answer
+placement or Postgres calls: an app whose tasks open a database session through Matura has to use a database of its own
+for this run (with the Python SDK, `check_contract=False` and no `database=`). Run no scheduler (Celery beat) during
+the check, since what it queues would count against the tenant being checked.
+
+```json
+"services": [{"name": "cache", "kind": "valkey"}, {"name": "queue", "kind": "valkey", "manager": "platform"}],
+"conformance": {
+  "resources": [ ... ],
+  "cache": {"service": "cache",
+    "write": {"method": "PUT", "path": "/api/greeting", "body": {"text": "{{marker}}"}, "permission": "note.write"},
+    "read":  {"path": "/api/greeting", "permission": "note.read"}},
+  "tasks": {"service": "queue",
+    "start": {"path": "/api/records", "body": {"title": "{{marker}}"}, "permission": "note.write"},
+    "list":  {"path": "/api/records", "permission": "note.read"}}
+}
+```
+
+- `cache.write` stores something carrying the marker under a name that is the same for every tenant; `cache.read`
+  answers what is stored under it.
+- `tasks.start` queues a task whose argument carries the marker; `tasks.list` answers what tasks made. The checker waits
+  `--task-wait` (30s) for it. `tasks.keyspace` names what Celery's keys are called in the broker, default `celery`
+  (`keyspace=` of `MaturaCelery`): those are the only keys outside a tenant's prefix a run may touch.
+- The header and forged-message checks read Celery's message format and the header `matura_tenant`; with another queue
+  they are skipped. They are also skipped when the marker is not in the message (the task takes an id, say).
+
+What a pass does not show: only the endpoints listed are watched; a key a Lua script reaches without naming it is not
+seen; Celery's keys are not looked into; and the `tenant` mode, rotation and suspension of a tenant already being served
+are not exercised. `e2e/fixtures/conformance_jobs_app.py` is a sample that passes, and fails when told to leak.
 
 ## The manifest's `conformance` section
 

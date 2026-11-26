@@ -21,6 +21,7 @@ import (
 	"github.com/marunsct/Platform/internal/resp"
 	"github.com/marunsct/Platform/internal/secrets"
 	"github.com/marunsct/Platform/internal/store"
+	"github.com/marunsct/Platform/internal/valkeyacl"
 )
 
 // Valkey is the driver for Valkey instances, and Redis 7 or newer (technical specification §7.9.3):
@@ -41,28 +42,8 @@ type Valkey struct {
 	Keys  secrets.KeyManager
 }
 
-// valkeyRules are the commands of a binding's user. The categories hold commands that name the keys they touch;
-// everything else is listed one by one. Not here, among others: SCAN, KEYS, RANDOMKEY, DBSIZE, FLUSHDB, FLUSHALL,
-// SWAPDB, MOVE, CLIENT TRACKING, LIST, KILL, PAUSE and UNBLOCK, PUBSUB, FUNCTION and FCALL, SCRIPT FLUSH and KILL,
-// INFO, CONFIG, ACL, MONITOR, and the cluster calls that list keys.
-var valkeyRules = []string{
-	"-@all",
-	"+@string", "+@hash", "+@list", "+@set", "+@sortedset", "+@stream", "+@bitmap", "+@hyperloglog", "+@geo",
-	"+@transaction", "-pfdebug", "-pfselftest",
-	// keys
-	"+del", "+unlink", "+exists", "+type", "+ttl", "+pttl", "+expire", "+pexpire", "+expireat", "+pexpireat",
-	"+expiretime", "+pexpiretime", "+persist", "+rename", "+renamenx", "+copy", "+touch", "+dump",
-	"+object|encoding", "+object|freq", "+object|idletime", "+object|refcount",
-	// the connection's own business
-	"+ping", "+echo", "+select", "+quit", "+reset", "+auth", "+hello", "+wait", "+readonly", "+readwrite", "+asking",
-	"+client|setname", "+client|getname", "+client|id", "+client|info", "+command",
-	"+cluster|slots", "+cluster|shards", "+cluster|keyslot",
-	// pub/sub, limited by the channel pattern
-	"+subscribe", "+unsubscribe", "+psubscribe", "+punsubscribe", "+publish", "+ssubscribe", "+sunsubscribe",
-	"+spublish",
-	// scripts, whose every command is checked against the same rules; not stored functions, which all users share
-	"+eval", "+evalsha", "+eval_ro", "+evalsha_ro", "+script|load", "+script|exists",
-}
+// valkeyRules are the commands of a binding's user.
+var valkeyRules = valkeyacl.Commands
 
 // valkeyOptionalRules are given where the server knows the command (Redis 7.0 does not).
 var valkeyOptionalRules = []string{"+client|setinfo"}

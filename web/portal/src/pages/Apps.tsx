@@ -5,6 +5,7 @@ import { AppWindow, Plus } from "lucide-react";
 import { useApp } from "../app/context";
 import { keys, useCurrentTenant } from "../app/queries";
 import { Card, PageHeader, QueryView, errorText } from "../app/states";
+import { bindingKeys, bindingPlace, bindingTone, bindingsPath, type Binding } from "../lib/bindings";
 import type { App, Grant, Member, TenantApp, Workspace } from "../lib/types";
 import { Badge, Button, ConfirmDialog, Dialog, EmptyState, Field, Select, Table, Td, Th, THead, Tr, useToast } from "../ui";
 import { memberName } from "./Members";
@@ -97,7 +98,41 @@ function GrantDialog({ app, open, onClose, members, workspaces }: { app: App; op
   );
 }
 
-function AppCard({ app, ta, grants, members, workspaces }: { app: App; ta?: TenantApp; grants: Grant[]; members: Member[]; workspaces: Workspace[] }) {
+/** What Matura made for this organisation in each of the app's services (its database, cache, queue). */
+function Bindings({ app, bindings }: { app: App; bindings: Binding[] }) {
+  return (
+    <section aria-label={`Services of ${app.name}`} className="border-t border-border">
+      <Table className="rounded-none border-0">
+        <THead>
+          <tr>
+            <Th>Service</Th>
+            <Th>State</Th>
+            <Th>Mode</Th>
+            <Th className="hidden sm:table-cell">Where</Th>
+          </tr>
+        </THead>
+        <tbody>
+          {bindings.map((b) => (
+            <Tr key={b.id}>
+              <Td className="font-medium text-fg">
+                {b.service} <span className="font-normal text-fg-muted">({b.kind})</span>
+              </Td>
+              <Td>
+                <Badge tone={bindingTone(b.state)}>{b.state}</Badge>
+              </Td>
+              <Td className="text-fg-muted">
+                {b.mode}, managed by {b.manager === "app" ? "the app" : "the platform"}
+              </Td>
+              <Td className="hidden font-mono text-xs break-all text-fg-muted sm:table-cell">{bindingPlace(b)}</Td>
+            </Tr>
+          ))}
+        </tbody>
+      </Table>
+    </section>
+  );
+}
+
+function AppCard({ app, ta, grants, members, workspaces, bindings }: { app: App; ta?: TenantApp; grants: Grant[]; members: Member[]; workspaces: Workspace[]; bindings: Binding[] }) {
   const { ep } = useApp();
   const { tid, canManage } = useCurrentTenant();
   const qc = useQueryClient();
@@ -111,6 +146,7 @@ function AppCard({ app, ta, grants, members, workspaces }: { app: App; ta?: Tena
     onSuccess: () => {
       setDisabling(false);
       void qc.invalidateQueries({ queryKey: keys.tenantApps(tid) });
+      void qc.invalidateQueries({ queryKey: bindingKeys.tenant(tid) });
       toast.success(`${app.name} ${enabled ? "disabled" : "enabled"}`);
     },
     onError: (e) => toast.error(`Couldn't ${enabled ? "disable" : "enable"} ${app.name}`, errorText(e)),
@@ -208,6 +244,7 @@ function AppCard({ app, ta, grants, members, workspaces }: { app: App; ta?: Tena
           )}
         </div>
       ) : null}
+      {canManage && enabled && bindings.length ? <Bindings app={app} bindings={bindings} /> : null}
       {canManage ? <GrantDialog app={app} open={granting} onClose={() => setGranting(false)} members={members} workspaces={workspaces} /> : null}
       <ConfirmDialog
         open={disabling}
@@ -234,7 +271,8 @@ function AppCard({ app, ta, grants, members, workspaces }: { app: App; ta?: Tena
 
 export function AppsPage() {
   const { ep } = useApp();
-  const { tid } = useCurrentTenant();
+  const { tid, canManage } = useCurrentTenant();
+  const bindings = useQuery({ queryKey: bindingKeys.tenant(tid), queryFn: () => ep.client.get<{ items: Binding[] }>(bindingsPath(tid)).then((r) => r.items), enabled: canManage });
   const apps = useQuery({ queryKey: keys.apps, queryFn: ep.apps, staleTime: 300_000 });
   const tenantApps = useQuery({ queryKey: keys.tenantApps(tid), queryFn: () => ep.tenantApps(tid) });
   const grants = useQuery({ queryKey: keys.grants(tid), queryFn: () => ep.grants(tid) });
@@ -256,7 +294,7 @@ export function AppsPage() {
                   {[...all]
                     .sort((a, b) => Number(tas.some((t) => t.app === b.slug && t.status === "enabled")) - Number(tas.some((t) => t.app === a.slug && t.status === "enabled")) || a.name.localeCompare(b.name))
                     .map((a) => (
-                      <AppCard key={a.slug} app={a} ta={tas.find((t) => t.app === a.slug)} grants={grants.data ?? []} members={members.data ?? []} workspaces={workspaces.data ?? []} />
+                      <AppCard key={a.slug} app={a} ta={tas.find((t) => t.app === a.slug)} grants={grants.data ?? []} members={members.data ?? []} workspaces={workspaces.data ?? []} bindings={bindings.data?.filter((b) => b.app_id === a.id) ?? []} />
                     ))}
                 </div>
               )

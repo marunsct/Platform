@@ -13,7 +13,8 @@ built in Docker and runs on the host). The first run downloads Chromium and buil
 |---|---|---|
 | Portal browser tests ([Playwright](../../e2e/tests)) | `scripts/e2e.sh portal` | Keycloak sign-in and sign-out; every page for an owner, an admin and a member without console errors or refused requests; what an operator who is not a member sees; agent secrets (create, rotate, deactivate, delete, and the secrets really working); SCIM tokens and group mappings; invitations through to a new account; single sign-on through `matura-mockidp`; confirmations and one-time dialogs; the organisation chooser inside sign-in (axe, keyboard, no JavaScript); the portal's Organisations page and switcher; the sample app switching organisation |
 | Scripts | `scripts/e2e.sh scripts` | sign-up and invitation with the claims of the app's token (`e2e_invite_signup.mjs`); second factors (operators' included, and adding that rule to an earlier realm), sessions and tenant SSO (`e2e_identity.py`); which organisation a token is for, and the chooser (`e2e_organisations.py`); the Python SDK following the change feed (`e2e_python_sdk.py`) |
-| Conformance | `scripts/e2e.sh conformance` | [`matura-conformance`](conformance.md) against a small app written on the Python SDK (`e2e/fixtures/notes_app.py`); needs no stack |
+| Linked services | `scripts/e2e.sh jobs` | a sample FastAPI and Celery app (`e2e/fixtures/jobs_app.py`; web, worker and beat in containers) on the Compose file's `valkey` profile and Postgres, with Keycloak's tokens, for two organisations: each one's tasks run in its own data, one cannot ask after another's, beat's entry runs for both, a suspended organisation's waiting task is not run, and Valkey refuses the app's user nothing (`e2e_jobs.py`; maturad in development authentication) |
+| Conformance | `scripts/e2e.sh conformance` | [`matura-conformance`](conformance.md) against a small app written on the Python SDK (`e2e/fixtures/notes_app.py`), and its level 3 checks against a sample with a cache and Celery tasks (`conformance_jobs_app.py`) on a Valkey container: the honest one passes, the one told to leak fails the right checks; needs no stack |
 
 Arguments after `portal` go to Playwright, for example `scripts/e2e.sh portal scim --headed`.
 
@@ -30,6 +31,8 @@ It is its own Compose project (`matura-e2e`) on its own ports, so it runs beside
 | 27005 | `matura-mockidp` ([e2e/compose.yaml](../../e2e/compose.yaml); it signs in whoever asks) |
 | 27007 | the sample app's pages, for the browser tests of choosing an organisation |
 | 27008, 27009 | the conformance stage's sample app and token issuer |
+| 27010 | the sample FastAPI and Celery app of the linked-services stage |
+| 27011, 27012 | the conformance stage's Valkey and the address the checker gives its sample for it |
 
 | Variable | Effect |
 |---|---|
@@ -70,6 +73,11 @@ cache helpers against the users the Valkey driver made, with two tenants in each
 same names give each tenant its own keys; a tenant with a user of its own is refused every other's keys and channels; a
 published message reaches its own tenant only; a suspended tenant is refused and served again; and passwords replaced in
 place fail no request. `ROUTING_VALKEY_IMAGE` chooses the engine (Valkey 9 by default; Valkey 8 and Redis 7 work too).
+
+On the single server it first runs `matura.celery` with Celery's own worker, beat and command line, logged in as the
+user the driver made (`scripts/e2e_sdk_jobs.py`): canvas, retries, remote control, revoke, events, redelivery after a
+lost worker and after the visibility timeout, refusals and suspension, password replacement, and that the server refused
+the user nothing and no key left the app's key space.
 
 It needs Docker, uv, Node 24 and,
 unless Go is installed, a Go image; Linux. `ROUTING_SKIP="go typescript"` runs the Python SDK alone, `valkey` in it

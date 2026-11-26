@@ -32,6 +32,12 @@ type Config struct {
 	WebhookSecret string // required when the manifest has a webhook path
 	Client        *http.Client
 	Now           func() time.Time
+	// Valkey is the redis:// URL of an administrator of a throw-away Valkey (or Redis 7+) server, for the checks of
+	// cache keys and tasks (level 3); without it they are skipped. ValkeyListen is the address (host:port) the
+	// checker gives the app as the instance: it forwards to that server and records what the app sends.
+	Valkey       string
+	ValkeyListen string
+	TaskWait     time.Duration // how long a task may take to show its work; default 30 s
 }
 
 // Check statuses.
@@ -104,6 +110,7 @@ type Checker struct {
 	version int64
 	seq     int64
 	results []Result
+	linked  *linked // the app's linked services, when Config.Valkey is set and the manifest asks for them
 }
 
 // New prepares a checker with two fresh random tenants.
@@ -133,6 +140,12 @@ func New(cfg Config) (*Checker, error) {
 	c := &Checker{cfg: cfg, perms: cfg.Manifest.AllPermissions()}
 	c.a = c.newPrincipal("A")
 	c.b = c.newPrincipal("B")
+	if conf := cfg.Manifest.Conformance; cfg.Valkey != "" && (conf.Cache != nil || conf.Tasks != nil) {
+		var err error
+		if c.linked, err = c.link(); err != nil {
+			return nil, fmt.Errorf("conformance: valkey: %w", err)
+		}
+	}
 	return c, nil
 }
 
@@ -179,6 +192,8 @@ func (c *Checker) Run(ctx context.Context) Report {
 	for _, r := range conf.Resources {
 		c.isolation(ctx, r)
 	}
+	c.cacheChecks(ctx)
+	c.taskChecks(ctx)
 	if conf.WebhookPath != "" {
 		c.eventChecks(ctx)
 	} else {

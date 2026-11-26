@@ -122,6 +122,14 @@ keycloak:
     requests: { cpu: 500m, memory: 1Gi }
     limits: { memory: 2Gi }
 
+# Engines your apps use: Postgres servers and Valkey (or Redis 7+) instances that you run. The chart ships neither
+# Valkey nor a broker, and maturad needs no setting to know them: an operator registers each through the API
+# (docs/guide/kubernetes.md, "Registering an existing Valkey"). For one whose TLS certificate a private authority
+# signed (sslmode verify-full), give that authority's certificate here.
+trustedCA:
+  existingSecret: ""                    # Secret whose keys are PEM certificates (e.g. ca.crt): trusted, besides the
+                                        # public ones, for every TLS connection maturad makes
+
 # Fine-grained permissions (TS11, docs/spec/02 §18). Off by default: maturad's permission endpoints answer 501.
 openfga:
   enabled: false                        # deploy OpenFGA with the chart

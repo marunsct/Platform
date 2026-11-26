@@ -4,12 +4,14 @@
 #   scripts/e2e.sh                       everything
 #   scripts/e2e.sh portal [playwright arguments…]   only the portal's browser tests
 #   scripts/e2e.sh scripts               only the onboarding, identity and Python SDK scripts
+#   scripts/e2e.sh jobs                only the sample FastAPI and Celery app on the Valkey profile
 #   scripts/e2e.sh conformance           only matura-conformance against the Python SDK sample app (no stack)
 # Needs Docker with Compose, Node 24, uv, curl; Linux (the conformance checker built in Docker runs on this machine).
 #
 #   E2E_PORT_BASE   first of the ports used, default 27000: maturad +1, Keycloak +2, Mailpit +3, OpenFGA +4, the mock
 #                   identity providers +5 (OpenID Connect) and +6 (SAML), the sample app +7 (browser tests) and +8
-#                   (conformance), the conformance issuer +9
+#                   (conformance), the conformance issuer +9, the sample FastAPI and Celery app +10, conformance's Valkey
+#                   +11 and the address the checker gives its sample as that instance +12
 #   E2E_PROJECT     Compose project name, default matura-e2e. Its containers and VOLUMES are removed before and after.
 #   E2E_KEEP=1      leave the stack running afterwards (and reuse its data on the next run)
 #   E2E_INSTALL_DEPS=1  also install the browser's system packages (CI; needs root)
@@ -19,7 +21,8 @@ cd "$root"
 
 what=${1:-all}
 [ $# -eq 0 ] || shift
-case $what in all | portal | scripts | conformance) ;; *) echo "usage: $0 [all|portal|scripts|conformance]" >&2; exit 2 ;; esac
+case $what in all | portal | scripts | jobs | conformance) ;; *)
+  echo "usage: $0 [all|portal|scripts|jobs|conformance]" >&2; exit 2 ;; esac
 
 project=${E2E_PROJECT:-matura-e2e}
 [ "$project" != matura ] || { echo "E2E_PROJECT=matura is the development stack; this script deletes its volumes" >&2; exit 2; }
@@ -34,10 +37,15 @@ export MATURA_E2E_MOCKIDP=http://localhost:$MATURA_E2E_IDP_PORT
 export MATURA_E2E_SAMLIDP_PORT=$((base + 6))
 export MATURA_E2E_SAMLIDP=http://localhost:$MATURA_E2E_SAMLIDP_PORT
 export MATURA_E2E_NOTES=http://localhost:$((base + 7))
+export MATURA_E2E_JOBS_PORT=$((base + 10))
+export MATURA_E2E_JOBS=http://localhost:$MATURA_E2E_JOBS_PORT
 export MATURA_E2E_PSQL="docker exec -i $project-postgres-1 psql -U postgres -d matura"
 export PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-$root/e2e/.browsers}
 
 compose() { docker compose -p "$project" -f deploy/compose/compose.yaml -f e2e/compose.yaml "$@"; }
+# the services of the Compose profiles: Valkey and the sample app that uses it
+profiles=(--profile valkey --profile jobs)
+remove_stack() { compose "${profiles[@]}" down -v --remove-orphans >/dev/null 2>&1 || true; }
 step() { printf '\n== %s\n' "$*"; }
 # wait_for <url>: up to three minutes
 wait_for() {
@@ -52,9 +60,16 @@ wait_for() {
 
 app_pid=
 notes_pid=
+worker_pid=
+valkey_name=
 stack=
 cleanup() {
   status=$?
+  if [ -n "$worker_pid" ]; then
+    kill "$worker_pid" 2>/dev/null || true
+    wait "$worker_pid" 2>/dev/null || true
+  fi
+  [ -z "$valkey_name" ] || docker rm -f -v "$valkey_name" >/dev/null 2>&1 || true
   if [ -n "$app_pid" ]; then
     kill "$app_pid" 2>/dev/null || true
     wait "$app_pid" 2>/dev/null || true
@@ -66,13 +81,13 @@ cleanup() {
   if [ -n "$stack" ]; then
     if [ $status -ne 0 ]; then
       mkdir -p e2e/test-results
-      compose logs --no-color >e2e/test-results/compose.log 2>&1 || true
+      compose "${profiles[@]}" logs --no-color >e2e/test-results/compose.log 2>&1 || true
       echo "the stack's logs are in e2e/test-results/compose.log" >&2
     fi
     if [ -n "${E2E_KEEP:-}" ]; then
       echo "the stack is still running: docker compose -p $project down -v removes it" >&2
     else
-      compose down -v --remove-orphans >/dev/null 2>&1 || true
+      remove_stack
     fi
   fi
   exit $status
@@ -91,11 +106,13 @@ start_stack() {
 }
 
 if [ "$what" != conformance ]; then
-  step "browser"
-  (cd e2e && npm ci --no-audit --no-fund && npx playwright install ${E2E_INSTALL_DEPS:+--with-deps} chromium)
+  if [ "$what" != jobs ]; then
+    step "browser"
+    (cd e2e && npm ci --no-audit --no-fund && npx playwright install ${E2E_INSTALL_DEPS:+--with-deps} chromium)
+  fi
   step "stack ($project, maturad on $MATURA_E2E_MATURAD)"
-  [ -n "${E2E_KEEP:-}" ] || compose down -v --remove-orphans >/dev/null 2>&1 || true
-  start_stack oidc
+  [ -n "${E2E_KEEP:-}" ] || remove_stack
+  if [ "$what" = jobs ]; then start_stack dev; else start_stack oidc; fi
 fi
 
 if [ "$what" = all ] || [ "$what" = portal ]; then
@@ -124,6 +141,14 @@ if [ "$what" = all ] || [ "$what" = scripts ]; then
   uv run --project sdk/python --frozen python scripts/e2e_python_sdk.py "$MATURA_E2E_MATURAD"
 fi
 
+if [ "$what" = all ] || [ "$what" = jobs ]; then
+  step "linked services: the sample FastAPI and Celery app for two organisations (maturad in development authentication)"
+  start_stack dev
+  compose --profile valkey up -d --quiet-pull --wait valkey
+  MATURA_E2E_COMPOSE="docker compose -p $project -f deploy/compose/compose.yaml -f e2e/compose.yaml ${profiles[*]}" \
+    uv run --no-project --with requests python scripts/e2e_jobs.py
+fi
+
 if [ "$what" = all ] || [ "$what" = conformance ]; then
   step "conformance: the Python SDK's sample app"
   mkdir -p e2e/.cache
@@ -139,6 +164,47 @@ if [ "$what" = all ] || [ "$what" = conformance ]; then
   app_pid=$!
   e2e/.cache/matura-conformance --app "http://127.0.0.1:$((base + 8))" --manifest e2e/fixtures/notes-manifest.json \
     --webhook-secret "$MATURA_WEBHOOK_SECRET" --issuer-addr "127.0.0.1:$((base + 9))" --wait 60s
+  kill "$app_pid" && { wait "$app_pid" 2>/dev/null || true; }
+  app_pid=
+
+  step "conformance, level 3: cache keys and tasks of the Python SDK's sample app, honest and leaky"
+  valkey_name=$project-conformance-valkey
+  docker rm -f -v "$valkey_name" >/dev/null 2>&1 || true
+  docker run -d --name "$valkey_name" -p "127.0.0.1:$((base + 11)):6379" \
+    valkey/valkey:9-alpine@sha256:3ad5a213cb1bc2fd4a113c89b6248a88655a6bf1dda69519d04e03cd3e3d2742 \
+    valkey-server --save "" --requirepass conformance-admin >/dev/null
+  until docker exec "$valkey_name" valkey-cli -a conformance-admin --no-auth-warning ping 2>/dev/null | grep -q PONG; do
+    sleep 0.2
+  done
+  export MATURA_AUDIENCE=linked MATURA_URL=http://127.0.0.1:$((base + 9)) MATURA_APP=linked MATURA_CLIENT_ID=linked
+  export MATURA_CLIENT_SECRET=conformance-secret
+  run_sample=(uv run --project sdk/python --frozen --extra fastapi --extra cache --extra celery --with uvicorn)
+  # level3 <leak> <report>: the app and its worker, then the checker; fails when a check does
+  level3() {
+    local status=0
+    docker exec "$valkey_name" valkey-cli -a conformance-admin --no-auth-warning flushall >/dev/null
+    NOTES_LEAK=$1 "${run_sample[@]}" uvicorn --app-dir e2e/fixtures conformance_jobs_app:app --port $((base + 8)) \
+      --log-level warning &
+    app_pid=$!
+    NOTES_LEAK=$1 PYTHONPATH=$root/e2e/fixtures "${run_sample[@]}" celery -A conformance_jobs_app:jobs worker \
+      -c 2 -l warning --without-gossip --without-mingle &
+    worker_pid=$!
+    e2e/.cache/matura-conformance --app "http://127.0.0.1:$((base + 8))" --manifest e2e/fixtures/linked-manifest.json \
+      --issuer-addr "127.0.0.1:$((base + 9))" --wait 60s --valkey-listen "127.0.0.1:$((base + 12))" \
+      --valkey "redis://default:conformance-admin@127.0.0.1:$((base + 11))" --json >"$2" || status=$?
+    kill "$app_pid" "$worker_pid" 2>/dev/null || true
+    wait "$app_pid" "$worker_pid" 2>/dev/null || true
+    app_pid= worker_pid=
+    return $status
+  }
+  level3 "" e2e/.cache/level3.json || { cat e2e/.cache/level3.json; exit 1; }
+  uv run --no-project python -I scripts/e2e_level3.py e2e/.cache/level3.json
+  if level3 cache,tasks e2e/.cache/level3-leaky.json; then
+    echo "the leaky sample passed" >&2
+    exit 1
+  fi
+  uv run --no-project python -I scripts/e2e_level3.py e2e/.cache/level3-leaky.json cache/keys-a cache/keys-b \
+    cache/read-other-a tasks/keys-a tasks/keys-b tasks/result-other-a tasks/result-other-b
 fi
 
 step "end to end: passed"

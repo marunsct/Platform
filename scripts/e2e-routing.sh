@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Tenant database routing and cache helpers of the Python, Go and TypeScript SDKs against a real maturad, its
+# Tenant database routing, cache helpers and (Python) Celery integration of the SDKs against a real maturad, its
 # provisioner, a real Postgres and real Valkey (scripts/e2e_sdk_routing.py and e2e_sdk_cache.py say what is checked;
 # docs/guide/end-to-end-tests.md).
 #   scripts/e2e-routing.sh
@@ -123,5 +123,6 @@ case $skip in
 esac
 
 step "checks"
-uv run --project sdk/python --locked --extra postgres --extra migrate --extra cache python scripts/e2e_sdk_routing.py \
+uv run --project sdk/python --locked --extra postgres --extra migrate --extra cache --extra celery \
+  python scripts/e2e_sdk_routing.py \
   --postgres "postgres://postgres:postgres@127.0.0.1:$port/postgres" --maturad "$out/maturad" "${extra[@]}"
