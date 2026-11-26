@@ -372,24 +372,36 @@ func (s *Store) TenantsRequiringMFA(ctx context.Context, userID uuid.UUID) ([]st
 	return out, err
 }
 
+// controlsAccount is true when tenant $1 may act on the account u: the tenant verified the domain of the account's
+// verified email, or the tenant created the account (SCIM provisioning, or a temporary-password invitation). Never
+// merely because the person belongs to no other organisation.
+const controlsAccount = `((u.email_verified AND EXISTS (SELECT 1 FROM tenant_domain d WHERE d.tenant_id = $1
+		AND d.verified_at IS NOT NULL AND d.domain = lower(split_part(u.email, '@', 2))))
+	OR EXISTS (SELECT 1 FROM scim_user su WHERE su.tenant_id = $1 AND su.user_id = u.id AND su.created_account)
+	OR EXISTS (SELECT 1 FROM invitation i WHERE i.tenant_id = $1 AND i.account_id = u.id
+		AND i.delivery = 'temp_password'))`
+
 // GovernsUser decides whether a tenant may act on a member's account-wide state in Keycloak (sessions, second
-// factors), which affects every tenant the person belongs to. A company tenant governs an active member when the
-// member's email domain is verified by that tenant, or when the member belongs to no other organisation (personal
-// tenants do not count). Operators always may; this check is for tenant owners and admins.
+// factors), which affects every tenant the person belongs to: a company tenant governs an active member whose
+// account it controls (see ControlsAccount). Operators always may; this check is for tenant owners and admins.
 func (s *Store) GovernsUser(ctx context.Context, tenantID, userID uuid.UUID) (bool, error) {
 	var governs bool
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `SELECT t.kind = 'company' AND m.status = 'active' AND (
-				EXISTS (SELECT 1 FROM tenant_domain d WHERE d.tenant_id = t.id AND d.verified_at IS NOT NULL
-				        AND d.domain = lower(split_part(u.email, '@', 2)))
-				OR NOT EXISTS (SELECT 1 FROM membership o JOIN tenant ot ON ot.id = o.tenant_id
-				        WHERE o.user_id = u.id AND o.tenant_id <> t.id AND o.status <> 'removed'
-				        AND ot.status <> 'deleted' AND ot.kind <> 'personal'))
-			FROM membership m JOIN tenant t ON t.id = m.tenant_id JOIN app_user u ON u.id = m.user_id
-			WHERE m.tenant_id = $1 AND m.user_id = $2`, tenantID, userID).Scan(&governs)
+		return tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM membership m JOIN tenant t ON t.id = m.tenant_id
+			JOIN app_user u ON u.id = m.user_id
+			WHERE m.tenant_id = $1 AND m.user_id = $2 AND t.kind = 'company' AND m.status = 'active'
+			AND `+controlsAccount+`)`, tenantID, userID).Scan(&governs)
 	})
-	if errors.Is(err, ErrNotFound) {
-		return false, nil
-	}
 	return governs, err
+}
+
+// ControlsAccount says whether the tenant verified the domain of the account's verified email or created the
+// account, whatever the membership's state; SCIM changes only such accounts.
+func (s *Store) ControlsAccount(ctx context.Context, tenantID, userID uuid.UUID) (bool, error) {
+	var ok bool
+	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM app_user u WHERE u.id = $2 AND `+controlsAccount+`)`,
+			tenantID, userID).Scan(&ok)
+	})
+	return ok, err
 }

@@ -163,7 +163,7 @@ The OpenAPI 3.1 document lives in `api/openapi.yaml` and is the source for gener
   tenant is not active or the token is unknown ("ask your admin for a new invitation"), and **403** when the
   signed-in email is not the invited one. Otherwise: membership with the tenant role (an existing member keeps theirs),
   the invitation's app roles (one that can no longer be granted is skipped), each other enabled app's default role
-  (RL-4), and the invitation marked accepted. Members added directly (`POST …/members`) get default roles too.
+  (RL-4), and the invitation marked accepted. Members added directly (`POST …/members`, §5.1.2) get default roles too.
   Membership and grant changes reach apps as usual; invitations themselves are not contract events.
 - **Accept page:** `GET /invitations/accept` is a self-contained page served by maturad. It shows the tenant and
   address (`/invitations/preview`), signs in or registers (`prompt=create`) at Keycloak with authorization code + PKCE
@@ -191,6 +191,14 @@ request) works in three passes:
 Each result reports `created`, `existing` or `error`, plus the memberships and roles that could not be made. A
 rerun changes nothing it already made. `matura import auth0|clerk|keycloak` converts those systems' exports into
 this format ([migration guide](../guide/migrating.md)).
+
+### 5.1.2 Adding members directly
+
+`POST /v1/tenants/{tid}/members {user_id | email, tenant_role}` makes an existing account a member without asking
+its holder. Operators acting as an owner or admin of the tenant may add any account. Everyone else may add only an
+account whose email is verified and in a domain the tenant verified (§17); otherwise 403 `domain-not-verified`, the
+same answer whether or not such an account exists (an address is checked before it is looked up). For an address in a
+verified domain without an account, 422: invite it. Everyone else joins by accepting an invitation (§5.1).
 
 ### 5.2 Customer portal (TS3, TS8)
 
@@ -786,8 +794,9 @@ People list their sessions (`current` marks the one whose `sid` the token carrie
 current. Owners and admins list a member's sessions, sign them out everywhere and reset their second factors
 (removes OTP, WebAuthn, passkey and recovery-code credentials, then signs them out; not on oneself). Keycloak
 sessions and credentials belong to the person, not to a tenant, so a tenant acts only on people it **governs**: an
-active member of a company tenant whose email domain that tenant verified (§17), or who belongs to no other
-organisation (personal tenants do not count). Otherwise 403 `not-governed`. Admins cannot act on owners; operators
+active member of a company tenant that **controls their account**, because it verified (§17) the domain of the
+account's verified email, or because it created the account (SCIM provisioning created it, or a temporary-password
+invitation did, §5.1). Belonging to no other organisation gives no tenant any control. Otherwise 403 `not-governed`. Admins cannot act on owners; operators
 need approved support access like for any tenant admin view and are then not limited by this rule. Each action is audited in the tenant's log (`member.signed_out`, `member.mfa_reset`) or, for
 one's own sessions, the installation's (`session.revoked`, `session.revoked_all`). Refresh tokens stop at once, and
 access tokens already issued are revoked (§21): maturad refuses them within a second, apps when they hear of it.
@@ -983,17 +992,18 @@ directory is told apart (migration 0016).
   schema prefix, path-less values, and Entra ID's forms (`"True"`/`"False"` strings, removing members by a value
   list, `manager` as a plain id). It is applied to the current resource and stored like a PUT under the version
   that was read (a concurrent change answers 412). A replacement that changes nothing keeps the version, so retries
-  are harmless. A changed email must stay in a verified domain. When the tenant governs the person (§16.3; for SCIM
-  users their email domain is verified by the tenant) the Keycloak account follows: email, first and last name, and
-  user attributes `employeeNumber` and `department` (declared in the realm's user profile).
+  are harmless. A changed email must stay in a verified domain. When the tenant controls the account (§16.3) it
+  follows: in Keycloak, email, first and last name, and user attributes `employeeNumber` and `department` (declared
+  in the realm's user profile); in Matura, email and display name. Otherwise (say the person moved the account to an
+  address elsewhere) only the tenant's SCIM record changes, and deprovisioning does not sign them out.
 - **Deactivate** (`active: false`): the membership is deactivated (never the last active owner's: 400), grants made
-  by group mappings are revoked, and the person is signed out of every Keycloak session at once (refresh tokens
+  by group mappings are revoked, and, when the tenant controls the account, the person is signed out of every Keycloak session at once (refresh tokens
   stop; access tokens run out within 5 minutes, and token issuance refuses the deactivated membership). A repeated
   deactivation signs out again, so a retry after Keycloak failed (503) completes it. Reactivating restores the
   membership and the group grants.
 - **Delete:** the person leaves the tenant's groups, the membership is removed and their grants revoked (contract
-  events), and they are signed out when governed. The account is erased (as in §14.2, then deleted in Keycloak)
-  only when SCIM created it, the tenant governs the person and they belong to no other tenant, personal tenants
+  events), and they are signed out when the tenant controls the account (§16.3). The account is erased (as in
+  §14.2, then deleted in Keycloak) only when SCIM created it, its address is in a verified domain and they belong to no other tenant, personal tenants
   included; otherwise it stays for their other organisations. A second DELETE answers 404.
 - **List:** `filter` with `eq` on `userName` (ignoring case), `externalId`, `id`, `active`, `emails.value` and
   `emails[type eq "…"].value`, joined by `and`; others answer 400 `invalidFilter`. `startIndex` (1-based) and

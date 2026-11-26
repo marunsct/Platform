@@ -572,8 +572,8 @@ func patchTouches(ops []scimPatchOperation, attr string) bool {
 	return false
 }
 
-// scimSaveUser stores a replacement. The account in Keycloak follows when the person's domain is verified by the
-// tenant (the tenant governs them). Deactivation signs the person out everywhere; so does a repeated request to
+// scimSaveUser stores a replacement. The account, in Keycloak and in Matura, follows only when the tenant verified
+// the domain of its email or created it (store.ControlsAccount); otherwise only the tenant's SCIM record changes. Deactivation signs the person out everywhere; so does a repeated request to
 // deactivate (deactivating), so a retry after a failed sign-out completes it.
 func (s *Server) scimSaveUser(w http.ResponseWriter, r *http.Request, cur, in store.SCIMUser, ifv int64, deactivating bool) {
 	ctx := r.Context()
@@ -588,7 +588,7 @@ func (s *Server) scimSaveUser(w http.ResponseWriter, r *http.Request, cur, in st
 			return
 		}
 	}
-	governed, err := s.store.IsVerifiedDomain(ctx, cur.TenantID, cur.Email)
+	governed, err := s.store.ControlsAccount(ctx, cur.TenantID, cur.UserID)
 	if err != nil {
 		s.scimFail(w, r, err)
 		return
@@ -602,7 +602,7 @@ func (s *Server) scimSaveUser(w http.ResponseWriter, r *http.Request, cur, in st
 			return
 		}
 	}
-	before, out, err := s.store.ReplaceSCIMUser(ctx, in, ifv)
+	before, out, err := s.store.ReplaceSCIMUser(ctx, in, ifv, governed)
 	if err != nil {
 		s.scimFail(w, r, err)
 		return
@@ -634,8 +634,8 @@ func (s *Server) scimSignOut(r *http.Request, tid, uid uuid.UUID) error {
 }
 
 // scimDeleteUser deprovisions a person: they leave the tenant (grants revoked) and are signed out. Their account is
-// erased only when SCIM created it, the tenant governs them and they belong to no other tenant (personal ones
-// included); otherwise it stays for their other organisations.
+// erased only when SCIM created it, its address is in a verified domain and they belong to no other tenant (personal
+// ones included); otherwise it stays for their other organisations.
 func (s *Server) scimDeleteUser(w http.ResponseWriter, r *http.Request, tid uuid.UUID) {
 	uid, ok := scimUserID(w, r)
 	if !ok {
@@ -652,10 +652,17 @@ func (s *Server) scimDeleteUser(w http.ResponseWriter, r *http.Request, tid uuid
 		s.scimFail(w, r, err)
 		return
 	}
-	governed, err := s.store.IsVerifiedDomain(ctx, tid, cur.Email)
+	governed, err := s.store.ControlsAccount(ctx, tid, uid) // before the SCIM record, which may say we made it, goes
 	if err != nil {
 		s.scimFail(w, r, err)
 		return
+	}
+	erasable := false
+	if cur.CreatedAccount {
+		if erasable, err = s.accountInVerifiedDomain(ctx, tid, uid); err != nil {
+			s.scimFail(w, r, err)
+			return
+		}
 	}
 	if _, err := s.store.DeleteSCIMUser(ctx, tid, uid, ifv); err != nil {
 		s.scimFail(w, r, err)
@@ -671,10 +678,23 @@ func (s *Server) scimDeleteUser(w http.ResponseWriter, r *http.Request, tid uuid
 				map[string]any{"error": err.Error()})
 		}
 	}
-	if governed && cur.CreatedAccount {
+	if erasable {
 		s.scimEraseIfAlone(r, tid, uid)
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// accountInVerifiedDomain says whether the account's address (not the one in the SCIM record) is in a domain the
+// tenant verified; an account that has moved elsewhere is never erased by SCIM.
+func (s *Server) accountInVerifiedDomain(ctx context.Context, tid, uid uuid.UUID) (bool, error) {
+	u, err := s.store.GetUser(ctx, uid)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && u.Email == nil) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return s.store.IsVerifiedDomain(ctx, tid, *u.Email)
 }
 
 func (s *Server) scimEraseIfAlone(r *http.Request, tid, uid uuid.UUID) {

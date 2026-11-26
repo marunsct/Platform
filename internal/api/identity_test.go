@@ -174,7 +174,7 @@ func TestMySessionsAndMFA(t *testing.T) {
 }
 
 // TestMemberSessionsAndMFAReset: owners and admins sign members out and reset their second factors, only for people
-// their tenant governs (sole organisation, or an email domain the tenant verified), never an admin over an owner.
+// their tenant governs (an email domain the tenant verified, or an account it created), never an admin over an owner.
 func TestMemberSessionsAndMFAReset(t *testing.T) {
 	srv, fake, dns := setupIdentity(t)
 	alice := client{t: t, srv: srv, user: ids.New()} // acme owner
@@ -188,15 +188,23 @@ func TestMemberSessionsAndMFAReset(t *testing.T) {
 	acme := alice.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "acme", "name": "Acme"})
 	aid := acme["id"].(string)
 	globex := gina.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "globex", "name": "Globex"})
-	alice.must(http.StatusCreated, "POST", "/v1/tenants/"+aid+"/members", map[string]any{"user_id": dave.user, "tenant_role": "admin"})
-	alice.must(http.StatusCreated, "POST", "/v1/tenants/"+aid+"/members", map[string]any{"user_id": bob.user})
-	alice.must(http.StatusCreated, "POST", "/v1/tenants/"+aid+"/members", map[string]any{"user_id": carol.user})
-	gina.must(http.StatusCreated, "POST", "/v1/tenants/"+globex["id"].(string)+"/members", map[string]any{"user_id": carol.user})
+	alice.asOperator().must(http.StatusCreated, "POST", "/v1/tenants/"+aid+"/members", map[string]any{"user_id": dave.user, "tenant_role": "admin"})
+	alice.asOperator().must(http.StatusCreated, "POST", "/v1/tenants/"+aid+"/members", map[string]any{"user_id": bob.user})
+	alice.asOperator().must(http.StatusCreated, "POST", "/v1/tenants/"+aid+"/members", map[string]any{"user_id": carol.user})
+	gina.asOperator().must(http.StatusCreated, "POST", "/v1/tenants/"+globex["id"].(string)+"/members", map[string]any{"user_id": carol.user})
 	fake.AddSession(bob.user.String(), "198.51.100.1", "agentcanvas")
 	fake.AddCredential(bob.user.String(), keycloak.CredentialPassword, "")
 	fake.AddCredential(bob.user.String(), keycloak.CredentialOTP, "phone")
 	fake.AddCredential(bob.user.String(), keycloak.CredentialWebAuthn, "key")
 	m := "/v1/tenants/" + aid + "/members/"
+
+	// belonging to acme only is not enough: acme must verify the domain of bob's address
+	alice.must(http.StatusForbidden, "GET", m+bob.user.String()+"/sessions", nil)
+	code, out := alice.do("POST", m+carol.user.String()+":reset-mfa", nil)
+	if code != http.StatusForbidden || out["type"] != "https://matura.dev/problems/not-governed" {
+		t.Fatalf("carol: %d %v", code, out)
+	}
+	verifyDomain(t, alice, dns, aid, "example.test")
 
 	got := alice.must(http.StatusOK, "GET", m+bob.user.String()+"/sessions", nil)
 	if len(got["items"].([]any)) != 1 {
@@ -225,14 +233,7 @@ func TestMemberSessionsAndMFAReset(t *testing.T) {
 	fake.Unlock()
 	alice.must(http.StatusUnprocessableEntity, "POST", m+alice.user.String()+":reset-mfa", nil)
 
-	// carol also belongs to globex: acme may not touch her account until it verifies her email domain
-	code, out := alice.do("POST", m+carol.user.String()+":reset-mfa", nil)
-	if code != http.StatusForbidden || out["type"] != "https://matura.dev/problems/not-governed" {
-		t.Fatalf("carol: %d %v", code, out)
-	}
-	d := alice.must(http.StatusCreated, "POST", "/v1/tenants/"+aid+"/domains", map[string]any{"domain": "example.test"})
-	dns.set(d["record_name"].(string), d["record_value"].(string))
-	alice.must(http.StatusOK, "POST", "/v1/tenants/"+aid+"/domains/example.test:verify", nil)
+	// carol also belongs to globex, and is governed by the domain all the same
 	alice.must(http.StatusNoContent, "POST", m+carol.user.String()+":sign-out", nil)
 
 	// operators go through support access like any other tenant admin view

@@ -94,7 +94,7 @@ IdPs are hidden there).
 | Who | Can |
 |---|---|
 | Everyone | `GET /v1/me/sessions`, end one (`DELETE /v1/me/sessions/{id}`), all (`DELETE /v1/me/sessions`) or all others (`?keep_current=true`); `GET /v1/me/mfa` |
-| Owners, admins | for members they govern (sole organisation, or verified domain): list sessions, `POST …/members/{uid}:sign-out`, `POST …/members/{uid}:reset-mfa`; admins not for owners |
+| Owners, admins | for members they govern (email in a verified domain, or an account the organisation created): list sessions, `POST …/members/{uid}:sign-out`, `POST …/members/{uid}:reset-mfa`; admins not for owners |
 
 Set `require_mfa` in the [security policy](../spec/02-technical-specification.md#134-security-policies): members
 without a second factor are asked to set up an authenticator app at their next password sign-in, and everyone with

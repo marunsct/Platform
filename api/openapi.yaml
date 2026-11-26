@@ -951,8 +951,11 @@ paths:
       operationId: addMember
       summary: Add a member
       description: |
-        Owners and admins add someone who already has an account, by `user_id` or `email` (422 when no account uses
-        the email; invite them instead). Only owners add owners. The member gets each enabled app's default role.
+        Owners and admins add someone who already has an account, by `user_id` or `email`, without asking them.
+        Unless the caller is an operator, the account's verified email must be in a domain the tenant verified;
+        otherwise 403 `domain-not-verified`, whether or not there is such an account: invite the person instead.
+        422 when no account uses an address in a verified domain. Only owners add owners. The member gets each
+        enabled app's default role.
       tags: [members]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -4393,8 +4396,9 @@ paths:
       operationId: listMemberSessions
       summary: List a member's sessions
       description: |
-        Owners and admins (admins not for owners), for members the tenant governs: the member's email domain is
-        verified by this tenant, or they belong to no other organisation. Otherwise 403 `not-governed`, since
+        Owners and admins (admins not for owners), for members the tenant governs: it verified the domain of the
+        member's verified email, or it created the account (SCIM or a temporary-password invitation). Otherwise 403
+        `not-governed`, since
         Keycloak sessions span every tenant the person belongs to. Operators need approved support access and then skip this rule.
       tags: [sessions]
       responses:
@@ -5856,7 +5860,9 @@ paths:
       description: |
         Replaces the user. A replacement that changes nothing keeps the version. `active: false` deactivates the
         membership (never the last owner's, 400), revokes group-made grants and signs the person out everywhere in
-        Keycloak. Name, email, employeeNumber and department follow on the Keycloak account. `If-Match` mismatch: 412.
+        Keycloak. Name, email, employeeNumber and department follow on the account. Sign-out and account changes
+        happen only while the account's email is in a verified domain, or SCIM or a temporary-password invitation of
+        this tenant created it. `If-Match` mismatch: 412.
       tags: [scim]
       security:
         - scimToken: []
@@ -5931,7 +5937,7 @@ paths:
       summary: Deprovision a user
       description: |
         Removes the membership (grants revoked, contract events) and SCIM group memberships, and signs the person out.
-        The account is erased (as `DELETE /v1/me` would) only when SCIM created it, the email domain is verified by
+        The account is erased (as `DELETE /v1/me` would) only when SCIM created it, its email domain is verified by
         the tenant and the person belongs to no other tenant (personal ones included); otherwise it stays.
       tags: [scim]
       security:

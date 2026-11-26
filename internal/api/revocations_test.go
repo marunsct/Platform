@@ -61,8 +61,8 @@ func TestInstantRevocation(t *testing.T) {
 	globex := carl.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "globex", "name": "Globex"})["id"].(string)
 	carl.must(http.StatusOK, "PUT", "/v1/tenants/"+globex+"/apps/notes", nil)
 	bob.must(http.StatusOK, "GET", "/v1/me", nil)
-	alice.must(http.StatusCreated, "POST", "/v1/tenants/"+acme+"/members", map[string]any{"user_id": bob.user})
-	alice.must(http.StatusCreated, "POST", "/v1/tenants/"+acme+"/members", map[string]any{"user_id": carl.user})
+	alice.asOperator().must(http.StatusCreated, "POST", "/v1/tenants/"+acme+"/members", map[string]any{"user_id": bob.user})
+	alice.asOperator().must(http.StatusCreated, "POST", "/v1/tenants/"+acme+"/members", map[string]any{"user_id": carl.user})
 
 	old := time.Now().Add(-time.Minute)
 	if code := tokenCall(t, bob, old, acme, "GET", "/v1/tenants/"+acme); code != http.StatusOK {

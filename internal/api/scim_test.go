@@ -176,7 +176,7 @@ func TestSCIMTokens(t *testing.T) {
 
 	bob := client{t: t, srv: e.srv, user: ids.New()}
 	bob.must(http.StatusOK, "GET", "/v1/me", nil)
-	e.owner.must(http.StatusCreated, "POST", "/v1/tenants/"+e.tid+"/members",
+	e.owner.asOperator().must(http.StatusCreated, "POST", "/v1/tenants/"+e.tid+"/members",
 		map[string]any{"user_id": bob.user, "tenant_role": "admin"})
 	bob.must(http.StatusForbidden, "POST", base, map[string]any{"name": "mine"})
 	bob.must(http.StatusForbidden, "GET", base, nil)

@@ -61,7 +61,7 @@ func TestTokenContext(t *testing.T) {
 	aid := acme["id"].(string)
 	alice.must(http.StatusOK, "PUT", "/v1/tenants/"+aid+"/apps/agentcanvas", nil)
 	// bob gets agentcanvas's default role, viewer, on joining (RL-4)
-	alice.must(http.StatusCreated, "POST", "/v1/tenants/"+aid+"/members", map[string]any{"user_id": bob.user})
+	alice.asOperator().must(http.StatusCreated, "POST", "/v1/tenants/"+aid+"/members", map[string]any{"user_id": bob.user})
 	ws := alice.must(http.StatusCreated, "POST", "/v1/tenants/"+aid+"/workspaces", map[string]any{"name": "Lab"})
 	alice.must(http.StatusCreated, "POST", "/v1/tenants/"+aid+"/grants",
 		map[string]any{"app": "agentcanvas", "user_id": bob.user, "role": "editor", "workspace_id": ws["id"]})

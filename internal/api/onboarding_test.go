@@ -69,7 +69,7 @@ func TestTemporaryPasswordOnboarding(t *testing.T) {
 	// only owners make owners, and members cannot onboard
 	bob := client{t: t, srv: srv, user: ids.New()}
 	bob.must(http.StatusOK, "GET", "/v1/me", nil)
-	alice.must(http.StatusCreated, "POST", base+"/members", map[string]any{"user_id": bob.user})
+	alice.asOperator().must(http.StatusCreated, "POST", base+"/members", map[string]any{"user_id": bob.user})
 	if code, _ := bob.do("POST", base+"/invitations", map[string]any{"email": "x@acme.test", "delivery": "temp_password"}); code != http.StatusForbidden {
 		t.Fatalf("a member onboarded someone: %d", code)
 	}

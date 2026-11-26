@@ -181,7 +181,7 @@ func TestTenantKeysAndCryptoShredding(t *testing.T) {
 	}
 
 	// owners see and rotate keys; admins cannot
-	alice.must(http.StatusCreated, "POST", "/v1/tenants/"+aid+"/members", map[string]any{"user_id": bob.user, "tenant_role": "admin"})
+	alice.asOperator().must(http.StatusCreated, "POST", "/v1/tenants/"+aid+"/members", map[string]any{"user_id": bob.user, "tenant_role": "admin"})
 	if code, _ := bob.do("GET", "/v1/tenants/"+aid+"/keys", nil); code != http.StatusForbidden {
 		t.Fatalf("an admin sees keys: %d", code)
 	}

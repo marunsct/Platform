@@ -380,8 +380,8 @@ func orNil[T any](v T, n int) *T {
 // ReplaceSCIMUser stores a user's new state (PUT, or PATCH after it is applied). ifVersion, when not 0, must be the
 // current version. A replacement that changes nothing keeps the version, so retries are harmless. Deactivating
 // deactivates the membership (never the last owner's) and revokes group-made grants; reactivating restores them.
-// The person's name and email in Matura follow.
-func (s *Store) ReplaceSCIMUser(ctx context.Context, in SCIMUser, ifVersion int64) (SCIMUser, SCIMUser, error) {
+// The person's name and email in Matura follow when updateAccount is set (the tenant controls the account).
+func (s *Store) ReplaceSCIMUser(ctx context.Context, in SCIMUser, ifVersion int64, updateAccount bool) (SCIMUser, SCIMUser, error) {
 	tid, uid := in.TenantID, in.UserID
 	var before, out SCIMUser
 	err := s.tx(ctx, Scope{TenantID: tid}, func(tx pgx.Tx) error {
@@ -422,7 +422,7 @@ func (s *Store) ReplaceSCIMUser(ctx context.Context, in SCIMUser, ifVersion int6
 			v); err != nil {
 			return mapErr(err)
 		}
-		if !strings.EqualFold(before.Email, in.Email) || !eqPtr(before.DisplayName, in.DisplayName) {
+		if updateAccount && (!strings.EqualFold(before.Email, in.Email) || !eqPtr(before.DisplayName, in.DisplayName)) {
 			if err := updateUserProfile(ctx, tx, uid, in.Email, in.DisplayName); err != nil {
 				return err
 			}

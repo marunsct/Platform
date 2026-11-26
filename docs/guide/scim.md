@@ -129,7 +129,7 @@ one.
 | **Create**, email in a verified domain | If a Matura account with that email exists, it is linked; otherwise one is created (email verified, no password). The person joins the organisation with the default role and each enabled app's default role. Someone who is already a member, for example after signing in through SSO, is adopted. |
 | **Create**, other domain | Refused (400). |
 | **Create**, organisation full | Refused (403, "plan limit"). Raise `max_members` or remove members. |
-| **Update** | Name, email (in a verified domain), employee number and department are kept in Matura. For people in your verified domains they are also copied to the sign-in account. |
+| **Update** | Name, email (in a verified domain), employee number and department are kept in your organisation's record. They are copied to the person's Matura profile and sign-in account only while that account's email is in your verified domains, or SCIM or your temporary-password invitation created it. |
 | **Deactivate** (`active: false`) | The membership is deactivated, group grants are revoked and the person is signed out everywhere at once: no new tokens, and current access tokens run out within 5 minutes. The last active owner cannot be deactivated (400). |
 | **Reactivate** | The membership and its group grants come back. |
 | **Delete** | The person leaves the organisation and its groups, their grants are revoked and they are signed out. Their account is **erased** only when all three hold: SCIM created it, its email is in your verified domains, and the person belongs to no other organisation, their personal workspace included. Otherwise the account stays, because it is still theirs elsewhere. |
