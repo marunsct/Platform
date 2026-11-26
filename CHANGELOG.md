@@ -107,6 +107,12 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Fixed
 
+- Schema-mode sessions and migrations resolve the app's Postgres extensions.
+- The Python migration helper no longer runs under the plan's timeouts.
+- Shared mode: Matura's changes can be applied under row-level security. The `matura_*` contract tables no longer force
+  it on their owner (apply webhooks and the feed with `purpose: migrate` credentials, and never serve requests as the
+  owner); the runtime role may insert a user from a token. Run the migration helper again to repair existing tables.
+- A resumed tenant gets credentials only once its database role can log in.
 - Suspending a tenant now closes its database roles and refuses its credentials (tenants already suspended are closed
   on upgrade).
 - Provisioning with a database admin that is not a superuser (managed Postgres) failed on retries and for a second
