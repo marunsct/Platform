@@ -157,4 +157,21 @@ go run ./cmd/matura-mockidp -issuer http://localhost:9400 \
 Then connect it as the tenant's OIDC connection: the discovery URL is
 `http://localhost:9400/.well-known/openid-configuration`, the client is `matura` with secret `matura-secret`, and the
 groups claim is `groups`. It keeps everything in memory and has no sign-in security at all: never run it where real
-people sign in. It does not speak SAML; test SAML against a real IdP's free developer tenant.
+people sign in.
+
+The same command is a SAML 2.0 identity provider, with metadata at `/saml/metadata` and single sign-on at
+`/saml/sso` (redirect and POST bindings). It signs the response and the assertion (RSA-SHA256, with a certificate
+made at start, so connect the tenant again after restarting it), sends the email address as the NameID and the
+attributes `email`, `firstName`, `lastName` and, for people with groups, `groups`. Connect it as a SAML connection:
+
+```sh
+go run ./cmd/matura-mockidp -issuer http://localhost:9400 -choose -user 'ana@acme.test:Ana Example'
+curl -X POST "$MATURA/v1/tenants/$TID/sso" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+     -d '{"protocol": "saml", "metadata_url": "http://localhost:9400/saml/metadata"}'
+```
+
+Keycloak fetches the metadata URL itself, so it must resolve from Keycloak (in containers, use the mock's service
+name there and keep `-issuer` at the address the browser uses); a development maturad needs
+`MATURA_OUTBOUND_ALLOW` for it. A plain-HTTP metadata URL is accepted in development only. `-choose` shows a pick
+list; without it the first person signs in unless the request names another. The mock answers any service provider
+and does not check signatures on requests; it has no IdP-initiated sign-in, single logout or encrypted assertions.

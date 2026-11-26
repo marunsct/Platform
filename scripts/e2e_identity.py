@@ -1,6 +1,7 @@
-"""End-to-end check of MFA enforcement, step-up (acr), recovery-code prompts, sessions, tenant SSO and SSO-only with
-break-glass (TS12, TS13) against Keycloak 26.8 with the Matura extension and the realm from keycloak/realm, and a maturad that uses it (MATURA_AUTH=oidc, MATURA_ENV=development,
-MATURA_KEYCLOAK_CLIENT_SECRET set, superuser database URL so the script can seed rows).
+"""End-to-end check of MFA enforcement, step-up (acr), recovery-code prompts, sessions, tenant SSO (OIDC and SAML) and
+SSO-only with break-glass (TS12, TS13) against Keycloak 26.8 with the Matura extension and the realm from
+keycloak/realm, and a maturad that uses it (MATURA_AUTH=oidc, MATURA_ENV=development, MATURA_KEYCLOAK_CLIENT_SECRET
+set, superuser database URL so the script can seed rows).
 
     MATURA_E2E_KEYCLOAK=http://localhost:8190 MATURA_E2E_MATURAD=http://localhost:8091 \
     MATURA_E2E_DATABASE=postgres://postgres@localhost:55432/matura python3 scripts/e2e_identity.py
@@ -9,8 +10,17 @@ MATURA_E2E_PUBLIC_URL (default MATURA_E2E_MATURAD) is the MATURA_PUBLIC_URL the 
 MATURA_E2E_MAILPIT (default http://localhost:6003) is where Keycloak's mail lands, MATURA_E2E_PSQL how to run psql
 (for example "docker exec -i <postgres container> psql").
 
+The SAML part runs when MATURA_E2E_SAMLIDP is where this script reaches a mock identity provider started as
+
+    go run ./cmd/matura-mockidp -addr :9400 -issuer http://localhost:9400 -choose \
+        -user 'sara@saml-e2e.test:Sara Saml' -user 'mallory@evil.test:Mallory'
+
+MATURA_E2E_SAML_METADATA is the metadata URL maturad and Keycloak fetch (default $MATURA_E2E_SAMLIDP/saml/metadata);
+for addresses that are not public, maturad needs MATURA_OUTBOUND_ALLOW.
+
 Needs requests and beautifulsoup4. It turns on direct grants for matura-console (to get an owner token) and creates
-throwaway realms as the tenant's OIDC identity provider and as a social one, which it deletes. Do not run it against a shared realm.
+throwaway realms as the tenant's OIDC identity provider and as a social one, which it deletes. Do not run it against
+a shared realm.
 """
 import base64, hashlib, hmac, json, os, re, secrets, shlex, struct, sys, time, uuid
 import requests
@@ -140,7 +150,7 @@ def form_post(s, page, data, form_id=None):
     assert form is not None, page.text[:2000]
     fields = {i.get("name"): i.get("value", "") for i in form.find_all("input") if i.get("name")}
     fields.update(data)
-    return s.post(form["action"], data=fields, allow_redirects=False)
+    return s.post(form.get("action") or page.url, data=fields, allow_redirects=False)
 
 
 def follow(s, r):
@@ -227,6 +237,11 @@ def direct_grant(user, pw="correct-horse-battery", **more):
     return sess().post(f"{KC}/realms/matura/protocol/openid-connect/token", data={
         "client_id": "matura-console", "grant_type": "password", "username": user, "password": pw,
         "scope": "openid", **more}).json()
+
+
+def console_token(user):
+    """A fresh access token for maturad, which lives five minutes."""
+    return direct_grant(user)["access_token"]
 
 
 def mail_link(to):
@@ -619,6 +634,66 @@ check("access_token" not in grant, f"MFA policy: no password grant without a one
 
 r = M.delete(f"{MD}/v1/tenants/{tid}/sso")
 check(r.status_code == 204, f"disconnect the IdP: {r.status_code} {r.text[:200]}")
+
+# --- a SAML identity provider (cmd/matura-mockidp) ----------------------------------------------------------------
+SAMLIDP = os.environ.get("MATURA_E2E_SAMLIDP")
+if not SAMLIDP:
+    print("SKIP SAML: MATURA_E2E_SAMLIDP is not set")
+else:
+    metadata = os.environ.get("MATURA_E2E_SAML_METADATA", SAMLIDP + "/saml/metadata")
+    domain, sara, mallory = "saml-e2e.test", "sara@saml-e2e.test", "mallory@evil.test"
+    sql(f"DELETE FROM tenant_domain WHERE domain = '{domain}'; "  # left by an earlier run
+        f"INSERT INTO tenant_domain (tenant_id, domain, challenge, verified_at, version) "
+        f"VALUES ('{tid}', '{domain}', 'c', now(), nextval('matura_version_seq'))")
+    for address in (sara, mallory, "victim@saml-e2e.test"):
+        for u in A.get(f"{KC}/admin/realms/matura/users", params={"email": address, "exact": "true"}).json():
+            A.delete(f"{KC}/admin/realms/matura/users/{u['id']}")
+    sql(f"DELETE FROM security_policy WHERE tenant_id = '{tid}'")  # so the owner can use the password grant
+    M.headers["Authorization"] = "Bearer " + console_token(owner_email)
+    r = M.post(f"{MD}/v1/tenants/{tid}/sso", json={"protocol": "saml", "metadata_url": metadata})
+    check(r.status_code == 201 and r.json()["protocol"] == "saml", f"connect a SAML IdP: {r.status_code} {r.text[:300]}")
+
+    def to_idp(address):
+        """Signs in through the SAML IdP up to the form that carries its response back to Keycloak."""
+        s = sess()
+        page = start(s, {"kc_idp_hint": alias})
+        assert "SAMLRequest" in page.text, text(page)[:500]
+        picker = form_post(s, page, {})  # Keycloak's auto-submitted AuthnRequest
+        answer = form_post(s, picker, {"login_hint": address})  # the mock's pick list
+        assert "SAMLResponse" in answer.text, answer.text[:500]
+        return s, answer
+
+    def from_idp(s, answer, **change):
+        return follow(s, form_post(s, answer, change))
+
+    s, answer = to_idp(sara)
+    r = from_idp(s, answer)
+    check(acr(s, r) == "1", f"sara signs in through the SAML IdP: {text(r)[:300] if not done(r) else ''}")
+    account = A.get(f"{KC}/admin/realms/matura/users", params={"email": sara, "exact": "true"}).json()
+    check(len(account) == 1 and account[0]["firstName"] == "Sara" and account[0]["lastName"] == "Saml",
+          f"the account has the asserted attributes: {account}")
+    joined = account and sql(f"SELECT tenant_role FROM membership WHERE tenant_id = '{tid}' AND user_id = '{account[0]['id']}'")
+    check(joined == "member", f"sara joined the tenant just in time: {joined!r}")
+
+    s, answer = to_idp(sara)
+    signed = base64.b64decode(field(answer, "SAMLResponse"))
+    forged = signed.replace(sara.encode(), b"victim@saml-e2e.test")
+    r = from_idp(s, answer, SAMLResponse=base64.b64encode(forged).decode())
+    victims = A.get(f"{KC}/admin/realms/matura/users", params={"email": "victim@saml-e2e.test", "exact": "true"}).json()
+    check(forged != signed and not done(r) and victims == [],
+          f"a response altered after signing is refused: {r.status_code} {text(r)[:200]}")
+
+    s, answer = to_idp(mallory)
+    r = from_idp(s, answer)
+    check(not done(r) and "verified domains" in text(r), f"the IdP cannot sign in an address elsewhere: {text(r)[:200]}")
+
+    r = M.request("PATCH", f"{MD}/v1/tenants/{tid}/sso", json={"sso_only": True})
+    check(r.status_code == 200, f"require SAML SSO: {r.status_code} {r.text[:200]}")
+    s, answer = to_idp(sara)
+    check(done(from_idp(s, answer)), "SAML sign-in works with SSO-only")
+
+    r = M.delete(f"{MD}/v1/tenants/{tid}/sso")
+    check(r.status_code == 204, f"disconnect the SAML IdP: {r.status_code} {r.text[:200]}")
 A.delete(f"{KC}/admin/realms/matura/identity-provider/instances/{social}")
 A.delete(f"{KC}/admin/realms/{social_realm}")
 A.delete(f"{KC}/admin/realms/{idp_realm}")

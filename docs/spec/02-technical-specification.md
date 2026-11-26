@@ -696,7 +696,7 @@ default of 30 s fits the default delay without a long `preStop`.
 | SDK | fake issuer, contract apply with shuffled duplicated events, routing in all three modes |
 | Permissions | `internal/fga` unit tests and an in-memory fake (`fga/fgatest`); the same client and API suites run against a real OpenFGA when `MATURA_TEST_OPENFGA_URL` is set (`openfga run --datastore-engine memory`) |
 | Keycloak | `internal/keycloak` against an in-memory fake (`keycloaktest`, also used by the API tests); with `MATURA_TEST_KEYCLOAK_URL` against a real Keycloak 26.8 in a throwaway realm (sessions, credentials, identity providers, the realm export when the server has the extension) |
-| End to end | Compose stack with Keycloak and the example app (TS7); `scripts/e2e_identity.py` (MFA enrolment and challenge, member MFA reset, tenant OIDC IdP with JIT join, auto-link and a refused foreign domain) |
+| End to end | Compose stack with Keycloak and the example app (TS7); `scripts/e2e_identity.py` (MFA enrolment and challenge, recovery codes, step-up, member MFA reset, tenant OIDC IdP with JIT join, auto-link and a refused foreign domain, social sign-in, SSO-only with break-glass, and a SAML IdP brokered through Keycloak with `matura-mockidp`, including a refused altered response) |
 
 ## 12. Repository layout (first sprints)
 
@@ -1076,6 +1076,11 @@ Both have forced RLS (migration 0011; `sso_only` is migration 0032).
   admin role maturad holds can list flows, not read their steps or bindings). Deleting the connection ends it.
 - **Not built yet:** group-to-role mapping from groups asserted at sign-in (SCIM groups map to roles, §19), Ory Polis,
   certificate expiry warnings, test-connection trace and the portal wizard (including its SSO-only switch).
+- **Mock identity provider:** `cmd/matura-mockidp` is an OpenID Connect and SAML 2.0 provider for tests and CI
+  ([guide](../guide/sso.md#testing-sign-in-in-ci-the-mock-identity-provider)). Its XML signatures come from
+  `github.com/russellhaering/goxmldsig` (Apache-2.0; with `github.com/beevik/etree`, BSD-2-Clause), the maintained
+  Go implementation of XML-DSig that Go SAML libraries build on, so that no canonicalisation or signing is written
+  here. Only the mock imports it: `maturad` does not link it, and Keycloak verifies SAML in production.
 
 ## 18. Fine-grained permissions (TS11)
 

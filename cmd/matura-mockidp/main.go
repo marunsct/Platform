@@ -1,6 +1,6 @@
-// Command matura-mockidp is a small OpenID Connect provider for tests and CI (TS13, technical specification §17):
-// connect a tenant's SSO to it, or have an app sign in against it, without a real Okta or Entra. It signs RS256
-// tokens with a key made at start, knows the people given with -user, and asks nothing: the authorization
+// Command matura-mockidp is a small OpenID Connect and SAML 2.0 identity provider for tests and CI (TS13, technical
+// specification §17): connect a tenant's SSO to it, or have an app sign in against it, without a real Okta or Entra.
+// It signs RS256 tokens and SAML responses (saml.go) with a key made at start, knows the people given with -user, and asks nothing: the authorization
 // endpoint signs in the person named by login_hint (or the first one) at once, or shows a pick list with
 // -choose. Never run it where real people sign in.
 package main
@@ -32,7 +32,7 @@ type Person struct {
 	Groups []string `json:"groups,omitempty"`
 }
 
-// Provider is the mock OIDC provider.
+// Provider is the mock identity provider.
 type Provider struct {
 	Issuer   string
 	People   []Person
@@ -42,6 +42,7 @@ type Provider struct {
 
 	key   *rsa.PrivateKey
 	kid   string
+	cert  []byte // self-signed, DER, of key: SAML metadata publishes it
 	mu    sync.Mutex
 	codes map[string]grant
 }
@@ -63,8 +64,12 @@ func New(issuer string, people []Person, clients map[string]string) (*Provider, 
 		return nil, err
 	}
 	sum := sha256.Sum256(key.PublicKey.N.Bytes())
-	return &Provider{Issuer: strings.TrimRight(issuer, "/"), People: people, Clients: clients, key: key,
-		kid: base64.RawURLEncoding.EncodeToString(sum[:8]), codes: map[string]grant{}, TokenTTL: 5 * time.Minute}, nil
+	p := &Provider{Issuer: strings.TrimRight(issuer, "/"), People: people, Clients: clients, key: key,
+		kid: base64.RawURLEncoding.EncodeToString(sum[:8]), codes: map[string]grant{}, TokenTTL: 5 * time.Minute}
+	if p.cert, err = p.certificate(); err != nil {
+		return nil, err
+	}
+	return p, nil
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -109,6 +114,9 @@ func (p *Provider) Handler() http.Handler {
 	mux.HandleFunc("POST /authorize", p.authorize) // the pick list posts back
 	mux.HandleFunc("POST /token", p.token)
 	mux.HandleFunc("GET /userinfo", p.userinfo)
+	mux.HandleFunc("GET "+samlMetadataPath, p.samlMetadata)
+	mux.HandleFunc("GET /saml/sso", p.samlSSO)
+	mux.HandleFunc("POST /saml/sso", p.samlSSO)
 	return mux
 }
 
