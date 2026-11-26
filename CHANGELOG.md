@@ -162,6 +162,10 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   policy call. The pool gets nine more connections unless the URL sets `pool_max_conns`.
 
 ### Added
+- Portal: choose an organisation after sign-in; searchable switcher with each organisation's status; links by address
+  name; a clear page for organisations you are not in; the invitation page ends with a link into the organisation.
+- Apps can list their user's organisations with the user's token (`GET /v1/me/tenants`; `MyTenants`, `my_tenants`,
+  `myTenants` in the SDKs). Guide and contract describe choosing and switching organisation.
 - Choosing an organisation: a chooser page in the sign-in (search, reasons for unavailable organisations, works
   without JavaScript), `@choose` and `@last`, and switching with `matura_tenant` on a refresh or code exchange.
 - `GET /v1/me/tenants` takes `app` and `q`, reports `last_used`, `app_enabled`, `selectable`, `reason` and

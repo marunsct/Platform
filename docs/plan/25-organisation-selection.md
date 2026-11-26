@@ -345,7 +345,8 @@ Total before 1.0: 12 sessions, about 9.5 days (T0 to T3: 3.5; K1 to K3: 2.5; P1 
 Order: T0, T1, T2, K1, K2, K3, T3, X1, X2, then P1 to P3 once plan 23's A1 is merged. The server and Keycloak items
 do not touch the portal and can run beside plan 23.
 
-**Status 2026-11-26:** T0 to T3 and K1 to K3 are built and merged. Before 1.0 there remain P1 to P3, X1 and X2.
+**Status 2026-11-26:** T0 to T3, K1 to K3, P1 to P3 and X2 are built and merged, and X1 except its OIDC library
+snippets (the step that adds the libraries was refused permission; with the owner).
 
 ## 8. Decisions for the owner
 
