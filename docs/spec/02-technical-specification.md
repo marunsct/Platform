@@ -97,6 +97,11 @@ CREATE POLICY tenant_isolation ON workspace
               OR current_setting('matura.scope', true) = 'operator');
 ```
 
+`membership` and `tenant` also let a person read their own rows from any scope (their memberships, and the tenants
+they are an active member of), for "my tenants" and token context. Those clauses are `FOR SELECT` policies of their
+own (migration 0031): changing, locking or deleting a membership or a tenant needs that tenant's scope or operator
+scope, so leaving a tenant runs in its scope and erasure in operator scope.
+
 Each request opens a transaction and runs `SELECT set_config('matura.tenant_id', $1, true),
 set_config('matura.scope', $2, true)` first (safe behind PgBouncer transaction pooling). `scope` is `tenant` for
 tenant users and apps, `operator` only for operator tokens; a missing setting returns no rows. `app_user`, `app`,

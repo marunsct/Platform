@@ -354,27 +354,43 @@ func TestCrossTenantIsolation(t *testing.T) {
 				t.Errorf("a scope without a tenant sees %d rows", n)
 			}
 
-			// writes: changing or removing the other tenant's rows reaches none (or the role may not at all)
+			// writes: changing, moving, locking or removing the other tenant's rows reaches none (or the role may not
+			// at all). The attacker is a stranger to that tenant or its owner (person[a]) acting elsewhere: belonging
+			// to a tenant gives no right to write it from another scope. Whatever is reached is rolled back.
 			for _, scope := range []uuid.UUID{b, uuid.Nil} {
-				for _, stmt := range []string{`UPDATE ` + name + ` SET ` + col + ` = ` + col + ` WHERE ` + col + ` = $1`,
-					`DELETE FROM ` + name + ` WHERE ` + col + ` = $1`} {
-					var n int64
-					err := as(scope, person[scope], "tenant", func(tx pgx.Tx) error {
-						tag, err := tx.Exec(ctx, stmt, a)
-						n = tag.RowsAffected()
-						return err
-					})
-					if n != 0 || err != nil && !denied(err, "permission denied") {
-						t.Errorf("scope %s: %s reached %d rows (%v)", scope, stmt, n, err)
+				for _, who := range []uuid.UUID{person[scope], person[a]} {
+					for _, stmt := range []string{`UPDATE ` + name + ` SET ` + col + ` = ` + col + ` WHERE ` + col + ` = $1`,
+						`UPDATE ` + name + ` SET ` + col + ` = '` + b.String() + `' WHERE ` + col + ` = $1`,
+						`SELECT 1 FROM ` + name + ` WHERE ` + col + ` = $1 FOR UPDATE`,
+						`DELETE FROM ` + name + ` WHERE ` + col + ` = $1`} {
+						var n int64
+						err := as(scope, who, "tenant", func(tx pgx.Tx) error {
+							tag, err := tx.Exec(ctx, stmt, a)
+							if err != nil {
+								return err
+							}
+							n = tag.RowsAffected()
+							return errRollback
+						})
+						if n != 0 || !errors.Is(err, errRollback) && !denied(err, "permission denied") {
+							t.Errorf("scope %s, user %s: %s reached %d rows (%v)", scope, who, stmt, n, err)
+						}
 					}
 				}
 			}
 			// without a WHERE clause: whatever it does to the attacker's own rows is rolled back, and it may not
 			// touch the other tenant's
 			// The new value is a constant: reading a column would apply the read policy too.
-			for _, stmt := range []string{`UPDATE ` + name + ` SET ` + col + ` = '` + b.String() + `'`, `DELETE FROM ` + name} {
+			for _, attempt := range []struct {
+				who  uuid.UUID
+				stmt string
+			}{
+				{person[b], `UPDATE ` + name + ` SET ` + col + ` = '` + b.String() + `'`}, {person[b], `DELETE FROM ` + name},
+				{person[a], `UPDATE ` + name + ` SET ` + col + ` = '` + b.String() + `'`}, {person[a], `DELETE FROM ` + name},
+			} {
+				stmt := attempt.stmt
 				var n int64
-				err := as(b, person[b], "tenant", func(tx pgx.Tx) error {
+				err := as(b, attempt.who, "tenant", func(tx pgx.Tx) error {
 					tag, err := tx.Exec(ctx, stmt)
 					if err != nil {
 						return err
