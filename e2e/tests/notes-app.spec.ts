@@ -60,4 +60,25 @@ test("the app switches organisation by the chooser, by a link and by itself", as
   await expect(page.getByRole("alert")).toHaveText("Matura refused: app_not_enabled");
   await page.getByRole("link", { name: "Switch organisation" }).click();
   await expect(chooser(page)).toBeVisible();
+
+  // the same with oidc-client-ts in a browser: a first sign-in, the chooser, then a switch by refresh
+  const spa = await fresh();
+  await spa.goto(`${NOTES}/spa`);
+  await signIn(spa, person.email);
+  await expect(chooser(spa)).toBeVisible();
+  await spa.getByRole("button", { name: north.name }).click();
+  await expect(title(spa, north.name)).toBeVisible();
+  const spaList = spa.getByRole("list", { name: "Organisations" }).getByRole("listitem");
+  await expect(spaList.filter({ hasText: empty.name })).toContainText("app_not_enabled");
+
+  const requests: string[] = [];
+  spa.on("request", (r) => requests.push(r.url()));
+  await spa.getByRole("button", { name: `Switch to ${south.name}` }).click();
+  await expect(title(spa, south.name)).toBeVisible();
+  expect(requests.filter((u) => u.includes("/protocol/openid-connect/auth"))).toEqual([]);
+
+  await spa.getByRole("button", { name: "Switch organisation" }).click();
+  await expect(chooser(spa)).toBeVisible();
+  await spa.getByRole("button", { name: north.name }).click();
+  await expect(title(spa, north.name)).toBeVisible();
 });

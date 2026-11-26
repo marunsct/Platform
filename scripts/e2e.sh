@@ -102,7 +102,7 @@ if [ "$what" = all ] || [ "$what" = portal ]; then
   step "the sample app, for the browser tests of choosing an organisation ($MATURA_E2E_NOTES)"
   MATURA_ISSUER=$MATURA_E2E_KEYCLOAK/realms/matura MATURA_AUDIENCE=notes MATURA_WEBHOOK_SECRET=whsec_e2e_notes \
     MATURA_URL=$MATURA_E2E_MATURAD NOTES_URL=$MATURA_E2E_NOTES \
-    uv run --project sdk/python --frozen --extra fastapi --extra sqlalchemy --with uvicorn \
+    uv run --project sdk/python --frozen --extra fastapi --extra sqlalchemy --with uvicorn --with authlib==1.9.5 \
     uvicorn --app-dir e2e/fixtures notes_app:app --port $((base + 7)) --log-level warning &
   notes_pid=$!
   wait_for "$MATURA_E2E_NOTES/openapi.json"
