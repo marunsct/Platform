@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"io"
 	"log/slog"
 	"strings"
@@ -28,12 +29,33 @@ func productionEnv(t *testing.T, databaseURL string) {
 	}
 }
 
-// start runs maturad for at most d and returns what it returned: nil means it was still serving when stopped.
-func start(d time.Duration) error {
-	ctx, cancel := context.WithTimeout(context.Background(), d)
+// start runs maturad until it is listening, then stops it: nil means it started and stopped cleanly.
+func start() error {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	return run(ctx, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	log := slog.New(onMessage{slog.NewTextHandler(io.Discard, nil), "maturad listening", cancel})
+	err := run(ctx, log)
+	if err == nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return errors.New("maturad neither started nor failed within a minute")
+	}
+	return err
 }
+
+// onMessage calls do when a line with msg is logged.
+type onMessage struct {
+	slog.Handler
+	msg string
+	do  func()
+}
+
+func (h onMessage) Handle(ctx context.Context, r slog.Record) error {
+	if r.Message == h.msg {
+		h.do()
+	}
+	return nil
+}
+
+func (h onMessage) Enabled(context.Context, slog.Level) bool { return true }
 
 func exec(t *testing.T, url, sql string) {
 	t.Helper()
@@ -54,18 +76,18 @@ func TestProductionRefusesARoleThatBypassesRowLevelSecurity(t *testing.T) {
 		"the owner role": {db.Owner, "owns, or is a member of the owner of"},
 	} {
 		productionEnv(t, c.url)
-		err := start(3 * time.Second)
+		err := start()
 		if err == nil || !strings.Contains(err.Error(), "refusing to start") || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
 	productionEnv(t, db.Runtime)
-	if err := start(time.Second); err != nil {
+	if err := start(); err != nil {
 		t.Errorf("the runtime role: %v", err)
 	}
 	productionEnv(t, db.Super)
 	t.Setenv("MATURA_ENV", "development")
-	if err := start(time.Second); err != nil {
+	if err := start(); err != nil {
 		t.Errorf("a superuser in development only warns: %v", err)
 	}
 }
@@ -77,7 +99,7 @@ func TestMigrateSubcommandAndServingWithoutTheOwnerURL(t *testing.T) {
 	behind := func(stage string) {
 		t.Helper()
 		productionEnv(t, db.Runtime)
-		err := start(3 * time.Second)
+		err := start()
 		if err == nil || !strings.Contains(err.Error(), "schema is behind") || !strings.Contains(err.Error(), "maturad migrate") {
 			t.Fatalf("%s: %v", stage, err)
 		}
@@ -107,12 +129,12 @@ func TestMigrateSubcommandAndServingWithoutTheOwnerURL(t *testing.T) {
 	}
 
 	productionEnv(t, db.Runtime)
-	if err := start(time.Second); err != nil {
+	if err := start(); err != nil {
 		t.Fatalf("serving a migrated database without the owner URL: %v", err)
 	}
 	// a newer release has migrated further: this one keeps serving during the rollout
 	exec(t, db.Owner, `INSERT INTO schema_migrations (name) VALUES ('migrations/9999_later.sql')`)
-	if err := start(time.Second); err != nil {
+	if err := start(); err != nil {
 		t.Fatalf("a database that is ahead: %v", err)
 	}
 	exec(t, db.Owner, `DELETE FROM schema_migrations WHERE name = 'migrations/0023_invitation_accounts.sql'`)
@@ -125,7 +147,24 @@ func TestMigrateSubcommandAndServingWithoutTheOwnerURL(t *testing.T) {
 	productionEnv(t, db.Runtime)
 	t.Setenv("MATURA_MIGRATE_DATABASE_URL", db.Owner)
 	t.Setenv("MATURA_RUNTIME_ROLE", "matura_test_app")
-	if err := start(3 * time.Second); err != nil {
+	if err := start(); err != nil {
 		t.Fatalf("migrating at start-up: %v", err)
+	}
+}
+
+func TestWorkerDatabaseURL(t *testing.T) {
+	db := testdb.NewURLs(t, true)
+	productionEnv(t, db.Runtime)
+	t.Setenv("MATURA_WORKER_DATABASE_URL", db.Runtime+"&application_name=matura-locks")
+	if err := start(); err != nil {
+		t.Fatalf("a separate worker URL: %v", err)
+	}
+	for name, url := range map[string]string{
+		"unreachable": "postgres://x:y@127.0.0.1:1/none", "a superuser": db.Super,
+	} {
+		t.Setenv("MATURA_WORKER_DATABASE_URL", url)
+		if err := start(); err == nil || !strings.Contains(err.Error(), "MATURA_WORKER_DATABASE_URL") {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }

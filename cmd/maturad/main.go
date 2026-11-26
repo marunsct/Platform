@@ -38,6 +38,7 @@ import (
 
 func main() {
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	slog.SetDefault(log) // the store and libraries log through it
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := command(ctx, log, os.Args[1:]); err != nil {
@@ -134,6 +135,16 @@ func run(ctx context.Context, log *slog.Logger) error {
 	}
 
 	st := store.New(pool)
+	if cfg.WorkerDatabaseURL != "" && cfg.WorkerDatabaseURL != cfg.DatabaseURL {
+		locks, err := openLockPool(ctx, cfg, log)
+		if err != nil {
+			return err
+		}
+		defer locks.Close()
+		defer cancel() // as for pool: the loops let go before it closes
+		st.UseLockPool(locks)
+		log.Info("background loops take their locks on MATURA_WORKER_DATABASE_URL")
+	}
 	store.AllowHTTPWebhooks = cfg.Env == "development"
 	relay := &events.Relay{Store: st, Keys: keys, Log: log, Source: cfg.EventSource}
 	go relay.Run(ctx)

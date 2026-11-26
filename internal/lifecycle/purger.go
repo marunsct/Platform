@@ -36,17 +36,17 @@ func (p *Purger) defaults() {
 func (p *Purger) Run(ctx context.Context) {
 	p.defaults()
 	for ctx.Err() == nil {
-		release, ok, err := p.Store.TryLeader(ctx, purgerLock)
+		lctx, release, ok, err := p.Store.TryLeader(ctx, purgerLock)
 		if err != nil && ctx.Err() == nil {
 			p.Log.Warn("purger: leader check failed", "err", err)
 		}
 		if ok {
-			for ctx.Err() == nil {
-				if _, _, err := p.Round(ctx); err != nil && ctx.Err() == nil {
+			for lctx.Err() == nil {
+				if _, _, err := p.Round(lctx); err != nil && lctx.Err() == nil {
 					p.Log.Warn("purger round failed", "err", err)
 				}
 				select {
-				case <-ctx.Done():
+				case <-lctx.Done():
 				case <-time.After(p.Interval):
 				}
 			}

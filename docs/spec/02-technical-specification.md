@@ -399,6 +399,20 @@ and reports `ready`. Expand-and-contract migrations are required, since tenants 
   `id`. Outbox rows are kept 30 days (feed horizon); older cursors get `410 Gone` and must take a snapshot.
 - Events are filtered per app: an app sees only tenants that enabled it and only its own grants.
 
+### 8.1 Leader election
+
+Each background loop (relay, provisioner, purger, audit streamer, privacy worker, email, permission sync, billing
+export) runs on the replica that holds its session-level advisory lock, on a connection kept for that purpose. Such a
+lock needs one server session for its whole life, so behind PgBouncer in transaction mode (or any pooler that
+re-assigns sessions) it can give two leaders: set `MATURA_WORKER_DATABASE_URL` to a direct connection to Postgres.
+The same holds for `MATURA_MIGRATE_DATABASE_URL`, whose migrations run under a session lock. The lock connections
+count against `max_connections`: up to eight per replica.
+
+A leader checks every 2 s, with a 5 s time limit, that its connection's session still holds the lock. When the
+connection has died or the lock is not there, it cancels the work in progress, drops the connection and stands for
+election again. Postgres frees the lock of a dead connection on its own schedule, so for those few seconds two
+replicas can both be working: loops must stay safe to repeat.
+
 ## 9. Security
 
 - Secrets (`db_server.admin_secret`, `placement.role_secret`, webhook secrets) are encrypted with AES-256-GCM
@@ -474,6 +488,7 @@ Not built yet: tenant export bundles are still stored unsealed until downloaded 
 | `MATURA_DATABASE_URL` | control-plane database, runtime role |
 | `MATURA_MIGRATE_DATABASE_URL` | same database, owner role: used by `maturad migrate`, and, when set while serving, to migrate at start-up. A direct connection (migrations hold a session advisory lock) |
 | `MATURA_RUNTIME_ROLE` | role that receives table privileges after migrations (default `matura_app`) |
+| `MATURA_WORKER_DATABASE_URL` | same database, runtime role, over a direct (unpooled) connection: where the background loops hold their locks (§8.1); default `MATURA_DATABASE_URL`. Set it whenever `MATURA_DATABASE_URL` goes through a transaction pooler |
 | `MATURA_HTTP_ADDR` | default `:6001` |
 | `MATURA_METRICS_ADDR` | default `:6006`; serves Prometheus `/metrics` (request counts and latency by route, queue backlogs) on its own listener; empty turns it off |
 | `MATURA_ISSUER` | Keycloak realm URL |

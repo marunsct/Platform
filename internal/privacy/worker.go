@@ -39,12 +39,12 @@ func (w *Worker) defaults() {
 func (w *Worker) Run(ctx context.Context) {
 	w.defaults()
 	for ctx.Err() == nil {
-		release, ok, err := w.Store.TryLeader(ctx, lockKey)
+		lctx, release, ok, err := w.Store.TryLeader(ctx, lockKey)
 		if err != nil && ctx.Err() == nil {
 			w.Log.Warn("privacy worker: leader check failed", "err", err)
 		}
 		if ok {
-			w.lead(ctx)
+			w.lead(lctx)
 			release()
 		}
 		select {

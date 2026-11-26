@@ -52,6 +52,11 @@ Postgres advisory locks; there is nothing to configure.
 Add the redirect URIs of your hosts to the `matura-console` client in the realm (`keycloak/realm/matura-realm.json`)
 before installing, or in Keycloak's admin console afterwards.
 
+**Connection poolers.** The locks above belong to a database session. If `MATURA_DATABASE_URL` goes through
+PgBouncer in transaction mode or a similar pooler, set `MATURA_WORKER_DATABASE_URL` to a direct connection (same
+database and runtime role), and keep the migration URL direct too. A loop that finds its lock gone stops and is
+elected again; the log says so.
+
 ## Drop-in mode: your own Keycloak
 
 Set `keycloak.enabled=false` and `keycloak.issuer=https://your-keycloak/realms/<realm>`. Install the Matura extension

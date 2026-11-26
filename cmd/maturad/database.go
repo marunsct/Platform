@@ -26,6 +26,24 @@ func migrate(ctx context.Context, log *slog.Logger, url, runtimeRole string) err
 	return nil
 }
 
+// openLockPool connects the direct (unpooled) connections the background loops hold their locks on. It fails at
+// once when they cannot be used: otherwise no loop would ever run.
+func openLockPool(ctx context.Context, cfg config.Config, log *slog.Logger) (*pgxpool.Pool, error) {
+	pool, err := store.Open(ctx, cfg.WorkerDatabaseURL)
+	if err == nil {
+		if err = pool.Ping(ctx); err == nil {
+			err = checkRuntimeRole(ctx, cfg, pool, "MATURA_WORKER_DATABASE_URL", log)
+		}
+		if err != nil {
+			pool.Close()
+		}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("MATURA_WORKER_DATABASE_URL: %w", err)
+	}
+	return pool, nil
+}
+
 // checkRuntimeRole refuses, outside development, a database role that row-level security does not bind: a
 // superuser, a BYPASSRLS role or the tables' owner (the migration URL reused). setting names the URL's variable.
 func checkRuntimeRole(ctx context.Context, cfg config.Config, pool *pgxpool.Pool, setting string, log *slog.Logger) error {

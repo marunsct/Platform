@@ -28,12 +28,12 @@ type Syncer struct {
 // Run loops until ctx ends, taking over when the active replica goes away.
 func (s *Syncer) Run(ctx context.Context) {
 	for ctx.Err() == nil {
-		release, ok, err := s.Service.Store.TryLeader(ctx, syncLock)
+		lctx, release, ok, err := s.Service.Store.TryLeader(ctx, syncLock)
 		if err != nil && ctx.Err() == nil {
 			s.Service.log().Warn("permissions sync: leader check failed", "err", err)
 		}
 		if ok {
-			s.lead(ctx)
+			s.lead(lctx)
 			release()
 		}
 		select {

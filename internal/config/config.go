@@ -16,6 +16,7 @@ type Config struct {
 	DatabaseURL        string // runtime role, subject to row-level security
 	MigrateDatabaseURL string // owner role, runs migrations at start-up
 	RuntimeRole        string // role that receives table privileges after migrations
+	WorkerDatabaseURL  string // direct connection for the background loops' locks; default DatabaseURL
 	HTTPAddr           string
 	MetricsAddr        string // separate listener for /metrics; empty turns it off
 	Issuer             string // Keycloak realm URL
@@ -69,6 +70,7 @@ func FromEnv() (Config, error) {
 		DatabaseURL:        os.Getenv("MATURA_DATABASE_URL"),
 		MigrateDatabaseURL: os.Getenv("MATURA_MIGRATE_DATABASE_URL"),
 		RuntimeRole:        getenv("MATURA_RUNTIME_ROLE", "matura_app"),
+		WorkerDatabaseURL:  getenv("MATURA_WORKER_DATABASE_URL", os.Getenv("MATURA_DATABASE_URL")),
 		HTTPAddr:           getenv("MATURA_HTTP_ADDR", ":6001"),
 		MetricsAddr:        metricsAddr(),
 		Issuer:             os.Getenv("MATURA_ISSUER"),

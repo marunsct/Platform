@@ -50,12 +50,12 @@ func (s *Streamer) defaults() {
 func (s *Streamer) Run(ctx context.Context) {
 	s.defaults()
 	for ctx.Err() == nil {
-		release, ok, err := s.Store.TryLeader(ctx, streamLock)
+		lctx, release, ok, err := s.Store.TryLeader(ctx, streamLock)
 		if err != nil && ctx.Err() == nil {
 			s.Log.Warn("audit stream: leader check failed", "err", err)
 		}
 		if ok {
-			s.lead(ctx)
+			s.lead(lctx)
 			release()
 		}
 		select {

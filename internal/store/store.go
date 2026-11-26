@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -42,14 +43,16 @@ type Scope struct {
 func (s Scope) InTenant(id uuid.UUID) Scope { s.TenantID = id; return s }
 
 type Store struct {
-	pool       *pgxpool.Pool
-	tenantKeys *TenantKeys // per-tenant keys (TS17); nil until EnableTenantKeys
+	pool        *pgxpool.Pool
+	lockPool    *pgxpool.Pool // where leaders hold their locks; nil: pool
+	leaderCheck time.Duration // how often a leader checks its lock connection; 0: leaderCheck
+	tenantKeys  *TenantKeys   // per-tenant keys (TS17); nil until EnableTenantKeys
 }
 
 func New(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 
 // LeaderConns is how many connections the background loops can hold at once: each leader keeps its advisory lock
-// on a connection of its own for as long as it leads (TryLeader).
+// on a connection of its own for as long as it leads (TryLeader). With UseLockPool they come from that pool.
 const LeaderConns = 9
 
 // Open connects a pool sized for maturad. pgx defaults to max(4, CPUs) connections, which the leader loops alone
@@ -193,21 +196,4 @@ func mapErr(err error) error {
 		}
 	}
 	return err
-}
-
-// TryLeader takes a session-level advisory lock on a connection of its own, so one replica runs a background loop.
-// release unlocks and returns the connection; ok is false when another replica holds the lock.
-func (s *Store) TryLeader(ctx context.Context, key int64) (release func(), ok bool, err error) {
-	conn, err := s.pool.Acquire(ctx)
-	if err != nil {
-		return nil, false, err
-	}
-	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1)`, key).Scan(&ok); err != nil || !ok {
-		conn.Release()
-		return nil, false, err
-	}
-	return func() {
-		_, _ = conn.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock($1)`, key)
-		conn.Release()
-	}, true, nil
 }

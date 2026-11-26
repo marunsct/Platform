@@ -54,17 +54,17 @@ func (p *Provisioner) defaults() {
 func (p *Provisioner) Run(ctx context.Context) {
 	p.defaults()
 	for ctx.Err() == nil {
-		release, ok, err := p.Store.TryLeader(ctx, provisionerLock)
+		lctx, release, ok, err := p.Store.TryLeader(ctx, provisionerLock)
 		if err != nil && ctx.Err() == nil {
 			p.Log.Warn("provisioner: leader check failed", "err", err)
 		}
 		if ok {
-			for ctx.Err() == nil {
-				if _, err := p.Round(ctx); err != nil && ctx.Err() == nil {
+			for lctx.Err() == nil {
+				if _, err := p.Round(lctx); err != nil && lctx.Err() == nil {
 					p.Log.Warn("provisioner round failed", "err", err)
 				}
 				select {
-				case <-ctx.Done():
+				case <-lctx.Done():
 				case <-time.After(p.Interval):
 				}
 			}

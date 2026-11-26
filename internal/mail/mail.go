@@ -75,17 +75,17 @@ func (m *Mailer) defaults() {
 func (m *Mailer) Run(ctx context.Context) {
 	m.defaults()
 	for ctx.Err() == nil {
-		release, ok, err := m.Store.TryLeader(ctx, mailerLock)
+		lctx, release, ok, err := m.Store.TryLeader(ctx, mailerLock)
 		if err != nil && ctx.Err() == nil {
 			m.Log.Warn("mailer: leader check failed", "err", err)
 		}
 		if ok {
-			for ctx.Err() == nil {
-				if _, err := m.Round(ctx); err != nil && ctx.Err() == nil {
+			for lctx.Err() == nil {
+				if _, err := m.Round(lctx); err != nil && lctx.Err() == nil {
 					m.Log.Warn("mailer round failed", "err", err)
 				}
 				select {
-				case <-ctx.Done():
+				case <-lctx.Done():
 				case <-time.After(m.Interval):
 				}
 			}
