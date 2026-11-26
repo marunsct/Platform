@@ -3,6 +3,8 @@ package api_test
 import (
 	"context"
 	"net/http"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -239,6 +241,75 @@ func TestSCIMMappingDuringRename(t *testing.T) {
 			map[string]any{"group": "Ops", "app": "devflow", "role": "operator"})
 		if code != http.StatusUnprocessableEntity {
 			t.Errorf("a mapping to the old name: %d %v", code, out)
+		}
+	})
+}
+
+// Pending invitations name the app roles to grant on acceptance: they follow a rename, or the person joins without
+// the role they were invited with.
+func TestRoleRenameKeepsInvitedRoles(t *testing.T) {
+	srv, _, _, pool := setupPool(t)
+	op := client{t: t, srv: srv, user: ids.New(), op: true}
+	op.must(http.StatusOK, "PUT", "/admin/v1/apps/devflow", manifest)
+	op.must(http.StatusOK, "PUT", "/admin/v1/apps/notes", notesManifest)
+	owner := client{t: t, srv: srv, user: ids.New()}
+	tid := owner.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "acme", "name": "Acme"})["id"].(string)
+	for _, app := range []string{"devflow", "notes"} {
+		owner.must(http.StatusOK, "PUT", "/v1/tenants/"+tid+"/apps/"+app, nil)
+	}
+	// a role of the same name in another app stays
+	for _, app := range []string{"devflow", "notes"} {
+		op.must(http.StatusCreated, "POST", "/admin/v1/apps/"+app+"/roles",
+			map[string]any{"name": "auditor", "permissions": []string{}})
+	}
+	base := "/v1/tenants/" + tid + "/invitations"
+	invite := func(c client) (id, token string) {
+		inv := owner.must(http.StatusCreated, "POST", base, map[string]any{"email": emailOf(c), "app_roles": []any{
+			map[string]any{"app": "devflow", "role": "auditor"}, map[string]any{"app": "notes", "role": "auditor"}}})
+		return inv["id"].(string), tokenOf(t, inv["accept_url"].(string))
+	}
+	roles := func(id string) string {
+		for _, it := range owner.must(http.StatusOK, "GET", base, nil)["items"].([]any) {
+			if inv := it.(map[string]any); inv["id"] == id {
+				var out []string
+				for _, r := range inv["app_roles"].([]any) {
+					out = append(out, r.(map[string]any)["app"].(string)+":"+r.(map[string]any)["role"].(string))
+				}
+				return strings.Join(out, " ")
+			}
+		}
+		return "not listed"
+	}
+	ana := client{t: t, srv: srv, user: ids.New()}
+	bo := client{t: t, srv: srv, user: ids.New()}
+	cy := client{t: t, srv: srv, user: ids.New()}
+	pending, token := invite(ana)
+	lapsed, _ := invite(bo)
+	expire(t, pool, lapsed)
+	revoked, _ := invite(cy)
+	owner.must(http.StatusNoContent, "DELETE", base+"/"+revoked, nil)
+
+	op.must(http.StatusOK, "PATCH", "/admin/v1/apps/devflow/roles/auditor", map[string]any{"name": "reviewer"})
+	for id, want := range map[string]string{
+		pending: "devflow:reviewer notes:auditor",
+		lapsed:  "devflow:reviewer notes:auditor", // it can be resent
+		revoked: "devflow:auditor notes:auditor",  // history
+	} {
+		if got := roles(id); got != want {
+			t.Errorf("invitation roles %q, want %q", got, want)
+		}
+	}
+	ana.must(http.StatusOK, "POST", "/v1/invitations:accept", map[string]any{"token": token})
+	got := grantedRoles(t, owner, tid, ana.user.String())
+	if want := []string{"devflow:reviewer", "notes:auditor"}; !slices.Equal(got, want) {
+		t.Errorf("grants after acceptance: %v, want %v", got, want)
+	}
+
+	duringRename(t, pool, "reviewer", "checker", func() {
+		code, out := owner.do("POST", base, map[string]any{"email": "dee@example.test",
+			"app_roles": []any{map[string]any{"app": "devflow", "role": "reviewer"}}})
+		if code != http.StatusUnprocessableEntity {
+			t.Errorf("an invitation to the old name: %d %v", code, out)
 		}
 	})
 }

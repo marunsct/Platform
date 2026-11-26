@@ -10,7 +10,7 @@ it at **`/portal/`**; there is nothing else to deploy. Technical details: [spec 
 |---|---|---|
 | Overview | organisation name, plan, status; counts of members, pending invitations, apps and workspaces; rename | everyone sees it; owners and admins rename |
 | Members | search; change a member's organisation role (owner, admin, member); remove a member; leave | everyone sees it; owners and admins change roles; only owners make or unmake owners; the last owner cannot be demoted or leave |
-| Invitations | invite by email with an organisation role and a role per enabled app; resend; revoke; state badges (pending, accepted, revoked, expired) | owners and admins |
+| Invitations | invite by email with an organisation role and a role per enabled app; resend; revoke; state badges (pending, accepted, revoked, expired). Open invitations follow a role that is renamed | owners and admins |
 | App access | enable or disable apps; grant a member an app role for the whole organisation or one workspace; revoke | everyone sees it; owners and admins change it |
 | Workspaces | list, create, rename | everyone sees them; owners and admins change them |
 | Roles | each app's roles, the permissions they grant and which is the default | everyone; installation operators also create, edit and delete roles (they apply in every organisation) |

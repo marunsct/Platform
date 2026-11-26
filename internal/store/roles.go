@@ -330,7 +330,10 @@ func (s *Store) UpdateRole(ctx context.Context, sc Scope, appSlug, name string, 
 		if err := versionRenamedGrants(ctx, tx, app.ID, newName); err != nil {
 			return err
 		}
-		return renameRoleInSCIMMappings(ctx, tx, app.ID, cur.Name, newName, v)
+		if err := renameRoleInSCIMMappings(ctx, tx, app.ID, cur.Name, newName, v); err != nil {
+			return err
+		}
+		return renameRoleInInvitations(ctx, tx, app.Slug, cur.Name, newName, v)
 	})
 	return out, err
 }

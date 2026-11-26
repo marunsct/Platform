@@ -187,6 +187,7 @@ The OpenAPI 3.1 document lives in `api/openapi.yaml` and is the source for gener
   the invitation's app roles (one that can no longer be granted is skipped), each other enabled app's default role
   (RL-4), and the invitation marked accepted. Members added directly (`POST …/members`, §5.1.2) get default roles too.
   Membership and grant changes reach apps as usual; invitations themselves are not contract events.
+- **Role renames:** pending and expired invitations that name the role follow it (`invitation.updated`).
 - **Accept page:** `GET /invitations/accept` is a self-contained page served by maturad. It shows the tenant and
   address (`/invitations/preview`), signs in or registers (`prompt=create`) at Keycloak with authorization code + PKCE
   as the public client `MATURA_PORTAL_CLIENT_ID` (default `matura-console`, whose redirect URIs must include the

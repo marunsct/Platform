@@ -208,12 +208,18 @@ func (s *Store) CreateInvitation(ctx context.Context, sc Scope, tenantID uuid.UU
 // not have, or a workspace of another tenant.
 func checkInvitedRoles(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, roles []InvitedRole) error {
 	for _, r := range roles {
-		var ok bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM app a
+		var appID uuid.UUID
+		err := tx.QueryRow(ctx, `SELECT a.id FROM app a
 			JOIN tenant_app ta ON ta.app_id = a.id AND ta.tenant_id = $1 AND ta.status = 'enabled'
-			JOIN app_role ar ON ar.app_id = a.id AND ar.name = $3
-			WHERE a.slug = $2)`, tenantID, r.App, r.Role).Scan(&ok); err != nil {
+			WHERE a.slug = $2`, tenantID, r.App).Scan(&appID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
+		}
+		ok := err == nil
+		if ok {
+			if ok, err = holdRole(ctx, tx, appID, r.Role); err != nil {
+				return err
+			}
 		}
 		if !ok {
 			return invalid("%s is not an enabled app with a role %q", r.App, r.Role)
@@ -230,6 +236,36 @@ func checkInvitedRoles(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, roles
 	}
 	return nil
 }
+
+// renameRoleInInvitations moves the app roles of invitations that can still be accepted (pending, or expired and
+// resendable) to a role's new name, so that acceptance grants it. Accepted and revoked invitations are history.
+func renameRoleInInvitations(ctx context.Context, tx pgx.Tx, appSlug, from, to string, v int64) error {
+	rows, err := tx.Query(ctx, `WITH changed AS (
+			UPDATE invitation i SET version = $4, app_roles = (
+				SELECT jsonb_agg(CASE WHEN r->>'app' = $1 AND r->>'role' = $2
+					THEN jsonb_set(r, '{role}', to_jsonb($3::text)) ELSE r END ORDER BY n)
+				FROM jsonb_array_elements(i.app_roles) WITH ORDINALITY AS x(r, n))
+			WHERE `+invitationNames+` AND `+liveTenant("i")+`
+			RETURNING i.*)
+		SELECT `+invitationCols+` FROM changed ORDER BY tenant_id, id`, appSlug, from, to, v)
+	if err != nil {
+		return err
+	}
+	invitations, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (Invitation, error) { return scanInvitation(r) })
+	if err != nil {
+		return err
+	}
+	for _, inv := range invitations {
+		if err := auditInvitation(ctx, tx, "invitation.updated", inv); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// invitationNames matches the invitations (alias i) that can still be accepted and name role $2 of app $1.
+const invitationNames = `i.state IN ('pending', 'expired')
+	AND i.app_roles @> jsonb_build_array(jsonb_build_object('app', $1::text, 'role', $2::text))`
 
 func (s *Store) ListInvitations(ctx context.Context, sc Scope, tenantID uuid.UUID) ([]Invitation, error) {
 	var out []Invitation
