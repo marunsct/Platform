@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: Apache-2.0
 -- Metering, quotas and billing export (TS18, technical specification §22).
 
 -- Usage an app reports for a tenant. event_id makes reporting idempotent (a retry is a duplicate, not new usage).

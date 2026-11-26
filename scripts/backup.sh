@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
 # Backs up Matura's databases (control plane, Keycloak and OpenFGA) to a directory, or restores and checks them.
 #
 #   scripts/backup.sh backup  <dir>                 pg_dump each database, write SHA-256 sums and a manifest
@@ -16,7 +17,7 @@
 # This covers Compose and VM installs; on Kubernetes use CloudNativePG backups (docs/guide/backup.md).
 set -euo pipefail
 
-usage() { sed -n 2,16p "$0"; exit 2; }
+usage() { sed -n 3,17p "$0"; exit 2; }
 cmd="${1:-}"; dir="${2:-}"
 [ -n "$cmd" ] && [ -n "$dir" ] || usage
 report=""

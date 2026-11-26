@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { createContext, useContext } from "react";
 import type { Auth, PortalConfig } from "../lib/auth";
 import type { Endpoints } from "../lib/endpoints";

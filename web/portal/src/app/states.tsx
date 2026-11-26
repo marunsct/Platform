@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import type { ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { CircleAlert, Lock } from "lucide-react";

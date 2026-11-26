@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
 # Pack each SDK as it would be published, install it into an empty project, and verify a test token with it.
 #
 #   sdk/check-packages.sh [typescript] [python] [go]     (default: all three)

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package audit streams tenants' audit logs to the destinations they configure (TS9, technical specification §13).
 package audit
 

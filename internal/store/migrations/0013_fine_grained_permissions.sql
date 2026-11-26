@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: Apache-2.0
 -- Fine-grained permissions with OpenFGA (TS11, technical specification §9.6). Installation-wide bookkeeping, not
 -- tenant-owned: the tuples themselves live in OpenFGA, namespaced by tenant (internal/fga).
 

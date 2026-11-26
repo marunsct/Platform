@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
 # Checks the deployment files: the Helm chart, the realm and the Compose file.
 #   deploy/test.sh          static checks (needs helm, docker compose and python3)
 #   deploy/test.sh --live   also builds the Keycloak image and imports the realm into a throwaway container

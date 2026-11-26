@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package events turns outbox changes into CloudEvents, signs them, and runs the relay that sequences the outbox,
 // delivers webhooks and prunes old rows (technical specification §8, contract §5–§7).
 package events

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // Sign-in for the portal. OIDC: authorization code with PKCE as the public client from /portal/config.json; tokens
 // live in memory only, are refreshed before they expire, and when that fails the browser goes back through the
 // identity provider, which signs the user straight in again while its session lasts ("silent re-login").

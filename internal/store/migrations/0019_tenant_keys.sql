@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: Apache-2.0
 -- Per-tenant data-encryption keys and customer-managed keys (TS17, technical specification §9.2). Each tenant has
 -- a 256-bit tenant key per version; tenant secrets (SSO client secret, audit stream secrets, placement passwords,
 -- export bundles) and the data keys apps use for field encryption are sealed under it. The tenant key itself is

@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: Apache-2.0
 -- Roles for the control-plane database. maturad runs as matura_app, which cannot bypass row-level security;
 -- migrations run as matura_owner. Change the passwords for anything but local development.
 CREATE ROLE matura_owner LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD 'matura-owner-dev';

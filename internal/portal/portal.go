@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package portal serves the customer portal (web/portal, built into dist/) at /portal/ with its runtime
 // configuration and a strict Content-Security-Policy. The build output is committed so `go build` needs no Node.
 package portal

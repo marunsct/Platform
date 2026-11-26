@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package config reads maturad's settings from the environment (technical specification §10).
 package config
 

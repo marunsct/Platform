@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: Apache-2.0
 -- Operator console (TS10): tenant lifecycle with a deletion grace period, plan entitlements with per-tenant
 -- overrides, and support access that a tenant can see and approve.
 

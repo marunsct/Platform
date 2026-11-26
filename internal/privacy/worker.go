@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package privacy runs maturad's data-protection background work (TS17, technical specification §14): it builds
 // tenant export bundles, clears expired ones, and purges audit events past each tenant's retention.
 package privacy

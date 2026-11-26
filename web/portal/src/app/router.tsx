@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { createRootRoute, createRoute, createRouter, Outlet, type RouterHistory } from "@tanstack/react-router";
 import { Shell } from "./Shell";
 import { AccountPage } from "../pages/Account";

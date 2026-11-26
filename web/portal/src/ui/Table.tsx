@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import type { HTMLAttributes, ReactNode, TdHTMLAttributes, ThHTMLAttributes } from "react";
 import { cx } from "./cx";
 

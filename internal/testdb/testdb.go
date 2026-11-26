@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package testdb gives integration tests a fresh, migrated control-plane database.
 //
 // Set MATURA_TEST_DATABASE_URL to a superuser connection (scripts/test-postgres.sh starts one). Each call creates a

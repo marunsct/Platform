@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package reqinfo carries what the layers of a request learn about it (id, route, tenant, caller) back to the
 // handlers around them, for metrics and logs. Inner routers and context copies cannot set that on the outer
 // *http.Request.

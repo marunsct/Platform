@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: Apache-2.0
 -- Idempotency keys no longer keep responses that hold a one-time secret (those sent with Cache-Control: no-store):
 -- such a key records only that the request ran, and a retry is refused instead of replayed.
 ALTER TABLE idempotency_key ADD COLUMN replayable boolean NOT NULL DEFAULT true;

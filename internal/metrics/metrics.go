@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package metrics exposes maturad's request and queue metrics in the Prometheus text format (TS20).
 //
 // It is a small implementation on purpose: request counts and latency histograms by method, route and status class,

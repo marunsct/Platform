@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package conformance is the Matura conformance kit (contract §10.4): a black-box checker that any app, written in
 // any language, runs against itself to prove it follows the app integration contract.
 //

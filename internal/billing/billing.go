@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package billing exports metered usage to a billing system (TS18, technical specification §22.3): Stripe Billing
 // meter events, Lago events or OpenMeter CloudEvents. Matura never handles payment data; the billing system prices
 // usage, invoices and collects. Each adapter is a plain HTTP client; the exporter sends usage in order from a cursor

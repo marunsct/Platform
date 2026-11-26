@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { cx } from "./cx";
 
 export function Spinner({ className, label }: { className?: string; label?: string }) {

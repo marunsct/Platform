@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: Apache-2.0
 -- Agent identity (TS15, technical specification §20): tenant service accounts and AI agents as principals.
 
 -- Each agent is a Keycloak confidential client (client credentials, token exchange) whose service-account user is

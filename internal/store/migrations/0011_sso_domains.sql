@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: Apache-2.0
 -- Enterprise SSO (TS13): verified email domains and one SSO connection per tenant.
 
 -- A domain is claimed by adding it (with a random challenge) and proven with a DNS TXT record at

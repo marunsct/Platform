@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 package dev.matura.keycloak;
 
 import org.keycloak.Config;

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // Which failed reads are tried again, and when. Mutations are never retried by themselves.
 import { ApiError } from "./api";
 import { RedirectingError } from "./auth";

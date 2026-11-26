@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Matura SDK for Python (contract: docs/spec/03-app-integration-contract.md)."""
 
 from .contract import CONTRACT_VERSION, Contract, ddl

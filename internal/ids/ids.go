@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package ids generates identifiers and validates the names users choose.
 package ids
 

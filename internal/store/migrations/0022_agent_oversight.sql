@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: Apache-2.0
 -- Human oversight of AI agents (TS15, technical specification §20.6): apps record approvals, rejections, overrides
 -- and interventions by people on what agents do; each is an audit event mapped to EU AI Act Articles 12, 14 and 26.
 -- event_id makes recording idempotent.

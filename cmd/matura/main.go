@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Command matura is the operator's command line for a Matura installation. `matura check` reads the readiness
 // report from maturad and lists every gap with its fix (docs/guide/readiness.md).
 package main

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 .PHONY: build test test-db vet up down keycloak-ext portal portal-test
 
 build:

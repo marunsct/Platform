@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package api is maturad's HTTP API (technical specification §5).
 package api
 

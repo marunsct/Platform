@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { Link } from "@tanstack/react-router";
 import { Building2, ExternalLink } from "lucide-react";
 import { useApp } from "../app/context";

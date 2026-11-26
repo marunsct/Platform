@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: Apache-2.0
 -- Instant revocation (technical specification §21). Access tokens live 5 minutes; a revocation makes maturad and
 -- the SDKs refuse tokens issued at or before not_before for a user (or an agent: as sub or as act.sub), in one
 -- tenant or everywhere (tenant_id NULL), for one session or all (session_id NULL). Rows are needed only while such

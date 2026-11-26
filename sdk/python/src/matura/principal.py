@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """The verified caller of a request (contract §2, §8)."""
 
 from __future__ import annotations

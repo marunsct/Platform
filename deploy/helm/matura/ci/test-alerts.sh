@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
 # Checks the chart's alert rules and dashboard (needs helm, python3 and docker):
 #   - promtool accepts the rendered rules and every dashboard query,
 #   - each alert fires on the series in alerts.test.yaml and stays quiet on healthy ones,

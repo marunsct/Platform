@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: Apache-2.0
 -- Database servers keep a fingerprint of their admin secret for display, and an SSL mode for connecting.
 ALTER TABLE db_server
     ADD COLUMN admin_secret_fingerprint text NOT NULL DEFAULT '',

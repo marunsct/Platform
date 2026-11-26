@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
 # Checks scripts/backup.sh against a real Postgres and OpenFGA (throwaway containers): a permission tuple written
 # before the backup survives restore-test and a real restore. Needs docker, curl and python3.
 set -euo pipefail

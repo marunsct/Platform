@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Command matura-mockidp is a small OpenID Connect provider for tests and CI (TS13, technical specification §17):
 // connect a tenant's SSO to it, or have an app sign in against it, without a real Okta or Entra. It signs RS256
 // tokens with a key made at start, knows the people given with -user, and asks nothing: the authorization

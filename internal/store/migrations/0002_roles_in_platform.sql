@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: Apache-2.0
 -- Roles are managed in Matura (ADR 0008): apps declare a permission catalogue, roles may be created or edited in
 -- Matura, and re-applying a manifest leaves those alone.
 

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
 # Starts a throwaway Postgres for the integration tests and prints the URL to export:
 #   eval "$(scripts/test-postgres.sh)"   then   make test
 # Uses the local Postgres binaries (no Docker needed). Stop it with: scripts/test-postgres.sh stop

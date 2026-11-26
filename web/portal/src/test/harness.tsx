@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // Renders the whole portal at one address in jsdom, against a fake maturad. Test files that use it start with
 // "// @vitest-environment jsdom".
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
