@@ -51,7 +51,84 @@ allowed = await api.check(p.tenant_id, f"user:{p.user_id}", "editor", f"canvas:{
 results = await api.batch_check(p.tenant_id, [(f"user:{p.user_id}", "viewer", f"canvas:{c}") for c in ids])
 ```
 
+## Database sessions per tenant
+
+With platform-managed placements (technical specification §7), `matura.db` gives a SQLAlchemy session that is already
+routed to the tenant's database and scoped to it, in all three modes. Install the `postgres` extra
+(`pip install "matura[fastapi,postgres]"`: SQLAlchemy, asyncpg and psycopg).
+
+```python
+from sqlalchemy.ext.asyncio import AsyncSession
+from matura import MaturaAPI
+from matura.db import TenantRouter
+
+tenants = TenantRouter(MaturaAPI(MATURA_URL, "agentcanvas", CLIENT_ID, CLIENT_SECRET))   # one per process
+matura = MaturaFastAPI(verifier, tenants=tenants)
+matura.install(app)                                       # refusals as problem+json
+
+@app.get("/runs")
+async def runs(db: AsyncSession = Depends(matura.tenant_session)):
+    return (await db.execute(select(Run))).scalars().all()  # this tenant's rows only
+
+async with tenants.tenant_session(tenant_id) as db:        # a background job: the id from its payload
+    ...
+# at shutdown: await tenants.aclose()
+```
+
+Synchronous code uses `SyncTenantRouter(SyncMaturaAPI(...))` and `with tenants.tenant_session(p) as db:`.
+
+- The session commits when the block (or the handler, before the response is sent) ends, rolls back when it raises, and
+  cannot be used afterwards. Every transaction, also one after your own `commit()`, starts with `matura.tenant_id`,
+  `matura.workspace_id`, `matura.user_id`, `application_name` (`<app>:<tenant>`) and, in schema mode, `search_path`.
+- Shared mode relies on your row-level security policies; write them with
+  `nullif(current_setting('matura.tenant_id', true), '')::uuid`, so a statement outside a tenant session sees nothing.
+  Connections of the shared pool are reset (settings, temporary tables, cursors, listens, advisory locks) before the
+  next tenant gets them.
+- `TenantNotReady` (503 with `Retry-After`, problem type `tenant-not-ready`) until the placement is `ready`;
+  `TenantSuspended` (403, `tenant-suspended`) while the tenant is suspended.
+- Credentials are kept in memory and asked for again after `max_age` (60 s). Pass every event your webhook or feed
+  receives to `tenants.handle_event(event)` and a change takes effect at once in that process. While maturad cannot be
+  reached, a tenant already served is served until its credentials' `expires_at` (one hour).
+- Pools: one for all shared tenants (`shared_pool_size`), one small one per schema or database tenant (`pool_size`,
+  `max_overflow`), at most `max_engines` kept (200; one in use is never closed), unused ones closed after
+  `idle_seconds` (10 minutes).
+- The app-managed manager is not routed (`RoutingError`): connect to storage you created with your own code.
+
+## Migrations
+
+Run your Alembic migrations in every tenant's storage and report new placements ready, with the `migrate` extra:
+
+```sh
+MATURA_API=https://id.example.com MATURA_APP=agentcanvas MATURA_CLIENT_SECRET=… \
+    python -m matura.migrate --all-tenants --alembic alembic.ini     # or: matura-migrate …; --tenant <id>
+```
+
+`env.py` must migrate on the connection it is given (the command refuses to report a tenant ready otherwise):
+
+```python
+connection = config.attributes.get("connection")
+if connection is None:
+    ...                                   # your usual engine, for development
+else:
+    context.configure(connection=connection, target_metadata=target_metadata)
+    with context.begin_transaction():
+        context.run_migrations()
+```
+
+- Each tenant is migrated as the role that owns its tables, after the contract tables (with row-level security in
+  shared mode). The shared database is migrated once per run. A failing tenant is reported and the others go on; exit
+  status 1. Tenants not provisioned, suspended or being deleted are skipped.
+- In shared mode the owner is subject to forced row-level security: a data migration sets `matura.tenant_id` tenant by
+  tenant, or it changes nothing.
+- New tenants: `webhook_router(secret, contract, begin, after_commit=migrator.handle_event)`, with
+  `migrator = Migrator(SyncMaturaAPI(...), alembic_upgrade("alembic.ini"))`. Not from a `contract.on` hook: that runs
+  inside the event's transaction. A failure there is logged; the next run of the command picks the tenant up.
+- App-managed storage: `Migrator(..., app_managed=lambda placement: url)`.
+- With `after_commit` taken, give a tenant router the events too:
+  `after_commit=lambda e: (tenants.handle_event(e), migrator.handle_event(e))`.
+
 Tests: `matura.testing.FakeIssuer` mints tokens for any tenant, roles and permissions; pass `issuer.jwks` to
 `Verifier(..., jwks=...)`.
 
-Run the SDK's own tests: `uv run pytest` (set `MATURA_TEST_DATABASE_URL` to also test on PostgreSQL).
+Run the SDK's own tests: `uv run pytest` (set `MATURA_TEST_DATABASE_URL`, a PostgreSQL superuser, to also test on
+PostgreSQL, tenant routing and migrations included).

@@ -427,7 +427,7 @@ requested ─► provisioning ─► provisioned ─► migrating ─► ready �
    `provisioned`.
 3. The app receives `placement.provisioned`, asks for credentials if platform-managed, runs its migrations
    (including the contract tables) and calls `POST …:ready`. `maturad` sets `ready`; the mapper's `pmode` claim and
-   the SDK's placement cache now route requests there.
+   the SDK now route requests there.
 4. Requests for a tenant whose placement is not `ready` get `503` with `Retry-After` and problem type
    `tenant-not-ready` from the SDK.
 5. Tenant deletion: placement `retiring` → `tenant.deleting` event → the app deletes its data and calls
@@ -445,23 +445,51 @@ credentials in memory only.
 
 ### 7.5 SDK routing
 
-`matura.tenant_session(principal)`:
+The SDKs route platform-managed placements: Python `tenant_session(principal)` (`matura.db.TenantRouter` and
+`SyncTenantRouter`), Go `matura.TenantPool` and TypeScript `tenantClient(principal, fn)` (`TenantClients`, for `pg`).
+Each takes a principal, or a tenant id for background jobs, and gives a transaction scoped to that tenant.
 
-- `shared`: one engine for the app's shared database; begins a transaction and runs
-  `set_config('matura.tenant_id', tid, true), set_config('matura.workspace_id', wid, true),
-  set_config('matura.user_id', uid, true)`.
-- `schema`: one engine per database server/database pair, sessions run `SET LOCAL search_path = t_<slug>` and the
-  same `set_config` calls (policies stay as a second layer).
-- `database`: one engine per tenant database, kept in an LRU (default 200 engines, small pools of 2–5 connections,
-  idle engines closed after 10 min). Large installations put PgBouncer in front.
+| Mode | Pool | Every transaction starts with |
+|---|---|---|
+| `shared` | one for all shared tenants (their roles are common) | `set_config` (transaction-local) of `matura.tenant_id`, `matura.workspace_id`, `matura.user_id`, `application_name` = `<app>:<tenant>` |
+| `schema` | one per tenant: each has its own role and password | the same, and `search_path` set to the tenant's schema |
+| `database` | one per tenant database | the same as `shared` |
 
-Placement lookups are cached (placement id, mode, server, version) and refreshed by `placement.*` events.
+Rules every SDK keeps:
+
+1. Credentials and pools are cached by tenant id; only the shared pool serves more than one tenant. A connection of the
+   shared pool is reset before reuse (session settings and role, temporary tables, cursors, listens, advisory locks);
+   one that was cancelled or cannot be reset is closed.
+2. A session needs a placement in state `ready`; otherwise `tenant-not-ready` (503, `Retry-After`). A `409` of type
+   `tenant-suspended` from the credentials call is its own refusal (403, `tenant-suspended`); any other `404` or `409`
+   is `tenant-not-ready`.
+3. Cached credentials are asked for again after 60 s (configurable) or at `expires_at`, whichever comes first, and at
+   once when the app passes the tenant's `tenant.*`, `placement.*` or `tenant_app.*` event to the router. A refusal
+   discards them. While maturad cannot be reached (network error, `429`, `5xx` other than a tenant key's) they are
+   used until `expires_at`.
+4. Pools of schema and database tenants are small (2 connections, up to 5), at most 200 are kept, least recently used
+   closed first, unused ones after 10 minutes, and never one in use. Large installations put PgBouncer in front.
+5. App-managed placements are not routed: the app connects to its own storage.
+
+A suspension therefore reaches a shared-mode tenant within the 60 s of rule 3 (at once with the event); schema and
+database tenants' roles are additionally disabled by Matura.
 
 ### 7.6 Migrations
 
-The app owns its migrations in every mode. The SDK provides `matura migrate --all-tenants` which walks every
-`ready` and `provisioned` placement of the app, runs the app's Alembic upgrade against it (contract tables first),
-and reports `ready`. Expand-and-contract migrations are required, since tenants upgrade one after another.
+The app owns its migrations in every mode. The Python SDK's `python -m matura.migrate --all-tenants` (installed also
+as `matura-migrate`; not a command of the `matura` binary) walks every tenant that enabled the app, and for each
+placement in `provisioned`, `migrating` or `ready`:
+
+1. asks for the credentials with `purpose: migrate`,
+2. in the tenant's storage, under an advisory lock, creates or updates the contract tables (row-level security in
+   shared mode) and runs the app's Alembic upgrade on that connection (once per run for the shared database),
+3. calls `:ready` when the placement was not `ready` yet.
+
+A tenant that fails is reported and the others go on (exit status 1); tenants not provisioned yet, suspended or being
+deleted are skipped. App-managed storage is migrated only through the library, which is told where it is.
+`Migrator.handle_event` does the same for one tenant on `placement.provisioned`, outside the event's transaction; if
+it fails, the next run of the command picks the tenant up. Apps in other languages implement these three steps with
+their own migration tool. Expand-and-contract migrations are required, since tenants upgrade one after another.
 
 ## 8. Outbox, webhooks and change feed
 

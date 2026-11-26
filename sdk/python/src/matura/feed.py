@@ -121,6 +121,40 @@ class MaturaAPI:
         await self._client.aclose()
 
 
+class SyncMaturaAPI:
+    """The data-placement calls of :class:`MaturaAPI` for synchronous code (:class:`matura.db.SyncTenantRouter`,
+    :mod:`matura.migrate`)."""
+
+    def __init__(self, base_url: str, app: str, client_id: str, client_secret: str, *,
+                 client: httpx.Client | None = None, timeout: float = 10.0):
+        self.base = base_url.rstrip("/")
+        self.app = app
+        self._auth = (client_id, client_secret)
+        self._client = client or httpx.Client(timeout=timeout)
+
+    def _send(self, method: str, path: str, *, params: dict[str, Any] | None = None,
+              body: dict[str, Any] | None = None) -> dict[str, Any]:
+        r = self._client.request(method, self.base + path, params=params, json=body, auth=self._auth)
+        r.raise_for_status()
+        return r.json()
+
+    def snapshot(self, tenant: str | None = None) -> dict[str, Any]:
+        return self._send("GET", f"/v1/apps/{self.app}/snapshot", params={"tenant": tenant} if tenant else None)
+
+    def placement(self, tenant: str) -> dict[str, Any]:
+        return self._send("GET", f"/v1/apps/{self.app}/placements/{tenant}")
+
+    def credentials(self, tenant: str, *, migrate: bool = False) -> dict[str, Any]:
+        return self._send("POST", f"/v1/apps/{self.app}/placements/{tenant}/credentials",
+                          body={"purpose": "migrate" if migrate else "runtime"})
+
+    def placement_ready(self, tenant: str) -> dict[str, Any]:
+        return self._send("POST", f"/v1/apps/{self.app}/placements/{tenant}:ready")
+
+    def close(self) -> None:
+        self._client.close()
+
+
 TupleLike = "tuple[str, str, str] | dict[str, str]"
 
 

@@ -15,6 +15,11 @@ dependencies = [
 [project.optional-dependencies]
 fastapi = ["fastapi>=0.110"]
 sqlalchemy = ["sqlalchemy[asyncio]>=2.0.30"]
+postgres = ["sqlalchemy[asyncio]>=2.0.30", "asyncpg>=0.29", "psycopg[binary]>=3.2"]
+migrate = ["sqlalchemy[asyncio]>=2.0.30", "alembic>=1.13", "psycopg[binary]>=3.2"]
+
+[project.scripts]
+matura-migrate = "matura.migrate:main"
 
 [dependency-groups]
 dev = [
@@ -24,6 +29,8 @@ dev = [
   "sqlalchemy[asyncio]>=2.0.30",
   "aiosqlite>=0.20",
   "asyncpg>=0.29",
+  "psycopg[binary]>=3.2",
+  "alembic>=1.13",
   "ruff>=0.6",
 ]
 
