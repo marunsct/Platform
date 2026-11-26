@@ -10,6 +10,7 @@ import { HomePage } from "../pages/Home";
 import { InvitationsPage } from "../pages/Invitations";
 import { MembersPage } from "../pages/Members";
 import { NotFoundPage } from "../pages/NotFound";
+import { OrganisationsPage } from "../pages/Organisations";
 import { OverviewPage } from "../pages/Overview";
 import { RolesPage } from "../pages/Roles";
 import { ScimPage } from "../pages/Scim";
@@ -19,6 +20,7 @@ import { WorkspacesPage } from "../pages/Workspaces";
 
 const root = createRootRoute({ component: () => <Shell />, notFoundComponent: NotFoundPage });
 const home = createRoute({ getParentRoute: () => root, path: "/", component: HomePage });
+const organisations = createRoute({ getParentRoute: () => root, path: "/organisations", component: OrganisationsPage });
 const account = createRoute({ getParentRoute: () => root, path: "/account", component: AccountPage });
 const tenant = createRoute({ getParentRoute: () => root, path: "/t/$tid", component: Outlet });
 const overview = createRoute({ getParentRoute: () => tenant, path: "/", component: OverviewPage });
@@ -56,7 +58,7 @@ const operatorUser = createRoute({ getParentRoute: () => operator, path: "/users
 const operatorAudit = createRoute({ getParentRoute: () => operator, path: "/audit", component: lazyRouteComponent(operatorPages, "InstallationAuditPage") });
 
 const operatorRoutes = operator.addChildren([operatorAudit, dashboard, operatorTenants, operatorTenant, operatorUsers, operatorUser, operatorApps, operatorApp, operatorPlans]);
-const routeTree = root.addChildren([home, account, operatorRoutes, tenant.addChildren([overview, members, invitations, apps, workspaces, roles, agents, audit, scim, sso, settings])]);
+const routeTree = root.addChildren([home, organisations, account, operatorRoutes, tenant.addChildren([overview, members, invitations, apps, workspaces, roles, agents, audit, scim, sso, settings])]);
 
 export const BASE_PATH = "/portal";
 

@@ -297,6 +297,17 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   (signing secret shown once), paused, resumed, retried and deleted by owners and admins, with each one's state and
   last error, read again every 5 s while shown. There is no test call: the `audit.sink.created` event itself is the
   first delivery.
+- **Choosing an organisation (portal):** `/portal/` opens the person's only organisation. With several it shows
+  **Organisations** (`/portal/organisations`) once per sign-in session (the token's `sid` is not the one the browser
+  stored; opening any organisation, by a link too, stores it), and otherwise opens the one remembered in the browser,
+  else the one `GET /v1/me/tenants` marks `last_used`, else the first. A suspended or pending-deletion organisation is
+  never opened this way (when none is active, the page is shown). The page lists the same entries as the switcher with
+  role, address name and status in words, **Installation** first for operators, **Create organisation** while
+  signup is open, focus on the one used last, and a search above seven. An operator without an organisation goes to
+  the operator area. `/portal/t/<slug>/…` is accepted and replaced by the id form. An address of an organisation that
+  is not the person's own says who is signed in and that they are not a member, offering **Choose an organisation**
+  and **Sign in as someone else** (sign-out), without asking the API about it; operators get the support-access views
+  instead. The portal's token stays without an organisation.
 - **Security in the organisation:** **Settings** has the security policy (§13.4), changed by owners and admins and
   shown read-only to others who may read it; the portal sends the whole policy with the version it read
   (`If-Match`), times typed in minutes and left in seconds as stored when untouched, and shows the server's reason for

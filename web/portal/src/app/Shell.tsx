@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useEffect, useState, type ReactNode } from "react";
-import { Link, Outlet, useMatches, useNavigate } from "@tanstack/react-router";
+import { Link, Navigate, Outlet, useMatches, useNavigate } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import {
   AppWindow,
@@ -30,12 +30,14 @@ import {
 } from "lucide-react";
 import { useApp } from "./context";
 import { CreateTenant } from "./CreateTenant";
+import { NotMember } from "./NotMember";
+import { findOrganisation } from "./organisations";
 import { PendingDeletion } from "./PendingDeletion";
 import { keys, useCurrentTenant, useMe, useTenants } from "./queries";
 import { Avatar, ErrorState, LoadingRows } from "./states";
 import { SupportBanner } from "./SupportBanner";
 import { SupportNote } from "./SupportNote";
-import { applyTheme, lastTenant, readTheme, rememberTenant, type ThemeChoice } from "./theme";
+import { applyTheme, lastTenant, readTheme, rememberSession, rememberTenant, type ThemeChoice } from "./theme";
 import { permissions } from "../lib/permissions";
 import { Badge, Button, Menu, MenuItem, MenuLabel, MenuSeparator, Skeleton, cx } from "../ui";
 
@@ -89,9 +91,12 @@ function NavLink({ to, params, icon: Icon, label, exact, onNavigate }: { to: str
 function useNavTenant() {
   const tenants = useTenants();
   const { tid } = useCurrentTenant();
+  const operator = !!useMe().data?.operator;
   const id = tid || lastTenant() || "";
-  const entry = tenants.data?.find((t) => t.id === id) ?? (tid ? undefined : tenants.data?.[0]);
-  return { tid: entry?.id ?? tid, entry };
+  const entry = findOrganisation(tenants.data, id) ?? (tid ? undefined : tenants.data?.[0]);
+  // someone else's organisation has no pages to offer a person who is not an operator
+  const foreign = !entry && !operator && tenants.isSuccess;
+  return { tid: entry?.id ?? (foreign ? "" : tid), entry };
 }
 
 function TenantSwitcher() {
@@ -282,9 +287,18 @@ export function Shell({ children }: { children?: ReactNode }) {
   const installation = useInOperatorArea();
   // without knowing who is signed in and their organisations, no page can be shown
   const failed = me.isLoadingError ? me : tenants.isLoadingError ? tenants : null;
+  // /t/<slug>/… is accepted and replaced by the id form
+  const routeId = useMatches().at(-1)?.routeId ?? "/t/$tid/";
+  const named = tid && !entry ? findOrganisation(tenants.data, tid) : undefined;
+  // operators reach other organisations with support access; for everyone else such an address leads nowhere
+  const foreign = !!tid && !entry && !named && tenants.isSuccess && me.data?.operator === false;
+  const sid = auth.identity()?.sid;
+  const member = entry?.id;
   useEffect(() => {
-    if (tid) rememberTenant(tid);
-  }, [tid]);
+    if (!member) return;
+    rememberTenant(member);
+    rememberSession(sid); // an organisation is open: nothing left to ask in this sign-in
+  }, [member, sid]);
   return (
     <div className="flex min-h-dvh">
       <aside className="sticky top-0 hidden h-dvh w-60 shrink-0 border-r border-border bg-bg-subtle md:block">
@@ -309,6 +323,10 @@ export function Shell({ children }: { children?: ReactNode }) {
         <main className={cx("mx-auto w-full max-w-5xl flex-1 px-4 py-8 md:px-8")}>
           {failed ? (
             <ErrorState error={failed.error} onRetry={() => void failed.refetch()} extra={<Button onClick={() => auth.signOut()}>Sign out</Button>} />
+          ) : named ? (
+            <Navigate to={routeId as "/t/$tid"} params={{ tid: named.id }} search={true as never} hash={true} replace />
+          ) : foreign ? (
+            <NotMember key={tid} />
           ) : (
             <>
               {tid && !loading && role === "operator" ? <SupportNote tid={tid} /> : null}

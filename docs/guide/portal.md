@@ -26,6 +26,12 @@ you on the same page when you switch. At its bottom, **Create organisation** mak
 with no organisation is offered the same. Both show only while the installation lets anyone create organisations
 (`MATURA_TENANT_SIGNUP`, below). Theme (light, dark, system) is in the user menu at the bottom.
 
+**Several organisations.** After you sign in, the portal's home shows **Organisations**: all of yours, with your role
+and any that are suspended or pending deletion marked so (operators see **Installation** first). Later visits open the
+one you used last, never a suspended or deleted one by itself. A link into an organisation, by its id or its address
+name (`/portal/t/acme/members`), opens it directly. A link into an organisation you are not a member of says which
+account you are signed in with and offers another organisation or another account.
+
 **Managing a member.** **Deactivate** keeps them a member, with their role and app roles, but ends their access to
 this organisation at once and refuses them new tokens for it until you **Reactivate** them. Their sessions, signing
 them out and resetting their second factors concern their whole account, so they are offered only for accounts your
