@@ -3480,6 +3480,129 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+  /admin/v1/billing/dead-letters:
+    get:
+      operationId: listBillingDeadLetters
+      summary: Usage the billing provider refused
+      description: |
+        Oldest first (§22.3). The export passed these events over; replay them once the cause is fixed.
+      tags: [operator]
+      parameters:
+        - name: cursor
+          in: query
+          description: '`next_cursor` of the previous page.'
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 100
+      responses:
+        '200':
+          description: A page of dead letters.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, provider, tenant_id, app, event_id, meter, quantity, time, status, error, failed_at]
+                      properties:
+                        id:
+                          type: integer
+                        provider:
+                          type: string
+                        tenant_id:
+                          type: string
+                          format: uuid
+                        app:
+                          type: string
+                        event_id:
+                          type: string
+                        meter:
+                          type: string
+                        quantity:
+                          type: integer
+                        time:
+                          type: string
+                          format: date-time
+                        status:
+                          type: integer
+                          description: The provider's HTTP status.
+                        error:
+                          type: string
+                        failed_at:
+                          type: string
+                          format: date-time
+                  next_cursor:
+                    type: [string, 'null']
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /admin/v1/billing/dead-letters:replay:
+    post:
+      operationId: replayBillingDeadLetters
+      summary: Send all refused usage again
+      description: Puts every dead letter back in the export queue. Audited as `billing.usage_replayed`.
+      tags: [operator]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: How many events were queued again.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [replayed]
+                properties:
+                  replayed:
+                    type: integer
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /admin/v1/billing/dead-letters/{id}:replay:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+    post:
+      operationId: replayBillingDeadLetter
+      summary: Send one refused usage event again
+      description: Puts the event back in the export queue. Audited as `billing.usage_replayed`.
+      tags: [operator]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: The event was queued again.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [replayed]
+                properties:
+                  replayed:
+                    type: integer
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /admin/v1/users:import:
     post:
       operationId: importUsers

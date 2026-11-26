@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -117,6 +118,62 @@ func (s *Server) billingExports(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+}
+
+// GET /admin/v1/billing/dead-letters?cursor=&limit=: usage the billing provider refused, oldest first.
+func (s *Server) listDeadLetters(w http.ResponseWriter, r *http.Request) {
+	var after int64
+	if v := r.URL.Query().Get("cursor"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n < 0 {
+			problem(w, http.StatusBadRequest, "bad-request", "cursor is not one this server returned")
+			return
+		}
+		after = n
+	}
+	limit := 100
+	if v := r.URL.Query().Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > 1000 {
+			problem(w, http.StatusBadRequest, "bad-request", "limit is 1 to 1000")
+			return
+		}
+		limit = n
+	}
+	items, err := s.store.DeadLetters(r.Context(), after, limit)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	var next *string
+	if len(items) == limit {
+		c := strconv.FormatInt(items[len(items)-1].ID, 10)
+		next = &c
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": nonNil(items), "next_cursor": next})
+}
+
+// POST /admin/v1/billing/dead-letters:replay: send all dead letters again.
+func (s *Server) replayDeadLetters(w http.ResponseWriter, r *http.Request) { s.replay(w, r, 0) }
+
+// POST /admin/v1/billing/dead-letters/{id}:replay: send one dead letter again.
+func (s *Server) deadLetterAction(w http.ResponseWriter, r *http.Request) {
+	raw, found := strings.CutSuffix(r.PathValue("id"), ":replay")
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if !found || err != nil || id < 1 {
+		problem(w, http.StatusNotFound, "not-found", "not found")
+		return
+	}
+	s.replay(w, r, id)
+}
+
+func (s *Server) replay(w http.ResponseWriter, r *http.Request, id int64) {
+	n, err := s.store.ReplayDeadLetters(r.Context(), operatorScope(r), id)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"replayed": n})
 }
 
 // POST /v1/apps/{app}/tenants/{tid}/oversight: a person approved, rejected, overrode, interrupted or stopped what an

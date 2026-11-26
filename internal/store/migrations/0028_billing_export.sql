@@ -12,3 +12,23 @@ SELECT set_config('matura.scope', '', true);
 
 CREATE UNIQUE INDEX usage_event_export ON usage_event (export_seq);
 CREATE INDEX usage_event_unsequenced ON usage_event (seq) WHERE export_seq IS NULL;
+
+-- Usage a provider refused for good: the cursor moved past it, and an operator can replay it. Operators only.
+CREATE TABLE billing_dead_letter (
+    id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    provider    text NOT NULL,
+    tenant_id   uuid NOT NULL,
+    app_id      uuid NOT NULL,
+    event_id    text NOT NULL,
+    status      integer NOT NULL,               -- the provider's HTTP status
+    error       text NOT NULL,
+    failed_at   timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (provider, tenant_id, app_id, event_id),
+    FOREIGN KEY (tenant_id, app_id, event_id) REFERENCES usage_event ON DELETE CASCADE
+);
+CREATE INDEX billing_dead_letter_usage ON billing_dead_letter (tenant_id, app_id, event_id);
+
+ALTER TABLE billing_dead_letter ENABLE ROW LEVEL SECURITY;
+ALTER TABLE billing_dead_letter FORCE ROW LEVEL SECURITY;
+CREATE POLICY operator_only ON billing_dead_letter
+    USING (matura_is_operator()) WITH CHECK (matura_is_operator());

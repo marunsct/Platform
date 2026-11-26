@@ -476,9 +476,30 @@ func (s *Store) PendingUsage(ctx context.Context, provider string, limit int) (i
 	return items, cursor, err
 }
 
-// UsageExported moves the provider's cursor past what was sent (exported) and skipped (no customer).
-func (s *Store) UsageExported(ctx context.Context, provider string, cursor int64, exported, skipped int, sendErr error) error {
+// RejectedUsage is a usage event the billing provider refused for good.
+type RejectedUsage struct {
+	Seq    int64 // BillableUsage.Seq
+	Status int   // the provider's HTTP status
+	Error  string
+}
+
+// UsageExported moves the provider's cursor past what was sent (exported), skipped (no customer) and rejected; the
+// rejected events are kept as dead letters in the same transaction.
+func (s *Store) UsageExported(ctx context.Context, provider string, cursor int64, exported, skipped int,
+	rejected []RejectedUsage, sendErr error) error {
 	return s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+		for _, r := range rejected {
+			if len(r.Error) > 1000 {
+				r.Error = r.Error[:1000]
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO billing_dead_letter (provider, tenant_id, app_id, event_id, status, error)
+				SELECT $1, tenant_id, app_id, event_id, $3, $4 FROM usage_event WHERE export_seq = $2
+				ON CONFLICT (provider, tenant_id, app_id, event_id)
+				DO UPDATE SET status = EXCLUDED.status, error = EXCLUDED.error, failed_at = now()`,
+				provider, r.Seq, r.Status, strings.ToValidUTF8(r.Error, "?")); err != nil {
+				return err
+			}
+		}
 		var msg *string
 		if sendErr != nil {
 			m := sendErr.Error()
@@ -521,6 +542,67 @@ func (s *Store) BillingExports(ctx context.Context) ([]BillingExportStatus, erro
 		out = []BillingExportStatus{}
 	}
 	return out, err
+}
+
+// DeadLetter is usage set aside because the billing provider refused it.
+type DeadLetter struct {
+	ID       int64     `json:"id"`
+	Provider string    `json:"provider"`
+	TenantID uuid.UUID `json:"tenant_id"`
+	App      string    `json:"app"`
+	EventID  string    `json:"event_id"` // the app's id of the usage event
+	Meter    string    `json:"meter"`
+	Quantity int64     `json:"quantity"`
+	Time     time.Time `json:"time"`
+	Status   int       `json:"status"`
+	Error    string    `json:"error"`
+	FailedAt time.Time `json:"failed_at"`
+}
+
+// DeadLetters lists dead letters with an id over after, oldest first (operators).
+func (s *Store) DeadLetters(ctx context.Context, after int64, limit int) ([]DeadLetter, error) {
+	var out []DeadLetter
+	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT d.id, d.provider, d.tenant_id, a.slug, d.event_id, u.meter, u.quantity,
+			u.occurred_at, d.status, d.error, d.failed_at FROM billing_dead_letter d
+			JOIN usage_event u ON (u.tenant_id, u.app_id, u.event_id) = (d.tenant_id, d.app_id, d.event_id)
+			JOIN app a ON a.id = d.app_id WHERE d.id > $1 ORDER BY d.id LIMIT $2`, after, limit)
+		if err != nil {
+			return err
+		}
+		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (DeadLetter, error) {
+			var d DeadLetter
+			return d, r.Scan(&d.ID, &d.Provider, &d.TenantID, &d.App, &d.EventID, &d.Meter, &d.Quantity, &d.Time,
+				&d.Status, &d.Error, &d.FailedAt)
+		})
+		return err
+	})
+	return out, err
+}
+
+// ReplayDeadLetters puts the usage of one dead letter (id), or of all of them (id 0), back in the export queue: it
+// gets a new export position, so the exporter sends it again with the tenant's current billing link. It returns how
+// many were queued; a given id that does not exist is ErrNotFound.
+func (s *Store) ReplayDeadLetters(ctx context.Context, sc Scope, id int64) (int64, error) {
+	var n int64
+	err := s.tx(ctx, sc, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `WITH d AS (DELETE FROM billing_dead_letter WHERE $1 = 0 OR id = $1
+				RETURNING tenant_id, app_id, event_id)
+			UPDATE usage_event u SET export_seq = NULL FROM d
+			WHERE (u.tenant_id, u.app_id, u.event_id) = (d.tenant_id, d.app_id, d.event_id)`, id)
+		if err != nil {
+			return err
+		}
+		if n = tag.RowsAffected(); n == 0 {
+			if id != 0 {
+				return ErrNotFound
+			}
+			return nil
+		}
+		return audit(ctx, tx, uuid.Nil, "billing.usage_replayed", "billing/dead-letters",
+			map[string]any{"dead_letter": id, "events": n})
+	})
+	return n, err
 }
 
 // ErrQuotaExceeded is a refused quota consume (the API answers 200 with allowed false; this is for SDK helpers).

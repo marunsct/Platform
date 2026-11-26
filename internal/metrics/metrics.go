@@ -162,6 +162,8 @@ func (m *Registry) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			gauge(&b, "matura_webhooks_failing", "Webhook endpoints in the failing state.", float64(bl.WebhooksFailing))
 			gauge(&b, "matura_emails_pending", "Emails waiting to be sent.", float64(bl.EmailsPending))
 			gauge(&b, "matura_email_oldest_pending_seconds", "Age of the oldest email waiting to be sent.", bl.OldestEmailAge)
+			gauge(&b, "matura_billing_dead_letters", "Usage events the billing provider refused, waiting for a replay.",
+				float64(bl.BillingDeadLetters))
 		}
 	}
 	_, _ = w.Write([]byte(b.String()))

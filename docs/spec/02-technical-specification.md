@@ -1264,7 +1264,12 @@ usage in `usage_event.export_seq` order from a cursor per provider (`billing_exp
 once they are committed (a sequencer under advisory lock 7351018, migration 0028), as the change feed numbers the
 outbox, so usage whose transaction commits late is still after the cursor. Usage of tenants not linked to that
 provider is counted as `skipped` and not sent; it is not sent later either. A failure keeps the cursor at the first
-unsent event, and the next round (every 30 s) resumes there. Every record carries a stable id,
+unsent event, and the next round (every 30 s) resumes there. The exception is a refusal of the records themselves: a
+4xx other than 401, 402, 403, 404, 405, 407, 408, 421, 423, 425 and 429 (those concern the API key, the URL or rate
+limits and are retried). A refused batch is halved until the refused event is alone; it is stored in
+`billing_dead_letter` in the transaction that moves the cursor past it, counted by the
+`matura_billing_dead_letters` metric, listed by `GET /admin/v1/billing/dead-letters` and queued again by
+`POST …/dead-letters/{id}:replay` or `…/dead-letters:replay` (the event gets a new `export_seq`). Every record carries a stable id,
 `<tenant>:<app>:<event id>`, so the provider counts a resent event once.
 
 | Provider | Call | Fields |
