@@ -79,7 +79,8 @@ again, check the list and rotate, create or resend to get a new one.
 Installation operators (the Keycloak realm role `matura-operator`) have a second area at **`/portal/operator`**, the
 first entry, **Installation**, of the organisation switcher. A coloured strip across the top says that you are in it:
 what you do there is about the whole installation. Anyone else who opens the address is told the page does not exist
-(the server refuses `/admin/v1` to them in any case).
+(the server refuses `/admin/v1` to them in any case). The shipped realm asks operators for a
+[second factor](kubernetes.md#a-second-factor-for-operators) at sign-in.
 
 | Page | What you can do |
 |---|---|

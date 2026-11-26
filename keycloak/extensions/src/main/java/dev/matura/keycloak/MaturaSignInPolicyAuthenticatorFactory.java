@@ -31,7 +31,11 @@ public class MaturaSignInPolicyAuthenticatorFactory implements AuthenticatorFact
         ProviderConfigProperty method = new ProviderConfigProperty(MaturaSignInPolicyAuthenticator.METHOD, "Method",
                 "Where this step runs.", ProviderConfigProperty.LIST_TYPE, "password");
         method.setOptions(List.of("password", "social", "reset", "direct_grant"));
-        return List.of(method);
+        ProviderConfigProperty role = new ProviderConfigProperty(MaturaSignInPolicyAuthenticator.SECOND_FACTOR_ROLE,
+                "Second factor for role", "Holders of this realm role need a second factor, whatever their "
+                        + "organisations require (the installation's operator role). Empty: nobody for a role.",
+                ProviderConfigProperty.STRING_TYPE, null);
+        return List.of(method, role);
     }
 
     @Override public Authenticator create(KeycloakSession session) { return new MaturaSignInPolicyAuthenticator(); }

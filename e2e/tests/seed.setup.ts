@@ -5,7 +5,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { test as setup, type Browser, type Page } from "@playwright/test";
 import { api, keycloakAdmin } from "../support/api";
 import { MATURA } from "../support/env";
-import { AUTH_DIR, expect, signIn, stateFile, type Role, type Seed } from "../support/portal";
+import { AUTH_DIR, enrolSecondFactor, expect, signIn, stateFile, type Role, type Seed } from "../support/portal";
 
 /** Signs in through the form, keeps the browser state and returns the access token the portal received. */
 async function firstSignIn(browser: Browser, role: Role, email: string): Promise<string> {
@@ -14,9 +14,13 @@ async function firstSignIn(browser: Browser, role: Role, email: string): Promise
   const token = page.waitForResponse((r) => r.url().endsWith("/protocol/openid-connect/token") && r.ok());
   await page.goto("/portal/account");
   await signIn(page, email);
+  // the shipped realm asks an operator for a second factor (plan 23, D4); nobody else is asked
+  if (role === "operator") await enrolSecondFactor(page);
   await expect(page.getByRole("heading", { level: 1, name: "My account" })).toBeVisible();
   await expect(page.getByText("verified", { exact: true })).toBeVisible(); // maturad has made the account
   const { access_token } = await (await token).json();
+  const { acr } = JSON.parse(Buffer.from(access_token.split(".")[1], "base64url").toString());
+  expect(acr, `the level of ${role}'s sign-in`).toBe(role === "operator" ? "2" : "1");
   await context.storageState({ path: stateFile(role) });
   await context.close();
   return access_token;

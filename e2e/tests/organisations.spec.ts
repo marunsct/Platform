@@ -73,10 +73,10 @@ test("a link into someone else's organisation says who is signed in", async ({ b
 });
 
 test("an operator sees Installation first", async ({ browser, fresh }) => {
-  const { email } = await personWith(browser, "boss", ["Gamma", "Delta"], true);
+  const { cookies } = await personWith(browser, "boss", ["Gamma", "Delta"], true);
   const page = await fresh();
+  await page.context().addCookies(cookies);
   await page.goto("/portal/");
-  await signIn(page, email);
   await loaded(page, "Organisations");
   await expect(entries(page)).toHaveCount(3);
   await expect(entries(page).first()).toContainText("Installation");

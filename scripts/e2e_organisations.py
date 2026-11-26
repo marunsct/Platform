@@ -211,11 +211,11 @@ def kc_user(email):
     return a.get(f"{KCA}/users", params={"email": email, "exact": "true"}).json()[0]["id"]
 
 
-def api(email):
+def api(email, **more):
     """maturad's API as this person (password grant of the portal's client)."""
     s = requests.Session()
     t = token({"client_id": "matura-console", "grant_type": "password", "username": email, "password": PASSWORD,
-               "scope": "openid"})
+               "scope": "openid", **more})
     s.headers["Authorization"] = "Bearer " + t["access_token"]
     return s
 
@@ -236,10 +236,21 @@ for client in (APP, OTHER):
                              "config": {}}]}).raise_for_status()
 
 operator = f"orgs-op-{RUN}@orgs.e2e.test"
-oid = kc_user(operator)
+# an operator needs a second factor: this one is created with its one-time code already set up, as a script's account
+# would be, and sends the code with the password grant
+op_secret = uuid.uuid4().hex
+r = a.post(f"{KCA}/users", json={
+    "username": operator, "email": operator, "emailVerified": True, "enabled": True, "firstName": "Test",
+    "lastName": "Operator", "credentials": [
+        {"type": "password", "value": PASSWORD, "temporary": False},
+        {"type": "otp", "userLabel": "e2e", "secretData": json.dumps({"value": op_secret}),
+         "credentialData": json.dumps({"subType": "totp", "digits": 6, "counter": 0, "period": 30,
+                                       "algorithm": "HmacSHA1"})}]})
+assert r.status_code == 201, r.text
+oid = a.get(f"{KCA}/users", params={"email": operator, "exact": "true"}).json()[0]["id"]
 role = a.get(f"{KCA}/roles/matura-operator").json()
 a.post(f"{KCA}/users/{oid}/role-mappings/realm", json=[role]).raise_for_status()
-OP = api(operator)
+OP = api(operator, totp=totp(op_secret))
 for client in (APP, OTHER):
     must(OP.put(f"{MD}/admin/v1/apps/{client}", json={
         "slug": client, "name": client, "auth": {"redirect_uris": [CALLBACK], "public_client": True},

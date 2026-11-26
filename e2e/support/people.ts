@@ -3,7 +3,7 @@
 import type { Browser, Page } from "@playwright/test";
 import { api, keycloakAdmin } from "./api";
 import { MATURA } from "./env";
-import { expect, loaded, seed, signIn } from "./portal";
+import { enrolSecondFactor, expect, loaded, seed, signIn } from "./portal";
 
 /** Opens My account on a signed-in page and returns the access token the portal received. */
 export async function tokenOf(page: Page): Promise<string> {
@@ -31,7 +31,11 @@ export async function holder(browser: Browser, email: string): Promise<string> {
 
 export interface Org { id: string; slug: string; name: string }
 
-/** A new person (an operator if asked) with organisations of their own, made through the API with their own token. */
+/**
+ * A new person (an operator if asked) with organisations of their own, made through the API with their own token.
+ * cookies are of the sign-in session: a page given them signs in without the form (an operator's would ask for the
+ * one-time code).
+ */
 export async function personWith(browser: Browser, who: string, names: string[], operator = false) {
   const { run } = seed();
   const stamp = Date.now().toString(36).slice(-5);
@@ -42,10 +46,12 @@ export async function personWith(browser: Browser, who: string, names: string[],
   const response = page.waitForResponse((r) => r.url().endsWith("/protocol/openid-connect/token") && r.ok());
   await page.goto("/portal/account");
   await signIn(page, email);
+  if (operator) await enrolSecondFactor(page);
   await expect(page.getByText("verified", { exact: true })).toBeVisible();
   const mine = api((await (await response).json()).access_token);
+  const cookies = await context.cookies();
   await context.close();
   const orgs: Org[] = [];
   for (const [i, name] of names.entries()) orgs.push(await mine<Org>("POST", "/v1/tenants", { slug: `${who}-${stamp}-${i}`, name: `${name} ${stamp}` }));
-  return { email, orgs, api: mine };
+  return { email, orgs, api: mine, cookies };
 }

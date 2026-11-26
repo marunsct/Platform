@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // The test fixture: it fails a test that logs a console error, throws in the page or gets an HTTP error it did not
 // say it expects; and it opens the portal as one of the seeded people.
+import { createHmac } from "node:crypto";
 import { test as base, expect, type Browser, type BrowserContext, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { MATURA, PASSWORD } from "./env";
@@ -99,6 +100,27 @@ export async function signIn(page: Page, email: string, password = PASSWORD) {
   await page.locator("#username").fill(email);
   await page.locator("#password").fill(password);
   await page.locator("#kc-login").click();
+}
+
+/** The one-time code of a secret as Keycloak's enrolment page gives it (RFC 6238). */
+function totp(secret: string): string {
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30_000)));
+  const h = createHmac("sha1", Buffer.from(secret)).update(counter).digest();
+  return String((h.readUInt32BE(h[19]! & 15) & 0x7fffffff) % 1_000_000).padStart(6, "0");
+}
+
+/**
+ * Sets up a one-time code on Keycloak's pages and saves the recovery codes: what an operator without a second factor
+ * is asked for during the sign-in.
+ */
+export async function enrolSecondFactor(page: Page) {
+  const secret = await page.locator("input[name=totpSecret]").inputValue();
+  await page.locator("input[name=totp]").fill(totp(secret));
+  await page.locator("input[name=userLabel]").fill("browser test");
+  await page.locator("#saveTOTPBtn").click();
+  await page.locator("#kcRecoveryCodesConfirmationCheck").check(); // enables the button
+  await page.locator("#saveRecoveryAuthnCodesBtn").click();
 }
 
 /** Waits until the page has its heading, nothing is still loading and the network is quiet. */

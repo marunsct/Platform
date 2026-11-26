@@ -151,7 +151,9 @@ whose alias starts with `matura` (each execution with its requirement, order and
 Check that the required action "Recovery Authentication Codes" is enabled, and register the
 [organisation chooser](kubernetes.md#adding-the-organisation-chooser-to-an-existing-realm). Social providers keep using
 `matura post broker login` and tenant providers `matura sso post login`, so those two are changed in place. Bind the
-new flows only when all are complete, and test a sign-in with an administrator session left open.
+new flows only when all are complete, and test a sign-in with an administrator session left open. The current flows
+also ask [operators for a second factor](kubernetes.md#a-second-factor-for-operators); a realm whose flows are current
+but older than that rule gets it from `keycloak/require_operator_second_factor.py`.
 
 ## 7. Not built yet
 

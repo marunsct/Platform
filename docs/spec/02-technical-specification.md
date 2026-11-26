@@ -134,7 +134,7 @@ deadlocks with them. After 20 attempts it answers 409 and the role keeps its nam
 |---|---|---|
 | Console user / end user | Keycloak access token with `aud: matura-api` | tenant from `tid`; tenant role decides what they may change |
 | App, for its user | the access token the app received for that user (`aud`: an active app's client id) | `GET /v1/me/tenants` only, about that user and that app (§6); 401 on every other route |
-| Operator | Keycloak token with realm role `matura-operator` | `operator` scope; every operator action is logged with a reason header for destructive calls |
+| Operator | Keycloak token with realm role `matura-operator` | `operator` scope; every operator action is logged with a reason header for destructive calls; the shipped realm requires a second factor to sign in (§16.2) |
 | App backend | client-credentials token of the app's confidential client | that app only; tenant given per call and checked against `tenant_app` |
 | Keycloak SPI | client-credentials token of `matura-keycloak` | internal endpoints `/internal/v1/*` only |
 
@@ -1692,10 +1692,20 @@ The other ways in run the same checks:
 | Flow (realm setting) | Steps |
 |---|---|
 | `matura post broker login` (social providers) | level 1: sign-in policy, `method=social`; level 2 as above |
-| `matura sso post login` (tenant IdPs) | `matura-sso` (§17), then level 1. The customer's IdP is responsible for MFA, so the token has `acr` `"1"`; step-up asks for a factor held by Keycloak |
+| `matura sso post login` (tenant IdPs) | `matura-sso` (§17), then level 1. The customer's IdP is responsible for MFA, so the token has `acr` `"1"`; step-up asks for a factor held by Keycloak. For a holder of the operator role, a conditional sub-flow then challenges or enrols a factor held by Keycloak (`acr` stays `"1"`) |
 | `matura reset credentials` (forgotten password) | emailed link, sign-in policy `method=reset`, levels 1 and 2 (a user with a second factor gives it before choosing a new password; Keycloak's default step that replaces the OTP is not used), new password |
 | `matura direct grant` (password grant; no Matura client allows it) | password, one-time code if configured, sign-in policy `method=direct_grant`: refused when a factor is required and no code could be checked |
 | `matura registration` | Keycloak's form with `matura-sso-registration` (`method=registration`) |
+
+**Operators.** The sign-in policy step's setting `second_factor_role` (empty: none) names a realm role whose
+holders need a second factor whatever their tenants say; the realm file sets it to `matura-operator` on all four
+steps (the chart writes `maturad.operatorRole` there). The extension decides it, from the user's role (direct, group
+or composite): at level 1 (`password`, `social`, `reset`) it raises the level to 2, so the factor is challenged or
+enrolled; the `direct_grant` step refuses unless a one-time code is set up and was checked. Tenant IdP sign-ins have
+no policy step, hence the sub-flow in the table. maturad itself does not check the level of an operator's token, a
+session opened before the role was given is not asked again, and a client's service account that holds the role
+signs in with its secret alone. Realms imported earlier have the rule only once it is added
+([guide](../guide/kubernetes.md#an-existing-realm), `keycloak/require_operator_second_factor.py`).
 
 All of them fail closed when maturad is unreachable. A user who lost every second factor signs in with a recovery
 code; without one an owner or admin resets their factors (§16.3). Realms imported before these flows keep their old

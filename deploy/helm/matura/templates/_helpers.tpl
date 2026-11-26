@@ -23,6 +23,8 @@ app.kubernetes.io/component: {{ .component }}
 {{/* The realm to import: the repository's, plus the social sign-in providers that have a client configured. */}}
 {{- define "matura.realm" -}}
 {{- $raw := .Files.Get "files/matura-realm.json" -}}
+{{- /* the operator role, and the sign-in steps that require a second factor of its holders */ -}}
+{{- $raw = replace "\"matura-operator\"" (quote .Values.maturad.operatorRole) $raw -}}
 {{- $providers := list -}}
 {{- range $provider := list "google" "github" -}}
 {{- if (index $.Values.keycloak.socialProviders $provider).existingSecret -}}

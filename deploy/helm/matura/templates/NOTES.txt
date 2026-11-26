@@ -10,7 +10,8 @@ WARNING: trustedProxies is empty. Behind the ingress, set it to the ingress cont
 in IP allow-lists, the audit log and rate limits are the ingress's.
 {{- end }}
 
-Make yourself an operator: give your Keycloak user the realm role "{{ .Values.maturad.operatorRole }}".
+Make yourself an operator: give your Keycloak user the realm role "{{ .Values.maturad.operatorRole }}", and sign in
+at once to set up its second factor (a realm imported by an earlier version: docs/guide/kubernetes.md).
 Register an app:  PUT {{ .Values.publicURL }}/admin/v1/apps/<slug> with its manifest (docs/guide).
 {{- if or .Values.openfga.enabled .Values.openfga.url }}
 Fine-grained permissions: on (OpenFGA {{ .Values.openfga.url | default "deployed with this release" }}).
