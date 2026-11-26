@@ -120,7 +120,9 @@ limited to its caller (`principal = matura.user_id`) or operator scope, which cl
 | App backend | client-credentials token of the app's confidential client | that app only; tenant given per call and checked against `tenant_app` |
 | Keycloak SPI | client-credentials token of `matura-keycloak` | internal endpoints `/internal/v1/*` only |
 
-`maturad` verifies tokens with the realm's JWKS (cached, refreshed on unknown `kid`). Local development can run with
+`maturad` verifies tokens with the realm's JWKS (cached, refreshed on unknown `kid`) and accepts access tokens only,
+by the rule apps apply ([contract §2.1](03-app-integration-contract.md)): an ID, refresh, logout or DPoP token
+answers 401, also when it carries maturad's audience. Local development can run with
 `MATURA_AUTH=dev`, which accepts `X-Matura-Dev-User` and `X-Matura-Dev-Scope` headers; the server refuses to start in
 that mode unless `MATURA_ENV=development`.
 

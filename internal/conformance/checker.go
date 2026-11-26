@@ -216,7 +216,7 @@ type tokenOpt func(jwt.MapClaims)
 func (c *Checker) claims(p *principal, perms []string, opts ...tokenOpt) jwt.MapClaims {
 	now := c.cfg.Now()
 	m := jwt.MapClaims{
-		"iss": c.cfg.Issuer.URL(), "aud": c.cfg.Audience, "azp": c.cfg.Audience, "sub": p.userID,
+		"typ": "Bearer", "iss": c.cfg.Issuer.URL(), "aud": c.cfg.Audience, "azp": c.cfg.Audience, "sub": p.userID,
 		"iat": now.Unix(), "exp": now.Add(5 * time.Minute).Unix(),
 		"email": p.email, "email_verified": true, "name": p.name,
 		"tid": p.tenantID, "tenant": p.slug, "wid": p.wid,
@@ -333,6 +333,12 @@ func (c *Checker) authentication(ctx context.Context, r Resource) {
 			return c.token(c.a, c.perms, func(m jwt.MapClaims) {
 				m["aud"] = "not-" + c.cfg.Audience
 				m["azp"] = "not-" + c.cfg.Audience
+			})
+		}},
+		// The same signature, issuer, audience and claims: only the token type tells it apart (contract §2.1).
+		{"id-token", "with an ID token", func() string {
+			return c.token(c.a, c.perms, func(m jwt.MapClaims) {
+				m["typ"], m["nonce"], m["at_hash"] = "ID", randomHex(8), randomHex(8)
 			})
 		}},
 		{"unknown-key", "with a token signed by an unknown key", func() string {

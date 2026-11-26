@@ -62,6 +62,48 @@ func TestJWTAuthenticator(t *testing.T) {
 			t.Errorf("%s: accepted", name)
 		}
 	}
+	// Only access tokens (contract §2.1): the realm signs ID, refresh and logout tokens with the same keys.
+	signHeader := func(typ string, mod func(jwt.MapClaims)) string {
+		c := jwt.MapClaims{"iss": a.Issuer, "aud": "matura-api", "sub": sub.String(), "exp": time.Now().Add(time.Minute).Unix()}
+		if mod != nil {
+			mod(c)
+		}
+		tok := jwt.NewWithClaims(jwt.SigningMethodES256, c)
+		tok.Header["typ"] = typ
+		s, err := tok.SignedString(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	set := func(k string, v any) func(jwt.MapClaims) { return func(c jwt.MapClaims) { c[k] = v } }
+	for name, token := range map[string]string{
+		"ID token":                       sign(key, set("typ", "ID")),
+		"ID token without typ (nonce)":   sign(key, set("nonce", "n-1")),
+		"ID token without typ (at_hash)": sign(key, set("at_hash", "x4Xf0v9AqEwM1c3bRr2k5A")),
+		"ID token without typ (c_hash)":  sign(key, set("c_hash", "x4Xf0v9AqEwM1c3bRr2k5A")),
+		"logout token without typ":       sign(key, set("events", map[string]any{})),
+		"refresh token":                  sign(key, set("typ", "Refresh")),
+		"DPoP-bound token":               sign(key, set("typ", "DPoP")),
+		"typ is null":                    sign(key, set("typ", nil)),
+		"typ is not a string":            sign(key, set("typ", 1)),
+		"logout header typ":              signHeader("logout+jwt", set("typ", "Bearer")),
+		"ID token with an at+jwt header": signHeader("at+jwt", set("typ", "ID")),
+	} {
+		if _, err := check(token); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	for name, token := range map[string]string{
+		"typ Bearer":                sign(key, set("typ", "Bearer")),
+		"typ Bearer with a nonce":   sign(key, func(c jwt.MapClaims) { c["typ"], c["nonce"] = "Bearer", "n-1" }),
+		"at+jwt header":             signHeader("at+jwt", nil),
+		"application/at+jwt header": signHeader("application/AT+JWT", nil),
+	} {
+		if _, err := check(token); err != nil {
+			t.Errorf("%s: refused: %v", name, err)
+		}
+	}
 	p, _ = check(sign(key, func(c jwt.MapClaims) { delete(c, "realm_access") }))
 	if p.Operator {
 		t.Error("operator without the realm role")

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -120,7 +121,8 @@ func (DevAuthenticator) Authenticate(r *http.Request) (Principal, error) {
 	}, nil
 }
 
-// JWTAuthenticator verifies Keycloak access tokens: signature from the realm's JWKS, issuer, audience, expiry.
+// JWTAuthenticator verifies Keycloak access tokens: signature from the realm's JWKS, issuer, audience, expiry, and
+// that the token is an access token.
 type JWTAuthenticator struct {
 	Keyfunc      jwt.Keyfunc
 	Issuer       string
@@ -156,12 +158,15 @@ func (a JWTAuthenticator) Authenticate(r *http.Request) (Principal, error) {
 		return Principal{}, errNoCredentials
 	}
 	var c claims
-	_, err := jwt.ParseWithClaims(token, &c, a.Keyfunc,
+	parsed, err := jwt.ParseWithClaims(token, &c, a.Keyfunc,
 		jwt.WithIssuer(a.Issuer), jwt.WithAudience(a.Audience), jwt.WithExpirationRequired(),
 		jwt.WithValidMethods([]string{"RS256", "RS384", "RS512", "ES256", "ES384", "PS256"}),
 		jwt.WithLeeway(30*time.Second))
 	if err != nil {
 		return Principal{}, errors.New("invalid access token")
+	}
+	if !isAccessToken(parsed.Header, token) {
+		return Principal{}, errors.New("not an access token: send the access token, not an ID or refresh token")
 	}
 	id, err := uuid.Parse(c.Subject)
 	if err != nil {
@@ -189,6 +194,39 @@ func (a JWTAuthenticator) Authenticate(r *http.Request) (Principal, error) {
 		Operator:      a.OperatorRole != "" && slices.Contains(c.RealmAccess.Roles, a.OperatorRole),
 		SessionID:     c.SessionID,
 	}, nil
+}
+
+// isAccessToken refuses the other tokens the realm signs with the same keys (contract §2.1, the rule the SDKs apply):
+// an ID token names maturad's audience too when MATURA_AUDIENCE is a login client or a mapper adds it. Keycloak sets
+// the typ claim ("Bearer", "ID", "Refresh", "Logout"); without it, a claim only ID or logout tokens carry gives them
+// away. token's signature is already verified.
+func isAccessToken(header map[string]any, token string) bool {
+	if h, present := header["typ"]; present {
+		s, _ := h.(string)
+		switch strings.ToLower(s) {
+		case "jwt", "at+jwt", "application/at+jwt":
+		default:
+			return false
+		}
+	}
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	raw, err := jwt.NewParser().DecodeSegment(parts[1])
+	var c map[string]any // claim names are case-sensitive, unlike struct tags
+	if err != nil || json.Unmarshal(raw, &c) != nil {
+		return false
+	}
+	if typ, present := c["typ"]; present {
+		return typ == "Bearer"
+	}
+	for _, name := range []string{"nonce", "at_hash", "c_hash", "events"} {
+		if _, present := c[name]; present {
+			return false
+		}
+	}
+	return true
 }
 
 type ctxKey struct{}

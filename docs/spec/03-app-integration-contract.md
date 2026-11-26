@@ -429,8 +429,8 @@ tested without a running Matura.
 `matura conformance --app http://localhost:8000 --manifest matura.yaml` runs against any running app. It issues
 tokens from a built-in test issuer for two tenants, sends signed events, and checks that the app:
 
-- refuses requests without a token, with an expired token, or with a token for another audience (it does not yet
-  send an ID token; test §2.1 yourself unless you use an SDK);
+- refuses requests without a token, with an expired token, with a token for another audience, or with an ID token
+  (§2.1);
 - refuses an action whose permission is missing from `perms`;
 - never returns tenant A's records to tenant B (it creates records as A through the app's own API, listed in the
   manifest's `conformance` section, then reads them as B);
