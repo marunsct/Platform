@@ -181,18 +181,21 @@ func run(ctx context.Context, log *slog.Logger) error {
 	}
 
 	server := api.New(st, auth, keys, log)
+	var byok []string
+	for _, p := range strings.Split(os.Getenv("MATURA_BYOK_PROVIDERS"), ",") {
+		if p = strings.TrimSpace(strings.ToLower(p)); p != "" {
+			byok = append(byok, p)
+		}
+	}
+	customer := &secrets.CustomerKeys{Providers: byok, AllowHTTP: cfg.Env == "development", Outbound: cfg.Outbound}
 	tenantKeysOn := false
 	if v := strings.ToLower(os.Getenv("MATURA_TENANT_KEYS")); v != "off" && v != "false" {
 		tenantKeysOn = true
-		var byok []string
-		for _, p := range strings.Split(os.Getenv("MATURA_BYOK_PROVIDERS"), ",") {
-			if p = strings.TrimSpace(strings.ToLower(p)); p != "" {
-				byok = append(byok, p)
-			}
-		}
-		server.EnableTenantKeys(keys, &secrets.CustomerKeys{Providers: byok, AllowHTTP: cfg.Env == "development",
-			Outbound: cfg.Outbound})
+		server.EnableTenantKeys(keys, customer)
 		log.Info("tenant keys on", "customer_managed_providers_preview", byok)
+	} else {
+		server.OpenTenantKeys(keys, customer)
+		log.Info("tenant keys off: nothing new is sealed under them; what already is still opens")
 	}
 	if cfg.OpenFGAURL != "" {
 		svc := &access.Service{Client: &fga.Client{URL: cfg.OpenFGAURL, Token: cfg.OpenFGAToken}, Store: st,

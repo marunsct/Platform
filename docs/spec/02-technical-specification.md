@@ -586,7 +586,9 @@ then dropped from memory.
 No key service is called inside a database transaction, so a slow one holds no pool connection, and concurrent
 misses of one key share one call. Rotation and provider changes call the key service first and apply the result only
 if the keys are still as they read them, retrying twice and then answering 409.
-maturad turns tenant keys on by default (`MATURA_TENANT_KEYS=off` turns them off; existing secrets keep opening).
+maturad turns tenant keys on by default. `MATURA_TENANT_KEYS=off` turns them off: nothing new is sealed under them
+and the tenant key endpoints and new data keys answer 501, while existing secrets, export bundles and data keys
+(`data-keys:unwrap`) keep opening. Keep `MATURA_BYOK_PROVIDERS` set while any tenant uses its own key.
 Tenant export bundles (§19.5) are sealed under the tenant key at rest too (associated data `tenant_export:<id>`); the
 download opens them, and the recorded SHA-256 is of the plain bundle.
 
@@ -709,11 +711,9 @@ URLs operators supply, app webhook endpoints (`/admin/v1/apps/{app}/webhooks`) a
 | `MATURA_KEK_PREVIOUS` | comma-separated earlier local KEKs that still open old secrets until `POST /admin/v1/keys:rewrap` |
 | `MATURA_KEK_PREVIOUS_<n>_PROVIDER`, `_<n>_<setting>` | earlier key-service keys, open only, with that provider's settings under this prefix; kept until `GET /admin/v1/keys` says removable (§9.1) |
 | `MATURA_TENANT_KEYS` | `on` (default) seals tenant secrets under per-tenant keys destroyed on deletion; `off` (§9.2) |
-| `MATURA_BYOK_PROVIDERS` | comma-separated providers tenants may bring their own key from (`transit`, `awskms`, `gcpkms`, `azurekv`); unset: off |
-| `MATURA_PUBLIC_URL` | where people reach maturad, for links in emails (default `http://localhost:6001`, for development). Outside development required: https, and not localhost or a loopback address |
 | `MATURA_BYOK_PROVIDERS` | preview: comma-separated providers tenants may bring their own key from (`transit`, `awskms`, `gcpkms`, `azurekv`); unset: off |
+| `MATURA_PUBLIC_URL` | where people reach maturad, for links in emails (default `http://localhost:6001`, for development). Outside development required: https, and not localhost or a loopback address |
 | `MATURA_OUTBOUND_ALLOW` | private targets tenant-supplied URLs may reach: comma-separated CIDR ranges, addresses, host names, `*.suffix`; unset: public addresses only (§9.5) |
-| `MATURA_PUBLIC_URL` | where people reach maturad, for links in emails (default `http://localhost:6001`) |
 | `MATURA_INVITE_ACCEPT_URL` | page invitation links open (default `<MATURA_PUBLIC_URL>/invitations/accept`). Outside development, when set: https, and not localhost or a loopback address |
 | `MATURA_PORTAL_CLIENT_ID` | public Keycloak client the portal and the accept page sign in with (default `matura-console`) |
 | `MATURA_SMTP_ADDR` | `host:port` of the mail relay; unset: emails are queued, not sent |

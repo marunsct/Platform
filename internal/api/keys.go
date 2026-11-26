@@ -29,9 +29,16 @@ func (s *Server) EnableTenantKeysTTL(ring *secrets.Ring, customer *secrets.Custo
 	s.store.EnableTenantKeys(ring, cw, ttl).SetLogger(s.log)
 }
 
+// OpenTenantKeys is for a server with tenant keys turned off: what was sealed under them while they were on still
+// opens, but no key is created, rotated or moved, and nothing new is sealed under one.
+func (s *Server) OpenTenantKeys(ring *secrets.Ring, customer *secrets.CustomerKeys) {
+	s.EnableTenantKeys(ring, customer)
+	s.store.TenantKeys().OpenOnly()
+}
+
 func (s *Server) tenantKeys(w http.ResponseWriter) *store.TenantKeys {
 	tk := s.store.TenantKeys()
-	if tk == nil {
+	if !tk.Sealing() {
 		problem(w, http.StatusNotImplemented, "tenant-keys-off", "tenant keys are not enabled on this server")
 	}
 	return tk
@@ -174,8 +181,9 @@ func (s *Server) unwrapDataKey(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	tk := s.tenantKeys(w)
+	tk := s.store.TenantKeys() // opening keeps working when tenant keys are turned off
 	if tk == nil {
+		s.tenantKeys(w)
 		return
 	}
 	var in struct {

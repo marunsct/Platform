@@ -153,7 +153,7 @@ func exportAAD(id uuid.UUID) string { return "tenant_export:" + id.String() }
 // sealBundle seals a bundle under the tenant's key when tenant keys are on (technical specification §9.2), so a
 // bundle at rest is shredded with the tenant's keys.
 func (s *Store) sealBundle(ctx context.Context, tid, id uuid.UUID, bundle []byte) ([]byte, error) {
-	if s.tenantKeys == nil {
+	if !s.tenantKeys.Sealing() {
 		return bundle, nil
 	}
 	return s.tenantKeys.Seal(ctx, tid, bundle, exportAAD(id))

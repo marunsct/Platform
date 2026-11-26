@@ -64,6 +64,8 @@ type TenantKeys struct {
 	cache map[tenantKeyID]cachedKey
 	gen   uint64 // counts forget calls; a load that straddles one is not cached
 
+	openOnly bool // see OpenOnly; set before the store serves
+
 	// flight makes concurrent misses of one key share one call to its key service
 	flight singleflight.Group
 }
@@ -94,6 +96,13 @@ func (s *Store) EnableTenantKeys(ring *secrets.Ring, customer CustomerWrapper, t
 	return tk
 }
 
+// OpenOnly stops new use of tenant keys (MATURA_TENANT_KEYS=off): nothing more is sealed under them, while what
+// already is, app data keys included, still opens. Call it before the store serves.
+func (tk *TenantKeys) OpenOnly() { tk.openOnly = true }
+
+// Sealing says whether new secrets are sealed under tenant keys and tenants can manage them.
+func (tk *TenantKeys) Sealing() bool { return tk != nil && !tk.openOnly }
+
 // SetLogger sets where the answers of tenants' key services are logged.
 func (tk *TenantKeys) SetLogger(l *slog.Logger) {
 	if l != nil {
@@ -118,7 +127,7 @@ func (s *Store) ForTenant(km secrets.KeyManager, tenantID uuid.UUID) secrets.Key
 
 // forTenant seals new tenant secrets under the tenant key when tenant keys are on; otherwise under km itself.
 func (s *Store) forTenant(km secrets.KeyManager, tenantID uuid.UUID) secrets.KeyManager {
-	if s.tenantKeys == nil || tenantID == uuid.Nil {
+	if !s.tenantKeys.Sealing() || tenantID == uuid.Nil {
 		return km
 	}
 	return tenantKM{tk: s.tenantKeys, tenant: tenantID, base: km}

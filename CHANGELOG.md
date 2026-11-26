@@ -102,6 +102,7 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Fixed
 
+- Turning tenant keys off no longer makes secrets, export bundles and data keys sealed under them unreadable.
 - One unreadable audit destination stopped audit streaming for every tenant.
 - A webhook endpoint past the change-feed horizon stayed `active`, delivered nothing and only wrote a log line. A
   failing endpoint showed `active` again after a round with only other apps' events. After 30 idle days, new webhook
