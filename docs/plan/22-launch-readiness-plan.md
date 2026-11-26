@@ -251,7 +251,29 @@ Rules for the development sessions:
 |---|---|
 | 1: T1, T2, T3 | done 2026-11-26 (Go 1.27.4, the newest release; 1.25 is also out of support since 1.27 shipped) |
 | 1: B1 | waiting for the owner: needs push access |
-| 1: T4, and 2 to 8 | build started 2026-11-26 |
+| 2 to 6: S1 to S16, R1 to R15, K1 to K6, P1 to P5, D2 to D6 | built and merged into `launch-readiness` 2026-11-26 |
+| 7: C3, C4, image pinning from C5 | done |
+| 8: V1 | in progress |
+| 1: T4; 6: P6; 7: C1, C2, rest of C5, C6, C7; 8: V2 and the mock SAML provider | second wave |
+| 8: V3 to V7 | need the owner: live provider accounts, a cluster, load and recovery environments, a penetration tester |
+
+Found while building and fixed: ID tokens accepted by `maturad` (F1); role renames leaving old names in app tables,
+SCIM mappings, invitations and OpenFGA, and a deadlock in the fix (F2, F6 to F8); the invitation accept URL not
+checked (F3); signed-in and internal routes not rate limited (F4). S11 was worse than written: Keycloak never resolves
+`${env.X:default}`, so every earlier install got the public admin secret whatever was configured.
+
+Open:
+
+- **Owner decision:** `POST /admin/v1/users:import` still lets an operator make themselves owner of an existing tenant
+  and then allow support access (bypasses S4). Recommended: refuse owner assignment for a tenant that has an owner.
+- The opt-in Keycloak Go tests `TestAgainstKeycloak`, `TestAgentsAgainstKeycloak` and `TestRealmExportImports` need
+  updating for Keycloak 26.8 and the new realm placeholders. Not changed: a build session was refused permission.
+- User import still links accounts by unverified email; account erasure still matches on unverified email.
+- BYOK stays preview: a tenant can still name any cloud key the installation's identity can use.
+- Keycloak fetches SSO metadata itself, so its egress must be restricted. The realm's SMTP has no authentication or
+  StartTLS settings.
+- No cluster run yet: Helm hooks, `preStop`, upgrades and rolling restarts are unproven (V4).
+- Data made stale by role renames before F2 is not repaired.
 
 ## 11. Sources for the version findings
 
