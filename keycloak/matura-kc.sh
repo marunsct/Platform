@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
 # Entry point of Matura's Keycloak image: checks the settings the realm import needs, then runs kc.sh.
 # Keycloak keeps a ${NAME} placeholder it cannot resolve as the value itself, so a realm imported without the
 # matura-admin secret would have a secret anyone can read in the repository.

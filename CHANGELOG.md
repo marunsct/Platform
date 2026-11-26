@@ -1,8 +1,129 @@
 # Changelog
 
-## Unreleased
+## 1.0.0 (unreleased)
+
+No earlier version was released. "Upgrading" and "Security" are for installations and apps built from earlier code
+(`main` as of 2026-10-18). Step-by-step: [upgrading and rolling back](docs/guide/upgrade.md).
+
+### Upgrading: do these first
+
+- **Rotate the `matura-admin` client secret.** Every earlier Kubernetes and Compose install imported the development
+  secret printed in this repository, whatever was configured, and kept it. That client manages users, clients and
+  identity providers. Set your own, then check the realm's admin events and users
+  ([how](docs/guide/kubernetes.md#rotate-the-old-matura-admin-secret)). The SMTP settings of such a realm are the
+  development ones too.
+- **Plan an outage, not a rolling upgrade.** Keycloak 26.8 cannot run beside 26.4, and an earlier `maturad` cannot
+  open secrets that this version writes. Rolling back means restoring the backup taken before the upgrade.
+- **Keycloak 26.8.2.** An existing `matura` realm needs two changes by hand: give `matura-admin` the `kc-admin-api`
+  default client scope (without it session, MFA, SSO and agent calls fail with 401) and allow
+  `matura-token-mapper` to client administrators (without it creating an agent fails with 403)
+  ([steps](docs/guide/kubernetes.md#upgrading-keycloak-from-264-to-268)). Self-registering people now verify their
+  email before choosing a password. Drop-in installs need the extension built for 26.8.
+- **https URLs are required** outside `MATURA_ENV=development`: `MATURA_PUBLIC_URL`, `MATURA_ISSUER` and, when set,
+  `MATURA_INVITE_ACCEPT_URL` must be https and not localhost or a loopback address. The chart requires `publicURL` and
+  `keycloak.hostname` (or `keycloak.issuer`).
+- **New ports:** maturad 6001 (was 8080), Keycloak 6002, Mailpit 6003, OpenFGA 6004, portal development server 6005,
+  metrics 6006 (was 9090). Update proxies, scrape settings, redirect URIs of an existing realm, `MATURA_URL` and any
+  other address that names the old ones.
+- **Database role:** outside development maturad refuses to start when its database role is a superuser, has
+  `BYPASSRLS` or owns the tables, directly or through membership.
+- **Migrations 0016 to 0023 and 0026 to 0029.** Migration 0026 drops every stored idempotent response (a retry of an
+  earlier request answers 409); 0027 erases the bodies of emails already sent or failed. `maturad migrate` is a new
+  command; without `MATURA_MIGRATE_DATABASE_URL` a serving maturad refuses to start on a schema that lacks a
+  migration.
+- **Helm chart:** a pre-install and pre-upgrade Job migrates and the serving pods no longer get the owner URL; the
+  chart generates no secret, so `kek`, `internalToken` and `keycloakClientSecret` (at least 32 characters) must come
+  from values, your Secret or the release's existing one; an enabled ingress needs `ingress.tls` for its hosts outside
+  development; the metrics port is reachable from the `monitoring` namespace only (`networkPolicy.metricsFrom`); the
+  preStop wait needs Kubernetes 1.30 (`maturad.preStopSeconds=0` on older clusters); set `trustedProxies` behind an
+  ingress.
+- **Realm and Compose:** the production realm takes the portal's redirect URIs from `MATURA_PUBLIC_URL`, has no demo
+  client, and has Google or GitHub sign-in only when configured. A realm imported earlier keeps `agentcanvas`, `google`
+  and `github`: delete what you do not use. Matura's Keycloak image refuses `--import-realm` without a client secret
+  of 32 characters and without `MATURA_PUBLIC_URL`. Compose publishes its ports on 127.0.0.1 only.
+- **Building from source needs Go 1.27** (the Go SDK module too).
+
+### Changed behaviour that apps, scripts and administrators notice
+
+- **Adding members (decision D1):** only operators add any existing account directly. Others may add one only when its
+  verified email is in a domain the tenant has verified; otherwise 403 `domain-not-verified`, whether or not the
+  account exists. Invite instead. A tenant governs only accounts it controls (verified domain, or created by the
+  tenant): this limits MFA reset, session listing and sign-out, and what SCIM changes, signs out or erases.
+- **Temporary-password invitations** outside operator calls need a verified domain.
+- **Unverified email identifies nobody:** accepting an invitation, adding a member by email, listing invitations in a
+  person's export and SCIM account linking require a verified email.
+- **Access tokens only:** maturad and the three SDKs refuse ID, refresh, logout and DPoP tokens (an ID token sent as a
+  bearer token now answers 401). The conformance kit sends an ID token and expects refusal.
+- **Agent and delegated tokens are bound to their tenant** (403 `token-tenant-mismatch` elsewhere) and are refused on
+  personal endpoints: changing `/v1/me`, reading sessions, second factors and exports, creating a tenant, accepting an
+  invitation and leaving a tenant. Tenant lists show an agent its own tenant only.
+- **Rate limits** per replica: public lookups 10 a second (burst 40), wrong app, SCIM or internal credentials 1 (30),
+  each app 500 (1000), each SCIM token 50 (200), each signed-in principal 50 (200). Refusals answer 429 with
+  `Retry-After`. Change them with `MATURA_RATE_LIMIT_*`. Behind a proxy set `MATURA_TRUSTED_PROXIES`.
+- **Idempotency:** responses holding a one-time secret are no longer stored; a retry answers 409
+  `idempotency-not-replayable`. Invitation create, resend and bulk are among them. Keys are scoped by user, actor and
+  token tenant.
+- **Metric labels:** `route` is the router's pattern or `unmatched`, never the request path, and unknown methods are
+  `other`. Update dashboards and rules that matched paths.
+- Only a tenant's owners change its `support_access`; operators no longer can.
+- URLs that tenants supply (audit destinations, their own transit key, SSO metadata) may reach public addresses only,
+  without redirects or proxy, unless listed in `MATURA_OUTBOUND_ALLOW`; failures are reported as `unreachable` or the
+  receiver's status.
+- Bring-your-own-key is marked preview, refuses a tenant-set `endpoint`, and pins cloud key hosts.
+- Readiness and drain: after `SIGTERM` readiness fails first and maturad keeps serving for `MATURA_SHUTDOWN_DELAY`
+  (5 s outside development). A metrics listener that cannot open stops maturad.
+- Role renames now give every grant of the role a new version and emit `matura.grant.updated` (with
+  `previous_role`); a late rename no longer moves newer grants. A rename that cannot get its locks answers 409.
+- **SDKs:** TypeScript and Python gain `poll`; Python keeps the last good signing keys through a JWKS outage and
+  refetches at most every `jwks_refetch_min_seconds`; TypeScript times out the JWKS fetch (`jwksTimeoutSeconds`);
+  revocation stays per process and fail-open, bounded by the 5-minute access-token lifetime.
+
+### Security
+
+- A tenant could send the installation's cloud identity to its own host through bring-your-own-key.
+- Agent and delegated tokens worked on other tenants and on the person's own account.
+- A self-made tenant could add any account as a member and then control its sessions and second factors.
+- Operators could grant themselves support access.
+- The idempotency store kept one-time secrets in clear text; the email outbox kept invitation links and temporary
+  passwords. `idempotency_key` and `webhook_endpoint` now have row-level security.
+- Audit destinations allowed blind requests into the network, with error text as an oracle.
+- Temporary passwords could be created for addresses the tenant did not control.
+- Chart secrets changed on every upgrade; every replica held the database owner's credential; Keycloak and OpenFGA
+  pods are hardened (read-only root filesystem, disruption budgets, spread); images are pinned by digest.
+- Requests to random paths grew metrics memory without bound; public and credential routes had no rate limit.
+
+### Fixed
+
+- One unreadable audit destination stopped audit streaming for every tenant.
+- Billing export could skip usage for good, and one refused record blocked all export. Refused records are now dead
+  letters with replay (`/admin/v1/billing/dead-letters`, `matura_billing_dead_letters`).
+- A slow tenant key server could exhaust the database pool; slow webhook and audit receivers delayed everyone.
+- Email delivery could hang for ever; mail accepted while stopping was sent twice; error text that Postgres refused
+  blocked mail, placement and billing queues.
+- Tenant export built the whole bundle before checking the size cap and retried for ever.
+- Database placement: tenants with long, similar slugs shared one database; shared-mode provisioning of a new tenant
+  broke earlier tenants' credentials.
+- Background leaders stop when they lose their lock; `MATURA_WORKER_DATABASE_URL` gives them a direct connection.
+- Handler panics answer 500; each request writes one log line with a request id.
+- Expired tenant keys are dropped from memory, and crypto-shredding on one replica takes effect on others for data
+  keys and exports. Documents now say what crypto-shredding covers: only bring-your-own-key reaches backups.
+- The Go SDK did not apply revocations from the change feed. Python webhook verification answered 500, not 401, to
+  malformed signatures. SDK packages ship their build, types and licence.
+- Role renames now reach SCIM group mappings, open invitations and OpenFGA.
+- Backups include the OpenFGA database.
+- Portal: pages for non-admins no longer load for ever; domain checks, confirmations, one-time secret dialogs, 401
+  and 429 handling and keyboard access to audit details.
+- maturad's connection pool now has room beside the background leaders. Each leader holds a connection for as long
+  as it leads, and pgx's default of max(4, CPUs) left none for requests on a small machine: sign-in hung on the MFA
+  policy call. The pool gets nine more connections unless the URL sets `pool_max_conns`.
 
 ### Added
+- Operator documents: upgrading and rollback, key rotation, backup and restore, a runbook for each alert and a sizing
+  guide (docs/guide). The chart can install Prometheus alert rules (`metrics.prometheusRule.enabled`) and a Grafana
+  dashboard (`metrics.grafanaDashboard.enabled`); both are off by default.
+- `maturad migrate`; `trustedProxies` and rollout settings in the chart; a production Keycloak image
+  (`keycloak/Dockerfile`).
+- `SECURITY.md` reporting route and supported versions, `NOTICE`, and SPDX licence identifiers in source files.
 - Instant token revocation (spec 02 §21): removing, deactivating or signing someone out revokes their tokens across
   apps within seconds through a revocation feed the Go, Python and TypeScript SDKs apply (migration 0017).
 - Agent consent (§20.5): agents can require each person's consent, narrowed to the permissions they agreed to; a
@@ -24,9 +145,7 @@
 - `cmd/matura-mockidp`: a mock OpenID Connect provider for CI (docs/guide/sso.md).
 - Templates: a security whitepaper and a questionnaire answer bank grouped by CSA CAIQ v4 domain and SIG Lite topic
   (answers only), filled by `matura check --policies`.
-- Portal page for single sign-on (source only; build it as below).
-- Portal pages for Agents, Directory sync (SCIM tokens and group mappings) and the Audit log. Source only: run
-  `npm ci && npm run typecheck && npm test && npm run build` in web/portal and commit `internal/portal/dist`.
+- Portal pages for single sign-on, agents, directory sync (SCIM tokens and group mappings) and the audit log.
 - Agents and service accounts as tenant principals (TS15): agent tokens through Keycloak carry `kind` and `act`
   (who the agent acts for); SDK helpers for principal kind and protected resources; migration 0015
   (docs/guide/agents.md, spec 02 §20).
@@ -51,15 +170,10 @@
 - Go SDK (`sdk/go`, its own module); placement changes are versioned on their own in the contract tables, which
   closes the late-replay gap in the Python and TypeScript SDKs.
 - Helm chart (`deploy/helm/matura`: maturad, Keycloak, ingress, network policy, ServiceMonitor), backup and restore
-  tooling (`scripts/backup.sh`) and Prometheus metrics on a separate listener (`MATURA_METRICS_ADDR`)
+  tooling (`scripts/backup.sh`) and Prometheus metrics on a separate listener (`MATURA_METRICS_ADDR`, port 6006)
   (docs/guide/kubernetes.md, docs/guide/backup.md).
 - The realm's SMTP server comes from `MATURA_KEYCLOAK_SMTP_HOST`, `_PORT` and `_FROM` (the chart sets them from
   `smtp`), so Keycloak's verification and reset emails reach a real mail server.
-
-### Fixed
-- maturad's connection pool now has room beside the background leaders. Each leader holds a connection for as long
-  as it leads, and pgx's default of max(4, CPUs) left none for requests on a small machine: sign-in hung on the MFA
-  policy call. The pool gets nine more connections unless the URL sets `pool_max_conns`.
 - Manifests may carry a `conformance` section (kept, not used by maturad). AgentCanvas passes all 19
   `matura-conformance` checks; the run found and fixed a role-mapping gap in AgentCanvas#49.
 - TypeScript SDK `@matura/sdk` (sdk/typescript, no runtime dependencies): token verification, `Principal`, webhook
@@ -99,8 +213,9 @@
 - Operator endpoints for plans and database servers, including a connection test (`POST /admin/v1/db-servers/{id}/test`).
 - Stored secrets are envelope-encrypted under `MATURA_KEK` (required outside development); database server passwords
   are never returned, only a fingerprint.
-- `Idempotency-Key` on POST requests: retries replay the first response for 24 hours; reusing a key for a different
-  request answers 422, and a retry racing the first attempt answers 409.
+- `Idempotency-Key` on POST requests: retries replay the first response for 24 hours (see Security above for
+  responses that hold a secret); reusing a key for a different request answers 422, and a retry racing the first
+  attempt answers 409.
 - `GET /v1/me/tenants` and operator user management (`/admin/v1/users`: search, deactivate, delete with the row kept
   anonymised).
 - App backends authenticate with their client id and a secret (`/admin/v1/apps/{app}/secrets`) and read their change
@@ -111,9 +226,8 @@
 - Token claims for apps: `POST /internal/v1/token-context` (tenant, workspace, tenant role, app roles, permissions
   or `perms_ref`, versions, placement mode; refusals for non-members, disabled apps and inactive users) and the
   Keycloak extension `matura-token-mapper` that puts them in access tokens (keycloak/extensions, Java 21).
-- Realm: an `agentcanvas` client carrying the token mapper (on the client, so the import keeps Keycloak's built-in
-  scopes such as `basic`, which carries `sub`), Google and GitHub brokers (disabled until keys are set);
-  Compose builds Keycloak with the extension.
+- Realm with the token mapper on its clients (so the import keeps Keycloak's built-in scopes such as `basic`, which
+  carries `sub`); Compose builds Keycloak with the extension.
 - Python SDK `matura` (sdk/python): token verification and `Principal`, `require_permission` for FastAPI, the
   `matura_*` contract tables for PostgreSQL (with shared-mode RLS) and SQLite, `apply` with the version rule and
   hooks, signed webhook receiver, change-feed sync with snapshot bootstrap, and a fake issuer for tests.

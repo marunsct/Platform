@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // HTTP client for maturad's API on the same origin. Errors come back as problem+json (RFC 9457) and surface as
 // ApiError; a 401 starts signing in again (once: see Auth.reauthenticate); every POST carries an Idempotency-Key so
 // a retry never runs twice.

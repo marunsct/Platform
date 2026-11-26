@@ -1,6 +1,6 @@
 # Handover
 
-*Last updated 2026-10-18. Read this first when starting work on Matura in a new project or session. Update it at the
+*Last updated 2026-11-26. Read this first when starting work on Matura in a new project or session. Update it at the
 end of every sprint.*
 
 ## 1. What Matura is
@@ -17,6 +17,21 @@ Owner's vision: building prototypes is easy, selling them to businesses is not. 
 self-hosted, open standards, nothing phones home).
 
 ## 2. Status
+
+### Now (2026-11-26)
+
+- An end-to-end review ([doc 22](docs/plan/22-launch-readiness-plan.md)) found that Matura was not ready to launch and
+  listed the work to 1.0. It is being done on the branch `launch-readiness`, which also merges the work of 2026-10-18
+  and the move to ports 6001 to 6006. `main` does not yet hold it.
+- The security and reliability items are built and merged there; release engineering, documents and proof follow.
+  Doc 22 §10 has the status and what is left for the owner. What changed for operators and app developers is in
+  [CHANGELOG.md](CHANGELOG.md) (1.0, unreleased).
+- Operator documents: [upgrading](docs/guide/upgrade.md), [backups](docs/guide/backup.md),
+  [key rotation](docs/guide/key-rotation.md), [monitoring and alerts](docs/guide/alerts.md),
+  [sizing](docs/guide/sizing.md). Each says what was executed and what is untested.
+- Building and testing without a local Go is described in doc 22 §2.4 (use the Go version in `go.mod`).
+
+### History (to 2026-10-18)
 
 - The plan is draft PR [#1](https://github.com/marunsct/Platform/pull/1) (branch `claude/project-thread-wirnvh`):
   `docs/plan/` 00–19, `docs/adr/` 0001–0005, `docs/research/`.
@@ -90,7 +105,6 @@ self-hosted, open standards, nothing phones home).
   external pen test, and the 1.0 release. DevFlow (TS7d) only when the owner asks.
 - **2026-10-18, account move:** the owner is continuing from another account. What is pending (AgentCanvas#36,
   Dependabot PRs, DevFlow branches), the merge order and next steps: [docs/handover/2026-10-18-account-move.md](docs/handover/2026-10-18-account-move.md).
-- `main` holds LICENSE, SECURITY.md, CONTRIBUTING.md.
 
 ## 3. Where to read
 
@@ -124,8 +138,10 @@ self-hosted, open standards, nothing phones home).
 ## 6. Relationship to AgentCanvas
 
 AgentCanvas ([marunsct/AgentCanvas](https://github.com/marunsct/AgentCanvas)) is Matura's first app and lives in its own
-project. Its side of the plan is `docs/agent-canvas-spec/18-identity-and-tenancy-plan.md` and
-`docs/adr/0019-identity-and-tenancy-platform.md` (draft PR marunsct/AgentCanvas#36). AgentCanvas keeps one track of its
+project. Its side of the plan is in the AgentCanvas repository, not this one: the files
+`agent-canvas-spec/18-identity-and-tenancy-plan.md` and `adr/0019-identity-and-tenancy-platform.md` under its `docs`
+directory, added by [marunsct/AgentCanvas#36](https://github.com/marunsct/AgentCanvas/pull/36) (a draft on
+2026-10-18). AgentCanvas keeps one track of its
 own (T5: workspace columns and RLS on its tables); everything else becomes Matura sprint TS26.
 
 ## 7. Suggested project instructions for the new Claude project

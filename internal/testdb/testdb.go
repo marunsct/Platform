@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package testdb gives integration tests a fresh, migrated control-plane database.
 //
 // Set MATURA_TEST_DATABASE_URL to a superuser connection (scripts/test-postgres.sh starts one). Each call creates a
@@ -72,7 +74,9 @@ func NewURLs(t *testing.T, migrate bool) URLs {
 		_, err := conn.Exec(ctx, fmt.Sprintf(`DO $$ BEGIN
 			IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '%[1]s') THEN
 				CREATE ROLE %[1]s LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '%[2]s';
-			END IF; END $$`, role, password))
+			END IF;
+			EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; -- another test package created it first
+			END $$`, role, password))
 		if err != nil {
 			t.Fatalf("create role %s: %v", role, err)
 		}

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package version says which build of Matura a binary is. A release sets Version and Commit when it links:
 //
 //	go build -ldflags "-X github.com/marunsct/Platform/internal/version.Version=1.0.0 \

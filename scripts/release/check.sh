@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
 # Decides whether a tag may be released, and prints the release's facts as key=value lines (for $GITHUB_OUTPUT).
 #
 #   scripts/release/check.sh v1.0.0[-rc.1]

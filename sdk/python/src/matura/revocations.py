@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Instant revocation (technical specification §21): refuse tokens Matura revoked before they expire."""
 
 from __future__ import annotations

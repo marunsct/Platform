@@ -1,0 +1,138 @@
+{{- if (.Values.metrics.prometheusRule).enabled }}
+{{- $fullname := include "matura.fullname" . -}}
+{{- with .Values.metrics.prometheusRule }}
+{{- $sel := .selector | default (printf "namespace=%q,job=%q" $.Release.Namespace $fullname) -}}
+{{- $t := .thresholds }}
+{{- $runbook := .runbookURL }}
+# Alert rules for maturad's metrics (docs/guide/alerts.md has a runbook for each; deploy/helm/matura/ci/test-alerts.sh
+# checks them). The queue gauges are read from the database, so every replica reports the same value: they are
+# aggregated with max.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ $fullname }}
+  labels:
+    {{- include "matura.labels" $ | nindent 4 }}
+    {{- with .labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: matura
+      rules:
+        - alert: MaturaDown
+          expr: {{ printf "absent(up{%s} == 1)" $sel | quote }}
+          for: 5m
+          labels: { severity: critical }
+          annotations:
+            summary: No maturad replica can be scraped
+            description: "Prometheus has had no successful scrape of any maturad replica for 5 minutes: maturad is down, or its metrics port cannot be reached."
+            {{- if $runbook }}
+            runbook_url: {{ printf "%s#maturadown" $runbook | quote }}
+            {{- end }}
+        - alert: MaturaReplicaDown
+          expr: {{ printf "up{%s} == 0" $sel | quote }}
+          for: 10m
+          labels: { severity: warning }
+          annotations:
+            summary: A maturad replica cannot be scraped
+            description: {{ "{{ $labels.instance }} has not answered a scrape for 10 minutes." | quote }}
+            {{- if $runbook }}
+            runbook_url: {{ printf "%s#maturareplicadown" $runbook | quote }}
+            {{- end }}
+        - alert: MaturaRestarting
+          expr: {{ printf "resets(matura_uptime_seconds{%s}[30m]) > 2" $sel | quote }}
+          labels: { severity: warning }
+          annotations:
+            summary: maturad keeps restarting
+            description: {{ "{{ $labels.instance }} restarted more than twice in 30 minutes." | quote }}
+            {{- if $runbook }}
+            runbook_url: {{ printf "%s#maturarestarting" $runbook | quote }}
+            {{- end }}
+        - alert: MaturaDatabaseUnreachable
+          expr: {{ printf "matura_database_up{%s} == 0" $sel | quote }}
+          for: 2m
+          labels: { severity: critical }
+          annotations:
+            summary: maturad cannot query its database
+            description: {{ "The metrics query of {{ $labels.instance }} has failed for 2 minutes." | quote }}
+            {{- if $runbook }}
+            runbook_url: {{ printf "%s#maturadatabaseunreachable" $runbook | quote }}
+            {{- end }}
+        - alert: MaturaHighErrorRate
+          expr: |-
+            sum(rate(matura_http_requests_total{ {{- $sel }},code="5xx",route!~"/healthz/.*"}[5m]))
+              / sum(rate(matura_http_requests_total{ {{- $sel }},route!~"/healthz/.*"}[5m])) > {{ $t.errorRatio }}
+              and sum(rate(matura_http_requests_total{ {{- $sel }},route!~"/healthz/.*"}[5m])) > {{ $t.errorMinRequestRate }}
+          for: 10m
+          labels: { severity: critical }
+          annotations:
+            summary: maturad answers many requests with a server error
+            description: {{ "{{ $value | humanizePercentage }} of requests ended in a 5xx answer." | quote }}
+            {{- if $runbook }}
+            runbook_url: {{ printf "%s#maturahigherrorrate" $runbook | quote }}
+            {{- end }}
+        - alert: MaturaHighLatency
+          expr: |-
+            histogram_quantile(0.95, sum by (le) (rate(matura_http_request_duration_seconds_bucket{ {{- $sel }},route!~"/healthz/.*"}[5m])))
+              > {{ $t.latencyP95Seconds }}
+          for: 15m
+          labels: { severity: warning }
+          annotations:
+            summary: maturad is slow
+            description: {{ "95% of requests take up to {{ $value | humanizeDuration }}." | quote }}
+            {{- if $runbook }}
+            runbook_url: {{ printf "%s#maturahighlatency" $runbook | quote }}
+            {{- end }}
+        - alert: MaturaEventsNotSequenced
+          expr: {{ printf "max(matura_events_unsequenced{%s}) > %v" $sel $t.unsequencedEvents | quote }}
+          for: 10m
+          labels: { severity: critical }
+          annotations:
+            summary: Changes are not reaching the change feed
+            description: {{ "{{ $value }} changes have no change-feed position. Apps' feeds, webhooks and revocations wait for it." | quote }}
+            {{- if $runbook }}
+            runbook_url: {{ printf "%s#maturaeventsnotsequenced" $runbook | quote }}
+            {{- end }}
+        - alert: MaturaWebhooksFailing
+          expr: {{ printf "max(matura_webhooks_failing{%s}) > 0" $sel | quote }}
+          for: 15m
+          labels: { severity: warning }
+          annotations:
+            summary: A webhook endpoint is failing
+            description: {{ "{{ $value }} webhook endpoints are in the failing state: events were dropped after the retry window, or their signing secret does not open." | quote }}
+            {{- if $runbook }}
+            runbook_url: {{ printf "%s#maturawebhooksfailing" $runbook | quote }}
+            {{- end }}
+        - alert: MaturaWebhookLag
+          expr: {{ printf "max(matura_webhook_lag_events{%s}) > %v" $sel $t.webhookLagEvents | quote }}
+          for: 30m
+          labels: { severity: warning }
+          annotations:
+            summary: A webhook endpoint is far behind
+            description: {{ "The furthest-behind endpoint has {{ $value }} events still to receive." | quote }}
+            {{- if $runbook }}
+            runbook_url: {{ printf "%s#maturawebhooklag" $runbook | quote }}
+            {{- end }}
+        - alert: MaturaEmailBacklog
+          expr: {{ printf "max(matura_email_oldest_pending_seconds{%s}) > %v" $sel $t.emailAgeSeconds | quote }}
+          for: 10m
+          labels: { severity: warning }
+          annotations:
+            summary: Email is not being delivered
+            description: {{ "The oldest unsent email has waited {{ $value | humanizeDuration }}." | quote }}
+            {{- if $runbook }}
+            runbook_url: {{ printf "%s#maturaemailbacklog" $runbook | quote }}
+            {{- end }}
+        - alert: MaturaBillingDeadLetters
+          expr: {{ printf "max(matura_billing_dead_letters{%s}) > 0" $sel | quote }}
+          for: 5m
+          labels: { severity: warning }
+          annotations:
+            summary: The billing provider refused usage
+            description: {{ "{{ $value }} usage events wait for an operator to replay them." | quote }}
+            {{- if $runbook }}
+            runbook_url: {{ printf "%s#maturabillingdeadletters" $runbook | quote }}
+            {{- end }}
+{{- end }}
+{{- end }}

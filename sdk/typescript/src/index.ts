@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 /** Matura SDK for TypeScript: verify Matura tokens, check permissions, keep the matura_* contract tables in sync. */
 
 export { Principal, type Actor, type Claims, type PrincipalInit, type PrincipalKind } from "./principal.js";

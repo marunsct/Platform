@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: Apache-2.0
 -- Audit log, audit streaming and tenant security policies (TS9, technical specification §13).
 
 -- One hash chain per tenant, and one for installation events (tenant_id NULL). seq is the position in the chain;

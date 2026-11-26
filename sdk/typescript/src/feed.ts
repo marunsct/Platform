@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 /** Reading the app's change feed and snapshots from maturad (contract §7, level 2), and data placement (level 3). */
 
 import type { Contract, Executor, MaturaEvent } from "./contract.js";

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 /** The shared vectors (docs/contract/test-vectors.json) that every Matura SDK runs. */
 
 import assert from "node:assert/strict";

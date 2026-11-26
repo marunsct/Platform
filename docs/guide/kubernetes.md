@@ -13,6 +13,14 @@ Keycloak with Matura's extension. PostgreSQL is not in the chart: use a managed 
    and set `image.repository` and `keycloak.image.repository`.
 2. **Databases.** Create the control-plane database with two roles, as `deploy/compose/init-db.sql` does: an owner that
    runs migrations, and `matura_app` with `NOBYPASSRLS` that maturad runs as. Create a separate `keycloak` database.
+
+   ```sql
+   CREATE ROLE matura_owner LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '...';
+   CREATE ROLE matura_app   LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '...';
+   CREATE DATABASE matura OWNER matura_owner;
+   CREATE ROLE keycloak LOGIN PASSWORD '...';
+   CREATE DATABASE keycloak OWNER keycloak;
+   ```
 3. **Secrets.**
 
    | Secret | Keys |
@@ -22,6 +30,23 @@ Keycloak with Matura's extension. PostgreSQL is not in the chart: use a managed 
    | `keycloak.database.existingSecret` | `url` (`jdbc:postgresql://…/keycloak`), `username`, `password` |
    | `keycloak.adminSecret` | `username`, `password` (bootstrap admin; remove after first sign-in) |
    | `smtp.existingSecret` (optional) | `user`, `password` |
+
+   For example (the same names as in the install command below):
+
+   ```sh
+   kubectl create secret generic matura-db \
+     --from-literal=url="postgres://matura_app:$APP_PW@db:5432/matura?sslmode=require" \
+     --from-literal=migrateUrl="postgres://matura_owner:$OWNER_PW@db:5432/matura?sslmode=require"
+   kubectl create secret generic matura-secrets \
+     --from-literal=kek="$(openssl rand -base64 32)" \
+     --from-literal=internalToken="$(openssl rand -hex 32)" \
+     --from-literal=keycloakClientSecret="$(openssl rand -hex 32)"
+   kubectl create secret generic keycloak-db \
+     --from-literal=url=jdbc:postgresql://db:5432/keycloak --from-literal=username=keycloak \
+     --from-literal=password="$KC_DB_PW"
+   kubectl create secret generic keycloak-admin \
+     --from-literal=username=admin --from-literal=password="$KC_ADMIN_PW"
+   ```
 
    The chart generates no secret, so upgrades never change one: put them in `secrets.existingSecret`, or pass
    `secrets.kek`, `secrets.internalToken` and `secrets.keycloakClientSecret`. An installation whose secrets an earlier
@@ -94,6 +119,16 @@ Keycloak imports the realm only when it does not exist yet. If you change `publi
 make the same change in Keycloak's admin console. A realm imported by an earlier version also holds the demo client
 `agentcanvas` (redirect URIs on localhost) and the unconfigured `google` and `github` providers: delete them unless you
 use them.
+
+## After installing
+
+1. Open `<keycloak.hostname>/admin`, sign in with the bootstrap administrator, and in the realm `matura` create your
+   user and give it the realm role `matura-operator`. Then replace the bootstrap administrator with a personal one.
+2. Check `<publicURL>/healthz/ready` (204) and sign in at `<publicURL>/portal/`.
+3. Run `matura check` with an operator's access token ([readiness](readiness.md)) and work through the gaps.
+4. Set up [backups](backup.md) and [monitoring](alerts.md).
+
+Further: [upgrading and rolling back](upgrade.md), [key rotation](key-rotation.md), [sizing](sizing.md).
 
 ## Rotate the old `matura-admin` secret
 
@@ -205,6 +240,10 @@ query strings, tokens and bodies are never written. Successful health probes are
 - With `ingress.enabled`, outside `env=development`, `ingress.tls` must list both hosts.
 - `autoscaling.enabled` adds a CPU-based autoscaler; `metrics.serviceMonitor.enabled` scrapes `/metrics` on port 6006
   (`MATURA_METRICS_ADDR`) with the Prometheus Operator.
+- `metrics.prometheusRule.enabled` adds alert rules and `metrics.grafanaDashboard.enabled` a Grafana dashboard, both
+  off by default ([monitoring](alerts.md)).
 
-Check the chart with `deploy/test.sh` (`helm lint`, `helm template`, refusals, kubeconform and kube-score).
+Check the chart with `deploy/test.sh` (`helm lint`, `helm template`, refusals, kubeconform and kube-score) and the
+alert rules with `deploy/helm/matura/ci/test-alerts.sh`. The chart has not yet been installed on a real cluster as part
+of release testing.
 Backups: [backup.md](backup.md).

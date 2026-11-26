@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package maturatest is a fake Matura issuer for tests: mint tokens for any tenant, roles and permissions without
 // Keycloak, and sign events as Matura's webhooks do.
 package maturatest

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package readiness evaluates an installation's controls against its real state and reports the gaps
 // (TS24, technical specification §15). It never claims compliance: a passing control is evidence that a setting is
 // in place, not an audit opinion.

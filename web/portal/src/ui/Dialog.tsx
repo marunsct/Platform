@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { useEffect, useRef, type FormEvent, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { Button } from "./Button";

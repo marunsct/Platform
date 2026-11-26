@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 /** Instant revocation (technical specification §21): refuse tokens Matura revoked before they expire. */
 
 import { setTimeout as delay } from "node:timers/promises";

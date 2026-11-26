@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Fetching the realm's keys: cached, rotated, and kept through an outage (as in the Go and TypeScript SDKs)."""
 
 import json

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package metrics exposes maturad's request and queue metrics in the Prometheus text format (TS20).
 //
 // It is a small implementation on purpose: request counts and latency histograms by method, route and status class,
@@ -17,6 +19,9 @@ import (
 	"github.com/marunsct/Platform/internal/reqinfo"
 	"github.com/marunsct/Platform/internal/store"
 )
+
+// backlogTimeout bounds the queue query of one scrape; it is below Prometheus's default 10 s scrape timeout.
+var backlogTimeout = 5 * time.Second
 
 var buckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}
 
@@ -137,7 +142,10 @@ func (m *Registry) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	m.mu.Unlock()
 	gauge(&b, "matura_uptime_seconds", "Seconds since maturad started.", time.Since(m.start).Seconds())
 	if m.Backlog != nil {
-		bl, err := m.Backlog(r.Context())
+		// a frozen database must show up as matura_database_up 0, not hang the scrape
+		ctx, cancel := context.WithTimeout(r.Context(), backlogTimeout)
+		defer cancel()
+		bl, err := m.Backlog(ctx)
 		up := 1.0
 		if err != nil {
 			up = 0

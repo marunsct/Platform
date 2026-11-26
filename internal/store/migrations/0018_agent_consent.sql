@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: Apache-2.0
 -- Consent for agents acting on a person's behalf (technical specification §20.5). An agent with consent `required`
 -- gets a delegated token for a person only while that person's consent is active; consent may narrow it to some
 -- permissions and may expire. `implicit` (the default, the TS15 behaviour) trusts the tenant admin who created the

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
 # Starts a service the tests need, with the image the Compose file pins, so that there is one place to update.
 #
 #   scripts/ci/service.sh postgres [name] [docker run options…]   password "postgres", 300 connections (the Go

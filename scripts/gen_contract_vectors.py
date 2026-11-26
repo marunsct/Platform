@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Regenerate the token and apply sections of docs/contract/test-vectors.json (contract §10.2, TS7e).
 
 Run from sdk/python:  uv run python ../../scripts/gen_contract_vectors.py

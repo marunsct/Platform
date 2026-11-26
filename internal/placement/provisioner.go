@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package placement creates and drops the storage of platform-managed data placements (technical specification
 // §7, TS7b) on the database servers operators registered.
 //

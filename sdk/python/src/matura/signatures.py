@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Webhook signatures (contract §6, §10.2): ``Matura-Signature: t=<unix>,v1=<hex HMAC-SHA256 of "t.body">``."""
 
 from __future__ import annotations

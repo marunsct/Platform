@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: Apache-2.0
 -- Invitations (TS6): who accepted, and at most one pending invitation per address in a tenant.
 ALTER TABLE invitation
     ADD COLUMN accepted_by uuid REFERENCES app_user(id),

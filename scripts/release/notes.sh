@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
 # Writes the text of a GitHub release: the changelog's section, then what was published and how to check it.
 #
 #   scripts/release/notes.sh <version> <owner/repository> <commit>

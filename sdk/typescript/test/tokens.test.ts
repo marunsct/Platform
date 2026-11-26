@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import assert from "node:assert/strict";
 import { createHmac, generateKeyPairSync, sign as cryptoSign, constants, type KeyObject } from "node:crypto";
 import { createServer } from "node:http";

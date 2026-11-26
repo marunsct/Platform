@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package keycloaktest is an in-memory stand-in for the parts of Keycloak's admin REST API that maturad uses, for
 // tests that should not need a running Keycloak.
 package keycloaktest

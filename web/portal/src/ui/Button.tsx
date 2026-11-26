@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import type { ButtonHTMLAttributes, ReactNode } from "react";
 import { cx } from "./cx";
 import { Spinner } from "./Spinner";

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 /**
  * The `matura_*` contract tables and the version rule that keeps them current (contract §3, §5).
  *

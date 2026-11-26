@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // End-to-end check of M1's onboarding path against running services: an owner signs in, registers AgentCanvas,
 // creates a tenant and invites a colleague; the colleague opens the emailed link, creates an account on the
 // invitation page, verifies their email, chooses a password and lands in the tenant with the invited AgentCanvas role, which then shows

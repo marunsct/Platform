@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // What to tell the user when a request fails. The server's problem detail says why; it is shown unless the portal
 // can say something more useful.
 import { ApiError } from "./api";

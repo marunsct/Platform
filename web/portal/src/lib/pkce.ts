@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // PKCE (RFC 7636) helpers for the authorization code flow as a public client.
 
 export function base64url(bytes: ArrayBuffer | Uint8Array): string {

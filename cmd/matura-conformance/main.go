@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Command matura-conformance checks a running app against the Matura app integration contract (contract §10.4).
 // See docs/guide/conformance.md.
 package main

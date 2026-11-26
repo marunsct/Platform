@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package lifecycle runs the tenant purger (TS10): tenants whose deletion grace period is over are deleted, and
 // tenants whose apps have deleted all their data are marked deleted.
 package lifecycle

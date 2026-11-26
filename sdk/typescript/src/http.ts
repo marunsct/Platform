@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 /** Framework-agnostic HTTP helpers: authenticate a request, check permissions, receive webhooks. */
 
 import { InvalidEvent, type Contract, type Executor } from "./contract.js";

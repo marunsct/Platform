@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 /** Access-token verification against the Matura realm's signing keys (contract §2, level 1). */
 
 import { constants, createPublicKey, verify as cryptoVerify, type JsonWebKey, type KeyObject } from "node:crypto";

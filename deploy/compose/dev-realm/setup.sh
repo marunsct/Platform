@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
 # Development only (the Compose stack): adds to the imported realm what a production realm must not have, the demo
 # app's client "agentcanvas" and the redirect URIs of the portal's dev server (:6005). Safe to run again.
 # MATURA_PUBLIC_URL is maturad's address, as given to Keycloak; KEYCLOAK_URL is where to reach Keycloak.

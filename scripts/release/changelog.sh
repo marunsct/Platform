@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
 # Prints the CHANGELOG.md section of a release.
 #
 #   scripts/release/changelog.sh 1.0.0

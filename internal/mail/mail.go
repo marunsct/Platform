@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package mail delivers the email outbox (technical specification §5, TS6) over SMTP.
 package mail
 

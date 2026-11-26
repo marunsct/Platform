@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package store is maturad's access to the control-plane database.
 //
 // Every call runs in a transaction whose first statement sets matura.tenant_id, matura.user_id and matura.scope

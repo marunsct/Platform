@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 export { Badge, type Tone } from "./Badge";
 export { Button } from "./Button";
 export { ConfirmDialog, Dialog } from "./Dialog";

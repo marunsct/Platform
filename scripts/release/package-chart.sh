@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
 # Packages the Helm chart for a release: its version and appVersion (the default image tag) become the release's, and
 # the images point at the registry of the owner who builds it, so that a fork's chart installs the fork's images.
 #

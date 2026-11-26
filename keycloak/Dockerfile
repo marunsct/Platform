@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 # Keycloak with Matura's extension (token mapper, MFA policy and tenant SSO authenticators), built for production:
 # "start --optimized" works as it is. Build context: repository root.
 #   docker build -f keycloak/Dockerfile -t matura-keycloak .

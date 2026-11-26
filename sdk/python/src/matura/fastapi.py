@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """FastAPI integration: the verified principal as a dependency, permission checks and the webhook receiver."""
 
 from __future__ import annotations

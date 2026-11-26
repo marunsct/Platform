@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """End-to-end check of MFA enforcement, sessions and tenant SSO (TS12, TS13) against Keycloak 26.8 with the Matura
 extension and the realm from keycloak/realm, and a maturad that uses it (MATURA_AUTH=oidc, MATURA_ENV=development,
 MATURA_KEYCLOAK_CLIENT_SECRET set, superuser database URL so the script can seed rows).

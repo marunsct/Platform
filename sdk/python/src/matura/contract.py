@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """The ``matura_*`` contract tables and the version rule that keeps them current (contract §3, §5).
 
 Every change, from a webhook, the change feed, a snapshot or a token, goes through :meth:`Contract.apply`, which keeps

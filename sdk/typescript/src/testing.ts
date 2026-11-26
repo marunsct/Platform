@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 /** A fake Matura issuer for tests: mint tokens for any tenant, roles and permissions without Keycloak. */
 
 import { generateKeyPairSync, randomUUID, sign as cryptoSign, type KeyObject } from "node:crypto";

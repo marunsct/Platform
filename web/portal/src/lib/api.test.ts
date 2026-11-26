@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it, vi } from "vitest";
 import { ApiError, createApiClient } from "./api";
 import { endpoints } from "./endpoints";

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """End-to-end check of the Python SDK against a running maturad in development mode (MATURA_AUTH=dev).
 
     uv run --project sdk/python python scripts/e2e_python_sdk.py http://127.0.0.1:6001

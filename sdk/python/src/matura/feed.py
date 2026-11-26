@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Reading the app's change feed and snapshots from maturad (contract §7, level 2)."""
 
 from __future__ import annotations

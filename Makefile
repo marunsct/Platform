@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 .PHONY: build bin test test-db vet fmt-check up down keycloak-ext portal portal-test portal-dist-check sdk-check \
 	deploy-check vulncheck audit actionlint release-check
 

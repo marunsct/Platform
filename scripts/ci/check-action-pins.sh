@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
 # Every action a workflow uses is pinned to a full commit SHA with the version in a comment, so that a moved tag
 # cannot change what runs. Workflows in this repository ("./…") are exempt.
 #

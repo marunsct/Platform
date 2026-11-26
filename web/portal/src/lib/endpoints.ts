@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // One function per API call the portal makes. Paths follow api/openapi.yaml.
 import type { ApiClient } from "./api";
 import type {

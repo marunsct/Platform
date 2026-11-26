@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 export type ThemeChoice = "light" | "dark" | "system";
 const KEY = "matura.portal.theme";
 

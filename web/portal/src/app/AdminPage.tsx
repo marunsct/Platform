@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import type { ReactNode } from "react";
 import { useCurrentTenant } from "./queries";
 import { LoadingRows, NeedAdmin, PageHeader } from "./states";

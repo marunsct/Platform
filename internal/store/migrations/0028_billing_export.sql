@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: Apache-2.0
 -- Billing export order (technical specification §22.3). usage_event.seq is drawn when a row is inserted, not when its
 -- transaction commits, so a cursor over it passed rows that committed late. export_seq is assigned by the exporter's
 -- sequencer to rows it sees committed, as the outbox's seq is (0004), and the export cursor counts in it.

@@ -1,0 +1,19 @@
+{{- if (.Values.metrics.grafanaDashboard).enabled }}
+# The dashboard in files/grafana-dashboard.json, for Grafana's dashboard sidecar (which loads ConfigMaps carrying its
+# label) or for import by hand.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "matura.fullname" . }}-dashboard
+  labels:
+    {{- include "matura.labels" . | nindent 4 }}
+    {{- with .Values.metrics.grafanaDashboard.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with .Values.metrics.grafanaDashboard.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+data:
+  matura.json: |-
+{{ .Files.Get "files/grafana-dashboard.json" | indent 4 }}
+{{- end }}

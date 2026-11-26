@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
 # Tests the release scripts against throwaway copies of the files they read. Needs helm.
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"

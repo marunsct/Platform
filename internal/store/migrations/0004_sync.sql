@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: Apache-2.0
 -- App credentials, change feed and webhooks (technical specification §8, contract §6–§7).
 
 -- Outbox rows get a feed position when the sequencer sees them committed. bigserial ids follow insert order, not

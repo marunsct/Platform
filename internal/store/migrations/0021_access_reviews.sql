@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: Apache-2.0
 -- Access reviews (TS11, technical specification §18.4): a tenant's owners and admins confirm, item by item, that
 -- people and agents still need their app roles and their admin, billing or owner tenant role. At completion — by
 -- hand, or at due_at — items marked revoke, and items nobody decided when on_pending is revoke, are revoked.

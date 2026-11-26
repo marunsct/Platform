@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package outbound is how maturad reaches URLs that tenants supply (audit streaming destinations, their own key
 // services, single sign-on metadata): it refuses to dial anything but public addresses, follows no redirects and
 // uses no proxy (technical specification §9.5). The operator opens private targets with MATURA_OUTBOUND_ALLOW.

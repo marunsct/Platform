@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 /**
  * The contract DDL, copied verbatim from docs/contract/sql/ (test/contract.test.ts checks they stay identical).
  */

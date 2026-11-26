@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package fgatest is an in-memory stand-in for OpenFGA's HTTP API, for tests: stores, models, writes with ignore
 // semantics, reads, and checks evaluated against the model (direct types, wildcards, usersets, computed relations,
 // "from", or, and, but not). It is not a full OpenFGA: no conditions, no pagination limits.

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package keycloak is maturad's client for Keycloak's admin REST API, for one realm (technical specification §5.3).
 //
 // It signs in with the client-credentials grant of a confidential client whose service account holds only the

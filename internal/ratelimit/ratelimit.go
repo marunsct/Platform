@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package ratelimit holds in-memory token buckets, one per key (technical specification §9.4). Each replica counts
 // on its own.
 package ratelimit

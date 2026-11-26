@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // Shapes of maturad's API responses (api/openapi.yaml).
 
 export type TenantRole = "owner" | "admin" | "member";
