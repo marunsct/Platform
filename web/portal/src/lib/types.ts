@@ -314,3 +314,25 @@ export interface SSOInput {
   metadata_url?: string;
   default_tenant_role?: TenantRole;
 }
+
+export interface Limits {
+  max_members?: number; // missing or negative: no limit
+  max_workspaces?: number;
+  max_agents?: number;
+  apps?: string[]; // missing or containing "*": every app
+  features?: Record<string, boolean>;
+}
+
+export interface Entitlements {
+  tenant_id: string;
+  plan: { id: string; name: string } | null;
+  limits: Limits; // the plan's with the tenant's overrides applied
+  overrides: (Limits & Record<string, unknown>) | null;
+  usage: {
+    members: number;
+    workspaces: number;
+    agents: number;
+    apps: string[];
+    meters: { meter: string; period: string; used: number; limit: number | null; hard: boolean }[];
+  };
+}

@@ -287,6 +287,9 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   still-running `Idempotency-Key` is explained, and the list is fetched again after any failed request for a secret.
 - **Roles:** the admin pages (invitations, agents, single sign-on, directory sync, audit log, settings) are in the
   sidebar only for owners, admins and operators; for others they show the same state without calling the API.
+- **Plan and deletion in the organisation:** **Settings** shows the plan and usage (read-only) and lets owners delete
+  the organisation (name typed, `If-Match`). While it is pending deletion, a screen with `purge_after` stands in for
+  all its pages, and owners restore it there.
 - **Support access in the organisation:** **Settings** (`/portal/t/{tid}/settings`) has the `support_access`
   setting (changed by owners, with `If-Match`; shown to admins) and every request with its state, who answered and
   how often it was used; owners approve, deny and revoke. While a request is pending, owners and admins of an active

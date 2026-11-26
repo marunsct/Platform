@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { LifeBuoy } from "lucide-react";
 import { AdminPage } from "../app/AdminPage";
@@ -6,8 +7,9 @@ import { useApp } from "../app/context";
 import { keys, useCurrentTenant } from "../app/queries";
 import { Card, PageHeader, QueryView, errorText } from "../app/states";
 import { spoken, until, useSupportDecision } from "../app/support";
+import { UsageTable } from "../app/UsageTable";
 import type { SupportAccess, SupportPolicy, Tenant } from "../lib/types";
-import { Badge, Button, EmptyState, Field, Select, Table, Td, Th, THead, Tr, useToast, type Tone } from "../ui";
+import { Badge, Button, Dialog, EmptyState, Field, Input, Select, Table, Td, Th, THead, Tr, useToast, type Tone } from "../ui";
 
 const POLICIES: Record<SupportPolicy, { label: string; text: string }> = {
   approval: { label: "With an owner's approval", text: "An operator's request waits until an owner approves it, and lapses after 24 hours." },
@@ -139,6 +141,81 @@ function Requests({ tid, owner }: { tid: string; owner: boolean }) {
   );
 }
 
+function PlanAndUsage({ tid }: { tid: string }) {
+  const { ep } = useApp();
+  const entitlements = useQuery({ queryKey: keys.entitlements(tid), queryFn: () => ep.entitlements(tid) });
+  return (
+    <section aria-label="Plan and usage" className="mt-8">
+      <h2 className="mb-3 text-sm font-semibold text-fg">Plan and usage</h2>
+      <QueryView query={entitlements} forbidden="see the plan" rows={3}>
+        {(e) => (
+          <>
+            <p className="mb-2 text-[13px] text-fg-muted">
+              Plan: {e.plan ? e.plan.name || e.plan.id : "none"}. The installation's operators set it.
+            </p>
+            <UsageTable entitlements={e} />
+          </>
+        )}
+      </QueryView>
+    </section>
+  );
+}
+
+function DeleteOrganisation({ tenant: t }: { tenant: Tenant }) {
+  const { ep } = useApp();
+  const qc = useQueryClient();
+  const toast = useToast();
+  const [open, setOpen] = useState(false);
+  const [typed, setTyped] = useState("");
+  const del = useMutation({
+    mutationFn: () => ep.deleteTenant(t.id, t.version),
+    onSuccess: () => {
+      setOpen(false);
+      toast.success(`${t.name} is pending deletion`);
+    },
+    // the list says it is pending deletion, and the page changes; after a refusal the record is read again
+    onSettled: () => Promise.all([qc.invalidateQueries({ queryKey: keys.tenant(t.id) }), qc.invalidateQueries({ queryKey: keys.tenants })]),
+  });
+  const ready = typed.trim() === t.name.trim();
+  return (
+    <section aria-label="Delete organisation" className="mt-8">
+      <h2 className="text-sm font-semibold text-fg">Delete organisation</h2>
+      <p className="mt-1 mb-3 text-[13px] text-fg-muted">
+        Everyone loses access at once. An owner can restore it during the grace period; after that its data is deleted in every app for good.
+      </p>
+      <Button
+        variant="danger"
+        onClick={() => {
+          setTyped("");
+          del.reset();
+          setOpen(true);
+        }}
+      >
+        Delete organisation
+      </Button>
+      <Dialog
+        open={open}
+        onClose={() => setOpen(false)}
+        title={`Delete ${t.name}?`}
+        description="Its members, apps and data go with it once the grace period ends."
+        onSubmit={() => ready && del.mutate()}
+        footer={
+          <>
+            <Button onClick={() => setOpen(false)}>Cancel</Button>
+            <Button type="submit" variant="danger" loading={del.isPending} disabled={!ready}>
+              Delete {t.name}
+            </Button>
+          </>
+        }
+      >
+        <Field label="Type the organisation's name to confirm" error={del.error ? errorText(del.error) : undefined}>
+          {(id) => <Input id={id} value={typed} onChange={(e) => setTyped(e.target.value)} autoFocus autoComplete="off" placeholder={t.name} />}
+        </Field>
+      </Dialog>
+    </section>
+  );
+}
+
 export function SettingsPage() {
   return (
     <AdminPage title="Settings" what="see the organisation's settings">
@@ -167,6 +244,8 @@ function SettingsContent() {
           <Requests tid={tid} owner={isOwner} />
         </div>
       </section>
+      <PlanAndUsage tid={tid} />
+      {isOwner && tenant.data ? <DeleteOrganisation tenant={tenant.data} /> : null}
     </>
   );
 }

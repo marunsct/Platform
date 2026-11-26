@@ -4,7 +4,9 @@
 import { useMemo } from "react";
 import { useApp } from "../app/context";
 import type { ApiClient } from "../lib/api";
-import type { Invitation, Placement, Role, SupportAccess, Tenant } from "../lib/types";
+import type { Entitlements, Invitation, Limits, Placement, Role, SupportAccess, Tenant } from "../lib/types";
+
+export type { Entitlements };
 
 export interface Stats {
   tenants: Record<string, number>; // by status, plus "total"
@@ -19,28 +21,6 @@ export interface TenantSummary extends Tenant {
 export interface TenantList {
   items: TenantSummary[];
   next_cursor?: string; // present while more remain
-}
-
-export interface Limits {
-  max_members?: number; // missing or negative: no limit
-  max_workspaces?: number;
-  max_agents?: number;
-  apps?: string[]; // missing or containing "*": every app
-  features?: Record<string, boolean>;
-}
-
-export interface Entitlements {
-  tenant_id: string;
-  plan: { id: string; name: string } | null;
-  limits: Limits; // the plan's with the tenant's overrides applied
-  overrides: (Limits & Record<string, unknown>) | null;
-  usage: {
-    members: number;
-    workspaces: number;
-    agents: number;
-    apps: string[];
-    meters: { meter: string; period: string; used: number; limit: number | null; hard: boolean }[];
-  };
 }
 
 export interface TenantPlacement extends Placement {

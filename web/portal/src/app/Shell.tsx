@@ -30,8 +30,9 @@ import {
 } from "lucide-react";
 import { useApp } from "./context";
 import { CreateTenant } from "./CreateTenant";
+import { PendingDeletion } from "./PendingDeletion";
 import { keys, useCurrentTenant, useMe, useTenants } from "./queries";
-import { Avatar, ErrorState } from "./states";
+import { Avatar, ErrorState, LoadingRows } from "./states";
 import { SupportBanner } from "./SupportBanner";
 import { SupportNote } from "./SupportNote";
 import { applyTheme, lastTenant, readTheme, rememberTenant, type ThemeChoice } from "./theme";
@@ -310,7 +311,14 @@ export function Shell({ children }: { children?: ReactNode }) {
             <>
               {tid && !loading && role === "operator" ? <SupportNote tid={tid} /> : null}
               {tid && (role === "owner" || role === "admin") && entry?.status === "active" ? <SupportBanner key={tid} tid={tid} owner={role === "owner"} /> : null}
-              {children ?? <Outlet />}
+              {/* an organisation's pages wait for its status: one pending deletion has none to show */}
+              {tid && loading ? (
+                <LoadingRows />
+              ) : tid && entry?.status === "pending_deletion" ? (
+                <PendingDeletion tenant={entry} owner={role === "owner"} />
+              ) : (
+                (children ?? <Outlet />)
+              )}
             </>
           )}
         </main>

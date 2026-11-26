@@ -4,6 +4,7 @@ import type { ApiClient } from "./api";
 import type {
   Agent,
   Domain,
+  Entitlements,
   SSOConnection,
   SSOInput,
   AgentWithSecret,
@@ -43,6 +44,10 @@ export function endpoints(api: ApiClient) {
     createTenant: (name: string, slug: string) => api.post<Tenant>("/v1/tenants", { name, slug }),
     tenant: (tid: string) => api.get<Tenant>(t(tid)),
     renameTenant: (tid: string, name: string, version: number) => api.patch<Tenant>(t(tid), { name }, version),
+
+    entitlements: (tid: string) => api.get<Entitlements>(`${t(tid)}/entitlements`),
+    deleteTenant: (tid: string, version: number) => api.request<Tenant>("DELETE", t(tid), { version }),
+    restoreTenant: (tid: string) => api.post<Tenant>(`${t(tid)}:restore`),
 
     // support access, the organisation's side: every request, its owners' answers and the setting
     supportAccess: (tid: string) => items(api.get<Items<SupportAccess>>(`${t(tid)}/support-access`)),

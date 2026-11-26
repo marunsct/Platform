@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: Apache-2.0
+// What an organisation uses of what it may use, for its Settings and for its record in the operator area.
+import type { Entitlements } from "../lib/types";
+import { Badge, Table, Td, Th, THead, Tr } from "../ui";
+
+function rows(e: Entitlements) {
+  const { limits, usage } = e;
+  const count = (label: string, used: number, max: number | undefined) => ({
+    label,
+    used: String(used),
+    limit: max === undefined || max < 0 ? "no limit" : String(max),
+    full: max !== undefined && max >= 0 && used >= max,
+  });
+  const apps = limits.apps === undefined || limits.apps.includes("*") ? "any app" : limits.apps.join(", ") || "none";
+  return [
+    count("Members", usage.members, limits.max_members),
+    count("Workspaces", usage.workspaces, limits.max_workspaces),
+    count("Agents", usage.agents, limits.max_agents),
+    { label: "Apps enabled", used: usage.apps.join(", ") || "none", limit: apps, full: false },
+    ...usage.meters.map((m) => ({
+      label: `${m.meter} per ${m.period}`,
+      used: String(m.used),
+      limit: m.limit === null || m.limit < 0 ? "no limit" : `${m.limit}${m.hard ? "" : " (soft)"}`,
+      full: m.limit !== null && m.limit >= 0 && m.used >= m.limit,
+    })),
+  ];
+}
+
+export function UsageTable({ entitlements }: { entitlements: Entitlements }) {
+  return (
+    <Table>
+      <THead>
+        <tr>
+          <Th>What</Th>
+          <Th>Used</Th>
+          <Th>Limit</Th>
+        </tr>
+      </THead>
+      <tbody>
+        {rows(entitlements).map((r) => (
+          <Tr key={r.label}>
+            <Td className="text-fg">{r.label}</Td>
+            <Td className="tabular-nums">
+              {r.used} {r.full ? <Badge tone="warning">at the limit</Badge> : null}
+            </Td>
+            <Td className="text-fg-muted tabular-nums">{r.limit}</Td>
+          </Tr>
+        ))}
+      </tbody>
+    </Table>
+  );
+}

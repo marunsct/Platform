@@ -24,6 +24,7 @@ function routes(role: Role, state: { now: string }): Routes {
     "GET /v1/tenants/t1": { body: tenant },
     "GET /v1/tenants/t1/members": { body: { items: [{ tenant_id: "t1", user_id: "u1", tenant_role: role, status: "active", email: "ann@acme.test" }] } },
     "GET /v1/tenants/t1/support-access": () => ({ body: { items: [request(state.now)] } }),
+    "GET /v1/tenants/t1/entitlements": { body: { tenant_id: "t1", plan: null, limits: {}, overrides: {}, usage: { members: 1, workspaces: 1, agents: 0, apps: [], meters: [] } } },
     "POST /v1/tenants/t1/support-access/s1:approve": answer("active"),
     "POST /v1/tenants/t1/support-access/s1:deny": answer("denied"),
     "POST /v1/tenants/t1/support-access/s1:revoke": answer("revoked"),
