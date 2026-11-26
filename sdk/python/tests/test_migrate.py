@@ -125,10 +125,10 @@ def test_one_command_migrates_all_three_modes_and_a_failure_stops_nobody(fake, t
     assert fake.tenants[broken]["state"] == "provisioned"
     # the failed migration left nothing: it ran in one transaction
     assert query(fake, broken, "SELECT to_regclass('alembic_version')::text") == [(None,)]
-    # row-level security on the contract tables in shared mode only
-    forced = "SELECT relforcerowsecurity FROM pg_class WHERE oid = 'matura_tenant'::regclass"
-    assert query(fake, shared[0], forced) == [(True,)]
-    assert query(fake, database, forced) == [(False,)]
+    # row-level security on the contract tables in shared mode only, and not forced on the owner that applies events
+    rls = "SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE oid = 'matura_tenant'::regclass"
+    assert query(fake, shared[0], rls) == [(True, False)]
+    assert query(fake, database, rls) == [(False, False)]
     # the runtime role of shared mode can use what was created
     assert fake.tenants[shared[0]]["user"] != fake.tenants[shared[0]]["owner"]
 

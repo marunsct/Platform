@@ -235,19 +235,33 @@ CREATE TABLE matura_contract (                     -- which contract version thi
 );
 ```
 
-Row-level security on contract tables in `shared` mode (the SDK migration adds it):
+Row-level security on contract tables in `shared` mode (the SDK migration adds it;
+`docs/contract/sql/postgres-shared-rls.sql` is the file):
 
 ```sql
-ALTER TABLE matura_workspace  ENABLE ROW LEVEL SECURITY; ALTER TABLE matura_workspace  FORCE ROW LEVEL SECURITY;
+ALTER TABLE matura_workspace ENABLE ROW LEVEL SECURITY; ALTER TABLE matura_workspace NO FORCE ROW LEVEL SECURITY;
 CREATE POLICY tenant_isolation ON matura_workspace
-  USING (tenant_id = current_setting('matura.tenant_id', true)::uuid);
--- same policy on matura_membership and matura_role_grant;
--- matura_tenant: USING (id = current_setting('matura.tenant_id', true)::uuid)
+  USING (tenant_id = nullif(current_setting('matura.tenant_id', true), '')::uuid);
+-- the same for matura_membership and matura_role_grant;
+-- matura_tenant: USING (id = nullif(current_setting('matura.tenant_id', true), '')::uuid)
 -- matura_user:   USING (EXISTS (SELECT 1 FROM matura_membership m
 --                               WHERE m.user_id = matura_user.id
---                                 AND m.tenant_id = current_setting('matura.tenant_id', true)::uuid))
--- The SDK's sync writer runs as the app's owner role (no RLS) because it writes rows for every tenant.
+--                                 AND m.tenant_id = nullif(current_setting('matura.tenant_id', true), '')::uuid))
+--                and, for a user a token brings before any membership is stored:
+CREATE POLICY token_user ON matura_user FOR INSERT
+  WITH CHECK (version = 0 AND nullif(current_setting('matura.tenant_id', true), '') IS NOT NULL);
 ```
+
+Two roles use these tables:
+
+- The **owner** of the tables applies events, the change feed and snapshots (§5–§7). It writes rows of every tenant,
+  and a user before any membership, so the policies do not bind it (`NO FORCE`; your own tables keep `FORCE`, §4).
+  With platform-managed storage, connect the webhook receiver and the sync job with the credentials of
+  `{"purpose": "migrate"}`, and use them for nothing else at run time.
+- The **runtime** role owns nothing, is no member of the owner and has no `BYPASSRLS`. In a transaction it sees the
+  rows of the tenant it set, and none without one. It writes the rows a token creates (§5) inside that tenant's
+  transaction; for `matura_user` the insert must say `ON CONFLICT DO NOTHING` without a conflict target, because
+  naming one makes PostgreSQL require that the new row be visible.
 
 Deleted users keep their `id` row with `email`, `display_name` and `avatar_url` set to NULL and `status = 'deleted'`,
 so the app's foreign keys stay valid and the UI shows "deleted user".

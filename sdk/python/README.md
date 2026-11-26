@@ -120,8 +120,10 @@ else:
   status 1. Tenants not provisioned, suspended or being deleted are skipped.
 - A plan may give a tenant's role a `statement_timeout` and an idle-in-transaction timeout, and that role also
   migrates. The migrating session sets its own: none, or `--statement-timeout-ms` / `statement_timeout_ms=`.
-- In shared mode the owner is subject to forced row-level security: a data migration sets `matura.tenant_id` tenant by
-  tenant, or it changes nothing.
+- In shared mode the owner is subject to your tables' forced row-level security: a data migration sets
+  `matura.tenant_id` tenant by tenant, or it changes nothing. The contract tables do not force it on the owner, which
+  applies events, the feed and snapshots for every tenant: connect `webhook_router` and `Sync` as the owner
+  (`credentials(tenant, migrate=True)` for platform-managed storage), and requests as the runtime role.
 - New tenants: `webhook_router(secret, contract, begin, after_commit=migrator.handle_event)`, with
   `migrator = Migrator(SyncMaturaAPI(...), alembic_upgrade("alembic.ini"))`. Not from a `contract.on` hook: that runs
   inside the event's transaction. A failure there is logged; the next run of the command picks the tenant up.

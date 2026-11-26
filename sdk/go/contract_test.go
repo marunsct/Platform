@@ -46,7 +46,7 @@ func TestDDLMatchesDocs(t *testing.T) {
 		t.Errorf("DDL statements = %d", n)
 	}
 	rls := matura.DDL(true)
-	if len(rls) != 32 || !strings.HasPrefix(rls[31], "CREATE POLICY tenant_isolation ON matura_user") {
+	if len(rls) != 34 || !strings.HasPrefix(rls[33], "CREATE POLICY tenant_isolation ON matura_user") {
 		t.Errorf("RLS statements = %d", len(rls))
 	}
 	for _, s := range rls {

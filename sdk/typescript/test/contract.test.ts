@@ -64,7 +64,7 @@ describe("Contract", () => {
     const pg = ddl("postgresql");
     assert.equal(pg.length, 12);
     assert.ok(pg.every((s) => !s.includes("--")));
-    assert.equal(ddl("postgresql", { rls: true }).length, 12 + 20);
+    assert.equal(ddl("postgresql", { rls: true }).length, 12 + 22);
     assert.ok(ddl("postgresql", { rls: true }).at(-1)!.startsWith("CREATE POLICY tenant_isolation ON matura_user"));
     assert.equal(ddl("sqlite").length, 11);
     assert.throws(() => ddl("mysql" as "sqlite"), /docs\/contract\/sql/);

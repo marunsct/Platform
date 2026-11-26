@@ -118,9 +118,18 @@ func upsert(table string, key []string, cols []col, override map[string]string) 
 
 func placeholder(table string, cols []col, key string) Statement {
 	names, args := split(cols)
-	return Statement{fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s) ON CONFLICT (%s) DO NOTHING", table,
-		strings.Join(names, ", "), placeholders(len(names)), key), args}
+	target := ""
+	if key != "" {
+		target = "(" + key + ") "
+	}
+	return Statement{fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s) ON CONFLICT %sDO NOTHING", table,
+		strings.Join(names, ", "), placeholders(len(names)), target), args}
 }
+
+// noTarget: matura_user's primary key is its only unique one. Naming it as the conflict target would make PostgreSQL
+// ask that the new row be visible, which in shared mode a user is not before the membership that follows (see the
+// row-level security policies).
+const noTarget = ""
 
 func containsStr(list []string, s string) bool {
 	for _, x := range list {
@@ -206,7 +215,7 @@ func tenantStub(tid any) Statement {
 func userStub(uid any) Statement {
 	return placeholder("matura_user", []col{{"id", uid}, {"email", nil}, {"email_verified", false},
 		{"display_name", nil}, {"locale", nil}, {"kind", "human"}, {"status", "active"}, {"version", 0},
-		{"updated_at", time.Now().UTC()}}, "id")
+		{"updated_at", time.Now().UTC()}}, noTarget)
 }
 
 // Statements returns the SQL that applies one event. Errors wrap ErrInvalidEvent.
@@ -330,7 +339,7 @@ func (c *Contract) FromPrincipal(pr *Principal) []Statement {
 			{"status", "active"}, {"plan", nil}, {"data_mode", mode}, {"version", 0}, {"updated_at", now}}, "id"),
 		placeholder("matura_user", []col{{"id", pr.UserID}, {"email", email}, {"email_verified", pr.EmailVerified},
 			{"display_name", name}, {"locale", nil}, {"kind", kind}, {"status", "active"}, {"version", 0},
-			{"updated_at", now}}, "id"),
+			{"updated_at", now}}, noTarget),
 		placeholder("matura_membership", []col{{"tenant_id", pr.TenantID}, {"user_id", pr.UserID},
 			{"tenant_role", role}, {"status", "active"}, {"joined_at", now}, {"version", 0}, {"updated_at", now}},
 			"tenant_id, user_id"),

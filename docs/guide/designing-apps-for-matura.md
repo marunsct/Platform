@@ -329,6 +329,8 @@ specification §7.7).
 1. Create the contract tables with the shipped SQL (`matura.contract.v1`) before your own migrations.
 2. Expose one endpoint, for example `POST /matura/events`. Verify `Matura-Signature`, refuse anything older than
    5 minutes, skip ids already in `matura_inbox`, apply by version, answer 2xx quickly. Do slow work later.
+   In shared mode, apply events and the feed as the role that owns the contract tables (platform-managed: credentials
+   with `{"purpose": "migrate"}`); the runtime role sees and writes one tenant's rows per transaction.
 3. Read the change feed at start-up and every hour from the stored cursor. If the cursor is too old (`410`), take a
    snapshot.
 4. React to events that matter to your logic:

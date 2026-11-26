@@ -62,6 +62,10 @@ The SQL is the same as `docs/contract/sql/` (MySQL and SQL Server files live the
 database through an executor: `{ query(sql, params) => Promise<{ rowCount, rows? }> }` with `$1, $2…` placeholders
 for PostgreSQL and `?` for SQLite. A node-postgres `PoolClient` fits as is. You own the transaction.
 
+In shared mode, connect the webhook handler and `Sync` as the role that owns the tables: they write every tenant's
+rows, and the contract tables' policies do not bind the owner. Requests use the runtime role, which sees one tenant per
+transaction; `applyPrincipal` works there, inside the principal's own tenant transaction (`tenantClient`).
+
 ## Receive webhooks
 
 ```ts

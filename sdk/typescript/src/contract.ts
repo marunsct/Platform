@@ -60,6 +60,10 @@ function stripComments(sql: string): string {
     .join("\n");
 }
 
+// matura_user's primary key is its only unique one. Naming it as the conflict target would make PostgreSQL ask that the
+// new row be visible, which in shared mode a user is not before the membership that follows (see the RLS policies).
+const NO_TARGET = "";
+
 /** The contract DDL as separate statements. `rls` adds the shared-mode policies (PostgreSQL only). */
 export function ddl(dialect: Dialect, opts: { rls?: boolean } = {}): string[] {
   let sql: string;
@@ -166,7 +170,7 @@ export class Contract {
     const names = Object.keys(cols);
     return this.q(
       `INSERT INTO ${table} (${names.join(", ")}) VALUES (${names.map((c) => ":" + c).join(", ")}) ` +
-        `ON CONFLICT (${key}) DO NOTHING`,
+        `ON CONFLICT ${key ? `(${key}) ` : ""}DO NOTHING`,
       cols,
     );
   }
@@ -184,7 +188,7 @@ export class Contract {
     return this.placeholder("matura_user", {
       id: d.id(uid), email: null, email_verified: d.bool(false), display_name: null, locale: null, kind: "human",
       status: "active", version: 0, updated_at: d.ts(null),
-    }, "id");
+    }, NO_TARGET);
   }
 
   /** The SQL that applies one event (CloudEvents envelope as Matura sends it). Throws {@link InvalidEvent}. */
@@ -290,7 +294,7 @@ export class Contract {
         id: d.id(principal.userId), email: principal.email || null, email_verified: d.bool(principal.emailVerified),
         display_name: principal.name, locale: null, kind: principal.kind, status: "active",
         version: 0, updated_at: now,
-      }, "id"),
+      }, NO_TARGET),
       this.placeholder("matura_membership", {
         tenant_id: d.id(tid), user_id: d.id(principal.userId), tenant_role: principal.tenantRoles[0] ?? "member",
         status: "active", joined_at: now, version: 0, updated_at: now,

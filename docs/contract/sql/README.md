@@ -6,7 +6,7 @@ Run the file for your database once with your migration tool; every file is safe
 | File | Database | Notes |
 |---|---|---|
 | `postgres.sql` | PostgreSQL 13+ | the reference; `uuid`, `timestamptz`, `text[]` permissions |
-| `postgres-shared-rls.sql` | PostgreSQL, shared mode | row-level security on the contract tables; set `matura.tenant_id` per transaction |
+| `postgres-shared-rls.sql` | PostgreSQL, shared mode | row-level security on the contract tables: the runtime role sets `matura.tenant_id` per transaction, the owner applies changes |
 | `mysql.sql` | MySQL 8.0.16+, MariaDB 10.5+ | ids as `char(36)`, `json` permissions, UTC `datetime(6)`; checked on MariaDB 10.11 |
 | `sqlserver.sql` | SQL Server 2016+, Azure SQL | `uniqueidentifier`, `nvarchar(max)` JSON permissions, `datetime2`; syntax-checked only |
 | `sqlite.sql` | SQLite 3.24+ | tests, desktop and local editions; ids and times as text, permissions as a JSON array |
@@ -20,6 +20,10 @@ each tenant in its own schema or database (data placement modes, ADR 0006).
 
 Every event, change-feed entry and snapshot row carries a `version`. Keep a row only when the incoming version is
 newer than the stored one; then order and duplicates do not matter. In one transaction per event:
+
+In PostgreSQL shared mode, apply events, the feed and snapshots as the role that owns the tables: the row-level
+security policies do not bind it. The runtime role sees one tenant per transaction and can write only a token's rows
+there, the `matura_user` one with `ON CONFLICT DO NOTHING` and no conflict target (contract §3).
 
 1. Record the event id: insert into `matura_inbox`; if it is already there, stop (it was applied).
 2. Insert stubs for rows the change refers to that you have not seen yet (a membership's tenant and user, a grant's
