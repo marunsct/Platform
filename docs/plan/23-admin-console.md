@@ -222,6 +222,12 @@ phase 2, then C1 to C3.
 
 **Status 2026-11-27:** everything planned before 1.0 is built and merged (A1 to A10, B1 to B4, C1 to C3, D2, D4, D9).
 
+**Follow-up decisions, accepted by the owner on 2026-11-27** (to build before 1.0):
+
+- F1: `maturad` refuses a client's service account that holds the operator role, unless a setting allows it.
+- F2: `maturad` itself requires that an operator's request carries proof of a second factor.
+- F3: applying an app manifest creates and updates the app's Keycloak client, as RL-1 and plan 06 promise.
+
 ## 6. Decisions for the owner
 
 **Decided by the owner on 2026-11-26: every recommendation below is accepted.**
