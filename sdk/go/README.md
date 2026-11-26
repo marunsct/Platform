@@ -81,6 +81,42 @@ err := matura.WithPrincipalTenant(r.Context(), appPool, func(tx pgx.Tx) error { 
 Both run `set_config('matura.tenant_id', $1, true)` at the start of the transaction (`matura.SetTenant` does it in a
 transaction you already have). Connect `appPool` as a role that owns nothing and has no `BYPASSRLS`.
 
+## Every storage mode: TenantPool
+
+With platform-managed placements (technical specification §7), `TenantPool` routes each transaction to the tenant's
+storage and scopes it, in shared, schema and database mode, so the code does not depend on the mode.
+
+```go
+tenants := matura.NewTenantPool(matura.NewClient(maturaURL, "notes", secret), "notes", nil) // one per process
+defer tenants.Close()
+
+// behind Middleware: the request's tenant
+err := tenants.WithPrincipalTenant(r.Context(), func(tx pgx.Tx) error {
+	rows, err := tx.Query(r.Context(), `SELECT id, title FROM notes`) // this tenant's rows only
+	…
+})
+if matura.WriteTenantError(w, err) { // 503 tenant-not-ready with Retry-After, 403 tenant-suspended
+	return
+}
+// a background job: the id from its payload
+err = tenants.WithTenant(ctx, job.TenantID, run)
+```
+
+- The transaction commits when the function returns nil and rolls back otherwise; the `pgx.Tx` refuses everything
+  afterwards (do not keep what its `Conn` returns). It starts with `matura.tenant_id`, `application_name`
+  (`<app>:<tenant>`), `search_path` in schema mode and, from the request's principal, `matura.user_id` and
+  `matura.workspace_id`.
+- Shared mode relies on your row-level security policies; write them with
+  `nullif(current_setting('matura.tenant_id', true), '')::uuid`. A shared connection is reset (settings, temporary
+  tables, cursors, listens, advisory locks) before it is used again, and a cancelled one is closed.
+- Errors wrap `ErrTenantNotReady`, `ErrTenantSuspended`, `ErrNoTenant` or `ErrNotRouted` (app-managed storage is not
+  routed).
+- Credentials are kept in memory and asked for again after `MaxAge` (60 s). Pass every event you receive to
+  `tenants.HandleEvent` and a change takes effect at once in that process. While maturad cannot be reached, a tenant
+  already served is served until its credentials expire (one hour).
+- `TenantPoolOptions` bounds the pools (`MaxPools` 200, one in use is never closed; `IdleTimeout` 10 minutes;
+  `MaxConns` 5 per schema or database tenant, `SharedMaxConns` 10) and `Configure` adjusts each pool (TLS, tracing).
+
 ## Receive webhooks
 
 ```go

@@ -256,10 +256,18 @@ async def docs(db: AsyncSession = Depends(matura.tenant_session)):
     return (await db.execute(select(Doc))).scalars().all()
 ```
 
+In Go:
+
+```go
+tenants := matura.NewTenantPool(matura.NewClient(url, "docs", secret), "docs", nil)
+err := tenants.WithPrincipalTenant(r.Context(), func(tx pgx.Tx) error { … })
+if matura.WriteTenantError(w, err) { return }
+```
+
 The session is a transaction for the caller's tenant: shared mode sets the tenant for your policies, schema mode the
 `search_path`, database mode connects to the tenant's database. A tenant whose placement is not ready gets
 `503 tenant-not-ready`, a suspended one `403 tenant-suspended`; pass your events to `tenants.handle_event` so both
-take effect at once (without that, within a minute). Options and limits: the SDK's README and technical
+take effect at once (without that, within a minute; in Go, `tenants.HandleEvent`). Options and limits: the SDK's README and technical
 specification §7.5. App-managed storage you connect to yourself.
 
 Who creates the storage is the **manager**: `platform` (Matura creates the database or schema and a role for it,
