@@ -189,7 +189,8 @@ The OpenAPI 3.1 document lives in `api/openapi.yaml` and is the source for gener
   can replace it via `MATURA_INVITE_ACCEPT_URL`.
 - **Email outbox:** `email_outbox` rows are written in the same transaction as the invitation (anyone may insert;
   only operator scope reads). The mailer (one active replica, advisory lock 7351005) sends due rows over SMTP
-  (STARTTLS when offered; credentials only over TLS or to localhost) and retries with backoff (1, 2, 4 … 64 minutes)
+  (STARTTLS when offered; credentials only over TLS or to localhost; each delivery, from dialling to acceptance, is
+  limited to 30 s and ends at shutdown) and retries with backoff (1, 2, 4 … 64 minutes)
   up to 8 attempts, then marks the row `failed`. A row's body, which can hold an invitation link or a temporary
   password, is cleared as soon as it is `sent` or `failed`; the purger (§5.3) deletes rows older than 30 days,
   sent or not. Without `MATURA_SMTP_ADDR` mail is queued but not sent.
