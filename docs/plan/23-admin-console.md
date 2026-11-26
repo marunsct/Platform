@@ -220,8 +220,7 @@ Total before 1.0: about 18 sessions (phase 1: 10, phase 2: 4, phase 3: 4).
 Order: A1, A2, A5, A6, A8, A9 first (the only API change is the email in A9, and they close the consent gap), then A3, A4, A7, A10, then
 phase 2, then C1 to C3.
 
-**Status 2026-11-26:** A1 to A10, B1 to B4, C1, C3 and `MATURA_TENANT_SIGNUP` are built and merged. Before 1.0 there
-remain C2, D4 and D9.
+**Status 2026-11-27:** everything planned before 1.0 is built and merged (A1 to A10, B1 to B4, C1 to C3, D2, D4, D9).
 
 ## 6. Decisions for the owner
 

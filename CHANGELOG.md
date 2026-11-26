@@ -7,6 +7,9 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Upgrading: do these first
 
+- New realms require a second factor of operators; existing realms change only after running
+  `keycloak/require_operator_second_factor.py`. Enrol operators and update scripts first
+  ([how](docs/guide/kubernetes.md)).
 - The control-plane database must be Postgres 15 or newer. Until every `maturad` replica is upgraded, apply no
   manifest with `services` and no plan with `limits.services`, and keep earlier encryption keys
   ([upgrade guide](docs/guide/upgrade.md)).
@@ -123,6 +126,7 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Fixed
 
+- Re-applying a manifest with `conformance` or `authorization` reported a change.
 - A failed audit export no longer returns a complete-looking file.
 - A restored suspended tenant keeps its suspension reason.
 - The invitation page says when a plan is full instead of "Something went wrong".
@@ -167,6 +171,9 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   policy call. The pool gets nine more connections unless the URL sets `pool_max_conns`.
 
 ### Added
+- Operators register and update apps in the portal with a preview of the changes, see which organisations use each,
+  and manage secrets and webhooks. `PUT /admin/v1/apps/{slug}?dry_run=true`, `GET /admin/v1/tenants?app=`.
+- `matura app apply` registers and updates apps from manifest files.
 - Linked services: apps can declare several Postgres services; each tenant gets a binding of each, announced by
   `matura.binding.*` events; a bindings API with Service Binding credential names and SDK clients. Database servers and
   placements are now stored as service instances and bindings. Valkey and Celery are not built yet.
