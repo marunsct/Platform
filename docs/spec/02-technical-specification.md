@@ -535,7 +535,7 @@ sdk/python/             matura SDK (TS7)
 sdk/typescript/         @matura/sdk (TS7e)
 sdk/go/                 Go SDK, its own module (TS7e)
 docs/templates/         policy templates filled by `matura check --policies` (TS25)
-deploy/compose/         docker compose
+deploy/compose/         docker compose: development only, ports on 127.0.0.1
 api/openapi.yaml
 ```
 

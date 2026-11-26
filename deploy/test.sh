@@ -59,6 +59,14 @@ lacks "S13 no social provider unless configured" 'identityProviders'
 has "S13 a configured provider is added to the realm" '"alias": "google"' --set keycloak.socialProviders.google.existingSecret=g
 has "S13 its credentials come from the secret" 'name: MATURA_GOOGLE_CLIENT_SECRET' --set keycloak.socialProviders.google.existingSecret=g
 
+echo "# compose"
+compose=deploy/compose/compose.yaml
+check "compose file is valid" docker compose -f $compose config -q
+check "S16 every published port is bound to 127.0.0.1" bash -c "docker compose -f $compose config --format json | python3 -I -c '
+import json,sys
+ports=[(n,p) for n,s in json.load(sys.stdin)[\"services\"].items() for p in s.get(\"ports\",[])]
+assert ports and all(p.get(\"host_ip\")==\"127.0.0.1\" for _,p in ports), ports'"
+
 if [ "${1:-}" = --live ]; then
   echo "# keycloak image (live)"
   img=matura-deploytest-keycloak:check name=matura-deploytest-realm

@@ -28,7 +28,7 @@ no SMTP relay (`MATURA_SMTP_ADDR`).
 
 ## Running it
 
-Nothing extra: `go build ./cmd/maturad` embeds the built portal (`internal/portal/dist` is committed). Point a
+Nothing extra (for local development, the Compose stack publishes its ports on 127.0.0.1 only): `go build ./cmd/maturad` embeds the built portal (`internal/portal/dist` is committed). Point a
 browser at `http://localhost:6001/portal/`.
 
 Sign-in uses the realm's public client `matura-console` with authorization code and PKCE. The client's redirect
