@@ -364,10 +364,7 @@ func (s *Store) PlacementDropped(ctx context.Context, j PlacementJob) error {
 // as state failed; a failed drop stays retiring with the error.
 func (s *Store) PlacementFailed(ctx context.Context, j PlacementJob, cause error) error {
 	wait := time.Minute << min(j.Attempts, 6)
-	msg := cause.Error()
-	if len(msg) > 500 {
-		msg = msg[:500]
-	}
+	msg := storable(cause.Error(), 500)
 	return s.tx(ctx, Scope{TenantID: j.TenantID, Operator: true}, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `UPDATE placement SET error = $2, attempts = attempts + 1,
 				next_attempt_at = now() + $3::interval,

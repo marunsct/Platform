@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -33,6 +35,19 @@ func enqueueEmail(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, e Email) e
 	_, err := tx.Exec(ctx, `INSERT INTO email_outbox (tenant_id, to_address, subject, body_text) VALUES ($1, $2, $3, $4)`,
 		tid, e.To, e.Subject, e.Body)
 	return err
+}
+
+// storable makes text from another server (an error reply, a response body) fit a text column: at most max bytes of
+// UTF-8 without NUL, which Postgres refuses.
+func storable(s string, max int) string {
+	s = strings.ReplaceAll(strings.ToValidUTF8(s, "?"), "\x00", "")
+	if len(s) <= max {
+		return s
+	}
+	for !utf8.RuneStart(s[max]) {
+		max--
+	}
+	return s[:max]
 }
 
 // DueEmails returns pending messages whose next attempt is due, oldest first (the mailer's work list).
@@ -71,7 +86,7 @@ func (s *Store) EmailFailed(ctx context.Context, id int64, attempts int, reason 
 			next_attempt_at = now() + $3 * interval '1 second',
 			state = CASE WHEN attempts + 1 >= $4 THEN 'failed' ELSE 'pending' END,
 			body_text = CASE WHEN attempts + 1 >= $4 THEN '' ELSE body_text END WHERE id = $1`,
-			id, reason, int64(backoff.Seconds()), MaxEmailAttempts)
+			id, storable(reason, 1000), int64(backoff.Seconds()), MaxEmailAttempts)
 		return err
 	})
 }

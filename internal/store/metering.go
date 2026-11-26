@@ -489,20 +489,17 @@ func (s *Store) UsageExported(ctx context.Context, provider string, cursor int64
 	rejected []RejectedUsage, sendErr error) error {
 	return s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
 		for _, r := range rejected {
-			if len(r.Error) > 1000 {
-				r.Error = r.Error[:1000]
-			}
 			if _, err := tx.Exec(ctx, `INSERT INTO billing_dead_letter (provider, tenant_id, app_id, event_id, status, error)
 				SELECT $1, tenant_id, app_id, event_id, $3, $4 FROM usage_event WHERE export_seq = $2
 				ON CONFLICT (provider, tenant_id, app_id, event_id)
 				DO UPDATE SET status = EXCLUDED.status, error = EXCLUDED.error, failed_at = now()`,
-				provider, r.Seq, r.Status, strings.ToValidUTF8(r.Error, "?")); err != nil {
+				provider, r.Seq, r.Status, storable(r.Error, 1000)); err != nil {
 				return err
 			}
 		}
 		var msg *string
 		if sendErr != nil {
-			m := sendErr.Error()
+			m := storable(sendErr.Error(), 1000)
 			msg = &m
 		}
 		_, err := tx.Exec(ctx, `UPDATE billing_export SET cursor = greatest(cursor, $2), exported = exported + $3,
