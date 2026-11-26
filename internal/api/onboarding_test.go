@@ -15,13 +15,14 @@ import (
 // TestTemporaryPasswordOnboarding (TS6): an admin onboards someone by temporary password; Keycloak makes them
 // change it; their first sign-in joins the tenant with the invited roles; an expired temporary password is refused.
 func TestTemporaryPasswordOnboarding(t *testing.T) {
-	srv, fake, _ := setupIdentity(t)
+	srv, fake, dns := setupIdentity(t)
 	op := client{t: t, srv: srv, user: ids.New(), op: true}
 	op.must(http.StatusOK, "PUT", "/admin/v1/apps/devflow", manifest)
 	alice := client{t: t, srv: srv, user: ids.New()}
 	aid := alice.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "acme", "name": "Acme"})["id"].(string)
 	base := "/v1/tenants/" + aid
 	alice.must(http.StatusOK, "PUT", base+"/apps/devflow", nil)
+	verifyDomain(t, alice, dns, aid, "acme.test")
 
 	out := alice.must(http.StatusCreated, "POST", base+"/invitations", map[string]any{"email": "Worker@acme.test",
 		"delivery": "temp_password", "app_roles": []map[string]any{{"app": "devflow", "role": "admin"}}})
@@ -35,7 +36,7 @@ func TestTemporaryPasswordOnboarding(t *testing.T) {
 	creds, _ := acct["credentials"].([]any)
 	actions, _ := acct["requiredActions"].([]any)
 	if acct == nil || len(creds) != 1 || creds[0].(map[string]any)["temporary"] != true || creds[0].(map[string]any)["value"] != pw ||
-		!slices.Contains(actions, any("UPDATE_PASSWORD")) || !slices.Contains(actions, any("VERIFY_EMAIL")) {
+		!slices.Contains(actions, any("UPDATE_PASSWORD")) || slices.Contains(actions, any("VERIFY_EMAIL")) {
 		t.Fatalf("keycloak account: %v", acct)
 	}
 	if code, out := alice.do("POST", base+"/invitations", map[string]any{"email": "worker@acme.test", "delivery": "temp_password"}); code != http.StatusConflict {

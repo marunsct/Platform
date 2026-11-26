@@ -70,7 +70,7 @@ func (s *Store) ExportUserData(ctx context.Context, userID uuid.UUID) (UserData,
 			return err
 		}
 		email := ""
-		if out.Profile.Email != nil {
+		if out.Profile.Email != nil && out.Profile.EmailVerified { // an unproved address may be someone else's
 			email = *out.Profile.Email
 		}
 		rows, err = tx.Query(ctx, `SELECT `+invitationCols+` FROM invitation

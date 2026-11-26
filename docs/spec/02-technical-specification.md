@@ -143,8 +143,10 @@ The OpenAPI 3.1 document lives in `api/openapi.yaml` and is the source for gener
   [{app, role, workspace_id?}], delivery: "link", deliver_to?}`. App roles are checked up front (app enabled, role
   exists, workspace in the tenant). An active member's address answers 409; an earlier pending invitation to the
   same address is revoked.
-- **Temporary password** (`delivery: temp_password`, needs Keycloak's admin API): for an address with no account
-  (409 `account-exists` otherwise), maturad creates the Keycloak account with a 16-character one-time password
+- **Temporary password** (`delivery: temp_password`, needs Keycloak's admin API): operators may use it for any
+  address, everyone else only for one in a domain the tenant verified (§17; 403 `domain-not-verified` otherwise,
+  checked first, so the answer does not say whether the address has an account), because whoever creates the account
+  knows its password. For an address with no account (409 `account-exists` otherwise), maturad creates the Keycloak account with a 16-character one-time password
   (`temporary: true`, required action `UPDATE_PASSWORD`, and `VERIFY_EMAIL` unless the tenant verified the
   domain), records the account on the invitation (`invitation.account_id`, migration 0023) and answers the password
   once (`Cache-Control: no-store`); it is emailed only to `deliver_to` when given. A failed save deletes the
@@ -161,7 +163,7 @@ The OpenAPI 3.1 document lives in `api/openapi.yaml` and is the source for gener
 - **Accept** (`POST /v1/invitations:accept {token}`, signed in): the token is looked up in operator scope, then the
   rest runs in the invitation's tenant. Refused with **410** when the invitation is accepted, revoked, expired, the
   tenant is not active or the token is unknown ("ask your admin for a new invitation"), and **403** when the
-  signed-in email is not the invited one. Otherwise: membership with the tenant role (an existing member keeps theirs),
+  signed-in email is not the invited one (`wrong-invitee`) or is not verified (`email-not-verified`). Otherwise: membership with the tenant role (an existing member keeps theirs),
   the invitation's app roles (one that can no longer be granted is skipped), each other enabled app's default role
   (RL-4), and the invitation marked accepted. Members added directly (`POST …/members`, §5.1.2) get default roles too.
   Membership and grant changes reach apps as usual; invitations themselves are not contract events.
@@ -652,7 +654,7 @@ destroys its keys. A person's erasure inside a tenant that lives on is still a p
 
 ### 14.2 A user's own data: export and erasure
 
-- `GET /v1/me/export` (`format: matura.user-export/v1`): the profile, memberships in every tenant in any state
+- `GET /v1/me/export` (`format: matura.user-export/v1`; invitations to the address only when it is verified): the profile, memberships in every tenant in any state
   (with tenant slug and name), app role grants active and revoked, invitations to the user's address or accepted
   by them, and the audit events whose actor is the user (newest 50 000, `truncated` beyond). It reads with
   installation scope because the data spans tenants; every query is filtered to the user. Recorded as
@@ -982,7 +984,8 @@ directory is told apart (migration 0016).
 - **Create:** the email must be in a domain the tenant verified (§17), else 400 `invalidValue`. A `userName` or
   `externalId` already provisioned in the tenant answers 409 `uniqueness` (RFC 7644; Okta and Entra then match by
   filter); a retried create with the same `Idempotency-Key` replays the first answer. maturad looks the email up in
-  Keycloak: an existing account is linked (and its names and attributes updated), otherwise an account is created
+  Keycloak: an existing account whose email is not verified answers 409 (nobody has shown they hold the address; it
+  must be verified, or the account deleted, first); a verified one is linked (and its names and attributes updated), otherwise an account is created
   with the email as username, email verified, no password (the person signs in through the tenant's SSO, whose
   first-login flow links by email). The person is adopted if already in the tenant (for example after a
   just-in-time SSO sign-in), otherwise they join with the SSO connection's `default_tenant_role` (else `member`)

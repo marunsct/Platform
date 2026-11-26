@@ -112,7 +112,7 @@ func (DevAuthenticator) Authenticate(r *http.Request) (Principal, error) {
 		Actor:         actor,
 		UserID:        id,
 		Email:         r.Header.Get("X-Matura-Dev-Email"),
-		EmailVerified: true,
+		EmailVerified: r.Header.Get("X-Matura-Dev-Email-Verified") != "false",
 		Name:          r.Header.Get("X-Matura-Dev-Name"),
 		Operator:      r.Header.Get("X-Matura-Dev-Operator") == "true",
 		SessionID:     r.Header.Get("X-Matura-Dev-Session"),

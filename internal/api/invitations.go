@@ -216,12 +216,14 @@ func (s *Server) acceptInvitation(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusForbidden, "forbidden", "sign in as the invited person")
 		return
 	}
-	inv, m, err := s.store.AcceptInvitation(r.Context(), p.UserID, p.Email, in.Token)
+	inv, m, err := s.store.AcceptInvitation(r.Context(), p.UserID, p.Email, p.EmailVerified, in.Token)
 	switch {
 	case errors.Is(err, store.ErrInvitationGone):
 		problem(w, http.StatusGone, "invitation-gone", err.Error())
 	case errors.Is(err, store.ErrWrongInvitee):
 		problem(w, http.StatusForbidden, "wrong-invitee", err.Error())
+	case errors.Is(err, store.ErrEmailNotVerified):
+		problem(w, http.StatusForbidden, "email-not-verified", err.Error())
 	case err != nil:
 		s.fail(w, r, err)
 	default:
@@ -295,16 +297,29 @@ func tempPassword() (string, error) {
 	return string(out), nil
 }
 
+var errTempPasswordDomain = &apiProblem{http.StatusForbidden, "domain-not-verified", "temporary passwords are " +
+	"only for addresses in a domain your organisation has verified; invite this person with a link instead"}
+
 // createTempPasswordInvitation onboards someone with a temporary password (TS6, technical specification §5.1):
 // maturad creates their account with a one-time password Keycloak makes them change at the first sign-in, and the
-// invitation is accepted at that sign-in. Only for addresses without an account (409 otherwise: send a link). The
-// password is in this response only, and in an email to deliver_to when one is given.
+// invitation is accepted at that sign-in. Operators may do this for any address, others only for one in a domain the
+// tenant verified, since whoever creates the account knows its password. Only for addresses without an account (409
+// otherwise: send a link). The password is in this response only, and in an email to deliver_to when one is given.
 func (s *Server) createTempPasswordInvitation(w http.ResponseWriter, r *http.Request, tid uuid.UUID, sc store.Scope,
 	email, role string, appRoles []store.InvitedRole, deliverTo string) {
 	if !s.needKeycloak(w) {
 		return
 	}
 	email = strings.TrimSpace(email)
+	verified, err := s.store.IsVerifiedDomain(r.Context(), tid, email)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if !verified && !principalFrom(r.Context()).Operator { // before anything that tells whether the address has an account
+		s.fail(w, r, errTempPasswordDomain)
+		return
+	}
 	if _, err := s.kc.AccountByEmail(r.Context(), email); err == nil {
 		problem(w, http.StatusConflict, "account-exists", email+" already has an account; invite it with a link instead")
 		return
@@ -313,11 +328,6 @@ func (s *Server) createTempPasswordInvitation(w http.ResponseWriter, r *http.Req
 		return
 	}
 	password, err := tempPassword()
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	verified, err := s.store.IsVerifiedDomain(r.Context(), tid, email)
 	if err != nil {
 		s.fail(w, r, err)
 		return

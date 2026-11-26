@@ -126,7 +126,7 @@ one.
 
 | IdP action | In Matura |
 |---|---|
-| **Create**, email in a verified domain | If a Matura account with that email exists, it is linked; otherwise one is created (email verified, no password). The person joins the organisation with the default role and each enabled app's default role. Someone who is already a member, for example after signing in through SSO, is adopted. |
+| **Create**, email in a verified domain | If a Matura account with that email exists, it is linked (refused with 409 while the account has not verified the email); otherwise one is created (email verified, no password). The person joins the organisation with the default role and each enabled app's default role. Someone who is already a member, for example after signing in through SSO, is adopted. |
 | **Create**, other domain | Refused (400). |
 | **Create**, organisation full | Refused (403, "plan limit"). Raise `max_members` or remove members. |
 | **Update** | Name, email (in a verified domain), employee number and department are kept in your organisation's record. They are copied to the person's Matura profile and sign-in account only while that account's email is in your verified domains, or SCIM or your temporary-password invitation created it. |
@@ -144,6 +144,7 @@ cannot be provisioned.
 | 401 on every request | The token is wrong, revoked or expired, or belongs to another organisation's URL. Okta: do not type `Bearer` yourself. |
 | 403 "this organisation is not active" | The organisation is suspended. |
 | 400 `invalidValue` "…not in one of this organisation's verified domains" | Verify the domain (§1), or fix the IdP's `userName` / email mapping. |
+| 409 "…exists but has not verified it" | An account was registered with the address and never confirmed it. Its owner confirms it, or an operator deletes it; then the IdP retries. |
 | 409 `uniqueness` | That `userName` or `externalId` is already provisioned. The IdP should match the existing user (Okta and Entra do so through a filter). |
 | 412 | The resource changed since the IdP read it (`If-Match`). The IdP retries after reading it again. |
 | 400 `invalidFilter` | Only `eq` filters joined by `and` are supported (see spec §19.2). |

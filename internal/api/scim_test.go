@@ -500,7 +500,7 @@ func TestSCIMLinkingAndLimits(t *testing.T) {
 	ownerEmail := e.owner.user.String()[24:] + "@example.test"
 	e.fake.Lock()
 	e.fake.Accounts[e.owner.user.String()] = map[string]any{"id": e.owner.user.String(), "email": ownerEmail,
-		"username": ownerEmail, "enabled": true}
+		"username": ownerEmail, "emailVerified": true, "enabled": true}
 	e.fake.Unlock()
 	own := c.must(http.StatusCreated, "POST", "/Users", map[string]any{"userName": ownerEmail})
 	code, out, _ = c.call("PATCH", "/Users/"+own["id"].(string), map[string]any{

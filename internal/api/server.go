@@ -453,7 +453,8 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	var ap *apiProblem
 	switch {
 	case errors.As(err, &ap):
-		if ap == errSupportAccessRequired || ap == errSupportReadOnly || ap == errDirectAdd {
+		if ap == errSupportAccessRequired || ap == errSupportReadOnly ||
+			ap == errDirectAdd || ap == errTempPasswordDomain {
 			s.auditDenied(r, ap.typ)
 		}
 		problem(w, ap.status, ap.typ, ap.detail)

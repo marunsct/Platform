@@ -420,6 +420,14 @@ func (s *Server) scimCreateUser(w http.ResponseWriter, r *http.Request, tid uuid
 	acct, err := s.kc.AccountByEmail(ctx, in.Email)
 	switch {
 	case err == nil:
+		if !acct.EmailVerified {
+			// whoever made it has not shown they hold the address, and may know its password: linking it would hand
+			// them the person's account
+			s.scimFail(w, r, scimErr(http.StatusConflict, "", "an account with this address exists but has not "+
+				"verified it; the address's owner must verify it (or an operator delete the account) before it can be "+
+				"provisioned"))
+			return
+		}
 		if err := s.kc.UpdateAccount(ctx, acct.ID, accountChange(in)); err != nil {
 			s.scimFail(w, r, err)
 			return

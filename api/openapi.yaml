@@ -954,7 +954,7 @@ paths:
         Owners and admins add someone who already has an account, by `user_id` or `email`, without asking them.
         Unless the caller is an operator, the account's verified email must be in a domain the tenant verified;
         otherwise 403 `domain-not-verified`, whether or not there is such an account: invite the person instead.
-        422 when no account uses an address in a verified domain. Only owners add owners. The member gets each
+        422 when no account has verified an address in a verified domain. Only owners add owners. The member gets each
         enabled app's default role.
       tags: [members]
       parameters:
@@ -1544,7 +1544,8 @@ paths:
         `delivery: temp_password` (needs Keycloak's admin API, 503 otherwise) creates the account with a one-time
         password Keycloak makes the person change at their first sign-in, which joins them to the tenant with the
         invited roles; it works for 72 hours, is in this response only (`Cache-Control: no-store`) and is emailed to
-        `deliver_to` when given. An address that already has an account answers 409 `account-exists`.
+        `deliver_to` when given. Operators may use it for any address, others only for one in a domain the tenant
+        verified (403 `domain-not-verified`; send a link instead). An address that already has an account answers 409 `account-exists`.
       tags: [invitations]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -2010,7 +2011,8 @@ paths:
       summary: Accept an invitation
       description: |
         Called by the signed-in invitee. 410 when the invitation is accepted, revoked or expired, the tenant is not
-        active or the token is unknown; 403 when the signed-in email is not the invited one.
+        active or the token is unknown; 403 when the signed-in email is not the invited one (`wrong-invitee`) or is
+        not verified (`email-not-verified`).
       tags: [invitations]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -5784,7 +5786,7 @@ paths:
       summary: Provision a user
       description: |
         The account email (primary, else work, else first email, else a userName that is an address) must be in one
-        of the tenant's verified domains (400 invalidValue). A Keycloak account with that email is linked, otherwise
+        of the tenant's verified domains (400 invalidValue). A Keycloak account with that verified email is linked (409 when it is not verified), otherwise
         one is created (email verified, no password: sign-in goes through the tenant's SSO). Someone already in the
         tenant (say, who joined through SSO) is adopted; anyone else joins with the SSO connection's default role (else
         member) and the enabled apps' default roles, within the plan's member limit (403). A userName or externalId

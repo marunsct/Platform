@@ -139,3 +139,71 @@ func TestOnlyOwnersSetSupportAccess(t *testing.T) {
 	alice.must(http.StatusOK, "PATCH", base+"/members/"+op.user.String(), map[string]any{"tenant_role": "owner"})
 	op.must(http.StatusOK, "PATCH", base, map[string]any{"support_access": "approval"})
 }
+
+// TestTemporaryPasswordsNeedAVerifiedDomain (S9, D1): whoever creates an account knows its password, so a tenant
+// does it only in domains it verified; operators may anywhere.
+func TestTemporaryPasswordsNeedAVerifiedDomain(t *testing.T) {
+	srv, fake, dns := setupIdentity(t)
+	mallory := client{t: t, srv: srv, user: ids.New()}
+	tid := mallory.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "evil", "name": "Evil"})["id"].(string)
+	base := "/v1/tenants/" + tid
+	fake.AddAccount("known@victim.test", "Known", "Person")
+	accounts := func() int {
+		fake.Lock()
+		defer fake.Unlock()
+		return len(fake.Accounts)
+	}
+	before := accounts()
+	for _, email := range []string{"new@victim.test", "known@victim.test"} {
+		out := mallory.must(http.StatusForbidden, "POST", base+"/invitations", map[string]any{"email": email,
+			"delivery": "temp_password", "deliver_to": "mallory@evil.test"})
+		if out["type"] != "https://matura.dev/problems/domain-not-verified" {
+			t.Fatalf("%s: %v", email, out)
+		}
+	}
+	if n := accounts(); n != before {
+		t.Fatalf("accounts made: %d", n-before)
+	}
+	verifyDomain(t, mallory, dns, tid, "evil.test")
+	mallory.must(http.StatusCreated, "POST", base+"/invitations",
+		map[string]any{"email": "staff@evil.test", "delivery": "temp_password"})
+	mallory.asOperator().must(http.StatusCreated, "POST", base+"/invitations",
+		map[string]any{"email": "new@victim.test", "delivery": "temp_password"})
+}
+
+// TestUnverifiedEmailIdentifiesNobody (S9): an account that has not verified an address cannot accept its
+// invitations, read them, be added by it, or be linked to it by SCIM.
+func TestUnverifiedEmailIdentifiesNobody(t *testing.T) {
+	e := setupSCIM(t)
+	squatter := client{t: t, srv: e.srv, user: ids.New(), unverified: true}
+	squatter.must(http.StatusOK, "GET", "/v1/me", nil)
+	gina := client{t: t, srv: e.srv, user: ids.New()}
+	gid := gina.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "globex", "name": "Globex"})["id"].(string)
+	inv := gina.must(http.StatusCreated, "POST", "/v1/tenants/"+gid+"/invitations",
+		map[string]any{"email": emailOf(squatter)})
+	accept := map[string]any{"token": tokenOf(t, inv["accept_url"].(string))}
+	if out := squatter.must(http.StatusForbidden, "POST", "/v1/invitations:accept", accept); out["type"] != "https://matura.dev/problems/email-not-verified" {
+		t.Fatalf("accept: %v", out)
+	}
+	if mine := squatter.must(http.StatusOK, "GET", "/v1/me/export", nil); len(mine["invitations"].([]any)) != 0 {
+		t.Fatalf("invitations to an unproved address: %v", mine["invitations"])
+	}
+	verifyDomain(t, e.owner, e.dns, e.tid, "example.test")
+	e.owner.must(http.StatusUnprocessableEntity, "POST", "/v1/tenants/"+e.tid+"/members",
+		map[string]any{"email": emailOf(squatter)})
+	e.owner.must(http.StatusForbidden, "POST", "/v1/tenants/"+e.tid+"/members", map[string]any{"user_id": squatter.user})
+
+	kid := e.fake.AddAccount("ana@acme.test", "Not", "Ana")
+	e.fake.Lock()
+	e.fake.Accounts[kid]["emailVerified"] = false
+	e.fake.Unlock()
+	if code, out, _ := e.scim.call("POST", "/Users", map[string]any{"userName": "ana@acme.test"}); code != http.StatusConflict {
+		t.Fatalf("SCIM linked an unverified account: %d %v", code, out)
+	}
+	if a := e.fake.Account(kid); a["emailVerified"] != false || a["firstName"] != "Not" {
+		t.Fatalf("account changed: %v", a)
+	}
+	// once verified, the person is who the address says
+	squatter.unverified = false
+	squatter.must(http.StatusOK, "POST", "/v1/invitations:accept", accept)
+}

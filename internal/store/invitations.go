@@ -23,6 +23,8 @@ var (
 	ErrInvitationGone = errors.New("this invitation is no longer valid; ask your admin for a new invitation")
 	// ErrWrongInvitee is a signed-in user whose email is not the invited one.
 	ErrWrongInvitee = errors.New("this invitation was sent to a different email address; sign in with that address")
+	// ErrEmailNotVerified is the invited address on an account that has not proved it holds it.
+	ErrEmailNotVerified = errors.New("verify your email address first, then open the invitation link again")
 )
 
 // InvitedRole is an app role an invitation gives on acceptance. WorkspaceID nil means the whole tenant.
@@ -302,10 +304,11 @@ func (s *Store) RevokeInvitation(ctx context.Context, sc Scope, tenantID, id uui
 }
 
 // AcceptInvitation adds the signed-in user to the invitation's tenant with its tenant role and app roles, plus
-// each other enabled app's default role (RL-4). The user's email must be the invited one. A user who is already
+// each other enabled app's default role (RL-4). The user's verified email must be the invited one. A user who is already
 // a member keeps their tenant role and gains the invitation's app roles. An app role that can no longer be granted
 // (the app was disabled or the role deleted since) is skipped.
-func (s *Store) AcceptInvitation(ctx context.Context, userID uuid.UUID, email, token string) (Invitation, Membership, error) {
+func (s *Store) AcceptInvitation(ctx context.Context, userID uuid.UUID, email string, emailVerified bool,
+	token string) (Invitation, Membership, error) {
 	var tenantID uuid.UUID
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `SELECT tenant_id FROM invitation WHERE token_hash = $1`, HashToken(token)).Scan(&tenantID)
@@ -333,6 +336,9 @@ func (s *Store) AcceptInvitation(ctx context.Context, userID uuid.UUID, email, t
 		}
 		if !strings.EqualFold(strings.TrimSpace(email), inv.Email) {
 			return ErrWrongInvitee
+		}
+		if !emailVerified {
+			return ErrEmailNotVerified
 		}
 		if inv, err = acceptPending(ctx, tx, tenantID, inv, userID); err != nil {
 			return err

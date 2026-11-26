@@ -28,6 +28,8 @@ type client struct {
 	user uuid.UUID
 	op   bool
 	name string // X-Matura-Dev-Name, when set
+	// unverified: the token says the email is not verified
+	unverified bool
 }
 
 func (c client) do(method, path string, body any) (int, map[string]any) {
@@ -44,6 +46,9 @@ func (c client) do(method, path string, body any) (int, map[string]any) {
 		if c.name != "" {
 			req.Header.Set("X-Matura-Dev-Name", c.name)
 		}
+	}
+	if c.unverified {
+		req.Header.Set("X-Matura-Dev-Email-Verified", "false")
 	}
 	if c.op {
 		req.Header.Set("X-Matura-Dev-Operator", "true")
