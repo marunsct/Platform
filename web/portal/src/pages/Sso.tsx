@@ -5,6 +5,7 @@ import { CheckCircle2, Copy, Globe, KeyRound, Plus, RefreshCw } from "lucide-rea
 import { AdminPage } from "../app/AdminPage";
 import { useApp } from "../app/context";
 import { keys, useCurrentTenant } from "../app/queries";
+import { useConnection } from "../app/sso";
 import { Card, PageHeader, QueryView, errorText, formatDate } from "../app/states";
 import { ApiError } from "../lib/api";
 import { TENANT_ROLES, type SSOInput, type SSOProtocol, type TenantRole } from "../lib/types";
@@ -148,17 +149,7 @@ function ConnectionSection() {
   const [form, setForm] = useState<SSOInput | null>(null);
   const [error, setError] = useState("");
   const [removing, setRemoving] = useState(false);
-  const conn = useQuery({
-    queryKey: keys.sso(tid),
-    queryFn: async () => {
-      try {
-        return await ep.sso(tid);
-      } catch (e) {
-        if (e instanceof ApiError && e.notFound) return null;
-        throw e;
-      }
-    },
-  });
+  const conn = useConnection(tid);
   const create = useMutation({
     mutationFn: (body: SSOInput) => ep.createSSO(tid, body),
     onSuccess: () => {

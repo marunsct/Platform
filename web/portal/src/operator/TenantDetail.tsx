@@ -10,6 +10,7 @@ import { keys } from "../app/queries";
 import { Card, PageHeader, QueryView, formatDate } from "../app/states";
 import type { Tenant } from "../lib/types";
 import { TenantStatus } from "./status";
+import { TenantSecurity } from "./TenantSecurity";
 import { OwnerInvitation } from "./OwnerInvitation";
 import { TenantActions } from "./TenantActions";
 import { TenantSupport } from "./TenantSupport";
@@ -58,6 +59,7 @@ export function TenantDetailPage() {
             <TenantSupport tenant={t} />
             <TenantUsage tid={t.id} editable={t.status !== "deleted"} />
             <TenantPlacements tid={t.id} />
+            {t.status === "deleted" ? null : <TenantSecurity tid={t.id} />}
           </>
         )}
       </QueryView>

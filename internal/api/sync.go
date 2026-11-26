@@ -64,7 +64,15 @@ func (s *Server) getUser(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, u)
+	tenants, err := s.store.TenantsOfUser(r.Context(), operatorScope(r), id)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		store.User
+		Tenants []store.UserTenant `json:"tenants"`
+	}{u, nonNil(tenants)})
 }
 
 func (s *Server) patchUser(w http.ResponseWriter, r *http.Request) {

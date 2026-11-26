@@ -145,12 +145,12 @@ that mode unless `MATURA_ENV=development`.
 | Entitlements | `GET /v1/tenants/{tid}/entitlements`; operators: `PUT /admin/v1/tenants/{tid}/plan`, `GET/PUT /admin/v1/plans…` (§5.3) |
 | Support access | operators: `POST/GET /admin/v1/tenants/{tid}/support-access`, `POST …/{id}:end`; tenant: `GET /v1/tenants/{tid}/support-access`, `POST …/{id}:approve`, `:deny`, `:revoke` (§5.3) |
 | Workspaces | `GET/POST /v1/tenants/{tid}/workspaces`, `PATCH …/{wid}` (archive by status) |
-| Members | `GET/POST /v1/tenants/{tid}/members`, `PATCH/DELETE …/{uid}` |
+| Members | `GET/POST /v1/tenants/{tid}/members`, `PATCH/DELETE …/{uid}` (only owners and operators change, deactivate, reactivate or remove an owner, whether or not that membership is active; the last active owner stays) |
 | Invitations | `POST/GET /v1/tenants/{tid}/invitations`, `POST …/{id}:resend`, `DELETE …/{id}`, `POST /v1/invitations:accept`; unauthenticated: `GET /invitations/accept` (page), `GET /invitations/preview?token=` (§5.1) |
 | Apps | `PUT /admin/v1/apps/{slug}` (apply manifest), `GET /v1/apps`, `GET /v1/tenants/{tid}/apps`, `PUT/DELETE /v1/tenants/{tid}/apps/{app}` |
 | App roles | `GET /v1/apps/{slug}/roles`; operators: `POST /admin/v1/apps/{slug}/roles`, `PATCH/DELETE /admin/v1/apps/{slug}/roles/{name}` (RL-8 to RL-11) |
 | Grants | `GET/POST /v1/tenants/{tid}/grants`, `DELETE …/{id}` |
-| Users | `GET /v1/me`, `GET /v1/me/tenants`, `GET /v1/me/export`, `DELETE /v1/me` (§14.2), `GET/PATCH/DELETE /admin/v1/users/{uid}` |
+| Users | `GET /v1/me`, `GET /v1/me/tenants`, `GET /v1/me/export`, `DELETE /v1/me` (§14.2); operators: `GET /admin/v1/users`, `GET/PATCH/DELETE /admin/v1/users/{uid}`, `POST …/{uid}:revoke-tokens` (§5.3) |
 | Database servers | `POST/GET /admin/v1/db-servers`, `PATCH/DELETE …/{id}`, `POST …/{id}/test`, `PUT /admin/v1/tenants/{tid}/apps/{app}/db-server` (§7.1) |
 | Placements | `GET /v1/tenants/{tid}/placements`; app: `GET /v1/apps/{app}/placements/{tid}`, `PUT` (app-managed register), `POST …:ready`, `POST …:deleted`; app: `POST /v1/apps/{app}/placements/{tid}/credentials` (connection details, §7.4) |
 | Sync | `GET /v1/apps/{app}/changes`, `GET /v1/apps/{app}/snapshot?tenant=` |
@@ -287,6 +287,22 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   still-running `Idempotency-Key` is explained, and the list is fetched again after any failed request for a secret.
 - **Roles:** the admin pages (invitations, agents, single sign-on, directory sync, audit log, settings) are in the
   sidebar only for owners, admins and operators; for others they show the same state without calling the API.
+- **Members:** owners and admins deactivate and reactivate members (`PATCH …/members/{uid}` `status`), and, for an
+  active member the organisation governs (§16.3), list their sessions, sign them out and reset their second factors,
+  each after a confirmation; the last two are offered only once the sessions could be read. Nothing is offered on
+  oneself, nor to an admin for an owner.
+- **Audit log in the organisation:** the list narrows by action prefix, actor and a range of days (the viewer's own
+  time zone, the last day included); **Export** downloads that range (not the actor and action filters, which the
+  export does not take) through the API client, as `audit-<slug>….ndjson`. **Streaming destinations** are added
+  (signing secret shown once), paused, resumed, retried and deleted by owners and admins, with each one's state and
+  last error, read again every 5 s while shown. There is no test call: the `audit.sink.created` event itself is the
+  first delivery.
+- **Security in the organisation:** **Settings** has the security policy (§13.4), changed by owners and admins and
+  shown read-only to others who may read it; the portal sends the whole policy with the version it read
+  (`If-Match`), times typed in minutes and left in seconds as stored when untouched, and shows the server's reason for
+  a refusal. **Require single sign-on** (§17) is offered to owners only, asks before turning on, and is disabled
+  while there is no connection. The operator area's tenant page can only empty the `ip_allowlist`, sending the rest
+  of the policy back as read.
 - **Plan and deletion in the organisation:** **Settings** shows the plan and usage (read-only) and lets owners delete
   the organisation (name typed, `If-Match`). While it is pending deletion, a screen with `purge_after` stands in for
   all its pages, and owners restore it there.
@@ -298,8 +314,12 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   organisation switcher offers it as **Installation** to operators and otherwise lists the signed-in person's own
   organisations (`GET /v1/me/tenants`), operators included; they reach other organisations from the area. Anyone
   else gets "Page not found" there. The area is a view: the server's `/admin/v1` rules (§5.3) are what protect it.
+  Its **Audit log** reads `GET /admin/v1/audit?tenant=installation` only and verifies that chain.
+  Its **Users** pages search accounts, show one with its organisations, and deactivate, reactivate, revoke tokens
+  and delete (the address typed out) people; never on the operator's own account. For service accounts and agents
+  they offer revoking tokens only, since their organisation manages them (§20).
   It reads a tenant only through `/admin/v1` and the routes on which operators have operator scope (record,
-  entitlements, placements), never its members, invitations (but the owner invitation of a tenant waiting for its
+  entitlements, placements, security policy), never its members, invitations (but the owner invitation of a tenant waiting for its
   owner, §5.3), grants, workspaces or audit log. It creates a tenant for an owner's email, deletes (after the address
   name is typed) and restores it, sets its plan and overrides, defines plans, and edits apps' roles; a tenant's own
   Roles page is read-only. A plan and a tenant's overrides are replaced whole by their `PUT`s, so the portal reads
@@ -375,6 +395,12 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   `support_access.requested`, `.auto_approved`, `.approved`, `.denied`, `.revoked` and `.ended` each request and
   decision, in the tenant's chain. Refusals for `support-access-required`, `support-access-read-only` and
   `support-access-off` are `authz.denied`.
+- **Operator users.** `GET /admin/v1/users?q=&after=&limit=` finds accounts by email or name. `GET
+  /admin/v1/users/{uid}` adds `tenants`: the id, slug, name and status of each organisation the user is a member of
+  (also deactivated there; not removed, nor deleted organisations), and nothing about the membership itself, which
+  is the tenant's own business. `PATCH {status}` deactivates (refused by maturad and by token issuance for every
+  tenant; tokens revoked, §21) or reactivates; `DELETE` erases (§14.2); `:revoke-tokens` stops tokens issued so far
+  (§21).
 - **Operator lists.** `GET /admin/v1/tenants?q=&status=a,b&cursor=&limit=` (by slug; `next_cursor` while more
   remain; default every status but `deleted`) with `member_count`; `GET /admin/v1/stats` (tenants and users by
   status with `total`, apps with the number of tenants that enabled each).
@@ -978,6 +1004,14 @@ api/openapi.yaml
 
 ### 13.2 Hash chain
 
+- **Operators' actions.** What an operator does to a tenant with operator powers is recorded in the tenant's chain
+  and, in the same transaction, repeated in the installation chain as `operator.<action>` with target
+  `tenants/<id>`, so it can be reviewed without reading any tenant's log: `operator.tenant.created` (for someone
+  else), `.tenant.renamed`, `.tenant.status.changed`, `.tenant.plan.changed`, `.owner_invitation.sent`,
+  `.support_access.requested`, `.auto_approved`, `.ended` and `.security_policy.updated`. The data is what the
+  operator set (name, plan, overrides, their reason and duration) and counts, never the tenant's own: no email
+  addresses, domains, address ranges, or reasons the tenant's people gave. Owners' and admins' changes are not
+  repeated; the purger's are not operator actions.
 - `audit_event` holds one chain per tenant and one for installation events (`tenant_id` null: apps, roles, plans,
   database servers, users, refused operator calls). `seq` is the position in the chain, from 1; `id` orders events
   across chains and is the list cursor.
@@ -1009,7 +1043,8 @@ api/openapi.yaml
   (default 100, at most 1000), `cursor` (`next_cursor` of the previous page, null on the last), filters `actor`
   (user or app id, or email, case-insensitive), `action` (prefix), `from`/`to` (RFC 3339, `to` exclusive).
 - **Export** (`GET …/audit/export?from=&to=`): the chain oldest first as `application/x-ndjson`, one event per line
-  with its hashes, streamed in pages of 1000.
+  with its hashes, streamed in pages of 1000. A failure before the first line answers an error; a later one drops
+  the connection, so a client never takes a cut-off file for the whole range.
 - **Streaming destinations** (`audit_sink`, at most 10 per tenant, `kind: webhook`, HTTPS): the streamer (one active
   replica, advisory lock 7351006; up to 16 destinations at once, two per tenant, one delivery in flight per
   destination, 10 s each, destinations that were slow last time sharing at most half) POSTs new events in chain order, up to 100 per request, as NDJSON with
@@ -1309,7 +1344,7 @@ Both have forced RLS (migration 0011; `sso_only` is migration 0032).
   and 422 `realm-outdated` when the realm lacks the `matura reset credentials` flow that came with these checks (the
   admin role maturad holds can list flows, not read their steps or bindings). Deleting the connection ends it.
 - **Not built yet:** group-to-role mapping from groups asserted at sign-in (SCIM groups map to roles, §19), Ory Polis,
-  certificate expiry warnings, test-connection trace and the portal wizard (including its SSO-only switch).
+  certificate expiry warnings, test-connection trace and the portal wizard.
 - **Mock identity provider:** `cmd/matura-mockidp` is an OpenID Connect and SAML 2.0 provider for tests and CI
   ([guide](../guide/sso.md#testing-sign-in-in-ci-the-mock-identity-provider)). Its XML signatures come from
   `github.com/russellhaering/goxmldsig` (Apache-2.0; with `github.com/beevik/etree`, BSD-2-Clause), the maintained

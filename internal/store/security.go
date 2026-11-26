@@ -154,8 +154,14 @@ func (s *Store) PutSecurityPolicy(ctx context.Context, sc Scope, tenantID uuid.U
 			p.IPAllowlist, v), tenantID); err != nil {
 			return err
 		}
-		return audit(ctx, tx, tenantID, "security_policy.updated", "tenants/"+tenantID.String()+"/security-policy",
-			map[string]any{"before": cur, "after": out})
+		if err := audit(ctx, tx, tenantID, "security_policy.updated", "tenants/"+tenantID.String()+"/security-policy",
+			map[string]any{"before": cur, "after": out}); err != nil {
+			return err
+		}
+		// the domains and addresses are the tenant's: the installation's record says only how many
+		return auditOperator(ctx, tx, sc, tenantID, "security_policy.updated", map[string]any{
+			"require_mfa":          out.RequireMFA,
+			"ip_allowlist_entries": map[string]int{"before": len(cur.IPAllowlist), "after": len(out.IPAllowlist)}})
 	})
 	return out, err
 }

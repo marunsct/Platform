@@ -103,7 +103,7 @@ IdPs are hidden there).
 | Everyone | `GET /v1/me/sessions`, end one (`DELETE /v1/me/sessions/{id}`), all (`DELETE /v1/me/sessions`) or all others (`?keep_current=true`); `GET /v1/me/mfa` |
 | Owners, admins | for members they govern (email in a verified domain, or an account the organisation created): list sessions, `POST …/members/{uid}:sign-out`, `POST …/members/{uid}:reset-mfa`; admins not for owners |
 
-Set `require_mfa` in the [security policy](../spec/02-technical-specification.md#134-security-policies): members
+Set `require_mfa` (**Require a second factor** on the portal's **Settings** page) in the [security policy](../spec/02-technical-specification.md#134-security-policies): members
 without a second factor are asked to set up an authenticator app at their next password sign-in, and everyone with
 one is asked for it. Anyone who has or sets up a second factor is also asked to save recovery codes, which stand in
 for a lost device. A forgotten password needs the second factor as well as the emailed link. `session_max_age` and
@@ -111,7 +111,7 @@ for a lost device. A forgotten password needs the second factor as well as the e
 
 ## 6. Require single sign-on
 
-Owners only.
+Owners only: **Require single sign-on** on the portal's **Settings** page, or
 
 ```sh
 curl -X PATCH "$MATURA/v1/tenants/$TID/sso" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
@@ -146,7 +146,7 @@ new flows only when all are complete, and test a sign-in with an administrator s
 ## 7. Not built yet
 
 Group-to-role mapping from groups asserted at sign-in (groups provisioned by SCIM can be mapped: see [SCIM provisioning](scim.md)), certificate
-expiry warnings, a test-connection trace, and the guided setup (with the SSO-only switch) in the customer portal.
+expiry warnings, a test-connection trace, and the guided setup in the customer portal.
 
 ## Testing sign-in in CI: the mock identity provider
 

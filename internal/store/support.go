@@ -80,6 +80,10 @@ func getSupport(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID) (Support
 		tenantID, id))
 }
 
+func supportByOperator(a SupportAccess) map[string]any {
+	return map[string]any{"id": a.ID, "reason": a.Reason, "duration_minutes": a.DurationMinutes}
+}
+
 // ComposeSupport writes the email that tells a tenant's owner about a support access request; the API supplies it
 // because it knows the public URL. The recipient is filled in by the store.
 type ComposeSupport func(Tenant, SupportAccess) Email
@@ -124,10 +128,15 @@ func (s *Store) RequestSupportAccess(ctx context.Context, sc Scope, tenantID, op
 		if policy == "allowed" {
 			what = "auto_approved"
 		}
-		if out, err = supportAudited(ctx, tx, tenantID, id, what); err != nil || compose == nil {
+		if out, err = supportAudited(ctx, tx, tenantID, id, what); err != nil {
 			return err
 		}
-		return emailOwners(ctx, tx, tenantID, compose(tenant, out))
+		if compose != nil {
+			if err := emailOwners(ctx, tx, tenantID, compose(tenant, out)); err != nil {
+				return err
+			}
+		}
+		return auditOperator(ctx, tx, sc, tenantID, "support_access."+what, supportByOperator(out))
 	})
 	return out, err
 }
@@ -222,8 +231,10 @@ func (s *Store) EndSupportAccess(ctx context.Context, sc Scope, tenantID, id, by
 			WHERE tenant_id = $1 AND id = $2`, tenantID, id, state, by); err != nil {
 			return mapErr(err)
 		}
-		out, err = supportAudited(ctx, tx, tenantID, id, state)
-		return err
+		if out, err = supportAudited(ctx, tx, tenantID, id, state); err != nil || byTenant {
+			return err
+		}
+		return auditOperator(ctx, tx, sc, tenantID, "support_access."+state, supportByOperator(out))
 	})
 	return out, err
 }

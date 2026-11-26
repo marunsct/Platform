@@ -467,10 +467,13 @@ func (s *Server) patchMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !sc.Operator && m.TenantRole != "owner" {
-		// only owners make or unmake owners
-		target, err := s.store.MembershipOf(r.Context(), tid, uid)
-		if err == nil && target.TenantRole == "owner" || in.TenantRole != nil && *in.TenantRole == "owner" {
-			s.fail(w, r, errForbidden)
+		// only owners make or unmake owners, deactivated ones included
+		held, err := s.store.HeldRole(r.Context(), tid, uid)
+		if err == nil && (held == "owner" || in.TenantRole != nil && *in.TenantRole == "owner") {
+			err = errForbidden
+		}
+		if err != nil {
+			s.fail(w, r, err)
 			return
 		}
 	}
@@ -503,8 +506,12 @@ func (s *Server) removeMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !sc.Operator && m.TenantRole != "owner" && uid != p.UserID {
-		if target, err := s.store.MembershipOf(r.Context(), tid, uid); err == nil && target.TenantRole == "owner" {
-			s.fail(w, r, errForbidden)
+		held, err := s.store.HeldRole(r.Context(), tid, uid)
+		if err == nil && held == "owner" {
+			err = errForbidden
+		}
+		if err != nil {
+			s.fail(w, r, err)
 			return
 		}
 	}

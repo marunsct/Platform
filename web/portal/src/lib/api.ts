@@ -11,6 +11,8 @@ export class ApiError extends Error {
     readonly detail: string,
     /** Seconds to wait, from Retry-After. */
     readonly retryAfter?: number,
+    /** The organisations a "last-owner" refusal names. */
+    readonly tenants?: string[],
   ) {
     super(detail || `request failed (${status})`);
     this.name = "ApiError";
@@ -33,6 +35,7 @@ export class ApiError extends Error {
 export interface RequestOptions {
   body?: unknown;
   version?: number; // sent as If-Match for optimistic concurrency
+  file?: boolean; // the reply is a file: resolve to its Blob
   signal?: AbortSignal;
 }
 
@@ -43,6 +46,8 @@ export interface ApiClient {
   put<T>(path: string, body?: unknown): Promise<T>;
   patch<T>(path: string, body: unknown, version?: number): Promise<T>;
   del(path: string): Promise<void>;
+  /** A file the server sends. A reply cut off part-way is an error, never a shorter file. */
+  download(path: string): Promise<Blob>;
 }
 
 export interface ApiClientOptions {
@@ -85,6 +90,13 @@ export function createApiClient(o: ApiClientOptions): ApiClient {
     }
     if (!res.ok) throw await toError(res);
     if (res.status === 204) return undefined as T;
+    if (opts.file) {
+      try {
+        return (await res.blob()) as T;
+      } catch {
+        throw new ApiError(0, "network", "The download was cut off. Try again.");
+      }
+    }
     const text = await res.text();
     return (text ? JSON.parse(text) : undefined) as T;
   }
@@ -96,21 +108,24 @@ export function createApiClient(o: ApiClientOptions): ApiClient {
     put: (path, body) => request("PUT", path, { body }),
     patch: (path, body, version) => request("PATCH", path, { body, version }),
     del: (path) => request<void>("DELETE", path),
+    download: (path) => request<Blob>("GET", path, { file: true }),
   };
 }
 
 async function toError(res: Response): Promise<ApiError> {
   let type = "about:blank";
   let detail = "";
+  let tenants: string[] | undefined;
   try {
-    const p = (await res.json()) as { type?: string; detail?: string; title?: string };
+    const p = (await res.json()) as { type?: string; detail?: string; title?: string; tenants?: string[] };
     type = p.type ?? type;
     detail = p.detail ?? p.title ?? "";
+    tenants = p.tenants;
   } catch {
     // not problem+json: keep the status
   }
   const retryAfter = parseRetryAfter(res.headers.get("Retry-After"));
-  return new ApiError(res.status, type, detail || res.statusText || `request failed (${res.status})`, retryAfter);
+  return new ApiError(res.status, type, detail || res.statusText || `request failed (${res.status})`, retryAfter, tenants);
 }
 
 /** Retry-After in seconds: a number of seconds or an HTTP date. */

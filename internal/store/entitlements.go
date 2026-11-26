@@ -301,8 +301,12 @@ func (s *Store) SetTenantPlan(ctx context.Context, sc Scope, tenantID uuid.UUID,
 		if out, err = entitlementsOf(ctx, tx, tenantID); err != nil {
 			return err
 		}
-		return audit(ctx, tx, tenantID, "tenant.plan.changed", "tenants/"+tenantID.String()+"/entitlements",
-			map[string]any{"plan": t.Plan, "overrides": out.Overrides})
+		data := map[string]any{"plan": t.Plan, "overrides": out.Overrides}
+		if err := audit(ctx, tx, tenantID, "tenant.plan.changed", "tenants/"+tenantID.String()+"/entitlements",
+			data); err != nil {
+			return err
+		}
+		return auditOperator(ctx, tx, sc, tenantID, "tenant.plan.changed", data)
 	})
 	return out, err
 }

@@ -97,10 +97,9 @@ func (s *Server) exportAudit(w http.ResponseWriter, r *http.Request) {
 	s.streamChain(w, r, sc, tid, q)
 }
 
+// streamChain writes the chain as NDJSON. A file cut short must not read as the whole log: a failure before the
+// first byte answers an error, and a later one drops the connection.
 func (s *Server) streamChain(w http.ResponseWriter, r *http.Request, sc store.Scope, tid uuid.UUID, q store.AuditQuery) {
-	w.Header().Set("Content-Type", "application/x-ndjson")
-	w.Header().Set("Content-Disposition", `attachment; filename="audit.ndjson"`)
-	w.Header().Set("Cache-Control", "no-store")
 	enc := json.NewEncoder(w)
 	flusher, _ := w.(http.Flusher)
 	rc := http.NewResponseController(w)
@@ -108,9 +107,18 @@ func (s *Server) streamChain(w http.ResponseWriter, r *http.Request, sc store.Sc
 	for {
 		page, err := s.store.AuditChain(r.Context(), sc, tid, after, 1000, q.From, q.To)
 		if err != nil {
+			if after == 0 {
+				s.fail(w, r, err)
+				return
+			}
 			// the status line has gone; a cut-off stream is how the client learns
 			s.log.ErrorContext(r.Context(), "audit export failed", "err", err)
-			return
+			panic(http.ErrAbortHandler)
+		}
+		if after == 0 {
+			w.Header().Set("Content-Type", "application/x-ndjson")
+			w.Header().Set("Content-Disposition", `attachment; filename="audit.ndjson"`)
+			w.Header().Set("Cache-Control", "no-store")
 		}
 		for _, e := range page {
 			if err := enc.Encode(e); err != nil {

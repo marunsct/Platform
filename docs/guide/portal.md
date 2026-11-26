@@ -9,7 +9,7 @@ it at **`/portal/`**; there is nothing else to deploy. Technical details: [spec 
 | Page | What you can do | Who |
 |---|---|---|
 | Overview | organisation name, plan, status; counts of members, pending invitations, apps and workspaces; rename | everyone sees it; owners and admins rename |
-| Members | search; change a member's organisation role (owner, admin, member); remove a member; leave | everyone sees it; owners and admins change roles; only owners make or unmake owners; the last owner cannot be demoted or leave |
+| Members | search; change a member's organisation role (owner, admin, member); remove a member; leave; **Manage**: deactivate and reactivate, list their sessions, sign them out everywhere, reset their second factors (below) | everyone sees it; owners and admins change roles and manage members; only owners make, change or remove owners, deactivated ones included; the last owner cannot be demoted, deactivated or leave |
 | Invitations | invite by email with an organisation role and a role per enabled app; resend; revoke; state badges (pending, accepted, revoked, expired). Open invitations follow a role that is renamed | owners and admins |
 | App access | enable or disable apps; grant a member an app role for the whole organisation or one workspace; revoke | everyone sees it; owners and admins change it |
 | Workspaces | list, create, rename | everyone sees them; owners and admins change them |
@@ -17,14 +17,29 @@ it at **`/portal/`**; there is nothing else to deploy. Technical details: [spec 
 | Agents | create service accounts and AI agents (client secret shown once); rotate the secret (asks first); deactivate (kill switch) or reactivate; delete | owners and admins |
 | Single sign-on | verify email domains (TXT record shown to copy; check now, which says when the record is not found yet and shows why); connect an OIDC or SAML identity provider and copy the redirect URI, entity ID and metadata for its administrator; disconnect | owners and admins |
 | Directory sync | SCIM base URL and tokens (created, shown once, revoked); map identity-provider groups to app roles (removing a mapping asks first) | owners manage tokens; owners and admins manage mappings |
-| Audit log | filter by actor and action; open an event for its details and hashes (its action is a button, so the keyboard works); verify the hash chain | owners and admins |
-| Settings | plan and usage against its limits (read-only); owners delete the organisation (typing its name); support access: choose whether operators need an owner's approval (default), may start without it, or are refused; see every request with who answered and how often it was used; approve, deny, revoke | owners change it and answer; admins see it |
+| Audit log | filter by actor, action and dates; open an event for its details and hashes (its action is a button, so the keyboard works); verify the hash chain; **Export** the chosen dates; **Streaming destinations** (below) | owners and admins |
+| Settings | security policy: require a second factor, longest sign-in and idle time, email domains that may be invited, IP allow-list (a list that leaves out your own address is refused); **Require single sign-on** (owners only; needs a connected identity provider); plan and usage against its limits (read-only); owners delete the organisation (typing its name); support access: choose whether operators need an owner's approval (default), may start without it, or are refused; see every request with who answered and how often it was used; approve, deny, revoke | owners and admins change the security policy; owners require single sign-on, delete the organisation, and change and answer support access; admins see those |
 | My account | your profile as Matura knows it, a link to edit it at the identity provider, your organisations | everyone |
 
 The organisation switcher at the top of the sidebar lists your own organisations (operators too) and keeps
 you on the same page when you switch. At its bottom, **Create organisation** makes another one that you own; a person
 with no organisation is offered the same. Both show only while the installation lets anyone create organisations
 (`MATURA_TENANT_SIGNUP`, below). Theme (light, dark, system) is in the user menu at the bottom.
+
+**Managing a member.** **Deactivate** keeps them a member, with their role and app roles, but ends their access to
+this organisation at once and refuses them new tokens for it until you **Reactivate** them. Their sessions, signing
+them out and resetting their second factors concern their whole account, so they are offered only for accounts your
+organisation governs (it verified their email domain, or created the account); otherwise the dialog shows the server's
+reason. Signing out ends every session of theirs.
+
+**Exporting and streaming the audit log.** **Export** downloads the events of the dates chosen under **From** and
+**To** (all of them without dates), oldest first, one JSON object per line with its hashes; the actor and action
+filters narrow the list on screen only. A download that fails is reported and no file is saved. Under **Streaming
+destinations**, **Add destination** takes an HTTPS address (optionally sending the events recorded so far) and shows
+the signing secret once. Each destination shows whether it is delivering, how much it received, or the last error
+(`unreachable`, or what the receiver answered); there is no separate test button, since adding one records an event
+that is delivered at once. **Pause** and **Resume** stop and restart delivery without losing events; **Delete** removes
+it.
 
 **Deleting an organisation.** An owner deletes it on Settings. It is then pending deletion: every one of its pages
 says so, with the date after which its data is deleted for good, and until then an owner restores it from there.
@@ -59,14 +74,30 @@ what you do there is about the whole installation. Anyone else who opens the add
 |---|---|
 | Dashboard | how many tenants (organisations) and users there are, by status, and each app with the number of tenants using it |
 | Tenants | every organisation by address name, with status, plan, members and creation date; search by name or address name; filter by status (deleted ones show only when you ask for them); **Load more** after the first 50; a name opens the tenant's record; **New tenant** (below) |
+| Users | every account, searched by name or email, **Load more** after 50; a user's page shows the profile and the organisations they belong to; **Deactivate** and **Reactivate**, **Revoke tokens**, **Delete** (below) |
 | Apps | every registered app; an app's page lists its roles, with **New role**, **Edit** and **Delete**, which apply in every organisation using it |
+| Audit log | the installation's own chain, filtered by action, actor and dates, with **Verify chain** (below) |
 | Plans | each plan with its member, workspace and agent limits, apps and data placement; **New plan**; **Edit** the name, those limits and the apps |
-| a tenant | its record, with the reason while it is suspended or pending deletion; usage against its limits, with **Change plan** (the plan, and limits of the tenant's own on top of it); where each app keeps its data (read-only); rename; suspend (a reason is required) and resume; delete and restore (below); support access (below) |
+| a tenant | its record, with the reason while it is suspended or pending deletion; usage against its limits, with **Change plan** (the plan, and limits of the tenant's own on top of it); where each app keeps its data (read-only); **Lift IP allow-list** for an organisation that locked itself out (the rest of its security policy stays); rename; suspend (a reason is required) and resume; delete and restore (below); support access (below) |
 
 **Plans and limits.** A limit may be set below what a tenant already uses: nothing is removed, and the next addition
 is refused (someone accepting an invitation is told that the plan is full). Saving changes only the fields you changed:
 where a plan keeps data, its dedicated-server flag, features, meters, Postgres limits and any other keys are set
 through the API (`PUT /admin/v1/plans/{id}`) and are kept.
+
+**Users.** **Deactivate** refuses the account in every organisation: its tokens stop at once and it gets no new ones
+until you **Reactivate** it; memberships and roles stay. **Revoke tokens** stops the access tokens issued so far
+but leaves the sign-in sessions, so new ones can be got. **Delete** erases the account for good (the email address
+typed out): memberships and app roles end, apps are told, name and email are erased, and the sign-in account is
+deleted where Matura manages Keycloak; it is refused for the only owner of an organisation, which the dialog names.
+Your own account is for another operator to deactivate or delete; service accounts and agents are managed by their
+organisation, so here you can only revoke their tokens.
+
+**The installation's audit log** holds what belongs to no organisation (apps, plans, database servers, users,
+refused operator calls) and, as actions starting `operator.`, a copy of what operators did to tenants: creating,
+renaming, suspending, resuming, deleting and restoring them, plan changes, owner invitations, support access asked
+for and ended, and changes to a security policy. The copy says what the operator set, not what the organisation
+keeps. Each organisation's own log stays its own. Actions from before this was added are in the tenants' logs only.
 
 **A tenant for a customer.** **New tenant** asks for the name, the address name (suggested from the name; it cannot
 be changed later), kind, plan and the owner's email. The tenant is created with no member, and you do not become one:
@@ -89,7 +120,7 @@ active, **Open organisation** goes to the organisation's own pages, which are re
 when, with **End now**.
 
 Nothing in the operator area reads what is a tenant's own business (its members, invitations, grants, workspaces or
-audit log); that takes support access. Members of a suspended organisation are told that it is suspended, without the
+audit log); that takes support access. A user's page names the organisations they belong to, not their roles there. Members of a suspended organisation are told that it is suspended, without the
 operator's reason.
 
 ## Running it
@@ -170,8 +201,7 @@ flow works there against a local Keycloak. With a maturad in dev mode no Keycloa
 
 ## Not built yet
 
-From doc 05 and TS8/TS9: API keys and service accounts, groups, per-workspace member lists, member deactivation,
-bulk CSV invitations and temporary passwords in the portal (the API has both), tenant-scoped custom roles (RL-7; operators edit an app's roles today, under Installation),
-sessions, security policies, audit sinks and export, agent grants and expiry, webhooks, branding, and translations. Doc 18's wider gates (Storybook, axe,
+From doc 05 and TS8/TS9: API keys and service accounts, groups, per-workspace member lists, bulk CSV invitations and temporary passwords in the portal (the API has both), tenant-scoped custom roles (RL-7; operators edit an app's roles today, under Installation),
+agent grants and expiry, webhooks, branding, and translations. Doc 18's wider gates (Storybook, axe,
 size-limit and Lighthouse in CI, DTCG tokens through Style Dictionary, Base UI, view transitions, command palette)
 are still to come.

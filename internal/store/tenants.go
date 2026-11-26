@@ -66,9 +66,16 @@ func (s *Store) CreateTenant(ctx context.Context, sc Scope, in NewTenant, ownerI
 				return err
 			}
 		}
-		return nil
+		if ownerID == sc.UserID { // an organisation of their own, like anyone's
+			return nil
+		}
+		return auditOperator(ctx, tx, sc, out.ID, "tenant.created", createdByOperator(out))
 	})
 	return out, err
+}
+
+func createdByOperator(t Tenant) map[string]any {
+	return map[string]any{"slug": t.Slug, "name": t.Name, "kind": t.Kind, "plan": t.Plan}
 }
 
 // check validates a new tenant and fills in its defaults.
@@ -184,7 +191,13 @@ func (s *Store) UpdateTenant(ctx context.Context, sc Scope, id uuid.UUID, p Tena
 		if err != nil {
 			return err
 		}
-		return emit(ctx, tx, v, id, "tenant.updated", "tenants/"+id.String(), out.Contract())
+		if err := emit(ctx, tx, v, id, "tenant.updated", "tenants/"+id.String(), out.Contract()); err != nil {
+			return err
+		}
+		if p.Name == nil {
+			return nil
+		}
+		return auditOperator(ctx, tx, sc, id, "tenant.renamed", map[string]any{"name": out.Name})
 	})
 	return out, err
 }

@@ -248,6 +248,17 @@ func audit(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, action, target st
 	return err
 }
 
+// auditOperator repeats in the installation chain what an operator did to a tenant with operator powers, so that
+// operators' actions can be reviewed without reading any tenant's log (technical specification §13.1). data holds
+// what the operator set, never what the tenant keeps. It does nothing for anyone else. Call it after the change's
+// other records: the installation chain's head is then held for the shortest time, and taken last.
+func auditOperator(ctx context.Context, tx pgx.Tx, sc Scope, tenantID uuid.UUID, action string, data map[string]any) error {
+	if !sc.Operator || ActorFrom(ctx).Kind != "operator" {
+		return nil
+	}
+	return audit(ctx, tx, uuid.Nil, "operator."+action, "tenants/"+tenantID.String(), data)
+}
+
 func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s

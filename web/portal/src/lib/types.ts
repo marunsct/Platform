@@ -232,6 +232,29 @@ export interface AuditPage {
   next_cursor: string | null;
 }
 
+/** What narrows a list of audit events; empty strings narrow nothing. from and to are RFC 3339, to exclusive. */
+export interface AuditFilter {
+  actor: string;
+  action: string;
+  from: string;
+  to: string;
+}
+
+/** A destination the audit log streams to (spec §13.3). */
+export interface AuditSink {
+  id: string;
+  url: string;
+  secret?: string; // only when created
+  status: "active" | "failing" | "disabled";
+  cursor: number;
+  attempts: number;
+  next_attempt_at: string;
+  last_status: number | null;
+  last_error: string | null;
+  delivered: number;
+  created_at: string;
+}
+
 export interface AuditVerification {
   ok: boolean;
   events: number;
@@ -298,6 +321,8 @@ export interface SSOConnection {
   version: number;
   created_at: string;
   updated_at: string;
+  /** Addresses in the verified domains can sign in only through this connection. */
+  sso_only: boolean;
   idp_hint: string;
   redirect_uri: string;
   entity_id?: string;
@@ -313,6 +338,31 @@ export interface SSOInput {
   client_secret?: string;
   metadata_url?: string;
   default_tenant_role?: TenantRole;
+}
+
+/** A tenant's security settings (spec §13.4). version 0: none was ever set. */
+export interface SecurityPolicy {
+  tenant_id: string;
+  require_mfa: boolean;
+  session_max_age: number | null; // seconds; null: installation default
+  idle_timeout: number | null; // seconds; null: installation default
+  allowed_email_domains: string[];
+  ip_allowlist: string[];
+  version: number;
+  updated_at: string | null;
+}
+
+/** A policy as PUT takes it: the whole of it. */
+export type SecurityPolicyBody = Pick<SecurityPolicy, "require_mfa" | "session_max_age" | "idle_timeout" | "allowed_email_domains" | "ip_allowlist">;
+
+/** A Keycloak session of a member (spec §16.3). */
+export interface Session {
+  id: string;
+  ip_address: string;
+  started_at: string;
+  last_access_at: string;
+  remember_me: boolean;
+  clients: string[] | null;
 }
 
 export interface Limits {

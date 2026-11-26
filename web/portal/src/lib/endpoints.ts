@@ -7,9 +7,14 @@ import type {
   Entitlements,
   SSOConnection,
   SSOInput,
+  Session,
+  SecurityPolicy,
+  SecurityPolicyBody,
   AgentWithSecret,
   App,
+  AuditFilter,
   AuditPage,
+  AuditSink,
   AuditVerification,
   GroupMapping,
   ScimTokenList,
@@ -32,6 +37,8 @@ import type {
 } from "./types";
 
 const t = (tid: string) => `/v1/tenants/${encodeURIComponent(tid)}`;
+/** The parameters that have a value. */
+export const query = (q: object) => new URLSearchParams(Object.entries(q).filter(([, v]) => v) as [string, string][]);
 const items = <T>(p: Promise<Items<T>>) => p.then((r) => r.items);
 
 export function endpoints(api: ApiClient) {
@@ -66,6 +73,10 @@ export function endpoints(api: ApiClient) {
     setMemberRole: (tid: string, uid: string, tenant_role: TenantRole) =>
       api.patch<Member>(`${t(tid)}/members/${uid}`, { tenant_role }),
     removeMember: (tid: string, uid: string) => api.del(`${t(tid)}/members/${uid}`),
+    setMemberStatus: (tid: string, uid: string, status: "active" | "deactivated") => api.patch<Member>(`${t(tid)}/members/${uid}`, { status }),
+    memberSessions: (tid: string, uid: string) => items(api.get<Items<Session>>(`${t(tid)}/members/${uid}/sessions`)),
+    signOutMember: (tid: string, uid: string) => api.post<void>(`${t(tid)}/members/${uid}:sign-out`),
+    resetMemberMFA: (tid: string, uid: string) => api.post<{ removed: number }>(`${t(tid)}/members/${uid}:reset-mfa`),
 
     invitations: (tid: string) => items(api.get<Items<Invitation>>(`${t(tid)}/invitations`)),
     invite: (tid: string, body: { email: string; tenant_role: TenantRole; app_roles: InvitedRole[] }) =>
@@ -100,11 +111,16 @@ export function endpoints(api: ApiClient) {
     rotateAgentSecret: (tid: string, id: string) => api.post<AgentWithSecret>(`${t(tid)}/agents/${id}:rotate-secret`),
     deleteAgent: (tid: string, id: string) => api.del(`${t(tid)}/agents/${id}`),
 
-    audit: (tid: string, q: { actor?: string; action?: string; cursor?: string }) => {
-      const p = new URLSearchParams({ limit: "50" });
-      for (const [k, v] of Object.entries(q)) if (v) p.set(k, v);
-      return api.get<AuditPage>(`${t(tid)}/audit?${p}`);
+    audit: (tid: string, q: Partial<AuditFilter> & { cursor?: string }) => api.get<AuditPage>(`${t(tid)}/audit?${query({ limit: "50", ...q })}`),
+    /** The chain's events of the range as NDJSON, oldest first. */
+    exportAudit: (tid: string, range: { from: string; to: string }) => {
+      const p = query(range);
+      return api.download(`${t(tid)}/audit/export${p.size ? `?${p}` : ""}`);
     },
+    auditSinks: (tid: string) => items(api.get<Items<AuditSink>>(`${t(tid)}/audit/sinks`)),
+    createAuditSink: (tid: string, url: string, backfill: boolean) => api.post<AuditSink>(`${t(tid)}/audit/sinks`, { url, backfill }),
+    setAuditSinkStatus: (tid: string, id: string, status: "active" | "disabled") => api.patch<AuditSink>(`${t(tid)}/audit/sinks/${id}`, { status }),
+    deleteAuditSink: (tid: string, id: string) => api.del(`${t(tid)}/audit/sinks/${id}`),
     verifyAudit: (tid: string) => api.get<AuditVerification>(`${t(tid)}/audit:verify`),
 
     scimTokens: (tid: string) => api.get<ScimTokenList>(`${t(tid)}/scim/tokens`),
@@ -123,6 +139,12 @@ export function endpoints(api: ApiClient) {
     sso: (tid: string) => api.get<SSOConnection>(`${t(tid)}/sso`),
     createSSO: (tid: string, body: SSOInput) => api.post<SSOConnection>(`${t(tid)}/sso`, body),
     deleteSSO: (tid: string) => api.del(`${t(tid)}/sso`),
+    setSSOOnly: (tid: string, sso_only: boolean, version: number) => api.patch<SSOConnection>(`${t(tid)}/sso`, { sso_only }, version),
+
+    securityPolicy: (tid: string) => api.get<SecurityPolicy>(`${t(tid)}/security-policy`),
+    /** Replaces the whole policy; version 0 (none was ever set) is not checked by the server. */
+    putSecurityPolicy: (tid: string, body: SecurityPolicyBody, version: number) =>
+      api.request<SecurityPolicy>("PUT", `${t(tid)}/security-policy`, { body, version }),
   };
 }
 

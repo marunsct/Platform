@@ -163,6 +163,32 @@ func (s *Store) ListMyTenants(ctx context.Context, userID uuid.UUID) ([]MyTenant
 	return out, err
 }
 
+// UserTenant is an organisation an operator is told a user belongs to: the tenant record's own fields, nothing of
+// what the user is in it.
+type UserTenant struct {
+	ID     uuid.UUID `json:"id"`
+	Slug   string    `json:"slug"`
+	Name   string    `json:"name"`
+	Status string    `json:"status"`
+}
+
+// TenantsOfUser lists, for operators, the organisations a user is a member of (also deactivated there), by slug,
+// without those already purged.
+func (s *Store) TenantsOfUser(ctx context.Context, sc Scope, userID uuid.UUID) ([]UserTenant, error) {
+	var out []UserTenant
+	err := s.tx(ctx, sc, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT t.id, t.slug, t.name, t.status FROM membership m
+			JOIN tenant t ON t.id = m.tenant_id
+			WHERE m.user_id = $1 AND m.status <> 'removed' AND t.status <> 'deleted' ORDER BY t.slug`, userID)
+		if err != nil {
+			return err
+		}
+		out, err = pgx.CollectRows(rows, pgx.RowToStructByPos[UserTenant])
+		return err
+	})
+	return out, err
+}
+
 // ListUsers finds users across tenants (operators). q matches email or name; after pages by id.
 func (s *Store) ListUsers(ctx context.Context, sc Scope, q string, after uuid.UUID, limit int) ([]User, error) {
 	if limit <= 0 || limit > 200 {
