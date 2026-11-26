@@ -18,7 +18,8 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * Calls maturad's internal API (technical specification §6): {@code POST /internal/v1/token-context}, whose answers
  * are cached for a few seconds so a burst of token requests for the same user, app and tenant costs one call, and the
- * sign-in checks {@code /internal/v1/mfa-policy} and {@code /internal/v1/sso-login}, which are not cached.
+ * sign-in checks {@code /internal/v1/sign-in-policy}, {@code /internal/v1/mfa-policy} and
+ * {@code /internal/v1/sso-login}, which are not cached.
  */
 public final class MaturaClient {
 
@@ -131,6 +132,21 @@ public final class MaturaClient {
         }
         body.put("name", name == null ? "" : name);
         return post(URI.create(base + "/internal/v1/sso-login"), body);
+    }
+
+    /**
+     * Whether a sign-in with credentials Keycloak holds, or a social account, may go ahead for this address, and
+     * whether it needs a second factor ({@code mfa_required}). A refusal (the organisation requires single sign-on)
+     * comes back as a refused Answer. {@code userId} is null at registration.
+     */
+    public Answer signInPolicy(String userId, String email, String method) throws IOException, InterruptedException {
+        Map<String, Object> body = new LinkedHashMap<>();
+        if (userId != null) {
+            body.put("user_id", userId);
+        }
+        body.put("email", email == null ? "" : email);
+        body.put("method", method);
+        return post(URI.create(base + "/internal/v1/sign-in-policy"), body);
     }
 
     private Answer post(URI uri, Map<String, Object> body) throws IOException, InterruptedException {

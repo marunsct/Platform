@@ -38,6 +38,9 @@ const (
 	ssoPostLoginFlow  = "matura sso post login"
 	challengePrefix   = "_matura-challenge."
 	challengeValue    = "matura-verification="
+	// a realm flow that came with the sign-in policy steps SSO-only depends on: its presence shows the realm has them
+	// (the admin role maturad holds may list flows, not read their steps or bindings)
+	ssoOnlyFlow = "matura reset credentials"
 )
 
 type domainOut struct {
@@ -202,6 +205,57 @@ func (s *Server) getSSO(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	writeJSON(w, http.StatusOK, s.toSSOOut(c))
+}
+
+// updateSSO changes the connection's settings that need no change at Keycloak: whether SSO is required.
+func (s *Server) updateSSO(w http.ResponseWriter, r *http.Request) {
+	tid, ok := pathUUID(w, r, "tid")
+	if !ok {
+		return
+	}
+	var in struct {
+		SSOOnly *bool `json:"sso_only"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	sc, _, err := s.tenantAccess(r, tid, true)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if in.SSOOnly == nil {
+		s.fail(w, r, &store.InvalidError{Msg: "sso_only is required"})
+		return
+	}
+	ver, err := ifMatch(r)
+	if err != nil {
+		problem(w, http.StatusBadRequest, "bad-request", err.Error())
+		return
+	}
+	// Turning it on in a realm whose flows do not ask maturad would require nothing, so say so instead.
+	if *in.SSOOnly {
+		if !s.needKeycloak(w) {
+			return
+		}
+		ok, err := s.kc.FlowExists(r.Context(), ssoOnlyFlow)
+		if err != nil {
+			s.kcFail(w, r, err)
+			return
+		}
+		if !ok {
+			problem(w, http.StatusUnprocessableEntity, "realm-outdated", "the Keycloak realm has no \""+ssoOnlyFlow+
+				"\" flow, so single sign-on cannot be required: the operator must update the realm's authentication flows")
+			return
+		}
+	}
+	c, err := s.store.SetSSOOnly(r.Context(), sc, tid, *in.SSOOnly, ver)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.Header().Set("ETag", etag(c.Version))
 	writeJSON(w, http.StatusOK, s.toSSOOut(c))
 }
 

@@ -60,6 +60,7 @@ type Server struct {
 	Clients      map[string]map[string]any // client representations by internal id
 	Secrets      map[string]string         // client secrets by internal id
 	ServiceUser  map[string]string         // service-account user id by client internal id
+	Flows        []string                  // aliases of the realm's authentication flows
 	tokens       map[string]bool
 }
 
@@ -68,7 +69,8 @@ func New(t testing.TB) *Server {
 	f := &Server{Sessions: map[string][]Session{}, Credentials: map[string][]Credential{},
 		IdPs: map[string]map[string]any{}, Mappers: map[string][]map[string]any{},
 		Imports: map[string]map[string]string{}, Clients: map[string]map[string]any{}, Secrets: map[string]string{},
-		ServiceUser: map[string]string{}, Accounts: map[string]map[string]any{}, tokens: map[string]bool{}}
+		ServiceUser: map[string]string{}, Accounts: map[string]map[string]any{}, tokens: map[string]bool{},
+		Flows: []string{"matura browser", "matura reset credentials"}}
 	f.Server = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.Close)
 	return f
@@ -196,6 +198,12 @@ func (f *Server) serve(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, prefix), "/")
 	route := r.Method + " " + strings.Join(pattern(parts), "/")
 	switch route {
+	case "GET authentication/flows":
+		out := []map[string]any{}
+		for _, a := range f.Flows {
+			out = append(out, map[string]any{"alias": a})
+		}
+		writeJSON(w, http.StatusOK, out)
 	case "GET users":
 		email := strings.ToLower(r.URL.Query().Get("email"))
 		out := []map[string]any{}
@@ -418,7 +426,8 @@ func (f *Server) serve(w http.ResponseWriter, r *http.Request) {
 func pattern(parts []string) []string {
 	fixed := map[string]bool{"users": true, "sessions": true, "logout": true, "credentials": true,
 		"identity-provider": true, "instances": true, "mappers": true, "import-config": true, "clients": true,
-		"service-account-user": true, "client-secret": true, "execute-actions-email": true}
+		"service-account-user": true, "client-secret": true, "execute-actions-email": true,
+		"authentication": true, "flows": true}
 	out := make([]string, len(parts))
 	for i, p := range parts {
 		if fixed[p] {

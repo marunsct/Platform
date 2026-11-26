@@ -50,6 +50,7 @@ func (s *Server) internalHandlers() []route {
 	return []route{
 		{"POST /internal/v1/token-context", s.tokenContext},
 		{"POST /internal/v1/mfa-policy", s.mfaPolicy},
+		{"POST /internal/v1/sign-in-policy", s.signInPolicy},
 		{"POST /internal/v1/sso-login", s.ssoLogin},
 	}
 }
@@ -134,6 +135,45 @@ func (s *Server) mfaPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"required": len(tenants) > 0, "tenants": tenants})
+}
+
+// signInPolicy answers the extension before a sign-in with Keycloak's own credentials or a social account completes:
+// refused (403 access_denied, sso_required) when the address must use its organisation's identity provider, else
+// whether a second factor is required (TS12, TS13).
+func (s *Server) signInPolicy(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		UserID uuid.UUID `json:"user_id"`
+		Email  string    `json:"email"`
+		Method string    `json:"method"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	switch in.Method {
+	case store.SignInPassword, store.SignInSocial, store.SignInReset, store.SignInDirectGrant:
+		if in.UserID == uuid.Nil {
+			problem(w, http.StatusBadRequest, "bad-request", "user_id is required")
+			return
+		}
+	case store.SignInRegistration:
+		if in.Email == "" || in.UserID != uuid.Nil {
+			problem(w, http.StatusBadRequest, "bad-request", "registration takes an email and no user_id")
+			return
+		}
+	default:
+		problem(w, http.StatusBadRequest, "bad-request",
+			"method must be password, social, reset, registration or direct_grant")
+		return
+	}
+	out, err := s.store.SignInPolicy(r.Context(), in.UserID, in.Email, in.Method)
+	if refusal(w, err) {
+		return
+	}
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // ssoLogin answers the extension's SSO authenticator for a sign-in through a tenant's identity provider: refused

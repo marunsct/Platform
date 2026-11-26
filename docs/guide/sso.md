@@ -100,14 +100,46 @@ IdPs are hidden there).
 
 Set `require_mfa` in the [security policy](../spec/02-technical-specification.md#134-security-policies): members
 without a second factor are asked to set up an authenticator app at their next password sign-in, and everyone with
-one is asked for it. `session_max_age` and `idle_timeout` end sign-ins that are too old or idle when an app asks for
-a new token.
+one is asked for it. Anyone who has or sets up a second factor is also asked to save recovery codes, which stand in
+for a lost device. A forgotten password needs the second factor as well as the emailed link. `session_max_age` and
+`idle_timeout` end sign-ins that are too old or idle when an app asks for a new token.
 
-## 6. Not built yet
+## 6. Require single sign-on
 
-SSO-only enforcement (no passwords for the domain, with a break-glass owner), group-to-role mapping from groups
-asserted at sign-in (groups provisioned by SCIM can be mapped: see [SCIM provisioning](scim.md)), certificate
-expiry warnings, a test-connection trace, the guided setup in the customer portal and a mock IdP for CI.
+```sh
+curl -X PATCH "$MATURA/v1/tenants/$TID/sso" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+     -d '{"sso_only": true}'
+```
+
+From then on, people with an address in your verified domains sign in only through your IdP. Their passwords,
+passkeys, social sign-ins, sign-ups and forgotten-password links are refused with "your organisation requires single
+sign-on". Test a sign-in through the IdP first. People already signed in stay so until their session ends; sign them
+out to apply it at once. Addresses outside your domains are not affected.
+
+**Break-glass.** Your organisation's owners keep password (or passkey) sign-in in the browser and the
+forgotten-password link, so you can still get in when the IdP is down or misconfigured. A second factor is always
+required of them there: an owner without one enrols it at that sign-in, so have at least one owner set it up (and
+store the recovery codes) before you need it. An owner who joined through the IdP has no password until they use
+"Forgot password". Each use appears in your audit log as `sso.break_glass`. Keep the number of owners small.
+
+The rule goes by the account's current address. Remove people who leave (or provision with
+[SCIM](scim.md)): do not rely on SSO-only to remove their membership. Turn it off with `{"sso_only": false}`.
+
+### Updating a realm imported earlier
+
+Keycloak imports the realm file only when the realm does not exist. A realm made by an earlier version keeps its old
+flows: `require_mfa` still works, step-up does not, and turning SSO-only on answers `realm-outdated`. Upgrade maturad
+and the Keycloak image first, then, in the admin console, recreate from `keycloak/realm/matura-realm.json` every flow
+whose alias starts with `matura` (each execution with its requirement, order and settings), and bind
+`matura browser`, `matura registration`, `matura reset credentials` and `matura direct grant` as the realm's flows.
+Check that the required action "Recovery Authentication Codes" is enabled. Social providers keep using
+`matura post broker login` and tenant providers `matura sso post login`, so those two are changed in place. Bind the
+new flows only when all are complete, and test a sign-in with an administrator session left open.
+
+## 7. Not built yet
+
+Group-to-role mapping from groups asserted at sign-in (groups provisioned by SCIM can be mapped: see [SCIM provisioning](scim.md)), certificate
+expiry warnings, a test-connection trace, and the guided setup (with the SSO-only switch) in the customer portal.
 
 ## Testing sign-in in CI: the mock identity provider
 
@@ -125,4 +157,21 @@ go run ./cmd/matura-mockidp -issuer http://localhost:9400 \
 Then connect it as the tenant's OIDC connection: the discovery URL is
 `http://localhost:9400/.well-known/openid-configuration`, the client is `matura` with secret `matura-secret`, and the
 groups claim is `groups`. It keeps everything in memory and has no sign-in security at all: never run it where real
-people sign in. It does not speak SAML; test SAML against a real IdP's free developer tenant.
+people sign in.
+
+The same command is a SAML 2.0 identity provider, with metadata at `/saml/metadata` and single sign-on at
+`/saml/sso` (redirect and POST bindings). It signs the response and the assertion (RSA-SHA256, with a certificate
+made at start, so connect the tenant again after restarting it), sends the email address as the NameID and the
+attributes `email`, `firstName`, `lastName` and, for people with groups, `groups`. Connect it as a SAML connection:
+
+```sh
+go run ./cmd/matura-mockidp -issuer http://localhost:9400 -choose -user 'ana@acme.test:Ana Example'
+curl -X POST "$MATURA/v1/tenants/$TID/sso" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+     -d '{"protocol": "saml", "metadata_url": "http://localhost:9400/saml/metadata"}'
+```
+
+Keycloak fetches the metadata URL itself, so it must resolve from Keycloak (in containers, use the mock's service
+name there and keep `-issuer` at the address the browser uses); a development maturad needs
+`MATURA_OUTBOUND_ALLOW` for it. A plain-HTTP metadata URL is accepted in development only. `-choose` shows a pick
+list; without it the first person signs in unless the request names another. The mock answers any service provider
+and does not check signatures on requests; it has no IdP-initiated sign-in, single logout or encrypted assertions.

@@ -1,25 +1,41 @@
 # SPDX-License-Identifier: Apache-2.0
-"""End-to-end check of MFA enforcement, sessions and tenant SSO (TS12, TS13) against Keycloak 26.8 with the Matura
-extension and the realm from keycloak/realm, and a maturad that uses it (MATURA_AUTH=oidc, MATURA_ENV=development,
-MATURA_KEYCLOAK_CLIENT_SECRET set, superuser database URL so the script can seed rows).
+"""End-to-end check of MFA enforcement, step-up (acr), recovery-code prompts, sessions, tenant SSO (OIDC and SAML) and
+SSO-only with break-glass (TS12, TS13) against Keycloak 26.8 with the Matura extension and the realm from
+keycloak/realm, and a maturad that uses it (MATURA_AUTH=oidc, MATURA_ENV=development, MATURA_KEYCLOAK_CLIENT_SECRET
+set, superuser database URL so the script can seed rows).
 
     MATURA_E2E_KEYCLOAK=http://localhost:8190 MATURA_E2E_MATURAD=http://localhost:8091 \
     MATURA_E2E_DATABASE=postgres://postgres@localhost:55432/matura python3 scripts/e2e_identity.py
 
-Without psql on this machine, MATURA_E2E_PSQL gives the command that runs it, instead of MATURA_E2E_DATABASE, e.g.
+MATURA_E2E_PUBLIC_URL (default MATURA_E2E_MATURAD) is the MATURA_PUBLIC_URL the realm was imported with.
+MATURA_E2E_MAILPIT (default http://localhost:6003) is where Keycloak's mail lands. Without psql on this machine,
+MATURA_E2E_PSQL gives the command that runs it, instead of MATURA_E2E_DATABASE, for example
 "docker compose -f deploy/compose/compose.yaml exec -T postgres psql -U postgres -d matura".
 
+The SAML part runs when MATURA_E2E_SAMLIDP is where this script reaches a mock identity provider started as
+
+    go run ./cmd/matura-mockidp -addr :9400 -issuer http://localhost:9400 -choose \
+        -user 'sara@saml-e2e.test:Sara Saml' -user 'mallory@evil.test:Mallory'
+
+MATURA_E2E_SAML_METADATA is the metadata URL maturad and Keycloak fetch (default $MATURA_E2E_SAMLIDP/saml/metadata);
+for addresses that are not public, maturad needs MATURA_OUTBOUND_ALLOW.
+
 Needs requests and beautifulsoup4. It turns on direct grants for matura-console (to get an owner token) and creates
-a throwaway realm as the tenant's OIDC identity provider, which it deletes. Do not run it against a shared realm.
+throwaway realms as the tenant's OIDC identity provider and as a social one, which it deletes. Do not run it against
+a shared realm.
 """
 import base64, hashlib, hmac, json, os, re, secrets, shlex, struct, sys, time, uuid
 import requests
 import http.cookiejar
+import urllib.parse
 from bs4 import BeautifulSoup
 import subprocess
 
 KC = os.environ.get("MATURA_E2E_KEYCLOAK", "http://localhost:6002")
 MD = os.environ.get("MATURA_E2E_MATURAD", "http://localhost:6001")
+MAIL = os.environ.get("MATURA_E2E_MAILPIT", "http://localhost:6003")
+# the portal's redirect URI in the realm: ${MATURA_PUBLIC_URL}/invitations/accept
+REDIRECT = os.environ.get("MATURA_E2E_PUBLIC_URL", MD).rstrip("/") + "/invitations/accept"
 PSQL = shlex.split(os.environ.get("MATURA_E2E_PSQL", "")) or ["psql", os.environ["MATURA_E2E_DATABASE"]]
 
 
@@ -78,12 +94,22 @@ def sess():
     return Browser()
 
 
+class Admin(Browser):
+    """The Keycloak administrator; the master realm's tokens live a minute, so each is renewed in good time."""
+
+    since = 0
+
+    def request(self, method, url, **kw):
+        if time.time() - self.since > 30:
+            self.since = time.time()
+            t = sess().post(f"{KC}/realms/master/protocol/openid-connect/token", data={
+                "client_id": "admin-cli", "username": "admin", "password": "admin", "grant_type": "password"}).json()
+            self.headers["Authorization"] = "Bearer " + t["access_token"]
+        return super().request(method, url, **kw)
+
+
 def admin():
-    s = sess()
-    t = s.post(f"{KC}/realms/master/protocol/openid-connect/token",
-               data={"client_id": "admin-cli", "username": "admin", "password": "admin", "grant_type": "password"}).json()
-    s.headers["Authorization"] = "Bearer " + t["access_token"]
-    return s
+    return Admin()
 
 
 A = admin()
@@ -108,10 +134,11 @@ def totp(secret_b32, t=None):
 def start_login(s, extra=None):
     verifier = secrets.token_urlsafe(48)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
-    params = {"client_id": "matura-console", "redirect_uri": f"{MD}/invitations/accept",
+    params = {"client_id": "matura-console", "redirect_uri": REDIRECT,
               "response_type": "code", "scope": "openid", "code_challenge": challenge,
               "code_challenge_method": "S256", "state": "x"}
     params.update(extra or {})
+    s.verifier = verifier
     url = f"{KC}/realms/matura/protocol/openid-connect/auth?" + requests.compat.urlencode(params)
     return s.get(url, allow_redirects=True)
 
@@ -122,18 +149,109 @@ def form_post(s, page, data, form_id=None):
     assert form is not None, page.text[:2000]
     fields = {i.get("name"): i.get("value", "") for i in form.find_all("input") if i.get("name")}
     fields.update(data)
-    return s.post(form["action"], data=fields, allow_redirects=False)
+    return s.post(form.get("action") or page.url, data=fields, allow_redirects=False)
 
 
 def follow(s, r):
-    while r.status_code in (302, 303) and not r.headers["Location"].startswith(MD):
+    while r.status_code in (302, 303) and not r.headers["Location"].startswith(REDIRECT):
         r = s.get(r.headers["Location"], allow_redirects=False)
     return r
 
 
 def done(r):
-    return r.status_code in (302, 303) and r.headers["Location"].startswith(f"{MD}/invitations/accept") \
+    return r.status_code in (302, 303) and r.headers["Location"].startswith(REDIRECT) \
         and "code=" in r.headers["Location"]
+
+
+def start(s, extra=None):
+    """An authorisation request that stops at the redirect back to the app, or at the first page."""
+    s.verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(s.verifier.encode()).digest()).rstrip(b"=").decode()
+    params = {"client_id": "matura-console", "redirect_uri": REDIRECT, "response_type": "code", "scope": "openid",
+              "code_challenge": challenge, "code_challenge_method": "S256", "state": "x"}
+    params.update(extra or {})
+    return follow(s, s.get(f"{KC}/realms/matura/protocol/openid-connect/auth?" +
+                           requests.compat.urlencode(params), allow_redirects=False))
+
+
+def page_kind(r):
+    """Which step of a sign-in a response is."""
+    if done(r):
+        return "done"
+    soup = BeautifulSoup(r.text, "html.parser")
+    for kind, name in (("enrol-totp", "totpSecret"), ("recovery-setup", "generatedRecoveryAuthnCodes"),
+                       ("recovery-code", "recoveryCodeInput"), ("otp", "otp"), ("new-password", "password-new"),
+                       ("register", "password-confirm"), ("password", "password"), ("profile", "firstName")):
+        if soup.find("input", {"name": name}) is not None:
+            return kind
+    return "other"
+
+
+def text(r):
+    return " ".join(BeautifulSoup(r.text, "html.parser").get_text(" ").split())
+
+
+def field(r, name):
+    return BeautifulSoup(r.text, "html.parser").find("input", {"name": name})["value"]
+
+
+def submit(s, r, data, form_id=None):
+    return follow(s, form_post(s, r, data, form_id))
+
+
+def password(s, r, user, pw="correct-horse-battery"):
+    return submit(s, r, {"username": user, "password": pw})
+
+
+def enrol_totp(s, r):
+    secret = field(r, "totpSecret")
+    return secret, submit(s, r, {"totp": totp(secret), "userLabel": "phone"})
+
+
+def enter_otp(s, r, secret):
+    time.sleep(31 - time.time() % 30)  # a code may be used only once: wait for one that has not been
+    return submit(s, r, {"otp": totp(secret)})
+
+
+def save_recovery_codes(s, r):
+    codes = [c for c in re.split(r"[,\s]+", field(r, "generatedRecoveryAuthnCodes")) if c]
+    return codes, submit(s, r, {"userLabel": "codes"}, "kc-recovery-codes-settings-form")
+
+
+def claims(s, r):
+    """Exchanges the code the sign-in ended with and returns the access token's claims."""
+    code = urllib.parse.parse_qs(urllib.parse.urlparse(r.headers["Location"]).query)["code"][0]
+    t = sess().post(f"{KC}/realms/matura/protocol/openid-connect/token", data={
+        "grant_type": "authorization_code", "client_id": "matura-console", "code": code,
+        "redirect_uri": REDIRECT, "code_verifier": s.verifier}).json()
+    payload = t["access_token"].split(".")[1]
+    return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+
+
+def acr(s, r):
+    return claims(s, r).get("acr") if done(r) else "no sign-in: " + page_kind(r)
+
+
+def direct_grant(user, pw="correct-horse-battery", **more):
+    return sess().post(f"{KC}/realms/matura/protocol/openid-connect/token", data={
+        "client_id": "matura-console", "grant_type": "password", "username": user, "password": pw,
+        "scope": "openid", **more}).json()
+
+
+def console_token(user):
+    """A fresh access token for maturad, which lives five minutes."""
+    return direct_grant(user)["access_token"]
+
+
+def mail_link(to):
+    """The newest link Keycloak mailed to the address."""
+    for _ in range(60):
+        found = requests.get(f"{MAIL}/api/v1/search", params={"query": f"to:{to}"}).json().get("messages") or []
+        if found:
+            body = requests.get(f"{MAIL}/api/v1/message/{found[0]['ID']}").json()["Text"]
+            return re.search(r"https?://\S+action-token\S+", body).group(0)
+        time.sleep(1)
+    raise AssertionError(f"no mail to {to}")
 
 
 ok = True
@@ -159,6 +277,7 @@ s = sess()
 r = form_post(s, start_login(s), {"username": email, "password": "correct-horse-battery"})
 r = follow(s, r)
 check(done(r), "no MFA policy: password alone signs in")
+check(acr(s, r) == "1", "a password sign-in has acr 1, and no recovery codes are asked for without a second factor")
 
 sql(f"INSERT INTO security_policy (tenant_id, require_mfa, version) VALUES ('{tid}', true, nextval('matura_version_seq'))")
 s = sess()
@@ -172,15 +291,36 @@ secret = secret_input["value"] if secret_input else None
 check(secret is not None, "TOTP secret offered")
 if secret:
     r = follow(s, form_post(s, page, {"totp": totp(secret), "userLabel": "phone"}))
-    check(done(r), "after enrolling TOTP the sign-in finishes")
+    check(page_kind(r) == "recovery-setup", f"after enrolling TOTP recovery codes are asked for: {page_kind(r)}")
+    codes, r = save_recovery_codes(s, r)
+    check(done(r) and len(codes) >= 10, f"with {len(codes)} recovery codes saved the sign-in finishes")
+    check(acr(s, r) == "2", "the sign-in that enrolled a second factor has acr 2")
     s = sess()
     r = follow(s, form_post(s, start_login(s), {"username": email, "password": "correct-horse-battery"}))
     page = s.get(r.headers["Location"]) if r.status_code in (302, 303) else r
     check(not done(r) and BeautifulSoup(page.text, "html.parser").find("input", {"name": "otp"}) is not None,
           "next sign-in asks for the one-time code")
-    time.sleep(31 - time.time() % 30)  # a code may be used only once
-    r = follow(s, form_post(s, page, {"otp": totp(secret)}))
-    check(done(r), "with the code the sign-in finishes")
+    r = enter_otp(s, page, secret)
+    check(done(r), "with the code the sign-in finishes, and recovery codes are not asked for again")
+    check(acr(s, r) == "2", "a sign-in with a second factor has acr 2")
+
+    # the phone is lost: a recovery code stands in for it
+    s = sess()
+    page = password(s, start(s), email)
+    other = BeautifulSoup(page.text, "html.parser").find("form", id="kc-select-try-another-way-form")
+    check(other is not None, "the code page offers another way")
+    if other is not None:
+        page = follow(s, s.post(other["action"], data={"tryAnotherWay": "on"}, allow_redirects=False))
+        # one form per choice, each holding the execution it selects
+        choice = next((li.form for li in BeautifulSoup(page.text, "html.parser").find_all("li")
+                       if li.form is not None and "Recovery" in li.get_text()), None)
+        check(choice is not None, f"recovery codes are one of the choices: {text(page)[:200]}")
+        if choice is not None:
+            page = follow(s, s.post(choice["action"], allow_redirects=False,
+                                    data={"authenticationExecution": choice.find("input")["value"]}))
+            check(page_kind(page) == "recovery-code", f"the recovery code page: {page_kind(page)}")
+            r = submit(s, page, {"recoveryCodeInput": codes[0]})
+            check(acr(s, r) == "2", "a recovery code signs in with acr 2")
 
 # --- maturad session and MFA endpoints with a real token ----------------------------------------------------------
 A.put(f"{KC}/admin/realms/matura/clients/" +
@@ -204,7 +344,7 @@ sql(f"INSERT INTO tenant_domain (tenant_id, domain, challenge, verified_at, vers
 r = M.get(f"{MD}/v1/tenants/{tid}/members/{uid}/sessions")
 check(r.status_code == 200, f"owner lists a member's sessions: {r.status_code} {r.text[:200]}")
 r = M.post(f"{MD}/v1/tenants/{tid}/members/{uid}:reset-mfa")
-check(r.status_code == 200 and r.json()["removed"] == 1, f"owner resets the member's MFA: {r.status_code} {r.text[:200]}")
+check(r.status_code == 200 and r.json()["removed"] == 2, f"owner resets the member's MFA: {r.status_code} {r.text[:200]}")
 creds = A.get(f"{KC}/admin/realms/matura/users/{uid}/credentials").json()
 check([c["type"] for c in creds] == ["password"], f"only the password is left: {[c['type'] for c in creds]}")
 
@@ -251,8 +391,310 @@ links = A.get(f"{KC}/admin/realms/matura/users/{frank}/federated-identity").json
 check(done(r) and [l["identityProvider"] for l in links] == [alias],
       f"an existing account with the verified-domain email is linked, not duplicated: {links}")
 
+# --- step-up (acr) ------------------------------------------------------------------------------------------------
+stepper = f"step-{RUN}@home-{RUN}.test"
+kc_user("matura", stepper, "correct-horse-battery")
+s = sess()
+r = password(s, start(s), stepper)
+check(acr(s, r) == "1", "step-up: a user without a second factor starts at acr 1")
+r = start(s)
+check(done(r), "the session signs in to the next request without a prompt")
+r = start(s, {"acr_values": "2"})
+check(page_kind(r) == "enrol-totp", f"acr_values=2 asks for a second factor, not the password: {page_kind(r)}")
+if page_kind(r) == "enrol-totp":
+    step_secret, r = enrol_totp(s, r)
+    check(page_kind(r) == "recovery-setup", f"step-up enrolment asks for recovery codes: {page_kind(r)}")
+    _, r = save_recovery_codes(s, r)
+    check(acr(s, r) == "2", "after step-up the token has acr 2")
+    r = start(s, {"acr_values": "2"})
+    check(acr(s, r) == "2", "the session keeps acr 2")
+    s = sess()
+    r = password(s, start(s), stepper)
+    check(page_kind(r) == "otp", f"a user with a second factor is asked for it unprompted: {page_kind(r)}")
+
+# an enrolment that is started and abandoned gives nothing
+walker = f"walk-{RUN}@home-{RUN}.test"
+kc_user("matura", walker, "correct-horse-battery")
+s = sess()
+password(s, start(s), walker)
+r = start(s, {"acr_values": "2"})
+check(page_kind(r) == "enrol-totp", f"step-up stops at enrolment: {page_kind(r)}")
+r = start(s, {"acr_values": "2"})
+check(page_kind(r) == "enrol-totp", f"abandoning the enrolment does not give acr 2: {page_kind(r)}")
+r = start(s)
+check(not done(r) or acr(s, r) != "2", f"nor does a request without acr_values: {page_kind(r)}")
+
+# a user whose factor was added after a password sign-in is challenged for it when the app asks for acr 2
+late = f"late-{RUN}@home-{RUN}.test"
+kc_user("matura", late, "correct-horse-battery")
+first, second = sess(), sess()
+password(first, start(first), late)
+password(second, start(second), late)
+r = start(first, {"acr_values": "2"})
+late_secret, r = enrol_totp(first, r)
+_, r = save_recovery_codes(first, r)
+r = start(second, {"claims": json.dumps({"id_token": {"acr": {"essential": True, "values": ["2"]}}})})
+check(page_kind(r) == "otp", f"an essential acr 2 request challenges the factor: {page_kind(r)}")
+if page_kind(r) == "otp":
+    r = enter_otp(second, r, late_secret)
+    check(acr(second, r) == "2", "the challenged session reaches acr 2")
+
+# --- a social identity provider (post-login flow) -----------------------------------------------------------------
+social_realm = "wt-identity-social"
+A.delete(f"{KC}/admin/realms/{social_realm}")
+A.post(f"{KC}/admin/realms", json={"realm": social_realm, "enabled": True, "clients": [{
+    "clientId": "matura", "enabled": True, "publicClient": False, "secret": "social-secret",
+    "standardFlowEnabled": True, "redirectUris": [f"{KC}/realms/matura/broker/*"]}]}).raise_for_status()
+base = f"{KC}/realms/{social_realm}/protocol/openid-connect"
+social = f"wt-social-{RUN}"
+A.post(f"{KC}/admin/realms/matura/identity-provider/instances", json={
+    "alias": social, "providerId": "oidc", "enabled": True, "trustEmail": True,
+    "firstBrokerLoginFlowAlias": "first broker login", "postBrokerLoginFlowAlias": "matura post broker login",
+    "config": {"clientId": "matura", "clientSecret": "social-secret", "authorizationUrl": base + "/auth",
+               "tokenUrl": base + "/token", "defaultScope": "openid email profile", "syncMode": "IMPORT",
+               "clientAuthMethod": "client_secret_post"}}).raise_for_status()
+
+
+def social_login(user, s=None):
+    s = s or sess()
+    page = start(s, {"kc_idp_hint": social})
+    r = password(s, page, user, "idp-password-123")
+    if page_kind(r) == "profile":
+        r = submit(s, r, {})
+    return s, r
+
+
+hobby = f"hobby-{RUN}@home-{RUN}.test"
+kc_user(social_realm, hobby, "idp-password-123")
+s, r = social_login(hobby)
+check(acr(s, r) == "1", f"social sign-in without a second factor: acr 1 ({text(r)[:200] if not done(r) else ''})")
+r = start(s)
+check(done(r), f"a social session signs in to the next request without a prompt: {page_kind(r)}")
+r = start(s, {"acr_values": "2"})
+check(page_kind(r) == "enrol-totp", f"step-up from a social session: {page_kind(r)}")
+if page_kind(r) == "enrol-totp":
+    hobby_secret, r = enrol_totp(s, r)
+    _, r = save_recovery_codes(s, r)
+    check(acr(s, r) == "2", "step-up from a social session reaches acr 2")
+    s, r = social_login(hobby)
+    check(page_kind(r) == "otp", f"the next social sign-in asks for the factor: {page_kind(r)}")
+    if page_kind(r) == "otp":
+        r = enter_otp(s, r, hobby_secret)
+        check(acr(s, r) == "2", "social sign-in with the factor has acr 2")
+
+# --- SSO only, with break-glass -----------------------------------------------------------------------------------
+member = f"member-{RUN}@{DOMAIN}"
+member_id = kc_user("matura", member, "correct-horse-battery")
+sql(f"""INSERT INTO app_user (id, email, email_verified, status, version) VALUES ('{member_id}', '{member}', true, 'active', nextval('matura_version_seq'));
+INSERT INTO membership (tenant_id, user_id, tenant_role, status, version) VALUES ('{tid}', '{member_id}', 'admin', 'active', nextval('matura_version_seq'));
+DELETE FROM security_policy WHERE tenant_id = '{tid}'""")
+boss = f"boss-{RUN}@{DOMAIN}"  # an owner: the break-glass account
+boss_id = kc_user("matura", boss, "correct-horse-battery")
+sql(f"""INSERT INTO app_user (id, email, email_verified, status, version) VALUES ('{boss_id}', '{boss}', true, 'active', nextval('matura_version_seq'));
+INSERT INTO membership (tenant_id, user_id, tenant_role, status, version) VALUES ('{tid}', '{boss_id}', 'owner', 'active', nextval('matura_version_seq'))""")
+owner_token = direct_grant(owner_email)
+check("access_token" in owner_token, "before SSO-only the password grant works")
+M.headers["Authorization"] = "Bearer " + owner_token["access_token"]
+
+s = sess()
+check(done(password(s, start(s), member)), "before SSO-only a domain user signs in with a password")
+r = M.request("PATCH", f"{MD}/v1/tenants/{tid}/sso", json={"sso_only": True})
+check(r.status_code == 200 and r.json()["sso_only"] is True, f"require SSO: {r.status_code} {r.text[:300]}")
+
+s = sess()
+r = password(s, start(s), member)
+check(not done(r) and "requires single sign-on" in text(r), f"SSO-only refuses a domain user's password: {text(r)[:200]}")
+r = start(s)
+check(not done(r), "and leaves no session behind")
+grant = direct_grant(member)
+check("access_token" not in grant and "single sign-on" in grant.get("error_description", ""),
+      f"SSO-only refuses the password grant: {grant}")
+s = sess()
+r = password(s, start(s), late)
+check(page_kind(r) == "otp", f"a user outside the domains still uses a password: {page_kind(r)}")
+
+# break-glass: the owner's password still works, with a second factor
+s = sess()
+r = password(s, start(s), boss)
+check(page_kind(r) == "enrol-totp", f"break-glass requires a second factor: {page_kind(r)} {text(r)[:200]}")
+boss_secret, r = enrol_totp(s, r)
+check(page_kind(r) == "recovery-setup", f"the break-glass account saves recovery codes: {page_kind(r)}")
+_, r = save_recovery_codes(s, r)
+check(acr(s, r) == "2", "break-glass signs in with acr 2")
+uses = sql(f"SELECT count(*) FROM audit_event WHERE tenant_id = '{tid}' AND action = 'sso.break_glass'")
+check(uses == "1", f"break-glass use is audited: {uses}")
+time.sleep(31 - time.time() % 30)
+grant = direct_grant(boss, totp=totp(boss_secret))
+check("access_token" not in grant and "single sign-on" in grant.get("error_description", ""),
+      f"break-glass is not for the password grant, even with the code: {grant}")
+
+# sign-up
+for address, allowed in ((f"joiner-{RUN}@{DOMAIN}", False), (f"joiner-{RUN}@home-{RUN}.test", True)):
+    s = sess()
+    page = start(s)
+    link = BeautifulSoup(page.text, "html.parser").find("a", href=re.compile("login-actions/registration"))
+    page = follow(s, s.get(requests.compat.urljoin(KC, link["href"]), allow_redirects=False))
+    r = submit(s, page, {"email": address, "firstName": "Jo", "lastName": "Iner", "password": "correct-horse-battery",
+                         "password-confirm": "correct-horse-battery"})
+    made = A.get(f"{KC}/admin/realms/matura/users", params={"email": address, "exact": "true"}).json()
+    if allowed:
+        check(len(made) == 1, f"sign-up outside the domains works: {text(r)[:200]}")
+    else:
+        check(made == [] and "requires single sign-on" in text(r), f"SSO-only refuses sign-up: {text(r)[:300]}")
+
+
+# forgotten password
+def forgot(user):
+    s = sess()
+    page = start(s)
+    link = BeautifulSoup(page.text, "html.parser").find("a", href=re.compile("login-actions/reset-credentials"))
+    page = follow(s, s.get(requests.compat.urljoin(KC, link["href"]), allow_redirects=False))
+    submit(s, page, {"username": user})
+    r = follow(s, s.get(mail_link(user), allow_redirects=False))
+    return s, r
+
+
+s, r = forgot(member)
+check(page_kind(r) not in ("new-password", "done") and "requires single sign-on" in text(r),
+      f"SSO-only refuses a forgotten-password link: {page_kind(r)} {text(r)[:200]}")
+s, r = forgot(boss)
+check(page_kind(r) == "otp", f"the break-glass reset asks for the second factor first: {page_kind(r)} {text(r)[:200]}")
+if page_kind(r) == "otp":
+    r = enter_otp(s, r, boss_secret)
+    check(page_kind(r) == "new-password", f"then for the new password: {page_kind(r)} {text(r)[:200]}")
+    r = submit(s, r, {"password-new": "another-horse-battery", "password-confirm": "another-horse-battery"})
+    check(acr(s, r) == "2", f"the break-glass reset signs in with acr 2: {page_kind(r)} {text(r)[:200]}")
+    r = start(s, {"acr_values": "2"})
+    check(done(r), f"and a step-up needs nothing more: {page_kind(r)}")
+s, r = forgot(late)
+check(page_kind(r) == "otp", f"any user with a second factor gives it before a new password: {page_kind(r)}")
+forced = f"forced-{RUN}@{DOMAIN}"
+forced_id = kc_user("matura", forced, "correct-horse-battery")
+sql(f"""INSERT INTO app_user (id, email, email_verified, status, version) VALUES ('{forced_id}', '{forced}', true, 'active', nextval('matura_version_seq'));
+INSERT INTO membership (tenant_id, user_id, tenant_role, status, version) VALUES ('{tid}', '{forced_id}', 'owner', 'active', nextval('matura_version_seq'))""")
+s, r = forgot(forced)  # a break-glass account that has no second factor yet enrols one on the way
+if page_kind(r) == "new-password":
+    r = submit(s, r, {"password-new": "another-horse-battery", "password-confirm": "another-horse-battery"})
+check(page_kind(r) == "enrol-totp", f"a reset enrols a required second factor before signing in: {page_kind(r)} {text(r)[:200]}")
+check(not done(start(s)), "and gives no session until it is enrolled")
+
+# nor does a link to set the password, as user import sends
+r = A.put(f"{KC}/admin/realms/matura/users/{member_id}/execute-actions-email", json=["UPDATE_PASSWORD"],
+          params={"client_id": "matura-console", "redirect_uri": REDIRECT})
+check(r.status_code == 204, f"send a set-password link: {r.status_code} {r.text[:200]}")
+s = sess()
+page = follow(s, s.get(mail_link(member), allow_redirects=False))
+for _ in range(3):  # "click here to proceed", then the new password
+    if page_kind(page) == "new-password":
+        page = submit(s, page, {"password-new": "another-horse-battery", "password-confirm": "another-horse-battery"})
+        break
+    link = BeautifulSoup(page.text, "html.parser").find("a", href=re.compile("action-token"))
+    if link is None:
+        break
+    page = follow(s, s.get(requests.compat.urljoin(KC, link["href"]), allow_redirects=False))
+check(not done(page), f"the link's page: {page_kind(page)} {text(page)[:200]}")
+r = start(s)
+check(not done(r), f"setting a password through the link does not sign a domain user in: {page_kind(r)}")
+
+# an existing social account cannot get around it
+social_member = f"socialite-{RUN}@{DOMAIN}"
+kc_user(social_realm, social_member, "idp-password-123")
+s, r = social_login(social_member)
+check(not done(r) and "requires single sign-on" in text(r), f"SSO-only refuses social sign-in: {text(r)[:200]}")
+
+# the tenant's identity provider is the way in
+kc_user(idp_realm, f"sam-{RUN}@{DOMAIN}", "idp-password-123")
+s, r = sso_login(f"sam-{RUN}@{DOMAIN}")
+check(done(r), f"SSO sign-in works with SSO-only: {text(r)[:200] if not done(r) else ''}")
+check(acr(s, r) == "1", "SSO sign-in has acr 1 (the identity provider's MFA is not Keycloak's to report)")
+asking = sess()
+r = start(asking, {"kc_idp_hint": alias, "claims": json.dumps({"id_token": {"acr": {"essential": True, "values": ["2"]}}})})
+if page_kind(r) == "password":
+    r = password(asking, r, f"sam-{RUN}@{DOMAIN}", "idp-password-123")
+check(not done(r) or acr(asking, r) != "1", f"a request that insists on acr 2 is not answered with acr 1 as if met: {page_kind(r)}")
+r = start(s)
+check(done(r), f"an SSO session signs in to the next request without a prompt: {page_kind(r)}")
+r = start(s, {"acr_values": "2"})
+check(page_kind(r) == "enrol-totp", f"step-up from an SSO session asks for a factor, not a password: {page_kind(r)}")
+if page_kind(r) == "enrol-totp":
+    _, r = enrol_totp(s, r)
+    _, r = save_recovery_codes(s, r)
+    check(acr(s, r) == "2", "step-up from an SSO session reaches acr 2")
+
+r = M.request("PATCH", f"{MD}/v1/tenants/{tid}/sso", json={"sso_only": False})
+check(r.status_code == 200 and r.json()["sso_only"] is False, f"stop requiring SSO: {r.status_code} {r.text[:200]}")
+s = sess()
+check(done(password(s, start(s), member, "another-horse-battery")), "then domain users sign in with a password again")
+
+# the MFA policy holds for the password grant, which cannot enrol a factor
+sql(f"INSERT INTO security_policy (tenant_id, require_mfa, version) VALUES ('{tid}', true, nextval('matura_version_seq'))")
+grant = direct_grant(member, "another-horse-battery")
+check("access_token" not in grant, f"MFA policy: no password grant without a one-time code: {grant}")
+
 r = M.delete(f"{MD}/v1/tenants/{tid}/sso")
-check(r.status_code == 204, "disconnect the IdP")
+check(r.status_code == 204, f"disconnect the IdP: {r.status_code} {r.text[:200]}")
+
+# --- a SAML identity provider (cmd/matura-mockidp) ----------------------------------------------------------------
+SAMLIDP = os.environ.get("MATURA_E2E_SAMLIDP")
+if not SAMLIDP:
+    print("SKIP SAML: MATURA_E2E_SAMLIDP is not set")
+else:
+    metadata = os.environ.get("MATURA_E2E_SAML_METADATA", SAMLIDP + "/saml/metadata")
+    domain, sara, mallory = "saml-e2e.test", "sara@saml-e2e.test", "mallory@evil.test"
+    sql(f"DELETE FROM tenant_domain WHERE domain = '{domain}'; "  # left by an earlier run
+        f"INSERT INTO tenant_domain (tenant_id, domain, challenge, verified_at, version) "
+        f"VALUES ('{tid}', '{domain}', 'c', now(), nextval('matura_version_seq'))")
+    for address in (sara, mallory, "victim@saml-e2e.test"):
+        for u in A.get(f"{KC}/admin/realms/matura/users", params={"email": address, "exact": "true"}).json():
+            A.delete(f"{KC}/admin/realms/matura/users/{u['id']}")
+    sql(f"DELETE FROM security_policy WHERE tenant_id = '{tid}'")  # so the owner can use the password grant
+    M.headers["Authorization"] = "Bearer " + console_token(owner_email)
+    r = M.post(f"{MD}/v1/tenants/{tid}/sso", json={"protocol": "saml", "metadata_url": metadata})
+    check(r.status_code == 201 and r.json()["protocol"] == "saml", f"connect a SAML IdP: {r.status_code} {r.text[:300]}")
+
+    def to_idp(address):
+        """Signs in through the SAML IdP up to the form that carries its response back to Keycloak."""
+        s = sess()
+        page = start(s, {"kc_idp_hint": alias})
+        assert "SAMLRequest" in page.text, text(page)[:500]
+        picker = form_post(s, page, {})  # Keycloak's auto-submitted AuthnRequest
+        answer = form_post(s, picker, {"login_hint": address})  # the mock's pick list
+        assert "SAMLResponse" in answer.text, answer.text[:500]
+        return s, answer
+
+    def from_idp(s, answer, **change):
+        return follow(s, form_post(s, answer, change))
+
+    s, answer = to_idp(sara)
+    r = from_idp(s, answer)
+    check(acr(s, r) == "1", f"sara signs in through the SAML IdP: {text(r)[:300] if not done(r) else ''}")
+    account = A.get(f"{KC}/admin/realms/matura/users", params={"email": sara, "exact": "true"}).json()
+    check(len(account) == 1 and account[0]["firstName"] == "Sara" and account[0]["lastName"] == "Saml",
+          f"the account has the asserted attributes: {account}")
+    joined = account and sql(f"SELECT tenant_role FROM membership WHERE tenant_id = '{tid}' AND user_id = '{account[0]['id']}'")
+    check(joined == "member", f"sara joined the tenant just in time: {joined!r}")
+
+    s, answer = to_idp(sara)
+    signed = base64.b64decode(field(answer, "SAMLResponse"))
+    forged = signed.replace(sara.encode(), b"victim@saml-e2e.test")
+    r = from_idp(s, answer, SAMLResponse=base64.b64encode(forged).decode())
+    victims = A.get(f"{KC}/admin/realms/matura/users", params={"email": "victim@saml-e2e.test", "exact": "true"}).json()
+    check(forged != signed and not done(r) and victims == [],
+          f"a response altered after signing is refused: {r.status_code} {text(r)[:200]}")
+
+    s, answer = to_idp(mallory)
+    r = from_idp(s, answer)
+    check(not done(r) and "verified domains" in text(r), f"the IdP cannot sign in an address elsewhere: {text(r)[:200]}")
+
+    r = M.request("PATCH", f"{MD}/v1/tenants/{tid}/sso", json={"sso_only": True})
+    check(r.status_code == 200, f"require SAML SSO: {r.status_code} {r.text[:200]}")
+    s, answer = to_idp(sara)
+    check(done(from_idp(s, answer)), "SAML sign-in works with SSO-only")
+
+    r = M.delete(f"{MD}/v1/tenants/{tid}/sso")
+    check(r.status_code == 204, f"disconnect the SAML IdP: {r.status_code} {r.text[:200]}")
+A.delete(f"{KC}/admin/realms/matura/identity-provider/instances/{social}")
+A.delete(f"{KC}/admin/realms/{social_realm}")
 A.delete(f"{KC}/admin/realms/{idp_realm}")
 print("ALL PASS" if ok else "SOME FAILED")
 sys.exit(0 if ok else 1)

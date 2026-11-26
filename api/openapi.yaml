@@ -5156,6 +5156,53 @@ paths:
           $ref: '#/components/responses/Unprocessable'
         '503':
           $ref: '#/components/responses/IdentityUnavailable'
+    patch:
+      operationId: updateSSO
+      summary: Require single sign-on, or stop requiring it
+      description: |
+        Owners and admins. With `sso_only`, addresses in the tenant's verified domains can sign in only through this
+        identity provider: Keycloak refuses their passwords, passkeys, social sign-ins, sign-ups and forgotten-password
+        links. The tenant's active owners are the exception (break-glass): they keep password and passkey sign-in in
+        the browser and the forgotten-password link, always with a second factor, and each use is audited
+        (`sso.break_glass`). Sessions that already exist continue until they end. Turning it on answers 422 when no
+        domain is verified, or (`realm-outdated`) when the realm's authentication flows predate this setting.
+      tags: [sso]
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [sso_only]
+              properties:
+                sso_only:
+                  type: boolean
+      responses:
+        '200':
+          description: The connection.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SSOConnection'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '502':
+          description: Keycloak refused the request.
+        '503':
+          $ref: '#/components/responses/IdentityUnavailable'
     delete:
       operationId: deleteSSO
       summary: Disconnect the identity provider
@@ -5623,6 +5670,63 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+  /internal/v1/sign-in-policy:
+    post:
+      operationId: checkSignInPolicy
+      summary: Check a sign-in that does not go through a tenant's identity provider
+      description: |
+        Asked by the extension's `matura-sign-in-policy` authenticator and `matura-sso-registration` form step.
+        Refused (403 `sso_required`) when an active tenant that requires single sign-on verified the address's domain,
+        except for its active owners with method `password` or `reset` (break-glass, audited). `mfa_required` is true
+        for them, and for members of a tenant whose security policy has `require_mfa`.
+      tags: [internal]
+      security:
+        - internalToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [method]
+              properties:
+                user_id:
+                  type: string
+                  format: uuid
+                  description: Required except for `registration`.
+                email:
+                  type: string
+                  description: The account's address; when empty, the one Matura knows. Required for `registration`.
+                method:
+                  type: string
+                  enum: [password, social, reset, registration, direct_grant]
+      responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '200':
+          description: The sign-in may go ahead.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [mfa_required, break_glass]
+                properties:
+                  mfa_required:
+                    type: boolean
+                  break_glass:
+                    type: boolean
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Refused.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenRefusal'
+
   /internal/v1/sso-login:
     post:
       operationId: checkSSOLogin
@@ -6809,8 +6913,8 @@ components:
           format: date-time
     SSOConnection:
       type: object
-      required: [tenant_id, alias, protocol, display_name, config, default_tenant_role, idp_hint, redirect_uri,
-                 has_client_secret, version]
+      required: [tenant_id, alias, protocol, display_name, config, default_tenant_role, sso_only, idp_hint,
+                 redirect_uri, has_client_secret, version]
       properties:
         tenant_id:
           type: string
@@ -6830,6 +6934,11 @@ components:
             type: string
         default_tenant_role:
           type: string
+        sso_only:
+          type: boolean
+          description: >-
+            Addresses in the tenant's verified domains must sign in through this identity provider; the tenant's
+            owners keep a password sign-in with a second factor (break-glass).
         idp_hint:
           type: string
           description: Pass as `kc_idp_hint` in the authorisation request to go straight to this IdP.

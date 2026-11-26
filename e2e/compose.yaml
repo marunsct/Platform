@@ -4,13 +4,26 @@
 # Relative paths here resolve against deploy/compose, the first file's directory.
 services:
   keycloak:
-    ports: ["127.0.0.1:${MATURA_E2E_IDP_PORT:-27005}:${MATURA_E2E_IDP_PORT:-27005}"]
+    ports:
+      - "127.0.0.1:${MATURA_E2E_IDP_PORT:-27005}:${MATURA_E2E_IDP_PORT:-27005}"
+      - "127.0.0.1:${MATURA_E2E_SAMLIDP_PORT:-27006}:${MATURA_E2E_SAMLIDP_PORT:-27006}"
   mockidp:
     build: { context: ../.., dockerfile: e2e/tools.Dockerfile }
     command:
       - -addr=:${MATURA_E2E_IDP_PORT:-27005}
       - -issuer=http://localhost:${MATURA_E2E_IDP_PORT:-27005}
       - -user=dana@sso.e2e.test:Dana Sso
+    network_mode: "service:keycloak"
+    depends_on:
+      keycloak: { condition: service_started }
+  samlidp: # a second instance with a pick list and its own people, for the SAML test
+    build: { context: ../.., dockerfile: e2e/tools.Dockerfile }
+    command:
+      - -addr=:${MATURA_E2E_SAMLIDP_PORT:-27006}
+      - -issuer=http://localhost:${MATURA_E2E_SAMLIDP_PORT:-27006}
+      - -choose
+      - -user=sara@saml-e2e.test:Sara Saml
+      - -user=mallory@evil.test:Mallory
     network_mode: "service:keycloak"
     depends_on:
       keycloak: { condition: service_started }
