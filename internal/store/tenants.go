@@ -12,7 +12,7 @@ import (
 	"github.com/marunsct/Platform/internal/ids"
 )
 
-const tenantCols = `id, slug, name, kind, status, plan, data_mode_default, status_reason, purge_after, support_access, version, created_at, updated_at`
+const tenantCols = `id, slug, name, kind, status, plan, data_mode_default, status_reason, purge_after, support_access, awaiting_owner, version, created_at, updated_at`
 
 // tenantColsOf is tenantCols qualified with a table alias, for joins.
 func tenantColsOf(alias string) string {
@@ -25,7 +25,7 @@ func tenantColsOf(alias string) string {
 
 func tenantDest(t *Tenant) []any {
 	return []any{&t.ID, &t.Slug, &t.Name, &t.Kind, &t.Status, &t.Plan, &t.DataModeDefault, &t.StatusReason,
-		&t.PurgeAfter, &t.SupportAccess, &t.Version, &t.CreatedAt, &t.UpdatedAt}
+		&t.PurgeAfter, &t.SupportAccess, &t.AwaitingOwner, &t.Version, &t.CreatedAt, &t.UpdatedAt}
 }
 
 func scanTenant(row pgx.Row) (Tenant, error) {
@@ -52,54 +52,70 @@ type NewTenant struct {
 // CreateTenant creates the tenant, its default workspace and the owners' memberships in one transaction.
 func (s *Store) CreateTenant(ctx context.Context, sc Scope, in NewTenant, ownerID uuid.UUID,
 	coOwners ...uuid.UUID) (Tenant, error) {
-	if !ids.ValidSlug(in.Slug) {
-		return Tenant{}, invalid("slug %q must be 3-40 lower-case letters, digits or inner hyphens, and not reserved", in.Slug)
-	}
-	if in.Name == "" {
-		return Tenant{}, invalid("name is required")
-	}
-	if in.Kind == "" {
-		in.Kind = "company"
+	if err := in.check(); err != nil {
+		return Tenant{}, err
 	}
 	var out Tenant
 	err := s.tx(ctx, sc, func(tx pgx.Tx) error {
-		id := ids.New()
-		if err := setTenant(ctx, tx, id); err != nil {
-			return err
-		}
-		mode := "shared"
-		if in.Plan != "" {
-			if err := tx.QueryRow(ctx, `SELECT coalesce(data_mode_required, data_mode_default) FROM plan WHERE id = $1`,
-				in.Plan).Scan(&mode); err != nil {
-				if mapErr(err) == ErrNotFound {
-					return invalid("plan %q does not exist", in.Plan)
-				}
-				return err
-			}
-		}
-		v, err := nextVersion(ctx, tx)
-		if err != nil {
-			return err
-		}
-		out, err = scanTenant(tx.QueryRow(ctx, `INSERT INTO tenant (id, slug, name, kind, status, plan,
-			data_mode_default, version) VALUES ($1, $2, $3, $4, 'active', $5, $6, $7) RETURNING `+tenantCols,
-			id, in.Slug, in.Name, in.Kind, nullable(in.Plan), mode, v))
-		if err != nil {
-			return err
-		}
-		if err := emit(ctx, tx, v, id, "tenant.created", "tenants/"+id.String(), out.Contract()); err != nil {
-			return err
-		}
-		if _, err := createWorkspace(ctx, tx, id, "Default", true); err != nil {
+		var err error
+		if out, err = createTenant(ctx, tx, in, false); err != nil {
 			return err
 		}
 		for _, owner := range append([]uuid.UUID{ownerID}, coOwners...) {
-			if _, err := addMember(ctx, tx, id, owner, "owner", false); err != nil {
+			if _, err := addMember(ctx, tx, out.ID, owner, "owner", false); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
+	return out, err
+}
+
+// check validates a new tenant and fills in its defaults.
+func (in *NewTenant) check() error {
+	if !ids.ValidSlug(in.Slug) {
+		return invalid("slug %q must be 3-40 lower-case letters, digits or inner hyphens, and not reserved", in.Slug)
+	}
+	if in.Name == "" {
+		return invalid("name is required")
+	}
+	if in.Kind == "" {
+		in.Kind = "company"
+	}
+	return nil
+}
+
+// createTenant writes a checked tenant and its default workspace, and leaves tx in the new tenant's scope.
+func createTenant(ctx context.Context, tx pgx.Tx, in NewTenant, awaitingOwner bool) (Tenant, error) {
+	id := ids.New()
+	if err := setTenant(ctx, tx, id); err != nil {
+		return Tenant{}, err
+	}
+	mode := "shared"
+	if in.Plan != "" {
+		if err := tx.QueryRow(ctx, `SELECT coalesce(data_mode_required, data_mode_default) FROM plan WHERE id = $1`,
+			in.Plan).Scan(&mode); err != nil {
+			if mapErr(err) == ErrNotFound {
+				return Tenant{}, invalid("plan %q does not exist", in.Plan)
+			}
+			return Tenant{}, err
+		}
+	}
+	v, err := nextVersion(ctx, tx)
+	if err != nil {
+		return Tenant{}, err
+	}
+	out, err := scanTenant(tx.QueryRow(ctx, `INSERT INTO tenant (id, slug, name, kind, status, plan,
+		data_mode_default, version, awaiting_owner) VALUES ($1, $2, $3, $4, 'active', $5, $6, $7, $8)
+		RETURNING `+tenantCols,
+		id, in.Slug, in.Name, in.Kind, nullable(in.Plan), mode, v, awaitingOwner))
+	if err != nil {
+		return out, err
+	}
+	if err := emit(ctx, tx, v, id, "tenant.created", "tenants/"+id.String(), out.Contract()); err != nil {
+		return out, err
+	}
+	_, err = createWorkspace(ctx, tx, id, "Default", true)
 	return out, err
 }
 

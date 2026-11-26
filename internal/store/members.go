@@ -69,6 +69,11 @@ func addMember(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID, role 
 	if err != nil {
 		return m, err
 	}
+	if role == "owner" {
+		if err := ownerArrived(ctx, tx, tenantID); err != nil {
+			return m, err
+		}
+	}
 	return m, emit(ctx, tx, v, tenantID, "membership.added", memberSubject(tenantID, userID), m)
 }
 
@@ -193,6 +198,9 @@ func recoverOwner(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID, cu
 		if _, err := tx.Exec(ctx, `UPDATE membership SET tenant_role = 'owner', status = 'active', version = $3,
 			updated_at = now() WHERE tenant_id = $1 AND user_id = $2`, tenantID, userID, v); err != nil {
 			return mapErr(err)
+		}
+		if err := ownerArrived(ctx, tx, tenantID); err != nil {
+			return err
 		}
 		m, err := getMember(ctx, tx, tenantID, userID, false)
 		if err != nil {

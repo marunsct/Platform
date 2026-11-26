@@ -117,19 +117,33 @@ func validEmail(s string) bool {
 // CreateInvitation invites someone to the tenant (UM-1). An earlier pending invitation to the same address is
 // revoked, so only the newest link works. Someone who is already an active member gets ErrConflict.
 func (s *Store) CreateInvitation(ctx context.Context, sc Scope, tenantID uuid.UUID, in NewInvitation, compose Compose) (Invitation, error) {
+	if err := in.check(); err != nil {
+		return Invitation{}, err
+	}
+	var out Invitation
+	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
+		var err error
+		out, err = createInvitation(ctx, tx, tenantID, in, compose)
+		return err
+	})
+	return out, err
+}
+
+// check validates a new invitation and fills in its defaults.
+func (in *NewInvitation) check() error {
 	in.Email = strings.TrimSpace(in.Email)
 	in.DeliverTo = strings.TrimSpace(in.DeliverTo)
 	if !validEmail(in.Email) {
-		return Invitation{}, invalid("email must be an email address")
+		return invalid("email must be an email address")
 	}
 	if in.DeliverTo != "" && !validEmail(in.DeliverTo) {
-		return Invitation{}, invalid("deliver_to must be an email address")
+		return invalid("deliver_to must be an email address")
 	}
 	if in.TenantRole == "" {
 		in.TenantRole = "member"
 	}
 	if !tenantRoles[in.TenantRole] {
-		return Invitation{}, invalid("tenant role must be owner, admin, billing or member")
+		return invalid("tenant role must be owner, admin, billing or member")
 	}
 	if in.AppRoles == nil {
 		in.AppRoles = []InvitedRole{}
@@ -138,13 +152,18 @@ func (s *Store) CreateInvitation(ctx context.Context, sc Scope, tenantID uuid.UU
 		in.Delivery = "link"
 	}
 	if in.Delivery == "temp_password" && in.AccountID == uuid.Nil {
-		return Invitation{}, invalid("a temporary-password invitation needs the account it created")
+		return invalid("a temporary-password invitation needs the account it created")
 	}
 	if in.TTL <= 0 {
 		in.TTL = InvitationTTL
 	}
+	return nil
+}
+
+// createInvitation writes a checked invitation and queues its email, in tx (which is in the tenant's scope).
+func createInvitation(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, in NewInvitation, compose Compose) (Invitation, error) {
 	var out Invitation
-	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
+	err := func() error {
 		policy, err := getPolicy(ctx, tx, tenantID)
 		if err != nil {
 			return err
@@ -202,7 +221,7 @@ func (s *Store) CreateInvitation(ctx context.Context, sc Scope, tenantID uuid.UU
 			return nil
 		}
 		return enqueueEmail(ctx, tx, tenantID, mail)
-	})
+	}()
 	return out, err
 }
 
@@ -422,8 +441,26 @@ func acceptPending(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, inv Invit
 	if err := lockTenant(ctx, tx, tenantID); err != nil {
 		return inv, err
 	}
-	if _, err := addMember(ctx, tx, tenantID, userID, inv.TenantRole, true); err != nil && !errors.Is(err, ErrConflict) {
-		return inv, err // ErrConflict: already a member, who keeps the role they have
+	// the first owner of a tenant an operator created: like an owner it is created with, not counted against the plan
+	first := false
+	if inv.TenantRole == "owner" {
+		var err error
+		if first, err = awaitingOwner(ctx, tx, tenantID); err != nil {
+			return inv, err
+		}
+	}
+	// ErrConflict: already a member, who keeps the role they have, unless the tenant waits for them to own it
+	switch _, err := addMember(ctx, tx, tenantID, userID, inv.TenantRole, !first); {
+	case errors.Is(err, ErrConflict) && first:
+		cur, err := getMember(ctx, tx, tenantID, userID, true)
+		if err != nil {
+			return inv, err
+		}
+		if err := recoverOwner(ctx, tx, tenantID, userID, cur, true); err != nil {
+			return inv, err
+		}
+	case err != nil && !errors.Is(err, ErrConflict):
+		return inv, err
 	}
 	named := map[string]bool{}
 	for _, r := range inv.AppRoles {

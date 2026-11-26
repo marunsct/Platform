@@ -58,7 +58,7 @@ migrations run as `matura_owner`.
 
 ```
 tenant(id, slug UNIQUE, name, kind, status, plan, data_mode_default, home_region, status_reason, purge_after,
-       restore_status, restore_reason, entitlement_overrides jsonb, support_access approval|allowed|off, version, created_at, updated_at)
+       restore_status, restore_reason, awaiting_owner, entitlement_overrides jsonb, support_access approval|allowed|off, version, created_at, updated_at)
 workspace(id, tenant_id → tenant, name, status, is_default, version, …)          UNIQUE(tenant_id, id)
 app_user(id = keycloak id, email UNIQUE (citext), email_verified, display_name, avatar_url, locale,
          kind, status, version, …)
@@ -141,7 +141,7 @@ that mode unless `MATURA_ENV=development`.
 
 | Area | Endpoints |
 |---|---|
-| Tenants | `POST/GET /v1/tenants`, `GET/PATCH/DELETE /v1/tenants/{tid}`, `POST /v1/tenants/{tid}:restore`; operators: `GET /admin/v1/tenants`, `POST /admin/v1/tenants/{tid}:suspend`, `:resume`, `:restore`, `DELETE /admin/v1/tenants/{tid}`, `GET /admin/v1/stats` (§5.3) |
+| Tenants | `POST/GET /v1/tenants`, `GET/PATCH/DELETE /v1/tenants/{tid}`, `POST /v1/tenants/{tid}:restore`; operators: `GET /admin/v1/tenants`, `GET`/`POST /admin/v1/tenants/{tid}/owner-invitation`, `POST /admin/v1/tenants/{tid}:suspend`, `:resume`, `:restore`, `DELETE /admin/v1/tenants/{tid}`, `GET /admin/v1/stats` (§5.3) |
 | Entitlements | `GET /v1/tenants/{tid}/entitlements`; operators: `PUT /admin/v1/tenants/{tid}/plan`, `GET/PUT /admin/v1/plans…` (§5.3) |
 | Support access | operators: `POST/GET /admin/v1/tenants/{tid}/support-access`, `POST …/{id}:end`; tenant: `GET /v1/tenants/{tid}/support-access`, `POST …/{id}:approve`, `:deny`, `:revoke` (§5.3) |
 | Workspaces | `GET/POST /v1/tenants/{tid}/workspaces`, `PATCH …/{wid}` (archive by status) |
@@ -314,6 +314,15 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   status. In events and snapshots a `pending_deletion` tenant appears as `suspended` (contract statuses are
   unchanged) with `purge_after`, and the operator's `status_reason` is left out; `GET /v1/me/tenants` and member
   reads leave it out too.
+- **A tenant for a customer.** `POST /v1/tenants` with `owner_email` (operators; not with `owner_id`) creates the
+  tenant and its default workspace with no member, marks it `awaiting_owner`, and emails an owner invitation to the
+  address, all in one transaction. The operator does not join it. While it waits, operators read and send that
+  invitation (`GET` and `POST /admin/v1/tenants/{tid}/owner-invitation`, the latter to the same or another address;
+  earlier links stop working; only while the tenant is `active`). The wait ends with the first owner, by that
+  invitation or another way (a user import, §5.1.1), which also revokes any open owner invitation, so no second
+  owner arrives through one; it never begins again. A tenant that has had an owner gets none from an operator (409):
+  a lost owner is recovered by import (§5.1.1). A member who accepts the owner invitation while the tenant waits
+  becomes its owner, and the plan's member limit does not apply to the first owner.
 - **Refusals.** The token mapper refuses a suspended tenant (`tenant_suspended`) and one pending deletion
   (`tenant_pending_deletion`) to everyone, owners included; without a named tenant it picks an active one first.
   Tokens already issued expire within their lifetime (5 min). The API answers members of a suspended tenant 403

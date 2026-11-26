@@ -273,6 +273,8 @@ func (s *Server) Handler() http.Handler {
 	s.handle(api, "POST /admin/v1/tenants/{tid}", s.adminTenantAction) // {tid}:suspend, :resume, :restore
 	s.handle(api, "DELETE /admin/v1/tenants/{tid}", s.adminDeleteTenant)
 	s.handle(api, "PUT /admin/v1/tenants/{tid}/plan", s.putTenantPlan)
+	s.handle(api, "GET /admin/v1/tenants/{tid}/owner-invitation", s.getOwnerInvitation)
+	s.handle(api, "POST /admin/v1/tenants/{tid}/owner-invitation", s.sendOwnerInvitation)
 	s.handle(api, "PUT /admin/v1/tenants/{tid}/apps/{app}/db-server", s.assignDBServer)
 	s.handle(api, "GET /admin/v1/tenants/{tid}/support-access", s.adminListSupportAccess)
 	s.handle(api, "POST /admin/v1/tenants/{tid}/support-access", s.requestSupportAccess)

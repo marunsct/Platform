@@ -525,7 +525,9 @@ paths:
       operationId: createTenant
       summary: Create a tenant
       description: |
-        The caller becomes its owner. Only operators may set `plan`, `owner_id` or a `kind` other than `company`.
+        The caller becomes its owner. Only operators may set `plan`, `owner_id`, `owner_email` or a `kind` other than
+        `company`. With `owner_email` (not together with `owner_id`) the tenant is created without any member,
+        `awaiting_owner`, and an owner invitation is emailed to that address; the operator does not join it.
       tags: [tenants]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -553,6 +555,10 @@ paths:
                   type: string
                   format: uuid
                   description: Operators only; create the tenant on someone's behalf.
+                owner_email:
+                  type: string
+                  format: email
+                  description: Operators only; create it without a member and invite this address to be its owner.
       responses:
         '201':
           description: The new tenant.
@@ -3253,6 +3259,69 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /admin/v1/tenants/{tid}/owner-invitation:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+    get:
+      operationId: getOwnerInvitation
+      summary: The owner invitation of a tenant waiting for its owner
+      description: |
+        Operators. The newest owner invitation of a tenant that is `awaiting_owner`. 404 for any other tenant: its
+        invitations are its own business.
+      tags: [operator]
+      responses:
+        '200':
+          description: The invitation, without its link.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Invitation'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      operationId: sendOwnerInvitation
+      summary: Send the owner invitation again, or to another address
+      description: |
+        Operators. A new link goes to `email`, or without one to the address invited last, and earlier links stop
+        working. 409 unless the tenant is `active` and still `awaiting_owner`: operators invite no owner into a
+        tenant that has had one.
+      tags: [operator]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                email:
+                  type: string
+                  format: email
+      responses:
+        '200':
+          description: The new invitation with its link, shown only now.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvitationWithLink'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
   /admin/v1/tenants/{tid}/support-access:
@@ -7242,6 +7311,10 @@ components:
           description: When a tenant pending deletion is purged.
         support_access:
           $ref: '#/components/schemas/SupportAccessPolicy'
+        awaiting_owner:
+          type: boolean
+          description: |
+            Present and true while a tenant an operator created waits for its first owner to accept the invitation.
         plan:
           type: [string, 'null']
         data_mode_default:
