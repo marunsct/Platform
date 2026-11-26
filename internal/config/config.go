@@ -168,6 +168,35 @@ func (c Config) Validate() error {
 	default:
 		return fmt.Errorf("MATURA_AUTH must be oidc or dev, got %q", c.Auth)
 	}
+	if c.Env != "development" {
+		// people follow these: invitation links, sign-in, token issuer
+		if err := publicHTTPS("MATURA_PUBLIC_URL", c.PublicURL); err != nil {
+			return err
+		}
+		if err := publicHTTPS("MATURA_ISSUER", c.Issuer); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// publicHTTPS requires an https URL whose host is not this machine.
+func publicHTTPS(name, raw string) error {
+	u, err := url.Parse(raw)
+	ok := err == nil && u.Scheme == "https" && u.Hostname() != ""
+	if ok {
+		host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+		if a, err := netip.ParseAddr(host); err == nil {
+			a = a.Unmap()
+			ok = !a.IsLoopback() && !a.IsUnspecified()
+		} else {
+			ok = host != "localhost" && !strings.HasSuffix(host, ".localhost")
+		}
+	}
+	if !ok {
+		return fmt.Errorf("%s must be an https URL that people can reach (not localhost or a loopback address) "+
+			"outside MATURA_ENV=development, got %q", name, raw)
+	}
 	return nil
 }
 

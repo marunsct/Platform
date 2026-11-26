@@ -1,9 +1,13 @@
 package config
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestValidateFailsClosed(t *testing.T) {
-	base := Config{DatabaseURL: "postgres://x", Issuer: "https://id", Auth: "oidc", Env: "production", KEK: "k"}
+	base := Config{DatabaseURL: "postgres://x", Issuer: "https://id", Auth: "oidc", Env: "production", KEK: "k",
+		PublicURL: "https://matura.example.com"}
 	if err := base.Validate(); err != nil {
 		t.Fatalf("valid config: %v", err)
 	}
@@ -84,5 +88,50 @@ func TestOpenFGAIsOptional(t *testing.T) {
 	t.Setenv("MATURA_OPENFGA_URL", "openfga:6004")
 	if _, err := FromEnv(); err == nil {
 		t.Fatal("a URL without scheme was accepted")
+	}
+}
+
+func TestPublicURLsOutsideDevelopment(t *testing.T) {
+	good := Config{DatabaseURL: "postgres://x", Auth: "oidc", KEK: "k", Env: "production",
+		PublicURL: "https://id.example.com", Issuer: "https://login.example.com:8443/realms/matura"}
+	if err := good.Validate(); err != nil {
+		t.Fatalf("valid config: %v", err)
+	}
+	private := good
+	private.PublicURL, private.Issuer = "https://10.0.0.5", "https://keycloak.internal/realms/matura"
+	if err := private.Validate(); err != nil {
+		t.Fatalf("a private network address: %v", err)
+	}
+	bad := []string{"", "id.example.com", "http://id.example.com", "http://localhost:6001", "https://localhost",
+		"https://LocalHost./x", "https://matura.localhost", "https://127.0.0.1:6001", "https://127.8.8.8",
+		"https://[::1]:6001", "https://[::ffff:127.0.0.1]", "https://0.0.0.0", "https://[::]", "https://", "https://:6001"}
+	for _, env := range []string{"production", "staging"} {
+		for _, u := range bad {
+			for name, set := range map[string]func(*Config){
+				"MATURA_PUBLIC_URL": func(c *Config) { c.PublicURL = u },
+				"MATURA_ISSUER":     func(c *Config) { c.Issuer = u },
+			} {
+				c := good
+				c.Env = env
+				set(&c)
+				if err := c.Validate(); err == nil || !strings.Contains(err.Error(), name) {
+					t.Errorf("%s %s=%q: %v", env, name, u, err)
+				}
+			}
+		}
+	}
+	dev := good
+	dev.Env, dev.PublicURL, dev.Issuer = "development", "http://localhost:6001", "http://localhost:6002/realms/matura"
+	if err := dev.Validate(); err != nil {
+		t.Fatalf("localhost in development: %v", err)
+	}
+	// the defaults are for development: production must say where it is
+	t.Setenv("MATURA_DATABASE_URL", "postgres://x")
+	t.Setenv("MATURA_ENV", "production")
+	t.Setenv("MATURA_KEK", "k")
+	t.Setenv("MATURA_ISSUER", "https://login.example.com/realms/matura")
+	t.Setenv("MATURA_PUBLIC_URL", "")
+	if _, err := FromEnv(); err == nil || !strings.Contains(err.Error(), "MATURA_PUBLIC_URL") {
+		t.Fatalf("production without MATURA_PUBLIC_URL: %v", err)
 	}
 }
