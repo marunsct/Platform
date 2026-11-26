@@ -48,7 +48,9 @@ func (e *TenantKeyUnavailableError) Unwrap() error { return e.Err }
 type CustomerWrapper func(provider string, config map[string]string) (secrets.Wrapper, error)
 
 // TenantKeys seals and opens tenant secrets under tenant keys. Unwrapped keys are cached for TTL (default one
-// minute): a key a tenant revokes at its own KMS stops working within that time on every replica.
+// minute) and then dropped from memory: a key a tenant revokes at its own KMS, or one destroyed through another
+// replica, stops working within that time on every replica. Where data or key material is handed out (data keys,
+// export bundles) a cached key is used only after checking that it has not been destroyed.
 type TenantKeys struct {
 	st       *Store
 	ring     *secrets.Ring
@@ -58,6 +60,7 @@ type TenantKeys struct {
 
 	mu    sync.Mutex
 	cache map[tenantKeyID]cachedKey
+	gen   uint64 // counts forget calls; a load that straddles one is not cached
 
 	// flight makes concurrent misses of one key share one call to its key service
 	flight singleflight.Group
@@ -144,11 +147,56 @@ func boundAAD(tid uuid.UUID, aad string) []byte {
 func (tk *TenantKeys) forget(tid uuid.UUID) {
 	tk.mu.Lock()
 	defer tk.mu.Unlock()
+	tk.gen++
 	for k := range tk.cache {
 		if k.tenant == tid {
 			delete(tk.cache, k)
 		}
 	}
+}
+
+func (tk *TenantKeys) generation() uint64 {
+	tk.mu.Lock()
+	defer tk.mu.Unlock()
+	return tk.gen
+}
+
+func (tk *TenantKeys) cached() int {
+	tk.mu.Lock()
+	defer tk.mu.Unlock()
+	return len(tk.cache)
+}
+
+// keep caches a key until its time is up, unless something was forgotten since the load began at generation gen.
+func (tk *TenantKeys) keep(id tenantKeyID, key []byte, gen uint64) {
+	tk.mu.Lock()
+	defer tk.mu.Unlock()
+	if gen != tk.gen {
+		return
+	}
+	at := time.Now()
+	tk.cache[id] = cachedKey{key: key, at: at}
+	time.AfterFunc(tk.ttl, func() {
+		tk.mu.Lock()
+		defer tk.mu.Unlock()
+		if tk.cache[id].at.Equal(at) { // not replaced meanwhile
+			delete(tk.cache, id)
+		}
+	})
+}
+
+// notDestroyed checks that version v still exists, and forgets the tenant's cached keys when it does not.
+func (tk *TenantKeys) notDestroyed(ctx context.Context, tid uuid.UUID, v int) error {
+	var live bool
+	err := tk.st.tx(ctx, Scope{Operator: true, TenantID: tid}, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM tenant_key WHERE tenant_id = $1 AND version = $2
+			AND status <> 'destroyed')`, tid, v).Scan(&live)
+	})
+	if err == nil && !live {
+		tk.forget(tid)
+		err = ErrTenantKeyDestroyed
+	}
+	return err
 }
 
 // No call to a key service (the installation's or a tenant's own) is made inside a database transaction: a slow one
@@ -234,12 +282,18 @@ type storedKey struct {
 	sealedBy string
 }
 
-// keyAt returns version v of the tenant's key (from the cache when fresh).
-func (tk *TenantKeys) keyAt(ctx context.Context, tid uuid.UUID, v int) ([]byte, error) {
+// keyAt returns version v of the tenant's key (from the cache when fresh). With recheck, a cached key is returned
+// only if the database still has it.
+func (tk *TenantKeys) keyAt(ctx context.Context, tid uuid.UUID, v int, recheck bool) ([]byte, error) {
 	tk.mu.Lock()
 	c, ok := tk.cache[tenantKeyID{tid, v}]
 	tk.mu.Unlock()
 	if ok && time.Since(c.at) < tk.ttl {
+		if recheck {
+			if err := tk.notDestroyed(ctx, tid, v); err != nil {
+				return nil, err
+			}
+		}
 		return c.key, nil
 	}
 	done := tk.flight.DoChan(tid.String()+":"+strconv.Itoa(v), func() (any, error) {
@@ -262,6 +316,7 @@ func (tk *TenantKeys) keyAt(ctx context.Context, tid uuid.UUID, v int) ([]byte, 
 func (tk *TenantKeys) load(ctx context.Context, tid uuid.UUID, v int) ([]byte, error) {
 	k := storedKey{version: v}
 	var p *sealedProvider
+	gen := tk.generation()
 	err := tk.st.tx(ctx, Scope{Operator: true, TenantID: tid}, func(tx pgx.Tx) error {
 		var status string
 		var provider *string
@@ -299,9 +354,7 @@ func (tk *TenantKeys) load(ctx context.Context, tid uuid.UUID, v int) ([]byte, e
 	if err != nil {
 		return nil, err
 	}
-	tk.mu.Lock()
-	tk.cache[tenantKeyID{tid, v}] = cachedKey{key: key, at: time.Now()}
-	tk.mu.Unlock()
+	tk.keep(tenantKeyID{tid, v}, key, gen)
 	return key, nil
 }
 
@@ -332,7 +385,7 @@ func (tk *TenantKeys) active(ctx context.Context, tid uuid.UUID) (int, []byte, e
 			v = r.Val.(int)
 		}
 	}
-	key, err := tk.keyAt(ctx, tid, v)
+	key, err := tk.keyAt(ctx, tid, v, false) // the version was just read as active, so it is not destroyed
 	return v, key, err
 }
 
@@ -420,11 +473,15 @@ func TenantOf(ct []byte) (uuid.UUID, int, bool) {
 
 // OpenTenant opens a version-3 ciphertext (secrets.TenantOpener).
 func (tk *TenantKeys) OpenTenant(ctx context.Context, ct []byte, aad string) ([]byte, error) {
+	return tk.open(ctx, ct, aad, false)
+}
+
+func (tk *TenantKeys) open(ctx context.Context, ct []byte, aad string, recheck bool) ([]byte, error) {
 	tid, v, ok := TenantOf(ct)
 	if !ok {
 		return nil, errors.New("not a tenant-sealed secret")
 	}
-	key, err := tk.keyAt(ctx, tid, v)
+	key, err := tk.keyAt(ctx, tid, v, recheck)
 	if err != nil {
 		return nil, err
 	}
@@ -797,7 +854,7 @@ func (tk *TenantKeys) UnwrapDataKey(ctx context.Context, app App, tid uuid.UUID,
 	if err := tk.checkApp(ctx, app, tid); err != nil {
 		return nil, err
 	}
-	out, err := tk.OpenTenant(ctx, wrapped, dataKeyAAD(app.ID))
+	out, err := tk.open(ctx, wrapped, dataKeyAAD(app.ID), true)
 	if err != nil && !errors.Is(err, ErrTenantKeyDestroyed) && !errors.As(err, new(*TenantKeyUnavailableError)) {
 		return nil, invalid("this data key does not open: %s", err.Error())
 	}

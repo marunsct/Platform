@@ -154,7 +154,7 @@ func (s *Store) openBundle(ctx context.Context, tid, id uuid.UUID, bundle []byte
 	if s.tenantKeys == nil {
 		return nil, errors.New("the export is sealed under the tenant's key and tenant keys are not configured")
 	}
-	return s.tenantKeys.OpenTenant(ctx, bundle, exportAAD(id))
+	return s.tenantKeys.open(ctx, bundle, exportAAD(id), true)
 }
 
 // ClaimExport takes the oldest queued export (or one whose worker died while running it) for the privacy worker.

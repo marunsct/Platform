@@ -442,7 +442,8 @@ Each tenant has a 256-bit **tenant key** per version (`tenant_key`, migration 00
 the ring (associated data `tenant_key:<tenant>:<version>`) or by the tenant's own key. Tenant secrets — the SSO
 client secret, audit stream secrets and placement passwords — are sealed under it in format 3: `3 | tenant id |
 key version | nonce | AES-256-GCM(tenant key, value, aad + "|tenant:<id>")`. The ring hands format 3 to the
-tenant keys, so every place that opens secrets opens these too. Unwrapped tenant keys are cached for a minute.
+tenant keys, so every place that opens secrets opens these too. Unwrapped tenant keys are cached for a minute and
+then dropped from memory.
 No key service is called inside a database transaction, so a slow one holds no pool connection, and concurrent
 misses of one key share one call. Rotation and provider changes call the key service first and apply the result only
 if the keys are still as they read them, retrying twice and then answering 409.
@@ -469,8 +470,11 @@ download opens them, and the recorded SHA-256 is of the plain bundle.
   keys back to the ring (the tenant's key must still work).
 - **Crypto-shredding:** when a deleted tenant is finished (`tenant.deleted`, §5.3) its key versions are erased
   (`wrapped` set to NULL, `status` destroyed) and its key provider forgotten, in the same transaction, audited as
-  `tenant_key.destroyed`. From then on nothing sealed under them opens — copies in backups included, since backups
-  hold only sealed keys: data keys answer 410 `tenant-key-destroyed`, and an app's field-encrypted data is gone.
+  `tenant_key.destroyed`. Other replicas may hold an unwrapped key for up to the cache minute: data keys and export
+  bundles check the key's status before using a cached one, so they stop at once; other secrets sealed under it
+  (SSO, audit stream and placement secrets) can still be opened there until it expires. From then on nothing sealed
+  under them opens — copies in backups included, since backups hold only sealed keys: data keys answer 410
+  `tenant-key-destroyed`, and an app's field-encrypted data is gone.
 
 Not built yet: tenant export bundles are still stored unsealed until downloaded or expired; PKCS#11.
 
