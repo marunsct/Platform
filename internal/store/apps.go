@@ -5,6 +5,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -26,25 +27,45 @@ func scanApp(row pgx.Row) (App, error) {
 // ApplyApp registers an app or updates it from its manifest (RL-1). Applying the same manifest twice changes
 // nothing; roles created or edited in Matura are never overwritten (RL-10, see syncManifestRoles).
 func (s *Store) ApplyApp(ctx context.Context, sc Scope, m Manifest) (App, bool, error) {
+	res, err := s.ApplyManifest(ctx, sc, m, false)
+	return res.App, res.Changed, err
+}
+
+// errDryRun rolls back an apply that was only asked what it would do.
+var errDryRun = errors.New("dry run")
+
+// ApplyManifest is ApplyApp, saying what changed. A dry run does everything an apply does, every check included,
+// in a transaction it then rolls back: the result is what an apply would answer now, and nothing is stored.
+func (s *Store) ApplyManifest(ctx context.Context, sc Scope, m Manifest, dryRun bool) (ApplyResult, error) {
 	if err := m.Normalize(); err != nil {
-		return App{}, false, err
+		return ApplyResult{}, err
 	}
-	var out App
-	changed := false
+	var out ApplyResult
 	err := s.tx(ctx, sc, func(tx pgx.Tx) error {
+		out = ApplyResult{DryRun: dryRun, Changes: []ManifestChange{}, Roles: []RoleChange{}}
 		cur, err := scanApp(tx.QueryRow(ctx, `SELECT `+appCols+` FROM app WHERE slug = $1 FOR UPDATE`, m.Slug))
 		if err != nil && err != ErrNotFound {
 			return err
 		}
-		if err == nil {
-			a, _ := json.Marshal(cur.Manifest)
-			b, _ := json.Marshal(m)
-			if string(a) == string(b) {
-				out = cur
+		out.Created = err == ErrNotFound
+		var before []Role
+		if !out.Created {
+			if sameManifest(cur.Manifest, m) {
+				out.App = cur
 				return nil
 			}
+			if before, err = listRoles(ctx, tx, cur.ID); err != nil {
+				return err
+			}
 		}
-		changed = true
+		out.Changed = true
+		var old *Manifest
+		if !out.Created {
+			old = &cur.Manifest
+		}
+		if out.Changes, err = manifestChanges(old, m); err != nil {
+			return err
+		}
 		v, err := nextVersion(ctx, tx)
 		if err != nil {
 			return err
@@ -54,7 +75,7 @@ func (s *Store) ApplyApp(ctx context.Context, sc Scope, m Manifest) (App, bool, 
 		if id == uuid.Nil {
 			id = ids.New()
 		}
-		out, err = scanApp(tx.QueryRow(ctx, `INSERT INTO app (id, slug, name, client_id, manifest, status, version)
+		out.App, err = scanApp(tx.QueryRow(ctx, `INSERT INTO app (id, slug, name, client_id, manifest, status, version)
 			VALUES ($1, $2, $3, $4, $5, 'active', $6)
 			ON CONFLICT (slug) DO UPDATE SET name = EXCLUDED.name, client_id = EXCLUDED.client_id,
 				manifest = EXCLUDED.manifest, version = EXCLUDED.version, updated_at = now()
@@ -62,17 +83,34 @@ func (s *Store) ApplyApp(ctx context.Context, sc Scope, m Manifest) (App, bool, 
 		if err != nil {
 			return err
 		}
-		if err := syncManifestRoles(ctx, tx, out, m, v); err != nil {
+		if err := syncManifestRoles(ctx, tx, out.App, m, v); err != nil {
 			return err
 		}
 		if len(m.Services) > 0 {
-			if err := checkBindingPlans(ctx, tx, out); err != nil {
+			if err := checkBindingPlans(ctx, tx, out.App); err != nil {
 				return err
 			}
 		}
-		return emit(ctx, tx, v, uuid.Nil, "app.manifest.updated", "apps/"+m.Slug, out)
+		after, err := listRoles(ctx, tx, out.App.ID)
+		if err != nil {
+			return err
+		}
+		out.Roles = roleChanges(before, after, m.Roles)
+		if err := emit(ctx, tx, v, uuid.Nil, "app.manifest.updated", "apps/"+m.Slug, out.App); err != nil {
+			return err
+		}
+		if dryRun {
+			return errDryRun
+		}
+		return nil
 	})
-	return out, changed, err
+	if errors.Is(err, errDryRun) {
+		err = nil
+	}
+	if err != nil {
+		return ApplyResult{}, err
+	}
+	return out, nil
 }
 
 func (s *Store) ListApps(ctx context.Context) ([]App, error) {

@@ -640,6 +640,127 @@ check(r.status_code == 200 and r.json()["sso_only"] is False, f"stop requiring S
 s = sess()
 check(done(password(s, start(s), member, "another-horse-battery")), "then domain users sign in with a password again")
 
+# --- installation operators need a second factor (plan 23, D4) ------------------------------------------------------
+KCM = f"{KC}/admin/realms/matura"
+OP_ROLE = A.get(f"{KCM}/roles/matura-operator").json()
+
+
+def operator_user(address, uid=None):
+    """An account holding the operator role."""
+    uid = uid or kc_user("matura", address, "correct-horse-battery")
+    A.post(f"{KCM}/users/{uid}/role-mappings/realm", json=[OP_ROLE]).raise_for_status()
+    return uid
+
+
+def admin_api(t):
+    b = sess()
+    b.headers["Authorization"] = "Bearer " + t["access_token"]
+    return b.get(f"{MD}/admin/v1/stats").status_code
+
+
+op = f"operator-{RUN}@home-{RUN}.test"
+operator_user(op)
+grant = direct_grant(op)
+check("access_token" not in grant and "second factor" in grant.get("error_description", ""),
+      f"an operator without a second factor gets no password grant, and is told why: {grant}")
+s = sess()
+r = password(s, start(s), op)
+check(page_kind(r) == "enrol-totp", f"an operator's sign-in stops to enrol a second factor: {page_kind(r)}")
+if page_kind(r) == "enrol-totp":
+    leaver = sess()  # who leaves the enrolment page has no session
+    password(leaver, start(leaver), op)
+    check(not done(start(leaver)), "and there is no session until then")
+    op_secret, r = enrol_totp(s, r)
+    _, r = save_recovery_codes(s, r)
+    check(acr(s, r) == "2", "once enrolled the operator is signed in with acr 2")
+    grant = direct_grant(op)
+    check("access_token" not in grant, f"no password grant without the one-time code: {grant}")
+    time.sleep(31 - time.time() % 30)
+    grant = direct_grant(op, totp=totp(op_secret))
+    check("access_token" in grant and admin_api(grant) == 200, f"with it the grant works on /admin/v1: {str(grant)[:200]}")
+    s = sess()
+    r = password(s, start(s), op)
+    check(page_kind(r) == "otp", f"the operator's next sign-in asks for the code: {page_kind(r)}")
+    s, r = forgot(op)
+    check(page_kind(r) == "otp", f"an operator gives the code before a new password: {page_kind(r)}")
+
+social_op = f"socialop-{RUN}@home-{RUN}.test"
+kc_user(social_realm, social_op, "idp-password-123")
+s, r = social_login(social_op)  # the first sign-in makes the account; the role comes after
+social_account = A.get(f"{KCM}/users", params={"email": social_op, "exact": "true"}).json()
+if social_account:
+    operator_user(social_op, social_account[0]["id"])
+    s, r = social_login(social_op)
+    check(page_kind(r) == "enrol-totp", f"a social sign-in asks an operator to enrol: {page_kind(r)}")
+else:
+    check(False, f"the social sign-in made an account: {text(r)[:200]}")
+
+# through an organisation's identity provider: the operator gives Matura's factor as well
+sso_op = f"ssoop-{RUN}@{DOMAIN}"
+kc_user(idp_realm, sso_op, "idp-password-123")
+s, r = sso_login(sso_op)
+check(done(r), f"before holding the role, SSO signs in without a second factor: {page_kind(r)}")
+sso_uid = A.get(f"{KCM}/users", params={"email": sso_op, "exact": "true"}).json()[0]["id"]
+operator_user(sso_op, sso_uid)
+s, r = sso_login(sso_op)
+check(page_kind(r) == "enrol-totp", f"an operator's SSO sign-in stops to enrol: {page_kind(r)} {text(r)[:200]}")
+if page_kind(r) == "enrol-totp":
+    leaver, _ = sso_login(sso_op)
+    check(not done(start(leaver)), "and gives no session until then")
+    sso_secret, r = enrol_totp(s, r)
+    if page_kind(r) == "recovery-setup":
+        _, r = save_recovery_codes(s, r)
+    check(done(r), f"then the SSO sign-in finishes: {page_kind(r)} {text(r)[:200]}")
+    s, r = sso_login(sso_op)
+    check(page_kind(r) == "otp", f"the next SSO sign-in asks for the code: {page_kind(r)}")
+    if page_kind(r) == "otp":
+        r = enter_otp(s, r, sso_secret)
+        check(done(r), f"and finishes with it: {page_kind(r)}")
+
+# a realm imported before this: nothing is asked until the script has changed it
+for flow in A.get(f"{KCM}/authentication/flows").json():
+    base = f"{KCM}/authentication/flows/{urllib.parse.quote(flow['alias'])}/executions"
+    for e in A.get(base).json():
+        if e.get("providerId") == "matura-sign-in-policy" and e.get("authenticationConfig"):
+            config = A.get(f"{KCM}/authentication/config/{e['authenticationConfig']}").json()
+            if config["config"].pop("second_factor_role", None):
+                A.put(f"{KCM}/authentication/config/{config['id']}", json=config).raise_for_status()
+sso_flow = f"{KCM}/authentication/flows/{urllib.parse.quote('matura sso post login')}/executions"
+for e in A.get(sso_flow).json():
+    if e.get("displayName") == "matura sso operator":
+        A.delete(f"{KCM}/authentication/executions/{e['id']}").raise_for_status()
+old = f"oldop-{RUN}@home-{RUN}.test"
+operator_user(old)
+s = sess()
+check(done(password(s, start(s), old)), "an earlier realm asks an operator for nothing")
+check("access_token" in direct_grant(old), "and gives a password grant")
+
+
+def existing_realm(*args):
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "keycloak",
+                          "require_operator_second_factor.py")
+    done_ = subprocess.run([sys.executable, "-I", script, "--url", KC, *args], capture_output=True, text=True,
+                           env={**os.environ, "KC_ADMIN_USER": "admin", "KC_ADMIN_PASSWORD": "admin"})
+    check(done_.returncode == 0, f"require_operator_second_factor.py {' '.join(args)}: {done_.stderr[:500]}")
+    return done_.stdout
+
+
+out = existing_realm()
+check(f"{old}: NO SECOND FACTOR" in out and "Nothing was changed" in out, f"the script says who is affected: {out}")
+check("access_token" in direct_grant(old), "and without --apply changes nothing")
+existing_realm("--apply")
+out = existing_realm("--apply")
+check("already requires" in out, f"run again it has nothing to do: {out}")
+check("access_token" not in direct_grant(old), "afterwards no password grant without a second factor")
+s = sess()
+r = password(s, start(s), old)
+check(page_kind(r) == "enrol-totp", f"and the browser sign-in enrols one: {page_kind(r)}")
+s, r = sso_login(sso_op)
+check(page_kind(r) == "otp", f"through SSO too: {page_kind(r)} {text(r)[:200]}")
+if page_kind(r) == "otp":
+    r = enter_otp(s, r, sso_secret)
+    check(done(r), f"the added sub-flow finishes the sign-in: {page_kind(r)} {text(r)[:200]}")
+
 # the MFA policy holds for the password grant, which cannot enrol a factor
 sql(f"INSERT INTO security_policy (tenant_id, require_mfa, version) VALUES ('{tid}', true, nextval('matura_version_seq'))")
 grant = direct_grant(member, "another-horse-battery")

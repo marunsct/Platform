@@ -17,6 +17,7 @@ func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 const usage = `usage: matura <command> [flags]
 
 commands:
+  app      register or update apps from their manifests (matura app apply -h)
   check    readiness score, gaps and fixes for an installation (matura check -h)
   import   people, organisations and roles from Auth0, Clerk or Keycloak (matura import -h)
   version  which build of matura this is
@@ -32,6 +33,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	switch args[0] {
+	case "app":
+		return appCmd(args[1:], os.Stdin, stdout, stderr)
 	case "check":
 		return check(args[1:], stdout, stderr)
 	case "import":

@@ -134,7 +134,7 @@ deadlocks with them. After 20 attempts it answers 409 and the role keeps its nam
 |---|---|---|
 | Console user / end user | Keycloak access token with `aud: matura-api` | tenant from `tid`; tenant role decides what they may change |
 | App, for its user | the access token the app received for that user (`aud`: an active app's client id) | `GET /v1/me/tenants` only, about that user and that app (§6); 401 on every other route |
-| Operator | Keycloak token with realm role `matura-operator` | `operator` scope; every operator action is logged with a reason header for destructive calls |
+| Operator | Keycloak token with realm role `matura-operator` | `operator` scope; every operator action is logged with a reason header for destructive calls; the shipped realm requires a second factor to sign in (§16.2) |
 | App backend | client-credentials token of the app's confidential client | that app only; tenant given per call and checked against `tenant_app` |
 | Keycloak SPI | client-credentials token of `matura-keycloak` | internal endpoints `/internal/v1/*` only |
 
@@ -340,6 +340,11 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   organisations (`GET /v1/me/tenants`), operators included; they reach other organisations from the area. Anyone
   else gets "Page not found" there. The area is a view: the server's `/admin/v1` rules (§5.3) are what protect it.
   Its **Audit log** reads `GET /admin/v1/audit?tenant=installation` only and verifies that chain.
+  Its **Apps** pages list the registered apps with the number of tenants using each (`GET /admin/v1/stats`) and, for
+  one, those tenants (`GET /admin/v1/tenants?app=`). They register or update an app from a pasted JSON manifest,
+  showing the dry run's changes before applying exactly the text that was checked; create and revoke app secrets; and
+  add, test, pause, resume, restart (confirmed: missed events are skipped) and delete webhooks. A new secret or
+  webhook signing key is shown once, in a dialog a click outside does not close, and is not kept afterwards.
   Its **Users** pages search accounts, show one with its organisations, and deactivate, reactivate, revoke tokens
   and delete (the address typed out) people; never on the operator's own account. For service accounts and agents
   they offer revoking tokens only, since their organisation manages them (§20).
@@ -426,8 +431,9 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   is the tenant's own business. `PATCH {status}` deactivates (refused by maturad and by token issuance for every
   tenant; tokens revoked, §21) or reactivates; `DELETE` erases (§14.2); `:revoke-tokens` stops tokens issued so far
   (§21).
-- **Operator lists.** `GET /admin/v1/tenants?q=&status=a,b&cursor=&limit=` (by slug; `next_cursor` while more
-  remain; default every status but `deleted`) with `member_count`; `GET /admin/v1/stats` (tenants and users by
+- **Operator lists.** `GET /admin/v1/tenants?q=&status=a,b&app=&cursor=&limit=` (by slug; `next_cursor` while more
+  remain; default every status but `deleted`; `app` keeps the tenants that have that app enabled) with
+  `member_count`; `GET /admin/v1/stats` (tenants and users by
   status with `total`, apps with the number of tenants that enabled each).
 
 ## 6. Token mapper (TS5)
@@ -557,6 +563,14 @@ spec:
     - { name: viewer,   permissions: [run.read] }
   defaultRole: viewer
 ```
+
+`PUT /admin/v1/apps/{slug}` answers `{app, changed, created, dry_run, changes, roles}`. Two manifests are compared
+by what they say with defaults filled in, not by how they are written, so applying the same one again changes
+nothing. `changes` lists the differences (`{path, action: added|changed|removed, before?, after?}`; entries of
+`permissions`, `roles` and `services` are named by name, as in `roles.editor.permissions`); `roles` lists what happens
+to the role rows (`added`, `changed`, `removed`, or `kept` when the manifest differs from a role Matura keeps). With
+`?dry_run=true` the same transaction, every check included, is rolled back: nothing is stored, no event or audit entry
+is left, and a manifest an apply would refuse is refused alike. `dry_run` takes `true` or `false` only.
 
 A manifest without `permissions` gets a catalogue made of every permission its roles name. Role rows keep `origin`
 (`manifest` or `platform`) and `edited`. Re-applying a manifest upserts manifest roles that are not `edited`,
@@ -1613,6 +1627,13 @@ id so the same report gives the same document. `--min-score N` exits 1 below N; 
 `--policies DIR --out DIR --set k=v` fills `{{placeholder}}`s in every `*.md` template except `README.md` from the
 report's summary and `--set`, and lists the ones left. Golden files in `cmd/matura/testdata` pin the three outputs.
 
+`cmd/matura` also has `app apply [--dry-run] [--json] FILE…` (RL-1): each file is a manifest in YAML or JSON (`-`:
+standard input; one document, with `slug`), all read and checked for a distinct slug before the first is sent to
+`PUT /admin/v1/apps/{slug}` (§6.1) with the same credentials. It prints each app's outcome and changes, follows no
+redirect, and refuses to report a dry run that the server did not confirm (`dry_run: true`). Exit 0: applied or
+unchanged; 1: a manifest refused (400, 409, 422), the others still sent; 2: anything else, which stops it. There are
+no tenant commands (plan 23, D9).
+
 ### 15.4 Trust page
 
 `GET /trust` and `GET /trust.json` (no authentication) serve `readiness.Public(report)`: public controls only, each
@@ -1678,10 +1699,20 @@ The other ways in run the same checks:
 | Flow (realm setting) | Steps |
 |---|---|
 | `matura post broker login` (social providers) | level 1: sign-in policy, `method=social`; level 2 as above |
-| `matura sso post login` (tenant IdPs) | `matura-sso` (§17), then level 1. The customer's IdP is responsible for MFA, so the token has `acr` `"1"`; step-up asks for a factor held by Keycloak |
+| `matura sso post login` (tenant IdPs) | `matura-sso` (§17), then level 1. The customer's IdP is responsible for MFA, so the token has `acr` `"1"`; step-up asks for a factor held by Keycloak. For a holder of the operator role, a conditional sub-flow then challenges or enrols a factor held by Keycloak (`acr` stays `"1"`) |
 | `matura reset credentials` (forgotten password) | emailed link, sign-in policy `method=reset`, levels 1 and 2 (a user with a second factor gives it before choosing a new password; Keycloak's default step that replaces the OTP is not used), new password |
 | `matura direct grant` (password grant; no Matura client allows it) | password, one-time code if configured, sign-in policy `method=direct_grant`: refused when a factor is required and no code could be checked |
 | `matura registration` | Keycloak's form with `matura-sso-registration` (`method=registration`) |
+
+**Operators.** The sign-in policy step's setting `second_factor_role` (empty: none) names a realm role whose
+holders need a second factor whatever their tenants say; the realm file sets it to `matura-operator` on all four
+steps (the chart writes `maturad.operatorRole` there). The extension decides it, from the user's role (direct, group
+or composite): at level 1 (`password`, `social`, `reset`) it raises the level to 2, so the factor is challenged or
+enrolled; the `direct_grant` step refuses unless a one-time code is set up and was checked. Tenant IdP sign-ins have
+no policy step, hence the sub-flow in the table. maturad itself does not check the level of an operator's token, a
+session opened before the role was given is not asked again, and a client's service account that holds the role
+signs in with its secret alone. Realms imported earlier have the rule only once it is added
+([guide](../guide/kubernetes.md#an-existing-realm), `keycloak/require_operator_second_factor.py`).
 
 All of them fail closed when maturad is unreachable. A user who lost every second factor signs in with a recovery
 code; without one an owner or admin resets their factors (§16.3). Realms imported before these flows keep their old

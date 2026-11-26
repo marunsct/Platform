@@ -491,6 +491,13 @@
           "userSetupAllowed": false,
           "authenticatorFlow": true,
           "flowAlias": "matura sso level 1"
+        },
+        {
+          "requirement": "CONDITIONAL",
+          "priority": 30,
+          "userSetupAllowed": false,
+          "authenticatorFlow": true,
+          "flowAlias": "matura sso operator"
         }
       ]
     },
@@ -514,6 +521,81 @@
           "priority": 20,
           "userSetupAllowed": false,
           "authenticator": "allow-access-authenticator",
+          "authenticatorFlow": false
+        }
+      ]
+    },
+    {
+      "alias": "matura sso operator",
+      "description": "Installation operators give a second factor of Matura's as well, whatever the identity provider asked for",
+      "providerId": "basic-flow",
+      "topLevel": false,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "requirement": "REQUIRED",
+          "priority": 10,
+          "userSetupAllowed": false,
+          "authenticator": "conditional-user-role",
+          "authenticatorFlow": false,
+          "authenticatorConfig": "matura sso operator role"
+        },
+        {
+          "requirement": "CONDITIONAL",
+          "priority": 20,
+          "userSetupAllowed": false,
+          "authenticatorFlow": true,
+          "flowAlias": "matura sso operator second factor"
+        },
+        {
+          "requirement": "REQUIRED",
+          "priority": 30,
+          "userSetupAllowed": false,
+          "authenticator": "matura-second-factor",
+          "authenticatorFlow": false
+        }
+      ]
+    },
+    {
+      "alias": "matura sso operator second factor",
+      "description": "Challenge an operator who has a second factor",
+      "providerId": "basic-flow",
+      "topLevel": false,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "requirement": "REQUIRED",
+          "priority": 10,
+          "userSetupAllowed": false,
+          "authenticator": "conditional-user-configured",
+          "authenticatorFlow": false
+        },
+        {
+          "requirement": "ALTERNATIVE",
+          "priority": 20,
+          "userSetupAllowed": false,
+          "authenticator": "auth-otp-form",
+          "authenticatorFlow": false
+        },
+        {
+          "requirement": "ALTERNATIVE",
+          "priority": 30,
+          "userSetupAllowed": false,
+          "authenticator": "webauthn-authenticator",
+          "authenticatorFlow": false
+        },
+        {
+          "requirement": "ALTERNATIVE",
+          "priority": 40,
+          "userSetupAllowed": false,
+          "authenticator": "webauthn-authenticator-passwordless",
+          "authenticatorFlow": false
+        },
+        {
+          "requirement": "ALTERNATIVE",
+          "priority": 50,
+          "userSetupAllowed": false,
+          "authenticator": "auth-recovery-authn-code-form",
           "authenticatorFlow": false
         }
       ]
@@ -780,6 +862,12 @@
   ],
   "authenticatorConfig": [
     {
+      "alias": "matura sso operator role",
+      "config": {
+        "condUserRole": "matura-operator"
+      }
+    },
+    {
       "alias": "matura level 1",
       "config": {
         "loa-condition-level": "1",
@@ -796,25 +884,29 @@
     {
       "alias": "matura sign-in password",
       "config": {
-        "method": "password"
+        "method": "password",
+        "second_factor_role": "matura-operator"
       }
     },
     {
       "alias": "matura sign-in social",
       "config": {
-        "method": "social"
+        "method": "social",
+        "second_factor_role": "matura-operator"
       }
     },
     {
       "alias": "matura sign-in reset",
       "config": {
-        "method": "reset"
+        "method": "reset",
+        "second_factor_role": "matura-operator"
       }
     },
     {
       "alias": "matura sign-in direct grant",
       "config": {
-        "method": "direct_grant"
+        "method": "direct_grant",
+        "second_factor_role": "matura-operator"
       }
     }
   ]

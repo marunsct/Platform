@@ -51,6 +51,10 @@ Pass your whole values file. `--reuse-values` leaves out values that a newer cha
 
 If the migration Job fails: `kubectl logs job/<release>-matura-migrate`.
 
+Upgrading does not change an existing Keycloak realm. To require a second factor of operators there, as a new
+realm does, follow [An existing realm](kubernetes.md#an-existing-realm) after the upgrade: it names who would be asked
+before anything changes, and scripts that use an operator's password grant must send a one-time code from then on.
+
 ## Check the result
 
 ```sh

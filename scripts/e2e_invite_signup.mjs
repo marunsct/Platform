@@ -23,19 +23,40 @@ const form = (o) => ({ method: "POST", headers: { "Content-Type": "application/x
 const b64 = (b) => Buffer.from(b).toString("base64url");
 const claims = (t) => JSON.parse(Buffer.from(t.split(".")[1], "base64url"));
 
-// --- Keycloak admin: the owner account (sign-up for the invitee is tested through the browser below)
+// --- Keycloak admin: the owner account (sign-up for the invitee is tested through the browser below). The owner is an
+// operator too, so the first sign-in enrols a second factor: a new account each run, with nothing enrolled yet
 const admin = (await must(await fetch(KC + "/realms/master/protocol/openid-connect/token",
   form({ grant_type: "password", client_id: "admin-cli", username: "admin", password: "admin" })), "admin token")).access_token;
 const ah = { Authorization: "Bearer " + admin, "Content-Type": "application/json" };
+const aliceEmail = `alice${Date.now() % 1000000}@example.test`;
 await fetch(KC + "/admin/realms/matura/users", { method: "POST", headers: ah, body: JSON.stringify({
-  username: "alice@example.test", email: "alice@example.test", firstName: "Alice", lastName: "Owner", enabled: true,
+  username: aliceEmail, email: aliceEmail, firstName: "Alice", lastName: "Owner", enabled: true,
   emailVerified: true, credentials: [{ type: "password", value: "Alice-pass-123", temporary: false }] }) });
-const [alice] = await must(await fetch(KC + "/admin/realms/matura/users?email=alice@example.test", { headers: ah }), "find alice");
+const [alice] = await must(await fetch(KC + "/admin/realms/matura/users?exact=true&email=" + aliceEmail, { headers: ah }), "find alice");
 const opRole = await must(await fetch(KC + "/admin/realms/matura/roles/matura-operator", { headers: ah }), "operator role");
 await must(await fetch(KC + `/admin/realms/matura/users/${alice.id}/role-mappings/realm`, { method: "POST", headers: ah, body: JSON.stringify([opRole]) }), "grant operator");
 log("owner account ready", alice.id);
 
 const browser = await chromium.launch();
+
+// the one-time code of a secret as Keycloak's enrolment page gives it (RFC 6238)
+function totp(secret) {
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000)));
+  const h = crypto.createHmac("sha1", Buffer.from(secret)).update(counter).digest();
+  return String((h.readUInt32BE(h[19] & 15) & 0x7fffffff) % 1000000).padStart(6, "0");
+}
+
+// an operator without a second factor sets one up during the sign-in, and saves recovery codes
+async function enrolSecondFactor(page) {
+  await page.waitForSelector("input[name=totpSecret]", { state: "attached" });
+  await page.fill("input[name=totp]", totp(await page.inputValue("input[name=totpSecret]")));
+  await page.fill("input[name=userLabel]", "e2e");
+  await page.click("#saveTOTPBtn");
+  await page.check("#kcRecoveryCodesConfirmationCheck"); // enables the button
+  await page.click("#saveRecoveryAuthnCodesBtn").catch(() => {}); // the redirect back to the app is caught, not loaded
+  log("operator enrolled a second factor");
+}
 
 // sign in with PKCE as a public client and return the access token (the redirect is caught, not loaded)
 async function pkceLogin(ctx, clientId, redirectUri, creds) {
@@ -46,6 +67,7 @@ async function pkceLogin(ctx, clientId, redirectUri, creds) {
   await page.goto(REALM + "/protocol/openid-connect/auth?" + new URLSearchParams({ client_id: clientId, response_type: "code",
     redirect_uri: redirectUri, scope: "openid email profile", code_challenge: challenge, code_challenge_method: "S256" })).catch(() => {});
   if (creds) { await page.fill("#username", creds.user); await page.fill("#password", creds.password); await page.click("#kc-login").catch(() => {}); }
+  if (creds?.enrol) await enrolSecondFactor(page);
   for (let i = 0; i < 50 && !code; i++) await page.waitForTimeout(100);
   if (!code) throw new Error("no code for " + clientId + " at " + page.url() + "\n" + (await page.innerText("body").catch(() => "")).slice(0, 600));
   await page.close();
@@ -55,7 +77,8 @@ async function pkceLogin(ctx, clientId, redirectUri, creds) {
 
 const actx = await browser.newContext();
 const aliceToken = await pkceLogin(actx, "matura-console", "http://localhost:6005/cb",
-  { user: "alice@example.test", password: "Alice-pass-123" });
+  { user: aliceEmail, password: "Alice-pass-123", enrol: true });
+if (claims(aliceToken).acr !== "2") throw new Error("the operator's sign-in has acr " + claims(aliceToken).acr);
 const asAlice = (method, path, body) => fetch(API + path, { method, headers: { Authorization: "Bearer " + aliceToken,
   "Content-Type": "application/json" }, body: body && JSON.stringify(body) });
 log("owner signed in; token aud", claims(aliceToken).aud);

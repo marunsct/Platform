@@ -263,6 +263,7 @@ type TenantSummary struct {
 type TenantQuery struct {
 	Q        string   // matches slug or name
 	Statuses []string // empty: every status but deleted
+	App      string   // an app's slug: only the tenants that have it enabled
 	Cursor   string   // from the previous page
 	Limit    int
 }
@@ -299,7 +300,9 @@ func (s *Store) ListTenantsAdmin(ctx context.Context, sc Scope, q TenantQuery) (
 			WHERE ($1 = '' OR t.slug ILIKE '%' || $1 || '%' OR t.name ILIKE '%' || $1 || '%')
 				AND (CASE WHEN cardinality($2::text[]) = 0 THEN t.status <> 'deleted' ELSE t.status = ANY($2) END)
 				AND t.slug > $3
-			ORDER BY t.slug LIMIT $4`, q.Q, q.Statuses, after, q.Limit+1)
+				AND ($5 = '' OR EXISTS (SELECT 1 FROM tenant_app ta JOIN app a ON a.id = ta.app_id
+					WHERE ta.tenant_id = t.id AND ta.status = 'enabled' AND a.slug = $5))
+			ORDER BY t.slug LIMIT $4`, q.Q, q.Statuses, after, q.Limit+1, q.App)
 		if err != nil {
 			return err
 		}

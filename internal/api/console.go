@@ -20,7 +20,7 @@ import (
 // (comma-separated; default every status but deleted), ?cursor= continues from next_cursor.
 func (s *Server) adminListTenants(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	tq := store.TenantQuery{Q: q.Get("q"), Cursor: q.Get("cursor")}
+	tq := store.TenantQuery{Q: q.Get("q"), App: q.Get("app"), Cursor: q.Get("cursor")}
 	if st := q.Get("status"); st != "" {
 		tq.Statuses = strings.Split(st, ",")
 	}

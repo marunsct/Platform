@@ -3,6 +3,7 @@ package dev.matura.keycloak;
 
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import org.jboss.logging.Logger;
 import org.keycloak.authentication.AuthenticationFlowContext;
 import org.keycloak.authentication.AuthenticationFlowError;
 import org.keycloak.authentication.Authenticator;
@@ -10,6 +11,7 @@ import org.keycloak.models.AuthenticatorConfigModel;
 import org.keycloak.models.Constants;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RealmModel;
+import org.keycloak.models.RoleModel;
 import org.keycloak.models.UserModel;
 import org.keycloak.models.credential.OTPCredentialModel;
 import org.keycloak.sessions.AuthenticationSessionModel;
@@ -32,18 +34,46 @@ import java.util.Map;
  * notes on the session a one-time code that was checked, for the token mapper.</li>
  * </ul>
  *
- * If maturad cannot be reached, sign-in fails (closed).
+ * The execution's {@code second_factor_role} setting names a realm role whose holders need a second factor whatever
+ * their tenants say: the realm file sets it to the installation's operator role. It counts the role however it is held
+ * (directly, through a group or in a composite role). A password grant of such an account is refused unless it checked
+ * a one-time code.
+ *
+ * <p>If maturad cannot be reached, sign-in fails (closed).
  */
 public class MaturaSignInPolicyAuthenticator implements Authenticator {
 
+    private static final Logger LOG = Logger.getLogger(MaturaSignInPolicyAuthenticator.class);
+
     static final String METHOD = "method";
+    static final String SECOND_FACTOR_ROLE = "second_factor_role";
     static final int SECOND_FACTOR_LEVEL = 2;
     /** Keycloak's step that checks the one-time code of a password grant. */
     static final String OTP_GRANT_STEP = "direct-grant-validate-otp";
 
     static String method(AuthenticatorConfigModel config) {
-        String m = config == null || config.getConfig() == null ? null : config.getConfig().get(METHOD);
-        return m == null || m.isBlank() ? "password" : m.trim();
+        String m = setting(config, METHOD);
+        return m == null ? "password" : m;
+    }
+
+    private static String setting(AuthenticatorConfigModel config, String name) {
+        String v = config == null || config.getConfig() == null ? null : config.getConfig().get(name);
+        return v == null || v.isBlank() ? null : v.trim();
+    }
+
+    /** Whether the user holds the role the step requires a second factor of; false when it names none. */
+    static boolean holdsSecondFactorRole(AuthenticatorConfigModel config, RealmModel realm, UserModel user) {
+        String name = setting(config, SECOND_FACTOR_ROLE);
+        if (name == null) {
+            return false;
+        }
+        RoleModel role = realm.getRole(name);
+        if (role == null) {
+            LOG.warnf("Matura: realm %s has no role %s, which its sign-in policy requires a second factor of",
+                    realm.getName(), name);
+            return false;
+        }
+        return user.hasRole(role);
     }
 
     /** The level the sign-in must reach: at least 2 with a second factor to ask for, else what was requested. */
@@ -82,14 +112,18 @@ public class MaturaSignInPolicyAuthenticator implements Authenticator {
                     answer.detail());
             return;
         }
-        boolean required = Boolean.TRUE.equals(answer.claims().get("mfa_required"));
+        boolean operator = holdsSecondFactorRole(context.getAuthenticatorConfig(), context.getRealm(), user);
+        boolean required = operator || Boolean.TRUE.equals(answer.claims().get("mfa_required"));
         if ("direct_grant".equals(method)) {
-            if (required && !user.credentialManager().isConfiguredFor(OTPCredentialModel.TYPE)) {
+            boolean checked = checkedOneTimeCode(context);
+            if (required && (!user.credentialManager().isConfiguredFor(OTPCredentialModel.TYPE)
+                    || (operator && !checked))) {
                 fail(context, method, AuthenticationFlowError.ACCESS_DENIED, Response.Status.FORBIDDEN,
-                        "access_denied", "This account must sign in with a second factor, in a browser.");
+                        "access_denied", "This account must sign in with a second factor: set one up by signing in "
+                                + "in a browser, then send its one-time code with the password grant (totp).");
                 return;
             }
-            if (checkedOneTimeCode(context)) {
+            if (checked) {
                 context.getAuthenticationSession()
                         .setUserSessionNote(MaturaTokenMapper.SECOND_FACTOR_NOTE, "true");
             }

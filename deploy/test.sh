@@ -157,6 +157,8 @@ check "S13 no demo client and no unconfigured provider" bash -c "! grep -qE 'age
 check "S13 the portal's redirect URIs come from the public URL" grep -qF '"${MATURA_PUBLIC_URL}/portal/*"' $realm
 has "S13 the chart gives Keycloak the public URL" 'MATURA_PUBLIC_URL, value: "https://id.example.com"' --set publicURL=https://id.example.com/
 lacks "S13 no social provider unless configured" 'identityProviders'
+has "D4 operators need a second factor under the configured role" '"second_factor_role": "platform-ops"' --set maturad.operatorRole=platform-ops
+lacks "D4 a renamed operator role leaves no step naming the default" '"second_factor_role": "matura-operator"' --set maturad.operatorRole=platform-ops
 has "S13 a configured provider is added to the realm" '"alias": "google"' --set keycloak.socialProviders.google.existingSecret=g
 has "S13 its credentials come from the secret" 'name: MATURA_GOOGLE_CLIENT_SECRET' --set keycloak.socialProviders.google.existingSecret=g
 

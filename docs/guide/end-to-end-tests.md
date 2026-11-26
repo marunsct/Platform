@@ -12,7 +12,7 @@ built in Docker and runs on the host). The first run downloads Chromium and buil
 | Stage | Command alone | What it proves |
 |---|---|---|
 | Portal browser tests ([Playwright](../../e2e/tests)) | `scripts/e2e.sh portal` | Keycloak sign-in and sign-out; every page for an owner, an admin and a member without console errors or refused requests; what an operator who is not a member sees; agent secrets (create, rotate, deactivate, delete, and the secrets really working); SCIM tokens and group mappings; invitations through to a new account; single sign-on through `matura-mockidp`; confirmations and one-time dialogs; the organisation chooser inside sign-in (axe, keyboard, no JavaScript); the portal's Organisations page and switcher; the sample app switching organisation |
-| Scripts | `scripts/e2e.sh scripts` | sign-up and invitation with the claims of the app's token (`e2e_invite_signup.mjs`); second factors, sessions and tenant SSO (`e2e_identity.py`); which organisation a token is for, and the chooser (`e2e_organisations.py`); the Python SDK following the change feed (`e2e_python_sdk.py`) |
+| Scripts | `scripts/e2e.sh scripts` | sign-up and invitation with the claims of the app's token (`e2e_invite_signup.mjs`); second factors (operators' included, and adding that rule to an earlier realm), sessions and tenant SSO (`e2e_identity.py`); which organisation a token is for, and the chooser (`e2e_organisations.py`); the Python SDK following the change feed (`e2e_python_sdk.py`) |
 | Conformance | `scripts/e2e.sh conformance` | [`matura-conformance`](conformance.md) against a small app written on the Python SDK (`e2e/fixtures/notes_app.py`); needs no stack |
 
 Arguments after `portal` go to Playwright, for example `scripts/e2e.sh portal scim --headed`.

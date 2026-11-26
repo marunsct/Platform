@@ -65,6 +65,9 @@ curl -sX POST $M/v1/tenants "${ME[@]}" -d '{"slug": "acme", "name": "Acme"}'
 curl -sX PUT $M/v1/tenants/<id>/apps/notes "${ME[@]}"
 ```
 
+From a script or pipeline, [`matura app apply notes.yaml`](docs/guide/designing-apps-for-matura.md#registering-the-app)
+registers the same app from a file.
+
 `docker compose -f deploy/compose/compose.yaml down` stops it; add `-v` to delete the data.
 
 ## Install it for real

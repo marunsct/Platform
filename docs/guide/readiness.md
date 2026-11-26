@@ -17,7 +17,8 @@ see, and an auditor decides.
 ```sh
 go build -o matura ./cmd/matura
 export MATURA_URL=https://matura.example.com     # default http://localhost:6001
-export MATURA_TOKEN=<an operator's access token>  # a token with the operator realm role
+export MATURA_TOKEN=<an operator's access token>  # a token with the operator realm role; for scripts and CI see
+                                                  # kubernetes.md, "Scripts and CI" (second factor)
 matura check                                      # table of controls, then each gap with its fix and docs link
 matura check --json                               # the report as JSON
 matura check --oscal > readiness.oscal.json       # OSCAL 1.1.2 assessment results

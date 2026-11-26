@@ -115,6 +115,9 @@ export interface App {
     permissions?: PermissionDef[];
     default_role: string;
     owner_role?: string;
+    /** How the data of the database "main" is kept; every field is absent for an app without one. */
+    tenancy?: { modes?: string[]; managers?: string[]; default?: { mode: string; manager: string } };
+    services?: { name: string; kind: string; modes?: string[] }[];
   };
 }
 

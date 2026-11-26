@@ -134,11 +134,136 @@ use them.
 
 1. Open `<keycloak.hostname>/admin`, sign in with the bootstrap administrator, and in the realm `matura` create your
    user and give it the realm role `matura-operator`. Then replace the bootstrap administrator with a personal one.
+   Sign in to `<publicURL>/portal/` with the new user at once: operators need a
+   [second factor](#a-second-factor-for-operators), and the first sign-in sets it up. Narrow where the operator API
+   can be [reached from](#keeping-the-operator-api-to-your-own-network).
 2. Check `<publicURL>/healthz/ready` (204) and sign in at `<publicURL>/portal/`.
 3. Run `matura check` with an operator's access token ([readiness](readiness.md)) and work through the gaps.
 4. Set up [backups](backup.md) and [monitoring](alerts.md).
 
 Further: [upgrading and rolling back](upgrade.md), [key rotation](key-rotation.md), [sizing](sizing.md).
+
+## A second factor for operators
+
+The shipped realm asks everyone who holds the operator role (`maturad.operatorRole`, `matura-operator`), directly,
+through a group or through a composite role, for a second factor, whatever their organisations require
+([technical specification §16.2](../spec/02-technical-specification.md#162-mfa-enforcement-step-up-and-recovery-codes)):
+
+| How the operator signs in | What happens |
+|---|---|
+| Browser (password, passkey, social account) | An operator without a second factor sets up an authenticator app during the sign-in and saves recovery codes; afterwards the code (or key) is asked for |
+| An organisation's identity provider | The same, with a factor Keycloak holds, whatever the identity provider asked for |
+| Forgotten password | The factor is asked for before the new password; one is set up if there is none |
+| Password grant | Refused (`access_denied`) without a one-time code set up; afterwards the request must carry it as `totp` |
+
+Nobody is locked out of the browser: an operator without a factor is led through setting one up. **Do that as soon as
+the role is given**: until then, whoever knows the password (or can reset it by email) can set up their own. A session
+that was open before the role was given is not asked again; end it (admin console → Users → the user → Sessions). An
+operator who lost every factor uses a recovery code; without one, a Keycloak administrator deletes the credential
+(Users → the user → Credentials) and the next sign-in sets up a new one.
+
+### Scripts and CI
+
+`matura`, `scripts/backup.sh --report` and your own scripts need an operator's access token in `MATURA_TOKEN`. No
+client of the shipped realm allows the password grant, so make one for scripts, and an account of its own with the
+operator role:
+
+```sh
+kcadm.sh config credentials --server <keycloak URL> --realm master --user <admin>
+kcadm.sh create clients -r matura -s clientId=matura-scripts -s enabled=true -s publicClient=false \
+  -s secret="$CLIENT_SECRET" -s standardFlowEnabled=false -s directAccessGrantsEnabled=true \
+  -s 'protocolMappers=[{"name":"audience matura-api","protocol":"openid-connect","protocolMapper":"oidc-audience-mapper","config":{"included.client.audience":"matura-api","access.token.claim":"true"}}]'
+```
+
+Sign that account in once in a browser (`<publicURL>/portal/`), choose "Unable to scan?" on the authenticator page and
+keep the shown key in your CI's secret store: it is what generates the codes. Then, for each token:
+
+```sh
+CODE=$(oathtool --totp --base32 "$TOTP_KEY")          # or any RFC 6238 generator: SHA-1, 6 digits, 30 seconds
+export MATURA_TOKEN=$(curl -fsS <keycloak URL>/realms/matura/protocol/openid-connect/token \
+  -d grant_type=password -d client_id=matura-scripts -d client_secret="$CLIENT_SECRET" \
+  -d username="$OPERATOR_EMAIL" --data-urlencode password="$OPERATOR_PASSWORD" -d totp="$CODE" | jq -r .access_token)
+```
+
+A code works once: wait for the next 30-second step before asking for another token with it. A token lives five
+minutes. The password, the client secret and the key together are the account: a script holding all three has no
+second factor in any practical sense, so give them to as few jobs as possible and rotate them. A client's **service
+account** given the operator role is not asked for a second factor at all (it signs in with the client secret alone):
+do not give it the role unless that is what you mean.
+
+### An existing realm
+
+Keycloak imports the realm file only once, so an installation made before this has no such rule until you add it.
+Nothing changes by upgrading alone. In this order:
+
+1. Upgrade maturad, then the Keycloak image. The realm's flows must be the current ones
+   ([updating them](sso.md#updating-a-realm-imported-earlier)).
+2. Run the check. It changes nothing, and names each operator without a second factor:
+
+   ```sh
+   KC_ADMIN_USER=<admin> KC_ADMIN_PASSWORD=<password> \
+     python3 keycloak/require_operator_second_factor.py --url <keycloak URL>     # --role if yours differs
+   ```
+3. Have each of them set one up (`<keycloak URL>/realms/matura/account` → Account security → Signing in → Set up
+   Authenticator application), and change scripts that use the password grant to send `totp` ([above](#scripts-and-ci)).
+4. Run it again with `--apply`, then sign the operators out so that open sessions end.
+
+By hand instead: in the admin console, realm `matura` → Authentication, open each **Matura sign-in policy** step's
+settings (in `matura browser`, `matura post broker login`, `matura reset credentials` and `matura direct grant`) and
+set **Second factor for role** to `matura-operator`; and in `matura sso post login` add the conditional sub-flow
+`matura sso operator` as the realm file `keycloak/realm/matura-realm.json` has it (condition "user role"
+`matura-operator`, the second-factor challenge, then **Matura second factor enrolment**). With your own Keycloak
+(drop-in mode), the rule exists only if your flows use Matura's steps; otherwise require the factor with Keycloak's own
+conditional OTP.
+
+## Keeping the operator API to your own network
+
+Allow `/admin/v1` (the operator API) and `/portal/operator` (the operator pages) only from the addresses your
+operators work from. This is the gateway's job; maturad has no setting for it. With ingress-nginx, add a second
+Ingress for the same host beside the chart's: the longer paths take precedence over its `/`.
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: matura-operator-only
+  annotations:
+    nginx.ingress.kubernetes.io/whitelist-source-range: "203.0.113.0/24,2001:db8::/48"
+spec:
+  ingressClassName: nginx
+  tls: [{ secretName: matura-tls, hosts: [id.example.com] }]
+  rules:
+    - host: id.example.com
+      http:
+        paths:
+          - path: /admin/v1
+            pathType: Prefix
+            backend: { service: { name: matura, port: { name: http } } }   # the release's maturad Service
+          - path: /portal/operator
+            pathType: Prefix
+            backend: { service: { name: matura, port: { name: http } } }
+```
+
+Behind plain nginx:
+
+```nginx
+location /admin/v1/        { allow 203.0.113.0/24; deny all; proxy_pass http://maturad:6001; }
+location /portal/operator  { allow 203.0.113.0/24; deny all; proxy_pass http://maturad:6001; }
+```
+
+The gateway must see the real client address (for ingress-nginx, for example `externalTrafficPolicy: Local` or the
+PROXY protocol), and match paths after normalising them, as nginx does. Check from an address outside the list that
+`curl -i https://id.example.com/admin/v1/stats` answers 403 from the gateway.
+
+What this does **not** cover:
+
+- Operators also act through tenant routes under `/v1/tenants` (creating a tenant, renaming and deleting one, its
+  entitlements, placements and security policy), which every member's portal uses too; they stay reachable.
+- `/portal/operator` is a page of the single-page portal: blocking it stops the address being opened, not the portal's
+  own navigation. The protection is that every call those pages make to `/admin/v1` is refused.
+- Keycloak's admin console (`/admin` on the Keycloak host) is separate; the chart's ingress publishes only `/realms`
+  and `/resources`. Keep any other route to it just as narrow.
+- Jobs that call `/admin/v1` (CI running `matura check` or `matura app apply`, backup reports) need an allowed address.
 
 ## Rotate the old `matura-admin` secret
 

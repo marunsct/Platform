@@ -79,14 +79,15 @@ again, check the list and rotate, create or resend to get a new one.
 Installation operators (the Keycloak realm role `matura-operator`) have a second area at **`/portal/operator`**, the
 first entry, **Installation**, of the organisation switcher. A coloured strip across the top says that you are in it:
 what you do there is about the whole installation. Anyone else who opens the address is told the page does not exist
-(the server refuses `/admin/v1` to them in any case).
+(the server refuses `/admin/v1` to them in any case). The shipped realm asks operators for a
+[second factor](kubernetes.md#a-second-factor-for-operators) at sign-in.
 
 | Page | What you can do |
 |---|---|
 | Dashboard | how many tenants (organisations) and users there are, by status, and each app with the number of tenants using it |
 | Tenants | every organisation by address name, with status, plan, members and creation date; search by name or address name; filter by status (deleted ones show only when you ask for them); **Load more** after the first 50; a name opens the tenant's record; **New tenant** (below) |
 | Users | every account, searched by name or email, **Load more** after 50; a user's page shows the profile and the organisations they belong to; **Deactivate** and **Reactivate**, **Revoke tokens**, **Delete** (below) |
-| Apps | every registered app; an app's page lists its roles, with **New role**, **Edit** and **Delete**, which apply in every organisation using it |
+| Apps | every registered app with the number of organisations using it; **Register app** from a manifest; an app's page shows its record, **Update from manifest**, the organisations using it, its roles (**New role**, **Edit**, **Delete**, which apply in every organisation using it), its secrets and its webhooks (below) |
 | Audit log | the installation's own chain, filtered by action, actor and dates, with **Verify chain** (below) |
 | Plans | each plan with its member, workspace and agent limits, apps and data placement; **New plan**; **Edit** the name, those limits and the apps |
 | a tenant | its record, with the reason while it is suspended or pending deletion; usage against its limits, with **Change plan** (the plan, and limits of the tenant's own on top of it); where each app keeps its data (read-only); **Lift IP allow-list** for an organisation that locked itself out (the rest of its security policy stays); rename; suspend (a reason is required) and resume; delete and restore (below); support access (below) |
@@ -95,6 +96,21 @@ what you do there is about the whole installation. Anyone else who opens the add
 is refused (someone accepting an invitation is told that the plan is full). Saving changes only the fields you changed:
 where a plan keeps data, its dedicated-server flag, features, meters, Postgres limits and any other keys are set
 through the API (`PUT /admin/v1/plans/{id}`) and are kept.
+
+**Registering and updating an app.** Paste the app's manifest as JSON and choose **Preview changes**: Matura checks
+it and lists each setting that would be added, changed or removed (before and after), and what happens to the roles;
+a role edited in Matura is marked as kept. Nothing is stored until **Register** or **Apply changes**, which applies
+exactly the text previewed (editing it asks for a new preview). The same manifest again reports **No changes**, and a
+manifest Matura refuses shows why. Scripts and pipelines use
+[`matura app apply`](designing-apps-for-matura.md#registering-the-app). Registering an app does not create
+its sign-in client in Keycloak: create that under the manifest's `client_id`, with the `matura-token-mapper`.
+
+**Secrets and webhooks.** **New secret** gives the app's backend a secret for its change feed and database
+credentials, and **Add webhook** an HTTPS address that receives its events, with a signing key. Each is shown **once**:
+copy it before you close the dialog. **Revoke** stops a secret at once. A webhook shows its state, how many events were
+delivered and dropped, and the last error; **Test** sends a `matura.ping` and shows what the address answered;
+**Disable** and **Enable** pause and resume it; a **failed** one can be **Resumed** where it stopped, or **Restarted**,
+which skips for good what it missed (the app then needs a snapshot); **Delete** removes it.
 
 **Users.** **Deactivate** refuses the account in every organisation: its tokens stop at once and it gets no new ones
 until you **Reactivate** it; memberships and roles stay. **Revoke tokens** stops the access tokens issued so far
