@@ -23,6 +23,8 @@ export function Dialog({ open, onClose, title, description, children, footer, on
   // The content is mounted only after showModal(): a browser ignores focus() on anything inside a closed <dialog>, so
   // an autoFocus field mounted earlier would lose the focus to the Close button.
   const [shown, setShown] = useState(false);
+  // a selection dragged out of the dialog ends in a click on the dialog itself: such a click is not one on the backdrop
+  const pressedInside = useRef(false);
   useLayoutEffect(() => {
     const d = ref.current;
     if (!d) return;
@@ -53,7 +55,8 @@ export function Dialog({ open, onClose, title, description, children, footer, on
         e.preventDefault();
         onClose();
       }}
-      onClick={(e) => backdropClose && e.target === ref.current && onClose()}
+      onPointerDown={(e) => (pressedInside.current = e.target !== ref.current)}
+      onClick={(e) => backdropClose && !pressedInside.current && e.target === ref.current && onClose()}
       className={cx(
         "fade-in m-auto w-[min(440px,calc(100vw-32px))] overflow-hidden rounded-[10px] border border-border bg-bg-elevated p-0 text-fg",
         className,

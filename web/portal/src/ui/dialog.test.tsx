@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConfirmDialog, Dialog } from "./Dialog";
 import { Input } from "./Input";
 
@@ -32,5 +32,22 @@ describe("Dialog", () => {
   it("does not give the focus to a destructive action, which Enter would then run", () => {
     render(<ConfirmDialog open onClose={() => {}} onConfirm={() => {}} title="Rotate?" description="" confirmLabel="Rotate secret" danger />);
     expect(document.activeElement).not.toBe(screen.getByRole("button", { name: "Rotate secret" }));
+  });
+
+  it("closes on a click on the backdrop, not on a selection dragged out of the dialog", () => {
+    const onClose = vi.fn();
+    const { container } = render(
+      <Dialog open onClose={onClose} title="Invite someone">
+        <Input aria-label="Email" />
+      </Dialog>,
+    );
+    const dialog = container.querySelector("dialog")!;
+    // the browser sends the click of such a drag to the dialog, the nearest common ancestor of its two ends
+    fireEvent.pointerDown(screen.getByLabelText("Email"));
+    fireEvent.click(dialog);
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.pointerDown(dialog);
+    fireEvent.click(dialog);
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
