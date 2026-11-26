@@ -435,6 +435,9 @@ with its acceptance test. Every item updates spec 02, the OpenAPI file and the c
 
 Phase A is about 9 sessions, phase B about 11.
 
+**Status 2026-11-26:** A1 to A10 and B1 are built and merged, as is `TenantSync` (contract rows in every tenant's
+storage). Before 1.0 there remain B2 to B11.
+
 ## 7. Decisions for the owner
 
 **Decided by the owner on 2026-11-26: every recommendation below is accepted.** Phases A and B are in 1.0.
