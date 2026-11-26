@@ -9,8 +9,16 @@ change feed on its next sync (contract §6).
 
 `scripts/backup.sh` uses `pg_dump` and `pg_restore` (PostgreSQL client 16 or newer):
 
+The backup role must be able to read every row. The tables' owner **cannot**: row-level security binds it too, and
+`pg_dump` stops with `query would be affected by row-level security policy`. Use a superuser, or a role of its own:
+
+```sql
+CREATE ROLE matura_backup LOGIN BYPASSRLS CREATEDB PASSWORD '...';   -- CREATEDB is for restore-test
+GRANT pg_read_all_data TO matura_backup;
+```
+
 ```sh
-export MATURA_BACKUP_URL=postgres://postgres@db:5432        # superuser or owner, no database name
+export MATURA_BACKUP_URL=postgres://matura_backup@db:5432   # no database name
 scripts/backup.sh backup /backups/$(date +%F)               # dumps, row counts, SHA-256 sums, manifest
 scripts/backup.sh verify /backups/2026-10-17                # checksums only
 scripts/backup.sh restore-test /backups/2026-10-17          # restores into throwaway databases and compares row counts
@@ -28,10 +36,23 @@ result, passed or failed, is recorded as evidence in the installation audit log,
 ```sh
 MATURA_TOKEN=... scripts/backup.sh restore-test /backups/2026-10-17 --report https://matura.example.com
 ```
- A restore that passes `restore-test` is a backup you can rely on; one that has never been restored is not.
 
-To restore for real: stop maturad, Keycloak and OpenFGA, recreate the empty databases with their owners
-(`deploy/compose/init-db.sql`), then restore each one connected as its owner, so the owner owns the restored tables:
+`--report` also needs `curl` on the machine that runs the script. A restore that passes `restore-test` is a backup you can rely on; one that has never been restored is not.
+
+## Restore
+
+1. Stop maturad, Keycloak and OpenFGA.
+2. Recreate the empty databases with their owners. The roles are in `deploy/compose/init-db.sql`; on a new server
+   create them with your own passwords.
+
+   ```sql
+   DROP DATABASE IF EXISTS matura;   CREATE DATABASE matura OWNER matura_owner;
+   DROP DATABASE IF EXISTS keycloak; CREATE DATABASE keycloak OWNER keycloak;
+   DROP DATABASE IF EXISTS openfga;  CREATE DATABASE openfga OWNER openfga;
+   ```
+
+3. Check the files (`scripts/backup.sh verify <dir>`), then restore each database connected as its owner, so the
+   owner owns the restored tables:
 
 ```sh
 MATURA_BACKUP_URL=postgres://matura_owner@db:5432 scripts/backup.sh restore <dir> matura matura
@@ -39,8 +60,15 @@ MATURA_BACKUP_URL=postgres://keycloak@db:5432     scripts/backup.sh restore <dir
 MATURA_BACKUP_URL=postgres://openfga@db:5432      scripts/backup.sh restore <dir> openfga openfga
 ```
 
-Dumps leave out privileges; `maturad migrate` (or maturad at start-up, when it has the owner URL) grants the runtime
-role its table privileges again. Restore the three from the same backup: permissions are derived from the control
+4. Run `maturad migrate` with the owner's URL (or let maturad migrate at start-up, when it has that URL). Dumps leave
+   out privileges, and this grants the runtime role its table privileges again.
+5. Start maturad with the **same key-encryption key** as when the backup was made (or with that key in
+   `MATURA_KEK_PREVIOUS`), then Keycloak and OpenFGA.
+6. Verify: `GET /healthz/ready` answers 204, `GET /admin/v1/audit:verify` and each tenant's
+   `GET /v1/tenants/{tid}/audit:verify` answer `"ok": true`, a webhook test delivery succeeds (it opens a stored
+   secret) and people can sign in.
+
+Restore the three from the same backup: permissions are derived from the control
 plane, and maturad writes its own facts to OpenFGA again, but tuples apps wrote after the backup are lost.
 
 The KEK (`MATURA_KEK`) is not in the dumps and must be backed up separately: without it, stored app secrets, webhook
@@ -48,6 +76,25 @@ signing keys and database-server credentials cannot be read.
 
 For point-in-time recovery, use pgBackRest with WAL archiving on the database server; `scripts/backup.sh` gives
 daily logical copies, which are also the simplest way to move an installation.
+
+## How long a restore takes
+
+Measured once, on 2026-11-26, and **only as proof that the procedure works**: PostgreSQL 16.16 in a container on a
+developer machine, a `matura` database of 11 MB with 24 audit events, an almost empty `keycloak` and a one-row
+`openfga`.
+
+| Step | Time |
+|---|---|
+| `backup` of the three databases | 1.2 to 1.5 s |
+| `restore-test` | 2.1 s |
+| Steps 2 to 5 above, from dropping the databases until maturad was ready | 2.2 s |
+
+Afterwards the audit chains verified with the same head hash, and stored secrets and tenant keys opened. Keycloak and
+OpenFGA were not started, and sign-in was not checked. **These times say nothing about your installation.** Time your
+own restore with your own data (`time scripts/backup.sh restore-test <dir>`, then a full drill), and repeat it as the
+data grows. A disaster-recovery exercise on a real cluster is still to be done (item V6 of the
+[launch plan](../plan/22-launch-readiness-plan.md)). The recovery point of daily dumps is up to a day; for less, use
+point-in-time recovery.
 
 ## Deleted tenants and backups
 
@@ -80,3 +127,4 @@ So set a retention period, state it in your data processing terms, and enforce i
 Use CloudNativePG `ScheduledBackup` with the Barman Cloud plugin for all three databases (`matura`,
 `keycloak` and `openfga`; one `Cluster` holding them is backed up as a whole), which gives point-in-time
 recovery to object storage, and run `scripts/backup.sh restore-test` against a recovered cluster from a weekly job.
+This Kubernetes route has not been tested with Matura.

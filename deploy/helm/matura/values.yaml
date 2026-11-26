@@ -166,6 +166,24 @@ metrics:
   serviceMonitor:
     enabled: false                      # needs the Prometheus Operator CRDs
     interval: 30s
+  # Alert rules for maturad's metrics, one runbook each in docs/guide/alerts.md. Needs the Prometheus Operator CRDs.
+  prometheusRule:
+    enabled: false
+    labels: {}                          # what your Prometheus selects rules by, e.g. { release: kube-prometheus }
+    selector: ""                        # label matchers for maturad's series; default namespace="<ns>",job="<fullname>"
+    runbookURL: https://github.com/marunsct/Platform/blob/main/docs/guide/alerts.md   # empty: no runbook_url
+    thresholds:                         # starting points, not measured: tune them to your installation
+      errorRatio: 0.05                  # share of requests answered 5xx
+      errorMinRequestRate: 0.1          # requests per second below which the share is ignored
+      latencyP95Seconds: 1
+      unsequencedEvents: 100
+      webhookLagEvents: 100
+      emailAgeSeconds: 1800
+  # The Grafana dashboard (files/grafana-dashboard.json) as a ConfigMap for Grafana's dashboard sidecar.
+  grafanaDashboard:
+    enabled: false
+    labels: { grafana_dashboard: "1" }
+    annotations: {}
 
 podSecurityContext:
   runAsNonRoot: true

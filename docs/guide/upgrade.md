@@ -1,0 +1,120 @@
+# Upgrading and rolling back
+
+For operators. What changed in a release, and what you must do for it, is in the [changelog](../../CHANGELOG.md).
+
+## How far this has been tested
+
+| Step | State |
+|---|---|
+| Schema upgrade with `maturad migrate`, from the last state of `main` before 1.0 (migrations up to 0015) to 1.0 (up to 0029) | Executed on 2026-11-26 against PostgreSQL 16.16 with a few rows of data, `MATURA_ENV=development` |
+| Starting the old build on the upgraded database, and rolling back by restoring the backup | Executed, same setup |
+| Every `helm` and `kubectl` command on this page | **Untested**: no Kubernetes cluster was available |
+| The Keycloak and OpenFGA database upgrades | **Untested** here. The [Keycloak realm steps](kubernetes.md#upgrading-keycloak-from-264-to-268) come from the Keycloak upgrade work |
+| How long a migration takes on a large database | **Unmeasured** |
+
+No version of Matura has been released yet, so no upgrade between two released versions has been done.
+
+## How migrations work
+
+- The chart runs `maturad migrate` in a Job before `helm install` and `helm upgrade`. It connects as the owner role
+  (`MATURA_MIGRATE_DATABASE_URL`). If the Job fails, the upgrade stops and the old pods keep running.
+- Each migration file is one transaction. A failed file leaves the files before it applied. Fix the cause and run the
+  upgrade again.
+- A serving `maturad` that has no owner URL refuses to start while one of its migrations is missing. A database that is
+  ahead of it is accepted, so old replicas keep running during a rolling upgrade.
+- Migrations only go forward. There are no down migrations.
+- Compose and single-machine installs that give the serving process `MATURA_MIGRATE_DATABASE_URL` migrate at start-up.
+
+## Before every upgrade
+
+1. Read the changelog from your version to the new one.
+2. Take a backup and restore-test it ([backups](backup.md)). A rollback may need it.
+
+   ```sh
+   export MATURA_BACKUP_URL=postgres://matura_backup@db:5432
+   scripts/backup.sh backup /backups/pre-upgrade
+   scripts/backup.sh restore-test /backups/pre-upgrade
+   ```
+
+3. Keep a copy of the key-encryption key and of your values file. The dumps contain neither.
+4. Note the revision to return to: `helm history <release>`.
+
+## Upgrade
+
+```sh
+helm upgrade <release> deploy/helm/matura -f my-values.yaml
+kubectl rollout status deploy/<release>-matura
+kubectl rollout status deploy/<release>-matura-keycloak
+```
+
+Pass your whole values file. `--reuse-values` leaves out values that a newer chart added, and rendering can fail.
+
+If the migration Job fails: `kubectl logs job/<release>-matura-migrate`.
+
+## Check the result
+
+```sh
+curl -s -o /dev/null -w '%{http_code}\n' "$MATURA/healthz/ready"                      # 204
+curl -s -H "Authorization: Bearer $OPERATOR_TOKEN" "$MATURA/admin/v1/audit:verify"   # "ok": true
+MATURA_URL="$MATURA" MATURA_TOKEN="$OPERATOR_TOKEN" matura check
+```
+
+Then sign in to the portal, have an app request a token, and send a test event to each webhook endpoint
+(`POST /admin/v1/apps/{app}/webhooks/{id}/test`). Watch the [alerts](alerts.md).
+
+## From a pre-1.0 build to 1.0
+
+This upgrade needs a short outage. Do **not** do it as a rolling upgrade: secrets that 1.0 writes cannot be opened by a
+pre-1.0 `maturad`, and Keycloak 26.8 cannot run beside 26.4.
+
+1. Prepare what the new chart requires (each is in the changelog):
+   - `publicURL` and `keycloak.hostname` as https URLs that are not localhost;
+   - `kek`, `internalToken` and `keycloakClientSecret` in your Secret or values;
+   - `ingress.tls` for both hosts when the ingress is on;
+   - `networkPolicy.metricsFrom` if Prometheus is not in the `monitoring` namespace;
+   - the new ports (maturad 6001, Keycloak 6002, OpenFGA 6004, metrics 6006) in anything outside the chart that
+     points at the old ones;
+   - a runtime database role that is not a superuser, has no `BYPASSRLS` and does not own the tables.
+2. Back up all three databases.
+3. Stop maturad and Keycloak: `kubectl scale deploy/<release>-matura deploy/<release>-matura-keycloak --replicas=0`.
+   Delete a `HorizontalPodAutoscaler` first if autoscaling is on.
+4. `helm upgrade` as above. Check the replica counts afterwards.
+5. Apply the by-hand realm changes: [rotate the old `matura-admin` secret](kubernetes.md#rotate-the-old-matura-admin-secret),
+   the [Keycloak 26.8 steps](kubernetes.md#upgrading-keycloak-from-264-to-268), delete the demo client and unused
+   providers ([Kubernetes guide](kubernetes.md#install)), and update the `matura-console` redirect URIs if your
+   addresses or ports changed.
+6. Check the result.
+
+Expected after this upgrade: a retry that reuses an `Idempotency-Key` from before the upgrade on a request that had
+answered answers 409 (`idempotency-not-replayable`), because migration 0026 drops every stored response.
+
+## Roll back
+
+Decide by what you are returning to.
+
+### To a release that can use the newer schema
+
+Allowed only when the changelog of the newer release says so. No release says so yet.
+
+```sh
+helm rollback <release> <revision>
+```
+
+`helm rollback` runs no migration Job and leaves the schema as it is. It also restores what the chart itself made for
+that revision, **including a Secret built from `secrets.*` values**. If you changed a key or secret after that
+revision, the rollback brings the old value back: see [key rotation](key-rotation.md) first.
+
+### To a pre-1.0 build: restore the backup
+
+A pre-1.0 `maturad` starts on a 1.0 database and answers simple requests, which looks like success. It cannot open
+secrets that 1.0 wrote: in the rehearsal the webhook relay logged `relay round failed` with
+`not a secret sealed by this version of maturad` and delivered nothing, and a webhook test answered 500. Restore
+instead. Everything written since the backup is lost.
+
+1. Stop maturad, Keycloak and OpenFGA.
+2. Recreate the databases and restore each from the pre-upgrade backup ([backups](backup.md#restore)).
+3. Start the old versions of all three. Their database schemas must match what they run.
+4. Verify as above. Tell app owners: their apps may hold changes that Matura no longer has. They should rebuild their
+   contract tables from a snapshot.
+
+A Keycloak that has upgraded its database cannot be downgraded without restoring that database.

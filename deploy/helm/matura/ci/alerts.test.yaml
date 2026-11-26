@@ -1,0 +1,224 @@
+# promtool unit tests for templates/prometheusrule.yaml (run with ci/test-alerts.sh)
+rule_files: [rules.yaml]
+evaluation_interval: 1m
+tests:
+  # a healthy installation raises nothing
+  - interval: 1m
+    input_series:
+      - series: 'up{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '1+0x60'
+      - series: 'matura_uptime_seconds{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '0+60x60'
+      - series: 'matura_database_up{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '1+0x60'
+      - series: 'matura_events_unsequenced{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '0+0x60'
+      - series: 'matura_webhooks_failing{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '0+0x60'
+      - series: 'matura_webhook_lag_events{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '3+0x60'
+      - series: 'matura_email_oldest_pending_seconds{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '30+0x60'
+      - series: 'matura_billing_dead_letters{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '0+0x60'
+      - series: 'matura_http_requests_total{namespace="test-ns",job="matura",instance="a:6006",route="/v1/me",code="2xx"}'
+        values: '0+600x60'
+      - series: 'matura_http_request_duration_seconds_bucket{namespace="test-ns",job="matura",instance="a:6006",route="/v1/me",code="2xx",le="0.1"}'
+        values: '0+600x60'
+      - series: 'matura_http_request_duration_seconds_bucket{namespace="test-ns",job="matura",instance="a:6006",route="/v1/me",code="2xx",le="+Inf"}'
+        values: '0+600x60'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 60m
+        exp_samples: []
+  # no series at all
+  - interval: 1m
+    input_series: []
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 10m
+        exp_samples:
+          - labels: '{alertname="MaturaDown"}'
+            value: 1
+  # every replica down
+  - interval: 1m
+    input_series:
+      - series: 'up{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '0+0x60'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 15m
+        exp_samples:
+          - labels: '{alertname="MaturaDown"}'
+            value: 1
+          - labels: '{alertname="MaturaReplicaDown"}'
+            value: 1
+  # one of two replicas down
+  - interval: 1m
+    input_series:
+      - series: 'up{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '1+0x60'
+      - series: 'up{namespace="test-ns",job="matura",instance="b:6006"}'
+        values: '0+0x60'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 15m
+        exp_samples:
+          - labels: '{alertname="MaturaReplicaDown"}'
+            value: 1
+  # three restarts in half an hour
+  - interval: 1m
+    input_series:
+      - series: 'up{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '1+0x60'
+      - series: 'matura_uptime_seconds{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '0 60 120 5 65 125 5 65 125 5 65 125'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 11m
+        exp_samples:
+          - labels: '{alertname="MaturaRestarting"}'
+            value: 1
+  # one restart
+  - interval: 1m
+    input_series:
+      - series: 'up{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '1+0x60'
+      - series: 'matura_uptime_seconds{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '0 60 120 5 65 125'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 5m
+        exp_samples: []
+  # database unreachable
+  - interval: 1m
+    input_series:
+      - series: 'up{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '1+0x60'
+      - series: 'matura_database_up{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '0+0x10'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 3m
+        exp_samples:
+          - labels: '{alertname="MaturaDatabaseUnreachable"}'
+            value: 1
+  # a tenth of requests fail
+  - interval: 1m
+    input_series:
+      - series: 'up{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '1+0x60'
+      - series: 'matura_http_requests_total{namespace="test-ns",job="matura",instance="a:6006",route="/v1/me",code="2xx"}'
+        values: '0+540x30'
+      - series: 'matura_http_requests_total{namespace="test-ns",job="matura",instance="a:6006",route="/v1/me",code="5xx"}'
+        values: '0+60x30'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 20m
+        exp_samples:
+          - labels: '{alertname="MaturaHighErrorRate"}'
+            value: 1
+  # failing readiness probes alone do not count
+  - interval: 1m
+    input_series:
+      - series: 'up{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '1+0x60'
+      - series: 'matura_http_requests_total{namespace="test-ns",job="matura",instance="a:6006",route="/healthz/ready",code="5xx"}'
+        values: '0+600x30'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 20m
+        exp_samples: []
+  # failures without traffic do not count
+  - interval: 1m
+    input_series:
+      - series: 'up{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '1+0x60'
+      - series: 'matura_http_requests_total{namespace="test-ns",job="matura",instance="a:6006",route="/v1/me",code="5xx"}'
+        values: '0+1x30'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 20m
+        exp_samples: []
+  # slow requests
+  - interval: 1m
+    input_series:
+      - series: 'up{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '1+0x60'
+      - series: 'matura_http_request_duration_seconds_bucket{namespace="test-ns",job="matura",instance="a:6006",route="/v1/me",code="2xx",le="1"}'
+        values: '0+0x30'
+      - series: 'matura_http_request_duration_seconds_bucket{namespace="test-ns",job="matura",instance="a:6006",route="/v1/me",code="2xx",le="2.5"}'
+        values: '0+600x30'
+      - series: 'matura_http_request_duration_seconds_bucket{namespace="test-ns",job="matura",instance="a:6006",route="/v1/me",code="2xx",le="+Inf"}'
+        values: '0+600x30'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 25m
+        exp_samples:
+          - labels: '{alertname="MaturaHighLatency"}'
+            value: 1
+  # changes not sequenced
+  - interval: 1m
+    input_series:
+      - series: 'up{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '1+0x60'
+      - series: 'matura_events_unsequenced{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '500+0x20'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 15m
+        exp_samples:
+          - labels: '{alertname="MaturaEventsNotSequenced"}'
+            value: 1
+  # a failing endpoint
+  - interval: 1m
+    input_series:
+      - series: 'up{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '1+0x60'
+      - series: 'matura_webhooks_failing{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '1+0x30'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 20m
+        exp_samples:
+          - labels: '{alertname="MaturaWebhooksFailing"}'
+            value: 1
+  # an endpoint far behind
+  - interval: 1m
+    input_series:
+      - series: 'up{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '1+0x60'
+      - series: 'matura_webhook_lag_events{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '500+0x40'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 35m
+        exp_samples:
+          - labels: '{alertname="MaturaWebhookLag"}'
+            value: 1
+  # old mail
+  - interval: 1m
+    input_series:
+      - series: 'up{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '1+0x60'
+      - series: 'matura_email_oldest_pending_seconds{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '1801+60x20'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 15m
+        exp_samples:
+          - labels: '{alertname="MaturaEmailBacklog"}'
+            value: 1
+  # dead letters
+  - interval: 1m
+    input_series:
+      - series: 'up{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '1+0x60'
+      - series: 'matura_billing_dead_letters{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '2+0x10'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 6m
+        exp_samples:
+          - labels: '{alertname="MaturaBillingDeadLetters"}'
+            value: 1
