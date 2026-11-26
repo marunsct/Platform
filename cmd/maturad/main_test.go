@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -166,5 +168,97 @@ func TestWorkerDatabaseURL(t *testing.T) {
 		if err := start(); err == nil || !strings.Contains(err.Error(), "MATURA_WORKER_DATABASE_URL") {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+// capture records the addresses maturad logs that it listens on.
+type capture struct {
+	slog.Handler
+	addr chan string
+}
+
+func (h capture) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h capture) Handle(_ context.Context, r slog.Record) error {
+	if r.Message == "maturad listening" {
+		r.Attrs(func(a slog.Attr) bool {
+			if a.Key == "addr" {
+				h.addr <- a.Value.String()
+			}
+			return true
+		})
+	}
+	return nil
+}
+
+func TestShutdownFailsReadinessBeforeItStopsServing(t *testing.T) {
+	db := testdb.NewURLs(t, true)
+	productionEnv(t, db.Runtime)
+	const delay = 2 * time.Second
+	t.Setenv("MATURA_SHUTDOWN_DELAY", delay.String())
+	ctx, terminate := context.WithCancel(context.Background())
+	defer terminate()
+	h := capture{slog.NewTextHandler(io.Discard, nil), make(chan string, 1)}
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, slog.New(h)) }()
+	var base string
+	select {
+	case addr := <-h.addr:
+		base = "http://" + addr
+	case err := <-done:
+		t.Fatalf("did not start: %v", err)
+	}
+	// a new connection each time, as a load balancer's later requests could be
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 5 * time.Second}
+	status := func(path string) int {
+		t.Helper()
+		res, err := client.Get(base + path)
+		if err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		res.Body.Close()
+		return res.StatusCode
+	}
+	if got := status("/healthz/ready"); got != http.StatusNoContent {
+		t.Fatalf("ready: %d", got)
+	}
+	terminated := time.Now()
+	terminate() // SIGTERM
+	for status("/healthz/ready") != http.StatusServiceUnavailable {
+		if time.Since(terminated) > delay/2 {
+			t.Fatal("readiness did not fail")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if live, other := status("/healthz/live"), status("/v1/me"); live != http.StatusNoContent || other != http.StatusUnauthorized {
+		t.Fatalf("while draining: live %d, /v1/me %d", live, other)
+	}
+	select {
+	case err := <-done:
+		if err != nil || time.Since(terminated) < delay {
+			t.Fatalf("stopped after %v: %v", time.Since(terminated), err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("did not stop")
+	}
+	if _, err := client.Get(base + "/healthz/live"); err == nil {
+		t.Fatal("still listening")
+	}
+}
+
+func TestAMetricsListenerThatCannotOpenIsFatal(t *testing.T) {
+	taken, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer taken.Close()
+	productionEnv(t, testdb.NewURLs(t, true).Runtime)
+	t.Setenv("MATURA_METRICS_ADDR", taken.Addr().String())
+	if err := start(); err == nil || !strings.Contains(err.Error(), "MATURA_METRICS_ADDR") {
+		t.Fatalf("a taken metrics address: %v", err)
+	}
+	t.Setenv("MATURA_METRICS_ADDR", "127.0.0.1:0")
+	if err := start(); err != nil {
+		t.Fatalf("a free metrics address: %v", err)
 	}
 }

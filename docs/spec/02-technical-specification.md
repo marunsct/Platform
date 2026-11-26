@@ -508,7 +508,8 @@ connection is dropped instead (`aborted`). A request that panicked releases its 
 | `MATURA_RUNTIME_ROLE` | role that receives table privileges after migrations (default `matura_app`) |
 | `MATURA_WORKER_DATABASE_URL` | same database, runtime role, over a direct (unpooled) connection: where the background loops hold their locks (§8.1); default `MATURA_DATABASE_URL`. Set it whenever `MATURA_DATABASE_URL` goes through a transaction pooler |
 | `MATURA_HTTP_ADDR` | default `:6001` |
-| `MATURA_METRICS_ADDR` | default `:6006`; serves Prometheus `/metrics` (request counts and latency, queue backlogs) on its own listener; empty turns it off. The `route` label is the router's pattern (`/v1/tenants/{tid}/members`), or `unmatched`; `method` is a standard method or `other` |
+| `MATURA_SHUTDOWN_DELAY` | how long maturad keeps serving after `SIGTERM` once readiness fails (Go duration; default `5s`, `0s` in development; §10.2) |
+| `MATURA_METRICS_ADDR` | default `:6006`; serves Prometheus `/metrics` (request counts and latency, queue backlogs) on its own listener; empty turns it off. An address that cannot be opened stops maturad. The `route` label is the router's pattern (`/v1/tenants/{tid}/members`), or `unmatched`; `method` is a standard method or `other` |
 | `MATURA_ISSUER` | Keycloak realm URL. Outside development: https, and not localhost or a loopback address |
 | `MATURA_AUTH` | `oidc` (default) or `dev` |
 | `MATURA_KEK` | base64 local key-encryption key (with another provider: an earlier KEK kept to open old secrets) |
@@ -541,6 +542,14 @@ It reads no other setting, so a migration job holds only the owner credential an
 one. A server started without `MATURA_MIGRATE_DATABASE_URL` does not migrate: it refuses to start while any of its
 own migrations is not applied (a database that is ahead is accepted, so old replicas keep running during a rolling
 upgrade). With the variable set it migrates at start-up, which suits single-machine and development installs.
+
+### 10.2 Shutdown
+
+On `SIGTERM` or `SIGINT` the background loops stop and `GET /healthz/ready` answers `503` (`shutting-down`).
+maturad keeps accepting and serving requests for `MATURA_SHUTDOWN_DELAY`, while load balancers take it out of their
+rotation, then closes its listener and gives requests in progress up to 20 s. A second signal ends the process at
+once. The orchestrator's grace period must exceed the delay plus those 20 s (and any `preStop` wait): Kubernetes'
+default of 30 s fits the default delay without a long `preStop`.
 
 ## 11. Testing
 

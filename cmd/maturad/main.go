@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -41,6 +42,7 @@ func main() {
 	slog.SetDefault(log) // the store and libraries log through it
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	context.AfterFunc(ctx, stop) // a second signal ends the process at once
 	if err := command(ctx, log, os.Args[1:]); err != nil {
 		log.Error("maturad stopped", "err", err)
 		os.Exit(1)
@@ -126,7 +128,10 @@ func run(ctx context.Context, log *slog.Logger) error {
 		if v := os.Getenv("MATURA_JWKS_URL"); v != "" {
 			jwks = v
 		}
-		kf, err := keyfunc.NewDefaultCtx(ctx, []string{jwks})
+		// not ctx: requests are still verified, and new signing keys fetched, while a shutdown drains them
+		keysCtx, stopKeys := context.WithCancel(context.WithoutCancel(ctx))
+		defer stopKeys()
+		kf, err := keyfunc.NewDefaultCtx(keysCtx, []string{jwks})
 		if err != nil {
 			return err
 		}
@@ -225,19 +230,16 @@ func run(ctx context.Context, log *slog.Logger) error {
 	}
 	reg := metrics.New()
 	reg.Backlog = st.Backlog
+	var metricsFailed <-chan error
 	if cfg.MetricsAddr != "" {
-		go func() {
-			mux := http.NewServeMux()
-			mux.Handle("GET /metrics", reg)
-			msrv := &http.Server{Addr: cfg.MetricsAddr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
-			log.Info("metrics listening", "addr", cfg.MetricsAddr)
-			if err := msrv.ListenAndServe(); err != nil {
-				log.Error("metrics listener stopped", "err", err)
-			}
-		}()
+		stopMetrics, failed, err := listenMetrics(cfg.MetricsAddr, reg, log)
+		if err != nil {
+			return err
+		}
+		defer stopMetrics() // after serving: metrics stay up while requests drain
+		metricsFailed = failed
 	}
 	srv := &http.Server{
-		Addr:              cfg.HTTPAddr,
 		Handler:           reg.Wrap(server.Handler()),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
@@ -245,21 +247,11 @@ func run(ctx context.Context, log *slog.Logger) error {
 		IdleTimeout:       120 * time.Second,
 		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
 	}
-	errc := make(chan error, 1)
-	go func() {
-		log.Info("maturad listening", "addr", cfg.HTTPAddr)
-		errc <- srv.ListenAndServe()
-	}()
-	select {
-	case err := <-errc:
-		if !errors.Is(err, http.ErrServerClosed) {
-			return err
-		}
-	case <-ctx.Done():
+	ln, err := net.Listen("tcp", cfg.HTTPAddr)
+	if err != nil {
+		return fmt.Errorf("MATURA_HTTP_ADDR: %w", err)
 	}
-	shutdown, done := context.WithTimeout(context.Background(), 20*time.Second)
-	defer done()
-	return srv.Shutdown(shutdown)
+	return serve(ctx, log, srv, ln, metricsFailed, server.Drain, cfg.ShutdownDelay)
 }
 
 // billingAdapter reads MATURA_BILLING_PROVIDER (stripe, lago or openmeter; unset: no export), MATURA_BILLING_API_KEY,

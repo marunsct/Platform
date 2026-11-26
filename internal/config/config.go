@@ -35,6 +35,7 @@ type Config struct {
 	SMTPUser           string
 	SMTPPassword       string
 	DeleteGrace        time.Duration  // how long a deleted tenant can be restored; default 30 days
+	ShutdownDelay      time.Duration  // how long maturad keeps serving after readiness fails on shutdown
 	TrustedProxies     []netip.Prefix // reverse proxies whose X-Forwarded-For is believed (IP allow-lists, audit)
 	KeycloakURL        string         // Keycloak base URL maturad calls (default: from Issuer)
 	KeycloakClientID   string         // confidential client whose service account manages the realm
@@ -110,6 +111,15 @@ func FromEnv() (Config, error) {
 		return c, fmt.Errorf("MATURA_TENANT_DELETE_GRACE must be a duration such as 720h (30 days), got %q", grace)
 	}
 	c.DeleteGrace = d
+	// Kubernetes takes a few seconds to stop routing to a terminating pod; a developer's machine has nothing to wait for
+	delay := "5s"
+	if c.Env == "development" {
+		delay = "0s"
+	}
+	delay = getenv("MATURA_SHUTDOWN_DELAY", delay)
+	if c.ShutdownDelay, err = time.ParseDuration(delay); err != nil || c.ShutdownDelay < 0 {
+		return c, fmt.Errorf("MATURA_SHUTDOWN_DELAY must be a duration such as 5s or 0s, got %q", delay)
+	}
 	for _, raw := range strings.Split(os.Getenv("MATURA_TRUSTED_PROXIES"), ",") {
 		if raw = strings.TrimSpace(raw); raw == "" {
 			continue

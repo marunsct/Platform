@@ -83,6 +83,13 @@ only maturad reach it. `openfga.datastore.engine=memory` is for throwaway test i
 its facts again when the store disappears, but tuples apps wrote are lost). How tenants and apps share the store:
 [technical specification §18](../spec/02-technical-specification.md).
 
+## Rollouts
+
+On `SIGTERM` maturad fails its readiness probe, keeps serving for `MATURA_SHUTDOWN_DELAY` (5 s by default; set it
+with `maturad.extraEnv`) so that endpoints and ingress controllers stop sending requests, then finishes what is in
+progress for up to 20 s. Keep `terminationGracePeriodSeconds` above the sum of any `preStop` wait, the delay and
+20 s.
+
 ## Logs
 
 maturad writes JSON lines to standard output. Each request is one `request` line with `request_id` (also in the

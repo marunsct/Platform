@@ -3,6 +3,7 @@ package config
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestValidateFailsClosed(t *testing.T) {
@@ -133,5 +134,29 @@ func TestPublicURLsOutsideDevelopment(t *testing.T) {
 	t.Setenv("MATURA_PUBLIC_URL", "")
 	if _, err := FromEnv(); err == nil || !strings.Contains(err.Error(), "MATURA_PUBLIC_URL") {
 		t.Fatalf("production without MATURA_PUBLIC_URL: %v", err)
+	}
+}
+
+func TestShutdownDelay(t *testing.T) {
+	t.Setenv("MATURA_DATABASE_URL", "postgres://x")
+	t.Setenv("MATURA_KEK", "k")
+	t.Setenv("MATURA_ISSUER", "https://login.example.com/realms/matura")
+	t.Setenv("MATURA_PUBLIC_URL", "https://id.example.com")
+	for _, c := range []struct {
+		env, set string
+		want     time.Duration
+	}{{"production", "", 5 * time.Second}, {"staging", "", 5 * time.Second}, {"development", "", 0},
+		{"production", "0s", 0}, {"development", "2s", 2 * time.Second}} {
+		t.Setenv("MATURA_ENV", c.env)
+		t.Setenv("MATURA_SHUTDOWN_DELAY", c.set)
+		if got, err := FromEnv(); err != nil || got.ShutdownDelay != c.want {
+			t.Errorf("%s %q: %v %v, want %v", c.env, c.set, got.ShutdownDelay, err, c.want)
+		}
+	}
+	for _, bad := range []string{"5", "-1s", "soon"} {
+		t.Setenv("MATURA_SHUTDOWN_DELAY", bad)
+		if _, err := FromEnv(); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
 	}
 }

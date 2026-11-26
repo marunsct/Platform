@@ -92,7 +92,7 @@ paths:
     get:
       operationId: ready
       summary: Readiness probe
-      description: Checks that the database answers.
+      description: Checks that the database answers. Answers 503 from the moment maturad starts to shut down.
       tags: [health]
       security: []
       responses:
@@ -6494,7 +6494,7 @@ components:
           schema:
             $ref: '#/components/schemas/Problem'
     NotReady:
-      description: The database is unreachable.
+      description: The database is unreachable, or maturad is shutting down.
       content:
         application/problem+json:
           schema:

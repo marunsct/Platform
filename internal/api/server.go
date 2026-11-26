@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -50,6 +51,7 @@ type Server struct {
 	apiAudience    string            // the token audience maturad's API accepts
 	revocations    revocationCache   // recent token revocations (§21)
 	ring           *secrets.Ring     // the key ring, when keys is one (key rotation, tenant keys)
+	draining       atomic.Bool       // shutting down: readiness fails
 }
 
 // seenProfile remembers a profile already written; it is re-checked after a minute so a deactivated account stops
@@ -339,7 +341,15 @@ func (s *Server) Routes() []string {
 	return out
 }
 
+// Drain makes the readiness probe fail from now on, so that load balancers stop sending requests before maturad
+// stops accepting them. Other requests are served as before.
+func (s *Server) Drain() { s.draining.Store(true) }
+
 func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
+	if s.draining.Load() {
+		problem(w, http.StatusServiceUnavailable, "shutting-down", "maturad is shutting down")
+		return
+	}
 	if err := s.store.Ping(r.Context()); err != nil {
 		problem(w, http.StatusServiceUnavailable, "not-ready", "database unreachable")
 		return
