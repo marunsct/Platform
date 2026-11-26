@@ -4,6 +4,14 @@ Verify Matura access tokens, check permissions, and keep the `matura_*` contract
 ([app integration contract](../../docs/spec/03-app-integration-contract.md),
 [designing an app for Matura](../../docs/guide/designing-apps-for-matura.md)).
 
+Python 3.11 or later. The extras add the FastAPI helpers and the contract tables (SQLAlchemy):
+
+```sh
+pip install "matura[fastapi,sqlalchemy]"
+# until the package is published, from the repository:
+pip install "matura[fastapi,sqlalchemy] @ git+https://github.com/marunsct/Platform#subdirectory=sdk/python"
+```
+
 ```python
 from matura import Verifier, Contract, MaturaAPI, Sync
 from matura.fastapi import MaturaFastAPI, webhook_router
@@ -19,6 +27,19 @@ contract = Contract("postgresql")                       # or "sqlite"
 app.include_router(webhook_router(WEBHOOK_SECRET, contract, engine.begin))
 sync = Sync(MaturaAPI(MATURA_URL, "agentcanvas", CLIENT_ID, CLIENT_SECRET), contract, engine.begin)
 await sync.catch_up()                                  # at start-up and hourly
+```
+
+The verifier accepts access tokens only: ID, refresh and logout tokens are refused, although they carry the same
+audience ([contract §2.1](../../docs/spec/03-app-integration-contract.md)). It keeps the realm's signing keys for 5
+minutes, and longer while the certs endpoint is unreachable.
+
+To refuse revoked tokens before they expire, give the verifier a set and keep it current in every process (the set is
+per process and fail-open: contract §2.2):
+
+```python
+revs = Revocations()                                    # Verifier(..., revocations=revs)
+api = MaturaAPI(MATURA_URL, "agentcanvas", CLIENT_ID, CLIENT_SECRET)
+task = asyncio.create_task(revs.poll(api))              # loads now, then every 5 s; task.cancel() at shutdown
 ```
 
 Resource permissions, with an authorization model in the manifest (contract §11; 501 without OpenFGA):

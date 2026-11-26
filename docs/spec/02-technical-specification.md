@@ -1348,7 +1348,10 @@ revocations go to apps the tenant enabled; revocations everywhere go to apps of 
 `GET /v1/apps/{app}/revocations` lists the recent ones (`window_seconds`: 900) for an SDK starting up or polling.
 The SDKs hold them in a `Revocations` set that their verifier consults (`Revocations` / `NewRevocations` in Go,
 Python and TypeScript; the webhook handler and `Sync` feed it when given it), so a revoked token fails as soon as
-the event arrives: within the webhook delivery delay (seconds), or the poll interval (default 5 s in Go's `Poll`).
+the event arrives: within the webhook delivery delay (seconds), or the poll interval (default 5 s, `Poll` in Go,
+`poll` in TypeScript and Python). The set is per process and fail-open, bounded by the 5-minute access-token ceiling
+(contract §2.2). The SDK verifiers also accept access tokens only: ID, refresh and logout tokens are refused
+(contract §2.1).
 An app that verifies tokens without an SDK does the same check from the events or the list (contract §6).
 
 Not covered: tokens of other identity providers in bring-your-own-IdP mode, and Keycloak's own token introspection

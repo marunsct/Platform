@@ -57,7 +57,7 @@ export class FakeIssuer {
     const sub = opts.userId ?? randomUUID();
     const aud = opts.audience ?? this.audience;
     const claims: Record<string, unknown> = {
-      iss: this.issuer, aud, sub, iat: now, exp: now + (opts.ttl ?? 300),
+      typ: "Bearer", iss: this.issuer, aud, sub, iat: now, exp: now + (opts.ttl ?? 300),
       email: opts.email ?? `${sub.slice(0, 8)}@example.test`, email_verified: true, name: opts.name ?? "Test User",
       troles: opts.tenantRoles?.length ? opts.tenantRoles : ["member"], roles: opts.roles ?? [], perms: opts.perms ?? [],
       ver: { u: 1, m: 1, t: 1 }, azp: Array.isArray(aud) ? aud[0] : aud,

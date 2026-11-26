@@ -3,8 +3,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { BadSignature, InvalidToken, Verifier, verifySignature } from "../src/index.js";
-import { contractDb, VECTORS } from "./helpers.js";
+import {
+  BadSignature, InvalidToken, MaturaAPI, Revocations, Sync, Verifier, verifySignature,
+} from "../src/index.js";
+import { contractDb, stubServer, VECTORS } from "./helpers.js";
 
 describe("signature vectors", () => {
   for (const s of VECTORS.signatures) {
@@ -47,6 +49,27 @@ describe("token vectors", () => {
       for (const [perm, ok] of Object.entries(want.has)) assert.equal(p.has(perm), ok, perm);
     });
   }
+});
+
+describe("revocation vector", () => {
+  it("a revocation read from the change feed stops the token", async () => {
+    const t = VECTORS.tokens;
+    const r = VECTORS.revocation;
+    const token = t.cases.find((c: { name: string }) => c.name === r.token).token;
+    const revocations = new Revocations({ now: () => t.now });
+    const verifier = new Verifier({ issuer: t.issuer, audience: t.audience, jwks: t.jwks, now: () => t.now, revocations });
+    await verifier.verify(token);
+    const srv = await stubServer(() => [200, { items: r.changes, next_cursor: "2", has_more: false }]);
+    try {
+      const { db, contract } = await contractDb();
+      await db.transaction((x) => contract.saveCursor(x, "1"));
+      const api = new MaturaAPI({ baseUrl: srv.url, clientId: "notes", clientSecret: "secret" });
+      await new Sync({ api, app: "notes", contract, transaction: db.transaction, revocations }).catchUp();
+      await assert.rejects(verifier.verify(token), /revoked/);
+    } finally {
+      await srv.close();
+    }
+  });
 });
 
 describe("apply vectors", () => {

@@ -244,7 +244,9 @@ export class Contract {
         const prev = p["previous_name"];
         if (prev) {
           // renamed in Matura: grants follow, as they do there
-          out.push(this.q("UPDATE matura_role_grant SET role = :new WHERE role = :old", { new: name, old: prev }));
+          // only grants older than the rename: a late rename leaves a new role that reuses the name alone
+          out.push(this.q("UPDATE matura_role_grant SET role = :new WHERE role = :old AND version < :version",
+            { new: name, old: prev, version }));
           // the old name is gone as of this version, even if its creation arrives later
           out.push(this.upsert("matura_app_role", ["name"], {
             name: prev, description: null, permissions: d.arr([]), is_default: d.bool(false), status: "deleted",

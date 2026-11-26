@@ -275,6 +275,11 @@ unless you already run per-tenant databases.
 
 Apply is idempotent and order-independent because of the version rule, so retries and duplicates are safe.
 
+**Revoked tokens** (a member removed, a sign-out) are refused only by processes that have heard of the revocation;
+the rest accept the token until it expires, at most 5 minutes after it was issued. A webhook reaches one replica, so
+start the SDK's revocation poll in every process (contract §2.2): `go revs.Poll(ctx, client, "notes", 0, onError)` in
+Go, `revs.poll(api, "notes", { signal })` in TypeScript, `asyncio.create_task(revs.poll(api))` in Python.
+
 ## 9. User interface
 
 1. **Sign-in button, not a sign-in form.** Redirect to Matura; it themes per tenant.
@@ -313,7 +318,9 @@ Apply is idempotent and order-independent because of the version rule, so retrie
 - [ ] Every route checks a permission on the server, or is explicitly public.
 - [ ] Records shared per person or group have an authorization model; tuples are written with the data and checked
       before records are returned.
-- [ ] Token verification checks signature, issuer, audience and expiry; JWKS cached.
+- [ ] Token verification checks signature, issuer, audience, expiry and that the token is an access token, not an ID
+      token (contract §2.1); JWKS cached.
+- [ ] Each process polls the revocation list, or the app runs one process fed by webhooks (contract §2.2).
 - [ ] No local passwords, sign-up, members or roles pages remain (or they are behind a flag for one release).
 - [ ] Every tenant-owned table has `tenant_id`, composite keys, a leading index and, in shared mode, forced RLS.
 - [ ] App connects as a non-owner role without `BYPASSRLS`.

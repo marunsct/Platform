@@ -68,6 +68,10 @@ type vectors struct {
 		Applied []bool                      `json:"applied"`
 		Rows    map[string][]map[string]any `json:"rows"`
 	} `json:"apply"`
+	Revocation struct {
+		Token   string          `json:"token"` // name of a token case
+		Changes []*matura.Event `json:"changes"`
+	} `json:"revocation"`
 }
 
 func loadVectors(t *testing.T) *vectors {

@@ -14,7 +14,8 @@
   },
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "engines": {
     "node": ">=20"
@@ -22,6 +23,8 @@
   "sideEffects": false,
   "scripts": {
     "build": "tsc -p tsconfig.json",
+    "prepare": "npm run build",
+    "prepublishOnly": "npm test",
     "typecheck": "tsc -p tsconfig.test.json --noEmit",
     "pretest": "tsc -p tsconfig.test.json",
     "test": "node --test --test-reporter=spec \"build-test/test/*.test.js\""

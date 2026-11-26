@@ -132,6 +132,9 @@ func (s *Sync) CatchUp(ctx context.Context, maxPages int) (int, error) {
 				if e == nil {
 					continue
 				}
+				if s.Revocations != nil {
+					s.Revocations.Apply(e)
+				}
 				ok, err := s.Contract.Apply(ctx, tx, e)
 				if err != nil {
 					return err
