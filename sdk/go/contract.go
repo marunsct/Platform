@@ -261,7 +261,9 @@ func (c *Contract) Statements(e *Event) ([]Statement, error) {
 		}
 		if prev := str(m["previous_name"]); prev != "" {
 			// renamed in Matura: grants follow, as they do there
-			out = append(out, Statement{"UPDATE matura_role_grant SET role = $1 WHERE role = $2", []any{name, prev}})
+			// only grants older than the rename: a late rename leaves a new role that reuses the name alone
+			out = append(out, Statement{"UPDATE matura_role_grant SET role = $1 WHERE role = $2 AND version < $3",
+				[]any{name, prev, version}})
 			// the old name is gone as of this version, even if its creation arrives later
 			out = append(out, upsert("matura_app_role", []string{"name"}, []col{{"name", prev}, {"description", nil},
 				{"permissions", []string{}}, {"is_default", false}, {"status", "deleted"}, {"version", version},

@@ -9,7 +9,7 @@ import type { Revocations } from "./revocations.js";
 export const ALGORITHMS = ["RS256", "RS384", "RS512", "PS256", "ES256", "ES384"] as const;
 export type Algorithm = (typeof ALGORITHMS)[number];
 
-/** The token is missing, malformed, expired, for another audience or signed by an unknown key (answer 401). */
+/** The token is missing, malformed, expired, for another audience, signed by an unknown key or not an access token. */
 export class InvalidToken extends Error {
   readonly status = 401;
   constructor(message: string) {
@@ -86,8 +86,30 @@ function isNumber(v: unknown): v is number {
   return typeof v === "number" && Number.isFinite(v);
 }
 
+const ACCESS_HEADER_TYPES: readonly string[] = ["jwt", "at+jwt", "application/at+jwt"];
+
 /**
- * Verifies Matura access tokens: signature (JWKS, cached), issuer, audience (the app's client id), expiry.
+ * Refuse the other tokens an issuer signs with the same keys (contract §2.1): an ID token names the app as its audience
+ * too. Keycloak sets the `typ` claim (`Bearer`, `ID`, `Refresh`, `Logout`); without it, a claim only ID or logout
+ * tokens carry gives them away.
+ */
+function checkAccessToken(header: Record<string, unknown>, claims: Record<string, unknown>): void {
+  const h = header["typ"];
+  if (h !== undefined && !(typeof h === "string" && ACCESS_HEADER_TYPES.includes(h.toLowerCase()))) {
+    throw new InvalidToken(`invalid token: not an access token (header typ ${String(h)})`);
+  }
+  const typ = claims["typ"];
+  if (typ !== undefined) {
+    if (typ !== "Bearer") throw new InvalidToken(`invalid token: not an access token (typ ${String(typ)})`);
+    return;
+  }
+  const marker = ["nonce", "at_hash", "c_hash", "events"].find((name) => name in claims);
+  if (marker) throw new InvalidToken(`invalid token: not an access token (it has the "${marker}" claim)`);
+}
+
+/**
+ * Verifies Matura access tokens: signature (JWKS, cached), issuer, audience (the app's client id), expiry, and that
+ * it is an access token: ID, refresh and logout tokens are refused (contract §2.1).
  *
  * Keys come from the realm's JWKS endpoint, cached for `jwksCacheSeconds`; a token with an unknown `kid` triggers one
  * refetch (at most every `jwksRefetchMinSeconds`), so key rotation works without a restart. While the endpoint is
@@ -146,6 +168,7 @@ export class Verifier {
       throw new InvalidToken("invalid token: signature verification failed");
     }
     this.checkClaims(claims);
+    checkAccessToken(header, claims);
     if (this.revocations?.revoked(claims)) throw new InvalidToken("token revoked");
     return Principal.fromClaims(claims as Claims);
   }

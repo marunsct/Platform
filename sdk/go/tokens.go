@@ -18,8 +18,8 @@ import (
 	"time"
 )
 
-// ErrInvalidToken: the token is missing, malformed, expired, for another audience or signed by an unknown key
-// (answer 401). Errors from Verify wrap it.
+// ErrInvalidToken: the token is missing, malformed, expired, for another audience, signed by an unknown key or not
+// an access token (answer 401). Errors from Verify wrap it.
 var ErrInvalidToken = errors.New("invalid token")
 
 // ErrForbidden: the caller lacks a permission, role or tenant (answer 403).
@@ -53,7 +53,8 @@ type VerifierOptions struct {
 	Revocations *Revocations
 }
 
-// Verifier verifies Matura access tokens: signature (JWKS, cached), issuer, audience (the app's client id), expiry.
+// Verifier verifies Matura access tokens: signature (JWKS, cached), issuer, audience (the app's client id), expiry,
+// and that it is an access token: ID, refresh and logout tokens are refused (contract §2.1).
 //
 // Keys come from the realm's JWKS endpoint, cached for CacheTTL; a token with an unknown kid triggers one refetch (at
 // most every RefetchMin), so key rotation works without a restart. It is safe for concurrent use.
@@ -169,6 +170,9 @@ func (v *Verifier) VerifyClaims(ctx context.Context, token string) (*Claims, err
 	if err := v.checkClaims(claims); err != nil {
 		return nil, err
 	}
+	if err := checkAccessToken(header, claims); err != nil {
+		return nil, err
+	}
 	return claimsFrom(claims), nil
 }
 
@@ -245,6 +249,32 @@ func (v *Verifier) checkClaims(c map[string]any) error {
 	}
 	if sub, ok := c["sub"].(string); !ok || sub == "" {
 		return invalid("sub must be a string")
+	}
+	return nil
+}
+
+// checkAccessToken refuses the other tokens an issuer signs with the same keys (contract §2.1): an ID token names the
+// app as its audience too. Keycloak sets the typ claim ("Bearer", "ID", "Refresh", "Logout"); without it, a claim
+// only ID or logout tokens carry gives them away.
+func checkAccessToken(header, c map[string]any) error {
+	if h, present := header["typ"]; present {
+		s, _ := h.(string)
+		switch strings.ToLower(s) {
+		case "jwt", "at+jwt", "application/at+jwt":
+		default:
+			return invalid("not an access token (header typ %v)", h)
+		}
+	}
+	if typ, present := c["typ"]; present {
+		if typ != "Bearer" {
+			return invalid("not an access token (typ %v)", typ)
+		}
+		return nil
+	}
+	for _, name := range []string{"nonce", "at_hash", "c_hash", "events"} {
+		if _, present := c[name]; present {
+			return invalid("not an access token (it has the %q claim)", name)
+		}
 	}
 	return nil
 }

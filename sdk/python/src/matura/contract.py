@@ -241,8 +241,9 @@ class Contract:
             out: list[tuple[str, dict[str, Any]]] = []
             prev = p.get("previous_name")
             if prev:  # renamed in Matura: grants follow, as they do there
-                out.append(("UPDATE matura_role_grant SET role = :new WHERE role = :old",
-                            {"new": role["name"], "old": prev}))
+                # only grants older than the rename: a late rename leaves a new role that reuses the name alone
+                out.append(("UPDATE matura_role_grant SET role = :new WHERE role = :old AND version < :version",
+                            {"new": role["name"], "old": prev, "version": version}))
                 # the old name is gone as of this version, even if its creation arrives later
                 out.append(_upsert("matura_app_role", ["name"], {
                     "name": prev, "description": None, "permissions": d.arr([]), "is_default": False,

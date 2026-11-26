@@ -29,9 +29,25 @@ app.post("/notes", async (req, res, next) => {
 ```
 
 Keys come from `${issuer}/protocol/openid-connect/certs` and are cached for 5 minutes; a token signed with a new key
-fetches them again. RS256/384/512, PS256 and ES256/384 are accepted; `none` and `HS*` never are. Check permissions
+fetches them again. RS256/384/512, PS256 and ES256/384 are accepted; `none` and `HS*` never are. A fetch times out after 10 seconds, the
+endpoint is asked at most every 10 seconds, and while it is down the known keys keep working. Only access tokens pass:
+ID, refresh and logout tokens are refused ([contract §2.1](../../docs/spec/03-app-integration-contract.md)). Check permissions
 (`p.has("note.write")`, `*` grants all), not role names. When a token carries `perms_ref` instead of `perms`, call
 `p.expand(rolePermissions)` with the permissions per role from `matura_app_role`.
+
+## Revoked tokens
+
+To refuse revoked tokens before they expire, give the verifier a set and keep it current in every process (the set is
+per process and fail-open: contract §2.2):
+
+```ts
+import { MaturaAPI, Revocations } from "@matura/sdk";
+
+const revocations = new Revocations();           // new Verifier({ …, revocations })
+const api = new MaturaAPI({ baseUrl: MATURA_URL, clientId: "notes", clientSecret: SECRET });
+const stop = new AbortController();
+void revocations.poll(api, "notes", { signal: stop.signal, onError: console.warn }); // now, then every 5 s
+```
 
 ## Create the contract tables
 

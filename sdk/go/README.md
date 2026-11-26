@@ -30,6 +30,17 @@ func listNotes(w http.ResponseWriter, r *http.Request) {
 Keys come from `<issuer>/protocol/openid-connect/certs` and are cached for 5 minutes; a token signed with an unknown
 key fetches them again (at most every 10 seconds), and when the endpoint is down the known keys keep working.
 RS256/384/512, PS256 and ES256/384 are accepted; `none` and `HS*` never are. Clock leeway is 30 seconds.
+Only access tokens pass: ID, refresh and logout tokens are refused, although they carry the same audience
+([contract §2.1](../../docs/spec/03-app-integration-contract.md)).
+
+To refuse revoked tokens before they expire, give the verifier a set and keep it current in every process (the set is
+per process and fail-open: contract §2.2):
+
+```go
+revs := matura.NewRevocations()                  // VerifierOptions{…, Revocations: revs}
+client := matura.NewClient(maturaURL, "notes", secret)
+go revs.Poll(ctx, client, "notes", 0, onError)   // loads now, then every 5 s until ctx ends
+```
 
 `Middleware` answers 401 problem+json for a missing or bad token; `RequirePermission`, `RequireRole`,
 `RequireTenantRole` and `RequireTenant` answer 403. Check permissions (`p.Has("note.write")`, `*` grants all), not

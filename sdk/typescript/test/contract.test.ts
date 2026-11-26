@@ -92,8 +92,8 @@ describe("Contract", () => {
     const lite = new Contract("sqlite").statements(e).at(-1)!;
     assert.ok(lite.sql.includes("VALUES (?, ?, ?, ?, ?, ?, ?)"));
     const rename = new Contract("postgresql").statements(history()[8]!);
-    assert.equal(rename[0]!.sql, "UPDATE matura_role_grant SET role = $1 WHERE role = $2");
-    assert.deepEqual(rename[0]!.params, ["author", "editor"]);
+    assert.equal(rename[0]!.sql, "UPDATE matura_role_grant SET role = $1 WHERE role = $2 AND version < $3");
+    assert.deepEqual(rename[0]!.params, ["author", "editor", 9]);
     assert.deepEqual(rename[2]!.params[2], ["workflow.write"], "PostgreSQL gets a text[] array");
     assert.equal(new Contract("sqlite").statements(history()[8]!)[2]!.params[2], '["workflow.write"]');
   });

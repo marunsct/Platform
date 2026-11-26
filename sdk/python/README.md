@@ -21,6 +21,19 @@ sync = Sync(MaturaAPI(MATURA_URL, "agentcanvas", CLIENT_ID, CLIENT_SECRET), cont
 await sync.catch_up()                                  # at start-up and hourly
 ```
 
+The verifier accepts access tokens only: ID, refresh and logout tokens are refused, although they carry the same
+audience ([contract §2.1](../../docs/spec/03-app-integration-contract.md)). It keeps the realm's signing keys for 5
+minutes, and longer while the certs endpoint is unreachable.
+
+To refuse revoked tokens before they expire, give the verifier a set and keep it current in every process (the set is
+per process and fail-open: contract §2.2):
+
+```python
+revs = Revocations()                                    # Verifier(..., revocations=revs)
+api = MaturaAPI(MATURA_URL, "agentcanvas", CLIENT_ID, CLIENT_SECRET)
+task = asyncio.create_task(revs.poll(api))              # loads now, then every 5 s; task.cancel() at shutdown
+```
+
 Resource permissions, with an authorization model in the manifest (contract §11; 501 without OpenFGA):
 
 ```python

@@ -37,6 +37,31 @@ describe("Revocations", () => {
     assert.ok(!revs.apply({ type: "matura.user.updated", data: { object: "user", user: {} } }));
   });
 
+  it("poll until aborted, through failed loads", { timeout: 5000 }, async () => {
+    const revs = new Revocations();
+    const stop = new AbortController();
+    const errors: unknown[] = [];
+    let calls = 0;
+    const api = { revocations: async () => {
+      calls++;
+      if (calls === 1) throw new Error("down");
+      if (calls === 3) stop.abort();
+      return { items: [{ id: `r${calls}`, user_id: "u1", not_before: iso(now()) }] };
+    } };
+    await revs.poll(api, "notes", { intervalMs: 5, signal: stop.signal, onError: (e) => errors.push(e) });
+    assert.equal(calls, 3);
+    assert.equal(errors.length, 1);
+    assert.equal(revs.size, 2);
+
+    const waiting = new AbortController(); // aborting during the pause ends it too
+    const done = revs.poll(api, "notes", { intervalMs: 60_000, signal: waiting.signal });
+    setTimeout(() => waiting.abort(), 20);
+    await done;
+    assert.equal(calls, 4);
+    await revs.poll(api, "notes", { signal: waiting.signal }); // already aborted: no load
+    assert.equal(calls, 4);
+  });
+
   it("load from the API", async () => {
     const revs = new Revocations();
     await revs.load({ revocations: async (app: string) => {

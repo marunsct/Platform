@@ -40,6 +40,7 @@ Issued by Keycloak with the Matura mapper (TS5). JWT, ES256 or RS256, 5-minute l
 
 | Claim | Type | Meaning |
 |---|---|---|
+| `typ` | string | `Bearer`: this is an access token (§2.1) |
 | `iss` | string | `https://<matura-host>/realms/matura` |
 | `aud` | string | the app's client id, e.g. `devflow` |
 | `sub` | uuid | Matura user id (same as the Keycloak user id) |
@@ -72,13 +73,51 @@ Example:
 
 ```json
 {
-  "iss": "https://id.example.com/realms/matura", "aud": "devflow",
+  "typ": "Bearer", "iss": "https://id.example.com/realms/matura", "aud": "devflow",
   "sub": "0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11", "email": "ana@acme.com", "email_verified": true,
   "name": "Ana Silva", "tid": "0192b7a4-6000-7000-8000-00000000acme", "tenant": "acme",
   "wid": "0192b7a4-6001-7000-8000-0000000000w1", "troles": ["member"], "roles": ["operator"], "perms": ["run.read", "run.start"],
   "ver": {"u": 12, "m": 40, "t": 7}, "pmode": "shared", "acr": "1", "sid": "f3a…", "exp": 1792140300
 }
 ```
+
+### 2.1 Which tokens an app accepts
+
+An app accepts **access tokens only**. The realm signs ID tokens and logout tokens with the same keys, and an ID token
+names the app's client id as its audience, so signature, issuer, audience and expiry do not tell them apart. After
+those checks, refuse a token (401) when any of these holds:
+
+1. the JWT header has a `typ` other than `JWT`, `at+jwt` or `application/at+jwt` (case ignored); a logout token's is
+   `logout+jwt`;
+2. the payload has a `typ` claim other than `Bearer`; Keycloak sets `ID`, `Refresh`, `Offline` or `Logout` on its
+   other tokens, and `DPoP` on a token that is only valid with a proof;
+3. the payload has no `typ` claim and has `nonce`, `at_hash` or `c_hash` (ID tokens) or `events` (logout tokens).
+
+A token without a `typ` claim and without those claims is accepted: Matura's own tokens always carry `Bearer`
+(people, service accounts, agents' own tokens and delegated tokens alike), but test issuers may omit it. Do not sign
+users in to your API with an ID token; send the access token. `azp` is not checked: an agent's token and a delegated
+token have the agent's client there.
+
+Keys: cache the realm's JWKS (the SDKs: 5 minutes). Refetch for an unknown `kid`, but ask the endpoint at most once
+every 10 seconds, whether the last attempt worked or not, give each fetch a timeout (10 seconds), and keep the last
+good keys while the endpoint is unreachable.
+
+### 2.2 Token lifetime and revocation
+
+- **Lifetime ceiling: 5 minutes.** Matura's realm issues access tokens that live at most 300 seconds. Do not raise
+  it, in the realm or on a client: it is how long a token stays usable in a process that missed a revocation. The
+  SDKs check `exp` (30 seconds of leeway) and do not enforce the ceiling themselves.
+- **Revocation is per process and fail-open.** Each process of an app holds its own set of recent revocations (§6) and
+  accepts a token no revocation in that set covers. A process that never heard of a revocation, because a webhook
+  went to another replica, delivery or a load failed, or it has just started, accepts the token until it expires: at
+  most 5 minutes plus leeway after it was issued. Verification does not call Matura and keeps working when Matura is
+  down.
+- **To hear of revocations in every process:** load the set at start and poll it
+  (`GET /v1/apps/{app}/revocations`, every 5 seconds by default: `Poll` in Go, `poll` in TypeScript and Python).
+  Webhooks and the change feed also carry them, but each delivery reaches only the process that receives or reads it.
+  An app that runs one process may rely on those alone.
+- An action that must not run on a revoked token even for those minutes needs its own check against Matura; the token
+  alone cannot give it.
 
 ## 3. Contract tables
 
@@ -248,6 +287,13 @@ A placement (`matura.placement.*`) sets `matura_tenant.data_mode` to its `mode` 
 has been applied, tenant changes keep `data_mode` (their `data_mode_default` is only the tenant's default). The SQL is
 in `docs/contract/sql/README.md`.
 
+A role renamed in Matura (`matura.app.role.updated` with `previous_name`) also renames `matura_role_grant.role`, but
+only in grants whose `version` is lower than the change's: a rename that arrives late must not move the grants of a
+newer role that has taken the old name (`docs/contract/sql/README.md`). Known limit: a rename does not give the
+grants a new version, so a grant that arrives after a rename it predates, or two renames of one role applied out of
+order, can leave the old name in `matura_role_grant` until that grant next changes; a snapshot does not overwrite it.
+Access is unaffected where the app checks `perms` from the token.
+
 From the token, the SDK upserts the user, tenant and membership only when the token's `ver` is newer than what it has
 cached (an in-process cache keyed by user and tenant, so most requests do no database write). Token claims carry
 fewer fields than events; a token-created row is completed by the next event or feed read.
@@ -306,8 +352,8 @@ matura.on("placement.provisioned", run_migrations_for_tenant)
 `mfa`, `session_id`, `is_service`, `kind` (`human`, `service`, `agent`), `actor` (the agent of a delegated token, or
 none). Helpers for apps that expose an MCP server or an API agents call: protected-resource metadata (RFC 9728) and
 the `WWW-Authenticate` challenge pointing to it. Helpers: `require_role`, `require_permission`, `require_tenant_role`,
-`require_mfa`. `Revocations` (load at start, fed by the webhook handler and `Sync`) makes the verifier refuse
-revoked tokens before they expire (§6).
+`require_mfa`. The verifier accepts access tokens only (§2.1). `Revocations` (load at start; poll it, or have the
+webhook handler and `Sync` feed it) makes the verifier refuse revoked tokens before they expire (§2.2, §6).
 
 ## 9. Adopting the contract in an existing app
 
@@ -324,7 +370,7 @@ level works without a Matura SDK.
 | Level | What the app does | What it needs |
 |---|---|---|
 | **0 Gateway** | nothing in code: `matura-gateway` (an identity-aware reverse proxy) signs users in and forwards `X-Matura-User`, `X-Matura-Tenant`, `X-Matura-Roles`, `X-Matura-Perms` and the token | the gateway in front of the app; the app trusts only the gateway |
-| **1 Sign-in** | sign users in with OIDC; verify the access token; read `sub`, `tid`, `wid`, `perms`; refuse requests without the needed permission | any OIDC client and JWT library |
+| **1 Sign-in** | sign users in with OIDC; verify the access token (and that it is one, §2.1); read `sub`, `tid`, `wid`, `perms`; refuse requests without the needed permission | any OIDC client and JWT library |
 | **2 Directory** | run the contract SQL file; receive signed events at one URL; read the change feed at start-up and hourly; upsert by `version` | its migration tool, an HTTP endpoint, an HTTP client |
 | **3 Data placement** | ask for its placement and credentials per tenant; route connections; run migrations on `placement.provisioned`; confirm ready and deleted | the placement API; in shared mode, one `set_config` per transaction |
 
@@ -333,6 +379,7 @@ level works without a Matura SDK.
 ```js
 // Node / Express with jose
 const { payload } = await jwtVerify(token, jwks, { issuer: ISSUER, audience: "devflow" });
+if (payload.typ !== "Bearer") return res.sendStatus(401);       // an ID token has the same audience (§2.1)
 if (!payload.perms.includes("run.start") && !payload.perms.includes("*")) return res.sendStatus(403);
 req.tenantId = payload.tid;
 ```
@@ -354,6 +401,8 @@ options.AddPolicy("run.start", p => p.RequireAssertion(c =>
 tok, err := jwt.ParseWithClaims(raw, &c, jwks.Keyfunc, jwt.WithIssuer(issuer), jwt.WithAudience("devflow"))
 if err != nil || !(slices.Contains(c.Perms, "run.start") || slices.Contains(c.Perms, "*")) { w.WriteHeader(403); return }
 ```
+
+The Node recipe shows the token-type check; the others need the same one (`typ` claim equal to `Bearer`).
 
 ### 10.2 Verifying an event (level 2), any language
 
@@ -380,7 +429,8 @@ tested without a running Matura.
 `matura conformance --app http://localhost:8000 --manifest matura.yaml` runs against any running app. It issues
 tokens from a built-in test issuer for two tenants, sends signed events, and checks that the app:
 
-- refuses requests without a token, with an expired token, or with a token for another audience;
+- refuses requests without a token, with an expired token, or with a token for another audience (it does not yet
+  send an ID token; test §2.1 yourself unless you use an SDK);
 - refuses an action whose permission is missing from `perms`;
 - never returns tenant A's records to tenant B (it creates records as A through the app's own API, listed in the
   manifest's `conformance` section, then reads them as B);

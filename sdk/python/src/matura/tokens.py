@@ -18,11 +18,13 @@ ALGORITHMS = ["RS256", "RS384", "RS512", "ES256", "ES384", "PS256"]
 
 
 class InvalidToken(Exception):
-    """The token is missing, malformed, expired, for another audience or signed by an unknown key (answer 401)."""
+    """The token is missing, malformed, expired, for another audience, signed by an unknown key or not an access token
+    (answer 401)."""
 
 
 class Verifier:
-    """Verifies Matura access tokens: signature (JWKS, cached), issuer, audience (the app's client id), expiry.
+    """Verifies Matura access tokens: signature (JWKS, cached), issuer, audience (the app's client id), expiry, and
+    that it is an access token: ID, refresh and logout tokens are refused (contract §2.1).
 
     ``jwks`` (a JWK Set dict) skips the network, for tests with :class:`matura.testing.FakeIssuer`.
     ``revocations`` (a :class:`matura.Revocations`) makes revoked tokens fail before they expire.
@@ -126,6 +128,7 @@ class Verifier:
             raise InvalidToken("token expired") from None
         except jwt.PyJWTError as exc:
             raise InvalidToken(f"invalid token: {exc}") from None
+        _check_access_token(jwt.get_unverified_header(token), claims)  # the header is covered by the signature
         if self.revocations is not None and self.revocations.revoked(claims):
             raise InvalidToken("token revoked")
         return Principal.from_claims(claims)
@@ -139,6 +142,23 @@ class Verifier:
 
 def _find(keys: list[PyJWK], kid: str | None) -> PyJWK | None:
     return next((k for k in keys if k.public_key_use in ("sig", None) and (kid is None or k.key_id == kid)), None)
+
+
+def _check_access_token(header: dict[str, Any], claims: dict[str, Any]) -> None:
+    """Refuse the other tokens an issuer signs with the same keys (contract §2.1): an ID token names the app as its
+    audience too. Keycloak sets the ``typ`` claim (``Bearer``, ``ID``, ``Refresh``, ``Logout``); without it, a claim
+    only ID or logout tokens carry gives them away."""
+    if "typ" in header:
+        h = header["typ"]
+        if not isinstance(h, str) or h.lower() not in ("jwt", "at+jwt", "application/at+jwt"):
+            raise InvalidToken(f"invalid token: not an access token (header typ {h})")
+    if "typ" in claims:
+        if claims["typ"] != "Bearer":
+            raise InvalidToken(f"invalid token: not an access token (typ {claims['typ']})")
+        return
+    for marker in ("nonce", "at_hash", "c_hash", "events"):
+        if marker in claims:
+            raise InvalidToken(f'invalid token: not an access token (it has the "{marker}" claim)')
 
 
 def bearer(authorization: str | None) -> str:

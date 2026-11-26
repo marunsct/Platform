@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import threading
 import time
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
@@ -45,7 +47,9 @@ class Revocations:
     """Recent revocations a :class:`matura.Verifier` consults (``Verifier(..., revocations=revs)``).
 
     Fill it at start with ``await revs.load(api)`` and keep it current with ``revs.apply(event)`` (the webhook router
-    and :class:`matura.Sync` do this when given ``revocations=``) or by loading every few seconds. Thread-safe.
+    and :class:`matura.Sync` do this when given ``revocations=``) or, without webhooks, with ``revs.poll(api)``.
+    The set is per process and fail-open: a process that has not heard of a revocation accepts the token until it
+    expires (contract §2.2). Thread-safe.
     """
 
     def __init__(self, now: Any = time.time):
@@ -85,3 +89,19 @@ class Revocations:
         """Fetch the app's recent revocations (``GET /v1/apps/{app}/revocations``) through a :class:`MaturaAPI`."""
         page = await api.revocations()
         self.add(*page.get("items") or [])
+
+    async def poll(self, api: Any, interval: float = 5.0,
+                   on_error: Callable[[Exception], Any] | None = None) -> None:
+        """Call :meth:`load` now and every ``interval`` seconds until the task is cancelled (for apps without
+        webhooks). A failed load keeps what is held and goes to ``on_error`` when set; the next one tries again.
+
+        ``task = asyncio.create_task(revs.poll(api))``, and ``task.cancel()`` at shutdown."""
+        if interval <= 0:
+            interval = 5.0
+        while True:
+            try:
+                await self.load(api)
+            except Exception as exc:  # noqa: BLE001 - polling must outlive any failed load
+                if on_error is not None:
+                    on_error(exc)
+            await asyncio.sleep(interval)

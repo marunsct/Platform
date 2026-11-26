@@ -74,7 +74,9 @@ WHEN NOT MATCHED THEN INSERT (id, slug, name, kind, status, [plan], data_mode, v
 Two changes are not plain upserts:
 
 - **Role renamed** (`matura.app.role.updated` with `previous_name`): update `matura_role_grant.role` from the old name
-  to the new one, mark the old `matura_app_role` row deleted at this version, and upsert the new one.
+  to the new one in grants older than the change (a late rename must leave alone the grants of a newer role that took
+  the old name), mark the old `matura_app_role` row deleted at this version, and upsert the new one:
+  `UPDATE matura_role_grant SET role = $new WHERE role = $old AND version < $version`.
 - **Placement** (`matura.placement.*`): the placement's `mode` is this app's `data_mode` for the tenant. It has its
   own version, kept in `matura_tenant.placement_version` (0 until the first placement change): insert the tenant stub,
   then set `data_mode` only when the placement's version is newer. Once a placement is known, tenant changes leave

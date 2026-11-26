@@ -1,3 +1,4 @@
+import asyncio
 import time
 from datetime import UTC, datetime
 
@@ -55,3 +56,25 @@ async def test_load_from_api():
     revs = Revocations()
     await revs.load(API())
     assert len(revs) == 1 and revs.revoked({"sub": "u1", "iat": int(time.time()) - 5})
+
+
+async def test_poll_until_cancelled():
+    calls, errors = [], []
+    third = asyncio.Event()
+
+    class API:
+        async def revocations(self):
+            calls.append(1)
+            if len(calls) == 1:
+                raise RuntimeError("down")
+            if len(calls) == 3:
+                third.set()
+            return {"items": [{"id": f"r{len(calls)}", "user_id": "u1", "not_before": iso(time.time())}]}
+
+    revs = Revocations()
+    task = asyncio.create_task(revs.poll(API(), 0.005, errors.append))
+    await asyncio.wait_for(third.wait(), 5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert len(errors) == 1 and str(errors[0]) == "down" and len(revs) >= 2

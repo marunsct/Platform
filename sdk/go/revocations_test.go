@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -111,5 +112,37 @@ func TestRevocationsLoad(t *testing.T) {
 	}
 	if err := revs.Load(context.Background(), matura.NewClient(srv.URL, "notes", "wrong"), "notes"); err == nil {
 		t.Fatal("bad credentials accepted")
+	}
+}
+
+func TestRevocationsPoll(t *testing.T) {
+	var calls atomic.Int32
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		if n == 1 {
+			http.Error(w, "down", http.StatusServiceUnavailable)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": []matura.Revocation{{ID: "r1", UserID: "u1",
+			NotBefore: time.Now()}}})
+	}))
+	defer srv.Close()
+	revs := matura.NewRevocations()
+	var errs atomic.Int32
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		revs.Poll(ctx, matura.NewClient(srv.URL, "notes", "secret"), "notes", 5*time.Millisecond,
+			func(error) { errs.Add(1) })
+	}()
+	for ctx.Err() == nil && calls.Load() < 3 {
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	<-done
+	if errs.Load() != 1 || revs.Len() != 1 {
+		t.Fatalf("errors = %d, held = %d", errs.Load(), revs.Len())
 	}
 }

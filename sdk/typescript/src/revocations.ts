@@ -1,5 +1,7 @@
 /** Instant revocation (technical specification §21): refuse tokens Matura revoked before they expire. */
 
+import { setTimeout as delay } from "node:timers/promises";
+
 /** How long a revocation matters: the longest token lifetime plus skew, with margin (seconds). */
 export const REVOCATION_WINDOW_SECONDS = 15 * 60;
 
@@ -38,8 +40,9 @@ export function covers(r: Revocation, claims: Record<string, unknown>): boolean 
 
 /**
  * Recent revocations a {@link Verifier} consults (`new Verifier({ …, revocations })`). Fill it at start with `load`
- * and keep it current with `apply` (the webhook handler and {@link Sync} call it when given `revocations`) or by
- * loading every few seconds.
+ * and keep it current with `apply` (the webhook handler and {@link Sync} call it when given `revocations`) or, without
+ * webhooks, with `poll`. The set is per process and fail-open: a process that has not heard of a revocation accepts the
+ * token until it expires (contract §2.2).
  */
 export class Revocations {
   private readonly byId = new Map<string, Revocation>();
@@ -81,4 +84,37 @@ export class Revocations {
     const page = await api.revocations(app);
     this.add(...(page.items ?? []));
   }
+
+  /**
+   * Call `load` now and every `intervalMs` (default 5000) until `signal` aborts, which resolves the promise (for apps
+   * without webhooks). A failed load keeps what is held and goes to `onError` when set; the next one tries again.
+   */
+  async poll(
+    api: { revocations(app: string): Promise<{ items: Revocation[] }> },
+    app: string,
+    opts: PollOptions = {},
+  ): Promise<void> {
+    const interval = opts.intervalMs && opts.intervalMs > 0 ? opts.intervalMs : 5000;
+    const { signal, onError } = opts;
+    while (!signal?.aborted) {
+      try {
+        await this.load(api, app);
+      } catch (err) {
+        if (!signal?.aborted) onError?.(err);
+      }
+      try {
+        await delay(interval, undefined, signal ? { signal } : {});
+      } catch {
+        return; // aborted
+      }
+    }
+  }
+}
+
+export interface PollOptions {
+  /** Time between loads in milliseconds (default 5000). */
+  intervalMs?: number;
+  /** Aborting it ends the polling. */
+  signal?: AbortSignal;
+  onError?: (err: unknown) => void;
 }
