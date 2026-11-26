@@ -394,7 +394,10 @@ and reports `ready`. Expand-and-contract migrations are required, since tenants 
 - Every write transaction inserts its change into `outbox` with the same `version` it gave the row.
 - The relay (goroutine in `maturad`, one leader by `pg_try_advisory_lock`, sharded later) reads new outbox rows,
   fans out one `webhook_delivery` per subscribed endpoint, and delivers with HMAC signatures, 10 s timeout and
-  exponential backoff (1 s → 1 h, 24 h total).
+  exponential backoff (1 s → 1 h, 24 h total). Up to 16 endpoints are delivered to at once and each to one at a time,
+  so a slow endpoint delays neither the others nor sequencing; after 10 s an endpoint's turn ends and the rest waits
+  for the next one. Endpoints that were slow last time share at most half the workers. A signing secret that does not
+  open marks that endpoint `failing` without dropping events.
 - The change feed reads `outbox` ordered by `id` filtered to tenants that enabled the app; the cursor is the last
   `id`. Outbox rows are kept 30 days (feed horizon); older cursors get `410 Gone` and must take a snapshot.
 - Events are filtered per app: an app sees only tenants that enabled it and only its own grants.
@@ -622,7 +625,8 @@ api/openapi.yaml
 - **Export** (`GET …/audit/export?from=&to=`): the chain oldest first as `application/x-ndjson`, one event per line
   with its hashes, streamed in pages of 1000.
 - **Streaming destinations** (`audit_sink`, at most 10 per tenant, `kind: webhook`, HTTPS): the streamer (one active
-  replica, advisory lock 7351006) POSTs new events in chain order, up to 100 per request, as NDJSON with
+  replica, advisory lock 7351006; up to 16 destinations at once, two per tenant, one delivery in flight per
+  destination, 10 s each, destinations that were slow last time sharing at most half) POSTs new events in chain order, up to 100 per request, as NDJSON with
   `Matura-Signature` (same scheme as webhooks, secret sealed with the `KeyManager` under `audit_sink:<id>`),
   `Matura-Audit-Sink`, `Matura-Audit-Tenant` and `Matura-Audit-Seq: <first>-<last>`. A 2xx moves the destination's
   cursor to the last `seq`; anything else marks it `failing` and retries the same batch with backoff (1 s doubling

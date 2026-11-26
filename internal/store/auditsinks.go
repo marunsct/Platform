@@ -137,43 +137,35 @@ func (s *Store) DeleteAuditSink(ctx context.Context, sc Scope, tenantID, id uuid
 	})
 }
 
-// DueAuditSink is a destination ready for delivery, with its signing secret opened.
-type DueAuditSink struct {
-	AuditSink
-	Key []byte
-}
-
-// DueAuditSinks returns destinations whose next attempt is due. Only the streaming leader calls it. A destination
-// whose secret does not open is recorded as failed, or disabled when its tenant's keys were destroyed, and left out:
-// one tenant's keys never stop another's stream.
-func (s *Store) DueAuditSinks(ctx context.Context, km secrets.KeyManager, limit int) ([]DueAuditSink, error) {
+// DueAuditSinks returns destinations whose next attempt is due, without those in skip (their delivery is in
+// flight). Only the streaming leader calls it.
+func (s *Store) DueAuditSinks(ctx context.Context, skip []uuid.UUID, limit int) ([]AuditSink, error) {
 	var sinks []AuditSink
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT `+auditSinkCols+` FROM audit_sink s
-			WHERE status <> 'disabled' AND next_attempt_at <= now()
+			WHERE status <> 'disabled' AND next_attempt_at <= now() AND id <> ALL(coalesce($2::uuid[], '{}'))
 			AND EXISTS (SELECT 1 FROM audit_chain c WHERE c.chain = s.tenant_id AND c.seq > s.cursor)
-			ORDER BY next_attempt_at LIMIT $1`, limit)
+			ORDER BY next_attempt_at LIMIT $1`, limit, skip)
 		if err != nil {
 			return err
 		}
 		sinks, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (AuditSink, error) { return scanAuditSink(r) })
 		return err
 	})
+	return sinks, err
+}
+
+// AuditSinkKey opens a due destination's signing secret, which may call the tenant's own key service. When it does
+// not open, the destination is recorded as failed, or disabled when its tenant's keys were destroyed.
+func (s *Store) AuditSinkKey(ctx context.Context, km secrets.KeyManager, a AuditSink) ([]byte, error) {
+	key, err := km.Open(a.sealed, auditSinkAAD(a.ID))
 	if err != nil {
+		if rerr := s.auditSinkUnreadable(context.WithoutCancel(ctx), a, err); rerr != nil && !errors.Is(rerr, ErrNotFound) {
+			return nil, errors.Join(err, rerr)
+		}
 		return nil, err
 	}
-	out := make([]DueAuditSink, 0, len(sinks))
-	for _, a := range sinks {
-		key, err := km.Open(a.sealed, auditSinkAAD(a.ID))
-		if err != nil {
-			if err := s.auditSinkUnreadable(ctx, a, err); err != nil && !errors.Is(err, ErrNotFound) {
-				return nil, err
-			}
-			continue
-		}
-		out = append(out, DueAuditSink{AuditSink: a, Key: key})
-	}
-	return out, nil
+	return key, nil
 }
 
 // auditSinkUnreadable records that a destination's signing secret did not open.

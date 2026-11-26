@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"net/url"
 	"strings"
 	"time"
@@ -276,21 +277,22 @@ func (s *Store) DeleteWebhook(ctx context.Context, sc Scope, appSlug string, id 
 	})
 }
 
-// DueWebhook is an endpoint ready for its next delivery, with its secret opened.
+// DueWebhook is an endpoint ready for its next delivery.
 type DueWebhook struct {
 	Webhook
 	AppRef App
-	Key    []byte
 }
 
-// DueWebhooks returns endpoints whose next attempt is due. Only the relay leader calls it.
-func (s *Store) DueWebhooks(ctx context.Context, km secrets.KeyManager, limit int) ([]DueWebhook, error) {
+// DueWebhooks returns endpoints whose next attempt is due, without those in skip (their delivery is in flight). Only
+// the relay leader calls it.
+func (s *Store) DueWebhooks(ctx context.Context, skip []uuid.UUID, limit int) ([]DueWebhook, error) {
 	var hooks []Webhook
 	var apps = map[uuid.UUID]App{}
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT `+webhookCols+` FROM webhook_endpoint w JOIN app a ON a.id = w.app_id
 			WHERE w.status <> 'disabled' AND w.next_attempt_at <= now() AND a.status = 'active'
-			ORDER BY w.next_attempt_at LIMIT $1`, limit)
+			AND w.id <> ALL(coalesce($2::uuid[], '{}'))
+			ORDER BY w.next_attempt_at LIMIT $1`, limit, skip)
 		if err != nil {
 			return err
 		}
@@ -314,13 +316,27 @@ func (s *Store) DueWebhooks(ctx context.Context, km secrets.KeyManager, limit in
 	}
 	out := make([]DueWebhook, 0, len(hooks))
 	for _, h := range hooks {
-		key, err := km.Open(h.sealed, webhookAAD(h.ID))
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, DueWebhook{Webhook: h, AppRef: apps[h.appID], Key: key})
+		out = append(out, DueWebhook{Webhook: h, AppRef: apps[h.appID]})
 	}
 	return out, nil
+}
+
+// DueWebhookKey opens a due endpoint's signing secret. When it does not open, the endpoint is marked failing and
+// tried again later; no event is dropped for it.
+func (s *Store) DueWebhookKey(ctx context.Context, km secrets.KeyManager, h DueWebhook) ([]byte, error) {
+	key, err := km.Open(h.sealed, webhookAAD(h.ID))
+	if err == nil {
+		return key, nil
+	}
+	ctx = context.WithoutCancel(ctx)
+	rerr := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE webhook_endpoint SET attempts = attempts + 1,
+			status = CASE WHEN status = 'active' THEN 'failing' ELSE status END, last_status = NULL,
+			last_error = 'signing secret unavailable', next_attempt_at = now() + $2::interval, updated_at = now()
+			WHERE id = $1`, h.ID, Backoff(h.Attempts+1).String())
+		return err
+	})
+	return nil, errors.Join(err, rerr)
 }
 
 // WebhookDelivered moves the endpoint's cursor past delivered events (and past events it may not see).

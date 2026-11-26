@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/marunsct/Platform/internal/events"
 	"github.com/marunsct/Platform/internal/outbound"
 	"github.com/marunsct/Platform/internal/secrets"
@@ -29,6 +31,8 @@ type Streamer struct {
 	Log      *slog.Logger
 	Interval time.Duration // between rounds; default 1 s
 	Batch    int           // events per request; default 100
+	Workers  int           // destinations delivered to at once; default 16, two per tenant
+	Budget   time.Duration // the longest one delivery may take; default 10 s
 }
 
 func (s *Streamer) defaults() {
@@ -40,6 +44,12 @@ func (s *Streamer) defaults() {
 	}
 	if s.Batch == 0 {
 		s.Batch = 100
+	}
+	if s.Workers == 0 {
+		s.Workers = 16
+	}
+	if s.Budget == 0 {
+		s.Budget = 10 * time.Second
 	}
 	if s.Log == nil {
 		s.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -65,11 +75,15 @@ func (s *Streamer) Run(ctx context.Context) {
 	}
 }
 
+// lead delivers until ctx ends, and returns only when no delivery is in flight, so the next leader cannot deliver
+// to a destination at the same time.
 func (s *Streamer) lead(ctx context.Context) {
+	pool := s.pool()
+	defer pool.Wait()
 	tick := time.NewTicker(s.Interval)
 	defer tick.Stop()
 	for {
-		if err := s.Round(ctx); err != nil && ctx.Err() == nil {
+		if err := s.dispatch(ctx, pool, pool.TryGo); err != nil && ctx.Err() == nil {
 			s.Log.Warn("audit stream round failed", "err", err)
 		}
 		select {
@@ -80,22 +94,41 @@ func (s *Streamer) lead(ctx context.Context) {
 	}
 }
 
-// Round makes one delivery pass over due destinations. Tests call it directly.
+// Round makes one delivery pass over due destinations and waits for it. Tests call it directly.
 func (s *Streamer) Round(ctx context.Context) error {
 	s.defaults()
-	due, err := s.Store.DueAuditSinks(ctx, s.Keys, 50)
+	pool := s.pool()
+	defer pool.Wait()
+	return s.dispatch(ctx, pool, func(receiver, group uuid.UUID, fn func()) bool {
+		pool.Go(receiver, group, fn)
+		return true
+	})
+}
+
+func (s *Streamer) pool() *events.Pool { return events.NewPool(s.Workers, 2, 2*time.Second) }
+
+// dispatch hands each due destination without a delivery in flight to start.
+func (s *Streamer) dispatch(ctx context.Context, pool *events.Pool, start func(receiver, group uuid.UUID, fn func()) bool) error {
+	due, err := s.Store.DueAuditSinks(ctx, pool.Busy(), 500)
 	if err != nil {
 		return err
 	}
+	events.Fair(pool, due, func(a store.AuditSink) uuid.UUID { return a.ID })
 	for _, d := range due {
-		if err := s.deliver(ctx, d); err != nil {
-			s.Log.Warn("audit stream bookkeeping failed", "sink", d.ID, "err", err)
-		}
+		start(d.ID, d.TenantID, func() {
+			if err := s.deliver(ctx, d); err != nil && ctx.Err() == nil {
+				s.Log.Warn("audit delivery or its bookkeeping failed", "sink", d.ID, "err", err)
+			}
+		})
 	}
 	return nil
 }
 
-func (s *Streamer) deliver(ctx context.Context, d store.DueAuditSink) error {
+func (s *Streamer) deliver(ctx context.Context, d store.AuditSink) error {
+	key, err := s.Store.AuditSinkKey(ctx, s.Keys, d)
+	if err != nil {
+		return err
+	}
 	evs, err := s.Store.AuditChain(ctx, store.Scope{Operator: true}, d.TenantID, d.Cursor, s.Batch, nil, nil)
 	if err != nil || len(evs) == 0 {
 		return err
@@ -108,21 +141,29 @@ func (s *Streamer) deliver(ctx context.Context, d store.DueAuditSink) error {
 		}
 	}
 	first, last := evs[0].Seq, evs[len(evs)-1].Seq
-	status, err := s.post(ctx, d, first, last, body.Bytes())
+	attempt, cancel := context.WithTimeout(ctx, s.Budget)
+	defer cancel()
+	status, err := s.post(attempt, d, key, first, last, body.Bytes())
+	// what the receiver answered is recorded even when the streamer is stopping
+	book, done := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer done()
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil // interrupted, not the receiver's failure
+		}
 		s.Log.Info("audit delivery failed", "sink", d.ID, "status", status, "err", err)
 		// the tenant learns the class of failure only: dial and certificate errors would tell it about the network
 		msg := "unreachable"
 		if status != 0 {
 			msg = fmt.Sprintf("receiver answered %d", status)
 		}
-		return s.Store.AuditSinkFailed(ctx, d.ID, status, msg)
+		return s.Store.AuditSinkFailed(book, d.ID, status, msg)
 	}
-	return s.Store.AuditSinkDelivered(ctx, d.ID, last, len(evs))
+	return s.Store.AuditSinkDelivered(book, d.ID, last, len(evs))
 }
 
 // post sends one batch as NDJSON. Any 2xx acknowledges it; redirects are not followed.
-func (s *Streamer) post(ctx context.Context, d store.DueAuditSink, first, last int64, body []byte) (int, error) {
+func (s *Streamer) post(ctx context.Context, d store.AuditSink, key []byte, first, last int64, body []byte) (int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.URL, bytes.NewReader(body))
 	if err != nil {
 		return 0, err
@@ -132,7 +173,7 @@ func (s *Streamer) post(ctx context.Context, d store.DueAuditSink, first, last i
 	req.Header.Set("Matura-Audit-Sink", d.ID.String())
 	req.Header.Set("Matura-Audit-Tenant", d.TenantID.String())
 	req.Header.Set("Matura-Audit-Seq", strconv.FormatInt(first, 10)+"-"+strconv.FormatInt(last, 10))
-	req.Header.Set("Matura-Signature", events.Sign(d.Key, time.Now(), body))
+	req.Header.Set("Matura-Signature", events.Sign(key, time.Now(), body))
 	res, err := s.Client.Do(req)
 	if err != nil {
 		return 0, err
