@@ -168,7 +168,7 @@ func TestTenantDeletionGrace(t *testing.T) {
 	acme := alice.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "acme", "name": "Acme"})
 	aid := acme["id"].(string)
 	alice.must(http.StatusOK, "PUT", "/v1/tenants/"+aid+"/apps/devflow", nil)
-	alice.must(http.StatusCreated, "POST", "/v1/tenants/"+aid+"/members", map[string]any{"user_id": bob.user, "tenant_role": "admin"})
+	alice.asOperator().must(http.StatusCreated, "POST", "/v1/tenants/"+aid+"/members", map[string]any{"user_id": bob.user, "tenant_role": "admin"})
 	alice.must(http.StatusCreated, "POST", "/v1/tenants/"+aid+"/invitations", map[string]any{"email": "dave@example.test"})
 
 	// only owners (and operators) delete; only operators choose the grace period
@@ -300,8 +300,8 @@ func TestEntitlements(t *testing.T) {
 	}
 
 	// members: the owner and one more
-	alice.must(http.StatusCreated, "POST", base+"/members", map[string]any{"user_id": users[0].user})
-	out := alice.problem(http.StatusPaymentRequired, "plan-limit", "POST", base+"/members", map[string]any{"user_id": users[1].user})
+	alice.asOperator().must(http.StatusCreated, "POST", base+"/members", map[string]any{"user_id": users[0].user})
+	out := alice.asOperator().problem(http.StatusPaymentRequired, "plan-limit", "POST", base+"/members", map[string]any{"user_id": users[1].user})
 	if out["limit"] != "max_members" || out["max"] != 2.0 || out["used"] != 2.0 {
 		t.Fatalf("member limit: %v", out)
 	}
@@ -350,7 +350,7 @@ func TestEntitlements(t *testing.T) {
 		wg.Add(1)
 		go func(id uuid.UUID) {
 			defer wg.Done()
-			code, _ := alice.do("POST", base+"/members", map[string]any{"user_id": id})
+			code, _ := alice.asOperator().do("POST", base+"/members", map[string]any{"user_id": id})
 			codes <- code
 		}(u.user)
 	}
@@ -375,7 +375,7 @@ func TestEntitlements(t *testing.T) {
 	}
 	// no plan: no limits
 	op.must(http.StatusOK, "PUT", "/admin/v1/tenants/"+aid+"/plan", map[string]any{"plan": nil})
-	alice.must(http.StatusCreated, "POST", base+"/members", map[string]any{"user_id": users[7].user})
+	alice.asOperator().must(http.StatusCreated, "POST", base+"/members", map[string]any{"user_id": users[7].user})
 	if acts, evs := auditActions(t, op, aid, "tenant.plan.changed"); len(acts) != 5 || evs[0]["data"].(map[string]any)["plan"] != "team" {
 		t.Fatalf("audited plan changes: %v", evs)
 	}
@@ -395,7 +395,7 @@ func TestSupportAccess(t *testing.T) {
 	globex := carol.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "globex", "name": "Globex"})
 	aid, gid := acme["id"].(string), globex["id"].(string)
 	base := "/v1/tenants/" + aid
-	alice.must(http.StatusCreated, "POST", base+"/members", map[string]any{"user_id": bob.user, "tenant_role": "admin"})
+	alice.asOperator().must(http.StatusCreated, "POST", base+"/members", map[string]any{"user_id": bob.user, "tenant_role": "admin"})
 
 	// no access yet: operators keep the tenant record but not its contents
 	op.must(http.StatusOK, "GET", base, nil)
@@ -536,7 +536,7 @@ func TestOperatorTenantList(t *testing.T) {
 	for _, slug := range []string{"acme", "acme-labs", "globex", "initech"} {
 		tid[slug] = alice.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": slug, "name": slug})["id"].(string)
 	}
-	alice.must(http.StatusCreated, "POST", "/v1/tenants/"+tid["acme"]+"/members", map[string]any{"user_id": bob.user})
+	alice.asOperator().must(http.StatusCreated, "POST", "/v1/tenants/"+tid["acme"]+"/members", map[string]any{"user_id": bob.user})
 	alice.must(http.StatusOK, "PUT", "/v1/tenants/"+tid["acme"]+"/apps/devflow", nil)
 	op.must(http.StatusOK, "POST", "/admin/v1/tenants/"+tid["globex"]+":suspend", map[string]any{"reason": "x"})
 	op.must(http.StatusAccepted, "DELETE", "/admin/v1/tenants/"+tid["initech"], nil)

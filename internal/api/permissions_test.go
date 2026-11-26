@@ -120,7 +120,7 @@ func runPermissions(t *testing.T, fgaURL string, fake *fgatest.Server) {
 	tc := bob.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "gamma", "name": "Gamma"})["id"].(string)
 	alice.must(http.StatusOK, "PUT", "/v1/tenants/"+ta+"/apps/notes", nil)
 	bob.must(http.StatusOK, "PUT", "/v1/tenants/"+tb+"/apps/notes", nil)
-	alice.must(http.StatusCreated, "POST", "/v1/tenants/"+ta+"/members", map[string]any{"user_id": carol.user, "tenant_role": "member"})
+	alice.asOperator().must(http.StatusCreated, "POST", "/v1/tenants/"+ta+"/members", map[string]any{"user_id": carol.user, "tenant_role": "member"})
 	round()
 	tidA := uuid.MustParse(ta)
 	if fake != nil && !fake.Has(fga.UserSubject(tidA, carol.user), "member", fga.TenantObject(tidA)) {

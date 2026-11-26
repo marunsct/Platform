@@ -109,11 +109,12 @@ func (s *Store) UserActive(ctx context.Context, id uuid.UUID) (bool, error) {
 	return err == nil && u.Status == "active", err
 }
 
+// FindUserByEmail finds the account that proved it holds the address: an unverified one is not identified by it.
 func (s *Store) FindUserByEmail(ctx context.Context, email string) (User, error) {
 	var out User
 	err := s.tx(ctx, Scope{}, func(tx pgx.Tx) error {
 		var err error
-		out, err = scanUser(tx.QueryRow(ctx, `SELECT `+userCols+` FROM app_user WHERE lower(email) = lower($1)`, email))
+		out, err = scanUser(tx.QueryRow(ctx, `SELECT `+userCols+` FROM app_user WHERE lower(email) = lower($1) AND email_verified`, email))
 		return err
 	})
 	return out, err

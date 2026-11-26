@@ -28,6 +28,8 @@ type client struct {
 	user uuid.UUID
 	op   bool
 	name string // X-Matura-Dev-Name, when set
+	// unverified: the token says the email is not verified
+	unverified bool
 }
 
 func (c client) do(method, path string, body any) (int, map[string]any) {
@@ -45,6 +47,9 @@ func (c client) do(method, path string, body any) (int, map[string]any) {
 			req.Header.Set("X-Matura-Dev-Name", c.name)
 		}
 	}
+	if c.unverified {
+		req.Header.Set("X-Matura-Dev-Email-Verified", "false")
+	}
 	if c.op {
 		req.Header.Set("X-Matura-Dev-Operator", "true")
 	}
@@ -56,6 +61,13 @@ func (c client) do(method, path string, body any) (int, map[string]any) {
 	var out map[string]any
 	_ = json.NewDecoder(res.Body).Decode(&out)
 	return res.StatusCode, out
+}
+
+// asOperator is the same person holding the operator role: in a tenant they belong to they act as that member, and
+// may add anyone directly (D1).
+func (c client) asOperator() client {
+	c.op = true
+	return c
 }
 
 func (c client) must(want int, method, path string, body any) map[string]any {
@@ -225,8 +237,8 @@ func TestRolesInsideATenant(t *testing.T) {
 	// people need an account before they can be added (invitations come in TS6)
 	admin.must(http.StatusOK, "GET", "/v1/me", nil)
 	member.must(http.StatusOK, "GET", "/v1/me", nil)
-	owner.must(http.StatusCreated, "POST", "/v1/tenants/"+tid+"/members", map[string]any{"user_id": admin.user, "tenant_role": "admin"})
-	owner.must(http.StatusCreated, "POST", "/v1/tenants/"+tid+"/members", map[string]any{"user_id": member.user})
+	owner.asOperator().must(http.StatusCreated, "POST", "/v1/tenants/"+tid+"/members", map[string]any{"user_id": admin.user, "tenant_role": "admin"})
+	owner.asOperator().must(http.StatusCreated, "POST", "/v1/tenants/"+tid+"/members", map[string]any{"user_id": member.user})
 
 	// members read but do not manage
 	member.must(http.StatusOK, "GET", "/v1/tenants/"+tid+"/members", nil)

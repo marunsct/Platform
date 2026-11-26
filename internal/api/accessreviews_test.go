@@ -30,9 +30,9 @@ func TestAccessReviews(t *testing.T) {
 	aid := alice.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "acme", "name": "Acme"})["id"].(string)
 	base := "/v1/tenants/" + aid
 	alice.must(http.StatusOK, "PUT", base+"/apps/devflow", nil)
-	alice.must(http.StatusCreated, "POST", base+"/members", map[string]any{"user_id": bob.user, "tenant_role": "admin"})
-	alice.must(http.StatusCreated, "POST", base+"/members", map[string]any{"user_id": carol.user})
-	alice.must(http.StatusCreated, "POST", base+"/members", map[string]any{"user_id": dave.user})
+	alice.asOperator().must(http.StatusCreated, "POST", base+"/members", map[string]any{"user_id": bob.user, "tenant_role": "admin"})
+	alice.asOperator().must(http.StatusCreated, "POST", base+"/members", map[string]any{"user_id": carol.user})
+	alice.asOperator().must(http.StatusCreated, "POST", base+"/members", map[string]any{"user_id": dave.user})
 	grantOf := func(c client) string {
 		for _, g := range alice.must(http.StatusOK, "GET", base+"/grants", nil)["items"].([]any) {
 			if g := g.(map[string]any); g["subject_id"] == c.user.String() && g["status"] == "active" {

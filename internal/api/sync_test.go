@@ -257,7 +257,7 @@ func TestUsersAdminAndMyTenants(t *testing.T) {
 	acme := alice.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "acme", "name": "Acme"})
 	aid := acme["id"].(string)
 	bob.must(http.StatusOK, "GET", "/v1/me", nil)
-	alice.must(http.StatusCreated, "POST", "/v1/tenants/"+aid+"/members", map[string]any{"user_id": bob.user})
+	alice.asOperator().must(http.StatusCreated, "POST", "/v1/tenants/"+aid+"/members", map[string]any{"user_id": bob.user})
 
 	mine := bob.must(http.StatusOK, "GET", "/v1/me/tenants", nil)["items"].([]any)
 	if len(mine) != 1 || mine[0].(map[string]any)["tenant_role"] != "member" {

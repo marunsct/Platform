@@ -97,6 +97,9 @@ async function finish(params) {
     body: JSON.stringify({ token: saved.token }),
   });
   if (res.status === 410) { sessionStorage.removeItem(KEY); return gone(); }
+  if (res.status === 403 && (await res.clone().json().catch(() => ({}))).type?.endsWith("/email-not-verified")) {
+    return show("Verify your email first", "Confirm " + saved.email + " with the email you were sent, then open the invitation link again.");
+  }
   if (res.status === 403) {
     show("Wrong account", "This invitation is for " + saved.email + ". Sign in with that address.");
     $("actions").hidden = false;

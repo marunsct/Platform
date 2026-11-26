@@ -14,14 +14,24 @@ import (
 
 // Consent for agents acting on a person's behalf (technical specification §20.5).
 
-// person refuses agents and delegated calls: only people give or withdraw their own consent.
+// person refuses agents and delegated calls: only people act on their own account, consent, create organisations
+// and accept invitations (§20.3).
 func person(w http.ResponseWriter, r *http.Request) (Principal, bool) {
 	p := principalFrom(r.Context())
-	if p.Actor != nil || p.Kind != "human" {
-		problem(w, http.StatusForbidden, "forbidden", "only people give or withdraw consent, not agents")
+	if !p.isPerson() {
+		problem(w, http.StatusForbidden, "forbidden", "only people can do this, not agents or delegated tokens")
 		return p, false
 	}
 	return p, true
+}
+
+// personOnly serves h only to people acting themselves.
+func personOnly(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := person(w, r); ok {
+			h(w, r)
+		}
+	}
 }
 
 // GET /v1/me/consent-request?client_id=agent-…: what the consent screen shows.

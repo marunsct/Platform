@@ -83,7 +83,7 @@ func TestAgents(t *testing.T) {
 	aid := acme["id"].(string)
 	base := "/v1/tenants/" + aid
 	alice.must(http.StatusOK, "PUT", base+"/apps/agentcanvas", nil)
-	alice.must(http.StatusCreated, "POST", base+"/members", map[string]any{"user_id": bob.user}) // viewer
+	alice.asOperator().must(http.StatusCreated, "POST", base+"/members", map[string]any{"user_id": bob.user}) // viewer
 
 	newAgent := map[string]any{"kind": "agent", "name": "Report bot", "description": "Writes weekly reports",
 		"grants": []map[string]any{{"app": "agentcanvas", "role": "runner"}}}
@@ -197,6 +197,7 @@ func TestAgents(t *testing.T) {
 		req, _ := http.NewRequest(method, srv.URL+path, r)
 		req.Header.Set("X-Matura-Dev-User", user.String())
 		req.Header.Set("X-Matura-Dev-Act", agentID)
+		req.Header.Set("X-Matura-Dev-Tenant", aid)
 		res, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)

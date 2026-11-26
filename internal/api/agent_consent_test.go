@@ -28,7 +28,7 @@ func TestAgentConsent(t *testing.T) {
 	aid := alice.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "acme", "name": "Acme"})["id"].(string)
 	base := "/v1/tenants/" + aid
 	alice.must(http.StatusOK, "PUT", base+"/apps/agentcanvas", nil)
-	alice.must(http.StatusCreated, "POST", base+"/members", map[string]any{"user_id": bob.user})
+	alice.asOperator().must(http.StatusCreated, "POST", base+"/members", map[string]any{"user_id": bob.user})
 	alice.must(http.StatusCreated, "POST", base+"/grants", map[string]any{"app": "agentcanvas", "user_id": bob.user, "role": "editor"})
 
 	alice.must(http.StatusUnprocessableEntity, "POST", base+"/agents", map[string]any{"kind": "agent", "name": "x", "consent": "maybe"})

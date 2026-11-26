@@ -155,7 +155,7 @@ func TestInvitations(t *testing.T) {
 	// members added directly get default roles too (RL-4)
 	dave := client{t: t, srv: srv, user: ids.New()}
 	dave.must(http.StatusOK, "GET", "/v1/me", nil)
-	owner.must(http.StatusCreated, "POST", "/v1/tenants/"+tid+"/members", map[string]any{"user_id": dave.user})
+	owner.asOperator().must(http.StatusCreated, "POST", "/v1/tenants/"+tid+"/members", map[string]any{"user_id": dave.user})
 	if roles := rolesOf(owner, tid, dave.user.String()); roles["devflow"] != "operator" || roles["agentcanvas"] != "viewer" {
 		t.Fatalf("dave's roles: %v", roles)
 	}

@@ -143,8 +143,10 @@ The OpenAPI 3.1 document lives in `api/openapi.yaml` and is the source for gener
   [{app, role, workspace_id?}], delivery: "link", deliver_to?}`. App roles are checked up front (app enabled, role
   exists, workspace in the tenant). An active member's address answers 409; an earlier pending invitation to the
   same address is revoked.
-- **Temporary password** (`delivery: temp_password`, needs Keycloak's admin API): for an address with no account
-  (409 `account-exists` otherwise), maturad creates the Keycloak account with a 16-character one-time password
+- **Temporary password** (`delivery: temp_password`, needs Keycloak's admin API): operators may use it for any
+  address, everyone else only for one in a domain the tenant verified (§17; 403 `domain-not-verified` otherwise,
+  checked first, so the answer does not say whether the address has an account), because whoever creates the account
+  knows its password. For an address with no account (409 `account-exists` otherwise), maturad creates the Keycloak account with a 16-character one-time password
   (`temporary: true`, required action `UPDATE_PASSWORD`, and `VERIFY_EMAIL` unless the tenant verified the
   domain), records the account on the invitation (`invitation.account_id`, migration 0023) and answers the password
   once (`Cache-Control: no-store`); it is emailed only to `deliver_to` when given. A failed save deletes the
@@ -161,9 +163,9 @@ The OpenAPI 3.1 document lives in `api/openapi.yaml` and is the source for gener
 - **Accept** (`POST /v1/invitations:accept {token}`, signed in): the token is looked up in operator scope, then the
   rest runs in the invitation's tenant. Refused with **410** when the invitation is accepted, revoked, expired, the
   tenant is not active or the token is unknown ("ask your admin for a new invitation"), and **403** when the
-  signed-in email is not the invited one. Otherwise: membership with the tenant role (an existing member keeps theirs),
+  signed-in email is not the invited one (`wrong-invitee`) or is not verified (`email-not-verified`). Otherwise: membership with the tenant role (an existing member keeps theirs),
   the invitation's app roles (one that can no longer be granted is skipped), each other enabled app's default role
-  (RL-4), and the invitation marked accepted. Members added directly (`POST …/members`) get default roles too.
+  (RL-4), and the invitation marked accepted. Members added directly (`POST …/members`, §5.1.2) get default roles too.
   Membership and grant changes reach apps as usual; invitations themselves are not contract events.
 - **Accept page:** `GET /invitations/accept` is a self-contained page served by maturad. It shows the tenant and
   address (`/invitations/preview`), signs in or registers (`prompt=create`) at Keycloak with authorization code + PKCE
@@ -191,6 +193,14 @@ request) works in three passes:
 Each result reports `created`, `existing` or `error`, plus the memberships and roles that could not be made. A
 rerun changes nothing it already made. `matura import auth0|clerk|keycloak` converts those systems' exports into
 this format ([migration guide](../guide/migrating.md)).
+
+### 5.1.2 Adding members directly
+
+`POST /v1/tenants/{tid}/members {user_id | email, tenant_role}` makes an existing account a member without asking
+its holder. Operators acting as an owner or admin of the tenant may add any account. Everyone else may add only an
+account whose email is verified and in a domain the tenant verified (§17); otherwise 403 `domain-not-verified`, the
+same answer whether or not such an account exists (an address is checked before it is looked up). For an address in a
+verified domain without an account, 422: invite it. Everyone else joins by accepting an invitation (§5.1).
 
 ### 5.2 Customer portal (TS3, TS8)
 
@@ -261,7 +271,8 @@ this format ([migration guide](../guide/migrating.md)).
   /v1/tenants/{tid}/entitlements` returns `plan`, effective `limits`, `plan_limits`, `overrides` and `usage`
   (members, workspaces, enabled apps).
 - **Support access.** `POST /admin/v1/tenants/{tid}/support-access {reason, duration_minutes ≤ 480}`. The tenant's
-  `support_access` setting (owners set it with `PATCH /v1/tenants/{tid}`): `approval` (default) — the request is
+  `support_access` setting (only its owners set it, with `PATCH /v1/tenants/{tid}`; 403 for everyone else,
+  operators included, unless they are owners of that tenant): `approval` (default) — the request is
   `pending` until an owner approves (`:approve`; the window starts then) or denies it, and lapses after 24 hours;
   `allowed` — it starts at once (`auto_approved`); `off` — 403 `support-access-off`. Owners `:revoke`, the operator
   who asked `:end`s; it expires at `expires_at`. Listed states: `pending`, `active`, `expired`, `denied`,
@@ -652,7 +663,7 @@ destroys its keys. A person's erasure inside a tenant that lives on is still a p
 
 ### 14.2 A user's own data: export and erasure
 
-- `GET /v1/me/export` (`format: matura.user-export/v1`): the profile, memberships in every tenant in any state
+- `GET /v1/me/export` (`format: matura.user-export/v1`; invitations to the address only when it is verified): the profile, memberships in every tenant in any state
   (with tenant slug and name), app role grants active and revoked, invitations to the user's address or accepted
   by them, and the audit events whose actor is the user (newest 50 000, `truncated` beyond). It reads with
   installation scope because the data spans tenants; every query is filtered to the user. Recorded as
@@ -795,8 +806,9 @@ People list their sessions (`current` marks the one whose `sid` the token carrie
 current. Owners and admins list a member's sessions, sign them out everywhere and reset their second factors
 (removes OTP, WebAuthn, passkey and recovery-code credentials, then signs them out; not on oneself). Keycloak
 sessions and credentials belong to the person, not to a tenant, so a tenant acts only on people it **governs**: an
-active member of a company tenant whose email domain that tenant verified (§17), or who belongs to no other
-organisation (personal tenants do not count). Otherwise 403 `not-governed`. Admins cannot act on owners; operators
+active member of a company tenant that **controls their account**, because it verified (§17) the domain of the
+account's verified email, or because it created the account (SCIM provisioning created it, or a temporary-password
+invitation did, §5.1). Belonging to no other organisation gives no tenant any control. Otherwise 403 `not-governed`. Admins cannot act on owners; operators
 need approved support access like for any tenant admin view and are then not limited by this rule. Each action is audited in the tenant's log (`member.signed_out`, `member.mfa_reset`) or, for
 one's own sessions, the installation's (`session.revoked`, `session.revoked_all`). Refresh tokens stop at once, and
 access tokens already issued are revoked (§21): maturad refuses them within a second, apps when they hear of it.
@@ -981,7 +993,8 @@ directory is told apart (migration 0016).
 - **Create:** the email must be in a domain the tenant verified (§17), else 400 `invalidValue`. A `userName` or
   `externalId` already provisioned in the tenant answers 409 `uniqueness` (RFC 7644; Okta and Entra then match by
   filter); a retried create with the same `Idempotency-Key` replays the first answer. maturad looks the email up in
-  Keycloak: an existing account is linked (and its names and attributes updated), otherwise an account is created
+  Keycloak: an existing account whose email is not verified answers 409 (nobody has shown they hold the address; it
+  must be verified, or the account deleted, first); a verified one is linked (and its names and attributes updated), otherwise an account is created
   with the email as username, email verified, no password (the person signs in through the tenant's SSO, whose
   first-login flow links by email). The person is adopted if already in the tenant (for example after a
   just-in-time SSO sign-in), otherwise they join with the SSO connection's `default_tenant_role` (else `member`)
@@ -992,17 +1005,18 @@ directory is told apart (migration 0016).
   schema prefix, path-less values, and Entra ID's forms (`"True"`/`"False"` strings, removing members by a value
   list, `manager` as a plain id). It is applied to the current resource and stored like a PUT under the version
   that was read (a concurrent change answers 412). A replacement that changes nothing keeps the version, so retries
-  are harmless. A changed email must stay in a verified domain. When the tenant governs the person (§16.3; for SCIM
-  users their email domain is verified by the tenant) the Keycloak account follows: email, first and last name, and
-  user attributes `employeeNumber` and `department` (declared in the realm's user profile).
+  are harmless. A changed email must stay in a verified domain. When the tenant controls the account (§16.3) it
+  follows: in Keycloak, email, first and last name, and user attributes `employeeNumber` and `department` (declared
+  in the realm's user profile); in Matura, email and display name. Otherwise (say the person moved the account to an
+  address elsewhere) only the tenant's SCIM record changes, and deprovisioning does not sign them out.
 - **Deactivate** (`active: false`): the membership is deactivated (never the last active owner's: 400), grants made
-  by group mappings are revoked, and the person is signed out of every Keycloak session at once (refresh tokens
+  by group mappings are revoked, and, when the tenant controls the account, the person is signed out of every Keycloak session at once (refresh tokens
   stop; access tokens run out within 5 minutes, and token issuance refuses the deactivated membership). A repeated
   deactivation signs out again, so a retry after Keycloak failed (503) completes it. Reactivating restores the
   membership and the group grants.
 - **Delete:** the person leaves the tenant's groups, the membership is removed and their grants revoked (contract
-  events), and they are signed out when governed. The account is erased (as in §14.2, then deleted in Keycloak)
-  only when SCIM created it, the tenant governs the person and they belong to no other tenant, personal tenants
+  events), and they are signed out when the tenant controls the account (§16.3). The account is erased (as in
+  §14.2, then deleted in Keycloak) only when SCIM created it, its address is in a verified domain and they belong to no other tenant, personal tenants
   included; otherwise it stays for their other organisations. A second DELETE answers 404.
 - **List:** `filter` with `eq` on `userName` (ignoring case), `externalId`, `id`, `active`, `emails.value` and
   `emails[type eq "…"].value`, joined by `and`; others answer 400 `invalidFilter`. `startIndex` (1-based) and
@@ -1122,6 +1136,15 @@ person's consent (§20.5).
 §13.2 includes `on_behalf_of` only when set, so earlier hashes are unchanged). Filtering the audit log by a person's
 id also finds what agents did for them. Delegated calls and agents never manage a tenant (they are members at most)
 and are never operators, and a delegated call from a deactivated agent answers 403.
+
+Both kinds of token, the agent's own and a delegated one, are bound to the tenant in their `tid`:
+
+- a tenant route for any other tenant, or any tenant route with a token that has no `tid`, answers 403
+  `token-tenant-mismatch`, whether or not the person or agent belongs to that tenant;
+- `GET /v1/tenants` and `GET /v1/me/tenants` list the token's tenant only;
+- only a person acting themselves may call `/v1/me/*` other than `GET /v1/me` and `GET /v1/me/tenants` (sessions,
+  second factors, token revocation, consents, data export and erasure), create a tenant, accept an invitation or
+  leave a tenant; others get 403.
 
 ### 20.4 MCP and protected-resource metadata
 

@@ -56,7 +56,8 @@ async def main() -> None:
         await sync.catch_up()
 
         # changes after the bootstrap arrive through the feed
-        await call("POST", f"/v1/tenants/{t1['id']}/members", as_user(alice), {"user_id": str(bob)}, 201)
+        # adding without an invitation takes the operator role (or a verified email domain)
+        await call("POST", f"/v1/tenants/{t1['id']}/members", as_user(alice, True), {"user_id": str(bob)}, 201)
         await call("POST", f"/v1/tenants/{t1['id']}/grants", as_user(alice),
                    {"app": SLUG, "user_id": str(bob), "role": "viewer"}, 201)
         await call("PATCH", f"/v1/tenants/{t1['id']}", as_user(alice), {"name": "A Corp"}, 200)

@@ -114,7 +114,7 @@ func TestAuditLog(t *testing.T) {
 	bob.must(http.StatusOK, "GET", "/v1/me", nil)
 	acme := alice.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "acme", "name": "Acme"})
 	aid := acme["id"].(string)
-	alice.must(http.StatusCreated, "POST", "/v1/tenants/"+aid+"/members", map[string]any{"user_id": bob.user, "tenant_role": "member"})
+	alice.asOperator().must(http.StatusCreated, "POST", "/v1/tenants/"+aid+"/members", map[string]any{"user_id": bob.user, "tenant_role": "member"})
 	inv := alice.must(http.StatusCreated, "POST", "/v1/tenants/"+aid+"/invitations", map[string]any{"email": "dan@example.test"})
 	alice.must(http.StatusNoContent, "DELETE", "/v1/tenants/"+aid+"/invitations/"+inv["id"].(string), nil)
 	// HTML characters, non-ASCII text and numbers must hash the same after a round trip through jsonb
@@ -495,7 +495,7 @@ func TestSecurityPolicy(t *testing.T) {
 	bob.must(http.StatusOK, "GET", "/v1/me", nil)
 	acme := alice.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "acme", "name": "Acme"})
 	aid := acme["id"].(string)
-	alice.must(http.StatusCreated, "POST", "/v1/tenants/"+aid+"/members", map[string]any{"user_id": bob.user, "tenant_role": "member"})
+	alice.asOperator().must(http.StatusCreated, "POST", "/v1/tenants/"+aid+"/members", map[string]any{"user_id": bob.user, "tenant_role": "member"})
 	base := "/v1/tenants/" + aid + "/security-policy"
 
 	p := alice.must(http.StatusOK, "GET", base, nil)

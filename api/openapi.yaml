@@ -7,7 +7,9 @@ info:
     Tenants, workspaces, members, invitations, app enablement, role grants, data placement and the app change feed.
 
     - Users and operators send an OIDC access token from Keycloak (`bearer`). Endpoints under `/admin/v1` need the
-      operator realm role.
+      operator realm role. Agent tokens, their own or delegated, work only in the tenant of their `tid` (403
+      `token-tenant-mismatch` elsewhere) and not on `/v1/me/*` (except `GET /v1/me` and `/v1/me/tenants`),
+      `POST /v1/tenants` or `POST /v1/invitations:accept`.
     - App backends send HTTP Basic with their client id and secret (`appBasic`) to `/v1/apps/{app}/changes`,
       `/snapshot`, `/placements` and `/tenants/{tid}` (resource permissions). Another app's slug answers 404.
     - Keycloak's Matura extension calls `/internal/v1` with the shared `MATURA_INTERNAL_TOKEN` (`internalToken`).
@@ -590,8 +592,8 @@ paths:
       operationId: updateTenant
       summary: Update a tenant
       description: |
-        Owners and admins may rename; only owners (and operators) set `support_access`; only operators change `plan`
-        or `status` (`suspended` with a `reason`, or `active`: the same as `:suspend` and `:resume`). A suspended
+        Owners and admins may rename; only the tenant's owners set `support_access` (403 for operators who are not
+        owners of it); only operators change `plan` or `status` (`suspended` with a `reason`, or `active`: the same as `:suspend` and `:resume`). A suspended
         tenant answers 403 `tenant-suspended` to its members.
       tags: [tenants]
       parameters:
@@ -949,8 +951,11 @@ paths:
       operationId: addMember
       summary: Add a member
       description: |
-        Owners and admins add someone who already has an account, by `user_id` or `email` (422 when no account uses
-        the email; invite them instead). Only owners add owners. The member gets each enabled app's default role.
+        Owners and admins add someone who already has an account, by `user_id` or `email`, without asking them.
+        Unless the caller is an operator, the account's verified email must be in a domain the tenant verified;
+        otherwise 403 `domain-not-verified`, whether or not there is such an account: invite the person instead.
+        422 when no account has verified an address in a verified domain. Only owners add owners. The member gets each
+        enabled app's default role.
       tags: [members]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -1539,7 +1544,8 @@ paths:
         `delivery: temp_password` (needs Keycloak's admin API, 503 otherwise) creates the account with a one-time
         password Keycloak makes the person change at their first sign-in, which joins them to the tenant with the
         invited roles; it works for 72 hours, is in this response only (`Cache-Control: no-store`) and is emailed to
-        `deliver_to` when given. An address that already has an account answers 409 `account-exists`.
+        `deliver_to` when given. Operators may use it for any address, others only for one in a domain the tenant
+        verified (403 `domain-not-verified`; send a link instead). An address that already has an account answers 409 `account-exists`.
       tags: [invitations]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -2005,7 +2011,8 @@ paths:
       summary: Accept an invitation
       description: |
         Called by the signed-in invitee. 410 when the invitation is accepted, revoked or expired, the tenant is not
-        active or the token is unknown; 403 when the signed-in email is not the invited one.
+        active or the token is unknown; 403 when the signed-in email is not the invited one (`wrong-invitee`) or is
+        not verified (`email-not-verified`).
       tags: [invitations]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -4391,8 +4398,9 @@ paths:
       operationId: listMemberSessions
       summary: List a member's sessions
       description: |
-        Owners and admins (admins not for owners), for members the tenant governs: the member's email domain is
-        verified by this tenant, or they belong to no other organisation. Otherwise 403 `not-governed`, since
+        Owners and admins (admins not for owners), for members the tenant governs: it verified the domain of the
+        member's verified email, or it created the account (SCIM or a temporary-password invitation). Otherwise 403
+        `not-governed`, since
         Keycloak sessions span every tenant the person belongs to. Operators need approved support access and then skip this rule.
       tags: [sessions]
       responses:
@@ -5778,7 +5786,7 @@ paths:
       summary: Provision a user
       description: |
         The account email (primary, else work, else first email, else a userName that is an address) must be in one
-        of the tenant's verified domains (400 invalidValue). A Keycloak account with that email is linked, otherwise
+        of the tenant's verified domains (400 invalidValue). A Keycloak account with that verified email is linked (409 when it is not verified), otherwise
         one is created (email verified, no password: sign-in goes through the tenant's SSO). Someone already in the
         tenant (say, who joined through SSO) is adopted; anyone else joins with the SSO connection's default role (else
         member) and the enabled apps' default roles, within the plan's member limit (403). A userName or externalId
@@ -5854,7 +5862,9 @@ paths:
       description: |
         Replaces the user. A replacement that changes nothing keeps the version. `active: false` deactivates the
         membership (never the last owner's, 400), revokes group-made grants and signs the person out everywhere in
-        Keycloak. Name, email, employeeNumber and department follow on the Keycloak account. `If-Match` mismatch: 412.
+        Keycloak. Name, email, employeeNumber and department follow on the account. Sign-out and account changes
+        happen only while the account's email is in a verified domain, or SCIM or a temporary-password invitation of
+        this tenant created it. `If-Match` mismatch: 412.
       tags: [scim]
       security:
         - scimToken: []
@@ -5929,7 +5939,7 @@ paths:
       summary: Deprovision a user
       description: |
         Removes the membership (grants revoked, contract events) and SCIM group memberships, and signs the person out.
-        The account is erased (as `DELETE /v1/me` would) only when SCIM created it, the email domain is verified by
+        The account is erased (as `DELETE /v1/me` would) only when SCIM created it, its email domain is verified by
         the tenant and the person belongs to no other tenant (personal ones included); otherwise it stays.
       tags: [scim]
       security:

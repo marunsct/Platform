@@ -97,7 +97,7 @@ func TestTenantExport(t *testing.T) {
 	aid, gid := acme["id"].(string), globex["id"].(string)
 	base := "/v1/tenants/" + aid
 	bob.must(http.StatusOK, "GET", "/v1/me", nil)
-	alice.must(http.StatusCreated, "POST", base+"/members", map[string]any{"user_id": bob.user, "tenant_role": "admin"})
+	alice.asOperator().must(http.StatusCreated, "POST", base+"/members", map[string]any{"user_id": bob.user, "tenant_role": "admin"})
 	alice.must(http.StatusOK, "PUT", base+"/apps/devflow", nil)
 	alice.must(http.StatusCreated, "POST", base+"/workspaces", map[string]any{"name": "Research"})
 	alice.must(http.StatusCreated, "POST", base+"/grants", map[string]any{"app": "devflow", "user_id": bob.user, "role": "admin"})
@@ -286,7 +286,7 @@ func TestUserDataRights(t *testing.T) {
 	globex := carol.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "globex", "name": "Globex"})
 	aid, gid := acme["id"].(string), globex["id"].(string)
 	bob.must(http.StatusOK, "GET", "/v1/me", nil)
-	alice.must(http.StatusCreated, "POST", "/v1/tenants/"+aid+"/members", map[string]any{"user_id": bob.user, "tenant_role": "admin"})
+	alice.asOperator().must(http.StatusCreated, "POST", "/v1/tenants/"+aid+"/members", map[string]any{"user_id": bob.user, "tenant_role": "admin"})
 	alice.must(http.StatusOK, "PUT", "/v1/tenants/"+aid+"/apps/devflow", nil)
 	alice.must(http.StatusCreated, "POST", "/v1/tenants/"+aid+"/grants", map[string]any{"app": "devflow", "user_id": bob.user, "role": "admin"})
 	bob.must(http.StatusCreated, "POST", "/v1/tenants/"+aid+"/workspaces", map[string]any{"name": "Bob's corner"})
@@ -334,7 +334,7 @@ func TestUserDataRights(t *testing.T) {
 	}
 	op.must(http.StatusConflict, "DELETE", "/admin/v1/users/"+bob.user.String(), nil)
 	bob.must(http.StatusOK, "GET", "/v1/me", nil) // nothing changed
-	bob.must(http.StatusCreated, "POST", "/v1/tenants/"+bid+"/members", map[string]any{"user_id": alice.user, "tenant_role": "owner"})
+	bob.asOperator().must(http.StatusCreated, "POST", "/v1/tenants/"+bid+"/members", map[string]any{"user_id": alice.user, "tenant_role": "owner"})
 
 	bob.must(http.StatusNoContent, "DELETE", "/v1/me", nil)
 	if !reflect.DeepEqual(dir.deleted, []uuid.UUID{bob.user}) {
@@ -447,7 +447,7 @@ func TestAuditRetention(t *testing.T) {
 	aid, gid := acme["id"].(string), globex["id"].(string)
 	base := "/v1/tenants/" + aid
 	bob.must(http.StatusOK, "GET", "/v1/me", nil)
-	alice.must(http.StatusCreated, "POST", base+"/members", map[string]any{"user_id": bob.user, "tenant_role": "admin"})
+	alice.asOperator().must(http.StatusCreated, "POST", base+"/members", map[string]any{"user_id": bob.user, "tenant_role": "admin"})
 	alice.must(http.StatusCreated, "POST", base+"/workspaces", map[string]any{"name": "One"})
 
 	r := alice.must(http.StatusOK, "GET", base+"/retention", nil)

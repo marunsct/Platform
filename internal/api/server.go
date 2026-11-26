@@ -120,7 +120,7 @@ func (s *Server) Handler() http.Handler {
 	api := http.NewServeMux()
 	s.handle(api, "GET /v1/me", s.getMe)
 	s.handle(api, "GET /v1/tenants", s.listTenants)
-	s.handle(api, "POST /v1/tenants", s.createTenant)
+	s.handle(api, "POST /v1/tenants", personOnly(s.createTenant))
 	s.handle(api, "GET /v1/tenants/{tid}", s.getTenant)
 	s.handle(api, "PATCH /v1/tenants/{tid}", s.patchTenant)
 	s.handle(api, "DELETE /v1/tenants/{tid}", s.deleteTenant)
@@ -153,7 +153,7 @@ func (s *Server) Handler() http.Handler {
 	s.handle(api, "POST /v1/tenants/{tid}/invitations:bulk", s.bulkInvitations)
 	s.handle(api, "POST /v1/tenants/{tid}/invitations/{id}", s.invitationAction) // {id}:resend
 	s.handle(api, "DELETE /v1/tenants/{tid}/invitations/{id}", s.revokeInvitation)
-	s.handle(api, "POST /v1/invitations:accept", s.acceptInvitation)
+	s.handle(api, "POST /v1/invitations:accept", personOnly(s.acceptInvitation))
 	s.handle(api, "GET /v1/tenants/{tid}/audit", s.listAudit)
 	s.handle(api, "GET /v1/tenants/{tid}/audit/export", s.exportAudit)
 	s.handle(api, "GET /v1/tenants/{tid}/audit:verify", s.verifyAudit)
@@ -187,10 +187,10 @@ func (s *Server) Handler() http.Handler {
 	s.handle(api, "DELETE /v1/me/consents/{id}", s.withdrawMyConsent)
 	s.handle(api, "GET /v1/tenants/{tid}/agents/{id}/consents", s.agentConsents)
 	s.handle(api, "DELETE /v1/tenants/{tid}/agents/{id}/consents/{cid}", s.withdrawAgentConsent)
-	s.handle(api, "GET /v1/me/sessions", s.mySessions)
-	s.handle(api, "DELETE /v1/me/sessions", s.signOutEverywhere)
-	s.handle(api, "DELETE /v1/me/sessions/{id}", s.deleteMySession)
-	s.handle(api, "GET /v1/me/mfa", s.myMFA)
+	s.handle(api, "GET /v1/me/sessions", personOnly(s.mySessions))
+	s.handle(api, "DELETE /v1/me/sessions", personOnly(s.signOutEverywhere))
+	s.handle(api, "DELETE /v1/me/sessions/{id}", personOnly(s.deleteMySession))
+	s.handle(api, "GET /v1/me/mfa", personOnly(s.myMFA))
 	s.handle(api, "GET /v1/tenants/{tid}/members/{uid}/sessions", s.memberSessions)
 	s.handle(api, "POST /v1/tenants/{tid}/members/{uid}", s.memberAction) // {uid}:sign-out, {uid}:reset-mfa
 	s.handle(api, "GET /v1/tenants/{tid}/sso", s.getSSO)
@@ -206,8 +206,8 @@ func (s *Server) Handler() http.Handler {
 	s.handle(api, "GET /v1/tenants/{tid}/scim/group-mappings", s.listSCIMGroupMappings)
 	s.handle(api, "POST /v1/tenants/{tid}/scim/group-mappings", s.createSCIMGroupMapping)
 	s.handle(api, "DELETE /v1/tenants/{tid}/scim/group-mappings/{id}", s.deleteSCIMGroupMapping)
-	s.handle(api, "GET /v1/me/export", s.exportMe)
-	s.handle(api, "DELETE /v1/me", s.deleteMe)
+	s.handle(api, "GET /v1/me/export", personOnly(s.exportMe))
+	s.handle(api, "DELETE /v1/me", personOnly(s.deleteMe))
 	s.handle(api, "GET /v1/tenants/{tid}/exports", s.listExports)
 	s.handle(api, "POST /v1/tenants/{tid}/exports", s.createExport)
 	s.handle(api, "GET /v1/tenants/{tid}/exports/{id}", s.getExport)
@@ -443,6 +443,8 @@ var (
 		"operators see a tenant's admin views only with support access the tenant approved"}
 	errSupportReadOnly = &apiProblem{http.StatusForbidden, "support-access-read-only",
 		"support access is read-only; change tenants through /admin/v1"}
+	errTokenTenant = &apiProblem{http.StatusForbidden, "token-tenant-mismatch",
+		"an agent's token, delegated ones included, works only in the organisation it was issued for"}
 )
 
 func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
@@ -451,7 +453,8 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	var ap *apiProblem
 	switch {
 	case errors.As(err, &ap):
-		if ap == errSupportAccessRequired || ap == errSupportReadOnly {
+		if ap == errSupportAccessRequired || ap == errSupportReadOnly ||
+			ap == errDirectAdd || ap == errTempPasswordDomain {
 			s.auditDenied(r, ap.typ)
 		}
 		problem(w, ap.status, ap.typ, ap.detail)
@@ -546,6 +549,11 @@ var pendingDeletionRoutes = map[string]bool{"GET /v1/tenants/{tid}": true, "POST
 // support access, which allows reads only, in the tenant's own scope.
 func (s *Server) tenantAccess(r *http.Request, tid uuid.UUID, manage bool) (store.Scope, store.Membership, error) {
 	p := principalFrom(r.Context())
+	// an agent's token, its own or one delegated to it, is good in the tenant it was issued for and nowhere else
+	// (§20.3); the answer is the same whether or not the person or agent belongs to the other tenant
+	if !p.isPerson() && p.TokenTenant != tid {
+		return store.Scope{}, store.Membership{}, errTokenTenant
+	}
 	if p.Operator && operatorTenantRoutes[r.Pattern] {
 		return store.Scope{UserID: p.UserID, Operator: true}.InTenant(tid), store.Membership{TenantRole: "operator"}, nil
 	}
@@ -581,7 +589,7 @@ func (s *Server) tenantAccess(r *http.Request, tid uuid.UUID, manage bool) (stor
 		return sc, m, err
 	}
 	// a delegated call has at most what both the person and the agent (a plain member) may do
-	if manage && (p.Actor != nil || (m.TenantRole != "owner" && m.TenantRole != "admin")) {
+	if manage && (!p.isPerson() || (m.TenantRole != "owner" && m.TenantRole != "admin")) {
 		return sc, m, errForbidden
 	}
 	return sc, m, nil

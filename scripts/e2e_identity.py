@@ -195,7 +195,8 @@ check(len(me["items"]) == 1 and me["items"][0]["current"], f"GET /v1/me/sessions
 mfa = M.get(f"{MD}/v1/me/mfa").json()
 check(mfa["configured"] is False and mfa["required"] is False, f"GET /v1/me/mfa: {mfa}")
 sql(f"INSERT INTO membership (tenant_id, user_id, tenant_role, status, version) VALUES ('{tid}', '{oid}', 'owner', 'active', nextval('matura_version_seq'))")
-# the MFA user is in acme only: the owner governs them
+# acme verifies the members' email domain, so its owner governs them
+sql(f"INSERT INTO tenant_domain (tenant_id, domain, challenge, verified_at, version) VALUES ('{tid}', '{DOMAIN}', 'c', now(), nextval('matura_version_seq'))")
 r = M.get(f"{MD}/v1/tenants/{tid}/members/{uid}/sessions")
 check(r.status_code == 200, f"owner lists a member's sessions: {r.status_code} {r.text[:200]}")
 r = M.post(f"{MD}/v1/tenants/{tid}/members/{uid}:reset-mfa")
@@ -212,7 +213,6 @@ A.post(f"{KC}/admin/realms", json={"realm": idp_realm, "enabled": True, "clients
 kc_user(idp_realm, f"dana@{DOMAIN}", "idp-password-123")
 kc_user(idp_realm, "eve@evil.test", "idp-password-123")
 slug = sql(f"SELECT slug FROM tenant WHERE id = '{tid}'")
-sql(f"INSERT INTO tenant_domain (tenant_id, domain, challenge, verified_at, version) VALUES ('{tid}', '{DOMAIN}', 'c', now(), nextval('matura_version_seq'))")
 r = M.post(f"{MD}/v1/tenants/{tid}/sso", json={"protocol": "oidc", "discovery_url": f"{KC}/realms/{idp_realm}",
                                                 "client_id": "matura", "client_secret": "idp-secret"})
 check(r.status_code == 201, f"connect an OIDC IdP: {r.status_code} {r.text[:300]}")

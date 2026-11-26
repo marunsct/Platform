@@ -176,7 +176,7 @@ func TestSCIMTokens(t *testing.T) {
 
 	bob := client{t: t, srv: e.srv, user: ids.New()}
 	bob.must(http.StatusOK, "GET", "/v1/me", nil)
-	e.owner.must(http.StatusCreated, "POST", "/v1/tenants/"+e.tid+"/members",
+	e.owner.asOperator().must(http.StatusCreated, "POST", "/v1/tenants/"+e.tid+"/members",
 		map[string]any{"user_id": bob.user, "tenant_role": "admin"})
 	bob.must(http.StatusForbidden, "POST", base, map[string]any{"name": "mine"})
 	bob.must(http.StatusForbidden, "GET", base, nil)
@@ -500,7 +500,7 @@ func TestSCIMLinkingAndLimits(t *testing.T) {
 	ownerEmail := e.owner.user.String()[24:] + "@example.test"
 	e.fake.Lock()
 	e.fake.Accounts[e.owner.user.String()] = map[string]any{"id": e.owner.user.String(), "email": ownerEmail,
-		"username": ownerEmail, "enabled": true}
+		"username": ownerEmail, "emailVerified": true, "enabled": true}
 	e.fake.Unlock()
 	own := c.must(http.StatusCreated, "POST", "/Users", map[string]any{"userName": ownerEmail})
 	code, out, _ = c.call("PATCH", "/Users/"+own["id"].(string), map[string]any{

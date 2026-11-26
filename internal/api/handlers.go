@@ -1,7 +1,9 @@
 package api
 
 import (
+	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -29,6 +31,9 @@ func (s *Server) listTenants(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.fail(w, r, err)
 		return
+	}
+	if !p.isPerson() { // an agent learns of its token's organisation only
+		ts = slices.DeleteFunc(ts, func(t store.Tenant) bool { return t.ID != p.TokenTenant })
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": nonNil(ts)})
 }
@@ -103,10 +108,24 @@ func (s *Server) patchTenant(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	if (in.Plan != nil || in.Status != nil) && !sc.Operator ||
-		in.SupportAccess != nil && !sc.Operator && m.TenantRole != "owner" {
+	if (in.Plan != nil || in.Status != nil) && !sc.Operator {
 		s.fail(w, r, errForbidden)
 		return
+	}
+	if in.SupportAccess != nil {
+		// the tenant's owners decide about support access (§5.3): operator scope does not, so an operator needs to be
+		// an owner here, not merely to hold the operator role
+		if sc.Operator {
+			m, err = s.store.MembershipOf(r.Context(), tid, principalFrom(r.Context()).UserID)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				s.fail(w, r, err)
+				return
+			}
+		}
+		if m.TenantRole != "owner" {
+			s.fail(w, r, errForbidden)
+			return
+		}
 	}
 	ver, err := ifMatch(r)
 	if err != nil {
@@ -320,7 +339,12 @@ func (s *Server) listMembers(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": nonNil(ms)})
 }
 
-// addMember adds someone who already has an account. People without one are invited instead (TS6).
+var errDirectAdd = &apiProblem{http.StatusForbidden, "domain-not-verified", "only people whose email is in a " +
+	"domain your organisation has verified can be added directly; invite everyone else"}
+
+// addMember adds someone who already has an account, without asking them: operators may add anyone, others only
+// accounts whose verified email is in a domain the tenant verified (§5.1.2). Everyone else is invited and accepts.
+// Refusals do not depend on whether an account exists.
 func (s *Server) addMember(w http.ResponseWriter, r *http.Request) {
 	tid, ok := pathUUID(w, r, "tid")
 	if !ok {
@@ -346,20 +370,9 @@ func (s *Server) addMember(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, errForbidden)
 		return
 	}
-	var uid uuid.UUID
-	switch {
-	case in.UserID != nil:
-		uid = *in.UserID
-	case in.Email != "":
-		u, err := s.store.FindUserByEmail(r.Context(), in.Email)
-		if err != nil {
-			problem(w, http.StatusUnprocessableEntity, "invalid",
-				"no account uses this email yet; invite the person instead")
-			return
-		}
-		uid = u.ID
-	default:
-		problem(w, http.StatusUnprocessableEntity, "invalid", "give user_id or email")
+	uid, err := s.userToAdd(r, tid, in.UserID, in.Email)
+	if err != nil {
+		s.fail(w, r, err)
 		return
 	}
 	out, err := s.store.AddMember(r.Context(), sc, tid, uid, in.TenantRole)
@@ -368,6 +381,47 @@ func (s *Server) addMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, out)
+}
+
+// userToAdd finds the account addMember names and checks the caller may add it without its consent.
+func (s *Server) userToAdd(r *http.Request, tid uuid.UUID, id *uuid.UUID, email string) (uuid.UUID, error) {
+	ctx, operator := r.Context(), principalFrom(r.Context()).Operator
+	if id == nil && email == "" {
+		return uuid.Nil, &apiProblem{http.StatusUnprocessableEntity, "invalid", "give user_id or email"}
+	}
+	verified := func(email string) error {
+		ok, err := s.store.IsVerifiedDomain(ctx, tid, email)
+		if err == nil && !ok {
+			err = errDirectAdd
+		}
+		return err
+	}
+	if id == nil {
+		if !operator { // before the lookup, so the answer says nothing about the address
+			if err := verified(email); err != nil {
+				return uuid.Nil, err
+			}
+		}
+		u, err := s.store.FindUserByEmail(ctx, email)
+		if errors.Is(err, store.ErrNotFound) {
+			err = &apiProblem{http.StatusUnprocessableEntity, "invalid",
+				"no account uses this email yet; invite the person instead"}
+		}
+		return u.ID, err
+	}
+	if operator {
+		return *id, nil
+	}
+	u, err := s.store.GetUser(ctx, *id)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return uuid.Nil, errDirectAdd
+	case err != nil:
+		return uuid.Nil, err
+	case u.Email == nil || !u.EmailVerified:
+		return uuid.Nil, errDirectAdd
+	}
+	return u.ID, verified(*u.Email)
 }
 
 func (s *Server) patchMember(w http.ResponseWriter, r *http.Request) {
@@ -417,6 +471,10 @@ func (s *Server) removeMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := principalFrom(r.Context())
+	if uid == p.UserID && !p.isPerson() { // leaving an organisation is the person's own decision
+		person(w, r)
+		return
+	}
 	// anyone may leave a tenant; removing others needs owner or admin
 	sc, m, err := s.tenantAccess(r, tid, uid != p.UserID)
 	if err != nil {

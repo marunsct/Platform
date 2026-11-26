@@ -31,6 +31,10 @@ type Principal struct {
 	TokenTenant   uuid.UUID // the token's tid, when it has one
 }
 
+// isPerson says the caller is a person acting themselves: not an agent or service account, and not an agent acting
+// for someone.
+func (p Principal) isPerson() bool { return p.Actor == nil && kindOf(p.Kind) == "human" }
+
 // Actor is the agent a delegated token names in its act claim.
 type Actor struct {
 	ID       uuid.UUID
@@ -108,7 +112,7 @@ func (DevAuthenticator) Authenticate(r *http.Request) (Principal, error) {
 		Actor:         actor,
 		UserID:        id,
 		Email:         r.Header.Get("X-Matura-Dev-Email"),
-		EmailVerified: true,
+		EmailVerified: r.Header.Get("X-Matura-Dev-Email-Verified") != "false",
 		Name:          r.Header.Get("X-Matura-Dev-Name"),
 		Operator:      r.Header.Get("X-Matura-Dev-Operator") == "true",
 		SessionID:     r.Header.Get("X-Matura-Dev-Session"),
