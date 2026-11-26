@@ -284,19 +284,20 @@ and hands your app the credentials) or `app` (you create it and register it with
 you already run per-tenant databases. A tenant's mode is fixed when it enables the app: changing its plan moves no
 data.
 
-**Connecting today.** The SDKs do not route connections yet (planned). Your app:
+**Without an SDK's routing** (another language, or storage you manage), your app:
 
 1. Reads the placement (`GET /v1/apps/{app}/placements/{tid}`) and serves the tenant only when it is `ready`;
    otherwise answer `503` with `Retry-After`. Cache it and refresh on `placement.*` events.
 2. For `platform` storage, asks for credentials (`POST …/placements/{tid}/credentials`), keeps them in memory, asks
    again after `expires_at` and when the database refuses them, and connects to the `host`, `database` and `user`
-   returned. If you set `search_path` yourself in schema mode, use the returned one, followed by `public` when your
-   app lists extensions.
+   returned. If you set `search_path` yourself in schema mode, use the returned one, followed by `public` for your
+   extensions.
 3. In every mode sets `matura.tenant_id` in each transaction (Go: `matura.WithTenant`). In shared mode this and your
    policies are the whole boundary between tenants, and every tenant's credentials are the same two roles.
-4. Refuses a suspended tenant (`matura_tenant.status`). The credentials call answers `409 tenant-suspended`. For a
-   schema or database tenant Matura also disables its role and ends its sessions, within seconds, so drop that
-   tenant's pool and ask again after it resumes; in shared mode nothing but your check stops it.
+4. Refuses a suspended tenant (`matura_tenant.status`). The credentials call answers `409 tenant-suspended`, and
+   `409 conflict` for a moment after a resume. For a schema or database tenant Matura also disables its role and ends
+   its sessions, within seconds, so drop that tenant's pool and ask again after it resumes; in shared mode nothing but
+   your check stops it.
 
 **What the operator can set.** A plan can require a mode; ask for a server of the tenant's own (`dedicated`, with
 database mode: the placement waits until the operator assigns the server); and limit a tenant's role
@@ -380,7 +381,7 @@ Go, `revs.poll(api, "notes", { signal })` in TypeScript, `asyncio.create_task(re
 | Cross-tenant | create records as tenant A, read and write them as tenant B through every route: expect 404 |
 | RLS fails closed | open a transaction without `matura.tenant_id`: every tenant table returns no rows |
 | Sync | feed shuffled and duplicated events: the contract tables end in the same state |
-| Conformance | `matura conformance --app <url> --manifest matura.yaml` before each release |
+| Conformance | `matura-conformance --app <url> --manifest matura.yaml` before each release |
 | Modes | run the cross-tenant suite once per storage mode your app supports |
 
 ## 12. Checklist before you ship

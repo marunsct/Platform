@@ -397,10 +397,10 @@ next apply unless the manifest drops it too.
 
 ## 7. Data placement
 
-This section says what is built. What is marked **planned** is not: the SDKs' routing and migration helpers (§7.5,
-§7.6), password rotation (§7.4), moving a tenant between modes or servers (M5), and services other than Postgres
-([plan 24](../plan/24-data-service-tenancy.md)). Matura creates storage, hands out credentials and drops the storage;
-it never creates tables, runs migrations or reads app data, and it does not back up the databases it creates.
+This section says what is built. What is marked **planned** is not: password rotation (§7.4), moving a tenant between
+modes or servers (M5), and services other than Postgres ([plan 24](../plan/24-data-service-tenancy.md)). Matura creates
+storage, hands out credentials and drops the storage; it never creates tables, runs migrations or reads app data, and
+it does not back up the databases it creates.
 
 ### 7.1 Modes and managers
 
@@ -532,8 +532,8 @@ Rules every SDK keeps:
    once when the app passes the tenant's `tenant.*`, `placement.*` or `tenant_app.*` event to the router. A refusal
    discards them. While maturad cannot be reached (network error, `429`, `5xx` other than a tenant key's) they are
    used until `expires_at`.
-4. Pools of schema and database tenants are small (2 connections, up to 5), at most 200 are kept, least recently used
-   closed first, unused ones after 10 minutes, and never one in use. Large installations put PgBouncer in front.
+4. Pools of schema and database tenants are small (at most 5 connections; Python keeps 2 open), at most 200 pools are
+   kept, least recently used closed first, unused ones after 10 minutes, and never one in use. Large installations put PgBouncer in front.
 5. App-managed placements are not routed: the app connects to its own storage.
 
 A suspension therefore reaches a shared-mode tenant within the 60 s of rule 3 (at once with the event); schema and
@@ -901,7 +901,8 @@ recorded in the binary, or `dev` and `unknown`. Releases are made from tags `vX.
 | API | `httptest` server over the store: CRUD, problem+json errors, last-owner rule, idempotency keys |
 | Cross-tenant | every tenant route called as tenant B with tenant A's ids returns 404 |
 | Provisioner | creates, suspends and drops a shared database, a schema and a database on the test server, with a superuser and with an admin that has only `CREATEDB` and `CREATEROLE`; the runtime role cannot read another tenant's schema or database; CI runs these on password-auth Postgres 16 and 18 |
-| SDK | fake issuer, contract apply with shuffled duplicated events; routing in all three modes (planned, §7.5) |
+| SDK | fake issuer, contract apply with shuffled duplicated events; on a real Postgres, shared-mode row-level security, and routing in all three modes against a fake placement API (the migration helper too, in Python) |
+| SDK routing | `scripts/e2e-routing.sh` (CI job `sdk-routing`): the three SDKs against a real `maturad` and its provisioner in all three modes, with the migration helper, extensions, suspension and resumption |
 | Permissions | `internal/fga` unit tests and an in-memory fake (`fga/fgatest`); the same client and API suites run against a real OpenFGA when `MATURA_TEST_OPENFGA_URL` is set (`openfga run --datastore-engine memory`) |
 | Keycloak | `internal/keycloak` against an in-memory fake (`keycloaktest`, also used by the API tests); with `MATURA_TEST_KEYCLOAK_URL` against a real Keycloak 26.8 in a throwaway realm (sessions, credentials, identity providers, the realm export when the server has the extension) |
 | End to end | Compose stack with Keycloak and the example app (TS7); `scripts/e2e_identity.py` (MFA enrolment and challenge, recovery codes, step-up, member MFA reset, tenant OIDC IdP with JIT join, auto-link and a refused foreign domain, social sign-in, SSO-only with break-glass, and a SAML IdP brokered through Keycloak with `matura-mockidp`, including a refused altered response) |
