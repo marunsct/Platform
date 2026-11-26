@@ -180,7 +180,7 @@ func (s *Store) CreateDBServer(ctx context.Context, sc Scope, km secrets.KeyMana
 		if err != nil {
 			return err
 		}
-		out, err = scanDBServer(tx.QueryRow(ctx, `INSERT INTO db_server (id, name, host, port, admin_user, admin_secret,
+		out, err = scanDBServer(tx.QueryRow(ctx, `INSERT INTO service_instance (id, name, host, port, admin_user, admin_secret,
 			admin_secret_fingerprint, sslmode, region, dedicated, labels, status, version)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'active', $12) RETURNING `+dbServerCols,
 			id, in.Name, in.Host, in.Port, in.AdminUser, sealed, km.Fingerprint([]byte(in.AdminPassword)), in.SSLMode,
@@ -196,7 +196,7 @@ func (s *Store) CreateDBServer(ctx context.Context, sc Scope, km secrets.KeyMana
 func (s *Store) ListDBServers(ctx context.Context, sc Scope) ([]DBServer, error) {
 	var out []DBServer
 	err := s.tx(ctx, sc, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT `+dbServerCols+` FROM db_server ORDER BY name`)
+		rows, err := tx.Query(ctx, `SELECT `+dbServerCols+` FROM service_instance WHERE kind = 'postgres' ORDER BY name`)
 		if err != nil {
 			return err
 		}
@@ -246,10 +246,10 @@ func (s *Store) UpdateDBServer(ctx context.Context, sc Scope, km secrets.KeyMana
 				return err
 			}
 		}
-		out, err = scanDBServer(tx.QueryRow(ctx, `UPDATE db_server SET status = coalesce($2, status),
+		out, err = scanDBServer(tx.QueryRow(ctx, `UPDATE service_instance SET status = coalesce($2, status),
 			region = coalesce($3, region), dedicated = coalesce($4, dedicated), labels = coalesce($5::jsonb, labels),
 			admin_secret = coalesce($6, admin_secret), admin_secret_fingerprint = coalesce($7, admin_secret_fingerprint),
-			version = $8, updated_at = now() WHERE id = $1 RETURNING `+dbServerCols,
+			version = $8, updated_at = now() WHERE id = $1 AND kind = 'postgres' RETURNING `+dbServerCols,
 			id, p.Status, p.Region, p.Dedicated, labels, sealed, fp, v))
 		if err != nil {
 			return err
@@ -263,11 +263,11 @@ func (s *Store) UpdateDBServer(ctx context.Context, sc Scope, km secrets.KeyMana
 // tenant never shares a server, and no other tenant's data goes onto a dedicated one. It locks the server's row, which
 // assigning and recording a placement also take.
 func checkDedicatedChange(ctx context.Context, tx pgx.Tx, id uuid.UUID, dedicated bool) error {
-	if err := tx.QueryRow(ctx, `SELECT 1 FROM db_server WHERE id = $1 FOR UPDATE`, id).Scan(new(int)); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT 1 FROM service_instance WHERE id = $1 AND kind = 'postgres' FOR UPDATE`, id).Scan(new(int)); err != nil {
 		return mapErr(err)
 	}
 	var n int
-	if err := tx.QueryRow(ctx, `SELECT count(*) FROM placement WHERE db_server_id = $1 AND state <> 'deleted'
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM binding WHERE instance_id = $1 AND state <> 'deleted'
 		AND dedicated <> $2`, id, dedicated).Scan(&n); err != nil {
 		return err
 	}
@@ -284,14 +284,14 @@ func checkDedicatedChange(ctx context.Context, tx pgx.Tx, id uuid.UUID, dedicate
 func (s *Store) DeleteDBServer(ctx context.Context, sc Scope, id uuid.UUID) error {
 	return s.tx(ctx, sc, func(tx pgx.Tx) error {
 		var used int
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM placement WHERE db_server_id = $1 AND state <> 'deleted'`, id).
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM binding WHERE instance_id = $1 AND state <> 'deleted'`, id).
 			Scan(&used); err != nil {
 			return err
 		}
 		if used > 0 {
 			return invalid("%d tenant placements still use this server; drain it and move them first", used)
 		}
-		tag, err := tx.Exec(ctx, `DELETE FROM db_server WHERE id = $1`, id)
+		tag, err := tx.Exec(ctx, `DELETE FROM service_instance WHERE id = $1 AND kind = 'postgres'`, id)
 		if err != nil {
 			return mapErr(err)
 		}
@@ -309,7 +309,8 @@ func (s *Store) DBServerAdminURL(ctx context.Context, sc Scope, km secrets.KeyMa
 	var port int
 	var sealed []byte
 	err := s.tx(ctx, sc, func(tx pgx.Tx) error {
-		return mapErr(tx.QueryRow(ctx, `SELECT host, port, admin_user, admin_secret, sslmode FROM db_server WHERE id = $1`, id).
+		return mapErr(tx.QueryRow(ctx, `SELECT host, port, admin_user, admin_secret, sslmode FROM service_instance
+			WHERE id = $1 AND kind = 'postgres'`, id).
 			Scan(&host, &port, &user, &sealed, &sslmode))
 	})
 	if err != nil {

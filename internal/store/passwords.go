@@ -53,7 +53,7 @@ type PasswordJob struct {
 
 // members selects a job's placements ($1: placement id, or zero; $2: app; $3: server).
 const members = `(($1::uuid <> '00000000-0000-0000-0000-000000000000' AND p.id = $1)
-	OR ($1::uuid = '00000000-0000-0000-0000-000000000000' AND p.app_id = $2 AND p.db_server_id = $3
+	OR ($1::uuid = '00000000-0000-0000-0000-000000000000' AND p.app_id = $2 AND p.instance_id = $3
 		AND p.mode = 'shared' AND p.manager = 'platform' AND p.state <> 'deleted' AND p.role_name IS NOT NULL))`
 
 // NextPasswordJob returns the next password change due, to be finished or to be copied to a placement that lacks it,
@@ -64,12 +64,12 @@ func (s *Store) NextPasswordJob(ctx context.Context) (PasswordJob, error) {
 	period := fmt.Sprintf("%d seconds", int64(s.passwordRotation.Seconds()))
 	rotating := s.passwordRotation > 0
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `SELECT p.id, p.app_id, p.db_server_id,
+		err := tx.QueryRow(ctx, `SELECT p.id, p.app_id, p.instance_id,
 				$1 AND p.password_changed_at <= now() - $2::interval, p.pending_role_secret IS NOT NULL,
 				p.rotation_attempts
-			FROM placement p JOIN tenant t ON t.id = p.tenant_id
+			FROM binding p JOIN tenant t ON t.id = p.tenant_id
 			WHERE p.manager = 'platform' AND p.mode IN ('schema', 'database') AND p.role_name IS NOT NULL
-			  AND p.db_server_id IS NOT NULL AND p.state IN ('provisioned', 'migrating', 'ready')
+			  AND p.instance_id IS NOT NULL AND p.state IN ('provisioned', 'migrating', 'ready')
 			  AND p.rotation_attempt_at <= now()
 			  AND (p.pending_role_secret IS NOT NULL OR ($1 AND p.password_changed_at <= now() - $2::interval
 					AND NOT p.login_disabled AND NOT p.access_pending AND NOT `+loginDisabled+`))
@@ -79,13 +79,13 @@ func (s *Store) NextPasswordJob(ctx context.Context) (PasswordJob, error) {
 			return err
 		}
 		j = PasswordJob{Shared: true}
-		return mapErr(tx.QueryRow(ctx, `SELECT p.app_id, p.db_server_id,
+		return mapErr(tx.QueryRow(ctx, `SELECT p.app_id, p.instance_id,
 				$1 AND min(p.password_changed_at) <= now() - $2::interval,
 				bool_or(p.pending_role_secret IS NOT NULL), max(p.rotation_attempts)
-			FROM placement p
+			FROM binding p
 			WHERE p.manager = 'platform' AND p.mode = 'shared' AND p.role_name IS NOT NULL
-			  AND p.db_server_id IS NOT NULL AND p.state <> 'deleted'
-			GROUP BY p.app_id, p.db_server_id
+			  AND p.instance_id IS NOT NULL AND p.state <> 'deleted'
+			GROUP BY p.app_id, p.instance_id
 			HAVING max(p.rotation_attempt_at) <= now()
 			   AND (bool_or(p.pending_role_secret IS NOT NULL) OR bool_or(p.role_secret IS NULL)
 					OR ($1 AND min(p.password_changed_at) <= now() - $2::interval))
@@ -107,7 +107,7 @@ type passwordHolder struct {
 func passwordHolders(ctx context.Context, tx pgx.Tx, j PasswordJob, lock string) ([]passwordHolder, error) {
 	rows, err := tx.Query(ctx, `SELECT p.id, p.tenant_id, a.slug, p.role_name, p.owner_role_name, p.role_secret,
 			p.owner_role_secret, p.pending_role_secret, p.pending_owner_secret
-		FROM placement p JOIN app a ON a.id = p.app_id WHERE `+members+` ORDER BY p.id `+lock,
+		FROM binding p JOIN app a ON a.id = p.app_id WHERE `+members+` ORDER BY p.id `+lock,
 		j.PlacementID, j.AppID, j.DBServerID)
 	if err != nil {
 		return nil, err
@@ -194,7 +194,7 @@ func (s *Store) PreparePasswords(ctx context.Context, km secrets.KeyManager, j P
 			}
 		}
 		for id, p := range sealed {
-			if _, err := tx.Exec(ctx, `UPDATE placement SET pending_role_secret = $2, pending_owner_secret = $3
+			if _, err := tx.Exec(ctx, `UPDATE binding SET pending_role_secret = $2, pending_owner_secret = $3
 				WHERE id = $1 AND state <> 'deleted'`, id, p.role, p.owner); err != nil {
 				return err
 			}
@@ -243,7 +243,7 @@ func (s *Store) ApplyPasswords(ctx context.Context, km secrets.KeyManager, j Pas
 			if h.pending == nil {
 				p = sealed[h.id]
 			}
-			if _, err := tx.Exec(ctx, `UPDATE placement SET role_secret = $2, owner_role_secret = $3,
+			if _, err := tx.Exec(ctx, `UPDATE binding SET role_secret = $2, owner_role_secret = $3,
 					pending_role_secret = NULL, pending_owner_secret = NULL, password_changed_at = now(),
 					rotation_attempts = 0, rotation_attempt_at = now(), error = NULL, updated_at = now()
 				WHERE id = $1`, h.id, p.role, p.owner); err != nil {
@@ -303,7 +303,7 @@ func (s *Store) RepairPasswords(ctx context.Context, km secrets.KeyManager, j Pa
 			}
 		}
 		for id, p := range sealed {
-			if _, err := tx.Exec(ctx, `UPDATE placement SET role_secret = $2, owner_role_secret = $3, error = NULL,
+			if _, err := tx.Exec(ctx, `UPDATE binding SET role_secret = $2, owner_role_secret = $3, error = NULL,
 				rotation_attempts = 0 WHERE id = $1 AND state <> 'deleted'`, id, p.role, p.owner); err != nil {
 				return err
 			}
@@ -322,7 +322,7 @@ func (s *Store) PasswordFailed(ctx context.Context, j PasswordJob, cause error) 
 	wait := min(5*time.Second<<min(j.Attempts, 6), 5*time.Minute)
 	msg := storable(cause.Error(), 500)
 	return s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `UPDATE placement p SET error = $4, rotation_attempts = rotation_attempts + 1,
+		_, err := tx.Exec(ctx, `UPDATE binding p SET error = $4, rotation_attempts = rotation_attempts + 1,
 			rotation_attempt_at = now() + $5::interval WHERE `+members, j.PlacementID, j.AppID, j.DBServerID, msg,
 			fmt.Sprintf("%d seconds", int(wait.Seconds())))
 		return err

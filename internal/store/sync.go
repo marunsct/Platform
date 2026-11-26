@@ -232,8 +232,8 @@ func (s *Store) AppSnapshot(ctx context.Context, app App, tenantID uuid.UUID) (S
 		if out.Grants, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (Grant, error) { return scanGrant(r) }); err != nil {
 			return err
 		}
-		p, err := scanPlacement(tx.QueryRow(ctx, `SELECT `+placementCols+` FROM placement WHERE tenant_id = $1
-			AND app_id = $2`, tenantID, app.ID))
+		p, err := scanPlacement(tx.QueryRow(ctx, `SELECT `+placementCols+` FROM binding WHERE tenant_id = $1
+			AND app_id = $2 AND service = 'main'`, tenantID, app.ID))
 		switch {
 		case err == nil:
 			out.Placement = &p

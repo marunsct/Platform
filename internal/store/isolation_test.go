@@ -33,6 +33,8 @@ type tenantTable struct {
 	operatorOnly bool
 	// anyoneInserts: by design any scope may add a row for any tenant (and still not read it).
 	anyoneInserts bool
+	// view: a view, which must be security_invoker so that the row-level security of what it reads applies.
+	view bool
 }
 
 // In an order in which each row's references already exist.
@@ -50,8 +52,10 @@ var tenantTables = []tenantTable{
 	{name: "invitation", column: "tenant_id", seed: `INSERT INTO invitation (id, tenant_id, email, tenant_role, delivery,
 		token_hash, expires_at, state, version) VALUES (gen_random_uuid(), '{t}', 'i@x.test', 'member', 'link',
 		decode(md5('{t}'), 'hex'), now() + interval '1 day', 'pending', 1)`},
-	{name: "placement", column: "tenant_id", seed: `INSERT INTO placement (id, tenant_id, app_id, mode, manager, state, version)
+	{name: "binding", column: "tenant_id", seed: `INSERT INTO binding (id, tenant_id, app_id, mode, manager, state, version)
 		VALUES (gen_random_uuid(), '{t}', '{app}', 'shared', 'app', 'requested', 1)`},
+	// the view older replicas use, over the binding above; attacked like a table
+	{name: "placement", column: "tenant_id", view: true},
 	{name: "email_outbox", column: "tenant_id", operatorOnly: true, anyoneInserts: true,
 		seed: `INSERT INTO email_outbox (tenant_id, to_address, subject, body_text) VALUES ('{t}', 'e@x.test', 's', 'b')`},
 	{name: "audit_event", column: "tenant_id", seed: `INSERT INTO audit_event (tenant_id, seq, time, actor_kind, action,
@@ -123,13 +127,14 @@ var sharedTables = map[string]struct {
 	"app_user":          {why: "installation-wide, guarded by the API (§3); last_tenant_id is a preference", refersToTenant: true},
 	"audit_redaction":   {why: "erased people, as hashes"},
 	"billing_export":    {why: "one export cursor per billing provider"},
-	"db_server":         {why: "installation-wide, guarded by the API (§3)"},
+	"db_server":         {why: "view of service_instance, security_invoker"},
 	"fga_app_model":     {why: "OpenFGA bookkeeping per app"},
 	"fga_state":         {why: "OpenFGA bookkeeping"},
 	"idempotency_key":   {why: "per caller, with row-level security of its own (TestSharedTableRowSecurity)"},
 	"outbox":            {why: "the change queue, read across tenants; the feed filters per app (§3, §8)", refersToTenant: true},
 	"outbox_horizon":    {why: "one row for the change feed"},
 	"plan":              {why: "installation-wide, guarded by the API (§3)"},
+	"service_instance":  {why: "installation-wide, guarded by the API (§3)"},
 	"schema_migrations": {why: "migration bookkeeping"},
 	"webhook_endpoint":  {why: "operator-only row-level security of its own (TestSharedTableRowSecurity)"},
 }
@@ -145,12 +150,14 @@ func coverageGaps(ctx context.Context, db *pgxpool.Pool) ([]string, error) {
 		rls, forced     bool
 		policies        int
 		columns, refers []string // refers: tables its foreign keys point at
+		invoker         bool     // a view that is security_invoker
 	}
 	rows, err := db.Query(ctx, `SELECT c.relname::text, c.relkind::text, c.relrowsecurity, c.relforcerowsecurity,
 			(SELECT count(*) FROM pg_policy p WHERE p.polrelid = c.oid),
 			ARRAY(SELECT a.attname::text FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped),
 			ARRAY(SELECT f.relname::text FROM pg_constraint k JOIN pg_class f ON f.oid = k.confrelid
-				WHERE k.conrelid = c.oid AND k.contype = 'f')
+				WHERE k.conrelid = c.oid AND k.contype = 'f'),
+			coalesce('security_invoker=true' = ANY (c.reloptions), false)
 		FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 		WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast') AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
 			AND NOT c.relispartition
@@ -160,7 +167,7 @@ func coverageGaps(ctx context.Context, db *pgxpool.Pool) ([]string, error) {
 	}
 	relations, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (relation, error) {
 		var x relation
-		return x, r.Scan(&x.name, &x.kind, &x.rls, &x.forced, &x.policies, &x.columns, &x.refers)
+		return x, r.Scan(&x.name, &x.kind, &x.rls, &x.forced, &x.policies, &x.columns, &x.refers, &x.invoker)
 	})
 	if err != nil {
 		return nil, err
@@ -175,7 +182,11 @@ func coverageGaps(ctx context.Context, db *pgxpool.Pool) ([]string, error) {
 	for _, r := range relations {
 		found[r.name] = true
 		if r.kind != "r" && r.kind != "p" {
-			add("%s: a view or foreign table reads past row-level security unless built not to; cover it here", r.name)
+			t, owned := listed[r.name]
+			_, isShared := sharedTables[r.name]
+			if r.kind != "v" || !r.invoker || !(owned && t.view || isShared) {
+				add("%s: a view or foreign table reads past row-level security unless built not to; cover it here", r.name)
+			}
 			continue
 		}
 		ofTenant := slices.Contains(r.columns, "tenant_id") || slices.ContainsFunc(r.refers, func(f string) bool {
@@ -284,6 +295,9 @@ func TestCrossTenantIsolation(t *testing.T) {
 		exec(`INSERT INTO app_user (id, kind, status, version) VALUES ($1, 'human', 'active', 1)`, u)
 	}
 	for _, table := range tenantTables {
+		if table.view {
+			continue // shows rows seeded for its table
+		}
 		for _, tid := range []uuid.UUID{a, b} {
 			exec(strings.NewReplacer("{t}", tid.String(), "{u}", person[tid].String(), "{app}", app.String()).Replace(table.seed))
 		}
@@ -485,6 +499,7 @@ func TestIsolationCoverageIsRequired(t *testing.T) {
 			REFERENCES workspace (tenant_id, id))`,
 		`CREATE TABLE new_plain (id int)`,
 		`CREATE VIEW new_view AS SELECT * FROM workspace`,
+		`ALTER VIEW placement SET (security_invoker = false)`,
 		`CREATE SCHEMA side; CREATE TABLE side.new_elsewhere (tenant_id uuid)`,
 		`CREATE FUNCTION new_definer() RETURNS int LANGUAGE sql SECURITY DEFINER AS 'SELECT 1'`,
 		`ALTER TABLE usage_event NO FORCE ROW LEVEL SECURITY`,
@@ -505,7 +520,7 @@ func TestIsolationCoverageIsRequired(t *testing.T) {
 		got = append(got, g[:strings.Index(g, ":")])
 	}
 	want := []string{"billing_customer", "function new_definer", "new_child", "new_elsewhere", "new_plain", "new_view",
-		"new_with_tenant", "plan", "usage_counter", "usage_event"}
+		"new_with_tenant", "placement", "plan", "usage_counter", "usage_event"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("reported %v, want %v\n%s", got, want, strings.Join(gaps, "\n"))
 	}

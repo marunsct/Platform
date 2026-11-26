@@ -146,7 +146,8 @@ func (s *Store) agentTokenContext(ctx context.Context, ag Agent, req TokenReques
 			}
 		}
 		var mode *string
-		if err := tx.QueryRow(ctx, `SELECT mode FROM placement WHERE tenant_id = $1 AND app_id = $2`, t.ID, app.ID).
+		if err := tx.QueryRow(ctx, `SELECT mode FROM binding WHERE tenant_id = $1 AND app_id = $2
+			AND service = 'main'`, t.ID, app.ID).
 			Scan(&mode); err != nil && mapErr(err) != ErrNotFound {
 			return err
 		}

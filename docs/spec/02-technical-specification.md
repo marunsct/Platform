@@ -72,11 +72,11 @@ role_grant(id, tenant_id, app_id, workspace_id NULL, subject_type, subject_id, r
 invitation(id, tenant_id, email, tenant_role, app_roles jsonb, delivery, deliver_to, token_hash,
            expires_at, state, invited_by, version, …)
 plan(id, name, data_mode_required NULL, data_mode_default, dedicated bool, limits jsonb)
-db_server(id, name UNIQUE, host, port, admin_user, admin_secret bytea (encrypted), region, dedicated bool,
-          labels jsonb, status, version, …)
-placement(id, tenant_id, app_id, mode, manager, db_server_id NULL, database_name, schema_name, role_name,
-          role_secret bytea (encrypted) NULL, location_label, state, error, dedicated bool, login_disabled bool,
-          role_limits jsonb, version, …)                                           UNIQUE(tenant_id, app_id)
+service_instance(id, kind postgres|valkey, name UNIQUE, host, port, admin_user, admin_secret bytea (encrypted),
+          sslmode, region, dedicated bool, labels jsonb, status, version, …)        (migration 0046: was db_server)
+binding(id, tenant_id, app_id, service, kind, mode, manager, instance_id NULL, database_name, schema_name, role_name,
+        role_secret bytea (encrypted) NULL, location_label, state, error, dedicated bool, login_disabled bool,
+        role_limits jsonb, version, …)                (0046: was placement)       UNIQUE(tenant_id, app_id, service)
 webhook_endpoint(id, app_id, url, secret (encrypted), events text[], status, failing_since, failed_at, failed_reason, …)
 outbox(id bigserial, version, tenant_id, type, subject, payload jsonb, created_at)
 webhook_delivery(endpoint_id, outbox_id, attempts, next_attempt_at, last_status, delivered_at)
@@ -106,7 +106,13 @@ scope, so leaving a tenant runs in its scope and erasure in operator scope.
 Each request opens a transaction and runs `SELECT set_config('matura.tenant_id', $1, true),
 set_config('matura.scope', $2, true)` first (safe behind PgBouncer transaction pooling). `scope` is `tenant` for
 tenant users and apps, `operator` only for operator tokens; a missing setting returns no rows. `app_user`, `app`,
-`app_role`, `plan` and `db_server` are installation-wide and guarded by the API layer (operator scope), not RLS.
+`app_role`, `plan` and `service_instance` are installation-wide and guarded by the API layer (operator scope), not RLS.
+
+`db_server` and `placement` remain as views, over the `postgres` instances and the bindings of the service `main`, so
+that replicas from before migration 0046 keep working during a rolling upgrade (§7.9.4). They are `security_invoker`
+(Postgres 15 or newer for the control-plane database), so the row-level security of `binding` applies through
+`placement`. Sealed secrets kept the associated data they were written with (`db_server:<id>`,
+`placement:<id>:<purpose>`), and the key status reports them under the old names.
 
 Two shared tables that belong to no tenant have forced RLS of their own (migration 0026): `idempotency_key` is
 limited to its caller (`principal = matura.user_id`) or operator scope, which clears expired keys, and

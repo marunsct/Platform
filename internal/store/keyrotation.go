@@ -3,6 +3,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"time"
@@ -21,6 +22,7 @@ import (
 // and is lost when the earlier key is removed.
 type sealedColumn struct {
 	table, column string
+	reported      string // the table's name in reports and errors, when not table
 	id            string // SQL naming a row as text
 	match         string // SQL finding the row so named ($1)
 	where         string // further condition on the rows to read, if any
@@ -33,11 +35,11 @@ func byColumn(table, key, column, aad, suffix string) sealedColumn {
 }
 
 var sealedColumns = []sealedColumn{
-	byColumn("db_server", "id", "admin_secret", "db_server:", ""),
-	byColumn("placement", "id", "role_secret", "placement:", ":runtime"),
-	byColumn("placement", "id", "owner_role_secret", "placement:", ":owner"),
-	byColumn("placement", "id", "pending_role_secret", "placement:", ":runtime"),
-	byColumn("placement", "id", "pending_owner_secret", "placement:", ":owner"),
+	byColumn("service_instance", "id", "admin_secret", "db_server:", "").as("db_server"),
+	byColumn("binding", "id", "role_secret", "placement:", ":runtime").as("placement"),
+	byColumn("binding", "id", "owner_role_secret", "placement:", ":owner").as("placement"),
+	byColumn("binding", "id", "pending_role_secret", "placement:", ":runtime").as("placement"),
+	byColumn("binding", "id", "pending_owner_secret", "placement:", ":owner").as("placement"),
 	byColumn("webhook_endpoint", "id", "secret", "webhook:", ""),
 	byColumn("audit_sink", "id", "secret", "audit_sink:", ""),
 	byColumn("tenant_sso", "tenant_id", "client_secret", "tenant_sso:", ""),
@@ -48,14 +50,23 @@ var sealedColumns = []sealedColumn{
 		where: "sealed_by = 'installation' AND status <> 'destroyed'", aad: "tenant_key:"},
 }
 
+// as keeps the name a column was reported under before its table was renamed (ADR 0010); the associated data keeps
+// the old name too, since stored values carry it.
+func (c sealedColumn) as(name string) sealedColumn {
+	c.reported = name
+	return c
+}
+
 type sealedItem struct {
 	col *sealedColumn
 	row string
 	ct  []byte
 }
 
-func (it sealedItem) name() string { return it.col.table + "." + it.col.column }
-func (it sealedItem) aad() string  { return it.col.aad + it.row + it.col.aadSuffix }
+func (it sealedItem) name() string {
+	return cmp.Or(it.col.reported, it.col.table) + "." + it.col.column
+}
+func (it sealedItem) aad() string { return it.col.aad + it.row + it.col.aadSuffix }
 
 // sealedItems reads every stored sealed value.
 func (s *Store) sealedItems(ctx context.Context) ([]sealedItem, error) {

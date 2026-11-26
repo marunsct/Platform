@@ -198,7 +198,7 @@ func (s *Store) FinishDeletedTenants(ctx context.Context) (int, error) {
 	}()
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT id FROM tenant t WHERE status = 'deleting' AND NOT EXISTS
-			(SELECT 1 FROM placement p WHERE p.tenant_id = t.id AND p.state <> 'deleted') LIMIT 100 FOR UPDATE`)
+			(SELECT 1 FROM binding p WHERE p.tenant_id = t.id AND p.state <> 'deleted') LIMIT 100 FOR UPDATE`)
 		if err != nil {
 			return err
 		}

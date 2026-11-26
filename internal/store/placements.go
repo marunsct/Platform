@@ -31,7 +31,8 @@ func placementAAD(id uuid.UUID, purpose string) string {
 func (s *Store) ListPlacements(ctx context.Context, sc Scope, tenantID uuid.UUID) ([]Placement, error) {
 	var out []Placement
 	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT `+placementCols+` FROM placement WHERE tenant_id = $1 ORDER BY created_at`,
+		rows, err := tx.Query(ctx, `SELECT `+placementCols+` FROM binding
+			WHERE tenant_id = $1 AND service = 'main' ORDER BY created_at`,
 			tenantID)
 		if err != nil {
 			return err
@@ -47,8 +48,8 @@ func (s *Store) AppPlacement(ctx context.Context, app App, tenantID uuid.UUID) (
 	var out Placement
 	err := s.tx(ctx, Scope{TenantID: tenantID, Operator: true}, func(tx pgx.Tx) error {
 		var err error
-		out, err = scanPlacement(tx.QueryRow(ctx, `SELECT `+placementCols+` FROM placement
-			WHERE tenant_id = $1 AND app_id = $2`, tenantID, app.ID))
+		out, err = scanPlacement(tx.QueryRow(ctx, `SELECT `+placementCols+` FROM binding
+			WHERE tenant_id = $1 AND app_id = $2 AND service = 'main'`, tenantID, app.ID))
 		return err
 	})
 	return out, err
@@ -59,8 +60,8 @@ func (s *Store) changePlacement(ctx context.Context, app App, tenantID uuid.UUID
 	fn func(tx pgx.Tx, p Placement) (state, event string, err error)) (Placement, error) {
 	var out Placement
 	err := s.tx(ctx, Scope{TenantID: tenantID, Operator: true}, func(tx pgx.Tx) error {
-		p, err := scanPlacement(tx.QueryRow(ctx, `SELECT `+placementCols+` FROM placement
-			WHERE tenant_id = $1 AND app_id = $2 FOR UPDATE`, tenantID, app.ID))
+		p, err := scanPlacement(tx.QueryRow(ctx, `SELECT `+placementCols+` FROM binding
+			WHERE tenant_id = $1 AND app_id = $2 AND service = 'main' FOR UPDATE`, tenantID, app.ID))
 		if err != nil {
 			return err
 		}
@@ -73,7 +74,7 @@ func (s *Store) changePlacement(ctx context.Context, app App, tenantID uuid.UUID
 		if err != nil {
 			return err
 		}
-		out, err = scanPlacement(tx.QueryRow(ctx, `UPDATE placement SET state = $2, error = NULL, version = $3,
+		out, err = scanPlacement(tx.QueryRow(ctx, `UPDATE binding SET state = $2, error = NULL, version = $3,
 			updated_at = now() WHERE id = $1 RETURNING `+placementCols, p.ID, state, v))
 		if err != nil {
 			return err
@@ -108,7 +109,7 @@ func (s *Store) RegisterPlacement(ctx context.Context, app App, tenantID uuid.UU
 		default:
 			return "", "", stateErr(p, "requested, provisioned or ready")
 		}
-		if _, err := tx.Exec(ctx, `UPDATE placement SET location_label = $2, database_name = $3, schema_name = $4
+		if _, err := tx.Exec(ctx, `UPDATE binding SET location_label = $2, database_name = $3, schema_name = $4
 			WHERE id = $1`, p.ID, in.LocationLabel, nullable(in.DatabaseName), nullable(in.SchemaName)); err != nil {
 			return "", "", err
 		}
@@ -144,7 +145,7 @@ func (s *Store) PlacementDataDeleted(ctx context.Context, app App, tenantID uuid
 		case p.Manager == "app":
 			return "deleted", "placement.deleted", nil
 		}
-		_, err := tx.Exec(ctx, `UPDATE placement SET data_deleted_at = coalesce(data_deleted_at, now()),
+		_, err := tx.Exec(ctx, `UPDATE binding SET data_deleted_at = coalesce(data_deleted_at, now()),
 			next_attempt_at = now() WHERE id = $1`, p.ID)
 		return "", "", err
 	})
@@ -152,7 +153,7 @@ func (s *Store) PlacementDataDeleted(ctx context.Context, app App, tenantID uuid
 
 // retirePlacements starts deleting a tenant's storage for every app (tenant.deleting).
 func retirePlacements(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) error {
-	rows, err := tx.Query(ctx, `SELECT `+placementCols+` FROM placement
+	rows, err := tx.Query(ctx, `SELECT `+placementCols+` FROM binding
 		WHERE tenant_id = $1 AND state NOT IN ('retiring', 'deleted') FOR UPDATE`, tenantID)
 	if err != nil {
 		return err
@@ -170,7 +171,7 @@ func retirePlacements(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) error 
 		if err := tx.QueryRow(ctx, `SELECT slug FROM app WHERE id = $1`, p.AppID).Scan(&slug); err != nil {
 			return err
 		}
-		out, err := scanPlacement(tx.QueryRow(ctx, `UPDATE placement SET state = 'retiring', version = $2,
+		out, err := scanPlacement(tx.QueryRow(ctx, `UPDATE binding SET state = 'retiring', version = $2,
 			next_attempt_at = now(), attempts = 0, updated_at = now() WHERE id = $1 RETURNING `+placementCols, p.ID, v))
 		if err != nil {
 			return err
@@ -198,8 +199,8 @@ func (s *Store) AssignDBServer(ctx context.Context, sc Scope, tenantID uuid.UUID
 		if err != nil {
 			return err
 		}
-		p, err := scanPlacement(tx.QueryRow(ctx, `SELECT `+placementCols+` FROM placement
-			WHERE tenant_id = $1 AND app_id = $2 FOR UPDATE`, tenantID, app.ID))
+		p, err := scanPlacement(tx.QueryRow(ctx, `SELECT `+placementCols+` FROM binding
+			WHERE tenant_id = $1 AND app_id = $2 AND service = 'main' FOR UPDATE`, tenantID, app.ID))
 		if err != nil {
 			return err
 		}
@@ -213,7 +214,7 @@ func (s *Store) AssignDBServer(ctx context.Context, sc Scope, tenantID uuid.UUID
 		var name, status string
 		var dedicated bool
 		// the lock makes two assignments, or an assignment and a change of the flag, wait for each other
-		err = tx.QueryRow(ctx, `SELECT name, status, dedicated FROM db_server WHERE id = $1 FOR UPDATE`, server).
+		err = tx.QueryRow(ctx, `SELECT name, status, dedicated FROM service_instance WHERE id = $1 AND kind = 'postgres' FOR UPDATE`, server).
 			Scan(&name, &status, &dedicated)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
@@ -229,8 +230,8 @@ func (s *Store) AssignDBServer(ctx context.Context, sc Scope, tenantID uuid.UUID
 		}
 		if dedicated {
 			var taken bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM placement
-				WHERE db_server_id = $1 AND tenant_id <> $2 AND state <> 'deleted')`, server, tenantID).Scan(&taken); err != nil {
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM binding
+				WHERE instance_id = $1 AND tenant_id <> $2 AND state <> 'deleted')`, server, tenantID).Scan(&taken); err != nil {
 				return err
 			}
 			if taken {
@@ -241,7 +242,7 @@ func (s *Store) AssignDBServer(ctx context.Context, sc Scope, tenantID uuid.UUID
 		if err != nil {
 			return err
 		}
-		out, err = scanPlacement(tx.QueryRow(ctx, `UPDATE placement SET db_server_id = $2, state = 'requested',
+		out, err = scanPlacement(tx.QueryRow(ctx, `UPDATE binding SET instance_id = $2, state = 'requested',
 				error = NULL, attempts = 0, next_attempt_at = now(), version = $3, updated_at = now()
 			WHERE id = $1 RETURNING `+placementCols, p.ID, server, v))
 		if err != nil {
@@ -283,8 +284,8 @@ func (s *Store) PlacementCredentials(ctx context.Context, km secrets.KeyManager,
 	var pending bool
 	err := s.tx(ctx, Scope{TenantID: tenantID, Operator: true}, func(tx pgx.Tx) error {
 		var err error
-		p, err = scanPlacement(tx.QueryRow(ctx, `SELECT `+placementCols+` FROM placement
-			WHERE tenant_id = $1 AND app_id = $2`, tenantID, app.ID))
+		p, err = scanPlacement(tx.QueryRow(ctx, `SELECT `+placementCols+` FROM binding
+			WHERE tenant_id = $1 AND app_id = $2 AND service = 'main'`, tenantID, app.ID))
 		if err != nil {
 			return err
 		}
@@ -294,7 +295,7 @@ func (s *Store) PlacementCredentials(ctx context.Context, km secrets.KeyManager,
 		var suspended, closed bool
 		if err := tx.QueryRow(ctx, `SELECT `+loginDisabled+`, p.login_disabled OR p.access_pending
 				FROM tenant t
-			JOIN placement p ON p.tenant_id = t.id AND p.id = $2 WHERE t.id = $1`, tenantID, p.ID).
+			JOIN binding p ON p.tenant_id = t.id AND p.id = $2 WHERE t.id = $1`, tenantID, p.ID).
 			Scan(&suspended, &closed); err != nil {
 			return mapErr(err)
 		}
@@ -313,7 +314,7 @@ func (s *Store) PlacementCredentials(ctx context.Context, km secrets.KeyManager,
 		// the lock waits for a password change under way, so that a replaced password is never handed out
 		return tx.QueryRow(ctx, `SELECT s.host, s.port, s.sslmode, p.role_name, p.role_secret, p.owner_role_name,
 				p.owner_role_secret, p.password_changed_at, p.pending_role_secret IS NOT NULL
-			FROM placement p JOIN db_server s ON s.id = p.db_server_id WHERE p.id = $1 FOR SHARE OF p`, p.ID).
+			FROM binding p JOIN service_instance s ON s.id = p.instance_id WHERE p.id = $1 FOR SHARE OF p`, p.ID).
 			Scan(&c.Host, &c.Port, &c.SSLMode, &role, &sealed, &owner, &ownerSealed, &changed, &pending)
 	})
 	if err != nil {
@@ -362,18 +363,18 @@ type PlacementJob struct {
 func (s *Store) NextPlacementJob(ctx context.Context) (PlacementJob, error) {
 	var j PlacementJob
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
-		row := tx.QueryRow(ctx, `SELECT p.id, p.tenant_id, p.app_id, p.mode, p.manager, p.db_server_id,
+		row := tx.QueryRow(ctx, `SELECT p.id, p.tenant_id, p.app_id, p.mode, p.manager, p.instance_id,
 				p.database_name, p.schema_name, p.location_label, p.state, p.error, p.version,
 				a.slug, t.slug, p.attempts, p.state = 'retiring', p.role_name, p.owner_role_name, p.dedicated,
 				CASE WHEN jsonb_typeof(a.manifest->'tenancy'->'extensions') = 'array'
 					THEN ARRAY(SELECT jsonb_array_elements_text(a.manifest->'tenancy'->'extensions')) ELSE '{}' END,
 				`+roleLimits+`
-			FROM placement p JOIN app a ON a.id = p.app_id JOIN tenant t ON t.id = p.tenant_id
+			FROM binding p JOIN app a ON a.id = p.app_id JOIN tenant t ON t.id = p.tenant_id
 				LEFT JOIN plan pl ON pl.id = t.plan
 			WHERE p.manager = 'platform' AND p.next_attempt_at <= now()
 			  AND (p.state IN ('requested', 'failed') OR (p.state = 'retiring' AND p.data_deleted_at IS NOT NULL))
 			  -- a dedicated placement without a server waits for an operator
-			  AND (p.state = 'retiring' OR NOT p.dedicated OR p.db_server_id IS NOT NULL)
+			  AND (p.state = 'retiring' OR NOT p.dedicated OR p.instance_id IS NOT NULL)
 			ORDER BY p.next_attempt_at LIMIT 1`)
 		return mapErr(row.Scan(&j.ID, &j.TenantID, &j.AppID, &j.Mode, &j.Manager, &j.DBServerID, &j.DatabaseName,
 			&j.SchemaName, &j.LocationLabel, &j.State, &j.Error, &j.Version, &j.AppSlug, &j.TenantSlug, &j.Attempts,
@@ -393,7 +394,7 @@ func (s *Store) PlacementServer(ctx context.Context, j PlacementJob) (uuid.UUID,
 	}
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
 		var name, status string
-		if err := tx.QueryRow(ctx, `SELECT name, status FROM db_server WHERE id = $1`, *j.DBServerID).
+		if err := tx.QueryRow(ctx, `SELECT name, status FROM service_instance WHERE id = $1`, *j.DBServerID).
 			Scan(&name, &status); err != nil {
 			return mapErr(err)
 		}
@@ -411,7 +412,7 @@ func (s *Store) PickDBServer(ctx context.Context, appID uuid.UUID, mode string) 
 	var id uuid.UUID
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
 		if mode == "shared" {
-			err := tx.QueryRow(ctx, `SELECT p.db_server_id FROM placement p JOIN db_server s ON s.id = p.db_server_id
+			err := tx.QueryRow(ctx, `SELECT p.instance_id FROM binding p JOIN service_instance s ON s.id = p.instance_id
 				WHERE p.app_id = $1 AND p.mode = 'shared' AND p.manager = 'platform' AND s.status = 'active'
 					AND NOT s.dedicated AND p.database_name IS NOT NULL
 				ORDER BY p.created_at LIMIT 1`, appID).Scan(&id)
@@ -422,9 +423,9 @@ func (s *Store) PickDBServer(ctx context.Context, appID uuid.UUID, mode string) 
 				return err
 			}
 		}
-		err := tx.QueryRow(ctx, `SELECT s.id FROM db_server s
-			WHERE s.status = 'active' AND NOT s.dedicated
-			ORDER BY (SELECT count(*) FROM placement p WHERE p.db_server_id = s.id AND p.state <> 'deleted'), s.name
+		err := tx.QueryRow(ctx, `SELECT s.id FROM service_instance s
+			WHERE s.kind = 'postgres' AND s.status = 'active' AND NOT s.dedicated
+			ORDER BY (SELECT count(*) FROM binding p WHERE p.instance_id = s.id AND p.state <> 'deleted'), s.name
 			LIMIT 1`).Scan(&id)
 		if err == pgx.ErrNoRows {
 			return invalid("no active database server is registered; an operator adds one at /admin/v1/db-servers")
@@ -445,8 +446,8 @@ func (s *Store) SharedRolePasswords(ctx context.Context, km secrets.KeyManager, 
 	}
 	var rows []held
 	err = s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
-		r, err := tx.Query(ctx, `SELECT id, role_secret, owner_role_secret FROM placement
-			WHERE app_id = $1 AND db_server_id = $2 AND mode = 'shared' AND manager = 'platform'
+		r, err := tx.Query(ctx, `SELECT id, role_secret, owner_role_secret FROM binding
+			WHERE app_id = $1 AND instance_id = $2 AND mode = 'shared' AND manager = 'platform'
 			AND role_secret IS NOT NULL AND owner_role_secret IS NOT NULL ORDER BY updated_at DESC LIMIT 20`, appID, server)
 		if err != nil {
 			return err
@@ -509,7 +510,7 @@ func (s *Store) PlacementProvisioned(ctx context.Context, km secrets.KeyManager,
 	return s.tx(ctx, Scope{TenantID: j.TenantID, Operator: true}, func(tx pgx.Tx) error {
 		// the flag may have changed since the server was chosen; the lock holds it until this is recorded
 		var dedicated bool
-		if err := tx.QueryRow(ctx, `SELECT dedicated FROM db_server WHERE id = $1 FOR SHARE`, in.DBServerID).
+		if err := tx.QueryRow(ctx, `SELECT dedicated FROM service_instance WHERE id = $1 FOR SHARE`, in.DBServerID).
 			Scan(&dedicated); err != nil {
 			return mapErr(err)
 		}
@@ -520,18 +521,18 @@ func (s *Store) PlacementProvisioned(ctx context.Context, km secrets.KeyManager,
 		if err != nil {
 			return err
 		}
-		out, err := scanPlacement(tx.QueryRow(ctx, `UPDATE placement SET state = 'provisioned', error = NULL,
-				db_server_id = $2, database_name = $3, schema_name = $4, role_name = $5, role_secret = $6,
+		out, err := scanPlacement(tx.QueryRow(ctx, `UPDATE binding SET state = 'provisioned', error = NULL,
+				instance_id = $2, database_name = $3, schema_name = $4, role_name = $5, role_secret = $6,
 				owner_role_name = $7, owner_role_secret = $8, location_label = $9, attempts = 0, version = $10,
 				role_limits = $11, updated_at = now(),
 				pending_role_secret = NULL, pending_owner_secret = NULL, rotation_attempts = 0,
 				rotation_attempt_at = now(),
 				-- shared mode's passwords are as old as the roles', which this tenant joins
-				password_changed_at = coalesce((SELECT min(o.password_changed_at) FROM placement o
-					WHERE placement.mode = 'shared' AND o.mode = 'shared' AND o.manager = 'platform' AND o.id <> $1
-						AND o.app_id = placement.app_id AND o.db_server_id = $2 AND o.state <> 'deleted'
+				password_changed_at = coalesce((SELECT min(o.password_changed_at) FROM binding o
+					WHERE binding.mode = 'shared' AND o.mode = 'shared' AND o.manager = 'platform' AND o.id <> $1
+						AND o.app_id = binding.app_id AND o.instance_id = $2 AND o.state <> 'deleted'
 						AND o.role_secret IS NOT NULL), now())
-			WHERE id = $1 AND state IN ('requested', 'failed') AND (db_server_id IS NULL OR db_server_id = $2)
+			WHERE id = $1 AND state IN ('requested', 'failed') AND (instance_id IS NULL OR instance_id = $2)
 			RETURNING `+placementCols,
 			j.ID, in.DBServerID, in.Database, nullable(in.Schema), in.Role, sealed, owner, ownerSealed, in.Label, v,
 			limits))
@@ -551,7 +552,7 @@ func (s *Store) PlacementDropped(ctx context.Context, j PlacementJob) error {
 		if err != nil {
 			return err
 		}
-		out, err := scanPlacement(tx.QueryRow(ctx, `UPDATE placement SET state = 'deleted', error = NULL,
+		out, err := scanPlacement(tx.QueryRow(ctx, `UPDATE binding SET state = 'deleted', error = NULL,
 				role_secret = NULL, owner_role_secret = NULL, pending_role_secret = NULL, pending_owner_secret = NULL,
 				attempts = 0, version = $2, updated_at = now()
 			WHERE id = $1 AND state = 'retiring' RETURNING `+placementCols, j.ID, v))
@@ -568,11 +569,11 @@ func (s *Store) PlacementFailed(ctx context.Context, j PlacementJob, cause error
 	wait := time.Minute << min(j.Attempts, 6)
 	msg := storable(cause.Error(), 500)
 	return s.tx(ctx, Scope{TenantID: j.TenantID, Operator: true}, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `UPDATE placement SET error = $2, attempts = attempts + 1,
+		_, err := tx.Exec(ctx, `UPDATE binding SET error = $2, attempts = attempts + 1,
 				next_attempt_at = now() + $3::interval,
 				state = CASE WHEN state = 'requested' THEN 'failed' ELSE state END
 			-- a server assigned while this attempt ran is tried at once
-			WHERE id = $1 AND (state = 'retiring' OR db_server_id IS NOT DISTINCT FROM $4)`, j.ID, msg,
+			WHERE id = $1 AND (state = 'retiring' OR instance_id IS NOT DISTINCT FROM $4)`, j.ID, msg,
 			fmt.Sprintf("%d seconds", int(min(wait, time.Hour).Seconds())), j.DBServerID)
 		return err
 	})

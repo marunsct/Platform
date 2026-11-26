@@ -98,7 +98,8 @@ func (s *Store) GetApp(ctx context.Context, slug string) (App, error) {
 	return out, err
 }
 
-const placementCols = `id, tenant_id, app_id, mode, manager, db_server_id, database_name, schema_name,
+// placementCols reads a binding as a placement; the placement API is about the service "main" (§7.9).
+const placementCols = `id, tenant_id, app_id, mode, manager, instance_id, database_name, schema_name,
 	location_label, state, error, version, dedicated`
 
 func scanPlacement(row pgx.Row) (Placement, error) {
@@ -168,8 +169,8 @@ func (s *Store) EnableApp(ctx context.Context, sc Scope, tenantID uuid.UUID, app
 		if err := emit(ctx, tx, v, tenantID, "tenant_app.enabled", subject, out); err != nil {
 			return err
 		}
-		p, err := scanPlacement(tx.QueryRow(ctx, `SELECT `+placementCols+` FROM placement
-			WHERE tenant_id = $1 AND app_id = $2`, tenantID, app.ID))
+		p, err := scanPlacement(tx.QueryRow(ctx, `SELECT `+placementCols+` FROM binding
+			WHERE tenant_id = $1 AND app_id = $2 AND service = 'main'`, tenantID, app.ID))
 		switch {
 		case err == nil && p.State != "deleted":
 			out.Placement = &p
@@ -190,11 +191,11 @@ func (s *Store) EnableApp(ctx context.Context, sc Scope, tenantID uuid.UUID, app
 		if err != nil {
 			return err
 		}
-		p, err = scanPlacement(tx.QueryRow(ctx, `INSERT INTO placement (id, tenant_id, app_id, mode, manager, state, version,
+		p, err = scanPlacement(tx.QueryRow(ctx, `INSERT INTO binding (id, tenant_id, app_id, mode, manager, state, version,
 				dedicated, error)
 			VALUES ($1, $2, $3, $4, $5, 'requested', $6, $7, $8)
-			ON CONFLICT (tenant_id, app_id) DO UPDATE SET mode = EXCLUDED.mode, manager = EXCLUDED.manager,
-				state = 'requested', db_server_id = NULL, database_name = NULL, schema_name = NULL, role_name = NULL,
+			ON CONFLICT (tenant_id, app_id, service) DO UPDATE SET mode = EXCLUDED.mode, manager = EXCLUDED.manager,
+				state = 'requested', instance_id = NULL, database_name = NULL, schema_name = NULL, role_name = NULL,
 				role_secret = NULL, owner_role_secret = NULL, pending_role_secret = NULL,
 				pending_owner_secret = NULL, location_label = NULL, error = EXCLUDED.error, dedicated = EXCLUDED.dedicated,
 				version = EXCLUDED.version, updated_at = now()
@@ -238,7 +239,7 @@ func (s *Store) ListTenantApps(ctx context.Context, sc Scope, tenantID uuid.UUID
 		rows, err := tx.Query(ctx, `SELECT ta.tenant_id, ta.app_id, a.slug, ta.status, ta.version,
 				p.id, p.tenant_id, p.app_id, p.mode, p.manager, p.location_label, p.state, p.version, p.dedicated
 			FROM tenant_app ta JOIN app a ON a.id = ta.app_id
-			LEFT JOIN placement p ON p.tenant_id = ta.tenant_id AND p.app_id = ta.app_id
+			LEFT JOIN binding p ON p.tenant_id = ta.tenant_id AND p.app_id = ta.app_id AND p.service = 'main'
 			WHERE ta.tenant_id = $1 ORDER BY a.slug`, tenantID)
 		if err != nil {
 			return err

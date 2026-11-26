@@ -322,7 +322,8 @@ func (s *Store) BuildTenantBundle(ctx context.Context, tenantID, exportID uuid.U
 					WHERE (r.app_id, r.name) IN (SELECT app_id, role FROM role_grant WHERE tenant_id = $1 AND status = 'active')
 					ORDER BY a.slug, r.name`,
 					func(r pgx.CollectableRow) error { x, err := scanRole(r); b.Roles = append(b.Roles, x); return err }},
-				{`SELECT ` + placementCols + ` FROM placement WHERE tenant_id = $1 ORDER BY created_at`,
+				{`SELECT ` + placementCols + ` FROM binding WHERE tenant_id = $1 AND service = 'main'
+					ORDER BY created_at`,
 					func(r pgx.CollectableRow) error {
 						p, err := scanPlacement(r)
 						b.Placements = append(b.Placements, p)
