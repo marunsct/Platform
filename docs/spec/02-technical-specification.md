@@ -314,6 +314,7 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   organisation switcher offers it as **Installation** to operators and otherwise lists the signed-in person's own
   organisations (`GET /v1/me/tenants`), operators included; they reach other organisations from the area. Anyone
   else gets "Page not found" there. The area is a view: the server's `/admin/v1` rules (§5.3) are what protect it.
+  Its **Audit log** reads `GET /admin/v1/audit?tenant=installation` only and verifies that chain.
   Its **Users** pages search accounts, show one with its organisations, and deactivate, reactivate, revoke tokens
   and delete (the address typed out) people; never on the operator's own account. For service accounts and agents
   they offer revoking tokens only, since their organisation manages them (§20).
@@ -1003,6 +1004,14 @@ api/openapi.yaml
 
 ### 13.2 Hash chain
 
+- **Operators' actions.** What an operator does to a tenant with operator powers is recorded in the tenant's chain
+  and, in the same transaction, repeated in the installation chain as `operator.<action>` with target
+  `tenants/<id>`, so it can be reviewed without reading any tenant's log: `operator.tenant.created` (for someone
+  else), `.tenant.renamed`, `.tenant.status.changed`, `.tenant.plan.changed`, `.owner_invitation.sent`,
+  `.support_access.requested`, `.auto_approved`, `.ended` and `.security_policy.updated`. The data is what the
+  operator set (name, plan, overrides, their reason and duration) and counts, never the tenant's own: no email
+  addresses, domains, address ranges, or reasons the tenant's people gave. Owners' and admins' changes are not
+  repeated; the purger's are not operator actions.
 - `audit_event` holds one chain per tenant and one for installation events (`tenant_id` null: apps, roles, plans,
   database servers, users, refused operator calls). `seq` is the position in the chain, from 1; `id` orders events
   across chains and is the list cursor.

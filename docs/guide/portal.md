@@ -76,6 +76,7 @@ what you do there is about the whole installation. Anyone else who opens the add
 | Tenants | every organisation by address name, with status, plan, members and creation date; search by name or address name; filter by status (deleted ones show only when you ask for them); **Load more** after the first 50; a name opens the tenant's record; **New tenant** (below) |
 | Users | every account, searched by name or email, **Load more** after 50; a user's page shows the profile and the organisations they belong to; **Deactivate** and **Reactivate**, **Revoke tokens**, **Delete** (below) |
 | Apps | every registered app; an app's page lists its roles, with **New role**, **Edit** and **Delete**, which apply in every organisation using it |
+| Audit log | the installation's own chain, filtered by action, actor and dates, with **Verify chain** (below) |
 | Plans | each plan with its member, workspace and agent limits, apps and data placement; **New plan**; **Edit** the name, those limits and the apps |
 | a tenant | its record, with the reason while it is suspended or pending deletion; usage against its limits, with **Change plan** (the plan, and limits of the tenant's own on top of it); where each app keeps its data (read-only); **Lift IP allow-list** for an organisation that locked itself out (the rest of its security policy stays); rename; suspend (a reason is required) and resume; delete and restore (below); support access (below) |
 
@@ -91,6 +92,12 @@ typed out): memberships and app roles end, apps are told, name and email are era
 deleted where Matura manages Keycloak; it is refused for the only owner of an organisation, which the dialog names.
 Your own account is for another operator to deactivate or delete; service accounts and agents are managed by their
 organisation, so here you can only revoke their tokens.
+
+**The installation's audit log** holds what belongs to no organisation (apps, plans, database servers, users,
+refused operator calls) and, as actions starting `operator.`, a copy of what operators did to tenants: creating,
+renaming, suspending, resuming, deleting and restoring them, plan changes, owner invitations, support access asked
+for and ended, and changes to a security policy. The copy says what the operator set, not what the organisation
+keeps. Each organisation's own log stays its own. Actions from before this was added are in the tenants' logs only.
 
 **A tenant for a customer.** **New tenant** asks for the name, the address name (suggested from the name; it cannot
 be changed later), kind, plan and the owner's email. The tenant is created with no member, and you do not become one:

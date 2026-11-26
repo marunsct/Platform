@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Everything the router loads for /operator: one chunk.
 export { AppAdminPage, AppsAdminPage } from "./Apps";
+export { InstallationAuditPage } from "./Audit";
 export { DashboardPage } from "./Dashboard";
 export { PlansPage } from "./Plans";
 export { TenantDetailPage } from "./TenantDetail";

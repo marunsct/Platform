@@ -59,6 +59,7 @@ const operatorNav = [
   { to: "/operator/users", label: "Users", icon: Users },
   { to: "/operator/apps", label: "Apps", icon: AppWindow },
   { to: "/operator/plans", label: "Plans", icon: Tags },
+  { to: "/operator/audit", label: "Audit log", icon: ScrollText },
 ] as const;
 
 /** Whether the page shown is in the operator area, for an operator (others get Not found there). */

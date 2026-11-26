@@ -5,7 +5,7 @@ import { useMemo } from "react";
 import { useApp } from "../app/context";
 import type { ApiClient } from "../lib/api";
 import { query as params } from "../lib/endpoints";
-import type { Entitlements, Invitation, Limits, Placement, Role, SupportAccess, Tenant, User } from "../lib/types";
+import type { AuditFilter, AuditPage, AuditVerification, Entitlements, Invitation, Limits, Placement, Role, SupportAccess, Tenant, User } from "../lib/types";
 
 export type { Entitlements };
 
@@ -64,6 +64,7 @@ export const operatorKeys = {
   entitlements: (tid: string) => ["operator", "tenant", tid, "entitlements"] as const,
   placements: (tid: string) => ["operator", "tenant", tid, "placements"] as const,
   stats: ["operator", "stats"] as const,
+  audit: ["operator", "audit"] as const,
   users: (q: string) => ["operator", "users", q] as const,
   user: (uid: string) => ["operator", "user", uid] as const,
   plans: ["operator", "plans"] as const,
@@ -93,6 +94,9 @@ function operatorEndpoints(api: ApiClient) {
       api.request<User>("PATCH", `/admin/v1/users/${encodeURIComponent(uid)}`, { body: { status } }),
     deleteUser: (uid: string) => api.del(`/admin/v1/users/${encodeURIComponent(uid)}`),
     revokeUserTokens: (uid: string) => api.post<void>(`/admin/v1/users/${encodeURIComponent(uid)}:revoke-tokens`),
+    // the installation's own chain only: no tenant's log is read in this area (spec §5.2)
+    audit: (q: AuditFilter & { cursor: string }) => api.get<AuditPage>(`/admin/v1/audit?${params({ tenant: "installation", limit: "50", ...q })}`),
+    verifyAudit: () => api.get<AuditVerification>("/admin/v1/audit:verify"),
     createTenant: (body: NewTenant) => api.post<Tenant>("/v1/tenants", body),
     ownerInvitation: (tid: string) => api.get<Invitation>(`${adminPath(tid)}/owner-invitation`),
     /** email "" sends it to the same address again. */

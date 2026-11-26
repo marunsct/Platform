@@ -53,7 +53,9 @@ const operatorApp = createRoute({ getParentRoute: () => operator, path: "/apps/$
 const operatorUsers = createRoute({ getParentRoute: () => operator, path: "/users", component: lazyRouteComponent(operatorPages, "UsersPage") });
 const operatorUser = createRoute({ getParentRoute: () => operator, path: "/users/$userId", component: lazyRouteComponent(operatorPages, "UserDetailPage") });
 
-const operatorRoutes = operator.addChildren([dashboard, operatorTenants, operatorTenant, operatorUsers, operatorUser, operatorApps, operatorApp, operatorPlans]);
+const operatorAudit = createRoute({ getParentRoute: () => operator, path: "/audit", component: lazyRouteComponent(operatorPages, "InstallationAuditPage") });
+
+const operatorRoutes = operator.addChildren([operatorAudit, dashboard, operatorTenants, operatorTenant, operatorUsers, operatorUser, operatorApps, operatorApp, operatorPlans]);
 const routeTree = root.addChildren([home, account, operatorRoutes, tenant.addChildren([overview, members, invitations, apps, workspaces, roles, agents, audit, scim, sso, settings])]);
 
 export const BASE_PATH = "/portal";

@@ -120,8 +120,13 @@ func (s *Store) ChangeTenantStatus(ctx context.Context, sc Scope, id uuid.UUID, 
 			return err
 		}
 		// the event shows what apps see; the audit log also keeps the action, the real status and the reason
-		return audit(ctx, tx, id, "tenant.status.changed", "tenants/"+id.String(), map[string]any{"action": a.Do,
-			"from": cur.Status, "status": out.Status, "reason": out.StatusReason, "purge_after": out.PurgeAfter})
+		if err := audit(ctx, tx, id, "tenant.status.changed", "tenants/"+id.String(), map[string]any{"action": a.Do,
+			"from": cur.Status, "status": out.Status, "reason": out.StatusReason, "purge_after": out.PurgeAfter}); err != nil {
+			return err
+		}
+		// the reason given with this action only: the stored one may be the tenant's own, for its deletion
+		return auditOperator(ctx, tx, sc, id, "tenant.status.changed", map[string]any{"action": a.Do, "from": cur.Status,
+			"status": out.Status, "reason": reason, "purge_after": out.PurgeAfter})
 	})
 	return out, err
 }

@@ -37,8 +37,10 @@ func (s *Store) CreateTenantAwaitingOwner(ctx context.Context, sc Scope, in NewT
 		if out, err = createTenant(ctx, tx, in, true); err != nil {
 			return err
 		}
-		_, err = createInvitation(ctx, tx, out.ID, owner, func(inv Invitation) Email { return compose(out, inv) })
-		return err
+		if _, err = createInvitation(ctx, tx, out.ID, owner, func(inv Invitation) Email { return compose(out, inv) }); err != nil {
+			return err
+		}
+		return auditOperator(ctx, tx, sc, out.ID, "tenant.created", createdByOperator(out))
 	})
 	return out, err
 }
@@ -133,8 +135,11 @@ func (s *Store) SendOwnerInvitation(ctx context.Context, sc Scope, tenantID uuid
 		if err := revokeOwnerInvitations(ctx, tx, tenantID); err != nil {
 			return err
 		}
-		out, err = createInvitation(ctx, tx, tenantID, in, func(inv Invitation) Email { return compose(t, inv) })
-		return err
+		if out, err = createInvitation(ctx, tx, tenantID, in, func(inv Invitation) Email { return compose(t, inv) }); err != nil {
+			return err
+		}
+		// without the address: it is a person's, and the tenant's log has it
+		return auditOperator(ctx, tx, sc, tenantID, "owner_invitation.sent", map[string]any{"invitation_id": out.ID})
 	})
 	return out, err
 }
