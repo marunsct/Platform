@@ -288,7 +288,7 @@
             "uuid": "fba5957d-0923-5f1b-b423-a05725cf0b73"
           },
           {
-            "description": "1 of 2 tenants fail: globex. Fix: Owners or admins set one in the portal (Security) or with PUT /v1/tenants/{tid}/security-policy.",
+            "description": "1 of 2 tenants fail: globex. Fix: Owners or admins save one on the portal's Settings page (Security policy) or with PUT /v1/tenants/{tid}/security-policy.",
             "related-observations": [
               {
                 "observation-uuid": "601a489f-f61f-51d1-9ab8-5ee456fee57e"
@@ -356,7 +356,7 @@
             "uuid": "29767605-9c9f-5094-8c2d-9a5c3445e2bf"
           },
           {
-            "description": "1 of 2 tenants fail: acme. Fix: Add an audit destination in the portal (Audit) or with POST /v1/tenants/{tid}/audit/sinks, and keep it delivering.",
+            "description": "1 of 2 tenants fail: acme. Fix: Add an audit destination on the portal's Audit log page (Streaming destinations) or with POST /v1/tenants/{tid}/audit/sinks, and keep it delivering.",
             "related-observations": [
               {
                 "observation-uuid": "81d94849-ec7e-5dd5-85b2-e46417d257d7"

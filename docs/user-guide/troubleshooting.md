@@ -28,7 +28,7 @@
 | An admin cannot remove a domain, change the IP allow-list or resend an owner's invitation | Only owners can. Ask one. |
 | An operator's support access stopped | An owner ended it or changed the rule. Ask again if still needed. |
 | Locked out by the IP allow-list | The operator opens the organisation and clicks **Lift IP allow-list**. |
-| `matura check` says to use the portal page **Security** | There is no such page: security rules are under **Settings**. Audit destinations are under **Audit log**. |
+| Finding the pages a `matura check` fix names | **Security policy** is on the organisation's **Settings** page; **Streaming destinations** is a tab of its **Audit log** page. An older `matura check` called them **Security** and **Audit**. |
 | An app's storage shows **failed** | See [database and cache servers](operators.md#how-to-register-a-database-or-cache-server). |
 
 ## Apps (for developers)

@@ -165,6 +165,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   with "Something went wrong". The page now says it is in development mode and accepts as a test user.
 - Refusing to sign out a member or reset their second factors no longer claims they belong to other organisations;
   the message says the organisation does not govern the account, and when it would.
+- `matura check` fix texts named portal pages **Security** and **Audit**, which do not exist: they now name
+  **Settings** (Security policy) and **Audit log** (Streaming destinations).
 - A change-feed read that ran while old events were being pruned could skip them silently, for a reader about 30 days
   behind (an app, a webhook endpoint or the permission syncer). It now gets "cursor expired".
 - The invitation page says when a plan is full instead of "Something went wrong".

@@ -294,7 +294,7 @@ var Catalogue = []Control{
 	},
 	{
 		ID: "tenant-security-policy", Title: "Each organisation has a security policy", Scope: scTen,
-		Fix:  "Owners or admins set one in the portal (Security) or with PUT /v1/tenants/{tid}/security-policy.",
+		Fix:  "Owners or admins save one on the portal's Settings page (Security policy) or with PUT /v1/tenants/{tid}/security-policy.",
 		Refs: refs(soc2, "CC6.1"),
 		tenant: func(_ Facts, t Tenant) (Status, string) {
 			if t.Kind == "personal" {
@@ -342,7 +342,7 @@ var Catalogue = []Control{
 	},
 	{
 		ID: "tenant-audit-streaming", Title: "Company audit logs stream to the company's own systems", Scope: scTen,
-		Fix:  "Add an audit destination in the portal (Audit) or with POST /v1/tenants/{tid}/audit/sinks, and keep it delivering.",
+		Fix:  "Add an audit destination on the portal's Audit log page (Streaming destinations) or with POST /v1/tenants/{tid}/audit/sinks, and keep it delivering.",
 		Refs: refs(soc2, "CC7.2", iso, "A.8.15"),
 		tenant: func(_ Facts, t Tenant) (Status, string) {
 			switch {
