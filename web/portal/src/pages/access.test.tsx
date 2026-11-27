@@ -40,3 +40,18 @@ describe("admin pages", () => {
     expect(screen.queryByText("You need admin access")).toBeNull();
   });
 });
+
+describe("an invitation to be an owner", () => {
+  const invitation = (id: string, tenant_role: string) => ({ id, tenant_id: "t1", email: `${id}@acme.test`, tenant_role, app_roles: [], state: "pending", sent_count: 1, delivery: "link", deliver_to: null, expires_at: "2027-01-01T00:00:00Z", created_at: "2026-01-01T00:00:00Z" });
+  const routes = { "GET /v1/tenants/t1/invitations": { body: { items: [invitation("olive", "owner"), invitation("mel", "member")] } } };
+
+  it.each([
+    ["admin", 1],
+    ["owner", 2],
+  ] as const)("can be resent and revoked: %s sees %i of each", async (role, n) => {
+    renderPortal("/t/t1/invitations", { ...signedIn(role), ...routes });
+    await screen.findByText("olive@acme.test");
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "Resend" })).toHaveLength(n));
+    expect(screen.getAllByRole("button", { name: "Revoke" })).toHaveLength(n);
+  });
+});

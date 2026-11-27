@@ -77,7 +77,7 @@ func TestAccessReviews(t *testing.T) {
 	if code, _ := decide(bob, dave.user.String()+"/grant", "revoke"); code != 200 {
 		t.Fatalf("revoke: %d", code)
 	}
-	// alice (owner) is pending, so is bob's admin role: both would be revoked; alice is the last owner and stays
+	// alice (owner) is pending, so is bob's admin role: bob's would be revoked; an owner nobody decided about stays
 	done := alice.must(http.StatusOK, "POST", base+"/access-reviews/"+rid+":complete", nil)
 	if done["status"] != "completed" || done["completed_by"] != alice.user.String() {
 		t.Fatalf("complete: %v", done)
@@ -88,7 +88,7 @@ func TestAccessReviews(t *testing.T) {
 		outcomes[it["user_id"].(string)+"/"+it["kind"].(string)] = it["outcome"].(string)
 	}
 	if outcomes[dave.user.String()+"/grant"] != "revoked" || outcomes[carol.user.String()+"/grant"] != "kept" ||
-		outcomes[bob.user.String()+"/tenant_role"] != "revoked" || outcomes[alice.user.String()+"/tenant_role"] != "last_owner_kept" {
+		outcomes[bob.user.String()+"/tenant_role"] != "revoked" || outcomes[alice.user.String()+"/tenant_role"] != "owner_kept" {
 		t.Fatalf("outcomes: %v", outcomes)
 	}
 	if grantOf(dave) != "" || grantOf(carol) == "" {

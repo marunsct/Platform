@@ -217,7 +217,8 @@ The OpenAPI 3.1 document lives in `api/openapi.yaml` and is the source for gener
 
 ### 5.1 Invitations and email (TS6)
 
-- **Invite** (owners and admins; only owners invite owners): `{email, tenant_role (default member), app_roles:
+- **Invite** (owners and admins; only owners invite owners, resend or revoke an owner's invitation, or replace
+  one by inviting the same address again): `{email, tenant_role (default member), app_roles:
   [{app, role, workspace_id?}], delivery: "link", deliver_to?}`. App roles are checked up front (app enabled, role
   exists, workspace in the tenant). An active member's address answers 409; an earlier pending invitation to the
   same address is revoked.
@@ -2111,13 +2112,16 @@ reviews. Not built yet: per-tenant revision tokens, conditions.
 Owners and admins review who has access (migration 0021). `POST /v1/tenants/{tid}/access-reviews {name, due_at,
 on_pending?, apps?, tenant_roles?}` snapshots the active app role grants of people and agents (of the apps given,
 else all) and the `owner`, `admin` and `billing` tenant roles as items. Each item is decided keep or revoke with
-`PATCH …/{id}/items/{item} {decision, note?}`; nobody decides on their own access (422).
+`PATCH …/{id}/items/{item} {decision, note?}`; nobody decides on their own access (422), and an item that is an
+owner's tenant role is decided by owners only (403): only owners make or unmake owners, by whatever route.
 
 `POST …/{id}:complete` applies the review, and so does the lifecycle worker once `due_at` passes (`completed_by`
 null). Items marked revoke, and undecided items unless `on_pending` is `keep`, lose their grant (`grant.revoked`)
 or have their tenant role lowered to member (`membership.updated`, which revokes their tokens for the tenant,
-§21). Each item records its `outcome`: `revoked`, `kept`, `already_gone`, or `last_owner_kept` (the last owner is
-never lowered). `:cancel` closes a review without changes. Starts, completions and cancellations are audited. The
+§21). An owner is lowered only when someone who still is an active owner marked that item revoke: never because
+nobody decided, by hand or at the deadline. Each item records its `outcome`: `revoked`, `kept`, `already_gone`,
+`owner_kept` (an owner nobody who is an owner decided to revoke), or `last_owner_kept` (the last owner is never
+lowered). `:cancel` closes a review without changes. Starts, completions and cancellations are audited. The
 newest completed review is the tenant's evidence for the readiness control `tenant-access-review`.
 
 ## 19. SCIM 2.0 provisioning (TS14)
@@ -2392,7 +2396,7 @@ event `matura.revocation.created` (`data.revocation`: `id`, `tenant_id`, `user_i
 | agent secret rotated | the agent's tenant | `agent_secret_rotated` |
 | a person ends one session / signs out everywhere | that session / everywhere | `session_ended`, `signed_out` |
 | an admin signs a member out, or resets their MFA | everywhere (the member is governed, §16.3) | `signed_out`, `mfa_reset` |
-| `POST /v1/tenants/{tid}/members/{uid}:revoke-tokens` (owners, admins) | that tenant | `requested` |
+| `POST /v1/tenants/{tid}/members/{uid}:revoke-tokens` (owners, admins; an owner's tokens: owners only) | that tenant | `requested` |
 | `POST /v1/me/tokens:revoke` (a person, for a lost device) | everywhere | `requested` |
 | `POST /admin/v1/users/{uid}:revoke-tokens` (operators) | everywhere | `requested` |
 | a consent withdrawn or replaced (§20.5) | the agent acting for that person, in the tenant | `consent_withdrawn` |

@@ -156,7 +156,7 @@ export function InvitationsPage() {
 
 function InvitationsContent() {
   const { ep } = useApp();
-  const { tid, canManage } = useCurrentTenant();
+  const { tid, canManage, isOwner } = useCurrentTenant();
   const qc = useQueryClient();
   const toast = useToast();
   const navigate = useNavigate();
@@ -244,12 +244,12 @@ function InvitationsContent() {
                     </Td>
                     <Td className="hidden text-fg-muted md:table-cell">{inv.state === "pending" ? relative(inv.expires_at) : "—"}</Td>
                     <Td className="text-right whitespace-nowrap">
-                      {inv.state === "pending" || inv.state === "expired" ? (
+                      {(inv.state === "pending" || inv.state === "expired") && (isOwner || inv.tenant_role !== "owner") ? (
                         <Button size="sm" variant="ghost" loading={resend.isPending && resend.variables?.id === inv.id} onClick={() => resend.mutate(inv)}>
                           Resend
                         </Button>
                       ) : null}
-                      {inv.state === "pending" ? (
+                      {inv.state === "pending" && (isOwner || inv.tenant_role !== "owner") ? (
                         <Button size="sm" variant="ghost" onClick={() => setRevoking(inv)}>
                           Revoke
                         </Button>

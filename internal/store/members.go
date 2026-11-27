@@ -4,7 +4,6 @@ package store
 
 import (
 	"context"
-	"errors"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -228,23 +227,6 @@ func (s *Store) MembershipOf(ctx context.Context, tenantID, userID uuid.UUID) (M
 	return out, err
 }
 
-// HeldRole is the organisation role of a member, active or deactivated: a deactivated owner is still an owner, whom
-// only owners change or remove. Empty when the user is not a member.
-func (s *Store) HeldRole(ctx context.Context, tenantID, userID uuid.UUID) (string, error) {
-	var role string
-	err := s.tx(ctx, Scope{TenantID: tenantID, UserID: userID}, func(tx pgx.Tx) error {
-		m, err := getMember(ctx, tx, tenantID, userID, false)
-		if err == nil && m.Status != "removed" {
-			role = m.TenantRole
-		}
-		if errors.Is(err, ErrNotFound) {
-			return nil
-		}
-		return err
-	})
-	return role, err
-}
-
 func (s *Store) ListMembers(ctx context.Context, sc Scope, tenantID uuid.UUID) ([]Membership, error) {
 	var out []Membership
 	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
@@ -263,6 +245,9 @@ type MemberPatch struct {
 	TenantRole *string
 	Status     *string // active or deactivated
 }
+
+// changeOwners is what requireOwner refuses to others than owners about membership.
+const changeOwners = "make, change or remove an owner"
 
 // errAgentMember refuses member changes to a service account or agent: they have their own endpoints (TS15).
 var errAgentMember = &InvalidError{Msg: "this is a service account or agent; change it under /v1/tenants/{tid}/agents"}
@@ -310,6 +295,12 @@ func (s *Store) UpdateMember(ctx context.Context, sc Scope, tenantID, userID uui
 		if p.Status != nil && *p.Status != "active" && *p.Status != "deactivated" {
 			return invalid("status can be active or deactivated")
 		}
+		// deactivated owners included
+		if cur.TenantRole == "owner" || p.TenantRole != nil && *p.TenantRole == "owner" {
+			if err := requireOwner(ctx, tx, sc, tenantID, changeOwners); err != nil {
+				return err
+			}
+		}
 		losesOwner := (p.TenantRole != nil && *p.TenantRole != "owner") || (p.Status != nil && *p.Status != "active")
 		if losesOwner {
 			if err := checkNotLastOwner(ctx, tx, tenantID, cur); err != nil {
@@ -345,6 +336,12 @@ func (s *Store) RemoveMember(ctx context.Context, sc Scope, tenantID, userID uui
 		}
 		if cur.Kind != "human" {
 			return errAgentMember
+		}
+		// anyone may leave; removing another owner is an owner's decision
+		if cur.TenantRole == "owner" && userID != sc.UserID {
+			if err := requireOwner(ctx, tx, sc, tenantID, changeOwners); err != nil {
+				return err
+			}
 		}
 		if err := checkNotLastOwner(ctx, tx, tenantID, cur); err != nil {
 			return err

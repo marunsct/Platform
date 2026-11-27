@@ -466,12 +466,15 @@ func (s *Server) bulkInvitations(w http.ResponseWriter, r *http.Request) {
 				TenantRole: role, AppRoles: apps, DeliverTo: get(row, "deliver_to"),
 				InvitedBy: principalFrom(r.Context()).UserID, Token: token}, s.compose(r, tid, token))
 			var inv2 *store.InvalidError
+			var oo *store.OwnerOnlyError
 			switch {
 			case err == nil:
 				res.Status, res.ID, res.AcceptURL = "invited", inv.ID.String(), s.acceptLink(token)
 				invited++
 			case errors.As(err, &inv2):
 				res.Status, res.Error = "error", inv2.Msg
+			case errors.As(err, &oo):
+				res.Status, res.Error = "error", oo.Msg
 			case errors.Is(err, store.ErrConflict):
 				res.Status, res.Error = "error", "already a member"
 			default:
