@@ -139,6 +139,15 @@ whose shared database is on such a server fails too. Upgrade the server (its add
 by themselves), or set it to `draining` and assign the failed placement another; an app's further shared tenants then
 get a shared database on the new one.
 
+## Password changes: migration 0056
+
+Migration 0042 gave every existing platform-managed password the same age, so all would have fallen due in the same
+second 30 days later. `0056` makes each older by its own part of 30 days: after the upgrade they are changed evenly
+over the following 30 days (a fraction soon after it), with shared mode's pairs moving as one. `expires_at` follows, so
+SDKs ask again accordingly; passwords held outside the SDKs (a pooler's user list) must be refreshed from then on, not
+only after 30 days. With a longer `MATURA_POSTGRES_PASSWORD_ROTATION` the first changes come that much earlier; with a
+shorter one the older ones are due at once and are worked off beside provisioning.
+
 ## Valkey bindings: migrations 0050 and 0051
 
 `0050` adds two empty columns to `binding` and lets its mode be `tenant`; `0051` checks the existing rows. No action is

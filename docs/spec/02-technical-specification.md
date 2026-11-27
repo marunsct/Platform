@@ -761,6 +761,10 @@ requested ─► provisioned ─► ready ─► retiring ─► deleted
 
 Disabling an app for a tenant keeps its placement, data and credentials.
 
+**Order of work.** The provisioner is one loop. While several kinds of work are due, each takes its turn: up to four
+logins to disable, enable or limit, then one password (§7.4), then one placement to create or drop. A backlog of one
+kind therefore delays the others by at most that share. The drift pass (§7.9.4) runs when nothing else is due.
+
 **Suspend and resume.** While a tenant is `suspended` or `pending_deletion`, the credentials call answers `409` with
 problem type `tenant-suspended` for its platform-managed placements in every mode. In `schema` and `database` mode the
 provisioner also sets the tenant's role `NOLOGIN` and then ends its sessions (`pg_terminate_backend`), normally within
@@ -791,7 +795,10 @@ placements answer `409`, as do suspended tenants (§7.3).
 Valkey users too, §7.9.4) the provisioner gives each
 platform-managed role a new password in place: `ALTER ROLE … PASSWORD`, which ends no session. `expires_at` is when
 that is next due, at least a minute ahead while it is overdue or under way; with rotation off it is one hour ahead and
-only says when to ask again.
+only says when to ask again. Each password's period starts when it was set; the upgrade that gave every existing
+password the same age is followed by one that spreads them over the 30 days after it (migration 0056), so they do not
+fall due together. A backlog (rotation turned on again, a server that was away) is worked off beside other work, not
+before it (§7.3).
 
 1. The new password is stored first, sealed like the current one, then the server is told it while the placement's row
    is locked, and then it becomes current. A credentials call made meanwhile waits and answers with the new password. A
@@ -802,8 +809,9 @@ only says when to ask again.
    unavailable at that moment does not hold the others back: it has no password (`409 conflict`) until its key returns.
 3. A suspended or pending-deletion tenant's own role is left until the tenant returns; a placement being retired keeps
    its password, since its app is given no other.
-4. A failed change is recorded in the placement's `error` and retried after 5 seconds, doubling to 5 minutes. Each
-   change is audited (`placement.password.rotated`).
+4. A failed change is recorded in the placement's `error` and retried after 5 seconds, doubling to 5 minutes. When
+   the server could not be connected to at all, no other password due on it is tried for a minute, since each attempt
+   may take the whole 15 s connection timeout. Each change is audited (`placement.password.rotated`).
 
 Whoever connects must therefore ask again when the server refuses a login: the SDKs do (§7.5 rule 6). Anything else
 that was given a password (a pooler's user list, a dashboard) must be given the new one. Later: per-request roles from

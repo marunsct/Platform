@@ -62,6 +62,14 @@ const members = `(($1::uuid <> '00000000-0000-0000-0000-000000000000' AND p.id =
 // among the engines named (none: all), or ErrNotFound. A suspended tenant's own role waits until it returns, and a tenant being deleted keeps the password
 // its app holds: it can ask for no other.
 func (s *Store) NextPasswordJob(ctx context.Context, kinds ...string) (PasswordJob, error) {
+	return s.NextPasswordJobElsewhere(ctx, nil, kinds...)
+}
+
+// NextPasswordJobElsewhere is NextPasswordJob leaving out the instances named, which cannot be reached just now.
+func (s *Store) NextPasswordJobElsewhere(ctx context.Context, not []uuid.UUID, kinds ...string) (PasswordJob, error) {
+	if not == nil {
+		not = []uuid.UUID{} // "<> ALL (NULL)" would select nothing
+	}
 	var j PasswordJob
 	period := fmt.Sprintf("%d seconds", int64(s.passwordRotation.Seconds()))
 	rotating := s.passwordRotation > 0
@@ -72,10 +80,10 @@ func (s *Store) NextPasswordJob(ctx context.Context, kinds ...string) (PasswordJ
 			FROM binding p JOIN tenant t ON t.id = p.tenant_id
 			WHERE `+ofKinds+` AND p.manager = 'platform' AND p.mode IN ('schema', 'database', 'tenant') AND p.role_name IS NOT NULL
 			  AND p.instance_id IS NOT NULL AND p.state IN ('provisioned', 'migrating', 'ready')
-			  AND p.rotation_attempt_at <= now()
+			  AND p.rotation_attempt_at <= now() AND p.instance_id <> ALL ($4)
 			  AND (p.pending_role_secret IS NOT NULL OR ($2 AND p.password_changed_at <= now() - $3::interval
 					AND NOT p.login_disabled AND NOT p.access_pending AND NOT `+loginDisabled+`))
-			ORDER BY p.rotation_attempt_at, p.id LIMIT 1`, kinds, rotating, period).
+			ORDER BY p.rotation_attempt_at, p.id LIMIT 1`, kinds, rotating, period, not).
 			Scan(&j.PlacementID, &j.AppID, &j.DBServerID, &j.Due, &j.Pending, &j.Attempts, &j.Kind, &j.Service)
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
@@ -86,12 +94,12 @@ func (s *Store) NextPasswordJob(ctx context.Context, kinds ...string) (PasswordJ
 				bool_or(p.pending_role_secret IS NOT NULL), max(p.rotation_attempts), min(p.kind), p.service
 			FROM binding p
 			WHERE `+ofKinds+` AND p.manager = 'platform' AND p.mode = 'shared' AND p.role_name IS NOT NULL
-			  AND p.instance_id IS NOT NULL AND p.state <> 'deleted'
+			  AND p.instance_id IS NOT NULL AND p.state <> 'deleted' AND p.instance_id <> ALL ($4)
 			GROUP BY p.app_id, p.instance_id, p.service
 			HAVING max(p.rotation_attempt_at) <= now()
 			   AND (bool_or(p.pending_role_secret IS NOT NULL) OR bool_or(p.role_secret IS NULL)
 					OR ($2 AND min(p.password_changed_at) <= now() - $3::interval))
-			ORDER BY max(p.rotation_attempt_at), p.app_id, p.service LIMIT 1`, kinds, rotating, period).
+			ORDER BY max(p.rotation_attempt_at), p.app_id, p.service LIMIT 1`, kinds, rotating, period, not).
 			Scan(&j.AppID, &j.DBServerID, &j.Due, &j.Pending, &j.Attempts, &j.Kind, &j.Service))
 	})
 	return j, err

@@ -16,6 +16,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/marunsct/Platform/internal/secrets"
 	"github.com/marunsct/Platform/internal/store"
 )
@@ -34,7 +36,17 @@ type Provisioner struct {
 	Extensions []string
 	// Drivers are the engines by kind; nil means Postgres and Valkey. Bindings of other kinds are left untouched.
 	Drivers map[string]Driver
+
+	// unreachable holds until when no password is changed on an instance that could not be connected to.
+	unreachable map[uuid.UUID]time.Time
 }
+
+// roleShare is how many logins are changed for each password and each placement while all three wait.
+const roleShare = 4
+
+// unreachablePause is how long the other passwords due on an instance wait after it could not be connected to: each
+// attempt on one that is down may take the whole connection timeout, which everything else would wait behind.
+const unreachablePause = time.Minute
 
 func (p *Provisioner) defaults() {
 	if p.Interval == 0 {
@@ -72,9 +84,11 @@ func (p *Provisioner) Run(ctx context.Context) {
 	}
 }
 
-// Round handles every role, password and placement that is due and returns how many it handled (tests call it
-// directly). Roles come first each time: a suspension does not wait behind storage being created. Passwords come
-// next, so that shared mode's next tenant is given the password its roles have.
+// Round handles the roles, passwords and placements that are due, up to about a hundred, and returns how many it
+// handled (tests call it directly). Each kind takes its turn, so that a backlog of one does not hold the others back:
+// up to roleShare logins first, since a suspension should not wait behind storage being created, then a password, so
+// that shared mode's next tenant is given the password its roles have, then a placement. The drift pass comes last:
+// nothing waits for it.
 func (p *Provisioner) Round(ctx context.Context) (int, error) {
 	p.defaults()
 	kinds := slices.Sorted(maps.Keys(p.drivers()))
@@ -86,64 +100,100 @@ func (p *Provisioner) Round(ctx context.Context) (int, error) {
 	if _, err := p.Store.ReconcileBindings(ctx); err != nil {
 		p.Log.Warn("reconciling bindings failed", "err", err) // nothing else waits behind it
 	}
+	const limit = 100
 	done := 0
-	for done < 100 {
-		r, err := p.Store.NextRoleJob(ctx, kinds...)
-		if err == nil {
-			if err := p.changeRole(ctx, r); err != nil {
-				p.Log.Warn("changing a placement's role failed", "placement", r.PlacementID, "disable", r.Disabled, "err", err)
-				if ferr := p.Store.RoleFailed(ctx, r, err); ferr != nil {
-					return done, ferr
-				}
+	for done < limit {
+		before := done
+		for range roleShare {
+			handled, err := p.nextRole(ctx, kinds)
+			if err != nil {
+				return done, err
+			}
+			if !handled {
+				break
 			}
 			done++
-			continue
 		}
-		if !errors.Is(err, store.ErrNotFound) {
-			return done, err
-		}
-		w, err := p.Store.NextPasswordJob(ctx, kinds...)
-		if err == nil {
-			if err := p.changePassword(ctx, w); err != nil {
-				p.Log.Warn("changing a database password failed", "app", w.AppID, "server", w.DBServerID,
-					"shared", w.Shared, "err", err)
-				if ferr := p.Store.PasswordFailed(ctx, w, err); ferr != nil {
-					return done, ferr
-				}
+		for _, next := range []func(context.Context, []string) (bool, error){p.nextPassword, p.nextPlacement} {
+			handled, err := next(ctx, kinds)
+			if err != nil {
+				return done, err
 			}
-			done++
-			continue
+			if handled {
+				done++
+			}
 		}
-		if !errors.Is(err, store.ErrNotFound) {
-			return done, err
-		}
-		j, err := p.Store.NextPlacementJob(ctx, kinds...)
-		if errors.Is(err, store.ErrNotFound) {
-			// the drift pass comes last: nothing waits for it
+		if done == before {
 			checked, err := p.checkDrift(ctx, kinds)
 			if err != nil || !checked {
 				return done, err
 			}
 			done++
-			continue
 		}
-		if err != nil {
-			return done, err
-		}
-		if j.Retire {
-			err = p.drop(ctx, j)
-		} else {
-			err = p.provision(ctx, j)
-		}
-		if err != nil {
-			p.Log.Warn("placement step failed", "placement", j.ID, "mode", j.Mode, "retire", j.Retire, "err", err)
-			if ferr := p.Store.PlacementFailed(ctx, j, err); ferr != nil {
-				return done, ferr
-			}
-		}
-		done++
 	}
 	return done, nil
+}
+
+// nextRole changes the next login that is due, and says whether there was one.
+func (p *Provisioner) nextRole(ctx context.Context, kinds []string) (bool, error) {
+	r, err := p.Store.NextRoleJob(ctx, kinds...)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := p.changeRole(ctx, r); err != nil {
+		p.Log.Warn("changing a placement's role failed", "placement", r.PlacementID, "disable", r.Disabled, "err", err)
+		return true, p.Store.RoleFailed(ctx, r, err)
+	}
+	return true, nil
+}
+
+// nextPassword changes the next password that is due, and says whether there was one.
+func (p *Provisioner) nextPassword(ctx context.Context, kinds []string) (bool, error) {
+	var paused []uuid.UUID
+	for instance, until := range p.unreachable {
+		if time.Now().Before(until) {
+			paused = append(paused, instance)
+		} else {
+			delete(p.unreachable, instance)
+		}
+	}
+	w, err := p.Store.NextPasswordJobElsewhere(ctx, paused, kinds...)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := p.changePassword(ctx, w); err != nil {
+		p.Log.Warn("changing a database password failed", "app", w.AppID, "server", w.DBServerID,
+			"shared", w.Shared, "err", err)
+		return true, p.Store.PasswordFailed(ctx, w, err)
+	}
+	return true, nil
+}
+
+// nextPlacement creates or drops the storage of the next placement that is due, and says whether there was one.
+func (p *Provisioner) nextPlacement(ctx context.Context, kinds []string) (bool, error) {
+	j, err := p.Store.NextPlacementJob(ctx, kinds...)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if j.Retire {
+		err = p.drop(ctx, j)
+	} else {
+		err = p.provision(ctx, j)
+	}
+	if err != nil {
+		p.Log.Warn("placement step failed", "placement", j.ID, "mode", j.Mode, "retire", j.Retire, "err", err)
+		return true, p.Store.PlacementFailed(ctx, j, err)
+	}
+	return true, nil
 }
 
 func password() string {
@@ -182,7 +232,9 @@ func (p *Provisioner) changePassword(ctx context.Context, j store.PasswordJob) e
 		return err
 	}
 	// the driver connects first: the bindings are locked only while the instance is told
-	return d.Rotate(ctx, j.DBServerID, func(set SetPasswords) error {
+	connected := false
+	err = d.Rotate(ctx, j.DBServerID, func(set SetPasswords) error {
+		connected = true
 		if !j.Pending {
 			if err := p.Store.PreparePasswords(ctx, p.Keys, j, password(), password()); err != nil {
 				return err
@@ -190,6 +242,13 @@ func (p *Provisioner) changePassword(ctx context.Context, j store.PasswordJob) e
 		}
 		return p.Store.ApplyPasswords(ctx, p.Keys, j, set)
 	})
+	if err != nil && !connected && ctx.Err() == nil {
+		if p.unreachable == nil {
+			p.unreachable = map[uuid.UUID]time.Time{}
+		}
+		p.unreachable[j.DBServerID] = time.Now().Add(unreachablePause)
+	}
+	return err
 }
 
 // changeRole disables a tenant's own login and ends its sessions, or enables it again.
