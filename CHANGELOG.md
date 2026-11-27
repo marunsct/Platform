@@ -158,6 +158,9 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - Re-applying a manifest with `conformance` or `authorization` reported a change.
 - A failed audit export no longer returns a complete-looking file.
 - A restored suspended tenant keeps its suspension reason.
+- After a database restore, every database role could run `matura_audit_purge`, which deletes audit history: dumps
+  leave privileges out. `maturad migrate` (and start-up migration) now revokes it again, also on a database restored
+  earlier. `scripts/backup.sh verify` no longer asks for `MATURA_BACKUP_URL`.
 - The invitation page says when a plan is full instead of "Something went wrong".
 - The hourly pruning of the change feed no longer stops webhook delivery while it runs, and no longer reads the whole
   feed to find what to delete.

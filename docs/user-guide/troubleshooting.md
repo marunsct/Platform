@@ -53,6 +53,6 @@
 | Sessions, second-factor reset or creating an agent fails | maturad cannot reach Keycloak's administration address. With the chart's Keycloak it is set for you; check your network rules. With your own, set `keycloak.adminURL`. |
 | Sign-ins fail during or after an upgrade; your own Keycloak gets 404 from Matura | The internal API moved to port 6007. See [upgrade](production.md#how-to-upgrade). |
 | Keycloak pods stay in `Init` | They wait until maturad answers on port 6007. Check `kubectl logs deploy/matura`. |
-| Anyone with a database login can run `matura_audit_purge` after a restore | Run the `REVOKE` in [restore](production.md#how-to-restore). |
+| Anyone with a database login can run `matura_audit_purge` after a restore | Run `maturad migrate` (an upgrade or restart that migrates does too): it takes the right back. See [restore](production.md#how-to-restore). |
 | `403 operator-second-factor-required` from a script | The token must show a second factor. See [Scripts and CI](../guide/kubernetes.md#scripts-and-ci). |
 | `403 operator-service-account` | Scripts must use a person-like account, not a client's service account. |

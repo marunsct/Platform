@@ -58,7 +58,7 @@ var ErrSchemaBehind = errors.New("the database schema is behind this version of 
 
 // Migrate applies pending migrations in file-name order, each in its own transaction, under an advisory lock so
 // several maturad replicas starting together do not race. It then grants the runtime role access to every table,
-// so tables added by later migrations are covered too.
+// so tables added by later migrations are covered too, and takes back what a restored database has open again.
 func Migrate(ctx context.Context, conn *pgx.Conn, runtimeRole string) error {
 	return applyMigrations(ctx, conn, runtimeRole, "")
 }
@@ -126,7 +126,9 @@ func applyMigrations(ctx context.Context, conn *pgx.Conn, runtimeRole, before st
 		`GRANT SELECT ON schema_migrations TO ` + role,
 		// the audit log is append-only (technical specification §13)
 		`REVOKE UPDATE, DELETE, TRUNCATE ON audit_event FROM ` + role,
-		// retention deletes only through this function, which decides what may go (§14.4)
+		// retention deletes only through this function, which decides what may go (§14.4). A dump leaves privileges
+		// out (scripts/backup.sh), and a restored function is PUBLIC's to execute until this takes it back again
+		`REVOKE ALL ON FUNCTION matura_audit_purge(uuid) FROM PUBLIC`,
 		`GRANT EXECUTE ON FUNCTION matura_audit_purge(uuid) TO ` + role,
 		`GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ` + role,
 	} {

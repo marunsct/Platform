@@ -1865,7 +1865,8 @@ Audit events are hashed and append-only, so erasure cannot edit them without bre
   required `legal_hold_reason`; recorded as `audit_retention.updated` with before and after.
 - The privacy worker runs retention hourly for every tenant chain through `matura_audit_purge(tenant)`, a
   `SECURITY DEFINER` function owned by the migration role (the runtime role has no DELETE on `audit_event`; a
-  DELETE policy exists for the owner only). The function decides what may go: nothing under legal hold;
+  DELETE policy exists for the owner only). Only the runtime role may call it: every `maturad migrate` revokes it
+  from `PUBLIC` again, because a dump leaves privileges out and a restored function is everybody's to execute. The function decides what may go: nothing under legal hold;
   otherwise the longest prefix of the chain older than the retention (it stops before the first event still
   inside it), never another tenant's (the argument must be the transaction's tenant). It deletes the prefix and
   sets the chain's anchor to the last purged event's `seq` and `hash`; maturad then records `audit.purged`

@@ -259,17 +259,10 @@ Everything written after the backup is lost. Practise this before you need it.
 
    For OpenFGA, do the same with its database and owner.
 
-4. Run this on the `matura` database, as `matura_owner`. Neither the restore nor the migration brings this
-   restriction back, and without it every database user may run the function:
-
-   ```sql
-   REVOKE ALL ON FUNCTION matura_audit_purge(uuid) FROM PUBLIC;
-   ```
-
-5. Start again with the **same `kek`**: `helm upgrade matura deploy/helm/matura -f my-values.yaml` (this also runs the
-   migration, which gives Matura its database rights back). Check `kubectl get deploy`: if one still shows no pods,
+4. Start again with the **same `kek`**: `helm upgrade matura deploy/helm/matura -f my-values.yaml`. This also runs
+   the migration, which gives Matura its database rights back and closes what a restored database leaves open. Check `kubectl get deploy`: if one still shows no pods,
    scale it up again with `kubectl scale ... --replicas=2`.
-6. Check: `/healthz/ready` answers 204, people can sign in, and **Verify chain** passes on the audit logs.
+5. Check: `/healthz/ready` answers 204, people can sign in, and **Verify chain** passes on the audit logs.
 
 If Matura changed an app's database password after the backup was taken (it does every 30 days), that app may be
 refused until the next change. Test your apps.
