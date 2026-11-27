@@ -108,10 +108,18 @@ keys:
   #       keyUrl: https://<vault>.vault.azure.net/keys/<name>/<old version>
   previous: []
 
+# The mail server maturad (invitations) and the chart's Keycloak (address verification, password reset) send through.
+# Keycloak takes these when it imports the realm, once: afterwards change them in the realm
+# (docs/guide/kubernetes.md, "Outgoing email").
 smtp:
-  addr: ""                              # host:port; empty queues emails without sending
-  from: no-reply@matura.local
-  existingSecret: ""                    # keys: user, password
+  addr: ""                              # host:port; empty: no mail server (maturad queues, Keycloak cannot send)
+  from: no-reply@matura.local           # an address your mail server accepts
+  existingSecret: ""                    # Secret with keys user and password, when the server asks for a login. For
+                                        # Keycloak neither may hold " \ ${ or a line break (mind a trailing one).
+  security: starttls                    # starttls (required: nothing is sent without it by Keycloak), tls (TLS from
+                                        # the first byte, usually port 465) or none (no login outside development)
+  maturadAddr: ""                       # maturad speaks STARTTLS only: with security tls, the server's STARTTLS
+                                        # address (usually port 587) for maturad. Otherwise empty: addr
 
 keycloak:
   enabled: true                         # false: point issuer at your own Keycloak with the Matura extension (drop-in mode)
@@ -144,9 +152,10 @@ keycloak:
 # signed (sslmode verify-full), give that authority's certificate here.
 trustedCA:
   existingSecret: ""                    # Secret whose keys are PEM certificates (e.g. ca.crt): trusted, besides the
-                                        # public ones, for every TLS connection maturad (and its migration Job) and
-                                        # OpenFGA make. It must exist before helm install. Keycloak gets the files in
-                                        # /etc/matura/ca, for its JDBC URL's sslrootcert; its trust is unchanged.
+                                        # public ones, for every TLS connection maturad (and its migration Job),
+                                        # Keycloak (mail server, identity providers) and OpenFGA make. It must exist
+                                        # before helm install. Keycloak's database: name the file in its JDBC URL
+                                        # (sslrootcert=/etc/matura/ca/<key>).
 
 # Fine-grained permissions (TS11, docs/spec/02 §18). Off by default: maturad's permission endpoints answer 501.
 openfga:

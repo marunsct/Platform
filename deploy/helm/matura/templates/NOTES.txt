@@ -9,6 +9,16 @@ Matura is starting. The database was migrated by the Job that runs before each i
 WARNING: trustedProxies is empty. Behind the ingress, set it to the ingress controller's addresses, or client addresses
 in IP allow-lists, the audit log and rate limits are the ingress's.
 {{- end }}
+{{- if not .Values.smtp.addr }}
+
+WARNING: smtp.addr is empty, so there is no mail server. maturad queues invitation emails without sending them{{ if .Values.keycloak.enabled }}, and
+Keycloak cannot send address verification (people who register cannot finish) or password reset emails{{ end }}.
+{{- end }}
+{{- if and .Values.smtp.addr .Values.keycloak.enabled .Release.IsUpgrade }}
+
+Keycloak read the mail settings when it first imported the realm. An existing realm keeps its own: see
+docs/guide/kubernetes.md, "Outgoing email".
+{{- end }}
 {{- if .Values.internalAPI.onPublicPort }}
 
 WARNING: internalAPI.onPublicPort is on: /internal/v1 is also served on the public port, which the ingress reaches.

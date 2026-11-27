@@ -1959,7 +1959,12 @@ maturad's, port 6006 is open to the monitoring namespace only, and an ingress ou
 `trustedProxies` sets
 `MATURA_TRUSTED_PROXIES` and Keycloak's `KC_PROXY_TRUSTED_ADDRESSES`. The chart runs `maturad migrate` as a pre-install and pre-upgrade Job; its serving pods get
 `MATURA_DATABASE_URL` (and `MATURA_WORKER_DATABASE_URL` when the database Secret has `workerUrl`) but never the owner
-URL. The chart refuses to render without `publicURL` and `keycloak.hostname`
+URL. Outgoing email: the chart's `smtp` values reach maturad and, through placeholders resolved at the
+realm's first import, the realm's mail settings (`MATURA_KEYCLOAK_SMTP_HOST`, `_PORT`, `_FROM`, `_STARTTLS`, `_SSL`,
+`_AUTH`, `_USER`, `_PASSWORD`; the login only from `smtp.existingSecret`). Without `smtp.addr` the chart's realm has no
+mail settings; the shipped realm file defaults to an empty host. The Compose file sets Mailpit. Keycloak requires
+STARTTLS or TLS as configured and verifies the certificate; maturad uses STARTTLS only (`smtp.maturadAddr`). The
+Keycloak image refuses an import with an SMTP user or password that would break the realm's JSON. The chart refuses to render without `publicURL` and `keycloak.hostname`
 (https and not loopback outside development). The portal's redirect URIs are `${MATURA_PUBLIC_URL}/portal/*` and `…/invitations/accept`; the realm export carries no
 demo client and no social provider (the chart adds Google or GitHub when configured, Compose adds the demo client). The token is cached
 until 30 s before it expires and fetched again once on a 401. Every call has a timeout (10 s); errors are typed

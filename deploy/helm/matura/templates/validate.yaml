@@ -18,6 +18,24 @@
 {{- end }}
 {{- include "matura.requirePublicURL" (list "the issuer" (include "matura.issuer" .)) }}
 {{- end }}
+{{- /* outgoing email */}}
+{{- $security := .Values.smtp.security | default "starttls" }}
+{{- if not (has $security (list "starttls" "tls" "none")) }}
+{{- fail "smtp.security must be starttls, tls or none" }}
+{{- end }}
+{{- if .Values.smtp.addr }}
+{{- if not (regexMatch "^([^:\\[\\]/ ]+|\\[[0-9a-fA-F:.]+\\]):[0-9]+$" .Values.smtp.addr) }}
+{{- fail (printf "smtp.addr must be host:port, such as smtp.example.com:587, got %q" .Values.smtp.addr) }}
+{{- end }}
+{{- if and (eq $security "tls") (not .Values.smtp.maturadAddr) }}
+{{- fail "smtp.security=tls: maturad speaks STARTTLS only, so set smtp.maturadAddr to the mail server's STARTTLS address (usually port 587); Keycloak uses smtp.addr with TLS" }}
+{{- end }}
+{{- if and (eq $security "none") .Values.smtp.existingSecret (ne .Values.env "development") }}
+{{- fail "smtp.security=none would send the mail password unencrypted: use starttls or tls outside env=development" }}
+{{- end }}
+{{- else if .Values.smtp.existingSecret }}
+{{- fail "smtp.existingSecret is set but smtp.addr is not: set the mail server's host:port" }}
+{{- end }}
 {{- /* rollouts: preStop wait, then maturad's shutdown delay, then up to 20 s for requests in progress */}}
 {{- if not (regexMatch "^[0-9]+s$" (toString .Values.maturad.shutdownDelay)) }}
 {{- fail "maturad.shutdownDelay is a duration in whole seconds, such as 5s or 0s" }}

@@ -94,10 +94,24 @@ spec:
               valueFrom: { secretKeyRef: { name: {{ include "matura.secrets" . }}, key: keycloakClientSecret } }
             {{- with .Values.smtp }}
             {{- if .addr }}
-            - { name: MATURA_KEYCLOAK_SMTP_HOST, value: {{ splitList ":" .addr | first | quote }} }
-            - { name: MATURA_KEYCLOAK_SMTP_PORT, value: {{ splitList ":" .addr | last | quote }} }
-            {{- end }}
+            # read by the realm import only; the login comes from its Secret, never from the realm's ConfigMap
+            - { name: MATURA_KEYCLOAK_SMTP_HOST, value: {{ regexReplaceAll ":[0-9]+$" .addr "" | trimPrefix "[" | trimSuffix "]" | quote }} }
+            - { name: MATURA_KEYCLOAK_SMTP_PORT, value: {{ regexFind "[0-9]+$" .addr | quote }} }
             - { name: MATURA_KEYCLOAK_SMTP_FROM, value: {{ .from | quote }} }
+            - { name: MATURA_KEYCLOAK_SMTP_STARTTLS, value: {{ eq (.security | default "starttls") "starttls" | quote }} }
+            - { name: MATURA_KEYCLOAK_SMTP_SSL, value: {{ eq (.security | default "starttls") "tls" | quote }} }
+            - { name: MATURA_KEYCLOAK_SMTP_AUTH, value: {{ not (empty .existingSecret) | quote }} }
+            {{- if .existingSecret }}
+            - name: MATURA_KEYCLOAK_SMTP_USER
+              valueFrom: { secretKeyRef: { name: {{ .existingSecret }}, key: user } }
+            - name: MATURA_KEYCLOAK_SMTP_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ .existingSecret }}, key: password } }
+            {{- end }}
+            {{- end }}
+            {{- end }}
+            {{- if .Values.trustedCA.existingSecret }}
+            # trusted besides the public authorities, for the mail server and identity providers
+            - { name: KC_TRUSTSTORE_PATHS, value: /etc/matura/ca }
             {{- end }}
           readinessProbe:
             httpGet: { path: /health/ready, port: management }
@@ -117,7 +131,7 @@ spec:
             - { name: realm, mountPath: /opt/keycloak/data/import, readOnly: true }
             {{- end }}
             {{- if .Values.trustedCA.existingSecret }}
-            # for the database's certificate: name the file in the JDBC URL (sslrootcert=/etc/matura/ca/<key>)
+            # for the database's certificate, name the file in the JDBC URL (sslrootcert=/etc/matura/ca/<key>)
             - { name: trusted-ca, mountPath: /etc/matura/ca, readOnly: true }
             {{- end }}
       volumes:

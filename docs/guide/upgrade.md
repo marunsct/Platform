@@ -81,6 +81,19 @@ has; a realm imported earlier without `view-clients` and `manage-clients`, or wi
   realm's flows are current, as step 5 of [An existing realm](kubernetes.md#an-existing-realm) says. New installations
   require it.
 
+## Mail settings and the public Keycloak paths
+
+**Mail (Helm chart).** Keycloak now gets `smtp.existingSecret` and a TLS setting (`smtp.security`, default `starttls`),
+but only when it imports a realm. An existing realm keeps what it was imported with, often `mailpit:1025`, which does
+not exist in a cluster: after the upgrade,
+[move it to your server](kubernetes.md#mail-settings-of-an-existing-realm). Before the upgrade:
+
+- With `smtp.security: tls` (a server on port 465), also set `smtp.maturadAddr`.
+- With `smtp.existingSecret` and no TLS outside development, the chart refuses `smtp.security: none`.
+- If the SMTP user or password holds `"`, `\`, `${`, a line break or another control character, the Keycloak image
+  refuses to start while `keycloak.importRealm` is on: set it to `false` (your realm exists), and enter the login in
+  the admin console.
+
 ## The internal API moves to its own port
 
 For an upgrade of a release made by a chart without port 6007 (a build of 1.0 from before this change). An upgrade from

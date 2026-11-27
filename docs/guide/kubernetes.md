@@ -29,11 +29,7 @@ Keycloak with Matura's extension. PostgreSQL is not in the chart: use a managed 
    | `secrets.existingSecret` | `kek` (`openssl rand -base64 32`), `internalToken` (`openssl rand -hex 32`), `keycloakClientSecret` (`openssl rand -hex 32`: the secret of the realm's `matura-admin` client, which can manage users, clients and identity providers) |
    | `keycloak.database.existingSecret` | `url` (`jdbc:postgresql://…/keycloak`), `username`, `password` |
    | `keycloak.adminSecret` | `username`, `password` (bootstrap admin; remove after first sign-in) |
-   | `smtp.existingSecret` (optional) | `user`, `password` |
-
-   The chart gives the SMTP user and password to maturad only. Keycloak gets the relay's host, port and sender; if your
-   relay asks for a login, enter it in the realm as well (admin console → Realm settings → Email, see
-   [reaching Keycloak's administration](#reaching-keycloaks-administration)).
+   | `smtp.existingSecret` (when the mail server asks for a login) | `user`, `password` ([outgoing email](#outgoing-email)) |
 
    For example (the same names as in the install command below):
 
@@ -113,7 +109,7 @@ curl -fsS -X POST "$PUBLIC_URL/admin/v1/service-instances/<id>/test" -H "Authori
 
 `sslmode` is `verify-full` (default), `require` (encrypted, unverified) or `disable`. If a private authority signed the
 server's certificate, put its certificate in a Secret and set `trustedCA.existingSecret`; it is then trusted for every
-TLS connection maturad and its migration Job make (and OpenFGA), and your apps need it too (`client_options={"ssl_ca_certs": …}` for the cache helpers,
+TLS connection maturad and its migration Job make (and Keycloak and OpenFGA), and your apps need it too (`client_options={"ssl_ca_certs": …}` for the cache helpers,
 `tls={"ssl_ca_certs": …}` for `MaturaCelery`). Apps reach the instance at the registered `host` and `port`, so that name
 must resolve for them as well; with network policies of your own, allow both maturad and the apps to it. A Celery
 broker needs an instance that is not a cluster. For development, the Compose file has a Valkey behind
@@ -135,7 +131,7 @@ helm install matura deploy/helm/matura \
   --set ingress.enabled=true --set ingress.className=traefik \
   --set ingress.maturad.host=id.example.com --set ingress.keycloak.host=login.example.com \
   --set 'ingress.tls[0].secretName=matura-tls' --set 'ingress.tls[0].hosts={id.example.com,login.example.com}' \
-  --set smtp.addr=smtp.example.com:587 --set smtp.from=no-reply@example.com
+  --set smtp.addr=smtp.example.com:587 --set smtp.from=no-reply@example.com --set smtp.existingSecret=matura-smtp
 ```
 
 **A private certificate authority.** If the databases' certificates are signed by an authority of your own (as
@@ -147,8 +143,9 @@ kubectl create secret generic matura-ca --from-file=ca.crt=ca.crt
 helm install … --set trustedCA.existingSecret=matura-ca
 ```
 
-maturad, the migration Job and OpenFGA then trust it besides the public authorities (leave `sslrootcert` out of their
-URLs). Keycloak connects through JDBC, which takes the file from its URL:
+maturad, the migration Job, Keycloak (for the mail server and identity providers) and OpenFGA then trust it besides the
+public authorities (leave `sslrootcert` out of the database URLs of maturad and OpenFGA). Keycloak connects to its
+database through JDBC, which takes the file from its URL:
 `jdbc:postgresql://db:5432/keycloak?sslmode=verify-full&sslrootcert=/etc/matura/ca/ca.crt` in
 `keycloak.database.existingSecret`.
 
@@ -193,6 +190,70 @@ The chart names its objects after the release, adding `-matura` unless the relea
 For `helm install matura …` they are `matura`, `matura-keycloak`, `matura-internal` and the Job `matura-migrate`; for
 a release `prod` they are `prod-matura`, `prod-matura-keycloak`, `prod-matura-internal` and `prod-matura-migrate`.
 Commands below use the release `matura`.
+
+## Outgoing email
+
+maturad sends invitations and notices; Keycloak sends address verification and password reset emails. Both use the
+`smtp` values. Without a verification email nobody can register, so set a mail server before people use the
+installation.
+
+| Value | Meaning |
+|---|---|
+| `smtp.addr` | `host:port`. Empty (the default): no mail server. maturad queues emails without sending them, and the realm is imported with no mail settings, so Keycloak's emails fail |
+| `smtp.from` | The sender address; use one your server accepts |
+| `smtp.existingSecret` | A Secret with the keys `user` and `password`, for a server that asks for a login. Leave it out for a relay that takes mail by network address |
+| `smtp.security` | `starttls` (default, usually port 587), `tls` (TLS from the first byte, usually 465) or `none` (a relay without TLS; with a login only in `env=development`) |
+| `smtp.maturadAddr` | With `tls` only, required: the server's STARTTLS `host:port`, which maturad uses instead of `addr` |
+
+```sh
+kubectl create secret generic matura-smtp --from-literal=user=no-reply@example.com --from-literal=password="$SMTP_PW"
+helm install … --set smtp.addr=smtp.example.com:587 --set smtp.from=no-reply@example.com \
+  --set smtp.existingSecret=matura-smtp
+```
+
+The login reaches both pods as environment variables from the Secret. It is not written into the chart's values or the
+realm's ConfigMap. Keycloak stores it in its database, and its admin API masks it.
+
+- **Keycloak** requires what `security` says: with `starttls` it sends nothing, the password included, to a server
+  that offers no TLS. It checks the server's certificate and name.
+- **maturad** upgrades to TLS when the server offers STARTTLS and never sends a password without it. It does not speak
+  TLS from the first byte, hence `maturadAddr`. With `none` it still upgrades if the server offers to.
+- **A certificate from your own authority:** `trustedCA.existingSecret` is trusted by both.
+- **Characters Keycloak cannot take:** the realm import puts the user and password into JSON as they are, so the
+  Keycloak image refuses to start with `--import-realm` if either holds `"`, `\`, `${`, a line break or another control
+  character. Create the Secret with `--from-literal`, or from a file without a trailing line break, and choose a
+  password without those. If the realm already exists and you must keep such a password, set
+  `keycloak.importRealm=false` and enter it in the admin console.
+
+### Mail settings of an existing realm
+
+Keycloak reads these values only when it first imports the realm. Changing `smtp`, or the Secret, later changes
+maturad (restart it after changing the Secret) but not the realm. A realm imported by an earlier version has the
+server `mailpit:1025`, which does not exist in a cluster, or your server without a login and without TLS.
+
+Upgrade first, so that the Keycloak pods hold the new settings. Then open a shell in one
+([reaching Keycloak's administration](#reaching-keycloaks-administration)), sign in with `kcadm.sh` and run:
+
+```sh
+./kcadm.sh update realms/matura $C -f - <<END
+{"smtpServer": {"host": "$MATURA_KEYCLOAK_SMTP_HOST", "port": "$MATURA_KEYCLOAK_SMTP_PORT",
+  "from": "$MATURA_KEYCLOAK_SMTP_FROM", "starttls": "$MATURA_KEYCLOAK_SMTP_STARTTLS",
+  "ssl": "$MATURA_KEYCLOAK_SMTP_SSL", "auth": "$MATURA_KEYCLOAK_SMTP_AUTH",
+  "user": "$MATURA_KEYCLOAK_SMTP_USER", "password": "$MATURA_KEYCLOAK_SMTP_PASSWORD"}}
+END
+```
+
+It replaces all of the realm's mail settings, so set a display name or reply-to address again afterwards if you had
+one. The shell inside the pod fills in the values, so you type no secret. If you have no mail server yet, remove the
+old settings instead:
+
+```sh
+./kcadm.sh update realms/matura $C -s 'smtpServer={}'
+```
+
+To check, use **Forgot password** on the sign-in page with your own address, or the admin console's **Test
+connection** (realm `matura` → Realm settings → Email; it sends to the signed-in administrator's address). A failure
+is logged by the Keycloak pod.
 
 ## Reaching Keycloak's administration
 
@@ -423,7 +484,7 @@ CID=$(kcadm.sh get clients -r matura -q clientId=matura-admin --fields id --form
 kcadm.sh update "clients/$CID" -r matura -s "secret=$NEW_SECRET"
 ```
 
-The same applies to the realm's SMTP settings, which were imported as `mailpit:1025` (Realm settings → Email).
+The same applies to the realm's [mail settings](#mail-settings-of-an-existing-realm).
 
 ## Upgrading Keycloak from 26.4 to 26.8
 

@@ -101,12 +101,25 @@ come from your own certificate authority, see [private certificate authority](..
      tls:
        - secretName: matura-tls
          hosts: [id.example.com, login.example.com]
-   smtp: { addr: "smtp.example.com:587", from: no-reply@example.com }
+   smtp: { addr: "smtp.example.com:587", from: no-reply@example.com, existingSecret: matura-smtp }
    trustedProxies: ["10.244.0.0/16"]   # the addresses your ingress controller connects from
    ```
 
-   If your mail relay needs a password, create a secret with keys `user` and `password`, add
-   `smtp.existingSecret`, and also enter them in Keycloak (**Realm settings** → **Email**).
+   Create the secret with your mail server's login. Matura and the sign-in server both use it:
+
+   ```sh
+   kubectl create secret generic matura-smtp \
+     --from-literal=user=no-reply@example.com --from-literal=password="$SMTP_PW"
+   ```
+
+   | Your mail server | Set |
+   |---|---|
+   | Asks for no login | Leave out `existingSecret` |
+   | Uses port 465 (TLS from the start) | `security: tls`, and `maturadAddr` with its port 587 address |
+   | Has no TLS | `security: none`, without a login |
+
+   The password must not contain `"`, `\` or `${`. Without a mail server, new people cannot finish registering
+   ([outgoing email](../guide/kubernetes.md#outgoing-email)).
 
 2. Install, using the release name `matura`:
 
@@ -193,7 +206,7 @@ The ingress does not publish Keycloak's administration pages, so run its command
 2. Run `helm upgrade matura deploy/helm/matura -f my-values.yaml`.
 
 Keycloak reads its starting setup only once. If you later change `publicURL`, secrets for Keycloak or mail settings,
-change them in Keycloak too.
+change them in Keycloak too. For mail, [run one command](../guide/kubernetes.md#mail-settings-of-an-existing-realm).
 
 ## How to back up
 

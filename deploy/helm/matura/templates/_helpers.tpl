@@ -20,7 +20,10 @@ app.kubernetes.io/component: {{ .component }}
 {{- .Values.keycloak.issuer | default (printf "%s/realms/matura" (trimSuffix "/" .Values.keycloak.hostname)) }}
 {{- end }}
 
-{{/* The realm to import: the repository's, plus the social sign-in providers that have a client configured. */}}
+{{/*
+The realm to import: the repository's, plus the social sign-in providers that have a client configured, without mail
+settings when there is no mail server.
+*/}}
 {{- define "matura.realm" -}}
 {{- $raw := .Files.Get "files/matura-realm.json" -}}
 {{- /* the operator role, and the sign-in steps that require a second factor of its holders */ -}}
@@ -35,9 +38,14 @@ app.kubernetes.io/component: {{ .component }}
       "config" (dict "clientId" (printf "${%s_ID}" $env) "clientSecret" (printf "${%s_SECRET}" $env) "syncMode" "IMPORT")) -}}
 {{- end -}}
 {{- end -}}
+{{- if or $providers (not .Values.smtp.addr) -}}
+{{- $realm := mustFromJson $raw -}}
 {{- if $providers -}}
-{{- $realm := fromJson $raw -}}
 {{- $_ := set $realm "identityProviders" $providers -}}
+{{- end -}}
+{{- if not .Values.smtp.addr -}}
+{{- $_ := unset $realm "smtpServer" -}}
+{{- end -}}
 {{- toPrettyJson $realm -}}
 {{- else -}}
 {{- $raw -}}

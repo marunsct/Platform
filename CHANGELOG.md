@@ -7,6 +7,11 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Upgrading: do these first
 
+- **Keycloak's mail (Helm chart).** An existing realm keeps the mail settings it was imported with (often
+  `mailpit:1025`, which no cluster has): after upgrading,
+  [move it to your server](docs/guide/kubernetes.md#mail-settings-of-an-existing-realm). `smtp.security: tls` also
+  needs `smtp.maturadAddr`, and an SMTP login holding `"`, `\` or `${` needs `keycloak.importRealm: false`
+  ([upgrade guide](docs/guide/upgrade.md#mail-settings-and-the-public-keycloak-paths)).
 - Scripts that use a client's service account as operator stop working: `maturad` refuses it
   (403 `operator-service-account`) unless `MATURA_OPERATOR_SERVICE_ACCOUNTS=on`. Operator clients need the `basic` and
   `profile` scopes.
@@ -317,8 +322,10 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - Helm chart (`deploy/helm/matura`: maturad, Keycloak, ingress, network policy, ServiceMonitor), backup and restore
   tooling (`scripts/backup.sh`) and Prometheus metrics on a separate listener (`MATURA_METRICS_ADDR`, port 6006)
   (docs/guide/kubernetes.md, docs/guide/backup.md).
-- The realm's SMTP server comes from `MATURA_KEYCLOAK_SMTP_HOST`, `_PORT` and `_FROM` (the chart sets them from
-  `smtp`), so Keycloak's verification and reset emails reach a real mail server.
+- The realm's mail server comes from `MATURA_KEYCLOAK_SMTP_*` (the chart sets them from `smtp`), so Keycloak's
+  verification and reset emails reach a real mail server, with a login from `smtp.existingSecret` over STARTTLS or TLS
+  (`smtp.security`). Without `smtp.addr` the realm has no mail server (it was the test server `mailpit`). Keycloak
+  trusts `trustedCA.existingSecret`.
 - Manifests may carry a `conformance` section (kept, not used by maturad). AgentCanvas passes all 19
   `matura-conformance` checks; the run found and fixed a role-mapping gap in AgentCanvas#49.
 - TypeScript SDK `@matura/sdk` (sdk/typescript, no runtime dependencies): token verification, `Principal`, webhook

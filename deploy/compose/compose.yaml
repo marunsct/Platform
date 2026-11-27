@@ -30,6 +30,9 @@ services:
     environment:
       MATURA_URL: http://maturad:6001
       MATURA_PUBLIC_URL: &public-url http://localhost:${MATURA_COMPOSE_PORT:-6001}  # the realm's portal redirect URIs come from it
+      MATURA_KEYCLOAK_SMTP_HOST: mailpit                # sign-up and reset emails land in Mailpit
+      MATURA_KEYCLOAK_SMTP_PORT: "1025"
+      MATURA_KEYCLOAK_SMTP_FROM: no-reply@matura.local
       MATURA_INTERNAL_TOKEN: &internal-token matura-internal-development-token-0001  # development only
       MATURA_KEYCLOAK_CLIENT_SECRET: &kc-admin-secret matura-admin-development-secret-0001  # development only
       KC_BOOTSTRAP_ADMIN_USERNAME: admin

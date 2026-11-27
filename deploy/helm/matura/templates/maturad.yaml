@@ -136,7 +136,7 @@ spec:
               valueFrom: { secretKeyRef: { name: {{ include "matura.secrets" . }}, key: keycloakClientSecret, optional: {{ not .Values.keycloak.enabled }} } }
             {{- with .Values.smtp }}
             {{- if .addr }}
-            - { name: MATURA_SMTP_ADDR, value: {{ .addr | quote }} }
+            - { name: MATURA_SMTP_ADDR, value: {{ .maturadAddr | default .addr | quote }} }
             - { name: MATURA_SMTP_FROM, value: {{ .from | quote }} }
             {{- if .existingSecret }}
             - name: MATURA_SMTP_USER

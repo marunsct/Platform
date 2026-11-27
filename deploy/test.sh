@@ -268,6 +268,34 @@ has "S13 the chart gives Keycloak the public URL" 'MATURA_PUBLIC_URL, value: "ht
 lacks "S13 no social provider unless configured" 'identityProviders'
 has "D4 operators need a second factor under the configured role" '"second_factor_role": "platform-ops"' --set maturad.operatorRole=platform-ops
 lacks "D4 a renamed operator role leaves no step naming the default" '"second_factor_role": "matura-operator"' --set maturad.operatorRole=platform-ops
+# outgoing email: none unless configured, the login from an existing Secret only, TLS as asked
+mail=(--set smtp.addr=smtp.example.com:587 --set smtp.existingSecret=mail-login)
+lacks "SMTP no mail server unless configured, never a test one" 'MATURA_(KEYCLOAK_)?SMTP|smtpServer|mailpit'
+only "SMTP Keycloak gets the server and port" keycloak.yaml has 'MATURA_KEYCLOAK_SMTP_PORT, value: "587"' "${mail[@]}"
+only "SMTP STARTTLS by default" keycloak.yaml has 'MATURA_KEYCLOAK_SMTP_STARTTLS, value: "true"' "${mail[@]}"
+only "SMTP TLS on request" keycloak.yaml has 'MATURA_KEYCLOAK_SMTP_SSL, value: "true"' "${mail[@]}" \
+  --set smtp.security=tls --set smtp.maturadAddr=smtp.example.com:587
+only "SMTP maturad uses its STARTTLS address then" maturad.yaml has 'MATURA_SMTP_ADDR, value: "smtp.example.com:587"' \
+  --set smtp.addr=smtp.example.com:465 --set smtp.security=tls --set smtp.maturadAddr=smtp.example.com:587
+only "SMTP a login turns authentication on" keycloak.yaml has 'MATURA_KEYCLOAK_SMTP_AUTH, value: "true"' "${mail[@]}"
+only "SMTP no login, no authentication" keycloak.yaml has 'MATURA_KEYCLOAK_SMTP_AUTH, value: "false"' --set smtp.addr=relay:25
+for key in user password; do
+  VAR=$([ $key = user ] && echo USER || echo PASSWORD)
+  count "SMTP Keycloak's $key comes from the Secret" keycloak.yaml 1 "name: mail-login, key: $key \}" "${mail[@]}"
+  has "SMTP the realm holds a placeholder for the $key" "\"$key\": \"\\\$\{MATURA_KEYCLOAK_SMTP_$VAR:\}\"" "${mail[@]}"
+done
+has "SMTP values kept from an earlier chart still render" 'MATURA_KEYCLOAK_SMTP_STARTTLS, value: "true"' \
+  "${mail[@]}" --set smtp.security=null
+refuses "SMTP an address without a port is refused" "smtp.addr must be host:port" --set smtp.addr=smtp.example.com
+refuses "SMTP an unknown security is refused" "starttls, tls or none" --set smtp.security=ssl
+refuses "SMTP tls needs maturad's STARTTLS address" "smtp.maturadAddr" "${mail[@]}" --set smtp.security=tls
+refuses "SMTP no password in the clear outside development" "unencrypted" "${mail[@]}" --set smtp.security=none
+refuses "SMTP a login without a server is refused" "smtp.addr is not" --set smtp.existingSecret=mail-login
+only "SMTP development may log in without TLS" keycloak.yaml has 'MATURA_KEYCLOAK_SMTP_STARTTLS, value: "false"' \
+  "${mail[@]}" --set smtp.security=none --set env=development
+only "SMTP Keycloak trusts the private authority" keycloak.yaml has 'KC_TRUSTSTORE_PATHS, value: /etc/matura/ca' \
+  --set trustedCA.existingSecret=my-ca
+
 has "S13 a configured provider is added to the realm" '"alias": "google"' --set keycloak.socialProviders.google.existingSecret=g
 has "S13 its credentials come from the secret" 'name: MATURA_GOOGLE_CLIENT_SECRET' --set keycloak.socialProviders.google.existingSecret=g
 
@@ -303,10 +331,13 @@ if [ "${1:-}" = --live ]; then
     -e MATURA_KEYCLOAK_CLIENT_SECRET= $img start-dev --import-realm
   refused "S11 production refuses the published development secret" "development secret" \
     -e MATURA_KEYCLOAK_CLIENT_SECRET=matura-admin-development-secret-0001 $img start --import-realm
+  refused "SMTP a password the import cannot take is refused" MATURA_KEYCLOAK_SMTP_PASSWORD \
+    -e MATURA_KEYCLOAK_CLIENT_SECRET=$long -e MATURA_PUBLIC_URL=https://id.example.com \
+    -e 'MATURA_KEYCLOAK_SMTP_PASSWORD=with"quote' $img start-dev --import-realm
 
   docker rm -f $name >/dev/null 2>&1
   docker create --name $name "${env[@]}" -e MATURA_KEYCLOAK_CLIENT_SECRET=$long \
-    -e MATURA_PUBLIC_URL=https://id.example.com -e MATURA_KEYCLOAK_SMTP_HOST=smtp.example.com \
+    -e MATURA_PUBLIC_URL=https://id.example.com \
     -e MATURA_GOOGLE_CLIENT_ID=google-id -e MATURA_GOOGLE_CLIENT_SECRET=google-secret \
     $img start-dev --import-realm --http-host=0.0.0.0 >/dev/null
   # the realm exactly as the chart renders it with Google configured
@@ -316,7 +347,9 @@ if [ "${1:-}" = --live ]; then
 import sys, textwrap
 doc = sys.stdin.read().split("matura-realm.json: |-\n", 1)[1].split("\n---", 1)[0]
 sys.stdout.write(textwrap.dedent(doc))' > "$tmp/matura-realm.json"
-  chmod 755 "$tmp"; chmod 644 "$tmp/matura-realm.json"
+  # and, as someone with a Keycloak of their own would, the repository's file itself, with no mail settings given
+  sed '0,/"realm": "matura"/s//"realm": "dropin"/' keycloak/realm/matura-realm.json > "$tmp/dropin-realm.json"
+  chmod 755 "$tmp"; chmod 644 "$tmp"/*-realm.json
   docker cp "$tmp/." $name:/opt/keycloak/data/import
   docker start $name >/dev/null
   kcadm() { docker exec $name /opt/keycloak/bin/kcadm.sh "$@" --config /tmp/kcadm.config; }
@@ -326,13 +359,16 @@ sys.stdout.write(textwrap.dedent(doc))' > "$tmp/matura-realm.json"
     read -t 2 <> <(:)
   done
   clients=$(kcadm get clients -r matura 2>/dev/null)
-  smtp=$(kcadm get realms/matura 2>/dev/null)
+  realmjson=$(kcadm get realms/matura 2>/dev/null)
   idps=$(kcadm get identity-provider/instances -r matura 2>/dev/null)
-  live() { local what=$1; shift; if python3 -I -c "$1" "$clients" "$smtp" "$idps" >/dev/null 2>&1; then pass "$what"; else fail "$what"; fi; }
+  live() { local what=$1; shift; if python3 -I -c "$1" "$clients" "$realmjson" "$idps" >/dev/null 2>&1; then pass "$what"; else fail "$what"; fi; }
   live "S11 matura-admin has the secret from the environment" "
 import json,sys; c={x['clientId']:x for x in json.loads(sys.argv[1])}; assert c['matura-admin']['secret']=='$long'"
-  live "S11 SMTP settings come from the environment" "
-import json,sys; assert json.loads(sys.argv[2])['smtpServer']['host']=='smtp.example.com'"
+  check "SMTP the shipped realm file without mail settings has no mail server" bash -c "set -o pipefail
+    docker exec $name /opt/keycloak/bin/kcadm.sh get realms/dropin --config /tmp/kcadm.config | python3 -I -c '
+import json,sys; s=json.load(sys.stdin)[\"smtpServer\"]; assert s[\"host\"]==\"\" and s[\"user\"]==\"\", s'"
+  live "SMTP without a mail server the chart's realm has none" "
+import json,sys; assert not json.loads(sys.argv[2]).get('smtpServer')"
   live "S13 the portal's redirect URIs follow the public URL" "
 import json,sys; c={x['clientId']:x for x in json.loads(sys.argv[1])}
 assert sorted(c['matura-console']['redirectUris'])==['https://id.example.com/invitations/accept','https://id.example.com/portal/*']
@@ -345,6 +381,8 @@ assert list(p)==['google'] and p['google']['config']['clientId']=='google-id'"
   check "the token mapper is loaded" bash -c "docker logs $name 2>&1 | grep -q 'matura-token-mapper'"
   [ $failed -eq 0 ] || docker logs $name 2>&1 | grep -E 'ERROR' | head
   docker rm -f $name >/dev/null
+
+  . deploy/test-mail.sh
 fi
 
 [ $failed -eq 0 ] && echo "all checks passed" || echo "some checks failed"
