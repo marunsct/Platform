@@ -125,9 +125,10 @@ it does not know, so a newer extension gets no tokens from an older maturad (fro
 to `token-context`: until every maturad pod runs it, new Keycloak pods are refused). An older extension works with a
 newer maturad.
 
-## Migrations 0016 to 0053
+## Migrations 0016 to 0056
 
-What an upgrade from `main` runs, in order. Numbers 0024, 0025, 0030, 0040, 0041, 0043 to 0045 and 0049 are unused.
+What an upgrade from `main` runs, in order. Numbers 0024, 0025, 0030, 0040, 0041, 0043 to 0045, 0049 and 0054 are unused. The runs in the table above were made up
+to 0053, before 0055 and 0056 existed.
 
 | Migrations | What you may notice, or have to do |
 |---|---|
@@ -143,6 +144,8 @@ What an upgrade from `main` runs, in order. Numbers 0024, 0025, 0030, 0040, 0041
 | 0046 to 0048 | [Linked services](#linked-services-migrations-0046-to-0048): tables renamed, views left, an hourly drift check |
 | 0050 | [Valkey bindings](#valkey-bindings-migrations-0050-and-0051) |
 | 0052 | [Operator access](#upgrade): an installation anybody had signed in to does not ask operators for a second factor until you say so |
+| 0055 | [Names on data servers](#names-on-data-servers-migration-0055) |
+| 0056 | [Password changes and the role check](#password-changes-and-the-role-check-migration-0056) |
 
 ## Names on data servers: migration 0055
 

@@ -46,12 +46,12 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   other address that names the old ones. In the Helm chart the internal API is on 6007.
 - **Database role:** outside development maturad refuses to start when its database role is a superuser, has
   `BYPASSRLS` or owns the tables, directly or through membership.
-- **Migrations 0016 to 0053** (30 files; some numbers are unused). Migration 0026 drops every stored idempotent
+- **Migrations 0016 to 0056** (32 files; some numbers are unused). Migration 0026 drops every stored idempotent
   response (a retry of an earlier request answers 409); 0027 erases the bodies of emails already sent or failed; 0046
   renames `db_server` and `placement`, leaving views; after 0036 and 0037, logins of the database roles of tenants that
   are suspended or waiting for deletion are disabled and a plan's `limits.postgres` is applied; from 0022 a tenant with
   agents keeps its audit log at least six months.
-  [What each one asks of you](docs/guide/upgrade.md#migrations-0016-to-0053). `maturad migrate` is a new command;
+  [What each one asks of you](docs/guide/upgrade.md#migrations-0016-to-0056). `maturad migrate` is a new command;
   without `MATURA_MIGRATE_DATABASE_URL` a serving maturad refuses to start on a schema that lacks a migration.
 - **Helm chart:** a pre-install and pre-upgrade Job migrates and the serving pods no longer get the owner URL; the
   chart generates no secret, so `kek`, `internalToken` and `keycloakClientSecret` (at least 32 characters) must come
@@ -75,6 +75,11 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Changed behaviour that apps, scripts and administrators notice
 
+- Only owners remove a verified domain (the last one stays while SSO only is on) and change the IP allow-list. Admins
+  can no longer revoke an owner's tokens or change owner invitations.
+- A sign-in that needs a second factor now fails, naming the cause, when the realm cannot enrol or ask for one (update
+  the Keycloak image).
+- Turning support access off ends the access that is running.
 - A person in several organisations signing in to an app that names none is now asked which one. To keep the old
   behaviour, send `matura_tenant=@last`.
 - An organisation that requires a second factor now refuses app tokens (`mfa_required`) to sessions without one, except
@@ -126,6 +131,9 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Security
 
+- An admin could lower an owner's role through an access review, undo SSO only by removing the verified domain, or lock
+  owners out with the IP allow-list. Only owners can now.
+- With the realm's second-factor setup disabled or misnamed, a password alone counted as two factors.
 - A client's service account holding the operator role no longer has operator access by default, and `maturad` can
   require proof of a second factor on every operator request.
 - An admin could reactivate, demote or remove a deactivated owner; only owners can now.
