@@ -55,7 +55,8 @@ says so, with the date after which its data is deleted for good, and until then 
 **When an operator asks for support access**, every active owner gets an email with the operator's address, the
 reason, the duration and a link to Settings, and owners and admins see a banner on every page of the organisation
 until the request is answered or lapses (24 hours); owners **Approve** or **Deny** it there. Approved access is
-read-only, ends by itself, and can be revoked at once. The email needs an SMTP relay (below). Owners of a suspended
+read-only, ends by itself, and can be revoked at once. Choosing **Off** under support access also ends what is running
+and waiting, and choosing approval ends what started without it. The email needs an SMTP relay (below). Owners of a suspended
 organisation, or one pending deletion, cannot use it and so cannot answer; the email says so.
 
 Pages marked "owners and admins" are left out of other people's sidebar; opening one by its address says that admin

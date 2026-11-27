@@ -194,6 +194,11 @@ func (s *Store) UpdateTenant(ctx context.Context, sc Scope, id uuid.UUID, p Tena
 		if err := emit(ctx, tx, v, id, "tenant.updated", "tenants/"+id.String(), out.Contract()); err != nil {
 			return err
 		}
+		if p.SupportAccess != nil {
+			if err := endDisallowedSupport(ctx, tx, id, sc.UserID, *p.SupportAccess); err != nil {
+				return err
+			}
+		}
 		if p.Name == nil {
 			return nil
 		}

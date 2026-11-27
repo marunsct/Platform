@@ -519,7 +519,8 @@ func TestSupportAccess(t *testing.T) {
 	acts, _ := auditActions(t, op, aid, "support_access.")
 	want := []string{"support_access.requested", "support_access.approved", "support_access.revoked",
 		"support_access.requested", "support_access.denied", "support_access.requested", "support_access.approved",
-		"support_access.ended", "support_access.requested", "support_access.approved", "support_access.auto_approved"}
+		"support_access.ended", "support_access.requested", "support_access.approved", "support_access.auto_approved",
+		"support_access.revoked"} // "off" ends what was running
 	if len(acts) != len(want) {
 		t.Fatalf("audited support access: %v", acts)
 	}

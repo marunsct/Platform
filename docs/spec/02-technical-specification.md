@@ -448,7 +448,10 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   `support_access` setting (only its owners set it, with `PATCH /v1/tenants/{tid}`; 403 for everyone else,
   operators included, unless they are owners of that tenant): `approval` (default) — the request is
   `pending` until an owner approves (`:approve`; the window starts then) or denies it, and lapses after 24 hours;
-  `allowed` — it starts at once (`auto_approved`); `off` — 403 `support-access-off`. Owners `:revoke`, the operator
+  `allowed` — it starts at once (`auto_approved`); `off` — 403 `support-access-off`. The setting holds for what
+  already runs: changing it to `off` revokes, in the same transaction, every pending and active request, and changing
+  it to `approval` revokes what started without an owner's approval (each audited `support_access.revoked`); a grant
+  the setting does not allow gives nothing even if one is left. Owners `:revoke`, the operator
   who asked `:end`s; it expires at `expires_at`. Listed states: `pending`, `active`, `expired`, `denied`,
   `revoked`, `ended`. Each request made with it increments `uses` and sets `last_used_at`, so the tenant (owners and
   admins: `GET /v1/tenants/{tid}/support-access`) sees what was asked, who decided and when it was used. The rows

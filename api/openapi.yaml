@@ -650,7 +650,8 @@ paths:
       summary: Update a tenant
       description: |
         Owners and admins may rename; only the tenant's owners set `support_access` (403 for operators who are not
-        owners of it); only operators change `plan` or `status` (`suspended` with a `reason`, or `active`: the same as `:suspend` and `:resume`). A suspended
+        owners of it). Setting it to `off` revokes every pending and active support access at once; setting it to
+        `approval` revokes what started without an owner's approval. Only operators change `plan` or `status` (`suspended` with a `reason`, or `active`: the same as `:suspend` and `:resume`). A suspended
         tenant answers 403 `tenant-suspended` to its members.
       tags: [tenants]
       parameters:
@@ -809,7 +810,9 @@ paths:
     post:
       operationId: approveSupportAccess
       summary: Approve a support access request
-      description: Owners. The access starts now and lasts `duration_minutes`.
+      description: |
+        Owners. The access starts now and lasts `duration_minutes`. 403 `support-access-off` while the tenant does not
+        allow support access.
       tags: [support-access]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
