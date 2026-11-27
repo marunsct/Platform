@@ -7,6 +7,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Upgrading: do these first
 
+- The "Minimal install" example in the chart's `values.yaml` names the Keycloak database and administrator Secrets, so
+  it renders.
 - **Compose: real sign-in is not silently dropped.** A stack started with `MATURA_COMPOSE_AUTH=oidc` no longer starts
   maturad in development mode when the variable is missing: the new service `sign-in-mode-check` stops it and says what
   to set. Keep the choice in `deploy/compose/.env`. A stack from before this change is remembered from its next start.

@@ -49,7 +49,7 @@ keys are public.
    CREATE DATABASE keycloak OWNER keycloak;
    ```
 
-3. Create the Kubernetes secrets. Set `APP_PW`, `OWNER_PW`, `KC_DB_PW` and `KC_ADMIN_PW` first, and change `db` to your
+3. Create the four Kubernetes secrets, all of them required. Set `APP_PW`, `OWNER_PW`, `KC_DB_PW` and `KC_ADMIN_PW` first, and change `db` to your
    database's address.
 
    ```sh

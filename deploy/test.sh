@@ -30,6 +30,12 @@ echo "# chart"
 check "helm lint" helm lint "$chart" "${base[@]}"
 check "helm template" helm template matura "$chart" "${base[@]}"
 
+# the "Minimal install" example at the top of values.yaml, rendered exactly as written, with no other values
+example=$(sed -n '/^# Matura on Kubernetes. Minimal install:/,/^# See /{//!s/^#//p}' $chart/values.yaml)
+if grep -qE '^ +helm install matura deploy/helm/matura \\$' <<<"$example" &&
+  out=$(bash -c "${example/helm install/helm template}" 2>&1); then pass "the minimal install example renders as written"
+else fail "the minimal install example renders as written: $(grep -m1 '^Error' <<<"${out:-Error: no example found}")"; fi
+
 # S11: no known Keycloak admin secret
 refuses "S11 chart-made secrets need keycloakClientSecret" "secrets.keycloakClientSecret" \
   --set secrets.existingSecret= --set secrets.kek=a2Vr --set secrets.internalToken=$long

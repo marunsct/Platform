@@ -122,6 +122,11 @@ broker needs an instance that is not a cluster. For development, the Compose fil
 else, and so does maturad.
 `MATURA_INVITE_ACCEPT_URL`, if you set it, must be such a URL too.
 
+With the chart's Keycloak, four Secrets are required too: `database.existingSecret` (or the URLs in the values),
+`secrets.existingSecret` (or the three values), `keycloak.database.existingSecret` and `keycloak.adminSecret`. The
+smallest command that renders is at the top of the chart's `values.yaml`; the one below adds an ingress and a mail
+server.
+
 ```sh
 helm install matura deploy/helm/matura \
   --set publicURL=https://id.example.com \

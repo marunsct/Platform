@@ -1,8 +1,10 @@
 # Matura on Kubernetes. Minimal install:
 #   helm install matura deploy/helm/matura \
 #     --set publicURL=https://id.example.com --set keycloak.hostname=https://login.example.com \
-#     --set database.existingSecret=matura-db --set secrets.existingSecret=matura-secrets
-# See docs/guide/kubernetes.md for the secrets each existingSecret must hold.
+#     --set database.existingSecret=matura-db --set secrets.existingSecret=matura-secrets \
+#     --set keycloak.database.existingSecret=keycloak-db --set keycloak.adminSecret=keycloak-admin
+# See docs/guide/kubernetes.md for what each of the four Secrets must hold. It sets no mail server (smtp below, without
+# which people cannot register), no ingress and no images: until a release, build and name your own.
 
 publicURL: ""                           # required: where people reach maturad (invitation links, portal), https
 env: production                         # development, staging or production; only development allows http and localhost
