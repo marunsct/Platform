@@ -195,6 +195,21 @@ sys.exit("\n".join(bad) if bad else 0)' "$rendered" 2>&1); then pass "RO1 the ch
   rm -rf "$rendered"
 fi
 
+# review-operations-3: every pod that connects to a database is given the private authority's certificate
+ca=(--set trustedCA.existingSecret=my-ca --set openfga.enabled=true --set openfga.datastore.existingSecret=openfga-db)
+count() { local what=$1 file=$2 n=$3 pattern=$4 out got; shift 4
+  if ! out=$(render "$@" --show-only "templates/$file"); then fail "$what: $(tail -n1 <<<"$out")"; return; fi
+  got=$(grep -cE -- "$pattern" <<<"$out"); [ "$got" = "$n" ] && pass "$what" || fail "$what: $got, want $n"; }
+for t in maturad:1 migrate:1 openfga:2; do          # openfga: the migrate init container and the server
+  count "RO3 ${t%:*} reads the trusted CA" ${t%:*}.yaml ${t#*:} 'name: SSL_CERT_DIR, value: /etc/matura/ca' "${ca[@]}"
+  count "RO3 ${t%:*} mounts it" ${t%:*}.yaml ${t#*:} 'mountPath: /etc/matura/ca, readOnly: true' "${ca[@]}"
+  count "RO3 ${t%:*} has the volume" ${t%:*}.yaml 1 'secretName: "my-ca"' "${ca[@]}"
+done
+count "RO3 Keycloak has the file for its JDBC URL" keycloak.yaml 1 'mountPath: /etc/matura/ca, readOnly: true' "${ca[@]}"
+count "RO3 Keycloak has the volume" keycloak.yaml 1 'secretName: "my-ca"' "${ca[@]}"
+lacks "RO3 nothing without a trusted CA" 'SSL_CERT_DIR|trusted-ca' --set openfga.enabled=true \
+  --set openfga.datastore.existingSecret=openfga-db
+
 echo "# realm"
 realm=keycloak/realm/matura-realm.json
 check "S11 the realm holds no default secret" bash -c "! grep -E '\"secret\"[^,]*:[^\"]*\"[^\"]*:' $realm && ! grep -q development-secret $realm"

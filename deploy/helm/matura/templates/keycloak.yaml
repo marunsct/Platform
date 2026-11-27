@@ -102,6 +102,10 @@ spec:
             {{- if .Values.keycloak.importRealm }}
             - { name: realm, mountPath: /opt/keycloak/data/import, readOnly: true }
             {{- end }}
+            {{- if .Values.trustedCA.existingSecret }}
+            # for the database's certificate: name the file in the JDBC URL (sslrootcert=/etc/matura/ca/<key>)
+            - { name: trusted-ca, mountPath: /etc/matura/ca, readOnly: true }
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir: {}
@@ -110,6 +114,10 @@ spec:
         {{- if .Values.keycloak.importRealm }}
         - name: realm
           configMap: { name: {{ $fullname }}-realm }
+        {{- end }}
+        {{- with .Values.trustedCA.existingSecret }}
+        - name: trusted-ca
+          secret: { secretName: {{ . | quote }} }
         {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector: {{- toYaml . | nindent 8 }}

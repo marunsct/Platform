@@ -107,7 +107,7 @@ curl -fsS -X POST "$PUBLIC_URL/admin/v1/service-instances/<id>/test" -H "Authori
 
 `sslmode` is `verify-full` (default), `require` (encrypted, unverified) or `disable`. If a private authority signed the
 server's certificate, put its certificate in a Secret and set `trustedCA.existingSecret`; it is then trusted for every
-TLS connection maturad makes, and your apps need it too (`client_options={"ssl_ca_certs": …}` for the cache helpers,
+TLS connection maturad and its migration Job make (and OpenFGA), and your apps need it too (`client_options={"ssl_ca_certs": …}` for the cache helpers,
 `tls={"ssl_ca_certs": …}` for `MaturaCelery`). Apps reach the instance at the registered `host` and `port`, so that name
 must resolve for them as well; with network policies of your own, allow both maturad and the apps to it. A Celery
 broker needs an instance that is not a cluster. For development, the Compose file has a Valkey behind
@@ -131,6 +131,20 @@ helm install matura deploy/helm/matura \
   --set 'ingress.tls[0].secretName=matura-tls' --set 'ingress.tls[0].hosts={id.example.com,login.example.com}' \
   --set smtp.addr=smtp.example.com:587 --set smtp.from=no-reply@example.com
 ```
+
+**A private certificate authority.** If the databases' certificates are signed by an authority of your own (as
+CloudNativePG's are) and the URLs use `sslmode=verify-full`, put its certificate in a Secret and set
+`trustedCA.existingSecret` at the first install:
+
+```sh
+kubectl create secret generic matura-ca --from-file=ca.crt=ca.crt
+helm install … --set trustedCA.existingSecret=matura-ca
+```
+
+maturad, the migration Job and OpenFGA then trust it besides the public authorities (leave `sslrootcert` out of their
+URLs). Keycloak connects through JDBC, which takes the file from its URL:
+`jdbc:postgresql://db:5432/keycloak?sslmode=verify-full&sslrootcert=/etc/matura/ca/ca.crt` in
+`keycloak.database.existingSecret`.
 
 A Job (`maturad migrate`, a pre-install and pre-upgrade hook) migrates the database with the owner's URL before
 anything else changes; the serving pods hold the runtime role's URL only, and refuse to start on a database that lacks

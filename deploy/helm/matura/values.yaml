@@ -132,7 +132,9 @@ keycloak:
 # signed (sslmode verify-full), give that authority's certificate here.
 trustedCA:
   existingSecret: ""                    # Secret whose keys are PEM certificates (e.g. ca.crt): trusted, besides the
-                                        # public ones, for every TLS connection maturad makes
+                                        # public ones, for every TLS connection maturad (and its migration Job) and
+                                        # OpenFGA make. It must exist before helm install. Keycloak gets the files in
+                                        # /etc/matura/ca, for its JDBC URL's sslrootcert; its trust is unchanged.
 
 # Fine-grained permissions (TS11, docs/spec/02 §18). Off by default: maturad's permission endpoints answer 501.
 openfga:

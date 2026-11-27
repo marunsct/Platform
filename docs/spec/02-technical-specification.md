@@ -1562,7 +1562,8 @@ Valkey instance announces), may be private and are not filtered; webhooks never 
 `maturad migrate` applies pending migrations as the owner in `MATURA_MIGRATE_DATABASE_URL`, grants
 `MATURA_RUNTIME_ROLE` its privileges (including `SELECT` on `schema_migrations`) and exits, with status 0 on success.
 It reads no other setting, so a migration job holds only the owner credential and the serving pods only the runtime
-one. A server started without `MATURA_MIGRATE_DATABASE_URL` does not migrate: it refuses to start while any of its
+one. It needs the same certificate authorities as the serving pods to verify the database (the Helm chart gives it
+`trustedCA.existingSecret` too). A server started without `MATURA_MIGRATE_DATABASE_URL` does not migrate: it refuses to start while any of its
 own migrations is not applied (a database that is ahead is accepted, so old replicas keep running during a rolling
 upgrade). With the variable set it migrates at start-up, which suits single-machine and development installs.
 
