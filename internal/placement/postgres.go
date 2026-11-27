@@ -173,6 +173,9 @@ func (p *Postgres) Ensure(ctx context.Context, server uuid.UUID, j store.Placeme
 				return out, err
 			}
 		}
+		if err := closePublic(ctx, db, out.Role); err != nil {
+			return out, err
+		}
 	case "schema":
 		out.Database, out.Role = ident(prefix(j), "bridge"), ident(prefix(j), "t", shortID(j))
 		out.Schema = ident("t", j.TenantSlug)
@@ -373,6 +376,10 @@ func (p *Postgres) Observe(ctx context.Context, j store.DriftJob) ([]Finding, er
 				"GRANT CONNECT ON DATABASE "+q(db)+" TO "+q(j.Role))
 		}
 	}
+	if j.Mode == "shared" && runtime {
+		more, err := p.observeShared(ctx, j, db)
+		return append(found, more...), err
+	}
 	if j.Mode != "schema" || j.Schema == nil {
 		return found, nil
 	}
@@ -407,6 +414,66 @@ func (p *Postgres) Observe(ctx context.Context, j store.DriftJob) ([]Finding, er
 			"REVOKE ALL ON SCHEMA "+q(*j.Schema)+" FROM PUBLIC")
 	}
 	return found, nil
+}
+
+// observeShared looks inside a shared database: its runtime role creates nothing in schema public, which is where the
+// owner's statements look for functions and operators, and owns nothing anywhere.
+func (p *Postgres) observeShared(ctx context.Context, j store.DriftJob, database string) ([]Finding, error) {
+	c, err := p.connect(ctx, j.Instance, database)
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close(context.WithoutCancel(ctx))
+	var found []Finding
+	var creates bool
+	if err := c.QueryRow(ctx, `SELECT has_schema_privilege($1::name, 'public', 'CREATE')`, j.Role).Scan(&creates); err != nil {
+		return nil, err
+	}
+	if creates {
+		found = append(found, Finding{What: fmt.Sprintf("role %q may create in schema public of database %q", j.Role,
+			database), Repair: func(ctx context.Context) error {
+			c, err := p.connect(ctx, j.Instance, database)
+			if err != nil {
+				return err
+			}
+			defer c.Close(context.WithoutCancel(ctx))
+			return closePublic(ctx, c, j.Role)
+		}})
+	}
+	rows, err := c.Query(ctx, `SELECT n.nspname || '.' || o.name FROM (
+			SELECT pronamespace AS namespace, proname::text AS name, proowner AS owner FROM pg_proc
+			UNION ALL SELECT relnamespace, relname::text, relowner FROM pg_class WHERE relkind NOT IN ('i', 'I', 't')
+			UNION ALL SELECT oprnamespace, oprname::text, oprowner FROM pg_operator) o
+		JOIN pg_namespace n ON n.oid = o.namespace JOIN pg_roles r ON r.oid = o.owner
+		WHERE r.rolname = $1 AND n.nspname NOT LIKE 'pg\_%' ORDER BY 1`, j.Role)
+	if err != nil {
+		return nil, err
+	}
+	owned, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	if n := len(owned); n > 0 {
+		found = append(found, Finding{What: fmt.Sprintf("the runtime role %q owns %d objects in database %q (%s): it "+
+			"should own none, and the owner may run what it planted; inspect them and drop them", j.Role, n, database,
+			strings.Join(owned[:min(n, 5)], ", "))})
+	}
+	return found, nil
+}
+
+// closePublic takes CREATE on schema public away from PUBLIC and the role, and fails if the role keeps it.
+func closePublic(ctx context.Context, db *pgx.Conn, role string) error {
+	if _, err := db.Exec(ctx, "REVOKE CREATE ON SCHEMA public FROM PUBLIC, "+q(role)); err != nil {
+		return err
+	}
+	var creates bool
+	if err := db.QueryRow(ctx, `SELECT has_schema_privilege($1::name, 'public', 'CREATE')`, role).Scan(&creates); err != nil {
+		return err
+	}
+	if creates { // granted by a role the admin does not act as, or through a membership
+		return fmt.Errorf("role %q can still create in schema public: revoke that grant", role)
+	}
+	return nil
 }
 
 // Drop removes a retired tenant's schema or database and role. Shared mode keeps the shared database: the app

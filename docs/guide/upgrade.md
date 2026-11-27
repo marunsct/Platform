@@ -112,6 +112,17 @@ SELECT s.host, s.port, b.database_name, count(DISTINCT (b.app_id, b.service, b.m
  GROUP BY 1, 2, 3 HAVING count(DISTINCT (b.app_id, b.service, b.mode)) > 1;
 ```
 
+## Shared databases whose `public` was open
+
+Where a data server's template let `PUBLIC` create in schema `public` (the default up to PostgreSQL 14, and kept by
+databases upgraded with that grant), an app's shared runtime role could create objects there. The next shared tenant's
+provisioning, or the drift check within an hour of the upgrade, revokes it (`binding.drift.repaired` in the
+installation's audit log). What was already created is not removed: the check reports it
+(`binding.drift.found`: "the runtime role … owns … objects") until you have looked at it and dropped it. Treat a
+function or operator you cannot account for as planted: it may have run as the owner role, which row-level security
+does not bind. If your app relied on its runtime role creating tables there, move that to its migrations, which run
+as the owner.
+
 ## Valkey bindings: migrations 0050 and 0051
 
 `0050` adds two empty columns to `binding` and lets its mode be `tenant`; `0051` checks the existing rows. No action is

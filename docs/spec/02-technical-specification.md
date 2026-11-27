@@ -671,7 +671,7 @@ it does not back up the databases it creates.
 
 | | `manager: app` | `manager: platform` |
 |---|---|---|
-| `shared` | the app's own database; Matura records `location_label` | Matura creates `<app>_shared` once per server, an owner role and a runtime role without `BYPASSRLS`; every shared tenant gets a placement row pointing at it. The app creates the row-level security policies; Matura neither creates nor checks them |
+| `shared` | the app's own database; Matura records `location_label` | Matura creates `<app>_shared` once per server, an owner role and a runtime role without `BYPASSRLS` that cannot create in `public` (the grant to `PUBLIC` that PostgreSQL 14 and earlier gave, and templates may keep, is revoked); every shared tenant gets a placement row pointing at it. The app creates the row-level security policies; Matura neither creates nor checks them |
 | `schema` | the app creates a schema per tenant | Matura creates `<app>_bridge` once per server, then schema `t_<tenant-slug>`, owned by role `<app>_t_<short-id>` whose `search_path` is that schema; `public` is closed |
 | `database` | the app creates a database per tenant | Matura creates database `<app>_t_<tenant-slug>` owned by role `<app>_t_<short-id>`; `CONNECT` revoked from `PUBLIC` |
 
@@ -1090,6 +1090,8 @@ all other work. For Postgres:
 |---|---|
 | the database open to `PUBLIC`; in `schema` mode the schema or `public` open to `PUBLIC` | repaired (`REVOKE`) |
 | the runtime role may not connect to its database | repaired (`GRANT CONNECT`) |
+| `shared`: the runtime role may create in `public` | repaired (`REVOKE CREATE`) |
+| `shared`: the runtime role owns a table, function or operator | reported only, naming up to five: the owner role may run what was planted |
 | a tenant's own role can log in while it should not, or the reverse | the role step of §7.3 sets it again, ending sessions |
 | a role, database or schema is missing | reported only: one created again would be empty and hide the loss |
 | a database holds the storage of more than one binding (database mode); a bridge database without Matura's comment belongs to another role than the admin | reported only |
