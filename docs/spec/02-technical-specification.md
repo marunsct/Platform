@@ -225,7 +225,8 @@ The OpenAPI 3.1 document lives in `api/openapi.yaml` and is the source for gener
 
 ### 5.1 Invitations and email (TS6)
 
-- **Invite** (owners and admins; only owners invite owners): `{email, tenant_role (default member), app_roles:
+- **Invite** (owners and admins; only owners invite owners, resend or revoke an owner's invitation, or replace
+  one by inviting the same address again): `{email, tenant_role (default member), app_roles:
   [{app, role, workspace_id?}], delivery: "link", deliver_to?}`. App roles are checked up front (app enabled, role
   exists, workspace in the tenant). An active member's address answers 409; an earlier pending invitation to the
   same address is revoked.
@@ -455,7 +456,10 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   `support_access` setting (only its owners set it, with `PATCH /v1/tenants/{tid}`; 403 for everyone else,
   operators included, unless they are owners of that tenant): `approval` (default) — the request is
   `pending` until an owner approves (`:approve`; the window starts then) or denies it, and lapses after 24 hours;
-  `allowed` — it starts at once (`auto_approved`); `off` — 403 `support-access-off`. Owners `:revoke`, the operator
+  `allowed` — it starts at once (`auto_approved`); `off` — 403 `support-access-off`. The setting holds for what
+  already runs: changing it to `off` revokes, in the same transaction, every pending and active request, and changing
+  it to `approval` revokes what started without an owner's approval (each audited `support_access.revoked`); a grant
+  the setting does not allow gives nothing even if one is left. Owners `:revoke`, the operator
   who asked `:end`s; it expires at `expires_at`. Listed states: `pending`, `active`, `expired`, `denied`,
   `revoked`, `ended`. Each request made with it increments `uses` and sets `last_used_at`, so the tenant (owners and
   admins: `GET /v1/tenants/{tid}/support-access`) sees what was asked, who decided and when it was used. The rows
@@ -1776,7 +1780,9 @@ api/openapi.yaml
 | `ip_allowlist` | maturad | CIDR ranges; a member's tenant API call (every route that checks tenant access) from elsewhere gets 403 `ip-not-allowed`. Operators are exempt; non-members still get 404. It covers maturad's API and the portal only, not the tokens apps get |
 
 `PUT` replaces the whole policy (owners and admins, `If-Match` optional), normalises domains (lower case, no `@`)
-and ranges (masked), and refuses an allow-list that excludes the caller's own address. Each replica caches a
+and ranges (masked), and refuses an allow-list that excludes the caller's own address. The allow-list binds the
+owners too, so only they and operators change it (403): an admin who changes the rest sends it back as it is, in
+any order. Nobody but an owner, or an operator, can therefore shut the owners out with it. Each replica caches a
 tenant's policy for 5 s (cleared at once on the replica that took the `PUT`). Changes are audited
 (`security_policy.updated` with before and after); they are not contract events.
 
@@ -1977,6 +1983,23 @@ sub-flows guarded by Keycloak's level-of-authentication condition (both levels l
    `CONFIGURE_RECOVERY_AUTHN_CODES` when the user has no recovery codes: everyone who has or enrols a second factor
    is asked to save them (Keycloak's set of 12 single-use codes) at that sign-in.
 
+**Fail closed.** Keycloak drops, without a word, a required action that the realm disables or does not have, and skips
+a step the flow switches off. So `matura-second-factor` (and `matura-mfa-policy`, when a factor is required) ends the
+sign-in with an error page that tells the person to ask their administrator, and logs why, when:
+
+- the user has no second factor (TOTP, WebAuthn security key or passkey) and the enrol action cannot give them one:
+  the realm has no required action of that name, it is disabled, its provider is not installed, or it is not one of
+  `CONFIGURE_TOTP`, `webauthn-register` and `webauthn-register-passwordless`. Recovery codes do not make up for the
+  missing factor, since a password is enough to set them up;
+- the user has a second factor and no second-factor step of this sign-in asked for it or a recovery code
+  (`auth-otp-form`, `webauthn-authenticator`, `webauthn-authenticator-passwordless`,
+  `auth-recovery-authn-code-form`).
+
+The `direct_grant` policy step likewise refuses whoever needs a factor unless the grant checked a one-time code. The
+extension logs an error at start-up for each realm that uses one of the two steps while its enrol action cannot enrol.
+A user without a factor enrols one with the password alone (first use is trusted): have operators and owners set
+theirs up early.
+
 **Step-up.** A token's `acr` is `"2"` when the session reached level 2 and `"1"` otherwise; a password grant whose
 one-time code was checked reaches level 2. An app asks for level 2
 with `acr_values=2` (or, to insist, `claims={"id_token":{"acr":{"essential":true,"values":["2"]}}}`); a signed-in
@@ -2039,7 +2062,9 @@ Both have forced RLS (migration 0011; `sso_only` is migration 0032).
 
 - **Domains:** owners and admins claim a domain and publish `TXT _matura-challenge.<domain>` =
   `matura-verification=<challenge>` (24 random bytes). `POST …:verify` looks it up (`net.Resolver`, 10 s) and marks
-  the domain verified; only one tenant can hold a domain verified (409). Changes are audited (`domain.*`).
+  the domain verified; only one tenant can hold a domain verified (409). Changes are audited (`domain.*`). Owners
+  and admins remove an unverified domain; a verified one is removed by owners only (403), because the connection and
+  SSO only apply to those, and while `sso_only` is on the last verified domain stays (422).
 - **Connection:** one per company tenant, after at least one domain is verified. Only owners create it, set
   `sso_only` and delete it; admins read it. Whoever runs the identity provider can sign in as any account whose
   address is in a verified domain (it is linked to the existing account, and no second factor Keycloak holds is asked
@@ -2173,13 +2198,16 @@ reviews. Not built yet: per-tenant revision tokens, conditions.
 Owners and admins review who has access (migration 0021). `POST /v1/tenants/{tid}/access-reviews {name, due_at,
 on_pending?, apps?, tenant_roles?}` snapshots the active app role grants of people and agents (of the apps given,
 else all) and the `owner`, `admin` and `billing` tenant roles as items. Each item is decided keep or revoke with
-`PATCH …/{id}/items/{item} {decision, note?}`; nobody decides on their own access (422).
+`PATCH …/{id}/items/{item} {decision, note?}`; nobody decides on their own access (422), and an item that is an
+owner's tenant role is decided by owners only (403): only owners make or unmake owners, by whatever route.
 
 `POST …/{id}:complete` applies the review, and so does the lifecycle worker once `due_at` passes (`completed_by`
 null). Items marked revoke, and undecided items unless `on_pending` is `keep`, lose their grant (`grant.revoked`)
 or have their tenant role lowered to member (`membership.updated`, which revokes their tokens for the tenant,
-§21). Each item records its `outcome`: `revoked`, `kept`, `already_gone`, or `last_owner_kept` (the last owner is
-never lowered). `:cancel` closes a review without changes. Starts, completions and cancellations are audited. The
+§21). An owner is lowered only when someone who still is an active owner marked that item revoke: never because
+nobody decided, by hand or at the deadline. Each item records its `outcome`: `revoked`, `kept`, `already_gone`,
+`owner_kept` (an owner nobody who is an owner decided to revoke), or `last_owner_kept` (the last owner is never
+lowered). `:cancel` closes a review without changes. Starts, completions and cancellations are audited. The
 newest completed review is the tenant's evidence for the readiness control `tenant-access-review`.
 
 ## 19. SCIM 2.0 provisioning (TS14)
@@ -2454,7 +2482,7 @@ event `matura.revocation.created` (`data.revocation`: `id`, `tenant_id`, `user_i
 | agent secret rotated | the agent's tenant | `agent_secret_rotated` |
 | a person ends one session / signs out everywhere | that session / everywhere | `session_ended`, `signed_out` |
 | an admin signs a member out, or resets their MFA | everywhere (the member is governed, §16.3) | `signed_out`, `mfa_reset` |
-| `POST /v1/tenants/{tid}/members/{uid}:revoke-tokens` (owners, admins) | that tenant | `requested` |
+| `POST /v1/tenants/{tid}/members/{uid}:revoke-tokens` (owners, admins; an owner's tokens: owners only) | that tenant | `requested` |
 | `POST /v1/me/tokens:revoke` (a person, for a lost device) | everywhere | `requested` |
 | `POST /admin/v1/users/{uid}:revoke-tokens` (operators) | everywhere | `requested` |
 | a consent withdrawn or replaced (§20.5) | the agent acting for that person, in the tenant | `consent_withdrawn` |

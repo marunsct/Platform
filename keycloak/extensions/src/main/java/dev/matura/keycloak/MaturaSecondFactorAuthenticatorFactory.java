@@ -35,6 +35,8 @@ public class MaturaSecondFactorAuthenticatorFactory implements AuthenticatorFact
 
     /** SPI option {@code --spi-authenticator--matura-second-factor--enrol-action}: e.g. webauthn-register. */
     @Override public void init(Config.Scope config) { enrolAction = EnrolOption.read(config); }
-    @Override public void postInit(KeycloakSessionFactory factory) {}
+    @Override public void postInit(KeycloakSessionFactory factory) {
+        SecondFactors.warnAtStartup(factory, ID, enrolAction);
+    }
     @Override public void close() {}
 }

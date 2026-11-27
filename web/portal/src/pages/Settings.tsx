@@ -13,9 +13,9 @@ import type { SupportAccess, SupportPolicy, Tenant } from "../lib/types";
 import { Badge, Button, Dialog, EmptyState, Field, Input, Select, Table, Td, Th, THead, Tr, useToast, type Tone } from "../ui";
 
 const POLICIES: Record<SupportPolicy, { label: string; text: string }> = {
-  approval: { label: "With an owner's approval", text: "An operator's request waits until an owner approves it, and lapses after 24 hours." },
+  approval: { label: "With an owner's approval", text: "An operator's request waits until an owner approves it, and lapses after 24 hours. Choosing this ends access that started without approval." },
   allowed: { label: "Without approval", text: "An operator's access starts as soon as they ask. Owners are told by email and can revoke it." },
-  off: { label: "Off", text: "New requests are refused. Access that is already running goes on until it ends: revoke it below." },
+  off: { label: "Off", text: "Operators cannot ask for access. Choosing this ends access that is running and requests that are waiting." },
 };
 
 const tones: Record<SupportAccess["state"], Tone> = { pending: "warning", active: "accent", denied: "neutral", expired: "neutral", revoked: "neutral", ended: "neutral" };
@@ -30,6 +30,7 @@ function Policy({ tenant, owner }: { tenant: Tenant; owner: boolean }) {
     mutationFn: (to: SupportPolicy) => ep.setSupportPolicy(tenant.id, to, tenant.version),
     onSuccess: (t) => {
       qc.setQueryData(keys.tenant(tenant.id), t);
+      void qc.invalidateQueries({ queryKey: keys.supportAccess(tenant.id) }); // some may have been revoked
       toast.success("Support access setting saved");
     },
     onError: (e) => {

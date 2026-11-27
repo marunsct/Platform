@@ -10,7 +10,8 @@ import org.keycloak.models.UserModel;
 /**
  * The last step of the level-2 (step-up) sub-flow, after the challenge for users who have a second factor: a user
  * without one enrols one before the sign-in can finish, so a token with {@code acr: "2"} always had a second factor
- * behind it. It also prompts for recovery codes.
+ * behind it. It also prompts for recovery codes. Where the realm's settings leave no way to keep that promise, the
+ * sign-in fails ({@link SecondFactors#require}).
  */
 public class MaturaSecondFactorAuthenticator implements Authenticator {
 
@@ -22,11 +23,12 @@ public class MaturaSecondFactorAuthenticator implements Authenticator {
 
     @Override
     public void authenticate(AuthenticationFlowContext context) {
-        SecondFactors.enrolIfMissing(context, context.getUser(), enrolAction);
-        context.success();
+        if (SecondFactors.require(context, context.getUser(), enrolAction)) {
+            context.success();
+        }
     }
 
-    @Override public void action(AuthenticationFlowContext context) { context.success(); }
+    @Override public void action(AuthenticationFlowContext context) { authenticate(context); }
     @Override public boolean requiresUser() { return true; }
     @Override public boolean configuredFor(KeycloakSession session, RealmModel realm, UserModel user) { return true; }
     @Override public void setRequiredActions(KeycloakSession session, RealmModel realm, UserModel user) {}

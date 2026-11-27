@@ -32,7 +32,7 @@ function CopyValue({ label, value }: { label: string; value: string }) {
 
 function DomainsSection() {
   const { ep } = useApp();
-  const { tid, canManage } = useCurrentTenant();
+  const { tid, canManage, isOwner } = useCurrentTenant();
   const qc = useQueryClient();
   const toast = useToast();
   const [adding, setAdding] = useState<string | null>(null);
@@ -74,7 +74,8 @@ function DomainsSection() {
         {canManage ? <Button icon={<Plus className="size-3.5" />} onClick={() => { setError(""); setAdding(""); }}>Add domain</Button> : null}
       </div>
       <p className="mb-3 text-[13px] text-fg-muted">
-        Sign-ins through your identity provider are accepted only for email addresses in domains you verify.
+        Sign-ins through your identity provider are accepted only for email addresses in domains you verify. Only owners
+        remove a verified domain.
       </p>
       <QueryView query={domains} forbidden="manage domains">
         {(list) =>
@@ -95,7 +96,7 @@ function DomainsSection() {
                           Check now
                         </Button>
                       ) : null}
-                      {canManage ? <Button size="sm" variant="ghost" onClick={() => setRemoving(d.domain)}>Remove</Button> : null}
+                      {isOwner || (canManage && !d.verified) ? <Button size="sm" variant="ghost" onClick={() => setRemoving(d.domain)}>Remove</Button> : null}
                     </div>
                   </div>
                   {d.verified ? (

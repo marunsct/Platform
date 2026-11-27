@@ -123,7 +123,13 @@ func (s *Store) SecurityPolicy(ctx context.Context, sc Scope, tenantID uuid.UUID
 	return out, err
 }
 
-// PutSecurityPolicy replaces the tenant's policy. ifVersion 0 skips the version check.
+// sameRanges says whether two normalised allow-lists hold the same ranges, in whatever order.
+func sameRanges(a, b []netip.Prefix) bool {
+	return len(a) == len(b) && !slices.ContainsFunc(a, func(p netip.Prefix) bool { return !slices.Contains(b, p) })
+}
+
+// PutSecurityPolicy replaces the tenant's policy. ifVersion 0 skips the version check. The IP allow-list binds the
+// owners as well, so only they (and operators) change it: others send it back as it is.
 func (s *Store) PutSecurityPolicy(ctx context.Context, sc Scope, tenantID uuid.UUID, p SecurityPolicy, ifVersion int64) (SecurityPolicy, error) {
 	if err := p.Normalize(); err != nil {
 		return SecurityPolicy{}, err
@@ -139,6 +145,11 @@ func (s *Store) PutSecurityPolicy(ctx context.Context, sc Scope, tenantID uuid.U
 		}
 		if ifVersion != 0 && ifVersion != cur.Version {
 			return ErrVersion
+		}
+		if !sameRanges(cur.IPAllowlist, p.IPAllowlist) {
+			if err := requireOwner(ctx, tx, sc, tenantID, "change the IP allow-list"); err != nil {
+				return err
+			}
 		}
 		v, err := nextVersion(ctx, tx)
 		if err != nil {

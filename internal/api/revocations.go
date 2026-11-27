@@ -96,12 +96,17 @@ func (s *Server) appRevocations(w http.ResponseWriter, r *http.Request) {
 // POST /v1/tenants/{tid}/members/{uid}:revoke-tokens: owners and admins make every token of a member for this
 // tenant stop at once (their sessions elsewhere are not touched).
 func (s *Server) revokeMemberTokens(w http.ResponseWriter, r *http.Request, tid, uid uuid.UUID) {
-	sc, _, err := s.tenantAccess(r, tid, true)
+	sc, me, err := s.tenantAccess(r, tid, true)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	if _, err := s.store.MembershipOf(r.Context(), tid, uid); err != nil {
+	target, err := s.store.MembershipOf(r.Context(), tid, uid)
+	if err == nil && target.TenantRole == "owner" && me.TenantRole != "owner" {
+		// repeated, it would shut an owner out of the organisation
+		err = &store.OwnerOnlyError{Msg: "only the organisation's owners revoke an owner's tokens"}
+	}
+	if err != nil {
 		s.fail(w, r, err)
 		return
 	}

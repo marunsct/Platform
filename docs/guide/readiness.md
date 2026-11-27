@@ -191,7 +191,7 @@ The same verification for each active tenant's chain.
 Passes when the organisation completed an access review (technical specification §18.4) in the last 92 days.
 Owners and admins start one (`POST /v1/tenants/{tid}/access-reviews`), mark each grant and admin role keep or
 revoke, and complete it. At the deadline, anything nobody decided is revoked, unless the review was started with
-`on_pending: keep`. Personal tenants are not applicable.
+`on_pending: keep`. Only owners decide whether an owner stays one, and an owner nobody decided about is always kept. Personal tenants are not applicable.
 
 ### tenant-agent-accountability
 

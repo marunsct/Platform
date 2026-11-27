@@ -15,14 +15,27 @@ import org.keycloak.models.UserModel;
  * conditional second-factor step, and in the post-login flow of social identity providers. It asks maturad whether the user
  * belongs to a tenant whose security policy requires MFA; if so and the user has no second factor yet, it adds the
  * required action that enrols one (TOTP by default), so the sign-in cannot finish without it. Users who already have
- * a second factor were challenged for it by the step before. If maturad cannot be reached, sign-in fails (closed).
+ * a second factor were challenged for it by the step before; if they were not, or none can be enrolled, the sign-in
+ * fails ({@link SecondFactors#require}). If maturad cannot be reached, sign-in fails (closed).
  */
 public class MaturaMfaPolicyAuthenticator implements Authenticator {
 
     private final String enrolAction;
 
+    /** Whether the user must have a second factor, as maturad says. */
+    interface Policy {
+        boolean requiresSecondFactor(String userId) throws Exception;
+    }
+
+    private final Policy policy;
+
     MaturaMfaPolicyAuthenticator(String enrolAction) {
+        this(enrolAction, user -> MaturaTokenMapper.client().mfaRequired(user));
+    }
+
+    MaturaMfaPolicyAuthenticator(String enrolAction, Policy policy) {
         this.enrolAction = enrolAction;
+        this.policy = policy;
     }
 
     @Override
@@ -34,7 +47,7 @@ public class MaturaMfaPolicyAuthenticator implements Authenticator {
         }
         boolean required;
         try {
-            required = MaturaTokenMapper.client().mfaRequired(user.getId());
+            required = policy.requiresSecondFactor(user.getId());
         } catch (Exception e) {
             context.failure(AuthenticationFlowError.INTERNAL_ERROR, context.form()
                     .setError("Sign-in is unavailable right now. Try again in a minute.")
@@ -42,14 +55,16 @@ public class MaturaMfaPolicyAuthenticator implements Authenticator {
             return;
         }
         if (required) {
-            SecondFactors.enrolIfMissing(context, user, enrolAction);
+            if (!SecondFactors.require(context, user, enrolAction)) {
+                return;
+            }
         } else if (SecondFactors.has(user)) {
             SecondFactors.promptForRecoveryCodes(context, user);
         }
         context.success();
     }
 
-    @Override public void action(AuthenticationFlowContext context) { context.success(); }
+    @Override public void action(AuthenticationFlowContext context) { authenticate(context); }
     @Override public boolean requiresUser() { return true; }
     @Override public boolean configuredFor(KeycloakSession session, RealmModel realm, UserModel user) { return true; }
     @Override public void setRequiredActions(KeycloakSession session, RealmModel realm, UserModel user) {}
