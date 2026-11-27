@@ -20,10 +20,10 @@ You need Git, Docker with Docker Compose, and a web browser. The commands are fo
    git clone https://github.com/marunsct/Platform matura && cd matura
    ```
 
-2. Turn on real sign-in. Keep using this same terminal for the whole guide.
+2. Turn on real sign-in. This writes your choice to a small settings file, which Docker Compose reads every time.
 
    ```sh
-   export MATURA_COMPOSE_AUTH=oidc
+   echo MATURA_COMPOSE_AUTH=oidc > deploy/compose/.env
    ```
 
 3. Start everything.
@@ -44,8 +44,8 @@ You need Git, Docker with Docker Compose, and a web browser. The commands are fo
 
 ![Sign-in page with fields for email and password, a Forgot Password link, a passkey button and a Register link](images/sign-in.png)
 
-> If you open a new terminal later, run the `export` line again before any `docker compose ... up` command.
-> Without it, Matura restarts in [developer mode](#the-quick-developer-mode).
+> The settings file keeps real sign-in for later starts, also from a new terminal. A `MATURA_COMPOSE_AUTH` set in
+> your terminal with `export` wins over the file.
 
 ## How to make yourself the operator
 
@@ -101,7 +101,7 @@ Use a second browser (or a new private window) so you can be a different person.
 | To | Run |
 |---|---|
 | Stop it and keep your data | `docker compose -f deploy/compose/compose.yaml down` |
-| Start it again | `export MATURA_COMPOSE_AUTH=oidc`, then `docker compose -f deploy/compose/compose.yaml up -d` |
+| Start it again | `docker compose -f deploy/compose/compose.yaml up -d` |
 | Delete it with all its data | `docker compose -f deploy/compose/compose.yaml down -v` |
 
 The test mailbox forgets its emails when it stops. If you also started Valkey ([developers](developers.md#how-to-prepare-your-test-machine)), add
@@ -112,8 +112,20 @@ The test mailbox forgets its emails when it stops. If you also started Valkey ([
 
 ## The quick developer mode
 
-If you leave out `export MATURA_COMPOSE_AUTH=oidc`, Matura trusts whatever you say about who you are. There are no
-passwords. This is handy for testing the API, and dangerous anywhere else.
+If you never chose real sign-in, Matura trusts whatever you say about who you are. There are no passwords. This is
+handy for testing the API, and dangerous anywhere else.
+
+Matura remembers real sign-in. If you once started it that way and later start it without the choice (for example
+after `export` in a terminal you have since closed), it does not start:
+
+```
+service "sign-in-mode-check" didn't complete successfully: exit 1
+```
+
+Run `docker compose -f deploy/compose/compose.yaml logs sign-in-mode-check` to see the choices. To keep real sign-in,
+run the `echo` line from [step 2](#how-to-start-matura) and start again. To switch to developer mode on purpose, put
+`MATURA_COMPOSE_AUTH=dev` in the same file, or `export` it. `down -v` forgets the choice with the data, but not the
+settings file.
 
 1. Start with `docker compose -f deploy/compose/compose.yaml up --build -d` and open http://localhost:6001/portal/.
 2. On **Sign in as a test user**, keep the **User id** shown (write it down to be the same person next time),

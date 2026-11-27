@@ -179,7 +179,7 @@ import json, re, sys
 runs = {"maturad": ["maturad", "migrate"], "keycloak": ["keycloak"], "openfga": ["openfga"],
         "openfga-migrate": ["openfga"]}
 # services that only a development stack has: the chart ships neither a database, a mail server nor Valkey
-development = {"postgres", "mailpit", "valkey", "keycloak-dev-setup"}
+development = {"postgres", "mailpit", "valkey", "keycloak-dev-setup", "sign-in-mode-check"}
 exempt = {("keycloak", "KC_HTTP_HOST"): "only start-dev listens on localhost by default",
           ("keycloak", "KC_DB"): "fixed in the image (keycloak/Dockerfile)"}
 services = json.load(sys.stdin)["services"]
@@ -329,6 +329,26 @@ check "S16 every published port is bound to 127.0.0.1" bash -c "docker compose -
 import json,sys
 ports=[(n,p) for n,s in json.load(sys.stdin)[\"services\"].items() for p in s.get(\"ports\",[])]
 assert ports and all(p.get(\"host_ip\")==\"127.0.0.1\" for _,p in ports), ports'"
+
+# the sign-in mode is kept: only an explicit choice turns real sign-in into development mode
+mode=$(mktemp -d)
+signin() { CHOSEN=$1 STATE=$mode sh deploy/compose/sign-in-mode.sh 2>&1; }
+starts() { local out; if out=$(signin "$2") && grep -qF "sign-in mode: $3" <<<"$out"; then pass "$1"; else fail "$1"; fi; }
+stops() { local out; if out=$(signin "$2"); then fail "$1: started"; elif grep -qF -- "$3" <<<"$out"; then pass "$1"; else fail "$1"; fi; }
+starts "CM1 a first start needs no choice" "" dev
+starts "CM1 development mode stays without a choice" "" dev
+starts "CM1 real sign-in on request" oidc oidc
+stops "CM1 real sign-in is not dropped for lack of the choice" "" "NOT STARTING maturad"
+stops "CM1 nor on the next try" "" "echo MATURA_COMPOSE_AUTH=oidc > deploy/compose/.env"
+starts "CM1 real sign-in again" oidc oidc
+starts "CM1 development mode when asked for" dev dev
+starts "CM1 and then it is the remembered mode" "" dev
+stops "CM1 a mistyped mode is refused" OIDC "must be oidc"
+rm -f "$mode/mode"; rmdir "$mode"
+check "CM1 maturad waits for the check" bash -c "docker compose -f $compose config --format json | python3 -I -c '
+import json,sys; s=json.load(sys.stdin)[\"services\"]
+assert s[\"maturad\"][\"depends_on\"][\"sign-in-mode-check\"][\"condition\"]==\"service_completed_successfully\"'"
+check "CM1 scripts/e2e.sh keeps its mode for later commands" grep -qE '^  export MATURA_COMPOSE_AUTH=\$1$' scripts/e2e.sh
 
 echo "# images"
 check "C5 every base and third-party image is pinned by digest" bash -c "! {

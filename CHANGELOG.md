@@ -7,6 +7,9 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Upgrading: do these first
 
+- **Compose: real sign-in is not silently dropped.** A stack started with `MATURA_COMPOSE_AUTH=oidc` no longer starts
+  maturad in development mode when the variable is missing: the new service `sign-in-mode-check` stops it and says what
+  to set. Keep the choice in `deploy/compose/.env`. A stack from before this change is remembered from its next start.
 - **The chart's ingress publishes less of Keycloak:** the sign-in realm (the issuer's) and `/resources`, no longer all
   of `/realms`. The administrator realm `master` is no longer reachable from outside: administer inside the pod or over
   `kubectl port-forward`, and list any other realm people sign in to in `ingress.keycloak.extraPaths`

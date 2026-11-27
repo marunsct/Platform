@@ -28,7 +28,7 @@ The SDKs (ready-made libraries) are not published yet. Use them from your copy o
 1. [Start Matura](getting-started.md#how-to-start-matura) with real sign-in, make an
    [operator](getting-started.md#how-to-make-yourself-the-operator) and an
    [organisation](getting-started.md#how-to-create-your-first-organisation-and-invite-someone).
-2. In the same terminal, also start Valkey, a cache and message server:
+2. Also start Valkey, a cache and message server:
 
    ```sh
    docker compose -f deploy/compose/compose.yaml --profile valkey up -d

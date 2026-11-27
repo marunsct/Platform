@@ -332,8 +332,8 @@ Keycloak there are extra steps between the two, and coming from a pre-1.0 build 
 
 A database migration runs first. If it fails, the old version keeps running: read `kubectl logs job/matura-migrate`.
 
-On a test machine: update the code, then `docker compose -f deploy/compose/compose.yaml up --build -d` (with the same
-`export` as before).
+On a test machine: update the code, then `docker compose -f deploy/compose/compose.yaml up --build -d`. It keeps
+your [sign-in choice](getting-started.md#how-to-start-matura); if you made it with `export` only, set it again.
 
 ## How to roll back
 

@@ -24,7 +24,7 @@ It is its own Compose project (`matura-e2e`) on its own ports, so it runs beside
 
 | Port | Service |
 |---|---|
-| 27001 | maturad (`MATURA_AUTH=oidc`; the Python SDK and linked-services stages restart it with `dev`) |
+| 27001 | maturad (`MATURA_AUTH=oidc`; the Python SDK and linked-services stages restart it with `dev`; the script exports `MATURA_COMPOSE_AUTH`, so `deploy/compose/.env` does not change a run) |
 | 27002 | Keycloak |
 | 27003 | Mailpit |
 | 27004 | OpenFGA |

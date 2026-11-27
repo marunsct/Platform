@@ -152,6 +152,9 @@ by the rule apps apply ([contract §2.1](03-app-integration-contract.md)): an ID
 answers 401, also when it carries maturad's audience. Local development can run with
 `MATURA_AUTH=dev`, which accepts `X-Matura-Dev-User` and `X-Matura-Dev-Scope` headers; the server refuses to start in
 that mode unless `MATURA_ENV=development`.
+The Compose stack takes the mode from `MATURA_COMPOSE_AUTH` (default `dev`; keep it in `deploy/compose/.env`). Its
+one-shot service `sign-in-mode-check` remembers the mode in a volume and fails, so maturad does not start, when a stack
+last started with `oidc` is brought up without the variable.
 
 **Operator access is a person's.** Holding the operator role is not enough. An agent's token and a delegated one
 never have operator access (§20.3), and neither does an app's token (above). A token must also show that a person
