@@ -24,7 +24,7 @@
 | **Second factor needed** | Operator pages need it. Click **Continue with your second factor**. |
 | **Operator** pages say not found | Your account does not have the `matura-operator` role. Sign out and in after getting it. |
 | "Too many requests" | Wait the time shown, then try again. |
-| Cannot sign out someone or reset their second factor | Your organisation does not govern the account, even if the message says the person "also belongs to other organisations". Verify your email domain, or ask the operator. |
+| **Your organisation does not govern this account** when you sign someone out or reset their second factor | Your organisation did not create the account, and has not verified the domain of its verified email address. [Verify your domain](../guide/sso.md), or ask the operator. This cannot be done in a personal workspace. |
 | An admin cannot remove a domain, change the IP allow-list or resend an owner's invitation | Only owners can. Ask one. |
 | An operator's support access stopped | An owner ended it or changed the rule. Ask again if still needed. |
 | Locked out by the IP allow-list | The operator opens the organisation and clicks **Lift IP allow-list**. |

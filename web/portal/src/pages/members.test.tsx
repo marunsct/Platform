@@ -64,9 +64,9 @@ describe("managing a member", () => {
   });
 
   it("shows why sessions are not the organisation's to see, and offers only deactivation", async () => {
-    renderPortal("/t/t1/members", routes("owner", { bob: "active" }, { "GET /v1/tenants/t1/members/u2/sessions": problem(403, "not-governed", "this person also belongs to other organisations") }));
+    renderPortal("/t/t1/members", routes("owner", { bob: "active" }, { "GET /v1/tenants/t1/members/u2/sessions": problem(403, "not-governed", "your organisation does not govern this account") }));
     await manage("Bob");
-    await screen.findByText(/also belongs to other organisations/);
+    await screen.findByText(/does not govern this account/);
     expect(screen.queryByRole("button", { name: "Sign out everywhere" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Reset second factors" })).toBeNull();
     screen.getByRole("button", { name: "Deactivate" });

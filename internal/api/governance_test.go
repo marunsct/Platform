@@ -5,6 +5,7 @@ package api_test
 import (
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -64,8 +65,14 @@ func TestGovernanceNeedsDomainOrCreation(t *testing.T) {
 	fake.AddCredential(victim.user.String(), keycloak.CredentialOTP, "phone")
 	m := base + "/members/" + victim.user.String()
 	for _, call := range [][2]string{{"GET", m + "/sessions"}, {"POST", m + ":sign-out"}, {"POST", m + ":reset-mfa"}} {
-		if out := mallory.must(http.StatusForbidden, call[0], call[1], nil); out["type"] != "https://matura.dev/problems/not-governed" {
+		out := mallory.must(http.StatusForbidden, call[0], call[1], nil)
+		if out["type"] != "https://matura.dev/problems/not-governed" {
 			t.Fatalf("%v: %v", call, out)
+		}
+		// the victim belongs to this organisation alone: the reason given must be the true one
+		detail, _ := out["detail"].(string)
+		if strings.Contains(detail, "other organisations") || !strings.Contains(detail, "does not govern this account") {
+			t.Fatalf("%v: the refusal says %q", call, detail)
 		}
 	}
 	fake.Lock()

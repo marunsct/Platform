@@ -208,8 +208,11 @@ func (s *Server) myMFA(w http.ResponseWriter, r *http.Request) {
 		"required": len(tenants) > 0, "required_by": tenants})
 }
 
-var errNotGoverned = errors.New("this person also belongs to other organisations and their email domain is not " +
-	"verified by yours, so only they (or the installation's operators) can change their sign-in")
+// errNotGoverned states the rule, not a guess at which part of it failed: the person may well belong to this
+// organisation only.
+var errNotGoverned = errors.New("your organisation does not govern this account, so only its holder (or the " +
+	"installation's operators) can see or change its sign-in. A company organisation governs an active member whose " +
+	"account it created, or whose verified email address is in a domain it has verified")
 
 // governedMember checks a tenant owner or admin may act on a member's Keycloak account: the target is a member,
 // admins do not act on owners, and the tenant governs the person (store.GovernsUser). Operators (with approved support access) skip the governance rule.

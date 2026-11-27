@@ -163,6 +163,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   earlier. `scripts/backup.sh verify` no longer asks for `MATURA_BACKUP_URL`.
 - With development authentication (`MATURA_AUTH=dev`, the default Compose stack) accepting an invitation failed
   with "Something went wrong". The page now says it is in development mode and accepts as a test user.
+- Refusing to sign out a member or reset their second factors no longer claims they belong to other organisations;
+  the message says the organisation does not govern the account, and when it would.
 - A change-feed read that ran while old events were being pruned could skip them silently, for a reader about 30 days
   behind (an app, a webhook endpoint or the permission syncer). It now gets "cursor expired".
 - The invitation page says when a plan is full instead of "Something went wrong".
