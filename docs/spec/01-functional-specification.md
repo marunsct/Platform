@@ -164,7 +164,7 @@ Requirement ids are stable; acceptance criteria are tested by the sprint named.
 |---|---|
 | Availability | apps keep serving signed-in users when Matura is down (tokens verified locally, contract tables local) |
 | Latency | SDK token check p99 under 1 ms; `maturad` reads p99 under 50 ms at the reference load |
-| Isolation | database-enforced in every mode: RLS in `shared`, separate schemas and roles in `schema`, separate databases and roles in `database` |
+| Isolation | database-enforced in every mode: RLS in `shared`, separate schemas and roles in `schema` (rows and objects only: notifications, advisory locks, table names and sizes are not separated there), separate databases and roles in `database` |
 | Security | no custom crypto or password storage (Keycloak); OWASP ASVS level 2 for `maturad`; secrets encrypted at rest |
 | Portability | everything speaks OIDC, JWT, SQL, HTTPS and CloudEvents, so apps in any language integrate (ADR 0009); an app can leave Matura by pointing at another OIDC provider and keeping its tables |
 | Licence | OSI-approved components only (ADR 0002) |

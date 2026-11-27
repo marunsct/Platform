@@ -1561,6 +1561,9 @@ paths:
     get:
       operationId: listTenantPlacements
       summary: Where the tenant's app data lives
+      description: >-
+        `error` and `db_server_id` name the installation's servers: only operators get them; others see `db_server_id`
+        null and no `error`.
       tags: [placements]
       responses:
         '200':

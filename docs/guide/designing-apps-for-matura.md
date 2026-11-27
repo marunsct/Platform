@@ -294,8 +294,22 @@ Write the app once; the mode changes only where the connection goes.
 | Mode | Use for | Your app does |
 |---|---|---|
 | `shared` | most tenants, free and standard plans | one connection pool; `set_config` each transaction; policies on every tenant-owned table |
-| `schema` | larger tenants wanting separation without many databases | connects with the tenant's credentials, whose role starts in its schema |
+| `schema` | larger tenants wanting their own tables and login without many databases (not private notifications or locks, below) | connects with the tenant's credentials, whose role starts in its schema |
 | `database` | enterprise tenants; with a dedicated plan, a server of their own | one small pool per tenant database, closing idle ones |
+
+**What `schema` mode does not separate.** Each tenant's rows are closed to the others, but the tenants share one
+database, and Postgres cannot divide these (in `shared` mode the same holds):
+
+| Crosses tenants | Do |
+|---|---|
+| `LISTEN` / `NOTIFY`: every tenant's connection receives what is sent on a channel it listens to | put the tenant in the channel name (`changed_<tenant id without hyphens>`) and in the payload, check it on receipt, and send ids, not content |
+| advisory locks: one tenant's lock blocks another's with the same key | put the tenant in the key: `pg_try_advisory_xact_lock(hashtextextended(:tenant_id \|\| ':nightly', 0))`; do not read anything into who holds it |
+| table and column names, row estimates and table sizes: readable by every tenant's role | put nothing confidential in names; do not offer tenants SQL |
+
+Treat channels and lock keys as public. Where a tenant must not be able to observe another this way, use `database`
+mode (the operator sets it on the tenant's plan, `data_mode_required: database`). Database and role names, and which
+advisory lock keys are held, can still be listed by any role on the same server: a plan with `dedicated: true` gives
+the tenant a server of its own (technical specification §7.9.6).
 
 The SDK does this routing for platform-managed storage. In Python:
 

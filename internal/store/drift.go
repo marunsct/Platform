@@ -70,8 +70,9 @@ func (s *Store) NextDriftJob(ctx context.Context, kinds ...string) (DriftJob, er
 const checked = `manager = 'platform' AND state IN ('provisioned', 'migrating', 'ready') AND (id = $1 OR
 	($5 AND mode = 'shared' AND app_id = $2 AND service = $3 AND instance_id = $4))`
 
-// DriftChecked records a check and puts the next one an hour ahead. Repairs, and findings that are new, are audited:
-// in the tenant's log for a namespace of its own, in the installation's for a shared one.
+// DriftChecked records a check and puts the next one an hour ahead. Repairs, and findings that are new, are audited in
+// the installation's log with their text. For a namespace of a tenant's own, the tenant's log also says that something
+// was found or repaired, without the text, which names the installation's servers and their users.
 func (s *Store) DriftChecked(ctx context.Context, j DriftJob, d Drift) error {
 	shared := j.Mode == "shared"
 	var found *string
@@ -80,10 +81,9 @@ func (s *Store) DriftChecked(ctx context.Context, j DriftJob, d Drift) error {
 		found = &msg
 	}
 	sc := Scope{TenantID: j.TenantID, Operator: true}
-	tenant := j.TenantID
 	prefix, subject := auditNames(j.TenantID, j.AppSlug, j.Service)
 	if shared {
-		sc, tenant = Scope{Operator: true}, uuid.Nil
+		sc = Scope{Operator: true}
 		prefix, subject = "binding", "apps/"+j.AppSlug+"/services/"+j.Service
 	}
 	return s.tx(ctx, sc, func(tx pgx.Tx) error {
@@ -98,16 +98,24 @@ func (s *Store) DriftChecked(ctx context.Context, j DriftJob, d Drift) error {
 		if j.KeyPrefix != nil {
 			detail = map[string]any{"role": j.Role, "key_prefix": *j.KeyPrefix, "instance_id": j.Instance}
 		}
+		record := func(action string) error {
+			if !shared {
+				if err := audit(ctx, tx, j.TenantID, action, subject, map[string]any{"mode": j.Mode}); err != nil {
+					return err
+				}
+			}
+			return audit(ctx, tx, uuid.Nil, action, subject, detail)
+		}
 		if len(d.Repaired) > 0 {
 			detail["repaired"] = d.Repaired
-			if err := audit(ctx, tx, tenant, prefix+".drift.repaired", subject, detail); err != nil {
+			if err := record(prefix + ".drift.repaired"); err != nil {
 				return err
 			}
 			delete(detail, "repaired")
 		}
 		if found != nil && (j.Found == nil || *j.Found != *found) {
 			detail["found"] = d.Found
-			return audit(ctx, tx, tenant, prefix+".drift.found", subject, detail)
+			return record(prefix + ".drift.found")
 		}
 		return nil
 	})

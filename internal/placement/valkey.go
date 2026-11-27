@@ -459,12 +459,48 @@ func (v *Valkey) Ensure(ctx context.Context, instance uuid.UUID, j store.Placeme
 	out.KeyPrefix = store.ValkeyKeyPrefix(j.AppSlug, j.Service, j.Mode, j.TenantID, d.cluster)
 	out.Label = out.KeyPrefix
 	prefix := userPrefix(j.Mode, j.AppSlug, j.Service, out.KeyPrefix)
+	if j.Mode == "shared" { // its name holds no id: an instance may have a user of that name already
+		if err := v.mayTakeUser(ctx, d, instance, j, out.Role, prefix); err != nil {
+			return out, err
+		}
+	}
 	for _, n := range d.nodes {
 		if err := n.put(ctx, out.Role, prefix, login.Password, true); err != nil {
 			return out, err
 		}
 	}
 	return out, nil
+}
+
+// mayTakeUser refuses to set a shared mode user that a server already has, unless the records name it as the app's or
+// it is limited to exactly the keys and channels Matura would give it (left by an attempt that was not recorded).
+func (v *Valkey) mayTakeUser(ctx context.Context, d *valkeyDeployment, instance uuid.UUID, j store.PlacementJob,
+	user, prefix string) error {
+	for _, n := range d.nodes {
+		u, found, err := n.getUser(ctx, user)
+		if err != nil {
+			return err
+		}
+		if !found {
+			continue
+		}
+		keys, _ := u["keys"].(string)
+		channels, _ := u["channels"].(string)
+		selectors, _ := u["selectors"].([]any)
+		if keys == "~"+prefix+"*" && channels == "&"+prefix+"*" && len(selectors) == 0 {
+			continue
+		}
+		holders, err := v.Store.RoleHolders(ctx, instance, user)
+		if err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(holders, own(j, j.Mode)) {
+			return fmt.Errorf("user %q already exists on %s and Matura did not make it for this app: it is left as it "+
+				"is. If nothing uses it, delete it (ACL DELUSER, then ACL SAVE)", user, n.addr)
+		}
+		return nil // the records say whose it is, whatever a server's copy says
+	}
+	return nil
 }
 
 // Suspend turns a tenant's user off and closes its connections, on every server that can be reached; it fails while

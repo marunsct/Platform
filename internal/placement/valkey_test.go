@@ -815,6 +815,39 @@ func TestValkeyRefusesExposedServers(t *testing.T) {
 const guideAdminRules = "~* -@all +acl +client|kill +client|list +select +scan +unlink +info +config|get " +
 	"+command|info +cluster|nodes +ping"
 
+// TestValkeySharedUserIsNotAdopted: a user an instance already has under the name of an app's shared one is not taken
+// over unless it is what Matura would have made.
+func TestValkeySharedUserIsNotAdopted(t *testing.T) {
+	e := newValkey(t, mainValkey)
+	user := e.app.Slug + ".cache.app"
+	admin := e.admin("")
+	admin.ok("ACL", "SETUSER", user, "reset", "on", ">theirs", "~theirs:*", "+@all")
+	t.Cleanup(func() { admin.ok("ACL", "DELUSER", user) })
+	tid := e.tenantOf(e.app, "s", "")
+	e.settle()
+	b, err := e.st.AppBinding(ctx, e.app, tid, "cache")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.State != "failed" || b.Error == nil || !strings.Contains(*b.Error, "Matura did not make") {
+		msg := ""
+		if b.Error != nil {
+			msg = *b.Error
+		}
+		t.Fatalf("a binding over somebody else's user: %s %q", b.State, msg)
+	}
+	c, err := dialAs(e.server.Host, user, "theirs") // its password and rules are as they were
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	for _, cmd := range [][]string{{"SET", "theirs:k", "v"}, {"DEL", "theirs:k"}} {
+		if _, err := c.Do(ctx, cmd...); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func ptr(s string) *string { return &s }
 
 // TestValkeyCheck: what the connection test of an instance reports.
@@ -1101,7 +1134,9 @@ func (e *vk) checkDrift() {
 
 func (e *vk) audits(action string) (n int) {
 	e.t.Helper()
-	if err := e.su.QueryRow(ctx, `SELECT count(*) FROM audit_event WHERE action = $1`, action).Scan(&n); err != nil {
+	// drift in a tenant's own namespace is in both logs; the installation's, counted here, has every entry
+	if err := e.su.QueryRow(ctx, `SELECT count(*) FROM audit_event WHERE action = $1
+		AND (tenant_id IS NULL OR action NOT LIKE '%.drift.%')`, action).Scan(&n); err != nil {
 		e.t.Fatal(err)
 	}
 	return n

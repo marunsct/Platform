@@ -144,6 +144,71 @@ What an upgrade from `main` runs, in order. Numbers 0024, 0025, 0030, 0040, 0041
 | 0050 | [Valkey bindings](#valkey-bindings-migrations-0050-and-0051) |
 | 0052 | [Operator access](#upgrade): an installation anybody had signed in to does not ask operators for a second factor until you say so |
 
+## Names on data servers: migration 0055
+
+`0055` adds an index to `binding` (about a second per million rows, writes to the table wait for it). No action is
+needed for storage that exists: it keeps its names and keeps working. From this release the provisioner takes over a
+database, schema or role that is already on a server only when it can tell that it is the app's ([technical
+specification §7.1](../spec/02-technical-specification.md#71-modes-and-managers)). What an operator can see:
+
+| A placement or the drift check says | Meaning | What to do |
+|---|---|---|
+| `database "x_bridge" holds the storage of a database-mode binding of app "y"` (placement `failed`) | a tenant of another app has a database of the name this app's schema tenants would share | assign the placement another database server (`PUT /admin/v1/tenants/{tid}/apps/{app}/db-server`), which each further schema tenant of the app on that server needs too; or drain the server for this app |
+| `database "x_bridge" already exists … Matura did not make it for this app`, or the same of a role or Valkey user | something else uses the name: your own database or login, or another installation's | rename or remove one of the two. Only if it really is this app's (for example left by a failed attempt of an earlier release), run the `COMMENT ON …` statement the error gives; retries follow by themselves |
+| drift: `database "x" holds the storage of more than one binding` and, on schema tenants, `database "x", the app's bridge database, belongs to role …` | an earlier release put an app's schemas into another app's tenant database. That tenant's role owns the database and could drop or change it | move the schemas to a database of their own at a time you choose. Deleting the tenant is safe: its own objects and role are removed, the database and the other schemas stay (`binding.database.kept`) |
+| drift: `database "x", the app's bridge database, belongs to role …, not to the admin` and nothing else | the server's registered admin user was changed after the bridge database was made | `ALTER DATABASE x OWNER TO <admin>` |
+
+To find affected installations before they report it, in the control-plane database as a role that sees every row:
+
+```sql
+SELECT set_config('matura.scope', 'operator', false);
+SELECT s.host, s.port, b.database_name, count(DISTINCT (b.app_id, b.service, b.mode)) AS holders
+  FROM binding b JOIN service_instance s ON s.id = b.instance_id
+ WHERE b.state <> 'deleted' AND b.database_name IS NOT NULL
+ GROUP BY 1, 2, 3 HAVING count(DISTINCT (b.app_id, b.service, b.mode)) > 1;
+```
+
+## Shared databases whose `public` was open
+
+Where a data server's template let `PUBLIC` create in schema `public` (the default up to PostgreSQL 14, and kept by
+databases upgraded with that grant), an app's shared runtime role could create objects there. The next shared tenant's
+provisioning, or the drift check within an hour of the upgrade, revokes it (`binding.drift.repaired` in the
+installation's audit log). What was already created is not removed: the check reports it
+(`binding.drift.found`: "the runtime role … owns … objects") until you have looked at it and dropped it. Treat a
+function or operator you cannot account for as planted: it may have run as the owner role, which row-level security
+does not bind. If your app relied on its runtime role creating tables there, move that to its migrations, which run
+as the owner.
+
+## What organisations see of your servers
+
+`GET /v1/tenants/{tid}/placements`, the answer to enabling an app and the tenant export no longer give an
+organisation's own people the failure text or the server (`error`, `db_server_id`; bindings also `drift`), and new
+entries in a tenant's audit log about drift, server assignment and placements name no server. A script that read these
+with a tenant owner's token needs an operator's. Entries written by earlier builds stay as they are: the audit log is
+a hash chain and is not rewritten.
+
+## Registered servers older than PostgreSQL 15
+
+Nothing new is provisioned on them: a placement that lands there is `failed` with `PostgreSQL 15 or newer is required`.
+Tenants already provisioned there go on being served, rotated, suspended and deleted. A new shared tenant of an app
+whose shared database is on such a server fails too. Upgrade the server (its address staying the same, retries follow
+by themselves), or set it to `draining` and assign the failed placement another; an app's further shared tenants then
+get a shared database on the new one.
+
+## Password changes and the role check: migration 0056
+
+`0056` writes every platform-managed binding once and adds an index and triggers on `binding`, `tenant` and `plan`;
+writes to `binding` wait while it runs (a few seconds at 100,000 bindings). The triggers flag the logins the
+provisioner has to look at, instead of it reading every binding every two seconds; replicas of the earlier build keep
+working. A change of a plan's `limits.postgres` now writes the bindings of all its tenants in the same transaction.
+
+Migration 0042 gave every existing platform-managed password the same age, so all would have fallen due in the same
+second 30 days later. `0056` makes each older by its own part of 30 days: after the upgrade they are changed evenly
+over the following 30 days (a fraction soon after it), with shared mode's pairs moving as one. `expires_at` follows, so
+SDKs ask again accordingly; passwords held outside the SDKs (a pooler's user list) must be refreshed from then on, not
+only after 30 days. With a longer `MATURA_POSTGRES_PASSWORD_ROTATION` the first changes come that much earlier; with a
+shorter one the older ones are due at once and are worked off beside provisioning.
+
 ## Valkey bindings: migrations 0050 and 0051
 
 `0050` adds two empty columns to `binding` and lets its mode be `tenant`; `0051` checks the existing rows. No action is

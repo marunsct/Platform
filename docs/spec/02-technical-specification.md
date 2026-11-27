@@ -207,7 +207,7 @@ factor is all that is missing.
 | Service instances | operators: `POST/GET /admin/v1/service-instances`, `PATCH/DELETE …/{id}`, `POST …/{id}/test` (§7.9.4) |
 | Database servers | `POST/GET /admin/v1/db-servers`, `PATCH/DELETE …/{id}`, `POST …/{id}/test`, `PUT /admin/v1/tenants/{tid}/apps/{app}/db-server` (§7.1) |
 | Tenant bindings | members and operators: `GET /v1/tenants/{tid}/bindings`, the tenant's binding of every app and service, without credentials; `error`, `drift` and `instance_id` for operators only (§7.9) |
-| Placements | `GET /v1/tenants/{tid}/placements`; app: `GET /v1/apps/{app}/placements/{tid}`, `PUT` (app-managed register), `POST …:ready`, `POST …:deleted`; app: `POST /v1/apps/{app}/placements/{tid}/credentials` (connection details, §7.4) |
+| Placements | `GET /v1/tenants/{tid}/placements` (`error` and `db_server_id` for operators only, as in tenant bindings, in the answer to enabling an app too); app: `GET /v1/apps/{app}/placements/{tid}`, `PUT` (app-managed register), `POST …:ready`, `POST …:deleted`; app: `POST /v1/apps/{app}/placements/{tid}/credentials` (connection details, §7.4) |
 | Sync | `GET /v1/apps/{app}/changes`, `GET /v1/apps/{app}/snapshot?tenant=` |
 | Permissions | app: `POST /v1/apps/{app}/tenants/{tid}/relations`, `POST …/tenants/{tid}:check`, `:batch-check`, `:list-objects` (§18; 501 without OpenFGA) |
 | Webhooks | `POST/GET /admin/v1/apps/{app}/webhooks`, `PATCH/DELETE …/{id}`, `POST …/{id}/test`, `…/{id}:restart` (§8) |
@@ -679,17 +679,35 @@ it does not back up the databases it creates.
 
 | | `manager: app` | `manager: platform` |
 |---|---|---|
-| `shared` | the app's own database; Matura records `location_label` | Matura creates `<app>_shared` once per server, an owner role and a runtime role without `BYPASSRLS`; every shared tenant gets a placement row pointing at it. The app creates the row-level security policies; Matura neither creates nor checks them |
+| `shared` | the app's own database; Matura records `location_label` | Matura creates `<app>_shared` once per server, an owner role and a runtime role without `BYPASSRLS` that cannot create in `public` (the grant to `PUBLIC` that PostgreSQL 14 and earlier gave, and templates may keep, is revoked); every shared tenant gets a placement row pointing at it. The app creates the row-level security policies; Matura neither creates nor checks them |
 | `schema` | the app creates a schema per tenant | Matura creates `<app>_bridge` once per server, then schema `t_<tenant-slug>`, owned by role `<app>_t_<short-id>` whose `search_path` is that schema; `public` is closed |
 | `database` | the app creates a database per tenant | Matura creates database `<app>_t_<tenant-slug>` owned by role `<app>_t_<short-id>`; `CONNECT` revoked from `PUBLIC` |
 
 Names are lower-case, at most 63 bytes, built only from slugs and ids that `maturad` validates, and always quoted
 with `pgx.Identifier` when used in DDL.
 
-In database mode the name starts `<app>_t_` so that a tenant slug can never collide with `<app>_shared` or
-`<app>_bridge`. A name longer than 63 bytes ends in `_<short-id>` instead of the rest of the tenant slug, so tenants
-whose slugs start alike get a database each. A database that already exists is taken over only when the placement's
-own role owns it (otherwise the step fails), and `CONNECT` is revoked from `PUBLIC` on every attempt. A new placement
+A database-mode name ends in `_<short-id>` when the plain one could be read as something else: it ends `_bridge` or
+`_shared`, or the tenant slug (with `-` as `_`) starts `t_` or holds `_t_`, so that `<app>_t_<tenant>` could be split
+in two ways. A name longer than 63 bytes ends in `_<short-id>` instead of the rest of the tenant slug, so tenants
+whose slugs start alike get a database each. Storage keeps the name it was created with.
+
+**What is taken over.** An attempt finds what an earlier one left, and nothing else:
+
+| Already on the server | Taken over only when | Otherwise |
+|---|---|---|
+| a tenant's database (`database` mode), or a shared database | the placement's own role (shared: the app's owner role) owns it | the step fails |
+| a bridge database | it carries Matura's comment for the app and service; or no live binding of another app, service or mode records it and either the records name it as this app's bridge, or it is empty, unmarked and owned by the admin | the step fails, and the database is not touched |
+| a shared mode role | it carries Matura's comment for the app and service, or the records name it as this app's | the step fails, and the role keeps its password |
+| a tenant's schema | the tenant's role owns it | the step fails |
+| a tenant's role | always: its name holds the tenant's id | — |
+| a Valkey shared user | it is limited to exactly this app's patterns, or the records name it as this app's | the step fails (a tenant's own user holds the tenant's id) |
+
+The comments are `matura bridge app=<app-id> service=<service>` on the database and `matura role app=…` on the role;
+the error of a refused step gives the statement that hands the object to the app, for the operator to run if it is the
+app's. Records are matched by the server's address, so a server registered twice counts as one. Dropping a
+`database`-mode tenant whose database other bindings record removes only what the tenant's role owns, leaves the
+database (owned by the admin from then on) and the other storage, and records `binding.database.kept` in the
+installation's audit log. `CONNECT` is revoked from `PUBLIC` on every attempt. A new placement
 goes to the active, non-dedicated server with the fewest placements; shared mode reuses the server that already holds
 the app's shared database. Its two roles are common to every shared tenant there, so a later tenant is given their
 existing passwords rather than new ones. A failed step records `error`, sets `failed` and is retried after 1 minute,
@@ -751,6 +769,15 @@ requested ─► provisioned ─► ready ─► retiring ─► deleted
 
 Disabling an app for a tenant keeps its placement, data and credentials.
 
+**What the role step reads.** Only bindings flagged `role_check` (migration 0056): database triggers set the flag on
+whatever can make a login differ from what its tenant asks for (the tenant's status, plan or overrides, the Postgres
+limits of its plan, the binding's own state and recorded login and limits), whoever writes it, and the provisioner
+clears it where nothing differs. With nothing changed, a round reads no binding for this.
+
+**Order of work.** The provisioner is one loop. While several kinds of work are due, each takes its turn: up to four
+logins to disable, enable or limit, then one password (§7.4), then one placement to create or drop. A backlog of one
+kind therefore delays the others by at most that share. The drift pass (§7.9.4) runs when nothing else is due.
+
 **Suspend and resume.** While a tenant is `suspended` or `pending_deletion`, the credentials call answers `409` with
 problem type `tenant-suspended` for its platform-managed placements in every mode. In `schema` and `database` mode the
 provisioner also sets the tenant's role `NOLOGIN` and then ends its sessions (`pg_terminate_backend`), normally within
@@ -781,7 +808,10 @@ placements answer `409`, as do suspended tenants (§7.3).
 Valkey users too, §7.9.4) the provisioner gives each
 platform-managed role a new password in place: `ALTER ROLE … PASSWORD`, which ends no session. `expires_at` is when
 that is next due, at least a minute ahead while it is overdue or under way; with rotation off it is one hour ahead and
-only says when to ask again.
+only says when to ask again. Each password's period starts when it was set; the upgrade that gave every existing
+password the same age is followed by one that spreads them over the 30 days after it (migration 0056), so they do not
+fall due together. A backlog (rotation turned on again, a server that was away) is worked off beside other work, not
+before it (§7.3).
 
 1. The new password is stored first, sealed like the current one, then the server is told it while the placement's row
    is locked, and then it becomes current. A credentials call made meanwhile waits and answers with the new password. A
@@ -792,8 +822,9 @@ only says when to ask again.
    unavailable at that moment does not hold the others back: it has no password (`409 conflict`) until its key returns.
 3. A suspended or pending-deletion tenant's own role is left until the tenant returns; a placement being retired keeps
    its password, since its app is given no other.
-4. A failed change is recorded in the placement's `error` and retried after 5 seconds, doubling to 5 minutes. Each
-   change is audited (`placement.password.rotated`).
+4. A failed change is recorded in the placement's `error` and retried after 5 seconds, doubling to 5 minutes. When
+   the server could not be connected to at all, no other password due on it is tried for a minute, since each attempt
+   may take the whole 15 s connection timeout. Each change is audited (`placement.password.rotated`).
 
 Whoever connects must therefore ask again when the server refuses a login: the SDKs do (§7.5 rule 6). Anything else
 that was given a password (a pooler's user list, a dashboard) must be given the new one. Later: per-request roles from
@@ -1066,10 +1097,10 @@ driver:
 | Operation | Contract |
 |---|---|
 | `Check(instance)` | the instance is reachable, of a supported version, and the admin credentials can do what provisioning needs (`POST /admin/v1/service-instances/{id}/test`, for Postgres also `…/db-servers/{id}/test`). Postgres 15 or newer; Valkey 7.2 or newer, or Redis 7 or newer, on every server of a cluster or primary with replicas, each with an ACL file and no password-less default user |
-| `Ensure(binding)` | the namespace and credentials exist and are closed to others; safe to repeat after any partial failure |
+| `Ensure(binding)` | the namespace and credentials exist and are closed to others; safe to repeat after any partial failure; what is there already is taken over only as §7.1 says; on an engine version older than `Check` accepts, nothing is made (what exists there goes on being rotated, suspended, checked and dropped) |
 | `Suspend(binding)`, `Resume(binding)` | own-namespace rungs: the credentials stop working and open connections end; the reverse. Shared rungs: nothing |
 | `Rotate(binding)` | the next password, stored before the engine is told, applied in place (§7.4) |
-| `Drop(binding)` | namespace and credentials are removed. Valkey `tenant` mode: delete the user, then unlink the prefix in every numbered database of every primary; `shared` mode: unlink the tenant's prefix (the app's user stays) |
+| `Drop(binding)` | namespace and credentials are removed. Valkey `tenant` mode: delete the user, then unlink the prefix in every numbered database of every primary; `shared` mode: unlink the tenant's prefix (the app's user stays). Postgres never drops a database that other bindings record (§7.1) |
 | `Observe(binding)` | drift; size and connections where the engine reports them (planned) |
 
 **Drift.** Hourly (first an hour after provisioning, or after the upgrade that added the pass) the loop checks what
@@ -1080,14 +1111,20 @@ all other work. For Postgres:
 |---|---|
 | the database open to `PUBLIC`; in `schema` mode the schema or `public` open to `PUBLIC` | repaired (`REVOKE`) |
 | the runtime role may not connect to its database | repaired (`GRANT CONNECT`) |
+| `shared`: the runtime role may create in `public` | repaired (`REVOKE CREATE`) |
+| `shared`: the runtime role owns a table, function or operator | reported only, naming up to five: the owner role may run what was planted |
 | a tenant's own role can log in while it should not, or the reverse | the role step of §7.3 sets it again, ending sessions |
 | a role, database or schema is missing | reported only: one created again would be empty and hide the loss |
+| a database holds the storage of more than one binding (database mode); a bridge database without Matura's comment belongs to another role than the admin | reported only |
 | a database or schema has another owner; a role is a superuser, bypasses row-level security or may create databases or roles; a shared role cannot log in | reported only |
 
 Repairs are audited as `<prefix>.drift.repaired` and findings that need the operator as `<prefix>.drift.found`, once
 until they change; the binding shows the latter as `drift` until a check finds nothing. The prefix is `placement` for a
-tenant's `main`, `binding` otherwise; a shared namespace is recorded in the installation's log
-(`apps/{app}/services/{service}`). A check that cannot be made (the instance is unreachable) is logged and tried
+tenant's `main`, `binding` otherwise. The installation's log records them with their text, role, database and instance
+(a shared namespace as `apps/{app}/services/{service}`); the log of a tenant whose own namespace it is says that
+something was found or repaired and in which mode, nothing more. Assigning a server (`<prefix>.server.assigned`) is
+recorded the same way. Nothing a tenant's members read (placements, bindings, their export, their audit log) names a
+registered server or holds the text of a failure. A check that cannot be made (the instance is unreachable) is logged and tried
 again after 5 minutes. What Matura does not check is not repaired: privileges inside the schemas and tables, memberships
 of other roles, role limits, extensions.
 
@@ -1185,10 +1222,21 @@ The answer uses the key names of the [Service Binding Specification](https://ser
 | Guaranteed, and tested | Not guaranteed |
 |---|---|
 | one app's credentials cannot reach another app's data, in every kind and mode | shared rung of cache and jobs: separation of an app's tenants depends on the app using the SDK helpers |
-| own-namespace and dedicated rungs: a tenant's credentials cannot read, write, list, subscribe or publish to, flush or script across another's | shared Postgres: only as good as the app's forced policies; unique and foreign-key errors can reveal that a value exists |
+| own-namespace and dedicated rungs: a tenant's credentials cannot read, write, create, alter or drop anything in another's namespace | shared Postgres: only as good as the app's forced policies; unique and foreign-key errors can reveal that a value exists |
+| Valkey `tenant` mode: nor list another's keys, subscribe or publish to its channels, flush or script across them | Postgres `schema` mode, and `shared`: notifications, advisory locks, table and column names, row estimates and sizes cross tenants (below) |
+| Postgres `database` mode: nor receive or send its notifications, take or block its advisory locks, or read its tables' names, row estimates and sizes, or its database's size | hidden names on a shared Postgres server: every role can list the databases and roles (database names hold the app's and the tenant's slug), the schemas and roles of its database, and in `pg_locks` which advisory lock keys are held anywhere on the server |
 | a suspended or deleted tenant's own credentials stop working | on a shared instance: any fairness of CPU, memory or I/O; a full cache evicts or refuses for everyone |
-| dropping a binding removes the namespace and the credentials | hidden names: a Postgres role can list other schemas' and roles' names |
-| | fair scheduling of jobs between tenants; dedicated queues are the lever |
+| dropping a binding removes the namespace and the credentials | fair scheduling of jobs between tenants; dedicated queues are the lever |
+
+**What `schema` mode cannot give.** Schema tenants of an app share one database, and Postgres has no privilege for
+`LISTEN` and `NOTIFY`, keeps advisory locks per database and lets every role read its database's catalogues. So with
+only its own credentials a schema tenant's role receives another's notifications on any channel it listens to, can
+send on any, is refused (or waits for) an advisory lock another holds under the same key, and reads the names, row
+estimates and sizes of other tenants' tables, though never their rows. Shared mode, one role for all, is the same. An
+app therefore puts the tenant in every channel name and lock key, checks the tenant a notification names, and treats
+neither as private. A tenant that needs the separation uses `database` mode (a plan's `data_mode_required:
+database`), and a dedicated server (`dedicated: true`) if other tenants must not see its database's name or lock
+keys either. The Postgres statements are tested by `TestWhatEachModeSeparates`.
 
 On a shared Valkey instance a long script blocks every user, memory pressure evicts or refuses for everyone, the
 number of connections is not limited per user, `SCRIPT EXISTS` tells whether anybody has loaded a script of a given

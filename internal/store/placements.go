@@ -178,7 +178,11 @@ func (s *Store) AssignInstance(ctx context.Context, sc Scope, tenantID uuid.UUID
 			return err
 		}
 		prefix, subject := auditNames(tenantID, app.Slug, service)
-		if err := audit(ctx, tx, tenantID, prefix+".server.assigned", subject,
+		// the tenant's log says that a server was assigned; which one is the installation's business
+		if err := audit(ctx, tx, tenantID, prefix+".server.assigned", subject, map[string]any{}); err != nil {
+			return err
+		}
+		if err := audit(ctx, tx, uuid.Nil, prefix+".server.assigned", subject,
 			map[string]any{"db_server_id": instance, "db_server": name, "previous_db_server_id": b.InstanceID}); err != nil {
 			return err
 		}
