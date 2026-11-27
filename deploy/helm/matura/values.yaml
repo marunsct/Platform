@@ -1,8 +1,10 @@
 # Matura on Kubernetes. Minimal install:
 #   helm install matura deploy/helm/matura \
 #     --set publicURL=https://id.example.com --set keycloak.hostname=https://login.example.com \
-#     --set database.existingSecret=matura-db --set secrets.existingSecret=matura-secrets
-# See docs/guide/kubernetes.md for the secrets each existingSecret must hold.
+#     --set database.existingSecret=matura-db --set secrets.existingSecret=matura-secrets \
+#     --set keycloak.database.existingSecret=keycloak-db --set keycloak.adminSecret=keycloak-admin
+# See docs/guide/kubernetes.md for what each of the four Secrets must hold. It sets no mail server (smtp below, without
+# which people cannot register), no ingress and no images: until a release, build and name your own.
 
 publicURL: ""                           # required: where people reach maturad (invitation links, portal), https
 env: production                         # development, staging or production; only development allows http and localhost
@@ -108,10 +110,18 @@ keys:
   #       keyUrl: https://<vault>.vault.azure.net/keys/<name>/<old version>
   previous: []
 
+# The mail server maturad (invitations) and the chart's Keycloak (address verification, password reset) send through.
+# Keycloak takes these when it imports the realm, once: afterwards change them in the realm
+# (docs/guide/kubernetes.md, "Outgoing email").
 smtp:
-  addr: ""                              # host:port; empty queues emails without sending
-  from: no-reply@matura.local
-  existingSecret: ""                    # keys: user, password
+  addr: ""                              # host:port; empty: no mail server (maturad queues, Keycloak cannot send)
+  from: no-reply@matura.local           # an address your mail server accepts
+  existingSecret: ""                    # Secret with keys user and password, when the server asks for a login. For
+                                        # Keycloak neither may hold " \ ${ or a line break (mind a trailing one).
+  security: starttls                    # starttls (required: nothing is sent without it by Keycloak), tls (TLS from
+                                        # the first byte, usually port 465) or none (no login outside development)
+  maturadAddr: ""                       # maturad speaks STARTTLS only: with security tls, the server's STARTTLS
+                                        # address (usually port 587) for maturad. Otherwise empty: addr
 
 keycloak:
   enabled: true                         # false: point issuer at your own Keycloak with the Matura extension (drop-in mode)
@@ -119,7 +129,7 @@ keycloak:
   hostname: ""                          # required when enabled: where people reach Keycloak, https
   # Where maturad calls Keycloak's admin API (MATURA_KEYCLOAK_URL; no /realms/…). Empty: the chart's Keycloak by its
   # Service name, or, with enabled: false, the issuer's address. Set it in drop-in mode when pods cannot reach /admin
-  # there (an ingress that publishes only /realms and /resources, or a name the cluster does not resolve).
+  # there (an ingress that does not publish /admin, or a name the cluster does not resolve).
   adminURL: ""
   image:
     repository: ghcr.io/marunsct/matura-keycloak   # built from keycloak/Dockerfile
@@ -144,9 +154,10 @@ keycloak:
 # signed (sslmode verify-full), give that authority's certificate here.
 trustedCA:
   existingSecret: ""                    # Secret whose keys are PEM certificates (e.g. ca.crt): trusted, besides the
-                                        # public ones, for every TLS connection maturad (and its migration Job) and
-                                        # OpenFGA make. It must exist before helm install. Keycloak gets the files in
-                                        # /etc/matura/ca, for its JDBC URL's sslrootcert; its trust is unchanged.
+                                        # public ones, for every TLS connection maturad (and its migration Job),
+                                        # Keycloak (mail server, identity providers) and OpenFGA make. It must exist
+                                        # before helm install. Keycloak's database: name the file in its JDBC URL
+                                        # (sslrootcert=/etc/matura/ca/<key>).
 
 # Fine-grained permissions (TS11, docs/spec/02 §18). Off by default: maturad's permission endpoints answer 501.
 openfga:
@@ -182,6 +193,10 @@ ingress:
     host: id.example.com
   keycloak:
     host: login.example.com
+    # Of Keycloak the ingress publishes only the sign-in realm (the issuer's, /realms/matura) and /resources. More
+    # path prefixes, for example another realm of your own ("/realms/other/"). /realms/master or /admin here puts
+    # Keycloak's administration on the internet.
+    extraPaths: []
   tls: []                               # required outside development when enabled, listing both hosts:
   #  - { secretName: matura-tls, hosts: [id.example.com, login.example.com] }  (secretName may be omitted if your
   #    ingress controller holds the certificate)

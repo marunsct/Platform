@@ -16,6 +16,14 @@ case " $* " in *" --import-realm "*)
   fi
   [ -n "${MATURA_PUBLIC_URL:-}" ] ||
     refuse "--import-realm needs MATURA_PUBLIC_URL, where people reach maturad (the portal's redirect URIs)"
+  # The import pastes these into the realm's JSON as they are: such a value would break the import or arrive changed.
+  for name in MATURA_KEYCLOAK_SMTP_USER MATURA_KEYCLOAK_SMTP_PASSWORD; do
+    case "${!name:-}" in
+      *[\"\\[:cntrl:]]* | *'${'*)
+        refuse "$name holds a double quote, a backslash, a line break or another control character, or \"\${\"," \
+          "which the realm import cannot take: use another SMTP password (an existing realm: keycloak.importRealm=false)" ;;
+    esac
+  done
   ;;
 esac
 

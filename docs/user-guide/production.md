@@ -49,7 +49,7 @@ keys are public.
    CREATE DATABASE keycloak OWNER keycloak;
    ```
 
-3. Create the Kubernetes secrets. Set `APP_PW`, `OWNER_PW`, `KC_DB_PW` and `KC_ADMIN_PW` first, and change `db` to your
+3. Create the four Kubernetes secrets, all of them required. Set `APP_PW`, `OWNER_PW`, `KC_DB_PW` and `KC_ADMIN_PW` first, and change `db` to your
    database's address.
 
    ```sh
@@ -101,12 +101,25 @@ come from your own certificate authority, see [private certificate authority](..
      tls:
        - secretName: matura-tls
          hosts: [id.example.com, login.example.com]
-   smtp: { addr: "smtp.example.com:587", from: no-reply@example.com }
+   smtp: { addr: "smtp.example.com:587", from: no-reply@example.com, existingSecret: matura-smtp }
    trustedProxies: ["10.244.0.0/16"]   # the addresses your ingress controller connects from
    ```
 
-   If your mail relay needs a password, create a secret with keys `user` and `password`, add
-   `smtp.existingSecret`, and also enter them in Keycloak (**Realm settings** → **Email**).
+   Create the secret with your mail server's login. Matura and the sign-in server both use it:
+
+   ```sh
+   kubectl create secret generic matura-smtp \
+     --from-literal=user=no-reply@example.com --from-literal=password="$SMTP_PW"
+   ```
+
+   | Your mail server | Set |
+   |---|---|
+   | Asks for no login | Leave out `existingSecret` |
+   | Uses port 465 (TLS from the start) | `security: tls`, and `maturadAddr` with its port 587 address |
+   | Has no TLS | `security: none`, without a login |
+
+   The password must not contain `"`, `\` or `${`. Without a mail server, new people cannot finish registering
+   ([outgoing email](../guide/kubernetes.md#outgoing-email)).
 
 2. Install, using the release name `matura`:
 
@@ -133,6 +146,16 @@ come from your own certificate authority, see [private certificate authority](..
    **You should see** `404`. Never publish port 6007 through an ingress or a public load balancer
    ([details](../guide/kubernetes.md#the-internal-api)).
 
+5. Check that the sign-in server's administrator realm is not public, and that signing in is:
+
+   ```sh
+   curl -s -o /dev/null -w '%{http_code}\n' https://login.example.com/realms/master
+   curl -s -o /dev/null -w '%{http_code}\n' https://login.example.com/realms/matura/.well-known/openid-configuration
+   ```
+
+   **You should see** `404`, then `200`
+   ([what is published](../guide/kubernetes.md#what-the-ingress-publishes-of-keycloak)).
+
 | Problem | Fix |
 |---|---|
 | The install stops at the migration | `kubectl logs job/matura-migrate`. Check the database address, users and passwords. |
@@ -144,7 +167,9 @@ More settings, your own Keycloak and fine-grained permissions: [Kubernetes guide
 
 ## How to create the first operator
 
-The ingress does not publish Keycloak's administration pages, so run its command-line tool inside the cluster.
+The ingress does not publish Keycloak's administration pages or its administrator realm (`master`), only what signing
+in needs. So run its command-line tool inside the cluster
+([details](../guide/kubernetes.md#reaching-keycloaks-administration)).
 
 1. Open a shell in Keycloak:
 
@@ -193,7 +218,7 @@ The ingress does not publish Keycloak's administration pages, so run its command
 2. Run `helm upgrade matura deploy/helm/matura -f my-values.yaml`.
 
 Keycloak reads its starting setup only once. If you later change `publicURL`, secrets for Keycloak or mail settings,
-change them in Keycloak too.
+change them in Keycloak too. For mail, [run one command](../guide/kubernetes.md#mail-settings-of-an-existing-realm).
 
 ## How to back up
 
@@ -300,8 +325,8 @@ Keycloak there are extra steps between the two, and coming from a pre-1.0 build 
 
 A database migration runs first. If it fails, the old version keeps running: read `kubectl logs job/matura-migrate`.
 
-On a test machine: update the code, then `docker compose -f deploy/compose/compose.yaml up --build -d` (with the same
-`export` as before).
+On a test machine: update the code, then `docker compose -f deploy/compose/compose.yaml up --build -d`. It keeps
+your [sign-in choice](getting-started.md#how-to-start-matura); if you made it with `export` only, set it again.
 
 ## How to roll back
 

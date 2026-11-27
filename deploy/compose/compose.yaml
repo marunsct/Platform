@@ -7,9 +7,12 @@
 #   Mailpit   http://localhost:6003   (every email maturad and Keycloak send)
 #   OpenFGA   http://localhost:6004   (fine-grained permissions; preshared key below, development only)
 #   Valkey    only with --profile valkey: cache and job broker for apps, reached as valkey:6379 on this network
+# How people sign in is MATURA_COMPOSE_AUTH: dev (default, no passwords) or oidc (Keycloak). Set it once in
+# deploy/compose/.env (MATURA_COMPOSE_AUTH=oidc) to keep it; the shell's environment wins over that file. A stack that
+# was started with oidc does not start maturad again without the choice being given (sign-in-mode.sh).
 # To run a second copy beside it, give it a project name (-p) and other ports: MATURA_COMPOSE_PORT,
-# MATURA_COMPOSE_KEYCLOAK_PORT, MATURA_COMPOSE_MAILPIT_PORT and MATURA_COMPOSE_OPENFGA_PORT; MATURA_COMPOSE_AUTH=oidc
-# makes maturad require Keycloak sign-in (scripts/e2e.sh does all of this).
+# MATURA_COMPOSE_KEYCLOAK_PORT, MATURA_COMPOSE_MAILPIT_PORT and MATURA_COMPOSE_OPENFGA_PORT (scripts/e2e.sh does
+# all of this).
 name: matura
 services:
   postgres:
@@ -30,6 +33,9 @@ services:
     environment:
       MATURA_URL: http://maturad:6001
       MATURA_PUBLIC_URL: &public-url http://localhost:${MATURA_COMPOSE_PORT:-6001}  # the realm's portal redirect URIs come from it
+      MATURA_KEYCLOAK_SMTP_HOST: mailpit                # sign-up and reset emails land in Mailpit
+      MATURA_KEYCLOAK_SMTP_PORT: "1025"
+      MATURA_KEYCLOAK_SMTP_FROM: no-reply@matura.local
       MATURA_INTERNAL_TOKEN: &internal-token matura-internal-development-token-0001  # development only
       MATURA_KEYCLOAK_CLIENT_SECRET: &kc-admin-secret matura-admin-development-secret-0001  # development only
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
@@ -112,6 +118,16 @@ services:
       interval: 2s
       retries: 30
 
+  sign-in-mode-check:             # refuses to turn real sign-in into development mode unasked, then exits
+    image: postgres:16@sha256:07abc3f43c9395b0bdbbab36bc25ddb0e8d83cd4fcafb5fb7d6abe14ff156dd8  # only its shell
+    entrypoint: ["/bin/sh", "/sign-in-mode.sh"]
+    network_mode: none
+    environment:
+      CHOSEN: ${MATURA_COMPOSE_AUTH:-}
+    volumes:
+      - ./sign-in-mode.sh:/sign-in-mode.sh:ro
+      - signinmode:/state
+
   maturad:
     build: { context: ../.., dockerfile: Dockerfile }
     environment:
@@ -134,7 +150,9 @@ services:
     depends_on:
       postgres: { condition: service_healthy }
       openfga: { condition: service_started }
+      sign-in-mode-check: { condition: service_completed_successfully }
 
 volumes:
   pgdata:
   valkeydata:
+  signinmode:

@@ -37,6 +37,10 @@ git clone https://github.com/marunsct/Platform matura && cd matura
 docker compose -f deploy/compose/compose.yaml up --build          # or: make up
 ```
 
+This starts in development mode: maturad asks for no password. For real sign-in through Keycloak, set
+`MATURA_COMPOSE_AUTH=oidc` in `deploy/compose/.env` (or the environment). A stack started that way does not start
+maturad again unless the choice is given.
+
 | Address | Service |
 |---|---|
 | http://localhost:6001 | maturad; the portal is at `/portal/` |
@@ -93,7 +97,7 @@ helm install matura deploy/helm/matura \
   --set ingress.enabled=true --set ingress.className=traefik \
   --set ingress.maturad.host=id.example.com --set ingress.keycloak.host=login.example.com \
   --set 'ingress.tls[0].secretName=matura-tls' --set 'ingress.tls[0].hosts={id.example.com,login.example.com}' \
-  --set smtp.addr=smtp.example.com:587 --set smtp.from=no-reply@example.com
+  --set smtp.addr=smtp.example.com:587 --set smtp.from=no-reply@example.com --set smtp.existingSecret=matura-smtp
 ```
 
 4. Follow [After installing](docs/guide/kubernetes.md#after-installing): make yourself an operator, check the

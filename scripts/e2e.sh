@@ -98,7 +98,9 @@ trap 'exit 130' INT TERM
 # start_stack <dev|oidc>: how maturad authenticates
 start_stack() {
   stack=1
-  MATURA_COMPOSE_AUTH=$1 compose up -d --build --quiet-pull
+  # exported: every later compose command here keeps this mode, whatever deploy/compose/.env says
+  export MATURA_COMPOSE_AUTH=$1
+  compose up -d --build --quiet-pull
   wait_for "$MATURA_E2E_MATURAD/healthz/ready"
   compose wait keycloak-dev-setup >/dev/null || { compose logs keycloak-dev-setup >&2; return 1; }
   wait_for "$MATURA_E2E_MOCKIDP/.well-known/openid-configuration"
