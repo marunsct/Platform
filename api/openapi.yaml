@@ -201,6 +201,7 @@ paths:
       description: |
         Self-contained HTML page an invitation link opens. It shows the invitation (from `/invitations/preview`),
         signs the invitee in with Keycloak (authorization code with PKCE) and calls `POST /v1/invitations:accept`.
+        With development authentication (`MATURA_AUTH=dev`) it accepts as a test user instead.
       tags: [invitations]
       security: []
       parameters:

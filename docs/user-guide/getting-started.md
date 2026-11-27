@@ -123,7 +123,9 @@ passwords. This is handy for testing the API, and dangerous anywhere else.
 
 **Limits of this mode:**
 
-- Invitation links cannot be accepted: the page says **Something went wrong**. Use real sign-in to try invitations.
+- An invitation link is accepted without signing in: the page says it is in development mode and offers **Accept as
+  this test user** with the invited address. Keep the **User id** shown, or type the one you already use for that
+  address.
 - Apps cannot be tried end to end, because the people you invent here do not exist in the sign-in server.
 
 When you switch from this mode to real sign-in, delete the data first (`down -v`), so you start clean.

@@ -173,7 +173,7 @@ stack also adds the portal dev server's `http://localhost:6005/*` (`deploy/compo
 | `MATURA_ISSUER` | the issuer the portal signs in with, given to the browser in `/portal/config.json`; its origin is added to the CSP `connect-src` |
 | `MATURA_PORTAL_CLIENT_ID` | the public client (default `matura-console`) |
 | `MATURA_TENANT_SIGNUP` | `open` (default): anyone signed in may create organisations; `operators`: only operators do, for installations where you onboard each customer (**New tenant**) |
-| `MATURA_AUTH=dev` | development only: the portal asks which user id, email and name to act as (and whether as an operator) and sends `X-Matura-Dev-*` headers instead of signing in |
+| `MATURA_AUTH=dev` | development only: the portal asks which user id, email and name to act as (and whether as an operator) and sends `X-Matura-Dev-*` headers instead of signing in; the invitation page accepts as a test user with the invited address |
 
 **Operators.** In an organisation you are not a member of, you can rename it; its admin pages open only with support
 access it approved, are read-only, and say so when that access is missing. The note above those pages shows until when

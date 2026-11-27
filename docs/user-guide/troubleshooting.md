@@ -8,7 +8,8 @@
 | `port is already allocated` | Another program uses a port. [Set other ports](getting-started.md#how-to-stop-restart-or-delete-it). |
 | The page does not load just after starting | The sign-in server takes longer than Matura. Wait a minute and reload. See the logs with `docker compose -f deploy/compose/compose.yaml logs keycloak maturad`. |
 | **Invalid parameter: redirect_uri** | The app's address is not in its manifest. Add it to `auth.redirect_uris` and apply again. For the portal after changing its address, update the `matura-console` client in Keycloak. |
-| **Something went wrong** on an invitation | In developer mode this always happens: switch to [real sign-in](getting-started.md#how-to-start-matura) (delete the data first with `down -v`). Otherwise open the email link again. |
+| **Something went wrong** on an invitation | Open the email link again. In developer mode an older version always showed this: update, or switch to [real sign-in](getting-started.md#how-to-start-matura) (delete the data first with `down -v`). |
+| **Not accepted: ...** on an invitation in developer mode | The invited address already belongs to another test user: type that user's **User id**. |
 | No emails arrive | Test machine: look at http://localhost:6003. Production: check the mail settings. You can pass the invitation link shown in the portal by hand. |
 | The email link says it expired | Verification and password links last 5 minutes. Ask for a new one. |
 | **Invalid authenticator code** | A code works once. Wait for the next one. Check the clock. |

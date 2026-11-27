@@ -260,7 +260,11 @@ The OpenAPI 3.1 document lives in `api/openapi.yaml` and is the source for gener
   as the public client `MATURA_PORTAL_CLIENT_ID` (default `matura-console`, whose redirect URIs must include the
   page), then accepts and ends with **Open {organisation}**, a link to `/portal/t/{id}` (the accepted organisation
   is also the one used last, §6, so the next app sign-in preselects it). It sends no referrer and removes the token from the address bar. The customer portal (TS8)
-  can replace it via `MATURA_INVITE_ACCEPT_URL`.
+  can replace it via `MATURA_INVITE_ACCEPT_URL`. With `MATURA_AUTH=dev` (development only) the API takes no
+  Keycloak token, so the page signs nobody in: it accepts as a test user, sending `X-Matura-Dev-User` (a new id, or
+  one the person types; prefilled with the portal's when it has the invited address) and the invited address as
+  `X-Matura-Dev-Email`, and keeps that identity for the portal in the same tab. maturad offers this only when its
+  authenticator is the development one.
 - **Email outbox:** `email_outbox` rows are written in the same transaction as the invitation (anyone may insert;
   only operator scope reads). The mailer (one active replica, advisory lock 7351005) sends due rows over SMTP
   (STARTTLS when offered; credentials only over TLS or to localhost; each delivery, from dialling to acceptance, is

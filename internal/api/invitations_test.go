@@ -6,6 +6,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/marunsct/Platform/internal/api"
 	"github.com/marunsct/Platform/internal/ids"
 	"github.com/marunsct/Platform/internal/mail"
 )
@@ -221,4 +223,37 @@ func expire(t *testing.T, pool interface {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// TestAcceptPageKnowsHowPeopleSignIn: the accept page offers to accept as a test user only where the API believes the
+// X-Matura-Dev headers, and there that is enough to accept; elsewhere it signs the invitee in.
+func TestAcceptPageKnowsHowPeopleSignIn(t *testing.T) {
+	srv, st, keys := setupFull(t)
+	page := func(url string) string {
+		t.Helper()
+		res, err := http.Get(url + "/invitations/accept?token=x")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		body, _ := io.ReadAll(res.Body)
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("accept page: %d", res.StatusCode)
+		}
+		return string(body)
+	}
+	if !strings.Contains(page(srv.URL), `"dev":true`) {
+		t.Error("with development authentication the page does not know it")
+	}
+	oidc := api.New(st, api.JWTAuthenticator{}, keys, nil)
+	oidc.SetInvitations(api.Invitations{PublicURL: "http://matura.test", Issuer: "http://keycloak.test/realms/matura",
+		ClientID: "matura-console"})
+	real := httptest.NewServer(oidc.Handler())
+	t.Cleanup(real.Close)
+	if !strings.Contains(page(real.URL), `"dev":false`) {
+		t.Error("with sign-in the page does not say development authentication is off")
+	}
+	// the headers the page sends in development mean nothing there
+	anon := client{t: t, srv: real, user: ids.New()}
+	anon.must(http.StatusUnauthorized, "POST", "/v1/invitations:accept", map[string]any{"token": "x"})
 }
