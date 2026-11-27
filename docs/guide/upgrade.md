@@ -88,6 +88,30 @@ it does not know, so a newer extension gets no tokens from an older maturad (fro
 to `token-context`: until every maturad pod runs it, new Keycloak pods are refused). An older extension works with a
 newer maturad.
 
+## Names on data servers: migration 0055
+
+`0055` adds an index to `binding` (about a second per million rows, writes to the table wait for it). No action is
+needed for storage that exists: it keeps its names and keeps working. From this release the provisioner takes over a
+database, schema or role that is already on a server only when it can tell that it is the app's ([technical
+specification §7.1](../spec/02-technical-specification.md#71-modes-and-managers)). What an operator can see:
+
+| A placement or the drift check says | Meaning | What to do |
+|---|---|---|
+| `database "x_bridge" holds the storage of a database-mode binding of app "y"` (placement `failed`) | a tenant of another app has a database of the name this app's schema tenants would share | assign the placement another database server (`PUT /admin/v1/tenants/{tid}/apps/{app}/db-server`), which each further schema tenant of the app on that server needs too; or drain the server for this app |
+| `database "x_bridge" already exists … Matura did not make it for this app`, or the same of a role or Valkey user | something else uses the name: your own database or login, or another installation's | rename or remove one of the two. Only if it really is this app's (for example left by a failed attempt of an earlier release), run the `COMMENT ON …` statement the error gives; retries follow by themselves |
+| drift: `database "x" holds the storage of more than one binding` and, on schema tenants, `database "x", the app's bridge database, belongs to role …` | an earlier release put an app's schemas into another app's tenant database. That tenant's role owns the database and could drop or change it | move the schemas to a database of their own at a time you choose. Deleting the tenant is safe: its own objects and role are removed, the database and the other schemas stay (`binding.database.kept`) |
+| drift: `database "x", the app's bridge database, belongs to role …, not to the admin` and nothing else | the server's registered admin user was changed after the bridge database was made | `ALTER DATABASE x OWNER TO <admin>` |
+
+To find affected installations before they report it, in the control-plane database as a role that sees every row:
+
+```sql
+SELECT set_config('matura.scope', 'operator', false);
+SELECT s.host, s.port, b.database_name, count(DISTINCT (b.app_id, b.service, b.mode)) AS holders
+  FROM binding b JOIN service_instance s ON s.id = b.instance_id
+ WHERE b.state <> 'deleted' AND b.database_name IS NOT NULL
+ GROUP BY 1, 2, 3 HAVING count(DISTINCT (b.app_id, b.service, b.mode)) > 1;
+```
+
 ## Valkey bindings: migrations 0050 and 0051
 
 `0050` adds two empty columns to `binding` and lets its mode be `tenant`; `0051` checks the existing rows. No action is

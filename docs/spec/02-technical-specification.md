@@ -678,10 +678,28 @@ it does not back up the databases it creates.
 Names are lower-case, at most 63 bytes, built only from slugs and ids that `maturad` validates, and always quoted
 with `pgx.Identifier` when used in DDL.
 
-In database mode the name starts `<app>_t_` so that a tenant slug can never collide with `<app>_shared` or
-`<app>_bridge`. A name longer than 63 bytes ends in `_<short-id>` instead of the rest of the tenant slug, so tenants
-whose slugs start alike get a database each. A database that already exists is taken over only when the placement's
-own role owns it (otherwise the step fails), and `CONNECT` is revoked from `PUBLIC` on every attempt. A new placement
+A database-mode name ends in `_<short-id>` when the plain one could be read as something else: it ends `_bridge` or
+`_shared`, or the tenant slug (with `-` as `_`) starts `t_` or holds `_t_`, so that `<app>_t_<tenant>` could be split
+in two ways. A name longer than 63 bytes ends in `_<short-id>` instead of the rest of the tenant slug, so tenants
+whose slugs start alike get a database each. Storage keeps the name it was created with.
+
+**What is taken over.** An attempt finds what an earlier one left, and nothing else:
+
+| Already on the server | Taken over only when | Otherwise |
+|---|---|---|
+| a tenant's database (`database` mode), or a shared database | the placement's own role (shared: the app's owner role) owns it | the step fails |
+| a bridge database | it carries Matura's comment for the app and service; or no live binding of another app, service or mode records it and either the records name it as this app's bridge, or it is empty, unmarked and owned by the admin | the step fails, and the database is not touched |
+| a shared mode role | it carries Matura's comment for the app and service, or the records name it as this app's | the step fails, and the role keeps its password |
+| a tenant's schema | the tenant's role owns it | the step fails |
+| a tenant's role | always: its name holds the tenant's id | — |
+| a Valkey shared user | it is limited to exactly this app's patterns, or the records name it as this app's | the step fails (a tenant's own user holds the tenant's id) |
+
+The comments are `matura bridge app=<app-id> service=<service>` on the database and `matura role app=…` on the role;
+the error of a refused step gives the statement that hands the object to the app, for the operator to run if it is the
+app's. Records are matched by the server's address, so a server registered twice counts as one. Dropping a
+`database`-mode tenant whose database other bindings record removes only what the tenant's role owns, leaves the
+database (owned by the admin from then on) and the other storage, and records `binding.database.kept` in the
+installation's audit log. `CONNECT` is revoked from `PUBLIC` on every attempt. A new placement
 goes to the active, non-dedicated server with the fewest placements; shared mode reuses the server that already holds
 the app's shared database. Its two roles are common to every shared tenant there, so a later tenant is given their
 existing passwords rather than new ones. A failed step records `error`, sets `failed` and is retried after 1 minute,
@@ -1058,10 +1076,10 @@ driver:
 | Operation | Contract |
 |---|---|
 | `Check(instance)` | the instance is reachable, of a supported version, and the admin credentials can do what provisioning needs (`POST /admin/v1/service-instances/{id}/test`, for Postgres also `…/db-servers/{id}/test`). Postgres 15 or newer; Valkey 7.2 or newer, or Redis 7 or newer, on every server of a cluster or primary with replicas, each with an ACL file and no password-less default user |
-| `Ensure(binding)` | the namespace and credentials exist and are closed to others; safe to repeat after any partial failure |
+| `Ensure(binding)` | the namespace and credentials exist and are closed to others; safe to repeat after any partial failure; what is there already is taken over only as §7.1 says |
 | `Suspend(binding)`, `Resume(binding)` | own-namespace rungs: the credentials stop working and open connections end; the reverse. Shared rungs: nothing |
 | `Rotate(binding)` | the next password, stored before the engine is told, applied in place (§7.4) |
-| `Drop(binding)` | namespace and credentials are removed. Valkey `tenant` mode: delete the user, then unlink the prefix in every numbered database of every primary; `shared` mode: unlink the tenant's prefix (the app's user stays) |
+| `Drop(binding)` | namespace and credentials are removed. Valkey `tenant` mode: delete the user, then unlink the prefix in every numbered database of every primary; `shared` mode: unlink the tenant's prefix (the app's user stays). Postgres never drops a database that other bindings record (§7.1) |
 | `Observe(binding)` | drift; size and connections where the engine reports them (planned) |
 
 **Drift.** Hourly (first an hour after provisioning, or after the upgrade that added the pass) the loop checks what
@@ -1074,6 +1092,7 @@ all other work. For Postgres:
 | the runtime role may not connect to its database | repaired (`GRANT CONNECT`) |
 | a tenant's own role can log in while it should not, or the reverse | the role step of §7.3 sets it again, ending sessions |
 | a role, database or schema is missing | reported only: one created again would be empty and hide the loss |
+| a database holds the storage of more than one binding (database mode); a bridge database without Matura's comment belongs to another role than the admin | reported only |
 | a database or schema has another owner; a role is a superuser, bypasses row-level security or may create databases or roles; a shared role cannot log in | reported only |
 
 Repairs are audited as `<prefix>.drift.repaired` and findings that need the operator as `<prefix>.drift.found`, once
