@@ -174,8 +174,8 @@ The ingress does not publish Keycloak's administration pages, so run its command
 
 1. Allow `/admin/v1` and `/portal/operator` only from your operators' network addresses, using your gateway's
    allow-list. For Traefik, use the
-   [example](../guide/kubernetes.md#keeping-the-operator-api-to-your-own-network) (checked against Traefik's
-   documentation, not run). Check from another network that `https://id.example.com/admin/v1/stats` answers 403
+   [example](../guide/kubernetes.md#keeping-the-operator-api-to-your-own-network) (tested with
+   Traefik 3.8.0 on a local cluster). Check from another network that `https://id.example.com/admin/v1/stats` answers 403
    from the gateway.
 2. Run [`matura check`](operators.md#how-to-check-the-installation-is-healthy) and work through the gaps.
 3. Set up [backups](#how-to-back-up) and [monitoring](../guide/alerts.md).
