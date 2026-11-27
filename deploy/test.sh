@@ -147,6 +147,54 @@ if command -v docker >/dev/null; then
   check "R15 kube-score" bash -c "set -o pipefail; helm template matura $chart $(printf '%q ' "${base[@]}" "${full[@]}") | docker run --rm -i zegl/kube-score:v1.20.0 $(printf '%q ' "${score[@]}")"
 fi
 
+# review-operations-1: maturad calls Keycloak's admin API inside the cluster (the chart's ingress publishes only
+# /realms and /resources); sign-in, the issuer and every link keep the public address
+only "RO1 maturad calls the bundled Keycloak in the cluster" maturad.yaml has \
+  '\{ name: MATURA_KEYCLOAK_URL, value: "http://matura-keycloak:6002" \}'
+only "RO1 other extraEnv entries leave it" maturad.yaml has 'MATURA_KEYCLOAK_URL, value: "http://matura-keycloak:6002"' \
+  --set 'maturad.extraEnv[0].name=X' --set 'maturad.extraEnv[0].value=y'
+check "RO1 another release name" bash -c "set -o pipefail; helm template prod $chart ${base[*]} | grep -F 'MATURA_KEYCLOAK_URL, value: \"http://prod-matura-keycloak:6002\"'"
+only "RO1 the issuer stays public" maturad.yaml has 'MATURA_ISSUER, value: "https://login.example.com/realms/matura"'
+only "RO1 Keycloak's hostname stays public" keycloak.yaml has 'KC_HOSTNAME, value: "https://login.example.com"'
+dropin=(--set keycloak.enabled=false --set keycloak.hostname= --set keycloak.issuer=https://kc.example.com/realms/x)
+only "RO1 drop-in mode takes the address from the issuer" maturad.yaml lacks 'MATURA_KEYCLOAK_URL|MATURA_JWKS_URL' "${dropin[@]}"
+only "RO1 drop-in mode may name another address" maturad.yaml has \
+  'MATURA_KEYCLOAK_URL, value: "http://kc.identity.svc:8080"' "${dropin[@]}" --set keycloak.adminURL=http://kc.identity.svc:8080
+only "RO1 the bundled address can be replaced" maturad.yaml has 'MATURA_KEYCLOAK_URL, value: "https://kc.internal"' \
+  --set keycloak.adminURL=https://kc.internal
+check "RO1 an address in extraEnv is the only one" bash -c "set -o pipefail; helm template matura $chart ${base[*]} --set 'maturad.extraEnv[0].name=MATURA_KEYCLOAK_URL' --set 'maturad.extraEnv[0].value=http://mine' --show-only templates/maturad.yaml | { [ \$(grep -c MATURA_KEYCLOAK_URL) = 1 ]; }"
+
+# review-operations-1: every setting the Compose file gives a component the chart deploys, the chart gives it too.
+# A new setting in Compose fails here until the chart has it, or it is listed below with the reason it does not.
+if command -v docker >/dev/null; then
+  everything=(--set openfga.enabled=true --set openfga.datastore.existingSecret=openfga-db
+    --set openfga.presharedKeySecret=openfga-key --set smtp.addr=smtp.example.com:587)
+  rendered=$(mktemp -d)
+  for t in maturad migrate keycloak openfga; do
+    render "${everything[@]}" --show-only "templates/$t.yaml" > "$rendered/$t"
+  done
+  if out=$(docker compose -f deploy/compose/compose.yaml config --format json | python3 -I -c '
+import json, re, sys
+# compose service: the chart templates that run it
+runs = {"maturad": ["maturad", "migrate"], "keycloak": ["keycloak"], "openfga": ["openfga"],
+        "openfga-migrate": ["openfga"]}
+# services that only a development stack has: the chart ships neither a database, a mail server nor Valkey
+development = {"postgres", "mailpit", "valkey", "keycloak-dev-setup"}
+exempt = {("keycloak", "KC_HTTP_HOST"): "only start-dev listens on localhost by default",
+          ("keycloak", "KC_DB"): "fixed in the image (keycloak/Dockerfile)"}
+services = json.load(sys.stdin)["services"]
+bad = [f"compose service {n}: say which chart template runs it" for n in services if n not in runs and n not in development]
+for name, templates in runs.items():
+    text = "".join(open(f"{sys.argv[1]}/{t}").read() for t in templates)
+    given = set(re.findall(r"\bname: ([A-Z][A-Z0-9_]+)\b", text))
+    for key in services.get(name, {}).get("environment", {}):
+        if key not in given and (name, key) not in exempt:
+            bad.append(f"{name}: {key}")
+sys.exit("\n".join(bad) if bad else 0)' "$rendered" 2>&1); then pass "RO1 the chart has every setting of the Compose file"
+  else fail "RO1 the chart lacks settings of the Compose file: $(tr '\n' ' ' <<<"$out")"; fi
+  rm -rf "$rendered"
+fi
+
 echo "# realm"
 realm=keycloak/realm/matura-realm.json
 check "S11 the realm holds no default secret" bash -c "! grep -E '\"secret\"[^,]*:[^\"]*\"[^\"]*:' $realm && ! grep -q development-secret $realm"

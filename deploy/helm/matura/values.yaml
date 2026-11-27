@@ -105,6 +105,10 @@ keycloak:
   enabled: true                         # false: point issuer at your own Keycloak with the Matura extension (drop-in mode)
   issuer: ""                            # default: <hostname>/realms/matura
   hostname: ""                          # required when enabled: where people reach Keycloak, https
+  # Where maturad calls Keycloak's admin API (MATURA_KEYCLOAK_URL; no /realms/…). Empty: the chart's Keycloak by its
+  # Service name, or, with enabled: false, the issuer's address. Set it in drop-in mode when pods cannot reach /admin
+  # there (an ingress that publishes only /realms and /resources, or a name the cluster does not resolve).
+  adminURL: ""
   image:
     repository: ghcr.io/marunsct/matura-keycloak   # built from keycloak/Dockerfile
     tag: ""

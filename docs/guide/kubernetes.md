@@ -145,6 +145,13 @@ transaction mode or a similar pooler, add `workerUrl`, the same database and run
 (up to 8 connections per replica). Keep the migration URL direct too. A loop that finds its lock gone stops
 and is elected again; the log says so.
 
+maturad calls Keycloak's admin API (sessions, second factors, single sign-on connections, agents, app clients,
+temporary-password invitations, account erasure) at the chart's Keycloak Service inside the cluster
+(`MATURA_KEYCLOAK_URL`), because the chart's ingress publishes only `/realms` and `/resources`. The issuer, and every
+link and address people or apps are given, stays the public one. `keycloak.adminURL` changes the address: set it in
+[drop-in mode](#drop-in-mode-your-own-keycloak) when the pods cannot reach `/admin` at the issuer's address. If a
+network policy of your own restricts egress, allow maturad to Keycloak's port 6002.
+
 The realm needs no editing. The portal's redirect URIs on the `matura-console` client come from `publicURL`, and
 social sign-in is off unless you configure it: create a Secret with the keys `clientId` and `clientSecret` and set
 `keycloak.socialProviders.google.existingSecret` or `keycloak.socialProviders.github.existingSecret` (redirect URI to
@@ -384,7 +391,9 @@ and `MATURA_INTERNAL_TOKEN` there, give the `matura-admin` client the `kc-admin-
 realm's allowed protocol mapper types for client administrators to `matura-token-mapper`, and add
 the Matura token mapper to the clients of apps that use Matura. For the organisation chooser, register its required
 action ([above](#adding-the-organisation-chooser-to-an-existing-realm)). Existing users keep signing in as before; they join
-tenants when invited or added.
+tenants when invited or added. maturad calls the admin API (`/admin/realms/<realm>`) at the issuer's address; when
+that path is not open to the pods, set `keycloak.adminURL` to an address where it is (Keycloak's base URL, without
+`/realms/…`), and `trustedCA.existingSecret` if a private authority signed its certificate.
 
 ## Fine-grained permissions (OpenFGA, optional)
 

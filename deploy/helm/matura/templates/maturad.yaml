@@ -43,6 +43,19 @@ spec:
             {{- if .Values.keycloak.enabled }}
             - { name: MATURA_JWKS_URL, value: "http://{{ $fullname }}-keycloak:6002/realms/matura/protocol/openid-connect/certs" }
             {{- end }}
+            {{- /* Keycloak's admin API, which the ingress does not publish: the bundled one inside the cluster, else
+                   where keycloak.adminURL says, else (maturad's default) the issuer's address. The issuer stays public.
+                   An address given in maturad.extraEnv replaces this one. */}}
+            {{- $adminURL := .Values.keycloak.adminURL }}
+            {{- if and (not $adminURL) .Values.keycloak.enabled }}
+            {{- $adminURL = printf "http://%s-keycloak:6002" $fullname }}
+            {{- end }}
+            {{- range .Values.maturad.extraEnv }}
+            {{- if eq .name "MATURA_KEYCLOAK_URL" }}{{- $adminURL = "" }}{{- end }}
+            {{- end }}
+            {{- with $adminURL }}
+            - { name: MATURA_KEYCLOAK_URL, value: {{ . | quote }} }
+            {{- end }}
             - { name: MATURA_AUDIENCE, value: {{ .Values.maturad.audience | quote }} }
             - { name: MATURA_OPERATOR_ROLE, value: {{ .Values.maturad.operatorRole | quote }} }
             - { name: MATURA_OPERATOR_SERVICE_ACCOUNTS, value: {{ ternary "on" "off" .Values.maturad.operatorServiceAccounts | quote }} }
