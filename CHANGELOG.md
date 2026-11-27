@@ -161,6 +161,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - After a database restore, every database role could run `matura_audit_purge`, which deletes audit history: dumps
   leave privileges out. `maturad migrate` (and start-up migration) now revokes it again, also on a database restored
   earlier. `scripts/backup.sh verify` no longer asks for `MATURA_BACKUP_URL`.
+- A change-feed read that ran while old events were being pruned could skip them silently, for a reader about 30 days
+  behind (an app, a webhook endpoint or the permission syncer). It now gets "cursor expired".
 - The invitation page says when a plan is full instead of "Something went wrong".
 - The hourly pruning of the change feed no longer stops webhook delivery while it runs, and no longer reads the whole
   feed to find what to delete.

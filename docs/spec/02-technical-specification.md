@@ -1368,7 +1368,9 @@ beat, remote control, revoke, events, canvas, visibility timeout, results, rotat
   failing or failed.
 - The change feed reads `outbox` ordered by `id` filtered to tenants that enabled the app; the cursor is the last
   `id`. Outbox rows are kept 30 days (feed horizon); older cursors get `410 Gone` and must take a snapshot. When
-  every row has been pruned, the end of the feed stays at the pruned position, so new readers start there.
+  every row has been pruned, the end of the feed stays at the pruned position, so new readers start there. A read
+  compares the cursor with that position after it has selected its rows, so a prune committing meanwhile expires the
+  cursor instead of leaving a gap in the page; the webhook relay and the permission syncer read the same way.
 - The relay's leader prunes at once and then hourly, in a loop of its own, so deliveries go on meanwhile. It deletes
   from the oldest position up to the first row still to be kept, 10,000 rows a transaction.
 - Events are filtered per app: an app sees only tenants that enabled it and only its own grants.

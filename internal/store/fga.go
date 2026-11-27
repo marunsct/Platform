@@ -118,13 +118,6 @@ func (s *Store) OutboxAfter(ctx context.Context, after int64, limit int) ([]Chan
 	}
 	var out []Change
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
-		var pruned int64
-		if err := tx.QueryRow(ctx, `SELECT pruned_through FROM outbox_horizon`).Scan(&pruned); err != nil {
-			return err
-		}
-		if after < pruned {
-			return ErrGone
-		}
 		rows, err := tx.Query(ctx, `SELECT o.seq, o.id, o.type, o.subject, o.tenant_id, o.version, o.created_at, o.payload
 			FROM outbox o WHERE o.seq > $1 ORDER BY o.seq LIMIT $2`, after, limit)
 		if err != nil {
@@ -135,9 +128,15 @@ func (s *Store) OutboxAfter(ctx context.Context, after int64, limit int) ([]Chan
 			err := r.Scan(&c.Seq, &c.ID, &c.Type, &c.Subject, &c.TenantID, &c.Version, &c.Time, &c.Payload)
 			return c, err
 		})
-		return err
+		if err != nil {
+			return err
+		}
+		return checkHorizon(ctx, tx, after)
 	})
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // AccessFacts is everything maturad mirrors into OpenFGA, and the outbox position it was read at.

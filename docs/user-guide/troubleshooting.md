@@ -38,6 +38,7 @@
 | `app_not_enabled` | An admin must enable the app under **App access**. |
 | `mfa_required` | The organisation requires a second factor. Send the person to sign in with `acr_values=2`. |
 | `session_expired` | Sign in again. |
+| `410` `cursor-expired` from the change feed | The app has not read the feed for about 30 days. Take a snapshot and continue from its cursor; the SDKs do this themselves. |
 | `tenant_suspended`, `tenant_pending_deletion` | Let the person choose another organisation. |
 | `401` | Token missing, expired or for another app. Check the issuer and client id. |
 | `403` "you need the permission ..." | The person's role does not include it. |
