@@ -143,6 +143,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - A failed audit export no longer returns a complete-looking file.
 - A restored suspended tenant keeps its suspension reason.
 - The invitation page says when a plan is full instead of "Something went wrong".
+- The hourly pruning of the change feed no longer stops webhook delivery while it runs, and no longer reads the whole
+  feed to find what to delete.
 - A new user's simultaneous first requests no longer fail with 409.
 - Schema-mode sessions and migrations resolve the app's Postgres extensions.
 - The Python migration helper no longer runs under the plan's timeouts.
