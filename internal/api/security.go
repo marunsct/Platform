@@ -182,7 +182,7 @@ func (s *Server) putSecurityPolicy(w http.ResponseWriter, r *http.Request) {
 		}
 		p.IPAllowlist = append(p.IPAllowlist, pfx)
 	}
-	// an admin cannot lock themselves out; operators are not bound by the list
+	// nobody locks themself out; operators are not bound by the list
 	if ip := s.clientIP(r); !sc.Operator && !p.AllowsIP(ip) {
 		problem(w, http.StatusUnprocessableEntity, "invalid",
 			"the IP allow-list must include your own address ("+ip.String()+")")

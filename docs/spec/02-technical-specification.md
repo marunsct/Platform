@@ -1718,7 +1718,9 @@ api/openapi.yaml
 | `ip_allowlist` | maturad | CIDR ranges; a member's tenant API call (every route that checks tenant access) from elsewhere gets 403 `ip-not-allowed`. Operators are exempt; non-members still get 404. It covers maturad's API and the portal only, not the tokens apps get |
 
 `PUT` replaces the whole policy (owners and admins, `If-Match` optional), normalises domains (lower case, no `@`)
-and ranges (masked), and refuses an allow-list that excludes the caller's own address. Each replica caches a
+and ranges (masked), and refuses an allow-list that excludes the caller's own address. The allow-list binds the
+owners too, so only they and operators change it (403): an admin who changes the rest sends it back as it is, in
+any order. Nobody but an owner, or an operator, can therefore shut the owners out with it. Each replica caches a
 tenant's policy for 5 s (cleared at once on the replica that took the `PUT`). Changes are audited
 (`security_policy.updated` with before and after); they are not contract events.
 

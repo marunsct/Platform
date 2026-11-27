@@ -30,13 +30,25 @@ const field = (f: HTMLElement, label: string) => within(f).getByLabelText(label)
 describe("the security policy", () => {
   it("is sent whole, in seconds, keeping what was not touched", async () => {
     const sent: unknown[] = [];
-    renderPortal("/t/t1/settings", routes("admin", sent));
+    renderPortal("/t/t1/settings", routes("owner", sent));
     const f = await form();
     fireEvent.change(field(f, "Sign out after idle, in minutes"), { target: { value: "15" } });
     fireEvent.change(field(f, "IP allow-list"), { target: { value: "10.0.0.0/8, 192.0.2.7\n" } });
     fireEvent.click(within(f).getByRole("button", { name: "Save security policy" }));
     await screen.findByText("Security policy saved");
     expect(sent).toEqual([{ require_mfa: true, session_max_age: 3601, idle_timeout: 900, allowed_email_domains: ["acme.test"], ip_allowlist: ["10.0.0.0/8", "192.0.2.7"] }]);
+  });
+
+  it("leaves the IP allow-list to owners: an admin sends it back as it is", async () => {
+    const sent: unknown[] = [];
+    renderPortal("/t/t1/settings", routes("admin", sent));
+    const f = await form();
+    expect(field(f, "IP allow-list").readOnly).toBe(true);
+    expect(f.textContent).toContain("Only owners change this.");
+    fireEvent.change(field(f, "Sign out after idle, in minutes"), { target: { value: "15" } });
+    fireEvent.click(within(f).getByRole("button", { name: "Save security policy" }));
+    await screen.findByText("Security policy saved");
+    expect(sent).toEqual([{ require_mfa: true, session_max_age: 3601, idle_timeout: 900, allowed_email_domains: ["acme.test"], ip_allowlist: ["10.0.0.0/8"] }]);
   });
 
   it("shows the server's reason for refusing an allow-list without the admin's own address, and keeps what was typed", async () => {

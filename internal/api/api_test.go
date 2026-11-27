@@ -32,6 +32,8 @@ type client struct {
 	name string // X-Matura-Dev-Name, when set
 	// unverified: the token says the email is not verified
 	unverified bool
+	// from, when set, is the client address a trusted proxy reports (X-Forwarded-For)
+	from string
 }
 
 func (c client) do(method, path string, body any) (int, map[string]any) {
@@ -54,6 +56,9 @@ func (c client) do(method, path string, body any) (int, map[string]any) {
 	}
 	if c.op {
 		req.Header.Set("X-Matura-Dev-Operator", "true")
+	}
+	if c.from != "" {
+		req.Header.Set("X-Forwarded-For", c.from)
 	}
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {

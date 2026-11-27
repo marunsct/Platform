@@ -2045,7 +2045,9 @@ paths:
       description: |
         Owners and admins. maturad enforces `allowed_email_domains` on new invitations (422 otherwise) and
         `ip_allowlist` on every tenant API call by members (403 `ip-not-allowed`; operators are exempt; replicas
-        pick a change up within 5 s). The allow-list must include the caller's own address. `require_mfa`,
+        pick a change up within 5 s). The allow-list must include the caller's own address. Because the list binds the
+        owners too, only owners and operators change it (403 for admins, who send it back as it is, in any order, to
+        change the rest). `require_mfa`,
         `session_max_age` and `idle_timeout` are stored for Keycloak to enforce; `require_mfa` is also checked at every
         app token (`mfa_required`).
       tags: [security]
