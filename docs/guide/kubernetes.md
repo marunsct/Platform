@@ -346,7 +346,7 @@ Allow `/admin/v1` (the operator API) and `/portal/operator` (the operator pages)
 operators work from. This is the gateway's job; maturad has no setting for it. With Traefik, add an
 [IPAllowList middleware](https://doc.traefik.io/traefik/reference/routing-configuration/http/middlewares/ipallowlist/)
 and a second Ingress for the same host beside the chart's. Traefik prefers the longer rule, so these two paths take
-precedence over the chart's `/`. **This example was checked against Traefik's documentation and has not been run**:
+precedence over the chart's `/`. Tested on 2026-11-27 with Traefik 3.8.0 on a kind cluster:
 
 ```yaml
 apiVersion: traefik.io/v1alpha1
