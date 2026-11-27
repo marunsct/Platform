@@ -13,7 +13,7 @@ Kubernetes, against a live cloud key service, or with a live Keycloak.
 | [Tenant keys](#tenant-keys) | Executed (installation-sealed) |
 | [App secrets](#app-client-secrets) | Executed |
 | [Webhook and audit stream secrets](#webhook-and-audit-stream-secrets) | Creating the second one executed, deleting the old one not |
-| [Database server password](#database-server-passwords) | Executed (the call; the password was not changed) |
+| [Database server password](#database-server-and-valkey-passwords) | Executed (the call; the password was not changed) |
 | [Everything else](#other-secrets) | Untested |
 
 ## Local key-encryption key
@@ -53,15 +53,17 @@ unable to open what new replicas write.
 4. Check that [nothing needs the old key](#when-a-previous-key-can-be-removed), then remove it: `MATURA_KEK=<new>`,
    `MATURA_KEK_PREVIOUS` unset.
 
-5. Verify: send a test event to a webhook endpoint and test each database server
-   (`POST /admin/v1/db-servers/{id}/test`). A secret that cannot be opened answers 500, and the log says why.
+5. Verify: send a test event to a webhook endpoint and test each registered database server and Valkey instance
+   (`POST /admin/v1/service-instances/{id}/test`). A secret that cannot be opened makes the webhook test answer 500 and
+   an instance test fail; the log says why.
 
 The rewrap is recorded in the installation's audit log as `keys.rewrapped`.
 
 ### With the Helm chart
 
 The chart sets `MATURA_KEK` from the key `kek` of `secrets.existingSecret`. Add the other key to that Secret as
-`kekPrevious` and pass it through:
+`kekPrevious` and pass it through. (A Secret the chart made itself holds only `kek`, `internalToken` and
+`keycloakClientSecret`: keep the previous key in a Secret of your own instead and name that one below.)
 
 ```yaml
 maturad:
@@ -71,7 +73,7 @@ maturad:
 ```
 
 After each change to the Secret, run `helm upgrade` and wait for the rollout, or use
-`kubectl rollout restart deploy/<release>-matura`. If the chart makes the Secret from `secrets.kek`, remember that
+`kubectl rollout restart deploy/matura` (for the release `matura`; [names](kubernetes.md#the-names-on-this-page)). If the chart makes the Secret from `secrets.kek`, remember that
 `helm rollback` restores the Secret of the earlier revision.
 
 ## When a previous key can be removed
@@ -200,14 +202,15 @@ A secret belongs to its endpoint and is not changed in place. Create a second en
 secrets, then delete the old one (`DELETE .../{id}`). A new endpoint starts at the newest event, and while both exist
 the receiver gets each event twice, so it must ignore repeated event ids.
 
-## Database server passwords
+## Database server and Valkey passwords
 
-For a server registered for data placement, change the password on the server, then:
+For a PostgreSQL server or Valkey instance registered with Matura, change the administrator's password on the server,
+then:
 
 ```sh
 curl -sX PATCH -H "Authorization: Bearer $OPERATOR_TOKEN" -H 'Content-Type: application/json' \
-     -d "{\"admin_password\":\"$NEW\"}" "$MATURA/admin/v1/db-servers/$ID"
-curl -sX POST -H "Authorization: Bearer $OPERATOR_TOKEN" "$MATURA/admin/v1/db-servers/$ID/test"
+     -d "{\"admin_password\":\"$NEW\"}" "$MATURA/admin/v1/service-instances/$ID"
+curl -sX POST -H "Authorization: Bearer $OPERATOR_TOKEN" "$MATURA/admin/v1/service-instances/$ID/test"
 ```
 
 ## Other secrets

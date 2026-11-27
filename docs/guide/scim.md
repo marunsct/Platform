@@ -35,8 +35,8 @@ curl -X POST "$MATURA/v1/tenants/$TID/scim/tokens" -H "Authorization: Bearer $TO
 - To rotate a token: create a new one, put it in the IdP, check that `last_used_at` moves on the new token, then
   revoke the old one. An organisation can have up to five live tokens.
 
-Every token change appears in the audit log. Changes made through SCIM are audited with actor `scim` and the
-token's id.
+Every token change appears in the audit log. Changes made through SCIM are audited with actor kind `directory`, the
+token's id and the name `scim:<token name>`.
 
 Every SCIM request sends the token as `Authorization: Bearer scim_…`. A token only works on the base URL of its
 own organisation.
@@ -131,9 +131,9 @@ one.
 | **Create**, other domain | Refused (400). |
 | **Create**, organisation full | Refused (403, "plan limit"). Raise `max_members` or remove members. |
 | **Update** | Name, email (in a verified domain), employee number and department are kept in your organisation's record. They are copied to the person's Matura profile and sign-in account only while that account's email is in your verified domains, or SCIM or your temporary-password invitation created it. |
-| **Deactivate** (`active: false`) | The membership is deactivated, group grants are revoked and the person is signed out everywhere at once: no new tokens, and current access tokens run out within 5 minutes. The last active owner cannot be deactivated (400). |
+| **Deactivate** (`active: false`) | The membership is deactivated and group grants are revoked: no new tokens for your organisation, and its current access tokens are revoked at once (an app that does not follow revocations accepts them for up to 5 minutes). If your organisation governs the account (its email is in a verified domain, or SCIM or your invitation created it), the person is also signed out everywhere. The last active owner cannot be deactivated (400). |
 | **Reactivate** | The membership and its group grants come back. |
-| **Delete** | The person leaves the organisation and its groups, their grants are revoked and they are signed out. Their account is **erased** only when all three hold: SCIM created it, its email is in your verified domains, and the person belongs to no other organisation, their personal workspace included. Otherwise the account stays, because it is still theirs elsewhere. |
+| **Delete** | The person leaves the organisation and its groups and their grants are revoked; if your organisation governs the account they are signed out. Their account is **erased** only when all three hold: SCIM created it, its email is in your verified domains, and the person belongs to no other organisation, their personal workspace included. Otherwise the account stays, because it is still theirs elsewhere. |
 
 Agents and service accounts ([agents guide](agents.md)) are not SCIM users. They never appear in `/Users` and
 cannot be provisioned.

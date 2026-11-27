@@ -56,6 +56,7 @@ An invitation link works once, for 7 days, and only for the email address it was
 |---|---|
 | **Invalid username or password** | Check both, or [reset your password](#how-to-reset-a-forgotten-password). |
 | **Invalid authenticator code** | Wait for the next code. A code works only once. Check your phone's clock is set automatically. |
+| **This sign-in needs a second factor, and ... Ask your administrator to fix this.** | Nothing you can do. Send the message to your administrator. |
 | "Your organisation requires single sign-on" | Use your company's own sign-in button or link. Ask your admin which. |
 
 ## How to reset a forgotten password

@@ -22,9 +22,14 @@ factor at once: until you do, whoever knows your password could set up their own
 - On a test machine: [click-by-click steps](getting-started.md#how-to-make-yourself-the-operator).
 - In production: [first operator](production.md#how-to-create-the-first-operator).
 
-<!-- revisit: second-factor rules for operators (identity finding 3) -->
 **Second factor needed** on screen? You signed in without one (for example through a company sign-in). Click
 **Continue with your second factor**.
+
+**This sign-in needs a second factor, and ... Ask your administrator to fix this.** The sign-in server cannot set up
+or ask for a second factor. As its administrator, open **Authentication** → **Required actions** and enable the action
+the message names (normally **Configure OTP**). If it says a factor "was not asked for", check the sign-in flows
+([passkeys and flows](../guide/kubernetes.md#a-second-factor-for-operators)). Everyone who needs a second factor is
+affected, not only operators.
 
 ## How to register a database or cache server
 
@@ -50,8 +55,16 @@ On a test machine use:
 Valkey is not started by default. See [the developer guide](developers.md#how-to-prepare-your-test-machine).
 Requirements for a real Valkey server: [Kubernetes guide](../guide/kubernetes.md#registering-an-existing-valkey).
 
-<!-- revisit: data-service provisioning (tenant isolation findings 1, 3, 5) -->
-Use PostgreSQL 15 or newer. **Drain** stops new use of a server. **Remove** works only when nothing uses it.
+- Use **PostgreSQL 15 or newer**. Matura creates nothing new on an older server: the app's storage shows **failed**
+  with `PostgreSQL 15 or newer is required`.
+- Matura uses a database, schema, role or Valkey user that already exists only if it can tell it is that app's. If not,
+  the storage shows **failed** with `already exists ... Matura did not make it for this app` and nothing is touched.
+  Open the organisation under **Tenants** to read the message, then follow
+  [names on data servers](../guide/upgrade.md#names-on-data-servers-migration-0055).
+- Matura changes the passwords it made on these servers every 30 days. If something else holds them (such as a
+  connection pooler), keep it updated, or set `MATURA_POSTGRES_PASSWORD_ROTATION=off`
+  ([how](production.md#how-to-change-a-setting)).
+- **Drain** stops new use of a server. **Remove** works only when nothing uses it.
 
 ## How to register an app
 
@@ -125,7 +138,7 @@ You cannot see an organisation's members or logs without its permission.
 4. Click **Open organisation**. Pages are read-only.
 5. Click **End now** when finished.
 
-<!-- revisit: support access rules (identity finding 4) -->
+An owner can end it at any time. Turning support access **Off** ends it at once.
 
 ## How to manage a user account
 

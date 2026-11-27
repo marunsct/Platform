@@ -112,8 +112,6 @@ The test mailbox forgets its emails when it stops. If you also started Valkey ([
 
 ## The quick developer mode
 
-<!-- revisit: development mode behaviour (identity findings fix stream may change) -->
-
 If you leave out `export MATURA_COMPOSE_AUTH=oidc`, Matura trusts whatever you say about who you are. There are no
 passwords. This is handy for testing the API, and dangerous anywhere else.
 

@@ -6,9 +6,10 @@ hashes differ between systems, and Keycloak keeps its own. People set a new pass
 `--send-password-email` sends them, or sign in through their company's SSO once it is connected.
 
 ```sh
+go build -o matura ./cmd/matura          # needs Go 1.27
 export MATURA_URL=https://id.example.com MATURA_TOKEN=<operator token>
-matura import auth0 --users users.ndjson --tenant acme --tenant-name "Acme" --owners ana@acme.com --dry-run
-matura import auth0 --users users.ndjson --tenant acme --tenant-name "Acme" --owners ana@acme.com --send-password-email
+./matura import auth0 --users users.ndjson --tenant acme --tenant-name "Acme" --owners ana@acme.com --dry-run
+./matura import auth0 --users users.ndjson --tenant acme --tenant-name "Acme" --owners ana@acme.com --send-password-email
 ```
 
 Always run with `--dry-run` first: it prints what would be imported. Imports can be run again safely, because
@@ -56,5 +57,6 @@ still counts as the owner: reactivate the account (`PATCH /admin/v1/users/{id}`)
 
 Disabled or blocked accounts are imported
 deactivated. Keycloak service accounts are skipped; make them agents instead
-([agents guide](agents.md)). The imported accounts carry `matura_import_source` and `matura_import_id`
-attributes, so you can trace them back to the old system.
+([agents guide](agents.md)). Accounts the import creates carry `matura_import_source` and `matura_import_id`
+attributes, so you can trace them back to the old system; accounts that already existed are matched by email and not
+tagged.

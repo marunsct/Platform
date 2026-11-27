@@ -75,16 +75,18 @@ docker run --rm ghcr.io/<owner>/maturad:X.Y.Z version
 
 | Job | Locally |
 |---|---|
-| `go` | `make fmt-check vet`, `go test -race ./...` here and in `sdk/go`, with `MATURA_TEST_DATABASE_URL` and `MATURA_TEST_OPENFGA_URL` (`scripts/ci/service.sh`) |
+| `go` | `python3 scripts/spdx.py --check`, `go mod tidy -diff` (both modules), `make fmt-check vet`, `go test -race ./...` here and in `sdk/go`, with `MATURA_TEST_DATABASE_URL` and `MATURA_TEST_OPENFGA_URL` (`scripts/ci/service.sh`) |
 | `provisioner` | `go test -race` of `internal/placement`, `internal/api` and `internal/store` on password-auth Postgres 16 and 18 (the versions tested for registered database servers) |
+| `valkey` | on Valkey 9, Valkey 8 and Redis 7: `scripts/test-valkey.sh`, then `go test -race -run Valkey ./internal/placement ./internal/api ./internal/conformance` |
 | `portal` | `npm run typecheck && npm test` in `web/portal`, then `make portal-dist-check` |
 | `sdk-typescript`, `sdk-python` | `npm test` in `sdk/typescript`; `uv run pytest` in `sdk/python` |
-| `sdk-routing` | `scripts/e2e-routing.sh`: the SDKs' routing against a real `maturad` and Postgres |
+| `sdk-routing` | `scripts/e2e-routing.sh`: the SDKs' routing, cache helpers and (Python) Celery against a real `maturad`, Postgres and Valkey |
 | `sdk-packages` | `make sdk-check` |
 | `keycloak-extension` | `mvn verify` in `keycloak/extensions` |
-| `deploy` | `make deploy-check` |
+| `deploy` | `deploy/helm/matura/ci/test-alerts.sh`, then `make deploy-check` |
 | `vulnerabilities` | `make vulncheck audit` |
-| `images` | `docker buildx build` of `Dockerfile` and `keycloak/Dockerfile` |
+| `images` | `docker buildx build` of `Dockerfile` and `keycloak/Dockerfile` for amd64 and arm64; the maturad image must report its version |
+| `e2e` | `make e2e` |
 | `workflows` | `make actionlint`, `scripts/ci/check-action-pins.sh`, `scripts/release/test.sh` |
 
 The portal's committed bundle (`internal/portal/dist`) must be the build of its source: after changing `web/portal`,
@@ -92,5 +94,7 @@ run `make portal` with the Node release in `.node-version` and commit the result
 
 Dependabot (`.github/dependabot.yml`) proposes updates of Go modules, npm and uv packages, Maven dependencies, base
 and Compose images, the chart's image tags and the actions. It does not see the tool versions written in
-`ci.yml`, the `Makefile` (govulncheck, actionlint), `.node-version` or the check images in `deploy/test.sh`: review
+`ci.yml` (also its Postgres 18, Valkey and Redis images), the `Makefile` (govulncheck, actionlint), `.node-version`,
+the check images in `deploy/test.sh`, the Prometheus image of `ci/test-alerts.sh`, the Valkey image in
+`scripts/e2e.sh` or the Dockerfiles in `e2e/`: review
 those when you release.

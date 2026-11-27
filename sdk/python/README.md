@@ -6,11 +6,14 @@ Verify Matura access tokens, check permissions, and keep the `matura_*` contract
 
 Python 3.11 or later. The extras add the FastAPI helpers and the contract tables (SQLAlchemy):
 
+The package is not published yet. Install it from your copy of the Matura repository (or from Git):
+
 ```sh
-pip install "matura[fastapi,sqlalchemy]"
-# until the package is published, from the repository:
+pip install "/path/to/matura/sdk/python[fastapi,sqlalchemy]"
 pip install "matura[fastapi,sqlalchemy] @ git+https://github.com/marunsct/Platform#subdirectory=sdk/python"
 ```
+
+Where this page names an extra such as `matura[cache]`, add it between the brackets of the same command.
 
 ```python
 from matura import Verifier, Contract, MaturaAPI, Sync

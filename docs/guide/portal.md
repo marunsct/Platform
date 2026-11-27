@@ -8,14 +8,14 @@ it at **`/portal/`**; there is nothing else to deploy. Technical details: [spec 
 
 | Page | What you can do | Who |
 |---|---|---|
-| Overview | organisation name, plan, status; counts of members, pending invitations, apps and workspaces; rename | everyone sees it; owners and admins rename |
+| Overview | organisation name, plan, status; counts of members, pending invitations (owners and admins), apps and workspaces; rename | everyone sees it; owners and admins rename |
 | Members | search; change a member's organisation role (owner, admin, member); remove a member; leave; **Manage**: deactivate and reactivate, list their sessions, sign them out everywhere, reset their second factors (below) | everyone sees it; owners and admins change roles and manage members; only owners make, change or remove owners, deactivated ones included; the last owner cannot be demoted, deactivated or leave |
 | Invitations | invite by email with an organisation role and a role per enabled app; resend; revoke; state badges (pending, accepted, revoked, expired). Open invitations follow a role that is renamed | owners and admins |
 | App access | enable or disable apps; grant a member an app role for the whole organisation or one workspace; revoke; for each enabled app, its services (database, cache, queue) with their state, mode and where they are | everyone sees it; owners and admins change it and see the services |
 | Workspaces | list, create, rename | everyone sees them; owners and admins change them |
 | Roles | each app's roles, the permissions they grant and which is the default (read-only: roles apply in every organisation, and operators change them in the operator area) | everyone |
 | Agents | create service accounts and AI agents (client secret shown once); rotate the secret (asks first); deactivate (kill switch) or reactivate; delete | owners and admins |
-| Single sign-on | verify email domains (TXT record shown to copy; check now, which says when the record is not found yet and shows why); connect an OIDC or SAML identity provider and copy the redirect URI, entity ID and metadata for its administrator; disconnect | owners and admins |
+| Single sign-on | verify email domains (TXT record shown to copy; check now, which says when the record is not found yet and shows why); only owners remove a verified one; connect an OIDC or SAML identity provider and copy the redirect URI, entity ID and metadata for its administrator; disconnect | owners and admins manage domains; only owners connect and disconnect (admins see the connection) |
 | Directory sync | SCIM base URL and tokens (created, shown once, revoked); map identity-provider groups to app roles (removing a mapping asks first) | owners manage tokens; owners and admins manage mappings |
 | Audit log | filter by actor, action and dates; open an event for its details and hashes (its action is a button, so the keyboard works); verify the hash chain; **Export** the chosen dates; **Streaming destinations** (below) | owners and admins |
 | Settings | security policy: require a second factor, longest sign-in and idle time, email domains that may be invited, IP allow-list (owners only; a list that leaves out your own address is refused); **Require single sign-on** (owners only; needs a connected identity provider); plan and usage against its limits (read-only); owners delete the organisation (typing its name); support access: choose whether operators need an owner's approval (default), may start without it, or are refused; see every request with who answered and how often it was used; approve, deny, revoke | owners and admins change the security policy; owners require single sign-on, delete the organisation, and change and answer support access; admins see those |
@@ -25,8 +25,8 @@ The organisation switcher at the top of the sidebar lists your own organisations
 and deleted ones, and keeps you on the same page when you switch. With more than seven, type part of a name or
 address name; arrow keys and Enter choose, Escape closes. At its bottom, **All organisations** opens the full list
 and **Create organisation** makes another one that you own; a person
-with no organisation is offered the same. Both show only while the installation lets anyone create organisations
-(`MATURA_TENANT_SIGNUP`, below). Theme (light, dark, system) is in the user menu at the bottom.
+with no organisation is offered the same. **Create organisation** shows only while the installation lets anyone create
+organisations (`MATURA_TENANT_SIGNUP`, below). Theme (light, dark, system) is in the user menu at the bottom.
 
 **Several organisations.** After you sign in, the portal's home shows **Organisations**: all of yours, with your role
 and any that are suspended or pending deletion marked so (operators see **Installation** first). Later visits open the
@@ -46,8 +46,8 @@ filters narrow the list on screen only. A download that fails is reported and no
 destinations**, **Add destination** takes an HTTPS address (optionally sending the events recorded so far) and shows
 the signing secret once. Each destination shows whether it is delivering, how much it received, or the last error
 (`unreachable`, or what the receiver answered); there is no separate test button, since adding one records an event
-that is delivered at once. **Pause** and **Resume** stop and restart delivery without losing events; **Delete** removes
-it.
+that is delivered at once. **Pause** and **Resume** stop and restart delivery without losing events; **Retry now** tries a failing one at once;
+**Delete** removes it.
 
 **Deleting an organisation.** An owner deletes it on Settings. It is then pending deletion: every one of its pages
 says so, with the date after which its data is deleted for good, and until then an owner restores it from there.
@@ -231,12 +231,12 @@ flow works there against a local Keycloak. With a maturad in dev mode no Keycloa
   "you need admin access" (`QueryView` in `src/app/states.tsx` does the first two and the last).
 - **Mutations** show a toast on success and the server's problem `detail` on failure. Role changes and grant
   revokes update the screen first and roll back on error.
-- **Keep the bundle small:** the whole app is about 130 KB gzipped (budget 170 KB, doc 18). Check `npm run build`'s
+- **Keep the bundle small:** the whole app is about 155 KB gzipped without the operator area's chunk (budget 170 KB, doc 18). Check `npm run build`'s
   output before adding a dependency.
 
 ## Not built yet
 
-From doc 05 and TS8/TS9: API keys and service accounts, groups, per-workspace member lists, bulk CSV invitations and temporary passwords in the portal (the API has both), tenant-scoped custom roles (RL-7; operators edit an app's roles today, under Installation),
-agent grants and expiry, webhooks, branding, and translations. Doc 18's wider gates (Storybook, axe,
+From doc 05 and TS8/TS9: API keys, groups, per-workspace member lists, bulk CSV invitations and temporary passwords in the portal (the API has both), tenant-scoped custom roles (RL-7; operators edit an app's roles today, under Installation),
+agent grants and expiry, an organisation's own webhooks, branding, and translations. Doc 18's wider gates (Storybook, axe,
 size-limit and Lighthouse in CI, DTCG tokens through Style Dictionary, Base UI, view transitions, command palette)
 are still to come.

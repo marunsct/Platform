@@ -43,6 +43,7 @@ Behind a transaction-mode pooler, the background loops need a direct connection
 | Audit streaming | 16 destinations at once, two per tenant, 100 events per request | fixed |
 | Email | one at a time, up to 50 per round, a round every 2 s | fixed, one leader |
 | Tenant export | 64 MiB per bundle | fixed |
+| Provisioning (storage, logins, passwords) | one loop, up to about 100 jobs a round with 2 s between rounds; while all are waiting, up to four logins, then one password, then one storage job in turn | fixed, one leader |
 
 "At most" figures are ceilings read from the code, not rates anyone has reached. Background loops run on one replica at
 a time, so adding replicas does not raise their throughput.
@@ -51,7 +52,7 @@ a time, so adding replicas does not raise their throughput.
 
 | Data | Kept |
 |---|---|
-| Audit log | each tenant's retention (400 days unless set, 30 to 3650), or for ever under a legal hold. Installation events are not removed. Plan for this to be the largest table, and measure it |
+| Audit log | each tenant's retention (400 days unless set, 30 to 3650; at least 183 days for a tenant with agents), or for ever under a legal hold. Installation events are not removed. Plan for this to be the largest table, and measure it |
 | Change feed (`outbox`) | 30 days |
 | Email outbox | 30 days; message bodies are erased once sent or given up on |
 | Idempotency keys | 24 hours |

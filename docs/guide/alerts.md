@@ -46,8 +46,10 @@ placements, failed tenant exports, or certificate expiry. Check them with `matur
 the API and the log (below). Monitor PostgreSQL, Keycloak, OpenFGA and the ingress with their own tools.
 
 Log messages worth alerting on in your log system: `refusing to start`, `relay round failed`, `audit delivery failed`,
-`billing export failed`, `tenant export given up on`, `placement step failed`, `audit retention failed`,
-`a background loop lost its lock`.
+`billing export failed`, `tenant export given up on`, `placement step failed`, `changing a database password failed`,
+`changing a placement's role failed`, `drift check failed`, `audit retention failed`,
+`a background loop lost its lock`. `audit delivery failed` is logged at level `INFO`, so a filter on `WARN` and
+`ERROR` misses it.
 
 ## How these runbooks were checked
 
@@ -59,8 +61,8 @@ installation.
 First steps for any alert:
 
 ```sh
-kubectl get pods -l app.kubernetes.io/instance=<release>
-kubectl logs deploy/<release>-matura --since=30m | grep -E '"level":"(WARN|ERROR)"'
+kubectl get pods -l app.kubernetes.io/instance=matura      # the release name
+kubectl logs deploy/matura --since=30m | grep -E '"level":"(WARN|ERROR)"'
 curl -s -o /dev/null -w '%{http_code}\n' "$MATURA/healthz/ready"     # 204 ready, 503 draining or no database
 ```
 
@@ -72,9 +74,8 @@ Critical. No replica has answered a scrape for 5 minutes. Either maturad is down
 
 1. Is `$MATURA/healthz/ready` answering? If yes, the problem is scraping: the `ServiceMonitor`, the network policy
    (`networkPolicy.metricsFrom`) or the selector in the rule.
-2. **A database that hangs also causes this.** The metrics query has no time limit of its own, so when the database
-   accepts connections but does not answer, the scrape times out and this alert fires instead of
-   `MaturaDatabaseUnreachable` (exercised: the database was frozen). Check the database first.
+2. A database that hangs does not cause this: the metrics query gives up after 5 s, the scrape reports
+   `matura_database_up` 0, and `MaturaDatabaseUnreachable` is raised instead.
 3. Pods not running: `kubectl describe pod` and `kubectl logs --previous`. A start-up refusal names the setting.
    `refusing to start: the database schema is behind` means the migration did not run ([upgrading](upgrade.md)).
 4. A failed upgrade: [roll back](upgrade.md#roll-back).

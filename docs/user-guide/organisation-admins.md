@@ -2,15 +2,21 @@
 
 You manage one organisation in the portal.
 
-**Owners** can do everything. **Admins** manage people and access, but cannot make or change owners, connect single
-sign-on, create directory-sync tokens, answer support requests or delete the organisation. **Members** can only look at a
-few pages.
+**Owners** can do everything. **Admins** manage people and access. **Members** can only look at a few pages.
 
-<!-- revisit: owner and admin rules (identity findings 1, 2, 5) -->
+Only owners can:
+
+- make, change, deactivate or remove an owner, including inviting one and resending or withdrawing that invitation;
+- connect or disconnect single sign-on, require it, and remove a verified email domain;
+- change the IP allow-list;
+- create directory-sync tokens;
+- answer support requests and change the support rule;
+- delete the organisation.
 
 - [How to invite people](#how-to-invite-people)
 - [How to change roles, or remove someone](#how-to-change-roles-or-remove-someone)
 - [How to help someone who cannot sign in](#how-to-help-someone-who-cannot-sign-in)
+- [How to review who has access](#how-to-review-who-has-access)
 - [How to give people access to apps](#how-to-give-people-access-to-apps)
 - [How to create a workspace](#how-to-create-a-workspace)
 - [How to set security rules](#how-to-set-security-rules)
@@ -37,6 +43,8 @@ person yourself. In the list, the invitation shows **pending**, and **accepted**
 - **Send again:** click **Resend**. This makes a new link.
 - **Withdraw:** click **Revoke** and confirm.
 
+Admins see no buttons on an invitation for an owner.
+
 | Problem | Fix |
 |---|---|
 | The invitation is refused because of the domain | Check **Settings** → **Email domains that may be invited**. |
@@ -56,17 +64,25 @@ Keep at least two owners, so one can always get in. The last owner cannot be rem
 
 ## How to help someone who cannot sign in
 
-<!-- revisit: second-factor rules and who may manage an account (identity finding 3) -->
-
 1. Open **Members** and click **Manage** on their line.
 2. Choose what you need:
    - **Deactivate** stops their access to your organisation at once. **Reactivate** brings it back.
    - **Sign out everywhere** ends all their sessions.
    - **Reset second factors** removes their authenticator, passkeys and recovery codes.
 
-The last two appear only if your organisation **governs** the account. That means you verified their email domain, or
+Admins cannot do any of this to an owner. The last two appear only if your organisation **governs** the account. That means you verified their email domain, or
 your organisation created the account. Otherwise the dialog shows a refusal. It may say the person "also belongs to
 other organisations" even when they do not. Verify your domain, or ask the operator.
+
+## How to review who has access
+
+An **access review** is a list of who holds which role, which you mark keep or revoke. The portal has no page for it
+yet: it is done through the API ([how](../guide/readiness.md#tenant-access-review)).
+
+- Nobody decides about their own access.
+- Only an owner decides whether someone stays an owner. An owner nobody decided about is always kept.
+- When the review is completed, or its deadline passes, everything else that nobody decided is revoked, unless the
+  review was started with `on_pending: keep`.
 
 ## How to give people access to apps
 
@@ -104,22 +120,20 @@ A **workspace** is a part of your organisation, such as a team. It matters only 
    | **Longest sign-in, in minutes** | People sign in again after this long. |
    | **Sign out after idle, in minutes** | Ends sign-ins nobody uses. |
    | **Email domains that may be invited** | One per line. Empty means any address. |
-   | **IP allow-list** | Network addresses members may connect from. Empty means anywhere. |
+   | **IP allow-list** | Network addresses members may connect from. Empty means anywhere. Only owners change it. |
 
 3. Click **Save security policy**.
 
 **You should see** **Security policy saved**.
 
-<!-- revisit: IP allow-list ownership (identity finding 5) -->
-> **Take care with the IP allow-list.** It applies to owners too. Matura refuses a list without your own address, but it
-> can still lock out others. If your organisation is locked out, ask the operator to **Lift IP allow-list**.
+> **Take care with the IP allow-list.** It applies to everyone in the organisation, owners too. Matura refuses a list
+> without your own address, but it can still lock out others. If your organisation is locked out, ask the operator to
+> **Lift IP allow-list**.
 
 ## How to set up single sign-on
 
 **Single sign-on (SSO)** lets people sign in with your company's account system (the **identity provider**, such as
 Okta or Microsoft Entra ID).
-
-<!-- revisit: domain rules (identity finding 2) -->
 
 1. Open **Single sign-on**. Click **Add domain**, type your email domain and click **Add**.
 2. Add the shown **TXT record** (name and value) to your domain's DNS. Ask whoever manages your domain.
@@ -133,8 +147,9 @@ Okta or Microsoft Entra ID).
 
 Only connect an identity provider whose administrators you trust like owners: it can sign in as your people.
 
-> **Do not remove a verified domain** unless you mean to stop SSO for those addresses. Removing it also stops the
-> "require single sign-on" rule for them, although the setting still looks on.
+> **Removing a verified domain** (owners only) stops single sign-on and the "require single sign-on" rule for its
+> addresses. While that rule is on, you cannot remove the last verified domain: turn the rule off first, or verify
+> another domain. Admins can remove only a domain that is not verified yet.
 
 Provider-specific help: [SSO guide](../guide/sso.md).
 
@@ -174,8 +189,6 @@ The **audit log** records who changed what.
 
 An operator can ask to look at your organisation. Access is read-only and ends by itself.
 
-<!-- revisit: support access rules (identity finding 4) -->
-
 1. Owners get an email, and a banner appears in the portal.
 
    ![Banner asking an owner to approve or deny an operator's support request](images/support-request.png)
@@ -183,9 +196,13 @@ An operator can ask to look at your organisation. Access is read-only and ends b
 2. Read the reason. Click **Approve** or **Deny**.
 3. To end access early, open **Settings** and click **Revoke** on the request.
 
-To change the rule, open **Settings** and pick from **Who may open this organisation**: **With an owner's approval**
-(the default), **Without approval** or **Off**. **Off** refuses new requests only. Access already running continues
-until you **Revoke** it.
+To change the rule (owners only), open **Settings** and pick from **Who may open this organisation**:
+
+| Choice | Effect |
+|---|---|
+| **With an owner's approval** (the default) | Each request waits for an owner. Choosing it ends access that started without approval. |
+| **Without approval** | Access starts as soon as the operator asks. |
+| **Off** | Operators cannot ask. Choosing it also ends running access and waiting requests at once. |
 
 ## How to delete or restore your organisation
 

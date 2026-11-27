@@ -5,9 +5,9 @@ Keycloak with Matura's extension. PostgreSQL is not in the chart: use a managed 
 
 ## Before you install
 
-1. **Images.** A [release](releasing.md) publishes signed images and this chart to `ghcr.io`; install that chart
-   (`oci://ghcr.io/marunsct/charts/matura`) and there is nothing to build. To run your own build instead, build and
-   push maturad (`Dockerfile`) and Keycloak with the extension
+1. **Images.** No version has been released yet, so build the images yourself. (Once there is one, a
+   [release](releasing.md) publishes signed images and this chart to `ghcr.io`, and installing
+   `oci://ghcr.io/marunsct/charts/matura` needs no build.) Build and push maturad (`Dockerfile`) and Keycloak with the extension
    (`docker build -f keycloak/Dockerfile -t <registry>/matura-keycloak:<tag> .`, from the repository root; it is
    already optimised for PostgreSQL with health and metrics on, which is what `start --optimized` needs),
    and set `image.repository` and `keycloak.image.repository`.
@@ -30,6 +30,10 @@ Keycloak with Matura's extension. PostgreSQL is not in the chart: use a managed 
    | `keycloak.database.existingSecret` | `url` (`jdbc:postgresql://…/keycloak`), `username`, `password` |
    | `keycloak.adminSecret` | `username`, `password` (bootstrap admin; remove after first sign-in) |
    | `smtp.existingSecret` (optional) | `user`, `password` |
+
+   The chart gives the SMTP user and password to maturad only. Keycloak gets the relay's host, port and sender; if your
+   relay asks for a login, enter it in the realm as well (admin console → Realm settings → Email, see
+   [reaching Keycloak's administration](#reaching-keycloaks-administration)).
 
    For example (the same names as in the install command below):
 
@@ -94,7 +98,9 @@ The chart installs no Valkey and no broker, and takes no address of one: apps th
 or Celery's queue) use instances you run, in the cluster or managed, which an operator registers once maturad is up.
 Prepare the server first: Valkey 7.2 or newer, or Redis 7 or newer; an ACL file (`aclfile`), which keeps the users
 Matura creates across restarts; a password for the `default` user, or the user off; and an administrator who may run
-`ACL`, `CLIENT KILL` and `LIST`, `SCAN`, `UNLINK`, `SELECT`, `INFO` and `CONFIG GET`. Every replica or cluster node
+`ACL` (with `WHOAMI` and `DRYRUN`, which the connection test uses), `CLIENT KILL` and `LIST`, `SCAN`, `UNLINK`,
+`SELECT`, `INFO`, `CONFIG GET`, `COMMAND INFO`, `PING` and, on a cluster, `CLUSTER NODES`
+([an ACL line](designing-apps-for-matura.md#73-storage-modes)). Every replica or cluster node
 must be reachable from maturad under the address the server itself announces. A managed service that does not allow ACL
 users or an ACL file cannot be used. Then:
 
@@ -126,7 +132,7 @@ helm install matura deploy/helm/matura \
   --set keycloak.hostname=https://login.example.com \
   --set database.existingSecret=matura-db --set secrets.existingSecret=matura-secrets \
   --set keycloak.database.existingSecret=keycloak-db --set keycloak.adminSecret=keycloak-admin \
-  --set ingress.enabled=true --set ingress.className=nginx \
+  --set ingress.enabled=true --set ingress.className=traefik \
   --set ingress.maturad.host=id.example.com --set ingress.keycloak.host=login.example.com \
   --set 'ingress.tls[0].secretName=matura-tls' --set 'ingress.tls[0].hosts={id.example.com,login.example.com}' \
   --set smtp.addr=smtp.example.com:587 --set smtp.from=no-reply@example.com
@@ -148,7 +154,8 @@ URLs). Keycloak connects through JDBC, which takes the file from its URL:
 
 A Job (`maturad migrate`, a pre-install and pre-upgrade hook) migrates the database with the owner's URL before
 anything else changes; the serving pods hold the runtime role's URL only, and refuse to start on a database that lacks
-a migration. If the Job fails, the install or upgrade stops: read `kubectl logs job/<release>-matura-migrate`. The
+a migration. If the Job fails, the install or upgrade stops: read `kubectl logs job/matura-migrate` (the release
+`matura`; see [names](#the-names-on-this-page)). The
 database and both roles must exist beforehand. The runtime role must not be a superuser, have `BYPASSRLS`, own the
 tables or be a member of the owner role. To keep the owner URL apart from what the pods can reference, put it in
 `database.migrateSecret`.
@@ -166,6 +173,10 @@ link and address people or apps are given, stays the public one. `keycloak.admin
 [drop-in mode](#drop-in-mode-your-own-keycloak) when the pods cannot reach `/admin` at the issuer's address. If a
 network policy of your own restricts egress, allow maturad to Keycloak's port 6002.
 
+The examples use [Traefik](https://traefik.io) (`IngressClass` `traefik`); the chart sets no controller-specific
+annotation, so another controller works with its own class name. Do not use ingress-nginx: it was retired in March
+2026 and gets no more fixes.
+
 The realm needs no editing. The portal's redirect URIs on the `matura-console` client come from `publicURL`, and
 social sign-in is off unless you configure it: create a Secret with the keys `clientId` and `clientSecret` and set
 `keycloak.socialProviders.google.existingSecret` or `keycloak.socialProviders.github.existingSecret` (redirect URI to
@@ -176,10 +187,45 @@ make the same change in Keycloak's admin console. A realm imported by an earlier
 `agentcanvas` (redirect URIs on localhost) and the unconfigured `google` and `github` providers: delete them unless you
 use them.
 
+### The names on this page
+
+The chart names its objects after the release, adding `-matura` unless the release name already contains `matura`.
+For `helm install matura …` they are `matura`, `matura-keycloak`, `matura-internal` and the Job `matura-migrate`; for
+a release `prod` they are `prod-matura`, `prod-matura-keycloak`, `prod-matura-internal` and `prod-matura-migrate`.
+Commands below use the release `matura`.
+
+## Reaching Keycloak's administration
+
+The chart's ingress publishes only `/realms` and `/resources`, so `<keycloak.hostname>/admin` (the admin console and
+admin API) is not reachable through it. Use Keycloak's command-line tool inside a pod. Its root filesystem is read-only,
+so keep its settings file in `/tmp`:
+
+```sh
+kubectl exec -it deploy/matura-keycloak -- bash
+cd /opt/keycloak/bin
+C="--config /tmp/kcadm.config"
+./kcadm.sh config credentials --server http://localhost:6002 --realm master --user <admin> $C
+```
+
+Add `$C` to each `kcadm.sh` command on this page when you run it there. These `kcadm.sh` commands were tried against
+the Compose stack's Keycloak, not inside a cluster. If you want the admin console itself, give it a route of its own
+that only your operators' network can reach. For a script that calls the admin API (such as
+`keycloak/require_operator_second_factor.py`), `kubectl port-forward svc/matura-keycloak 6002:6002` and the URL
+`http://localhost:6002` should work; this has not been tried, and the console may redirect to the public host name.
+
 ## After installing
 
-1. Open `<keycloak.hostname>/admin`, sign in with the bootstrap administrator, and in the realm `matura` create your
-   user and give it the realm role `matura-operator`. Then replace the bootstrap administrator with a personal one.
+1. In the realm `matura`, create your user and give it the realm role `matura-operator`
+   ([inside the Keycloak pod](#reaching-keycloaks-administration)):
+
+   ```sh
+   ./kcadm.sh create users -r matura -s username=you@example.com -s email=you@example.com \
+     -s firstName=Your -s lastName=Name -s enabled=true -s emailVerified=true $C
+   ./kcadm.sh set-password -r matura --username you@example.com --new-password '<a long password>' $C
+   ./kcadm.sh add-roles -r matura --uusername you@example.com --rolename matura-operator $C
+   ```
+
+   Then replace the bootstrap administrator with a personal one.
    Sign in to `<publicURL>/portal/` with the new user at once: operators need a
    [second factor](#a-second-factor-for-operators), and the first sign-in sets it up. Narrow where the operator API
    can be [reached from](#keeping-the-operator-api-to-your-own-network).
@@ -297,18 +343,34 @@ conditional OTP.
 ## Keeping the operator API to your own network
 
 Allow `/admin/v1` (the operator API) and `/portal/operator` (the operator pages) only from the addresses your
-operators work from. This is the gateway's job; maturad has no setting for it. With ingress-nginx, add a second
-Ingress for the same host beside the chart's: the longer paths take precedence over its `/`.
+operators work from. This is the gateway's job; maturad has no setting for it. With Traefik, add an
+[IPAllowList middleware](https://doc.traefik.io/traefik/reference/routing-configuration/http/middlewares/ipallowlist/)
+and a second Ingress for the same host beside the chart's. Traefik prefers the longer rule, so these two paths take
+precedence over the chart's `/`. **This example was checked against Traefik's documentation and has not been run**:
 
 ```yaml
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: operators-only
+  namespace: default                 # the release's namespace
+spec:
+  ipAllowList:
+    sourceRange:
+      - 203.0.113.0/24
+      - 2001:db8::/48
+---
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: matura-operator-only
+  namespace: default
   annotations:
-    nginx.ingress.kubernetes.io/whitelist-source-range: "203.0.113.0/24,2001:db8::/48"
+    # <namespace>-<middleware name>@kubernetescrd (an underscore instead of the "-" between them if your Traefik has
+    # safeNaming on)
+    traefik.ingress.kubernetes.io/router.middlewares: default-operators-only@kubernetescrd
 spec:
-  ingressClassName: nginx
+  ingressClassName: traefik
   tls: [{ secretName: matura-tls, hosts: [id.example.com] }]
   rules:
     - host: id.example.com
@@ -322,16 +384,20 @@ spec:
             backend: { service: { name: matura, port: { name: http } } }
 ```
 
-Behind plain nginx:
+It needs Traefik's Kubernetes custom resources (the `Middleware` kind), which its Helm chart installs. A refused
+address gets 403.
+
+Behind plain nginx (in front of maturad's Service):
 
 ```nginx
-location /admin/v1/        { allow 203.0.113.0/24; deny all; proxy_pass http://maturad:6001; }
-location /portal/operator  { allow 203.0.113.0/24; deny all; proxy_pass http://maturad:6001; }
+location /admin/v1/        { allow 203.0.113.0/24; deny all; proxy_pass http://matura:6001; }
+location /portal/operator  { allow 203.0.113.0/24; deny all; proxy_pass http://matura:6001; }
 ```
 
-The gateway must see the real client address (for ingress-nginx, for example `externalTrafficPolicy: Local` or the
-PROXY protocol), and match paths after normalising them, as nginx does. Check from an address outside the list that
-`curl -i https://id.example.com/admin/v1/stats` answers 403 from the gateway.
+The gateway must see the real client address (for a Traefik behind a load balancer, `externalTrafficPolicy: Local` on
+its Service or the PROXY protocol; behind another proxy, the middleware's `ipStrategy`), and match paths after
+normalising them. Check from an address outside the list that `curl -i https://id.example.com/admin/v1/stats` answers
+403 from the gateway.
 
 What this does **not** cover:
 
@@ -363,8 +429,8 @@ The same applies to the realm's SMTP settings, which were imported as `mailpit:1
 
 The image moves to Keycloak 26.8. Back up the `keycloak` database first, and read Keycloak's
 [upgrading guide](https://www.keycloak.org/docs/latest/upgrading/index.html) for what applies to settings you added
-yourself. Shut every Keycloak pod down and start the new ones together (`kubectl scale --replicas=0` before
-`helm upgrade`): 26.8 does not support a rolling upgrade from older releases.
+yourself. Shut every Keycloak pod down and start the new ones together
+(`kubectl scale deploy/matura-keycloak --replicas=0` before `helm upgrade`): 26.8 does not support a rolling upgrade from older releases.
 
 The realm is imported only once, so an existing `matura` realm needs two changes by hand, after the new version has
 started. Without the first, maturad's session, MFA, SSO, agent and app-client calls fail with 401; without the
@@ -426,7 +492,12 @@ maturad runs, restarted Keycloak pods wait.
 
 ## Drop-in mode: your own Keycloak
 
-Set `keycloak.enabled=false` and `keycloak.issuer=https://your-keycloak/realms/<realm>`. Install the Matura extension
+Set `keycloak.enabled=false` and `keycloak.issuer=https://your-keycloak/realms/<realm>`. The realm needs what the
+shipped one (`keycloak/realm/matura-realm.json`) has: the public client `matura-console`, the audience `matura-api` in
+its tokens, the operator role, and the confidential client `matura-admin` with a service account holding the
+`realm-management` roles `view-users`, `manage-users`, `view-identity-providers`, `manage-identity-providers`,
+`view-clients` and `manage-clients`. Give maturad that client's secret as `keycloakClientSecret`: without it the
+session, second-factor and single sign-on endpoints answer 503. Install the Matura extension
 jar (`make keycloak-ext`) in that Keycloak's `providers/` (the extension is built for Keycloak 26.8), set `MATURA_URL`
 and `MATURA_INTERNAL_TOKEN` there, give the `matura-admin` client the `kc-admin-api` default client scope, set the
 realm's allowed protocol mapper types for client administrators to `matura-token-mapper`, and add

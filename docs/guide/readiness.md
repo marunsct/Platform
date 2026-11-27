@@ -19,10 +19,10 @@ go build -o matura ./cmd/matura
 export MATURA_URL=https://matura.example.com     # default http://localhost:6001
 export MATURA_TOKEN=<an operator's access token>  # a token with the operator realm role; for scripts and CI see
                                                   # kubernetes.md, "Scripts and CI" (second factor)
-matura check                                      # table of controls, then each gap with its fix and docs link
-matura check --json                               # the report as JSON
-matura check --oscal > readiness.oscal.json       # OSCAL 1.1.2 assessment results
-matura check --min-score 80                       # exit 1 when the score is below 80 %
+./matura check                                    # table of controls, then each gap with its fix and docs link
+./matura check --json                             # the report as JSON
+./matura check --oscal > readiness.oscal.json     # OSCAL 1.1.2 assessment results
+./matura check --min-score 80                     # exit 1 when the score is below 80 %
 ```
 
 On a development install (`MATURA_AUTH=dev`) set `MATURA_DEV_USER` to any UUID instead of a token.
@@ -46,7 +46,8 @@ MATURA_URL=$STAGING_URL MATURA_TOKEN=$OPERATOR_TOKEN matura check --min-score 90
 ### What maturad looks at
 
 Each report re-reads: maturad's configuration (`MATURA_ENV`, `MATURA_AUTH`, `MATURA_KEK`, `MATURA_SMTP_ADDR`,
-`MATURA_METRICS_ADDR`, `MATURA_PUBLIC_URL`); every active tenant's security policy and audit destinations; every
+`MATURA_METRICS_ADDR`, `MATURA_PUBLIC_URL`, `MATURA_KEK_PROVIDER`, `MATURA_TENANT_KEYS`,
+`MATURA_OPERATOR_SECOND_FACTOR`, `MATURA_OPERATOR_SERVICE_ACCOUNTS`); every active tenant's security policy and audit destinations; every
 audit hash chain, recomputed from the first event (the installation chain and one per active tenant); the app
 webhook endpoints; which keys the stored secrets need; and the newest evidence of each kind. Verifying chains reads the whole audit log, so a report on
 a large installation takes a while; the trust page keeps its result for five minutes.
@@ -286,7 +287,7 @@ Lite topic (answers only; the questionnaires are not reproduced). They are marke
 placeholders it can from the report and leaves the rest:
 
 ```sh
-matura check --policies docs/templates --out policies \
+./matura check --policies docs/templates --out policies \
   --set organisation="Acme Ltd" --set policy_owner="Head of Engineering" --set backup_frequency=daily
 ```
 
@@ -309,5 +310,4 @@ It writes each filled template to `--out` (default `./policies`) and lists the p
 
 Fuller control packs for ISO/IEC 42001 and the EU AI Act (risk classification, conformity documentation and
 other organisational controls), opening fix pull requests, MFA coverage measured from Keycloak
-(rather than the policy setting), SSO and SCIM status, the SIG Lite and CAIQ answer banks, the generated security
-whitepaper, and readiness views in the consoles (doc 13 TS24, TS25).
+(rather than the policy setting), SSO and SCIM status, and readiness views in the consoles (doc 13 TS24, TS25).

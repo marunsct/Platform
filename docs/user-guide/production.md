@@ -6,8 +6,6 @@ keys are public.
 > **Know this first.** Matura 1.0 is not released. You build the images yourself. It has not been load tested or
 > penetration tested. The release testing has not installed it on a production Kubernetes cluster.
 
-<!-- revisit: the whole page after the Helm chart fixes (upgrade-and-operations findings 1 to 4; internal API off the public address) -->
-
 - [What you need](#what-you-need)
 - [How to prepare](#how-to-prepare)
 - [How to install](#how-to-install)
@@ -26,7 +24,7 @@ keys are public.
 | Kubernetes | 1.30 or newer (older: set `maturad.preStopSeconds=0`) |
 | `kubectl`, Helm, Docker | On your machine |
 | A container registry | To hold the two images |
-| PostgreSQL | 16 recommended (15 is the minimum). Not part of the chart |
+| PostgreSQL | 16 recommended; 15 is the minimum, also for servers you register for apps' data. Not part of the chart |
 | A mail relay | For invitations and password emails |
 | An ingress controller with TLS | For example Traefik. Do not use ingress-nginx: it was retired in March 2026 |
 | Two host names | Such as `id.example.com` (Matura) and `login.example.com` (sign-in) |
@@ -78,7 +76,8 @@ keys are public.
 
 5. Create a TLS secret named `matura-tls` covering both host names, in the way your cluster does it.
 
-To keep the key in a key service instead, see [key rotation](../guide/key-rotation.md).
+To keep the key in a key service instead, see [key rotation](../guide/key-rotation.md). If your database certificates
+come from your own certificate authority, see [private certificate authority](../guide/kubernetes.md#install).
 
 ## How to install
 
@@ -104,10 +103,6 @@ To keep the key in a key service instead, see [key rotation](../guide/key-rotati
          hosts: [id.example.com, login.example.com]
    smtp: { addr: "smtp.example.com:587", from: no-reply@example.com }
    trustedProxies: ["10.244.0.0/16"]   # the addresses your ingress controller connects from
-   maturad:
-     extraEnv:
-       # maturad must reach Keycloak's administration inside the cluster; the public address does not offer it
-       - { name: MATURA_KEYCLOAK_URL, value: "http://matura-keycloak:6002" }
    ```
 
    If your mail relay needs a password, create a secret with keys `user` and `password`, add
@@ -129,13 +124,22 @@ To keep the key in a key service instead, see [key rotation](../guide/key-rotati
 
 **You should see** `204`.
 
+4. Check that the **internal API** (used only by Keycloak, on its own port 6007) is not public:
+
+   ```sh
+   curl -s -o /dev/null -w '%{http_code}\n' -X POST https://id.example.com/internal/v1/mfa-policy
+   ```
+
+   **You should see** `404`. Never publish port 6007 through an ingress or a public load balancer
+   ([details](../guide/kubernetes.md#the-internal-api)).
+
 | Problem | Fix |
 |---|---|
 | The install stops at the migration | `kubectl logs job/matura-migrate`. Check the database address, users and passwords. |
 | The chart refuses the addresses | Both must be `https` and not `localhost`. |
 | Pods do not start | `kubectl logs deploy/matura` |
 
-With another release name, replace `matura` in these names (also in `MATURA_KEYCLOAK_URL`).
+With another release name, the names differ ([names](../guide/kubernetes.md#the-names-on-this-page)).
 More settings, your own Keycloak and fine-grained permissions: [Kubernetes guide](../guide/kubernetes.md).
 
 ## How to create the first operator
@@ -169,9 +173,10 @@ The ingress does not publish Keycloak's administration pages, so run its command
 ## How to secure and check it
 
 1. Allow `/admin/v1` and `/portal/operator` only from your operators' network addresses, using your gateway's
-   allow-list. Check from another network that `https://id.example.com/admin/v1/stats` answers 403
-   from the gateway. Background: [keeping the operator API private](../guide/kubernetes.md#keeping-the-operator-api-to-your-own-network)
-   (its ingress example is for the retired ingress-nginx).
+   allow-list. For Traefik, use the
+   [example](../guide/kubernetes.md#keeping-the-operator-api-to-your-own-network) (checked against Traefik's
+   documentation, not run). Check from another network that `https://id.example.com/admin/v1/stats` answers 403
+   from the gateway.
 2. Run [`matura check`](operators.md#how-to-check-the-installation-is-healthy) and work through the gaps.
 3. Set up [backups](#how-to-back-up) and [monitoring](../guide/alerts.md).
 
@@ -182,7 +187,6 @@ The ingress does not publish Keycloak's administration pages, so run its command
    ```yaml
    maturad:
      extraEnv:
-       - { name: MATURA_KEYCLOAK_URL, value: "http://matura-keycloak:6002" }
        - { name: MATURA_TENANT_SIGNUP, value: operators }
    ```
 
@@ -255,7 +259,8 @@ Everything written after the backup is lost. Practise this before you need it.
 
    For OpenFGA, do the same with its database and owner.
 
-4. Run this on the `matura` database, as `matura_owner`. The restore does not bring this restriction back:
+4. Run this on the `matura` database, as `matura_owner`. Neither the restore nor the migration brings this
+   restriction back, and without it every database user may run the function:
 
    ```sql
    REVOKE ALL ON FUNCTION matura_audit_purge(uuid) FROM PUBLIC;
@@ -266,12 +271,14 @@ Everything written after the backup is lost. Practise this before you need it.
    scale it up again with `kubectl scale ... --replicas=2`.
 6. Check: `/healthz/ready` answers 204, people can sign in, and **Verify chain** passes on the audit logs.
 
-If database passwords that Matura made for apps were changed after the backup, apps may be refused. Test your apps.
+If Matura changed an app's database password after the backup was taken (it does every 30 days), that app may be
+refused until the next change. Test your apps.
 
 ## How to upgrade
 
 1. Read the [changelog](../../CHANGELOG.md) from your version to the new one. Some upgrades need an outage and manual
-   Keycloak steps: see [upgrading](../guide/upgrade.md).
+   Keycloak steps: see [upgrading](../guide/upgrade.md). Check that PostgreSQL is 15 or newer, and that your apps cope
+   with database passwords changing every 30 days (the SDKs do).
 2. [Back up](#how-to-back-up) and run the restore test. Keep a copy of `kek` and `my-values.yaml`.
 3. Note the current revision: `helm history matura`.
 4. Build and push the new images, update the tags in `my-values.yaml`, then:
@@ -283,6 +290,20 @@ If database passwords that Matura made for apps were changed after the backup, a
    ```
 
 5. Check `/healthz/ready`, sign in, run `matura check`.
+
+**Coming from an earlier 1.0 build without port 6007?** A single upgrade refuses some sign-ins while old and new pods
+run side by side. Upgrade twice instead:
+
+```sh
+helm upgrade matura deploy/helm/matura -f my-values.yaml --set internalAPI.onPublicPort=true
+kubectl rollout status deploy/matura
+kubectl rollout status deploy/matura-keycloak
+helm upgrade matura deploy/helm/matura -f my-values.yaml
+```
+
+Do not stop after the first: until the second, the internal API is reachable through the ingress. With your own
+Keycloak there are extra steps between the two, and coming from a pre-1.0 build needs an outage instead:
+[the internal API moves](../guide/upgrade.md#the-internal-api-moves-to-its-own-port).
 
 A database migration runs first. If it fails, the old version keeps running: read `kubectl logs job/matura-migrate`.
 

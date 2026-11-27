@@ -259,6 +259,11 @@ pre-1.0 `maturad`, and Keycloak 26.8 cannot run beside 26.4.
      points at the old ones;
    - a runtime database role that is not a superuser, has no `BYPASSRLS` and does not own the tables;
    - a control-plane database on PostgreSQL 15 or newer;
+   - Kubernetes 1.30 or newer, or `maturad.preStopSeconds=0` with a longer `maturad.shutdownDelay`;
+   - operator jobs moved off client service accounts, or `MATURA_OPERATOR_SERVICE_ACCOUNTS=on`
+     ([above](#upgrade));
+   - apps on SDKs that ask again for a refused password (rotation starts by default), or
+     `MATURA_POSTGRES_PASSWORD_ROTATION=off`;
    - with your own Keycloak, a [route to the internal API](kubernetes.md#drop-in-mode-your-own-keycloak) for its
      `MATURA_URL` (port 6007, no longer the public URL).
 2. Back up all three databases.

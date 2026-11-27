@@ -337,6 +337,7 @@ To remove the sample: `docker rm -f notes-web notes-worker`.
 | `network matura_default not found` | The network is named after your Compose project. List it with `docker network ls`. |
 | Other ports than 6001 and 6002 | Change them in `app.env`. |
 | `503 tenant-not-ready` | Run `migrate.py` again. It is also needed after a new organisation enables the app. |
+| The app's storage shows **failed** | The operator checks the [server](operators.md#how-to-register-a-database-or-cache-server): too old, or the name is already taken. |
 | `403` "you need the permission note.write" | Give the person the `editor` role under **App access**, then sign in again. |
 
 ## How sign-in and permissions work
@@ -382,8 +383,6 @@ To draw your own list of organisations, call `api.my_tenants(access_token)` from
 
 ## How to give each organisation its own data in PostgreSQL
 
-<!-- revisit: data-service provisioning and isolation limits (tenant isolation findings 1 to 5) -->
-
 The sample already does this. The parts are:
 
 1. The manifest says `"tenancy": {"modes": ["shared"], "managers": ["platform"]}`.
@@ -397,8 +396,11 @@ Check it: add a note, [switch organisation](#how-to-switch-organisation), and li
 
 Modes: `shared` (one database, rows kept apart), `schema` (a schema each) and `database` (a database each). Your code
 stays the same ([storage modes](../guide/designing-apps-for-matura.md#73-storage-modes)). In `shared` and `schema`
-mode, do not treat database notifications, advisory locks or table sizes as private to one organisation: put the
-organisation id in channel names and lock keys.
+mode, database notifications, advisory locks, table names and sizes **cross organisations** (never the rows). Put the
+organisation id in channel names and lock keys, treat them as public, and use `database` mode if that is not enough.
+
+Database passwords made by Matura change every 30 days. The SDK asks for the new one by itself. If your code connects
+without the SDK, ask for credentials again at `expires_at` and whenever the database refuses the login.
 
 ## How to use Valkey or Redis
 

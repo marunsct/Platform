@@ -25,8 +25,8 @@ A 422 `domain-not-verified` says what was found; try again later. A domain can b
 Only owners remove a verified domain, and while SSO only is on (below) the last one cannot be removed: turn the rule
 off first, or verify another domain.
 Verifying a domain also lets your owners and admins manage the sessions and second factors of people with addresses
-in it, even when they belong to other organisations too (otherwise only people who belong to your organisation
-alone).
+in it, even when they belong to other organisations too. Without it, you manage only accounts your organisation
+created (through SCIM or a temporary-password invitation); belonging to no other organisation is not enough.
 
 ## 2. Connect the identity provider
 
@@ -84,8 +84,9 @@ first-name and last-name attributes under the names you gave (defaults `email`, 
 
 ## 4. Send people to their IdP (home-realm discovery)
 
-Apps and sign-in pages ask Matura where an address signs in, then add `kc_idp_hint` to the authorisation request so
-Keycloak goes straight to the IdP:
+Apps ask Matura where an address signs in, then add `kc_idp_hint` to the authorisation request so Keycloak goes
+straight to the IdP. Ask from your backend (or through a proxy on your own origin): the endpoint sends no CORS headers,
+so a page on another origin cannot read the answer.
 
 ```js
 const r = await fetch(`${MATURA}/v1/sso/discover?email=${encodeURIComponent(email)}`).then(r => r.json());
@@ -180,8 +181,8 @@ go run ./cmd/matura-mockidp -issuer http://localhost:9400 \
 ```
 
 Then connect it as the tenant's OIDC connection: the discovery URL is
-`http://localhost:9400/.well-known/openid-configuration`, the client is `matura` with secret `matura-secret`, and the
-groups claim is `groups`. It keeps everything in memory and has no sign-in security at all: never run it where real
+`http://localhost:9400/.well-known/openid-configuration`, and the client is `matura` with secret `matura-secret`.
+(The mock sends a person's groups in the claim `groups`; Matura does not read them at sign-in.) It keeps everything in memory and has no sign-in security at all: never run it where real
 people sign in.
 
 The same command is a SAML 2.0 identity provider, with metadata at `/saml/metadata` and single sign-on at
