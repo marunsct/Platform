@@ -343,16 +343,20 @@ func (s *Store) RestartWebhook(ctx context.Context, sc Scope, appSlug string, id
 				"restarted, since that skips events", ErrConflict, cur.Status)
 		}
 		skip = WebhookSkip{FromCursor: cur.Cursor}
-		if err := tx.QueryRow(ctx, `SELECT pruned_through, (`+feedHead+`) FROM outbox_horizon`).
-			Scan(&skip.PrunedThrough, &skip.ToCursor); err != nil {
+		if err := tx.QueryRow(ctx, feedHead).Scan(&skip.ToCursor); err != nil {
 			return err
 		}
 		skip.ToCursor = max(skip.ToCursor, cur.Cursor)
-		skip.Positions, skip.HistoryPruned = skip.ToCursor-cur.Cursor, expired
+		skip.Positions = skip.ToCursor - cur.Cursor
 		if err := tx.QueryRow(ctx, `SELECT count(*) FROM outbox o WHERE o.seq > $3 AND o.seq <= $4 AND `+appChangeFilter,
 			cur.appID, cur.App, cur.Cursor, skip.ToCursor).Scan(&skip.RetainedEvents); err != nil {
 			return err
 		}
+		// read after the count, so a prune that committed meanwhile is reported (see checkHorizon)
+		if err := tx.QueryRow(ctx, `SELECT pruned_through FROM outbox_horizon`).Scan(&skip.PrunedThrough); err != nil {
+			return err
+		}
+		skip.HistoryPruned = cur.Cursor < skip.PrunedThrough
 		if _, err := tx.Exec(ctx, `UPDATE webhook_endpoint SET status = 'active', cursor = $2, attempts = 0,
 			first_failed_at = NULL, failing_since = NULL, failed_at = NULL, failed_reason = NULL, last_status = NULL,
 			last_error = NULL, next_attempt_at = now(), updated_at = now() WHERE id = $1`, id, skip.ToCursor); err != nil {

@@ -8,7 +8,8 @@
 | `port is already allocated` | Another program uses a port. [Set other ports](getting-started.md#how-to-stop-restart-or-delete-it). |
 | The page does not load just after starting | The sign-in server takes longer than Matura. Wait a minute and reload. See the logs with `docker compose -f deploy/compose/compose.yaml logs keycloak maturad`. |
 | **Invalid parameter: redirect_uri** | The app's address is not in its manifest. Add it to `auth.redirect_uris` and apply again. For the portal after changing its address, update the `matura-console` client in Keycloak. |
-| **Something went wrong** on an invitation | In developer mode this always happens: switch to [real sign-in](getting-started.md#how-to-start-matura) (delete the data first with `down -v`). Otherwise open the email link again. |
+| **Something went wrong** on an invitation | Open the email link again. In developer mode an older version always showed this: update, or switch to [real sign-in](getting-started.md#how-to-start-matura) (delete the data first with `down -v`). |
+| **Not accepted: ...** on an invitation in developer mode | The invited address already belongs to another test user: type that user's **User id**. |
 | No emails arrive | Test machine: look at http://localhost:6003. Production: check the mail settings. You can pass the invitation link shown in the portal by hand. |
 | The email link says it expired | Verification and password links last 5 minutes. Ask for a new one. |
 | **Invalid authenticator code** | A code works once. Wait for the next one. Check the clock. |
@@ -23,11 +24,11 @@
 | **Second factor needed** | Operator pages need it. Click **Continue with your second factor**. |
 | **Operator** pages say not found | Your account does not have the `matura-operator` role. Sign out and in after getting it. |
 | "Too many requests" | Wait the time shown, then try again. |
-| Cannot sign out someone or reset their second factor | Your organisation does not govern the account, even if the message says the person "also belongs to other organisations". Verify your email domain, or ask the operator. |
+| **Your organisation does not govern this account** when you sign someone out or reset their second factor | Your organisation did not create the account, and has not verified the domain of its verified email address. [Verify your domain](../guide/sso.md), or ask the operator. This cannot be done in a personal workspace. |
 | An admin cannot remove a domain, change the IP allow-list or resend an owner's invitation | Only owners can. Ask one. |
 | An operator's support access stopped | An owner ended it or changed the rule. Ask again if still needed. |
 | Locked out by the IP allow-list | The operator opens the organisation and clicks **Lift IP allow-list**. |
-| `matura check` says to use the portal page **Security** | There is no such page: security rules are under **Settings**. Audit destinations are under **Audit log**. |
+| Finding the pages a `matura check` fix names | **Security policy** is on the organisation's **Settings** page; **Streaming destinations** is a tab of its **Audit log** page. An older `matura check` called them **Security** and **Audit**. |
 | An app's storage shows **failed** | See [database and cache servers](operators.md#how-to-register-a-database-or-cache-server). |
 
 ## Apps (for developers)
@@ -38,6 +39,7 @@
 | `app_not_enabled` | An admin must enable the app under **App access**. |
 | `mfa_required` | The organisation requires a second factor. Send the person to sign in with `acr_values=2`. |
 | `session_expired` | Sign in again. |
+| `410` `cursor-expired` from the change feed | The app has not read the feed for about 30 days. Take a snapshot and continue from its cursor; the SDKs do this themselves. |
 | `tenant_suspended`, `tenant_pending_deletion` | Let the person choose another organisation. |
 | `401` | Token missing, expired or for another app. Check the issuer and client id. |
 | `403` "you need the permission ..." | The person's role does not include it. |
@@ -53,6 +55,6 @@
 | Sessions, second-factor reset or creating an agent fails | maturad cannot reach Keycloak's administration address. With the chart's Keycloak it is set for you; check your network rules. With your own, set `keycloak.adminURL`. |
 | Sign-ins fail during or after an upgrade; your own Keycloak gets 404 from Matura | The internal API moved to port 6007. See [upgrade](production.md#how-to-upgrade). |
 | Keycloak pods stay in `Init` | They wait until maturad answers on port 6007. Check `kubectl logs deploy/matura`. |
-| Anyone with a database login can run `matura_audit_purge` after a restore | Run the `REVOKE` in [restore](production.md#how-to-restore). |
+| Anyone with a database login can run `matura_audit_purge` after a restore | Run `maturad migrate` (an upgrade or restart that migrates does too): it takes the right back. See [restore](production.md#how-to-restore). |
 | `403 operator-second-factor-required` from a script | The token must show a second factor. See [Scripts and CI](../guide/kubernetes.md#scripts-and-ci). |
 | `403 operator-service-account` | Scripts must use a person-like account, not a client's service account. |

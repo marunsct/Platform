@@ -305,7 +305,9 @@ secrets that 1.0 wrote: in the rehearsal of 2026-11-26 (schema at 0029) the webh
 instead. Everything written since the backup is lost.
 
 1. Stop maturad, Keycloak and OpenFGA.
-2. Recreate the databases and restore each from the pre-upgrade backup ([backups](backup.md#restore)).
+2. Recreate the databases and restore each from the pre-upgrade backup ([backups](backup.md#restore)). A pre-1.0
+   `maturad migrate` leaves the audit log's purge function open to every database role after a restore: run
+   `REVOKE ALL ON FUNCTION matura_audit_purge(uuid) FROM PUBLIC;` on the `matura` database as its owner.
 3. Start the old versions of all three. Their database schemas must match what they run.
 4. Verify as above. Tell app owners: their apps may hold changes that Matura no longer has. They should rebuild their
    contract tables from a snapshot.

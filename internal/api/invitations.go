@@ -261,15 +261,17 @@ var acceptHTML string
 var acceptPage = template.Must(template.New("accept").Parse(acceptHTML))
 
 // acceptPageHandler serves GET /invitations/accept: it signs the invitee in with Keycloak (authorization code with
-// PKCE, as a public client) and accepts the invitation with the resulting token.
+// PKCE, as a public client) and accepts the invitation with the resulting token. With development authentication,
+// which takes no such token, the page accepts as a test user instead.
 func (s *Server) acceptPageHandler(w http.ResponseWriter, r *http.Request) {
 	nonce, err := newInvitationToken()
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	cfg, _ := json.Marshal(map[string]string{"issuer": s.invites.Issuer, "client_id": s.invites.ClientID,
-		"product": s.invites.Product})
+	_, dev := s.auth.(DevAuthenticator) // the same value that decides what the API believes
+	cfg, _ := json.Marshal(map[string]any{"issuer": s.invites.Issuer, "client_id": s.invites.ClientID,
+		"product": s.invites.Product, "dev": dev})
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer") // the URL carries the token

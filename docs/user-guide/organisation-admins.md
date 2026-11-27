@@ -71,8 +71,8 @@ Keep at least two owners, so one can always get in. The last owner cannot be rem
    - **Reset second factors** removes their authenticator, passkeys and recovery codes.
 
 Admins cannot do any of this to an owner. The last two appear only if your organisation **governs** the account. That means you verified their email domain, or
-your organisation created the account. Otherwise the dialog shows a refusal. It may say the person "also belongs to
-other organisations" even when they do not. Verify your domain, or ask the operator.
+your organisation created the account. Otherwise the dialog says **Your organisation does not govern this account**.
+Verify your domain, or ask the operator.
 
 ## How to review who has access
 

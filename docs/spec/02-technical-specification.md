@@ -260,7 +260,11 @@ The OpenAPI 3.1 document lives in `api/openapi.yaml` and is the source for gener
   as the public client `MATURA_PORTAL_CLIENT_ID` (default `matura-console`, whose redirect URIs must include the
   page), then accepts and ends with **Open {organisation}**, a link to `/portal/t/{id}` (the accepted organisation
   is also the one used last, §6, so the next app sign-in preselects it). It sends no referrer and removes the token from the address bar. The customer portal (TS8)
-  can replace it via `MATURA_INVITE_ACCEPT_URL`.
+  can replace it via `MATURA_INVITE_ACCEPT_URL`. With `MATURA_AUTH=dev` (development only) the API takes no
+  Keycloak token, so the page signs nobody in: it accepts as a test user, sending `X-Matura-Dev-User` (a new id, or
+  one the person types; prefilled with the portal's when it has the invited address) and the invited address as
+  `X-Matura-Dev-Email`, and keeps that identity for the portal in the same tab. maturad offers this only when its
+  authenticator is the development one.
 - **Email outbox:** `email_outbox` rows are written in the same transaction as the invitation (anyone may insert;
   only operator scope reads). The mailer (one active replica, advisory lock 7351005) sends due rows over SMTP
   (STARTTLS when offered; credentials only over TLS or to localhost; each delivery, from dialling to acceptance, is
@@ -1368,7 +1372,9 @@ beat, remote control, revoke, events, canvas, visibility timeout, results, rotat
   failing or failed.
 - The change feed reads `outbox` ordered by `id` filtered to tenants that enabled the app; the cursor is the last
   `id`. Outbox rows are kept 30 days (feed horizon); older cursors get `410 Gone` and must take a snapshot. When
-  every row has been pruned, the end of the feed stays at the pruned position, so new readers start there.
+  every row has been pruned, the end of the feed stays at the pruned position, so new readers start there. A read
+  compares the cursor with that position after it has selected its rows, so a prune committing meanwhile expires the
+  cursor instead of leaving a gap in the page; the webhook relay and the permission syncer read the same way.
 - The relay's leader prunes at once and then hourly, in a loop of its own, so deliveries go on meanwhile. It deletes
   from the oldest position up to the first row still to be kept, 10,000 rows a transaction.
 - Events are filtered per app: an app sees only tenants that enabled it and only its own grants.
@@ -1865,7 +1871,8 @@ Audit events are hashed and append-only, so erasure cannot edit them without bre
   required `legal_hold_reason`; recorded as `audit_retention.updated` with before and after.
 - The privacy worker runs retention hourly for every tenant chain through `matura_audit_purge(tenant)`, a
   `SECURITY DEFINER` function owned by the migration role (the runtime role has no DELETE on `audit_event`; a
-  DELETE policy exists for the owner only). The function decides what may go: nothing under legal hold;
+  DELETE policy exists for the owner only). Only the runtime role may call it: every `maturad migrate` revokes it
+  from `PUBLIC` again, because a dump leaves privileges out and a restored function is everybody's to execute. The function decides what may go: nothing under legal hold;
   otherwise the longest prefix of the chain older than the retention (it stops before the first event still
   inside it), never another tenant's (the argument must be the transaction's tenant). It deletes the prefix and
   sets the chain's anchor to the last purged event's `seq` and `hash`; maturad then records `audit.purged`

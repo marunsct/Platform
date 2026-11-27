@@ -34,7 +34,8 @@ if [ "$cmd" = restore-test ]; then
     echo "--report needs MATURA_TOKEN (an operator's access token)" >&2; exit 2
   fi
 fi
-base="${MATURA_BACKUP_URL:?set MATURA_BACKUP_URL, e.g. postgres://postgres@localhost:5432}"
+if [ "$cmd" = verify ]; then base="" # reads files only
+else base="${MATURA_BACKUP_URL:?set MATURA_BACKUP_URL, e.g. postgres://postgres@localhost:5432}"; fi
 dbs="${MATURA_BACKUP_DATABASES:-matura keycloak openfga}"
 url() { echo "${base%/}/$1"; }
 json_str() { local s="${1//\\/\\\\}"; s="${s//\"/\\\"}"; printf '"%s"' "$s"; }

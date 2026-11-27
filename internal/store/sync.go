@@ -79,6 +79,21 @@ const appChangeFilter = `(o.type NOT LIKE 'matura.scim_group.%' AND (
 // reader starting there would be told its cursor expired.
 const feedHead = `SELECT greatest(coalesce(max(seq), 0), (SELECT pruned_through FROM outbox_horizon)) FROM outbox`
 
+// checkHorizon is ErrGone when the feed has pruned events after the cursor. Call it in the reader's transaction after
+// the rows are read: each statement sees what had committed when it began, so a horizon read first would miss a prune
+// that committed between the two, and the page would silently skip what it removed. A prune moves the horizon in the
+// transaction that deletes, so one the rows' query saw is seen here too.
+func checkHorizon(ctx context.Context, tx pgx.Tx, after int64) error {
+	var pruned int64
+	if err := tx.QueryRow(ctx, `SELECT pruned_through FROM outbox_horizon`).Scan(&pruned); err != nil {
+		return err
+	}
+	if after < pruned {
+		return ErrGone
+	}
+	return nil
+}
+
 // Changes returns the app's changes after the cursor, in feed order, and the cursor to continue from.
 func (s *Store) Changes(ctx context.Context, app App, after int64, limit int) ([]Change, int64, error) {
 	if _, err := s.Sequence(ctx); err != nil {
@@ -88,13 +103,9 @@ func (s *Store) Changes(ctx context.Context, app App, after int64, limit int) ([
 	var out []Change
 	next := after
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
-		var pruned, head int64
-		if err := tx.QueryRow(ctx, `SELECT pruned_through, (`+feedHead+`) FROM outbox_horizon`).
-			Scan(&pruned, &head); err != nil {
+		var head int64
+		if err := tx.QueryRow(ctx, feedHead).Scan(&head); err != nil {
 			return err
-		}
-		if after < pruned {
-			return ErrGone
 		}
 		rows, err := tx.Query(ctx, `SELECT o.seq, o.id, o.type, o.subject, o.tenant_id, o.version, o.created_at, o.payload
 			FROM outbox o WHERE o.seq > $3 AND o.seq <= $4 AND `+appChangeFilter+`
@@ -110,6 +121,9 @@ func (s *Store) Changes(ctx context.Context, app App, after int64, limit int) ([
 		if err != nil {
 			return err
 		}
+		if err := checkHorizon(ctx, tx, after); err != nil {
+			return err
+		}
 		// a short page means everything up to head was looked at, including rows this app may not see
 		if len(out) == limit {
 			next = out[len(out)-1].Seq
@@ -118,7 +132,10 @@ func (s *Store) Changes(ctx context.Context, app App, after int64, limit int) ([
 		}
 		return nil
 	})
-	return out, next, err
+	if err != nil {
+		return nil, after, err
+	}
+	return out, next, nil
 }
 
 // FeedLimit is the page size used for a requested limit: 500 by default, at most 1000.

@@ -49,7 +49,7 @@ Gaps:
 
 4. Each organisation has a security policy (tenant-security-policy)
    1 of 2 tenants fail: globex
-   fix:  Owners or admins set one in the portal (Security) or with PUT /v1/tenants/{tid}/security-policy.
+   fix:  Owners or admins save one on the portal's Settings page (Security policy) or with PUT /v1/tenants/{tid}/security-policy.
    docs: https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#tenant-security-policy
    maps to: SOC 2 CC6.1
 
@@ -73,7 +73,7 @@ Gaps:
 
 8. Company audit logs stream to the company's own systems (tenant-audit-streaming)
    1 of 2 tenants fail: acme
-   fix:  Add an audit destination in the portal (Audit) or with POST /v1/tenants/{tid}/audit/sinks, and keep it delivering.
+   fix:  Add an audit destination on the portal's Audit log page (Streaming destinations) or with POST /v1/tenants/{tid}/audit/sinks, and keep it delivering.
    docs: https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#tenant-audit-streaming
    maps to: SOC 2 CC7.2; ISO/IEC 27001:2022 A.8.15
 

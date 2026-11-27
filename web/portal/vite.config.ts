@@ -20,6 +20,8 @@ export default defineConfig({
   server: {
     port: 6005,
     strictPort: true,
+    // the tests also run maturad's own invitation page (src/pages/accept-page.test.ts)
+    fs: { allow: [".", decodeURIComponent(new URL("../../internal/api", import.meta.url).pathname)] },
     proxy: {
       "/v1": maturad,
       "/admin/v1": maturad,

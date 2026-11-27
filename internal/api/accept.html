@@ -15,6 +15,9 @@
   button, .actions a { font: inherit; padding: .55rem 1rem; border-radius: 8px; border: 1px solid var(--accent);
            cursor: pointer; background: var(--accent); color: #fff; text-decoration: none; overflow-wrap: anywhere; }
   button.secondary { background: none; color: var(--accent); }
+  label { display: block; margin-top: 1rem; font-size: .9rem; }
+  input { box-sizing: border-box; width: 100%; font: .85rem ui-monospace, monospace; padding: .55rem; border-radius: 8px;
+          border: 1px solid var(--muted); background: transparent; color: inherit; }
   [hidden] { display: none; }
 </style>
 </head>
@@ -27,11 +30,18 @@
     <button id="signin">Sign in and accept</button>
     <button id="signup" class="secondary">Create an account</button>
   </div>
+  <form id="devform" hidden novalidate>
+    <label for="userid">User id</label>
+    <input id="userid" autocomplete="off" spellcheck="false">
+    <p id="devproblem" role="alert"></p>
+    <div class="actions"><button>Accept as this test user</button></div>
+  </form>
   <div class="actions" id="done" hidden><a id="open"></a></div>
 </main>
 <script nonce="{{.Nonce}}">
 const cfg = {{.Config}};
 const KEY = "matura.invitation";
+const DEV_KEY = "matura.portal.dev"; // the portal's test user in development mode (web/portal/src/lib/auth.ts)
 const $ = (id) => document.getElementById(id);
 const redirectUri = location.origin + location.pathname;
 
@@ -57,6 +67,7 @@ async function signIn(token, email, tenant, extra) {
 }
 
 function gone() {
+  $("devform").hidden = true;
   show("This invitation is no longer valid", "Ask your admin for a new invitation.",
     "Invitations stop working once accepted, revoked or after their expiry date.");
 }
@@ -68,6 +79,7 @@ async function preview(token) {
   const inv = await res.json();
   if (inv.state !== "pending") return gone();
   history.replaceState(null, "", redirectUri); // keep the token out of the address bar and history
+  if (cfg.dev) return asTestUser(token, inv);
   show("Join " + inv.tenant_name, "You were invited as " + inv.email + ".",
     "Sign in with that address, or create an account for it. The invitation works until " +
     new Date(inv.expires_at).toLocaleString() + ".");
@@ -78,6 +90,55 @@ async function preview(token) {
   $("actions").hidden = false;
   $("signin").onclick = () => signIn(token, inv.email, inv.tenant_name, {});
   $("signup").onclick = () => signIn(token, inv.email, inv.tenant_name, { prompt: "create" });
+}
+
+// Development mode (MATURA_AUTH=dev): maturad takes no Keycloak token, so signing in would only end in a refusal. It
+// trusts the X-Matura-Dev headers, as it does for the portal's test users; maturad shows this form only then.
+function asTestUser(token, inv) {
+  const before = JSON.parse(sessionStorage.getItem(DEV_KEY) || "null");
+  const me = before && String(before.email).toLowerCase() === inv.email.toLowerCase() ? before : null;
+  show("Join " + inv.tenant_name, "You were invited as " + inv.email + ".",
+    "This server runs in development mode (MATURA_AUTH=dev): there is no sign-in or password, and it believes whoever " +
+    "you say you are. You accept as that address. If you already use it as a test user, enter the same user id.");
+  $("userid").value = me ? me.userId : crypto.randomUUID();
+  $("devform").hidden = false;
+  $("devform").onsubmit = async (event) => {
+    event.preventDefault();
+    const userId = $("userid").value.trim();
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(userId)) {
+      $("devproblem").textContent = "The user id must be a UUID.";
+      return;
+    }
+    $("devproblem").textContent = "";
+    try {
+      const res = await fetch("/v1/invitations:accept", {
+        method: "POST", body: JSON.stringify({ token }),
+        headers: { "Content-Type": "application/json", "X-Matura-Dev-User": userId, "X-Matura-Dev-Email": inv.email },
+      });
+      if (res.status === 410) return gone();
+      const out = await res.json();
+      if (!res.ok) {
+        $("devproblem").textContent = "Not accepted: " + (res.status === 409
+          ? "that address already belongs to another test user. Enter that user's id." : (out.detail || res.status) + ".");
+        return;
+      }
+      // the portal, opened from here, signs in as the same test user
+      sessionStorage.setItem(DEV_KEY, JSON.stringify({ userId, email: inv.email, name: me?.name ?? "",
+        operator: me?.operator ?? false }));
+      $("devform").hidden = true;
+      joined(inv.tenant_name, out.membership);
+    } catch {
+      $("devproblem").textContent = "Not accepted: no answer from the server. Try again.";
+    }
+  };
+}
+
+function joined(tenant, membership) {
+  show("You're in", "You joined " + tenant + " with the roles your admin chose.",
+    "Your apps open it at your next sign-in, or ask which organisation you want.");
+  $("open").href = "/portal/t/" + encodeURIComponent(membership.tenant_id);
+  $("open").textContent = "Open " + tenant;
+  $("done").hidden = false;
 }
 
 async function finish(params) {
@@ -118,11 +179,7 @@ async function finish(params) {
   if (!res.ok) return show("Something went wrong", "Open the invitation link from your email again.");
   sessionStorage.removeItem(KEY);
   const { membership } = await res.json();
-  show("You're in", "You joined " + saved.tenant + " with the roles your admin chose.",
-    "Your apps open it at your next sign-in, or ask which organisation you want.");
-  $("open").href = "/portal/t/" + encodeURIComponent(membership.tenant_id);
-  $("open").textContent = "Open " + saved.tenant;
-  $("done").hidden = false;
+  joined(saved.tenant, membership);
 }
 
 const params = new URLSearchParams(location.search);
