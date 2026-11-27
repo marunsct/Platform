@@ -127,7 +127,7 @@ keycloak:
   hostname: ""                          # required when enabled: where people reach Keycloak, https
   # Where maturad calls Keycloak's admin API (MATURA_KEYCLOAK_URL; no /realms/…). Empty: the chart's Keycloak by its
   # Service name, or, with enabled: false, the issuer's address. Set it in drop-in mode when pods cannot reach /admin
-  # there (an ingress that publishes only /realms and /resources, or a name the cluster does not resolve).
+  # there (an ingress that does not publish /admin, or a name the cluster does not resolve).
   adminURL: ""
   image:
     repository: ghcr.io/marunsct/matura-keycloak   # built from keycloak/Dockerfile
@@ -191,6 +191,10 @@ ingress:
     host: id.example.com
   keycloak:
     host: login.example.com
+    # Of Keycloak the ingress publishes only the sign-in realm (the issuer's, /realms/matura) and /resources. More
+    # path prefixes, for example another realm of your own ("/realms/other/"). /realms/master or /admin here puts
+    # Keycloak's administration on the internet.
+    extraPaths: []
   tls: []                               # required outside development when enabled, listing both hosts:
   #  - { secretName: matura-tls, hosts: [id.example.com, login.example.com] }  (secretName may be omitted if your
   #    ingress controller holds the certificate)

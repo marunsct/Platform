@@ -7,6 +7,11 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Upgrading: do these first
 
+- **The chart's ingress publishes less of Keycloak:** the sign-in realm (the issuer's) and `/resources`, no longer all
+  of `/realms`. The administrator realm `master` is no longer reachable from outside: administer inside the pod or over
+  `kubectl port-forward`, and list any other realm people sign in to in `ingress.keycloak.extraPaths`
+  ([upgrade guide](docs/guide/upgrade.md#mail-settings-and-the-public-keycloak-paths)). maturad also reads the keys of
+  the issuer's realm, so a realm of another name works with the chart's Keycloak.
 - **Keycloak's mail (Helm chart).** An existing realm keeps the mail settings it was imported with (often
   `mailpit:1025`, which no cluster has): after upgrading,
   [move it to your server](docs/guide/kubernetes.md#mail-settings-of-an-existing-realm). `smtp.security: tls` also

@@ -165,7 +165,7 @@ and is elected again; the log says so.
 
 maturad calls Keycloak's admin API (sessions, second factors, single sign-on connections, agents, app clients,
 temporary-password invitations, account erasure) at the chart's Keycloak Service inside the cluster
-(`MATURA_KEYCLOAK_URL`), because the chart's ingress publishes only `/realms` and `/resources`. The issuer, and every
+(`MATURA_KEYCLOAK_URL`), because the chart's ingress publishes only [the sign-in paths](#what-the-ingress-publishes-of-keycloak). The issuer, and every
 link and address people or apps are given, stays the public one. `keycloak.adminURL` changes the address: set it in
 [drop-in mode](#drop-in-mode-your-own-keycloak) when the pods cannot reach `/admin` at the issuer's address. If a
 network policy of your own restricts egress, allow maturad to Keycloak's port 6002.
@@ -255,11 +255,37 @@ To check, use **Forgot password** on the sign-in page with your own address, or 
 connection** (realm `matura` → Realm settings → Email; it sends to the signed-in administrator's address). A failure
 is logged by the Keycloak pod.
 
+## What the ingress publishes of Keycloak
+
+| Path | Match | What it serves |
+|---|---|---|
+| `/realms/<realm>` and `/realms/<realm>/` | exact, and prefix | The sign-in realm: discovery, authorisation, token, keys, logout, device sign-in, single sign-on and social broker endpoints, SAML, the account console, links in emails |
+| `/resources/` | prefix | The sign-in pages' files |
+
+`<realm>` is the last part of the issuer (`keycloak.issuer`, default `…/realms/matura`); maturad reads that realm's
+keys too. The administrator realm `master` is **not** published, nor `/admin` (the admin console and admin API),
+health or metrics. The rules are standard Ingress paths with no controller's annotation. A controller that compares a
+prefix as text gets no further, because both prefixes end in `/`. Disguised paths (`..`, `%2e%2e`, `;`, `//`) that a
+controller might forward unchanged are refused by Keycloak itself (it accepts normalised paths only; do not set its
+`http-accept-non-normalized-paths`). With your own reverse proxy, publish the same paths.
+
+Two things are not published, as before this rule: `/.well-known/oauth-authorization-server/realms/<realm>` (OAuth
+server metadata at the root; apps use the realm's `.well-known/openid-configuration`) and anything of a second realm.
+To publish more, list path prefixes in `ingress.keycloak.extraPaths`:
+
+```yaml
+ingress:
+  keycloak:
+    extraPaths: ["/realms/partners/"]
+```
+
+Adding `/realms/`, `/realms/master/` or `/admin` there puts Keycloak's administration on the internet.
+
 ## Reaching Keycloak's administration
 
-The chart's ingress publishes only `/realms` and `/resources`, so `<keycloak.hostname>/admin` (the admin console and
-admin API) is not reachable through it. Use Keycloak's command-line tool inside a pod. Its root filesystem is read-only,
-so keep its settings file in `/tmp`:
+The ingress publishes neither the admin console and admin API (`/admin`) nor the realm `master` that administrators
+sign in to. Use Keycloak's command-line tool inside a pod. Its root filesystem is read-only, so keep its settings file
+in `/tmp`:
 
 ```sh
 kubectl exec -it deploy/matura-keycloak -- bash
@@ -268,11 +294,45 @@ C="--config /tmp/kcadm.config"
 ./kcadm.sh config credentials --server http://localhost:6002 --realm master --user <admin> $C
 ```
 
-Add `$C` to each `kcadm.sh` command on this page when you run it there. These `kcadm.sh` commands were tried against
-the Compose stack's Keycloak, not inside a cluster. If you want the admin console itself, give it a route of its own
-that only your operators' network can reach. For a script that calls the admin API (such as
-`keycloak/require_operator_second_factor.py`), `kubectl port-forward svc/matura-keycloak 6002:6002` and the URL
-`http://localhost:6002` should work; this has not been tried, and the console may redirect to the public host name.
+Add `$C` to each `kcadm.sh` command on this page when you run it there.
+
+**From your machine** (a script that calls the admin API, such as `keycloak/require_operator_second_factor.py`), forward
+the port and use `http://localhost:6002` wherever this guide says `<keycloak admin URL>`:
+
+```sh
+kubectl port-forward svc/matura-keycloak 6002:6002
+```
+
+`<keycloak admin URL>` means an address that reaches `/admin` and `/realms/master`: this one, or your own restricted
+route. Tried on a kind cluster on 2026-11-27: `kcadm.sh` inside the pod, and over the forwarded port the admin API and
+the second-factor script.
+
+**The admin console** (the web pages) does not work over the forwarded port: it sends its sign-in to the public
+address. If you need it, publish it to your operators' network only, with a second Ingress for the Keycloak host beside
+the chart's. With Traefik, reuse the `operators-only` middleware of
+[the operator API](#keeping-the-operator-api-to-your-own-network) (this rule has not been tried through an ingress):
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: matura-keycloak-admin
+  annotations:
+    traefik.ingress.kubernetes.io/router.middlewares: default-operators-only@kubernetescrd
+spec:
+  ingressClassName: traefik
+  tls: [{ secretName: matura-tls, hosts: [login.example.com] }]
+  rules:
+    - host: login.example.com
+      http:
+        paths:
+          - path: /admin
+            pathType: Prefix
+            backend: { service: { name: matura-keycloak, port: { name: http } } }
+          - path: /realms/master
+            pathType: Prefix
+            backend: { service: { name: matura-keycloak, port: { name: http } } }
+```
 
 ## After installing
 
@@ -341,7 +401,7 @@ client of the shipped realm allows the password grant, so make one for scripts, 
 operator role:
 
 ```sh
-kcadm.sh config credentials --server <keycloak URL> --realm master --user <admin>
+kcadm.sh config credentials --server <keycloak admin URL> --realm master --user <admin>
 kcadm.sh create clients -r matura -s clientId=matura-scripts -s enabled=true -s publicClient=false \
   -s secret="$CLIENT_SECRET" -s standardFlowEnabled=false -s directAccessGrantsEnabled=true \
   -s 'protocolMappers=[{"name":"audience matura-api","protocol":"openid-connect","protocolMapper":"oidc-audience-mapper","config":{"included.client.audience":"matura-api","access.token.claim":"true"}}]'
@@ -383,7 +443,7 @@ Nothing changes by upgrading alone. In this order:
 
    ```sh
    KC_ADMIN_USER=<admin> KC_ADMIN_PASSWORD=<password> \
-     python3 keycloak/require_operator_second_factor.py --url <keycloak URL>     # --role if yours differs
+     python3 keycloak/require_operator_second_factor.py --url <keycloak admin URL>     # --role if yours differs
    ```
 3. Have each of them set one up (`<keycloak URL>/realms/matura/account` → Account security → Signing in → Set up
    Authenticator application), and change scripts that use the password grant to send `totp` ([above](#scripts-and-ci)).
@@ -466,8 +526,8 @@ What this does **not** cover:
   entitlements, placements and security policy), which every member's portal uses too; they stay reachable.
 - `/portal/operator` is a page of the single-page portal: blocking it stops the address being opened, not the portal's
   own navigation. The protection is that every call those pages make to `/admin/v1` is refused.
-- Keycloak's admin console (`/admin` on the Keycloak host) is separate; the chart's ingress publishes only `/realms`
-  and `/resources`. Keep any other route to it just as narrow.
+- Keycloak's administration (`/admin` and the realm `master`) is separate; the chart's ingress
+  [publishes neither](#what-the-ingress-publishes-of-keycloak). Keep any route you add to them just as narrow.
 - Jobs that call `/admin/v1` (CI running `matura check` or `matura app apply`, backup reports) need an allowed address.
 
 ## Rotate the old `matura-admin` secret
@@ -500,7 +560,7 @@ roles `view-clients` and `manage-clients` on the service account `service-accoun
 gives it.
 
 ```sh
-kcadm.sh config credentials --server <keycloak URL> --realm master --user <admin>
+kcadm.sh config credentials --server <keycloak admin URL> --realm master --user <admin>
 CID=$(kcadm.sh get clients -r matura -q clientId=matura-admin --fields id --format csv --noquotes)
 SCOPE=$(kcadm.sh get client-scopes -r matura --fields id,name --format csv --noquotes | sed -n 's/,kc-admin-api$//p')
 kcadm.sh update "clients/$CID/default-client-scopes/$SCOPE" -r matura
@@ -517,7 +577,7 @@ registers the step; an existing `matura` realm needs it registered once, after t
 Until then nobody is asked and tokens are for the organisation used last, as before.
 
 ```sh
-kcadm.sh config credentials --server <keycloak URL> --realm master --user <admin>
+kcadm.sh config credentials --server <keycloak admin URL> --realm master --user <admin>
 kcadm.sh create authentication/register-required-action -r matura \
   -s providerId=matura-select-organisation -s 'name=Matura: choose an organisation'
 ```

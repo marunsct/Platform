@@ -42,7 +42,7 @@ spec:
             - { name: MATURA_AUTH, value: {{ .Values.maturad.auth | quote }} }
             - { name: MATURA_ISSUER, value: {{ include "matura.issuer" . | quote }} }
             {{- if .Values.keycloak.enabled }}
-            - { name: MATURA_JWKS_URL, value: "http://{{ $fullname }}-keycloak:6002/realms/matura/protocol/openid-connect/certs" }
+            - { name: MATURA_JWKS_URL, value: "http://{{ $fullname }}-keycloak:6002/realms/{{ include "matura.realmName" . }}/protocol/openid-connect/certs" }
             {{- end }}
             {{- /* Keycloak's admin API, which the ingress does not publish: the bundled one inside the cluster, else
                    where keycloak.adminURL says, else (maturad's default) the issuer's address. The issuer stays public.

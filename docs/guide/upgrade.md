@@ -94,6 +94,17 @@ not exist in a cluster: after the upgrade,
   refuses to start while `keycloak.importRealm` is on: set it to `false` (your realm exists), and enter the login in
   the admin console.
 
+**Public Keycloak paths (Helm chart).** The ingress published all of `/realms`; now only the sign-in realm (the
+issuer's) and `/resources` ([what is published](kubernetes.md#what-the-ingress-publishes-of-keycloak)). After the
+upgrade the realm `master`, and any second realm of your own, answers 404 from outside:
+
+- Administer through the pod or a forwarded port
+  ([how](kubernetes.md#reaching-keycloaks-administration)). Scripts that signed in to `master` through the public host
+  need that address instead.
+- A route of your own to the admin console that relied on the chart for `/realms/master` must now publish it too,
+  restricted the same way.
+- Other realms that people sign in to: add them to `ingress.keycloak.extraPaths` before you upgrade.
+
 ## The internal API moves to its own port
 
 For an upgrade of a release made by a chart without port 6007 (a build of 1.0 from before this change). An upgrade from

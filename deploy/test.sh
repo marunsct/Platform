@@ -147,8 +147,8 @@ if command -v docker >/dev/null; then
   check "R15 kube-score" bash -c "set -o pipefail; helm template matura $chart $(printf '%q ' "${base[@]}" "${full[@]}") | docker run --rm -i zegl/kube-score:v1.20.0 $(printf '%q ' "${score[@]}")"
 fi
 
-# review-operations-1: maturad calls Keycloak's admin API inside the cluster (the chart's ingress publishes only
-# /realms and /resources); sign-in, the issuer and every link keep the public address
+# review-operations-1: maturad calls Keycloak's admin API inside the cluster (the chart's ingress does not publish
+# it); sign-in, the issuer and every link keep the public address
 only "RO1 maturad calls the bundled Keycloak in the cluster" maturad.yaml has \
   '\{ name: MATURA_KEYCLOAK_URL, value: "http://matura-keycloak:6002" \}'
 only "RO1 other extraEnv entries leave it" maturad.yaml has 'MATURA_KEYCLOAK_URL, value: "http://matura-keycloak:6002"' \
@@ -256,6 +256,29 @@ only "RO7 drop-in: and no others" networkpolicy.yaml has 'ports: \[\{ port: 6007
 only "RO7 drop-in: a private load balancer for a Keycloak outside" maturad.yaml has 'service.beta.kubernetes.io/internal: "true"' \
   --set internalAPI.service.type=LoadBalancer --set-string 'internalAPI.service.annotations.service\.beta\.kubernetes\.io/internal=true'
 
+# the ingress publishes of Keycloak only what signing in needs
+pub=(--set ingress.enabled=true --set 'ingress.tls[0].hosts={id.example.com,login.example.com}')
+published() {     # published <what> <realm> <helm args…>
+  local what=$1 realm=$2 out; shift 2
+  if render "${pub[@]}" "$@" --show-only templates/ingress.yaml 2>/dev/null |
+    python3 -I deploy/test_ingress.py /dev/stdin "$realm"; then pass "$what"; else fail "$what"; fi; }
+published "KC1 sign-in paths are published, the master realm and /admin are not" matura
+published "KC1 a realm of another name, from the issuer" acme --set keycloak.issuer=https://login.example.com/realms/acme
+published "KC1 an issuer written with a trailing slash" acme --set keycloak.issuer=https://login.example.com/realms/acme/
+only "KC1 maturad reads that realm's keys" maturad.yaml has 'keycloak:6002/realms/acme/protocol/openid-connect/certs' \
+  --set keycloak.issuer=https://login.example.com/realms/acme
+only "KC1 more is published only when asked" ingress.yaml has 'path: "/realms/other/"' "${pub[@]}" \
+  --set 'ingress.keycloak.extraPaths={/realms/other/}'
+count "KC1 three rules otherwise, besides maturad's" ingress.yaml 4 'pathType:' "${pub[@]}"
+count "KC1 the rules carry no controller's annotation" ingress.yaml 0 'annotations:' "${pub[@]}"
+refuses "KC1 the master realm is not a sign-in realm" "administrator realm" "${pub[@]}" \
+  --set keycloak.issuer=https://login.example.com/realms/master
+refuses "KC1 an issuer without a realm is refused" "must end in /realms/<name>" "${pub[@]}" \
+  --set keycloak.issuer=https://login.example.com
+refuses "KC1 an extra path is a path" "extraPaths" "${pub[@]}" --set 'ingress.keycloak.extraPaths={admin}'
+has "KC1 drop-in mode publishes no Keycloak" 'host: "id.example.com"' "${pub[@]}" "${dropin[@]}"
+only "KC1 drop-in mode: no Keycloak rule" ingress.yaml lacks '/realms|/resources' "${pub[@]}" "${dropin[@]}"
+
 echo "# realm"
 realm=keycloak/realm/matura-realm.json
 check "S11 the realm holds no default secret" bash -c "! grep -E '\"secret\"[^,]*:[^\"]*\"[^\"]*:' $realm && ! grep -q development-secret $realm"
@@ -339,7 +362,7 @@ if [ "${1:-}" = --live ]; then
   docker create --name $name "${env[@]}" -e MATURA_KEYCLOAK_CLIENT_SECRET=$long \
     -e MATURA_PUBLIC_URL=https://id.example.com \
     -e MATURA_GOOGLE_CLIENT_ID=google-id -e MATURA_GOOGLE_CLIENT_SECRET=google-secret \
-    $img start-dev --import-realm --http-host=0.0.0.0 >/dev/null
+    -p 127.0.0.1::8080 $img start-dev --import-realm --http-host=0.0.0.0 >/dev/null
   # the realm exactly as the chart renders it with Google configured
   tmp=$(mktemp -d "$PWD/deploy/.realm.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
   helm template matura $chart "${base[@]}" --set keycloak.socialProviders.google.existingSecret=g \
@@ -379,6 +402,11 @@ assert 'agentcanvas' not in c"
 import json,sys; p={x['alias']:x for x in json.loads(sys.argv[3])}
 assert list(p)==['google'] and p['google']['config']['clientId']=='google-id'"
   check "the token mapper is loaded" bash -c "docker logs $name 2>&1 | grep -q 'matura-token-mapper'"
+  port=$(docker port $name 8080/tcp | sed -n 's/.*://p' | head -n1)
+  render "${pub[@]}" --show-only templates/ingress.yaml > "$tmp/ingress.yaml" 2>/dev/null
+  if python3 -I deploy/test_ingress.py "$tmp/ingress.yaml" matura "http://127.0.0.1:$port"; then
+    pass "KC1 sign-in works through the published paths, and disguised paths do not reach the master realm"
+  else fail "KC1 the published paths against Keycloak"; fi
   [ $failed -eq 0 ] || docker logs $name 2>&1 | grep -E 'ERROR' | head
   docker rm -f $name >/dev/null
 

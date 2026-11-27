@@ -47,6 +47,17 @@
 {{- if and (gt (int .Values.maturad.preStopSeconds) 0) (semverCompare "<1.30.0-0" .Capabilities.KubeVersion.Version) }}
 {{- fail "the preStop sleep needs Kubernetes 1.30 or newer: set maturad.preStopSeconds=0 and raise maturad.shutdownDelay" }}
 {{- end }}
+{{- /* what the ingress publishes of Keycloak */}}
+{{- if and .Values.ingress.enabled .Values.keycloak.enabled }}
+{{- if eq (include "matura.realmName" .) "master" }}
+{{- fail "keycloak.issuer names the realm master, Keycloak's administrator realm: people sign in to a realm of their own" }}
+{{- end }}
+{{- range .Values.ingress.keycloak.extraPaths }}
+{{- if not (and (kindIs "string" .) (hasPrefix "/" (toString .))) }}
+{{- fail "ingress.keycloak.extraPaths is a list of paths that start with /, such as /realms/other/" }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- /* in production every ingress host is served over TLS */}}
 {{- if and .Values.ingress.enabled (ne .Values.env "development") }}
 {{- $hosts := list .Values.ingress.maturad.host }}

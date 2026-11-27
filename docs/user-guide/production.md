@@ -146,6 +146,16 @@ come from your own certificate authority, see [private certificate authority](..
    **You should see** `404`. Never publish port 6007 through an ingress or a public load balancer
    ([details](../guide/kubernetes.md#the-internal-api)).
 
+5. Check that the sign-in server's administrator realm is not public, and that signing in is:
+
+   ```sh
+   curl -s -o /dev/null -w '%{http_code}\n' https://login.example.com/realms/master
+   curl -s -o /dev/null -w '%{http_code}\n' https://login.example.com/realms/matura/.well-known/openid-configuration
+   ```
+
+   **You should see** `404`, then `200`
+   ([what is published](../guide/kubernetes.md#what-the-ingress-publishes-of-keycloak)).
+
 | Problem | Fix |
 |---|---|
 | The install stops at the migration | `kubectl logs job/matura-migrate`. Check the database address, users and passwords. |
@@ -157,7 +167,9 @@ More settings, your own Keycloak and fine-grained permissions: [Kubernetes guide
 
 ## How to create the first operator
 
-The ingress does not publish Keycloak's administration pages, so run its command-line tool inside the cluster.
+The ingress does not publish Keycloak's administration pages or its administrator realm (`master`), only what signing
+in needs. So run its command-line tool inside the cluster
+([details](../guide/kubernetes.md#reaching-keycloaks-administration)).
 
 1. Open a shell in Keycloak:
 

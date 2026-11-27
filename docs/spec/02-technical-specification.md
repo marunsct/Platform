@@ -1959,7 +1959,9 @@ maturad's, port 6006 is open to the monitoring namespace only, and an ingress ou
 `trustedProxies` sets
 `MATURA_TRUSTED_PROXIES` and Keycloak's `KC_PROXY_TRUSTED_ADDRESSES`. The chart runs `maturad migrate` as a pre-install and pre-upgrade Job; its serving pods get
 `MATURA_DATABASE_URL` (and `MATURA_WORKER_DATABASE_URL` when the database Secret has `workerUrl`) but never the owner
-URL. Outgoing email: the chart's `smtp` values reach maturad and, through placeholders resolved at the
+URL. The ingress publishes of its Keycloak only `/realms/<realm>`, `/realms/<realm>/` and
+`/resources/` (`<realm>` from the issuer; `ingress.keycloak.extraPaths` adds more), never `master` or `/admin`;
+Keycloak refuses paths that are not normalised. Outgoing email: the chart's `smtp` values reach maturad and, through placeholders resolved at the
 realm's first import, the realm's mail settings (`MATURA_KEYCLOAK_SMTP_HOST`, `_PORT`, `_FROM`, `_STARTTLS`, `_SSL`,
 `_AUTH`, `_USER`, `_PASSWORD`; the login only from `smtp.existingSecret`). Without `smtp.addr` the chart's realm has no
 mail settings; the shipped realm file defaults to an empty host. The Compose file sets Mailpit. Keycloak requires

@@ -20,6 +20,16 @@ app.kubernetes.io/component: {{ .component }}
 {{- .Values.keycloak.issuer | default (printf "%s/realms/matura" (trimSuffix "/" .Values.keycloak.hostname)) }}
 {{- end }}
 
+{{/* The realm people sign in to: the last part of the issuer's address, …/realms/<name>. */}}
+{{- define "matura.realmName" -}}
+{{- $issuer := include "matura.issuer" . | trimSuffix "/" -}}
+{{- $name := regexFind "/realms/[^/]+$" $issuer | trimPrefix "/realms/" -}}
+{{- if not (and $name (regexMatch "^[A-Za-z0-9._~-]+$" $name) (not (has $name (list "." "..")))) -}}
+{{- fail (printf "keycloak.issuer must end in /realms/<name>, the name of letters, digits and . _ ~ -, got %q" $issuer) -}}
+{{- end -}}
+{{- $name -}}
+{{- end }}
+
 {{/*
 The realm to import: the repository's, plus the social sign-in providers that have a client configured, without mail
 settings when there is no mail server.
