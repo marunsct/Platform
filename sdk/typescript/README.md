@@ -4,9 +4,14 @@ The Matura SDK for TypeScript and Node.js 20+. It verifies Matura access tokens,
 webhooks, and keeps the `matura_*` contract tables current (contract: `docs/spec/03-app-integration-contract.md`).
 It has no runtime dependencies: it uses `node:crypto` and the global `fetch`.
 
+The package is not published yet. Build it in your copy of the Matura repository, then install it from there:
+
 ```sh
-npm install @matura/sdk
+cd /path/to/matura/sdk/typescript && npm ci          # builds dist/
+cd /path/to/your/app && npm install /path/to/matura/sdk/typescript
 ```
+
+Once published it will be `npm install @matura/sdk`.
 
 ## Verify a token (Express)
 

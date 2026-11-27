@@ -5,9 +5,14 @@ signed webhooks, and keeps the `matura_*` contract tables current in PostgreSQL 
 `docs/spec/03-app-integration-contract.md`). It uses the standard library and pgx v5 only, and matches the Python and
 TypeScript SDKs feature for feature.
 
+No version of the module is released yet. To build against your copy of the Matura repository:
+
 ```sh
-go get github.com/marunsct/Platform/sdk/go
+go mod edit -replace github.com/marunsct/Platform/sdk/go=/path/to/matura/sdk/go
+go mod tidy                 # after your code imports it
 ```
+
+`go get github.com/marunsct/Platform/sdk/go` fetches it from GitHub if you can reach the repository.
 
 ## Verify tokens (net/http)
 

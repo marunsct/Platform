@@ -23,14 +23,14 @@ calls your app's own API to see whether it keeps tenants apart and refuses what 
 | | a changed body with the old signature; a timestamp 10 minutes old; another secret; no signature | 4xx |
 
 Seed and event checks run only when the manifest has a `webhook_path`. Tokens carry `typ` (`Bearer`), `iss`, `aud`, `azp`, `sub`,
-`iat`, `exp`, `email`, `email_verified`, `name`, `tid`, `tenant`, `wid`, `troles`, `roles`, `perms`, `ver` and
-`pmode` (contract §2); `perms` lists every permission the manifest names, so the app must not need `"*"`.
+`iat`, `exp`, `email`, `email_verified`, `name`, `tid`, `tenant`, `wid`, `troles`, `roles`, `perms`, `ver`,
+`pmode` and `sid` (contract §2); `perms` lists every permission the manifest names, so the app must not need `"*"`.
 
 ## Running it
 
 ```sh
 go build ./cmd/matura-conformance
-matura-conformance --app http://localhost:8000 --manifest matura/manifest.json --webhook-secret whsec_dev
+./matura-conformance --app http://localhost:8000 --manifest matura/manifest.json --webhook-secret whsec_dev
 ```
 
 It starts the issuer first and prints how to start your app:
@@ -65,7 +65,7 @@ against a development database.
 
 ```sh
 docker run --rm -p 127.0.0.1:6379:6379 valkey/valkey:9-alpine valkey-server --requirepass dev-admin
-matura-conformance --app http://localhost:8000 --manifest matura/manifest.json \
+./matura-conformance --app http://localhost:8000 --manifest matura/manifest.json \
   --valkey redis://default:dev-admin@127.0.0.1:6379
 ```
 
@@ -140,7 +140,8 @@ FAILED: 18 passed, 1 failed, 2 skipped
 ```
 
 `SKIP` means a check could not run (no webhook path, no permission given, or an earlier step failed); skips alone do
-not fail the run. The exit code is 0 when no check failed and 1 otherwise (2 for bad flags or manifest). With
+not fail the run. The exit code is 0 when no check failed, 1 when a check failed or the app never answered, and 2 for bad flags or a
+bad manifest, or when the test issuer or Valkey cannot be set up. With
 `--json` the report is `{"app", "issuer", "audience", "ok", "passed", "failed", "skipped", "checks": [{"id",
 "group", "title", "status", "reason"}]}`; check ids such as `auth/notes/expired` or `isolation/notes/list-other` are
 stable, so CI can assert on them.

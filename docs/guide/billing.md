@@ -20,7 +20,8 @@ curl -X PUT "$MATURA/admin/v1/tenants/$TID/plan" -H "Authorization: Bearer $OPER
 ```
 
 A **hard** limit refuses quota beyond it. A **soft** limit only sends `matura.usage.threshold` at 80% and 100%.
-Override a meter for one tenant with `entitlement_overrides`, using the same shape.
+Override a meter for one tenant with `overrides` in `PUT /admin/v1/tenants/{tid}/plan`, in the same shape as `limits`
+(it replaces all of that tenant's overrides).
 
 ## 2. Count usage in the app
 

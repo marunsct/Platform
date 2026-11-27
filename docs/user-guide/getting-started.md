@@ -1,0 +1,131 @@
+# Try Matura on your computer
+
+This takes about 15 minutes, most of it waiting for the first build.
+
+> **For testing only.** Every password and key in this setup is public. Never use it for real people or data.
+
+You need Git, Docker with Docker Compose, and a web browser. The commands are for a macOS or Linux terminal.
+
+- [How to start Matura](#how-to-start-matura)
+- [How to make yourself the operator](#how-to-make-yourself-the-operator)
+- [How to create your first organisation and invite someone](#how-to-create-your-first-organisation-and-invite-someone)
+- [How to stop, restart or delete it](#how-to-stop-restart-or-delete-it)
+- [The quick developer mode](#the-quick-developer-mode)
+
+## How to start Matura
+
+1. Get the code and go into its folder.
+
+   ```sh
+   git clone https://github.com/marunsct/Platform matura && cd matura
+   ```
+
+2. Turn on real sign-in. Keep using this same terminal for the whole guide.
+
+   ```sh
+   export MATURA_COMPOSE_AUTH=oidc
+   ```
+
+3. Start everything.
+
+   ```sh
+   docker compose -f deploy/compose/compose.yaml up --build -d
+   ```
+
+4. Wait until Matura is ready. This command prints `204` when it is.
+
+   ```sh
+   curl -s -o /dev/null -w '%{http_code}\n' http://localhost:6001/healthz/ready
+   ```
+
+5. Open http://localhost:6001/portal/ in your browser.
+
+**You should see** a page headed **Sign in to your account**.
+
+![Sign-in page with fields for email and password, a Forgot Password link, a passkey button and a Register link](images/sign-in.png)
+
+> If you open a new terminal later, run the `export` line again before any `docker compose ... up` command.
+> Without it, Matura restarts in [developer mode](#the-quick-developer-mode).
+
+## How to make yourself the operator
+
+The **operator** runs the installation: registers apps, sets up plans and looks after organisations.
+
+1. Open http://localhost:6002/admin. Sign in with user `admin` and password `admin`.
+   This is the sign-in server's own administration page.
+2. Click **Manage realms**, then **matura**. A *realm* is the sign-in server's name for one set of users.
+3. Click **Users**, then **Create new user** (or **Add user** if the list is not empty).
+4. Turn **Email verified** on. Type an email such as `olu@operator.example`, and a first and last name.
+   Click **Create**.
+5. Open the **Credentials** tab and click **Set password**. Type a password of at least 12 characters twice.
+   Turn **Temporary** off. Click **Save**, then **Save password**.
+6. Open the **Role mapping** tab. Click **Assign role**, then **Realm roles**. Tick **matura-operator** and
+   click **Assign**.
+7. Open a private browser window, go to http://localhost:6001/portal/ and sign in with the new user.
+8. Operators need a second factor. Scan the picture with an authenticator app on your phone, type the six-digit
+   code, give the device a name and click **Submit**.
+
+   ![Second-factor setup page with a barcode to scan and a link for people who cannot scan](images/second-factor-setup.png)
+
+9. Save the recovery codes somewhere safe. Tick **I have saved these codes somewhere safe** and continue.
+
+**You should see** the **Installation** dashboard, with counts of tenants, users and apps.
+("Tenant" is another word for organisation.)
+
+Next, as operator, you can [register an app](operators.md#how-to-register-an-app).
+
+## How to create your first organisation and invite someone
+
+Use a second browser (or a new private window) so you can be a different person.
+
+1. Open http://localhost:6001/portal/ and click **Register**.
+2. Type an email such as `ana@acme.example` and a name. Submit.
+3. Open the test mailbox at http://localhost:6003. Open the **Verify email** message and open its link in the
+   same browser. The link works for 5 minutes.
+4. Choose a password: at least 12 characters, and not your email address.
+
+   **You should see** **You are not in any organisation yet**.
+
+5. Click **Create an organisation**, type a name such as `Acme` and click **Create**.
+
+   **You should see** the Acme overview, with **you: owner** under the name.
+
+6. Click **Invitations**, then **Invite people**. Type `mia@acme.example` and click **Send invitation**.
+7. The invitation is in the test mailbox. Open its link in a third private window and follow
+   [How to accept an invitation](members.md#how-to-accept-an-invitation).
+
+**You should see** Mia listed under **Members** in Acme.
+
+## How to stop, restart or delete it
+
+| To | Run |
+|---|---|
+| Stop it and keep your data | `docker compose -f deploy/compose/compose.yaml down` |
+| Start it again | `export MATURA_COMPOSE_AUTH=oidc`, then `docker compose -f deploy/compose/compose.yaml up -d` |
+| Delete it with all its data | `docker compose -f deploy/compose/compose.yaml down -v` |
+
+The test mailbox forgets its emails when it stops. If you also started Valkey ([developers](developers.md#how-to-prepare-your-test-machine)), add
+`--profile valkey` before `down` or `up`.
+
+**Ports already in use?** Set other ports before you start, then use them in every address:
+`export MATURA_COMPOSE_PORT=7001 MATURA_COMPOSE_KEYCLOAK_PORT=7002 MATURA_COMPOSE_MAILPIT_PORT=7003 MATURA_COMPOSE_OPENFGA_PORT=7004`.
+
+## The quick developer mode
+
+If you leave out `export MATURA_COMPOSE_AUTH=oidc`, Matura trusts whatever you say about who you are. There are no
+passwords. This is handy for testing the API, and dangerous anywhere else.
+
+1. Start with `docker compose -f deploy/compose/compose.yaml up --build -d` and open http://localhost:6001/portal/.
+2. On **Sign in as a test user**, keep the **User id** shown (write it down to be the same person next time),
+   type an email and name, tick **Installation operator** if wanted, and click **Continue**.
+
+![Developer-mode sign-in page asking for a user id, email, name and whether to act as operator](images/development-sign-in.png)
+
+**Limits of this mode:**
+
+- Invitation links cannot be accepted: the page says **Something went wrong**. Use real sign-in to try invitations.
+- Apps cannot be tried end to end, because the people you invent here do not exist in the sign-in server.
+
+When you switch from this mode to real sign-in, delete the data first (`down -v`), so you start clean.
+
+The [project README](../../README.md#try-it-on-your-machine) shows the same steps with `curl`.

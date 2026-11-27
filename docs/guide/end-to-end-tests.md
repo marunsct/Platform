@@ -24,11 +24,12 @@ It is its own Compose project (`matura-e2e`) on its own ports, so it runs beside
 
 | Port | Service |
 |---|---|
-| 27001 | maturad (`MATURA_AUTH=oidc`; the Python SDK stage restarts it with `dev`) |
+| 27001 | maturad (`MATURA_AUTH=oidc`; the Python SDK and linked-services stages restart it with `dev`) |
 | 27002 | Keycloak |
 | 27003 | Mailpit |
 | 27004 | OpenFGA |
 | 27005 | `matura-mockidp` ([e2e/compose.yaml](../../e2e/compose.yaml); it signs in whoever asks) |
+| 27006 | a second `matura-mockidp`, the SAML identity provider |
 | 27007 | the sample app's pages, for the browser tests of choosing an organisation |
 | 27008, 27009 | the conformance stage's sample app and token issuer |
 | 27010 | the sample FastAPI and Celery app of the linked-services stage |
@@ -93,5 +94,5 @@ The browser tests use the portal that `maturad` embeds (`internal/portal/dist`),
 `web/portal`, run `make portal` before them.
 
 A browser test fails on any console error, page error or HTTP status of 400 or more that it did not declare with
-`problems.expectHttp` or `problems.expectPageError`. Two are expected: the 404 that means an organisation has no
-identity provider yet, and a script error on Keycloak 26.8's own registration page.
+`problems.expectHttp` or `problems.expectPageError`: each test declares the refusals it provokes. Two recur: the 404
+that means an organisation has no identity provider yet, and a script error on Keycloak 26.8's own registration page.

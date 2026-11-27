@@ -90,7 +90,7 @@ helm install matura deploy/helm/matura \
   --set publicURL=https://id.example.com --set keycloak.hostname=https://login.example.com \
   --set database.existingSecret=matura-db --set secrets.existingSecret=matura-secrets \
   --set keycloak.database.existingSecret=keycloak-db --set keycloak.adminSecret=keycloak-admin \
-  --set ingress.enabled=true --set ingress.className=nginx \
+  --set ingress.enabled=true --set ingress.className=traefik \
   --set ingress.maturad.host=id.example.com --set ingress.keycloak.host=login.example.com \
   --set 'ingress.tls[0].secretName=matura-tls' --set 'ingress.tls[0].hosts={id.example.com,login.example.com}' \
   --set smtp.addr=smtp.example.com:587 --set smtp.from=no-reply@example.com

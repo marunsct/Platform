@@ -47,7 +47,7 @@ Manage it:
 | Delete | `DELETE …/agents/{id}` |
 
 Deactivation stops new tokens at once. This covers the agent's own tokens and tokens for people it acts for. Tokens
-already issued expire within 5 minutes. Every change is in the tenant's audit log (`agent.*`).
+already issued are revoked at once; an app that does not follow revocations accepts them for up to 5 minutes. Every change is in the tenant's audit log (`agent.*`).
 
 ## 2. The agent's own token
 

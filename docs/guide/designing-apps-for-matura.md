@@ -24,7 +24,7 @@ tenants apart even when your code has a bug.
 | Permission check on each request | | ✓ reads `perms` from the token |
 | Business data (runs, documents, canvases …) | | ✓ with `tenant_id` on every row |
 | Where each tenant's data is stored | decides mode per plan; can create schemas and databases | runs its migrations there |
-| Audit of identity, membership and role changes | ✓ | records its own business actions (to Matura's audit from M3) |
+| Audit of identity, membership and role changes | ✓ | records its own business actions (writing them to Matura's audit log is not built) |
 | App settings per user | | ✓ in its own table keyed by `user_id` |
 
 If you are about to build a screen for inviting people, changing someone's role or creating an organisation: stop,
@@ -60,11 +60,11 @@ An installation operator registers your app from its manifest, and applies it ag
 (**Installation → Apps**, [portal](portal.md#the-operator-area)), or from a script or pipeline with `matura app apply`:
 
 ```sh
-go build -o matura ./cmd/matura
+go build -o matura ./cmd/matura                       # needs Go 1.27
 export MATURA_URL=https://matura.example.com
 export MATURA_TOKEN=<an operator's access token>      # kubernetes.md, "Scripts and CI"
-matura app apply --dry-run matura.yaml                # what would change; stores nothing
-matura app apply matura.yaml                          # register or update
+./matura app apply --dry-run matura.yaml              # what would change; stores nothing
+./matura app apply matura.yaml                        # register or update
 ```
 
 ```text
@@ -102,7 +102,7 @@ You can adopt Matura in steps; each level works in any language (ADR 0009).
 
 | Level | You get | You build |
 |---|---|---|
-| 0 Gateway | sign-in and tenant headers with no code change | trust only the gateway; read `X-Matura-*` headers |
+| 0 Gateway (planned, not built) | sign-in and tenant headers with no code change | trust only the gateway; read `X-Matura-*` headers |
 | 1 Sign-in | users, tenants, roles and permissions on every request | an OIDC login, a JWT check, `perms` checks |
 | 2 Directory | names, emails and members of people who are not signed in; removals | contract tables, one webhook endpoint, a feed reader |
 | 3 Data placement | tenants on shared, schema or database storage, created by Matura or by you | ask for the placement, route connections yourself (§7.3), migrate on `placement.provisioned` |
@@ -138,16 +138,19 @@ Most apps want level 2: any screen that lists people ("assigned to", "created by
 1. **Declare permissions, not roles.** Your manifest lists the actions your code checks, named `resource.action`:
 
    ```yaml
-   spec:
-     permissions:
-       - { name: doc.read,    description: Open documents }
-       - { name: doc.edit,    description: Edit documents }
-       - { name: doc.share,   description: Share outside the workspace }
-       - { name: billing.view, description: See invoices }
-     roles:                     # starter roles only; tenant admins and operators edit them in Matura
-       - { name: editor, permissions: [doc.read, doc.edit] }
-       - { name: viewer, permissions: [doc.read] }
-     defaultRole: viewer
+   slug: docs
+   name: Docs
+   auth: { redirect_uris: ["https://docs.example.com/callback"], public_client: true }
+   permissions:
+     - { name: doc.read,    description: Open documents }
+     - { name: doc.edit,    description: Edit documents }
+     - { name: doc.share,   description: Share outside the workspace }
+     - { name: billing.view, description: See invoices }
+   roles:                     # starter roles only; operators edit them in Matura
+     - { name: editor, permissions: [doc.read, doc.edit] }
+     - { name: viewer, permissions: [doc.read] }
+   default_role: viewer
+   tenancy: { modes: [shared], managers: [platform] }
    ```
 
 2. **Check `perms` in code, never role names.** Roles are renamed and edited in Matura; permissions are stable
@@ -155,7 +158,7 @@ Most apps want level 2: any screen that lists people ("assigned to", "created by
 
    ```python
    @app.post("/docs/{id}/share")
-   def share(id: UUID, p: Principal = Depends(require_permission("doc.share"))): ...
+   def share(id: UUID, p: Principal = matura.require_permission("doc.share")): ...   # matura = MaturaFastAPI(verifier)
    ```
 
 3. **Check on the server, hide in the UI.** The UI may hide a button when `perms` lacks it; the API must still refuse.
@@ -389,13 +392,12 @@ Binding key names, with a ready `uri`. Upgrade every `maturad` replica before yo
 instance the operator registered:
 
 ```yaml
-spec:
-  services:
-    - name: cache
-      kind: valkey
-      modes: [shared, tenant]
-      default: shared
-      manager: platform
+services:
+  - name: cache
+    kind: valkey
+    modes: [shared, tenant]
+    default: shared
+    manager: platform
 ```
 
 Use the SDK's helper, and **start every key and channel with it**:
@@ -447,17 +449,16 @@ writes for everyone.
 own:
 
 ```yaml
-spec:
-  services:
-    - name: queue
-      kind: valkey
-      modes: [shared, tenant]       # shared is required: Celery logs in with the app's shared login
-      manager: platform
-    - name: jobs
-      kind: celery
-      broker: queue
-      results: queue
-      database: main
+services:
+  - name: queue
+    kind: valkey
+    modes: [shared, tenant]       # shared is required: Celery logs in with the app's shared login
+    manager: platform
+  - name: jobs
+    kind: celery
+    broker: queue
+    results: queue
+    database: main
 ```
 
 ```python
@@ -591,7 +592,7 @@ Go, `revs.poll(api, "notes", { signal })` in TypeScript, `asyncio.create_task(re
 
 ## 9. User interface
 
-1. **Sign-in button, not a sign-in form.** Redirect to Matura; it themes per tenant.
+1. **Sign-in button, not a sign-in form.** Redirect to Matura.
 2. **Tenant switcher.** The least work is a "Switch organisation" button that redirects with
    `matura_tenant=@choose`; to draw your own, see §9.1.
 3. **People pickers read `matura_user` joined with `matura_membership`** for the current tenant; never call Matura
@@ -604,7 +605,7 @@ Go, `revs.poll(api, "notes", { signal })` in TypeScript, `asyncio.create_task(re
 ### 9.1 Choosing and switching organisation
 
 These work with any OpenID Connect library that lets you add a parameter to the authorisation request and to the token
-request. The sample app [`e2e/fixtures/notes_web.py`](../../e2e/fixtures/notes_web.py) does all of them over plain
+request. The sample app [`e2e/fixtures/notes_web.py`](../../e2e/fixtures/notes_web.py) does all of them
 with [Authlib](https://docs.authlib.org) on the server and, at `/spa`, with
 [oidc-client-ts](https://github.com/authts/oidc-client-ts) in the browser
 ([`notes_spa.js`](../../e2e/fixtures/notes_spa.js)); [`e2e/tests/notes-app.spec.ts`](../../e2e/tests/notes-app.spec.ts)
@@ -684,7 +685,7 @@ token the page sends it.
 - Jobs carry `tenant_id` in their payload and open a tenant session before touching data; a job without a tenant is
   an operator job and must say so.
 - Public APIs of your app accept Matura tokens (users or service accounts); don't issue your own API keys. Service
-  accounts and API keys come from the portal (TS8).
+  Owners and admins create service accounts in the portal (**Agents**); API keys are not built yet.
 - AI agents acting for a user get their own identity and scoped, revocable tokens (TS15); design tool calls so the
   agent's token, not the user's, reaches your API.
 
@@ -696,7 +697,7 @@ token the page sends it.
 | Cross-tenant | create records as tenant A, read and write them as tenant B through every route: expect 404 |
 | RLS fails closed | open a transaction without `matura.tenant_id`: every tenant table returns no rows |
 | Sync | feed shuffled and duplicated events: the contract tables end in the same state |
-| Conformance | `matura-conformance --app <url> --manifest matura.yaml` before each release |
+| Conformance | `./matura-conformance --app <url> --manifest matura.yaml` before each release |
 | Modes | run the cross-tenant suite once per storage mode your app supports |
 
 ## 12. Checklist before you ship
@@ -720,11 +721,12 @@ token the page sends it.
 ## 13. Moving an existing app
 
 1. Write the manifest (permissions from the checks your code already does; starter roles matching today's roles).
-2. Add the contract tables and the webhook endpoint; import existing users into Matura (the import keeps their ids
-   or maps old ids to Matura ids in a mapping table).
+2. Add the contract tables and the webhook endpoint; import existing users into Matura
+   ([`matura import`](migrating.md)). People get Matura ids: map your old ids to them yourself (accounts the import
+   creates carry the old one as the attribute `matura_import_id`; existing accounts are matched by email).
 3. Add `tenant_id` to your tables; for an app without tenants, put all existing data into one tenant first.
 4. Switch sign-in to Matura behind a flag; keep the old login for one release.
 5. Replace role checks with permission checks; remove members and roles screens; link to the portal.
 6. Turn on RLS and run the cross-tenant suite and the conformance kit.
 
-DevFlow (TS7d) and AgentCanvas (TS9a) follow these steps; their pull requests are the worked examples.
+AgentCanvas (TS9a) is the worked example of these steps; DevFlow has not been started.
