@@ -1076,7 +1076,7 @@ driver:
 | Operation | Contract |
 |---|---|
 | `Check(instance)` | the instance is reachable, of a supported version, and the admin credentials can do what provisioning needs (`POST /admin/v1/service-instances/{id}/test`, for Postgres also `…/db-servers/{id}/test`). Postgres 15 or newer; Valkey 7.2 or newer, or Redis 7 or newer, on every server of a cluster or primary with replicas, each with an ACL file and no password-less default user |
-| `Ensure(binding)` | the namespace and credentials exist and are closed to others; safe to repeat after any partial failure; what is there already is taken over only as §7.1 says |
+| `Ensure(binding)` | the namespace and credentials exist and are closed to others; safe to repeat after any partial failure; what is there already is taken over only as §7.1 says; on an engine version older than `Check` accepts, nothing is made (what exists there goes on being rotated, suspended, checked and dropped) |
 | `Suspend(binding)`, `Resume(binding)` | own-namespace rungs: the credentials stop working and open connections end; the reverse. Shared rungs: nothing |
 | `Rotate(binding)` | the next password, stored before the engine is told, applied in place (§7.4) |
 | `Drop(binding)` | namespace and credentials are removed. Valkey `tenant` mode: delete the user, then unlink the prefix in every numbered database of every primary; `shared` mode: unlink the tenant's prefix (the app's user stays). Postgres never drops a database that other bindings record (§7.1) |

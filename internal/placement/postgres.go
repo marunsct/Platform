@@ -42,6 +42,7 @@ type Postgres struct {
 	// Extensions is the operator's allow-list of Postgres extensions (MATURA_POSTGRES_EXTENSIONS); an app's others
 	// are refused.
 	Extensions []string
+	anyVersion bool // tests only: provision on servers older than the oldest supported
 }
 
 // Check connects with the admin role and reports whether it can do what provisioning needs.
@@ -134,6 +135,17 @@ func (p *Postgres) Ensure(ctx context.Context, server uuid.UUID, j store.Placeme
 		return out, err
 	}
 	defer c.Close(context.WithoutCancel(ctx))
+	// checked here, where something would be made: what exists on such a server goes on being served
+	var version int
+	var named string
+	if err := c.QueryRow(ctx, `SELECT current_setting('server_version_num')::int, current_setting('server_version')`).
+		Scan(&version, &named); err != nil {
+		return out, err
+	}
+	if why := store.UnsupportedPostgres(version); why != "" && !p.anyVersion {
+		return out, fmt.Errorf("%s (this server runs %s): upgrade it, or drain it so that placements go elsewhere", why,
+			named)
+	}
 	switch j.Mode {
 	case "shared":
 		out.Database, out.Owner, out.Role = ident(prefix(j), "shared"), ident(prefix(j), "owner"), ident(prefix(j), "app")

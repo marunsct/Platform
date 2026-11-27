@@ -131,6 +131,14 @@ entries in a tenant's audit log about drift, server assignment and placements na
 with a tenant owner's token needs an operator's. Entries written by earlier builds stay as they are: the audit log is
 a hash chain and is not rewritten.
 
+## Registered servers older than PostgreSQL 15
+
+Nothing new is provisioned on them: a placement that lands there is `failed` with `PostgreSQL 15 or newer is required`.
+Tenants already provisioned there go on being served, rotated, suspended and deleted. A new shared tenant of an app
+whose shared database is on such a server fails too. Upgrade the server (its address staying the same, retries follow
+by themselves), or set it to `draining` and assign the failed placement another; an app's further shared tenants then
+get a shared database on the new one.
+
 ## Valkey bindings: migrations 0050 and 0051
 
 `0050` adds two empty columns to `binding` and lets its mode be `tenant`; `0051` checks the existing rows. No action is
