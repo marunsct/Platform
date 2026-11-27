@@ -129,24 +129,42 @@ func FeedLimit(limit int) int {
 	return limit
 }
 
-// PruneOutbox deletes sequenced rows older than keep and moves the horizon, so stale cursors get ErrGone.
+// pruneBatch is how many outbox rows PruneOutbox deletes in one transaction, so that a backlog does not make one
+// long one.
+var pruneBatch = 10000
+
+// PruneOutbox deletes the oldest sequenced rows, up to the first one younger than keep, and moves the horizon with
+// them, so stale cursors get ErrGone. It reads from the oldest row onwards, so its cost follows what there is to
+// delete, not how much the feed keeps. A row older than keep behind a younger one waits until that one is due. The
+// number deleted is returned with an error too: earlier batches stay deleted.
 func (s *Store) PruneOutbox(ctx context.Context, keep time.Duration) (int64, error) {
-	var n int64
-	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		var through *int64
-		if err := tx.QueryRow(ctx, `SELECT max(seq) FROM outbox WHERE seq IS NOT NULL AND created_at < now() - $1::interval`,
-			keep.String()).Scan(&through); err != nil || through == nil {
+	var total int64
+	for {
+		var n int64
+		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+			var through *int64
+			if err := tx.QueryRow(ctx, `SELECT max(seq) FROM (
+					SELECT seq, bool_and(created_at < now() - $1::interval) OVER (ORDER BY seq) AS due
+					FROM (SELECT seq, created_at FROM outbox WHERE seq IS NOT NULL ORDER BY seq LIMIT $2) oldest
+				) o WHERE due`, keep.String(), pruneBatch).Scan(&through); err != nil || through == nil {
+				return err
+			}
+			tag, err := tx.Exec(ctx, `DELETE FROM outbox WHERE seq <= $1`, *through)
+			if err != nil {
+				return err
+			}
+			n = tag.RowsAffected()
+			_, err = tx.Exec(ctx, `UPDATE outbox_horizon SET pruned_through = greatest(pruned_through, $1)`, *through)
 			return err
-		}
-		tag, err := tx.Exec(ctx, `DELETE FROM outbox WHERE seq <= $1`, *through)
+		})
 		if err != nil {
-			return err
+			return total, err
 		}
-		n = tag.RowsAffected()
-		_, err = tx.Exec(ctx, `UPDATE outbox_horizon SET pruned_through = greatest(pruned_through, $1)`, *through)
-		return err
-	})
-	return n, err
+		total += n
+		if n < int64(pruneBatch) {
+			return total, nil
+		}
+	}
 }
 
 // Snapshot is the current state of one tenant as an app sees it, and the feed cursor to continue from.

@@ -9,6 +9,16 @@ Matura is starting. The database was migrated by the Job that runs before each i
 WARNING: trustedProxies is empty. Behind the ingress, set it to the ingress controller's addresses, or client addresses
 in IP allow-lists, the audit log and rate limits are the ingress's.
 {{- end }}
+{{- if .Values.internalAPI.onPublicPort }}
+
+WARNING: internalAPI.onPublicPort is on: /internal/v1 is also served on the public port, which the ingress reaches.
+Once every Keycloak calls http://{{ include "matura.internalService" . }}:6007 (or your route to it), upgrade without it.
+{{- end }}
+{{- if not .Values.keycloak.enabled }}
+
+Your Keycloak calls maturad's internal API at the Service {{ include "matura.internalService" . }}, port 6007, never at
+the public URL (docs/guide/kubernetes.md, "Drop-in mode").
+{{- end }}
 
 Make yourself an operator: give your Keycloak user the realm role "{{ .Values.maturad.operatorRole }}", and sign in
 at once to set up its second factor (a realm imported by an earlier version: docs/guide/kubernetes.md).

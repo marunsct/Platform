@@ -139,6 +139,14 @@ deadlocks with them. After 20 attempts it answers 409 and the role keeps its nam
 | App backend | client-credentials token of the app's confidential client | that app only; tenant given per call and checked against `tenant_app` |
 | Keycloak SPI | client-credentials token of `matura-keycloak` | internal endpoints `/internal/v1/*` only |
 
+**Where `/internal/v1` is served.** Only Keycloak calls it, with `MATURA_INTERNAL_TOKEN`, and it should not be
+reachable by anyone else. With `MATURA_INTERNAL_ADDR` set, maturad serves it on that listener, which serves nothing
+else, and `MATURA_HTTP_ADDR` has no `/internal` route at all (404, however the path is written). It speaks plain HTTP.
+Unset (Compose, development), `MATURA_HTTP_ADDR` serves it, and whatever publishes that address must be kept from it.
+`MATURA_INTERNAL_ON_PUBLIC=on` serves it on both while callers move. The Helm chart sets
+`MATURA_INTERNAL_ADDR=:6007` behind a Service of its own, `<release>-matura-internal`, which the ingress does not
+route to and whose port the network policy opens to the Keycloak pods and `internalAPI.allowFrom` only.
+
 `maturad` verifies tokens with the realm's JWKS (cached, refreshed on unknown `kid`) and accepts access tokens only,
 by the rule apps apply ([contract §2.1](03-app-integration-contract.md)): an ID, refresh, logout or DPoP token
 answers 401, also when it carries maturad's audience. Local development can run with
@@ -1309,6 +1317,8 @@ beat, remote control, revoke, events, canvas, visibility timeout, results, rotat
 - The change feed reads `outbox` ordered by `id` filtered to tenants that enabled the app; the cursor is the last
   `id`. Outbox rows are kept 30 days (feed horizon); older cursors get `410 Gone` and must take a snapshot. When
   every row has been pruned, the end of the feed stays at the pruned position, so new readers start there.
+- The relay's leader prunes at once and then hourly, in a loop of its own, so deliveries go on meanwhile. It deletes
+  from the oldest position up to the first row still to be kept, 10,000 rows a transaction.
 - Events are filtered per app: an app sees only tenants that enabled it and only its own grants.
 
 ### 8.1 Leader election
@@ -1523,6 +1533,8 @@ Valkey instance announces), may be private and are not filtered; webhooks never 
 | `MATURA_WORKER_DATABASE_URL` | same database, runtime role, over a direct (unpooled) connection: where the background loops hold their locks (§8.1); default `MATURA_DATABASE_URL`. Set it whenever `MATURA_DATABASE_URL` goes through a transaction pooler |
 | `MATURA_HTTP_ADDR` | default `:6001` |
 | `MATURA_SHUTDOWN_DELAY` | how long maturad keeps serving after `SIGTERM` once readiness fails (Go duration; default `5s`, `0s` in development; §10.2) |
+| `MATURA_INTERNAL_ADDR` | a listener of its own for `/internal/v1` (§4), e.g. `:6007`; it then is not on `MATURA_HTTP_ADDR`. Unset: `MATURA_HTTP_ADDR` serves it. Needs `MATURA_INTERNAL_TOKEN`; an address that cannot be opened stops maturad. It stays open while maturad drains (§10.2) |
+| `MATURA_INTERNAL_ON_PUBLIC` | `on` serves `/internal/v1` on `MATURA_HTTP_ADDR` besides `MATURA_INTERNAL_ADDR`, for an upgrade in progress (default `off`) |
 | `MATURA_METRICS_ADDR` | default `:6006`; serves Prometheus `/metrics` (request counts and latency, queue backlogs) on its own listener; empty turns it off. An address that cannot be opened stops maturad. The `route` label is the router's pattern (`/v1/tenants/{tid}/members`), or `unmatched`; `method` is a standard method or `other` |
 | `MATURA_ISSUER` | Keycloak realm URL. Outside development: https, and not localhost or a loopback address |
 | `MATURA_AUTH` | `oidc` (default) or `dev` |
@@ -1540,7 +1552,7 @@ Valkey instance announces), may be private and are not filtered; webhooks never 
 | `MATURA_SMTP_FROM`, `MATURA_SMTP_USER`, `MATURA_SMTP_PASSWORD` | sender address (default `no-reply@matura.local`) and optional login |
 | `MATURA_KEYCLOAK_CLIENT_SECRET` | secret of the realm's `matura-admin` client; unset: the session, MFA and SSO endpoints answer 503 and erasure does not delete Keycloak accounts |
 | `MATURA_KEYCLOAK_CLIENT_ID` | default `matura-admin` |
-| `MATURA_KEYCLOAK_URL` | Keycloak base URL maturad calls (default: from `MATURA_ISSUER`; the realm is always the issuer's) |
+| `MATURA_KEYCLOAK_URL` | Keycloak base URL maturad calls (default: from `MATURA_ISSUER`; the realm is always the issuer's). It needs `/realms` and `/admin`, so it must not pass through a proxy that publishes only the sign-in paths: the Helm chart sets it to its Keycloak's Service (`keycloak.adminURL`) |
 | `MATURA_POSTGRES_PASSWORD_ROTATION` | how often the passwords of platform-managed database roles and Valkey users are replaced (§7.4): a Go duration of at least `1h` (default `720h`, 30 days), or `off` |
 | `MATURA_POSTGRES_EXTENSIONS` | comma-separated Postgres extensions apps may have created in the storage Matura provisions (§7.7); unset: none |
 | `MATURA_OPERATOR_ROLE` | the realm role that grants operator access (default `matura-operator`) |
@@ -1562,7 +1574,8 @@ Valkey instance announces), may be private and are not filtered; webhooks never 
 `maturad migrate` applies pending migrations as the owner in `MATURA_MIGRATE_DATABASE_URL`, grants
 `MATURA_RUNTIME_ROLE` its privileges (including `SELECT` on `schema_migrations`) and exits, with status 0 on success.
 It reads no other setting, so a migration job holds only the owner credential and the serving pods only the runtime
-one. A server started without `MATURA_MIGRATE_DATABASE_URL` does not migrate: it refuses to start while any of its
+one. It needs the same certificate authorities as the serving pods to verify the database (the Helm chart gives it
+`trustedCA.existingSecret` too). A server started without `MATURA_MIGRATE_DATABASE_URL` does not migrate: it refuses to start while any of its
 own migrations is not applied (a database that is ahead is accepted, so old replicas keep running during a rolling
 upgrade). With the variable set it migrates at start-up, which suits single-machine and development installs.
 
@@ -1570,7 +1583,8 @@ upgrade). With the variable set it migrates at start-up, which suits single-mach
 
 On `SIGTERM` or `SIGINT` the background loops stop and `GET /healthz/ready` answers `503` (`shutting-down`).
 maturad keeps accepting and serving requests for `MATURA_SHUTDOWN_DELAY`, while load balancers take it out of their
-rotation, then closes its listener and gives requests in progress up to 20 s. A second signal ends the process at
+rotation, then closes its listener and gives requests in progress up to 20 s. The internal listener (§4) closes after
+that, in the same way. A second signal ends the process at
 once. The orchestrator's grace period must exceed the delay plus those 20 s (and any `preStop` wait): Kubernetes'
 default of 30 s fits the default delay without a long `preStop`.
 

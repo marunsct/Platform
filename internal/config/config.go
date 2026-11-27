@@ -71,6 +71,10 @@ type Config struct {
 	// PostgresExtensions are the extensions apps may have created in the databases Matura provisions
 	// (MATURA_POSTGRES_EXTENSIONS); none by default.
 	PostgresExtensions []string
+	// InternalAddr is a listener of its own for /internal/v1 (MATURA_INTERNAL_ADDR); empty: HTTPAddr serves it.
+	InternalAddr string
+	// InternalOnPublic has HTTPAddr serve /internal/v1 besides InternalAddr (MATURA_INTERNAL_ON_PUBLIC=on).
+	InternalOnPublic bool
 }
 
 // RateLimits are each replica's request limits (technical specification §9.4); a zero Limit is off.
@@ -115,6 +119,7 @@ func FromEnv() (Config, error) {
 		KEK:                os.Getenv("MATURA_KEK"),
 		KEKProvider:        strings.ToLower(getenv("MATURA_KEK_PROVIDER", "local")),
 		InternalToken:      os.Getenv("MATURA_INTERNAL_TOKEN"),
+		InternalAddr:       os.Getenv("MATURA_INTERNAL_ADDR"),
 		EventSource:        getenv("MATURA_EVENT_SOURCE", "matura://installation/main"),
 		PublicURL:          getenv("MATURA_PUBLIC_URL", "http://localhost:6001"),
 		InviteAcceptURL:    os.Getenv("MATURA_INVITE_ACCEPT_URL"),
@@ -137,6 +142,9 @@ func FromEnv() (Config, error) {
 		return c, err
 	}
 	if c.OperatorServiceAccounts, err = onOff("MATURA_OPERATOR_SERVICE_ACCOUNTS"); err != nil {
+		return c, err
+	}
+	if c.InternalOnPublic, err = onOff("MATURA_INTERNAL_ON_PUBLIC"); err != nil {
 		return c, err
 	}
 	grace := getenv("MATURA_TENANT_DELETE_GRACE", "720h")
@@ -233,6 +241,9 @@ func (c Config) Validate() error {
 	}
 	if c.InternalToken != "" && len(c.InternalToken) < 32 {
 		return errors.New("MATURA_INTERNAL_TOKEN must be at least 32 characters (openssl rand -hex 32)")
+	}
+	if c.InternalAddr != "" && c.InternalToken == "" {
+		return errors.New("MATURA_INTERNAL_ADDR needs MATURA_INTERNAL_TOKEN: without the token the internal API is not served")
 	}
 	if c.SMTPAddr != "" && !strings.Contains(c.SMTPFrom, "@") {
 		return errors.New("MATURA_SMTP_FROM must be an email address")

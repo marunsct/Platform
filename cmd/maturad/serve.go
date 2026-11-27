@@ -36,6 +36,55 @@ func listenMetrics(addr string, h http.Handler, log *slog.Logger) (stop func(), 
 	return func() { _ = srv.Close() }, errc, nil
 }
 
+// apiServer is the HTTP server of a listener of the API.
+func apiServer(h http.Handler, log *slog.Logger) *http.Server {
+	return &http.Server{
+		Handler:           h,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
+	}
+}
+
+// listenInternal serves the internal API on its own address. A listener that cannot be opened is an error, and one
+// that stops later arrives on failed: Keycloak asks it on every sign-in. stop lets the requests in progress finish.
+func listenInternal(addr string, srv *http.Server, log *slog.Logger) (stop func(), failed <-chan error, err error) {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, nil, fmt.Errorf("MATURA_INTERNAL_ADDR: %w", err)
+	}
+	errc := make(chan error, 1)
+	go func() {
+		if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
+			errc <- fmt.Errorf("internal listener stopped: %w", err)
+		}
+	}()
+	log.Info("internal API listening", "addr", ln.Addr().String())
+	return func() {
+		ctx, done := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer done()
+		if srv.Shutdown(ctx) != nil {
+			_ = srv.Close()
+		}
+	}, errc, nil
+}
+
+// either is the first error of two channels; a nil one never sends.
+func either(a, b <-chan error) <-chan error {
+	out := make(chan error, 1)
+	go func() {
+		select {
+		case err := <-a:
+			out <- err
+		case err := <-b:
+			out <- err
+		}
+	}()
+	return out
+}
+
 // serve answers on ln until ctx ends or a listener fails. When ctx ends (SIGTERM) it first calls drain, which makes
 // readiness fail, keeps accepting requests for delay while load balancers stop sending them, then closes the
 // listener and waits for the requests in progress.
