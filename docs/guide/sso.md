@@ -111,6 +111,10 @@ IdPs are hidden there).
 | Everyone | `GET /v1/me/sessions`, end one (`DELETE /v1/me/sessions/{id}`), all (`DELETE /v1/me/sessions`) or all others (`?keep_current=true`); `GET /v1/me/mfa` |
 | Owners, admins | for members they govern (email in a verified domain, or an account the organisation created): list sessions, `POST …/members/{uid}:sign-out`, `POST …/members/{uid}:reset-mfa`; admins not for owners |
 
+A sign-in that needs a second factor fails, with a message that asks for an administrator, when the realm cannot
+provide one (the enrolment action disabled, or the second-factor steps switched off): see
+[passkeys instead of an authenticator app](kubernetes.md#a-second-factor-for-operators).
+
 Set `require_mfa` (**Require a second factor** on the portal's **Settings** page) in the [security policy](../spec/02-technical-specification.md#134-security-policies): members
 without a second factor are asked to set up an authenticator app at their next password sign-in, and everyone with
 one is asked for it. Anyone who has or sets up a second factor is also asked to save recovery codes, which stand in

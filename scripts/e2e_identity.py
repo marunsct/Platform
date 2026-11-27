@@ -848,6 +848,114 @@ sql(f"INSERT INTO security_policy (tenant_id, require_mfa, version) VALUES ('{ti
 grant = direct_grant(member, "another-horse-battery")
 check("access_token" not in grant, f"MFA policy: no password grant without a one-time code: {grant}")
 
+# --- a second factor the realm cannot give (review 2026-11-27, identity and access, finding 3) ----------------------
+def required_action(alias, enabled):
+    url = f"{KCM}/authentication/required-actions/{alias}"
+    action = A.get(url).json()
+    A.put(url, json={**action, "enabled": enabled}).raise_for_status()
+
+
+def requirement(flow, match, value):
+    """Sets a step's requirement and returns the one it had."""
+    url = f"{KCM}/authentication/flows/{urllib.parse.quote(flow)}/executions"
+    step = next(e for e in A.get(url).json() if match(e))
+    A.put(url, json={**step, "requirement": value}).raise_for_status()
+    return step["requirement"]
+
+
+def refused(s, r, why, what):
+    check(not done(r) and "needs a second factor" in text(r) and why in text(r) and "administrator" in text(r),
+          f"{what} fails and says why: {page_kind(r)} {text(r)[:300]}")
+    r = start(s)
+    check(not done(r), f"{what}: no session is left behind")
+
+
+def newcomer(kind, operator=False):
+    address = f"{kind}-{RUN}@home-{RUN}.test"
+    uid = kc_user("matura", address, "correct-horse-battery")
+    if operator:
+        operator_user(address, uid)
+    return address, uid
+
+
+strict, strict_id = newcomer("strict")
+sql(f"""INSERT INTO app_user (id, email, email_verified, status, version) VALUES ('{strict_id}', '{strict}', true, 'active', nextval('matura_version_seq'));
+INSERT INTO membership (tenant_id, user_id, tenant_role, status, version) VALUES ('{tid}', '{strict_id}', 'member', 'active', nextval('matura_version_seq'))""")
+late_social = f"latesocial-{RUN}@home-{RUN}.test"
+kc_user(social_realm, late_social, "idp-password-123")
+social_login(late_social)  # makes the account; the role comes after
+operator_user(late_social, A.get(f"{KCM}/users", params={"email": late_social, "exact": "true"}).json()[0]["id"])
+late_sso = f"latesso-{RUN}@{DOMAIN}"
+kc_user(idp_realm, late_sso, "idp-password-123")
+sso_login(late_sso)
+operator_user(late_sso, A.get(f"{KCM}/users", params={"email": late_sso, "exact": "true"}).json()[0]["id"])
+early, _ = newcomer("early")  # signed in at level 1 before anything is wrong
+early_s = sess()
+check(done(password(early_s, start(early_s), early)), "a level-1 session")
+try:
+    required_action("CONFIGURE_TOTP", False)
+    for what, address, extra in (
+            ("a member of an organisation that requires a second factor", strict, None),
+            ("a new operator", newcomer("newop", True)[0], None),
+            ("a sign-in that asks for acr 2", newcomer("asks")[0], {"acr_values": "2"})):
+        s = sess()
+        refused(s, password(s, start(s, extra), address), "CONFIGURE_TOTP", what)
+        creds = A.get(f"{KCM}/users", params={"email": address, "exact": "true"}).json()[0]["id"]
+        creds = [c["type"] for c in A.get(f"{KCM}/users/{creds}/credentials").json()]
+        check(creds == ["password"], f"{what} is not offered recovery codes first: {creds}")
+    check("access_token" not in direct_grant(strict), "nor does the password grant give them a token")
+    s = sess()
+    check(acr(s, password(s, start(s), newcomer("plain")[0])) == "1", "who needs no second factor still signs in")
+    r = start(early_s, {"acr_values": "2"})
+    check(not done(r) and "CONFIGURE_TOTP" in text(r), f"a step-up fails too: {page_kind(r)} {text(r)[:300]}")
+    # recovery codes can be set up with the password alone: they do not stand in for a factor nobody can have
+    codes_user, _ = newcomer("codes")
+    s = sess()
+    r = password(s, start(s, {"kc_action": "CONFIGURE_RECOVERY_AUTHN_CODES"}), codes_user)
+    check(page_kind(r) == "recovery-setup", f"recovery codes set up at level 1: {page_kind(r)}")
+    codes, r = save_recovery_codes(s, r)
+    check(acr(s, r) == "1", "that sign-in has acr 1")
+    s = sess()
+    r = password(s, start(s), codes_user)
+    check(page_kind(r) == "recovery-code", f"the next one asks for a code: {page_kind(r)}")
+    refused(s, submit(s, r, {"recoveryCodeInput": codes[0]}), "CONFIGURE_TOTP", "a sign-in with only recovery codes")
+    s, r = social_login(late_social)
+    refused(s, r, "CONFIGURE_TOTP", "an operator's social sign-in")
+    s, r = sso_login(late_sso)
+    refused(s, r, "CONFIGURE_TOTP", "an operator's SSO sign-in")
+    s, r = forgot(strict)
+    if page_kind(r) == "new-password":
+        r = submit(s, r, {"password-new": "another-horse-battery", "password-confirm": "another-horse-battery"})
+    refused(s, r, "CONFIGURE_TOTP", "a forgotten-password link")
+    s = sess()
+    check(page_kind(password(s, start(s), op)) == "otp", "who has a factor is asked for it as before")
+finally:
+    required_action("CONFIGURE_TOTP", True)
+s = sess()
+r = password(s, start(s), newcomer("healed", True)[0])
+check(page_kind(r) == "enrol-totp", f"with the action back, an operator enrols again: {page_kind(r)}")
+
+# a flow that no longer asks for the factor a person has
+factors = lambda e: e.get("displayName") == "matura browser second factor"
+was = requirement("matura browser level 2", factors, "DISABLED")
+try:
+    s = sess()
+    refused(s, password(s, start(s), op), "not asked for", "a sign-in whose flow skips the second factor")
+finally:
+    requirement("matura browser level 2", factors, was)
+codes_step = lambda e: e.get("displayName") == "matura direct grant otp"
+s = sess()
+_, r = enrol_totp(s, password(s, start(s), strict))
+_, r = save_recovery_codes(s, r)
+check(acr(s, r) == "2", f"a member who must have a factor enrols one: {page_kind(r)}")
+was = requirement("matura direct grant", codes_step, "DISABLED")
+try:
+    grant = direct_grant(strict)
+    check("access_token" not in grant,
+          f"a password grant that checks no code gives who needs a factor nothing: {str(grant)[:200]}")
+finally:
+    requirement("matura direct grant", codes_step, was)
+
 r = M.delete(f"{MD}/v1/tenants/{tid}/sso")
 check(r.status_code == 204, f"disconnect the IdP: {r.status_code} {r.text[:200]}")
 

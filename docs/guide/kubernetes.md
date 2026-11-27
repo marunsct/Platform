@@ -193,7 +193,14 @@ upgraded one has it off until you set it ([below](#an-existing-realm)). Set `off
 `acr` `"2"` after a second factor: its flows need Keycloak's level-of-authentication condition with level 2, as the
 shipped realm's have.
 
-Nobody is locked out of the browser: an operator without a factor is led through setting one up. **Do that as soon as
+**Passkeys or security keys instead of an authenticator app.** Start Keycloak with
+`--spi-authenticator--matura-second-factor--enrol-action=webauthn-register` (and
+`--spi-authenticator--matura-mfa-policy--enrol-action=webauthn-register` for a realm with the older flows), and keep
+that required action enabled (admin console → Authentication → Required actions) before you disable **Configure OTP**.
+If the action that enrols a factor is disabled or misspelt, everyone who needs a second factor and has none is refused
+at sign-in, with a message naming the action; Keycloak's log says the same at start-up.
+
+Nobody is locked out of the browser while that action is enabled: an operator without a factor is led through setting one up. **Do that as soon as
 the role is given**: until then, whoever knows the password (or can reset it by email) can set up their own. A session
 that was open before the role was given is not asked again; end it (admin console → Users → the user → Sessions). An
 operator who lost every factor uses a recovery code; without one, a Keycloak administrator deletes the credential

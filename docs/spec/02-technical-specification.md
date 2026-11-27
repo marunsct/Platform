@@ -1916,6 +1916,23 @@ sub-flows guarded by Keycloak's level-of-authentication condition (both levels l
    `CONFIGURE_RECOVERY_AUTHN_CODES` when the user has no recovery codes: everyone who has or enrols a second factor
    is asked to save them (Keycloak's set of 12 single-use codes) at that sign-in.
 
+**Fail closed.** Keycloak drops, without a word, a required action that the realm disables or does not have, and skips
+a step the flow switches off. So `matura-second-factor` (and `matura-mfa-policy`, when a factor is required) ends the
+sign-in with an error page that tells the person to ask their administrator, and logs why, when:
+
+- the user has no second factor (TOTP, WebAuthn security key or passkey) and the enrol action cannot give them one:
+  the realm has no required action of that name, it is disabled, its provider is not installed, or it is not one of
+  `CONFIGURE_TOTP`, `webauthn-register` and `webauthn-register-passwordless`. Recovery codes do not make up for the
+  missing factor, since a password is enough to set them up;
+- the user has a second factor and no second-factor step of this sign-in asked for it or a recovery code
+  (`auth-otp-form`, `webauthn-authenticator`, `webauthn-authenticator-passwordless`,
+  `auth-recovery-authn-code-form`).
+
+The `direct_grant` policy step likewise refuses whoever needs a factor unless the grant checked a one-time code. The
+extension logs an error at start-up for each realm that uses one of the two steps while its enrol action cannot enrol.
+A user without a factor enrols one with the password alone (first use is trusted): have operators and owners set
+theirs up early.
+
 **Step-up.** A token's `acr` is `"2"` when the session reached level 2 and `"1"` otherwise; a password grant whose
 one-time code was checked reaches level 2. An app asks for level 2
 with `acr_values=2` (or, to insist, `claims={"id_token":{"acr":{"essential":true,"values":["2"]}}}`); a signed-in
