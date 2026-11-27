@@ -117,8 +117,8 @@ public class MaturaSignInPolicyAuthenticator implements Authenticator {
         boolean required = operator || Boolean.TRUE.equals(answer.claims().get("mfa_required"));
         if ("direct_grant".equals(method)) {
             boolean checked = checkedOneTimeCode(context);
-            if (required && (!user.credentialManager().isConfiguredFor(OTPCredentialModel.TYPE)
-                    || (operator && !checked))) {
+            // having a one-time code is not enough: the flow must have asked for it
+            if (required && (!checked || !user.credentialManager().isConfiguredFor(OTPCredentialModel.TYPE))) {
                 fail(context, method, AuthenticationFlowError.ACCESS_DENIED, Response.Status.FORBIDDEN,
                         "access_denied", "This account must sign in with a second factor: set one up by signing in "
                                 + "in a browser, then send its one-time code with the password grant (totp).");

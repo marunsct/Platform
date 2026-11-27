@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -91,25 +92,46 @@ func (r *Relay) Run(ctx context.Context) {
 func (r *Relay) lead(ctx context.Context) {
 	pool := r.pool()
 	defer pool.Wait()
+	// pruning has a loop of its own: however long it takes, deliveries go on
+	var pruning sync.WaitGroup
+	pruning.Add(1)
+	go func() {
+		defer pruning.Done()
+		r.pruneHourly(ctx)
+	}()
+	defer pruning.Wait()
 	tick := time.NewTicker(r.Interval)
 	defer tick.Stop()
-	lastPrune := time.Time{}
 	for {
 		if err := r.dispatch(ctx, pool, pool.TryGo); err != nil && ctx.Err() == nil {
 			r.Log.Warn("relay round failed", "err", err)
 		}
-		if time.Since(lastPrune) > time.Hour {
-			if n, err := r.Store.PruneOutbox(ctx, r.Keep); err != nil {
-				r.Log.Warn("outbox prune failed", "err", err)
-			} else if n > 0 {
-				r.Log.Info("outbox pruned", "rows", n)
-			}
-			if n, err := r.Store.PruneRevocations(ctx); err != nil {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+// pruneHourly drops what the feed and the revocation list no longer keep, at once and then every hour.
+func (r *Relay) pruneHourly(ctx context.Context) {
+	tick := time.NewTicker(time.Hour)
+	defer tick.Stop()
+	for {
+		n, err := r.Store.PruneOutbox(ctx, r.Keep)
+		if n > 0 {
+			r.Log.Info("outbox pruned", "rows", n)
+		}
+		if err != nil && ctx.Err() == nil {
+			r.Log.Warn("outbox prune failed", "err", err)
+		}
+		if n, err := r.Store.PruneRevocations(ctx); err != nil {
+			if ctx.Err() == nil {
 				r.Log.Warn("revocation prune failed", "err", err)
-			} else if n > 0 {
-				r.Log.Info("revocations pruned", "rows", n)
 			}
-			lastPrune = time.Now()
+		} else if n > 0 {
+			r.Log.Info("revocations pruned", "rows", n)
 		}
 		select {
 		case <-ctx.Done():

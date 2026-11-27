@@ -91,7 +91,7 @@ describe("the support access setting", () => {
       },
     });
     fireEvent.change(await screen.findByLabelText("Who may open this organisation"), { target: { value: "off" } });
-    await screen.findByText(/New requests are refused/);
+    await screen.findByText(/Operators cannot ask for access/);
     expect(sent).toEqual(["patch"]);
   });
 });

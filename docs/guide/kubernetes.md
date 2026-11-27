@@ -107,7 +107,7 @@ curl -fsS -X POST "$PUBLIC_URL/admin/v1/service-instances/<id>/test" -H "Authori
 
 `sslmode` is `verify-full` (default), `require` (encrypted, unverified) or `disable`. If a private authority signed the
 server's certificate, put its certificate in a Secret and set `trustedCA.existingSecret`; it is then trusted for every
-TLS connection maturad makes, and your apps need it too (`client_options={"ssl_ca_certs": …}` for the cache helpers,
+TLS connection maturad and its migration Job make (and OpenFGA), and your apps need it too (`client_options={"ssl_ca_certs": …}` for the cache helpers,
 `tls={"ssl_ca_certs": …}` for `MaturaCelery`). Apps reach the instance at the registered `host` and `port`, so that name
 must resolve for them as well; with network policies of your own, allow both maturad and the apps to it. A Celery
 broker needs an instance that is not a cluster. For development, the Compose file has a Valkey behind
@@ -132,6 +132,20 @@ helm install matura deploy/helm/matura \
   --set smtp.addr=smtp.example.com:587 --set smtp.from=no-reply@example.com
 ```
 
+**A private certificate authority.** If the databases' certificates are signed by an authority of your own (as
+CloudNativePG's are) and the URLs use `sslmode=verify-full`, put its certificate in a Secret and set
+`trustedCA.existingSecret` at the first install:
+
+```sh
+kubectl create secret generic matura-ca --from-file=ca.crt=ca.crt
+helm install … --set trustedCA.existingSecret=matura-ca
+```
+
+maturad, the migration Job and OpenFGA then trust it besides the public authorities (leave `sslrootcert` out of their
+URLs). Keycloak connects through JDBC, which takes the file from its URL:
+`jdbc:postgresql://db:5432/keycloak?sslmode=verify-full&sslrootcert=/etc/matura/ca/ca.crt` in
+`keycloak.database.existingSecret`.
+
 A Job (`maturad migrate`, a pre-install and pre-upgrade hook) migrates the database with the owner's URL before
 anything else changes; the serving pods hold the runtime role's URL only, and refuse to start on a database that lacks
 a migration. If the Job fails, the install or upgrade stops: read `kubectl logs job/<release>-matura-migrate`. The
@@ -144,6 +158,13 @@ chosen by Postgres advisory locks. A lock belongs to a database session: if `url
 transaction mode or a similar pooler, add `workerUrl`, the same database and runtime role over a direct connection
 (up to 8 connections per replica). Keep the migration URL direct too. A loop that finds its lock gone stops
 and is elected again; the log says so.
+
+maturad calls Keycloak's admin API (sessions, second factors, single sign-on connections, agents, app clients,
+temporary-password invitations, account erasure) at the chart's Keycloak Service inside the cluster
+(`MATURA_KEYCLOAK_URL`), because the chart's ingress publishes only `/realms` and `/resources`. The issuer, and every
+link and address people or apps are given, stays the public one. `keycloak.adminURL` changes the address: set it in
+[drop-in mode](#drop-in-mode-your-own-keycloak) when the pods cannot reach `/admin` at the issuer's address. If a
+network policy of your own restricts egress, allow maturad to Keycloak's port 6002.
 
 The realm needs no editing. The portal's redirect URIs on the `matura-console` client come from `publicURL`, and
 social sign-in is off unless you configure it: create a Secret with the keys `clientId` and `clientSecret` and set
@@ -193,7 +214,14 @@ upgraded one has it off until you set it ([below](#an-existing-realm)). Set `off
 `acr` `"2"` after a second factor: its flows need Keycloak's level-of-authentication condition with level 2, as the
 shipped realm's have.
 
-Nobody is locked out of the browser: an operator without a factor is led through setting one up. **Do that as soon as
+**Passkeys or security keys instead of an authenticator app.** Start Keycloak with
+`--spi-authenticator--matura-second-factor--enrol-action=webauthn-register` (and
+`--spi-authenticator--matura-mfa-policy--enrol-action=webauthn-register` for a realm with the older flows), and keep
+that required action enabled (admin console → Authentication → Required actions) before you disable **Configure OTP**.
+If the action that enrols a factor is disabled or misspelt, everyone who needs a second factor and has none is refused
+at sign-in, with a message naming the action; Keycloak's log says the same at start-up.
+
+Nobody is locked out of the browser while that action is enabled: an operator without a factor is led through setting one up. **Do that as soon as
 the role is given**: until then, whoever knows the password (or can reset it by email) can set up their own. A session
 that was open before the role was given is not asked again; end it (admin console → Users → the user → Sessions). An
 operator who lost every factor uses a recovery code; without one, a Keycloak administrator deletes the credential
@@ -376,6 +404,26 @@ A tenant's second-factor rule is checked again at every token an app asks for (`
 browser flow has the step-up levels of the current realm file; with older flows the rule is applied at sign-in alone,
 and Keycloak logs a warning. [Update the flows](sso.md#updating-a-realm-imported-earlier) to close that.
 
+## The internal API
+
+Keycloak asks maturad about every token and sign-in over `/internal/v1`, with `internalToken`. The chart keeps that
+off the public side: maturad serves it on port 6007 only (`MATURA_INTERNAL_ADDR`), behind the Service
+`<release>-matura-internal` (`matura-internal` for a release called `matura`). The ingress, and anything else you point
+at the public Service (port 6001), gets 404 for it. The network policy opens 6007 to the chart's Keycloak pods and to
+`internalAPI.allowFrom`. Check from outside, which must print 404:
+
+```sh
+curl -s -o /dev/null -w '%{http_code}\n' -X POST https://id.example.com/internal/v1/mfa-policy
+```
+
+Never point an ingress or a public load balancer at port 6007. With `networkPolicy.enabled=false`, or a network plugin
+that does not enforce policies, any pod in the cluster can reach it and only the token protects it.
+`internalAPI.onPublicPort=true` serves it on the public port too; it is for
+[upgrades](upgrade.md#the-internal-api-moves-to-its-own-port) only.
+
+A new Keycloak pod starts only once a maturad answers on port 6007 (init container `wait-for-maturad`), so while no
+maturad runs, restarted Keycloak pods wait.
+
 ## Drop-in mode: your own Keycloak
 
 Set `keycloak.enabled=false` and `keycloak.issuer=https://your-keycloak/realms/<realm>`. Install the Matura extension
@@ -384,7 +432,32 @@ and `MATURA_INTERNAL_TOKEN` there, give the `matura-admin` client the `kc-admin-
 realm's allowed protocol mapper types for client administrators to `matura-token-mapper`, and add
 the Matura token mapper to the clients of apps that use Matura. For the organisation chooser, register its required
 action ([above](#adding-the-organisation-chooser-to-an-existing-realm)). Existing users keep signing in as before; they join
-tenants when invited or added.
+tenants when invited or added. maturad calls the admin API (`/admin/realms/<realm>`) at the issuer's address; when
+that path is not open to the pods, set `keycloak.adminURL` to an address where it is (Keycloak's base URL, without
+`/realms/…`), and `trustedCA.existingSecret` if a private authority signed its certificate.
+
+**Reaching the [internal API](#the-internal-api).** Your Keycloak's `MATURA_URL` must lead to port 6007 of the
+internal Service, not to the public URL, and the network policy must name it in `internalAPI.allowFrom`; until both are
+done it cannot issue tokens that need Matura.
+
+- **Keycloak in the same cluster:** `MATURA_URL=http://<release>-matura-internal.<namespace>.svc:6007`, and allow its
+  pods:
+
+  ```yaml
+  internalAPI:
+    allowFrom:
+      - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: identity } }
+        podSelector: { matchLabels: { app: keycloak } }
+  ```
+
+- **Keycloak outside the cluster:** the port speaks plain HTTP and carries the token and people's data, so put TLS in
+  front of it on a private route: an internal gateway or a second, private ingress controller with a rule to the
+  internal Service (`MATURA_URL=https://matura-internal.corp.example.com`), reachable from your Keycloak's addresses
+  only, and its pods in `internalAPI.allowFrom`. Over a network that is already private and encrypted (a VPN), a
+  private load balancer will do: `internalAPI.service.type=LoadBalancer` with your provider's "internal" annotation in
+  `internalAPI.service.annotations`, and the source addresses maturad's pods see in `allowFrom` (`ipBlock`; behind a
+  load balancer these are often the nodes' addresses). A certificate of a private authority goes into Keycloak's
+  truststore.
 
 ## Fine-grained permissions (OpenFGA, optional)
 
@@ -444,8 +517,8 @@ query strings, tokens and bodies are never written. Successful health probes are
   capabilities and the runtime-default seccomp profile. Keycloak writes to `emptyDir` volumes only.
 - maturad, Keycloak and OpenFGA have readiness and liveness probes, spread their replicas across nodes and have a pod
   disruption budget.
-- Network policies allow only the HTTP ports, Keycloak's cache port between Keycloak pods, and OpenFGA from maturad.
-  maturad's metrics port (6006) is reachable from the `monitoring` namespace only; change that with
+- Network policies allow only the HTTP ports, maturad's [internal API](#the-internal-api) (6007) from Keycloak,
+  Keycloak's cache port between Keycloak pods, and OpenFGA from maturad. maturad's metrics port (6006) is reachable from the `monitoring` namespace only; change that with
   `networkPolicy.metricsFrom` (a list of NetworkPolicy peers).
 - With `ingress.enabled`, outside `env=development`, `ingress.tls` must list both hosts.
 - `autoscaling.enabled` adds a CPU-based autoscaler; `metrics.serviceMonitor.enabled` scrapes `/metrics` on port 6006

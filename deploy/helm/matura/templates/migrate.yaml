@@ -57,7 +57,20 @@ spec:
             - name: MATURA_MIGRATE_DATABASE_URL
               valueFrom: { secretKeyRef: { name: {{ $secret }}, key: migrateUrl } }
             - { name: MATURA_RUNTIME_ROLE, value: {{ .Values.database.runtimeRole | quote }} }
+            {{- if .Values.trustedCA.existingSecret }}
+            # for a database whose certificate a private authority signed, as in the serving pods
+            - { name: SSL_CERT_DIR, value: /etc/matura/ca }
+            {{- end }}
+          {{- if .Values.trustedCA.existingSecret }}
+          volumeMounts:
+            - { name: trusted-ca, mountPath: /etc/matura/ca, readOnly: true }
+          {{- end }}
           resources: {{- toYaml .Values.database.migrate.resources | nindent 12 }}
+      {{- with .Values.trustedCA.existingSecret }}
+      volumes:
+        - name: trusted-ca
+          secret: { secretName: {{ . | quote }} }
+      {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector: {{- toYaml . | nindent 8 }}
       {{- end }}

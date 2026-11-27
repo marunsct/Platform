@@ -122,12 +122,29 @@ func (s *Store) CreateInvitation(ctx context.Context, sc Scope, tenantID uuid.UU
 	}
 	var out Invitation
 	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
+		// it makes an owner, or takes the place of an invitation that would have
+		owners := in.TenantRole == "owner"
+		if !owners {
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM invitation WHERE tenant_id = $1
+				AND lower(email) = lower($2) AND state = 'pending' AND tenant_role = 'owner')`, tenantID, in.Email).
+				Scan(&owners); err != nil {
+				return err
+			}
+		}
+		if owners {
+			if err := requireOwner(ctx, tx, sc, tenantID, changeOwnerInvitations); err != nil {
+				return err
+			}
+		}
 		var err error
 		out, err = createInvitation(ctx, tx, tenantID, in, compose)
 		return err
 	})
 	return out, err
 }
+
+// changeOwnerInvitations is what requireOwner refuses to others than owners about invitations.
+const changeOwnerInvitations = "invite owners, or change and withdraw their invitations"
 
 // check validates a new invitation and fills in its defaults.
 func (in *NewInvitation) check() error {
@@ -319,6 +336,11 @@ func (s *Store) ResendInvitation(ctx context.Context, sc Scope, tenantID, id uui
 		if cur.State != "pending" && cur.State != "expired" {
 			return invalid("this invitation was %s; send a new one instead", cur.State)
 		}
+		if cur.TenantRole == "owner" {
+			if err := requireOwner(ctx, tx, sc, tenantID, changeOwnerInvitations); err != nil {
+				return err
+			}
+		}
 		v, err := nextVersion(ctx, tx)
 		if err != nil {
 			return err
@@ -346,6 +368,11 @@ func (s *Store) RevokeInvitation(ctx context.Context, sc Scope, tenantID, id uui
 		}
 		if cur.State == "accepted" {
 			return invalid("this invitation was already accepted; remove the member instead")
+		}
+		if cur.TenantRole == "owner" {
+			if err := requireOwner(ctx, tx, sc, tenantID, changeOwnerInvitations); err != nil {
+				return err
+			}
 		}
 		v, err := nextVersion(ctx, tx)
 		if err != nil {

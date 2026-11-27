@@ -26,7 +26,7 @@ function seconds(typed: string, stored: number | null): number | null | undefine
 
 const list = (typed: string) => typed.split(/[\s,;]+/).filter(Boolean);
 
-function PolicyForm({ tid, policy: p, editable }: { tid: string; policy: SecurityPolicy; editable: boolean }) {
+function PolicyForm({ tid, policy: p, editable, owner }: { tid: string; policy: SecurityPolicy; editable: boolean; owner: boolean }) {
   const { ep } = useApp();
   const qc = useQueryClient();
   const toast = useToast();
@@ -74,8 +74,8 @@ function PolicyForm({ tid, policy: p, editable }: { tid: string; policy: Securit
             <Field label="Email domains that may be invited" hint="One per line; subdomains count. Empty: any address.">
               {(id) => <Textarea id={id} rows={3} placeholder="acme.com" value={domains} onChange={(e) => setDomains(e.target.value)} />}
             </Field>
-            <Field label="IP allow-list" hint="Addresses or CIDR ranges members may use the API from, one per line. Empty: anywhere.">
-              {(id) => <Textarea id={id} rows={3} placeholder="203.0.113.0/24" className="font-mono" value={ranges} onChange={(e) => setRanges(e.target.value)} />}
+            <Field label="IP allow-list" hint={`Addresses or CIDR ranges members may use the API from, one per line. Empty: anywhere.${owner ? "" : " Only owners change this."}`}>
+              {(id) => <Textarea id={id} rows={3} placeholder="203.0.113.0/24" className="font-mono" readOnly={!owner} value={ranges} onChange={(e) => setRanges(e.target.value)} />}
             </Field>
           </div>
           {error ? (
@@ -187,7 +187,7 @@ export function SecuritySettings({ tid }: { tid: string }) {
           The second factor and session limits apply at the next sign-in or token refresh; the email domains to new invitations; the IP allow-list to members within seconds.
         </p>
         <QueryView query={policy} forbidden="see the security policy" rows={3}>
-          {(p) => <PolicyForm key={p.version} tid={tid} policy={p} editable={canManage} />}
+          {(p) => <PolicyForm key={p.version} tid={tid} policy={p} editable={canManage} owner={isOwner} />}
         </QueryView>
       </section>
       <SingleSignOn tid={tid} owner={isOwner} />

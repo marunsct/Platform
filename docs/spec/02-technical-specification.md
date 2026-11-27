@@ -139,6 +139,14 @@ deadlocks with them. After 20 attempts it answers 409 and the role keeps its nam
 | App backend | client-credentials token of the app's confidential client | that app only; tenant given per call and checked against `tenant_app` |
 | Keycloak SPI | client-credentials token of `matura-keycloak` | internal endpoints `/internal/v1/*` only |
 
+**Where `/internal/v1` is served.** Only Keycloak calls it, with `MATURA_INTERNAL_TOKEN`, and it should not be
+reachable by anyone else. With `MATURA_INTERNAL_ADDR` set, maturad serves it on that listener, which serves nothing
+else, and `MATURA_HTTP_ADDR` has no `/internal` route at all (404, however the path is written). It speaks plain HTTP.
+Unset (Compose, development), `MATURA_HTTP_ADDR` serves it, and whatever publishes that address must be kept from it.
+`MATURA_INTERNAL_ON_PUBLIC=on` serves it on both while callers move. The Helm chart sets
+`MATURA_INTERNAL_ADDR=:6007` behind a Service of its own, `<release>-matura-internal`, which the ingress does not
+route to and whose port the network policy opens to the Keycloak pods and `internalAPI.allowFrom` only.
+
 `maturad` verifies tokens with the realm's JWKS (cached, refreshed on unknown `kid`) and accepts access tokens only,
 by the rule apps apply ([contract §2.1](03-app-integration-contract.md)): an ID, refresh, logout or DPoP token
 answers 401, also when it carries maturad's audience. Local development can run with
@@ -199,7 +207,7 @@ factor is all that is missing.
 | Service instances | operators: `POST/GET /admin/v1/service-instances`, `PATCH/DELETE …/{id}`, `POST …/{id}/test` (§7.9.4) |
 | Database servers | `POST/GET /admin/v1/db-servers`, `PATCH/DELETE …/{id}`, `POST …/{id}/test`, `PUT /admin/v1/tenants/{tid}/apps/{app}/db-server` (§7.1) |
 | Tenant bindings | members and operators: `GET /v1/tenants/{tid}/bindings`, the tenant's binding of every app and service, without credentials; `error`, `drift` and `instance_id` for operators only (§7.9) |
-| Placements | `GET /v1/tenants/{tid}/placements`; app: `GET /v1/apps/{app}/placements/{tid}`, `PUT` (app-managed register), `POST …:ready`, `POST …:deleted`; app: `POST /v1/apps/{app}/placements/{tid}/credentials` (connection details, §7.4) |
+| Placements | `GET /v1/tenants/{tid}/placements` (`error` and `db_server_id` for operators only, as in tenant bindings, in the answer to enabling an app too); app: `GET /v1/apps/{app}/placements/{tid}`, `PUT` (app-managed register), `POST …:ready`, `POST …:deleted`; app: `POST /v1/apps/{app}/placements/{tid}/credentials` (connection details, §7.4) |
 | Sync | `GET /v1/apps/{app}/changes`, `GET /v1/apps/{app}/snapshot?tenant=` |
 | Permissions | app: `POST /v1/apps/{app}/tenants/{tid}/relations`, `POST …/tenants/{tid}:check`, `:batch-check`, `:list-objects` (§18; 501 without OpenFGA) |
 | Webhooks | `POST/GET /admin/v1/apps/{app}/webhooks`, `PATCH/DELETE …/{id}`, `POST …/{id}/test`, `…/{id}:restart` (§8) |
@@ -217,7 +225,8 @@ The OpenAPI 3.1 document lives in `api/openapi.yaml` and is the source for gener
 
 ### 5.1 Invitations and email (TS6)
 
-- **Invite** (owners and admins; only owners invite owners): `{email, tenant_role (default member), app_roles:
+- **Invite** (owners and admins; only owners invite owners, resend or revoke an owner's invitation, or replace
+  one by inviting the same address again): `{email, tenant_role (default member), app_roles:
   [{app, role, workspace_id?}], delivery: "link", deliver_to?}`. App roles are checked up front (app enabled, role
   exists, workspace in the tenant). An active member's address answers 409; an earlier pending invitation to the
   same address is revoked.
@@ -447,7 +456,10 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   `support_access` setting (only its owners set it, with `PATCH /v1/tenants/{tid}`; 403 for everyone else,
   operators included, unless they are owners of that tenant): `approval` (default) — the request is
   `pending` until an owner approves (`:approve`; the window starts then) or denies it, and lapses after 24 hours;
-  `allowed` — it starts at once (`auto_approved`); `off` — 403 `support-access-off`. Owners `:revoke`, the operator
+  `allowed` — it starts at once (`auto_approved`); `off` — 403 `support-access-off`. The setting holds for what
+  already runs: changing it to `off` revokes, in the same transaction, every pending and active request, and changing
+  it to `approval` revokes what started without an owner's approval (each audited `support_access.revoked`); a grant
+  the setting does not allow gives nothing even if one is left. Owners `:revoke`, the operator
   who asked `:end`s; it expires at `expires_at`. Listed states: `pending`, `active`, `expired`, `denied`,
   `revoked`, `ended`. Each request made with it increments `uses` and sets `last_used_at`, so the tenant (owners and
   admins: `GET /v1/tenants/{tid}/support-access`) sees what was asked, who decided and when it was used. The rows
@@ -671,17 +683,35 @@ it does not back up the databases it creates.
 
 | | `manager: app` | `manager: platform` |
 |---|---|---|
-| `shared` | the app's own database; Matura records `location_label` | Matura creates `<app>_shared` once per server, an owner role and a runtime role without `BYPASSRLS`; every shared tenant gets a placement row pointing at it. The app creates the row-level security policies; Matura neither creates nor checks them |
+| `shared` | the app's own database; Matura records `location_label` | Matura creates `<app>_shared` once per server, an owner role and a runtime role without `BYPASSRLS` that cannot create in `public` (the grant to `PUBLIC` that PostgreSQL 14 and earlier gave, and templates may keep, is revoked); every shared tenant gets a placement row pointing at it. The app creates the row-level security policies; Matura neither creates nor checks them |
 | `schema` | the app creates a schema per tenant | Matura creates `<app>_bridge` once per server, then schema `t_<tenant-slug>`, owned by role `<app>_t_<short-id>` whose `search_path` is that schema; `public` is closed |
 | `database` | the app creates a database per tenant | Matura creates database `<app>_t_<tenant-slug>` owned by role `<app>_t_<short-id>`; `CONNECT` revoked from `PUBLIC` |
 
 Names are lower-case, at most 63 bytes, built only from slugs and ids that `maturad` validates, and always quoted
 with `pgx.Identifier` when used in DDL.
 
-In database mode the name starts `<app>_t_` so that a tenant slug can never collide with `<app>_shared` or
-`<app>_bridge`. A name longer than 63 bytes ends in `_<short-id>` instead of the rest of the tenant slug, so tenants
-whose slugs start alike get a database each. A database that already exists is taken over only when the placement's
-own role owns it (otherwise the step fails), and `CONNECT` is revoked from `PUBLIC` on every attempt. A new placement
+A database-mode name ends in `_<short-id>` when the plain one could be read as something else: it ends `_bridge` or
+`_shared`, or the tenant slug (with `-` as `_`) starts `t_` or holds `_t_`, so that `<app>_t_<tenant>` could be split
+in two ways. A name longer than 63 bytes ends in `_<short-id>` instead of the rest of the tenant slug, so tenants
+whose slugs start alike get a database each. Storage keeps the name it was created with.
+
+**What is taken over.** An attempt finds what an earlier one left, and nothing else:
+
+| Already on the server | Taken over only when | Otherwise |
+|---|---|---|
+| a tenant's database (`database` mode), or a shared database | the placement's own role (shared: the app's owner role) owns it | the step fails |
+| a bridge database | it carries Matura's comment for the app and service; or no live binding of another app, service or mode records it and either the records name it as this app's bridge, or it is empty, unmarked and owned by the admin | the step fails, and the database is not touched |
+| a shared mode role | it carries Matura's comment for the app and service, or the records name it as this app's | the step fails, and the role keeps its password |
+| a tenant's schema | the tenant's role owns it | the step fails |
+| a tenant's role | always: its name holds the tenant's id | — |
+| a Valkey shared user | it is limited to exactly this app's patterns, or the records name it as this app's | the step fails (a tenant's own user holds the tenant's id) |
+
+The comments are `matura bridge app=<app-id> service=<service>` on the database and `matura role app=…` on the role;
+the error of a refused step gives the statement that hands the object to the app, for the operator to run if it is the
+app's. Records are matched by the server's address, so a server registered twice counts as one. Dropping a
+`database`-mode tenant whose database other bindings record removes only what the tenant's role owns, leaves the
+database (owned by the admin from then on) and the other storage, and records `binding.database.kept` in the
+installation's audit log. `CONNECT` is revoked from `PUBLIC` on every attempt. A new placement
 goes to the active, non-dedicated server with the fewest placements; shared mode reuses the server that already holds
 the app's shared database. Its two roles are common to every shared tenant there, so a later tenant is given their
 existing passwords rather than new ones. A failed step records `error`, sets `failed` and is retried after 1 minute,
@@ -743,6 +773,15 @@ requested ─► provisioned ─► ready ─► retiring ─► deleted
 
 Disabling an app for a tenant keeps its placement, data and credentials.
 
+**What the role step reads.** Only bindings flagged `role_check` (migration 0056): database triggers set the flag on
+whatever can make a login differ from what its tenant asks for (the tenant's status, plan or overrides, the Postgres
+limits of its plan, the binding's own state and recorded login and limits), whoever writes it, and the provisioner
+clears it where nothing differs. With nothing changed, a round reads no binding for this.
+
+**Order of work.** The provisioner is one loop. While several kinds of work are due, each takes its turn: up to four
+logins to disable, enable or limit, then one password (§7.4), then one placement to create or drop. A backlog of one
+kind therefore delays the others by at most that share. The drift pass (§7.9.4) runs when nothing else is due.
+
 **Suspend and resume.** While a tenant is `suspended` or `pending_deletion`, the credentials call answers `409` with
 problem type `tenant-suspended` for its platform-managed placements in every mode. In `schema` and `database` mode the
 provisioner also sets the tenant's role `NOLOGIN` and then ends its sessions (`pg_terminate_backend`), normally within
@@ -773,7 +812,10 @@ placements answer `409`, as do suspended tenants (§7.3).
 Valkey users too, §7.9.4) the provisioner gives each
 platform-managed role a new password in place: `ALTER ROLE … PASSWORD`, which ends no session. `expires_at` is when
 that is next due, at least a minute ahead while it is overdue or under way; with rotation off it is one hour ahead and
-only says when to ask again.
+only says when to ask again. Each password's period starts when it was set; the upgrade that gave every existing
+password the same age is followed by one that spreads them over the 30 days after it (migration 0056), so they do not
+fall due together. A backlog (rotation turned on again, a server that was away) is worked off beside other work, not
+before it (§7.3).
 
 1. The new password is stored first, sealed like the current one, then the server is told it while the placement's row
    is locked, and then it becomes current. A credentials call made meanwhile waits and answers with the new password. A
@@ -784,8 +826,9 @@ only says when to ask again.
    unavailable at that moment does not hold the others back: it has no password (`409 conflict`) until its key returns.
 3. A suspended or pending-deletion tenant's own role is left until the tenant returns; a placement being retired keeps
    its password, since its app is given no other.
-4. A failed change is recorded in the placement's `error` and retried after 5 seconds, doubling to 5 minutes. Each
-   change is audited (`placement.password.rotated`).
+4. A failed change is recorded in the placement's `error` and retried after 5 seconds, doubling to 5 minutes. When
+   the server could not be connected to at all, no other password due on it is tried for a minute, since each attempt
+   may take the whole 15 s connection timeout. Each change is audited (`placement.password.rotated`).
 
 Whoever connects must therefore ask again when the server refuses a login: the SDKs do (§7.5 rule 6). Anything else
 that was given a password (a pooler's user list, a dashboard) must be given the new one. Later: per-request roles from
@@ -1058,10 +1101,10 @@ driver:
 | Operation | Contract |
 |---|---|
 | `Check(instance)` | the instance is reachable, of a supported version, and the admin credentials can do what provisioning needs (`POST /admin/v1/service-instances/{id}/test`, for Postgres also `…/db-servers/{id}/test`). Postgres 15 or newer; Valkey 7.2 or newer, or Redis 7 or newer, on every server of a cluster or primary with replicas, each with an ACL file and no password-less default user |
-| `Ensure(binding)` | the namespace and credentials exist and are closed to others; safe to repeat after any partial failure |
+| `Ensure(binding)` | the namespace and credentials exist and are closed to others; safe to repeat after any partial failure; what is there already is taken over only as §7.1 says; on an engine version older than `Check` accepts, nothing is made (what exists there goes on being rotated, suspended, checked and dropped) |
 | `Suspend(binding)`, `Resume(binding)` | own-namespace rungs: the credentials stop working and open connections end; the reverse. Shared rungs: nothing |
 | `Rotate(binding)` | the next password, stored before the engine is told, applied in place (§7.4) |
-| `Drop(binding)` | namespace and credentials are removed. Valkey `tenant` mode: delete the user, then unlink the prefix in every numbered database of every primary; `shared` mode: unlink the tenant's prefix (the app's user stays) |
+| `Drop(binding)` | namespace and credentials are removed. Valkey `tenant` mode: delete the user, then unlink the prefix in every numbered database of every primary; `shared` mode: unlink the tenant's prefix (the app's user stays). Postgres never drops a database that other bindings record (§7.1) |
 | `Observe(binding)` | drift; size and connections where the engine reports them (planned) |
 
 **Drift.** Hourly (first an hour after provisioning, or after the upgrade that added the pass) the loop checks what
@@ -1072,14 +1115,20 @@ all other work. For Postgres:
 |---|---|
 | the database open to `PUBLIC`; in `schema` mode the schema or `public` open to `PUBLIC` | repaired (`REVOKE`) |
 | the runtime role may not connect to its database | repaired (`GRANT CONNECT`) |
+| `shared`: the runtime role may create in `public` | repaired (`REVOKE CREATE`) |
+| `shared`: the runtime role owns a table, function or operator | reported only, naming up to five: the owner role may run what was planted |
 | a tenant's own role can log in while it should not, or the reverse | the role step of §7.3 sets it again, ending sessions |
 | a role, database or schema is missing | reported only: one created again would be empty and hide the loss |
+| a database holds the storage of more than one binding (database mode); a bridge database without Matura's comment belongs to another role than the admin | reported only |
 | a database or schema has another owner; a role is a superuser, bypasses row-level security or may create databases or roles; a shared role cannot log in | reported only |
 
 Repairs are audited as `<prefix>.drift.repaired` and findings that need the operator as `<prefix>.drift.found`, once
 until they change; the binding shows the latter as `drift` until a check finds nothing. The prefix is `placement` for a
-tenant's `main`, `binding` otherwise; a shared namespace is recorded in the installation's log
-(`apps/{app}/services/{service}`). A check that cannot be made (the instance is unreachable) is logged and tried
+tenant's `main`, `binding` otherwise. The installation's log records them with their text, role, database and instance
+(a shared namespace as `apps/{app}/services/{service}`); the log of a tenant whose own namespace it is says that
+something was found or repaired and in which mode, nothing more. Assigning a server (`<prefix>.server.assigned`) is
+recorded the same way. Nothing a tenant's members read (placements, bindings, their export, their audit log) names a
+registered server or holds the text of a failure. A check that cannot be made (the instance is unreachable) is logged and tried
 again after 5 minutes. What Matura does not check is not repaired: privileges inside the schemas and tables, memberships
 of other roles, role limits, extensions.
 
@@ -1177,10 +1226,21 @@ The answer uses the key names of the [Service Binding Specification](https://ser
 | Guaranteed, and tested | Not guaranteed |
 |---|---|
 | one app's credentials cannot reach another app's data, in every kind and mode | shared rung of cache and jobs: separation of an app's tenants depends on the app using the SDK helpers |
-| own-namespace and dedicated rungs: a tenant's credentials cannot read, write, list, subscribe or publish to, flush or script across another's | shared Postgres: only as good as the app's forced policies; unique and foreign-key errors can reveal that a value exists |
+| own-namespace and dedicated rungs: a tenant's credentials cannot read, write, create, alter or drop anything in another's namespace | shared Postgres: only as good as the app's forced policies; unique and foreign-key errors can reveal that a value exists |
+| Valkey `tenant` mode: nor list another's keys, subscribe or publish to its channels, flush or script across them | Postgres `schema` mode, and `shared`: notifications, advisory locks, table and column names, row estimates and sizes cross tenants (below) |
+| Postgres `database` mode: nor receive or send its notifications, take or block its advisory locks, or read its tables' names, row estimates and sizes, or its database's size | hidden names on a shared Postgres server: every role can list the databases and roles (database names hold the app's and the tenant's slug), the schemas and roles of its database, and in `pg_locks` which advisory lock keys are held anywhere on the server |
 | a suspended or deleted tenant's own credentials stop working | on a shared instance: any fairness of CPU, memory or I/O; a full cache evicts or refuses for everyone |
-| dropping a binding removes the namespace and the credentials | hidden names: a Postgres role can list other schemas' and roles' names |
-| | fair scheduling of jobs between tenants; dedicated queues are the lever |
+| dropping a binding removes the namespace and the credentials | fair scheduling of jobs between tenants; dedicated queues are the lever |
+
+**What `schema` mode cannot give.** Schema tenants of an app share one database, and Postgres has no privilege for
+`LISTEN` and `NOTIFY`, keeps advisory locks per database and lets every role read its database's catalogues. So with
+only its own credentials a schema tenant's role receives another's notifications on any channel it listens to, can
+send on any, is refused (or waits for) an advisory lock another holds under the same key, and reads the names, row
+estimates and sizes of other tenants' tables, though never their rows. Shared mode, one role for all, is the same. An
+app therefore puts the tenant in every channel name and lock key, checks the tenant a notification names, and treats
+neither as private. A tenant that needs the separation uses `database` mode (a plan's `data_mode_required:
+database`), and a dedicated server (`dedicated: true`) if other tenants must not see its database's name or lock
+keys either. The Postgres statements are tested by `TestWhatEachModeSeparates`.
 
 On a shared Valkey instance a long script blocks every user, memory pressure evicts or refuses for everyone, the
 number of connections is not limited per user, `SCRIPT EXISTS` tells whether anybody has loaded a script of a given
@@ -1309,6 +1369,8 @@ beat, remote control, revoke, events, canvas, visibility timeout, results, rotat
 - The change feed reads `outbox` ordered by `id` filtered to tenants that enabled the app; the cursor is the last
   `id`. Outbox rows are kept 30 days (feed horizon); older cursors get `410 Gone` and must take a snapshot. When
   every row has been pruned, the end of the feed stays at the pruned position, so new readers start there.
+- The relay's leader prunes at once and then hourly, in a loop of its own, so deliveries go on meanwhile. It deletes
+  from the oldest position up to the first row still to be kept, 10,000 rows a transaction.
 - Events are filtered per app: an app sees only tenants that enabled it and only its own grants.
 
 ### 8.1 Leader election
@@ -1523,6 +1585,8 @@ Valkey instance announces), may be private and are not filtered; webhooks never 
 | `MATURA_WORKER_DATABASE_URL` | same database, runtime role, over a direct (unpooled) connection: where the background loops hold their locks (§8.1); default `MATURA_DATABASE_URL`. Set it whenever `MATURA_DATABASE_URL` goes through a transaction pooler |
 | `MATURA_HTTP_ADDR` | default `:6001` |
 | `MATURA_SHUTDOWN_DELAY` | how long maturad keeps serving after `SIGTERM` once readiness fails (Go duration; default `5s`, `0s` in development; §10.2) |
+| `MATURA_INTERNAL_ADDR` | a listener of its own for `/internal/v1` (§4), e.g. `:6007`; it then is not on `MATURA_HTTP_ADDR`. Unset: `MATURA_HTTP_ADDR` serves it. Needs `MATURA_INTERNAL_TOKEN`; an address that cannot be opened stops maturad. It stays open while maturad drains (§10.2) |
+| `MATURA_INTERNAL_ON_PUBLIC` | `on` serves `/internal/v1` on `MATURA_HTTP_ADDR` besides `MATURA_INTERNAL_ADDR`, for an upgrade in progress (default `off`) |
 | `MATURA_METRICS_ADDR` | default `:6006`; serves Prometheus `/metrics` (request counts and latency, queue backlogs) on its own listener; empty turns it off. An address that cannot be opened stops maturad. The `route` label is the router's pattern (`/v1/tenants/{tid}/members`), or `unmatched`; `method` is a standard method or `other` |
 | `MATURA_ISSUER` | Keycloak realm URL. Outside development: https, and not localhost or a loopback address |
 | `MATURA_AUTH` | `oidc` (default) or `dev` |
@@ -1540,7 +1604,7 @@ Valkey instance announces), may be private and are not filtered; webhooks never 
 | `MATURA_SMTP_FROM`, `MATURA_SMTP_USER`, `MATURA_SMTP_PASSWORD` | sender address (default `no-reply@matura.local`) and optional login |
 | `MATURA_KEYCLOAK_CLIENT_SECRET` | secret of the realm's `matura-admin` client; unset: the session, MFA and SSO endpoints answer 503 and erasure does not delete Keycloak accounts |
 | `MATURA_KEYCLOAK_CLIENT_ID` | default `matura-admin` |
-| `MATURA_KEYCLOAK_URL` | Keycloak base URL maturad calls (default: from `MATURA_ISSUER`; the realm is always the issuer's) |
+| `MATURA_KEYCLOAK_URL` | Keycloak base URL maturad calls (default: from `MATURA_ISSUER`; the realm is always the issuer's). It needs `/realms` and `/admin`, so it must not pass through a proxy that publishes only the sign-in paths: the Helm chart sets it to its Keycloak's Service (`keycloak.adminURL`) |
 | `MATURA_POSTGRES_PASSWORD_ROTATION` | how often the passwords of platform-managed database roles and Valkey users are replaced (§7.4): a Go duration of at least `1h` (default `720h`, 30 days), or `off` |
 | `MATURA_POSTGRES_EXTENSIONS` | comma-separated Postgres extensions apps may have created in the storage Matura provisions (§7.7); unset: none |
 | `MATURA_OPERATOR_ROLE` | the realm role that grants operator access (default `matura-operator`) |
@@ -1562,7 +1626,8 @@ Valkey instance announces), may be private and are not filtered; webhooks never 
 `maturad migrate` applies pending migrations as the owner in `MATURA_MIGRATE_DATABASE_URL`, grants
 `MATURA_RUNTIME_ROLE` its privileges (including `SELECT` on `schema_migrations`) and exits, with status 0 on success.
 It reads no other setting, so a migration job holds only the owner credential and the serving pods only the runtime
-one. A server started without `MATURA_MIGRATE_DATABASE_URL` does not migrate: it refuses to start while any of its
+one. It needs the same certificate authorities as the serving pods to verify the database (the Helm chart gives it
+`trustedCA.existingSecret` too). A server started without `MATURA_MIGRATE_DATABASE_URL` does not migrate: it refuses to start while any of its
 own migrations is not applied (a database that is ahead is accepted, so old replicas keep running during a rolling
 upgrade). With the variable set it migrates at start-up, which suits single-machine and development installs.
 
@@ -1570,7 +1635,8 @@ upgrade). With the variable set it migrates at start-up, which suits single-mach
 
 On `SIGTERM` or `SIGINT` the background loops stop and `GET /healthz/ready` answers `503` (`shutting-down`).
 maturad keeps accepting and serving requests for `MATURA_SHUTDOWN_DELAY`, while load balancers take it out of their
-rotation, then closes its listener and gives requests in progress up to 20 s. A second signal ends the process at
+rotation, then closes its listener and gives requests in progress up to 20 s. The internal listener (§4) closes after
+that, in the same way. A second signal ends the process at
 once. The orchestrator's grace period must exceed the delay plus those 20 s (and any `preStop` wait): Kubernetes'
 default of 30 s fits the default delay without a long `preStop`.
 
@@ -1714,7 +1780,9 @@ api/openapi.yaml
 | `ip_allowlist` | maturad | CIDR ranges; a member's tenant API call (every route that checks tenant access) from elsewhere gets 403 `ip-not-allowed`. Operators are exempt; non-members still get 404. It covers maturad's API and the portal only, not the tokens apps get |
 
 `PUT` replaces the whole policy (owners and admins, `If-Match` optional), normalises domains (lower case, no `@`)
-and ranges (masked), and refuses an allow-list that excludes the caller's own address. Each replica caches a
+and ranges (masked), and refuses an allow-list that excludes the caller's own address. The allow-list binds the
+owners too, so only they and operators change it (403): an admin who changes the rest sends it back as it is, in
+any order. Nobody but an owner, or an operator, can therefore shut the owners out with it. Each replica caches a
 tenant's policy for 5 s (cleared at once on the replica that took the `PUT`). Changes are audited
 (`security_policy.updated` with before and after); they are not contract events.
 
@@ -1915,6 +1983,23 @@ sub-flows guarded by Keycloak's level-of-authentication condition (both levels l
    `CONFIGURE_RECOVERY_AUTHN_CODES` when the user has no recovery codes: everyone who has or enrols a second factor
    is asked to save them (Keycloak's set of 12 single-use codes) at that sign-in.
 
+**Fail closed.** Keycloak drops, without a word, a required action that the realm disables or does not have, and skips
+a step the flow switches off. So `matura-second-factor` (and `matura-mfa-policy`, when a factor is required) ends the
+sign-in with an error page that tells the person to ask their administrator, and logs why, when:
+
+- the user has no second factor (TOTP, WebAuthn security key or passkey) and the enrol action cannot give them one:
+  the realm has no required action of that name, it is disabled, its provider is not installed, or it is not one of
+  `CONFIGURE_TOTP`, `webauthn-register` and `webauthn-register-passwordless`. Recovery codes do not make up for the
+  missing factor, since a password is enough to set them up;
+- the user has a second factor and no second-factor step of this sign-in asked for it or a recovery code
+  (`auth-otp-form`, `webauthn-authenticator`, `webauthn-authenticator-passwordless`,
+  `auth-recovery-authn-code-form`).
+
+The `direct_grant` policy step likewise refuses whoever needs a factor unless the grant checked a one-time code. The
+extension logs an error at start-up for each realm that uses one of the two steps while its enrol action cannot enrol.
+A user without a factor enrols one with the password alone (first use is trusted): have operators and owners set
+theirs up early.
+
 **Step-up.** A token's `acr` is `"2"` when the session reached level 2 and `"1"` otherwise; a password grant whose
 one-time code was checked reaches level 2. An app asks for level 2
 with `acr_values=2` (or, to insist, `claims={"id_token":{"acr":{"essential":true,"values":["2"]}}}`); a signed-in
@@ -1977,7 +2062,9 @@ Both have forced RLS (migration 0011; `sso_only` is migration 0032).
 
 - **Domains:** owners and admins claim a domain and publish `TXT _matura-challenge.<domain>` =
   `matura-verification=<challenge>` (24 random bytes). `POST …:verify` looks it up (`net.Resolver`, 10 s) and marks
-  the domain verified; only one tenant can hold a domain verified (409). Changes are audited (`domain.*`).
+  the domain verified; only one tenant can hold a domain verified (409). Changes are audited (`domain.*`). Owners
+  and admins remove an unverified domain; a verified one is removed by owners only (403), because the connection and
+  SSO only apply to those, and while `sso_only` is on the last verified domain stays (422).
 - **Connection:** one per company tenant, after at least one domain is verified. Only owners create it, set
   `sso_only` and delete it; admins read it. Whoever runs the identity provider can sign in as any account whose
   address is in a verified domain (it is linked to the existing account, and no second factor Keycloak holds is asked
@@ -2111,13 +2198,16 @@ reviews. Not built yet: per-tenant revision tokens, conditions.
 Owners and admins review who has access (migration 0021). `POST /v1/tenants/{tid}/access-reviews {name, due_at,
 on_pending?, apps?, tenant_roles?}` snapshots the active app role grants of people and agents (of the apps given,
 else all) and the `owner`, `admin` and `billing` tenant roles as items. Each item is decided keep or revoke with
-`PATCH …/{id}/items/{item} {decision, note?}`; nobody decides on their own access (422).
+`PATCH …/{id}/items/{item} {decision, note?}`; nobody decides on their own access (422), and an item that is an
+owner's tenant role is decided by owners only (403): only owners make or unmake owners, by whatever route.
 
 `POST …/{id}:complete` applies the review, and so does the lifecycle worker once `due_at` passes (`completed_by`
 null). Items marked revoke, and undecided items unless `on_pending` is `keep`, lose their grant (`grant.revoked`)
 or have their tenant role lowered to member (`membership.updated`, which revokes their tokens for the tenant,
-§21). Each item records its `outcome`: `revoked`, `kept`, `already_gone`, or `last_owner_kept` (the last owner is
-never lowered). `:cancel` closes a review without changes. Starts, completions and cancellations are audited. The
+§21). An owner is lowered only when someone who still is an active owner marked that item revoke: never because
+nobody decided, by hand or at the deadline. Each item records its `outcome`: `revoked`, `kept`, `already_gone`,
+`owner_kept` (an owner nobody who is an owner decided to revoke), or `last_owner_kept` (the last owner is never
+lowered). `:cancel` closes a review without changes. Starts, completions and cancellations are audited. The
 newest completed review is the tenant's evidence for the readiness control `tenant-access-review`.
 
 ## 19. SCIM 2.0 provisioning (TS14)
@@ -2392,7 +2482,7 @@ event `matura.revocation.created` (`data.revocation`: `id`, `tenant_id`, `user_i
 | agent secret rotated | the agent's tenant | `agent_secret_rotated` |
 | a person ends one session / signs out everywhere | that session / everywhere | `session_ended`, `signed_out` |
 | an admin signs a member out, or resets their MFA | everywhere (the member is governed, §16.3) | `signed_out`, `mfa_reset` |
-| `POST /v1/tenants/{tid}/members/{uid}:revoke-tokens` (owners, admins) | that tenant | `requested` |
+| `POST /v1/tenants/{tid}/members/{uid}:revoke-tokens` (owners, admins; an owner's tokens: owners only) | that tenant | `requested` |
 | `POST /v1/me/tokens:revoke` (a person, for a lost device) | everywhere | `requested` |
 | `POST /admin/v1/users/{uid}:revoke-tokens` (operators) | everywhere | `requested` |
 | a consent withdrawn or replaced (§20.5) | the agent acting for that person, in the tenant | `consent_withdrawn` |

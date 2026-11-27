@@ -15,10 +15,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/marunsct/Platform/internal/ids"
 	"github.com/marunsct/Platform/internal/placement"
+	"github.com/marunsct/Platform/internal/store"
 )
 
 // TestAppServicesAndTheirEvents: a manifest with services is applied (extensions are checked per service), enabling
@@ -404,4 +406,54 @@ func TestTenantBindings(t *testing.T) {
 		t.Errorf("an operator sees %q", got)
 	}
 	bob.must(http.StatusNotFound, "GET", path, nil)
+
+	// the placement of the service "main" says no more to a member, however it is asked for
+	tx, err = pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SELECT set_config('matura.scope', 'operator', true)`); err != nil {
+		t.Fatal(err)
+	}
+	server := ids.New()
+	if _, err := tx.Exec(ctx, `INSERT INTO service_instance (id, kind, name, host, admin_user, admin_secret, status, version)
+		VALUES ($1, 'postgres', $2, 'pg-7.internal', 'x', '\x01', 'active', 1)`, server, "pg-7-"+slug); err != nil {
+		t.Fatal(err)
+	}
+	if tag, err := tx.Exec(ctx, `UPDATE binding SET state = 'failed', instance_id = $2,
+		error = 'connect to database server as admin: host=pg-7.internal' WHERE tenant_id = $1 AND service = 'main'`,
+		tid, server); err != nil || tag.RowsAffected() != 1 {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	placement := func(v any) string {
+		p := v.(map[string]any)
+		return fmt.Sprintf("%v %v %v", p["state"], p["error"], p["db_server_id"])
+	}
+	for name, got := range map[string]string{
+		"listed":        placement(alice.must(http.StatusOK, "GET", "/v1/tenants/"+tid+"/placements", nil)["items"].([]any)[0]),
+		"enabled again": placement(alice.must(http.StatusOK, "PUT", "/v1/tenants/"+tid+"/apps/"+slug, nil)["placement"]),
+	} {
+		if got != "failed <nil> <nil>" {
+			t.Errorf("%s: a member sees %q", name, got)
+		}
+	}
+	got := placement(op.must(http.StatusOK, "GET", "/v1/tenants/"+tid+"/placements", nil)["items"].([]any)[0])
+	if !strings.Contains(got, "pg-7.internal") || !strings.HasSuffix(got, server.String()) {
+		t.Errorf("an operator sees %q", got)
+	}
+	// nor does the tenant's export, which its owners download
+	var tenantID, export = uuid.MustParse(tid), ids.New()
+	bundle, err := store.New(pool).BuildTenantBundle(ctx, tenantID, export)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"pg-7.internal", "valkey.internal", server.String()} {
+		if strings.Contains(string(bundle), secret) {
+			t.Errorf("the export names %q", secret)
+		}
+	}
 }

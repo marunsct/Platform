@@ -4,9 +4,11 @@ package api_test
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/marunsct/Platform/internal/ids"
 )
@@ -131,4 +133,101 @@ func TestSSOOnly(t *testing.T) {
 
 	owner.must(http.StatusOK, "PATCH", base, map[string]any{"sso_only": false})
 	allowed(member.user, "member@acme.test", "password", false, false)
+}
+
+// ssoOnlyTenant is a tenant with an owner, an admin and a member, the verified domain acme.test, a connection and
+// single sign-on only turned on.
+func ssoOnlyTenant(t *testing.T) (owner, admin, member client, dns *fakeDNS, aid string, pool *pgxpool.Pool) {
+	t.Helper()
+	srv, fake, dns, pool := setupIdentityPool(t)
+	owner = client{t: t, srv: srv, user: ids.New()}
+	admin = client{t: t, srv: srv, user: ids.New()}
+	member = client{t: t, srv: srv, user: ids.New()}
+	for _, c := range []client{admin, member} {
+		c.must(http.StatusOK, "GET", "/v1/me", nil)
+	}
+	aid = owner.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "acme", "name": "Acme"})["id"].(string)
+	base := "/v1/tenants/" + aid
+	owner.asOperator().must(http.StatusCreated, "POST", base+"/members", map[string]any{"user_id": admin.user, "tenant_role": "admin"})
+	owner.asOperator().must(http.StatusCreated, "POST", base+"/members", map[string]any{"user_id": member.user})
+	verifyDomain(t, owner, dns, aid, "acme.test")
+	fake.Lock()
+	fake.Imports["https://login.acme.test/.well-known/openid-configuration"] = map[string]string{
+		"issuer": "https://login.acme.test/", "authorizationUrl": "https://login.acme.test/authorize",
+		"tokenUrl": "https://login.acme.test/token", "jwksUrl": "https://login.acme.test/jwks"}
+	fake.Unlock()
+	owner.must(http.StatusCreated, "POST", base+"/sso", map[string]any{"protocol": "oidc",
+		"discovery_url": "https://login.acme.test/", "client_id": "matura", "client_secret": "s3cret-value"})
+	owner.must(http.StatusOK, "PATCH", base+"/sso", map[string]any{"sso_only": true})
+	return owner, admin, member, dns, aid, pool
+}
+
+// ssoRequired says whether the sign-in policy refuses the address a password because of single sign-on only.
+func ssoRequired(t *testing.T, c client, email string) bool {
+	t.Helper()
+	code, out := internalCall(t, c.srv.URL, "/internal/v1/sign-in-policy",
+		map[string]any{"email": email, "method": "reset", "user_id": c.user})
+	return code == http.StatusForbidden && out["error_description"] == "sso_required"
+}
+
+// TestDomainRemovalKeepsSSOOnly: single sign-on only applies to the verified domains, so removing one is the owners'
+// decision like the rule itself, and the last one stays while the rule is on (TS13).
+func TestDomainRemovalKeepsSSOOnly(t *testing.T) {
+	owner, admin, member, dns, aid, _ := ssoOnlyTenant(t)
+	base := "/v1/tenants/" + aid
+	domain := base + "/domains/acme.test"
+
+	admin.must(http.StatusForbidden, "DELETE", domain, nil)
+	admin.must(http.StatusForbidden, "DELETE", base+"/domains/ACME.test", nil)
+	if !ssoRequired(t, member, "member@acme.test") {
+		t.Fatal("the rule no longer applies after an admin's removal")
+	}
+	// not even an owner removes the last verified domain while the connection requires single sign-on
+	out := owner.must(http.StatusUnprocessableEntity, "DELETE", domain, nil)
+	if d, _ := out["detail"].(string); !strings.Contains(d, "single sign-on only") {
+		t.Fatalf("the refusal: %v", out)
+	}
+	if !ssoRequired(t, member, "member@acme.test") {
+		t.Fatal("the rule no longer applies")
+	}
+	// a domain that is not verified governs nobody: admins still tidy those up
+	admin.must(http.StatusCreated, "POST", base+"/domains", map[string]any{"domain": "typo.test"})
+	admin.must(http.StatusNoContent, "DELETE", base+"/domains/typo.test", nil)
+	// one of several may go, by an owner
+	verifyDomain(t, owner, dns, aid, "acme-two.test")
+	admin.must(http.StatusForbidden, "DELETE", base+"/domains/acme-two.test", nil)
+	owner.must(http.StatusNoContent, "DELETE", base+"/domains/acme-two.test", nil)
+	// with the rule off, owners remove the last one
+	owner.must(http.StatusOK, "PATCH", base+"/sso", map[string]any{"sso_only": false})
+	admin.must(http.StatusForbidden, "DELETE", domain, nil)
+	owner.must(http.StatusNoContent, "DELETE", domain, nil)
+}
+
+// TestSSOOnlyAndDomainRemovalAtOnce: turning single sign-on only on and removing the last verified domain cannot
+// both succeed, whichever comes first.
+func TestSSOOnlyAndDomainRemovalAtOnce(t *testing.T) {
+	for _, first := range []string{"rule on", "domain removed"} {
+		t.Run(first, func(t *testing.T) {
+			owner, _, _, _, aid, pool := ssoOnlyTenant(t)
+			base := "/v1/tenants/" + aid
+			owner.must(http.StatusOK, "PATCH", base+"/sso", map[string]any{"sso_only": false})
+			code := whileTenantLocked(t, pool, aid, func(exec func(string, ...any)) {
+				if first == "rule on" {
+					exec(`UPDATE tenant_sso SET sso_only = true WHERE tenant_id = $1`, aid)
+				} else {
+					exec(`DELETE FROM tenant_domain WHERE tenant_id = $1`, aid)
+				}
+			}, func() int {
+				if first == "rule on" {
+					code, _ := owner.do("DELETE", base+"/domains/acme.test", nil)
+					return code
+				}
+				code, _ := owner.do("PATCH", base+"/sso", map[string]any{"sso_only": true})
+				return code
+			})
+			if code != http.StatusUnprocessableEntity {
+				t.Fatalf("the second change: %d", code)
+			}
+		})
+	}
 }

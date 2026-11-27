@@ -123,6 +123,9 @@ err = tenants.WithTenant(ctx, job.TenantID, run)
 - Shared mode relies on your row-level security policies; write them with
   `nullif(current_setting('matura.tenant_id', true), '')::uuid`. A shared connection is reset (settings, temporary
   tables, cursors, listens, advisory locks) before it is used again, and a cancelled one is closed.
+- Schema tenants share a database (as shared tenants do): `NOTIFY` and advisory locks cross tenants, and table names
+  and sizes can be read. Put the tenant in channel names and lock keys, and use database mode where a tenant needs
+  that separation ([guide](../../docs/guide/designing-apps-for-matura.md#73-storage-modes)).
 - Errors wrap `ErrTenantNotReady`, `ErrTenantSuspended`, `ErrNoTenant` or `ErrNotRouted` (app-managed storage is not
   routed).
 - Credentials are kept in memory and asked for again after `MaxAge` (60 s). Pass every event you receive to

@@ -40,6 +40,11 @@ spec:
             - { name: OPENFGA_DATASTORE_ENGINE, value: postgres }
             - name: OPENFGA_DATASTORE_URI
               valueFrom: { secretKeyRef: { name: {{ .Values.openfga.datastore.existingSecret }}, key: uri } }
+            {{- if .Values.trustedCA.existingSecret }}
+            - { name: SSL_CERT_DIR, value: /etc/matura/ca }
+          volumeMounts:
+            - { name: trusted-ca, mountPath: /etc/matura/ca, readOnly: true }
+            {{- end }}
       {{- end }}
       containers:
         - name: openfga
@@ -61,6 +66,11 @@ spec:
             - name: OPENFGA_AUTHN_PRESHARED_KEYS
               valueFrom: { secretKeyRef: { name: {{ .Values.openfga.presharedKeySecret }}, key: key } }
             {{- end }}
+            {{- if .Values.trustedCA.existingSecret }}
+            - { name: SSL_CERT_DIR, value: /etc/matura/ca }
+          volumeMounts:
+            - { name: trusted-ca, mountPath: /etc/matura/ca, readOnly: true }
+            {{- end }}
           readinessProbe:
             httpGet: { path: /healthz, port: http }
             periodSeconds: 5
@@ -68,6 +78,11 @@ spec:
             tcpSocket: { port: http }
             periodSeconds: 10
           resources: {{- toYaml .Values.openfga.resources | nindent 12 }}
+      {{- with .Values.trustedCA.existingSecret }}
+      volumes:
+        - name: trusted-ca
+          secret: { secretName: {{ . | quote }} }
+      {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector: {{- toYaml . | nindent 8 }}
       {{- end }}

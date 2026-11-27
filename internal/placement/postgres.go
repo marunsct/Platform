@@ -42,6 +42,7 @@ type Postgres struct {
 	// Extensions is the operator's allow-list of Postgres extensions (MATURA_POSTGRES_EXTENSIONS); an app's others
 	// are refused.
 	Extensions []string
+	anyVersion bool // tests only: provision on servers older than the oldest supported
 }
 
 // Check connects with the admin role and reports whether it can do what provisioning needs.
@@ -134,15 +135,26 @@ func (p *Postgres) Ensure(ctx context.Context, server uuid.UUID, j store.Placeme
 		return out, err
 	}
 	defer c.Close(context.WithoutCancel(ctx))
+	// checked here, where something would be made: what exists on such a server goes on being served
+	var version int
+	var named string
+	if err := c.QueryRow(ctx, `SELECT current_setting('server_version_num')::int, current_setting('server_version')`).
+		Scan(&version, &named); err != nil {
+		return out, err
+	}
+	if why := store.UnsupportedPostgres(version); why != "" && !p.anyVersion {
+		return out, fmt.Errorf("%s (this server runs %s): upgrade it, or drain it so that placements go elsewhere", why,
+			named)
+	}
 	switch j.Mode {
 	case "shared":
 		out.Database, out.Owner, out.Role = ident(prefix(j), "shared"), ident(prefix(j), "owner"), ident(prefix(j), "app")
 		// tenants in this mode share the roles
 		out.OwnerPassword = login.OwnerPassword
-		if err := ensureRole(ctx, c, out.Owner, out.OwnerPassword); err != nil {
+		if err := p.ensureSharedRole(ctx, c, server, j, out.Owner, out.OwnerPassword); err != nil {
 			return out, err
 		}
-		if err := ensureRole(ctx, c, out.Role, out.RolePassword); err != nil {
+		if err := p.ensureSharedRole(ctx, c, server, j, out.Role, out.RolePassword); err != nil {
 			return out, err
 		}
 		if err := ensureDatabase(ctx, c, out.Database, out.Owner); err != nil {
@@ -173,13 +185,16 @@ func (p *Postgres) Ensure(ctx context.Context, server uuid.UUID, j store.Placeme
 				return out, err
 			}
 		}
+		if err := closePublic(ctx, db, out.Role); err != nil {
+			return out, err
+		}
 	case "schema":
 		out.Database, out.Role = ident(prefix(j), "bridge"), ident(prefix(j), "t", shortID(j))
 		out.Schema = ident("t", j.TenantSlug)
-		if err := ensureRole(ctx, c, out.Role, out.RolePassword); err != nil {
+		if err := ensureRole(ctx, c, out.Role, out.RolePassword, ""); err != nil {
 			return out, err
 		}
-		if err := ensureDatabase(ctx, c, out.Database, ""); err != nil {
+		if err := p.ensureBridge(ctx, c, server, j, out.Database); err != nil {
 			return out, err
 		}
 		// the admin must be a member of the role to give it a schema (Postgres 16 rule)
@@ -194,6 +209,17 @@ func (p *Postgres) Ensure(ctx context.Context, server uuid.UUID, j store.Placeme
 			return out, err
 		}
 		defer db.Close(context.WithoutCancel(ctx))
+		var holder string // a schema of this name that is another role's is somebody else's data
+		err = db.QueryRow(ctx, `SELECT pg_get_userbyid(nspowner)::text FROM pg_namespace WHERE nspname = $1`, out.Schema).
+			Scan(&holder)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+		case err != nil:
+			return out, err
+		case holder != out.Role:
+			return out, fmt.Errorf("schema %q already exists in database %q and belongs to role %q, not %q", out.Schema,
+				out.Database, holder, out.Role)
+		}
 		path := q(out.Schema)
 		stmts := []string{
 			"REVOKE ALL ON SCHEMA public FROM PUBLIC",
@@ -214,7 +240,7 @@ func (p *Postgres) Ensure(ctx context.Context, server uuid.UUID, j store.Placeme
 		}
 	case "database":
 		out.Database, out.Role = databaseName(j), ident(prefix(j), "t", shortID(j))
-		if err := ensureRole(ctx, c, out.Role, out.RolePassword); err != nil {
+		if err := ensureRole(ctx, c, out.Role, out.RolePassword, ""); err != nil {
 			return out, err
 		}
 		if err := ensureDatabase(ctx, c, out.Database, out.Role); err != nil {
@@ -312,11 +338,12 @@ func (p *Postgres) Observe(ctx context.Context, j store.DriftJob) ([]Finding, er
 		}
 	}
 
-	var owner string
+	var owner, comment, admin string
 	var open bool
 	err = c.QueryRow(ctx, `SELECT pg_get_userbyid(datdba)::text, has_database_privilege('public', oid, 'CONNECT')
-		OR has_database_privilege('public', oid, 'TEMPORARY') OR has_database_privilege('public', oid, 'CREATE')
-		FROM pg_database WHERE datname = $1`, db).Scan(&owner, &open)
+		OR has_database_privilege('public', oid, 'TEMPORARY') OR has_database_privilege('public', oid, 'CREATE'),
+		coalesce(shobj_description(oid, 'pg_database'), ''), current_user::text
+		FROM pg_database WHERE datname = $1`, db).Scan(&owner, &open, &comment, &admin)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		report("database %q is missing", db)
@@ -333,6 +360,22 @@ func (p *Postgres) Observe(ctx context.Context, j store.DriftJob) ([]Finding, er
 		report("database %q belongs to role %q, not %q", db, owner, *j.OwnerRole)
 	case j.Mode == "database" && owner != j.Role:
 		report("database %q belongs to role %q, not %q", db, owner, j.Role)
+	case j.Mode == "schema" && owner != admin &&
+		comment != mark("bridge", store.PlacementJob{Placement: store.Placement{AppID: j.AppID}, Service: j.Service}):
+		report("database %q, the app's bridge database, belongs to role %q, not to the admin %q: check that it holds no "+
+			"other binding's storage", db, owner, admin)
+	}
+	if j.Mode == "database" {
+		holders, err := p.Store.DatabaseHolders(ctx, j.Instance, db, j.BindingID)
+		if err != nil {
+			return nil, err
+		}
+		for _, h := range holders {
+			if h.Live {
+				report("database %q holds the storage of more than one binding: also of app %q (service %q) in %s mode",
+					db, h.AppSlug, h.Service, h.Mode)
+			}
+		}
 	}
 	if runtime {
 		var may bool
@@ -344,6 +387,10 @@ func (p *Postgres) Observe(ctx context.Context, j store.DriftJob) ([]Finding, er
 			repair(fmt.Sprintf("role %q may not connect to database %q", j.Role, db), "postgres",
 				"GRANT CONNECT ON DATABASE "+q(db)+" TO "+q(j.Role))
 		}
+	}
+	if j.Mode == "shared" && runtime {
+		more, err := p.observeShared(ctx, j, db)
+		return append(found, more...), err
 	}
 	if j.Mode != "schema" || j.Schema == nil {
 		return found, nil
@@ -379,6 +426,66 @@ func (p *Postgres) Observe(ctx context.Context, j store.DriftJob) ([]Finding, er
 			"REVOKE ALL ON SCHEMA "+q(*j.Schema)+" FROM PUBLIC")
 	}
 	return found, nil
+}
+
+// observeShared looks inside a shared database: its runtime role creates nothing in schema public, which is where the
+// owner's statements look for functions and operators, and owns nothing anywhere.
+func (p *Postgres) observeShared(ctx context.Context, j store.DriftJob, database string) ([]Finding, error) {
+	c, err := p.connect(ctx, j.Instance, database)
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close(context.WithoutCancel(ctx))
+	var found []Finding
+	var creates bool
+	if err := c.QueryRow(ctx, `SELECT has_schema_privilege($1::name, 'public', 'CREATE')`, j.Role).Scan(&creates); err != nil {
+		return nil, err
+	}
+	if creates {
+		found = append(found, Finding{What: fmt.Sprintf("role %q may create in schema public of database %q", j.Role,
+			database), Repair: func(ctx context.Context) error {
+			c, err := p.connect(ctx, j.Instance, database)
+			if err != nil {
+				return err
+			}
+			defer c.Close(context.WithoutCancel(ctx))
+			return closePublic(ctx, c, j.Role)
+		}})
+	}
+	rows, err := c.Query(ctx, `SELECT n.nspname || '.' || o.name FROM (
+			SELECT pronamespace AS namespace, proname::text AS name, proowner AS owner FROM pg_proc
+			UNION ALL SELECT relnamespace, relname::text, relowner FROM pg_class WHERE relkind NOT IN ('i', 'I', 't')
+			UNION ALL SELECT oprnamespace, oprname::text, oprowner FROM pg_operator) o
+		JOIN pg_namespace n ON n.oid = o.namespace JOIN pg_roles r ON r.oid = o.owner
+		WHERE r.rolname = $1 AND n.nspname NOT LIKE 'pg\_%' ORDER BY 1`, j.Role)
+	if err != nil {
+		return nil, err
+	}
+	owned, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	if n := len(owned); n > 0 {
+		found = append(found, Finding{What: fmt.Sprintf("the runtime role %q owns %d objects in database %q (%s): it "+
+			"should own none, and the owner may run what it planted; inspect them and drop them", j.Role, n, database,
+			strings.Join(owned[:min(n, 5)], ", "))})
+	}
+	return found, nil
+}
+
+// closePublic takes CREATE on schema public away from PUBLIC and the role, and fails if the role keeps it.
+func closePublic(ctx context.Context, db *pgx.Conn, role string) error {
+	if _, err := db.Exec(ctx, "REVOKE CREATE ON SCHEMA public FROM PUBLIC, "+q(role)); err != nil {
+		return err
+	}
+	var creates bool
+	if err := db.QueryRow(ctx, `SELECT has_schema_privilege($1::name, 'public', 'CREATE')`, role).Scan(&creates); err != nil {
+		return err
+	}
+	if creates { // granted by a role the admin does not act as, or through a membership
+		return fmt.Errorf("role %q can still create in schema public: revoke that grant", role)
+	}
+	return nil
 }
 
 // Drop removes a retired tenant's schema or database and role. Shared mode keeps the shared database: the app
@@ -420,8 +527,20 @@ func (p *Postgres) Drop(ctx context.Context, j store.PlacementJob) error {
 			}
 		}
 	case "database":
-		if _, err := c.Exec(ctx, "DROP DATABASE IF EXISTS "+q(*j.DatabaseName)+" WITH (FORCE)"); err != nil {
+		// never a database that holds other bindings' storage, whatever its name and owner
+		holders, err := p.Store.DatabaseHolders(ctx, *j.DBServerID, *j.DatabaseName, j.ID)
+		if err != nil {
 			return err
+		}
+		switch {
+		case !slices.ContainsFunc(holders, func(h store.Holder) bool { return h.Live }):
+			if _, err := c.Exec(ctx, "DROP DATABASE IF EXISTS "+q(*j.DatabaseName)+" WITH (FORCE)"); err != nil {
+				return err
+			}
+		case j.RoleName != nil:
+			if err := p.keepSharedDatabase(ctx, c, j, *j.DatabaseName); err != nil {
+				return err
+			}
 		}
 	}
 	if j.RoleName != nil {
@@ -467,15 +586,23 @@ func shortID(j store.PlacementJob) string {
 	return h[len(h)-12:] // the random end of a UUIDv7
 }
 
-// databaseName is a database-mode tenant's database, <app>_t_<tenant>. When that is longer than Postgres keeps, its
-// end is replaced by the tenant's short id, so tenants whose slugs start alike do not get the same database.
+// databaseName is a database-mode tenant's database, <app>_t_<tenant>. It ends in the tenant's short id instead when
+// that is longer than Postgres keeps, so that tenants whose slugs start alike do not get the same database; and after
+// the name when it could also be read as something else: a bridge or shared database ("…_bridge", "…_shared"), or
+// another app's tenant (a slug that holds "_t_" once "-" is "_", or starts "t_").
 func databaseName(j store.PlacementJob) string {
 	name := ident(prefix(j), "t", j.TenantSlug)
-	if len(prefix(j))+len("_t_")+len(j.TenantSlug) > len(name) {
-		id := shortID(j)
-		name = name[:len(name)-len(id)-1] + "_" + id
+	cut := len(prefix(j))+len("_t_")+len(j.TenantSlug) > len(name)
+	ambiguous := strings.Contains("_"+ident(j.TenantSlug), "_t_") || strings.HasSuffix(name, "_bridge") ||
+		strings.HasSuffix(name, "_shared")
+	if !cut && !ambiguous {
+		return name
 	}
-	return name
+	id := shortID(j)
+	if keep := 63 - len(id) - 1; cut || len(name) > keep {
+		name = name[:min(len(name), keep)]
+	}
+	return name + "_" + id
 }
 
 func q(name string) string { return pgx.Identifier{name}.Sanitize() }
@@ -513,8 +640,9 @@ func exists(ctx context.Context, c *pgx.Conn, sql string, args ...any) (bool, er
 // managed server's admin is none. A role that has either is refused instead.
 //
 // The roles are INHERIT because some own a database: on Postgres 15 a NOINHERIT owner does not get the privileges of
-// pg_database_owner, which owns the database's public schema. Matura makes them members of no other role.
-func ensureRole(ctx context.Context, c *pgx.Conn, role, pw string) error {
+// pg_database_owner, which owns the database's public schema. Matura makes them members of no other role. A role made
+// here gets comment, when given, in the same transaction.
+func ensureRole(ctx context.Context, c *pgx.Conn, role, pw, comment string) error {
 	var privileged bool
 	err := c.QueryRow(ctx, `SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = $1`, role).Scan(&privileged)
 	stmt := "ALTER ROLE " + q(role) + " LOGIN NOCREATEDB NOCREATEROLE INHERIT PASSWORD " + lit(pw)
@@ -522,6 +650,15 @@ func ensureRole(ctx context.Context, c *pgx.Conn, role, pw string) error {
 	case errors.Is(err, pgx.ErrNoRows):
 		stmt = "CREATE ROLE " + q(role) + " LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT PASSWORD " +
 			lit(pw)
+		if comment != "" {
+			return pgx.BeginFunc(ctx, c, func(tx pgx.Tx) error {
+				if _, err := tx.Exec(ctx, stmt); err != nil {
+					return err
+				}
+				_, err := tx.Exec(ctx, "COMMENT ON ROLE "+q(role)+" IS "+lit(comment))
+				return err
+			})
+		}
 	case err != nil:
 		return err
 	case privileged:
@@ -616,27 +753,24 @@ func endSessions(ctx context.Context, c *pgx.Conn, role string) error {
 	return nil
 }
 
-// ensureDatabase creates db, owned by owner when given, and closes it to PUBLIC. One that exists is taken over, as
-// left by an earlier attempt, only when owner owns it: another role's database is another tenant's or app's.
+// ensureDatabase creates db, owned by owner, and closes it to PUBLIC. One that exists is taken over, as left by an
+// earlier attempt, only when owner owns it: another role's database is another tenant's or app's. (The bridge database,
+// which the admin owns, has ensureBridge.)
 func ensureDatabase(ctx context.Context, c *pgx.Conn, db, owner string) error {
 	var current string
 	err := c.QueryRow(ctx, `SELECT pg_get_userbyid(datdba)::text FROM pg_database WHERE datname = $1`, db).Scan(&current)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		stmt := "CREATE DATABASE " + q(db)
-		if owner != "" {
-			// the admin must be a member of the owner role to give it a database (Postgres 16 rule)
-			if err := actAs(ctx, c, owner); err != nil {
-				return err
-			}
-			stmt += " OWNER " + q(owner)
+		// the admin must be a member of the owner role to give it a database (Postgres 16 rule)
+		if err := actAs(ctx, c, owner); err != nil {
+			return err
 		}
-		if _, err := c.Exec(ctx, stmt); err != nil {
+		if _, err := c.Exec(ctx, "CREATE DATABASE "+q(db)+" OWNER "+q(owner)); err != nil {
 			return err
 		}
 	case err != nil:
 		return err
-	case owner != "" && current != owner:
+	case current != owner:
 		return fmt.Errorf("database %q already exists and belongs to role %q, not %q", db, current, owner)
 	}
 	// every time: an earlier attempt may have stopped between creating the database and this

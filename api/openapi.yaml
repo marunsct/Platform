@@ -17,7 +17,8 @@ info:
     - App backends send HTTP Basic with their client id and secret (`appBasic`) to `/v1/apps/{app}/changes`,
       `/snapshot`, `/placements` and `/tenants/{tid}` (resource permissions). Another app's slug answers 404.
     - Keycloak's Matura extension calls `/internal/v1` with the shared `MATURA_INTERNAL_TOKEN` (`internalToken`).
-      These routes are only served when that token is configured.
+      These routes are only served when that token is configured, and on `MATURA_INTERNAL_ADDR` alone when that is set
+      (as in the Helm chart, port 6007).
     - Any `/v1` or `/admin/v1` request may answer 429 `rate-limited` with `Retry-After`: each signed-in principal and
       each app has a request budget (technical specification §9.4).
 
@@ -650,7 +651,8 @@ paths:
       summary: Update a tenant
       description: |
         Owners and admins may rename; only the tenant's owners set `support_access` (403 for operators who are not
-        owners of it); only operators change `plan` or `status` (`suspended` with a `reason`, or `active`: the same as `:suspend` and `:resume`). A suspended
+        owners of it). Setting it to `off` revokes every pending and active support access at once; setting it to
+        `approval` revokes what started without an owner's approval. Only operators change `plan` or `status` (`suspended` with a `reason`, or `active`: the same as `:suspend` and `:resume`). A suspended
         tenant answers 403 `tenant-suspended` to its members.
       tags: [tenants]
       parameters:
@@ -809,7 +811,9 @@ paths:
     post:
       operationId: approveSupportAccess
       summary: Approve a support access request
-      description: Owners. The access starts now and lasts `duration_minutes`.
+      description: |
+        Owners. The access starts now and lasts `duration_minutes`. 403 `support-access-off` while the tenant does not
+        allow support access.
       tags: [support-access]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -1560,6 +1564,9 @@ paths:
     get:
       operationId: listTenantPlacements
       summary: Where the tenant's app data lives
+      description: >-
+        `error` and `db_server_id` name the installation's servers: only operators get them; others see `db_server_id`
+        null and no `error`.
       tags: [placements]
       responses:
         '200':
@@ -1762,7 +1769,7 @@ paths:
       summary: Resend an invitation
       description: |
         Owners and admins. Issues a new token and expiry (the old link stops working); works on pending and expired
-        invitations.
+        invitations. An invitation to be an owner is resent by owners only (403).
       tags: [invitations]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -1788,7 +1795,9 @@ paths:
     delete:
       operationId: revokeInvitation
       summary: Revoke an invitation
-      description: Owners and admins; ends a pending invitation.
+      description: |
+        Owners and admins; ends a pending invitation. An invitation to be an owner is revoked, or replaced by a new
+        invitation to the same address, by owners only (403).
       tags: [invitations]
       responses:
         '204':
@@ -2040,7 +2049,9 @@ paths:
       description: |
         Owners and admins. maturad enforces `allowed_email_domains` on new invitations (422 otherwise) and
         `ip_allowlist` on every tenant API call by members (403 `ip-not-allowed`; operators are exempt; replicas
-        pick a change up within 5 s). The allow-list must include the caller's own address. `require_mfa`,
+        pick a change up within 5 s). The allow-list must include the caller's own address. Because the list binds the
+        owners too, only owners and operators change it (403 for admins, who send it back as it is, in any order, to
+        change the rest). `require_mfa`,
         `session_max_age` and `idle_timeout` are stored for Keycloak to enforce; `require_mfa` is also checked at every
         app token (`mfa_required`).
       tags: [security]
@@ -5429,7 +5440,7 @@ paths:
       description: |
         Owners and admins (§18.4). Snapshots active app role grants (of `apps`, else all) and, unless
         `tenant_roles` is false, owner, admin and billing tenant roles. At `due_at` undecided items are revoked
-        unless `on_pending` is `keep`.
+        unless `on_pending` is `keep`; undecided owners are always kept.
       tags: [members]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -5500,7 +5511,10 @@ paths:
     post:
       operationId: completeAccessReview
       summary: Apply an access review
-      description: Revokes items marked revoke, and undecided items unless the review keeps them; the last owner stays.
+      description: |
+        Revokes items marked revoke, and undecided items unless the review keeps them. An owner is lowered only when
+        someone who still is an owner marked that item revoke (otherwise its outcome is `owner_kept`), and the last
+        owner never (`last_owner_kept`).
       tags: [members]
       responses:
         '200':
@@ -5547,7 +5561,9 @@ paths:
     patch:
       operationId: decideAccessReviewItem
       summary: Keep or revoke one item
-      description: Not on your own access (422). `pending` undoes a decision while the review is open.
+      description: |
+        Not on your own access (422). Items that are an owner's tenant role are decided by owners only (403).
+        `pending` undoes a decision while the review is open.
       tags: [members]
       requestBody:
         required: true
@@ -5705,7 +5721,8 @@ paths:
         Owners and admins. Every access token of the member for this tenant (its `tid`) issued until now is refused
         by maturad within a second and by apps as soon as they get `matura.revocation.created` (technical
         specification §21). Their sessions and tokens for other tenants are not touched; no identity-provider call is
-        made. Removing or deactivating a member does this by itself.
+        made. Removing or deactivating a member does this by itself. An owner's tokens are revoked by owners only
+        (403).
       tags: [sessions]
       responses:
         '204':
@@ -5851,6 +5868,10 @@ paths:
     delete:
       operationId: deleteDomain
       summary: Remove a domain
+      description: |
+        Owners and admins remove a domain that is not verified. A verified domain is removed by owners only (403):
+        sign-in through the identity provider and SSO only apply to those. While the connection has `sso_only` on, the
+        last verified domain cannot be removed (422); turn it off first.
       tags: [sso]
       responses:
         '204':
@@ -5861,6 +5882,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
   /v1/tenants/{tid}/sso:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -10483,7 +10506,7 @@ components:
           type: [string, 'null']
         outcome:
           type: [string, 'null']
-          enum: [kept, revoked, already_gone, last_owner_kept, null]
+          enum: [kept, revoked, already_gone, owner_kept, last_owner_kept, null]
     OversightRecorded:
       type: object
       required: [id, recorded]

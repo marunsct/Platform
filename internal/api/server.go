@@ -37,6 +37,7 @@ type Server struct {
 
 	source         string      // CloudEvents source of this installation
 	internalRoutes []route     // /internal/v1 routes for Keycloak (TS5)
+	internalApart  bool        // they have a listener of their own (InternalHandler), and Handler leaves them out
 	routes         []string    // patterns registered by the last Handler call, for Routes
 	invites        Invitations // invitation links and accept page (TS6)
 	deleteGrace    time.Duration
@@ -346,9 +347,16 @@ func (s *Server) Handler() http.Handler {
 	authed := routed(api, appAPI, s.authenticate(s.idempotent(api), s.idempotent(appAPI)))
 	mux.Handle("/v1/", authed)
 	mux.Handle("/admin/v1/", authed)
-	for _, rt := range s.internalRoutes {
-		s.handle(mux, rt.pattern, rt.handler)
+	if !s.internalApart {
+		for _, rt := range s.internalRoutes {
+			s.handle(mux, rt.pattern, rt.handler)
+		}
 	}
+	return s.served(mux)
+}
+
+// served is what every listener puts around its routes.
+func (s *Server) served(mux *http.ServeMux) http.Handler {
 	// A write on this replica may have revoked tokens (§21): check the database again on the next request rather
 	// than after the cache's second.
 	return s.observe(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -367,6 +375,11 @@ type route struct {
 // handle registers h on mux and records the pattern for Routes.
 func (s *Server) handle(mux *http.ServeMux, pattern string, h http.HandlerFunc) {
 	s.routes = append(s.routes, pattern)
+	register(mux, pattern, h)
+}
+
+// register registers h on mux, naming the route in the request's log line and metrics.
+func register(mux *http.ServeMux, pattern string, h http.HandlerFunc) {
 	route := reqinfo.Route(pattern)
 	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 		if info := reqinfo.From(r.Context()); info != nil {
@@ -394,11 +407,12 @@ func routed(users, apps *http.ServeMux, next http.Handler) http.Handler {
 }
 
 // Routes returns every "METHOD /path" pattern maturad serves, as registered with http.ServeMux. The /internal/v1
-// routes are listed even when EnableInternal has not turned them on. It builds the handler to find them.
+// routes are listed even when EnableInternal has not turned them on or they have their own listener. It builds the
+// handler to find them.
 func (s *Server) Routes() []string {
 	s.Handler()
 	out := append([]string(nil), s.routes...)
-	if len(s.internalRoutes) == 0 {
+	if len(s.internalRoutes) == 0 || s.internalApart {
 		for _, rt := range s.internalHandlers() {
 			out = append(out, rt.pattern)
 		}
@@ -659,7 +673,9 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	var lim *store.LimitError
 	var ap *apiProblem
 	// what the caller's role in an organisation does not allow, their operator role would have
-	if p := principalFrom(r.Context()); p.refused != nil && errors.Is(err, errForbidden) && operatorRoute(r.Pattern) {
+	var oo *store.OwnerOnlyError
+	if p := principalFrom(r.Context()); p.refused != nil && operatorRoute(r.Pattern) &&
+		(errors.Is(err, errForbidden) || errors.As(err, &oo)) {
 		err = p.refused
 	}
 	switch {
@@ -693,6 +709,9 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		problem(w, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, store.ErrVersion):
 		problem(w, http.StatusPreconditionFailed, "version-mismatch", "changed since you read it; reload and retry")
+	case errors.As(err, &oo):
+		s.auditDenied(r, "forbidden")
+		problem(w, http.StatusForbidden, "forbidden", oo.Msg)
 	case errors.Is(err, errForbidden):
 		s.auditDenied(r, "forbidden")
 		problem(w, http.StatusForbidden, "forbidden", err.Error())

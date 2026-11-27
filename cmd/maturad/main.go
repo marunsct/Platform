@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
-	"net/http"
 	"os"
 	"os/signal"
 	"strings"
@@ -267,19 +266,27 @@ func run(ctx context.Context, log *slog.Logger) error {
 		defer stopMetrics() // after serving: metrics stay up while requests drain
 		metricsFailed = failed
 	}
-	srv := &http.Server{
-		Handler:           reg.Wrap(server.Handler()),
-		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      30 * time.Second,
-		IdleTimeout:       120 * time.Second,
-		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
+	// before the public handler is built and listens: readiness, which it answers, then says both are open
+	var internalFailed <-chan error
+	if cfg.InternalAddr != "" {
+		stopInternal, failed, err := listenInternal(cfg.InternalAddr,
+			apiServer(reg.Wrap(server.InternalHandler(cfg.InternalOnPublic)), log), log)
+		if err != nil {
+			return err
+		}
+		defer stopInternal() // after serving: Keycloak is answered while the public listener drains
+		internalFailed = failed
+		if cfg.InternalOnPublic {
+			log.Warn("MATURA_INTERNAL_ON_PUBLIC=on: the internal API is also served on MATURA_HTTP_ADDR; turn it off " +
+				"once every Keycloak calls MATURA_INTERNAL_ADDR")
+		}
 	}
+	srv := apiServer(reg.Wrap(server.Handler()), log)
 	ln, err := net.Listen("tcp", cfg.HTTPAddr)
 	if err != nil {
 		return fmt.Errorf("MATURA_HTTP_ADDR: %w", err)
 	}
-	return serve(ctx, log, srv, ln, metricsFailed, server.Drain, cfg.ShutdownDelay)
+	return serve(ctx, log, srv, ln, either(metricsFailed, internalFailed), server.Drain, cfg.ShutdownDelay)
 }
 
 // operatorSecondFactor says whether operator access takes proof of a second factor: as MATURA_OPERATOR_SECOND_FACTOR

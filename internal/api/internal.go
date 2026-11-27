@@ -45,6 +45,19 @@ func (s *Server) EnableInternal(token string) {
 	}
 }
 
+// InternalHandler serves the /internal/v1 routes and nothing else, for a listener of their own
+// (MATURA_INTERNAL_ADDR) that no ingress reaches. alsoOnPublic keeps Handler serving them too, while Keycloak pods
+// that still call the public address are replaced; otherwise Handler does not have them, so that no way of writing a
+// path reaches them there. Call it after EnableInternal and before Handler.
+func (s *Server) InternalHandler(alsoOnPublic bool) http.Handler {
+	s.internalApart = !alsoOnPublic
+	mux := http.NewServeMux()
+	for _, rt := range s.internalRoutes {
+		register(mux, rt.pattern, rt.handler)
+	}
+	return s.served(mux)
+}
+
 // internalHandlers lists the /internal/v1 routes, unguarded; EnableInternal serves them behind the token.
 func (s *Server) internalHandlers() []route {
 	return []route{

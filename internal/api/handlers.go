@@ -470,22 +470,12 @@ func (s *Server) patchMember(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	sc, m, err := s.tenantAccess(r, tid, true)
+	sc, _, err := s.tenantAccess(r, tid, true)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	if !sc.Operator && m.TenantRole != "owner" {
-		// only owners make or unmake owners, deactivated ones included
-		held, err := s.store.HeldRole(r.Context(), tid, uid)
-		if err == nil && (held == "owner" || in.TenantRole != nil && *in.TenantRole == "owner") {
-			err = errForbidden
-		}
-		if err != nil {
-			s.fail(w, r, err)
-			return
-		}
-	}
+	// the store refuses anyone but an owner a change to or from owner
 	out, err := s.store.UpdateMember(r.Context(), sc, tid, uid, store.MemberPatch{TenantRole: in.TenantRole, Status: in.Status})
 	if err != nil {
 		s.fail(w, r, err)
@@ -509,20 +499,10 @@ func (s *Server) removeMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// anyone may leave a tenant; removing others needs owner or admin
-	sc, m, err := s.tenantAccess(r, tid, uid != p.UserID)
+	sc, _, err := s.tenantAccess(r, tid, uid != p.UserID)
 	if err != nil {
 		s.fail(w, r, err)
 		return
-	}
-	if !sc.Operator && m.TenantRole != "owner" && uid != p.UserID {
-		held, err := s.store.HeldRole(r.Context(), tid, uid)
-		if err == nil && held == "owner" {
-			err = errForbidden
-		}
-		if err != nil {
-			s.fail(w, r, err)
-			return
-		}
 	}
 	if err := s.store.RemoveMember(r.Context(), sc, tid, uid); err != nil {
 		s.fail(w, r, err)
@@ -614,7 +594,7 @@ func (s *Server) enableApp(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	sc, _, err := s.tenantAccess(r, tid, true)
+	sc, member, err := s.tenantAccess(r, tid, true)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -623,6 +603,9 @@ func (s *Server) enableApp(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.fail(w, r, err)
 		return
+	}
+	if out.Placement != nil && !seesInstallation(r, member) {
+		out.Placement.HideInstallation()
 	}
 	writeJSON(w, http.StatusOK, out)
 }

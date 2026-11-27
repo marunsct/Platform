@@ -88,6 +88,39 @@ func supportByOperator(a SupportAccess) map[string]any {
 // because it knows the public URL. The recipient is filled in by the store.
 type ComposeSupport func(Tenant, SupportAccess) Email
 
+// supportInForce is what the tenant's setting (alias t) still allows of a grant or request (alias s): nothing when
+// support access is off, and nothing that started without an owner's approval when approval is asked for. Turning the
+// setting ends such grants (endDisallowedSupport); this holds however one came to be left.
+const supportInForce = `t.support_access <> 'off' AND (t.support_access = 'allowed' OR NOT s.auto_approved)`
+
+// endDisallowedSupport revokes, in tx, the pending and active support access the tenant's new setting no longer
+// allows: all of it when the setting is "off", and what started without approval when it is "approval". by is the
+// owner who changed the setting.
+func endDisallowedSupport(ctx context.Context, tx pgx.Tx, tenantID, by uuid.UUID, setting string) error {
+	if setting == "allowed" {
+		return nil
+	}
+	rows, err := tx.Query(ctx, `UPDATE support_access SET state = 'revoked', ended_by = $2, ended_at = now(),
+		expires_at = CASE WHEN expires_at > now() THEN now() ELSE expires_at END
+		WHERE tenant_id = $1 AND ($3 = 'off' OR auto_approved)
+			AND (state = 'approved' AND expires_at > now()
+				OR state = 'pending' AND requested_at > now() - interval '24 hours')
+		RETURNING id`, tenantID, uuidOrNil(by), setting)
+	if err != nil {
+		return err
+	}
+	ended, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return err
+	}
+	for _, id := range ended {
+		if _, err := supportAudited(ctx, tx, tenantID, id, "revoked"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // RequestSupportAccess records an operator's request. With the tenant's support_access "allowed" it starts at
 // once; with "approval" it waits for an owner; with "off" it is refused. With compose, each active owner of the
 // tenant is emailed, in the same transaction.
@@ -102,7 +135,9 @@ func (s *Store) RequestSupportAccess(ctx context.Context, sc Scope, tenantID, op
 	}
 	var out SupportAccess
 	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
-		tenant, err := scanTenant(tx.QueryRow(ctx, `SELECT `+tenantCols+` FROM tenant WHERE id = $1`, tenantID))
+		// locked, so that the setting does not change (UpdateTenant) before the request is recorded under it
+		tenant, err := scanTenant(tx.QueryRow(ctx, `SELECT `+tenantCols+` FROM tenant WHERE id = $1 FOR SHARE`,
+			tenantID))
 		if err != nil {
 			return err
 		}
@@ -181,6 +216,11 @@ func (s *Store) ListSupportAccess(ctx context.Context, sc Scope, tenantID uuid.U
 func (s *Store) DecideSupportAccess(ctx context.Context, sc Scope, tenantID, id, by uuid.UUID, approve bool) (SupportAccess, error) {
 	var out SupportAccess
 	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
+		var setting string // the tenant before the request, the order UpdateTenant locks them in
+		if err := tx.QueryRow(ctx, `SELECT support_access FROM tenant WHERE id = $1 FOR SHARE`, tenantID).
+			Scan(&setting); err != nil {
+			return mapErr(err)
+		}
 		cur, err := scanSupport(tx.QueryRow(ctx, `SELECT `+supportCols+supportFrom+` WHERE s.tenant_id = $1
 			AND s.id = $2 FOR UPDATE OF s`, tenantID, id))
 		if err != nil {
@@ -188,6 +228,9 @@ func (s *Store) DecideSupportAccess(ctx context.Context, sc Scope, tenantID, id,
 		}
 		if cur.State != "pending" {
 			return fmt.Errorf("%w: the request is %s; only a pending request can be approved or denied", ErrConflict, cur.State)
+		}
+		if approve && setting == "off" {
+			return ErrSupportAccessOff
 		}
 		set := `state = 'denied'`
 		if approve {
@@ -246,8 +289,9 @@ func (s *Store) UseSupportAccess(ctx context.Context, tenantID, operatorID uuid.
 	err := s.tx(ctx, Scope{TenantID: tenantID, UserID: operatorID}, func(tx pgx.Tx) error {
 		var id uuid.UUID
 		err := tx.QueryRow(ctx, `UPDATE support_access SET uses = uses + 1, last_used_at = now()
-			WHERE id = (SELECT id FROM support_access WHERE tenant_id = $1 AND operator_id = $2 AND state = 'approved'
-				AND starts_at <= now() AND expires_at > now() ORDER BY expires_at DESC LIMIT 1)
+			WHERE id = (SELECT s.id FROM support_access s JOIN tenant t ON t.id = s.tenant_id
+				WHERE s.tenant_id = $1 AND s.operator_id = $2 AND s.state = 'approved' AND s.starts_at <= now()
+				AND s.expires_at > now() AND `+supportInForce+` ORDER BY s.expires_at DESC LIMIT 1)
 			RETURNING id`, tenantID, operatorID).Scan(&id)
 		if err != nil {
 			return mapErr(err)

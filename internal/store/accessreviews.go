@@ -4,6 +4,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -194,13 +195,19 @@ func (s *Store) DecideAccessReviewItem(ctx context.Context, sc Scope, tenantID, 
 		if status != "open" {
 			return invalid("the review is %s", status)
 		}
-		var owner uuid.UUID
-		if err := tx.QueryRow(ctx, `SELECT user_id FROM access_review_item WHERE id = $1 AND review_id = $2`, itemID, reviewID).
-			Scan(&owner); err != nil {
+		var subject uuid.UUID
+		var kind, role string
+		if err := tx.QueryRow(ctx, `SELECT user_id, kind, role FROM access_review_item WHERE id = $1 AND review_id = $2`,
+			itemID, reviewID).Scan(&subject, &kind, &role); err != nil {
 			return mapErr(err)
 		}
-		if owner == by {
+		if subject == by {
 			return invalid("someone else must review your own access")
+		}
+		if isOwnerItem(kind, role) {
+			if err := requireOwner(ctx, tx, sc, tenantID, "decide whether someone stays an owner"); err != nil {
+				return err
+			}
 		}
 		var decidedBy, decidedAt any
 		if decision != "pending" {
@@ -224,9 +231,27 @@ func (s *Store) DecideAccessReviewItem(ctx context.Context, sc Scope, tenantID, 
 	return out, err
 }
 
+func isOwnerItem(kind, role string) bool { return kind == "tenant_role" && role == "owner" }
+
+// activeOwners are the tenant's active owners.
+func activeOwners(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) (map[uuid.UUID]bool, error) {
+	rows, err := tx.Query(ctx, `SELECT user_id FROM membership WHERE tenant_id = $1 AND tenant_role = 'owner'
+		AND status = 'active'`, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	out := map[uuid.UUID]bool{}
+	for _, id := range ids {
+		out[id] = true
+	}
+	return out, err
+}
+
 // CompleteAccessReview applies a review: items marked revoke, and undecided items when on_pending is revoke, lose
-// their app role grant (grant.revoked) or have their tenant role lowered to member (membership.updated). The last
-// owner is never lowered. by is nil when the deadline completes it.
+// their app role grant (grant.revoked) or have their tenant role lowered to member (membership.updated). An owner is
+// lowered only when someone who still is an owner marked the item revoke, never because nobody decided, and the last
+// owner never. by is nil when the deadline completes it.
 func (s *Store) CompleteAccessReview(ctx context.Context, sc Scope, tenantID, reviewID uuid.UUID, by *uuid.UUID) (AccessReview, error) {
 	var out AccessReview
 	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
@@ -245,12 +270,18 @@ func (s *Store) CompleteAccessReview(ctx context.Context, sc Scope, tenantID, re
 		if err != nil {
 			return err
 		}
+		// the owners as the review finds them, before it lowers any
+		owners, err := activeOwners(ctx, tx, tenantID)
+		if err != nil {
+			return err
+		}
 		kept, revoked := 0, 0
 		for _, it := range items {
 			revoke := it.Decision == "revoke" || (it.Decision == "pending" && r.OnPending == "revoke")
 			outcome := "kept"
 			if revoke {
-				if outcome, err = applyRevoke(ctx, tx, tenantID, it); err != nil {
+				byOwner := it.Decision == "revoke" && it.DecidedBy != nil && owners[*it.DecidedBy]
+				if outcome, err = applyRevoke(ctx, tx, tenantID, it, byOwner); err != nil {
 					return err
 				}
 			}
@@ -287,7 +318,9 @@ func (s *Store) CompleteAccessReview(ctx context.Context, sc Scope, tenantID, re
 	return out, err
 }
 
-func applyRevoke(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, it AccessReviewItem) (string, error) {
+// applyRevoke takes the item's access away, unless there is a reason to keep it, and returns the item's outcome.
+// byOwner says that an owner decided to revoke it.
+func applyRevoke(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, it AccessReviewItem, byOwner bool) (string, error) {
 	switch it.Kind {
 	case "grant":
 		g, err := getGrant(ctx, tx, tenantID, *it.GrantID)
@@ -306,8 +339,13 @@ func applyRevoke(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, it AccessRe
 		if err != nil {
 			return "", err
 		}
-		if err := checkNotLastOwner(ctx, tx, tenantID, m); err != nil {
+		if isOwnerItem(it.Kind, it.Role) && !byOwner {
+			return "owner_kept", nil
+		}
+		if err := checkNotLastOwner(ctx, tx, tenantID, m); errors.Is(err, errLastOwner) {
 			return "last_owner_kept", nil
+		} else if err != nil {
+			return "", err
 		}
 		v, err := nextVersion(ctx, tx)
 		if err != nil {

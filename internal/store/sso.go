@@ -143,15 +143,38 @@ func errDomainConflict() error {
 	return fmt.Errorf("%w: another organisation has already verified this domain", ErrConflict)
 }
 
+// DeleteDomain removes a domain. A verified one decides who signs in through the identity provider, and who must
+// (SSO only), so only owners remove it, and the last one stays while the connection requires single sign-on.
 func (s *Store) DeleteDomain(ctx context.Context, sc Scope, tenantID uuid.UUID, domain string) error {
+	domain = strings.ToLower(domain)
 	return s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `DELETE FROM tenant_domain WHERE tenant_id = $1 AND domain = $2`, tenantID,
-			strings.ToLower(domain))
+		// SetSSOOnly takes the same lock, so the rule is not turned on while its last domain goes
+		if err := lockTenant(ctx, tx, tenantID); err != nil {
+			return err
+		}
+		cur, err := scanDomain(tx.QueryRow(ctx, `SELECT `+domainCols+` FROM tenant_domain
+			WHERE tenant_id = $1 AND domain = $2 FOR UPDATE`, tenantID, domain))
 		if err != nil {
 			return err
 		}
-		if tag.RowsAffected() == 0 {
-			return ErrNotFound
+		if cur.VerifiedAt != nil {
+			if err := requireOwner(ctx, tx, sc, tenantID, "remove a verified domain"); err != nil {
+				return err
+			}
+			var last bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM tenant_sso WHERE tenant_id = $1 AND sso_only)
+				AND NOT EXISTS (SELECT 1 FROM tenant_domain WHERE tenant_id = $1 AND domain <> $2
+					AND verified_at IS NOT NULL)`, tenantID, domain).Scan(&last); err != nil {
+				return err
+			}
+			if last {
+				return invalid("this is the last verified domain and the connection requires single sign-on only: " +
+					"turn that off first, or verify another domain")
+			}
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM tenant_domain WHERE tenant_id = $1 AND domain = $2`, tenantID,
+			domain); err != nil {
+			return err
 		}
 		return audit(ctx, tx, tenantID, "domain.removed", domainTarget(tenantID, domain), map[string]any{"domain": domain})
 	})
@@ -255,6 +278,9 @@ func (s *Store) DeleteSSO(ctx context.Context, sc Scope, tenantID uuid.UUID) err
 func (s *Store) SetSSOOnly(ctx context.Context, sc Scope, tenantID uuid.UUID, only bool, ifVersion int64) (SSOConnection, error) {
 	var out SSOConnection
 	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
+		if err := lockTenant(ctx, tx, tenantID); err != nil { // as DeleteDomain
+			return err
+		}
 		cur, err := scanSSO(tx.QueryRow(ctx, `SELECT `+ssoCols+` FROM tenant_sso WHERE tenant_id = $1 FOR UPDATE`,
 			tenantID))
 		if err != nil {

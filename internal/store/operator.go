@@ -475,11 +475,19 @@ func (s *Store) CheckDBServer(ctx context.Context, sc Scope, km secrets.KeyManag
 // minPostgres is the oldest registered server maturad supports (ADR 0010), as server_version_num says it.
 const minPostgres = 150000
 
+// UnsupportedPostgres is why nothing is provisioned on a server of this version (server_version_num), or "".
+func UnsupportedPostgres(version int) string {
+	if version < minPostgres {
+		return "PostgreSQL 15 or newer is required"
+	}
+	return ""
+}
+
 // serverProblem is why provisioning cannot use a server, or "".
 func serverProblem(version int, privileged bool) string {
 	switch {
-	case version < minPostgres:
-		return "PostgreSQL 15 or newer is required"
+	case UnsupportedPostgres(version) != "":
+		return UnsupportedPostgres(version)
 	case !privileged:
 		return "the admin role needs CREATEDB and CREATEROLE"
 	}

@@ -404,17 +404,8 @@ func TestRelayRun(t *testing.T) {
 	done := make(chan struct{})
 	go func() { e.relay.Run(run); close(done) }()
 	e.change("new")
-	until := func(what string, ok func() bool) {
-		t.Helper()
-		for end := time.Now().Add(10 * time.Second); !ok(); {
-			if time.Now().After(end) {
-				t.Fatal("timed out: " + what)
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-	}
-	until("delivery", func() bool { return len(e.rc.seqs(t)) > old+1 })
-	until("prune", func() bool {
+	waitFor(t, "delivery", func() bool { return len(e.rc.seqs(t)) > old+1 })
+	waitFor(t, "prune", func() bool {
 		var n int
 		if err := e.su.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE created_at < now() - interval '30 days'`).Scan(&n); err != nil {
 			t.Fatal(err)
@@ -435,6 +426,57 @@ func TestRelayRun(t *testing.T) {
 		t.Fatalf("the leader lock was not released: %v %v", ok, err)
 	}
 	release()
+}
+
+// waitFor polls until ok, for 10 s.
+func waitFor(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(10 * time.Second); !ok(); {
+		if time.Now().After(end) {
+			t.Fatal("timed out: " + what)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestRelayDeliversWhileThePruneRuns: the hourly prune has a loop of its own, so one that takes long (here: it waits
+// for the horizon's row) delays no delivery, and the relay still stops cleanly.
+func TestRelayDeliversWhileThePruneRuns(t *testing.T) {
+	e := newEnv(t)
+	e.change("acme")
+	e.round()
+	delivered := len(e.rc.seqs(t))
+	e.exec(`UPDATE outbox SET created_at = now() - interval '40 days'`) // there is something to prune
+	hold, err := e.su.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold.Rollback(ctx) //nolint:errcheck
+	if _, err := hold.Exec(ctx, `SELECT 1 FROM outbox_horizon FOR UPDATE`); err != nil {
+		t.Fatal(err)
+	}
+	e.relay.Interval = 20 * time.Millisecond
+	runCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	done := make(chan struct{})
+	go func() { defer close(done); e.relay.Run(runCtx) }()
+	waitFor(t, "the prune to be waiting", func() bool {
+		var waiting bool
+		if err := e.su.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%outbox_horizon%')`).
+			Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting
+	})
+	e.change("later")
+	waitFor(t, "a delivery during the prune", func() bool { return len(e.rc.seqs(t)) > delivered })
+	stop()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run did not return while the prune was waiting")
+	}
 }
 
 // prune makes every event older than the feed keeps and prunes it.

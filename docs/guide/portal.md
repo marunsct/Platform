@@ -18,7 +18,7 @@ it at **`/portal/`**; there is nothing else to deploy. Technical details: [spec 
 | Single sign-on | verify email domains (TXT record shown to copy; check now, which says when the record is not found yet and shows why); connect an OIDC or SAML identity provider and copy the redirect URI, entity ID and metadata for its administrator; disconnect | owners and admins |
 | Directory sync | SCIM base URL and tokens (created, shown once, revoked); map identity-provider groups to app roles (removing a mapping asks first) | owners manage tokens; owners and admins manage mappings |
 | Audit log | filter by actor, action and dates; open an event for its details and hashes (its action is a button, so the keyboard works); verify the hash chain; **Export** the chosen dates; **Streaming destinations** (below) | owners and admins |
-| Settings | security policy: require a second factor, longest sign-in and idle time, email domains that may be invited, IP allow-list (a list that leaves out your own address is refused); **Require single sign-on** (owners only; needs a connected identity provider); plan and usage against its limits (read-only); owners delete the organisation (typing its name); support access: choose whether operators need an owner's approval (default), may start without it, or are refused; see every request with who answered and how often it was used; approve, deny, revoke | owners and admins change the security policy; owners require single sign-on, delete the organisation, and change and answer support access; admins see those |
+| Settings | security policy: require a second factor, longest sign-in and idle time, email domains that may be invited, IP allow-list (owners only; a list that leaves out your own address is refused); **Require single sign-on** (owners only; needs a connected identity provider); plan and usage against its limits (read-only); owners delete the organisation (typing its name); support access: choose whether operators need an owner's approval (default), may start without it, or are refused; see every request with who answered and how often it was used; approve, deny, revoke | owners and admins change the security policy; owners require single sign-on, delete the organisation, and change and answer support access; admins see those |
 | My account | your profile as Matura knows it, a link to edit it at the identity provider, your organisations | everyone |
 
 The organisation switcher at the top of the sidebar lists your own organisations (operators too), marks suspended
@@ -55,7 +55,8 @@ says so, with the date after which its data is deleted for good, and until then 
 **When an operator asks for support access**, every active owner gets an email with the operator's address, the
 reason, the duration and a link to Settings, and owners and admins see a banner on every page of the organisation
 until the request is answered or lapses (24 hours); owners **Approve** or **Deny** it there. Approved access is
-read-only, ends by itself, and can be revoked at once. The email needs an SMTP relay (below). Owners of a suspended
+read-only, ends by itself, and can be revoked at once. Choosing **Off** under support access also ends what is running
+and waiting, and choosing approval ends what started without it. The email needs an SMTP relay (below). Owners of a suspended
 organisation, or one pending deletion, cannot use it and so cannot answer; the email says so.
 
 Pages marked "owners and admins" are left out of other people's sidebar; opening one by its address says that admin

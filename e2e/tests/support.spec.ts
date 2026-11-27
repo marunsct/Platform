@@ -103,7 +103,7 @@ test("the whole loop: the owner is emailed, answers in the portal and revokes; a
 
   const policy = owner.getByLabel("Who may open this organisation");
   await policy.selectOption("off");
-  await expect(owner.getByText("New requests are refused.")).toBeVisible();
+  await expect(owner.getByText("Operators cannot ask for access.")).toBeVisible();
   try {
     await visit(operator, `/operator/tenants/${tenant.id}`, tenant.name);
     await ask();

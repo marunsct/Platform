@@ -147,6 +147,115 @@ if command -v docker >/dev/null; then
   check "R15 kube-score" bash -c "set -o pipefail; helm template matura $chart $(printf '%q ' "${base[@]}" "${full[@]}") | docker run --rm -i zegl/kube-score:v1.20.0 $(printf '%q ' "${score[@]}")"
 fi
 
+# review-operations-1: maturad calls Keycloak's admin API inside the cluster (the chart's ingress publishes only
+# /realms and /resources); sign-in, the issuer and every link keep the public address
+only "RO1 maturad calls the bundled Keycloak in the cluster" maturad.yaml has \
+  '\{ name: MATURA_KEYCLOAK_URL, value: "http://matura-keycloak:6002" \}'
+only "RO1 other extraEnv entries leave it" maturad.yaml has 'MATURA_KEYCLOAK_URL, value: "http://matura-keycloak:6002"' \
+  --set 'maturad.extraEnv[0].name=X' --set 'maturad.extraEnv[0].value=y'
+check "RO1 another release name" bash -c "set -o pipefail; helm template prod $chart ${base[*]} | grep -F 'MATURA_KEYCLOAK_URL, value: \"http://prod-matura-keycloak:6002\"'"
+only "RO1 the issuer stays public" maturad.yaml has 'MATURA_ISSUER, value: "https://login.example.com/realms/matura"'
+only "RO1 Keycloak's hostname stays public" keycloak.yaml has 'KC_HOSTNAME, value: "https://login.example.com"'
+dropin=(--set keycloak.enabled=false --set keycloak.hostname= --set keycloak.issuer=https://kc.example.com/realms/x)
+only "RO1 drop-in mode takes the address from the issuer" maturad.yaml lacks 'MATURA_KEYCLOAK_URL|MATURA_JWKS_URL' "${dropin[@]}"
+only "RO1 drop-in mode may name another address" maturad.yaml has \
+  'MATURA_KEYCLOAK_URL, value: "http://kc.identity.svc:8080"' "${dropin[@]}" --set keycloak.adminURL=http://kc.identity.svc:8080
+only "RO1 the bundled address can be replaced" maturad.yaml has 'MATURA_KEYCLOAK_URL, value: "https://kc.internal"' \
+  --set keycloak.adminURL=https://kc.internal
+check "RO1 an address in extraEnv is the only one" bash -c "set -o pipefail; helm template matura $chart ${base[*]} --set 'maturad.extraEnv[0].name=MATURA_KEYCLOAK_URL' --set 'maturad.extraEnv[0].value=http://mine' --show-only templates/maturad.yaml | { [ \$(grep -c MATURA_KEYCLOAK_URL) = 1 ]; }"
+
+# review-operations-1: every setting the Compose file gives a component the chart deploys, the chart gives it too.
+# A new setting in Compose fails here until the chart has it, or it is listed below with the reason it does not.
+if command -v docker >/dev/null; then
+  everything=(--set openfga.enabled=true --set openfga.datastore.existingSecret=openfga-db
+    --set openfga.presharedKeySecret=openfga-key --set smtp.addr=smtp.example.com:587)
+  rendered=$(mktemp -d)
+  for t in maturad migrate keycloak openfga; do
+    render "${everything[@]}" --show-only "templates/$t.yaml" > "$rendered/$t"
+  done
+  if out=$(docker compose -f deploy/compose/compose.yaml config --format json | python3 -I -c '
+import json, re, sys
+# compose service: the chart templates that run it
+runs = {"maturad": ["maturad", "migrate"], "keycloak": ["keycloak"], "openfga": ["openfga"],
+        "openfga-migrate": ["openfga"]}
+# services that only a development stack has: the chart ships neither a database, a mail server nor Valkey
+development = {"postgres", "mailpit", "valkey", "keycloak-dev-setup"}
+exempt = {("keycloak", "KC_HTTP_HOST"): "only start-dev listens on localhost by default",
+          ("keycloak", "KC_DB"): "fixed in the image (keycloak/Dockerfile)"}
+services = json.load(sys.stdin)["services"]
+bad = [f"compose service {n}: say which chart template runs it" for n in services if n not in runs and n not in development]
+for name, templates in runs.items():
+    text = "".join(open(f"{sys.argv[1]}/{t}").read() for t in templates)
+    given = set(re.findall(r"\bname: ([A-Z][A-Z0-9_]+)\b", text))
+    for key in services.get(name, {}).get("environment", {}):
+        if key not in given and (name, key) not in exempt:
+            bad.append(f"{name}: {key}")
+sys.exit("\n".join(bad) if bad else 0)' "$rendered" 2>&1); then pass "RO1 the chart has every setting of the Compose file"
+  else fail "RO1 the chart lacks settings of the Compose file: $(tr '\n' ' ' <<<"$out")"; fi
+  rm -rf "$rendered"
+fi
+
+# review-operations-3: every pod that connects to a database is given the private authority's certificate
+ca=(--set trustedCA.existingSecret=my-ca --set openfga.enabled=true --set openfga.datastore.existingSecret=openfga-db)
+count() { local what=$1 file=$2 n=$3 pattern=$4 out got; shift 4
+  if ! out=$(render "$@" --show-only "templates/$file"); then fail "$what: $(tail -n1 <<<"$out")"; return; fi
+  got=$(grep -cE -- "$pattern" <<<"$out"); [ "$got" = "$n" ] && pass "$what" || fail "$what: $got, want $n"; }
+for t in maturad:1 migrate:1 openfga:2; do          # openfga: the migrate init container and the server
+  count "RO3 ${t%:*} reads the trusted CA" ${t%:*}.yaml ${t#*:} 'name: SSL_CERT_DIR, value: /etc/matura/ca' "${ca[@]}"
+  count "RO3 ${t%:*} mounts it" ${t%:*}.yaml ${t#*:} 'mountPath: /etc/matura/ca, readOnly: true' "${ca[@]}"
+  count "RO3 ${t%:*} has the volume" ${t%:*}.yaml 1 'secretName: "my-ca"' "${ca[@]}"
+done
+count "RO3 Keycloak has the file for its JDBC URL" keycloak.yaml 1 'mountPath: /etc/matura/ca, readOnly: true' "${ca[@]}"
+count "RO3 Keycloak has the volume" keycloak.yaml 1 'secretName: "my-ca"' "${ca[@]}"
+lacks "RO3 nothing without a trusted CA" 'SSL_CERT_DIR|trusted-ca' --set openfga.enabled=true \
+  --set openfga.datastore.existingSecret=openfga-db
+
+# review-operations-7: the internal API has a listener and a Service of its own, which no ingress reaches
+only "RO7 maturad serves the internal API on its own listener" maturad.yaml has 'MATURA_INTERNAL_ADDR, value: ":6007"'
+only "RO7 and not on the public one" maturad.yaml lacks 'MATURA_INTERNAL_ON_PUBLIC'
+only "RO7 an upgrade may keep it there for a while" maturad.yaml has 'MATURA_INTERNAL_ON_PUBLIC, value: "on"' \
+  --set internalAPI.onPublicPort=true
+only "RO7 Keycloak calls the internal Service" keycloak.yaml has \
+  '\{ name: MATURA_URL, value: "http://matura-internal:6007" \}'
+only "RO7 a new Keycloak pod waits until a maturad serves it" keycloak.yaml has '/dev/tcp/matura-internal/6007'
+everything=(--set openfga.enabled=true --set openfga.datastore.existingSecret=x --set ingress.enabled=true
+  --set 'ingress.tls[0].hosts={id.example.com,login.example.com}' --set 'ingress.tls[0].secretName=tls')
+# objects <what> <python expression over the rendered Services, Ingress and NetworkPolicy> <helm args…>: read as
+# objects (kubectl-free: helm renders, the system's Python parses the parts it needs)
+exposure() { local what=$1; shift
+  if render "$@" | python3 -I -c '
+import re, sys
+docs = re.split(r"(?m)^---\s*$", sys.stdin.read())
+kind = lambda d: (re.search(r"(?m)^kind: (\S+)", d) or [None, None])[1]
+name = lambda d: re.search(r"(?m)^  name: (\S+)", d)[1]
+services = {name(d): d.split("\nspec:", 1)[1] for d in docs if kind(d) == "Service"}
+public, internal = services["matura"], services["matura-internal"]
+assert "6007" not in public and "internal" not in public, "the public Service carries the internal port"
+assert re.findall(r"port: (\d+)", internal) == ["6007"] and "targetPort: internal" in internal, internal
+assert "type: ClusterIP" in internal, "the internal Service is not ClusterIP"
+for d in docs:
+    if kind(d) == "Ingress":
+        assert "matura-internal" not in d and "6007" not in d and "name: internal" not in d, d
+policy = [d for d in docs if kind(d) == "NetworkPolicy" and name(d) == "matura"][0]
+rules = re.split(r"(?m)^    - ", policy.split("\n  ingress:\n", 1)[1])
+for rule in rules:
+    if "6007" in rule:
+        assert rule.startswith("from:") and "component: keycloak" in rule, "6007 is open to others: " + rule
+    elif rule.strip():
+        assert "port:" in rule, "a rule without ports opens every port: " + rule
+assert sum("6007" in r for r in rules) == 1
+'; then pass "$what"; else fail "$what"; fi; }
+exposure "RO7 only Keycloak's pods reach the internal API"
+exposure "RO7 also with an ingress, a LoadBalancer Service and the upgrade setting" "${everything[@]}" \
+  --set service.type=LoadBalancer --set internalAPI.onPublicPort=true
+only "RO7 drop-in: closed until its callers are named" networkpolicy.yaml lacks '6007' "${dropin[@]}"
+only "RO7 drop-in: the callers named may reach it" networkpolicy.yaml has 'cidr: 10.9.0.0/24' "${dropin[@]}" \
+  --set 'internalAPI.allowFrom[0].ipBlock.cidr=10.9.0.0/24'
+only "RO7 drop-in: and no others" networkpolicy.yaml has 'ports: \[\{ port: 6007 \}\]' "${dropin[@]}" \
+  --set 'internalAPI.allowFrom[0].ipBlock.cidr=10.9.0.0/24'
+only "RO7 drop-in: a private load balancer for a Keycloak outside" maturad.yaml has 'service.beta.kubernetes.io/internal: "true"' \
+  --set internalAPI.service.type=LoadBalancer --set-string 'internalAPI.service.annotations.service\.beta\.kubernetes\.io/internal=true'
+
 echo "# realm"
 realm=keycloak/realm/matura-realm.json
 check "S11 the realm holds no default secret" bash -c "! grep -E '\"secret\"[^,]*:[^\"]*\"[^\"]*:' $realm && ! grep -q development-secret $realm"

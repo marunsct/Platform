@@ -41,8 +41,10 @@ const (
 					AND o.app_id = placement.app_id AND o.db_server_id = $2), now())
 		WHERE id = $1 AND state IN ('requested', 'failed') AND (db_server_id IS NULL OR db_server_id = $2)
 		RETURNING ` + oldCols
-	allPlacements = `SELECT coalesce(string_agg(to_jsonb(x)::text, E'\n' ORDER BY x.id), '') FROM placement x`
-	allServers    = `SELECT coalesce(string_agg(to_jsonb(x)::text, E'\n' ORDER BY x.id), '') FROM db_server x`
+	// password_changed_at is what 0056 moves (TestUpgradeSpreadsPasswordChanges)
+	allPlacements = `SELECT coalesce(string_agg((to_jsonb(x) - 'password_changed_at')::text, E'\n' ORDER BY x.id), '')
+		FROM placement x`
+	allServers = `SELECT coalesce(string_agg(to_jsonb(x)::text, E'\n' ORDER BY x.id), '') FROM db_server x`
 )
 
 // TestUpgradeToBindingsKeepsData migrates a populated database from before linked services (ADR 0010): every row, id
@@ -297,4 +299,50 @@ func connect(t *testing.T, url string) *pgx.Conn {
 	}
 	t.Cleanup(func() { c.Close(context.Background()) })
 	return c
+}
+
+// TestUpgradeSpreadsPasswordChanges: migration 0042 gave every password the same age, so all would fall due in one
+// second. After the upgrade they fall due over the following 30 days; shared mode's group stays together.
+func TestUpgradeSpreadsPasswordChanges(t *testing.T) {
+	urls := testdb.NewURLs(t, false)
+	const runtimeRole = "matura_test_app"
+	owner := connect(t, urls.Owner)
+	if err := store.MigrateBefore(ctx, owner, runtimeRole, "0056"); err != nil {
+		t.Fatal(err)
+	}
+	su := connect(t, urls.Super)
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := su.Exec(ctx, sql, args...); err != nil {
+			t.Fatalf("%v\n%s", err, sql)
+		}
+	}
+	app, server := ids.New(), ids.New()
+	exec(`INSERT INTO app (id, slug, name, client_id, manifest, status, version)
+		VALUES ($1, 'notes', 'Notes', 'notes', '{"slug":"notes"}', 'active', 1)`, app)
+	exec(`INSERT INTO service_instance (id, name, host, admin_user, admin_secret, status, version)
+		VALUES ($1, 'pg', 'db.example.test', 'admin', '\x01', 'active', 1)`, server)
+	exec(`INSERT INTO tenant (id, slug, name, kind, status, version)
+		SELECT gen_random_uuid(), 'tenant-' || g, 'T', 'company', 'active', 1 FROM generate_series(1, 600) g`)
+	exec(`INSERT INTO binding (id, tenant_id, app_id, mode, manager, state, version, instance_id, role_name,
+			password_changed_at)
+		SELECT gen_random_uuid(), id, $1, CASE WHEN right(slug, 1) = '0' THEN 'shared' ELSE 'database' END, 'platform',
+			'ready', 1, $2, 'r', now() FROM tenant`, app, server)
+	if err := store.Migrate(ctx, owner, runtimeRole); err != nil {
+		t.Fatal(err)
+	}
+	var days, most, shared int
+	var inside bool
+	if err := su.QueryRow(ctx, `WITH due AS (SELECT mode, password_changed_at + interval '720 hours' AS at FROM binding)
+		SELECT count(DISTINCT date_trunc('day', at)) FILTER (WHERE mode <> 'shared'),
+			(SELECT max(n) FROM (SELECT count(*) n FROM due WHERE mode <> 'shared' GROUP BY date_trunc('day', at)) x),
+			count(DISTINCT at) FILTER (WHERE mode = 'shared'),
+			bool_and(at > now() - interval '1 minute' AND at <= now() + interval '720 hours')
+		FROM due`).Scan(&days, &most, &shared, &inside); err != nil {
+		t.Fatal(err)
+	}
+	if days < 28 || most > 60 || shared != 1 || !inside {
+		t.Errorf("540 passwords fall due on %d days (at most %d on one), the shared group at %d times, within the period: %v",
+			days, most, shared, inside)
+	}
 }
