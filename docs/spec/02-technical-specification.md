@@ -1978,7 +1978,9 @@ Both have forced RLS (migration 0011; `sso_only` is migration 0032).
 
 - **Domains:** owners and admins claim a domain and publish `TXT _matura-challenge.<domain>` =
   `matura-verification=<challenge>` (24 random bytes). `POST …:verify` looks it up (`net.Resolver`, 10 s) and marks
-  the domain verified; only one tenant can hold a domain verified (409). Changes are audited (`domain.*`).
+  the domain verified; only one tenant can hold a domain verified (409). Changes are audited (`domain.*`). Owners
+  and admins remove an unverified domain; a verified one is removed by owners only (403), because the connection and
+  SSO only apply to those, and while `sso_only` is on the last verified domain stays (422).
 - **Connection:** one per company tenant, after at least one domain is verified. Only owners create it, set
   `sso_only` and delete it; admins read it. Whoever runs the identity provider can sign in as any account whose
   address is in a verified domain (it is linked to the existing account, and no second factor Keycloak holds is asked

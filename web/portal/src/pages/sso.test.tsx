@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // @vitest-environment jsdom
-import { fireEvent, screen } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { problem, renderPortal, signedIn } from "../test/harness";
 
@@ -56,5 +56,23 @@ describe("the identity provider", () => {
     await screen.findByText(/Only owners can connect/);
     await screen.findByRole("button", { name: "Add domain" });
     expect(screen.queryByRole("button", { name: "Connect an identity provider" })).toBeNull();
+  });
+});
+
+describe("removing a domain", () => {
+  const verified = { domain: "acme.com", verified: true, verified_at: "2026-01-01T00:00:00Z", record_name: "_matura-challenge.acme.com", record_value: "v", last_error: null };
+  const pending = { ...verified, domain: "typo.test", verified: false, verified_at: null };
+
+  it.each([
+    ["owner", 2],
+    ["admin", 1],
+  ] as const)("is offered to an %s for %i of a verified and an unverified one", async (role, n) => {
+    renderPortal("/t/t1/sso", {
+      ...signedIn(role),
+      "GET /v1/tenants/t1/domains": { body: { items: [verified, pending] } },
+      "GET /v1/tenants/t1/sso": problem(404, "not-found", "not found"),
+    });
+    await screen.findByText("acme.com");
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "Remove" })).toHaveLength(n));
   });
 });

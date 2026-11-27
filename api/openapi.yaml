@@ -5859,6 +5859,10 @@ paths:
     delete:
       operationId: deleteDomain
       summary: Remove a domain
+      description: |
+        Owners and admins remove a domain that is not verified. A verified domain is removed by owners only (403):
+        sign-in through the identity provider and SSO only apply to those. While the connection has `sso_only` on, the
+        last verified domain cannot be removed (422); turn it off first.
       tags: [sso]
       responses:
         '204':
@@ -5869,6 +5873,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
   /v1/tenants/{tid}/sso:
     parameters:
       - $ref: '#/components/parameters/tid'

@@ -164,46 +164,17 @@ func TestOwnerChangedMeanwhile(t *testing.T) {
 	for _, method := range []string{"PATCH", "DELETE"} {
 		t.Run(method, func(t *testing.T) {
 			a := ownersTenant(t)
-			ctx := context.Background()
-			tx, err := a.pool.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer tx.Rollback(ctx)
-			exec := func(sql string, args ...any) {
-				if _, err := tx.Exec(ctx, sql, args...); err != nil {
-					t.Fatal(err)
-				}
-			}
-			exec(`SELECT set_config('matura.scope', 'operator', true)`)
-			exec(`SELECT 1 FROM tenant WHERE id = $1 FOR UPDATE`, a.tid) // as a change of members does
-			done := make(chan int, 1)
-			go func() {
+			code := whileTenantLocked(t, a.pool, a.tid, func(exec func(string, ...any)) {
+				exec(`UPDATE membership SET tenant_role = 'owner' WHERE tenant_id = $1 AND user_id = $2`, a.tid, a.carol.user)
+			}, func() int {
 				var body any
 				if method == "PATCH" {
 					body = map[string]any{"tenant_role": "billing"}
 				}
 				code, _ := a.mallory.do(method, a.base+"/members/"+a.carol.user.String(), body)
-				done <- code
-			}()
-			for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-				var waiting int
-				if err := a.pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
-					WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting); err != nil {
-					t.Fatal(err)
-				}
-				if waiting > 0 {
-					break
-				}
-				if time.Now().After(deadline) {
-					t.Fatal("the request never waited for the tenant")
-				}
-			}
-			exec(`UPDATE membership SET tenant_role = 'owner' WHERE tenant_id = $1 AND user_id = $2`, a.tid, a.carol.user)
-			if err := tx.Commit(ctx); err != nil {
-				t.Fatal(err)
-			}
-			if code := <-done; code != http.StatusForbidden {
+				return code
+			})
+			if code != http.StatusForbidden {
 				t.Errorf("an admin's %s of someone made owner meanwhile: %d", method, code)
 			}
 			if got := a.roleOf(a.carol); got != "owner" {
@@ -276,4 +247,51 @@ func rawPost(t *testing.T, c client, path, contentType, body string) (int, map[s
 	var out map[string]any
 	_ = json.NewDecoder(res.Body).Decode(&out)
 	return res.StatusCode, out
+}
+
+// whileTenantLocked sends a request while another transaction holds the tenant, as a change of its members does,
+// waits until the request waits for it, makes change in that transaction, commits and returns the request's status.
+func whileTenantLocked(t *testing.T, pool *pgxpool.Pool, tid string, change func(exec func(string, ...any)),
+	request func() int) int {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := tx.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`SELECT set_config('matura.scope', 'operator', true)`)
+	exec(`SELECT 1 FROM tenant WHERE id = $1 FOR UPDATE`, tid)
+	done := make(chan int, 1)
+	go func() { done <- request() }()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		var waiting int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting > 0 {
+			break
+		}
+		select {
+		case code := <-done:
+			t.Errorf("the request did not wait for the tenant")
+			return code
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the request never waited for the tenant")
+		}
+	}
+	change(exec)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return <-done
 }

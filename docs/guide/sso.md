@@ -22,6 +22,8 @@ curl -X POST "$MATURA/v1/tenants/$TID/domains/acme.com:verify" -H "Authorization
 ```
 
 A 422 `domain-not-verified` says what was found; try again later. A domain can be verified by one organisation only.
+Only owners remove a verified domain, and while SSO only is on (below) the last one cannot be removed: turn the rule
+off first, or verify another domain.
 Verifying a domain also lets your owners and admins manage the sessions and second factors of people with addresses
 in it, even when they belong to other organisations too (otherwise only people who belong to your organisation
 alone).
