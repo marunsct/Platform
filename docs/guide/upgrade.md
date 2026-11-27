@@ -123,6 +123,14 @@ function or operator you cannot account for as planted: it may have run as the o
 does not bind. If your app relied on its runtime role creating tables there, move that to its migrations, which run
 as the owner.
 
+## What organisations see of your servers
+
+`GET /v1/tenants/{tid}/placements`, the answer to enabling an app and the tenant export no longer give an
+organisation's own people the failure text or the server (`error`, `db_server_id`; bindings also `drift`), and new
+entries in a tenant's audit log about drift, server assignment and placements name no server. A script that read these
+with a tenant owner's token needs an operator's. Entries written by earlier builds stay as they are: the audit log is
+a hash chain and is not rewritten.
+
 ## Valkey bindings: migrations 0050 and 0051
 
 `0050` adds two empty columns to `binding` and lets its mode be `tenant`; `0051` checks the existing rows. No action is

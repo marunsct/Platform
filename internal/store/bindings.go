@@ -51,6 +51,12 @@ func scanBinding(row pgx.Row) (Binding, error) {
 	return b, mapErr(err)
 }
 
+// HideInstallation takes off a binding what only the installation's operators see: it names their servers.
+func (b *Binding) HideInstallation() { b.Error, b.Drift, b.InstanceID = nil, nil, nil }
+
+// HideInstallation is the same for a placement.
+func (p *Placement) HideInstallation() { p.Error, p.DBServerID = nil, nil }
+
 // Placement is the binding as the placement API shows it.
 func (b Binding) Placement() Placement {
 	return Placement{ID: b.ID, TenantID: b.TenantID, AppID: b.AppID, Mode: b.Mode, Manager: b.Manager,
@@ -72,17 +78,24 @@ func auditNames(tenantID uuid.UUID, appSlug, service string) (prefix, subject st
 }
 
 // emitBinding records a change of a binding: matura.binding.<event> and, for the service "main", also
-// matura.placement.<event>, which alone is audited there (they are one change).
+// matura.placement.<event>, which alone is audited there (they are one change). The app's events carry all of it; the
+// entry in the tenant's audit log does not name the server (HideInstallation).
 func emitBinding(ctx context.Context, tx pgx.Tx, event, appSlug string, b Binding) error {
-	subject := bindingSubject(b.TenantID, appSlug, b.Service)
-	if b.Service != MainService {
-		return emit(ctx, tx, b.Version, b.TenantID, "binding."+event, subject, b)
+	typ, subject := "binding."+event, bindingSubject(b.TenantID, appSlug, b.Service)
+	hidden := b
+	hidden.HideInstallation()
+	var full, shown any = b, hidden
+	if b.Service == MainService {
+		if _, err := queueEvent(ctx, tx, b.Version, b.TenantID, typ, subject, b); err != nil {
+			return err
+		}
+		typ, subject = "placement."+event, "tenants/"+b.TenantID.String()+"/apps/"+appSlug+"/placement"
+		full, shown = b.Placement(), hidden.Placement()
 	}
-	if _, err := queueEvent(ctx, tx, b.Version, b.TenantID, "binding."+event, subject, b); err != nil {
+	if _, err := queueEvent(ctx, tx, b.Version, b.TenantID, typ, subject, full); err != nil {
 		return err
 	}
-	return emit(ctx, tx, b.Version, b.TenantID, "placement."+event,
-		"tenants/"+b.TenantID.String()+"/apps/"+appSlug+"/placement", b.Placement())
+	return audit(ctx, tx, b.TenantID, typ, subject, shown)
 }
 
 // AppBindings are the calling app's bindings for a tenant, "main" first.

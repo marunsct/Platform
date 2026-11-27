@@ -614,7 +614,7 @@ func (s *Server) enableApp(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	sc, _, err := s.tenantAccess(r, tid, true)
+	sc, member, err := s.tenantAccess(r, tid, true)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -623,6 +623,9 @@ func (s *Server) enableApp(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.fail(w, r, err)
 		return
+	}
+	if out.Placement != nil && !seesInstallation(r, member) {
+		out.Placement.HideInstallation()
 	}
 	writeJSON(w, http.StatusOK, out)
 }

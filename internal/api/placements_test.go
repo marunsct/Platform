@@ -305,7 +305,7 @@ func TestDedicatedPlacementOverTheAPI(t *testing.T) {
 	tid := alice.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "silo-co", "name": "Silo"})["id"].(string)
 	op.must(http.StatusOK, "PUT", "/admin/v1/tenants/"+tid+"/plan", map[string]any{"plan": "silo"})
 	en := alice.must(http.StatusOK, "PUT", "/v1/tenants/"+tid+"/apps/silo", nil)["placement"].(map[string]any)
-	if en["dedicated"] != true || en["state"] != "requested" || !strings.Contains(fmt.Sprint(en["error"]), "operator") {
+	if en["dedicated"] != true || en["state"] != "requested" || en["error"] != nil {
 		t.Fatalf("enabled: %v", en)
 	}
 	path := "/admin/v1/tenants/" + tid + "/apps/silo/db-server"
@@ -318,9 +318,17 @@ func TestDedicatedPlacementOverTheAPI(t *testing.T) {
 	if got["db_server_id"] != own || got["error"] != nil {
 		t.Fatalf("assigned: %v", got)
 	}
-	list := alice.must(http.StatusOK, "GET", "/v1/tenants/"+tid+"/placements", nil)["items"].([]any)
+	list := op.must(http.StatusOK, "GET", "/v1/tenants/"+tid+"/placements", nil)["items"].([]any)
 	if list[0].(map[string]any)["db_server_id"] != own {
 		t.Fatalf("placements: %v", list)
+	}
+	list = alice.must(http.StatusOK, "GET", "/v1/tenants/"+tid+"/placements", nil)["items"].([]any)
+	if list[0].(map[string]any)["db_server_id"] != nil {
+		t.Fatalf("a member is told the server: %v", list)
+	}
+	log := alice.must(http.StatusOK, "GET", "/v1/tenants/"+tid+"/audit", nil)
+	if text := fmt.Sprint(log); !strings.Contains(text, "placement.server.assigned") || strings.Contains(text, own) {
+		t.Fatalf("the tenant's audit log: %v", log)
 	}
 }
 

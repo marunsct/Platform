@@ -327,6 +327,7 @@ func (s *Store) BuildTenantBundle(ctx context.Context, tenantID, exportID uuid.U
 					ORDER BY created_at`,
 					func(r pgx.CollectableRow) error {
 						p, err := scanPlacement(r)
+						p.HideInstallation() // the export is the tenant's
 						b.Placements = append(b.Placements, p)
 						return err
 					}},
@@ -334,6 +335,7 @@ func (s *Store) BuildTenantBundle(ctx context.Context, tenantID, exportID uuid.U
 					ORDER BY created_at, service`,
 					func(r pgx.CollectableRow) error {
 						x, err := scanBinding(r)
+						x.HideInstallation()
 						b.Bindings = append(b.Bindings, x)
 						return err
 					}},

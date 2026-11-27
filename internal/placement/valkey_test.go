@@ -1134,7 +1134,9 @@ func (e *vk) checkDrift() {
 
 func (e *vk) audits(action string) (n int) {
 	e.t.Helper()
-	if err := e.su.QueryRow(ctx, `SELECT count(*) FROM audit_event WHERE action = $1`, action).Scan(&n); err != nil {
+	// drift in a tenant's own namespace is in both logs; the installation's, counted here, has every entry
+	if err := e.su.QueryRow(ctx, `SELECT count(*) FROM audit_event WHERE action = $1
+		AND (tenant_id IS NULL OR action NOT LIKE '%.drift.%')`, action).Scan(&n); err != nil {
 		e.t.Fatal(err)
 	}
 	return n

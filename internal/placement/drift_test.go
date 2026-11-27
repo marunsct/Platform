@@ -57,8 +57,10 @@ func TestDriftIsRepairedOrReported(t *testing.T) {
 			e.round(5) // sa, sb, da, db and the shared namespace once
 			actions := func() (out []string) {
 				t.Helper()
+				// a tenant's finding is in its own log, without the text, and in the installation's, with it
 				rows, err := e.su.Query(ctx, `SELECT action || ' ' || coalesce(target, '') FROM audit_event
-					WHERE action LIKE '%.drift.%' ORDER BY action, target`)
+					WHERE action LIKE '%.drift.%' AND (tenant_id IS NOT NULL OR target LIKE 'apps/%')
+					ORDER BY action, target`)
 				if err == nil {
 					out, err = pgx.CollectRows(rows, pgx.RowTo[string])
 				}
@@ -142,6 +144,22 @@ func TestDriftIsRepairedOrReported(t *testing.T) {
 			first := actions()
 			if !slices.Equal(first, want) {
 				t.Errorf("audited:\n%v\nwant\n%v", first, want)
+			}
+
+			var theirs, installation string
+			if err := e.su.QueryRow(ctx, `SELECT
+					coalesce(string_agg(data::text, ' ') FILTER (WHERE tenant_id IS NOT NULL), ''),
+					coalesce(string_agg(data::text, ' ') FILTER (WHERE tenant_id IS NULL AND target LIKE 'tenants/%'), '')
+				FROM audit_event WHERE action LIKE '%.drift.%'`).Scan(&theirs, &installation); err != nil {
+				t.Fatal(err)
+			}
+			for _, secret := range []string{sa.User, dbc.Database, sa.Database, "instance_id", "is missing", "PUBLIC"} {
+				if strings.Contains(theirs, secret) {
+					t.Errorf("the tenants' logs say %q: %s", secret, theirs)
+				}
+				if !strings.Contains(installation, secret) {
+					t.Errorf("the installation's log does not say %q: %s", secret, installation)
+				}
 			}
 
 			// what is still wrong is not audited every hour

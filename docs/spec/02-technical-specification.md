@@ -199,7 +199,7 @@ factor is all that is missing.
 | Service instances | operators: `POST/GET /admin/v1/service-instances`, `PATCH/DELETE …/{id}`, `POST …/{id}/test` (§7.9.4) |
 | Database servers | `POST/GET /admin/v1/db-servers`, `PATCH/DELETE …/{id}`, `POST …/{id}/test`, `PUT /admin/v1/tenants/{tid}/apps/{app}/db-server` (§7.1) |
 | Tenant bindings | members and operators: `GET /v1/tenants/{tid}/bindings`, the tenant's binding of every app and service, without credentials; `error`, `drift` and `instance_id` for operators only (§7.9) |
-| Placements | `GET /v1/tenants/{tid}/placements`; app: `GET /v1/apps/{app}/placements/{tid}`, `PUT` (app-managed register), `POST …:ready`, `POST …:deleted`; app: `POST /v1/apps/{app}/placements/{tid}/credentials` (connection details, §7.4) |
+| Placements | `GET /v1/tenants/{tid}/placements` (`error` and `db_server_id` for operators only, as in tenant bindings, in the answer to enabling an app too); app: `GET /v1/apps/{app}/placements/{tid}`, `PUT` (app-managed register), `POST …:ready`, `POST …:deleted`; app: `POST /v1/apps/{app}/placements/{tid}/credentials` (connection details, §7.4) |
 | Sync | `GET /v1/apps/{app}/changes`, `GET /v1/apps/{app}/snapshot?tenant=` |
 | Permissions | app: `POST /v1/apps/{app}/tenants/{tid}/relations`, `POST …/tenants/{tid}:check`, `:batch-check`, `:list-objects` (§18; 501 without OpenFGA) |
 | Webhooks | `POST/GET /admin/v1/apps/{app}/webhooks`, `PATCH/DELETE …/{id}`, `POST …/{id}/test`, `…/{id}:restart` (§8) |
@@ -1099,8 +1099,11 @@ all other work. For Postgres:
 
 Repairs are audited as `<prefix>.drift.repaired` and findings that need the operator as `<prefix>.drift.found`, once
 until they change; the binding shows the latter as `drift` until a check finds nothing. The prefix is `placement` for a
-tenant's `main`, `binding` otherwise; a shared namespace is recorded in the installation's log
-(`apps/{app}/services/{service}`). A check that cannot be made (the instance is unreachable) is logged and tried
+tenant's `main`, `binding` otherwise. The installation's log records them with their text, role, database and instance
+(a shared namespace as `apps/{app}/services/{service}`); the log of a tenant whose own namespace it is says that
+something was found or repaired and in which mode, nothing more. Assigning a server (`<prefix>.server.assigned`) is
+recorded the same way. Nothing a tenant's members read (placements, bindings, their export, their audit log) names a
+registered server or holds the text of a failure. A check that cannot be made (the instance is unreachable) is logged and tried
 again after 5 minutes. What Matura does not check is not repaired: privileges inside the schemas and tables, memberships
 of other roles, role limits, extensions.
 
