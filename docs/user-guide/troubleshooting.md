@@ -4,13 +4,14 @@
 
 | Problem | Cause and fix |
 |---|---|
-| The portal asks for a **User id** | Matura is in developer mode. Run `export MATURA_COMPOSE_AUTH=oidc`, then `docker compose -f deploy/compose/compose.yaml up -d`. |
+| The portal asks for a **User id** | Matura is in developer mode. Run `echo MATURA_COMPOSE_AUTH=oidc > deploy/compose/.env`, then `docker compose -f deploy/compose/compose.yaml up -d`. |
+| `service "sign-in-mode-check" didn't complete successfully` | The stack used real sign-in and this start did not say which mode. Read `docker compose -f deploy/compose/compose.yaml logs sign-in-mode-check`, then [choose the mode](getting-started.md#how-to-start-matura). |
 | `port is already allocated` | Another program uses a port. [Set other ports](getting-started.md#how-to-stop-restart-or-delete-it). |
 | The page does not load just after starting | The sign-in server takes longer than Matura. Wait a minute and reload. See the logs with `docker compose -f deploy/compose/compose.yaml logs keycloak maturad`. |
 | **Invalid parameter: redirect_uri** | The app's address is not in its manifest. Add it to `auth.redirect_uris` and apply again. For the portal after changing its address, update the `matura-console` client in Keycloak. |
 | **Something went wrong** on an invitation | Open the email link again. In developer mode an older version always showed this: update, or switch to [real sign-in](getting-started.md#how-to-start-matura) (delete the data first with `down -v`). |
 | **Not accepted: ...** on an invitation in developer mode | The invited address already belongs to another test user: type that user's **User id**. |
-| No emails arrive | Test machine: look at http://localhost:6003. Production: check the mail settings. You can pass the invitation link shown in the portal by hand. |
+| No emails arrive | Test machine: look at http://localhost:6003. Production: check the mail settings, for both Matura and the sign-in server ([outgoing email](../guide/kubernetes.md#outgoing-email)). You can pass the invitation link shown in the portal by hand. |
 | The email link says it expired | Verification and password links last 5 minutes. Ask for a new one. |
 | **Invalid authenticator code** | A code works once. Wait for the next one. Check the clock. |
 | **This sign-in needs a second factor, and ...** | The sign-in server cannot set one up or ask for it. Its administrator [fixes it](operators.md#how-to-become-an-operator). |
