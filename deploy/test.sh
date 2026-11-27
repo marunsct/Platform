@@ -210,6 +210,52 @@ count "RO3 Keycloak has the volume" keycloak.yaml 1 'secretName: "my-ca"' "${ca[
 lacks "RO3 nothing without a trusted CA" 'SSL_CERT_DIR|trusted-ca' --set openfga.enabled=true \
   --set openfga.datastore.existingSecret=openfga-db
 
+# review-operations-7: the internal API has a listener and a Service of its own, which no ingress reaches
+only "RO7 maturad serves the internal API on its own listener" maturad.yaml has 'MATURA_INTERNAL_ADDR, value: ":6007"'
+only "RO7 and not on the public one" maturad.yaml lacks 'MATURA_INTERNAL_ON_PUBLIC'
+only "RO7 an upgrade may keep it there for a while" maturad.yaml has 'MATURA_INTERNAL_ON_PUBLIC, value: "on"' \
+  --set internalAPI.onPublicPort=true
+only "RO7 Keycloak calls the internal Service" keycloak.yaml has \
+  '\{ name: MATURA_URL, value: "http://matura-internal:6007" \}'
+only "RO7 a new Keycloak pod waits until a maturad serves it" keycloak.yaml has '/dev/tcp/matura-internal/6007'
+everything=(--set openfga.enabled=true --set openfga.datastore.existingSecret=x --set ingress.enabled=true
+  --set 'ingress.tls[0].hosts={id.example.com,login.example.com}' --set 'ingress.tls[0].secretName=tls')
+# objects <what> <python expression over the rendered Services, Ingress and NetworkPolicy> <helm args…>: read as
+# objects (kubectl-free: helm renders, the system's Python parses the parts it needs)
+exposure() { local what=$1; shift
+  if render "$@" | python3 -I -c '
+import re, sys
+docs = re.split(r"(?m)^---\s*$", sys.stdin.read())
+kind = lambda d: (re.search(r"(?m)^kind: (\S+)", d) or [None, None])[1]
+name = lambda d: re.search(r"(?m)^  name: (\S+)", d)[1]
+services = {name(d): d.split("\nspec:", 1)[1] for d in docs if kind(d) == "Service"}
+public, internal = services["matura"], services["matura-internal"]
+assert "6007" not in public and "internal" not in public, "the public Service carries the internal port"
+assert re.findall(r"port: (\d+)", internal) == ["6007"] and "targetPort: internal" in internal, internal
+assert "type: ClusterIP" in internal, "the internal Service is not ClusterIP"
+for d in docs:
+    if kind(d) == "Ingress":
+        assert "matura-internal" not in d and "6007" not in d and "name: internal" not in d, d
+policy = [d for d in docs if kind(d) == "NetworkPolicy" and name(d) == "matura"][0]
+rules = re.split(r"(?m)^    - ", policy.split("\n  ingress:\n", 1)[1])
+for rule in rules:
+    if "6007" in rule:
+        assert rule.startswith("from:") and "component: keycloak" in rule, "6007 is open to others: " + rule
+    elif rule.strip():
+        assert "port:" in rule, "a rule without ports opens every port: " + rule
+assert sum("6007" in r for r in rules) == 1
+'; then pass "$what"; else fail "$what"; fi; }
+exposure "RO7 only Keycloak's pods reach the internal API"
+exposure "RO7 also with an ingress, a LoadBalancer Service and the upgrade setting" "${everything[@]}" \
+  --set service.type=LoadBalancer --set internalAPI.onPublicPort=true
+only "RO7 drop-in: closed until its callers are named" networkpolicy.yaml lacks '6007' "${dropin[@]}"
+only "RO7 drop-in: the callers named may reach it" networkpolicy.yaml has 'cidr: 10.9.0.0/24' "${dropin[@]}" \
+  --set 'internalAPI.allowFrom[0].ipBlock.cidr=10.9.0.0/24'
+only "RO7 drop-in: and no others" networkpolicy.yaml has 'ports: \[\{ port: 6007 \}\]' "${dropin[@]}" \
+  --set 'internalAPI.allowFrom[0].ipBlock.cidr=10.9.0.0/24'
+only "RO7 drop-in: a private load balancer for a Keycloak outside" maturad.yaml has 'service.beta.kubernetes.io/internal: "true"' \
+  --set internalAPI.service.type=LoadBalancer --set-string 'internalAPI.service.annotations.service\.beta\.kubernetes\.io/internal=true'
+
 echo "# realm"
 realm=keycloak/realm/matura-realm.json
 check "S11 the realm holds no default secret" bash -c "! grep -E '\"secret\"[^,]*:[^\"]*\"[^\"]*:' $realm && ! grep -q development-secret $realm"

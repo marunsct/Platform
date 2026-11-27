@@ -34,6 +34,20 @@ spec:
       automountServiceAccountToken: false
       securityContext: {{- toYaml .Values.podSecurityContext | nindent 8 }}
       topologySpreadConstraints: {{- include "matura.spread" (list . "keycloak") | nindent 8 }}
+      initContainers:
+        # Sign-ins need maturad's internal API. A new pod takes none before some maturad serves it, so a rolling
+        # upgrade keeps the old Keycloak pods until then.
+        - name: wait-for-maturad
+          image: "{{ .Values.keycloak.image.repository }}:{{ .Values.keycloak.image.tag | default .Chart.AppVersion }}"
+          command: ["/bin/bash", "-c"]
+          args:
+            - >-
+              until timeout 3 bash -c 'exec 3<>/dev/tcp/{{ include "matura.internalService" . }}/6007' 2>/dev/null;
+              do echo "waiting for maturad at {{ include "matura.internalService" . }}:6007"; sleep 2; done
+          securityContext: {{- toYaml .Values.securityContext | nindent 12 }}
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 128Mi }
       containers:
         - name: keycloak
           image: "{{ .Values.keycloak.image.repository }}:{{ .Values.keycloak.image.tag | default .Chart.AppVersion }}"
@@ -73,7 +87,7 @@ spec:
               valueFrom: { secretKeyRef: { name: {{ . }}, key: clientSecret } }
             {{- end }}
             {{- end }}
-            - { name: MATURA_URL, value: "http://{{ $fullname }}:{{ .Values.service.port }}" }
+            - { name: MATURA_URL, value: "http://{{ include "matura.internalService" . }}:6007" }
             - name: MATURA_INTERNAL_TOKEN
               valueFrom: { secretKeyRef: { name: {{ include "matura.secrets" . }}, key: internalToken } }
             - name: MATURA_KEYCLOAK_CLIENT_SECRET

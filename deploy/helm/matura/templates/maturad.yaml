@@ -36,6 +36,7 @@ spec:
           ports:
             - { name: http, containerPort: 6001 }
             - { name: metrics, containerPort: 6006 }
+            - { name: internal, containerPort: 6007 }
           env:
             - { name: MATURA_ENV, value: {{ .Values.env | quote }} }
             - { name: MATURA_AUTH, value: {{ .Values.maturad.auth | quote }} }
@@ -126,6 +127,11 @@ spec:
             {{- end }}
             - name: MATURA_INTERNAL_TOKEN
               valueFrom: { secretKeyRef: { name: {{ include "matura.secrets" . }}, key: internalToken } }
+            # /internal/v1 on a port the public Service and the ingress do not reach
+            - { name: MATURA_INTERNAL_ADDR, value: ":6007" }
+            {{- if .Values.internalAPI.onPublicPort }}
+            - { name: MATURA_INTERNAL_ON_PUBLIC, value: "on" }
+            {{- end }}
             - name: MATURA_KEYCLOAK_CLIENT_SECRET
               valueFrom: { secretKeyRef: { name: {{ include "matura.secrets" . }}, key: keycloakClientSecret, optional: {{ not .Values.keycloak.enabled }} } }
             {{- with .Values.smtp }}
@@ -201,6 +207,22 @@ spec:
   ports:
     - { name: http, port: {{ .Values.service.port }}, targetPort: http }
     - { name: metrics, port: 6006, targetPort: metrics }
+---
+# The internal API, for Keycloak only (templates/networkpolicy.yaml). The port is named, so during an upgrade from a
+# chart without it only the new pods are behind this Service.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "matura.internalService" . }}
+  labels: {{- include "matura.labels" . | nindent 4 }}
+  {{- with .Values.internalAPI.service.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.internalAPI.service.type }}
+  selector: {{- include "matura.selector" (dict "root" . "component" "maturad") | nindent 4 }}
+  ports:
+    - { name: internal, port: 6007, targetPort: internal }
 {{- if .Values.podDisruptionBudget.enabled }}
 ---
 apiVersion: policy/v1

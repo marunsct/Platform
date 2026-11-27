@@ -43,7 +43,7 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   `keycloak.hostname` (or `keycloak.issuer`).
 - **New ports:** maturad 6001 (was 8080), Keycloak 6002, Mailpit 6003, OpenFGA 6004, portal development server 6005,
   metrics 6006 (was 9090). Update proxies, scrape settings, redirect URIs of an existing realm, `MATURA_URL` and any
-  other address that names the old ones.
+  other address that names the old ones. In the Helm chart the internal API is on 6007.
 - **Database role:** outside development maturad refuses to start when its database role is a superuser, has
   `BYPASSRLS` or owns the tables, directly or through membership.
 - **Migrations 0016 to 0053** (30 files; some numbers are unused). Migration 0026 drops every stored idempotent
@@ -61,6 +61,12 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   ingress. With the bundled Keycloak, maturad calls its admin API at the Service inside the cluster
   (`MATURA_KEYCLOAK_URL`; `keycloak.adminURL` changes it), and `trustedCA` also reaches the migration Job, OpenFGA
   and, as files for its JDBC URL, Keycloak.
+- **The internal API (`/internal/v1`) has its own port** in the Helm chart (6007, Service
+  `<release>-matura-internal`; `MATURA_INTERNAL_ADDR`), and the public port no longer serves it. Your own Keycloak
+  (drop-in) must be pointed there and named in `internalAPI.allowFrom`. Upgrading a release of an earlier chart
+  without refusing sign-ins takes
+  [two upgrades](docs/guide/upgrade.md#the-internal-api-moves-to-its-own-port). Compose and installs that do not set
+  `MATURA_INTERNAL_ADDR` serve it as before.
 - **Realm and Compose:** the production realm takes the portal's redirect URIs from `MATURA_PUBLIC_URL`, has no demo
   client, and has Google or GitHub sign-in only when configured. A realm imported earlier keeps `agentcanvas`, `google`
   and `github`: delete what you do not use. Matura's Keycloak image refuses `--import-realm` without a client secret
@@ -135,6 +141,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - Temporary passwords could be created for addresses the tenant did not control.
 - Chart secrets changed on every upgrade; every replica held the database owner's credential; Keycloak and OpenFGA
   pods are hardened (read-only root filesystem, disruption budgets, spread); images are pinned by digest.
+- The Helm chart's ingress published `/internal/v1`, Keycloak's API into maturad, protected by its bearer token
+  alone. It now has a listener and Service of its own that no ingress reaches, opened to Keycloak only.
 - Requests to random paths grew metrics memory without bound; public and credential routes had no rate limit.
 
 ### Fixed

@@ -1,7 +1,7 @@
 {{- if .Values.networkPolicy.enabled }}
 {{- $fullname := include "matura.fullname" . -}}
-# Only the HTTP ports are reachable (maturad's metrics port from the monitoring namespace only); Keycloak's cache port
-# is open to other Keycloak pods only.
+# Only the HTTP ports are reachable (maturad's metrics port from the monitoring namespace only, its internal API from
+# Keycloak only); Keycloak's cache port is open to other Keycloak pods only.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -16,6 +16,17 @@ spec:
     {{- with .Values.networkPolicy.metricsFrom }}
     - from: {{- toYaml . | nindent 8 }}
       ports: [{ port: 6006 }]
+    {{- end }}
+    {{- /* the internal API: the chart's Keycloak, and whoever internalAPI.allowFrom names */}}
+    {{- $callers := list }}
+    {{- if .Values.keycloak.enabled }}
+    {{- $pods := include "matura.selector" (dict "root" . "component" "keycloak") | fromYaml }}
+    {{- $callers = append $callers (dict "podSelector" (dict "matchLabels" $pods)) }}
+    {{- end }}
+    {{- $callers = concat $callers (.Values.internalAPI.allowFrom | default list) }}
+    {{- with $callers }}
+    - from: {{- toYaml . | nindent 8 }}
+      ports: [{ port: 6007 }]
     {{- end }}
 {{- if .Values.keycloak.enabled }}
 ---

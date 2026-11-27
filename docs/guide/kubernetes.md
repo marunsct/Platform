@@ -397,6 +397,26 @@ A tenant's second-factor rule is checked again at every token an app asks for (`
 browser flow has the step-up levels of the current realm file; with older flows the rule is applied at sign-in alone,
 and Keycloak logs a warning. [Update the flows](sso.md#updating-a-realm-imported-earlier) to close that.
 
+## The internal API
+
+Keycloak asks maturad about every token and sign-in over `/internal/v1`, with `internalToken`. The chart keeps that
+off the public side: maturad serves it on port 6007 only (`MATURA_INTERNAL_ADDR`), behind the Service
+`<release>-matura-internal` (`matura-internal` for a release called `matura`). The ingress, and anything else you point
+at the public Service (port 6001), gets 404 for it. The network policy opens 6007 to the chart's Keycloak pods and to
+`internalAPI.allowFrom`. Check from outside, which must print 404:
+
+```sh
+curl -s -o /dev/null -w '%{http_code}\n' -X POST https://id.example.com/internal/v1/mfa-policy
+```
+
+Never point an ingress or a public load balancer at port 6007. With `networkPolicy.enabled=false`, or a network plugin
+that does not enforce policies, any pod in the cluster can reach it and only the token protects it.
+`internalAPI.onPublicPort=true` serves it on the public port too; it is for
+[upgrades](upgrade.md#the-internal-api-moves-to-its-own-port) only.
+
+A new Keycloak pod starts only once a maturad answers on port 6007 (init container `wait-for-maturad`), so while no
+maturad runs, restarted Keycloak pods wait.
+
 ## Drop-in mode: your own Keycloak
 
 Set `keycloak.enabled=false` and `keycloak.issuer=https://your-keycloak/realms/<realm>`. Install the Matura extension
@@ -408,6 +428,29 @@ action ([above](#adding-the-organisation-chooser-to-an-existing-realm)). Existin
 tenants when invited or added. maturad calls the admin API (`/admin/realms/<realm>`) at the issuer's address; when
 that path is not open to the pods, set `keycloak.adminURL` to an address where it is (Keycloak's base URL, without
 `/realms/…`), and `trustedCA.existingSecret` if a private authority signed its certificate.
+
+**Reaching the [internal API](#the-internal-api).** Your Keycloak's `MATURA_URL` must lead to port 6007 of the
+internal Service, not to the public URL, and the network policy must name it in `internalAPI.allowFrom`; until both are
+done it cannot issue tokens that need Matura.
+
+- **Keycloak in the same cluster:** `MATURA_URL=http://<release>-matura-internal.<namespace>.svc:6007`, and allow its
+  pods:
+
+  ```yaml
+  internalAPI:
+    allowFrom:
+      - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: identity } }
+        podSelector: { matchLabels: { app: keycloak } }
+  ```
+
+- **Keycloak outside the cluster:** the port speaks plain HTTP and carries the token and people's data, so put TLS in
+  front of it on a private route: an internal gateway or a second, private ingress controller with a rule to the
+  internal Service (`MATURA_URL=https://matura-internal.corp.example.com`), reachable from your Keycloak's addresses
+  only, and its pods in `internalAPI.allowFrom`. Over a network that is already private and encrypted (a VPN), a
+  private load balancer will do: `internalAPI.service.type=LoadBalancer` with your provider's "internal" annotation in
+  `internalAPI.service.annotations`, and the source addresses maturad's pods see in `allowFrom` (`ipBlock`; behind a
+  load balancer these are often the nodes' addresses). A certificate of a private authority goes into Keycloak's
+  truststore.
 
 ## Fine-grained permissions (OpenFGA, optional)
 
@@ -467,8 +510,8 @@ query strings, tokens and bodies are never written. Successful health probes are
   capabilities and the runtime-default seccomp profile. Keycloak writes to `emptyDir` volumes only.
 - maturad, Keycloak and OpenFGA have readiness and liveness probes, spread their replicas across nodes and have a pod
   disruption budget.
-- Network policies allow only the HTTP ports, Keycloak's cache port between Keycloak pods, and OpenFGA from maturad.
-  maturad's metrics port (6006) is reachable from the `monitoring` namespace only; change that with
+- Network policies allow only the HTTP ports, maturad's [internal API](#the-internal-api) (6007) from Keycloak,
+  Keycloak's cache port between Keycloak pods, and OpenFGA from maturad. maturad's metrics port (6006) is reachable from the `monitoring` namespace only; change that with
   `networkPolicy.metricsFrom` (a list of NetworkPolicy peers).
 - With `ingress.enabled`, outside `env=development`, `ingress.tls` must list both hosts.
 - `autoscaling.enabled` adds a CPU-based autoscaler; `metrics.serviceMonitor.enabled` scrapes `/metrics` on port 6006

@@ -38,6 +38,18 @@ maturad:
     requests: { cpu: 100m, memory: 128Mi }
     limits: { memory: 512Mi }
 
+# The internal API (/internal/v1), which Keycloak's Matura extension calls with internalToken. maturad serves it on
+# port 6007 behind the Service <release>-matura-internal, which no ingress of the chart reaches; the network policy
+# opens it to the chart's Keycloak pods. With your own Keycloak see docs/guide/kubernetes.md, "Drop-in mode".
+internalAPI:
+  # true: serve it on the public port too. Only for as long as some Keycloak still calls the public address: while
+  # upgrading a release made by a chart without this port (docs/guide/upgrade.md). The ingress then reaches it.
+  onPublicPort: false
+  allowFrom: []                         # more NetworkPolicy peers that may call it, e.g. your own Keycloak's
+  service:
+    type: ClusterIP                     # LoadBalancer only for a private one: the port speaks plain HTTP
+    annotations: {}
+
 # Control-plane database. maturad needs two roles, both made by you before installing: the owner that runs migrations,
 # and the runtime role it serves as, which must not be a superuser, have BYPASSRLS, own the tables or be a member of
 # the owner. A pre-install and pre-upgrade Job runs the migrations with the owner's URL; the serving pods never see it.

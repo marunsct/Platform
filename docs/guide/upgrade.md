@@ -13,8 +13,9 @@ Dates are those of the runs. "main" is the last state of `main` before 1.0 (migr
 | Rolling back by restoring the backup | Executed on 2026-11-26 for an upgrade up to 0029; backup, restore-test, full restore and migrate on a database at 0053 on 2026-11-27 |
 | How long the migrations take: main to 0053 on a 7 GB database (5 million audit events, 2 million idempotency keys, 500,000 sent emails, 3 million change-feed rows, 90,000 placements) | 36 s in all, of which 28 s in 0026 and 4 s in 0027; under 2 s for 0046 and for each constraint validation. One machine, 2026-11-27: measure on a copy of yours |
 | `helm install` with the migration hook, a rolling `helm upgrade` under load between builds of 1.0, and a failing migration Job (the old pods keep serving) | Executed on 2026-11-27 on a kind cluster (Kubernetes 1.35), without an ingress |
-| `helm rollback`, and `helm upgrade` from a pre-1.0 chart | **Untested**. main's chart could not run on Kubernetes (`runAsNonRoot` with an image that names its user), so there is no such Helm upgrade to make |
+| `helm rollback` apart from the one below, and `helm upgrade` from a pre-1.0 chart | **Untested**. main's chart could not run on Kubernetes (`runAsNonRoot` with an image that names its user), so there is no such Helm upgrade to make |
 | Keycloak 26.4.7 to 26.8.2 on a realm main imported, with the [realm steps](kubernetes.md#upgrading-keycloak-from-264-to-268) | Executed on 2026-11-27 |
+| [Moving the internal API](#the-internal-api-moves-to-its-own-port) under sign-in load, two maturad and two Keycloak replicas: both upgrades of the two-step path refused none of 180 password grants; one plain `helm upgrade` refused 22 of 121, and `helm rollback` to the old chart 27 of 89 | Executed on 2026-11-27 on a kind cluster (Kubernetes 1.35), without an ingress |
 | The OpenFGA database upgrade | **Untested** |
 
 No version of Matura has been released yet, so no upgrade between two released versions has been done.
@@ -78,6 +79,35 @@ has; a realm imported earlier without `view-clients` and `manage-clients`, or wi
   **off**; turn it on with `MATURA_OPERATOR_SECOND_FACTOR=required` once Keycloak runs this release's image and the
   realm's flows are current, as step 5 of [An existing realm](kubernetes.md#an-existing-realm) says. New installations
   require it.
+
+## The internal API moves to its own port
+
+For an upgrade of a release made by a chart without port 6007 (a build of 1.0 from before this change). An upgrade from
+a pre-1.0 build [stops Keycloak](#from-a-pre-10-build-to-10), so none of this applies to it.
+
+While old and new pods run side by side, old Keycloak pods still call the public port, where a new maturad does not
+serve `/internal/v1` by default. A plain `helm upgrade` therefore **refuses sign-ins and token requests** that reach an
+old Keycloak pod and a new maturad pod, until every Keycloak pod is replaced. To avoid that, upgrade twice:
+
+1. Upgrade with `--set internalAPI.onPublicPort=true` and wait for both rollouts. New maturad pods serve the internal
+   API on both ports; new Keycloak pods call port 6007, and start only once a new maturad answers there.
+2. Upgrade again without it (`false`, the default). Only maturad restarts, and no Keycloak calls the public port.
+
+```sh
+helm upgrade <release> deploy/helm/matura -f my-values.yaml --set internalAPI.onPublicPort=true
+kubectl rollout status deploy/<release>-matura
+kubectl rollout status deploy/<release>-matura-keycloak
+helm upgrade <release> deploy/helm/matura -f my-values.yaml
+```
+
+Until step 2 the internal API is reachable through the ingress, as before the upgrade: do not leave it there.
+
+**Your own Keycloak** (drop-in mode): do step 1, then change its `MATURA_URL` to
+[a route to port 6007](kubernetes.md#drop-in-mode-your-own-keycloak), name it in `internalAPI.allowFrom`, restart it,
+check a sign-in, and only then do step 2.
+
+`helm rollback` to a revision of the old chart removes the internal Service while new Keycloak pods still call it, so
+sign-ins that reach them are refused until they are replaced. Rolling back from step 2 to step 1 refuses nothing.
 
 ## Check the result
 
@@ -160,7 +190,9 @@ pre-1.0 `maturad`, and Keycloak 26.8 cannot run beside 26.4.
    - the new ports (maturad 6001, Keycloak 6002, OpenFGA 6004, metrics 6006) in anything outside the chart that
      points at the old ones;
    - a runtime database role that is not a superuser, has no `BYPASSRLS` and does not own the tables;
-   - a control-plane database on PostgreSQL 15 or newer.
+   - a control-plane database on PostgreSQL 15 or newer;
+   - with your own Keycloak, a [route to the internal API](kubernetes.md#drop-in-mode-your-own-keycloak) for its
+     `MATURA_URL` (port 6007, no longer the public URL).
 2. Back up all three databases.
 3. Stop maturad and Keycloak: `kubectl scale deploy/<release>-matura deploy/<release>-matura-keycloak --replicas=0`.
    Delete a `HorizontalPodAutoscaler` first if autoscaling is on.

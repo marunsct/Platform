@@ -44,6 +44,11 @@ app.kubernetes.io/component: {{ .component }}
 {{- end -}}
 {{- end }}
 
+{{/* The Service of maturad's internal API (/internal/v1), which only Keycloak calls. */}}
+{{- define "matura.internalService" -}}
+{{- include "matura.fullname" . | trunc 54 | trimSuffix "-" }}-internal
+{{- end }}
+
 {{- define "matura.dbSecret" -}}
 {{- .Values.database.existingSecret | default (printf "%s-db" (include "matura.fullname" .)) }}
 {{- end }}

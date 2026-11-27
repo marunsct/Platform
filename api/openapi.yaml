@@ -17,7 +17,8 @@ info:
     - App backends send HTTP Basic with their client id and secret (`appBasic`) to `/v1/apps/{app}/changes`,
       `/snapshot`, `/placements` and `/tenants/{tid}` (resource permissions). Another app's slug answers 404.
     - Keycloak's Matura extension calls `/internal/v1` with the shared `MATURA_INTERNAL_TOKEN` (`internalToken`).
-      These routes are only served when that token is configured.
+      These routes are only served when that token is configured, and on `MATURA_INTERNAL_ADDR` alone when that is set
+      (as in the Helm chart, port 6007).
     - Any `/v1` or `/admin/v1` request may answer 429 `rate-limited` with `Retry-After`: each signed-in principal and
       each app has a request budget (technical specification §9.4).
 

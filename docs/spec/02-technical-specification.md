@@ -139,6 +139,14 @@ deadlocks with them. After 20 attempts it answers 409 and the role keeps its nam
 | App backend | client-credentials token of the app's confidential client | that app only; tenant given per call and checked against `tenant_app` |
 | Keycloak SPI | client-credentials token of `matura-keycloak` | internal endpoints `/internal/v1/*` only |
 
+**Where `/internal/v1` is served.** Only Keycloak calls it, with `MATURA_INTERNAL_TOKEN`, and it should not be
+reachable by anyone else. With `MATURA_INTERNAL_ADDR` set, maturad serves it on that listener, which serves nothing
+else, and `MATURA_HTTP_ADDR` has no `/internal` route at all (404, however the path is written). It speaks plain HTTP.
+Unset (Compose, development), `MATURA_HTTP_ADDR` serves it, and whatever publishes that address must be kept from it.
+`MATURA_INTERNAL_ON_PUBLIC=on` serves it on both while callers move. The Helm chart sets
+`MATURA_INTERNAL_ADDR=:6007` behind a Service of its own, `<release>-matura-internal`, which the ingress does not
+route to and whose port the network policy opens to the Keycloak pods and `internalAPI.allowFrom` only.
+
 `maturad` verifies tokens with the realm's JWKS (cached, refreshed on unknown `kid`) and accepts access tokens only,
 by the rule apps apply ([contract §2.1](03-app-integration-contract.md)): an ID, refresh, logout or DPoP token
 answers 401, also when it carries maturad's audience. Local development can run with
@@ -1525,6 +1533,8 @@ Valkey instance announces), may be private and are not filtered; webhooks never 
 | `MATURA_WORKER_DATABASE_URL` | same database, runtime role, over a direct (unpooled) connection: where the background loops hold their locks (§8.1); default `MATURA_DATABASE_URL`. Set it whenever `MATURA_DATABASE_URL` goes through a transaction pooler |
 | `MATURA_HTTP_ADDR` | default `:6001` |
 | `MATURA_SHUTDOWN_DELAY` | how long maturad keeps serving after `SIGTERM` once readiness fails (Go duration; default `5s`, `0s` in development; §10.2) |
+| `MATURA_INTERNAL_ADDR` | a listener of its own for `/internal/v1` (§4), e.g. `:6007`; it then is not on `MATURA_HTTP_ADDR`. Unset: `MATURA_HTTP_ADDR` serves it. Needs `MATURA_INTERNAL_TOKEN`; an address that cannot be opened stops maturad. It stays open while maturad drains (§10.2) |
+| `MATURA_INTERNAL_ON_PUBLIC` | `on` serves `/internal/v1` on `MATURA_HTTP_ADDR` besides `MATURA_INTERNAL_ADDR`, for an upgrade in progress (default `off`) |
 | `MATURA_METRICS_ADDR` | default `:6006`; serves Prometheus `/metrics` (request counts and latency, queue backlogs) on its own listener; empty turns it off. An address that cannot be opened stops maturad. The `route` label is the router's pattern (`/v1/tenants/{tid}/members`), or `unmatched`; `method` is a standard method or `other` |
 | `MATURA_ISSUER` | Keycloak realm URL. Outside development: https, and not localhost or a loopback address |
 | `MATURA_AUTH` | `oidc` (default) or `dev` |
@@ -1573,7 +1583,8 @@ upgrade). With the variable set it migrates at start-up, which suits single-mach
 
 On `SIGTERM` or `SIGINT` the background loops stop and `GET /healthz/ready` answers `503` (`shutting-down`).
 maturad keeps accepting and serving requests for `MATURA_SHUTDOWN_DELAY`, while load balancers take it out of their
-rotation, then closes its listener and gives requests in progress up to 20 s. A second signal ends the process at
+rotation, then closes its listener and gives requests in progress up to 20 s. The internal listener (§4) closes after
+that, in the same way. A second signal ends the process at
 once. The orchestrator's grace period must exceed the delay plus those 20 s (and any `preStop` wait): Kubernetes'
 default of 30 s fits the default delay without a long `preStop`.
 
