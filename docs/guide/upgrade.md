@@ -4,13 +4,18 @@ For operators. What changed in a release, and what you must do for it, is in the
 
 ## How far this has been tested
 
+Dates are those of the runs. "main" is the last state of `main` before 1.0 (migrations up to 0015).
+
 | Step | State |
 |---|---|
-| Schema upgrade with `maturad migrate`, from the last state of `main` before 1.0 (migrations up to 0015) to 1.0 (up to 0029) | Executed on 2026-11-26 against PostgreSQL 16.16 with a few rows of data, `MATURA_ENV=development` |
-| Starting the old build on the upgraded database, and rolling back by restoring the backup | Executed, same setup |
-| Every `helm` and `kubectl` command on this page | **Untested**: no Kubernetes cluster was available |
-| The Keycloak and OpenFGA database upgrades | **Untested** here. The [Keycloak realm steps](kubernetes.md#upgrading-keycloak-from-264-to-268) come from the Keycloak upgrade work |
-| How long a migration takes on a large database | **Unmeasured** |
+| Schema upgrade with `maturad migrate`, main to 0053, on data made through main's API (three apps, two tenants, six placements in shared, schema and database mode, webhooks, audit sinks, SCIM tokens, invitations, exports, idempotency keys): secrets opened, audit chains verified | Executed on 2026-11-27 against PostgreSQL 16, `MATURA_ENV=development` |
+| Starting main's build on a database upgraded to 0053: it starts, reads, and creates a tenant and a shared-mode placement | Executed on 2026-11-27, PostgreSQL 16.16, one tenant of data |
+| Rolling back by restoring the backup | Executed on 2026-11-26 for an upgrade up to 0029; backup, restore-test, full restore and migrate on a database at 0053 on 2026-11-27 |
+| How long the migrations take: main to 0053 on a 7 GB database (5 million audit events, 2 million idempotency keys, 500,000 sent emails, 3 million change-feed rows, 90,000 placements) | 36 s in all, of which 28 s in 0026 and 4 s in 0027; under 2 s for 0046 and for each constraint validation. One machine, 2026-11-27: measure on a copy of yours |
+| `helm install` with the migration hook, a rolling `helm upgrade` under load between builds of 1.0, and a failing migration Job (the old pods keep serving) | Executed on 2026-11-27 on a kind cluster (Kubernetes 1.35), without an ingress |
+| `helm rollback`, and `helm upgrade` from a pre-1.0 chart | **Untested**. main's chart could not run on Kubernetes (`runAsNonRoot` with an image that names its user), so there is no such Helm upgrade to make |
+| Keycloak 26.4.7 to 26.8.2 on a realm main imported, with the [realm steps](kubernetes.md#upgrading-keycloak-from-264-to-268) | Executed on 2026-11-27 |
+| The OpenFGA database upgrade | **Untested** |
 
 No version of Matura has been released yet, so no upgrade between two released versions has been done.
 
@@ -49,7 +54,9 @@ kubectl rollout status deploy/<release>-matura-keycloak
 
 Pass your whole values file. `--reuse-values` leaves out values that a newer chart added, and rendering can fail.
 
-If the migration Job fails: `kubectl logs job/<release>-matura-migrate`.
+If the migration Job fails: `kubectl logs job/<release>-matura-migrate`. The names on this page are those of a release
+whose name does not contain `matura`; otherwise leave `-matura` out (release `matura`: `deploy/matura`,
+`deploy/matura-keycloak`, `job/matura-migrate`).
 
 Upgrading does not change an existing Keycloak realm. To require a second factor of operators there, as a new
 realm does, follow [An existing realm](kubernetes.md#an-existing-realm) after the upgrade: it names who would be asked
@@ -88,6 +95,25 @@ it does not know, so a newer extension gets no tokens from an older maturad (fro
 to `token-context`: until every maturad pod runs it, new Keycloak pods are refused). An older extension works with a
 newer maturad.
 
+## Migrations 0016 to 0053
+
+What an upgrade from `main` runs, in order. Numbers 0024, 0025, 0030, 0040, 0041, 0043 to 0045 and 0049 are unused.
+
+| Migrations | What you may notice, or have to do |
+|---|---|
+| 0016 (two files), 0034, 0047, 0051 | Check existing rows against a new constraint. Writes carry on; 0016 reads the whole audit log |
+| 0017 to 0021, 0023, 0028, 0029, 0032, 0035, 0038, 0039, 0053 | New tables and columns. Nothing to do |
+| 0022 | A tenant that has agents keeps its audit log for at least six months, whatever its retention setting says |
+| 0026 | Drops every stored idempotent response: a retry of an earlier request answers 409. Adds row-level security to `idempotency_key` and `webhook_endpoint`. The slowest on a large installation |
+| 0027 | Erases the bodies of emails already sent or failed |
+| 0031 | Tighter row-level security on `membership` and `tenant`. Nothing to do |
+| 0033 | Webhook endpoints that cannot catch up become `failed` after the upgrade: resume or restart them |
+| 0036, 0037 | Shortly after the upgrade maturad changes tenants' own database roles (schema and database mode): logins of tenants that are suspended or waiting for deletion are disabled, and a plan's `limits.postgres` is applied |
+| 0042 | Passwords of platform-managed database roles are replaced on a schedule, every 30 days by default. Upgrade the apps' SDKs first, or set `MATURA_POSTGRES_PASSWORD_ROTATION=off` ([details](kubernetes.md#before-you-install)) |
+| 0046 to 0048 | [Linked services](#linked-services-migrations-0046-to-0048): tables renamed, views left, an hourly drift check |
+| 0050 | [Valkey bindings](#valkey-bindings-migrations-0050-and-0051) |
+| 0052 | [Operator access](#upgrade): an installation anybody had signed in to does not ask operators for a second factor until you say so |
+
 ## Valkey bindings: migrations 0050 and 0051
 
 `0050` adds two empty columns to `binding` and lets its mode be `tenant`; `0051` checks the existing rows. No action is
@@ -101,8 +127,9 @@ becomes `binding`, keeping every row, id and sealed secret; views with the old n
 re-sealing and no action is needed. The control-plane database must be PostgreSQL 15 or newer.
 
 - `maturad migrate` locks the two tables while `0046` runs: it renames them, writes one column of every placement row
-  and builds two indexes on them. Requests that read placements (token issue among them) wait for it. The time on a
-  large installation is **unmeasured**. Should it end in a deadlock with a running replica, run it again.
+  and builds two indexes on them. Requests that read placements (token issue among them) wait for it: under 2 s with
+  90,000 placements on one test machine ([above](#how-far-this-has-been-tested)). Should it end in a deadlock with a
+  running replica, run it again.
 - `0048` adds two columns and an index to `binding` for the hourly drift check. An hour after the upgrade the new
   replicas start checking every platform-managed database, schema and role, close what is open to `PUBLIC`, and set a
   tenant role's login back to what the tenant's status says. If you changed these by hand on purpose, expect them to be
@@ -132,7 +159,8 @@ pre-1.0 `maturad`, and Keycloak 26.8 cannot run beside 26.4.
    - `networkPolicy.metricsFrom` if Prometheus is not in the `monitoring` namespace;
    - the new ports (maturad 6001, Keycloak 6002, OpenFGA 6004, metrics 6006) in anything outside the chart that
      points at the old ones;
-   - a runtime database role that is not a superuser, has no `BYPASSRLS` and does not own the tables.
+   - a runtime database role that is not a superuser, has no `BYPASSRLS` and does not own the tables;
+   - a control-plane database on PostgreSQL 15 or newer.
 2. Back up all three databases.
 3. Stop maturad and Keycloak: `kubectl scale deploy/<release>-matura deploy/<release>-matura-keycloak --replicas=0`.
    Delete a `HorizontalPodAutoscaler` first if autoscaling is on.
@@ -166,7 +194,7 @@ revision, the rollback brings the old value back: see [key rotation](key-rotatio
 ### To a pre-1.0 build: restore the backup
 
 A pre-1.0 `maturad` starts on a 1.0 database and answers simple requests, which looks like success. It cannot open
-secrets that 1.0 wrote: in the rehearsal the webhook relay logged `relay round failed` with
+secrets that 1.0 wrote: in the rehearsal of 2026-11-26 (schema at 0029) the webhook relay logged `relay round failed` with
 `not a secret sealed by this version of maturad` and delivered nothing, and a webhook test answered 500. Restore
 instead. Everything written since the backup is lost.
 
