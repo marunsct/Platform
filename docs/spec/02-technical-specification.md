@@ -1196,10 +1196,21 @@ The answer uses the key names of the [Service Binding Specification](https://ser
 | Guaranteed, and tested | Not guaranteed |
 |---|---|
 | one app's credentials cannot reach another app's data, in every kind and mode | shared rung of cache and jobs: separation of an app's tenants depends on the app using the SDK helpers |
-| own-namespace and dedicated rungs: a tenant's credentials cannot read, write, list, subscribe or publish to, flush or script across another's | shared Postgres: only as good as the app's forced policies; unique and foreign-key errors can reveal that a value exists |
+| own-namespace and dedicated rungs: a tenant's credentials cannot read, write, create, alter or drop anything in another's namespace | shared Postgres: only as good as the app's forced policies; unique and foreign-key errors can reveal that a value exists |
+| Valkey `tenant` mode: nor list another's keys, subscribe or publish to its channels, flush or script across them | Postgres `schema` mode, and `shared`: notifications, advisory locks, table and column names, row estimates and sizes cross tenants (below) |
+| Postgres `database` mode: nor receive or send its notifications, take or block its advisory locks, or read its tables' names, row estimates and sizes, or its database's size | hidden names on a shared Postgres server: every role can list the databases and roles (database names hold the app's and the tenant's slug), the schemas and roles of its database, and in `pg_locks` which advisory lock keys are held anywhere on the server |
 | a suspended or deleted tenant's own credentials stop working | on a shared instance: any fairness of CPU, memory or I/O; a full cache evicts or refuses for everyone |
-| dropping a binding removes the namespace and the credentials | hidden names: a Postgres role can list other schemas' and roles' names |
-| | fair scheduling of jobs between tenants; dedicated queues are the lever |
+| dropping a binding removes the namespace and the credentials | fair scheduling of jobs between tenants; dedicated queues are the lever |
+
+**What `schema` mode cannot give.** Schema tenants of an app share one database, and Postgres has no privilege for
+`LISTEN` and `NOTIFY`, keeps advisory locks per database and lets every role read its database's catalogues. So with
+only its own credentials a schema tenant's role receives another's notifications on any channel it listens to, can
+send on any, is refused (or waits for) an advisory lock another holds under the same key, and reads the names, row
+estimates and sizes of other tenants' tables, though never their rows. Shared mode, one role for all, is the same. An
+app therefore puts the tenant in every channel name and lock key, checks the tenant a notification names, and treats
+neither as private. A tenant that needs the separation uses `database` mode (a plan's `data_mode_required:
+database`), and a dedicated server (`dedicated: true`) if other tenants must not see its database's name or lock
+keys either. The Postgres statements are tested by `TestWhatEachModeSeparates`.
 
 On a shared Valkey instance a long script blocks every user, memory pressure evicts or refuses for everyone, the
 number of connections is not limited per user, `SCRIPT EXISTS` tells whether anybody has loaded a script of a given

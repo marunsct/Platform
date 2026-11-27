@@ -187,6 +187,9 @@ await tenants.tenantClient(job.tenantId, run, { signal: AbortSignal.timeout(30_0
 - Shared mode relies on your row-level security policies; write them with
   `nullif(current_setting('matura.tenant_id', true), '')::uuid`. A shared connection is reset (settings, temporary
   tables, cursors, listens, advisory locks) before it is used again.
+- Schema tenants share a database (as shared tenants do): `NOTIFY` and advisory locks cross tenants, and table names
+  and sizes can be read. Put the tenant in channel names and lock keys, and use database mode where a tenant needs
+  that separation ([guide](../../docs/guide/designing-apps-for-matura.md#73-storage-modes)).
 - Credentials are kept in memory and asked for again after `maxAgeMs` (60 s). Pass every event you receive to
   `tenants.handleEvent` and a change takes effect at once in that process. While maturad cannot be reached, a tenant
   already served is served until its credentials expire, at most an hour.

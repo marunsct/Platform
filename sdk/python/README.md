@@ -99,6 +99,9 @@ Synchronous code uses `SyncTenantRouter(SyncMaturaAPI(...))` and `with tenants.t
   `nullif(current_setting('matura.tenant_id', true), '')::uuid`, so a statement outside a tenant session sees nothing.
   Connections of the shared pool are reset (settings, temporary tables, cursors, listens, advisory locks) before the
   next tenant gets them.
+- Schema tenants share a database (as shared tenants do): `NOTIFY` and advisory locks cross tenants, and table names
+  and sizes can be read. Put the tenant in channel names and lock keys, and use database mode where a tenant needs
+  that separation ([guide](../../docs/guide/designing-apps-for-matura.md#73-storage-modes)).
 - `TenantNotReady` (503 with `Retry-After`, problem type `tenant-not-ready`) until the placement is `ready`;
   `TenantSuspended` (403, `tenant-suspended`) while the tenant is suspended.
 - Credentials are kept in memory and asked for again after `max_age` (60 s). Pass every event your webhook or feed
