@@ -761,6 +761,11 @@ requested ─► provisioned ─► ready ─► retiring ─► deleted
 
 Disabling an app for a tenant keeps its placement, data and credentials.
 
+**What the role step reads.** Only bindings flagged `role_check` (migration 0056): database triggers set the flag on
+whatever can make a login differ from what its tenant asks for (the tenant's status, plan or overrides, the Postgres
+limits of its plan, the binding's own state and recorded login and limits), whoever writes it, and the provisioner
+clears it where nothing differs. With nothing changed, a round reads no binding for this.
+
 **Order of work.** The provisioner is one loop. While several kinds of work are due, each takes its turn: up to four
 logins to disable, enable or limit, then one password (§7.4), then one placement to create or drop. A backlog of one
 kind therefore delays the others by at most that share. The drift pass (§7.9.4) runs when nothing else is due.

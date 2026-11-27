@@ -139,7 +139,13 @@ whose shared database is on such a server fails too. Upgrade the server (its add
 by themselves), or set it to `draining` and assign the failed placement another; an app's further shared tenants then
 get a shared database on the new one.
 
-## Password changes: migration 0056
+## Password changes and the role check: migration 0056
+
+`0056` writes every platform-managed binding once and adds an index and triggers on `binding`, `tenant` and `plan`;
+writes to `binding` wait while it runs (a few seconds at 100,000 bindings). The triggers flag the logins the
+provisioner has to look at, instead of it reading every binding every two seconds; replicas of the earlier build keep
+working. A change of a plan's `limits.postgres` now writes the bindings of all its tenants in the same transaction.
+
 
 Migration 0042 gave every existing platform-managed password the same age, so all would have fallen due in the same
 second 30 days later. `0056` makes each older by its own part of 30 days: after the upgrade they are changed evenly
