@@ -20,6 +20,8 @@ cat <<NOTES
 | Control plane image (amd64, arm64) | \`ghcr.io/$owner/maturad:$version\` |
 | Keycloak image (amd64, arm64) | \`ghcr.io/$owner/matura-keycloak:$version\` |
 | Helm chart | \`oci://ghcr.io/$owner/charts/matura\`, version \`$version\` |
+| Command-line tools image (amd64, arm64) | \`ghcr.io/$owner/matura-cli:$version\` |
+| \`matura\` and \`matura-conformance\` binaries (attached) | \`<command>-$version-<linux, darwin or windows>-<amd64 or arm64>\`, \`.exe\` on Windows |
 
 \`\`\`sh
 helm install matura oci://ghcr.io/$owner/charts/matura --version $version -f values.yaml
@@ -32,6 +34,17 @@ workflow, and the images carry an SBOM and build provenance. Check a signature b
 cosign verify ghcr.io/$owner/maturad:$version \\
   --certificate-identity https://github.com/$repo/.github/workflows/release.yml@refs/tags/v$version \\
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
+\`\`\`
+
+The command-line tools need no Go toolchain. Download the one for your platform, \`checksums.txt\` and
+\`checksums.txt.sigstore.json\`, then:
+
+\`\`\`sh
+cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json \\
+  --certificate-identity https://github.com/$repo/.github/workflows/release.yml@refs/tags/v$version \\
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+sha256sum --check --ignore-missing checksums.txt
+chmod +x matura-$version-linux-amd64
 \`\`\`
 
 ## Go SDK

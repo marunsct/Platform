@@ -10,6 +10,7 @@ import pytest
 
 from matura import InvalidToken, Verifier
 from matura.testing import FakeIssuer
+from matura.tokens import KeysUnavailable
 
 
 class Realm:
@@ -25,7 +26,8 @@ class Realm:
                 realm.fetches += 1
                 if realm.mode == "hang":
                     realm.release.wait(10)
-                    return
+                    if realm.mode == "hang":  # released while still hanging: no answer
+                        return
                 self.send_response(503 if realm.mode == "down" else 200)
                 self.end_headers()
                 self.wfile.write(b"<html>" if realm.mode == "garbage" else json.dumps(realm.keys).encode())
@@ -102,8 +104,10 @@ def test_without_any_key_the_endpoint_is_asked_once_per_window(issuers, realm):
     v = verifier(a, realm.url, clock)
     realm.mode = "down"
     for _ in range(4):
-        with pytest.raises(InvalidToken, match="cannot find the token's signing key"):
+        with pytest.raises(KeysUnavailable, match="cannot find the token's signing key") as refused:
             v.verify(a.token())
+        assert not isinstance(refused.value, InvalidToken)
+        assert refused.value.retry_after == 10
     assert realm.fetches == 1
     realm.mode = "up"
     clock[0] += 11
@@ -130,3 +134,49 @@ def test_a_hanging_endpoint_does_not_hold_callers_with_a_known_key(issuers, real
     realm.release.set()
     first.join(10)
     assert not first.is_alive()
+
+
+def test_an_unknown_kid_does_not_wait_long_for_a_hanging_fetch(issuers, realm):
+    a, stranger = issuers
+    clock = [1000.0]
+    v = verifier(a, realm.url, clock, jwks_timeout=8, jwks_unknown_kid_wait=0.3)
+    token = a.token()
+    v.verify(token)
+    realm.mode = "hang"
+    clock[0] += 301
+
+    def junk():
+        with pytest.raises(InvalidToken, match="unknown key"):
+            v.verify(stranger.token())
+
+    first = threading.Thread(target=junk)  # the caller that makes the fetch
+    first.start()
+    deadline = time.monotonic() + 5
+    while realm.fetches < 2 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    start = time.monotonic()
+    junk()
+    took = time.monotonic() - start
+    assert 0.25 <= took < 2, took
+    assert realm.fetches == 2
+    realm.release.set()
+    first.join(10)
+    assert not first.is_alive()
+
+
+def test_a_first_fetch_is_waited_for(issuers, realm):
+    a, _ = issuers
+    v = verifier(a, realm.url, [1000.0], jwks_unknown_kid_wait=0.05)
+    realm.mode = "hang"
+    done = []
+    threads = [threading.Thread(target=lambda: done.append(v.verify(a.token()))) for _ in range(3)]
+    for t in threads:
+        t.start()
+    time.sleep(0.3)  # longer than an unknown kid waits when there are keys
+    assert not done
+    realm.mode = "up"
+    realm.release.set()  # the hanging fetch is answered
+    for t in threads:
+        t.join(10)
+        assert not t.is_alive()
+    assert len(done) == 3 and realm.fetches == 1

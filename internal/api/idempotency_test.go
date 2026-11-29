@@ -4,13 +4,17 @@ package api_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/marunsct/Platform/internal/ids"
 )
@@ -155,4 +159,54 @@ func TestIdempotencyKeyIsPerCaller(t *testing.T) {
 			t.Errorf("%s does not get its own response again: %d %s", c.name, res.StatusCode, body)
 		}
 	}
+}
+
+// TestAbandonedIdempotencyKey: a key whose request never recorded a response answers in-flight with Retry-After for
+// its lease and idempotency-unknown after it, and the request is not run again. A route that may take longer than an
+// ordinary one has a longer lease.
+func TestAbandonedIdempotencyKey(t *testing.T) {
+	srv, _, _, pool := setupPool(t)
+	alice := client{t: t, srv: srv, user: ids.New()}
+	tid := alice.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "acme", "name": "Acme"})["id"].(string)
+	base := "/v1/tenants/" + tid
+	cut := func(key string, age time.Duration) {
+		t.Helper()
+		if err := pgx.BeginFunc(context.Background(), pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(context.Background(), `SELECT set_config('matura.scope', 'operator', true)`); err != nil {
+				return err
+			}
+			tag, err := tx.Exec(context.Background(), `UPDATE idempotency_key SET status = NULL, response = NULL,
+				created_at = now() - make_interval(secs => $2) WHERE key = $1`, key, age.Seconds())
+			if err == nil && tag.RowsAffected() != 1 {
+				err = fmt.Errorf("%d rows", tag.RowsAffected())
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send := func(path, key, contentType, body string, age time.Duration, want, retryAfter string) {
+		t.Helper()
+		cut(key, age)
+		res, out := alice.keyed(path, key, contentType, body)
+		if res.StatusCode != http.StatusConflict || !strings.Contains(out, `problems/`+want+`"`) ||
+			res.Header.Get("Retry-After") != retryAfter {
+			t.Fatalf("%s at %v: %d Retry-After %q %s", path, age, res.StatusCode, res.Header.Get("Retry-After"), out)
+		}
+	}
+	const ws = `{"name":"Research"}`
+	if res, body := alice.keyed(base+"/workspaces", "plain", "application/json", ws); res.StatusCode != http.StatusCreated {
+		t.Fatalf("%d %s", res.StatusCode, body)
+	}
+	send(base+"/workspaces", "plain", "application/json", ws, time.Minute, "idempotency-in-flight", "5")
+	send(base+"/workspaces", "plain", "application/json", ws, 3*time.Minute, "idempotency-unknown", "")
+	if n := len(alice.must(http.StatusOK, "GET", base+"/workspaces", nil)["items"].([]any)); n != 2 {
+		t.Fatalf("%d workspaces: the retry ran", n)
+	}
+	const csv = "email\nerin@example.test\n"
+	if res, body := alice.keyed(base+"/invitations:bulk", "bulk", "text/csv", csv); res.StatusCode/100 != 2 {
+		t.Fatalf("%d %s", res.StatusCode, body)
+	}
+	send(base+"/invitations:bulk", "bulk", "text/csv", csv, 3*time.Minute, "idempotency-in-flight", "5")
+	send(base+"/invitations:bulk", "bulk", "text/csv", csv, 12*time.Minute, "idempotency-unknown", "")
 }

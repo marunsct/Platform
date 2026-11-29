@@ -4,12 +4,19 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func fixtureFile(t *testing.T, name string) []byte {
@@ -160,5 +167,303 @@ func TestImportCommand(t *testing.T) {
 	}
 	if code := run([]string{"import", "okta", "--users", "x"}, &out, &errb); code != 2 {
 		t.Fatalf("unknown source: %d", code)
+	}
+}
+
+// fakeImport is a maturad that records who each accepted request carried.
+type fakeImport struct {
+	mu       sync.Mutex
+	requests int
+	sent     []string // the first person of each accepted batch
+	tokens   []string // the token of every request
+	// answer returns a status other than 200 to refuse request n (from 1)
+	answer func(n int, token string) int
+}
+
+func (f *fakeImport) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.requests++
+	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	f.tokens = append(f.tokens, token)
+	if f.answer != nil {
+		if status := f.answer(f.requests, token); status != 0 {
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(`{"detail":"refused"}`))
+			return
+		}
+	}
+	var in struct{ Users []ImportUser }
+	_ = json.NewDecoder(r.Body).Decode(&in)
+	f.sent = append(f.sent, in.Users[0].Email)
+	results := []any{}
+	for _, u := range in.Users {
+		results = append(results, map[string]any{"email": u.Email, "status": "created"})
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"created": len(in.Users), "existing": 0, "failed": 0, "results": results})
+}
+
+// importFixture starts a fake maturad and writes an export of five people, sent one per batch.
+func importFixture(t *testing.T, f *fakeImport) (args []string, dir string) {
+	t.Helper()
+	srv := httptest.NewServer(f)
+	t.Cleanup(srv.Close)
+	t.Setenv("MATURA_URL", srv.URL)
+	t.Setenv("MATURA_TOKEN", "")
+	t.Setenv("MATURA_TOKEN_COMMAND", "")
+	dir = t.TempDir()
+	var users []string
+	for i := 1; i <= 5; i++ {
+		users = append(users, fmt.Sprintf(`{"email":"p%d@acme.test"}`, i))
+	}
+	file := filepath.Join(dir, "users.json")
+	if err := os.WriteFile(file, []byte("["+strings.Join(users, ",")+"]"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return []string{"import", "auth0", "--users", file, "--batch", "1"}, dir
+}
+
+// countingCommand prints token-1, token-2, … and returns how often it ran.
+func countingCommand(t *testing.T, dir string) func() int {
+	t.Helper()
+	count := filepath.Join(dir, "runs")
+	t.Setenv("MATURA_TOKEN_COMMAND", "echo x >>'"+count+"'; echo token-$(($(wc -l <'"+count+"')))")
+	return func() int {
+		b, _ := os.ReadFile(count)
+		return strings.Count(string(b), "\n")
+	}
+}
+
+func importRunOf(args []string) (int, string, string) {
+	var out, errb bytes.Buffer
+	code := run(args, &out, &errb)
+	return code, out.String(), errb.String()
+}
+
+func people(n ...int) []string {
+	var out []string
+	for _, i := range n {
+		out = append(out, "p"+strconv.Itoa(i)+"@acme.test")
+	}
+	return out
+}
+
+func TestImportRenewsTheTokenOn401(t *testing.T) {
+	f := &fakeImport{answer: func(n int, _ string) int {
+		if n == 3 {
+			return http.StatusUnauthorized
+		}
+		return 0
+	}}
+	args, dir := importFixture(t, f)
+	runs := countingCommand(t, dir)
+	t.Setenv("MATURA_TOKEN", "stale") // the command is what counts
+	code, out, errs := importRunOf(args)
+	if code != 0 || runs() != 2 || !slices.Equal(f.sent, people(1, 2, 3, 4, 5)) ||
+		!strings.Contains(out, "imported 5 people: 5 created") {
+		t.Fatalf("exit %d, %d runs, sent %v\n%s%s", code, runs(), f.sent, out, errs)
+	}
+	if want := []string{"token-1", "token-1", "token-1", "token-2", "token-2", "token-2"}; !slices.Equal(f.tokens, want) {
+		t.Fatalf("tokens %v, want %v", f.tokens, want)
+	}
+}
+
+// A batch is retried once: a maturad that refuses the new token too ends the run, and the state resumes it.
+func TestImportSignedOutAndResumed(t *testing.T) {
+	refusing := true
+	f := &fakeImport{}
+	f.answer = func(int, string) int {
+		if refusing && len(f.sent) == 2 {
+			return http.StatusUnauthorized
+		}
+		return 0
+	}
+	args, dir := importFixture(t, f)
+	runs := countingCommand(t, dir)
+	state := filepath.Join(dir, "import state")
+	args = append(args, "--state", state)
+	code, out, errs := importRunOf(args)
+	if code != exitSignedOut || runs() != 2 || f.requests != 4 || !slices.Equal(f.sent, people(1, 2)) {
+		t.Fatalf("exit %d, %d runs, %d requests, sent %v\n%s%s", code, runs(), f.requests, f.sent, out, errs)
+	}
+	for _, want := range []string{"signed out after 2 of 5 batches", "To resume:", "matura import auth0 --users",
+		"--state '" + state + "'"} {
+		if !strings.Contains(errs, want) {
+			t.Errorf("stderr lacks %q:\n%s", want, errs)
+		}
+	}
+	if strings.Contains(out+errs, "token-2") {
+		t.Error("the token was printed")
+	}
+	if info, err := os.Stat(state); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("state file: %v %v", info, err)
+	}
+
+	refusing, f.sent = false, nil
+	code, out, errs = importRunOf(args)
+	if code != 0 || !slices.Equal(f.sent, people(3, 4, 5)) || !strings.Contains(out, "resuming: 2 of 5 batches") ||
+		!strings.Contains(out, "imported 5 people: 5 created, 0 already there, 0 failed") {
+		t.Fatalf("exit %d, sent %v\n%s%s", code, f.sent, out, errs)
+	}
+
+	// finished: a third run asks for no token and sends nothing
+	before, requests := runs(), f.requests
+	if code, out, errs = importRunOf(args); code != 0 || runs() != before || f.requests != requests {
+		t.Fatalf("exit %d, %d requests\n%s%s", code, f.requests-requests, out, errs)
+	}
+}
+
+func TestImportWithoutACommandExits3On401(t *testing.T) {
+	f := &fakeImport{answer: func(n int, _ string) int {
+		if n > 1 {
+			return http.StatusUnauthorized
+		}
+		return 0
+	}}
+	args, _ := importFixture(t, f)
+	t.Setenv("MATURA_TOKEN", "op-token")
+	code, _, errs := importRunOf(args)
+	if code != exitSignedOut || f.requests != 2 || !strings.Contains(errs, "MATURA_TOKEN_COMMAND") ||
+		!strings.Contains(errs, "--state matura-import.state") {
+		t.Fatalf("exit %d, %d requests\n%s", code, f.requests, errs)
+	}
+}
+
+func TestImportFailingTokenCommand(t *testing.T) {
+	f := &fakeImport{}
+	args, _ := importFixture(t, f)
+	for _, command := range []string{"exit 1", "true", "echo two words"} {
+		t.Setenv("MATURA_TOKEN_COMMAND", command)
+		code, _, errs := importRunOf(args)
+		if code != exitSignedOut || f.requests != 0 || !strings.Contains(errs, "MATURA_TOKEN_COMMAND") {
+			t.Fatalf("%q: exit %d, %d requests\n%s", command, code, f.requests, errs)
+		}
+	}
+}
+
+// Another failure is not a sign-out: exit 2, no new token, and the state still resumes.
+func TestImportOtherFailureResumes(t *testing.T) {
+	f := &fakeImport{answer: func(n int, _ string) int {
+		if n == 2 {
+			return http.StatusBadGateway
+		}
+		return 0
+	}}
+	args, dir := importFixture(t, f)
+	runs := countingCommand(t, dir)
+	args = append(args, "--state", filepath.Join(dir, "state"))
+	code, _, errs := importRunOf(args)
+	if code != 2 || runs() != 1 || !strings.Contains(errs, "stopped after 1 of 5 batches") ||
+		!strings.Contains(errs, "To resume:") {
+		t.Fatalf("exit %d, %d runs\n%s", code, runs(), errs)
+	}
+	if code, _, errs = importRunOf(args); code != 0 || !slices.Equal(f.sent, people(1, 2, 3, 4, 5)) {
+		t.Fatalf("exit %d, sent %v\n%s", code, f.sent, errs)
+	}
+}
+
+// The token is replaced before a batch when its exp is less than a minute away.
+func TestImportRenewsAnExpiringToken(t *testing.T) {
+	jwt := func(life time.Duration) string {
+		claims := fmt.Sprintf(`{"exp":%d}`, time.Now().Add(life).Unix())
+		return "e30." + base64.RawURLEncoding.EncodeToString([]byte(claims)) + ".sig"
+	}
+	f := &fakeImport{}
+	args, dir := importFixture(t, f)
+	short, long := jwt(30*time.Second), jwt(5*time.Minute)
+	first := filepath.Join(dir, "first")
+	t.Setenv("MATURA_TOKEN_COMMAND", "if [ -e '"+first+"' ]; then echo "+long+"; else : >'"+first+"'; echo "+short+"; fi")
+	code, _, errs := importRunOf(args)
+	// the first token is about to expire when the first batch is due; the second lasts
+	if want := []string{long, long, long, long, long}; code != 0 || !slices.Equal(f.tokens, want) {
+		t.Fatalf("exit %d, tokens %v\n%s", code, f.tokens, errs)
+	}
+	for token, want := range map[string]bool{short: true, long: false, jwt(-time.Hour): true, "opaque": false,
+		"a.!.c": false, "e30.e30.sig": false} {
+		if got := expiresSoon(token, time.Now()); got != want {
+			t.Errorf("expiresSoon(%q) = %v", token, got)
+		}
+	}
+}
+
+// A state file only skips batches that are the ones it recorded, and no other file is overwritten by it.
+func TestImportStateRefusesAnotherImport(t *testing.T) {
+	f := &fakeImport{answer: func(n int, _ string) int {
+		if n == 3 {
+			return http.StatusInternalServerError
+		}
+		return 0
+	}}
+	args, dir := importFixture(t, f)
+	state := filepath.Join(dir, "state")
+	resume := append(slices.Clone(args), "--state", state)
+	if code, _, errs := importRunOf(resume); code != 2 {
+		t.Fatalf("exit %d\n%s", code, errs)
+	}
+	saved, _ := os.ReadFile(state)
+	if strings.Contains(string(saved), "acme.test") {
+		t.Errorf("the state file names people: %s", saved)
+	}
+	requests := f.requests
+	for name, more := range map[string][]string{
+		"another batch size": {"--batch", "2"},
+		"emails":             {"--send-password-email"},
+		"other people":       {"--tenant", "globex"},
+		"another maturad":    {"--url", "http://127.0.0.1:1"},
+	} {
+		code, _, errs := importRunOf(append(slices.Clone(resume), more...))
+		if after, _ := os.ReadFile(state); code != 2 || f.requests != requests || !bytes.Equal(after, saved) {
+			t.Errorf("%s: exit %d, %d requests\n%s", name, code, f.requests-requests, errs)
+		}
+	}
+	// people not yet sent may be corrected
+	users := args[3]
+	raw, _ := os.ReadFile(users)
+	if err := os.WriteFile(users, bytes.Replace(raw, []byte("p4@"), []byte("p6@"), 1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.sent = nil
+	if code, _, errs := importRunOf(resume); code != 0 || !slices.Equal(f.sent, people(3, 6, 5)) {
+		t.Fatalf("exit %d, sent %v\n%s", code, f.sent, errs)
+	}
+	// the export given as --state by mistake stays as it is
+	before, _ := os.ReadFile(users)
+	code, _, errs := importRunOf(append(slices.Clone(args), "--state", users))
+	if after, _ := os.ReadFile(users); code != 2 || !bytes.Equal(after, before) {
+		t.Fatalf("exit %d\n%s", code, errs)
+	}
+	// a state file that cannot be written is found before anything is sent
+	requests = f.requests
+	if code, _, errs := importRunOf(append(slices.Clone(args), "--state", filepath.Join(dir, "no", "state"))); code != 2 ||
+		f.requests != requests {
+		t.Fatalf("exit %d, %d requests\n%s", code, f.requests-requests, errs)
+	}
+}
+
+// Problems with people in batches already sent still fail the resumed run.
+func TestImportStateKeepsProblems(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 2 {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		status := "created"
+		if calls == 1 {
+			status = "error"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{status: 1, "failed": map[bool]int{true: 1}[calls == 1],
+			"results": []any{map[string]any{"email": "x@acme.test", "status": status}}})
+	}))
+	defer srv.Close()
+	args, dir := importFixture(t, &fakeImport{})
+	args = append(args, "--url", srv.URL, "--state", filepath.Join(dir, "state"))
+	if code, _, errs := importRunOf(args); code != 2 {
+		t.Fatalf("exit %d\n%s", code, errs)
+	}
+	code, out, errs := importRunOf(args)
+	if code != 1 || !strings.Contains(out, "4 created, 0 already there, 1 failed") {
+		t.Fatalf("exit %d\n%s%s", code, out, errs)
 	}
 }

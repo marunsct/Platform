@@ -421,8 +421,9 @@ async def test_app_managed_storage_given_to_two_tenants_is_refused(world):
 
     def url_of(tid):
         c = FakeMatura.credentials(fake, tid, True)
-        return fake.admin.set(drivername="postgresql+asyncpg", database=c["database"], username=c["user"],
-                              password=c["password"])
+        url = fake.admin.set(drivername="postgresql+asyncpg", database=c["database"], username=c["user"],
+                             password=c["password"])
+        return url.difference_update_query(["sslmode"])  # the admin URL's libpq setting, which asyncpg refuses
 
     sync = synced(fake, app_managed=lambda p: url_of(one))
     report = await sync.catch_up()

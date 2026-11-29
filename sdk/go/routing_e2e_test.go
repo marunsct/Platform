@@ -451,9 +451,24 @@ func directoryChecks(ctx context.Context, t *testing.T, w routingWorld, client *
 	for _, tid := range all {
 		w.addWorkspace(t, tid, "pushed "+tid)
 	}
-	page, err := client.Changes(ctx, w.App, string(index.Cursor), 0)
-	if err != nil {
-		t.Fatal(err)
+	// a change just committed may not be in the feed yet, while maturad's relay is giving it its position
+	var page *matura.ChangesPage
+	for until := time.Now().Add(time.Minute); ; time.Sleep(200 * time.Millisecond) {
+		if page, err = client.Changes(ctx, w.App, string(index.Cursor), 0); err != nil {
+			t.Fatal(err)
+		}
+		added := 0
+		for _, e := range page.Items {
+			if e.Type == "matura.workspace.created" {
+				added++
+			}
+		}
+		if added >= len(all) {
+			break
+		}
+		if time.Now().After(until) {
+			t.Fatalf("the feed has %d of %d new workspaces", added, len(all))
+		}
 	}
 	for _, e := range page.Items {
 		if r, err := sync.Apply(ctx, e); err != nil || !r.OK() || len(r.Waiting) != 0 {

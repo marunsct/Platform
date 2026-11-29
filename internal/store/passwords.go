@@ -74,35 +74,68 @@ func (s *Store) NextPasswordJobElsewhere(ctx context.Context, not []uuid.UUID, k
 	period := fmt.Sprintf("%d seconds", int64(s.passwordRotation.Seconds()))
 	rotating := s.passwordRotation > 0
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `SELECT p.id, p.app_id, p.instance_id,
-				$2 AND p.password_changed_at <= now() - $3::interval, p.pending_role_secret IS NOT NULL,
-				p.rotation_attempts, p.kind, p.service
-			FROM binding p JOIN tenant t ON t.id = p.tenant_id
-			WHERE `+ofKinds+` AND p.manager = 'platform' AND p.mode IN ('schema', 'database', 'tenant') AND p.role_name IS NOT NULL
-			  AND p.instance_id IS NOT NULL AND p.state IN ('provisioned', 'migrating', 'ready')
-			  AND p.rotation_attempt_at <= now() AND p.instance_id <> ALL ($4)
-			  AND (p.pending_role_secret IS NOT NULL OR ($2 AND p.password_changed_at <= now() - $3::interval
-					AND NOT p.login_disabled AND NOT p.access_pending AND NOT `+loginDisabled+`))
-			ORDER BY p.rotation_attempt_at, p.id LIMIT 1`, kinds, rotating, period, not).
+		err := tx.QueryRow(ctx, nextOwnPassword(rotating), kinds, rotating, period, not).
 			Scan(&j.PlacementID, &j.AppID, &j.DBServerID, &j.Due, &j.Pending, &j.Attempts, &j.Kind, &j.Service)
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 		j = PasswordJob{Shared: true}
-		return mapErr(tx.QueryRow(ctx, `SELECT p.app_id, p.instance_id,
-				$2 AND min(p.password_changed_at) <= now() - $3::interval,
-				bool_or(p.pending_role_secret IS NOT NULL), max(p.rotation_attempts), min(p.kind), p.service
-			FROM binding p
-			WHERE `+ofKinds+` AND p.manager = 'platform' AND p.mode = 'shared' AND p.role_name IS NOT NULL
-			  AND p.instance_id IS NOT NULL AND p.state <> 'deleted' AND p.instance_id <> ALL ($4)
-			GROUP BY p.app_id, p.instance_id, p.service
-			HAVING max(p.rotation_attempt_at) <= now()
-			   AND (bool_or(p.pending_role_secret IS NOT NULL) OR bool_or(p.role_secret IS NULL)
-					OR ($2 AND min(p.password_changed_at) <= now() - $3::interval))
-			ORDER BY max(p.rotation_attempt_at), p.app_id, p.service LIMIT 1`, kinds, rotating, period, not).
+		return mapErr(tx.QueryRow(ctx, nextSharedPasswords(rotating), kinds, rotating, period, not).
 			Scan(&j.AppID, &j.DBServerID, &j.Due, &j.Pending, &j.Attempts, &j.Kind, &j.Service))
 	})
 	return j, err
+}
+
+// The queries for the next password job run on every turn of the provisioner, so each of their parts is found through
+// a partial index (migration 0058) and none reads every binding. Both take $1 the engines (null: any), $2 whether
+// passwords rotate, $3 the rotation period and $4 the instances to leave out.
+
+// nextOwnPassword selects the next binding with a login of its own whose change is to be finished, or is due.
+func nextOwnPassword(rotating bool) string {
+	branch := func(condition string) string {
+		return `(SELECT p.id, p.app_id, p.instance_id,
+				$2::boolean AND p.password_changed_at <= now() - $3::interval AS due,
+				p.pending_role_secret IS NOT NULL AS pending, p.rotation_attempts, p.kind, p.service, p.rotation_attempt_at
+			FROM binding p JOIN tenant t ON t.id = p.tenant_id
+			WHERE ` + ofKinds + ` AND p.manager = 'platform' AND p.mode IN ('schema', 'database', 'tenant')
+			  AND p.role_name IS NOT NULL AND p.instance_id IS NOT NULL
+			  AND p.state IN ('provisioned', 'migrating', 'ready')
+			  AND p.rotation_attempt_at <= now() AND p.instance_id <> ALL ($4) AND ` + condition + `
+			ORDER BY p.rotation_attempt_at, p.id LIMIT 1)`
+	}
+	parts := branch(`p.pending_role_secret IS NOT NULL`)
+	if rotating { // without rotation nothing falls due, and the second part would only be work
+		parts += ` UNION ALL ` + branch(`p.password_changed_at <= now() - $3::interval
+			  AND NOT p.login_disabled AND NOT p.access_pending AND NOT `+loginDisabled)
+	}
+	return `SELECT id, app_id, instance_id, due, pending, rotation_attempts, kind, service FROM (` + parts + `) c
+		ORDER BY rotation_attempt_at, id LIMIT 1`
+}
+
+// nextSharedPasswords selects the next of shared mode's groups (an app's bindings of one service on one instance, which
+// hold one pair of passwords) that has a change to finish, a binding without the password, or a change due. Only the
+// groups that one of their bindings puts forward are read.
+func nextSharedPasswords(rotating bool) string {
+	const shared = `p.manager = 'platform' AND p.mode = 'shared' AND p.role_name IS NOT NULL
+		AND p.instance_id IS NOT NULL AND p.state <> 'deleted'`
+	branch := func(condition string) string {
+		return `SELECT p.app_id, p.instance_id, p.service FROM binding p
+			WHERE ` + ofKinds + ` AND ` + shared + ` AND p.instance_id <> ALL ($4) AND ` + condition
+	}
+	candidates := branch(`p.pending_role_secret IS NOT NULL`) + ` UNION ` + branch(`p.role_secret IS NULL`)
+	if rotating {
+		candidates += ` UNION ` + branch(`p.password_changed_at <= now() - $3::interval`)
+	}
+	return `WITH candidate AS MATERIALIZED (` + candidates + `)
+		SELECT p.app_id, p.instance_id,
+			$2::boolean AND min(p.password_changed_at) <= now() - $3::interval,
+			bool_or(p.pending_role_secret IS NOT NULL), max(p.rotation_attempts), min(p.kind), p.service
+		FROM candidate c JOIN binding p ON p.app_id = c.app_id AND p.instance_id = c.instance_id
+			AND p.service = c.service
+		WHERE ` + ofKinds + ` AND ` + shared + `
+		GROUP BY p.app_id, p.instance_id, p.service
+		HAVING max(p.rotation_attempt_at) <= now()
+		ORDER BY max(p.rotation_attempt_at), p.app_id, p.service LIMIT 1`
 }
 
 type passwordHolder struct {

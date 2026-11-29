@@ -12,19 +12,32 @@ calls your app's own API to see whether it keeps tenants apart and refuses what 
 | seed | signed `matura.tenant.created`, `matura.workspace.created`, `matura.user.updated`, `matura.membership.added`, `matura.grant.added` for tenants A and B (increasing versions) | 2xx, so apps with contract tables know the test users |
 | authentication | each resource's list endpoint with a valid token | 2xx |
 | | … without a token, with an expired token, a token for another audience, an ID token (right audience, `typ` `ID`), a token signed by an unknown key, a token from another issuer | 401 |
-| permissions | create and list with a valid token whose `perms` lack the endpoint's permission | 403 |
+| | … not yet valid (`nbf` in 10 minutes), a payload changed after signing (the tenant made B's, old signature) | 401 |
+| | … unsigned (`alg` `none`, `None`, `NONE`), or signed HS256 with the issuer's public key as the secret (its PEM, with and without the last newline, its PKCS #1 PEM, the raw modulus) | 401 |
+| | … naming no tenant (no `tid`, `tenant` or `wid`) | 401 or 403 |
+| permissions | create, list and read (when `read` is given) with a valid token whose `perms` lack the endpoint's permission | 403 |
 | isolation | A creates a record carrying a unique marker | 2xx |
 | | A's list contains the marker; B's list does not | 2xx, marker present / absent |
 | | A reads the record by id; B reads it by id (when `read` is given) | 2xx; 403 or 404 |
+| | B updates A's record by id, then A looks for it; A updates it (when `update` is given) | 403 or 404 and the record unchanged; 2xx |
+| | B deletes A's record by id, then A looks for it; A deletes it (when `delete` is given) | 403 or 404 and the record still there; 2xx |
 | cache (level 3) | A and B each write and read through the app under the same name | 2xx, each sees its own only; every key and channel touched is under that tenant's prefix |
 | tasks (level 3) | A and B each queue a task that makes a record | the record shows up for its tenant only; the keys as above; Celery messages name the tenant |
 | | copies of a task message with no tenant, an unknown one, a suspended one | not run |
 | events | a validly signed event; the same event again | 2xx (the repeat must not be applied twice) |
 | | a changed body with the old signature; a timestamp 10 minutes old; another secret; no signature | 4xx |
+| | a further user of tenant A is added, then `matura.membership.removed` is sent for them; their still-valid token calls each resource's list (only with `enforces_membership`) | 401 or 403 |
 
 Seed and event checks run only when the manifest has a `webhook_path`. Tokens carry `typ` (`Bearer`), `iss`, `aud`, `azp`, `sub`,
 `iat`, `exp`, `email`, `email_verified`, `name`, `tid`, `tenant`, `wid`, `troles`, `roles`, `perms`, `ver`,
 `pmode` and `sid` (contract §2); `perms` lists every permission the manifest names, so the app must not need `"*"`.
+The forged tokens carry the published key's `kid`, so that an app looking the key up by it gets as far as the signature.
+
+**What a pass does not show.** The kit does not send `matura.tenant.suspended` or `matura.revocation.created` and
+look at what the app then answers, and without `enforces_membership` it does not check a removed member either. It sends
+no token with `perms` `["*"]` and no delegated token (`act`). The permissions of `update` and `delete` are not checked:
+only another tenant's calls to them are. Only the endpoints the manifest lists are called. For level 3 see also
+the end of [Cache keys and tasks](#cache-keys-and-tasks-level-3).
 
 ## Running it
 
@@ -113,19 +126,32 @@ are not exercised. `e2e/fixtures/conformance_jobs_app.py` is a sample that passe
     "name": "notes",
     "create": {"method": "POST", "path": "/api/notes", "body": {"title": "conformance {{marker}}"}, "permission": "note.write"},
     "list":   {"method": "GET",  "path": "/api/notes", "permission": "note.read"},
-    "read":   {"method": "GET",  "path": "/api/notes/{id}", "permission": "note.read"}
-  }]
+    "read":   {"method": "GET",  "path": "/api/notes/{id}", "permission": "note.read"},
+    "update": {"method": "PATCH",  "path": "/api/notes/{id}", "body": {"title": "conformance {{marker}}"}, "permission": "note.write"},
+    "delete": {"method": "DELETE", "path": "/api/notes/{id}", "permission": "note.write"}
+  }],
+  "enforces_membership": true
 }
 ```
 
 - `webhook_path`: where the app receives Matura webhooks. Leave it out to skip seed and event checks.
-- `resources`: one entry per kind of tenant-owned record. `create` and `list` are required, `read` is optional.
+- `resources`: one entry per kind of tenant-owned record. `create` and `list` are required; `read`, `update` and
+  `delete` are optional. Give `update` and `delete` if the app has them: without them nothing shows that one tenant
+  cannot change or remove another's records.
 - `{{marker}}` in a create path or body becomes a unique string; the list response must echo it somewhere for
   tenant A and nowhere for tenant B, so put it in a field the list returns.
 - The record id is read from the create response's `id`, or `data.id` (string or number), and replaces `{id}` in
-  the read path.
-- `method` defaults to `POST` for create and `GET` for list and read. `permission` is what the endpoint requires;
-  without it the permission check for that endpoint is skipped.
+  the read, update and delete paths.
+- `update` must carry `{{marker}}` in its body or path, in the same field as `create`'s: tenant B's call uses another
+  marker, and A's record must keep its own. A looks for it with `read` if that response echoes the marker, else with
+  `list`. A's own update and delete follow, so that a wrong path, which answers everyone 404, fails the run. B must be
+  answered 403 or 404: a 204 that changes nothing fails too.
+- `enforces_membership: true` says that the app refuses a removed member at once, although their token has not
+  expired (it reads `matura_membership`, say), by the time it has answered the event. It needs a `webhook_path`. Without
+  it the check is skipped: the contract lets a token be used until it expires
+  ([contract §2.2](../spec/03-app-integration-contract.md#22-token-lifetime-and-revocation)).
+- `method` defaults to `POST` for create, `GET` for list and read, `PATCH` for update and `DELETE` for delete.
+  `permission` is what the endpoint requires; without it the permission check for create, list or read is skipped.
 
 ## Reading the report
 

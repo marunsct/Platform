@@ -27,18 +27,22 @@ spec:
     matchLabels: {{- include "matura.selector" (dict "root" . "component" "keycloak") | nindent 6 }}
   template:
     metadata:
-      labels: {{- include "matura.selector" (dict "root" . "component" "keycloak") | nindent 8 }}
+      labels: {{- include "matura.podLabels" (list . "keycloak" .Values.keycloak.podLabels) | nindent 8 }}
       annotations:
         checksum/secrets: {{ include "matura.secretData" . | sha256sum | trunc 16 }}
+        {{- with omit (.Values.keycloak.podAnnotations | default dict) "checksum/secrets" }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
     spec:
       automountServiceAccountToken: false
+      {{- with include "matura.podSettings" . }}{{ trim . | nindent 6 }}{{- end }}
       securityContext: {{- toYaml .Values.podSecurityContext | nindent 8 }}
       topologySpreadConstraints: {{- include "matura.spread" (list . "keycloak") | nindent 8 }}
       initContainers:
         # Sign-ins need maturad's internal API. A new pod takes none before some maturad serves it, so a rolling
         # upgrade keeps the old Keycloak pods until then.
         - name: wait-for-maturad
-          image: "{{ .Values.keycloak.image.repository }}:{{ .Values.keycloak.image.tag | default .Chart.AppVersion }}"
+          image: {{ include "matura.image" (list . .Values.keycloak.image.repository (.Values.keycloak.image.tag | default .Chart.AppVersion)) | quote }}
           command: ["/bin/bash", "-c"]
           args:
             - >-
@@ -50,8 +54,10 @@ spec:
             limits: { memory: 128Mi }
       containers:
         - name: keycloak
-          image: "{{ .Values.keycloak.image.repository }}:{{ .Values.keycloak.image.tag | default .Chart.AppVersion }}"
-          args: ["start", "--optimized"{{ if .Values.keycloak.importRealm }}, "--import-realm"{{ end }}]
+          image: {{ include "matura.image" (list . .Values.keycloak.image.repository (.Values.keycloak.image.tag | default .Chart.AppVersion)) | quote }}
+          {{- $args := list "start" "--optimized" }}
+          {{- if .Values.keycloak.importRealm }}{{- $args = append $args "--import-realm" }}{{- end }}
+          args: {{ concat $args (.Values.keycloak.extraArgs | default list) | toJson }}
           securityContext: {{- toYaml .Values.securityContext | nindent 12 }}
           ports:
             - { name: http, containerPort: 6002 }
@@ -113,6 +119,9 @@ spec:
             # trusted besides the public authorities, for the mail server and identity providers
             - { name: KC_TRUSTSTORE_PATHS, value: /etc/matura/ca }
             {{- end }}
+            {{- with .Values.keycloak.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
           readinessProbe:
             httpGet: { path: /health/ready, port: management }
           livenessProbe:
@@ -152,6 +161,9 @@ spec:
       {{- end }}
       {{- with .Values.tolerations }}
       tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.keycloak.affinity }}
+      affinity: {{- toYaml . | nindent 8 }}
       {{- end }}
 ---
 apiVersion: v1

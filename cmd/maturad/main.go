@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -61,11 +62,11 @@ func command(ctx context.Context, log *slog.Logger, args []string) error {
 		_, err := fmt.Println(version.Line("maturad"))
 		return err
 	case len(args) == 1 && args[0] == "migrate":
-		url, role, err := config.Migration()
+		m, err := config.Migration()
 		if err != nil {
 			return err
 		}
-		return migrate(ctx, log, url, role)
+		return migrate(ctx, log, m)
 	}
 	return fmt.Errorf("unknown arguments %q: run maturad to serve, maturad migrate or maturad version", args)
 }
@@ -83,7 +84,8 @@ func run(ctx context.Context, log *slog.Logger) error {
 	defer cancel()
 
 	if cfg.MigrateDatabaseURL != "" {
-		if err := migrate(ctx, log, cfg.MigrateDatabaseURL, cfg.RuntimeRole); err != nil {
+		if err := migrate(ctx, log, config.MigrationSettings{DatabaseURL: cfg.MigrateDatabaseURL,
+			RuntimeRole: cfg.RuntimeRole, LockTimeout: cfg.MigrateLockTimeout}); err != nil {
 			return err
 		}
 	}
@@ -126,6 +128,9 @@ func run(ctx context.Context, log *slog.Logger) error {
 	}
 	log.Info("key-encryption key", "provider", cfg.KEKProvider, "key", keys.Primary().ID(),
 		"previous_keys", keys.KeyIDs()[1:])
+	if err := probeKey(ctx, log, keys.Primary(), cfg.Env); err != nil {
+		return err
+	}
 
 	var auth api.Authenticator
 	switch cfg.Auth {
@@ -165,7 +170,8 @@ func run(ctx context.Context, log *slog.Logger) error {
 	go checkStoredKeys(ctx, log, st, keys)
 	relay := &events.Relay{Store: st, Keys: keys, Log: log, Source: cfg.EventSource}
 	go relay.Run(ctx)
-	provisioner := &placement.Provisioner{Store: st, Keys: keys, Log: log, Extensions: cfg.PostgresExtensions}
+	provisioner := &placement.Provisioner{Store: st, Keys: keys, Log: log, Extensions: cfg.PostgresExtensions,
+		StatementTimeout: cfg.ProvisionerStatementTimeout}
 	go provisioner.Run(ctx)
 	purger := &lifecycle.Purger{Store: st, Log: log}
 	go purger.Run(ctx)
@@ -287,6 +293,36 @@ func run(ctx context.Context, log *slog.Logger) error {
 		return fmt.Errorf("MATURA_HTTP_ADDR: %w", err)
 	}
 	return serve(ctx, log, srv, ln, either(metricsFailed, internalFailed), server.Drain, cfg.ShutdownDelay)
+}
+
+// probeTimeout bounds the start-up check of the key-encryption key.
+const probeTimeout = 30 * time.Second
+
+// probeKey wraps and unwraps a value with the primary key-encryption key, so that a key service that is set up wrongly
+// stops the start rather than the first request that stores or reads a secret. In development it only warns.
+func probeKey(ctx context.Context, log *slog.Logger, key secrets.Wrapper, env string) error {
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	value, aad := make([]byte, 32), []byte("matura:start-up-probe")
+	if _, err := rand.Read(value); err != nil {
+		return err
+	}
+	wrapped, err := key.Wrap(ctx, value, aad)
+	if err == nil {
+		var opened []byte
+		if opened, err = key.Unwrap(ctx, wrapped, aad); err == nil && !bytes.Equal(opened, value) {
+			err = errors.New("it gave back another value than it was given")
+		}
+	}
+	if err == nil {
+		return nil
+	}
+	err = fmt.Errorf("the key-encryption key %s cannot be used: wrapping and unwrapping a value failed: %w", key.ID(), err)
+	if env == "development" {
+		log.Warn("maturad refuses to start like this outside development", "err", err)
+		return nil
+	}
+	return fmt.Errorf("refusing to start: %w (docs/guide/key-rotation.md)", err)
 }
 
 // operatorSecondFactor says whether operator access takes proof of a second factor: as MATURA_OPERATOR_SECOND_FACTOR

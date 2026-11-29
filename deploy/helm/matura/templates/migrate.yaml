@@ -42,14 +42,19 @@ spec:
   activeDeadlineSeconds: {{ .Values.database.migrate.activeDeadlineSeconds }}
   template:
     metadata:
-      labels: {{- include "matura.selector" (dict "root" . "component" "migrate") | nindent 8 }}
+      labels: {{- include "matura.podLabels" (list . "migrate" .Values.database.migrate.podLabels) | nindent 8 }}
+      {{- with .Values.database.migrate.podAnnotations }}
+      annotations: {{- toYaml . | nindent 8 }}
+      {{- end }}
     spec:
       restartPolicy: Never
+      # not the chart's ServiceAccount, which does not exist yet when this runs before the first install
       automountServiceAccountToken: false
+      {{- with include "matura.podSettings" . }}{{ trim . | nindent 6 }}{{- end }}
       securityContext: {{- toYaml .Values.podSecurityContext | nindent 8 }}
       containers:
         - name: migrate
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          image: {{ include "matura.image" (list . .Values.image.repository (.Values.image.tag | default .Chart.AppVersion)) | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args: ["migrate"]
           securityContext: {{- toYaml .Values.securityContext | nindent 12 }}
@@ -57,6 +62,11 @@ spec:
             - name: MATURA_MIGRATE_DATABASE_URL
               valueFrom: { secretKeyRef: { name: {{ $secret }}, key: migrateUrl } }
             - { name: MATURA_RUNTIME_ROLE, value: {{ .Values.database.runtimeRole | quote }} }
+            {{- /* 0 is a setting (wait for ever), so only a missing or empty value leaves maturad's default */}}
+            {{- $lock := .Values.database.migrate.lockTimeout }}
+            {{- if not (or (kindIs "invalid" $lock) (eq (toString $lock) "")) }}
+            - { name: MATURA_MIGRATE_LOCK_TIMEOUT, value: {{ toString $lock | quote }} }
+            {{- end }}
             {{- if .Values.trustedCA.existingSecret }}
             # for a database whose certificate a private authority signed, as in the serving pods
             - { name: SSL_CERT_DIR, value: /etc/matura/ca }

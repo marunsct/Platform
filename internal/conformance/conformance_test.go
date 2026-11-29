@@ -7,9 +7,11 @@ import (
 	"crypto/hmac"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -40,6 +42,17 @@ type leaks struct {
 	anyIssuer         bool
 	acceptBadWebhooks bool
 	readIgnoresTenant bool
+
+	acceptNone           bool   // takes unsigned tokens
+	acceptHS256          string // takes HS256 tokens keyed with the issuer's public key: "pem" or "modulus"
+	ignoreSignature      bool   // reads RS256 tokens without verifying them
+	ignoreNotBefore      bool
+	tenantOptional       bool
+	readNoPermission     bool
+	updateAnyTenant      bool
+	updateRefusesButDoes bool // answers 404 to another tenant after changing the record
+	deleteAnyTenant      bool
+	keepsRemovedMembers  bool
 }
 
 type note struct {
@@ -57,14 +70,58 @@ type notesApp struct {
 	notes  []note
 	inbox  map[string]bool
 	jwks   map[string]*rsa.PublicKey
-	events []string // types applied
+	events []string        // types applied
+	gone   map[string]bool // "tenant/user" of the removed members
 }
 
 type appClaims struct {
 	jwt.RegisteredClaims
-	Typ      string   `json:"typ"`
-	TenantID string   `json:"tid"`
-	Perms    []string `json:"perms"`
+	ignoreNbf bool
+	Typ       string   `json:"typ"`
+	TenantID  string   `json:"tid"`
+	Perms     []string `json:"perms"`
+}
+
+// GetNotBefore lets a leaky app forget nbf.
+func (c appClaims) GetNotBefore() (*jwt.NumericDate, error) {
+	if c.ignoreNbf {
+		return nil, nil
+	}
+	return c.RegisteredClaims.NotBefore, nil
+}
+
+// verifyToken is the app's token check, with the mistakes it was told to make.
+func (a *notesApp) verifyToken(raw string, c *appClaims, opts []jwt.ParserOption) error {
+	unverified, _, err := jwt.NewParser().ParseUnverified(raw, &appClaims{})
+	if err != nil {
+		return err
+	}
+	alg, _ := unverified.Header["alg"].(string)
+	c.ignoreNbf = a.leak.ignoreNotBefore
+	if a.leak.acceptNone && strings.EqualFold(alg, "none") || a.leak.ignoreSignature && alg == "RS256" {
+		if _, _, err := jwt.NewParser().ParseUnverified(raw, c); err != nil {
+			return err
+		}
+		return jwt.NewValidator(opts...).Validate(c)
+	}
+	methods, keys := []string{"RS256"}, jwt.Keyfunc(a.keyfunc)
+	if a.leak.acceptHS256 != "" && alg == "HS256" {
+		methods = []string{"HS256"}
+		keys = func(t *jwt.Token) (any, error) {
+			k, err := a.keyfunc(t)
+			if err != nil {
+				return nil, err
+			}
+			pub := k.(*rsa.PublicKey)
+			if a.leak.acceptHS256 == "modulus" {
+				return pub.N.Bytes(), nil
+			}
+			der, err := x509.MarshalPKIXPublicKey(pub)
+			return pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}), err
+		}
+	}
+	_, err = jwt.ParseWithClaims(raw, c, keys, append(opts, jwt.WithValidMethods(methods))...)
+	return err
 }
 
 func (a *notesApp) keyfunc(t *jwt.Token) (any, error) {
@@ -108,7 +165,7 @@ func (a *notesApp) auth(w http.ResponseWriter, r *http.Request, perm string) (*a
 		w.WriteHeader(http.StatusUnauthorized)
 		return nil, false
 	}
-	opts := []jwt.ParserOption{jwt.WithValidMethods([]string{"RS256"}), jwt.WithExpirationRequired(), jwt.WithLeeway(30 * time.Second)}
+	opts := []jwt.ParserOption{jwt.WithExpirationRequired(), jwt.WithLeeway(30 * time.Second)}
 	if !a.leak.anyIssuer {
 		opts = append(opts, jwt.WithIssuer(a.issuer))
 	}
@@ -116,10 +173,20 @@ func (a *notesApp) auth(w http.ResponseWriter, r *http.Request, perm string) (*a
 		opts = append(opts, jwt.WithAudience(a.audience))
 	}
 	var c appClaims
-	if _, err := jwt.ParseWithClaims(raw, &c, a.keyfunc, opts...); err != nil || c.TenantID == "" ||
+	if err := a.verifyToken(raw, &c, opts); err != nil || (!a.leak.tenantOptional && c.TenantID == "") ||
 		(!a.leak.anyTokenType && c.Typ != "Bearer") { // an access token, not an ID token (contract §2.1)
 		w.WriteHeader(http.StatusUnauthorized)
 		return nil, false
+	}
+	a.mu.Lock()
+	removed := a.gone[c.TenantID+"/"+c.Subject]
+	a.mu.Unlock()
+	if removed && !a.leak.keepsRemovedMembers {
+		w.WriteHeader(http.StatusForbidden)
+		return nil, false
+	}
+	if perm == "note.read" && r.PathValue("id") != "" && a.leak.readNoPermission {
+		return &c, true
 	}
 	if !a.leak.noPermissionCheck && !slices.Contains(c.Perms, perm) && !slices.Contains(c.Perms, "*") {
 		w.WriteHeader(http.StatusForbidden)
@@ -178,6 +245,40 @@ func (a *notesApp) routes() http.Handler {
 		}
 		w.WriteHeader(http.StatusNotFound)
 	})
+	// write changes or removes the caller's note; change returns the notes left
+	write := func(anyTenant bool, change func(r *http.Request, i int)) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			c, ok := a.auth(w, r, "note.write")
+			if !ok {
+				return
+			}
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			for i, n := range a.notes {
+				if n.ID != r.PathValue("id") {
+					continue
+				}
+				own := n.TenantID == c.TenantID
+				if own || anyTenant {
+					change(r, i)
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+				if a.leak.updateRefusesButDoes && r.Method == http.MethodPatch {
+					change(r, i)
+				}
+			}
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}
+	mux.HandleFunc("PATCH /api/notes/{id}", write(a.leak.updateAnyTenant, func(r *http.Request, i int) {
+		var in struct{ Title string }
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		a.notes[i].Title = in.Title
+	}))
+	mux.HandleFunc("DELETE /api/notes/{id}", write(a.leak.deleteAnyTenant, func(_ *http.Request, i int) {
+		a.notes = slices.Delete(a.notes, i, i+1)
+	}))
 	mux.HandleFunc("POST /matura/events", func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -188,7 +289,15 @@ func (a *notesApp) routes() http.Handler {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		var ev struct{ ID, Type string }
+		var ev struct {
+			ID, Type string
+			Data     struct {
+				Membership struct {
+					TenantID string `json:"tenant_id"`
+					UserID   string `json:"user_id"`
+				} `json:"membership"`
+			} `json:"data"`
+		}
 		if json.Unmarshal(body, &ev) != nil || ev.ID == "" {
 			w.WriteHeader(http.StatusBadRequest)
 			return
@@ -198,6 +307,9 @@ func (a *notesApp) routes() http.Handler {
 		if !a.inbox[ev.ID] {
 			a.inbox[ev.ID] = true
 			a.events = append(a.events, ev.Type)
+			if ev.Type == "matura.membership.removed" {
+				a.gone[ev.Data.Membership.TenantID+"/"+ev.Data.Membership.UserID] = true
+			}
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
@@ -236,11 +348,14 @@ const notesManifest = `{
   "default_role": "editor",
   "conformance": {
     "webhook_path": "/matura/events",
+    "enforces_membership": true,
     "resources": [{
       "name": "notes",
       "create": {"method": "POST", "path": "/api/notes", "body": {"title": "conformance {{marker}}"}, "permission": "note.write"},
       "list":   {"method": "GET",  "path": "/api/notes", "permission": "note.read"},
-      "read":   {"method": "GET",  "path": "/api/notes/{id}", "permission": "note.read"}
+      "read":   {"method": "GET",  "path": "/api/notes/{id}", "permission": "note.read"},
+      "update": {"path": "/api/notes/{id}", "body": {"title": "conformance {{marker}}"}, "permission": "note.write"},
+      "delete": {"path": "/api/notes/{id}", "permission": "note.write"}
     }]
   }
 }`
@@ -258,7 +373,7 @@ func runAgainst(t *testing.T, leak leaks, manifest string) (Report, *notesApp) {
 	}
 	secret := GenerateSecret()
 	app := &notesApp{issuer: iss.URL(), audience: m.Audience(), secret: []byte(secret), leak: leak,
-		inbox: map[string]bool{}, jwks: map[string]*rsa.PublicKey{}}
+		inbox: map[string]bool{}, jwks: map[string]*rsa.PublicKey{}, gone: map[string]bool{}}
 	srv := httptest.NewServer(app.routes())
 	t.Cleanup(srv.Close)
 	ctx := context.Background()
@@ -279,12 +394,13 @@ func TestHonestAppPasses(t *testing.T) {
 		rep.WriteText(&sb)
 		t.Fatalf("honest app should pass every check:\n%s", sb.String())
 	}
-	if rep.Passed != 22 {
-		t.Errorf("passed = %d, want 22", rep.Passed)
+	if rep.Passed != 33 {
+		t.Errorf("passed = %d, want 33", rep.Passed)
 	}
-	// 2 tenants × 5 seed events + valid event; the duplicate and the refused ones are not applied.
-	if len(app.events) != 11 {
-		t.Errorf("applied %d events, want 11: %v", len(app.events), app.events)
+	// 2 tenants × 5 seed events + valid event + the removed member's 3 and their removal; the duplicate and the refused
+	// ones are not applied.
+	if len(app.events) != 15 {
+		t.Errorf("applied %d events, want 15: %v", len(app.events), app.events)
 	}
 	if !slices.Contains(app.events, "matura.grant.added") || !slices.Contains(app.events, "matura.tenant.created") {
 		t.Errorf("seed events missing: %v", app.events)
@@ -298,13 +414,26 @@ func TestLeakyAppsFailTheirChecks(t *testing.T) {
 		want []string
 	}{
 		{"list ignores tenant", leaks{listIgnoresTenant: true}, []string{"isolation/notes/list-other"}},
-		{"no permission check", leaks{noPermissionCheck: true}, []string{"perm/notes/create", "perm/notes/list"}},
+		{"no permission check", leaks{noPermissionCheck: true},
+			[]string{"perm/notes/create", "perm/notes/list", "perm/notes/read"}},
 		{"any audience", leaks{anyAudience: true}, []string{"auth/notes/wrong-audience"}},
 		{"any token type", leaks{anyTokenType: true}, []string{"auth/notes/id-token"}},
 		{"any issuer", leaks{anyIssuer: true}, []string{"auth/notes/other-issuer"}},
 		{"accepts bad webhooks", leaks{acceptBadWebhooks: true},
 			[]string{"events/changed-body", "events/stale-timestamp", "events/other-secret", "events/unsigned"}},
 		{"read ignores tenant", leaks{readIgnoresTenant: true}, []string{"isolation/notes/read-other"}},
+		{"accept-none", leaks{acceptNone: true}, []string{"auth/notes/alg-none"}},
+		{"accept-hs256 with the PEM", leaks{acceptHS256: "pem"}, []string{"auth/notes/alg-hs256-public-key"}},
+		{"accept-hs256 with the modulus", leaks{acceptHS256: "modulus"}, []string{"auth/notes/alg-hs256-public-key"}},
+		{"signature not verified", leaks{ignoreSignature: true},
+			[]string{"auth/notes/unknown-key", "auth/notes/tampered-payload"}},
+		{"nbf ignored", leaks{ignoreNotBefore: true}, []string{"auth/notes/not-yet-valid"}},
+		{"tenant optional", leaks{tenantOptional: true}, []string{"auth/notes/no-tenant"}},
+		{"read without permission", leaks{readNoPermission: true}, []string{"perm/notes/read"}},
+		{"update-any-tenant", leaks{updateAnyTenant: true}, []string{"isolation/notes/update-other"}},
+		{"update refused but done", leaks{updateRefusesButDoes: true}, []string{"isolation/notes/update-other"}},
+		{"delete-any-tenant", leaks{deleteAnyTenant: true}, []string{"isolation/notes/delete-other"}},
+		{"removed members kept", leaks{keepsRemovedMembers: true}, []string{"events/membership-removed"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -318,6 +447,25 @@ func TestLeakyAppsFailTheirChecks(t *testing.T) {
 				t.Fatalf("failures = %v, want %v\n%s", got, tc.want, sb.String())
 			}
 		})
+	}
+}
+
+// Without the manifest's word for it, nothing is expected of a removed member's token: the check is skipped.
+func TestMembershipIsOptIn(t *testing.T) {
+	rep, app := runAgainst(t, leaks{keepsRemovedMembers: true},
+		strings.Replace(notesManifest, `"enforces_membership": true,`, "", 1))
+	if !rep.OK || rep.Skipped != 1 || slices.Contains(app.events, "matura.membership.removed") {
+		t.Fatalf("ok=%v skipped=%d events=%v", rep.OK, rep.Skipped, app.events)
+	}
+}
+
+// An update or delete path that the app does not serve answers another tenant 404 too: the owner's own call shows it.
+func TestWrongWritePathFails(t *testing.T) {
+	manifest := strings.Replace(notesManifest, `"delete": {"path": "/api/notes/{id}"`,
+		`"delete": {"path": "/api/nothing/{id}"`, 1)
+	rep, _ := runAgainst(t, leaks{}, manifest)
+	if got := rep.Failures(); !slices.Equal(got, []string{"isolation/notes/delete-own"}) {
+		t.Fatalf("failures = %v", got)
 	}
 }
 
@@ -349,6 +497,7 @@ func TestUnreachableAppFailsWithoutPanicking(t *testing.T) {
 
 func TestNoWebhookPathSkipsEventChecks(t *testing.T) {
 	manifest := strings.Replace(notesManifest, `"webhook_path": "/matura/events",`, "", 1)
+	manifest = strings.Replace(manifest, `"enforces_membership": true,`, "", 1)
 	rep, app := runAgainst(t, leaks{acceptBadWebhooks: true}, manifest)
 	if !rep.OK || rep.Skipped != 2 || len(app.events) != 0 {
 		t.Fatalf("ok=%v skipped=%d events=%d", rep.OK, rep.Skipped, len(app.events))
@@ -371,7 +520,7 @@ func TestReportJSON(t *testing.T) {
 	if err := json.Unmarshal(b, &back); err != nil {
 		t.Fatal(err)
 	}
-	if back.OK || back.Failed != 1 || len(back.Checks) != 22 {
+	if back.OK || back.Failed != 1 || len(back.Checks) != 33 {
 		t.Fatalf("report JSON: %s", b)
 	}
 	for _, c := range back.Checks {
@@ -474,6 +623,9 @@ conformance:
 		`{"slug":"x","conformance":{"resources":[{"create":{"path":"/a"},"list":{"path":""}}]}}`,
 		`{"slug":"x","conformance":{"resources":[{"create":{"path":"/a"},"list":{"path":"/a"},"read":{"path":"/a/1"}}]}}`,
 		`{"slug":"x","conformance":{"webhook_path":"events","resources":[{"create":{"path":"/a"},"list":{"path":"/a"}}]}}`,
+		`{"slug":"x","conformance":{"resources":[{"create":{"path":"/a"},"list":{"path":"/a"},"delete":{"path":"/a/1"}}]}}`,
+		`{"slug":"x","conformance":{"resources":[{"create":{"path":"/a"},"list":{"path":"/a"},"update":{"path":"/a/{id}","body":{"done":true}}}]}}`,
+		`{"slug":"x","conformance":{"enforces_membership":true,"resources":[{"create":{"path":"/a"},"list":{"path":"/a"}}]}}`,
 	} {
 		if _, err := ParseManifest([]byte(bad)); err == nil {
 			t.Errorf("ParseManifest(%s) succeeded", bad)

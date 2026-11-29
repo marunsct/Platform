@@ -4,7 +4,7 @@ import uuid
 import httpx
 from sqlalchemy import text
 
-from matura import MaturaAPI, Sync
+from matura import MaturaAPI, Sync, SyncMaturaAPI
 
 T = str(uuid.uuid4())
 U = str(uuid.uuid4())
@@ -93,3 +93,56 @@ async def test_placement_calls():
     assert b'"schema_name": "t_acme"' in seen[1][2] or b'"schema_name":"t_acme"' in seen[1][2]
     assert b"migrate" in seen[2][2]
     await api.aclose()
+
+
+HOSTILE = "../../admin/v1/users?x=#"
+ESCAPED = "..%2F..%2Fadmin%2Fv1%2Fusers%3Fx%3D%23"
+
+
+def recording():
+    paths = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        paths.append(req.url.raw_path.decode())
+        return httpx.Response(200, json={"items": []})
+
+    return httpx.MockTransport(handler), paths
+
+
+async def test_path_segments_are_escaped():
+    transport, paths = recording()
+    api = MaturaAPI("http://maturad", "my app", "id", "s", client=httpx.AsyncClient(transport=transport))
+    await api.placement(HOSTILE)
+    await api.credentials(HOSTILE)
+    await api.placement_ready("a:b")
+    await api.placement_deleted("..")
+    await api.binding_ready("t1", HOSTILE)
+    await api.binding_credentials("t1", "a/b")
+    await api.write_relations(HOSTILE, [("user:1", "viewer", "doc:1")])
+    app = "/v1/apps/my%20app"
+    assert paths == [
+        f"{app}/placements/{ESCAPED}", f"{app}/placements/{ESCAPED}/credentials", f"{app}/placements/a%3Ab:ready",
+        f"{app}/placements/%2E%2E:deleted", f"{app}/bindings/{ESCAPED}:ready", f"{app}/bindings/a%2Fb/credentials",
+        f"{app}/tenants/{ESCAPED}/relations",
+    ]
+    paths.clear()
+    await api.changes()
+    await api.revocations()
+    await api.snapshot()
+    assert [p.split("?")[0] for p in paths] == [f"{app}/changes", f"{app}/revocations", f"{app}/snapshot"]
+
+
+def test_path_segments_are_escaped_in_the_synchronous_client():
+    transport, paths = recording()
+    api = SyncMaturaAPI("http://maturad", "notes", "id", "s", client=httpx.Client(transport=transport))
+    api.placement(HOSTILE)
+    api.credentials(HOSTILE)
+    api.placement_ready(HOSTILE)
+    api.binding(uuid.UUID(T), ".")
+    api.register_binding("t1", HOSTILE, "here")
+    api.binding_deleted("t1", "queue")
+    app = "/v1/apps/notes"
+    assert [p.split("?")[0] for p in paths] == [
+        f"{app}/placements/{ESCAPED}", f"{app}/placements/{ESCAPED}/credentials", f"{app}/placements/{ESCAPED}:ready",
+        f"{app}/bindings/%2E", f"{app}/bindings/{ESCAPED}", f"{app}/bindings/queue:deleted",
+    ]

@@ -37,8 +37,12 @@ export function useVerify(verify: () => Promise<AuditVerification>) {
   const toast = useToast();
   return useMutation({
     mutationFn: verify,
-    onSuccess: (v) =>
-      v.ok ? toast.success("Audit chain verified", `${v.events} events checked, no tampering found.`) : toast.error("Audit chain is broken", `First break at event ${v.first_break?.seq}: ${v.first_break?.reason}`),
+    onSuccess: (v) => {
+      if (v.first_break) toast.error("Audit chain is broken", `First break at event ${v.first_break.seq}: ${v.first_break.reason}`);
+      else if (v.complete === false) toast.error("The check did not finish", "This log is too long to check at once. The background check will finish it; try again later.");
+      else if (v.ok) toast.success("Audit chain verified", `${v.events} events checked, no tampering found.`);
+      else toast.error("Audit chain is broken", "The check failed.");
+    },
     onError: (e) => toast.error("Couldn't verify", errorText(e)),
   });
 }

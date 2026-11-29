@@ -30,6 +30,10 @@ No version of Matura has been released yet, so no upgrade between two released v
 - A serving `maturad` that has no owner URL refuses to start while one of its migrations is missing. A database that is
   ahead of it is accepted, so old replicas keep running during a rolling upgrade.
 - Migrations only go forward. There are no down migrations.
+- The old pods serve while a migration runs, so no migration waits more than 10 s for a lock
+  (`MATURA_MIGRATE_LOCK_TIMEOUT`; chart `database.migrate.lockTimeout`; `0` waits for ever). It then pauses and tries
+  the file again, six times in all, and fails naming the sessions that held the lock. Keep the tries within
+  `database.migrate.activeDeadlineSeconds`.
 - Compose and single-machine installs that give the serving process `MATURA_MIGRATE_DATABASE_URL` migrate at start-up.
 
 ## Before every upgrade
@@ -45,6 +49,8 @@ No version of Matura has been released yet, so no upgrade between two released v
 
 3. Keep a copy of the key-encryption key and of your values file. The dumps contain neither.
 4. Note the revision to return to: `helm history <release>`.
+5. Wait until no database dump (the backup of step 2 included), long export or long transaction is running: a
+   migration that cannot get its locks fails the upgrade.
 
 ## Upgrade
 
@@ -80,6 +86,26 @@ has; a realm imported earlier without `view-clients` and `manage-clients`, or wi
   **off**; turn it on with `MATURA_OPERATOR_SECOND_FACTOR=required` once Keycloak runs this release's image and the
   realm's flows are current, as step 5 of [An existing realm](kubernetes.md#an-existing-realm) says. New installations
   require it.
+
+## Changes that ask something of you
+
+For an upgrade from an earlier build of 1.0 as much as from `main`. Check the first four before you run the upgrade.
+
+| Change | What to do |
+|---|---|
+| With `ingress.enabled` outside `env=development`, the chart refuses to render without `trustedProxies` | [Set it](kubernetes.md#client-addresses-behind-the-ingress) to your ingress controller's addresses, or `ingress.directClientAddresses=true` only if client addresses reach the pods unchanged |
+| maturad runs as a ServiceAccount of its own, no longer the namespace's default one | Move any cloud or OpenBao role binding to it ([cloud identities](kubernetes.md#cloud-identities-for-key-services)), or set `serviceAccount.create=false` and `serviceAccount.name` |
+| Metrics (port 6006) are on the Service `<release>-matura-metrics`, not on the public one | Point scrape settings of your own there. The chart's ServiceMonitor follows by itself |
+| Outside development maturad refuses to start when it cannot wrap and unwrap a value with the current key | Check that the identity or token may encrypt **and** decrypt, and that the key service is reachable ([key rotation](key-rotation.md#how-maturad-logs-in-to-a-key-service)) |
+| The disruption budget of maturad is `maxUnavailable: 1` | Nothing. A values file that sets `podDisruptionBudget.minAvailable` keeps it, and with one replica that blocks node drains |
+| Tenant owners and admins can no longer act on operator accounts | Upgrade the Keycloak image too (after maturad): the check at single sign-on is in the extension ([SSO](sso.md#1-prove-you-own-your-email-domain)) |
+| A removed member does not rejoin through SSO while the tenant has a live SCIM token | Tell tenants: the directory, an owner or an admin adds the person again ([SCIM](scim.md#6-what-happens-to-people)) |
+| An existing realm records no sign-in events | Run [the command](kubernetes.md#sign-in-events-in-an-existing-realm) once. It replaces the realm's list of event listeners |
+| `audit:verify` answers what the background check stored | Scripts that need a check made now add `?full=true` |
+| The audit chain controls of `matura check` and the trust page fail until the background check has reached the end of each chain | Wait, longer with long chains; `/healthz/ready` is not affected |
+| The SDKs answer 503, not 401, while no signing key can be loaded, and refuse webhook bodies over 1 MiB | An app that verifies tokens itself outside the SDK's middleware should answer 503 too |
+| The conformance kit is stricter | Run it before you update the kit in a pipeline that blocks releases ([what it checks](conformance.md#what-it-checks)) |
+| `matura import --timeout` limits each request, not the run | Limit the whole run from outside if a job relied on it. See [long imports](migrating.md#long-imports) |
 
 ## Mail settings and the public Keycloak paths
 
@@ -138,9 +164,14 @@ sign-ins that reach them are refused until they are replaced. Rolling back from 
 
 ```sh
 curl -s -o /dev/null -w '%{http_code}\n' "$MATURA/healthz/ready"                      # 204
-curl -s -H "Authorization: Bearer $OPERATOR_TOKEN" "$MATURA/admin/v1/audit:verify"   # "ok": true
+curl -s -H "Authorization: Bearer $OPERATOR_TOKEN" "$MATURA/admin/v1/audit:verify?full=true"   # "ok": true
 MATURA_URL="$MATURA" MATURA_TOKEN="$OPERATOR_TOKEN" matura check
 ```
+
+`audit:verify` covers one chain: add `&tenant=<id>` for a tenant's. A check made now runs for about 20 s at most; a
+longer chain answers 202 with `"complete": false`, which means no break was found up to `verified_seq`, not that the
+chain is broken. Just after the upgrade, `matura check` fails the audit chain controls as "not yet verified" until the
+background check has been through them.
 
 Then sign in to the portal, have an app request a token, and send a test event to each webhook endpoint
 (`POST /admin/v1/apps/{app}/webhooks/{id}/test`). Watch the [alerts](alerts.md).
@@ -150,10 +181,10 @@ it does not know, so a newer extension gets no tokens from an older maturad (fro
 to `token-context`: until every maturad pod runs it, new Keycloak pods are refused). An older extension works with a
 newer maturad.
 
-## Migrations 0016 to 0056
+## Migrations 0016 to 0058
 
 What an upgrade from `main` runs, in order. Numbers 0024, 0025, 0030, 0040, 0041, 0043 to 0045, 0049 and 0054 are unused. The runs in the table above were made up
-to 0053, before 0055 and 0056 existed.
+to 0053, before 0055 to 0058 existed.
 
 | Migrations | What you may notice, or have to do |
 |---|---|
@@ -171,6 +202,8 @@ to 0053, before 0055 and 0056 existed.
 | 0052 | [Operator access](#upgrade): an installation anybody had signed in to does not ask operators for a second factor until you say so |
 | 0055 | [Names on data servers](#names-on-data-servers-migration-0055) |
 | 0056 | [Password changes and the role check](#password-changes-and-the-role-check-migration-0056) |
+| 0057 | New columns for the result of the background audit check. Nothing to do |
+| 0058 | Builds five indexes on `binding` (writes to the table wait for them) and adds a column to `fga_state`. Not timed on a large installation |
 
 ## Names on data servers: migration 0055
 

@@ -264,7 +264,8 @@ type BundleAudit struct {
 	Events     []AuditEvent `json:"events"`
 }
 
-// BuildTenantBundle reads everything Matura holds about the tenant in one repeatable-read snapshot. The audit chain,
+// BuildTenantBundle reads the tenant's data for export (the technical specification §14.1 lists what it
+// leaves out) in one repeatable-read snapshot. The audit chain,
 // which can be far larger than the rest, is encoded page by page, and reading stops with ErrExportTooLarge once the
 // bundle passes MaxExportBytes, so memory is bounded by the cap.
 func (s *Store) BuildTenantBundle(ctx context.Context, tenantID, exportID uuid.UUID) ([]byte, error) {

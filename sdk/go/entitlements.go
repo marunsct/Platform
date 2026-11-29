@@ -3,6 +3,7 @@
 package matura
 
 import (
+	"container/list"
 	"context"
 	"net/http"
 	"sync"
@@ -87,48 +88,121 @@ func (c *Client) ConsumeQuota(ctx context.Context, app, tenant string, u Usage) 
 }
 
 // EntitlementCache keeps each tenant's entitlements for TTL (default 30s), so feature checks cost nothing on most
-// requests; call Forget on matura.tenant.updated (a plan change) to refresh at once.
+// requests; call Forget on matura.tenant.updated (a plan change) to refresh at once. Entitlements older than TTL are
+// returned at once and refreshed beside the caller, so only a tenant the cache does not hold waits for maturad. It is
+// safe for concurrent use.
 type EntitlementCache struct {
 	Client *Client
 	App    string
 	TTL    time.Duration
+	// MaxTenants bounds how many tenants are held (default 10,000); the one asked for longest ago makes room.
+	MaxTenants int
 
-	mu    sync.Mutex
-	items map[string]cachedEntitlements
+	mu     sync.Mutex
+	items  map[string]*list.Element // of *cachedEntitlements
+	recent list.List                // the tenant asked for last is at the front
 }
 
+// cachedEntitlements is one tenant's entry; the cache's mu guards it.
 type cachedEntitlements struct {
-	e  *TenantEntitlements
-	at time.Time
+	tenant   string
+	e        *TenantEntitlements // nil: never fetched
+	at       time.Time           // when e was fetched
+	err      error               // why the last fetch failed; nil after a success
+	failedAt time.Time
+	inflight chan struct{} // closed when the fetch in flight ends; nil: none
 }
 
-// Get returns the tenant's entitlements, from the cache when fresh. When maturad cannot be reached a stale entry is
-// returned with the error, so the app can keep serving.
+const (
+	// entitlementBackoff is the longest pause after a failed fetch (TTL when that is shorter).
+	entitlementBackoff = 5 * time.Second
+	// entitlementTimeout bounds one fetch.
+	entitlementTimeout = 10 * time.Second
+	defaultMaxTenants  = 10000
+)
+
+// Get returns the tenant's entitlements. Cached ones are returned at once, also when they are older than TTL: they are
+// then refreshed in the background, one fetch per tenant at a time. While maturad cannot be reached the stale entry is
+// returned together with the error of the last fetch, so the app can keep serving, and the next fetch is not made for
+// 5 seconds (TTL when shorter). A tenant not held waits for the fetch, or until ctx ends.
 func (c *EntitlementCache) Get(ctx context.Context, tenant string) (*TenantEntitlements, error) {
 	ttl := c.TTL
 	if ttl <= 0 {
 		ttl = 30 * time.Second
 	}
 	c.mu.Lock()
-	hit, ok := c.items[tenant]
-	c.mu.Unlock()
-	if ok && time.Since(hit.at) < ttl {
-		return hit.e, nil
+	entry := c.entry(tenant)
+	switch {
+	case entry.err != nil && time.Since(entry.failedAt) < min(ttl, entitlementBackoff):
+		e, err := entry.e, entry.err
+		c.mu.Unlock()
+		return e, err
+	case entry.err == nil && entry.e != nil && time.Since(entry.at) < ttl:
+		e := entry.e
+		c.mu.Unlock()
+		return e, nil
 	}
-	e, err := c.Client.Entitlements(ctx, c.App, tenant)
-	if err != nil {
-		if ok {
-			return hit.e, err
-		}
-		return nil, err
+	if entry.inflight == nil {
+		c.refresh(ctx, entry)
+	}
+	if entry.e != nil {
+		e, err := entry.e, entry.err
+		c.mu.Unlock()
+		return e, err
+	}
+	done := entry.inflight
+	c.mu.Unlock()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
 	c.mu.Lock()
-	if c.items == nil {
-		c.items = map[string]cachedEntitlements{}
+	defer c.mu.Unlock()
+	return entry.e, entry.err
+}
+
+// entry returns the tenant's entry, making one (and room for it) when there is none. c.mu is held.
+func (c *EntitlementCache) entry(tenant string) *cachedEntitlements {
+	if at := c.items[tenant]; at != nil {
+		c.recent.MoveToFront(at)
+		return at.Value.(*cachedEntitlements)
 	}
-	c.items[tenant] = cachedEntitlements{e: e, at: time.Now()}
-	c.mu.Unlock()
-	return e, nil
+	if c.items == nil {
+		c.items = map[string]*list.Element{}
+	}
+	limit := c.MaxTenants
+	if limit <= 0 {
+		limit = defaultMaxTenants
+	}
+	for len(c.items) >= limit {
+		delete(c.items, c.recent.Remove(c.recent.Back()).(*cachedEntitlements).tenant)
+	}
+	entry := &cachedEntitlements{tenant: tenant}
+	c.items[tenant] = c.recent.PushFront(entry)
+	return entry
+}
+
+// refresh fetches the entry's entitlements beside the caller, whose cancellation does not fail the fetch for the
+// others. c.mu is held. An entry forgotten meanwhile is no longer read, so what arrives for it changes nothing.
+func (c *EntitlementCache) refresh(ctx context.Context, entry *cachedEntitlements) {
+	done := make(chan struct{})
+	entry.inflight = done
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), entitlementTimeout)
+	client, app := c.Client, c.App
+	go func() {
+		defer cancel()
+		e, err := client.Entitlements(ctx, app, entry.tenant)
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if entry.err = err; err != nil {
+			entry.failedAt = time.Now()
+		} else {
+			entry.e, entry.at = e, time.Now()
+		}
+		entry.inflight = nil
+		close(done)
+	}()
 }
 
 // Has checks a feature through the cache (false when unknown).
@@ -137,9 +211,12 @@ func (c *EntitlementCache) Has(ctx context.Context, tenant, feature string) bool
 	return e.Has(feature)
 }
 
-// Forget drops a tenant's cached entitlements.
+// Forget drops a tenant's cached entitlements: the next Get fetches them again, and waits.
 func (c *EntitlementCache) Forget(tenant string) {
 	c.mu.Lock()
-	delete(c.items, tenant)
-	c.mu.Unlock()
+	defer c.mu.Unlock()
+	if at := c.items[tenant]; at != nil {
+		c.recent.Remove(at)
+		delete(c.items, tenant)
+	}
 }

@@ -11,7 +11,7 @@
 | **Invalid parameter: redirect_uri** | The app's address is not in its manifest. Add it to `auth.redirect_uris` and apply again. For the portal after changing its address, update the `matura-console` client in Keycloak. |
 | **Something went wrong** on an invitation | Open the email link again. In developer mode an older version always showed this: update, or switch to [real sign-in](getting-started.md#how-to-start-matura) (delete the data first with `down -v`). |
 | **Not accepted: ...** on an invitation in developer mode | The invited address already belongs to another test user: type that user's **User id**. |
-| No emails arrive | Test machine: look at http://localhost:6003. Production: check the mail settings, for both Matura and the sign-in server ([outgoing email](../guide/kubernetes.md#outgoing-email)). You can pass the invitation link shown in the portal by hand. |
+| No emails arrive | Test machine: emails go to http://localhost:6003 unless you [set up real email](getting-started.md#send-real-email). Production: check the mail settings, for both Matura and the sign-in server ([outgoing email](../guide/kubernetes.md#outgoing-email)). You can pass the invitation link shown in the portal by hand. |
 | The email link says it expired | Verification and password links last 5 minutes. Ask for a new one. |
 | **Invalid authenticator code** | A code works once. Wait for the next one. Check the clock. |
 | **This sign-in needs a second factor, and ...** | The sign-in server cannot set one up or ask for it. Its administrator [fixes it](operators.md#how-to-become-an-operator). |

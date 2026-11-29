@@ -48,6 +48,8 @@ type Server struct {
 
 	Sessions     map[string][]Session    // by user id
 	Credentials  map[string][]Credential // by user id
+	RealmRoles   map[string][]string     // realm role names by user id
+	RolesDown    bool                    // answer 503 to role-mapping reads only
 	IdPs         map[string]map[string]any
 	Mappers      map[string][]map[string]any
 	Imports      map[string]map[string]string // import-config answers by fromUrl
@@ -67,7 +69,8 @@ type Server struct {
 // New starts a fake Keycloak for the realm Realm, closed when the test ends.
 func New(t testing.TB) *Server {
 	f := &Server{Sessions: map[string][]Session{}, Credentials: map[string][]Credential{},
-		IdPs: map[string]map[string]any{}, Mappers: map[string][]map[string]any{},
+		RealmRoles: map[string][]string{},
+		IdPs:       map[string]map[string]any{}, Mappers: map[string][]map[string]any{},
 		Imports: map[string]map[string]string{}, Clients: map[string]map[string]any{}, Secrets: map[string]string{},
 		ServiceUser: map[string]string{}, Accounts: map[string]map[string]any{}, tokens: map[string]bool{},
 		Flows: []string{"matura browser", "matura reset credentials"}}
@@ -122,6 +125,13 @@ func (f *Server) AddAccount(email, first, last string) string {
 	f.Accounts[id] = map[string]any{"id": id, "username": strings.ToLower(email), "email": email,
 		"emailVerified": true, "enabled": true, "firstName": first, "lastName": last}
 	return id
+}
+
+// GrantRealmRole gives the user the realm role.
+func (f *Server) GrantRealmRole(userID, role string) {
+	f.Lock()
+	defer f.Unlock()
+	f.RealmRoles[userID] = append(f.RealmRoles[userID], role)
 }
 
 // Account returns a copy of the account's representation, or nil.
@@ -257,6 +267,20 @@ func (f *Server) serve(w http.ResponseWriter, r *http.Request) {
 		in["id"] = parts[1]
 		f.Accounts[parts[1]] = in
 		w.WriteHeader(http.StatusNoContent)
+	case "GET users/*/role-mappings/realm/composite":
+		if f.RolesDown {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "unavailable"})
+			return
+		}
+		if _, ok := f.Accounts[parts[1]]; !ok && f.RealmRoles[parts[1]] == nil {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "User not found"})
+			return
+		}
+		out := []map[string]any{}
+		for _, name := range f.RealmRoles[parts[1]] {
+			out = append(out, map[string]any{"id": name, "name": name})
+		}
+		writeJSON(w, http.StatusOK, out)
 	case "GET users/*/sessions":
 		writeJSON(w, http.StatusOK, orEmpty(f.Sessions[parts[1]]))
 	case "POST users/*/logout":
@@ -465,7 +489,7 @@ func pattern(parts []string) []string {
 	fixed := map[string]bool{"users": true, "sessions": true, "logout": true, "credentials": true,
 		"identity-provider": true, "instances": true, "mappers": true, "import-config": true, "clients": true,
 		"service-account-user": true, "client-secret": true, "protocol-mappers": true, "models": true, "execute-actions-email": true,
-		"authentication": true, "flows": true}
+		"authentication": true, "flows": true, "role-mappings": true, "realm": true, "composite": true}
 	out := make([]string, len(parts))
 	for i, p := range parts {
 		if fixed[p] {

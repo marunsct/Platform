@@ -16,3 +16,13 @@ func (t *TenantPool) Pools() int {
 	defer t.mu.Unlock()
 	return len(t.pools)
 }
+
+// SetKeyClock sets the clock a field cipher dates its data keys with.
+func (f *FieldCipher) SetKeyClock(now func() time.Time) { f.now = now }
+
+// HeldKeys is how many data keys a field cipher keeps: those opened, and those for new values.
+func (f *FieldCipher) HeldKeys() (opened, current int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.unwrapped), len(f.current)
+}

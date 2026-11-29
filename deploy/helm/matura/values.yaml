@@ -16,6 +16,21 @@ image:
 
 replicaCount: 2
 
+global:
+  imageRegistry: ""                     # a mirror, e.g. registry.corp.example.com: replaces the registry of every image
+imagePullSecrets: []                    # for private registries, in every pod: [{ name: my-pull-secret }]
+priorityClassName: ""                   # of every pod
+
+# maturad's own ServiceAccount (the other pods and the migration Job do not use it). A cloud's workload identity is
+# bound to it with annotations, e.g. eks.amazonaws.com/role-arn (AWS IRSA), iam.gke.io/gcp-service-account (GKE) or
+# azure.workload.identity/client-id (Azure, with the pod label in maturad.podLabels). EKS Pod Identity needs only its
+# association with this account (docs/guide/kubernetes.md, "Cloud identities").
+serviceAccount:
+  create: true
+  name: ""                              # default: the release's maturad name; with create: false, one that exists
+  annotations: {}
+  automount: false                      # mount the Kubernetes API token in maturad's pods; cloud identities need not
+
 maturad:
   auth: oidc
   audience: matura-api
@@ -30,6 +45,11 @@ maturad:
   operatorServiceAccounts: false
   eventSource: ""                       # default: matura://installation/<release>
   extraEnv: []
+  podLabels: {}                         # e.g. { azure.workload.identity/use: "true" }
+  podAnnotations: {}
+  # How long a statement on a registered database server may run (MATURA_PROVISIONER_STATEMENT_TIMEOUT): 1s to 24h.
+  # Empty: maturad's default, 2m.
+  provisionerStatementTimeout: ""
   # Rollouts and node drains. A stopping pod waits preStopSeconds (Kubernetes 1.30+; 0: off), then fails readiness and
   # keeps serving for shutdownDelay (MATURA_SHUTDOWN_DELAY, whole seconds), then finishes requests for up to 20 s.
   # The grace period must be longer than the three together.
@@ -68,6 +88,12 @@ database:
   migrate:
     activeDeadlineSeconds: 600
     backoffLimit: 3
+    # How long a migration waits for a table lock before it gives way to the serving pods and tries again, up to six
+    # times (MATURA_MIGRATE_LOCK_TIMEOUT): at most 24h; "0" waits for ever. Keep the tries within
+    # activeDeadlineSeconds.
+    lockTimeout: 10s
+    podLabels: {}
+    podAnnotations: {}
     resources:
       requests: { cpu: 50m, memory: 64Mi }
       limits: { memory: 256Mi }
@@ -94,14 +120,20 @@ keys:
     mount: transit
     key: matura
     namespace: ""
-    tokenSecret: ""                     # Secret with key: token
+    tokenSecret: ""                     # Secret with key: token. Or, instead, kubernetes.role:
+    kubernetes:                         # log in with the ServiceAccount (the Kubernetes auth method), no stored token
+      role: ""
+      mount: kubernetes                 # the auth method's path
+      audience: ""                      # of the projected token, if the role asks for one; empty: the cluster's own
   aws:
-    keyId: ""                           # key ARN; credentials from the pod's environment (IRSA or pod identity)
-    region: ""
+    keyId: ""                           # key ARN. Credentials: IRSA or EKS Pod Identity (serviceAccount), or
+    region: ""                          # AWS_ACCESS_KEY_ID and _SECRET_ACCESS_KEY in maturad.extraEnv
   gcp:
-    key: ""                             # projects/<p>/locations/<l>/keyRings/<r>/cryptoKeys/<k>; workload identity
+    key: ""                             # projects/<p>/locations/<l>/keyRings/<r>/cryptoKeys/<k>; the metadata
+                                        # service's account (GKE Workload Identity, or the node's)
   azure:
-    keyUrl: ""                          # https://<vault>.vault.azure.net/keys/<name>/<version>; managed identity
+    keyUrl: ""                          # https://<vault>.vault.azure.net/keys/<name>/<version>; AKS Workload
+                                        # Identity (serviceAccount and podLabels), else the node's managed identity
   # Earlier keys of a key service, kept after switching provider or key (or Azure key version) so that what they sealed
   # opens until POST /admin/v1/keys:rewrap (docs/guide/key-rotation.md). They use the same cloud identity as above.
   # previous:
@@ -135,6 +167,12 @@ keycloak:
     repository: ghcr.io/marunsct/matura-keycloak   # built from keycloak/Dockerfile
     tag: ""
   replicaCount: 2
+  extraEnv: []                          # e.g. [{ name: KC_LOG_LEVEL, value: debug }]
+  extraArgs: []                         # after "start --optimized", e.g.
+                                        # ["--spi-authenticator--matura-second-factor--enrol-action=webauthn-register"]
+  podLabels: {}
+  podAnnotations: {}
+  affinity: {}
   database:
     existingSecret: ""                  # keys: url (jdbc:postgresql://...), username, password
   adminSecret: ""                       # keys: username, password (bootstrap admin)
@@ -169,6 +207,9 @@ openfga:
     repository: openfga/openfga
     tag: v1.22.0@sha256:9cf9a20af32a40434cd3a788c429879439ee9ea9abf65c9c200ee17cd43f769e
   replicaCount: 2
+  extraEnv: []                          # of the server and of its migrate init container
+  podLabels: {}
+  podAnnotations: {}
   datastore:
     engine: postgres                    # postgres, or memory for a throwaway test install (one replica, lost on restart)
     existingSecret: ""                  # key: uri (postgres://user:password@host:5432/openfga?sslmode=require)
@@ -178,7 +219,8 @@ openfga:
 
 # Addresses or CIDR ranges of the reverse proxies in front of maturad and Keycloak, usually the ingress controller's
 # pods, whose X-Forwarded-For is believed. Without it every client behind the ingress looks like the ingress: tenant IP
-# allow-lists and audit addresses are wrong, and all clients share one rate-limit budget.
+# allow-lists and audit addresses are wrong, and all clients share one rate-limit budget. Required with ingress.enabled
+# outside env=development (see ingress.directClientAddresses).
 trustedProxies: []                      # e.g. [10.244.0.0/16]
 
 service:
@@ -189,6 +231,9 @@ ingress:
   enabled: false
   className: ""
   annotations: {}
+  # true only if your ingress passes each client's own address to the pods (for example TCP pass-through that keeps the
+  # source address): trustedProxies may then stay empty.
+  directClientAddresses: false
   maturad:
     host: id.example.com
   keycloak:
@@ -209,13 +254,29 @@ autoscaling:
 
 podDisruptionBudget:
   enabled: true
-  minAvailable: 1                       # maturad; Keycloak and OpenFGA allow one pod at a time to be unavailable
+  maxUnavailable: 1                     # maturad; Keycloak and OpenFGA always allow one pod at a time to be unavailable
+  # minAvailable: 1                     # instead of maxUnavailable; with one replica it blocks every node drain
 
 networkPolicy:
   enabled: true
   metricsFrom:                          # who may reach maturad's metrics port (6006); null: nobody
     - namespaceSelector:
         matchLabels: { kubernetes.io/metadata.name: monitoring }
+  # Who may reach maturad's port 6001 and Keycloak's 6002 (NetworkPolicy peers). Empty: every pod in the cluster.
+  # Recommended: your ingress controller's namespace, and the apps that call Matura or Keycloak from inside the
+  # cluster. maturad and Keycloak reach each other whatever is listed here.
+  ingressFrom: []                       # e.g. [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: traefik } } }]
+  # Limits what maturad and Keycloak may connect to (recommended; off by default). Allowed then: DNS, each other and
+  # the chart's OpenFGA, the peers listed here, and public addresses. List everything else you run inside a private
+  # network: the databases, the mail server, registered database servers and Valkey, OpenBao, your own Keycloak or
+  # OpenFGA, a cloud identity's endpoint (docs/guide/kubernetes.md, "Restricting traffic").
+  egress:
+    enabled: false
+    maturadTo: []                       # NetworkPolicy peers, all ports, e.g. [{ ipBlock: { cidr: 10.20.0.0/24 } }]
+    keycloakTo: []                      # likewise for Keycloak: its database, the mail server, identity providers
+    # Not reached through the public rule: private, shared and link-local ranges. Add your cluster's pod and service
+    # ranges if they lie outside these.
+    privateCIDRs: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16, "fc00::/7", "fe80::/10"]
 
 metrics:
   serviceMonitor:

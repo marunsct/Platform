@@ -220,18 +220,15 @@ func (c *client) closed() {
 	c.t.Helper()
 	wait, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	for {
-		_, err := c.c.Do(wait, "PING")
-		var answered resp.Error
-		if err != nil && !errors.As(err, &answered) {
-			if errors.Is(err, os.ErrDeadlineExceeded) {
-				c.t.Errorf("the connection to %s is open but does not answer", c.addr)
-			}
-			return
+	_, err := c.c.Do(wait, "PING")
+	var answered resp.Error
+	if err != nil && !errors.As(err, &answered) {
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			c.t.Errorf("the connection to %s is open but does not answer", c.addr)
 		}
-		c.t.Errorf("the connection to %s is still open (%v)", c.addr, err)
 		return
 	}
+	c.t.Errorf("the connection to %s is still open (%v)", c.addr, err)
 }
 
 // message is the next published message of a subscribed connection.

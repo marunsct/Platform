@@ -271,6 +271,9 @@ export interface AuditVerification {
   head_seq: number;
   head_hash: string;
   first_break: { seq: number; reason: string } | null;
+  /** False when the check did not reach the end of the chain: nothing is known to be broken. */
+  complete?: boolean;
+  verified_seq?: number;
 }
 
 export interface ScimToken {

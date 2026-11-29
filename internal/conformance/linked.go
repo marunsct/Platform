@@ -261,13 +261,17 @@ func (p *proxy) serve(from net.Conn) {
 		_, _ = io.Copy(from, to)
 		_ = from.Close()
 	}()
-	// what is read is forwarded as it is read, and parsed for the record
-	in := bufio.NewReader(io.TeeReader(from, to))
+	// A command is recorded before it is forwarded: the app cannot have its answer, and the checker cannot have moved on
+	// to the next request, while the record still lacks it.
+	var pending bytes.Buffer
+	in := bufio.NewReader(io.TeeReader(from, &pending))
 	for {
 		command, err := readCommand(in)
 		if err != nil {
 			// what cannot be parsed is still forwarded
-			_, _ = io.Copy(io.Discard, in)
+			if _, err := to.Write(pending.Bytes()); err == nil {
+				_, _ = io.Copy(to, from)
+			}
 			return
 		}
 		p.mu.Lock()
@@ -275,6 +279,10 @@ func (p *proxy) serve(from net.Conn) {
 			p.commands = append(p.commands, command)
 		}
 		p.mu.Unlock()
+		// this command's bytes only: what was read ahead waits until it is recorded too
+		if _, err := to.Write(pending.Next(pending.Len() - in.Buffered())); err != nil {
+			return
+		}
 	}
 }
 

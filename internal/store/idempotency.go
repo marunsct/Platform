@@ -5,6 +5,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -24,12 +25,27 @@ var (
 	ErrIdempotencyInFlight = &InvalidError{Msg: "a request with this Idempotency-Key is still running; retry shortly"}
 	// ErrIdempotencyMismatch: the key was used before for a different request.
 	ErrIdempotencyMismatch = &InvalidError{Msg: "this Idempotency-Key was already used for a different request"}
+	// ErrIdempotencyUnknown: the first request with this key did not record how it ended, and its lease is over.
+	ErrIdempotencyUnknown = &InvalidError{Msg: "the first request with this Idempotency-Key ended without recording " +
+		"a response, so it may or may not have taken effect. Check what it made, and if it has to run again, send it " +
+		"with a new Idempotency-Key"}
 )
 
+// IdempotencyLease is how long a request without a recorded response counts as still running. It is longer than the
+// longest an ordinary request may run; a caller whose requests may take longer passes its own lease.
+const IdempotencyLease = 2 * time.Minute
+
 // ClaimIdempotencyKey records that a request with this key is starting. It returns the stored response when the
-// same request already completed, ErrIdempotencyInFlight when it is still running, ErrIdempotencyMismatch when the
-// key was used for something else, and (nil, nil) when the caller should run the request.
-func (s *Store) ClaimIdempotencyKey(ctx context.Context, principal uuid.UUID, key string, requestHash []byte) (*StoredResponse, error) {
+// same request already completed, ErrIdempotencyInFlight when it is still running, ErrIdempotencyUnknown when it has
+// had no response for longer than the lease (IdempotencyLease unless given), ErrIdempotencyMismatch when the key was
+// used for something else, and (nil, nil) when the caller should run the request. A request is never run twice: a
+// process that ended mid-request may have committed its change.
+func (s *Store) ClaimIdempotencyKey(ctx context.Context, principal uuid.UUID, key string, requestHash []byte,
+	lease ...time.Duration) (*StoredResponse, error) {
+	abandonedAfter := IdempotencyLease
+	if len(lease) > 0 {
+		abandonedAfter = lease[0]
+	}
 	// keys live 24 hours; expired ones are cleared here rather than by a separate job, in operator scope because
 	// row-level security keeps a caller to its own keys
 	if err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
@@ -51,14 +67,19 @@ func (s *Store) ClaimIdempotencyKey(ctx context.Context, principal uuid.UUID, ke
 		var hash, body []byte
 		var status *int
 		var ctype *string
-		var replayable bool
-		if err := tx.QueryRow(ctx, `SELECT request_hash, status, response, content_type, replayable FROM idempotency_key
-			WHERE principal = $1 AND key = $2`, principal, key).Scan(&hash, &status, &body, &ctype, &replayable); err != nil {
+		var replayable, abandoned bool
+		// the age is taken by the database's clock, which stamped the claim
+		if err := tx.QueryRow(ctx, `SELECT request_hash, status, response, content_type, replayable,
+			created_at <= now() - make_interval(secs => $3) FROM idempotency_key WHERE principal = $1 AND key = $2`,
+			principal, key, abandonedAfter.Seconds()).
+			Scan(&hash, &status, &body, &ctype, &replayable, &abandoned); err != nil {
 			return mapErr(err)
 		}
 		switch {
 		case !bytes.Equal(hash, requestHash):
 			return ErrIdempotencyMismatch
+		case status == nil && abandoned:
+			return ErrIdempotencyUnknown
 		case status == nil:
 			return ErrIdempotencyInFlight
 		}

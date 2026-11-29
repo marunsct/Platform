@@ -129,7 +129,7 @@ check "R15 port 6006 is not open to every namespace" bash -c "! helm template ma
 only "R15 the metrics namespace is configurable" networkpolicy.yaml has 'team: observability' \
   --set networkPolicy.metricsFrom[0].namespaceSelector.matchLabels.team=observability
 only "R15 metrics can be closed" networkpolicy.yaml lacks '6006' --set networkPolicy.metricsFrom=null
-ing=(--set ingress.enabled=true)
+ing=(--set ingress.enabled=true --set 'trustedProxies={10.0.0.0/8}')
 refuses "R15 an ingress without TLS is refused in production" "ingress.tls" "${ing[@]}"
 refuses "R15 every ingress host needs TLS" "login.example.com" "${ing[@]}" --set 'ingress.tls[0].hosts={id.example.com}'
 has "R15 TLS hosts satisfy it" 'secretName: tls' "${ing[@]}" --set 'ingress.tls[0].hosts={id.example.com,login.example.com}' --set 'ingress.tls[0].secretName=tls'
@@ -151,6 +151,16 @@ if command -v docker >/dev/null; then
     --ignore-test pod-networkpolicy --ignore-test deployment-has-host-podantiaffinity --ignore-test job-has-ttlsecondsafterfinished
     --kubernetes-version v1.32 -)
   check "R15 kube-score" bash -c "set -o pipefail; helm template matura $chart $(printf '%q ' "${base[@]}" "${full[@]}") | docker run --rm -i zegl/kube-score:v1.20.0 $(printf '%q ' "${score[@]}")"
+  # and with what the ServiceAccount, Transit Kubernetes auth, private registries and limited traffic add
+  more=("${full[@]}" --set keys.provider=transit --set keys.transit.addr=https://bao.example.com
+    --set keys.transit.kubernetes.role=matura --set keys.transit.kubernetes.audience=vault
+    --set 'imagePullSecrets[0].name=regcred' --set priorityClassName=critical --set maturad.podLabels.a=b
+    --set serviceAccount.annotations.a=b --set trustedCA.existingSecret=ca --set networkPolicy.egress.enabled=true
+    --set 'networkPolicy.ingressFrom[0].namespaceSelector.matchLabels.team=edge'
+    --set 'networkPolicy.egress.maturadTo[0].ipBlock.cidr=10.20.0.0/24'
+    --set 'networkPolicy.egress.keycloakTo[0].ipBlock.cidr=10.30.0.0/24')
+  check "E1 E9 kubeconform: the optional manifests too" bash -c "set -o pipefail; helm template matura $chart $(printf '%q ' "${base[@]}" "${more[@]}") | docker run --rm -i ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary -kubernetes-version 1.32.0"
+  check "E1 E9 kube-score: the optional manifests too" bash -c "set -o pipefail; helm template matura $chart $(printf '%q ' "${base[@]}" "${more[@]}") | docker run --rm -i zegl/kube-score:v1.20.0 $(printf '%q ' "${score[@]}")"
 fi
 
 # review-operations-1: maturad calls Keycloak's admin API inside the cluster (the chart's ingress does not publish
@@ -174,7 +184,8 @@ check "RO1 an address in extraEnv is the only one" bash -c "set -o pipefail; hel
 # A new setting in Compose fails here until the chart has it, or it is listed below with the reason it does not.
 if command -v docker >/dev/null; then
   everything=(--set openfga.enabled=true --set openfga.datastore.existingSecret=openfga-db
-    --set openfga.presharedKeySecret=openfga-key --set smtp.addr=smtp.example.com:587)
+    --set openfga.presharedKeySecret=openfga-key --set smtp.addr=smtp.example.com:587
+    --set smtp.existingSecret=mail-login)
   rendered=$(mktemp -d)
   for t in maturad migrate keycloak openfga; do
     render "${everything[@]}" --show-only "templates/$t.yaml" > "$rendered/$t"
@@ -224,7 +235,7 @@ only "RO7 an upgrade may keep it there for a while" maturad.yaml has 'MATURA_INT
 only "RO7 Keycloak calls the internal Service" keycloak.yaml has \
   '\{ name: MATURA_URL, value: "http://matura-internal:6007" \}'
 only "RO7 a new Keycloak pod waits until a maturad serves it" keycloak.yaml has '/dev/tcp/matura-internal/6007'
-everything=(--set openfga.enabled=true --set openfga.datastore.existingSecret=x --set ingress.enabled=true
+everything=(--set openfga.enabled=true --set openfga.datastore.existingSecret=x "${ing[@]}"
   --set 'ingress.tls[0].hosts={id.example.com,login.example.com}' --set 'ingress.tls[0].secretName=tls')
 # objects <what> <python expression over the rendered Services, Ingress and NetworkPolicy> <helm args…>: read as
 # objects (kubectl-free: helm renders, the system's Python parses the parts it needs)
@@ -263,7 +274,7 @@ only "RO7 drop-in: a private load balancer for a Keycloak outside" maturad.yaml 
   --set internalAPI.service.type=LoadBalancer --set-string 'internalAPI.service.annotations.service\.beta\.kubernetes\.io/internal=true'
 
 # the ingress publishes of Keycloak only what signing in needs
-pub=(--set ingress.enabled=true --set 'ingress.tls[0].hosts={id.example.com,login.example.com}')
+pub=("${ing[@]}" --set 'ingress.tls[0].hosts={id.example.com,login.example.com}')
 published() {     # published <what> <realm> <helm args…>
   local what=$1 realm=$2 out; shift 2
   if render "${pub[@]}" "$@" --show-only templates/ingress.yaml 2>/dev/null |
@@ -285,6 +296,176 @@ refuses "KC1 an extra path is a path" "extraPaths" "${pub[@]}" --set 'ingress.ke
 has "KC1 drop-in mode publishes no Keycloak" 'host: "id.example.com"' "${pub[@]}" "${dropin[@]}"
 only "KC1 drop-in mode: no Keycloak rule" ingress.yaml lacks '/realms|/resources' "${pub[@]}" "${dropin[@]}"
 
+# E1: maturad has a ServiceAccount of its own, which a cloud identity or OpenBao's Kubernetes auth binds a role to
+only "E1 a ServiceAccount for maturad" serviceaccount.yaml has '^  name: matura$'
+only "E1 maturad's pods name it" maturad.yaml has '^      serviceAccountName: "matura"$'
+only "E1 and mount no API token" maturad.yaml has 'automountServiceAccountToken: false'
+only "E1 which can be asked for" maturad.yaml has 'automountServiceAccountToken: true' --set serviceAccount.automount=true
+for t in migrate keycloak openfga; do
+  only "E1 $t does not use it" $t.yaml lacks 'serviceAccountName|automountServiceAccountToken: true' \
+    --set serviceAccount.automount=true --set openfga.enabled=true --set openfga.datastore.existingSecret=x
+done
+irsa=(--set-string 'serviceAccount.annotations.eks\.amazonaws\.com/role-arn=arn:aws:iam::123:role/matura')
+only "E1 its annotations bind a cloud role" serviceaccount.yaml has 'eks.amazonaws.com/role-arn: arn:aws:iam::123:role/matura' "${irsa[@]}"
+check "E1 a changed ServiceAccount restarts the pods" bash -c "! diff <(helm template matura $chart ${base[*]} | grep checksum/serviceaccount) <(helm template matura $chart ${base[*]} $(printf '%q ' "${irsa[@]}") | grep checksum/serviceaccount)"
+only "E1 one of your own may be used" maturad.yaml has 'serviceAccountName: "mine"' \
+  --set serviceAccount.create=false --set serviceAccount.name=mine
+lacks "E1 none is made then" '^kind: ServiceAccount' --set serviceAccount.create=false --set serviceAccount.name=mine
+only "E1 or the namespace's default" maturad.yaml lacks 'serviceAccountName' --set serviceAccount.create=false
+lacks "E1 values kept from an earlier chart still render, without one" 'serviceAccountName|^kind: ServiceAccount' \
+  --set serviceAccount=null
+wi=(--set-string 'maturad.podLabels.azure\.workload\.identity/use=true' --set maturad.podAnnotations.team=id)
+only "E1 pod labels for Azure Workload Identity" maturad.yaml has '^        azure.workload.identity/use: "true"$' "${wi[@]}"
+only "E1 pod annotations" maturad.yaml has '^        team: id$' "${wi[@]}"
+for t in migrate keycloak; do only "E1 $t does not get maturad's" $t.yaml lacks 'workload.identity|team: id' "${wi[@]}"; done
+only "E1 extra labels cannot replace the selector's" maturad.yaml lacks 'component: other' \
+  --set-string 'maturad.podLabels.app\.kubernetes\.io/component=other'
+bao=(--set keys.provider=transit --set keys.transit.addr=https://bao.example.com)
+k8s=("${bao[@]}" --set keys.transit.kubernetes.role=matura)
+only "E1 Transit Kubernetes auth: the role" maturad.yaml has 'MATURA_TRANSIT_K8S_ROLE, value: "matura"' "${k8s[@]}"
+only "E1 its mount" maturad.yaml has 'MATURA_TRANSIT_K8S_MOUNT, value: "kubernetes"' "${k8s[@]}"
+only "E1 another mount" maturad.yaml has 'MATURA_TRANSIT_K8S_MOUNT, value: "k8s-eu"' "${k8s[@]}" --set keys.transit.kubernetes.mount=k8s-eu
+only "E1 the token file maturad reads" maturad.yaml has \
+  'MATURA_TRANSIT_K8S_TOKEN_FILE, value: "/var/run/secrets/matura/transit/token"' "${k8s[@]}"
+only "E1 is a projected service account token" maturad.yaml has 'serviceAccountToken:' "${k8s[@]}"
+only "E1 mounted there" maturad.yaml has 'name: transit-token, mountPath: /var/run/secrets/matura/transit, readOnly: true' "${k8s[@]}"
+only "E1 with no stored token" maturad.yaml lacks 'MATURA_TRANSIT_TOKEN|audience:' "${k8s[@]}"
+only "E1 an audience on request" maturad.yaml has 'audience: "vault"' "${k8s[@]}" --set keys.transit.kubernetes.audience=vault
+only "E1 beside a private authority's certificate" maturad.yaml has 'name: trusted-ca, mountPath' "${k8s[@]}" \
+  --set trustedCA.existingSecret=my-ca
+only "E1 no token volume otherwise" maturad.yaml lacks 'transit-token|TRANSIT_K8S' "${bao[@]}" --set keys.transit.tokenSecret=t
+only "E1 a stored token still works" maturad.yaml has 'MATURA_TRANSIT_TOKEN$' "${bao[@]}" --set keys.transit.tokenSecret=t
+refuses "E1 a role and a stored token are one too many" "unset keys.transit.tokenSecret" "${k8s[@]}" --set keys.transit.tokenSecret=t
+refuses "E1 one of the two is needed" "keys.transit.kubernetes.role" "${bao[@]}"
+prev=(--set 'keys.previous[0].provider=transit' --set 'keys.previous[0].transit.addr=https://old.example.com'
+  --set 'keys.previous[0].transit.kubernetes.role=old')
+only "E1 an earlier key may log in the same way" maturad.yaml has \
+  'MATURA_KEK_PREVIOUS_1_TRANSIT_K8S_TOKEN_FILE, value: "/var/run/secrets/matura/transit/previous-1"' "${prev[@]}"
+only "E1 with a token of its own" maturad.yaml has 'path: previous-1' "${prev[@]}"
+only "E1 and no stored one" maturad.yaml lacks 'TRANSIT_TOKEN$' "${prev[@]}"
+refuses "E1 an earlier key's role and token are one too many" "unset keys.previous[0].transit.tokenSecret" "${prev[@]}" \
+  --set 'keys.previous[0].transit.tokenSecret=t'
+
+# E3 and the provisioner's statement timeout
+only "E3 the migration gives way to the serving pods" migrate.yaml has 'MATURA_MIGRATE_LOCK_TIMEOUT, value: "10s"'
+only "E3 another wait" migrate.yaml has 'MATURA_MIGRATE_LOCK_TIMEOUT, value: "1m"' --set database.migrate.lockTimeout=1m
+only "E3 0 waits for ever" migrate.yaml has 'MATURA_MIGRATE_LOCK_TIMEOUT, value: "0"' --set database.migrate.lockTimeout=0
+only "E3 empty leaves maturad's default" migrate.yaml lacks 'LOCK_TIMEOUT' --set database.migrate.lockTimeout=
+only "E3 values kept from an earlier chart too" migrate.yaml lacks 'LOCK_TIMEOUT' --set database.migrate.lockTimeout=null
+only "the provisioner's statement timeout is maturad's own by default" maturad.yaml lacks 'STATEMENT_TIMEOUT'
+only "the provisioner's statement timeout can be set" maturad.yaml has 'MATURA_PROVISIONER_STATEMENT_TIMEOUT, value: "10m"' \
+  --set maturad.provisionerStatementTimeout=10m
+
+# E10: the metrics port is on a headless Service of its own, which a load balancer never publishes
+metrics() { local what=$1; shift
+  if render "$@" --set metrics.serviceMonitor.enabled=true | python3 -I -c '
+import re, sys
+docs = re.split(r"(?m)^---\s*$", sys.stdin.read())
+kind = lambda d: (re.search(r"(?m)^kind: (\S+)", d) or [None, None])[1]
+name = lambda d: re.search(r"(?m)^  name: (\S+)", d)[1]
+services = {name(d): d for d in docs if kind(d) == "Service"}
+public = services["matura"].split("\nspec:", 1)[1]
+assert "6006" not in public and "metrics" not in public, "the public Service carries the metrics port"
+own = services["matura-metrics"]
+assert "clusterIP: None" in own and "type: ClusterIP" in own and re.findall(r"port: (\d+)", own) == ["6006"], own
+assert "component: metrics" in own and "matura.dev/job: matura" in own, own
+assert [n for n, d in services.items() if "6006" in d.split("\nspec:", 1)[1]] == ["matura-metrics"]
+monitor = [d for d in docs if kind(d) == "ServiceMonitor"][0]
+assert "jobLabel: matura.dev/job" in monitor and "component: metrics" in monitor, monitor
+'; then pass "$what"; else fail "$what"; fi; }
+metrics "E10 only the metrics Service has port 6006, and Prometheus finds it under the same job"
+metrics "E10 also with a LoadBalancer Service" --set service.type=LoadBalancer
+
+# E9: who reaches the HTTP ports, and what maturad and Keycloak reach
+# policy <what> <python over ingress(name) and egress(name): each a list of rules as text> <helm args…>
+policy() { local what=$1 code=$2; shift 2
+  if render "$@" --show-only templates/networkpolicy.yaml | python3 -I -c '
+import re, sys
+docs = {re.search(r"(?m)^  name: (\S+)", d)[1]: d for d in re.split(r"(?m)^---\s*$", sys.stdin.read())
+        if "kind: NetworkPolicy" in d}
+def rules(name, direction):
+    d = docs[name]
+    if f"\n  {direction}:\n" not in d: return []
+    body = re.split(r"(?m)^  (?=\S)", d.split(f"\n  {direction}:\n", 1)[1])[0]
+    return [r for r in re.split(r"(?m)^    - ", body) if r.strip()]
+ingress = lambda n: rules(n, "ingress")
+egress = lambda n: rules(n, "egress")
+port = lambda rs, p: [r for r in rs if re.search(rf"port: {p} ", r)]
+peers = lambda r: re.findall(r"component: (\w+)", r)
+exec(sys.argv[1])
+' "$code"; then pass "$what"; else fail "$what"; fi; }
+policy "E9 by default every pod reaches 6001 and 6002, and nothing limits egress" '
+assert not port(ingress("matura"), 6001)[0].startswith("from:") and not port(ingress("matura-keycloak"), 6002)[0].startswith("from:")
+assert not any("Egress" in d or "egress:" in d.split("\nspec:")[1] for d in docs.values())'
+from=(--set 'networkPolicy.ingressFrom[0].namespaceSelector.matchLabels.team=edge')
+policy "E9 ingressFrom limits maturad, which Keycloak still reaches" '
+[r] = port(ingress("matura"), 6001)
+assert r.startswith("from:") and "team: edge" in r and peers(r) == ["keycloak"], r' "${from[@]}"
+policy "E9 and Keycloak, which maturad and Keycloak still reach" '
+[r] = port(ingress("matura-keycloak"), 6002)
+assert r.startswith("from:") and "team: edge" in r and sorted(peers(r)) == ["keycloak", "maturad"], r' "${from[@]}"
+policy "E9 drop-in: only the peers named reach maturad" '
+[r] = port(ingress("matura"), 6001)
+assert "team: edge" in r and peers(r) == [], r' "${from[@]}" "${dropin[@]}"
+out=(--set networkPolicy.egress.enabled=true --set openfga.enabled=true --set openfga.datastore.existingSecret=x)
+policy "E9 egress: DNS, each other, OpenFGA and public addresses only" '
+for name in ("matura", "matura-keycloak"):
+    d = docs[name]; assert "policyTypes: [Ingress, Egress]" in d
+    for r in egress(name):
+        assert "port: 53" in r or r.startswith("to:"), "a rule to everywhere: " + r
+    [public] = [r for r in egress(name) if "0.0.0.0/0" in r]
+    for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fc00::/7", "fe80::/10"):
+        assert cidr in public, cidr
+    assert public.index("::/0") < public.index("fc00::/7"), "an IPv6 range excepted from IPv4"
+    assert len(egress(name)) == 4, egress(name)
+m, k = egress("matura"), egress("matura-keycloak")
+assert peers(port(m, 6002)[0]) == ["keycloak"] and peers(port(m, 6004)[0]) == ["openfga"]
+assert peers(port(k, 6007)[0]) == ["maturad"] and not port(k, 6001)
+assert peers(port(k, 7800)[0]) == ["keycloak"]' "${out[@]}"
+policy "E9 egress: the peers named, each to its own component" '
+m, k = "".join(egress("matura")), "".join(egress("matura-keycloak"))
+assert "10.20.0.0/24" in m and "10.30.0.0/24" not in m and "10.30.0.0/24" in k and "10.20.0.0/24" not in k
+assert "10.42.0.0/16" in m and "10.42.0.0/16" in k' "${out[@]}" \
+  --set 'networkPolicy.egress.maturadTo[0].ipBlock.cidr=10.20.0.0/24' \
+  --set 'networkPolicy.egress.keycloakTo[0].ipBlock.cidr=10.30.0.0/24' \
+  --set 'networkPolicy.egress.privateCIDRs={10.42.0.0/16}'
+policy "E9 egress: Keycloak on the public port during that upgrade" '
+assert port(egress("matura-keycloak"), 6001)' "${out[@]}" --set internalAPI.onPublicPort=true
+
+# E12: private registries, zones, Keycloak settings and drains
+all=(--set openfga.enabled=true --set openfga.datastore.existingSecret=x)
+pull=("${all[@]}" --set 'imagePullSecrets[0].name=regcred' --set priorityClassName=critical)
+for t in maturad:1 migrate:1 keycloak:1 openfga:1; do
+  count "E12 ${t%:*} has the pull secret" ${t%:*}.yaml 1 '^        - name: regcred$' "${pull[@]}"
+  count "E12 ${t%:*} has the priority class" ${t%:*}.yaml 1 '^      priorityClassName: "critical"$' "${pull[@]}"
+done
+check "E12 a mirror replaces the registry of every image" bash -c "set -o pipefail
+  images=\$(helm template matura $chart ${base[*]} ${all[*]} --set global.imageRegistry=mirror.example.com:5000/ | grep -E '^ +image: ')
+  [ \$(wc -l <<<\"\$images\") = 6 ] && ! grep -vE 'image: \"mirror.example.com:5000/(marunsct/matura|openfga/openfga:)' <<<\"\$images\""
+for t in maturad keycloak openfga; do
+  count "E12 $t spreads across zones" $t.yaml 1 'topologyKey: topology.kubernetes.io/zone' "${all[@]}"
+  only "E12 a drain may take one $t pod" $t.yaml has '^  maxUnavailable: 1$' "${all[@]}" --set replicaCount=1
+done
+only "E12 minAvailable when asked for" maturad.yaml has '^  minAvailable: 1$' --set podDisruptionBudget.minAvailable=1
+kc=(--set 'keycloak.extraEnv[0].name=KC_LOG_LEVEL' --set 'keycloak.extraEnv[0].value=debug'
+  --set 'keycloak.extraArgs={--spi-authenticator--matura-second-factor--enrol-action=webauthn-register}'
+  --set keycloak.affinity.nodeAffinity.x=y --set keycloak.podAnnotations.a=b)
+only "E12 Keycloak takes more environment" keycloak.yaml has 'name: KC_LOG_LEVEL' "${kc[@]}"
+only "E12 and more arguments" keycloak.yaml has \
+  'args: \["start","--optimized","--import-realm","--spi-authenticator--matura-second-factor--enrol-action=webauthn-register"\]' "${kc[@]}"
+only "E12 and an affinity" keycloak.yaml has '^        nodeAffinity:' "${kc[@]}"
+only "E12 and annotations" keycloak.yaml has '^        a: b$' "${kc[@]}"
+count "E12 OpenFGA takes more environment, its migration too" openfga.yaml 2 'name: OPENFGA_LOG_LEVEL' "${all[@]}" \
+  --set 'openfga.extraEnv[0].name=OPENFGA_LOG_LEVEL' --set 'openfga.extraEnv[0].value=debug'
+
+# E15: behind the chart's ingress, client addresses are the ingress's unless it is told whom to believe
+noproxy=(--set ingress.enabled=true --set 'ingress.tls[0].hosts={id.example.com,login.example.com}')
+refuses "E15 an ingress without trustedProxies is refused in production" "set trustedProxies" "${noproxy[@]}"
+refuses "E15 in staging too" "set trustedProxies" "${noproxy[@]}" --set env=staging
+has "E15 unless the ingress passes client addresses through" 'kind: Ingress' "${noproxy[@]}" \
+  --set ingress.directClientAddresses=true
+has "E15 development may leave it empty" 'kind: Ingress' "${noproxy[@]}" --set env=development
+
 echo "# realm"
 realm=keycloak/realm/matura-realm.json
 check "S11 the realm holds no default secret" bash -c "! grep -E '\"secret\"[^,]*:[^\"]*\"[^\"]*:' $realm && ! grep -q development-secret $realm"
@@ -295,6 +476,11 @@ check "S13 no demo client and no unconfigured provider" bash -c "! grep -qE 'age
 check "S13 the portal's redirect URIs come from the public URL" grep -qF '"${MATURA_PUBLIC_URL}/portal/*"' $realm
 has "S13 the chart gives Keycloak the public URL" 'MATURA_PUBLIC_URL, value: "https://id.example.com"' --set publicURL=https://id.example.com/
 lacks "S13 no social provider unless configured" 'identityProviders'
+for set in "" "--set smtp.addr=relay.example.com:25"; do      # the chart rewrites the realm's JSON without mail
+  has "B6 the chart's realm records sign-in events${set:+ (with mail)}" '"eventsEnabled": ?true' $set
+  has "B6 keeps them 90 days${set:+ (with mail)}" '"eventsExpiration": ?7776000,' $set
+  has "B6 and admin events without representations${set:+ (with mail)}" '"adminEventsDetailsEnabled": ?false' $set
+done
 has "D4 operators need a second factor under the configured role" '"second_factor_role": "platform-ops"' --set maturad.operatorRole=platform-ops
 lacks "D4 a renamed operator role leaves no step naming the default" '"second_factor_role": "matura-operator"' --set maturad.operatorRole=platform-ops
 # outgoing email: none unless configured, the login from an existing Secret only, TLS as asked
@@ -427,6 +613,34 @@ assert 'agentcanvas' not in c"
   live "S13 the configured social provider imports with its credentials" "
 import json,sys; p={x['alias']:x for x in json.loads(sys.argv[3])}
 assert list(p)==['google'] and p['google']['config']['clientId']=='google-id'"
+  # B6: a client that fails to sign in and a change an administrator makes are both kept, the change without what it set
+  docker exec $name bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080
+    body="grant_type=client_credentials&client_id=matura-admin&client_secret=wrong"
+    printf "POST /realms/matura/protocol/openid-connect/token HTTP/1.0\r\nHost: localhost\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: %s\r\n\r\n%s" ${#body} "$body" >&3
+    cat <&3' >/dev/null 2>&1
+  kcadm update realms/matura -s displayName=checked >/dev/null 2>&1
+  events=$(kcadm get events -r matura 2>/dev/null)
+  adminevents=$(kcadm get admin-events -r matura 2>/dev/null)
+  check "B6 a failed sign-in is stored" python3 -I -c '
+import json,sys; assert any(e["type"]=="CLIENT_LOGIN_ERROR" and e["clientId"]=="matura-admin" for e in json.loads(sys.argv[1]))' "$events"
+  check "B6 an admin change is stored, without its representation" python3 -I -c '
+import json,sys; e=json.loads(sys.argv[1]); assert e and not any(x.get("representation") for x in e)' "$adminevents"
+  check "B6 the imported realm keeps both kinds for 90 days" python3 -I -c '
+import json,sys; r=json.loads(sys.argv[1]); assert r["eventsExpiration"]==7776000 and r["attributes"]["adminEventsExpiration"]=="7776000" and r["eventsListeners"]==["jboss-logging"] and "LOGIN_ERROR" in r["enabledEventTypes"], r' "$(kcadm get realms/matura 2>/dev/null)"
+  # B6: the command the guide gives for a realm imported earlier does what it says
+  update=$(sed -n '/^### Sign-in events in an existing realm/,/^## /{/^```sh$/,/^```$/{//!p}}' docs/guide/kubernetes.md)
+  kcadm update realms/dropin -s eventsEnabled=false -s adminEventsEnabled=false -s 'enabledEventTypes=[]' \
+    -s attributes.adminEventsExpiration=60 >/dev/null 2>&1
+  update=${update//'./kcadm.sh'/\/opt\/keycloak\/bin\/kcadm.sh}
+  update=${update//'realms/matura $C'/realms\/dropin --config \/tmp\/kcadm.config}
+  docker exec $name bash -c "$update" >/dev/null 2>&1
+  check "B6 the guide's command turns events on in an existing realm" python3 -I -c '
+import json,sys; r,w=json.loads(sys.argv[1]),json.load(open(sys.argv[2]))
+for k in ("eventsEnabled","eventsExpiration","eventsListeners","adminEventsEnabled","adminEventsDetailsEnabled"):
+    assert r[k]==w[k], (k,r[k])
+assert sorted(r["enabledEventTypes"])==sorted(w["enabledEventTypes"]), r["enabledEventTypes"]
+assert r["attributes"]["adminEventsExpiration"]==w["attributes"]["adminEventsExpiration"]' \
+    "$(kcadm get realms/dropin 2>/dev/null)" "$realm"
   check "the token mapper is loaded" bash -c "docker logs $name 2>&1 | grep -q 'matura-token-mapper'"
   port=$(docker port $name 8080/tcp | sed -n 's/.*://p' | head -n1)
   render "${pub[@]}" --show-only templates/ingress.yaml > "$tmp/ingress.yaml" 2>/dev/null

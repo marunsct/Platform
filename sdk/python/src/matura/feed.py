@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -33,6 +34,12 @@ def _storage(location_label: str, database_name: str | None, schema_name: str | 
     if schema_name:
         body["schema_name"] = schema_name
     return body
+
+
+def _seg(value: Any) -> str:
+    """``value`` as one segment of a URL path: a slash, ``?`` or ``#`` in it must not change which call is made."""
+    s = quote(str(value), safe="")
+    return s.replace(".", "%2E") if s in (".", "..") else s  # which would otherwise be resolved away
 
 
 def _tenant(tenant: str) -> str:
@@ -72,14 +79,14 @@ class MaturaAPI:
         params: dict[str, Any] = {"limit": limit}
         if cursor:
             params["cursor"] = cursor
-        return await self._get(f"/v1/apps/{self.app}/changes", params)
+        return await self._get(f"/v1/apps/{_seg(self.app)}/changes", params)
 
     async def revocations(self) -> dict[str, Any]:
         """Recent token revocations for this app (technical specification §21)."""
-        return await self._get(f"/v1/apps/{self.app}/revocations")
+        return await self._get(f"/v1/apps/{_seg(self.app)}/revocations")
 
     async def snapshot(self, tenant: str | None = None) -> dict[str, Any]:
-        return await self._get(f"/v1/apps/{self.app}/snapshot", {"tenant": tenant} if tenant else None)
+        return await self._get(f"/v1/apps/{_seg(self.app)}/snapshot", {"tenant": tenant} if tenant else None)
 
     async def _send(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
         r = await self._client.request(method, self.base + path, json=body, auth=self._auth)
@@ -90,33 +97,33 @@ class MaturaAPI:
 
     async def placement(self, tenant: str) -> dict[str, Any]:
         """Where the tenant's data lives: mode, manager, state (requested, provisioned, ready, retiring, deleted)."""
-        return await self._get(f"/v1/apps/{self.app}/placements/{tenant}")
+        return await self._get(f"/v1/apps/{_seg(self.app)}/placements/{_seg(tenant)}")
 
     async def register_placement(self, tenant: str, location_label: str, *, database_name: str | None = None,
                                  schema_name: str | None = None) -> dict[str, Any]:
         """Record storage the app created itself (manager ``app``); the placement becomes ``provisioned``."""
         body = _storage(location_label, database_name, schema_name)
-        return await self._send("PUT", f"/v1/apps/{self.app}/placements/{tenant}", body)
+        return await self._send("PUT", f"/v1/apps/{_seg(self.app)}/placements/{_seg(tenant)}", body)
 
     async def credentials(self, tenant: str, *, migrate: bool = False) -> dict[str, Any]:
         """Connection for platform-managed storage: host, port, database, user, password, search_path, expires_at.
         ``migrate`` returns the role that owns the tables (different from the runtime role in shared mode).
         Keep it in memory only and ask again after ``expires_at``."""
-        return await self._send("POST", f"/v1/apps/{self.app}/placements/{tenant}/credentials",
+        return await self._send("POST", f"/v1/apps/{_seg(self.app)}/placements/{_seg(tenant)}/credentials",
                                 {"purpose": "migrate" if migrate else "runtime"})
 
     async def placement_ready(self, tenant: str) -> dict[str, Any]:
         """The app migrated the tenant's storage and serves it."""
-        return await self._send("POST", f"/v1/apps/{self.app}/placements/{tenant}:ready")
+        return await self._send("POST", f"/v1/apps/{_seg(self.app)}/placements/{_seg(tenant)}:ready")
 
     async def placement_deleted(self, tenant: str) -> dict[str, Any]:
         """The app deleted a retiring tenant's data; Matura then drops platform-managed storage."""
-        return await self._send("POST", f"/v1/apps/{self.app}/placements/{tenant}:deleted")
+        return await self._send("POST", f"/v1/apps/{_seg(self.app)}/placements/{_seg(tenant)}:deleted")
 
     # --- bindings: each tenant's share of each service the app declares (technical specification §7.9) ---
 
     def _bindings(self, service: str | None = None) -> str:
-        return f"/v1/apps/{self.app}/bindings" + (f"/{service}" if service else "")
+        return f"/v1/apps/{_seg(self.app)}/bindings" + (f"/{_seg(service)}" if service else "")
 
     async def bindings(self, tenant: str) -> list[dict[str, Any]]:
         """The tenant's binding of each of the app's services, ``main`` (its placement) first."""
@@ -158,7 +165,7 @@ class MaturaAPI:
     # maturad answers 501 when the installation runs without OpenFGA (httpx.HTTPStatusError).
 
     def _perm_path(self, tenant: str) -> str:
-        return f"/v1/apps/{self.app}/tenants/{tenant}"
+        return f"/v1/apps/{_seg(self.app)}/tenants/{_seg(tenant)}"
 
     async def write_relations(self, tenant: str, writes: list[TupleLike] = (), deletes: list[TupleLike] = ()) -> dict[str, Any]:
         """Add and remove tuples in the tenant, all or nothing (at most 100 together). Repeating either is harmless."""
@@ -229,21 +236,21 @@ class SyncMaturaAPI:
         return r.json()["items"]
 
     def snapshot(self, tenant: str | None = None) -> dict[str, Any]:
-        return self._send("GET", f"/v1/apps/{self.app}/snapshot", params={"tenant": tenant} if tenant else None)
+        return self._send("GET", f"/v1/apps/{_seg(self.app)}/snapshot", params={"tenant": tenant} if tenant else None)
 
     def placement(self, tenant: str) -> dict[str, Any]:
-        return self._send("GET", f"/v1/apps/{self.app}/placements/{tenant}")
+        return self._send("GET", f"/v1/apps/{_seg(self.app)}/placements/{_seg(tenant)}")
 
     def credentials(self, tenant: str, *, migrate: bool = False) -> dict[str, Any]:
-        return self._send("POST", f"/v1/apps/{self.app}/placements/{tenant}/credentials",
+        return self._send("POST", f"/v1/apps/{_seg(self.app)}/placements/{_seg(tenant)}/credentials",
                           body={"purpose": "migrate" if migrate else "runtime"})
 
     def placement_ready(self, tenant: str) -> dict[str, Any]:
-        return self._send("POST", f"/v1/apps/{self.app}/placements/{tenant}:ready")
+        return self._send("POST", f"/v1/apps/{_seg(self.app)}/placements/{_seg(tenant)}:ready")
 
     # bindings: see the calls of the same names in MaturaAPI
     def _bindings(self, service: str | None = None) -> str:
-        return f"/v1/apps/{self.app}/bindings" + (f"/{service}" if service else "")
+        return f"/v1/apps/{_seg(self.app)}/bindings" + (f"/{_seg(service)}" if service else "")
 
     def bindings(self, tenant: str) -> list[dict[str, Any]]:
         return self._send("GET", self._bindings(), params={"tenant": tenant})["items"]

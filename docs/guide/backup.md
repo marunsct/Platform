@@ -85,9 +85,10 @@ MATURA_BACKUP_URL=postgres://openfga@db:5432      scripts/backup.sh restore <dir
    Privileges you gave other roles yourself (a reporting role, for example) are not restored.
 5. Start maturad with the **same key-encryption key** as when the backup was made (or with that key configured as a
    [previous key](key-rotation.md#switching-to-another-key-or-provider)), then Keycloak and OpenFGA.
-6. Verify: `GET /healthz/ready` answers 204, `GET /admin/v1/audit:verify` and each tenant's
-   `GET /v1/tenants/{tid}/audit:verify` answer `"ok": true`, a webhook test delivery succeeds (it opens a stored
-   secret) and people can sign in.
+6. Verify: `GET /healthz/ready` answers 204, `GET /admin/v1/audit:verify?full=true` and each tenant's
+   `GET /v1/tenants/{tid}/audit:verify?full=true` answer `"ok": true`, a webhook test delivery succeeds (it opens a
+   stored secret) and people can sign in. Without `full=true` the answer is the result stored before the backup. A
+   chain too long to check in about 20 s answers 202 with `"complete": false`: no break up to `verified_seq`.
 
 **Passwords on your data servers.** The restored database holds the passwords of platform-managed roles as they were
 at the backup. If Matura replaced one since (rotation, every 30 days by default), the server has a newer one, and the

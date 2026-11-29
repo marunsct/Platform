@@ -57,6 +57,23 @@ describe("webhookHandler", () => {
     assert.deepEqual(db.all("SELECT event_id FROM matura_inbox"), [{ event_id: "evt_1" }]);
   });
 
+  it("refuses a body over the limit before looking at its signature", async () => {
+    const { db, contract } = await contractDb();
+    const handle = webhookHandler({ secret: "s", contract, db: db.executor });
+    const big = "x".repeat(2 << 20);
+    for (const raw of [big, Buffer.from(big)]) {
+      // signed or not, it is too large
+      assert.equal((await handle(raw, { "matura-signature": sign("s", raw) })).status, 413);
+      assert.equal((await handle(raw, {})).status, 413);
+    }
+    assert.equal((await handle("x".repeat(1 << 20), {})).status, 401, "the limit itself is accepted");
+    assert.equal((await handle("x".repeat((1 << 20) + 1), {})).status, 413);
+
+    const small = webhookHandler({ secret: "s", contract, db: db.executor, maxBytes: 10 });
+    assert.equal((await small("éééééé", {})).status, 413, "bytes are counted, not characters");
+    assert.equal((await small("ééééé", {})).status, 401);
+  });
+
   it("answers 400 for a body that is not a Matura event", async () => {
     const { db, contract } = await contractDb();
     const handle = webhookHandler({ secret: "s", contract, db: db.executor });

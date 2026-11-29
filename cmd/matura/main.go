@@ -23,8 +23,9 @@ commands:
   version  which build of matura this is
 
 environment:
-  MATURA_URL     maturad's address (default http://localhost:6001)
-  MATURA_TOKEN   an operator's bearer token
+  MATURA_URL             maturad's address (default http://localhost:6001)
+  MATURA_TOKEN           an operator's bearer token
+  MATURA_TOKEN_COMMAND   import only: a command that prints a fresh token, run in place of MATURA_TOKEN
 `
 
 func run(args []string, stdout, stderr io.Writer) int {

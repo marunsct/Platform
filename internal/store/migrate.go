@@ -8,9 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"slices"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -59,13 +62,43 @@ var ErrSchemaBehind = errors.New("the database schema is behind this version of 
 // Migrate applies pending migrations in file-name order, each in its own transaction, under an advisory lock so
 // several maturad replicas starting together do not race. It then grants the runtime role access to every table,
 // so tables added by later migrations are covered too, and takes back what a restored database has open again.
-func Migrate(ctx context.Context, conn *pgx.Conn, runtimeRole string) error {
-	return applyMigrations(ctx, conn, runtimeRole, "")
+//
+// No migration waits for a lock longer than the lock timeout (LockTimeout): while one waits, every new statement on
+// that table queues behind it. It gives way, pauses and tries the file again, and in the end fails naming the sessions
+// that held the lock.
+func Migrate(ctx context.Context, conn *pgx.Conn, runtimeRole string, options ...MigrateOption) error {
+	return applyMigrations(ctx, conn, runtimeRole, "", options...)
+}
+
+// MigrateOption changes how Migrate runs.
+type MigrateOption func(*migrateOptions)
+
+type migrateOptions struct {
+	lockTimeout time.Duration   // zero: wait for ever
+	pauses      []time.Duration // before each further attempt at a file that timed out on a lock
+}
+
+// DefaultMigrateLockTimeout is how long a migration waits for a lock unless told otherwise.
+const DefaultMigrateLockTimeout = 10 * time.Second
+
+func newMigrateOptions(options []MigrateOption) migrateOptions {
+	o := migrateOptions{lockTimeout: DefaultMigrateLockTimeout, pauses: []time.Duration{5 * time.Second,
+		10 * time.Second, 20 * time.Second, 30 * time.Second, 30 * time.Second}}
+	for _, option := range options {
+		option(&o)
+	}
+	return o
+}
+
+// LockTimeout sets how long a migration waits for a lock (MATURA_MIGRATE_LOCK_TIMEOUT); zero waits for ever.
+func LockTimeout(d time.Duration) MigrateOption {
+	return func(o *migrateOptions) { o.lockTimeout = d }
 }
 
 // applyMigrations is Migrate; with before, only the files whose names sort before it are applied (for upgrade tests).
-func applyMigrations(ctx context.Context, conn *pgx.Conn, runtimeRole, before string) error {
-	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock(7351001)`); err != nil {
+func applyMigrations(ctx context.Context, conn *pgx.Conn, runtimeRole, before string, options ...MigrateOption) error {
+	o := newMigrateOptions(options)
+	if err := migrationLock(ctx, conn); err != nil {
 		return fmt.Errorf("migration lock: %w", err)
 	}
 	defer conn.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock(7351001)`) //nolint:errcheck
@@ -95,14 +128,7 @@ func applyMigrations(ctx context.Context, conn *pgx.Conn, runtimeRole, before st
 		if err != nil {
 			return err
 		}
-		err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, string(sql)); err != nil {
-				return err
-			}
-			_, err := tx.Exec(ctx, `INSERT INTO schema_migrations (name) VALUES ($1)`, name)
-			return err
-		})
-		if err != nil {
+		if err := applyFile(ctx, conn, name, string(sql), o); err != nil {
 			return fmt.Errorf("migration %s: %w", name, err)
 		}
 	}
@@ -137,4 +163,135 @@ func applyMigrations(ctx context.Context, conn *pgx.Conn, runtimeRole, before st
 		}
 	}
 	return nil
+}
+
+// migrationLock takes the advisory lock that lets one migration run at a time. It asks again every second rather than
+// waiting inside Postgres, so that it says that it waits and ends with ctx.
+func migrationLock(ctx context.Context, conn *pgx.Conn) error {
+	for waited := 0; ; waited++ {
+		var got bool
+		if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(7351001)`).Scan(&got); err != nil || got {
+			return err
+		}
+		if waited%30 == 0 {
+			slog.Info("waiting for another migration of this database to finish")
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+// applyFile runs one migration file in a transaction that waits no longer than the lock timeout for a lock, trying
+// again after a pause when that ran out.
+func applyFile(ctx context.Context, conn *pgx.Conn, name, sql string, o migrateOptions) error {
+	var blockers *blockerWatch
+	defer func() { blockers.stop() }()
+	for attempt := 0; ; attempt++ {
+		err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+			// set even when zero: a default of the server or the role does not apply to migrations
+			if _, err := tx.Exec(ctx, `SELECT set_config('lock_timeout', $1, true)`,
+				fmt.Sprintf("%dms", o.lockTimeout.Milliseconds())); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, sql); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `INSERT INTO schema_migrations (name) VALUES ($1)`, name)
+			return err
+		})
+		var pg *pgconn.PgError
+		if !errors.As(err, &pg) || pg.Code != "55P03" { // lock_not_available
+			return err
+		}
+		if attempt >= len(o.pauses) {
+			return fmt.Errorf("a lock was not free within %s in any of %d attempts, held by %s: end what holds it (a "+
+				"backup, an export, an open transaction) and migrate again: %w", o.lockTimeout, attempt+1,
+				blockers.describe(), err)
+		}
+		slog.Warn("a migration waited too long for a lock and gave way; trying again", "migration", name,
+			"attempt", attempt+1, "pause", o.pauses[attempt], "held_by", blockers.describe())
+		if blockers == nil { // from the second attempt on, look at who is in the way while it waits
+			blockers = watchBlockers(ctx, conn, o.lockTimeout)
+		}
+		select {
+		case <-ctx.Done():
+			return errors.Join(ctx.Err(), err)
+		case <-time.After(o.pauses[attempt]):
+		}
+	}
+}
+
+// blockerWatch notes, on a connection of its own, the sessions the migrating one waits for: once its statement has
+// timed out nothing says who they were.
+type blockerWatch struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+
+	mu   sync.Mutex
+	seen string
+}
+
+// watchBlockers watches conn's session; it returns a watch that sees nothing when it cannot connect.
+func watchBlockers(ctx context.Context, conn *pgx.Conn, lockTimeout time.Duration) *blockerWatch {
+	ctx, cancel := context.WithCancel(ctx)
+	w := &blockerWatch{cancel: cancel, done: make(chan struct{})}
+	pid := conn.PgConn().PID()
+	// the backend's own number: a pooler in front of the server gives another in the connection's start
+	if err := conn.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+		slog.Warn("the migration's session cannot be watched", "err", err)
+	}
+	connecting, connected := context.WithTimeout(ctx, 5*time.Second)
+	defer connected()
+	other, err := pgx.ConnectConfig(connecting, conn.Config())
+	if err != nil {
+		slog.Warn("who holds the lock cannot be looked up", "err", err)
+		close(w.done)
+		return w
+	}
+	every := min(max(lockTimeout/10, 10*time.Millisecond), 500*time.Millisecond)
+	go func() {
+		defer close(w.done)
+		defer other.Close(context.WithoutCancel(ctx))
+		for {
+			// what another role's session is doing is hidden from an owner that may not read all statistics
+			var found *string
+			err := other.QueryRow(ctx, `SELECT string_agg(format('pid %s (user %s, application %s, %s, transaction since %s)',
+					pid, coalesce(usename::text, '?'), coalesce(nullif(application_name, ''), '?'),
+					coalesce(state, 'state hidden'), coalesce(xact_start::text, '?')), '; ' ORDER BY pid)
+				FROM pg_stat_activity WHERE pid = ANY (pg_blocking_pids($1))`, int32(pid)).Scan(&found)
+			if err == nil && found != nil {
+				w.mu.Lock()
+				w.seen = *found
+				w.mu.Unlock()
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(every):
+			}
+		}
+	}()
+	return w
+}
+
+// describe says who was last seen holding the lock.
+func (w *blockerWatch) describe() string {
+	if w != nil {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if w.seen != "" {
+			return w.seen
+		}
+	}
+	return "sessions not seen yet (look in pg_stat_activity and pg_locks)"
+}
+
+func (w *blockerWatch) stop() {
+	if w != nil {
+		w.cancel()
+		<-w.done
+	}
 }

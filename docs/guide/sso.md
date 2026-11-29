@@ -28,6 +28,23 @@ Verifying a domain also lets your owners and admins manage the sessions and seco
 in it, even when they belong to other organisations too. Without it, you manage only accounts your organisation
 created (through SCIM or a temporary-password invitation); belonging to no other organisation is not enough.
 
+**The installation's operator accounts are the exception.** An account that holds the operator role
+(`matura-operator`, or the role `MATURA_OPERATOR_ROLE` names, held directly, through a composite role or through a
+group) is managed by operators only, whatever domain its address is in and whoever created it:
+
+- Your owners and admins can still add it as a member and remove it, but listing its sessions, signing it out and
+  resetting its second factors answer 403 `not-governed`.
+- SCIM does not link it (409). If you provision it already, SCIM changes your organisation's record and membership
+  only: the account's email, name and sign-in stay as they are, and it is never signed out or erased.
+- Your identity provider cannot sign it in for the first time while it has no second factor. Its holder signs in
+  without your identity provider and sets one up first. One that has a second factor is linked, and asked for it.
+
+maturad asks Keycloak for the account's roles each time. While Keycloak does not answer, these requests answer 503
+and leave the account alone; try again.
+
+Operators: give operator accounts addresses in a domain that no organisation verifies, and keep them apart from
+people's everyday accounts.
+
 ## 2. Connect the identity provider
 
 You need an owner account and a verified domain. Admins can see the connection but not change it.
@@ -75,8 +92,19 @@ first-name and last-name attributes under the names you gave (defaults `email`, 
 
 - The IdP must assert an email in one of your verified domains, or the sign-in is refused.
 - A person signing in for the first time gets an account, or is linked to the existing account with that email.
+- An existing account that never verified its address is **not** linked if anyone could be using it: it has a
+  password, a passkey or another credential, a social or other identity-provider link, a user directory behind it, or
+  a sign-up waiting for the address to be verified. Whoever made it has not shown that they hold the address. The
+  sign-in is refused; the operator deletes that account (Keycloak's admin console, and **Installation, then Users** if
+  Matura lists it), and the person signs in again. Nobody should verify an account they did not create. An unverified
+  account with none of these, as a [user import](migrating.md) leaves one, is linked.
 - They join your organisation with `default_tenant_role` (member unless you chose admin or billing) and each enabled
   app's default role. Someone whose membership you deactivated is refused.
+- Someone who was removed from your organisation joins again at their next sign-in, unless you have a live
+  [SCIM](scim.md) token: your directory decides who belongs then, and the sign-in is refused ("your organisation's
+  directory has not assigned you", `not_provisioned`) until it provisions them again. This covers a removal by hand
+  too. It cannot recognise someone whose account was erased, as SCIM `DELETE` does to an account it created that
+  belongs to no other organisation: your identity provider must also stop letting them sign in.
 - Multi-factor authentication is your IdP's job for these sign-ins; Matura's `require_mfa` applies to password and
   social sign-ins. A session your IdP opened gets app tokens for your organisation without a second factor from
   Matura, but not for another organisation of that person that requires one (`mfa_required`, until a step-up), and a

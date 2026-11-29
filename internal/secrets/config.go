@@ -83,7 +83,8 @@ func (s keySettings) token(n string) string { return orDefault(s.get(n), s.env("
 
 // serviceSettings are the settings each key service takes, without their prefix.
 var serviceSettings = map[string][]string{
-	"transit": {"TRANSIT_ADDR", "TRANSIT_TOKEN", "TRANSIT_TOKEN_FILE", "TRANSIT_MOUNT", "TRANSIT_KEY", "TRANSIT_NAMESPACE"},
+	"transit": {"TRANSIT_ADDR", "TRANSIT_TOKEN", "TRANSIT_TOKEN_FILE", "TRANSIT_K8S_ROLE", "TRANSIT_K8S_MOUNT",
+		"TRANSIT_K8S_TOKEN_FILE", "TRANSIT_MOUNT", "TRANSIT_KEY", "TRANSIT_NAMESPACE"},
 	"awskms":  {"AWS_KMS_KEY_ID", "AWS_REGION", "AWS_KMS_ENDPOINT"},
 	"gcpkms":  {"GCP_KMS_KEY", "GCP_KMS_ENDPOINT", "GCP_ACCESS_TOKEN"},
 	"azurekv": {"AZURE_KEY_URL", "AZURE_ACCESS_TOKEN"},
@@ -104,19 +105,29 @@ func serviceKey(provider, why string, s keySettings) (Wrapper, error) {
 		if err != nil {
 			return nil, err
 		}
-		token := s.get("TRANSIT_TOKEN")
-		if f := s.get("TRANSIT_TOKEN_FILE"); f != "" {
-			b, err := os.ReadFile(f)
+		t := &Transit{Addr: addr, Token: s.get("TRANSIT_TOKEN"), TokenFile: s.get("TRANSIT_TOKEN_FILE"),
+			Mount: s.get("TRANSIT_MOUNT"), Key: s.get("TRANSIT_KEY"), Namespace: s.get("TRANSIT_NAMESPACE")}
+		if role := strings.TrimSpace(s.get("TRANSIT_K8S_ROLE")); role != "" {
+			if t.Token != "" || t.TokenFile != "" {
+				return nil, fmt.Errorf("%s logs in for a token of its own: unset %s and %s", s.name("TRANSIT_K8S_ROLE"),
+					s.name("TRANSIT_TOKEN"), s.name("TRANSIT_TOKEN_FILE"))
+			}
+			t.Kubernetes = &TransitKubernetesAuth{Role: role, Mount: s.get("TRANSIT_K8S_MOUNT"),
+				TokenFile: s.get("TRANSIT_K8S_TOKEN_FILE")}
+			return t, nil
+		}
+		if t.TokenFile != "" {
+			b, err := os.ReadFile(t.TokenFile)
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", s.name("TRANSIT_TOKEN_FILE"), err)
 			}
-			token = strings.TrimSpace(string(b))
+			t.Token = strings.TrimSpace(string(b))
 		}
-		if token == "" {
-			return nil, fmt.Errorf("%s or %s is required with %s", s.name("TRANSIT_TOKEN"), s.name("TRANSIT_TOKEN_FILE"), why)
+		if t.Token == "" {
+			return nil, fmt.Errorf("%s or %s is required with %s (or %s, to log in as the pod's service account)",
+				s.name("TRANSIT_TOKEN"), s.name("TRANSIT_TOKEN_FILE"), why, s.name("TRANSIT_K8S_ROLE"))
 		}
-		return &Transit{Addr: addr, Token: token, Mount: s.get("TRANSIT_MOUNT"), Key: s.get("TRANSIT_KEY"),
-			Namespace: s.get("TRANSIT_NAMESPACE")}, nil
+		return t, nil
 	case "awskms":
 		key, err := need("AWS_KMS_KEY_ID")
 		if err != nil {
@@ -126,7 +137,8 @@ func serviceKey(provider, why string, s keySettings) (Wrapper, error) {
 		if region == "" {
 			return nil, fmt.Errorf("%s (or AWS_REGION) is required with %s", s.name("AWS_REGION"), why)
 		}
-		return &AWSKMS{KeyID: key, Region: region, Endpoint: s.get("AWS_KMS_ENDPOINT")}, nil
+		return &AWSKMS{KeyID: key, Region: region, Endpoint: s.get("AWS_KMS_ENDPOINT"),
+			source: &AWSCredentialSource{Getenv: s.env}}, nil
 	case "gcpkms":
 		key, err := need("GCP_KMS_KEY")
 		if err != nil {
@@ -142,7 +154,7 @@ func serviceKey(provider, why string, s keySettings) (Wrapper, error) {
 		if err != nil {
 			return nil, err
 		}
-		var ts TokenSource = AzureMetadataToken()
+		ts := azureIdentity(s.env)
 		if tok := s.token("AZURE_ACCESS_TOKEN"); tok != "" {
 			ts = StaticToken(tok)
 		}

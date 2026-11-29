@@ -15,13 +15,13 @@ import (
 )
 
 // migrate applies the pending migrations as the owner role and grants the runtime role its privileges.
-func migrate(ctx context.Context, log *slog.Logger, url, runtimeRole string) error {
-	conn, err := pgx.Connect(ctx, url)
+func migrate(ctx context.Context, log *slog.Logger, m config.MigrationSettings) error {
+	conn, err := pgx.Connect(ctx, m.DatabaseURL)
 	if err != nil {
 		return fmt.Errorf("MATURA_MIGRATE_DATABASE_URL: %w", err)
 	}
 	defer conn.Close(context.WithoutCancel(ctx))
-	if err := store.Migrate(ctx, conn, runtimeRole); err != nil {
+	if err := store.Migrate(ctx, conn, m.RuntimeRole, store.LockTimeout(m.LockTimeout)); err != nil {
 		return err
 	}
 	log.Info("migrations applied")

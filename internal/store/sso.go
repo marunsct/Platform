@@ -427,7 +427,9 @@ type SSOLoginResult struct {
 // SSOLogin checks a sign-in through the identity provider with this alias: the asserted email must be in a domain
 // the provider's tenant verified, so a tenant's IdP can never sign in someone else's address. With a user id it then
 // records the user and makes them a member with the connection's default role and each enabled app's default role
-// (just-in-time). Refusals are *TokenRefusal.
+// (just-in-time). Someone whose membership is deactivated is refused, and so is someone who was removed while the
+// tenant has a live SCIM token: the directory decides who belongs then, so signing in must not undo a removal.
+// Refusals are *TokenRefusal.
 func (s *Store) SSOLogin(ctx context.Context, alias string, user UserProfile) (SSOLoginResult, error) {
 	var out SSOLoginResult
 	var conn SSOConnection
@@ -484,6 +486,16 @@ func (s *Store) SSOLogin(ctx context.Context, alias string, user UserProfile) (S
 			return refuse("member_deactivated", "your membership in this organisation is deactivated")
 		case err != nil && err != ErrNotFound:
 			return err
+		case err == nil && cur.Status == "removed":
+			var provisioned bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM scim_token WHERE tenant_id = $1
+				AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now()))`, conn.TenantID).
+				Scan(&provisioned); err != nil {
+				return err
+			}
+			if provisioned {
+				return refuse("not_provisioned", "your organisation's directory has not assigned you")
+			}
 		}
 		if _, err := addMember(ctx, tx, conn.TenantID, u.ID, conn.DefaultTenantRole, true); err != nil {
 			var limit *LimitError

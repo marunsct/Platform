@@ -1,4 +1,6 @@
 {{- $fullname := include "matura.fullname" . -}}
+{{- $transitTokens := include "matura.transitTokens" . | fromYamlArray -}}
+{{- $transitTokenDir := "/var/run/secrets/matura/transit" -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -14,23 +16,29 @@ spec:
     matchLabels: {{- include "matura.selector" (dict "root" . "component" "maturad") | nindent 6 }}
   template:
     metadata:
-      labels: {{- include "matura.selector" (dict "root" . "component" "maturad") | nindent 8 }}
+      labels: {{- include "matura.podLabels" (list . "maturad" .Values.maturad.podLabels) | nindent 8 }}
       annotations:
         checksum/config: {{ toJson .Values.maturad | sha256sum | trunc 16 }}
         checksum/secrets: {{ include "matura.secretData" . | sha256sum | trunc 16 }}
+        {{- with .Values.serviceAccount }}
+        # a workload identity is given to a pod when it is created, so a changed ServiceAccount restarts them
+        checksum/serviceaccount: {{ toJson . | sha256sum | trunc 16 }}
+        {{- end }}
+        {{- with omit (.Values.maturad.podAnnotations | default dict) "checksum/config" "checksum/secrets" "checksum/serviceaccount" }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
     spec:
-      automountServiceAccountToken: false
+      {{- with include "matura.serviceAccountName" . }}
+      serviceAccountName: {{ . | quote }}
+      {{- end }}
+      automountServiceAccountToken: {{ if (.Values.serviceAccount).automount }}true{{ else }}false{{ end }}
       terminationGracePeriodSeconds: {{ .Values.maturad.terminationGracePeriodSeconds }}
+      {{- with include "matura.podSettings" . }}{{ trim . | nindent 6 }}{{- end }}
       securityContext: {{- toYaml .Values.podSecurityContext | nindent 8 }}
-      topologySpreadConstraints:
-        - maxSkew: 1
-          topologyKey: kubernetes.io/hostname
-          whenUnsatisfiable: ScheduleAnyway
-          labelSelector:
-            matchLabels: {{- include "matura.selector" (dict "root" . "component" "maturad") | nindent 14 }}
+      topologySpreadConstraints: {{- include "matura.spread" (list . "maturad") | nindent 8 }}
       containers:
         - name: maturad
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          image: {{ include "matura.image" (list . .Values.image.repository (.Values.image.tag | default .Chart.AppVersion)) | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           securityContext: {{- toYaml .Values.securityContext | nindent 12 }}
           ports:
@@ -66,6 +74,9 @@ spec:
             - { name: MATURA_PORTAL_CLIENT_ID, value: {{ .Values.maturad.portalClientID | quote }} }
             - { name: MATURA_PUBLIC_URL, value: {{ .Values.publicURL | quote }} }
             - { name: MATURA_SHUTDOWN_DELAY, value: {{ .Values.maturad.shutdownDelay | quote }} }
+            {{- with .Values.maturad.provisionerStatementTimeout }}
+            - { name: MATURA_PROVISIONER_STATEMENT_TIMEOUT, value: {{ . | quote }} }
+            {{- end }}
             {{- with .Values.trustedProxies }}
             - { name: MATURA_TRUSTED_PROXIES, value: {{ join "," . | quote }} }
             {{- end }}
@@ -88,8 +99,18 @@ spec:
             - { name: MATURA_TRANSIT_MOUNT, value: {{ .Values.keys.transit.mount | quote }} }
             - { name: MATURA_TRANSIT_KEY, value: {{ .Values.keys.transit.key | quote }} }
             - { name: MATURA_TRANSIT_NAMESPACE, value: {{ .Values.keys.transit.namespace | quote }} }
+            {{- $k8s := .Values.keys.transit.kubernetes | default dict }}
+            {{- if $k8s.role }}
+            {{- if .Values.keys.transit.tokenSecret }}
+            {{- fail "keys.transit.kubernetes.role logs in for a token of its own: unset keys.transit.tokenSecret" }}
+            {{- end }}
+            - { name: MATURA_TRANSIT_K8S_ROLE, value: {{ $k8s.role | quote }} }
+            - { name: MATURA_TRANSIT_K8S_MOUNT, value: {{ $k8s.mount | default "kubernetes" | quote }} }
+            - { name: MATURA_TRANSIT_K8S_TOKEN_FILE, value: "{{ $transitTokenDir }}/token" }
+            {{- else }}
             - name: MATURA_TRANSIT_TOKEN
-              valueFrom: { secretKeyRef: { name: {{ required "keys.transit.tokenSecret is required" .Values.keys.transit.tokenSecret }}, key: token } }
+              valueFrom: { secretKeyRef: { name: {{ required "keys.transit.tokenSecret (or keys.transit.kubernetes.role) is required" .Values.keys.transit.tokenSecret }}, key: token } }
+            {{- end }}
             {{- else if eq .Values.keys.provider "awskms" }}
             - { name: MATURA_AWS_KMS_KEY_ID, value: {{ required "keys.aws.keyId is required" .Values.keys.aws.keyId | quote }} }
             - { name: MATURA_AWS_REGION, value: {{ required "keys.aws.region is required" .Values.keys.aws.region | quote }} }
@@ -109,8 +130,18 @@ spec:
             - { name: {{ $n }}TRANSIT_MOUNT, value: {{ $t.mount | default "transit" | quote }} }
             - { name: {{ $n }}TRANSIT_KEY, value: {{ $t.key | default "matura" | quote }} }
             - { name: {{ $n }}TRANSIT_NAMESPACE, value: {{ $t.namespace | default "" | quote }} }
+            {{- $k := $t.kubernetes | default dict }}
+            {{- if $k.role }}
+            {{- if $t.tokenSecret }}
+            {{- fail (printf "%s.transit.kubernetes.role logs in for a token of its own: unset %s.transit.tokenSecret" $at $at) }}
+            {{- end }}
+            - { name: {{ $n }}TRANSIT_K8S_ROLE, value: {{ $k.role | quote }} }
+            - { name: {{ $n }}TRANSIT_K8S_MOUNT, value: {{ $k.mount | default "kubernetes" | quote }} }
+            - { name: {{ $n }}TRANSIT_K8S_TOKEN_FILE, value: "{{ $transitTokenDir }}/previous-{{ add1 $i }}" }
+            {{- else }}
             - name: {{ $n }}TRANSIT_TOKEN
-              valueFrom: { secretKeyRef: { name: {{ required (printf "%s.transit.tokenSecret is required" $at) $t.tokenSecret }}, key: token } }
+              valueFrom: { secretKeyRef: { name: {{ required (printf "%s.transit.tokenSecret (or %s.transit.kubernetes.role) is required" $at $at) $t.tokenSecret }}, key: token } }
+            {{- end }}
             {{- else if eq $old.provider "awskms" }}
             {{- $a := required (printf "%s.aws is required" $at) $old.aws }}
             - { name: {{ $n }}AWS_KMS_KEY_ID, value: {{ required (printf "%s.aws.keyId is required" $at) $a.keyId | quote }} }
@@ -161,9 +192,14 @@ spec:
             {{- with .Values.maturad.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
-          {{- if .Values.trustedCA.existingSecret }}
+          {{- if or .Values.trustedCA.existingSecret $transitTokens }}
           volumeMounts:
+            {{- if .Values.trustedCA.existingSecret }}
             - { name: trusted-ca, mountPath: /etc/matura/ca, readOnly: true }
+            {{- end }}
+            {{- if $transitTokens }}
+            - { name: transit-token, mountPath: {{ $transitTokenDir }}, readOnly: true }
+            {{- end }}
           {{- end }}
           {{- if gt (int .Values.maturad.preStopSeconds) 0 }}
           lifecycle:
@@ -181,10 +217,26 @@ spec:
             failureThreshold: 60
             periodSeconds: 2
           resources: {{- toYaml .Values.maturad.resources | nindent 12 }}
-      {{- with .Values.trustedCA.existingSecret }}
+      {{- if or .Values.trustedCA.existingSecret $transitTokens }}
       volumes:
+        {{- with .Values.trustedCA.existingSecret }}
         - name: trusted-ca
           secret: { secretName: {{ . | quote }} }
+        {{- end }}
+        {{- with $transitTokens }}
+        # a short-lived service account token the kubelet renews; maturad reads it again at every log in
+        - name: transit-token
+          projected:
+            sources:
+              {{- range . }}
+              - serviceAccountToken:
+                  path: {{ .path }}
+                  expirationSeconds: 3600
+                  {{- with .audience }}
+                  audience: {{ . | quote }}
+                  {{- end }}
+              {{- end }}
+        {{- end }}
       {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector: {{- toYaml . | nindent 8 }}
@@ -206,6 +258,21 @@ spec:
   selector: {{- include "matura.selector" (dict "root" . "component" "maturad") | nindent 4 }}
   ports:
     - { name: http, port: {{ .Values.service.port }}, targetPort: http }
+---
+# The metrics port, for Prometheus only: never on the Service above, which may be a load balancer.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "matura.metricsService" . }}
+  labels:
+    {{- include "matura.labels" . | nindent 4 }}
+    app.kubernetes.io/component: metrics
+    matura.dev/job: {{ $fullname }}                 # the "job" Prometheus gives the series (templates/servicemonitor.yaml)
+spec:
+  type: ClusterIP
+  clusterIP: None
+  selector: {{- include "matura.selector" (dict "root" . "component" "maturad") | nindent 4 }}
+  ports:
     - { name: metrics, port: 6006, targetPort: metrics }
 ---
 # The internal API, for Keycloak only (templates/networkpolicy.yaml). The port is named, so during an upgrade from a
@@ -231,7 +298,12 @@ metadata:
   name: {{ $fullname }}
   labels: {{- include "matura.labels" . | nindent 4 }}
 spec:
+  {{- /* minAvailable only when asked for: with one replica it blocks every node drain */}}
+  {{- if kindIs "invalid" .Values.podDisruptionBudget.minAvailable }}
+  maxUnavailable: {{ .Values.podDisruptionBudget.maxUnavailable | default 1 }}
+  {{- else }}
   minAvailable: {{ .Values.podDisruptionBudget.minAvailable }}
+  {{- end }}
   selector:
     matchLabels: {{- include "matura.selector" (dict "root" . "component" "maturad") | nindent 6 }}
 {{- end }}

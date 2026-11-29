@@ -36,10 +36,13 @@ func (s *Server) OpenTenantKeys(ring *secrets.Ring, customer *secrets.CustomerKe
 	s.store.TenantKeys().OpenOnly()
 }
 
+// tenantKeys is the store's tenant keys for a request that manages or makes them; nil, with the answer written, when
+// they are off.
 func (s *Server) tenantKeys(w http.ResponseWriter) *store.TenantKeys {
 	tk := s.store.TenantKeys()
 	if !tk.Sealing() {
-		problem(w, http.StatusNotImplemented, "tenant-keys-off", "tenant keys are not enabled on this server")
+		problem(w, http.StatusNotImplemented, "tenant-keys-off", store.ErrTenantKeysOff.Error())
+		return nil
 	}
 	return tk
 }

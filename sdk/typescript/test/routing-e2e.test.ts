@@ -178,7 +178,13 @@ async function directoryChecks(
 
   const cursor = String((await api.snapshot(w.app)).cursor);
   for (const tid of all) await addWorkspace(tid, `pushed ${tid}`);
-  for (const e of (await api.changes(w.app, cursor)).items) {
+  // a change just committed may not be in the feed yet, while maturad's relay is giving it its position
+  let fed = await api.changes(w.app, cursor);
+  for (let i = 0; i < 300 && fed.items.filter((e) => e.type === "matura.workspace.created").length < all.length; i++) {
+    await sleep(200);
+    fed = await api.changes(w.app, cursor);
+  }
+  for (const e of fed.items) {
     const pushed = await sync.apply(e);
     assert.deepEqual([pushed.failed, pushed.waiting], [{}, {}]);
   }

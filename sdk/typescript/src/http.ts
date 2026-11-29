@@ -32,7 +32,10 @@ export class Forbidden extends Error {
   }
 }
 
-/** Verify the request's `Authorization: Bearer …` token. Throws `InvalidToken` (401). */
+/**
+ * Verify the request's `Authorization: Bearer …` token. Throws `InvalidToken` (401), or `KeysUnavailable` (503, with
+ * `retryAfterSeconds`) when no signing key could be loaded.
+ */
 export function authenticate(verifier: Verifier, headers: HeaderBag): Promise<Principal> {
   return Promise.resolve().then(() => verifier.verify(bearer(header(headers, "authorization"))));
 }
@@ -59,8 +62,16 @@ export interface WebhookResponse {
 }
 
 export interface WebhookHandlerOptions {
-  /** The endpoint's signing secret (`whsec_…`); several during a rotation. */
+  /**
+   * The endpoint's signing secret (`whsec_…`). Give two while an endpoint is being replaced by another, which gets a
+   * secret of its own.
+   */
   secret: string | Uint8Array | (string | Uint8Array)[];
+  /**
+   * Largest body accepted, in bytes (default 1 MiB): a larger one is answered 413 before its signature is computed.
+   * The framework has read the body by then, so set its own body limit on this route too.
+   */
+  maxBytes?: number;
   /** Required unless `tenants` is given. */
   contract?: Contract;
   /**
@@ -87,7 +98,8 @@ function problem(status: number, detail: string): WebhookResponse {
 
 /**
  * `POST /matura/events`: verify the signature, parse the CloudEvent and apply it (contract §10.2).
- * Answers 204 (applied, or already applied), 401 (bad signature) or 400 (not a Matura event).
+ * Answers 204 (applied, or already applied), 401 (bad signature), 400 (not a Matura event) or 413 (larger than
+ * `maxBytes`).
  * Database errors are thrown, so the framework answers 5xx and Matura retries.
  */
 export function webhookHandler(opts: WebhookHandlerOptions): (
@@ -100,7 +112,10 @@ export function webhookHandler(opts: WebhookHandlerOptions): (
     throw new Error("webhookHandler needs tenants, or a contract with a transaction or a db");
   }
   const secrets = Array.isArray(opts.secret) ? opts.secret : [opts.secret];
+  const maxBytes = opts.maxBytes !== undefined && opts.maxBytes > 0 ? opts.maxBytes : 1 << 20;
   return async (rawBody, headers) => {
+    const size = typeof rawBody === "string" ? Buffer.byteLength(rawBody, "utf8") : rawBody.byteLength;
+    if (size > maxBytes) return problem(413, "the event is too large");
     const sig = header(headers, "matura-signature");
     let lastError: BadSignature | undefined;
     let ok = false;

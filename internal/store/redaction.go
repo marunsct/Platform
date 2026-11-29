@@ -39,8 +39,66 @@ type redactor struct {
 	emails map[[32]byte]string
 }
 
+// loadRedactor knows every erased user, for a reader of whole records (the tenant export).
 func loadRedactor(ctx context.Context, tx pgx.Tx) (*redactor, error) {
-	rows, err := tx.Query(ctx, `SELECT user_id, pseudonym, email_hash, name_hash FROM audit_redaction`)
+	return readRedactor(tx.Query(ctx, `SELECT user_id, pseudonym, email_hash, name_hash FROM audit_redaction`))
+}
+
+// redactorFor knows the erased users these events mention, and reads no others: the installation may have erased any
+// number, and every page of every audit read and delivery asks. They are the ones a user id in the events names (the
+// actor, or a part of the target or of the data) and the ones whose email address is a value in them, which is all
+// that redactor.event can replace.
+func redactorFor(ctx context.Context, tx pgx.Tx, events []AuditEvent) (*redactor, error) {
+	ids := map[uuid.UUID]bool{}
+	emails := map[[32]byte]bool{}
+	note := func(s string) {
+		if id, err := uuid.Parse(s); err == nil {
+			ids[id] = true
+		}
+		if strings.Contains(s, "@") {
+			emails[valueHash(s)] = true
+		}
+	}
+	for _, e := range events {
+		if e.Actor.ID != nil {
+			ids[*e.Actor.ID] = true
+		}
+		note(e.Actor.Email)
+		for _, seg := range strings.Split(e.Target, "/") {
+			note(seg)
+		}
+		var data any
+		if len(e.Data) > 0 && json.Unmarshal(e.Data, &data) == nil {
+			walkStrings(data, func(s string) (string, bool) { note(s); return "", false })
+		}
+	}
+	if len(ids) == 0 && len(emails) == 0 {
+		return &redactor{}, nil
+	}
+	idList := make([]uuid.UUID, 0, len(ids))
+	for id := range ids {
+		idList = append(idList, id)
+	}
+	hashes := make([][]byte, 0, len(emails))
+	for h := range emails {
+		hashes = append(hashes, h[:])
+	}
+	return readRedactor(tx.Query(ctx, `SELECT user_id, pseudonym, email_hash, name_hash FROM audit_redaction
+		WHERE user_id = ANY($1) OR email_hash = ANY($2)`, idList, hashes))
+}
+
+// erasedEmail says whether s is the email address of an erased user.
+func erasedEmail(ctx context.Context, tx pgx.Tx, s string) (bool, error) {
+	if !strings.Contains(s, "@") {
+		return false, nil
+	}
+	h := valueHash(s)
+	var found bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM audit_redaction WHERE email_hash = $1)`, h[:]).Scan(&found)
+	return found, err
+}
+
+func readRedactor(rows pgx.Rows, err error) (*redactor, error) {
 	if err != nil {
 		return nil, err
 	}

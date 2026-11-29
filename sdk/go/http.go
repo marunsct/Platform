@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -38,7 +40,8 @@ func unauthorized(w http.ResponseWriter, err error) {
 	problem(w, http.StatusUnauthorized, err.Error())
 }
 
-// Authenticate verifies the request's "Authorization: Bearer …" token. Errors wrap ErrInvalidToken.
+// Authenticate verifies the request's "Authorization: Bearer …" token. Errors wrap ErrInvalidToken, or
+// ErrKeysUnavailable (answer 503) when no signing key could be loaded.
 func Authenticate(ctx context.Context, v *Verifier, r *http.Request) (*Principal, error) {
 	tok, err := Bearer(r.Header.Get("Authorization"))
 	if err != nil {
@@ -61,7 +64,8 @@ func OnPrincipal(fn func(r *http.Request, p *Principal) error) MiddlewareOption 
 }
 
 // Middleware verifies the bearer token of every request and puts the principal in the request's context
-// (PrincipalFrom). Requests without a valid token get 401 problem+json.
+// (PrincipalFrom). Requests without a valid token get 401 problem+json; while no signing key can be loaded
+// (ErrKeysUnavailable) they get 503 with Retry-After instead, so that an outage signs nobody out.
 func Middleware(v *Verifier, opts ...MiddlewareOption) func(http.Handler) http.Handler {
 	var m middleware
 	for _, o := range opts {
@@ -70,6 +74,13 @@ func Middleware(v *Verifier, opts ...MiddlewareOption) func(http.Handler) http.H
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			p, err := Authenticate(r.Context(), v, r)
+			if errors.Is(err, ErrKeysUnavailable) {
+				// the next fetch attempt is at most RefetchMin away
+				w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(v.refetch.Seconds()))))
+				// the detail does not say why: that names the endpoint and the network error
+				problem(w, http.StatusServiceUnavailable, "sign-in cannot be checked at the moment; try again")
+				return
+			}
 			if err != nil {
 				unauthorized(w, err)
 				return
@@ -129,7 +140,9 @@ func RequireTenant() func(http.Handler) http.Handler {
 // With Tenants set, the event goes to the storage of the tenant it is about (TenantSync.Apply) instead of DB, and a
 // storage that cannot be written is still answered 204: TenantSync.CatchUp brings it up to date.
 type WebhookHandler struct {
-	Secrets   [][]byte    // the endpoint's signing secret (whsec_…); several during a rotation
+	// Secrets are the signing secrets (whsec_…) a request may be signed with: normally the endpoint's one. Give two
+	// while an endpoint is being replaced by another, which gets a secret of its own.
+	Secrets   [][]byte
 	Contract  *Contract   // applies the event and runs its hooks
 	DB        TxBeginner  // each event is applied in one transaction
 	Tenants   *TenantSync // contract tables in every tenant's storage; Contract and DB are then not used

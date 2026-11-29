@@ -88,8 +88,8 @@ const Tolerance = 5 * time.Minute
 
 var ErrBadSignature = errors.New("webhook signature does not match")
 
-// Verify checks a Matura-Signature header the way every receiver should (contract §10.2). Several v1 values are
-// allowed, so a secret can be rotated.
+// Verify checks a Matura-Signature header the way every receiver should (contract §10.2). Sign writes one v1 value, and
+// an endpoint's secret cannot be rotated yet; a header with several v1 values is accepted when any one matches.
 func Verify(secret []byte, header string, body []byte, now time.Time) error {
 	var t string
 	var sigs []string

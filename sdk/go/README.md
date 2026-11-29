@@ -2,8 +2,12 @@
 
 `github.com/marunsct/Platform/sdk/go` (package `matura`) verifies Matura access tokens, checks permissions, receives
 signed webhooks, and keeps the `matura_*` contract tables current in PostgreSQL (contract:
-`docs/spec/03-app-integration-contract.md`). It uses the standard library and pgx v5 only, and matches the Python and
-TypeScript SDKs feature for feature.
+`docs/spec/03-app-integration-contract.md`). It uses the standard library and pgx v5 only.
+
+The Python and TypeScript SDKs also verify tokens, check permissions, receive webhooks, keep the contract tables and
+route tenants, but the three are not equal. Only this one has plan entitlements, usage and quotas
+(`Client.Entitlements`, `RecordUsage`, `ConsumeQuota`, `EntitlementCache`) and field encryption under tenant keys
+(`FieldCipher`). Only the Python one has FastAPI and Celery integration and a migration runner.
 
 No version of the module is released yet. To build against your copy of the Matura repository:
 
@@ -33,7 +37,11 @@ func listNotes(w http.ResponseWriter, r *http.Request) {
 ```
 
 Keys come from `<issuer>/protocol/openid-connect/certs` and are cached for 5 minutes; a token signed with an unknown
-key fetches them again (at most every 10 seconds), and when the endpoint is down the known keys keep working.
+key fetches them again (at most every 10 seconds). A token signed with a key already held never waits for a fetch (an
+expired cache is refreshed beside it), so a slow or unreachable endpoint does not hold up the app, and the known keys
+keep working. A token with an unknown key waits at most 2 seconds (`UnknownKeyWait`) while other keys are held. While
+no key could be loaded at all, errors wrap `ErrKeysUnavailable` instead of `ErrInvalidToken`, and `Middleware` answers
+503 with `Retry-After`: answer the same outside it, so that an outage signs nobody out.
 RS256/384/512, PS256 and ES256/384 are accepted; `none` and `HS*` never are. Clock leeway is 30 seconds.
 Only access tokens pass: ID, refresh and logout tokens are refused, although they carry the same audience
 ([contract §2.1](../../docs/spec/03-app-integration-contract.md)).
@@ -173,8 +181,10 @@ contract.On("matura.placement.provisioned", func(ctx context.Context, db matura.
 })
 ```
 
-The handler checks `Matura-Signature` (5 minutes tolerance; any `v1` during a secret rotation, and several secrets in
-`WebhookHandler.Secrets`), skips event ids already in `matura_inbox`, applies the change with the version rule and
+The handler checks `Matura-Signature` (5 minutes tolerance; Matura sends one `v1`, signed with the endpoint's one
+secret, which cannot be rotated yet; `WebhookHandler.Secrets` takes several, for example while an endpoint is being
+replaced by another), refuses a body over 1 MiB (`MaxBytes`), skips event ids already in `matura_inbox`, applies the
+change with the version rule and
 runs your hooks in one transaction. It answers 204, 401 (bad signature), 400 (not a Matura event) or 500 (database or
 hook error, so Matura retries; `OnError` sees it). Hooks are registered by object (`"membership"`), exact type or
 `"*"`.
@@ -192,6 +202,10 @@ n, err := sync.CatchUp(ctx, 0) // at start-up and hourly; snapshots first, and a
 ```
 
 `client.Changes` and `client.Snapshot` are the raw calls; `matura.SnapshotEvents` turns a snapshot into events.
+
+A snapshot adds and updates rows and removes none. After an expired cursor, roles deleted meanwhile (and their grants)
+and tenants that disabled the app or were deleted need the app's own reconciliation
+([contract §7](../../docs/spec/03-app-integration-contract.md#7-change-feed)).
 
 ## Contract tables in every tenant's storage
 
@@ -225,6 +239,25 @@ pl, err = client.RegisterPlacement(ctx, "notes", tenantID, matura.StorageRegistr
 pl, err = client.PlacementReady(ctx, "notes", tenantID)                        // after migrating
 pl, err = client.PlacementDeleted(ctx, "notes", tenantID)                      // after deleting a retiring tenant's data
 ```
+
+## Entitlements and encrypted fields
+
+```go
+features := &matura.EntitlementCache{Client: client, App: "notes"} // one per process
+if features.Has(ctx, tenantID, "export") { … }
+
+cipher := &matura.FieldCipher{Client: client, App: "notes"} // one per process
+sealed, err := cipher.Encrypt(ctx, tenantID, []byte(email), []byte("users.email:"+id))
+plain, err := cipher.Decrypt(ctx, tenantID, sealed, []byte("users.email:"+id))
+```
+
+`EntitlementCache` keeps a tenant's entitlements for 30 s (`TTL`). Older ones are returned at once and refreshed in the
+background, so only a tenant it does not hold waits for maturad; while maturad cannot be reached, `Get` returns the
+stale entry with the error and asks again after 5 s at the earliest. It holds at most 10,000 tenants (`MaxTenants`).
+Call `Forget` on `matura.tenant.updated`.
+
+`FieldCipher` keeps plaintext data keys in memory only: a tenant's key for new values for an hour (`MaxAge`), keys that
+opened values for 5 minutes, at most 10,000 (`MaxKeys`). Call `Forget(tenant)` on `matura.tenant.deleted`.
 
 ## Resource permissions (OpenFGA)
 

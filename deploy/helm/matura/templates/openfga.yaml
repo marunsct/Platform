@@ -24,15 +24,19 @@ spec:
     matchLabels: {{- include "matura.selector" (dict "root" . "component" "openfga") | nindent 6 }}
   template:
     metadata:
-      labels: {{- include "matura.selector" (dict "root" . "component" "openfga") | nindent 8 }}
+      labels: {{- include "matura.podLabels" (list . "openfga" .Values.openfga.podLabels) | nindent 8 }}
+      {{- with .Values.openfga.podAnnotations }}
+      annotations: {{- toYaml . | nindent 8 }}
+      {{- end }}
     spec:
       automountServiceAccountToken: false
+      {{- with include "matura.podSettings" . }}{{ trim . | nindent 6 }}{{- end }}
       securityContext: {{- toYaml .Values.podSecurityContext | nindent 8 }}
       topologySpreadConstraints: {{- include "matura.spread" (list . "openfga") | nindent 8 }}
       {{- if eq .Values.openfga.datastore.engine "postgres" }}
       initContainers:
         - name: migrate                           # creates or upgrades OpenFGA's tables; safe to repeat
-          image: "{{ .Values.openfga.image.repository }}:{{ .Values.openfga.image.tag }}"
+          image: {{ include "matura.image" (list . .Values.openfga.image.repository .Values.openfga.image.tag) | quote }}
           args: ["migrate"]
           securityContext: {{- toYaml .Values.securityContext | nindent 12 }}
           resources: {{- toYaml .Values.openfga.resources | nindent 12 }}
@@ -42,13 +46,18 @@ spec:
               valueFrom: { secretKeyRef: { name: {{ .Values.openfga.datastore.existingSecret }}, key: uri } }
             {{- if .Values.trustedCA.existingSecret }}
             - { name: SSL_CERT_DIR, value: /etc/matura/ca }
+            {{- end }}
+            {{- with .Values.openfga.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- if .Values.trustedCA.existingSecret }}
           volumeMounts:
             - { name: trusted-ca, mountPath: /etc/matura/ca, readOnly: true }
-            {{- end }}
+          {{- end }}
       {{- end }}
       containers:
         - name: openfga
-          image: "{{ .Values.openfga.image.repository }}:{{ .Values.openfga.image.tag }}"
+          image: {{ include "matura.image" (list . .Values.openfga.image.repository .Values.openfga.image.tag) | quote }}
           args: ["run"]
           securityContext: {{- toYaml .Values.securityContext | nindent 12 }}
           ports:
@@ -68,9 +77,14 @@ spec:
             {{- end }}
             {{- if .Values.trustedCA.existingSecret }}
             - { name: SSL_CERT_DIR, value: /etc/matura/ca }
+            {{- end }}
+            {{- with .Values.openfga.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- if .Values.trustedCA.existingSecret }}
           volumeMounts:
             - { name: trusted-ca, mountPath: /etc/matura/ca, readOnly: true }
-            {{- end }}
+          {{- end }}
           readinessProbe:
             httpGet: { path: /healthz, port: http }
             periodSeconds: 5

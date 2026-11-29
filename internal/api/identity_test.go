@@ -397,6 +397,107 @@ func TestDomainsAndSSO(t *testing.T) {
 	alice.must(http.StatusNotFound, "DELETE", "/v1/tenants/"+aid+"/sso", nil)
 }
 
+// TestSSODoesNotUndoADirectoryRemoval: while a tenant has a live SCIM token its directory decides who belongs, so
+// someone who was removed does not rejoin by signing in through the identity provider. Without one, they join as
+// before.
+func TestSSODoesNotUndoADirectoryRemoval(t *testing.T) {
+	srv, fake, dns, pool := setupIdentityPool(t)
+	alice := client{t: t, srv: srv, user: ids.New()}
+	tid := alice.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "acme", "name": "Acme"})["id"].(string)
+	verifyDomain(t, alice, dns, tid, "acme.test")
+	fake.Lock()
+	fake.Imports["https://login.acme.test/.well-known/openid-configuration"] = map[string]string{
+		"issuer": "https://login.acme.test/", "authorizationUrl": "https://login.acme.test/authorize",
+		"tokenUrl": "https://login.acme.test/token", "jwksUrl": "https://login.acme.test/jwks"}
+	fake.Unlock()
+	alice.must(http.StatusCreated, "POST", "/v1/tenants/"+tid+"/sso", map[string]any{"protocol": "oidc",
+		"discovery_url": "https://login.acme.test/", "client_id": "matura", "client_secret": "s3cret-value",
+		"default_tenant_role": "admin"})
+	signIn := func(id, email string) (int, map[string]any) {
+		return internalCall(t, srv.URL, "/internal/v1/sso-login", map[string]any{"alias": "t-acme", "email": email,
+			"user_id": id})
+	}
+	joins := func(id, email string) {
+		t.Helper()
+		if code, out := signIn(id, email); code != http.StatusOK || out["joined"] != true {
+			t.Fatalf("%s should join: %d %v", email, code, out)
+		}
+	}
+	refused := func(id, email string) {
+		t.Helper()
+		code, out := signIn(id, email)
+		if code != http.StatusForbidden || out["error_description"] != "not_provisioned" ||
+			out["detail"] != "your organisation's directory has not assigned you" {
+			t.Fatalf("%s should be refused: %d %v", email, code, out)
+		}
+		if got := memberStatus(t, alice, tid, id); got == "active" {
+			t.Fatalf("%s is a member again", email)
+		}
+	}
+	remove := func(id string) {
+		t.Helper()
+		alice.must(http.StatusNoContent, "DELETE", "/v1/tenants/"+tid+"/members/"+id, nil)
+	}
+
+	// no directory: a removed person joins again at the next sign-in, as before
+	carol := ids.New().String()
+	joins(carol, "carol@acme.test")
+	remove(carol)
+	joins(carol, "carol@acme.test")
+
+	tok := alice.must(http.StatusCreated, "POST", "/v1/tenants/"+tid+"/scim/tokens", map[string]any{"name": "idp"})
+	dir := scimClient{t: t, base: tok["scim_base_url"].(string), token: tok["token"].(string)}
+
+	// removed by the directory: the account existed before, so SCIM leaves it (and its id) in place
+	bob := fake.AddAccount("bob@acme.test", "Bob", "Brown")
+	dir.must(http.StatusCreated, "POST", "/Users", map[string]any{"userName": "bob@acme.test"})
+	dir.must(http.StatusNoContent, "DELETE", "/Users/"+bob, nil)
+	refused(bob, "bob@acme.test")
+	refused(bob, "bob@acme.test") // and stays refused
+	// assigned again, they are back
+	dir.must(http.StatusCreated, "POST", "/Users", map[string]any{"userName": "bob@acme.test"})
+	if code, out := signIn(bob, "bob@acme.test"); code != http.StatusOK || out["joined"] != false {
+		t.Fatalf("assigned again: %d %v", code, out)
+	}
+	// removed by hand in a tenant the directory provisions
+	remove(carol)
+	refused(carol, "carol@acme.test")
+	// someone who was never a member still joins just in time
+	joins(ids.New().String(), "dan@acme.test")
+
+	// a revoked token provisions nothing
+	alice.must(http.StatusNoContent, "DELETE", "/v1/tenants/"+tid+"/scim/tokens/"+tok["id"].(string), nil)
+	joins(carol, "carol@acme.test")
+	// and nor does an expired one
+	alice.must(http.StatusCreated, "POST", "/v1/tenants/"+tid+"/scim/tokens", map[string]any{"name": "next",
+		"expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)})
+	remove(carol)
+	refused(carol, "carol@acme.test")
+	expireSCIMTokens(t, pool, tid)
+	joins(carol, "carol@acme.test")
+}
+
+// expireSCIMTokens makes the tenant's SCIM tokens expired, which the API does not let a caller ask for.
+func expireSCIMTokens(t *testing.T, pool *pgxpool.Pool, tid string) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SELECT set_config('matura.tenant_id', $1, true)`, tid); err != nil {
+		t.Fatal(err)
+	}
+	res, err := tx.Exec(ctx, `UPDATE scim_token SET expires_at = now() - interval '1 minute' WHERE tenant_id = $1`, tid)
+	if err != nil || res.RowsAffected() == 0 {
+		t.Fatalf("expiring the tokens: %v %v", res, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestSessionLimits: the token mapper's session times are checked against the tenant's session_max_age and
 // idle_timeout (security policy).
 func TestSessionLimits(t *testing.T) {

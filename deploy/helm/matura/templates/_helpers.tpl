@@ -108,13 +108,99 @@ public URL and issuer outside development.
 {{- end -}}
 {{- end }}
 
-{{/* Spread a component's replicas over nodes (list root component). */}}
+{{/* Spread a component's replicas over nodes and over zones (list root component). */}}
 {{- define "matura.spread" -}}
+{{- $root := index . 0 -}}
+{{- $component := index . 1 -}}
+{{- range $i, $key := list "kubernetes.io/hostname" "topology.kubernetes.io/zone" }}
+{{- if $i }}{{ "\n" }}{{ end -}}
 - maxSkew: 1
-  topologyKey: kubernetes.io/hostname
+  topologyKey: {{ $key }}
   whenUnsatisfiable: ScheduleAnyway
   labelSelector:
-    matchLabels: {{- include "matura.selector" (dict "root" (index . 0) "component" (index . 1)) | nindent 6 }}
+    matchLabels: {{- include "matura.selector" (dict "root" $root "component" $component) | nindent 6 }}
+{{- end }}
+{{- end }}
+
+{{/*
+An image reference (list root repository tag). global.imageRegistry replaces the registry the repository names, or is
+put before a repository that names none.
+*/}}
+{{- define "matura.image" -}}
+{{- $root := index . 0 -}}
+{{- $repository := index . 1 -}}
+{{- $registry := (($root.Values.global).imageRegistry) | default "" | trimSuffix "/" -}}
+{{- if $registry -}}
+{{- $parts := splitList "/" $repository -}}
+{{- $first := first $parts -}}
+{{- if and (gt (len $parts) 1) (or (contains "." $first) (contains ":" $first) (eq $first "localhost")) -}}
+{{- $repository = join "/" (rest $parts) -}}
+{{- end -}}
+{{- $repository = printf "%s/%s" $registry $repository -}}
+{{- end -}}
+{{- printf "%s:%s" $repository (toString (index . 2)) -}}
+{{- end }}
+
+{{/* What every pod of the chart takes: pull secrets and a priority class. */}}
+{{- define "matura.podSettings" -}}
+{{- with .Values.imagePullSecrets }}
+imagePullSecrets: {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with .Values.priorityClassName }}
+priorityClassName: {{ . | quote }}
+{{- end }}
+{{- end }}
+
+{{/*
+A pod's labels (list root component extraLabels): the selector's, which extra labels cannot replace, then the extra
+ones.
+*/}}
+{{- define "matura.podLabels" -}}
+{{- include "matura.selector" (dict "root" (index . 0) "component" (index . 1)) }}
+{{- with omit (index . 2 | default dict) "app.kubernetes.io/name" "app.kubernetes.io/instance" "app.kubernetes.io/component" }}
+{{ toYaml . }}
+{{- end }}
+{{- end }}
+
+{{/* The ServiceAccount maturad's pods run as; empty: the namespace's default one. */}}
+{{- define "matura.serviceAccountName" -}}
+{{- with .Values.serviceAccount -}}
+{{- if .create -}}
+{{- .name | default (include "matura.fullname" $) -}}
+{{- else -}}
+{{- .name -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{/* The Service of maturad's metrics port, which is not on the public Service. */}}
+{{- define "matura.metricsService" -}}
+{{- include "matura.fullname" . | trunc 55 | trimSuffix "-" }}-metrics
+{{- end }}
+
+{{/*
+The service account tokens maturad logs in to OpenBao or Vault with (a YAML list of path and audience): one for the
+current key and one for each earlier key that uses Kubernetes auth.
+*/}}
+{{- define "matura.transitTokens" -}}
+{{- $tokens := list -}}
+{{- if eq .Values.keys.provider "transit" -}}
+{{- with .Values.keys.transit.kubernetes -}}
+{{- if .role -}}
+{{- $tokens = append $tokens (dict "path" "token" "audience" (.audience | default "")) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- range $i, $old := .Values.keys.previous -}}
+{{- if eq (toString $old.provider) "transit" -}}
+{{- with ($old.transit).kubernetes -}}
+{{- if .role -}}
+{{- $tokens = append $tokens (dict "path" (printf "previous-%d" (add1 $i)) "audience" (.audience | default "")) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- toYaml $tokens -}}
 {{- end }}
 
 {{/* A disruption budget that lets nodes drain one pod at a time, whatever the replica count (list root component). */}}

@@ -34,6 +34,11 @@ type Provisioner struct {
 	// Extensions is the operator's allow-list of Postgres extensions (MATURA_POSTGRES_EXTENSIONS), for the Postgres
 	// driver.
 	Extensions []string
+	// StatementTimeout is the Postgres driver's (MATURA_PROVISIONER_STATEMENT_TIMEOUT); default 2 minutes.
+	StatementTimeout time.Duration
+	// JobTimeout bounds one job on an instance, so that an instance that stops answering costs the others no more;
+	// default 5 minutes, and a minute more than StatementTimeout when that is longer.
+	JobTimeout time.Duration
 	// Drivers are the engines by kind; nil means Postgres and Valkey. Bindings of other kinds are left untouched.
 	Drivers map[string]Driver
 
@@ -55,6 +60,15 @@ func (p *Provisioner) defaults() {
 	if p.Log == nil {
 		p.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
+	if p.JobTimeout == 0 {
+		p.JobTimeout = max(5*time.Minute, p.StatementTimeout+time.Minute)
+	}
+}
+
+// job is the context one job on an instance runs in. Its outcome is recorded with the context it came from, which has
+// not ended when the job ran out of time.
+func (p *Provisioner) job(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, p.JobTimeout)
 }
 
 // Run loops until ctx ends, taking over when the active replica goes away.
@@ -100,8 +114,12 @@ func (p *Provisioner) Round(ctx context.Context) (int, error) {
 	if _, err := p.Store.ReconcileBindings(ctx); err != nil {
 		p.Log.Warn("reconciling bindings failed", "err", err) // nothing else waits behind it
 	}
+	ctx, closeConns := sharingDriftConns(ctx)
+	defer closeConns()
 	const limit = 100
 	done := 0
+	// once no password change is due none is looked for again this round: finding that out is the dearest question
+	passwords := true
 	for done < limit {
 		before := done
 		for range roleShare {
@@ -114,14 +132,21 @@ func (p *Provisioner) Round(ctx context.Context) (int, error) {
 			}
 			done++
 		}
-		for _, next := range []func(context.Context, []string) (bool, error){p.nextPassword, p.nextPlacement} {
-			handled, err := next(ctx, kinds)
+		if passwords {
+			handled, err := p.nextPassword(ctx, kinds)
 			if err != nil {
 				return done, err
 			}
-			if handled {
+			if passwords = handled; handled {
 				done++
 			}
+		}
+		handled, err := p.nextPlacement(ctx, kinds)
+		if err != nil {
+			return done, err
+		}
+		if handled {
+			done++
 		}
 		if done == before {
 			checked, err := p.checkDrift(ctx, kinds)
@@ -143,7 +168,9 @@ func (p *Provisioner) nextRole(ctx context.Context, kinds []string) (bool, error
 	if err != nil {
 		return false, err
 	}
-	if err := p.changeRole(ctx, r); err != nil {
+	jctx, cancel := p.job(ctx)
+	defer cancel()
+	if err := p.changeRole(jctx, r); err != nil {
 		p.Log.Warn("changing a placement's role failed", "placement", r.PlacementID, "disable", r.Disabled, "err", err)
 		return true, p.Store.RoleFailed(ctx, r, err)
 	}
@@ -184,10 +211,12 @@ func (p *Provisioner) nextPlacement(ctx context.Context, kinds []string) (bool, 
 	if err != nil {
 		return false, err
 	}
+	jctx, cancel := p.job(ctx)
+	defer cancel()
 	if j.Retire {
-		err = p.drop(ctx, j)
+		err = p.drop(jctx, j)
 	} else {
-		err = p.provision(ctx, j)
+		err = p.provision(jctx, j)
 	}
 	if err != nil {
 		p.Log.Warn("placement step failed", "placement", j.ID, "mode", j.Mode, "retire", j.Retire, "err", err)
@@ -209,7 +238,8 @@ func (p *Provisioner) drivers() map[string]Driver {
 	if p.Drivers != nil {
 		return p.Drivers
 	}
-	return map[string]Driver{"postgres": &Postgres{Store: p.Store, Keys: p.Keys, Extensions: p.Extensions},
+	return map[string]Driver{"postgres": &Postgres{Store: p.Store, Keys: p.Keys, Extensions: p.Extensions,
+		StatementTimeout: p.StatementTimeout},
 		"valkey": &Valkey{Store: p.Store, Keys: p.Keys}}
 }
 
@@ -233,14 +263,16 @@ func (p *Provisioner) changePassword(ctx context.Context, j store.PasswordJob) e
 	}
 	// the driver connects first: the bindings are locked only while the instance is told
 	connected := false
-	err = d.Rotate(ctx, j.DBServerID, func(set SetPasswords) error {
+	jctx, cancel := p.job(ctx)
+	defer cancel()
+	err = d.Rotate(jctx, j.DBServerID, func(set SetPasswords) error {
 		connected = true
 		if !j.Pending {
-			if err := p.Store.PreparePasswords(ctx, p.Keys, j, password(), password()); err != nil {
+			if err := p.Store.PreparePasswords(jctx, p.Keys, j, password(), password()); err != nil {
 				return err
 			}
 		}
-		return p.Store.ApplyPasswords(ctx, p.Keys, j, set)
+		return p.Store.ApplyPasswords(jctx, p.Keys, j, set)
 	})
 	if err != nil && !connected && ctx.Err() == nil {
 		if p.unreachable == nil {
@@ -326,9 +358,11 @@ func (p *Provisioner) checkDrift(ctx context.Context, kinds []string) (bool, err
 		return false, err
 	}
 	d, err := p.driver(j.Kind)
+	jctx, cancel := p.job(ctx)
+	defer cancel()
 	var findings []Finding
 	if err == nil {
-		findings, err = d.Observe(ctx, j)
+		findings, err = d.Observe(jctx, j)
 	}
 	if err != nil {
 		p.Log.Warn("drift check failed", "binding", j.BindingID, "instance", j.Instance, "err", err)
@@ -343,7 +377,7 @@ func (p *Provisioner) checkDrift(ctx context.Context, kinds []string) (bool, err
 		case f.Repair == nil:
 			seen.Found = append(seen.Found, f.What)
 		default:
-			if err := f.Repair(ctx); err != nil {
+			if err := f.Repair(jctx); err != nil {
 				seen.Found = append(seen.Found, f.What+" (the repair failed: "+err.Error()+")")
 				continue
 			}

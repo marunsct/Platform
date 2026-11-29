@@ -29,7 +29,7 @@ User information reaches an app through three channels, and lands in the same ta
 |---|---|---|---|
 | Access token | the caller: user, tenant, workspace, roles, versions | every request | authorisation without calling Matura |
 | Events (webhook, later NATS) | every change to tenants, workspaces, users, memberships, grants, placements | within seconds of the change | the app learns about people who are not signed in, and about removals |
-| Change feed | the same changes, from a cursor; or a full snapshot | start-up, hourly, after errors | repairs anything an event missed |
+| Change feed | the same changes, from a cursor; or a full snapshot | start-up, hourly, after errors | brings what an event missed (a snapshot does not remove what was deleted, §7) |
 
 All three write through one SDK function, `apply(change)`, which keeps a row only if its `version` is newer than
 the stored one. Order and duplicates therefore do not matter.
@@ -397,7 +397,7 @@ rejects signatures older than 5 minutes, records `id` in `matura_inbox`, applies
 exponential backoff for 24 hours, then skips the event and marks the endpoint failing; the change feed covers the gap.
 An endpoint that has missed events the feed no longer keeps (30 days), or that has taken nothing for that long, is
 marked failed: nothing more is sent until an operator resumes or restarts it. A restart skips what was missed, so the
-app takes a snapshot, as it does when its feed cursor has expired.
+app takes a snapshot, as it does when its feed cursor has expired. A snapshot does not repair deletions (§7).
 
 Apps confirm work that Matura waits for (placement ready, tenant data deleted) by calling the API, not by the
 webhook response.
@@ -407,6 +407,25 @@ webhook response.
 `GET /v1/apps/{app}/changes?cursor=<opaque>&limit=500` with a client-credentials token. Returns changes in commit
 order across all tenants that use the app, and `next_cursor`. `GET /v1/apps/{app}/snapshot?tenant=<id>` returns the
 current state for bootstrap. Each item carries `sequence`, its position in the feed, and cursors are such positions.
+
+**What a snapshot does not repair.** `GET /v1/apps/{app}/snapshot` without `tenant` answers the app's roles and the
+ids of the tenants that have the app enabled; with `tenant`, that tenant and its workspaces, users, memberships, grants
+and placement. Applying a snapshot adds and updates rows and removes none, and the SDKs do no more than that. So when
+changes were missed for good (an expired cursor, a restarted webhook endpoint):
+
+- a role deleted meanwhile stays in `matura_app_role`, and grants of it that the app still holds as `active` stay so:
+  Matura removes the role and its grants outright;
+- a tenant that disabled the app keeps its rows as they were: it is not listed any more, its snapshot answers 404, and
+  the hooks for `matura.tenant_app.disabled` do not run (nor for `matura.tenant.deleting` or `.deleted`, if it was
+  deleted afterwards);
+- a tenant being deleted, or deleted, that still has the app enabled gets its new `status` from its snapshot, but the
+  hooks for `matura.tenant.deleting` and `.deleted` do not run: a snapshot is applied as `tenant.updated`.
+
+The SDKs reconciling these is **planned**. Until then an app that takes a snapshot for such a reason does it itself:
+`roles` of the snapshot without `tenant` is the complete list, so any other role is deleted and its grants revoked; a
+tenant in `matura_tenant` that is not listed has disabled the app or been deleted; and for a tenant whose status is
+`deleting` the app deletes its data and confirms it (`…/placements/{tid}:deleted`), as it would on the event: Matura
+waits for that.
 
 The SDKs' `Sync` and plain webhook receivers write to the one database they are given: enough when every tenant is in
 `shared` mode. In `schema` and `database` modes the contract tables live in each tenant's storage (§3), and the SDKs'
@@ -565,13 +584,18 @@ tested without a running Matura.
 `matura-conformance --app http://localhost:8000 --manifest matura.yaml` runs against any running app. It issues
 tokens from a built-in test issuer for two tenants, sends signed events, and checks that the app:
 
-- refuses requests without a token, with an expired token, with a token for another audience, or with an ID token
-  (§2.1);
-- refuses an action whose permission is missing from `perms`;
+- refuses requests without a token, with an expired or not yet valid token, with a token for another audience or
+  issuer, with an ID token, with one signed by an unknown key or changed after signing, and with an unsigned one or one
+  signed HS256 with the issuer's public key (§2.1);
+- refuses a token that names no tenant;
+- refuses to create, list or read when that endpoint's permission is missing from `perms`;
 - never returns tenant A's records to tenant B (it creates records as A through the app's own API, listed in the
-  manifest's `conformance` section, then reads them as B);
-- accepts signed events, takes a repeated one without error, and refuses unsigned, altered or stale ones. Checking
-  that events are applied in version order and that the app catches up from the change feed is **planned**;
+  manifest's `conformance` section, then reads them as B) and, for the `update` and `delete` endpoints the manifest
+  lists, lets B neither change nor delete them, while A still can;
+- accepts signed events, takes a repeated one without error, and refuses unsigned, altered or stale ones. With
+  `enforces_membership` in the manifest, it also removes a member by a signed event and expects their still valid token
+  to be refused. Checking that events are applied in version order and that the app catches up from the change feed is
+  **planned**;
 - with a throw-away Valkey (`--valkey`) and `cache` or `tasks` in the manifest (level 3): answers the app's bindings
   calls as Matura does and watches what the app sends the server. Every key and channel of a tenant's requests and tasks
   is under its `key_prefix` (or Celery's own in the broker); a tenant does not read what another cached under the same

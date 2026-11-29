@@ -36,6 +36,9 @@ func listenMetrics(addr string, h http.Handler, log *slog.Logger) (stop func(), 
 	return func() { _ = srv.Close() }, errc, nil
 }
 
+// maxHeaderBytes bounds a request's line and headers (Go's default is 1 MB); an access token is a few KiB.
+const maxHeaderBytes = 64 << 10
+
 // apiServer is the HTTP server of a listener of the API.
 func apiServer(h http.Handler, log *slog.Logger) *http.Server {
 	return &http.Server{
@@ -44,6 +47,7 @@ func apiServer(h http.Handler, log *slog.Logger) *http.Server {
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    maxHeaderBytes,
 		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
 	}
 }

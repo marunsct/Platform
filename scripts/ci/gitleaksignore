@@ -1,0 +1,12 @@
+# Findings of the secret scan (scripts/ci/secrets.sh) that were read and are made-up values of tests, one fingerprint
+# per line. Add a line only after reading the value: a real secret is revoked, not listed here.
+636928bb12e58264653e18705885cf7b70c10f84:cmd/maturad/internal_test.go:generic-api-key:20
+24d6602313c3baa025840737111556bc373095c2:scripts/e2e_invite_signup.mjs:generic-api-key:80
+8d6c3de6dd6df278b6998162783a1b54bdfebeb9:e2e/tests/invite.spec.ts:generic-api-key:11
+81bec8deef19dbd18a5afec694745cbaf02c53d7:scripts/e2e_invite_signup.mjs:generic-api-key:102
+81bec8deef19dbd18a5afec694745cbaf02c53d7:scripts/e2e_invite_signup.mjs:generic-api-key:103
+c0ae4506482086fd79131fa77f1a570181d97226:internal/api/scim_keycloak_test.go:generic-api-key:97
+0ce8739cbfb7416f0719d29d15bc61eb1f505f30:internal/keycloak/integration_test.go:generic-api-key:35
+6e0f66b683474425471f89f32a57531f0e53e6f7:scripts/e2e_invite_signup.mjs:generic-api-key:53
+6e0f66b683474425471f89f32a57531f0e53e6f7:scripts/e2e_invite_signup.mjs:generic-api-key:92
+6e0f66b683474425471f89f32a57531f0e53e6f7:scripts/e2e_invite_signup.mjs:generic-api-key:93

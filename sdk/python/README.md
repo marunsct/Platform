@@ -228,3 +228,10 @@ Tests: `matura.testing.FakeIssuer` mints tokens for any tenant, roles and permis
 
 Run the SDK's own tests: `uv run pytest` (set `MATURA_TEST_DATABASE_URL`, a PostgreSQL superuser, to also test on
 PostgreSQL, tenant routing and migrations included).
+
+## Limits to know about
+
+- When no signing keys can be loaded, verification fails with `KeysUnavailable`: answer 503, not 401.
+- The webhook receiver refuses bodies over 1 MiB (`max_bytes`).
+- A snapshot adds and updates rows but removes none, so after missed changes an app reconciles removed roles and
+  organisations itself (contract §7, "What a snapshot does not repair").

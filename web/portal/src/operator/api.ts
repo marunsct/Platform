@@ -143,7 +143,7 @@ function operatorEndpoints(api: ApiClient) {
     revokeUserTokens: (uid: string) => api.post<void>(`/admin/v1/users/${encodeURIComponent(uid)}:revoke-tokens`),
     // the installation's own chain only: no tenant's log is read in this area (spec §5.2)
     audit: (q: AuditFilter & { cursor: string }) => api.get<AuditPage>(`/admin/v1/audit?${params({ tenant: "installation", limit: "50", ...q })}`),
-    verifyAudit: () => api.get<AuditVerification>("/admin/v1/audit:verify"),
+    verifyAudit: () => api.get<AuditVerification>("/admin/v1/audit:verify?full=true"),
     createTenant: (body: NewTenant) => api.post<Tenant>("/v1/tenants", body),
     ownerInvitation: (tid: string) => api.get<Invitation>(`${adminPath(tid)}/owner-invitation`),
     /** email "" sends it to the same address again. */

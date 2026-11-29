@@ -1,0 +1,6 @@
+# Reviewed exceptions of scripts/ci/osv.sh. Each entry says why and until when, for example:
+#
+#   [[IgnoredVulns]]
+#   id = "GHSA-xxxx-xxxx-xxxx"
+#   ignoreUntil = 2027-03-01
+#   reason = "not reachable: …"

@@ -192,7 +192,7 @@ var Catalogue = []Control{
 		install: func(f Facts) (Status, string) {
 			c := f.Installation
 			return check(c.OK, fmt.Sprintf("%d events, every hash and link recomputed", c.Events),
-				"chain broken: "+c.Reason)
+				chainFailure(c.Reason))
 		},
 	},
 	{
@@ -237,7 +237,7 @@ var Catalogue = []Control{
 		Fix:  "Investigate the first break reported by GET /v1/tenants/{tid}/audit:verify; history was changed outside maturad.",
 		Refs: refs(soc2, "CC7.2", iso, "A.8.15"),
 		tenant: func(_ Facts, t Tenant) (Status, string) {
-			return check(t.Audit.OK, fmt.Sprintf("%d events verified", t.Audit.Events), "chain broken: "+t.Audit.Reason)
+			return check(t.Audit.OK, fmt.Sprintf("%d events verified", t.Audit.Events), chainFailure(t.Audit.Reason))
 		},
 	},
 	{
@@ -424,4 +424,12 @@ func (c Control) evaluate(f Facts) Result {
 		res.Evidence = fmt.Sprintf("%d of %d tenants fail: %s", len(failed), applicable, strings.Join(names, ", "))
 	}
 	return res
+}
+
+// chainFailure says why a chain control fails. A chain no check has reached the end of is not known to be broken.
+func chainFailure(reason string) string {
+	if strings.HasPrefix(reason, "not yet verified") {
+		return reason
+	}
+	return "chain broken: " + reason
 }

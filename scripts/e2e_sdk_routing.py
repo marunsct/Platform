@@ -318,7 +318,17 @@ async def directory_checks(control: Control, w: dict) -> None:
         cursor = str((await api.snapshot())["cursor"])
         for tid in tenants:
             add(tid, "pushed " + tid)
-        pushed = (await api.changes(cursor))["items"]
+        pushed: list = []
+
+        async def fed():
+            # a change just committed may not be in the feed yet, while maturad's relay is giving it its position
+            pushed[:] = (await api.changes(cursor))["items"]
+            return sum(e["type"] == "matura.workspace.created" for e in pushed) >= len(tenants)
+
+        until = time.monotonic() + 60
+        while not await fed():
+            assert time.monotonic() < until, f"the new workspaces are not in the feed: {pushed}"
+            await asyncio.sleep(0.2)
         for e in pushed:
             report = await sync.apply(e)
             assert report.ok and not report.waiting, report

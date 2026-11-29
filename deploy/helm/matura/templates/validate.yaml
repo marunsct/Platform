@@ -47,6 +47,10 @@
 {{- if and (gt (int .Values.maturad.preStopSeconds) 0) (semverCompare "<1.30.0-0" .Capabilities.KubeVersion.Version) }}
 {{- fail "the preStop sleep needs Kubernetes 1.30 or newer: set maturad.preStopSeconds=0 and raise maturad.shutdownDelay" }}
 {{- end }}
+{{- /* behind an ingress, every client has the ingress's address unless its X-Forwarded-For is believed */}}
+{{- if and .Values.ingress.enabled (ne .Values.env "development") (not .Values.trustedProxies) (not .Values.ingress.directClientAddresses) }}
+{{- fail "set trustedProxies to the addresses or CIDR ranges your ingress controller connects from, or every client behind it shares one address (IP allow-lists, the audit log, rate limits); ingress.directClientAddresses=true only if the ingress passes each client's own address through to the pods" }}
+{{- end }}
 {{- /* what the ingress publishes of Keycloak */}}
 {{- if and .Values.ingress.enabled .Values.keycloak.enabled }}
 {{- if eq (include "matura.realmName" .) "master" }}

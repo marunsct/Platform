@@ -6,6 +6,8 @@ on:
   pull_request:
   workflow_call:
   workflow_dispatch:
+  schedule: # weekly, so that vulnerabilities published since the last change are seen
+    - cron: "23 4 * * 1"
 
 permissions:
   contents: read
@@ -253,9 +255,31 @@ jobs:
       - name: Backup and restore, with OpenFGA
         run: deploy/test-backup.sh
 
+  # the Go tests that need a real Keycloak with Matura's extension; without one they skip themselves
+  keycloak-live:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      MATURA_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: "**/go.sum"
+      - name: Start Postgres
+        run: scripts/ci/service.sh postgres matura-ci-postgres -p 127.0.0.1:5432:5432
+      - name: Build the Keycloak image
+        run: docker build -f keycloak/Dockerfile -t matura-keycloak:ci .
+      - name: The admin client, the realm file, agents and SCIM against it
+        run: scripts/ci/test-keycloak.sh matura-keycloak:ci
+
+  # known vulnerabilities in dependencies (the images' are looked for in the images job), the dependencies' licences
+  # and static analysis
   vulnerabilities:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
@@ -266,10 +290,44 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .node-version
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: ${{ env.UV_VERSION }}
       - name: govulncheck (both Go modules)
         run: make vulncheck
+      # each check runs even when an earlier one failed, so that one run shows everything
       - name: npm audit (portal and TypeScript SDK)
+        if: ${{ !cancelled() }}
         run: make audit
+      - name: Lock files of the Python SDK, the browser tests and the Keycloak extension
+        if: ${{ !cancelled() }}
+        run: scripts/ci/osv.sh
+      - name: Licences of Go dependencies
+        if: ${{ !cancelled() }}
+        run: scripts/ci/licences.sh go
+      - name: Licences of Python dependencies
+        if: ${{ !cancelled() }}
+        run: scripts/ci/licences.sh python
+      - name: Licences of what the portal and the TypeScript SDK ship
+        if: ${{ !cancelled() }}
+        run: |
+          (cd web/portal && npm ci) && (cd sdk/typescript && npm ci)
+          scripts/ci/licences.sh npm
+      - name: staticcheck (both Go modules)
+        if: ${{ !cancelled() }}
+        run: scripts/ci/staticcheck.sh
+
+  secrets:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - name: No secret in the pull request's commits, or in any commit otherwise
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: scripts/ci/secrets.sh ${BASE:+"$BASE..$HEAD"}
 
   # the whole product on an isolated Compose stack: portal browser tests, end-to-end scripts and conformance
   e2e:
@@ -303,6 +361,20 @@ jobs:
         run: |
           docker buildx build --load -t maturad:ci --build-arg VERSION=0.0.0-ci --build-arg COMMIT="$GITHUB_SHA" .
           docker run --rm maturad:ci version | tee /dev/stderr | grep -qF "maturad 0.0.0-ci (commit $GITHUB_SHA,"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: "**/go.sum"
+      - name: The command-line tools build for every released platform, and their image runs
+        run: |
+          scripts/release/build-cli.sh 0.0.0-ci "$GITHUB_SHA" "$RUNNER_TEMP/cli"
+          docker buildx build --load -t matura-cli:ci -f scripts/release/cli.Dockerfile \
+            --build-arg VERSION=0.0.0-ci "$RUNNER_TEMP/cli"
+          docker run --rm matura-cli:ci version | tee /dev/stderr | grep -qF "matura 0.0.0-ci (commit $GITHUB_SHA,"
+      - name: No fixable high or critical vulnerability in the images
+        run: |
+          docker buildx build --load -t matura-keycloak:ci -f keycloak/Dockerfile .
+          scripts/ci/scan-images.sh maturad:ci matura-keycloak:ci matura-cli:ci
 
   workflows:
     runs-on: ubuntu-24.04

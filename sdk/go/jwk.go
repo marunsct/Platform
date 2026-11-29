@@ -4,7 +4,6 @@ package matura
 
 import (
 	"crypto"
-	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rsa"
@@ -73,12 +72,11 @@ func (k *JWK) PublicKey() (crypto.PublicKey, error) {
 		return &rsa.PublicKey{N: n, E: int(e.Int64())}, nil
 	case "EC":
 		var curve elliptic.Curve
-		var dh ecdh.Curve
 		switch k.Crv {
 		case "P-256":
-			curve, dh = elliptic.P256(), ecdh.P256()
+			curve = elliptic.P256()
 		case "P-384":
-			curve, dh = elliptic.P384(), ecdh.P384()
+			curve = elliptic.P384()
 		default:
 			return nil, errors.New("unsupported curve " + k.Crv)
 		}
@@ -98,10 +96,11 @@ func (k *JWK) PublicKey() (crypto.PublicKey, error) {
 		point[0] = 4
 		x.FillBytes(point[1 : 1+size])
 		y.FillBytes(point[1+size:])
-		if _, err := dh.NewPublicKey(point); err != nil { // checks the point is on the curve
+		key, err := ecdsa.ParseUncompressedPublicKey(curve, point) // checks the point is on the curve
+		if err != nil {
 			return nil, errors.New("bad EC point")
 		}
-		return &ecdsa.PublicKey{Curve: curve, X: x, Y: y}, nil
+		return key, nil
 	}
 	return nil, errors.New("unsupported key type " + k.Kty)
 }

@@ -109,7 +109,7 @@ func (c *CustomerKeys) Wrapper(provider string, cfg map[string]string) (Wrapper,
 		}
 		ts := c.GCPTokens
 		if ts == nil {
-			ts = GoogleMetadataToken()
+			ts = processGoogleToken()
 		}
 		return &GCPKMS{Key: key, Tokens: ts, Client: cloudClient()}, nil
 	case "azurekv":
@@ -125,7 +125,7 @@ func (c *CustomerKeys) Wrapper(provider string, cfg map[string]string) (Wrapper,
 		}
 		ts := c.AzureTokens
 		if ts == nil {
-			ts = AzureMetadataToken()
+			ts = processAzureToken()
 		}
 		return &AzureKeyVault{KeyURL: key, Tokens: ts, Client: cloudClient()}, nil
 	}

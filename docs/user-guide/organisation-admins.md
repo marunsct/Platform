@@ -120,7 +120,7 @@ A **workspace** is a part of your organisation, such as a team. It matters only 
    | **Longest sign-in, in minutes** | People sign in again after this long. |
    | **Sign out after idle, in minutes** | Ends sign-ins nobody uses. |
    | **Email domains that may be invited** | One per line. Empty means any address. |
-   | **IP allow-list** | Network addresses members may connect from. Empty means anywhere. Only owners change it. |
+   | **IP allow-list** | Network addresses members may use Matura from: this portal and Matura's own API. It does not cover your apps. Empty means anywhere. Only owners change it. |
 
 3. Click **Save security policy**.
 
@@ -129,6 +129,9 @@ A **workspace** is a part of your organisation, such as a team. It matters only 
 > **Take care with the IP allow-list.** It applies to everyone in the organisation, owners too. Matura refuses a list
 > without your own address, but it can still lock out others. If your organisation is locked out, ask the operator to
 > **Lift IP allow-list**.
+
+> **The IP allow-list does not limit your apps.** From an address outside it, members can still sign in to an app and
+> use it. To limit that, use your identity provider's or your network's own rules, if they have them.
 
 ## How to set up single sign-on
 

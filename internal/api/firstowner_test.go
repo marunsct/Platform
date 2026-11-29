@@ -187,7 +187,7 @@ func TestFirstOwnerOnce(t *testing.T) {
 		t.Fatalf("a member accepting the owner invitation: %v", got)
 	}
 
-	tid, token = create("limited", "none")
+	_, token = create("limited", "none")
 	invited.must(http.StatusOK, "POST", "/v1/invitations:accept", map[string]any{"token": token})
 
 	// no invitation while it is not active

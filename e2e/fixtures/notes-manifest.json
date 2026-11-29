@@ -13,7 +13,9 @@
       "name": "notes",
       "create": {"method": "POST", "path": "/api/notes", "body": {"title": "conformance {{marker}}"}, "permission": "note.write"},
       "list": {"method": "GET", "path": "/api/notes", "permission": "note.read"},
-      "read": {"method": "GET", "path": "/api/notes/{id}", "permission": "note.read"}
+      "read": {"method": "GET", "path": "/api/notes/{id}", "permission": "note.read"},
+      "update": {"method": "PATCH", "path": "/api/notes/{id}", "body": {"title": "conformance {{marker}}"}, "permission": "note.write"},
+      "delete": {"method": "DELETE", "path": "/api/notes/{id}", "permission": "note.write"}
     }]
   }
 }

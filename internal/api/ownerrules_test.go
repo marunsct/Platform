@@ -108,7 +108,7 @@ func TestAccessReviewOwners(t *testing.T) {
 	bothOwners("an admin's review")
 
 	// undecided owners are never lowered by default, by an admin or an owner completing it
-	rid, items = a.review(a.mallory, "revoke")
+	rid, _ = a.review(a.mallory, "revoke")
 	if got := outcomesOf(complete(a.mallory, rid)); got[a.ann.user.String()] != "owner_kept" || got[a.bob.user.String()] != "owner_kept" {
 		t.Errorf("outcomes of an unfinished review: %v", got)
 	}

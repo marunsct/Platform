@@ -7,6 +7,30 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Upgrading: do these first
 
+- **Upgrade the Keycloak image too.** Part of the protection of operator accounts is in Matura's Keycloak extension.
+  As before, upgrade `maturad` first.
+- **Do not upgrade during a database dump, a long export or an open transaction.** A migration now gives up on a table
+  lock after 10 s (`MATURA_MIGRATE_LOCK_TIMEOUT`, `database.migrate.lockTimeout`), tries six times, then fails and
+  names who held the lock.
+- **Key service:** outside development `maturad` refuses to start when it cannot wrap and unwrap a value with the
+  current key. A key service that is down also stops new replicas.
+- **Helm chart, ingress:** outside development it refuses to render with an ingress and no `trustedProxies`
+  (`ingress.directClientAddresses=true` only if client addresses reach the pods unchanged).
+- **Helm chart, metrics:** port 6006 moved from the public Service to `<release>-matura-metrics`. Point scrape
+  settings of your own there.
+- **Helm chart, identity and drains:** maturad runs as a ServiceAccount of its own: bind cloud and OpenBao roles to
+  it. The disruption budget is now `maxUnavailable: 1`; a values file that sets `minAvailable` keeps that.
+- **Sign-in events:** an existing realm records none until you run
+  [this command](docs/guide/kubernetes.md#sign-in-events-in-an-existing-realm).
+- **Audit verification:** `audit:verify` answers the stored result of a background check; add `?full=true` to check
+  now. Until that check has reached the end of a chain, `matura check` and the trust page fail the chain's control
+  ("not yet verified").
+- **`matura import --timeout`** is now the wait for each request, not for the whole run.
+- **Conformance kit:** stricter. An app that passed before may fail now
+  ([what it checks](docs/guide/conformance.md#what-it-checks)).
+- **Compose: real email.** Set `MATURA_COMPOSE_SMTP_*` in `deploy/compose/.env` to deliver through your own mail server
+  ([Send real email](docs/user-guide/getting-started.md#send-real-email)); without them mail still goes to Mailpit.
+  Each start now sets the realm's mail server from these settings, replacing one entered by hand in Keycloak.
 - The "Minimal install" example in the chart's `values.yaml` names the Keycloak database and administrator Secrets, so
   it renders.
 - **Compose: real sign-in is not silently dropped.** A stack started with `MATURA_COMPOSE_AUTH=oidc` no longer starts
@@ -61,12 +85,12 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   other address that names the old ones. In the Helm chart the internal API is on 6007.
 - **Database role:** outside development maturad refuses to start when its database role is a superuser, has
   `BYPASSRLS` or owns the tables, directly or through membership.
-- **Migrations 0016 to 0056** (32 files; some numbers are unused). Migration 0026 drops every stored idempotent
+- **Migrations 0016 to 0058** (34 files; some numbers are unused). Migration 0026 drops every stored idempotent
   response (a retry of an earlier request answers 409); 0027 erases the bodies of emails already sent or failed; 0046
   renames `db_server` and `placement`, leaving views; after 0036 and 0037, logins of the database roles of tenants that
   are suspended or waiting for deletion are disabled and a plan's `limits.postgres` is applied; from 0022 a tenant with
   agents keeps its audit log at least six months.
-  [What each one asks of you](docs/guide/upgrade.md#migrations-0016-to-0056). `maturad migrate` is a new command;
+  [What each one asks of you](docs/guide/upgrade.md#migrations-0016-to-0058). `maturad migrate` is a new command;
   without `MATURA_MIGRATE_DATABASE_URL` a serving maturad refuses to start on a schema that lacks a migration.
 - **Helm chart:** a pre-install and pre-upgrade Job migrates and the serving pods no longer get the owner URL; the
   chart generates no secret, so `kek`, `internalToken` and `keycloakClientSecret` (at least 32 characters) must come
@@ -90,6 +114,33 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Changed behaviour that apps, scripts and administrators notice
 
+- Tenant owners and admins can no longer list or end the sessions of an operator's account, or reset its second
+  factors; SCIM does not link, rename, sign out or erase it. An identity provider cannot sign it in for the first
+  time while it has no second factor, and does not link an unverified account that is in use.
+- While a tenant has a live SCIM token, a removed member does not rejoin by signing in through SSO
+  (`not_provisioned`).
+- A request is stopped after 25 s (a few bulk calls: 10 minutes) with 503 `timeout`. Headers over 64 KiB are refused.
+  Unknown API paths and methods answer 404 and 405 as problem documents.
+- Refused requests are audited at most 5 times in a burst, then once a minute, per caller, reason and tenant, with the
+  route as the target. An audit event keeps at most 512 bytes of target and 64 KiB of data.
+- **Idempotency:** a first attempt that ended without storing a response answers 409 `idempotency-in-flight` with
+  `Retry-After`, then, after about 2 minutes, `idempotency-unknown`. It is not run again under that key.
+- With `MATURA_TENANT_KEYS=off`, calls that would change or create keys now do nothing besides answering 501.
+- Statements on registered database servers time out (`MATURA_PROVISIONER_STATEMENT_TIMEOUT`, 2m; lock waits 10 s)
+  and are retried. Passwords are sent to those servers as SCRAM-SHA-256 verifiers; a server that refuses pre-hashed
+  passwords fails the placement.
+- The OpenFGA mirror's full resync removes stale tuples. A change that is refused or unreadable 20 times in a row is
+  skipped and audited (`fga.change_skipped`).
+- **SDKs:** answer 503 with `Retry-After`, not 401, while no signing key can be loaded (Python `KeysUnavailable`, and
+  the same in TypeScript; Go `ErrKeysUnavailable`). A token with a known key no longer waits for a key fetch. Webhook
+  bodies over 1 MiB are refused (413).
+- **Go SDK:** `EntitlementCache` returns stale entries at once and refreshes them in the background; `FieldCipher`
+  bounds and expires the data keys it holds.
+- `matura import` takes a fresh token from `MATURA_TOKEN_COMMAND`, resumes with `--state`, and exits 3 when it is
+  signed out.
+- The conformance kit also sends not-yet-valid, tampered, unsigned, HS256-signed and tenant-less tokens, checks the
+  read permission, tests the manifest's new `update` and `delete` endpoints from another tenant and, with
+  `enforces_membership`, a removed member.
 - Only owners remove a verified domain (the last one stays while SSO only is on) and change the IP allow-list. Admins
   can no longer revoke an owner's tokens or change owner invitations.
 - A sign-in that needs a second factor now fails, naming the cause, when the realm cannot enrol or ask for one (update
@@ -146,6 +197,12 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Security
 
+- A tenant owner whose verified domain held an installation operator's address could take that account over.
+- Single sign-on linked an existing account whose address was never verified, leaving its password in place.
+- A member removed from a tenant came back at their next SSO sign-in although a SCIM directory no longer assigned them.
+- Any signed-in account could grow the installation audit chain without limit by being refused.
+- Passwords of tenants' database roles were sent in clear text and could reach server logs.
+- A request could wait on a database lock without limit, and tenant key calls answered 501 and then did the work.
 - An admin could lower an owner's role through an access review, undo SSO only by removing the verified domain, or lock
   owners out with the IP allow-list. Only owners can now.
 - With the realm's second-factor setup disabled or misnamed, a password alone counted as two factors.
@@ -169,6 +226,20 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - Requests to random paths grew metrics memory without bound; public and credential routes had no rate limit.
 
 ### Fixed
+
+- The readiness report and the public trust page no longer recompute every audit chain inside one request; audit reads
+  no longer load every erased user.
+- Revocation checks no longer queue behind one database read; the list of recently seen users is bounded.
+- Cloud key services can use IRSA, EKS Pod Identity, AKS Workload Identity, and for OpenBao or Vault a token file or
+  Kubernetes auth ([how](docs/guide/key-rotation.md#how-maturad-logs-in-to-a-key-service)); calls are retried. Not run
+  against a live cloud.
+- The chart gains image pull secrets, a registry mirror, zone spread, more Keycloak and OpenFGA settings, and optional
+  network policy limits on who connects and where maturad and Keycloak connect.
+- The Python SDK escapes path segments.
+- Releases attach the `matura` and `matura-conformance` binaries and publish the `matura-cli` image. CI adds
+  vulnerability, image, licence, secret and static analysis checks, live Keycloak tests and a weekly run.
+- Documentation no longer says that a snapshot repairs deletions, that a webhook secret can be rotated or that the
+  three SDKs are equal.
 
 - The Compose stack no longer makes a demo client `agentcanvas` of its own. Registering an app of that name left it
   unmanaged: Matura set neither its redirect URIs nor its token settings. On a stack that has it, delete the client in

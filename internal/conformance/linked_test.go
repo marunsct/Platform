@@ -315,6 +315,78 @@ func TestValkeyLevel3(t *testing.T) {
 	}
 }
 
+// The server gets a command only once it is on the record, so that no answer can come before it is.
+func TestProxyRecordsBeforeForwarding(t *testing.T) {
+	upstream, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer upstream.Close()
+	got := make(chan []byte, 16)
+	go func() {
+		c, err := upstream.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		for {
+			b := make([]byte, 1024)
+			n, err := c.Read(b)
+			if err != nil {
+				close(got)
+				return
+			}
+			got <- b[:n]
+		}
+	}()
+	p, err := startProxy("127.0.0.1:0", upstream.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = p.close() }()
+	client, err := net.Dial("tcp", p.ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	const ping, rest = "*1\r\n$4\r\nPING\r\n", "inline command\r\n"
+	// once the connection is being served, hold the record: nothing can be added to it
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		p.mu.Lock()
+		if len(p.conns) > 0 {
+			break
+		}
+		p.mu.Unlock()
+		if time.Now().After(deadline) {
+			t.Fatal("the proxy did not take the connection")
+		}
+	}
+	if _, err := client.Write([]byte(ping + ping + rest)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case b := <-got:
+		p.mu.Unlock()
+		t.Fatalf("forwarded before it was recorded: %q", b)
+	case <-time.After(300 * time.Millisecond):
+	}
+	p.mu.Unlock()
+	// everything arrives, what cannot be parsed too
+	var all []byte
+	for len(all) < len(ping+ping+rest) {
+		select {
+		case b := <-got:
+			all = append(all, b...)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("forwarded only %q", all)
+		}
+	}
+	if string(all) != ping+ping+rest || p.mark() != 2 {
+		t.Fatalf("forwarded %q, recorded %d commands", all, p.mark())
+	}
+}
+
 // Without a server the checks are reported as skipped, not passed.
 func TestLevel3NeedsAServer(t *testing.T) {
 	rep, _ := runAgainst(t, leaks{}, strings.Replace(jobsManifest, `"conformance": {`,

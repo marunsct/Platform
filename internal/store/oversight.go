@@ -101,22 +101,3 @@ func (s *Store) RecordOversight(ctx context.Context, app App, tenantID uuid.UUID
 	})
 	return created, err
 }
-
-// OversightStats counts a tenant's oversight records in the last 90 days, for readiness.
-func oversightCounts(ctx context.Context, tx pgx.Tx) (map[uuid.UUID]int, error) {
-	rows, err := tx.Query(ctx, `SELECT tenant_id, count(*) FROM agent_oversight WHERE occurred_at > now() - interval '90 days'
-		GROUP BY tenant_id`)
-	if err != nil {
-		return nil, err
-	}
-	out := map[uuid.UUID]int{}
-	for rows.Next() {
-		var id uuid.UUID
-		var n int
-		if err := rows.Scan(&id, &n); err != nil {
-			return nil, err
-		}
-		out[id] = n
-	}
-	return out, rows.Err()
-}

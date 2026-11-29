@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package privacy runs maturad's data-protection background work (TS17, technical specification §14): it builds
-// tenant export bundles, clears expired ones, and purges audit events past each tenant's retention.
+// tenant export bundles, clears expired ones, purges audit events past each tenant's retention, and verifies the
+// audit chains a little at a time (§13).
 package privacy
 
 import (
@@ -19,11 +20,16 @@ const lockKey = 7351008
 
 // Worker runs on every maturad replica; an advisory lock makes exactly one of them active.
 type Worker struct {
-	Store       *store.Store
-	Log         *slog.Logger
-	Interval    time.Duration // between export rounds; default 2 s
-	PurgeEvery  time.Duration // between retention runs; default 1 h
-	lastPurgeAt time.Time
+	Store      *store.Store
+	Log        *slog.Logger
+	Interval   time.Duration // between export rounds; default 2 s
+	PurgeEvery time.Duration // between retention runs; default 1 h
+	// audit verification: how long it may take of each round (default 2 s), how long a chain checked to its head is
+	// left alone (default 5 min), and how often a chain is checked again from its anchor (default 7 days)
+	VerifyBudget time.Duration
+	VerifyEvery  time.Duration
+	FullEvery    time.Duration
+	lastPurgeAt  time.Time
 }
 
 func (w *Worker) defaults() {
@@ -32,6 +38,15 @@ func (w *Worker) defaults() {
 	}
 	if w.PurgeEvery == 0 {
 		w.PurgeEvery = time.Hour
+	}
+	if w.VerifyBudget == 0 {
+		w.VerifyBudget = 2 * time.Second
+	}
+	if w.VerifyEvery == 0 {
+		w.VerifyEvery = 5 * time.Minute
+	}
+	if w.FullEvery == 0 {
+		w.FullEvery = 7 * 24 * time.Hour
 	}
 	if w.Log == nil {
 		w.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -69,6 +84,9 @@ func (w *Worker) lead(ctx context.Context) {
 				w.Log.Warn("privacy worker: retention run failed", "err", err)
 			}
 			w.lastPurgeAt = time.Now()
+		}
+		if err := w.Verify(ctx); err != nil && ctx.Err() == nil {
+			w.Log.Warn("privacy worker: audit verification failed", "err", err)
 		}
 		select {
 		case <-ctx.Done():
@@ -114,6 +132,19 @@ func (w *Worker) Exports(ctx context.Context) error {
 		}
 	}
 	_, err := w.Store.ExpireExports(ctx)
+	return err
+}
+
+// Verify goes on with the verification of the audit chains for one round's budget and logs every broken chain it
+// came across.
+func (w *Worker) Verify(ctx context.Context) error {
+	w.defaults()
+	broken, err := w.Store.VerifyAuditChains(ctx, store.AuditCheck{Budget: w.VerifyBudget, Every: w.VerifyEvery,
+		Full: w.FullEvery})
+	for _, c := range broken {
+		w.Log.Error("audit chain is broken: history was changed outside maturad", "chain", c.Chain,
+			"seq", c.FirstBreak.Seq, "reason", c.FirstBreak.Reason)
+	}
 	return err
 }
 

@@ -8,6 +8,27 @@
   "loginWithEmailAllowed": true,
   "duplicateEmailsAllowed": false,
   "bruteForceProtected": true,
+  "eventsEnabled": true,
+  "eventsExpiration": 7776000,
+  "eventsListeners": ["jboss-logging"],
+  "enabledEventTypes": [
+    "LOGIN",
+    "LOGIN_ERROR",
+    "LOGOUT",
+    "CLIENT_LOGIN_ERROR",
+    "REGISTER",
+    "IDENTITY_PROVIDER_LOGIN",
+    "IDENTITY_PROVIDER_LOGIN_ERROR",
+    "RESET_PASSWORD",
+    "RESET_PASSWORD_ERROR",
+    "UPDATE_PASSWORD",
+    "UPDATE_TOTP",
+    "REMOVE_TOTP",
+    "UPDATE_CREDENTIAL",
+    "REMOVE_CREDENTIAL"
+  ],
+  "adminEventsEnabled": true,
+  "adminEventsDetailsEnabled": false,
   "accessTokenLifespan": 300,
   "ssoSessionIdleTimeout": 1800,
   "revokeRefreshToken": true,
@@ -18,7 +39,8 @@
   "resetCredentialsFlow": "matura reset credentials",
   "directGrantFlow": "matura direct grant",
   "attributes": {
-    "allowedProtocolMapperTypesForClientAdministrators": "matura-token-mapper"
+    "allowedProtocolMapperTypesForClientAdministrators": "matura-token-mapper",
+    "adminEventsExpiration": "7776000"
   },
   "otpPolicyType": "totp",
   "otpPolicyAlgorithm": "HmacSHA1",

@@ -19,6 +19,21 @@ export class InvalidToken extends Error {
   }
 }
 
+/**
+ * No signing key has been loaded because the JWKS endpoint failed, so no token can be judged: answer 503 with
+ * `Retry-After` and let the caller retry; it is not signed out. It is not an {@link InvalidToken}.
+ */
+export class KeysUnavailable extends Error {
+  readonly status = 503;
+  /** When the endpoint is asked again at the latest, in seconds. */
+  readonly retryAfterSeconds: number;
+  constructor(message: string, retryAfterSeconds = 10) {
+    super(message);
+    this.name = "KeysUnavailable";
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
+}
+
 export interface Jwk extends JsonWebKey {
   kid?: string;
   alg?: string;
@@ -46,6 +61,11 @@ export interface VerifierOptions {
   jwksRefetchMinSeconds?: number;
   /** How long one JWKS fetch may take, in seconds (default 10). */
   jwksTimeoutSeconds?: number;
+  /**
+   * How long a token with an unknown `kid` waits for the fetch before it is refused, when other keys are already held,
+   * in seconds (default 2). With no keys yet, callers wait for the fetch itself.
+   */
+  jwksUnknownKidWaitSeconds?: number;
   /** Current time in Unix seconds, for tests. */
   now?: () => number;
   /** `fetch` implementation (default: the global one). */
@@ -113,8 +133,9 @@ function checkAccessToken(header: Record<string, unknown>, claims: Record<string
  * it is an access token: ID, refresh and logout tokens are refused (contract §2.1).
  *
  * Keys come from the realm's JWKS endpoint, cached for `jwksCacheSeconds`; a token with an unknown `kid` triggers one
- * refetch (at most every `jwksRefetchMinSeconds`), so key rotation works without a restart. While the endpoint is
- * down, the keys already known keep working and it is asked at most once every `jwksRefetchMinSeconds`.
+ * refetch (at most every `jwksRefetchMinSeconds`), so key rotation works without a restart. A token signed with a key
+ * already held never waits for a fetch: an expired cache is refreshed beside it. While the endpoint is down or hangs,
+ * the known keys keep working and it is asked at most once every `jwksRefetchMinSeconds`.
  */
 export class Verifier {
   readonly issuer: string;
@@ -124,6 +145,7 @@ export class Verifier {
   private readonly cacheSeconds: number;
   private readonly refetchMinSeconds: number;
   private readonly timeoutMs: number;
+  private readonly unknownWaitMs: number;
   private readonly clock: () => number;
   private readonly fetchImpl: typeof fetch | undefined;
   private readonly isStatic: boolean;
@@ -143,6 +165,7 @@ export class Verifier {
     this.cacheSeconds = opts.jwksCacheSeconds ?? 300;
     this.refetchMinSeconds = opts.jwksRefetchMinSeconds ?? 10;
     this.timeoutMs = Math.ceil((opts.jwksTimeoutSeconds ?? 10) * 1000);
+    this.unknownWaitMs = Math.ceil((opts.jwksUnknownKidWaitSeconds ?? 2) * 1000);
     this.clock = opts.now ?? (() => Date.now() / 1000);
     this.fetchImpl = opts.fetch;
     this.isStatic = opts.jwks !== undefined;
@@ -150,7 +173,10 @@ export class Verifier {
     if (opts.jwks) this.keys = [...(opts.jwks.keys ?? [])];
   }
 
-  /** Verify a token and return its {@link Principal}; throws {@link InvalidToken}. */
+  /**
+   * Verify a token and return its {@link Principal}; throws {@link InvalidToken}, or {@link KeysUnavailable} when no
+   * signing key could be loaded.
+   */
   async verify(token: string): Promise<Principal> {
     if (typeof token !== "string") throw new InvalidToken("malformed token");
     const parts = token.split(".");
@@ -226,15 +252,19 @@ export class Verifier {
     if (this.isStatic) {
       jwk = this.find(kid, alg);
     } else {
-      if (this.clock() - this.fetchedAt > this.cacheSeconds && this.mayFetch()) await this.refreshKeepingOld();
       jwk = this.find(kid, alg);
-      // an unknown kid usually means the realm rotated its keys: refetch once, but not more than every few seconds
-      if (!jwk && this.mayFetch()) {
-        await this.refreshKeepingOld();
+      if (jwk) {
+        // nobody holding a known key waits for the refresh; a failed one leaves the keys as they are
+        if (this.clock() - this.fetchedAt > this.cacheSeconds && this.mayFetch()) void this.refresh().catch(() => {});
+      } else if (this.inflight || this.mayFetch()) {
+        // an unknown kid usually means the realm rotated its keys: refetch once, but not more than every few seconds
+        await this.awaitRefresh();
         jwk = this.find(kid, alg);
       }
       if (!jwk && this.keys.length === 0) {
-        throw new InvalidToken(`cannot find the token's signing key: ${this.lastError || "the JWKS has no keys"}`);
+        const why = `cannot find the token's signing key: ${this.lastError || "the JWKS has no keys"}`;
+        if (this.lastError) throw new KeysUnavailable(why, Math.ceil(this.refetchMinSeconds));
+        throw new InvalidToken(why);
       }
     }
     if (!jwk) throw new InvalidToken("token signed with an unknown key");
@@ -255,12 +285,21 @@ export class Verifier {
     return this.clock() - this.triedAt >= this.refetchMinSeconds;
   }
 
-  /** Refetch the keys; when that fails, keep using the ones already known (fail only when there are none). */
-  private async refreshKeepingOld(): Promise<void> {
+  /**
+   * Wait for a refetch of the keys, however it ends. With keys held, only for `jwksUnknownKidWaitSeconds`: the fetch
+   * goes on, and the token is judged by the keys there are.
+   */
+  private async awaitRefresh(): Promise<void> {
+    const done = this.refresh().catch(() => {});
+    if (this.keys.length === 0) return done; // nothing to serve meanwhile
+    let timer: NodeJS.Timeout | undefined;
+    const bound = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, this.unknownWaitMs);
+    });
     try {
-      await this.refresh();
-    } catch (err) {
-      if (this.keys.length === 0) throw err;
+      await Promise.race([done, bound]);
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -276,17 +315,30 @@ export class Verifier {
 
   private async fetchJwks(): Promise<void> {
     const f = this.fetchImpl ?? globalThis.fetch;
+    const abort = new AbortController();
+    let timer: NodeJS.Timeout | undefined;
+    // the race ends the attempt also when a `fetch` of the caller's ignores the signal
+    const late = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        const err = new Error(`no answer from ${this.jwksUrl} within ${this.timeoutMs} ms`);
+        reject(err);
+        abort.abort(err);
+      }, this.timeoutMs);
+    });
+    const read = async (): Promise<unknown> => {
+      const r = await f(this.jwksUrl, { headers: { accept: "application/json" }, signal: abort.signal });
+      if (!r.ok) throw new Error(`HTTP ${r.status} from ${this.jwksUrl}`);
+      return ((await r.json()) as { keys?: unknown } | null)?.keys;
+    };
     let keys: unknown;
     try {
-      const r = await f(this.jwksUrl, {
-        headers: { accept: "application/json" }, signal: AbortSignal.timeout(this.timeoutMs),
-      });
-      if (!r.ok) throw new Error(`HTTP ${r.status} from ${this.jwksUrl}`);
-      keys = ((await r.json()) as { keys?: unknown } | null)?.keys;
+      keys = await Promise.race([read(), late]);
       if (!Array.isArray(keys)) throw new Error("the JWKS has no keys");
     } catch (err) {
-      this.lastError = (err as Error).message; // the old keys (if any) stay
-      throw new InvalidToken(`cannot find the token's signing key: ${this.lastError}`);
+      this.lastError = (err as Error).message || "the fetch failed"; // the old keys (if any) stay
+      throw err;
+    } finally {
+      clearTimeout(timer);
     }
     this.keys = (keys as unknown[]).filter((k): k is Jwk => !!k && typeof k === "object");
     this.fetchedAt = this.clock();

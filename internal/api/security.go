@@ -106,17 +106,59 @@ func (s *Server) checkIP(r *http.Request, tid uuid.UUID) error {
 	return nil
 }
 
+// How many refusals of one kind a caller can add to one audit chain: a burst, and then one a minute (per replica).
+// Anyone who can sign in can be refused as often as the rate limit lets them ask, and the audit log must not grow at
+// that rate.
+const (
+	deniedRate  = 1.0 / 60
+	deniedBurst = 5
+)
+
+// what is kept of a refused request's path
+const maxDeniedPath = 256
+
+// refusedRoute names the route of a refused request. It is what the audit log shows as the target: never the path,
+// which the caller writes. Before a request reaches its route, only the prefix is known.
+func refusedRoute(pattern string) string {
+	if _, path, ok := strings.Cut(pattern, " "); ok {
+		return path
+	}
+	if strings.HasPrefix(pattern, "/admin/v1/") {
+		return "/admin/v1/*"
+	}
+	return "/v1/*"
+}
+
+func cut(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return strings.ToValidUTF8(s[:n], "")
+}
+
 // auditDenied records a refused request in the tenant's audit log (or the installation's when the path names no
-// tenant). It never fails the response.
+// tenant), unless the caller has had that refusal recorded too often lately. It never fails the response.
 func (s *Server) auditDenied(r *http.Request, reason string) {
 	p := principalFrom(r.Context())
 	var tid uuid.UUID
 	if v := r.PathValue("tid"); v != "" {
 		tid, _ = uuid.Parse(v)
 	}
-	ctx := context.WithoutCancel(r.Context())
+	who := p.UserID
+	if p.Actor != nil { // an agent uses up its own allowance, not that of the person it acts for
+		who = p.Actor.ID
+	} else if who == uuid.Nil {
+		who = p.AppID
+	}
+	// per tenant too, so that being refused in one organisation does not hide a refusal from another
+	if ok, _ := s.denied.Take(who.String() + " " + reason + " " + tid.String()); !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+	defer cancel()
 	if err := s.store.RecordAudit(ctx, store.Scope{UserID: p.UserID, Operator: p.Operator}, tid, "authz.denied",
-		r.URL.Path, map[string]any{"method": r.Method, "path": r.URL.Path, "reason": reason}); err != nil {
+		refusedRoute(r.Pattern), map[string]any{"method": cut(r.Method, 16), "path": cut(r.URL.Path, maxDeniedPath),
+			"reason": reason}); err != nil {
 		s.log.WarnContext(ctx, "recording a refused request", "err", err)
 	}
 }

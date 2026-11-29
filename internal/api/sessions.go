@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -214,8 +215,45 @@ var errNotGoverned = errors.New("your organisation does not govern this account,
 	"installation's operators) can see or change its sign-in. A company organisation governs an active member whose " +
 	"account it created, or whose verified email address is in a domain it has verified")
 
+// errInstallationAccount refuses a tenant action on an account that runs the installation.
+var errInstallationAccount = errors.New(errNotGoverned.Error() + ". Accounts that run this installation are " +
+	"managed by its operators")
+
+// defaultOperatorRole is the operator role where the authenticator names none (development sign-in).
+const defaultOperatorRole = "matura-operator"
+
+// operatorRole is the realm role that makes an account an operator's; empty when no account is.
+func (s *Server) operatorRole() string {
+	switch a := s.auth.(type) {
+	case JWTAuthenticator:
+		return a.OperatorRole
+	case *JWTAuthenticator:
+		return a.OperatorRole
+	}
+	return defaultOperatorRole
+}
+
+// installationAccount says whether the account holds the operator role. Such an account is outside tenant
+// governance (§16.3): verifying its address's domain, or having once created it, gives a tenant no say over it. When
+// Keycloak cannot say, the error is keycloak.ErrUnavailable (503), so a failure never reads as "no".
+func (s *Server) installationAccount(ctx context.Context, uid uuid.UUID) (bool, error) {
+	role := s.operatorRole()
+	if s.kc == nil || role == "" {
+		return false, nil
+	}
+	has, err := s.kc.HasRealmRole(ctx, uid.String(), role)
+	switch {
+	case errors.Is(err, keycloak.ErrNotFound): // no sign-in account to protect
+		return false, nil
+	case err != nil: // %v: whatever Keycloak answered, the caller is to try again
+		return false, fmt.Errorf("%w: reading the realm roles of account %s: %v", keycloak.ErrUnavailable, uid, err)
+	}
+	return has, nil
+}
+
 // governedMember checks a tenant owner or admin may act on a member's Keycloak account: the target is a member,
-// admins do not act on owners, and the tenant governs the person (store.GovernsUser). Operators (with approved support access) skip the governance rule.
+// admins do not act on owners, and the tenant governs the person (store.GovernsUser). Operators (with approved
+// support access) skip the governance rule. An operator's account is for operators only (installationAccount).
 func (s *Server) governedMember(w http.ResponseWriter, r *http.Request) (uuid.UUID, uuid.UUID, store.Scope, bool) {
 	tid, ok := pathUUID(w, r, "tid")
 	if !ok {
@@ -255,6 +293,18 @@ func (s *Server) governedMember(w http.ResponseWriter, r *http.Request) (uuid.UU
 		}
 		if !governs {
 			problem(w, http.StatusForbidden, "not-governed", errNotGoverned.Error())
+			return tid, uid, sc, false
+		}
+	}
+	// after the governance rule, so that only a tenant that would otherwise act learns whose account it is
+	if !principalFrom(r.Context()).Operator {
+		operators, err := s.installationAccount(r.Context(), uid)
+		if err != nil {
+			s.kcFail(w, r, err)
+			return tid, uid, sc, false
+		}
+		if operators {
+			problem(w, http.StatusForbidden, "not-governed", errInstallationAccount.Error())
 			return tid, uid, sc, false
 		}
 	}

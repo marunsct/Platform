@@ -4,6 +4,7 @@ package store
 
 import (
 	"context"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -20,13 +21,15 @@ type FGAState struct {
 	BaseHash    string
 	Cursor      *int64 // nil: write every current fact again
 	SyncedAt    *time.Time
+	Skipped     int64 // changes the sync gave up on (SkipFGAChange)
 }
 
 func (s *Store) FGAState(ctx context.Context) (FGAState, error) {
 	var out FGAState
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `SELECT coalesce(store_id, ''), coalesce(base_model_id, ''), coalesce(base_hash, ''),
-			cursor, synced_at FROM fga_state`).Scan(&out.StoreID, &out.BaseModelID, &out.BaseHash, &out.Cursor, &out.SyncedAt)
+			cursor, synced_at, skipped FROM fga_state`).Scan(&out.StoreID, &out.BaseModelID, &out.BaseHash, &out.Cursor,
+			&out.SyncedAt, &out.Skipped)
 	})
 	return out, err
 }
@@ -73,6 +76,24 @@ func (s *Store) SetFGACursor(ctx context.Context, cursor *int64) error {
 	return s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `UPDATE fga_state SET cursor = $1, synced_at = now()`, cursor)
 		return err
+	})
+}
+
+// SkipFGAChange moves the sync's cursor past a change it cannot apply, counts it and records it in the installation's
+// audit log. Nothing applies the change afterwards; a full sync (a cleared cursor) mirrors what is then true.
+func (s *Store) SkipFGAChange(ctx context.Context, c Change, cause error) error {
+	reason := storable(cause.Error(), 500)
+	return s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE fga_state SET cursor = $1, synced_at = now(), skipped = skipped + 1
+			WHERE cursor < $1`, c.Seq)
+		if err != nil || tag.RowsAffected() == 0 { // passed already
+			return err
+		}
+		detail := map[string]any{"seq": c.Seq, "change": c.ID, "type": c.Type, "subject": c.Subject, "error": reason}
+		if c.TenantID != nil {
+			detail["tenant_id"] = *c.TenantID
+		}
+		return audit(ctx, tx, uuid.Nil, "fga.change_skipped", "fga/changes/"+strconv.FormatInt(c.Seq, 10), detail)
 	})
 }
 

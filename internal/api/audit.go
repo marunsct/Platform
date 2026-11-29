@@ -3,6 +3,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strconv"
@@ -141,17 +142,75 @@ func (s *Server) verifyAudit(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	full, ok := fullParam(w, r)
+	if !ok {
+		return
+	}
 	sc, _, err := s.tenantAccess(r, tid, true)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	out, err := s.store.VerifyAudit(r.Context(), sc, tid)
-	if err != nil {
-		s.fail(w, r, err)
-		return
+	s.writeVerification(w, r, sc, tid, full)
+}
+
+// How long a check made for a request may take: it stops after fullCheckBudget with what it has, and
+// fullCheckTimeout ends a read that hangs.
+const (
+	fullCheckBudget  = 20 * time.Second
+	fullCheckTimeout = 25 * time.Second
+)
+
+func fullParam(w http.ResponseWriter, r *http.Request) (full, ok bool) {
+	v := r.URL.Query().Get("full")
+	if v == "" {
+		return false, true
 	}
-	writeJSON(w, http.StatusOK, out)
+	full, err := strconv.ParseBool(v)
+	if err != nil {
+		problem(w, http.StatusBadRequest, "bad-request", "full must be true or false")
+		return false, false
+	}
+	return full, true
+}
+
+// writeVerification answers audit:verify: from what the background verification stored, or, with full or when it has
+// not taken the chain yet, by checking the chain now for as long as a request may. An answer that does not cover the
+// chain up to a head or a break is 202 with "complete": false and the position reached.
+func (s *Server) writeVerification(w http.ResponseWriter, r *http.Request, sc store.Scope, tid uuid.UUID, full bool) {
+	var out store.AuditVerification
+	var found bool
+	var err error
+	if !full {
+		if out, found, err = s.store.StoredAuditVerification(r.Context(), sc, tid); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+	}
+	if !found {
+		ctx, cancel := context.WithTimeout(r.Context(), fullCheckTimeout)
+		defer cancel()
+		if out, err = s.store.VerifyAuditFrom(ctx, sc, tid, 0, "", fullCheckBudget); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		if out.FirstBreak != nil {
+			s.log.ErrorContext(ctx, "audit chain is broken: history was changed outside maturad", "chain", tid,
+				"seq", out.FirstBreak.Seq, "reason", out.FirstBreak.Reason)
+			// only a full check asked for is kept: a first look leaves the chain to the background verification
+			if full {
+				if _, err := s.store.RecordAuditBreak(ctx, tid, out); err != nil {
+					s.log.WarnContext(ctx, "audit break not recorded", "chain", tid, "err", err)
+				}
+			}
+		}
+	}
+	status := http.StatusOK
+	if !out.Complete {
+		status = http.StatusAccepted
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, status, out)
 }
 
 // adminTenant reads ?tenant: a tenant id, "installation" for events with no tenant, or nothing for every event.
@@ -189,12 +248,11 @@ func (s *Server) adminVerifyAudit(w http.ResponseWriter, r *http.Request) {
 	if q.Tenant != nil {
 		tid = *q.Tenant
 	}
-	out, err := s.store.VerifyAudit(r.Context(), operatorScope(r), tid)
-	if err != nil {
-		s.fail(w, r, err)
+	full, ok := fullParam(w, r)
+	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, out)
+	s.writeVerification(w, r, operatorScope(r), tid, full)
 }
 
 // --- streaming destinations ---------------------------------------------------------------------------------------

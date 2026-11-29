@@ -127,13 +127,27 @@ one.
 
 | IdP action | In Matura |
 |---|---|
-| **Create**, email in a verified domain | If a Matura account with that email exists, it is linked (refused with 409 while the account has not verified the email); otherwise one is created (email verified, no password). The person joins the organisation with the default role and each enabled app's default role. Someone who is already a member, for example after signing in through SSO, is adopted. |
+| **Create**, email in a verified domain | If a Matura account with that email exists, it is linked (refused with 409 while the account has not verified the email, and for an [operator's account](#operator-accounts)); otherwise one is created (email verified, no password). The person joins the organisation with the default role and each enabled app's default role. Someone who is already a member, for example after signing in through SSO, is adopted. |
 | **Create**, other domain | Refused (400). |
 | **Create**, organisation full | Refused (403, "plan limit"). Raise `max_members` or remove members. |
 | **Update** | Name, email (in a verified domain), employee number and department are kept in your organisation's record. They are copied to the person's Matura profile and sign-in account only while that account's email is in your verified domains, or SCIM or your temporary-password invitation created it. |
 | **Deactivate** (`active: false`) | The membership is deactivated and group grants are revoked: no new tokens for your organisation, and its current access tokens are revoked at once (an app that does not follow revocations accepts them for up to 5 minutes). If your organisation governs the account (its email is in a verified domain, or SCIM or your invitation created it), the person is also signed out everywhere. The last active owner cannot be deactivated (400). |
 | **Reactivate** | The membership and its group grants come back. |
 | **Delete** | The person leaves the organisation and its groups and their grants are revoked; if your organisation governs the account they are signed out. Their account is **erased** only when all three hold: SCIM created it, its email is in your verified domains, and the person belongs to no other organisation, their personal workspace included. Otherwise the account stays, because it is still theirs elsewhere. |
+
+**Removed stays removed.** While your organisation has a live SCIM token (not revoked or expired), someone who was
+removed, by SCIM `DELETE` or by hand, does not rejoin by signing in through your [identity
+provider](sso.md#3-what-happens-at-sign-in): that sign-in is refused with "your organisation's directory has not
+assigned you" until the directory creates them again, or an owner or admin adds or invites them. Someone who was
+never a member still joins at their first sign-in. A `DELETE` that erased the account (see the table) leaves nothing to
+recognise them by, so also unassign them from the application in your identity provider.
+
+<a id="operator-accounts"></a>**Operator accounts.** An account that runs this Matura installation is outside every
+organisation's control ([SSO guide §1](sso.md#1-prove-you-own-your-email-domain)). Creating a user for it answers
+409. If it is provisioned already, updates, deactivation and deletion change your organisation's record and
+membership only; the account is not renamed, signed out or erased. While maturad cannot ask Keycloak for an account's
+roles, a request that would touch the account answers 503 and the identity provider retries; a deactivation takes
+effect for your organisation at once, and the retry signs the person out.
 
 Agents and service accounts ([agents guide](agents.md)) are not SCIM users. They never appear in `/Users` and
 cannot be provisioned.
@@ -145,7 +159,8 @@ cannot be provisioned.
 | 401 on every request | The token is wrong, revoked or expired, or belongs to another organisation's URL. Okta: do not type `Bearer` yourself. |
 | 403 "this organisation is not active" | The organisation is suspended. |
 | 400 `invalidValue` "…not in one of this organisation's verified domains" | Verify the domain (§1), or fix the IdP's `userName` / email mapping. |
-| 409 "…exists but has not verified it" | An account was registered with the address and never confirmed it. Its owner confirms it, or an operator deletes it; then the IdP retries. |
+| 409 "…exists but has not verified it" | An account was registered with the address and never confirmed it. An operator deletes it (or its owner confirms it, if they created it themselves); then the IdP retries. |
+| 409 "…managed by its operators" | The address belongs to an account that runs the installation. Take it out of the assignment; an owner or admin can add it as a member by hand. |
 | 409 `uniqueness` | That `userName` or `externalId` is already provisioned. The IdP should match the existing user (Okta and Entra do so through a filter). |
 | 412 | The resource changed since the IdP read it (`If-Match`). The IdP retries after reading it again. |
 | 400 `invalidFilter` | Only `eq` filters joined by `and` are supported (see spec §19.2). |

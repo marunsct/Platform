@@ -110,6 +110,44 @@ The test mailbox forgets its emails when it stops. If you also started Valkey ([
 **Ports already in use?** Set other ports before you start, then use them in every address:
 `export MATURA_COMPOSE_PORT=7001 MATURA_COMPOSE_KEYCLOAK_PORT=7002 MATURA_COMPOSE_MAILPIT_PORT=7003 MATURA_COMPOSE_OPENFGA_PORT=7004`.
 
+## Send real email
+
+By default every email goes to the test mailbox (http://localhost:6003), and nothing reaches a real inbox. To deliver
+invitations, sign-up checks and password resets, give Matura the details of a mail server that you may send through:
+your company's, or an email service. It must accept connections on port 587 with STARTTLS.
+
+1. Open the file `deploy/compose/.env` in a text editor and add these lines with your own values:
+
+   ```
+   MATURA_COMPOSE_SMTP_HOST=smtp.example.com
+   MATURA_COMPOSE_SMTP_PORT=587
+   MATURA_COMPOSE_SMTP_FROM=no-reply@example.com
+   MATURA_COMPOSE_SMTP_USER=no-reply@example.com
+   MATURA_COMPOSE_SMTP_PASSWORD='the password or key from your mail service'
+   ```
+
+   - Keep the single quotes around the password. It must not contain `'`, `"`, `\` or `${`.
+   - `FROM` must be an address your mail server lets you send as.
+   - The file holds a password: do not share it. Git ignores it.
+   - **Gmail:** use `smtp.gmail.com`, your address as `FROM` and `USER`, and an *app password* (made in your Google
+     account, which needs 2-Step Verification). Your normal password does not work.
+
+2. Apply it:
+
+   ```sh
+   docker compose -f deploy/compose/compose.yaml up --build -d
+   ```
+
+3. In the portal, open **Invitations** and invite an address of your own (or resend an earlier invitation).
+
+**You should see** the email in that inbox within a minute; look in the spam folder too. If it does not arrive, run
+`docker compose -f deploy/compose/compose.yaml logs maturad keycloak` and look for lines about mail.
+
+Links in the emails point to `localhost`, so they open only on the computer that runs Matura. For people elsewhere,
+Matura needs an address they can reach ([production](production.md)).
+
+To go back to the test mailbox, delete the five lines and run the command again.
+
 ## The quick developer mode
 
 If you never chose real sign-in, Matura trusts whatever you say about who you are. There are no passwords. This is

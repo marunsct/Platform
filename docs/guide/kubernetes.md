@@ -10,7 +10,8 @@ Keycloak with Matura's extension. PostgreSQL is not in the chart: use a managed 
    `oci://ghcr.io/marunsct/charts/matura` needs no build.) Build and push maturad (`Dockerfile`) and Keycloak with the extension
    (`docker build -f keycloak/Dockerfile -t <registry>/matura-keycloak:<tag> .`, from the repository root; it is
    already optimised for PostgreSQL with health and metrics on, which is what `start --optimized` needs),
-   and set `image.repository` and `keycloak.image.repository`.
+   and set `image.repository` and `keycloak.image.repository` (for a private registry or a network without internet
+   access, see [private registries](#private-registries-and-installs-without-internet-access)).
 2. **Databases.** Create the control-plane database with two roles, as `deploy/compose/init-db.sql` does: an owner that
    runs migrations, and `matura_app` with `NOBYPASSRLS` that maturad runs as. Create a separate `keycloak` database.
 
@@ -56,15 +57,81 @@ Keycloak with Matura's extension. PostgreSQL is not in the chart: use a managed 
 
    Keep the KEK somewhere other than the database backups: without it, stored app secrets and webhook keys cannot be read.
    Better, keep it out of maturad altogether: set `keys.provider` to `transit` (OpenBao or Vault, with
-   `keys.transit.addr` and a Secret holding its token in `keys.transit.tokenSecret`), `awskms` (`keys.aws.keyId`,
-   `keys.aws.region`, credentials from IRSA or pod identity), `gcpkms` (`keys.gcp.key`, workload identity) or
-   `azurekv` (`keys.azure.keyUrl`, managed identity); `secrets.kek` is then optional. Moving an installation that
+   `keys.transit.addr` and either `keys.transit.kubernetes.role` or a Secret holding a token in
+   `keys.transit.tokenSecret`), `awskms` (`keys.aws.keyId`, `keys.aws.region`), `gcpkms` (`keys.gcp.key`) or
+   `azurekv` (`keys.azure.keyUrl`); `secrets.kek` is then optional. How maturad proves who it is to each of them:
+   [cloud identities](#cloud-identities-for-key-services). Moving an installation that
    already has secrets: keep the old `kek` in the Secret (or the old key-service key in `keys.previous`), switch the
    provider, then call `POST /admin/v1/keys:rewrap` and remove the old key once `GET /admin/v1/keys` allows it
    ([switching keys](key-rotation.md#switching-to-another-key-or-provider)). `keys.byokProviders` lets
    tenants bring their own key: this is a **preview**, off by default and not yet verified against live cloud
    accounts. Cloud keys are used at the providers' own addresses only; a tenant's transit server must be at a public
    address or one in `MATURA_OUTBOUND_ALLOW`. `keys.tenantKeys` (on) gives each tenant its own key, destroyed when it is deleted.
+
+### Cloud identities for key services
+
+The chart makes a ServiceAccount for maturad, named like its Deployment (`matura` for the release `matura`;
+[names](#the-names-on-this-page)). Only maturad's pods use it: bind the cloud role or the OpenBao role to it, so that
+nothing else in the cluster can use the key. Pods get an identity when they are created, so the chart restarts them
+when the `serviceAccount` values change. `serviceAccount.create: false` with `serviceAccount.name` uses one you made.
+The Kubernetes API token is not mounted (`serviceAccount.automount`); none of the identities below needs it.
+
+How maturad uses each identity, and the order it tries them in, is in
+[key rotation](key-rotation.md#how-maturad-logs-in-to-a-key-service). **None of this has been run against a live cloud
+account, OpenBao or Vault**: the chart's rendering is checked, and maturad's code against fake services.
+
+- **AWS, IAM roles for service accounts (IRSA).** Let the role's trust policy name
+  `system:serviceaccount:<namespace>:matura`, and annotate the account. The EKS webhook gives the pods
+  `AWS_ROLE_ARN` and the token file.
+
+  ```yaml
+  keys:
+    provider: awskms
+    aws: { keyId: "arn:aws:kms:eu-west-1:111122223333:key/…", region: eu-west-1 }
+  serviceAccount:
+    annotations: { eks.amazonaws.com/role-arn: "arn:aws:iam::111122223333:role/matura-kms" }
+  ```
+
+- **AWS, EKS Pod Identity.** No annotation: associate the role with the account
+  (`aws eks create-pod-identity-association --cluster-name … --namespace <namespace> --service-account matura
+  --role-arn …`), then restart maturad if it already runs.
+- **Azure, AKS Workload Identity.** Add a federated credential to the managed identity for the subject
+  `system:serviceaccount:<namespace>:matura`. Both the annotation and the pod label are needed; without them maturad
+  asks the metadata service and gets the node's identity, which every pod on the node shares.
+
+  ```yaml
+  keys:
+    provider: azurekv
+    azure: { keyUrl: "https://<vault>.vault.azure.net/keys/<name>/<version>" }
+  serviceAccount:
+    annotations: { azure.workload.identity/client-id: "<client id>" }
+  maturad:
+    podLabels: { azure.workload.identity/use: "true" }
+  ```
+
+- **Google, GKE Workload Identity.** Allow the account to act as the Google service account
+  (`roles/iam.workloadIdentityUser` for `serviceAccount:<project>.svc.id.goog[<namespace>/matura]`) and annotate it:
+  `serviceAccount.annotations: { iam.gke.io/gcp-service-account: "<name>@<project>.iam.gserviceaccount.com" }`.
+- **OpenBao or Vault, Kubernetes auth.** The chart mounts a short-lived token of the account into maturad's pods
+  (a projected volume, for this use only) and sets `MATURA_TRANSIT_K8S_ROLE`, `_MOUNT` and `_TOKEN_FILE`. Leave
+  `keys.transit.tokenSecret` unset. Create the role for the account and the release's namespace, with a policy that
+  allows `encrypt` and `decrypt` on the transit key; the server must be able to review the cluster's tokens (see its
+  documentation of the Kubernetes auth method). Set `audience` only if the role names one.
+
+  ```yaml
+  keys:
+    provider: transit
+    transit:
+      addr: https://bao.example.com:8200
+      kubernetes: { role: matura, mount: kubernetes, audience: "" }
+  ```
+
+  An earlier transit key in `keys.previous` takes `transit.kubernetes` the same way.
+
+maturad wraps and unwraps a value with the current key before it serves, and outside `env=development` does not start
+when that fails: after a change of identity, read the new pod's log. `secrets.kek` may stay in the Secret as an earlier
+key. Tenants' own keys (`keys.byokProviders`) on cloud services are reached with the same identity. With
+[egress rules](#restricting-traffic) on, allow the identity's endpoint.
 
 URLs that tenants supply (audit streaming destinations, their own transit key's address, single sign-on metadata)
 may only reach public addresses, with no redirects and no HTTP proxy. To let them reach a private target, such as a
@@ -77,7 +144,8 @@ maturad:
     - { name: MATURA_OUTBOUND_ALLOW, value: "siem.logging.svc.cluster.local,10.20.0.0/16" }
 ```
 
-Keycloak fetches single sign-on metadata itself, so restrict its egress as well (technical specification §9.5).
+Keycloak fetches single sign-on metadata itself, so [restrict its egress](#restricting-traffic) as well (technical
+specification §9.5).
 
 Apps that need Postgres extensions in the storage Matura creates for them (`spec.tenancy.extensions`) get only those
 named in `MATURA_POSTGRES_EXTENSIONS` (none by default), also set through `maturad.extraEnv`, for example
@@ -87,6 +155,10 @@ The passwords of the database roles and Valkey users Matura creates are replaced
 (`MATURA_POSTGRES_PASSWORD_ROTATION`, for example `168h` or `off`). Apps that use the SDKs' routing need nothing; turn
 it off if anything else holds those passwords, such as a pooler's user list (technical specification §7.4). Upgrade
 the apps' SDKs before the first change is due, 30 days after the upgrade.
+
+A statement maturad runs on a registered database server is ended after two minutes. A server that needs longer (a
+very large database to create or drop) takes `maturad.provisionerStatementTimeout`
+(`MATURA_PROVISIONER_STATEMENT_TIMEOUT`, `1s` to `24h`).
 
 ### Registering an existing Valkey
 
@@ -135,9 +207,14 @@ helm install matura deploy/helm/matura \
   --set keycloak.database.existingSecret=keycloak-db --set keycloak.adminSecret=keycloak-admin \
   --set ingress.enabled=true --set ingress.className=traefik \
   --set ingress.maturad.host=id.example.com --set ingress.keycloak.host=login.example.com \
+  --set 'trustedProxies={10.244.0.0/16}' \
   --set 'ingress.tls[0].secretName=matura-tls' --set 'ingress.tls[0].hosts={id.example.com,login.example.com}' \
   --set smtp.addr=smtp.example.com:587 --set smtp.from=no-reply@example.com --set smtp.existingSecret=matura-smtp
 ```
+
+With an ingress, `trustedProxies` is required too (outside `env=development`): the addresses your ingress controller
+connects from, often the cluster's pod network, **not** the example's value
+([client addresses](#client-addresses-behind-the-ingress)).
 
 **A private certificate authority.** If the databases' certificates are signed by an authority of your own (as
 CloudNativePG's are) and the URLs use `sslmode=verify-full`, put its certificate in a Secret and set
@@ -161,6 +238,12 @@ a migration. If the Job fails, the install or upgrade stops: read `kubectl logs 
 database and both roles must exist beforehand. The runtime role must not be a superuser, have `BYPASSRLS`, own the
 tables or be a member of the owner role. To keep the owner URL apart from what the pods can reference, put it in
 `database.migrateSecret`.
+
+The old pods keep serving while the Job migrates, so a migration does not queue for a table lock: after
+`database.migrate.lockTimeout` (`10s`; `MATURA_MIGRATE_LOCK_TIMEOUT`) it gives way, pauses and tries again, six times
+in all, then fails and names the sessions that held the lock. **Do not upgrade while a database dump, a long export or
+an open transaction is running.** `"0"` waits for ever, and new statements on that table then queue behind the
+migration. A longer timeout needs a longer `database.migrate.activeDeadlineSeconds`.
 
 Background work (event relay, webhooks, provisioning, email, audit streaming, purges) runs on one replica at a time,
 chosen by Postgres advisory locks. A lock belongs to a database session: if `url` goes through PgBouncer in
@@ -192,8 +275,9 @@ use them.
 ### The names on this page
 
 The chart names its objects after the release, adding `-matura` unless the release name already contains `matura`.
-For `helm install matura …` they are `matura`, `matura-keycloak`, `matura-internal` and the Job `matura-migrate`; for
-a release `prod` they are `prod-matura`, `prod-matura-keycloak`, `prod-matura-internal` and `prod-matura-migrate`.
+For `helm install matura …` they are `matura`, `matura-keycloak`, `matura-internal`, `matura-metrics` and the Job
+`matura-migrate`; for a release `prod` they are `prod-matura`, `prod-matura-keycloak`, `prod-matura-internal`,
+`prod-matura-metrics` and `prod-matura-migrate`.
 Commands below use the release `matura`.
 
 ## Outgoing email
@@ -388,7 +472,8 @@ shipped realm's have.
 
 **Passkeys or security keys instead of an authenticator app.** Start Keycloak with
 `--spi-authenticator--matura-second-factor--enrol-action=webauthn-register` (and
-`--spi-authenticator--matura-mfa-policy--enrol-action=webauthn-register` for a realm with the older flows), and keep
+`--spi-authenticator--matura-mfa-policy--enrol-action=webauthn-register` for a realm with the older flows; with the
+chart, list them in `keycloak.extraArgs`), and keep
 that required action enabled (admin console → Authentication → Required actions) before you disable **Configure OTP**.
 If the action that enrols a factor is disabled or misspelt, everyone who needs a second factor and has none is refused
 at sign-in, with a message naming the action; Keycloak's log says the same at start-up.
@@ -542,7 +627,9 @@ Installations whose realm was imported by an earlier chart or Compose file have 
 file used a placeholder form that Keycloak does not resolve. Anyone who can reach Keycloak can use it to manage users,
 clients and identity providers. Set your own at once (Keycloak admin console → realm `matura` → Clients →
 `matura-admin` → Credentials, or the commands below), put the same value in `keycloakClientSecret`, restart maturad,
-and check the realm's admin events and users for changes you did not make.
+and check the realm's users, clients and identity providers for changes you did not make. A realm imported by an
+earlier version kept no events, so it holds no record of who used the old secret;
+[turn them on](#sign-in-events-in-an-existing-realm) now.
 
 ```sh
 CID=$(kcadm.sh get clients -r matura -q clientId=matura-admin --fields id --format csv --noquotes)
@@ -550,6 +637,28 @@ kcadm.sh update "clients/$CID" -r matura -s "secret=$NEW_SECRET"
 ```
 
 The same applies to the realm's [mail settings](#mail-settings-of-an-existing-realm).
+
+## Sign-in events
+
+The shipped realm keeps, for 90 days, who signed in and out, failed sign-ins (of people and of clients), registrations,
+changes of passwords and second factors, and administrators' actions (which resource, by whom, from where; not what was
+set, which could hold secrets). Read them in the admin console (realm `matura` → Events), with
+`kcadm.sh get events -r matura` and `kcadm.sh get admin-events -r matura`, or from Keycloak's log, which also carries
+the failures. They are Keycloak's records: maturad's audit log does not hold sign-ins yet. They take space in
+Keycloak's database; change how long they stay in the realm settings.
+
+### Sign-in events in an existing realm
+
+An installation whose realm was imported by an earlier version records nothing until you run this once
+([in a Keycloak pod](#reaching-keycloaks-administration)). It replaces the realm's list of event listeners: add any of
+your own to it.
+
+```sh
+./kcadm.sh update realms/matura $C -s eventsEnabled=true -s eventsExpiration=7776000 \
+  -s 'eventsListeners=["jboss-logging"]' -s adminEventsEnabled=true -s adminEventsDetailsEnabled=false \
+  -s 'attributes.adminEventsExpiration=7776000' \
+  -s 'enabledEventTypes=["LOGIN","LOGIN_ERROR","LOGOUT","CLIENT_LOGIN_ERROR","REGISTER","IDENTITY_PROVIDER_LOGIN","IDENTITY_PROVIDER_LOGIN_ERROR","RESET_PASSWORD","RESET_PASSWORD_ERROR","UPDATE_PASSWORD","UPDATE_TOTP","REMOVE_TOTP","UPDATE_CREDENTIAL","REMOVE_CREDENTIAL"]'
+```
 
 ## Upgrading Keycloak from 26.4 to 26.8
 
@@ -675,7 +784,7 @@ its facts again when the store disappears, but tuples apps wrote are lost). How 
 ## Client addresses behind the ingress
 
 Set `trustedProxies` to the addresses or CIDR ranges your ingress controller connects from (often the cluster's pod
-network):
+network). With `ingress.enabled` outside `env=development` the chart refuses to render without it:
 
 ```sh
   --set 'trustedProxies={10.244.0.0/16}'
@@ -684,7 +793,9 @@ network):
 maturad then takes the client address from `X-Forwarded-For` (`MATURA_TRUSTED_PROXIES`), and Keycloak believes
 forwarded headers only from those addresses (`KC_PROXY_TRUSTED_ADDRESSES`). Without it, tenant IP allow-lists and the
 audit log see the ingress pod, and every client shares one rate-limit budget. List only addresses that clients cannot
-connect from directly.
+connect from directly. Only if your ingress hands each client's own address to the pods (a pass-through that keeps the
+source address, with no `X-Forwarded-For` to believe), set `ingress.directClientAddresses=true` instead. Behind a
+proxy of your own that is not the chart's ingress, set `trustedProxies` too; nothing checks that one.
 
 ## Rollouts without dropped requests
 
@@ -708,18 +819,92 @@ maturad writes JSON lines to standard output. Each request is one `request` line
 query strings, tokens and bodies are never written. Successful health probes are left out
 ([technical specification §9.3](../spec/02-technical-specification.md)).
 
+## Restricting traffic
+
+By default every pod in the cluster can reach maturad's port 6001 and Keycloak's port 6002, the latter with Keycloak's
+admin API, which the ingress does not publish; and maturad and Keycloak may connect anywhere. Both can be narrowed. The
+rules need a network plugin that enforces NetworkPolicies, and **have not been tried on such a cluster**.
+
+**Who may connect** (recommended). `networkPolicy.ingressFrom` lists the NetworkPolicy peers that may reach 6001 and
+6002: your ingress controller's namespace, and apps that call Matura or Keycloak from inside the cluster (token keys,
+token exchange, the API). maturad and Keycloak reach each other whatever it lists. `kubectl port-forward` and the
+kubelet's probes are unaffected on the usual plugins.
+
+```yaml
+networkPolicy:
+  ingressFrom:
+    - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: traefik } }
+```
+
+**Where they may connect** (recommended; off by default). With `networkPolicy.egress.enabled`, maturad and Keycloak
+may reach DNS (port 53), each other, maturad the chart's OpenFGA, public addresses, and what you list. Public means
+everything outside `networkPolicy.egress.privateCIDRs`: the private (RFC 1918 and `fc00::/7`), carrier-grade and
+link-local ranges. If your cluster's pod or service ranges lie outside those, add them (the value replaces the list, so
+repeat the defaults). So a tenant's identity provider or webhook cannot lead into your network or to a cloud metadata
+address. The migration Job and OpenFGA are not limited.
+
+```yaml
+networkPolicy:
+  egress:
+    enabled: true
+    maturadTo:                                   # peers; all ports
+      - ipBlock: { cidr: 10.20.0.0/24 }          # Postgres, the mail server, registered database servers and Valkey
+    keycloakTo:
+      - ipBlock: { cidr: 10.20.0.0/24 }          # Keycloak's database and the mail server
+```
+
+List everything maturad or Keycloak reaches at a private address, or it stops working:
+
+- **maturad:** its database (and pooler), the mail server, registered database servers and Valkey instances, OpenBao or
+  Vault, an OpenFGA or (drop-in mode) a Keycloak of your own, a private endpoint of a cloud key service, private
+  targets in `MATURA_OUTBOUND_ALLOW`, and the issuer's address where it resolves to a private one.
+- **Keycloak:** its database, the mail server, identity providers inside your network.
+- **Cloud identities** use link-local addresses, which are excluded: EKS Pod Identity `169.254.170.23/32` (IPv6
+  `fd00:ec2::23/128`); the metadata service for GKE and Azure managed identity `169.254.169.254/32` (some GKE clusters
+  need `169.254.169.252/32`; see Google's documentation). Add them to `maturadTo` only.
+
+Cluster plugins differ in whether an `ipBlock` matches pods; for a database or mail server that runs in the cluster,
+name it with a `namespaceSelector` (and `podSelector`).
+
+## Private registries and installs without internet access
+
+`imagePullSecrets` (for example `[{ name: regcred }]`) goes to every pod and the migration Job.
+`global.imageRegistry` points every image at a mirror: it replaces the registry in each repository, or is put before one
+that names none. The chart pulls three images:
+
+| Image | Value | Mirrored as, with `global.imageRegistry: mirror.example.com` |
+|---|---|---|
+| maturad (also the migration Job) | `image` | `mirror.example.com/marunsct/maturad` |
+| Keycloak with Matura's extension | `keycloak.image` | `mirror.example.com/marunsct/matura-keycloak` |
+| OpenFGA (only with `openfga.enabled`) | `openfga.image` | `mirror.example.com/openfga/openfga` |
+
+OpenFGA's tag in `values.yaml` carries its digest; copy it with a tool that keeps digests (`skopeo copy --all`,
+`crane copy`). maturad and Keycloak have no published digests before a release: build them
+([above](#before-you-install)), push them, and pin yours as `tag: "<tag>@sha256:<digest>"`. Check what a release would
+pull with `helm template … | grep 'image:'`. The cluster, PostgreSQL, the mail server and any key service are yours.
+
 ## What the chart sets up
 
 - Pods (maturad, the migration Job, Keycloak and OpenFGA) run as non-root with a read-only root filesystem, no
   capabilities and the runtime-default seccomp profile. Keycloak writes to `emptyDir` volumes only.
-- maturad, Keycloak and OpenFGA have readiness and liveness probes, spread their replicas across nodes and have a pod
-  disruption budget.
+- maturad, Keycloak and OpenFGA have readiness and liveness probes, spread their replicas across nodes and zones
+  (where it can: `ScheduleAnyway`) and have a pod disruption budget that lets a drain take one pod at a time
+  (`podDisruptionBudget.maxUnavailable`; `minAvailable` instead blocks drains when it equals the replica count).
+- `priorityClassName` applies to every pod; `maturad`, `keycloak`, `openfga` and `database.migrate` take `podLabels`
+  and `podAnnotations`; `keycloak.extraEnv`, `keycloak.extraArgs`, `keycloak.affinity` and `openfga.extraEnv` add to
+  those components. `nodeSelector` and `tolerations` apply to all, `affinity` to maturad and the migration Job.
+- The chart has no values schema: a mistyped value name is ignored without a word, so compare your file with
+  `values.yaml`.
 - Network policies allow only the HTTP ports, maturad's [internal API](#the-internal-api) (6007) from Keycloak,
   Keycloak's cache port between Keycloak pods, and OpenFGA from maturad. maturad's metrics port (6006) is reachable from the `monitoring` namespace only; change that with
-  `networkPolicy.metricsFrom` (a list of NetworkPolicy peers).
+  `networkPolicy.metricsFrom` (a list of NetworkPolicy peers). [Restricting traffic](#restricting-traffic) narrows the
+  rest.
+- The metrics port is on a headless Service of its own, `<release>-matura-metrics` (`matura-metrics`), not on the
+  public Service, so a `service.type=LoadBalancer` does not publish it. A scrape configuration of your own that used
+  the public Service's port 6006 has to use this one.
 - With `ingress.enabled`, outside `env=development`, `ingress.tls` must list both hosts.
 - `autoscaling.enabled` adds a CPU-based autoscaler; `metrics.serviceMonitor.enabled` scrapes `/metrics` on port 6006
-  (`MATURA_METRICS_ADDR`) with the Prometheus Operator.
+  (`MATURA_METRICS_ADDR`) with the Prometheus Operator, under the same `job` as before (the maturad name).
 - `metrics.prometheusRule.enabled` adds alert rules and `metrics.grafanaDashboard.enabled` a Grafana dashboard, both
   off by default ([monitoring](alerts.md)).
 

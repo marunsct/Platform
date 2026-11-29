@@ -430,6 +430,21 @@ func (s *Server) scimCreateUser(w http.ResponseWriter, r *http.Request, tid uuid
 				"provisioned"))
 			return
 		}
+		id, err := uuid.Parse(acct.ID)
+		if err != nil {
+			s.scimFail(w, r, fmt.Errorf("keycloak account id %q is not a UUID", acct.ID))
+			return
+		}
+		operators, err := s.installationAccount(ctx, id)
+		if err != nil {
+			s.scimFail(w, r, err)
+			return
+		}
+		if operators {
+			s.scimFail(w, r, scimErr(http.StatusConflict, "", "an account with this address exists and cannot be "+
+				"provisioned: accounts that run this installation are managed by its operators"))
+			return
+		}
 		if err := s.kc.UpdateAccount(ctx, acct.ID, accountChange(in)); err != nil {
 			s.scimFail(w, r, err)
 			return
@@ -582,9 +597,22 @@ func patchTouches(ops []scimPatchOperation, attr string) bool {
 	return false
 }
 
-// scimSaveUser stores a replacement. The account, in Keycloak and in Matura, follows only when the tenant verified
-// the domain of its email or created it (store.ControlsAccount); otherwise only the tenant's SCIM record changes. Deactivation signs the person out everywhere; so does a repeated request to
-// deactivate (deactivating), so a retry after a failed sign-out completes it.
+// controlsSCIMAccount says whether the tenant may act on the account of a user it provisions: it verified the domain
+// of the account's email or created it (store.ControlsAccount), and the account does not run the installation.
+func (s *Server) controlsSCIMAccount(ctx context.Context, tid, uid uuid.UUID) (bool, error) {
+	controls, err := s.store.ControlsAccount(ctx, tid, uid)
+	if err != nil || !controls {
+		return false, err
+	}
+	operators, err := s.installationAccount(ctx, uid)
+	return err == nil && !operators, err
+}
+
+// scimSaveUser stores a replacement. The account, in Keycloak and in Matura, follows only when the tenant controls it
+// (controlsSCIMAccount); otherwise only the tenant's SCIM record changes. Deactivation signs the person out
+// everywhere; so does a repeated request to deactivate (deactivating), so a retry after a failed sign-out completes
+// it. When Keycloak cannot say whose account it is, a change to the account answers 503 with nothing saved; a
+// deactivation that changes nothing of the account is saved first, and the 503 asks for the retry that signs out.
 func (s *Server) scimSaveUser(w http.ResponseWriter, r *http.Request, cur, in store.SCIMUser, ifv int64, deactivating bool) {
 	ctx := r.Context()
 	in.TenantID, in.UserID, in.CreatedAccount = cur.TenantID, cur.UserID, cur.CreatedAccount
@@ -598,12 +626,18 @@ func (s *Server) scimSaveUser(w http.ResponseWriter, r *http.Request, cur, in st
 			return
 		}
 	}
-	governed, err := s.store.ControlsAccount(ctx, cur.TenantID, cur.UserID)
-	if err != nil {
-		s.scimFail(w, r, err)
-		return
+	changesKeycloak := accountFieldsChanged(cur, in)
+	// Matura's own record of the person follows the email and the display name
+	changesAccount := changesKeycloak || deref(cur.DisplayName) != deref(in.DisplayName)
+	governed := false
+	if changesAccount {
+		var err error
+		if governed, err = s.controlsSCIMAccount(ctx, cur.TenantID, cur.UserID); err != nil {
+			s.scimFail(w, r, err)
+			return
+		}
 	}
-	if governed && accountFieldsChanged(cur, in) {
+	if governed && changesKeycloak {
 		if !s.scimNeedKeycloak(w) {
 			return
 		}
@@ -618,10 +652,18 @@ func (s *Server) scimSaveUser(w http.ResponseWriter, r *http.Request, cur, in st
 		return
 	}
 	s.seen.Delete(out.UserID)
-	if !out.Active && (before.Active || deactivating) && governed {
-		if err := s.scimSignOut(r, cur.TenantID, out.UserID); err != nil {
-			s.scimFail(w, r, err)
-			return
+	if !out.Active && (before.Active || deactivating) {
+		if !changesAccount {
+			if governed, err = s.controlsSCIMAccount(ctx, cur.TenantID, out.UserID); err != nil {
+				s.scimFail(w, r, err)
+				return
+			}
+		}
+		if governed {
+			if err := s.scimSignOut(r, cur.TenantID, out.UserID); err != nil {
+				s.scimFail(w, r, err)
+				return
+			}
 		}
 	}
 	s.writeSCIMUser(w, r, cur.TenantID, http.StatusOK, out)
@@ -645,7 +687,8 @@ func (s *Server) scimSignOut(r *http.Request, tid, uid uuid.UUID) error {
 
 // scimDeleteUser deprovisions a person: they leave the tenant (grants revoked) and are signed out. Their account is
 // erased only when SCIM created it, its address is in a verified domain and they belong to no other tenant (personal
-// ones included); otherwise it stays for their other organisations.
+// ones included); otherwise it stays for their other organisations. An operator's account is neither signed out nor
+// erased; when Keycloak cannot say whose it is, the request answers 503 and removes nothing.
 func (s *Server) scimDeleteUser(w http.ResponseWriter, r *http.Request, tid uuid.UUID) {
 	uid, ok := scimUserID(w, r)
 	if !ok {
@@ -662,13 +705,13 @@ func (s *Server) scimDeleteUser(w http.ResponseWriter, r *http.Request, tid uuid
 		s.scimFail(w, r, err)
 		return
 	}
-	governed, err := s.store.ControlsAccount(ctx, tid, uid) // before the SCIM record, which may say we made it, goes
+	governed, err := s.controlsSCIMAccount(ctx, tid, uid) // before the SCIM record, which may say we made it, goes
 	if err != nil {
 		s.scimFail(w, r, err)
 		return
 	}
 	erasable := false
-	if cur.CreatedAccount {
+	if governed && cur.CreatedAccount {
 		if erasable, err = s.accountInVerifiedDomain(ctx, tid, uid); err != nil {
 			s.scimFail(w, r, err)
 			return

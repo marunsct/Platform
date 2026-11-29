@@ -76,6 +76,42 @@ After each change to the Secret, run `helm upgrade` and wait for the rollout, or
 `kubectl rollout restart deploy/matura` (for the release `matura`; [names](kubernetes.md#the-names-on-this-page)). If the chart makes the Secret from `secrets.kek`, remember that
 `helm rollback` restores the Secret of the earlier revision.
 
+## How maturad logs in to a key service
+
+The settings below are environment variables of `maturad`. Earlier keys (`MATURA_KEK_PREVIOUS_<n>_*`) and tenants' own
+keys on cloud services use the same cloud identity. Tested against fake services only; none of this has been run
+against a live cloud, OpenBao or Vault.
+
+| Provider | Credentials, the first that is configured |
+|---|---|
+| `awskms` | 1. `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (with `AWS_SESSION_TOKEN`). 2. IAM roles for service accounts (IRSA): `AWS_WEB_IDENTITY_TOKEN_FILE` and `AWS_ROLE_ARN`, exchanged at the STS endpoint of `AWS_REGION` (or `AWS_ENDPOINT_URL_STS`; the global endpoint when neither is set). 3. EKS Pod Identity: `AWS_CONTAINER_CREDENTIALS_FULL_URI` with `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE`. The EKS webhooks set the variables of 2 and 3. Instance profiles of a node are not read |
+| `gcpkms` | `MATURA_GCP_ACCESS_TOKEN`, else the metadata service (the VM's service account, or GKE Workload Identity) |
+| `azurekv` | `MATURA_AZURE_ACCESS_TOKEN`, else AKS Workload Identity when `AZURE_FEDERATED_TOKEN_FILE`, `AZURE_CLIENT_ID` and `AZURE_TENANT_ID` are all set (`AZURE_AUTHORITY_HOST` for another cloud), else the managed identity from the metadata service |
+| `transit` | One of: `MATURA_TRANSIT_K8S_ROLE`; or `MATURA_TRANSIT_TOKEN_FILE`; or `MATURA_TRANSIT_TOKEN` |
+
+For `transit`:
+
+- With `MATURA_TRANSIT_TOKEN_FILE`, the file is read at start-up and again when the server answers 403, at most once a
+  minute, so an agent that replaces the token needs no restart. The agent has to write the new token before the old one
+  expires.
+- With `MATURA_TRANSIT_K8S_ROLE`, `maturad` logs in with the pod's service account token at
+  `/v1/auth/<mount>/login` (`MATURA_TRANSIT_K8S_MOUNT`, default `kubernetes`; the token file is
+  `MATURA_TRANSIT_K8S_TOKEN_FILE`, default the one Kubernetes mounts) and logs in again a minute before the lease ends.
+  The pod must have the service account token mounted. Set no `MATURA_TRANSIT_TOKEN` or `_TOKEN_FILE` with it.
+- `MATURA_TRANSIT_TOKEN` alone is used as it is: when it expires, secrets cannot be stored or opened until a restart
+  with a new one.
+
+A workload identity is usually bound to a Kubernetes service account through annotations (and, on Azure, a pod label).
+The chart sets them with `serviceAccount.annotations` and `maturad.podLabels`
+([cloud identities](kubernetes.md#cloud-identities-for-key-services)).
+
+A call to a key service that gets no answer, or is answered 429, 500, 502, 503 or 504, is made up to three more times,
+after about 0.1, 0.4 and 1.6 s, within the time the request allows.
+
+**Start-up check.** `maturad` wraps and unwraps a value with the current key before it serves. Outside development it
+refuses to start when that fails (the log names the key and the key service's answer); in development it warns. A key
+service that is down therefore also stops a new replica from starting.
+
 ## When a previous key can be removed
 
 ```sh

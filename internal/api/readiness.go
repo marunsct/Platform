@@ -28,17 +28,18 @@ func (s *Server) SetReadiness(in readiness.Install) {
 	s.trust.reset()
 }
 
-// readinessFacts gathers the installation's real state: tenant policies and audit destinations, every audit chain
-// recomputed, webhook health and the newest evidence of each kind.
+// readinessFacts gathers the installation's real state: tenant policies and audit destinations, what the background
+// verification found of every audit chain, webhook health and the newest evidence of each kind. It walks no audit
+// chain: recomputing them takes far longer than a request may (the privacy worker does it).
 func (s *Server) readinessFacts(ctx context.Context) (readiness.Facts, error) {
 	op := store.Scope{Operator: true}
 	f := readiness.Facts{Now: time.Now().UTC(), Install: s.install,
 		Latest: map[string]*readiness.Evidence{}, Recent: map[string]int{}}
-	v, err := s.store.VerifyAudit(ctx, op, uuid.Nil)
+	chains, err := s.store.AuditVerifications(ctx, op)
 	if err != nil {
 		return f, err
 	}
-	f.Installation = chain(v)
+	f.Installation = chain(chains[uuid.Nil], f.Now)
 	if f.DatabaseRole, err = s.store.RuntimeRoleProblem(ctx); err != nil {
 		return f, err
 	}
@@ -54,11 +55,7 @@ func (s *Server) readinessFacts(ctx context.Context) (readiness.Facts, error) {
 			LastAccessReview: p.LastAccessReview, Agents: p.Agents, AgentsWithoutOwner: p.AgentsWithoutOwner,
 			Oversight90d: p.Oversight90d, RetentionDays: p.RetentionDays}
 		if t.Status == "active" {
-			v, err := s.store.VerifyAudit(ctx, op, t.ID)
-			if err != nil {
-				return f, err
-			}
-			t.Audit = chain(v)
+			t.Audit = chain(chains[t.ID], f.Now)
 		}
 		f.Tenants = append(f.Tenants, t)
 	}
@@ -88,10 +85,20 @@ func (s *Server) readinessFacts(ctx context.Context) (readiness.Facts, error) {
 	return f, nil
 }
 
-func chain(v store.AuditVerification) readiness.Chain {
-	c := readiness.Chain{OK: v.OK, Events: v.Events}
-	if v.FirstBreak != nil {
+// auditCheckAge is how old a chain's verification may be and still count.
+const auditCheckAge = 24 * time.Hour
+
+// chain is a chain's control state from its stored verification (the zero value: none). A known break stays one
+// however old it is; otherwise a chain counts only when it was checked to its head lately.
+func chain(v store.ChainVerification, now time.Time) readiness.Chain {
+	c := readiness.Chain{Events: v.Events}
+	switch {
+	case v.FirstBreak != nil:
 		c.Reason = "seq " + strconv.FormatInt(v.FirstBreak.Seq, 10) + ": " + v.FirstBreak.Reason
+	case v.CheckedAt == nil || now.Sub(*v.CheckedAt) > auditCheckAge:
+		c.Reason = "not yet verified: no check has reached the end of this chain in the last 24 hours"
+	default:
+		c.OK = v.OK
 	}
 	return c
 }

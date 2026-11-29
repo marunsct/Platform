@@ -49,6 +49,16 @@ interface until TS17).
   secrets, webhook and audit-sink signing secrets, invitation links and bulk results, temporary passwords, data
   keys, placement credentials) and is **never stored**: the retry answers 409 `idempotency-not-replayable` with
   `original_status` and does not run again. A handler that returns a secret must set that header.
+  A first attempt that recorded no response (the process stopped mid-request, or the response could not be stored
+  after several tries) is taken as running for a lease: 2 minutes, or, on a route whose request deadline is longer,
+  that deadline plus a minute. Meanwhile a retry gets 409 `idempotency-in-flight` with `Retry-After`; after it, 409
+  `idempotency-unknown`. The request is **not** run again under that key, because its change may have been committed:
+  the caller checks what it made and, if it has to run again, sends it with a new key. The key is cleared with the
+  others after 24 hours.
+- Request deadline: every API request has 25 seconds, after which it answers 503 `timeout` with `Retry-After` and
+  what it had not committed is rolled back. The calls that work through many records have 10 minutes (user import,
+  `keys:rewrap`, bulk invitations, SCIM Bulk and group writes, role renames and deletions, export downloads and app
+  snapshots). The streamed audit export has none.
 
 ## 3. Control-plane schema
 
@@ -789,6 +799,13 @@ clears it where nothing differs. With nothing changed, a round reads no binding 
 logins to disable, enable or limit, then one password (§7.4), then one placement to create or drop. A backlog of one
 kind therefore delays the others by at most that share. The drift pass (§7.9.4) runs when nothing else is due.
 
+**Time limits.** On every connection to a registered Postgres server the provisioner sets `lock_timeout` 10 s,
+`statement_timeout` `MATURA_PROVISIONER_STATEMENT_TIMEOUT` (default 2 minutes) and
+`idle_in_transaction_session_timeout` 1 minute, and a password change has 10 s. One job (a role, a placement, a
+password change or a drift check) has 5 minutes, or a minute more than the statement timeout when that is longer, so a
+server that stops answering costs the others no more. A job that runs out of time fails and is tried again like any
+other.
+
 **Suspend and resume.** While a tenant is `suspended` or `pending_deletion`, the credentials call answers `409` with
 problem type `tenant-suspended` for its platform-managed placements in every mode. In `schema` and `database` mode the
 provisioner also sets the tenant's role `NOLOGIN` and then ends its sessions (`pg_terminate_backend`), normally within
@@ -815,10 +832,16 @@ or database, so it is the same role). In shared mode every tenant gets the same 
 the app's row-level security. `search_path` is present in schema mode. Keep credentials in memory only. App-managed
 placements answer `409`, as do suspended tenants (§7.3).
 
+**Passwords are sent hashed.** `CREATE ROLE` and `ALTER ROLE` carry the password's SCRAM-SHA-256 verifier (RFC 5802:
+16 random bytes of salt, 4096 iterations), never the password, so that a server that logs statements logs no password.
+Postgres stores a verifier as it is, whatever `password_encryption` says, so whoever connects with such a role needs
+SCRAM-SHA-256 support (as every current client library has).
+
 **Rotation.** Every `MATURA_POSTGRES_PASSWORD_ROTATION` (30 days by default; `off` for never; despite its name it covers
 Valkey users too, §7.9.4) the provisioner gives each
-platform-managed role a new password in place: `ALTER ROLE … PASSWORD`, which ends no session. `expires_at` is when
-that is next due, at least a minute ahead while it is overdue or under way; with rotation off it is one hour ahead and
+platform-managed role a new password in place: `ALTER ROLE … PASSWORD` (with the verifier), which ends no session.
+`expires_at` is when that is next due, at least a minute ahead while it is overdue or under way; with rotation off it is
+one hour ahead and
 only says when to ask again. Each password's period starts when it was set; the upgrade that gave every existing
 password the same age is followed by one that spreads them over the 30 days after it (migration 0056), so they do not
 fall due together. A backlog (rotation turned on again, a server that was away) is worked off beside other work, not
@@ -1422,10 +1445,36 @@ without an SDK.
 | Provider | Settings | Associated data |
 |---|---|---|
 | `local` (default) | `MATURA_KEK` (32 random bytes, base64) | AES-256-GCM additional data |
-| `transit` (OpenBao or Vault) | `MATURA_TRANSIT_ADDR`, `MATURA_TRANSIT_TOKEN` or `_TOKEN_FILE`, `_MOUNT` (transit), `_KEY` (matura), `_NAMESPACE` | `associated_data` (use an `aes256-gcm96` key) |
-| `awskms` | `MATURA_AWS_KMS_KEY_ID` (ARN), `MATURA_AWS_REGION` or `AWS_REGION`, credentials in `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`/`AWS_SESSION_TOKEN` (SigV4) | encryption context `{"matura": aad}` |
-| `gcpkms` | `MATURA_GCP_KMS_KEY` (`projects/…/cryptoKeys/…`), token from `MATURA_GCP_ACCESS_TOKEN` or the metadata server | `additionalAuthenticatedData` |
-| `azurekv` | `MATURA_AZURE_KEY_URL` (an RSA key), token from `MATURA_AZURE_ACCESS_TOKEN` or managed identity (IMDS) | a hash wrapped with the key (RSA-OAEP-256 takes none) |
+| `transit` (OpenBao or Vault) | `MATURA_TRANSIT_ADDR`; `MATURA_TRANSIT_K8S_ROLE` (with `_K8S_MOUNT`, `_K8S_TOKEN_FILE`), or `MATURA_TRANSIT_TOKEN_FILE` or `_TOKEN`; `_MOUNT` (transit), `_KEY` (matura), `_NAMESPACE` | `associated_data` (use an `aes256-gcm96` key) |
+| `awskms` | `MATURA_AWS_KMS_KEY_ID` (ARN), `MATURA_AWS_REGION` or `AWS_REGION`; requests are signed (SigV4) with the AWS identity below | encryption context `{"matura": aad}` |
+| `gcpkms` | `MATURA_GCP_KMS_KEY` (`projects/…/cryptoKeys/…`), token from `MATURA_GCP_ACCESS_TOKEN` or the metadata server (the VM's service account, or GKE Workload Identity) | `additionalAuthenticatedData` |
+| `azurekv` | `MATURA_AZURE_KEY_URL` (an RSA key), token from `MATURA_AZURE_ACCESS_TOKEN`, a workload identity or the managed identity (IMDS) | a hash wrapped with the key (RSA-OAEP-256 takes none) |
+
+**Identities.** For each cloud the first identity below that is configured is used. Short-lived credentials are kept in
+memory and replaced before they expire, from token files read again each time; for AWS, Azure Workload Identity and a
+Kubernetes login, a replacement that fails leaves the current credential in use while it is valid. None of this has been
+run against a live cloud, OpenBao or Vault (the tests use fake services). Operator guide:
+[key rotation](../guide/key-rotation.md#how-maturad-logs-in-to-a-key-service).
+
+- **AWS:** (1) `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (with `AWS_SESSION_TOKEN`); (2) IAM roles for service
+  accounts: `AWS_WEB_IDENTITY_TOKEN_FILE` and `AWS_ROLE_ARN`, exchanged with `AssumeRoleWithWebIdentity` at
+  `AWS_ENDPOINT_URL_STS`, else the STS endpoint of the installation's region, else the global one; (3) EKS Pod
+  Identity: `AWS_CONTAINER_CREDENTIALS_FULL_URI` (https, or http to this machine or the container credentials agent
+  only) with `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` or `_TOKEN`. Temporary credentials are replaced five minutes
+  before they expire. A node's instance profile is not read.
+- **Azure:** AKS Workload Identity when `AZURE_FEDERATED_TOKEN_FILE`, `AZURE_CLIENT_ID` and `AZURE_TENANT_ID` are all
+  set (the file's token is exchanged at the Entra ID token endpoint, `AZURE_AUTHORITY_HOST` for another cloud), else
+  the managed identity from the metadata service.
+- **Transit:** with `_K8S_ROLE`, maturad logs in with the pod's service account token at
+  `/v1/auth/<_K8S_MOUNT, default kubernetes>/login` and again a minute before the lease ends (`_K8S_TOKEN_FILE`,
+  default the one Kubernetes mounts); a `_TOKEN` or `_TOKEN_FILE` beside it stops the start. A `_TOKEN_FILE` is read at
+  start and again after a 403, at most once a minute; a `_TOKEN` alone is used as it is. A 403 also makes a
+  Kubernetes login happen again, at the same rate.
+
+A call to a key service or for a credential that gets no answer, or is answered 429, 500, 502, 503 or 504, is made up
+to three more times, after about 0.1, 0.4 and 1.6 s, within the caller's deadline. Before it serves, maturad wraps and
+unwraps a value with the current key (30 s at most): outside development it refuses to start when that fails, and in
+development it warns. A key service that is down therefore also stops a new replica from starting.
 
 Ciphertexts name the key that sealed them (format 2: `2 | id length | id | wrapped length | wrapped data key | nonce
 | AES-256-GCM value`; format 1 of earlier versions still opens). The id is `local:<hash of the key>`,
@@ -1440,8 +1489,9 @@ nothing new is sealed under:
   switch to another provider, back to a local key, to another key of the same provider, or to a new Azure Key Vault key
   version. They are validated as the current key's settings are, and `maturad` does not start on a setting that is
   invalid, that nothing reads, or that belongs to another provider; empty variables count as unset. A transit token is
-  set per previous key (the current one is not sent to another server). AWS credentials are the installation's
-  (`AWS_*`); `_AWS_REGION` falls back to `AWS_REGION`, and the Google and Azure access tokens to the installation's
+  set per previous key (the current one is not sent to another server), and so is its Kubernetes login. AWS
+  credentials are the installation's (`AWS_*`); `_AWS_REGION` falls back to `AWS_REGION`, and the Google and Azure
+  access tokens to the installation's
   `MATURA_GCP_ACCESS_TOKEN` and `MATURA_AZURE_ACCESS_TOKEN`, else the metadata service. Previous keys are installation
   settings only: nothing a tenant sets reaches them or the identity used for them.
 
@@ -1590,6 +1640,7 @@ Valkey instance announces), may be private and are not filtered; webhooks never 
 | `MATURA_ENV` | `development`, `staging`, `production` |
 | `MATURA_DATABASE_URL` | control-plane database, runtime role |
 | `MATURA_MIGRATE_DATABASE_URL` | same database, owner role: used by `maturad migrate`, and, when set while serving, to migrate at start-up. A direct connection (migrations hold a session advisory lock) |
+| `MATURA_MIGRATE_LOCK_TIMEOUT` | how long a migration waits for a lock before it gives way and tries again (§10.1): a Go duration from `1ms` to `24h` (default `10s`), or `0` to wait for ever |
 | `MATURA_RUNTIME_ROLE` | role that receives table privileges after migrations (default `matura_app`) |
 | `MATURA_WORKER_DATABASE_URL` | same database, runtime role, over a direct (unpooled) connection: where the background loops hold their locks (§8.1); default `MATURA_DATABASE_URL`. Set it whenever `MATURA_DATABASE_URL` goes through a transaction pooler |
 | `MATURA_HTTP_ADDR` | default `:6001` |
@@ -1601,6 +1652,9 @@ Valkey instance announces), may be private and are not filtered; webhooks never 
 | `MATURA_AUTH` | `oidc` (default) or `dev` |
 | `MATURA_KEK` | base64 local key-encryption key (with another provider: an earlier KEK kept to open old secrets) |
 | `MATURA_KEK_PROVIDER` | `local` (default), `transit`, `awskms`, `gcpkms` or `azurekv`, with that provider's settings (§9.1) |
+| `MATURA_TRANSIT_K8S_ROLE` | with `transit`: log in to OpenBao or Vault as this role with the pod's service account, instead of `MATURA_TRANSIT_TOKEN` or `_TOKEN_FILE` (§9.1) |
+| `MATURA_TRANSIT_K8S_MOUNT` | path of that Kubernetes auth method (default `kubernetes`) |
+| `MATURA_TRANSIT_K8S_TOKEN_FILE` | the service account token to log in with (default `/var/run/secrets/kubernetes.io/serviceaccount/token`) |
 | `MATURA_KEK_PREVIOUS` | comma-separated earlier local KEKs that still open old secrets until `POST /admin/v1/keys:rewrap` |
 | `MATURA_KEK_PREVIOUS_<n>_PROVIDER`, `_<n>_<setting>` | earlier key-service keys, open only, with that provider's settings under this prefix; kept until `GET /admin/v1/keys` says removable (§9.1) |
 | `MATURA_TENANT_KEYS` | `on` (default) seals tenant secrets under per-tenant keys destroyed on deletion; `off` (§9.2) |
@@ -1615,6 +1669,7 @@ Valkey instance announces), may be private and are not filtered; webhooks never 
 | `MATURA_KEYCLOAK_CLIENT_ID` | default `matura-admin` |
 | `MATURA_KEYCLOAK_URL` | Keycloak base URL maturad calls (default: from `MATURA_ISSUER`; the realm is always the issuer's). It needs `/realms` and `/admin`, so it must not pass through a proxy that publishes only the sign-in paths: the Helm chart sets it to its Keycloak's Service (`keycloak.adminURL`) |
 | `MATURA_POSTGRES_PASSWORD_ROTATION` | how often the passwords of platform-managed database roles and Valkey users are replaced (§7.4): a Go duration of at least `1h` (default `720h`, 30 days), or `off` |
+| `MATURA_PROVISIONER_STATEMENT_TIMEOUT` | how long one statement of the provisioner may take on a registered database server, `CREATE DATABASE` and `DROP DATABASE` included (§7.3): a Go duration from `1s` to `24h` (default `2m`) |
 | `MATURA_POSTGRES_EXTENSIONS` | comma-separated Postgres extensions apps may have created in the storage Matura provisions (§7.7); unset: none |
 | `MATURA_OPERATOR_ROLE` | the realm role that grants operator access (default `matura-operator`) |
 | `MATURA_OPERATOR_SECOND_FACTOR` | `required` or `off`: whether operator access takes proof of a second factor (`acr` 2); unset: `required` on an installation new at migration 0052, `off` on one upgraded to it (§4) |
@@ -1634,11 +1689,17 @@ Valkey instance announces), may be private and are not filtered; webhooks never 
 
 `maturad migrate` applies pending migrations as the owner in `MATURA_MIGRATE_DATABASE_URL`, grants
 `MATURA_RUNTIME_ROLE` its privileges (including `SELECT` on `schema_migrations`) and exits, with status 0 on success.
-It reads no other setting, so a migration job holds only the owner credential and the serving pods only the runtime
-one. It needs the same certificate authorities as the serving pods to verify the database (the Helm chart gives it
+Besides those two it reads only `MATURA_MIGRATE_LOCK_TIMEOUT`, so a migration job holds only the owner credential and
+the serving pods only the runtime one. It needs the same certificate authorities as the serving pods to verify the
+database (the Helm chart gives it
 `trustedCA.existingSecret` too). A server started without `MATURA_MIGRATE_DATABASE_URL` does not migrate: it refuses to start while any of its
 own migrations is not applied (a database that is ahead is accepted, so old replicas keep running during a rolling
 upgrade). With the variable set it migrates at start-up, which suits single-machine and development installs.
+
+One migration of a database runs at a time (an advisory lock, asked for every second). Each file runs in a transaction
+with `lock_timeout` set to `MATURA_MIGRATE_LOCK_TIMEOUT`, because every new statement on a table queues behind a
+migration that waits for it. A file that runs out of that time is rolled back and tried again after 5, 10, 20, 30 and
+30 s; after the sixth attempt the migration fails, naming the sessions that held the lock when it could see them.
 
 ### 10.2 Shutdown
 
@@ -1713,10 +1774,15 @@ api/openapi.yaml
   app secrets created and revoked; webhook endpoints created, changed, failed, restarted and deleted; plans; database servers; security
   policies; audit destinations; exports (`audit.exported`); tenant lifecycle actions, plan changes and support
   access (§5.3). A request refused with 403 (`forbidden`,
-  `ip-not-allowed`, `operator-only`) is recorded as `authz.denied` in its own transaction.
+  `ip-not-allowed`, `operator-only`) is recorded as `authz.denied` in its own transaction, with the route as its
+  target and the method, the path (256 bytes at most) and the reason as data. Each replica records a burst of 5 per
+  caller, reason and tenant, then one a minute.
 - **Actor.** `authenticate` puts a `store.Actor` in the request context: kind (`user`, `operator`, `app`), id, email,
   request id (the caller's `X-Request-Id` when short and printable, otherwise a new one; echoed in the response), client
   address and user agent. Work with no actor (the provisioner) is recorded as `system`.
+- **Size caps.** A target is cut to 512 bytes. `data` over 64 KiB encoded is replaced by an object with
+  `_truncated: true`, `_bytes` and `_sha256` (of the whole), the fields of at most 1 KiB each, up to 16 KiB together,
+  and `_omitted` (up to 20 names of the others) with `_omitted_count`. No part of a long value is kept.
 - **Action and target.** For changes from `emit()` the action is the event type without `matura.` (for example
   `membership.added`) and the target its subject; `data` is the changed object. Secrets never appear in `data`.
 
@@ -1747,12 +1813,22 @@ api/openapi.yaml
   policy (own tenant, installation events, or operator scope) and no UPDATE or DELETE policy; `Migrate` also revokes
   UPDATE, DELETE and TRUNCATE from the runtime role. Only a database superuser or the owner role can change history,
   and verification shows it.
-- **Verify** (`GET …/audit:verify`, operators `GET /admin/v1/audit:verify?tenant=`) walks the chain in `seq` order,
-  recomputes each hash, checks `prev_hash` links and that no position is missing, and that the last event matches
-  the head (a removed tail). It answers `{ok, events, head_seq, head_hash, first_break: {seq, id, reason} | null}`.
-- Verification starts at the chain's **anchor** (`audit_chain.anchor_seq`/`anchor_hash`; the genesis until
-  retention first purges, §14.4) and answers `anchor_seq` and `anchor_hash` too. It reads the stored events, never
-  the pseudonymised view (§14.3).
+- **A check** walks the chain in `seq` order, recomputes each hash, checks `prev_hash` links and that no position is
+  missing, and that the last event matches the head (a removed tail).
+- Checking starts at the chain's **anchor** (`audit_chain.anchor_seq`/`anchor_hash`; the genesis until retention first
+  purges, §14.4). It reads the stored events, never the pseudonymised view (§14.3).
+- **Background verification.** A chain can be far longer than one request may read, so the privacy worker (one active
+  replica) checks the chains a little at a time and stores the result on the chain's row (`verified_*` and `full_*`
+  columns, migration 0057). Each round has about 2 s and takes first the chain that has waited longest; a chain checked
+  to its head is left alone for 5 minutes. It goes on from the position stored, and every 7 days checks a chain again
+  from its anchor, which finds a later change to events already checked. A break is stored, logged as an error, and
+  stays for as long as the check finds it.
+- **Verify** (`GET …/audit:verify`, operators `GET /admin/v1/audit:verify?tenant=`) answers the stored result:
+  `{ok, events, anchor_seq, anchor_hash, head_seq, head_hash, first_break: {seq, id, reason} | null, complete,
+  verified_seq, checked_at}`. `head_seq` is the head now, `verified_seq` how far the check got and `checked_at` when it
+  last reached the head or a break. `full=true`, or a chain with nothing stored yet, checks the chain within the
+  request instead, for about 20 s at most; `checked_at` is then null. A break found with `full=true` is stored too.
+  When no check has reached the head or a break, the status is 202 with `complete` and `ok` false.
 - Not yet: signed hourly checkpoints anchored to WORM storage or a transparency log (doc 07 §3).
 
 ### 13.3 Reading, export and streaming
@@ -1821,6 +1897,10 @@ destroys its keys. A person's erasure inside a tenant that lives on is still a p
   `security_policy`, `retention`, and `audit`: `{anchor_seq, anchor_hash, head_seq, head_hash, events}`, the chain
   from its anchor, each event with `prev_hash` and `hash`, so the receiver can check it. Each section is the same
   JSON the API returns for it (`TestTenantExport` compares them).
+- The bundle is not everything Matura holds about a tenant. **Not in it** (planned): verified domains and the SSO
+  connection, SCIM connections, users, groups and role mappings, agents and consents, access reviews and their
+  decisions, AI oversight records, the plan and entitlement overrides, usage counters, the billing link,
+  support-access history and audit destinations.
 - `GET …/exports/{id}` shows `state` (`queued`, `running`, `ready`, `failed`, `expired`), `size_bytes`, `sha256`
   and `expires_at`. `GET …/exports/{id}/download` serves a ready bundle with `Matura-Export-SHA256`, records
   `tenant_export.downloaded` each time, and works for `store.ExportTTL` (24 h); then the worker deletes the bundle
@@ -1900,15 +1980,17 @@ Readiness evaluates controls against the installation's real state and reports g
 - **Facts.** `GET /admin/v1/readiness` gathers `readiness.Facts` in operator scope: the installation's configuration
   (`Server.SetReadiness`, from `MATURA_ENV`, `MATURA_AUTH`, `MATURA_KEK` set, `MATURA_SMTP_ADDR` set,
   `MATURA_METRICS_ADDR` set, `MATURA_PUBLIC_URL`); `store.TenantPostures` (every tenant that is not deleted with its
-  security policy and counts of active and failing audit destinations, one query); `store.VerifyAudit` of the
-  installation chain and of each active tenant's chain; `store.WebhookHealth`; and per evidence kind the newest
+  security policy and counts of active and failing audit destinations, one query); `store.AuditVerifications`, the
+  stored result of every audit chain's background verification (§13.2), in one query; `store.WebhookHealth`; and per
+  evidence kind the newest
   record and the count in the last 90 days. The report, but not the trust page, adds `store.KeyStatus` (§9.1).
 - **Evaluation.** Installation controls return `pass`, `fail` or `not-applicable` with an evidence string. Tenant
   controls run per active tenant (returning `not-applicable` for kinds they do not cover, e.g. personal tenants) and
   pass only when every applicable tenant passes; the result lists each tenant. `score` = passed ÷ (passed + failed)
   × 100, one decimal; 0 when nothing applies. `summary` holds the counts and dates policy templates are filled from.
-- **Cost.** Verification recomputes every chain, so the report is O(audit events). Fine at M3 volumes; signed
-  checkpoints (§13.2, not yet) will let it start from the last checkpoint.
+- **Audit chains.** The report walks no chain. A chain's control passes only when a check reached its head within the
+  last 24 hours and found no break; a known break fails it however old the check is, and otherwise it fails as "not yet
+  verified".
 
 ### 15.2 Evidence
 
@@ -1944,7 +2026,8 @@ no tenant commands (plan 23, D9).
 `in-place`, `not-in-place` or `not-applicable` with its references, plus the product name, totals, optional security
 contact and the notice; never evidence text or tenant data. Off unless `MATURA_TRUST_PAGE=on` (404). Each replica
 renders on request and caches both forms for 5 minutes (`Cache-Control: public, max-age=300`); recording evidence
-clears the cache on that replica. The HTML has no scripts, one inline stylesheet, and
+clears the cache on that replica. A rendering has 20 s; when it fails, the previous page is served (an error when
+there is none) and the next attempt is a minute later. The HTML has no scripts, one inline stylesheet, and
 `Content-Security-Policy: default-src 'none'; style-src 'sha256-<hash of the stylesheet>'; img-src 'none';
 script-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`, plus `X-Content-Type-Options:
 nosniff` and `Referrer-Policy: no-referrer`. `/trust.json` allows any origin.
@@ -2066,6 +2149,24 @@ need approved support access like for any tenant admin view and are then not lim
 one's own sessions, the installation's (`session.revoked`, `session.revoked_all`). Refresh tokens stop at once, and
 access tokens already issued are revoked (§21): maturad refuses them within a second, apps when they hear of it.
 
+**Operator accounts are outside tenant governance.** An account that holds the operator role (`MATURA_OPERATOR_ROLE`,
+default `matura-operator`; assigned to it, through a composite role or through a group) is managed by operators only,
+whatever domain its address is in and whoever created it. maturad asks Keycloak for the account's effective realm roles
+(`role-mappings/realm/composite`) each time it would act for a tenant:
+
+- Listing its sessions, signing it out and resetting its factors answer 403 `not-governed` to a tenant's owners and
+  admins (after the governance rule above, so that only a tenant that would otherwise act learns whose account it is).
+  A tenant can still add it as a member and remove it.
+- SCIM (§19.2) does not link it (409). For one already provisioned, a replacement or PATCH changes the tenant's SCIM
+  record and membership only, and neither deactivation nor deletion signs it out or erases it.
+- A sign-in through the tenant's identity provider does not link it for the first time while it has no second factor
+  (§17).
+
+While Keycloak does not answer, these requests answer 503 and leave the account alone. Nothing is saved, except that a
+SCIM deactivation that changes nothing of the account is saved first and the 503 asks for the retry. Without a Keycloak
+client (`MATURA_KEYCLOAK_CLIENT_SECRET` unset) no account is recognised as an operator's, and none of these calls can
+reach a sign-in account.
+
 ## 17. Enterprise SSO (TS13)
 
 ```
@@ -2083,9 +2184,10 @@ Both have forced RLS (migration 0011; `sso_only` is migration 0032).
   and admins remove an unverified domain; a verified one is removed by owners only (403), because the connection and
   SSO only apply to those, and while `sso_only` is on the last verified domain stays (422).
 - **Connection:** one per company tenant, after at least one domain is verified. Only owners create it, set
-  `sso_only` and delete it; admins read it. Whoever runs the identity provider can sign in as any account whose
+  `sso_only` and delete it; admins read it. Whoever runs the identity provider can sign in as an account whose
   address is in a verified domain (it is linked to the existing account, and no second factor Keycloak holds is asked
-  for), owners included, so an admin who could choose the provider could become an owner. maturad has Keycloak import the
+  for), owners included, so an admin who could choose the provider could become an owner. The exceptions are the first
+  sign-ins refused below; operator accounts have a second factor asked of them (§16.2). maturad has Keycloak import the
   OIDC discovery document or SAML metadata (`identity-provider/import-config`, https only outside development, from
   an allowed target, §9.5) and
   creates identity provider `t-<slug>` (trust email, hidden on the login page, PKCE for OIDC, signed assertions for
@@ -2098,7 +2200,22 @@ Both have forced RLS (migration 0011; `sso_only` is migration 0032).
   tenant's IdP can never sign in someone else's address (`domain_not_verified`). The first-login flow then creates
   the user or links the existing user with the same email (`idp-create-user-if-unique`, `idp-auto-link`); the
   post-login flow passes the user id and maturad adds them to the tenant with the connection's
-  `default_tenant_role` and each enabled app's default role (just-in-time; a deactivated membership is refused).
+  `default_tenant_role` and each enabled app's default role (just-in-time). A deactivated membership is refused
+  (`member_deactivated`). So is a removed one while the tenant has a SCIM token that is neither revoked nor expired
+  (`not_provisioned`): the directory decides who belongs then, so signing in does not undo a removal, one made by hand
+  included, until the directory provisions the person again. Someone whose account was erased cannot be recognised.
+- **First sign-ins refused.** Before Keycloak links an account, `matura-sso` looks at the one it would link (by the
+  asserted address, else by user name), which maturad cannot see, and refuses with an error page:
+  - an account that holds the operator role and has no second factor (its holder signs in without the identity
+    provider and sets one up first);
+  - an account found by user name that has another email address;
+  - an account that never verified its address, when it is an operator's, or someone could be using it: it has a
+    credential or comes from a user directory, has an identity-provider link, or waits for the address to be verified.
+    Whoever made it has not shown that they hold the address. An unverified account with none of these (as a user
+    import leaves one) is linked.
+
+  The operator role is the step's `second_factor_role`, else the role the realm's `matura sso operator role` condition
+  names, else `matura-operator`. These checks are in the Keycloak extension, so they apply once its image is updated.
 - **Home-realm discovery:** `GET /v1/sso/discover?email=` (public) returns `{sso, idp_hint, tenant}` for a verified
   domain of an active tenant with a connection; sign-in pages add `kc_idp_hint=<idp_hint>` (and
   `matura_tenant=<tenant>`) to the authorisation request. The Keycloak login theme does not do this itself yet.
@@ -2183,10 +2300,16 @@ sequence order from its own cursor (`fga_state.cursor`) and applies each change 
 | `tenant.deleting` | every tuple of the tenant is deleted (one full read of the store) |
 
 With no cursor (first run, a store OpenFGA no longer has, or a cursor older than the outbox keeps) the worker
-writes every current fact (active memberships, live workspaces, active grants, SCIM group members of tenants not
-being deleted) and
-continues from the outbox position read with them. Tuples of facts that ended while no cursor existed are not
-removed by this; in practice that only happens when an existing store is reused by a fresh Matura database.
+makes a full sync: it writes every current fact (active memberships, live workspaces, active grants and SCIM group
+members, of tenants not being deleted), then reads the whole store and deletes the tuples of the kinds it keeps that
+are not among those facts (`tenant#<tenant role>`, `workspace#tenant`, `group#member`, `role#assignee`; apps cannot
+write these, and tuples on apps' own types stay), and continues from the outbox position read with the facts, so changes
+made since are applied again.
+
+A change that can never be applied, because OpenFGA refuses what it says (400) or its payload cannot be read, is
+skipped after 20 attempts in a row: the cursor moves past it, `fga_state.skipped` counts it, the installation's audit
+log records `fga.change_skipped` and the log has an error. Any other failure is retried until it succeeds. After a
+skip OpenFGA may differ from Matura's records until a later change or a full sync.
 When OpenFGA answers that a remembered store or model is gone, maturad forgets the ids, the call answers 503, and
 the next call or round sets them up again.
 
@@ -2271,7 +2394,8 @@ directory is told apart (migration 0016).
   `externalId` already provisioned in the tenant answers 409 `uniqueness` (RFC 7644; Okta and Entra then match by
   filter); a retried create with the same `Idempotency-Key` replays the first answer. maturad looks the email up in
   Keycloak: an existing account whose email is not verified answers 409 (nobody has shown they hold the address; it
-  must be verified, or the account deleted, first); a verified one is linked (and its names and attributes updated), otherwise an account is created
+  must be verified, or the account deleted, first), and so does an operator's account (§16.3); a verified one is
+  linked (and its names and attributes updated), otherwise an account is created
   with the email as username, email verified, no password (the person signs in through the tenant's SSO, whose
   first-login flow links by email). The person is adopted if already in the tenant (for example after a
   just-in-time SSO sign-in), otherwise they join with the SSO connection's `default_tenant_role` (else `member`)

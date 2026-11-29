@@ -5,14 +5,21 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/csv"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -386,39 +393,47 @@ func batches(users []ImportUser, size int) [][]ImportUser {
 const maxBatch = 1000
 
 func importCmd(args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("matura import", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	fs.Usage = func() {
+	flags := flag.NewFlagSet("matura import", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	flags.Usage = func() {
 		fmt.Fprint(stderr, `usage: matura import <auth0|clerk|keycloak> --users FILE [flags]
 
 Moves people, their organisations and roles into Matura (POST /admin/v1/users:import). Passwords are not moved:
 people set a new one (--send-password-email mails them the link). An organisation that already has an owner gets
 no further owner from an import. Run with --dry-run first.
 
+An operator's token lasts a few minutes. Set MATURA_TOKEN_COMMAND to a command that prints a fresh one: it is run at
+the start, again before the token expires and when maturad answers 401. --state FILE records the batches that were
+sent, so that running the same command again goes on after them.
+
+exit status: 0 everyone imported, 1 some could not be, 2 the run failed (bad flags or file, maturad unreachable or
+refusing), 3 signed out (get a token and run again)
+
 `)
-		fs.PrintDefaults()
+		flags.PrintDefaults()
 	}
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		fs.Usage()
+		flags.Usage()
 		return 2
 	}
 	source := args[0]
-	base := fs.String("url", envOr("MATURA_URL", "http://localhost:6001"), "maturad's address")
-	usersFile := fs.String("users", "", "the export file")
-	membersFile := fs.String("memberships", "", "clerk: organization memberships (GET /v1/organization_memberships)")
-	tenant := fs.String("tenant", "", "put everyone without an organisation in the export into this tenant (slug)")
-	tenantName := fs.String("tenant-name", "", "the name of --tenant when it is created")
-	role := fs.String("role", "member", "tenant role for people put in --tenant")
-	owners := fs.String("owners", "", "comma-separated emails made owners of --tenant (one is needed to create it)")
+	base := flags.String("url", envOr("MATURA_URL", "http://localhost:6001"), "maturad's address")
+	usersFile := flags.String("users", "", "the export file")
+	membersFile := flags.String("memberships", "", "clerk: organization memberships (GET /v1/organization_memberships)")
+	tenant := flags.String("tenant", "", "put everyone without an organisation in the export into this tenant (slug)")
+	tenantName := flags.String("tenant-name", "", "the name of --tenant when it is created")
+	role := flags.String("role", "member", "tenant role for people put in --tenant")
+	owners := flags.String("owners", "", "comma-separated emails made owners of --tenant (one is needed to create it)")
 	roleMap := setFlags{}
-	fs.Var(roleMap, "map-role", "map a source role to a tenant role, source=target (repeatable), e.g. org:lead=admin")
-	appRole := fs.String("app-role", "", "app:role given to everyone in every tenant they join, e.g. devflow:viewer")
-	groupPrefix := fs.String("group-prefix", "", "keycloak: groups under this path become tenants, e.g. /orgs")
-	sendEmail := fs.Bool("send-password-email", false, "email new accounts a link to set their password")
-	dryRun := fs.Bool("dry-run", false, "print what would be imported (JSON) and send nothing")
-	size := fs.Int("batch", 500, "people per request (at most 1000; an organisation's owners are not split)")
-	timeout := fs.Duration("timeout", 10*time.Minute, "how long to wait for maturad")
-	if err := fs.Parse(args[1:]); err != nil {
+	flags.Var(roleMap, "map-role", "map a source role to a tenant role, source=target (repeatable), e.g. org:lead=admin")
+	appRole := flags.String("app-role", "", "app:role given to everyone in every tenant they join, e.g. devflow:viewer")
+	groupPrefix := flags.String("group-prefix", "", "keycloak: groups under this path become tenants, e.g. /orgs")
+	sendEmail := flags.Bool("send-password-email", false, "email new accounts a link to set their password")
+	dryRun := flags.Bool("dry-run", false, "print what would be imported (JSON) and send nothing")
+	size := flags.Int("batch", 500, "people per request (at most 1000; an organisation's owners are not split)")
+	timeout := flags.Duration("timeout", 10*time.Minute, "how long to wait for maturad's answer to each request")
+	stateFile := flags.String("state", "", "record the batches sent in this file, and skip them when run again")
+	if err := flags.Parse(args[1:]); err != nil {
 		return 2
 	}
 	if *usersFile == "" {
@@ -471,38 +486,285 @@ no further owner from an import. Run with --dry-run first.
 	if *size <= 0 || *size > maxBatch {
 		*size = 500
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
-	defer cancel()
-	token := os.Getenv("MATURA_TOKEN")
-	total := map[string]int{}
-	failed := false
-	for _, b := range batches(users, *size) {
-		res, err := sendImport(ctx, *base, token, b, *sendEmail)
+	run := importRun{base: *base, sendEmail: *sendEmail, timeout: *timeout, stateFile: *stateFile, args: args,
+		stdout: stdout, stderr: stderr,
+		tokens: tokenSource{command: os.Getenv("MATURA_TOKEN_COMMAND"), token: os.Getenv("MATURA_TOKEN"), stderr: stderr}}
+	return run.send(users, batches(users, *size))
+}
+
+// exitSignedOut is the exit status of a run that stopped for want of a token maturad takes.
+const exitSignedOut = 3
+
+// importRun sends the batches of one import.
+type importRun struct {
+	base      string
+	sendEmail bool
+	timeout   time.Duration // of each request
+	stateFile string
+	args      []string // what followed "matura import", to say how to resume
+	tokens    tokenSource
+	stdout    io.Writer
+	stderr    io.Writer
+}
+
+func (r *importRun) send(users []ImportUser, all [][]ImportUser) int {
+	state := importState{Format: stateFormat}
+	if r.stateFile != "" {
+		var err error
+		if state, err = readState(r.stateFile); err == nil {
+			err = state.matches(r.base, r.sendEmail, all)
+		}
+		// written before anything is sent: a file that cannot be written is better found now
+		if err == nil {
+			err = state.write(r.stateFile)
+		}
 		if err != nil {
-			fmt.Fprintln(stderr, "matura import:", err)
+			fmt.Fprintf(r.stderr, "matura import: --state %s: %v\n", r.stateFile, err)
 			return 2
 		}
-		for _, k := range []string{"created", "existing", "failed"} {
-			total[k] += res.counts[k]
+		if state.Completed > 0 {
+			fmt.Fprintf(r.stdout, "resuming: %d of %d batches were sent before (%s)\n", state.Completed, len(all),
+				r.stateFile)
 		}
-		for _, r := range res.Results {
-			if r.Status == "error" {
-				failed = true
-				fmt.Fprintf(stdout, "error    %s: %s\n", r.Email, r.Error)
+	}
+	if state.Completed < len(all) && r.tokens.command != "" {
+		if err := r.tokens.refresh(r.timeout); err != nil {
+			return r.stop(exitSignedOut, err, state.Completed, len(all))
+		}
+	}
+	for i := state.Completed; i < len(all); i++ {
+		res, err := r.sendBatch(all[i])
+		if err != nil {
+			code := 2
+			var signedOut signedOutError
+			if errors.As(err, &signedOut) {
+				code = exitSignedOut
 			}
-			for _, issue := range r.Issues {
-				failed = true
-				fmt.Fprintf(stdout, "issue    %s: %s\n", r.Email, issue)
+			return r.stop(code, err, i, len(all))
+		}
+		state.Created += res.counts["created"]
+		state.Existing += res.counts["existing"]
+		state.Failed += res.counts["failed"]
+		for _, p := range res.Results {
+			if p.Status == "error" {
+				state.Problems = true
+				fmt.Fprintf(r.stdout, "error    %s: %s\n", p.Email, p.Error)
+			}
+			for _, issue := range p.Issues {
+				state.Problems = true
+				fmt.Fprintf(r.stdout, "issue    %s: %s\n", p.Email, issue)
+			}
+		}
+		state.Completed = i + 1
+		if r.stateFile != "" {
+			state.URL, state.Fingerprint = r.base, fingerprint(r.base, r.sendEmail, all[:state.Completed])
+			if err := state.write(r.stateFile); err != nil {
+				fmt.Fprintf(r.stderr, "matura import: batch %d of %d was sent, but --state %s could not be written: %v\n",
+					i+1, len(all), r.stateFile, err)
+				return 2
 			}
 		}
 	}
-	fmt.Fprintf(stdout, "imported %d people: %d created, %d already there, %d failed\n", len(users), total["created"],
-		total["existing"], total["failed"])
-	if failed {
+	fmt.Fprintf(r.stdout, "imported %d people: %d created, %d already there, %d failed\n", len(users), state.Created,
+		state.Existing, state.Failed)
+	if state.Problems {
+		if r.stateFile != "" {
+			fmt.Fprintf(r.stdout, "the batches with problems count as sent in %s: to send everyone again, run without it\n",
+				r.stateFile)
+		}
 		return 1
 	}
 	return 0
 }
+
+// stop reports why a run ended early, with sent of total batches done, and how to go on.
+func (r *importRun) stop(code int, err error, sent, total int) int {
+	fmt.Fprintln(r.stderr, "matura import:", err)
+	what := "stopped"
+	if code == exitSignedOut {
+		what = "signed out"
+	}
+	fmt.Fprintf(r.stderr, "matura import: %s after %d of %d batches\n", what, sent, total)
+	if code == exitSignedOut && r.tokens.command == "" {
+		fmt.Fprintln(r.stderr, "Set MATURA_TOKEN to a fresh token, or MATURA_TOKEN_COMMAND to a command that prints one.")
+	}
+	command := "matura import"
+	for _, a := range r.args {
+		command += " " + shellQuote(a)
+	}
+	if r.stateFile != "" {
+		fmt.Fprintf(r.stderr, "To resume:\n  %s\n", command)
+	} else {
+		fmt.Fprintf(r.stderr, "Nothing records what was sent, so a new run starts with the first person (that is safe). "+
+			"To be able to resume:\n  %s --state matura-import.state\n", command)
+	}
+	return code
+}
+
+// sendBatch sends one request, with a token renewed when it is about to expire, and once more with a new one when
+// maturad answers 401.
+func (r *importRun) sendBatch(users []ImportUser) (importResponse, error) {
+	if r.tokens.command != "" && expiresSoon(r.tokens.token, time.Now()) {
+		if err := r.tokens.refresh(r.timeout); err != nil {
+			// the token may still do: a 401 says when it does not
+			fmt.Fprintln(r.stderr, "matura import:", err)
+		}
+	}
+	once := func() (importResponse, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), r.timeout)
+		defer cancel()
+		return sendImport(ctx, r.base, r.tokens.token, users, r.sendEmail)
+	}
+	res, err := once()
+	var signedOut signedOutError
+	if r.tokens.command != "" && errors.As(err, &signedOut) {
+		if err := r.tokens.refresh(r.timeout); err != nil {
+			return importResponse{}, signedOutError{err.Error()}
+		}
+		res, err = once()
+	}
+	return res, err
+}
+
+func shellQuote(s string) string {
+	plain := func(c rune) bool {
+		return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("-_./:=,@", c)
+	}
+	if s != "" && strings.IndexFunc(s, func(c rune) bool { return !plain(c) }) < 0 {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// ---- the token ----
+
+// tokenSource is the operator's token: MATURA_TOKEN, or what MATURA_TOKEN_COMMAND prints.
+type tokenSource struct {
+	command string
+	token   string
+	stderr  io.Writer
+}
+
+// refresh runs the command for a new token. The command may ask for something (a one-time code) on the terminal. What
+// it prints is never repeated in an error.
+func (t *tokenSource) refresh(timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	shell, flag := "sh", "-c"
+	if runtime.GOOS == "windows" {
+		shell, flag = "cmd", "/C"
+	}
+	cmd := exec.CommandContext(ctx, shell, flag, t.command)
+	var out bytes.Buffer
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, &out, t.stderr
+	cmd.WaitDelay = 5 * time.Second // for what the shell started and left holding the output
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("MATURA_TOKEN_COMMAND failed: %w", err)
+	}
+	token := strings.TrimSpace(out.String())
+	if token == "" || strings.ContainsAny(token, " \t\r\n") {
+		return errors.New("MATURA_TOKEN_COMMAND must print the token and nothing else")
+	}
+	t.token = token
+	return nil
+}
+
+// expiryMargin is how long before its exp a token is replaced.
+const expiryMargin = time.Minute
+
+// expiresSoon reads a JWT's exp, without verifying anything: maturad does that. A token it cannot read is not
+// replaced before maturad refuses it.
+func expiresSoon(token string, now time.Time) bool {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return false
+	}
+	var claims struct {
+		Exp float64 `json:"exp"`
+	}
+	if json.Unmarshal(payload, &claims) != nil || claims.Exp == 0 {
+		return false
+	}
+	return time.Unix(int64(claims.Exp), 0).Sub(now) < expiryMargin
+}
+
+// ---- the state file ----
+
+// stateFormat marks a state file, so that no other file is taken for one and overwritten.
+const stateFormat = 1
+
+// importState is what --state keeps: how far an import got. It names nobody.
+type importState struct {
+	Format      int    `json:"matura_import_state"`
+	URL         string `json:"url,omitempty"`
+	Completed   int    `json:"completed_batches"`
+	Fingerprint string `json:"fingerprint,omitempty"` // of those batches
+	Created     int    `json:"created"`
+	Existing    int    `json:"existing"`
+	Failed      int    `json:"failed"`
+	Problems    bool   `json:"problems"`
+}
+
+// readState reads a state file; one that does not exist (or is empty) starts at the beginning.
+func readState(path string) (importState, error) {
+	fresh := importState{Format: stateFormat}
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) || err == nil && len(raw) == 0 {
+		return fresh, nil
+	}
+	if err != nil {
+		return fresh, err
+	}
+	var s importState
+	if json.Unmarshal(raw, &s) != nil || s.Format != stateFormat || s.Completed < 0 {
+		return fresh, errors.New("this is not a state file of matura import; it is left as it is")
+	}
+	return s, nil
+}
+
+// matches refuses to skip batches that are not the ones that were sent: another file, other flags that change who is
+// in them, or another installation.
+func (s importState) matches(base string, sendEmail bool, all [][]ImportUser) error {
+	if s.Completed == 0 || s.Completed <= len(all) && s.Fingerprint == fingerprint(base, sendEmail, all[:s.Completed]) {
+		return nil
+	}
+	return fmt.Errorf("its %d batches sent to %s are not the first ones of this run: the export file, --url, --batch, "+
+		"--send-password-email or a flag that shapes the people differs. Run it as before, or delete the file to send "+
+		"everyone again", s.Completed, s.URL)
+}
+
+func fingerprint(base string, sendEmail bool, sent [][]ImportUser) string {
+	h := sha256.New()
+	_ = json.NewEncoder(h).Encode([]any{strings.TrimRight(base, "/"), sendEmail, sent})
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// write replaces the file in one step, so that an interrupted run leaves the old state or the new.
+func (s importState) write(path string) error {
+	raw, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(f.Name()) }() // nothing to remove once renamed
+	_, err = f.Write(append(raw, '\n'))
+	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
+}
+
+// signedOutError is maturad's 401, or no token to send.
+type signedOutError struct{ msg string }
+
+func (e signedOutError) Error() string { return e.msg }
 
 type importResponse struct {
 	Results []struct {
@@ -534,7 +796,11 @@ func sendImport(ctx context.Context, base, token string, users []ImportUser, sen
 	if res.StatusCode != http.StatusOK {
 		var p struct{ Detail string }
 		_ = json.Unmarshal(raw, &p)
-		return importResponse{}, fmt.Errorf("maturad answered %d: %s", res.StatusCode, p.Detail)
+		msg := fmt.Sprintf("maturad answered %d: %s", res.StatusCode, p.Detail)
+		if res.StatusCode == http.StatusUnauthorized {
+			return importResponse{}, signedOutError{msg}
+		}
+		return importResponse{}, errors.New(msg)
 	}
 	var out importResponse
 	var counts map[string]any

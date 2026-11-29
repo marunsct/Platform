@@ -121,7 +121,7 @@ export function endpoints(api: ApiClient) {
     createAuditSink: (tid: string, url: string, backfill: boolean) => api.post<AuditSink>(`${t(tid)}/audit/sinks`, { url, backfill }),
     setAuditSinkStatus: (tid: string, id: string, status: "active" | "disabled") => api.patch<AuditSink>(`${t(tid)}/audit/sinks/${id}`, { status }),
     deleteAuditSink: (tid: string, id: string) => api.del(`${t(tid)}/audit/sinks/${id}`),
-    verifyAudit: (tid: string) => api.get<AuditVerification>(`${t(tid)}/audit:verify`),
+    verifyAudit: (tid: string) => api.get<AuditVerification>(`${t(tid)}/audit:verify?full=true`),
 
     scimTokens: (tid: string) => api.get<ScimTokenList>(`${t(tid)}/scim/tokens`),
     createScimToken: (tid: string, name: string) => api.post<ScimTokenWithSecret>(`${t(tid)}/scim/tokens`, { name }),

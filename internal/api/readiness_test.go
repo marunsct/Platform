@@ -4,6 +4,7 @@ package api_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"io"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/marunsct/Platform/internal/api"
 	"github.com/marunsct/Platform/internal/ids"
+	"github.com/marunsct/Platform/internal/privacy"
 	"github.com/marunsct/Platform/internal/readiness"
 	"github.com/marunsct/Platform/internal/secrets"
 	"github.com/marunsct/Platform/internal/store"
@@ -33,16 +35,23 @@ var (
 // setupInstall serves the API with a given installation configuration (the authenticator stays the dev one, so
 // the tests can act as anyone).
 func setupInstall(t *testing.T, in readiness.Install) *httptest.Server {
+	srv, _ := setupInstallStore(t, in)
+	return srv
+}
+
+// setupInstallStore also returns the store, for tests that run the background verification.
+func setupInstallStore(t *testing.T, in readiness.Install) (*httptest.Server, *store.Store) {
 	pool := testdb.New(t)
 	keys, err := secrets.NewLocal(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := api.New(store.New(pool), api.DevAuthenticator{}, keys, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	st := store.New(pool)
+	server := api.New(st, api.DevAuthenticator{}, keys, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	server.SetReadiness(in)
 	srv := httptest.NewServer(server.Handler())
 	t.Cleanup(srv.Close)
-	return srv
+	return srv, st
 }
 
 func statuses(t *testing.T, rep map[string]any) map[string]string {
@@ -71,13 +80,17 @@ func TestReadinessDevVersusProduction(t *testing.T) {
 			"install-production": "pass", "install-tls": "pass", "install-smtp": "pass", "install-metrics": "pass"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			srv := setupInstall(t, tc.in)
+			srv, st := setupInstallStore(t, tc.in)
 			op := client{t: t, srv: srv, user: ids.New(), op: true}
 			owner := client{t: t, srv: srv, user: ids.New()}
 			owner.must(http.StatusForbidden, "GET", "/admin/v1/readiness", nil)
 
 			acme := owner.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "acme", "name": "Acme"})
 			aid := acme["id"].(string)
+			// the audit chains count once the background verification has been through them
+			if err := (&privacy.Worker{Store: st}).Verify(context.Background()); err != nil {
+				t.Fatal(err)
+			}
 			rep := op.must(http.StatusOK, "GET", "/admin/v1/readiness", nil)
 			got := statuses(t, rep)
 			for id, want := range tc.install {

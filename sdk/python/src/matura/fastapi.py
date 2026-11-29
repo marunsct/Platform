@@ -16,9 +16,12 @@ from .contract import Contract
 from .placements import RoutingError, TenantError
 from .principal import Principal
 from .signatures import BadSignature, verify
-from .tokens import InvalidToken, Verifier, bearer
+from .tokens import InvalidToken, KeysUnavailable, Verifier, bearer
 
 log = logging.getLogger("matura.fastapi")
+
+#: Largest webhook body accepted unless ``max_bytes`` says otherwise.
+MAX_WEBHOOK_BYTES = 1 << 20
 
 
 class TenantHTTPError(HTTPException):
@@ -70,7 +73,9 @@ def _tenant_session(matura: MaturaFastAPI, router: Any) -> Callable[..., Any]:
 
 
 class MaturaFastAPI:
-    """``principal`` is a FastAPI dependency; ``require_permission("workflow.write")`` another.
+    """``principal`` is a FastAPI dependency; ``require_permission("workflow.write")`` another. A missing or bad token
+    is answered 401; while no signing key can be loaded (:class:`matura.tokens.KeysUnavailable`) the answer is 503 with
+    ``Retry-After``.
 
     ``on_principal`` (optional) runs after verification, for example to write the just-in-time contract rows.
 
@@ -97,6 +102,10 @@ class MaturaFastAPI:
             p = await self.verifier.averify(bearer(request.headers.get("authorization")))
         except InvalidToken as exc:
             raise HTTPException(401, str(exc), headers={"WWW-Authenticate": 'Bearer realm="matura"'}) from None
+        except KeysUnavailable as exc:
+            log.warning("matura: %s", exc)  # the reason names the endpoint, so the caller is not told it
+            raise HTTPException(503, "sign-in cannot be checked at the moment; try again",
+                                headers={"Retry-After": str(exc.retry_after)}) from None
         if self.on_principal is not None:
             r = self.on_principal(request, p)
             if hasattr(r, "__await__"):
@@ -124,18 +133,21 @@ class MaturaFastAPI:
 
 
 def webhook_router(secret: str | bytes, contract: Contract, begin: Any, path: str = "/matura/events", *,
-                   revocations: Any = None, after_commit: Callable[[dict[str, Any]], Any] | None = None) -> APIRouter:
+                   revocations: Any = None, after_commit: Callable[[dict[str, Any]], Any] | None = None,
+                   max_bytes: int = MAX_WEBHOOK_BYTES) -> APIRouter:
     """``POST /matura/events``: verify the signature, then apply the event in one transaction (contract §10.2).
 
     ``revocations`` (a :class:`matura.Revocations`) gets each revocation event, so revoked tokens stop at once.
 
     ``after_commit`` gets each event that was new, in a background task once it is committed and answered: for slow
-    work such as :meth:`matura.migrate.Migrator.handle_event`, or ``router.handle_event`` of a tenant router."""
+    work such as :meth:`matura.migrate.Migrator.handle_event`, or ``router.handle_event`` of a tenant router.
+
+    A body over ``max_bytes`` (1 MiB) is answered 413, without being read to its end."""
     router = APIRouter()
 
     @router.post(path, include_in_schema=False)
     async def receive(request: Request, background: BackgroundTasks) -> Response:
-        event = await _signed_event(secret, request)
+        event = await _signed_event(secret, request, max_bytes)
         if revocations is not None:
             revocations.apply(event)
         async with begin() as conn:
@@ -148,7 +160,8 @@ def webhook_router(secret: str | bytes, contract: Contract, begin: Any, path: st
 
 
 def tenant_webhook_router(secret: str | bytes, sync: Any, path: str = "/matura/events", *,
-                          after_response: Callable[[dict[str, Any]], Any] | None = None) -> APIRouter:
+                          after_response: Callable[[dict[str, Any]], Any] | None = None,
+                          max_bytes: int = MAX_WEBHOOK_BYTES) -> APIRouter:
     """``POST /matura/events`` for contract tables in every tenant's storage: verify the signature, then give the event
     to ``sync`` (a :class:`matura.tenantsync.TenantSync`), which writes it where it belongs.
 
@@ -157,12 +170,14 @@ def tenant_webhook_router(secret: str | bytes, sync: Any, path: str = "/matura/e
     and at least hourly. 401 for a bad signature, 400 for a body that is no event or names no tenant it should.
 
     ``after_response`` gets every accepted event in a background task (it may see one again): for
-    ``router.handle_event`` of a tenant router or :meth:`matura.migrate.Migrator.handle_event`."""
+    ``router.handle_event`` of a tenant router or :meth:`matura.migrate.Migrator.handle_event`.
+
+    A body over ``max_bytes`` (1 MiB) is answered 413, without being read to its end."""
     router = APIRouter()
 
     @router.post(path, include_in_schema=False)
     async def receive(request: Request, background: BackgroundTasks) -> Response:
-        event = await _signed_event(secret, request)
+        event = await _signed_event(secret, request, max_bytes)
         try:
             report = await sync.apply(event)
         except RoutingError as exc:
@@ -176,8 +191,23 @@ def tenant_webhook_router(secret: str | bytes, sync: Any, path: str = "/matura/e
     return router
 
 
-async def _signed_event(secret: str | bytes, request: Request) -> dict[str, Any]:
-    body = await request.body()
+async def _limited_body(request: Request, max_bytes: int) -> bytes:
+    """The request's body, refused (413) as soon as it is known to be larger than ``max_bytes``: anyone can send one,
+    and its signature can only be checked once it has been read."""
+    too_large = HTTPException(413, "the event is too large")
+    declared = request.headers.get("content-length", "")
+    if declared.isdecimal() and (len(declared) > 18 or int(declared) > max_bytes):
+        raise too_large
+    body = bytearray()
+    async for chunk in request.stream():  # a chunked body declares no length
+        body += chunk
+        if len(body) > max_bytes:
+            raise too_large
+    return bytes(body)
+
+
+async def _signed_event(secret: str | bytes, request: Request, max_bytes: int) -> dict[str, Any]:
+    body = await _limited_body(request, max_bytes)
     try:
         verify(secret, request.headers.get("matura-signature"), body)
     except BadSignature as exc:

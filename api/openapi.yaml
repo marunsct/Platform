@@ -1881,9 +1881,12 @@ paths:
       operationId: verifyAudit
       summary: Verify the tenant's audit chain
       description: |
-        Owners and admins. Recomputes every hash, checks each event links to the one before and that the chain ends
-        at its recorded head, and reports the first break.
+        Owners and admins. A check recomputes every hash, checks each event links to the one before and that the
+        chain ends at its recorded head, and reports the first break. The answer is the result maturad's background
+        check last stored (`checked_at`, up to `verified_seq`); `full=true` checks the chain now.
       tags: [audit]
+      parameters:
+        - $ref: '#/components/parameters/auditFull'
       responses:
         '200':
           description: The result; `ok` is false when the chain is broken.
@@ -1891,6 +1894,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AuditVerification'
+        '202':
+          description: >-
+            No check has reached the end of the chain: `complete` and `ok` are false, and `verified_seq` is how far
+            one got.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditVerification'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -3337,13 +3350,24 @@ paths:
     get:
       operationId: adminVerifyAudit
       summary: Verify one audit chain
-      description: Operators. The chain of `tenant`, or the installation chain without it.
+      description: >-
+        Operators. The chain of `tenant`, or the installation chain without it. The answer is the result the
+        background check last stored; `full=true` checks the chain now.
       tags: [operator, audit]
       parameters:
         - $ref: '#/components/parameters/auditTenant'
+        - $ref: '#/components/parameters/auditFull'
       responses:
         '200':
           description: The result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditVerification'
+        '202':
+          description: >-
+            No check has reached the end of the chain: `complete` and `ok` are false, and `verified_seq` is how far
+            one got.
           content:
             application/json:
               schema:
@@ -7527,6 +7551,15 @@ components:
       description: A tenant id, or `installation` for events with no tenant.
       schema:
         type: string
+    auditFull:
+      name: full
+      in: query
+      description: >-
+        `true` checks the chain now, for at most about 20 seconds, instead of answering the stored result. A chain not
+        checked yet is checked now in any case.
+      schema:
+        type: boolean
+        default: false
     auditActor:
       name: actor
       in: query
@@ -9679,7 +9712,7 @@ components:
         events:
           type: integer
           format: int64
-          description: Events checked before the first break.
+          description: Events checked before the first break, from the anchor to `verified_seq`.
         anchor_seq:
           type: integer
           format: int64
@@ -9692,6 +9725,17 @@ components:
           format: int64
         head_hash:
           type: string
+        complete:
+          type: boolean
+          description: The check reached the head or a break. When false, `ok` is false though no break is known.
+        verified_seq:
+          type: integer
+          format: int64
+          description: The last position checked.
+        checked_at:
+          type: [string, 'null']
+          format: date-time
+          description: When the stored result was made; null in the answer of a check made for this request.
         first_break:
           oneOf:
             - type: 'null'

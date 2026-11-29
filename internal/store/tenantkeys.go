@@ -96,6 +96,9 @@ func (s *Store) EnableTenantKeys(ring *secrets.Ring, customer CustomerWrapper, t
 	return tk
 }
 
+// ErrTenantKeysOff: tenant keys are not enabled, or only open what they sealed before (OpenOnly).
+var ErrTenantKeysOff = errors.New("tenant keys are not enabled on this server")
+
 // OpenOnly stops new use of tenant keys (MATURA_TENANT_KEYS=off): nothing more is sealed under them, while what
 // already is, app data keys included, still opens. Call it before the store serves.
 func (tk *TenantKeys) OpenOnly() { tk.openOnly = true }
@@ -637,6 +640,9 @@ func (tk *TenantKeys) change(ctx context.Context, sc Scope, tid uuid.UUID,
 
 // Rotate makes a new key version active; earlier ones are retired but still open what they sealed.
 func (tk *TenantKeys) Rotate(ctx context.Context, sc Scope, tid uuid.UUID) (int, error) {
+	if tk.openOnly {
+		return 0, ErrTenantKeysOff
+	}
 	var v int
 	err := tk.change(ctx, sc, tid, func(set keySet) (func(pgx.Tx) error, error) {
 		v = 1
@@ -669,6 +675,9 @@ func (tk *TenantKeys) Rotate(ctx context.Context, sc Scope, tid uuid.UUID) (int,
 // again under it, so revoking that key later makes the tenant's sealed data unreadable. config is kept sealed by
 // the installation's ring; keyRef is what is shown.
 func (tk *TenantKeys) SetProvider(ctx context.Context, sc Scope, tid uuid.UUID, provider, keyRef string, config map[string]string) error {
+	if tk.openOnly {
+		return ErrTenantKeysOff
+	}
 	if tk.customer == nil {
 		return invalid("customer-managed keys are turned off on this installation (MATURA_BYOK_PROVIDERS)")
 	}
@@ -735,6 +744,9 @@ func (tk *TenantKeys) SetProvider(ctx context.Context, sc Scope, tid uuid.UUID, 
 
 // ClearProvider seals the tenant keys under the installation's ring again (the tenant's own key must still work).
 func (tk *TenantKeys) ClearProvider(ctx context.Context, sc Scope, tid uuid.UUID) error {
+	if tk.openOnly {
+		return ErrTenantKeysOff
+	}
 	err := tk.change(ctx, sc, tid, func(set keySet) (func(pgx.Tx) error, error) {
 		if set.provider == nil {
 			return nil, ErrNotFound
@@ -842,6 +854,9 @@ func (tk *TenantKeys) checkApp(ctx context.Context, app App, tid uuid.UUID) erro
 
 // NewDataKey gives an app a data key for one tenant (the tenant must have it enabled).
 func (tk *TenantKeys) NewDataKey(ctx context.Context, app App, tid uuid.UUID) (DataKey, error) {
+	if tk.openOnly {
+		return DataKey{}, ErrTenantKeysOff
+	}
 	if err := tk.checkApp(ctx, app, tid); err != nil {
 		return DataKey{}, err
 	}

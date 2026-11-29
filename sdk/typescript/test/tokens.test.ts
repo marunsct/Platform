@@ -6,6 +6,7 @@ import type { AddressInfo } from "node:net";
 import { describe, it } from "node:test";
 
 import { FakeIssuer, InvalidToken, Principal, Verifier, bearer, type Jwk } from "../src/index.js";
+import { KeysUnavailable } from "../src/tokens.js";
 import { stubServer } from "./helpers.js";
 
 const b64 = (v: unknown) => Buffer.from(JSON.stringify(v)).toString("base64url");
@@ -18,6 +19,12 @@ function jwt(header: Record<string, unknown>, claims: Record<string, unknown>, s
 function claims(iss: FakeIssuer, extra: Record<string, unknown> = {}): Record<string, unknown> {
   const now = Math.trunc(Date.now() / 1000);
   return { iss: iss.issuer, aud: iss.audience, sub: "u1", iat: now, exp: now + 300, ...extra };
+}
+
+async function eventually(ok: () => boolean): Promise<void> {
+  for (const end = Date.now() + 5000; !ok(); await new Promise((r) => setTimeout(r, 5))) {
+    assert.ok(Date.now() < end, "timed out waiting");
+  }
 }
 
 describe("Verifier", () => {
@@ -132,7 +139,7 @@ describe("Verifier", () => {
 
       now += 301;
       await ver.verify(tok(a));
-      assert.equal(srv.seen.length, 4, "the cache expires");
+      await eventually(() => srv.seen.length === 4); // the cache expired: refreshed beside the caller
       assert.equal(srv.seen[0]!.url, "/certs");
     } finally {
       await srv.close();
@@ -178,8 +185,10 @@ describe("Verifier", () => {
 
       const cold = new Verifier(opts); // never fetched any key
       await assert.rejects(cold.verify(a.token({ now })), /cannot find the token's signing key/);
-      await flood(cold);
-      await flood(cold);
+      const unavailable = () =>
+        Promise.all(Array.from({ length: 5 }, () => assert.rejects(cold.verify(stranger()), KeysUnavailable)));
+      await unavailable();
+      await unavailable();
       assert.equal(fetches, 5);
       hang = false;
       now += 11;
@@ -189,6 +198,64 @@ describe("Verifier", () => {
       srv.closeAllConnections();
       await new Promise<void>((r) => srv.close(() => r()));
     }
+  });
+
+  it("holds nobody with a known key while a fetch never resolves", { timeout: 10_000 }, async () => {
+    const a = new FakeIssuer({ audience: "agentcanvas" });
+    let now = 1000;
+    let hang = false;
+    let fetches = 0;
+    // a fetch that never settles, whatever its signal says
+    const fetchImpl = (async () => {
+      fetches++;
+      if (hang) return new Promise<Response>(() => {});
+      return new Response(JSON.stringify(a.jwks));
+    }) as typeof fetch;
+    const ver = new Verifier({
+      issuer: a.issuer, audience: "agentcanvas", now: () => now, fetch: fetchImpl, jwksUnknownKidWaitSeconds: 0.2,
+      jwksTimeoutSeconds: 1,
+    });
+    await ver.verify(a.token({ now }));
+    hang = true;
+    now += 301; // the cache expired
+    for (let i = 0; i < 3; i++) {
+      const start = performance.now();
+      await ver.verify(a.token({ now }));
+      assert.ok(performance.now() - start < 100, "a known key waited for the fetch");
+    }
+    assert.equal(fetches, 2);
+    const stranger = new FakeIssuer({ issuer: a.issuer, audience: "agentcanvas" }).token({ now });
+    const start = performance.now();
+    await assert.rejects(ver.verify(stranger), (err: unknown) => err instanceof InvalidToken && /unknown key/.test(err.message));
+    const took = performance.now() - start;
+    assert.ok(took >= 150 && took < 800, `an unknown kid waited ${took} ms`);
+    assert.equal(fetches, 2, "one fetch at a time");
+    // the attempt ends at its time limit, so a later one can succeed
+    await new Promise((r) => setTimeout(r, 1000));
+    hang = false;
+    now += 11;
+    await ver.verify(a.token({ now }));
+    await eventually(() => fetches === 3);
+  });
+
+  it("answers KeysUnavailable, not InvalidToken, while no key could be loaded", async () => {
+    const a = new FakeIssuer({ audience: "agentcanvas" });
+    let fetches = 0;
+    const fetchImpl = (async () => {
+      fetches++;
+      return new Response("down", { status: 503 });
+    }) as typeof fetch;
+    const ver = new Verifier({ issuer: a.issuer, audience: "agentcanvas", fetch: fetchImpl });
+    for (let i = 0; i < 3; i++) {
+      await assert.rejects(ver.verify(a.token()), (err: unknown) => {
+        assert.ok(err instanceof KeysUnavailable && !(err instanceof InvalidToken));
+        assert.equal(err.status, 503);
+        assert.equal(err.retryAfterSeconds, 10);
+        assert.match(err.message, /HTTP 503/);
+        return true;
+      });
+    }
+    assert.equal(fetches, 1);
   });
 
   it("defaults the JWKS URL to the realm's certs endpoint", () => {

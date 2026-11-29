@@ -7,7 +7,7 @@ export {
   type ResourceMetadataOptions,
 } from "./resource.js";
 export {
-  ALGORITHMS, InvalidToken, Verifier, bearer, type Algorithm, type Jwk, type JwkSet, type VerifierOptions,
+  ALGORITHMS, InvalidToken, KeysUnavailable, Verifier, bearer, type Algorithm, type Jwk, type JwkSet, type VerifierOptions,
 } from "./tokens.js";
 export {
   BadSignature, TOLERANCE_SECONDS, sign, verify, verify as verifySignature, type Body, type Secret, type VerifyOptions,

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import threading
 import time
 from collections.abc import Callable
@@ -23,6 +24,16 @@ class InvalidToken(Exception):
     (answer 401)."""
 
 
+class KeysUnavailable(Exception):
+    """No signing key has been loaded because the JWKS endpoint failed, so no token can be judged: answer 503 with
+    ``Retry-After`` (``retry_after``, seconds) and let the caller retry; it is not signed out. It is not an
+    :class:`InvalidToken`."""
+
+    def __init__(self, message: str, retry_after: int = 10):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
 class Verifier:
     """Verifies Matura access tokens: signature (JWKS, cached), issuer, audience (the app's client id), expiry, and
     that it is an access token: ID, refresh and logout tokens are refused (contract §2.1).
@@ -33,7 +44,10 @@ class Verifier:
     Keys come from the realm's JWKS endpoint, cached for ``jwks_cache_seconds``; a token with an unknown ``kid``
     triggers one refetch, so key rotation works without a restart. While the endpoint is down, the keys already known
     keep working. It is asked at most every ``jwks_refetch_min_seconds`` and each fetch may take ``jwks_timeout``
-    seconds. ``clock`` (seconds, for tests) times the cache; it does not affect ``exp``. Thread-safe.
+    seconds. A token with an unknown ``kid`` waits at most ``jwks_unknown_kid_wait`` seconds for another caller's
+    fetch while other keys are held, and is then refused; with no keys at all, callers wait for the fetch, and
+    :class:`KeysUnavailable` is raised when it fails. ``clock`` (seconds, for tests) times the cache; it does not
+    affect ``exp``. Thread-safe.
     """
 
     def __init__(
@@ -48,6 +62,7 @@ class Verifier:
         revocations: Revocations | None = None,
         jwks_refetch_min_seconds: float = 10,
         jwks_timeout: float = 10,
+        jwks_unknown_kid_wait: float = 2,
         clock: Callable[[], float] = time.monotonic,
     ):
         self.issuer = issuer.rstrip("/")
@@ -60,6 +75,7 @@ class Verifier:
         self._client = None if self._static else PyJWKClient(url, cache_jwk_set=False, timeout=jwks_timeout)
         self._cache_seconds = jwks_cache_seconds
         self._refetch_min = jwks_refetch_min_seconds
+        self._unknown_wait = jwks_unknown_kid_wait
         self._clock = clock
         self._keys: list[PyJWK] = []
         self._fetched_at = float("-inf")  # last successful fetch
@@ -77,8 +93,9 @@ class Verifier:
         else:
             found = self._fetched_key(kid)
         if found is None:
-            if self._static is None and not self._keys:
-                raise InvalidToken(f"cannot find the token's signing key: {self._fetch_error}")
+            if self._static is None and not self._keys and self._fetch_error:
+                raise KeysUnavailable(f"cannot find the token's signing key: {self._fetch_error}",
+                                      math.ceil(self._refetch_min))
             raise InvalidToken("token signed with an unknown key")
         return found.key
 
@@ -92,17 +109,20 @@ class Verifier:
         def unknown() -> bool:
             return _find(self._keys, kid) is None and self._may_fetch()
 
-        if stale():
-            # a caller whose key is already known does not wait for another caller's fetch
-            self._refresh(stale, wait=_find(self._keys, kid) is None)
-        # an unknown kid usually means the realm rotated its keys: refetch once, but not more than every few seconds
-        if unknown():
-            self._refresh(unknown, wait=True)
+        if _find(self._keys, kid) is not None:
+            if stale():
+                # a caller whose key is already known does not wait for another caller's fetch
+                self._refresh(stale, timeout=0)
+        elif unknown():
+            # an unknown kid usually means the realm rotated its keys: refetch once, but not more than every few
+            # seconds. Anyone can send one, so it does not wait long while there are keys to serve others with
+            self._refresh(unknown, timeout=self._unknown_wait if self._keys else -1)
         return _find(self._keys, kid)
 
-    def _refresh(self, needed: Callable[[], bool], *, wait: bool) -> None:
-        """Refetch the keys while still needed; when that fails, keep the ones already known."""
-        if not self._fetching.acquire(blocking=wait):
+    def _refresh(self, needed: Callable[[], bool], *, timeout: float) -> None:
+        """Refetch the keys while still needed; when that fails, keep the ones already known. ``timeout`` is how long
+        to wait for another caller's fetch (-1: until it ends)."""
+        if not self._fetching.acquire(timeout=timeout):
             return
         try:
             if not needed():
@@ -112,13 +132,14 @@ class Verifier:
                 self._keys = self._client.get_jwk_set(refresh=True).keys
                 self._fetched_at, self._fetch_error = self._clock(), ""
             except Exception as exc:  # noqa: BLE001 - PyJWT lets some network and parse errors through
-                self._fetch_error = str(exc)
+                self._fetch_error = str(exc) or type(exc).__name__
             self._tried_at = self._clock()
         finally:
             self._fetching.release()
 
     def verify(self, token: str) -> Principal:
-        """Verify synchronously (fetches keys on a cache miss)."""
+        """Verify synchronously (fetches keys on a cache miss). Raises :class:`InvalidToken`, or
+        :class:`KeysUnavailable` when no signing key could be loaded."""
         key = self._key(token)
         try:
             claims = jwt.decode(

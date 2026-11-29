@@ -53,6 +53,34 @@ for want in "- the thing" 'ghcr.io/someone/maturad:1.2.0' 'git tag sdk/go/v1.2.0
     grep -qF -- "$want" <<<"$notes" && pass "notes: $want" || fail "notes: $want"
 done
 
+for want in "ghcr.io/someone/matura-cli:1.2.0" 'checksums.txt.sigstore.json' 'matura-1.2.0-linux-amd64'; do
+    grep -qF -- "$want" <<<"$notes" && pass "notes: $want" || fail "notes: $want"
+done
+
+# the command-line tools: every platform, named for it, with checksums. A stand-in for go records what it is asked for.
+cat > "$tmp/go" <<'STUB'
+#!/usr/bin/env bash
+args="$*"
+while [ $# -gt 1 ]; do [ "$1" != -o ] || out="$2"; shift; done
+echo "GOOS=$GOOS GOARCH=$GOARCH CGO_ENABLED=$CGO_ENABLED $args" > "$out"
+STUB
+chmod +x "$tmp/go"
+accepts "the command-line tools build" env GO="$tmp/go" "$here/build-cli.sh" 1.2.0 abc123 "$tmp/cli"
+want="$(for os in linux darwin windows; do for arch in amd64 arm64; do for c in matura matura-conformance; do
+    [ $os = windows ] && e=.exe || e=; echo "$c-1.2.0-$os-$arch$e"; done; done; done; echo checksums.txt)"
+[ "$(ls -A "$tmp/cli" | LC_ALL=C sort)" = "$(LC_ALL=C sort <<<"$want")" ] && pass "twelve binaries and their checksums" ||
+    fail "twelve binaries and their checksums"
+accepts "the checksums match" bash -c "cd '$tmp/cli' && sha256sum --check --strict --quiet checksums.txt && [ \$(wc -l < checksums.txt) = 12 ]"
+for want in 'GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 build' '-trimpath' 'internal/version.Version=1.2.0' \
+    'internal/version.Commit=abc123' './cmd/matura-conformance'; do
+    grep -qF -- "$want" "$tmp/cli/matura-conformance-1.2.0-darwin-arm64" && pass "built with $want" || fail "built with $want"
+done
+refuses "an output directory with files in it is refused" env GO="$tmp/go" "$here/build-cli.sh" 1.2.0 abc123 "$tmp/cli"
+for command in matura matura-conformance; do
+    grep -qF "COPY --chmod=0755 $command-\${VERSION}-linux-\${TARGETARCH} " "$here/cli.Dockerfile" &&
+        pass "the image takes the $command binary by that name" || fail "the image takes the $command binary by that name"
+done
+
 accepts "the chart packages" "$here/package-chart.sh" 1.2.0-rc.1 SomeOne "$tmp/out"
 rendered="$(helm template matura "$tmp/out/matura-1.2.0-rc.1.tgz" -f "$repo/deploy/helm/matura/ci/values.yaml" 2>&1)"
 for want in 'ghcr.io/someone/maturad:1.2.0-rc.1' 'ghcr.io/someone/matura-keycloak:1.2.0-rc.1'; do

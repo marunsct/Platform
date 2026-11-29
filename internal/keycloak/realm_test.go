@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/marunsct/Platform/internal/config"
@@ -87,5 +88,50 @@ func TestRealmRequiresASecondFactorOfOperators(t *testing.T) {
 	}
 	if last.Authenticator != "matura-second-factor" || last.Requirement != "REQUIRED" {
 		t.Errorf("the sub-flow ends by enrolling a factor: %+v", last)
+	}
+}
+
+// TestRealmRecordsSignInEvents: the shipped realm keeps who signed in, who failed to and what administrators changed
+// (B6), without the representations of admin events, which can hold secrets. That Keycloak takes the settings is
+// checked live by deploy/test.sh --live.
+func TestRealmRecordsSignInEvents(t *testing.T) {
+	raw, err := os.ReadFile("../../keycloak/realm/matura-realm.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var realm struct {
+		EventsEnabled      bool              `json:"eventsEnabled"`
+		EventsExpiration   int               `json:"eventsExpiration"`
+		EventsListeners    []string          `json:"eventsListeners"`
+		EventTypes         []string          `json:"enabledEventTypes"`
+		AdminEventsEnabled bool              `json:"adminEventsEnabled"`
+		AdminEventsDetails *bool             `json:"adminEventsDetailsEnabled"`
+		Attributes         map[string]string `json:"attributes"`
+	}
+	if err := json.Unmarshal(raw, &realm); err != nil {
+		t.Fatal(err)
+	}
+	const ninetyDays = 90 * 24 * 60 * 60
+	if !realm.EventsEnabled || !realm.AdminEventsEnabled {
+		t.Errorf("events: %t, admin events: %t, want both on", realm.EventsEnabled, realm.AdminEventsEnabled)
+	}
+	if realm.AdminEventsDetails == nil || *realm.AdminEventsDetails {
+		t.Error("adminEventsDetailsEnabled must be false: a representation can hold a secret")
+	}
+	if realm.EventsExpiration != ninetyDays || realm.Attributes["adminEventsExpiration"] != strconv.Itoa(ninetyDays) {
+		t.Errorf("kept for %d s and (admin) %q s, want %d: without them the tables grow for ever", realm.EventsExpiration,
+			realm.Attributes["adminEventsExpiration"], ninetyDays)
+	}
+	// every listener must exist in the shipped image: Keycloak's own log listener, so far
+	if want := []string{"jboss-logging"}; !slices.Equal(realm.EventsListeners, want) {
+		t.Errorf("listeners: %v, want %v", realm.EventsListeners, want)
+	}
+	// an empty list would store every type, token exchanges and refreshes included
+	for _, want := range []string{"LOGIN", "LOGIN_ERROR", "LOGOUT", "CLIENT_LOGIN_ERROR", "REGISTER",
+		"IDENTITY_PROVIDER_LOGIN", "IDENTITY_PROVIDER_LOGIN_ERROR", "RESET_PASSWORD", "RESET_PASSWORD_ERROR",
+		"UPDATE_PASSWORD", "UPDATE_TOTP", "REMOVE_TOTP", "UPDATE_CREDENTIAL", "REMOVE_CREDENTIAL"} {
+		if !slices.Contains(realm.EventTypes, want) {
+			t.Errorf("event type %s is not recorded", want)
+		}
 	}
 }

@@ -4,6 +4,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/base64"
@@ -19,7 +20,13 @@ import (
 // Trust page (TS25, technical specification §14.4): the installation's public security posture, from the readiness
 // controls marked public. Off unless MATURA_TRUST_PAGE=on; rendered on request and kept for five minutes.
 
-const trustTTL = 5 * time.Minute
+const (
+	trustTTL = 5 * time.Minute
+	// a rendering that failed is tried again after this long, however many visitors ask meanwhile
+	trustRetry = time.Minute
+	// how long one rendering may take; the visitor who caused it may leave, the next ones want the result
+	trustTimeout = 20 * time.Second
+)
 
 const trustCSS = `:root{color-scheme:light dark;--fg:#1a1d21;--muted:#5b636e;--bg:#fff;--line:#e3e6ea;--ok:#0f7a3d;--no:#a3361b;--na:#5b636e}
 @media (prefers-color-scheme:dark){:root{--fg:#e8eaed;--muted:#a1a8b3;--bg:#15171a;--line:#2b2f35;--ok:#4cc37f;--no:#f08a6c;--na:#a1a8b3}}
@@ -55,6 +62,7 @@ type trustCache struct {
 	at   time.Time
 	html []byte
 	json []byte
+	err  error // why the last rendering failed, when there is no earlier page to serve
 }
 
 func (c *trustCache) reset() {
@@ -63,15 +71,31 @@ func (c *trustCache) reset() {
 	c.mu.Unlock()
 }
 
-// render returns the page and its JSON, rendering them again when older than trustTTL.
+// render returns the page and its JSON, rendering them again when older than trustTTL. When that fails, the previous
+// page is served, and the next attempt waits for trustRetry.
 func (s *Server) renderTrust(r *http.Request) (page, doc []byte, err error) {
 	c := &s.trust
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.at.IsZero() && time.Since(c.at) < trustTTL {
+		if c.html == nil {
+			return nil, nil, c.err
+		}
 		return c.html, c.json, nil
 	}
-	rep, err := s.report(r.Context())
+	defer func() {
+		if err == nil {
+			return
+		}
+		c.at, c.err = time.Now().Add(trustRetry-trustTTL), err
+		if c.html != nil {
+			s.log.ErrorContext(r.Context(), "trust page not rendered again; serving the previous one", "err", err)
+			page, doc, err = c.html, c.json, nil
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), trustTimeout)
+	defer cancel()
+	rep, err := s.report(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -85,7 +109,7 @@ func (s *Server) renderTrust(r *http.Request) (page, doc []byte, err error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	c.html, c.json, c.at = b.Bytes(), append(j, '\n'), time.Now()
+	c.html, c.json, c.at, c.err = b.Bytes(), append(j, '\n'), time.Now(), nil
 	return c.html, c.json, nil
 }
 

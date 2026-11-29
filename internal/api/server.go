@@ -4,6 +4,8 @@
 package api
 
 import (
+	"container/list"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +24,7 @@ import (
 	"github.com/marunsct/Platform/internal/keycloak"
 	"github.com/marunsct/Platform/internal/outbound"
 	"github.com/marunsct/Platform/internal/portal"
+	"github.com/marunsct/Platform/internal/ratelimit"
 	"github.com/marunsct/Platform/internal/readiness"
 	"github.com/marunsct/Platform/internal/reqinfo"
 	"github.com/marunsct/Platform/internal/secrets"
@@ -33,7 +36,10 @@ type Server struct {
 	auth  Authenticator
 	keys  secrets.KeyManager
 	log   *slog.Logger
-	seen  sync.Map // user id -> seenProfile, so unchanged profiles skip the database
+	seen  seenCache // profiles lately written, so unchanged ones skip the database
+
+	denied         *ratelimit.Limiter // how often a refusal is written to the audit log (auditDenied)
+	requestTimeout time.Duration      // how long an ordinary request may take; 0: requestTimeout
 
 	source         string      // CloudEvents source of this installation
 	internalRoutes []route     // /internal/v1 routes for Keycloak (TS5)
@@ -76,6 +82,63 @@ type seenProfile struct {
 	at      time.Time
 }
 
+// maxSeen bounds the profiles a replica remembers.
+const maxSeen = 100_000
+
+// seenCache holds the profiles written most lately, by user id, dropping the one written longest ago when full. A
+// user it has dropped is written again on their next request, as after a minute. The zero value is ready.
+type seenCache struct {
+	mu    sync.Mutex
+	max   int // 0: maxSeen
+	byID  map[uuid.UUID]*list.Element
+	order list.List // of seenEntry, the oldest first
+}
+
+type seenEntry struct {
+	id      uuid.UUID
+	profile seenProfile
+}
+
+func (c *seenCache) Load(id uuid.UUID) (seenProfile, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e := c.byID[id]; e != nil {
+		return e.Value.(seenEntry).profile, true
+	}
+	return seenProfile{}, false
+}
+
+func (c *seenCache) Store(id uuid.UUID, p seenProfile) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e := c.byID[id]; e != nil {
+		e.Value = seenEntry{id, p}
+		c.order.MoveToBack(e)
+		return
+	}
+	if c.byID == nil {
+		c.byID = map[uuid.UUID]*list.Element{}
+	}
+	limit := c.max
+	if limit == 0 {
+		limit = maxSeen
+	}
+	for len(c.byID) >= limit {
+		delete(c.byID, c.order.Remove(c.order.Front()).(seenEntry).id)
+	}
+	c.byID[id] = c.order.PushBack(seenEntry{id, p})
+}
+
+// Delete forgets a user, whose next request then reads their status again.
+func (c *seenCache) Delete(id uuid.UUID) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e := c.byID[id]; e != nil {
+		c.order.Remove(e)
+		delete(c.byID, id)
+	}
+}
+
 func New(st *store.Store, auth Authenticator, keys secrets.KeyManager, log *slog.Logger) *Server {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
@@ -84,7 +147,8 @@ func New(st *store.Store, auth Authenticator, keys secrets.KeyManager, log *slog
 	// with a key ring, keys can be rewrapped and checked whether or not tenant keys are on
 	ring, _ := keys.(*secrets.Ring)
 	return &Server{store: st, auth: auth, keys: keys, ring: ring, log: log, source: "matura://installation/main",
-		deleteGrace: 30 * 24 * time.Hour, install: readiness.Install{Product: "Matura"}}
+		deleteGrace: 30 * 24 * time.Hour, install: readiness.Install{Product: "Matura"},
+		denied: ratelimit.New(ratelimit.Limit{Rate: deniedRate, Burst: deniedBurst})}
 }
 
 // SetPostgresExtensions sets the extensions an app's manifest may list (MATURA_POSTGRES_EXTENSIONS); none by default.
@@ -344,7 +408,8 @@ func (s *Server) Handler() http.Handler {
 	s.handle(appAPI, "POST /v1/apps/{app}/tenants/{tid}/relations", s.appRelations)
 	s.handle(appAPI, "POST /v1/apps/{app}/tenants/{tid}", s.appPermissionAction) // {tid}:check, :batch-check, :list-objects
 
-	authed := routed(api, appAPI, s.authenticate(s.idempotent(api), s.idempotent(appAPI)))
+	authed := routed(api, appAPI,
+		s.authenticate(s.idempotent(problemUnmatched(api)), s.idempotent(problemUnmatched(appAPI))))
 	mux.Handle("/v1/", authed)
 	mux.Handle("/admin/v1/", authed)
 	if !s.internalApart {
@@ -357,14 +422,126 @@ func (s *Server) Handler() http.Handler {
 
 // served is what every listener puts around its routes.
 func (s *Server) served(mux *http.ServeMux) http.Handler {
-	// A write on this replica may have revoked tokens (§21): check the database again on the next request rather
-	// than after the cache's second.
 	return s.observe(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// the deadline covers everything the request waits for, authentication included: nothing then keeps a
+		// database connection for longer, however long a lock is held
+		if limit := s.requestLimit(r); limit > 0 {
+			ctx, cancel := context.WithTimeout(r.Context(), limit)
+			defer cancel()
+			r = r.WithContext(ctx)
+		}
 		mux.ServeHTTP(w, r)
-		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+		// A write on this replica may have revoked tokens (§21): check the database again on the next request rather
+		// than after the cache's second.
+		if mayHaveRevoked(r) {
 			s.revocations.forget()
 		}
 	}))
+}
+
+// mayHaveRevoked says whether r may have written a revocation: a write by a person, an agent, an operator or a SCIM
+// connection. Apps' calls and Keycloak's on the internal API are far the most frequent writes, and emptying the cache
+// for each would leave it empty; what one of them revokes counts within the cache's second.
+func mayHaveRevoked(r *http.Request) bool {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return false
+	}
+	info := reqinfo.From(r.Context())
+	if info == nil {
+		return true
+	}
+	switch info.PrincipalKind {
+	case "", "app", "internal":
+		return false
+	}
+	return true
+}
+
+const (
+	// requestTimeout is how long a request may take: less than the server's write timeout (cmd/maturad/serve.go), so
+	// that the caller is told.
+	requestTimeout = 25 * time.Second
+	// longRequestTimeout is for the calls that work through many records.
+	longRequestTimeout = 10 * time.Minute
+)
+
+// timedRoutes holds the routes whose deadline is not requestTimeout; limits says what it is (0: none).
+var timedRoutes, timedLimits = func() (*http.ServeMux, map[string]time.Duration) {
+	limits := map[string]time.Duration{
+		"GET /v1/tenants/{tid}/audit/export": 0, // streams for as long as the receiver keeps reading
+	}
+	for _, p := range []string{
+		"POST /admin/v1/users:import",
+		"POST /admin/v1/keys:rewrap",
+		"PATCH /admin/v1/apps/{slug}/roles/{name}", // rewrites every tenant that uses the role
+		"DELETE /admin/v1/apps/{slug}/roles/{name}",
+		"POST /v1/tenants/{tid}/invitations:bulk",
+		"GET /v1/tenants/{tid}/exports/{id}/download",
+		"GET /v1/apps/{app}/snapshot",
+		"POST /scim/v2/tenants/{tid}/Bulk",
+		"POST /scim/v2/tenants/{tid}/Groups", // a group may have any number of members
+		"PUT /scim/v2/tenants/{tid}/Groups/{id}",
+		"PATCH /scim/v2/tenants/{tid}/Groups/{id}",
+		"DELETE /scim/v2/tenants/{tid}/Groups/{id}",
+	} {
+		limits[p] = longRequestTimeout
+	}
+	mux := http.NewServeMux()
+	for p := range limits {
+		mux.Handle(p, http.NotFoundHandler()) // only matched, never served
+	}
+	return mux, limits
+}()
+
+// requestLimit is how long r may take (0: no limit).
+func (s *Server) requestLimit(r *http.Request) time.Duration {
+	if _, pattern := timedRoutes.Handler(r); pattern != "" {
+		if limit, ok := timedLimits[pattern]; ok {
+			return limit
+		}
+	}
+	if s.requestTimeout > 0 {
+		return s.requestTimeout
+	}
+	return requestTimeout
+}
+
+// statusProbe takes what the router's own answer to an unmatched request would be, without sending it.
+type statusProbe struct {
+	header http.Header
+	status int
+}
+
+func (p *statusProbe) Header() http.Header         { return p.header }
+func (p *statusProbe) WriteHeader(code int)        { p.status = code }
+func (p *statusProbe) Write(b []byte) (int, error) { return len(b), nil }
+
+// problemUnmatched serves mux, answering a path or method it does not have with a problem document like every other
+// error of the API, not the router's plain text.
+func problemUnmatched(mux *http.ServeMux) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if h, pattern := mux.Handler(r); pattern == "" {
+			p := &statusProbe{header: http.Header{}}
+			h.ServeHTTP(p, r)
+			switch p.status {
+			case http.StatusNotFound:
+				problem(w, http.StatusNotFound, "not-found", "not found")
+				return
+			case http.StatusMethodNotAllowed:
+				w.Header().Set("Allow", p.header.Get("Allow"))
+				problem(w, http.StatusMethodNotAllowed, "method-not-allowed",
+					"this endpoint does not take this method; see the Allow header")
+				return
+			}
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+// timedOut says whether err, or the request itself, ran out of time.
+func timedOut(r *http.Request, err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(r.Context().Err(), context.DeadlineExceeded)
 }
 
 type route struct {
@@ -456,6 +633,10 @@ func (s *Server) authenticate(next, appNext http.Handler) http.Handler {
 				} else {
 					check.undecided()
 				}
+				if !errors.Is(err, store.ErrNotFound) && timedOut(r, err) { // not a verdict on the secret
+					s.fail(w, r, err)
+					return
+				}
 				w.Header().Set("WWW-Authenticate", `Basic realm="matura-apps"`)
 				problem(w, http.StatusUnauthorized, "unauthenticated", "unknown client id or secret")
 				return
@@ -506,8 +687,8 @@ func (s *Server) authenticate(next, appNext http.Handler) http.Handler {
 				return
 			}
 			r = r.WithContext(withTokenApp(r.Context(), app))
-		} else if last, ok := s.seen.Load(p.UserID); !ok || last.(seenProfile).profile != profile ||
-			time.Since(last.(seenProfile).at) > time.Minute {
+		} else if last, ok := s.seen.Load(p.UserID); !ok || last.profile != profile ||
+			time.Since(last.at) > time.Minute {
 			u, err := s.store.UpsertUser(r.Context(), profile)
 			if err != nil {
 				s.fail(w, r, err)
@@ -695,6 +876,8 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		problemWith(w, http.StatusPaymentRequired, "plan-limit", lim.Msg, ext)
 	case errors.Is(err, store.ErrTenantSuspended): // to an app's backend; members get errTenantSuspended (403)
 		problem(w, http.StatusConflict, "tenant-suspended", err.Error())
+	case errors.Is(err, store.ErrTenantKeysOff):
+		problem(w, http.StatusNotImplemented, "tenant-keys-off", err.Error())
 	case errors.Is(err, store.ErrTenantKeyDestroyed):
 		problem(w, http.StatusGone, "tenant-key-destroyed", err.Error())
 	case errors.As(err, new(*store.TenantKeyUnavailableError)):
@@ -726,6 +909,11 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, errIPNotAllowed):
 		s.auditDenied(r, "ip-not-allowed")
 		problem(w, http.StatusForbidden, "ip-not-allowed", err.Error())
+	case timedOut(r, err):
+		s.log.ErrorContext(r.Context(), "request timed out", "method", r.Method, "path", r.URL.Path, "err", err)
+		w.Header().Set("Retry-After", "5")
+		problem(w, http.StatusServiceUnavailable, "timeout", "the request took too long and was stopped; what it had "+
+			"not committed was not done. Try again")
 	default:
 		s.log.ErrorContext(r.Context(), "request failed", "method", r.Method, "path", r.URL.Path, "err", err)
 		problem(w, http.StatusInternalServerError, "internal", "something went wrong")

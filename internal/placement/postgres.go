@@ -4,7 +4,11 @@ package placement
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/pbkdf2"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -42,7 +46,11 @@ type Postgres struct {
 	// Extensions is the operator's allow-list of Postgres extensions (MATURA_POSTGRES_EXTENSIONS); an app's others
 	// are refused.
 	Extensions []string
-	anyVersion bool // tests only: provision on servers older than the oldest supported
+	// StatementTimeout ends a statement on a registered server that takes longer
+	// (MATURA_PROVISIONER_STATEMENT_TIMEOUT); default 2 minutes.
+	StatementTimeout time.Duration
+	anyVersion       bool            // tests only: provision on servers older than the oldest supported
+	tracer           pgx.QueryTracer // tests only: sees what is sent to registered servers
 }
 
 // Check connects with the admin role and reports whether it can do what provisioning needs.
@@ -52,6 +60,55 @@ func (p *Postgres) Check(ctx context.Context, instance uuid.UUID) (store.ServerC
 
 // passwordTimeout bounds the statements that change a password: credentials calls wait while they run.
 const passwordTimeout = 10 * time.Second
+
+// What a connection to a registered server allows itself, so that a statement behind somebody else's lock, or one
+// that does not end, fails and is tried again later instead of holding up every other server. CREATE DATABASE and
+// DROP DATABASE may need the whole statement timeout.
+const (
+	lockTimeout       = 10 * time.Second
+	statementTimeout  = 2 * time.Minute
+	idleInTransaction = time.Minute
+)
+
+// scramIterations is Postgres's own default.
+const scramIterations = 4096
+
+// scramVerifier is what Postgres stores for a password under SCRAM-SHA-256 (RFC 5802). A statement that sets a
+// password carries this instead of the password, which the server may write to its log; given a verifier the server
+// stores it as it is, whatever password_encryption says. The passwords made here are ASCII, which SASLprep leaves
+// as it is.
+func scramVerifier(password string) (string, error) {
+	salt := make([]byte, 16)
+	if _, err := rand.Read(salt); err != nil {
+		return "", err
+	}
+	return scramWithSalt(password, salt)
+}
+
+func scramWithSalt(password string, salt []byte) (string, error) {
+	salted, err := pbkdf2.Key(sha256.New, password, salt, scramIterations, sha256.Size)
+	if err != nil {
+		return "", fmt.Errorf("hashing a database password: %w", err)
+	}
+	mac := func(message string) []byte {
+		m := hmac.New(sha256.New, salted)
+		m.Write([]byte(message))
+		return m.Sum(nil)
+	}
+	stored := sha256.Sum256(mac("Client Key"))
+	b64 := base64.StdEncoding.EncodeToString
+	return fmt.Sprintf("SCRAM-SHA-256$%d:%s$%s:%s", scramIterations, b64(salt), b64(stored[:]),
+		b64(mac("Server Key"))), nil
+}
+
+// passwordClause is "PASSWORD '<verifier>'".
+func passwordClause(password string) (string, error) {
+	v, err := scramVerifier(password)
+	if err != nil {
+		return "", err
+	}
+	return "PASSWORD " + lit(v), nil
+}
 
 // Rotate gives a role (shared mode: the app's two roles) a new password in place. Sessions already open are not
 // affected.
@@ -64,15 +121,19 @@ func (p *Postgres) Rotate(ctx context.Context, server uuid.UUID, change func(Set
 	return change(func(role, ownerRole, runtime, owner string) error {
 		ctx, cancel := context.WithTimeout(ctx, passwordTimeout)
 		defer cancel()
-		return pgx.BeginFunc(ctx, c, func(tx pgx.Tx) error { // shared mode's two roles change together or not at all
-			if _, err := tx.Exec(ctx, "ALTER ROLE "+q(role)+" PASSWORD "+lit(runtime)); err != nil {
+		set := func(tx pgx.Tx, role, password string) error {
+			clause, err := passwordClause(password)
+			if err != nil {
 				return err
 			}
-			if ownerRole == "" {
-				return nil
-			}
-			_, err := tx.Exec(ctx, "ALTER ROLE "+q(ownerRole)+" PASSWORD "+lit(owner))
+			_, err = tx.Exec(ctx, "ALTER ROLE "+q(role)+" "+clause)
 			return err
+		}
+		return pgx.BeginFunc(ctx, c, func(tx pgx.Tx) error { // shared mode's two roles change together or not at all
+			if err := set(tx, role, runtime); err != nil || ownerRole == "" {
+				return err
+			}
+			return set(tx, ownerRole, owner)
 		})
 	})
 }
@@ -286,11 +347,11 @@ func (p *Postgres) Observe(ctx context.Context, j store.DriftJob) ([]Finding, er
 		return nil, fmt.Errorf("binding %s names no database", j.BindingID)
 	}
 	db := *j.Database
-	c, err := p.connect(ctx, j.Instance, "postgres")
+	c, done, err := p.observer(ctx, j.Instance)
 	if err != nil {
 		return nil, err
 	}
-	defer c.Close(context.WithoutCancel(ctx))
+	defer done()
 	var found []Finding
 	report := func(format string, a ...any) { found = append(found, Finding{What: fmt.Sprintf(format, a...)}) }
 	// repair runs a statement in a database of the instance, on a connection of its own
@@ -610,6 +671,9 @@ func q(name string) string { return pgx.Identifier{name}.Sanitize() }
 // lit quotes a string literal for statements that take no parameters (CREATE ROLE … PASSWORD).
 func lit(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
 
+// connect opens a connection of the admin role to a database of a registered server, bounded by the lock, statement
+// and idle-transaction timeouts above. They are set once connected rather than as start-up parameters, which a
+// connection pooler in front of the server may refuse.
 func (p *Postgres) connect(ctx context.Context, server uuid.UUID, db string) (*pgx.Conn, error) {
 	dsn, err := p.Store.DBServerAdminURL(ctx, store.Scope{Operator: true}, p.Keys, server)
 	if err != nil {
@@ -620,13 +684,66 @@ func (p *Postgres) connect(ctx context.Context, server uuid.UUID, db string) (*p
 		return nil, err
 	}
 	u.Path = "/" + db
-	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	conn, err := pgx.Connect(cctx, u.String())
+	config, err := pgx.ParseConfig(u.String())
 	if err != nil {
 		return nil, fmt.Errorf("connect to database server as admin (%s): %w", db, err)
 	}
+	config.Tracer = p.tracer
+	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	conn, err := pgx.ConnectConfig(cctx, config)
+	if err != nil {
+		return nil, fmt.Errorf("connect to database server as admin (%s): %w", db, err)
+	}
+	statement := p.StatementTimeout
+	if statement <= 0 {
+		statement = statementTimeout
+	}
+	if _, err := conn.Exec(cctx, fmt.Sprintf(
+		"SET lock_timeout = %d; SET statement_timeout = %d; SET idle_in_transaction_session_timeout = %d",
+		lockTimeout.Milliseconds(), statement.Milliseconds(), idleInTransaction.Milliseconds())); err != nil {
+		conn.Close(context.WithoutCancel(ctx))
+		return nil, fmt.Errorf("set the timeouts of the connection to database server (%s): %w", db, err)
+	}
 	return conn, nil
+}
+
+// driftConns are the admin connections a round's drift checks share, one per instance.
+type driftConns map[uuid.UUID]*pgx.Conn
+
+type driftConnsKey struct{}
+
+// sharingDriftConns has the drift checks made with the context it returns connect once to each instance; close ends
+// those connections.
+func sharingDriftConns(ctx context.Context) (shared context.Context, close func()) {
+	conns := driftConns{}
+	return context.WithValue(ctx, driftConnsKey{}, conns), func() {
+		for _, c := range conns {
+			c.Close(context.WithoutCancel(ctx))
+		}
+		clear(conns)
+	}
+}
+
+// observer is the admin connection to an instance that a drift check looks through, and what to call when done.
+func (p *Postgres) observer(ctx context.Context, instance uuid.UUID) (*pgx.Conn, func(), error) {
+	conns, shared := ctx.Value(driftConnsKey{}).(driftConns)
+	if c := conns[instance]; c != nil {
+		if !c.IsClosed() && c.Ping(ctx) == nil {
+			return c, func() {}, nil
+		}
+		c.Close(context.WithoutCancel(ctx))
+		delete(conns, instance)
+	}
+	c, err := p.connect(ctx, instance, "postgres")
+	if err != nil {
+		return nil, nil, err
+	}
+	if shared {
+		conns[instance] = c
+		return c, func() {}, nil
+	}
+	return c, func() { c.Close(context.WithoutCancel(ctx)) }, nil
 }
 
 func exists(ctx context.Context, c *pgx.Conn, sql string, args ...any) (bool, error) {
@@ -643,13 +760,16 @@ func exists(ctx context.Context, c *pgx.Conn, sql string, args ...any) (bool, er
 // pg_database_owner, which owns the database's public schema. Matura makes them members of no other role. A role made
 // here gets comment, when given, in the same transaction.
 func ensureRole(ctx context.Context, c *pgx.Conn, role, pw, comment string) error {
+	clause, err := passwordClause(pw)
+	if err != nil {
+		return err
+	}
 	var privileged bool
-	err := c.QueryRow(ctx, `SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = $1`, role).Scan(&privileged)
-	stmt := "ALTER ROLE " + q(role) + " LOGIN NOCREATEDB NOCREATEROLE INHERIT PASSWORD " + lit(pw)
+	err = c.QueryRow(ctx, `SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = $1`, role).Scan(&privileged)
+	stmt := "ALTER ROLE " + q(role) + " LOGIN NOCREATEDB NOCREATEROLE INHERIT " + clause
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		stmt = "CREATE ROLE " + q(role) + " LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT PASSWORD " +
-			lit(pw)
+		stmt = "CREATE ROLE " + q(role) + " LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT " + clause
 		if comment != "" {
 			return pgx.BeginFunc(ctx, c, func(tx pgx.Tx) error {
 				if _, err := tx.Exec(ctx, stmt); err != nil {

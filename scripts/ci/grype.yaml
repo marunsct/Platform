@@ -1,0 +1,8 @@
+# Reviewed exceptions of scripts/ci/scan-images.sh. Each entry names one vulnerability in one package, with a comment
+# that says why it does not apply and when to look again. Example:
+#
+#   ignore:
+#     # not reachable: Matura does not use the DNS codec. Look again by 2027-03-01.
+#     - vulnerability: GHSA-xxxx-xxxx-xxxx
+#       package: { name: netty-codec-dns }
+ignore: []

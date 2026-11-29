@@ -71,6 +71,12 @@ type Config struct {
 	// PostgresExtensions are the extensions apps may have created in the databases Matura provisions
 	// (MATURA_POSTGRES_EXTENSIONS); none by default.
 	PostgresExtensions []string
+	// ProvisionerStatementTimeout ends a statement on a registered database server that takes longer
+	// (MATURA_PROVISIONER_STATEMENT_TIMEOUT).
+	ProvisionerStatementTimeout time.Duration
+	// MigrateLockTimeout is how long a migration run at start-up waits for a lock before it gives way and tries again
+	// (MATURA_MIGRATE_LOCK_TIMEOUT); zero waits for ever.
+	MigrateLockTimeout time.Duration
 	// InternalAddr is a listener of its own for /internal/v1 (MATURA_INTERNAL_ADDR); empty: HTTPAddr serves it.
 	InternalAddr string
 	// InternalOnPublic has HTTPAddr serve /internal/v1 besides InternalAddr (MATURA_INTERNAL_ON_PUBLIC=on).
@@ -93,14 +99,36 @@ func getenv(key, def string) string {
 	return def
 }
 
-// Migration reads the settings `maturad migrate` needs: the owner URL and the runtime role to grant. It requires
-// nothing else, so a migration job holds no other secret.
-func Migration() (url, runtimeRole string, err error) {
-	url = os.Getenv("MATURA_MIGRATE_DATABASE_URL")
-	if url == "" {
-		return "", "", errors.New("MATURA_MIGRATE_DATABASE_URL is required: the owner role that runs migrations")
+// MigrationSettings are what `maturad migrate` needs.
+type MigrationSettings struct {
+	DatabaseURL string        // MATURA_MIGRATE_DATABASE_URL, the owner role
+	RuntimeRole string        // the role that receives table privileges
+	LockTimeout time.Duration // MATURA_MIGRATE_LOCK_TIMEOUT; zero waits for ever
+}
+
+// Migration reads the settings `maturad migrate` needs. It requires nothing else, so a migration job holds no other
+// secret.
+func Migration() (MigrationSettings, error) {
+	m := MigrationSettings{DatabaseURL: os.Getenv("MATURA_MIGRATE_DATABASE_URL"),
+		RuntimeRole: getenv("MATURA_RUNTIME_ROLE", "matura_app")}
+	if m.DatabaseURL == "" {
+		return m, errors.New("MATURA_MIGRATE_DATABASE_URL is required: the owner role that runs migrations")
 	}
-	return url, getenv("MATURA_RUNTIME_ROLE", "matura_app"), nil
+	var err error
+	m.LockTimeout, err = migrateLockTimeout()
+	return m, err
+}
+
+// migrateLockTimeout is MATURA_MIGRATE_LOCK_TIMEOUT, default 10s; 0 waits for ever. Postgres counts it in
+// milliseconds, so a shorter one would turn it off.
+func migrateLockTimeout() (time.Duration, error) {
+	v := getenv("MATURA_MIGRATE_LOCK_TIMEOUT", "10s")
+	d, err := time.ParseDuration(v)
+	if err != nil || d < 0 || (d > 0 && d < time.Millisecond) || d > 24*time.Hour {
+		return 0, fmt.Errorf("MATURA_MIGRATE_LOCK_TIMEOUT must be a duration such as 10s (at most 24h), or 0 to wait for "+
+			"ever, got %q", v)
+	}
+	return d, nil
 }
 
 func FromEnv() (Config, error) {
@@ -146,6 +174,15 @@ func FromEnv() (Config, error) {
 	}
 	if c.InternalOnPublic, err = onOff("MATURA_INTERNAL_ON_PUBLIC"); err != nil {
 		return c, err
+	}
+	if c.MigrateLockTimeout, err = migrateLockTimeout(); err != nil {
+		return c, err
+	}
+	statement := getenv("MATURA_PROVISIONER_STATEMENT_TIMEOUT", "2m")
+	if c.ProvisionerStatementTimeout, err = time.ParseDuration(statement); err != nil ||
+		c.ProvisionerStatementTimeout < time.Second || c.ProvisionerStatementTimeout > 24*time.Hour {
+		return c, fmt.Errorf("MATURA_PROVISIONER_STATEMENT_TIMEOUT must be a duration from 1s to 24h such as 2m, got %q",
+			statement)
 	}
 	grace := getenv("MATURA_TENANT_DELETE_GRACE", "720h")
 	d, err := time.ParseDuration(grace)

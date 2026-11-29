@@ -114,7 +114,7 @@ app.post("/matura/events", express.raw({ type: "*/*" }), async (req, res) => {
 contract.on("matura.placement.provisioned", async (db, event) => { /* run migrations for the tenant */ });
 ```
 
-The handler checks `Matura-Signature` (5 minutes tolerance, any `v1` during a secret rotation), skips event ids
+The handler checks `Matura-Signature` (5 minutes tolerance), skips event ids
 already in `matura_inbox`, applies the change with the version rule and runs your hooks in the same transaction. It
 answers 204, 401 (bad signature) or 400 (not a Matura event); database errors are thrown so Matura retries.
 
@@ -256,3 +256,10 @@ npm run typecheck
 
 The tests use `node:sqlite` (Node 22.5+), which prints an experimental warning; set `MATURA_TEST_DATABASE_URL` (a
 PostgreSQL superuser) to also run the tenant routing tests.
+
+## Limits to know about
+
+- When no signing keys can be loaded, verification fails with `KeysUnavailable`: answer 503, not 401.
+- The webhook receiver refuses bodies over 1 MiB (`maxBytes`). Set your framework's own body limit too.
+- A snapshot adds and updates rows but removes none, so after missed changes an app reconciles removed roles and
+  organisations itself (contract §7, "What a snapshot does not repair").

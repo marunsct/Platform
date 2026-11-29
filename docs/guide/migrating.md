@@ -60,3 +60,42 @@ deactivated. Keycloak service accounts are skipped; make them agents instead
 ([agents guide](agents.md)). Accounts the import creates carry `matura_import_source` and `matura_import_id`
 attributes, so you can trace them back to the old system; accounts that already existed are matched by email and not
 tagged.
+
+## Long imports
+
+An operator's token lasts five minutes, and a large import takes longer. Give the command a way to get a new one,
+and a file to record how far it got:
+
+```sh
+export MATURA_TOKEN_COMMAND=./operator-token.sh   # a command that prints a token, and nothing else
+./matura import auth0 --users users.ndjson --state acme-import.state
+```
+
+`MATURA_TOKEN_COMMAND` is run by the shell (`sh -c`; `cmd /C` on Windows) at the start, again before a request when
+the token's `exp` is less than a minute away, and when maturad answers 401, after which that request is sent once
+more. While it is set, `MATURA_TOKEN` is not used. The command may ask for something on the terminal; what it writes to
+standard error is shown. It is one command an operator trusts with their sign-in: keep the script and its secrets
+readable by you alone.
+
+For `operator-token.sh`, wrap the `curl` of [Scripts and CI](kubernetes.md#scripts-and-ci) so that it prints the
+token instead of exporting it. A one-time code works once, so the script must wait for the next 30-second step if it
+has just used the current one. Without such an account, make the script ask you for the code, or run the import again
+with a new `MATURA_TOKEN` each time it stops: with `--state` it goes on where it stopped.
+
+`--state FILE` records the number of batches sent (and the totals; no names or addresses), after each one. Run the
+same command again and it sends only what is left. It refuses to skip anything when the batches already sent are not
+the first ones of the new run: another export, `--url`, `--batch`, `--send-password-email`, or a flag that changes who
+the people are. People not yet sent may be corrected in the export. A batch that maturad answered counts as sent even
+when some people in it failed (the run still exits with status 1): to try them again, run without `--state`, or delete
+the file. Delete it too before an unrelated import.
+
+`--timeout` (default 10 minutes) is how long each request may take, not the whole run.
+
+| Exit status | Meaning |
+|---|---|
+| 0 | everyone was imported |
+| 1 | the import ran to the end; some people, memberships or roles could not be imported (listed) |
+| 2 | bad flags, export or state file, or a request failed other than with 401 |
+| 3 | signed out: maturad answered 401, or the token command failed at the start or after a 401 |
+
+When a run stops early, it prints how many batches were sent and the command that resumes it.

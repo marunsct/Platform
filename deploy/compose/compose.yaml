@@ -4,12 +4,14 @@
 # For anything else use the Helm chart (docs/guide/kubernetes.md).
 #   maturad   http://localhost:6001   (MATURA_AUTH=dev: send X-Matura-Dev-User: <uuid>)
 #   Keycloak  http://localhost:6002   (admin / admin; realm "matura")
-#   Mailpit   http://localhost:6003   (every email maturad and Keycloak send)
+#   Mailpit   http://localhost:6003   (every email maturad and Keycloak send, unless you set a mail server of your own)
 #   OpenFGA   http://localhost:6004   (fine-grained permissions; preshared key below, development only)
 #   Valkey    only with --profile valkey: cache and job broker for apps, reached as valkey:6379 on this network
 # How people sign in is MATURA_COMPOSE_AUTH: dev (default, no passwords) or oidc (Keycloak). Set it once in
 # deploy/compose/.env (MATURA_COMPOSE_AUTH=oidc) to keep it; the shell's environment wins over that file. A stack that
 # was started with oidc does not start maturad again without the choice being given (sign-in-mode.sh).
+# To send real email, set MATURA_COMPOSE_SMTP_HOST, _PORT (587, STARTTLS), _FROM, _USER and _PASSWORD in the same file
+# (docs/user-guide/getting-started.md, "Send real email").
 # To run a second copy beside it, give it a project name (-p) and other ports: MATURA_COMPOSE_PORT,
 # MATURA_COMPOSE_KEYCLOAK_PORT, MATURA_COMPOSE_MAILPIT_PORT and MATURA_COMPOSE_OPENFGA_PORT (scripts/e2e.sh does
 # all of this).
@@ -33,9 +35,14 @@ services:
     environment:
       MATURA_URL: http://maturad:6001
       MATURA_PUBLIC_URL: &public-url http://localhost:${MATURA_COMPOSE_PORT:-6001}  # the realm's portal redirect URIs come from it
-      MATURA_KEYCLOAK_SMTP_HOST: mailpit                # sign-up and reset emails land in Mailpit
-      MATURA_KEYCLOAK_SMTP_PORT: "1025"
-      MATURA_KEYCLOAK_SMTP_FROM: no-reply@matura.local
+      # sign-up and reset emails: Mailpit, unless MATURA_COMPOSE_SMTP_* name a mail server
+      MATURA_KEYCLOAK_SMTP_HOST: &smtp-host ${MATURA_COMPOSE_SMTP_HOST:-mailpit}
+      MATURA_KEYCLOAK_SMTP_PORT: &smtp-port "${MATURA_COMPOSE_SMTP_PORT:-1025}"
+      MATURA_KEYCLOAK_SMTP_FROM: &smtp-from ${MATURA_COMPOSE_SMTP_FROM:-no-reply@matura.local}
+      MATURA_KEYCLOAK_SMTP_STARTTLS: &smtp-secure "${MATURA_COMPOSE_SMTP_USER:+true}"  # a login goes over TLS only
+      MATURA_KEYCLOAK_SMTP_AUTH: *smtp-secure
+      MATURA_KEYCLOAK_SMTP_USER: &smtp-user ${MATURA_COMPOSE_SMTP_USER:-}
+      MATURA_KEYCLOAK_SMTP_PASSWORD: &smtp-password ${MATURA_COMPOSE_SMTP_PASSWORD:-}
       MATURA_INTERNAL_TOKEN: &internal-token matura-internal-development-token-0001  # development only
       MATURA_KEYCLOAK_CLIENT_SECRET: &kc-admin-secret matura-admin-development-secret-0001  # development only
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
@@ -61,6 +68,13 @@ services:
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
       KC_BOOTSTRAP_ADMIN_PASSWORD: admin
       MATURA_PUBLIC_URL: *public-url
+      MATURA_KEYCLOAK_SMTP_HOST: *smtp-host
+      MATURA_KEYCLOAK_SMTP_PORT: *smtp-port
+      MATURA_KEYCLOAK_SMTP_FROM: *smtp-from
+      MATURA_KEYCLOAK_SMTP_STARTTLS: *smtp-secure
+      MATURA_KEYCLOAK_SMTP_AUTH: *smtp-secure
+      MATURA_KEYCLOAK_SMTP_USER: *smtp-user
+      MATURA_KEYCLOAK_SMTP_PASSWORD: *smtp-password
     volumes:
       - ./dev-realm:/dev-realm:ro
     depends_on:
@@ -142,8 +156,11 @@ services:
       MATURA_KEYCLOAK_URL: http://keycloak:${MATURA_COMPOSE_KEYCLOAK_PORT:-6002}       # admin API for sessions, MFA and SSO
       MATURA_KEYCLOAK_CLIENT_SECRET: *kc-admin-secret
       MATURA_PUBLIC_URL: *public-url                  # invitation links point here
-      MATURA_SMTP_ADDR: mailpit:1025                  # invitation emails land in Mailpit
-      MATURA_SMTP_FROM: no-reply@matura.local
+      # invitation emails: Mailpit, unless MATURA_COMPOSE_SMTP_* name a mail server
+      MATURA_SMTP_ADDR: ${MATURA_COMPOSE_SMTP_HOST:-mailpit}:${MATURA_COMPOSE_SMTP_PORT:-1025}
+      MATURA_SMTP_FROM: *smtp-from
+      MATURA_SMTP_USER: *smtp-user
+      MATURA_SMTP_PASSWORD: *smtp-password
       MATURA_OPENFGA_URL: http://openfga:6004         # fine-grained permissions; unset: those endpoints answer 501
       MATURA_OPENFGA_TOKEN: *openfga-key
     ports: ["127.0.0.1:${MATURA_COMPOSE_PORT:-6001}:6001"]

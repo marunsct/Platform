@@ -40,6 +40,9 @@ type Conformance struct {
 	Resources   []Resource `json:"resources"`
 	Cache       *Cache     `json:"cache,omitempty"`
 	Tasks       *Tasks     `json:"tasks,omitempty"`
+	// EnforcesMembership says that a person who is removed from a tenant is refused at once, although their token has not
+	// expired (the app reads matura_membership, say). The checker then tests it.
+	EnforcesMembership bool `json:"enforces_membership,omitempty"`
 }
 
 // Cache is how the checker has the app write to and read from a cache (level 3).
@@ -63,6 +66,8 @@ type Resource struct {
 	Create Endpoint  `json:"create"`
 	List   Endpoint  `json:"list"`
 	Read   *Endpoint `json:"read,omitempty"`
+	Update *Endpoint `json:"update,omitempty"` // changes the record {id}; must carry {{marker}}
+	Delete *Endpoint `json:"delete,omitempty"` // deletes the record {id}
 }
 
 // Endpoint is one call of the app's API. Body is sent as JSON with {{marker}} replaced.
@@ -121,14 +126,28 @@ func ParseManifest(raw []byte) (*Manifest, error) {
 		if err := r.List.fill("GET"); err != nil {
 			return nil, fmt.Errorf("conformance resource %q list: %w", r.Name, err)
 		}
-		if r.Read != nil {
-			if err := r.Read.fill("GET"); err != nil {
-				return nil, fmt.Errorf("conformance resource %q read: %w", r.Name, err)
+		for _, byID := range []struct {
+			key, method string
+			ep          *Endpoint
+		}{{"read", "GET", r.Read}, {"update", "PATCH", r.Update}, {"delete", "DELETE", r.Delete}} {
+			if byID.ep == nil {
+				continue
 			}
-			if !strings.Contains(r.Read.Path, "{id}") {
-				return nil, fmt.Errorf("conformance resource %q read: path %q has no {id}", r.Name, r.Read.Path)
+			if err := byID.ep.fill(byID.method); err != nil {
+				return nil, fmt.Errorf("conformance resource %q %s: %w", r.Name, byID.key, err)
+			}
+			if !strings.Contains(byID.ep.Path, "{id}") {
+				return nil, fmt.Errorf("conformance resource %q %s: path %q has no {id}", r.Name, byID.key, byID.ep.Path)
 			}
 		}
+		// without a marker of its own, what another tenant's update changed could not be seen
+		if u := r.Update; u != nil && !strings.Contains(u.Path+string(u.Body), "{{marker}}") {
+			return nil, fmt.Errorf("conformance resource %q update: put {{marker}} in its body or path, in the field the "+
+				"record is created with", r.Name)
+		}
+	}
+	if m.Conformance.EnforcesMembership && m.Conformance.WebhookPath == "" {
+		return nil, errors.New("conformance.enforces_membership needs a webhook_path: the removal is sent as an event")
 	}
 	valkey := func(section, name string) error {
 		for _, s := range m.Services {
@@ -204,8 +223,10 @@ func (m *Manifest) AllPermissions() []string {
 		for _, r := range m.Conformance.Resources {
 			set[r.Create.Permission] = true
 			set[r.List.Permission] = true
-			if r.Read != nil {
-				set[r.Read.Permission] = true
+			for _, e := range []*Endpoint{r.Read, r.Update, r.Delete} {
+				if e != nil {
+					set[e.Permission] = true
+				}
 			}
 		}
 	}
