@@ -36,6 +36,19 @@ func nullable(s string) *string {
 	return &s
 }
 
+// EmailTakenError refuses to record a sign-in account whose email address another account holds, usually one that was
+// deleted in the identity provider and made again under a new id. It is an ErrConflict.
+type EmailTakenError struct {
+	Holder uuid.UUID // the account that holds the address
+}
+
+func (e *EmailTakenError) Error() string {
+	return "conflict: the email address belongs to another account"
+}
+
+// Is makes errors.Is(err, ErrConflict) true.
+func (e *EmailTakenError) Is(target error) bool { return target == ErrConflict }
+
 // UpsertUser records the token's subject on first sight and refreshes the profile when it changed. The version
 // moves, and user.updated is emitted, only on a real change, so calling this on every request is cheap.
 func (s *Store) UpsertUser(ctx context.Context, p UserProfile) (User, error) {
@@ -46,7 +59,21 @@ func (s *Store) UpsertUser(ctx context.Context, p UserProfile) (User, error) {
 		// address is another account's) fails again.
 		out, err = s.upsertUser(ctx, p)
 	}
+	if errors.Is(err, ErrConflict) && p.Email != "" {
+		if holder, herr := s.emailHolder(ctx, p.Email, p.ID); herr == nil {
+			return out, &EmailTakenError{Holder: holder}
+		}
+	}
 	return out, err
+}
+
+// emailHolder finds the account other than except that has exactly this address, proven or not.
+func (s *Store) emailHolder(ctx context.Context, email string, except uuid.UUID) (uuid.UUID, error) {
+	var id uuid.UUID
+	err := s.tx(ctx, Scope{}, func(tx pgx.Tx) error {
+		return mapErr(tx.QueryRow(ctx, `SELECT id FROM app_user WHERE email = $1 AND id <> $2`, email, except).Scan(&id))
+	})
+	return id, err
 }
 
 func (s *Store) upsertUser(ctx context.Context, p UserProfile) (User, error) {
@@ -281,11 +308,10 @@ func (s *Store) DeleteUser(ctx context.Context, sc Scope, id uuid.UUID) error {
 			if err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, `UPDATE membership SET status = 'removed', version = $3, updated_at = now()
-				WHERE tenant_id = $1 AND user_id = $2`, tid, id, v); err != nil {
-				return mapErr(err)
-			}
 			m := members[i]
+			if m.UpdatedAt, err = markRemoved(ctx, tx, tid, id, v); err != nil {
+				return err
+			}
 			m.Status, m.Version, m.Email, m.DisplayName = "removed", v, nil, nil
 			if err := emit(ctx, tx, v, tid, "membership.removed", memberSubject(tid, id), m); err != nil {
 				return err

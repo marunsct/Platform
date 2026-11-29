@@ -170,6 +170,14 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Fixed
 
+- The Compose stack no longer makes a demo client `agentcanvas` of its own. Registering an app of that name left it
+  unmanaged: Matura set neither its redirect URIs nor its token settings. On a stack that has it, delete the client in
+  Keycloak (realm `matura`, **Clients**), then open the app in the portal and use **Update from manifest** with the
+  same manifest.
+- `membership.removed` events carried the time of the membership's last change before the removal as `updated_at`.
+- An account whose email address another account already holds (usually a sign-in account deleted in Keycloak and made
+  again) was refused with `conflict: app_user_email`. The answer is now 409 `email-in-use` and says what to do; the log
+  names the account that holds the address (`holder`).
 - Re-applying a manifest with `conformance` or `authorization` reported a change.
 - A failed audit export no longer returns a complete-looking file.
 - A restored suspended tenant keeps its suspension reason.

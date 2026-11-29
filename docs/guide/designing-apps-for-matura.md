@@ -116,7 +116,13 @@ Most apps want level 2: any screen that lists people ("assigned to", "created by
 2. **No local passwords, no local sign-up.** Sign-in is an OIDC redirect with PKCE (browser) or the client-credentials
    grant (services). Remove old login code once migrated; keep it behind a flag for one release at most.
 3. **Short-lived tokens, no sessions of your own that outlive them.** Access tokens live 5 minutes; refresh through
-   the OIDC client library. If you keep a server-side session, store the refresh token, not user data.
+   the OIDC client library. If you keep a server-side session, store the refresh token, not user data. **A browser
+   app asks for no `offline_access` scope**: with it the sign-in server keeps no browser session, so switching tenant
+   or opening the portal asks for the password again, and the ordinary refresh token renews silently without it.
+   **Closing access is yours too** for whatever runs without a user's token (your own API keys, share links,
+   webhooks, schedules): refuse it while the tenant is not `active` or has your app disabled (`tenant` and
+   `tenant_app` events). And create nothing from a token older than a change you have applied (compare its `ver` with
+   your copy), or a removed member's still-valid token brings their membership back.
 4. **Machine callers are users too.** Background workers and other services use their own client credentials; the
    token's `azp` names them and `perms` limits them. Never reuse a human's token in a job.
 5. **Tenant switching is a new token.** To change tenant, refresh with the form parameter `matura_tenant=<slug>`

@@ -30,6 +30,8 @@ type client struct {
 	user uuid.UUID
 	op   bool
 	name string // X-Matura-Dev-Name, when set
+	// email, when set, replaces the address made from the user's id
+	email string
 	// unverified: the token says the email is not verified
 	unverified bool
 	// from, when set, is the client address a trusted proxy reports (X-Forwarded-For)
@@ -46,7 +48,11 @@ func (c client) do(method, path string, body any) (int, map[string]any) {
 	req, _ := http.NewRequest(method, c.srv.URL+path, r)
 	if c.user != uuid.Nil {
 		req.Header.Set("X-Matura-Dev-User", c.user.String())
-		req.Header.Set("X-Matura-Dev-Email", c.user.String()[24:]+"@example.test")
+		email := c.email
+		if email == "" {
+			email = c.user.String()[24:] + "@example.test"
+		}
+		req.Header.Set("X-Matura-Dev-Email", email)
 		if c.name != "" {
 			req.Header.Set("X-Matura-Dev-Name", c.name)
 		}

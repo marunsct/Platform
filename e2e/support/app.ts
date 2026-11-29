@@ -4,8 +4,8 @@ import { createHash, randomBytes } from "node:crypto";
 import { expect, type Page, type Request } from "@playwright/test";
 import { REALM } from "./env";
 
-export const APP = "agentcanvas"; // the development realm's app client; seed.setup registers the app
-const CALLBACK = "http://localhost:7777/callback"; // nothing listens there: the test answers it itself
+export const APP = "agentcanvas"; // seed.setup registers the app, which creates its sign-in client
+const CALLBACK = "http://localhost:27099/callback"; // nothing may listen there: the test reads the redirect itself
 
 /** Starts an authorisation request of the app; returns what exchanges the code it ends with. */
 export async function authorize(page: Page, extra: Record<string, string> = {}) {

@@ -2,7 +2,7 @@
   "slug": "agentcanvas",
   "name": "AgentCanvas",
   "client_id": "agentcanvas",
-  "auth": {"redirect_uris": ["http://localhost:7777/*"], "public_client": true},
+  "auth": {"redirect_uris": ["http://localhost:7777/*", "http://localhost:27099/*"], "public_client": true},
   "permissions": [
     {"name": "canvas.read", "description": "See projects and workflows"},
     {"name": "workflow.build", "description": "Build and run workflows"},

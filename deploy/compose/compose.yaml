@@ -53,7 +53,7 @@ services:
     depends_on:
       postgres: { condition: service_healthy }
 
-  keycloak-dev-setup:             # adds the demo app's client and the portal dev server's URIs, then exits
+  keycloak-dev-setup:             # adds the portal dev server's URIs, then exits
     build: { context: ../.., dockerfile: keycloak/Dockerfile }
     entrypoint: ["/bin/bash", "/dev-realm/setup.sh"]
     environment:

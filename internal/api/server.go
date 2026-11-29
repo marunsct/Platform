@@ -671,6 +671,7 @@ var (
 func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	var inv *store.InvalidError
 	var lim *store.LimitError
+	var taken *store.EmailTakenError
 	var ap *apiProblem
 	// what the caller's role in an organisation does not allow, their operator role would have
 	var oo *store.OwnerOnlyError
@@ -705,6 +706,13 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		problem(w, http.StatusUnprocessableEntity, "invalid", inv.Msg)
 	case errors.Is(err, store.ErrNotFound):
 		problem(w, http.StatusNotFound, "not-found", "not found")
+	case errors.As(err, &taken): // before ErrConflict, which it also is
+		// the holder is for whoever runs the installation, not for the caller
+		s.log.WarnContext(r.Context(), "an email address belongs to another account", "path", r.URL.Path,
+			"holder", taken.Holder)
+		problem(w, http.StatusConflict, "email-in-use", "this email address already belongs to another account here, "+
+			"usually because the sign-in account was deleted and made again. Ask the operator of this installation to "+
+			"delete the old account (Installation, then Users), then try again.")
 	case errors.Is(err, store.ErrConflict):
 		problem(w, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, store.ErrVersion):

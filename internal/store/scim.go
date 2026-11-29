@@ -516,9 +516,8 @@ func (s *Store) DeleteSCIMUser(ctx context.Context, tenantID, userID uuid.UUID, 
 			if err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, `UPDATE membership SET status = 'removed', version = $3, updated_at = now()
-				WHERE tenant_id = $1 AND user_id = $2`, tenantID, userID, v); err != nil {
-				return mapErr(err)
+			if m.UpdatedAt, err = markRemoved(ctx, tx, tenantID, userID, v); err != nil {
+				return err
 			}
 			m.Status, m.Version = "removed", v
 			if err := emit(ctx, tx, v, tenantID, "membership.removed", memberSubject(tenantID, userID), m); err != nil {

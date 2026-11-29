@@ -12,6 +12,7 @@ The **operator** looks after the whole installation. Your pages are under **Inst
 - [How to suspend, delete or restore an organisation](#how-to-suspend-delete-or-restore-an-organisation)
 - [How to get support access](#how-to-get-support-access)
 - [How to manage a user account](#how-to-manage-a-user-account)
+- [How to free an email address](#how-to-free-an-email-address)
 - [How to check the installation is healthy](#how-to-check-the-installation-is-healthy)
 
 ## How to become an operator
@@ -152,6 +153,20 @@ Open **Users**, search, and click the person.
 
 To remove a person's lost second factor, delete the credential in the sign-in server (**Users** → the person →
 **Credentials**).
+
+## How to free an email address
+
+Matura allows each email address one account. If a sign-in account is deleted in the sign-in server and made again,
+Matura sees a new person and refuses it, because the old account still holds the address.
+
+1. Sign in as an operator. If the refused account is your only operator, first make
+   [another operator](#how-to-become-an-operator) with a different email address.
+2. Open **Users** and search for the address. The log of `maturad` also names the old account (`holder`).
+3. Click the account, then **Delete**. This erases it for good, with its memberships and roles.
+4. The person signs in again. Invite them back to their organisations.
+
+**Delete** is refused while the old account is the only owner of an organisation. Matura cannot yet move that ownership
+to the new account: if the organisation has no other owner, ask for help before deleting anything.
 
 ## How to check the installation is healthy
 

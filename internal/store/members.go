@@ -4,6 +4,7 @@ package store
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -324,6 +325,14 @@ func (s *Store) UpdateMember(ctx context.Context, sc Scope, tenantID, userID uui
 	return out, err
 }
 
+// markRemoved ends a membership's row and returns when, for the event that tells apps.
+func markRemoved(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID, v int64) (time.Time, error) {
+	var at time.Time
+	err := tx.QueryRow(ctx, `UPDATE membership SET status = 'removed', version = $3, updated_at = now()
+		WHERE tenant_id = $1 AND user_id = $2 RETURNING updated_at`, tenantID, userID, v).Scan(&at)
+	return at, mapErr(err)
+}
+
 // RemoveMember ends the membership and revokes the user's app role grants in the tenant.
 func (s *Store) RemoveMember(ctx context.Context, sc Scope, tenantID, userID uuid.UUID) error {
 	return s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
@@ -353,9 +362,8 @@ func (s *Store) RemoveMember(ctx context.Context, sc Scope, tenantID, userID uui
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE membership SET status = 'removed', version = $3, updated_at = now()
-			WHERE tenant_id = $1 AND user_id = $2`, tenantID, userID, v); err != nil {
-			return mapErr(err)
+		if cur.UpdatedAt, err = markRemoved(ctx, tx, tenantID, userID, v); err != nil {
+			return err
 		}
 		cur.Status, cur.Version = "removed", v
 		return emit(ctx, tx, v, tenantID, "membership.removed", memberSubject(tenantID, userID), cur)

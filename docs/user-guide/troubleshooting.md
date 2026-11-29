@@ -21,6 +21,8 @@
 
 | Problem | Cause and fix |
 |---|---|
+| **This email address already belongs to another account** after signing in | The person's sign-in account was deleted and made again, or this test machine still holds old data. [Delete the old account](operators.md#how-to-free-an-email-address). On a test machine you can instead delete all data with `down -v`. |
+| Registering an app says its client is left as it is | The sign-in server already has a client of that name that Matura did not make. Delete it there (realm `matura`, **Clients**) if nothing else uses it, then **Update from manifest** again. |
 | A menu item is missing | Your role does not allow it. Ask an owner. |
 | **Second factor needed** | Operator pages need it. Click **Continue with your second factor**. |
 | **Operator** pages say not found | Your account does not have the `matura-operator` role. Sign out and in after getting it. |
