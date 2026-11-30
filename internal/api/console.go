@@ -50,7 +50,13 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, out)
+	writeJSON(w, http.StatusOK, struct {
+		store.Stats
+		// MATURA_OPERATOR_SECOND_FACTOR as it applies: the dashboard says so when operators sign in without one
+		OperatorSecondFactor string `json:"operator_second_factor"`
+		// each social sign-in provider: on, off, realm-outdated or error
+		Social map[string]string `json:"social"`
+	}{out, s.operatorSecondFactor(), s.socialStates()})
 }
 
 // adminTenantAction serves POST /admin/v1/tenants/{tid}:suspend {reason}, :resume and :restore.

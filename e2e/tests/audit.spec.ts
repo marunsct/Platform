@@ -17,7 +17,7 @@ test("owner: exports today's events and sees why a destination fails", async ({ 
   expect(events.map((e) => e.action)).toContain("tenant.created");
   expect(events.every((e) => e.tenant_id === tenant.id && e.hash)).toBe(true);
 
-  await page.getByRole("button", { name: "Streaming destinations" }).click();
+  await page.getByRole("tab", { name: "Streaming destinations" }).click();
   await page.getByRole("button", { name: "Add destination" }).click();
   // a name that does not resolve
   const url = `https://siem-${seed().run}.invalid/matura`;

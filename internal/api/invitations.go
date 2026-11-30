@@ -271,7 +271,7 @@ func (s *Server) acceptPageHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	_, dev := s.auth.(DevAuthenticator) // the same value that decides what the API believes
 	cfg, _ := json.Marshal(map[string]any{"issuer": s.invites.Issuer, "client_id": s.invites.ClientID,
-		"product": s.invites.Product, "dev": dev})
+		"product": s.invites.Product, "dev": dev, "social": s.socialProviders()})
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer") // the URL carries the token

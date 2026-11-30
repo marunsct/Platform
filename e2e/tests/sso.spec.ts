@@ -19,9 +19,11 @@ test("owner connects an identity provider; its people sign in and join", async (
   const page = await as("owner");
   await page.goto("/portal/account");
   await loaded(page, "My account");
-  const token = page.waitForResponse((r) => r.url().endsWith("/protocol/openid-connect/token") && r.ok());
+  const token = page.waitForResponse((r) => r.url().endsWith("/protocol/openid-connect/token") && r.ok())
+    // its body is read at once: once the page navigates on, the browser no longer has it
+    .then((r) => r.json() as Promise<{ access_token: string }>);
   await page.reload();
-  const owner = api((await (await token).json()).access_token);
+  const owner = api((await token).access_token);
   const tenant = await owner("POST", "/v1/tenants", { slug: `sso-${run}`, name: `SSO ${run}` });
   sql(`DELETE FROM tenant_domain WHERE domain = '${DOMAIN}'`); // a kept stack: an earlier run's claim
 
@@ -34,12 +36,13 @@ test("owner connects an identity provider; its people sign in and join", async (
   await expect(page.getByText("not verified", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Check now" }).click();
   await expect(page.getByText(`${DOMAIN} is not verified yet`)).toBeVisible();
-  await expect(page.locator("main .text-danger")).toBeVisible(); // the card shows the check's error
+  await expect(page.locator("main p.text-danger")).toBeVisible(); // the card shows the check's error
 
   sql(`UPDATE tenant_domain SET verified_at = now() WHERE tenant_id = '${tenant.id}' AND domain = '${DOMAIN}'`);
   await page.reload();
   await loaded(page, "Single sign-on");
-  await expect(page.getByText(/^Verified /)).toBeVisible();
+  // the domain's date, not the section "Verified domains" (redesign §7.2) that ends with it
+  await expect(page.getByText(/^Verified (?!domains).*\d{4}$/)).toBeVisible();
 
   await page.getByRole("button", { name: "Connect an identity provider" }).click();
   const dialog = page.getByRole("dialog");

@@ -16,6 +16,14 @@
 | **Invalid authenticator code** | A code works once. Wait for the next one. Check the clock. |
 | **This sign-in needs a second factor, and ...** | The sign-in server cannot set one up or ask for it. Its administrator [fixes it](operators.md#how-to-become-an-operator). |
 | Lost second factor | Use a recovery code. Otherwise ask an admin or operator to [reset it](organisation-admins.md#how-to-help-someone-who-cannot-sign-in). |
+| It asked me to set up an authenticator again after I removed mine | An organisation of yours requires a second factor (**My account** says which), or you are an operator and the installation requires one ([turning it off](operators.md#how-to-stop-asking-for-a-second-factor)). Before this version, left-over recovery codes did it too: update. |
+| **Invalid parameter: redirect_uri** when signing in on the agent consent page | The sign-in server was set up by an earlier version, without that page's address. Run [the realm update](operators.md#how-to-bring-the-sign-in-server-up-to-date); a test machine does it at every `up`. |
+| No **Continue with Google** or **GitHub** button | Check both settings of the pair are set, and restart. `GET /admin/v1/stats` shows `social`: `realm-outdated` means [the realm update](operators.md#how-to-bring-the-sign-in-server-up-to-date) is missing; `error` means read maturad's log. The button appears a minute or two after the start. |
+| Google says **Error 400: redirect_uri_mismatch** | The client's **Authorised redirect URIs** must hold exactly `<sign-in server>/realms/matura/broker/google/endpoint`: on a test machine `http://localhost:6002/…`, with `localhost`, not `127.0.0.1`, and no slash at the end. |
+| GitHub says the redirect URI is not associated with the app | The OAuth App's **Authorization callback URL** must be `<sign-in server>/realms/matura/broker/github/endpoint`. An app has one: make another for a second address. |
+| **Your GitHub account shows no email address** | GitHub gave Matura no address. Add an email address to the GitHub account (making it public works too), or sign in another way. |
+| A new GitHub account waits for an email | GitHub addresses are confirmed by email. On a test machine it is at http://localhost:6003; elsewhere the sign-in server needs [working mail](../guide/kubernetes.md#outgoing-email). |
+| Google refuses with **Access blocked** or "has not completed the Google verification process" | The Google app is in **Testing**: add the address under **Test users**, or publish the app. |
 
 ## Portal
 
@@ -33,6 +41,10 @@
 | Locked out by the IP allow-list | The operator opens the organisation and clicks **Lift IP allow-list**. |
 | Finding the pages a `matura check` fix names | **Security policy** is on the organisation's **Settings** page; **Streaming destinations** is a tab of its **Audit log** page. An older `matura check` called them **Security** and **Audit**. |
 | An app's storage shows **failed** | See [database and cache servers](operators.md#how-to-register-a-database-or-cache-server). |
+| An app is missing from **Your apps** | You hold no role in it, or it is not enabled. Ask an admin ([what decides it](organisation-admins.md#how-to-see-what-members-see-on-the-home-page)). |
+| **This app has no launch address** | The app's manifest has no `launch.url` ([developers](developers.md#how-to-put-your-app-on-the-organisations-home-page)). |
+| No **Assistant** button | The operator has not turned it on, or your organisation has it off (**Settings** → **Assistant**). |
+| The assistant says it is unavailable | The model server failed. The operator runs **Test connection** ([what the results mean](../guide/assistant.md#when-the-connection-test-fails)). |
 
 ## Apps (for developers)
 

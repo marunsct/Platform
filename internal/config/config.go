@@ -10,9 +10,11 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/marunsct/Platform/internal/assistant"
 	"github.com/marunsct/Platform/internal/outbound"
 	"github.com/marunsct/Platform/internal/ratelimit"
 )
@@ -81,7 +83,54 @@ type Config struct {
 	InternalAddr string
 	// InternalOnPublic has HTTPAddr serve /internal/v1 besides InternalAddr (MATURA_INTERNAL_ON_PUBLIC=on).
 	InternalOnPublic bool
+	// Social are the Google and GitHub sign-in providers maturad makes in Keycloak (MATURA_SOCIAL_*); a provider whose
+	// client id and secret are both empty is off. Never logged.
+	Social Social
+	// SelfSignup says whether organisations may make sign-up links (MATURA_SELF_SIGNUP, default on); off, making one
+	// is refused and existing links stop working.
+	SelfSignup bool
+	// SignupLinkMaxUses is the most people one sign-up link may let in (MATURA_SIGNUP_LINK_MAX_USES, default 1000).
+	SignupLinkMaxUses int
+	// SignupMembersCreateTenants lets people whose only memberships came from sign-up links create organisations
+	// (MATURA_SIGNUP_MEMBERS_CREATE_TENANTS=on); off by default.
+	SignupMembersCreateTenants bool
+	// SignupUnverified would let a sign-up link take addresses nobody confirmed (MATURA_SIGNUP_UNVERIFIED); on is
+	// refused at start-up until that work is built (decision D7 of the access-features plan).
+	SignupUnverified bool
+	// AssistantOff is MATURA_ASSISTANT=off: the in-product assistant does not exist on this installation, whatever its
+	// model configuration page says. Unset (the default), the page decides; the stored configuration starts disabled.
+	AssistantOff bool
+	// AssistantLimits are the assistant's limits and retention: MATURA_ASSISTANT_RATE_USER,
+	// MATURA_ASSISTANT_MAX_TOOL_CALLS, MATURA_ASSISTANT_TURN_TIMEOUT, MATURA_ASSISTANT_MAX_OUTPUT_TOKENS,
+	// MATURA_ASSISTANT_DAILY_TOKEN_BUDGET and MATURA_ASSISTANT_RETENTION_DAYS (assistant.LimitsFromEnv).
+	AssistantLimits assistant.Limits
+	// AssistantFakeScript is a file with the replies of the development model "fake" (MATURA_ASSISTANT_FAKE_SCRIPT),
+	// for the end-to-end tests: each time the model configuration is applied, the fake starts again at its first
+	// reply. Refused outside development.
+	AssistantFakeScript string
 }
+
+// Social holds the settings of the two social sign-in providers (MATURA_SOCIAL_GOOGLE_*, MATURA_SOCIAL_GITHUB_*).
+type Social struct {
+	GoogleClientID     string
+	GoogleClientSecret string
+	// GoogleHostedDomain, when set, takes only accounts of that Google Workspace domain (Keycloak's hostedDomain).
+	GoogleHostedDomain string
+	GitHubClientID     string
+	GitHubClientSecret string
+}
+
+// Google says whether Google sign-in is configured.
+func (s Social) Google() bool { return s.GoogleClientID != "" && s.GoogleClientSecret != "" }
+
+// GitHub says whether GitHub sign-in is configured.
+func (s Social) GitHub() bool { return s.GitHubClientID != "" && s.GitHubClientSecret != "" }
+
+// Any says whether a social provider is configured.
+func (s Social) Any() bool { return s.Google() || s.GitHub() }
+
+// MaxSignupLinkUses bounds MATURA_SIGNUP_LINK_MAX_USES, as the database does a link's max_uses.
+const MaxSignupLinkUses = 10000
 
 // RateLimits are each replica's request limits (technical specification §9.4); a zero Limit is off.
 type RateLimits struct {
@@ -198,6 +247,32 @@ func FromEnv() (Config, error) {
 	if c.TenantSignup != "open" && c.TenantSignup != "operators" {
 		return c, fmt.Errorf("MATURA_TENANT_SIGNUP must be open or operators, got %q", c.TenantSignup)
 	}
+	c.Social = Social{
+		GoogleClientID:     strings.TrimSpace(os.Getenv("MATURA_SOCIAL_GOOGLE_CLIENT_ID")),
+		GoogleClientSecret: os.Getenv("MATURA_SOCIAL_GOOGLE_CLIENT_SECRET"),
+		GoogleHostedDomain: strings.TrimSpace(os.Getenv("MATURA_SOCIAL_GOOGLE_HOSTED_DOMAIN")),
+		GitHubClientID:     strings.TrimSpace(os.Getenv("MATURA_SOCIAL_GITHUB_CLIENT_ID")),
+		GitHubClientSecret: os.Getenv("MATURA_SOCIAL_GITHUB_CLIENT_SECRET"),
+	}
+	if c.SelfSignup, err = onOffDefault("MATURA_SELF_SIGNUP", true); err != nil {
+		return c, err
+	}
+	if c.SignupMembersCreateTenants, err = onOff("MATURA_SIGNUP_MEMBERS_CREATE_TENANTS"); err != nil {
+		return c, err
+	}
+	if c.SignupUnverified, err = onOff("MATURA_SIGNUP_UNVERIFIED"); err != nil {
+		return c, err
+	}
+	uses := getenv("MATURA_SIGNUP_LINK_MAX_USES", "1000")
+	if c.SignupLinkMaxUses, err = strconv.Atoi(uses); err != nil || c.SignupLinkMaxUses < 1 ||
+		c.SignupLinkMaxUses > MaxSignupLinkUses {
+		return c, fmt.Errorf("MATURA_SIGNUP_LINK_MAX_USES must be a whole number from 1 to %d, got %q",
+			MaxSignupLinkUses, uses)
+	}
+	if c.AssistantLimits, c.AssistantOff, err = assistant.LimitsFromEnv(os.Getenv); err != nil {
+		return c, err
+	}
+	c.AssistantFakeScript = strings.TrimSpace(os.Getenv("MATURA_ASSISTANT_FAKE_SCRIPT"))
 	// Kubernetes takes a few seconds to stop routing to a terminating pod; a developer's machine has nothing to wait for
 	delay := "5s"
 	if c.Env == "development" {
@@ -267,6 +342,9 @@ func (c Config) Validate() error {
 	if c.DatabaseURL == "" {
 		return errors.New("MATURA_DATABASE_URL is required")
 	}
+	if c.AssistantFakeScript != "" && c.Env != "development" {
+		return errors.New("MATURA_ASSISTANT_FAKE_SCRIPT is for development only (MATURA_ENV=development)")
+	}
 	switch c.KEKProvider {
 	case "", "local":
 		if c.KEK == "" && c.Env != "development" {
@@ -293,6 +371,16 @@ func (c Config) Validate() error {
 	}
 	if c.KeycloakSecret != "" && c.Issuer == "" {
 		return errors.New("MATURA_KEYCLOAK_CLIENT_SECRET needs MATURA_ISSUER (the realm comes from it)")
+	}
+	if err := c.Social.validate(c.KeycloakSecret != ""); err != nil {
+		return err
+	}
+	if c.SignupUnverified {
+		return errors.New("MATURA_SIGNUP_UNVERIFIED=on is not available in this version: sign-up links take confirmed " +
+			"addresses only; leave it off")
+	}
+	if c.SignupLinkMaxUses != 0 && (c.SignupLinkMaxUses < 1 || c.SignupLinkMaxUses > MaxSignupLinkUses) {
+		return fmt.Errorf("MATURA_SIGNUP_LINK_MAX_USES must be from 1 to %d", MaxSignupLinkUses)
 	}
 	switch c.Auth {
 	case "dev":
@@ -321,6 +409,36 @@ func (c Config) Validate() error {
 		}
 	}
 	return nil
+}
+
+// validate refuses half a provider (a client id without its secret, or the other way round), and a provider without
+// the Keycloak admin client maturad makes it with. The messages never hold a secret.
+func (s Social) validate(keycloakAdmin bool) error {
+	for _, p := range []struct{ name, id, secret string }{
+		{"GOOGLE", s.GoogleClientID, s.GoogleClientSecret},
+		{"GITHUB", s.GitHubClientID, s.GitHubClientSecret},
+	} {
+		if (p.id == "") != (p.secret == "") {
+			return fmt.Errorf("MATURA_SOCIAL_%[1]s_CLIENT_ID and MATURA_SOCIAL_%[1]s_CLIENT_SECRET go together: set both "+
+				"to turn the provider on, or neither", p.name)
+		}
+	}
+	if s.GoogleHostedDomain != "" && !s.Google() {
+		return errors.New("MATURA_SOCIAL_GOOGLE_HOSTED_DOMAIN needs MATURA_SOCIAL_GOOGLE_CLIENT_ID and _CLIENT_SECRET")
+	}
+	if s.Any() && !keycloakAdmin {
+		return errors.New("social sign-in (MATURA_SOCIAL_*) needs MATURA_KEYCLOAK_CLIENT_SECRET: maturad makes the " +
+			"providers in Keycloak with that client")
+	}
+	return nil
+}
+
+// onOffDefault reads a setting that is def unless it says otherwise.
+func onOffDefault(name string, def bool) (bool, error) {
+	if os.Getenv(name) == "" {
+		return def, nil
+	}
+	return onOff(name)
 }
 
 // onOff reads a setting that is off unless it says otherwise.

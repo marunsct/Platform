@@ -1,87 +1,152 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 @import "tailwindcss";
 
-/* Design tokens ("Quiet Precision", docs/plan/18): neutrals, one accent, borders rather than shadows, 4 px grid,
-   8 px radius. Components use these through the Tailwind theme below, never raw colours. */
+/* ------------------------------------------------------------------------------------------------------------------
+   Fonts (SIL OFL 1.1, licence texts beside the files, NOTICE). The files are copies from the @fontsource-variable
+   packages named in package.json; Vite emits them hashed under assets/, so maturad serves them from this origin.
+   ------------------------------------------------------------------------------------------------------------------ */
+@font-face {
+  font-family: "Instrument Sans Variable";
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url("./assets/fonts/instrument-sans-latin-wght-normal.woff2") format("woff2-variations");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Instrument Sans Variable";
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url("./assets/fonts/instrument-sans-latin-ext-wght-normal.woff2") format("woff2-variations");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329,
+    U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "Geist Mono Variable";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("./assets/fonts/geist-mono-latin-wght-normal.woff2") format("woff2-variations");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+/* A local font stretched to Instrument Sans's width and line box, so that text does not move when the font arrives
+   (measured from the files: average advance of English text, and the horizontal header's ascent and descent). */
+@font-face {
+  font-family: "Instrument Sans Fallback";
+  src: local("Arial"), local("ArialMT"), local("Liberation Sans"), local("LiberationSans");
+  size-adjust: 103.24%;
+  ascent-override: 93.96%;
+  descent-override: 24.22%;
+  line-gap-override: 0%;
+}
+
+/* ------------------------------------------------------------------------------------------------------------------
+   Design tokens, "Ink and Paper" (docs/review/2026-11-29-portal-redesign.md §4.1). Components use these through the
+   Tailwind theme below, never raw colours.
+
+   Every colour that differs between the themes is written once, as light-dark(light, dark). Which one applies follows
+   color-scheme: the system's by default, or the person's choice, which app/theme.ts puts in data-theme.
+   src/ui/tokens.test.ts holds the contrast of the pairs that carry text; change lightness only when it fails.
+   ------------------------------------------------------------------------------------------------------------------ */
 :root {
+  color-scheme: light dark;
+
+  /* canvas, surface, sunken, hover */
+  --bg: light-dark(oklch(0.975 0.004 200), oklch(0.16 0.008 210));
+  --bg-elevated: light-dark(oklch(1 0 0), oklch(0.2 0.009 210));
+  --bg-subtle: light-dark(oklch(0.96 0.005 200), oklch(0.14 0.008 210));
+  --bg-muted: light-dark(oklch(0.945 0.007 200), oklch(0.25 0.01 210));
+
+  --fg: light-dark(oklch(0.21 0.015 220), oklch(0.95 0.005 200));
+  --fg-muted: light-dark(oklch(0.45 0.015 220), oklch(0.74 0.01 200));
+  --fg-subtle: light-dark(oklch(0.53 0.012 220), oklch(0.62 0.01 200));
+
+  --border: light-dark(oklch(0.9 0.006 210), oklch(0.28 0.01 210));
+  /* the outline of inputs and other controls: 3:1 against what they sit on */
+  --border-strong: light-dark(oklch(0.63 0.01 210), oklch(0.5 0.012 210));
+
+  --accent: light-dark(oklch(0.47 0.1 172), oklch(0.76 0.12 172));
+  --accent-hover: light-dark(oklch(0.42 0.1 172), oklch(0.82 0.11 172));
+  --accent-fg: light-dark(oklch(0.99 0 0), oklch(0.17 0.02 190));
+  --accent-subtle: light-dark(oklch(0.95 0.03 172), oklch(0.3 0.05 172));
+  --accent-text: light-dark(oklch(0.42 0.1 172), oklch(0.8 0.11 172));
+
+  --danger: light-dark(oklch(0.53 0.19 27), oklch(0.68 0.17 27));
+  --danger-hover: light-dark(oklch(0.48 0.19 27), oklch(0.74 0.15 27));
+  --danger-fg: light-dark(oklch(0.99 0 0), oklch(0.17 0.02 27));
+  --danger-subtle: light-dark(oklch(0.96 0.03 27), oklch(0.3 0.07 27));
+  --success: light-dark(oklch(0.5 0.12 150), oklch(0.74 0.13 150));
+  --success-subtle: light-dark(oklch(0.96 0.04 150), oklch(0.29 0.05 150));
+  --warning: light-dark(oklch(0.5 0.11 70), oklch(0.8 0.12 85));
+  --warning-subtle: light-dark(oklch(0.96 0.05 85), oklch(0.31 0.05 85));
+  /* the owner mark and the "verified" seal: a brass yellow, used sparingly, never behind or as text */
+  --seal: light-dark(oklch(0.78 0.14 80), oklch(0.82 0.13 85));
+
+  /* the halo around a focused control; the indicator itself is solid --accent (--rail-focus on the rail) */
+  --ring: light-dark(oklch(0.47 0.1 172 / 0.35), oklch(0.76 0.12 172 / 0.45));
+  --overlay: light-dark(oklch(0.2 0.02 220 / 0.4), oklch(0 0 0 / 0.6));
+
+  /* the navigation rail: ink in both themes, plum in the operator area */
+  --rail-bg: light-dark(oklch(0.22 0.025 205), oklch(0.13 0.012 205));
+  --rail-bg-installation: light-dark(oklch(0.24 0.05 300), oklch(0.16 0.035 300));
+  --rail-fg: light-dark(oklch(0.93 0.01 200), oklch(0.9 0.01 200));
+  --rail-fg-muted: light-dark(oklch(0.72 0.015 200), oklch(0.69 0.015 200));
+  --rail-hover: light-dark(oklch(0.28 0.03 205), oklch(0.25 0.03 205));
+  --rail-active: light-dark(oklch(0.33 0.04 195), oklch(0.3 0.04 195));
+  --rail-border: light-dark(oklch(0.3 0.02 205), oklch(0.27 0.02 205));
+  --rail-focus: oklch(0.76 0.12 172);
+
+  /* elevation: cards and tables, then menus, popovers and toasts, then dialogs and sheets. A shadow that a theme does
+     not use is transparent in it. */
+  --shadow-soft: 0 1px 2px light-dark(oklch(0.2 0.02 220 / 0.05), transparent);
+  --shadow-1: 0 0 0 1px var(--border), var(--shadow-soft);
+  --shadow-edge: light-dark(var(--border), oklch(0.37 0.012 210));
+  --shadow-2: 0 0 0 1px var(--shadow-edge), 0 6px 20px -6px light-dark(oklch(0.2 0.02 220 / 0.18), transparent),
+    0 8px 24px -8px light-dark(transparent, oklch(0 0 0 / 0.6));
+  --shadow-3: 0 0 0 1px var(--shadow-edge), 0 24px 60px -16px light-dark(oklch(0.2 0.02 220 / 0.3), transparent),
+    0 24px 60px -12px light-dark(transparent, oklch(0 0 0 / 0.7));
+
+  /* size: 4 px grid; controls are larger under a finger */
+  --control-h: 32px;
+  --control-h-sm: 28px;
+  --row-h: 44px;
+  --gutter: 16px;
+  --rail-width: 248px;
+  --rail-width-collapsed: 56px;
+
+  /* motion: animate opacity and transform only */
+  --dur-press: 90ms;
+  --dur-enter: 160ms;
+  --dur-move: 220ms;
+  --dur-exit-enter: 112ms; /* leaving takes 0.7 of the time of entering */
+  --dur-exit-move: 154ms;
+  --ease-enter: cubic-bezier(0.2, 0, 0, 1);
+  --ease-leave: cubic-bezier(0.4, 0, 1, 1);
+}
+:root[data-theme="light"] {
   color-scheme: light;
-  --bg: oklch(0.99 0.002 260);
-  --bg-subtle: oklch(0.975 0.003 260);
-  --bg-muted: oklch(0.955 0.004 260);
-  --bg-elevated: oklch(1 0 0);
-  --fg: oklch(0.22 0.01 260);
-  --fg-muted: oklch(0.48 0.012 260);
-  --fg-subtle: oklch(0.6 0.01 260);
-  --border: oklch(0.91 0.005 260);
-  --border-strong: oklch(0.84 0.008 260);
-  --accent: oklch(0.52 0.17 264);
-  --accent-hover: oklch(0.47 0.17 264);
-  --accent-fg: oklch(0.99 0 0);
-  --accent-subtle: oklch(0.95 0.03 264);
-  --danger: oklch(0.55 0.19 27);
-  --danger-hover: oklch(0.5 0.19 27);
-  --danger-subtle: oklch(0.96 0.03 27);
-  --success: oklch(0.52 0.12 155);
-  --success-subtle: oklch(0.96 0.04 155);
-  --warning: oklch(0.58 0.12 75);
-  --warning-subtle: oklch(0.97 0.05 85);
-  --ring: oklch(0.52 0.17 264 / 0.35);
-  --overlay: oklch(0.2 0.01 260 / 0.35);
-  --radius: 8px;
 }
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    color-scheme: dark;
-    --bg: oklch(0.17 0.006 260);
-    --bg-subtle: oklch(0.2 0.007 260);
-    --bg-muted: oklch(0.24 0.008 260);
-    --bg-elevated: oklch(0.21 0.007 260);
-    --fg: oklch(0.94 0.004 260);
-    --fg-muted: oklch(0.72 0.01 260);
-    --fg-subtle: oklch(0.6 0.01 260);
-    --border: oklch(0.28 0.008 260);
-    --border-strong: oklch(0.35 0.01 260);
-    --accent: oklch(0.66 0.15 264);
-    --accent-hover: oklch(0.72 0.14 264);
-    --accent-fg: oklch(0.16 0.01 260);
-    --accent-subtle: oklch(0.3 0.06 264);
-    --danger: oklch(0.68 0.17 27);
-    --danger-hover: oklch(0.74 0.15 27);
-    --danger-subtle: oklch(0.3 0.07 27);
-    --success: oklch(0.72 0.13 155);
-    --success-subtle: oklch(0.3 0.05 155);
-    --warning: oklch(0.8 0.12 85);
-    --warning-subtle: oklch(0.32 0.05 85);
-    --ring: oklch(0.66 0.15 264 / 0.45);
-    --overlay: oklch(0 0 0 / 0.55);
-  }
-}
-
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg: oklch(0.17 0.006 260);
-  --bg-subtle: oklch(0.2 0.007 260);
-  --bg-muted: oklch(0.24 0.008 260);
-  --bg-elevated: oklch(0.21 0.007 260);
-  --fg: oklch(0.94 0.004 260);
-  --fg-muted: oklch(0.72 0.01 260);
-  --fg-subtle: oklch(0.6 0.01 260);
-  --border: oklch(0.28 0.008 260);
-  --border-strong: oklch(0.35 0.01 260);
-  --accent: oklch(0.66 0.15 264);
-  --accent-hover: oklch(0.72 0.14 264);
-  --accent-fg: oklch(0.16 0.01 260);
-  --accent-subtle: oklch(0.3 0.06 264);
-  --danger: oklch(0.68 0.17 27);
-  --danger-hover: oklch(0.74 0.15 27);
-  --danger-subtle: oklch(0.3 0.07 27);
-  --success: oklch(0.72 0.13 155);
-  --success-subtle: oklch(0.3 0.05 155);
-  --warning: oklch(0.8 0.12 85);
-  --warning-subtle: oklch(0.32 0.05 85);
-  --ring: oklch(0.66 0.15 264 / 0.45);
-  --overlay: oklch(0 0 0 / 0.55);
+}
+@media (pointer: coarse) {
+  :root {
+    --control-h: 40px;
+    --control-h-sm: 36px;
+  }
+}
+@media (min-width: 768px) {
+  :root {
+    --gutter: 24px;
+  }
+}
+@media (min-width: 1280px) {
+  :root {
+    --gutter: 32px;
+  }
 }
 
 @theme inline {
@@ -98,32 +163,104 @@
   --color-accent-hover: var(--accent-hover);
   --color-accent-fg: var(--accent-fg);
   --color-accent-subtle: var(--accent-subtle);
+  --color-accent-text: var(--accent-text);
   --color-danger: var(--danger);
   --color-danger-hover: var(--danger-hover);
+  --color-danger-fg: var(--danger-fg);
   --color-danger-subtle: var(--danger-subtle);
   --color-success: var(--success);
   --color-success-subtle: var(--success-subtle);
   --color-warning: var(--warning);
   --color-warning-subtle: var(--warning-subtle);
+  --color-seal: var(--seal);
   --color-ring: var(--ring);
-  --radius-md: var(--radius);
-  --font-sans: "Inter Variable", Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --color-overlay: var(--overlay);
+  --color-rail-bg: var(--rail-bg);
+  --color-rail-bg-installation: var(--rail-bg-installation);
+  --color-rail-fg: var(--rail-fg);
+  --color-rail-fg-muted: var(--rail-fg-muted);
+  --color-rail-hover: var(--rail-hover);
+  --color-rail-active: var(--rail-active);
+  --color-rail-border: var(--rail-border);
+}
+
+@theme {
+  --font-sans: "Instrument Sans Variable", "Instrument Sans Fallback", ui-sans-serif, system-ui, -apple-system,
+    "Segoe UI", Roboto, sans-serif;
+  --font-mono: "Geist Mono Variable", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --spacing: 0.25rem; /* 4 px at the browser's default text size */
+
+  /* radius follows size */
+  --radius-sm: 6px; /* buttons, inputs, chips, menu items, seals */
+  --radius-md: 10px; /* cards, tables, menus */
+  --radius-lg: 14px; /* dialogs, sheets */
+
+  /* type: nothing smaller than 12 px */
+  --text-display: 1.625rem;
+  --text-display--line-height: 2rem;
+  --text-display--letter-spacing: -0.015em;
+  --text-display--font-weight: 600;
+  --text-title: 1.25rem;
+  --text-title--line-height: 1.75rem;
+  --text-title--letter-spacing: -0.01em;
+  --text-title--font-weight: 600;
+  --text-heading: 1rem;
+  --text-heading--line-height: 1.5rem;
+  --text-heading--font-weight: 600;
+  --text-body: 0.875rem;
+  --text-body--line-height: 1.25rem;
+  --text-small: 0.8125rem;
+  --text-small--line-height: 1.125rem;
+  --text-caption: 0.75rem;
+  --text-caption--line-height: 1rem;
+  --text-caption--font-weight: 500;
+
+  --container-content: 70rem; /* 1120 px: lists and dashboards */
+  --container-form: 45rem; /* 720 px: forms and settings */
+}
+
+/* shadow-1, shadow-2, shadow-3 */
+@utility shadow-1 {
+  box-shadow: var(--shadow-1);
+}
+@utility shadow-2 {
+  box-shadow: var(--shadow-2);
+}
+@utility shadow-3 {
+  box-shadow: var(--shadow-3);
+}
+/* the soft part alone, for what draws its own 1 px border */
+@utility shadow-soft {
+  box-shadow: var(--shadow-soft);
 }
 
 @layer base {
-  html,
   body {
     background: var(--bg);
     color: var(--fg);
     font-family: var(--font-sans);
-    font-size: 13px;
-    line-height: 1.5;
+    font-size: 0.875rem; /* 14 px; the root keeps the browser's size, so a person's own setting still scales text */
+    line-height: 1.25rem;
     -webkit-font-smoothing: antialiased;
   }
   :focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
+  }
+  /* the rail is ink in both themes, so what is focused on it needs the bright accent */
+  [data-rail] :focus-visible {
+    outline-color: var(--rail-focus);
+  }
+  /* a link within running text is underlined: colour alone does not set it apart (WCAG 1.4.1) */
+  p a {
+    text-decoration-line: underline;
+    text-underline-offset: 2px;
+  }
+  td,
+  th,
+  .tabular {
+    font-variant-numeric: tabular-nums;
   }
   dialog::backdrop {
     background: var(--overlay);
@@ -131,8 +268,190 @@
 }
 
 @layer components {
+  /* the rail of the operator area */
+  .rail-installation {
+    --rail-bg: var(--rail-bg-installation);
+  }
+
+  /* Identity colours: an organisation's seal and a person's avatar take one by a stable hash of their id. */
+  .identity-0,
+  .identity-1,
+  .identity-2,
+  .identity-3,
+  .identity-4,
+  .identity-5,
+  .identity-6,
+  .identity-7 {
+    color: light-dark(oklch(1 0 0), oklch(0.16 0.008 210));
+  }
+  .identity-0 {
+    background: light-dark(oklch(0.575 0.13 25), oklch(0.7 0.12 25));
+  }
+  .identity-1 {
+    background: light-dark(oklch(0.57 0.13 60), oklch(0.7 0.12 60));
+  }
+  .identity-2 {
+    background: light-dark(oklch(0.555 0.13 110), oklch(0.7 0.12 110));
+  }
+  .identity-3 {
+    background: light-dark(oklch(0.545 0.13 150), oklch(0.7 0.12 150));
+  }
+  .identity-4 {
+    background: light-dark(oklch(0.53 0.13 195), oklch(0.7 0.12 195));
+  }
+  .identity-5 {
+    background: light-dark(oklch(0.55 0.13 235), oklch(0.7 0.12 235));
+  }
+  .identity-6 {
+    background: light-dark(oklch(0.57 0.13 280), oklch(0.7 0.12 280));
+  }
+  .identity-7 {
+    background: light-dark(oklch(0.575 0.13 330), oklch(0.7 0.12 330));
+  }
+
+  /* ---------------------------------------------------------------- dialogs: sizes, sheets, entering and leaving */
+  /* in this layer, so that a width a page gives as a utility wins */
+  .dialog {
+    width: min(440px, calc(100vw - 32px));
+    max-width: calc(100vw - 32px);
+    max-height: min(85dvh, calc(100dvh - 32px));
+    margin: auto;
+    border-radius: var(--radius-lg);
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+    transition:
+      opacity var(--dur-exit-move) var(--ease-leave),
+      transform var(--dur-exit-move) var(--ease-leave),
+      overlay var(--dur-exit-move) allow-discrete,
+      display var(--dur-exit-move) allow-discrete;
+  }
+  .dialog-sm {
+    width: min(380px, calc(100vw - 32px));
+  }
+  .dialog-lg {
+    width: min(640px, calc(100vw - 32px));
+  }
+  .dialog[open] {
+    display: flex;
+    flex-direction: column;
+    opacity: 1;
+    transform: none;
+    transition:
+      opacity var(--dur-move) var(--ease-enter),
+      transform var(--dur-move) var(--ease-enter),
+      overlay var(--dur-move) allow-discrete,
+      display var(--dur-move) allow-discrete;
+  }
+  .dialog:not([open]) {
+    pointer-events: none;
+  }
+  .dialog::backdrop {
+    opacity: 0;
+    transition:
+      opacity var(--dur-exit-move) var(--ease-leave),
+      overlay var(--dur-exit-move) allow-discrete,
+      display var(--dur-exit-move) allow-discrete;
+  }
+  .dialog[open]::backdrop {
+    opacity: 1;
+    transition:
+      opacity var(--dur-move) var(--ease-enter),
+      overlay var(--dur-move) allow-discrete,
+      display var(--dur-move) allow-discrete;
+  }
+  @starting-style {
+    .dialog[open] {
+      opacity: 0;
+      transform: translateY(8px) scale(0.98);
+    }
+    .dialog[open]::backdrop {
+      opacity: 0;
+    }
+  }
+
+  /* a panel at the right edge */
+  .dialog-sheet {
+    width: min(520px, calc(100vw - 56px));
+    height: 100dvh;
+    max-height: 100dvh;
+    margin: 0 0 0 auto;
+    border-radius: var(--radius-lg) 0 0 var(--radius-lg);
+    transform: translateX(32px);
+  }
+  /* a drawer at an edge: the phone navigation */
+  .dialog-drawer {
+    width: min(var(--rail-width, 248px), calc(100vw - 56px));
+    height: 100dvh;
+    max-height: 100dvh;
+    margin: 0 auto 0 0;
+    border-radius: 0;
+    transform: translateX(-100%);
+  }
+  .dialog-drawer-right {
+    margin: 0 0 0 auto;
+    transform: translateX(100%);
+  }
+  @starting-style {
+    .dialog-sheet[open] {
+      transform: translateX(32px);
+    }
+    .dialog-drawer[open] {
+      transform: translateX(-100%);
+    }
+    .dialog-drawer-right[open] {
+      transform: translateX(100%);
+    }
+  }
+  /* the command palette sits near the top, so that its list grows downwards */
+  .dialog-palette {
+    width: min(560px, calc(100vw - 32px));
+    margin: 12dvh auto auto;
+    max-height: 70dvh;
+  }
+
+  /* on a phone, dialogs and sheets come from the bottom and leave the top of the page showing */
+  @media (max-width: 639.98px) {
+    .dialog:not(.dialog-drawer) {
+      width: 100vw;
+      max-width: 100vw;
+      height: fit-content; /* as high as its content: auto would stretch a modal over the whole window */
+      max-height: calc(100dvh - 48px);
+      margin: auto auto 0; /* centred, should a page give it a width of its own */
+      border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+      transform: translateY(32px);
+    }
+    .dialog:not(.dialog-drawer)[open] {
+      transform: none;
+    }
+    @starting-style {
+      .dialog:not(.dialog-drawer)[open] {
+        transform: translateY(32px);
+      }
+    }
+  }
+
+  /* ---------------------------------------------------------------- menus, popovers, tooltips, toasts, rows */
+  .pop {
+    animation: pop-in var(--dur-enter) var(--ease-enter);
+  }
+  .pop[data-closing] {
+    animation: pop-out var(--dur-exit-enter) var(--ease-leave) forwards;
+    pointer-events: none;
+  }
+  @keyframes pop-in {
+    from {
+      opacity: 0;
+      transform: translateY(-4px) scale(0.98);
+    }
+  }
+  @keyframes pop-out {
+    to {
+      opacity: 0;
+      transform: translateY(-4px) scale(0.98);
+    }
+  }
   .fade-in {
-    animation: fade-in 160ms ease-out;
+    animation: fade-in var(--dur-enter) var(--ease-enter);
   }
   @keyframes fade-in {
     from {
@@ -140,9 +459,124 @@
       transform: translateY(4px);
     }
   }
-  @media (prefers-reduced-motion: reduce) {
-    .fade-in {
-      animation: none;
+
+  /* a button gives way under the pointer */
+  .press {
+    transition:
+      color var(--dur-press),
+      background-color var(--dur-press),
+      border-color var(--dur-press),
+      transform var(--dur-press) var(--ease-enter);
+  }
+  .press:active:not(:disabled) {
+    transform: scale(0.98);
+  }
+
+  /* page changes cross-fade the content while the rail stays still (the router's view transitions) */
+  /* named only while a transition runs: a name always set would give main a stacking context of its own */
+  :root:active-view-transition main {
+    view-transition-name: page;
+  }
+  ::view-transition-old(page) {
+    animation: vt-out var(--dur-exit-move) var(--ease-leave) forwards;
+  }
+  ::view-transition-new(page) {
+    animation: vt-in var(--dur-move) var(--ease-enter);
+  }
+  @keyframes vt-out {
+    to {
+      opacity: 0;
     }
+  }
+  @keyframes vt-in {
+    from {
+      opacity: 0;
+    }
+  }
+}
+
+/* ---------------------------------------------------------------- a table as stacked cards on a phone */
+/* Not in a layer: it has to win over the utilities that size cells for the table form. */
+@media (max-width: 639.98px) {
+  .stacked,
+  .stacked > tbody {
+    display: block;
+  }
+  .stacked > thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .stacked > tbody > tr {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 12px 16px;
+  }
+  .stacked > tbody > tr > td {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    height: auto;
+    min-height: 24px;
+    padding: 0;
+    text-align: right;
+    overflow-wrap: anywhere;
+  }
+  .stacked > tbody > tr > td[data-label]::before {
+    content: attr(data-label);
+    color: var(--fg-muted);
+    font-size: 0.8125rem;
+    text-align: left;
+    overflow-wrap: normal;
+  }
+  .stacked > tbody > tr > td[data-title] {
+    justify-content: flex-start;
+    text-align: left;
+  }
+  .stacked > tbody > tr > td[data-actions] {
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding-top: 4px;
+  }
+}
+
+/* Reduced motion: nothing moves; what appears or goes fades briefly. Not in a layer, so it wins. */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-press: 0ms;
+    --dur-enter: 80ms;
+    --dur-move: 80ms;
+    --dur-exit-enter: 80ms;
+    --dur-exit-move: 80ms;
+  }
+  .dialog,
+  .dialog[open] {
+    transform: none !important;
+  }
+  .pop,
+  .fade-in {
+    animation-name: opacity-in;
+  }
+  .pop[data-closing] {
+    animation-name: opacity-out;
+  }
+  .press:active {
+    transform: none;
+  }
+}
+@keyframes opacity-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes opacity-out {
+  to {
+    opacity: 0;
   }
 }

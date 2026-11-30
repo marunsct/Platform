@@ -6,3 +6,33 @@ This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 It is built with, and its binaries and images include, third-party open-source software under that software's own
 licences. The dependencies are listed in go.mod, sdk/go/go.mod, web/portal/package.json,
 sdk/typescript/package.json, sdk/python/pyproject.toml and keycloak/extensions/pom.xml.
+
+Fonts
+
+The portal ships two typefaces, copied without change from the @fontsource-variable npm packages (version 5.3.0) into
+web/portal/src/assets/fonts. Both are licensed under the SIL Open Font License, Version 1.1; each licence text is
+beside the files. Matura's Keycloak sign-in theme carries a copy of the Instrument Sans files, with the same licence
+text, in keycloak/extensions/src/main/resources/theme/matura/login/resources/fonts, and so does Matura's Keycloak
+image.
+
+- Instrument Sans (Latin and Latin Extended subsets): Copyright 2022 The Instrument Sans Project Authors
+  (https://github.com/Instrument/instrument-sans), instrument-sans.LICENSE.txt
+- Geist Mono (Latin subset): Copyright 2024 The Geist Project Authors
+  (https://github.com/vercel/geist-font.git), geist-mono.LICENSE.txt
+
+Model provider client
+
+maturad's assistant talks to Anthropic's Messages API through Anthropic's Go SDK, and the binary includes it with the
+modules it brings. None of them carries a NOTICE file of its own.
+
+- github.com/anthropics/anthropic-sdk-go/v2 2.15.0: Copyright 2023 Anthropic, PBC. Apache License 2.0 (from v2.0.0;
+  its LICENSE-MIT keeps the MIT License for earlier versions and for contributions merged before the change)
+- github.com/invopop/jsonschema 0.14.0 (MIT), github.com/bahlo/generic-list-go 0.2.0 (BSD-3-Clause),
+  github.com/buger/jsonparser 1.1.2 (MIT), github.com/pb33f/ordered-map/v2 2.3.1 (Apache-2.0),
+  github.com/tidwall/gjson 1.18.0, match 1.1.1, pretty 1.2.1 and sjson 1.2.5 (MIT),
+  github.com/standard-webhooks/standard-webhooks/libraries 0.0.1 (MIT), go.yaml.in/yaml/v4 4.0.0-rc.2 (MIT),
+  github.com/go-logr/logr 1.4.2 and stdr 1.2.2 (Apache-2.0), go.opentelemetry.io/otel, otel/metric and otel/trace
+  1.33.0 and go.opentelemetry.io/auto/sdk 1.1.0 (Apache-2.0)
+
+Each module's licence text is in its source, at the version go.mod and go.sum name; scripts/ci/licences.sh go checks
+that every licence is one ADR 0002 accepts.

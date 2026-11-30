@@ -15,6 +15,9 @@ export default defineConfig({
   use: { ...devices["Desktop Chrome"], baseURL: MATURA, trace: "retain-on-failure", screenshot: "only-on-failure" },
   projects: [
     { name: "setup", testMatch: /seed\.setup\.ts/ },
-    { name: "portal", testMatch: /\.spec\.ts/, dependencies: ["setup"] },
+    // first, while the stack holds the seed only: accessibility of every route, and what loading them costs
+    { name: "a11y", testMatch: /a11y\.spec\.ts/, dependencies: ["setup"] },
+    { name: "perf", testMatch: /perf\.spec\.ts/, dependencies: ["setup"] },
+    { name: "portal", testMatch: /\.spec\.ts/, testIgnore: /(a11y|perf)\.spec\.ts/, dependencies: ["setup"] },
   ],
 });

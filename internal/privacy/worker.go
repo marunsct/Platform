@@ -83,6 +83,9 @@ func (w *Worker) lead(ctx context.Context) {
 			if _, err := w.Purge(ctx); err != nil && ctx.Err() == nil {
 				w.Log.Warn("privacy worker: retention run failed", "err", err)
 			}
+			if err := w.Assistant(ctx); err != nil && ctx.Err() == nil {
+				w.Log.Warn("privacy worker: assistant retention run failed", "err", err)
+			}
 			w.lastPurgeAt = time.Now()
 		}
 		if err := w.Verify(ctx); err != nil && ctx.Err() == nil {

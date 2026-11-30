@@ -239,20 +239,20 @@ func (s *Store) ExpireExports(ctx context.Context) (int64, error) {
 // TenantBundle is what a tenant export holds. Secrets (placement passwords, invitation tokens, sink secrets) are
 // never included; erased users appear under their pseudonym.
 type TenantBundle struct {
-	Format         string         `json:"format"`
-	ExportID       uuid.UUID      `json:"export_id"`
-	GeneratedAt    time.Time      `json:"generated_at"`
-	Tenant         Tenant         `json:"tenant"`
-	Workspaces     []Workspace    `json:"workspaces"`
-	Members        []Membership   `json:"members"`
-	Invitations    []Invitation   `json:"invitations"`
-	Grants         []Grant        `json:"grants"`
-	Roles          []Role         `json:"roles"` // the app roles the grants use
-	Placements     []Placement    `json:"placements"`
-	Bindings       []Binding      `json:"bindings,omitempty"` // of services other than "main", which placements are
-	SecurityPolicy SecurityPolicy `json:"security_policy"`
-	Retention      Retention      `json:"retention"`
-	Audit          BundleAudit    `json:"audit"`
+	Format         string          `json:"format"`
+	ExportID       uuid.UUID       `json:"export_id"`
+	GeneratedAt    time.Time       `json:"generated_at"`
+	Tenant         Tenant          `json:"tenant"`
+	Workspaces     []Workspace     `json:"workspaces"`
+	Members        []MemberListing `json:"members"` // as the member list shows them
+	Invitations    []Invitation    `json:"invitations"`
+	Grants         []Grant         `json:"grants"`
+	Roles          []Role          `json:"roles"` // the app roles the grants use
+	Placements     []Placement     `json:"placements"`
+	Bindings       []Binding       `json:"bindings,omitempty"` // of services other than "main", which placements are
+	SecurityPolicy SecurityPolicy  `json:"security_policy"`
+	Retention      Retention       `json:"retention"`
+	Audit          BundleAudit     `json:"audit"`
 }
 
 // BundleAudit is the tenant's audit chain from its anchor to its head, with hashes, so the receiver can check it.
@@ -304,10 +304,10 @@ func (s *Store) BuildTenantBundle(ctx context.Context, tenantID, exportID uuid.U
 						b.Workspaces = append(b.Workspaces, w)
 						return err
 					}},
-				{`SELECT ` + memberCols + ` FROM membership m JOIN app_user u ON u.id = m.user_id
+				{`SELECT ` + memberListingCols + ` FROM membership m JOIN app_user u ON u.id = m.user_id
 					WHERE m.tenant_id = $1 AND m.status <> 'removed' ORDER BY lower(u.email)`,
 					func(r pgx.CollectableRow) error {
-						m, err := scanMember(r)
+						m, err := scanMemberListing(r)
 						b.Members = append(b.Members, m)
 						return err
 					}},

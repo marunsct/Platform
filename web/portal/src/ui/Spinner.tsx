@@ -11,5 +11,5 @@ export function Spinner({ className, label }: { className?: string; label?: stri
 }
 
 export function Skeleton({ className }: { className?: string }) {
-  return <div className={cx("animate-pulse rounded-md bg-bg-muted", className ?? "h-4 w-full")} />;
+  return <div className={cx("animate-pulse rounded-sm bg-bg-muted motion-reduce:animate-none", className ?? "h-4 w-full")} />;
 }

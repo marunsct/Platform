@@ -16,6 +16,21 @@ export default defineConfig({
     emptyOutDir: true,
     sourcemap: false,
     chunkSizeWarningLimit: 600,
+    // browsers that run this build know modulepreload
+    modulePreload: { polyfill: false },
+    rolldownOptions: {
+      output: {
+        // What every visit starts with ($initial: imported by the entry without a dynamic import) in two files rather
+        // than in pieces, which compresses better: what comes from elsewhere, which stays cached across releases of the
+        // portal, and the portal's own. A module only some pages need is in neither.
+        codeSplitting: {
+          groups: [
+            { name: "vendor", tags: ["$initial"], test: /node_modules/, priority: 2 },
+            { name: "app", tags: ["$initial"], priority: 1 },
+          ],
+        },
+      },
+    },
   },
   server: {
     port: 6005,

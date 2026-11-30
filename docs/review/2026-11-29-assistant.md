@@ -422,6 +422,10 @@ app the tenant has enabled (`metering.go:195`).
 
 ### 11.1 Configuration (environment only, like the rest of maturad)
 
+> **Superseded by 11.4.** The owner chose a model configuration page in the portal instead of environment settings
+> for the provider, its address, model and key. What this section says about the limits, retention and effort still
+> applies; the provider settings below do not.
+
 | Setting | Meaning |
 |---|---|
 | `MATURA_ASSISTANT` | `off` (default) or `on` |
@@ -482,6 +486,99 @@ provider client is constructed and no outbound connection is made; the tables ex
 the server with the assistant off and a provider that fails the test if it is ever called. For operators,
 Installation › Assistant shows "Off", what turning it on involves, and a link to the guide. The same applies per
 organisation when an owner turns it off, with `{"enabled": false, "reason": "organisation"}`.
+
+### 11.4 Model configuration page (owner change, 2026-11-30)
+
+The owner accepted every recommendation of section 15 with one change: an operator configures the model on a page
+of the portal (Installation › Assistant), choosing **Anthropic**, **OpenAI** or **a local model** (any
+OpenAI-compatible server, such as Ollama). maturad stores the configuration; nothing about the provider is read from
+the environment. Work package A2 built the provider side (`internal/assistant/provider`); A3, A5 and A7 build the
+table, the API and the page on it.
+
+**What stays in the environment.** `MATURA_ASSISTANT=off` remains a hard switch for the whole installation: with it
+the page shows "turned off in the installation's configuration", every assistant route answers 404 and no provider
+is built. Unset (the default) means the page decides, and the stored configuration starts disabled, so a new
+installation still makes no connection until an operator turns the assistant on. `fake` is accepted only with
+`MATURA_ENV=development`. The limits and retention of sections 10 and 11.1 stay environment settings.
+
+**Data model (A3).** One row for the installation in a new shared table `assistant_settings` (classified shared in
+`isolation_test.go`; no `tenant_id`), mirroring `provider.Settings`:
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | `smallint` primary key, always 1 | one row |
+| `enabled` | `boolean` not null default false | |
+| `provider` | `text` | `anthropic`, `openai`, `openai-compatible` (`fake` in development) |
+| `base_url` | `text` | empty: the provider's public endpoint |
+| `model`, `effort`, `label`, `level`, `tenant_default` | `text` | `label` is the disclosure sentence of 8.2; `level` answers, read or all |
+| `max_output_tokens` | `integer` | 0: the default (4000) |
+| `refusal_fallback` | `boolean` null | null: on with Anthropic's own endpoint |
+| `key_sealed` | `bytea` null | the API key, sealed with the installation's key ring (`secrets.Ring.Seal`, never the tenant keys) under the associated data `provider.KeyAAD(key_origin)` |
+| `key_fingerprint` | `text` null | `Ring.Fingerprint` of the key, for the page |
+| `key_origin` | `text` null | the endpoint origin (scheme://host:port) the key was entered for |
+| `key_set_at`, `updated_at` | `timestamptz` | |
+| `updated_by` | `uuid` | |
+| `version` | `integer` not null | optimistic concurrency, as elsewhere |
+
+`provider.Apply(prev, update, ring, opts, now, by)` returns the next row and a `Changes` (field names and what
+happened to the key: set, replaced, removed, dropped) for the audit event; `Settings.Config(ring)` opens the key and
+returns the `provider.Config` that `provider.Switch.Set` takes. The row is part of backups like any other; the key
+inside it opens only with the installation's key ring, and `keys:rewrap` must include the column (A3 adds it to the
+rewrap list).
+
+**API (A5), operator only (operator role and second factor, like every `/admin/v1` route), classified `never` in the
+catalogue:**
+
+| Route | Purpose |
+|---|---|
+| `GET /admin/v1/assistant` | `Settings.Public()`: everything but the key, plus `api_key_set`, `key_fingerprint`, `key_set_at`; the switch's state and the last connection error; today's usage |
+| `PATCH /admin/v1/assistant` | `provider.Update` as JSON with `If-Match` on the version. `api_key` is write-only (`writeOnly: true`, `x-matura-secret: true`) and `remove_api_key: true` removes it. A 400 problem names the field (`provider.ConfigError.Field`). On success maturad calls `Switch.Set` (or `Switch.Off` when disabled) on every replica: the row's `version` is polled every 10 s, or pushed with the existing event fan-out, so that replicas converge without a restart |
+| `POST /admin/v1/assistant:test` | runs `provider.Test` with the stored configuration, or with a candidate in the body (to test before saving). A candidate without a key uses the stored key only when its origin equals `key_origin`. Answers `provider.TestResult`: reachable, ok, tool_calling, a code, the HTTP status, the provider's own cleaned message, latency and one sentence of advice; never a response body or the model's text. Limited to 6 a minute per operator |
+
+Each change is an audit event on the installation chain, `assistant.settings.updated`, with the changed field names
+and `key: set|replaced|removed|dropped`, never a value of the key. The key is never returned by any route, never
+logged (`provider.Secret` prints `[redacted]` in every format, JSON and slog), and removed from provider error
+messages (`provider.Clean`).
+
+**Rules for the base URL (A2, `internal/assistant/provider/baseurl.go`).** The tenant SSRF guard
+(`internal/outbound`) allows public addresses only, so it does not fit a local model; these rules guard against a
+stolen or careless operator session instead:
+
+1. Only operators set it. http or https; no user name or password, query or fragment; at most 2048 characters.
+2. Refused for every provider, for literal addresses, after name resolution and again at every connection (so DNS
+   rebinding does not help): cloud metadata and link-local addresses (169.254.0.0/16, fe80::/10, AWS's
+   fd00:ec2::254, Alibaba's 100.100.100.200, Azure's 168.63.129.16, 192.0.0.0/24), unspecified, multicast, broadcast
+   and reserved ranges, Teredo; 6to4 and NAT64 addresses are judged by the IPv4 address they carry; metadata host
+   names (metadata.google.internal and the like) by name.
+3. Plain http only for `openai-compatible`, and only when every address is loopback, private (RFC 1918, fc00::/7)
+   or shared (100.64.0.0/10, as on Tailscale), so a key never crosses the internet in the clear; Docker's
+   `host.docker.internal` and Compose service names qualify. Anthropic and OpenAI are https only.
+4. Otherwise public, private and loopback addresses are allowed for every provider, so a gateway on the operator's
+   network works.
+5. Redirects are never followed (a 3xx is a `protocol` error), so the key in the request headers cannot be sent on.
+6. The key is bound to the origin it was entered for: changing the provider or the base URL's origin without a new
+   key drops the stored key, and the sealed key's associated data names the origin, so it does not open for another
+   one even if the row were edited behind maturad's back. A changed URL can never carry the old key away.
+7. The connection test returns codes and the provider's own short error message only, never a body, so it cannot be
+   used to read internal services.
+8. https requests honour `HTTPS_PROXY` and `NO_PROXY` (the target is checked by name before the request goes to the
+   proxy); plain http to a local model never uses a proxy.
+
+**The page (A7, `web/portal/src/operator/Assistant.tsx`).** In the operator area's Platform group. Status at the
+top (off / on / turned off by the installation; the last error). The form: provider as three choices (Anthropic,
+OpenAI, Local model); base URL, prefilled with the provider's endpoint for the hosted two and required for a local
+model, with the placeholder `http://ollama:11434/v1` and the rules in one line under it; model (default
+`claude-opus-5-5` for Anthropic, required otherwise); API key as a password field that is never filled in: when a key
+is stored it shows "Key set" with the fingerprint and the date, and **Replace** and **Remove**; optional for a local
+model. Changing the provider or the address's host shows "The saved key will be removed unless you enter one."
+Then the disclosure label (required to turn on), level, effort, organisations' default, and the refusal fallback
+(Anthropic only). **Test connection** tests what the form holds and shows the result's sentence; **Save**; **Turn
+on** / **Turn off**. A screens.json entry and a guide section (A9) come with the page.
+
+**Deviations from section 14 that the later packages should know.** The catalogue is
+`internal/assistant/catalogue/catalogue.yaml` (an embed cannot reach a parent directory); until `api/openapi.yaml`
+carries `x-matura-secret`, `internal/assistant/catalogue/secret-fields.yaml` holds the marks and the redactor honours
+both. The changelog is embedded from a root package (`changelog.go`, package `platform`), for the same reason.
 
 ## 12. API, database and UI
 

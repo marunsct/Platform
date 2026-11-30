@@ -4,6 +4,7 @@ import type { ApiClient } from "./api";
 import type {
   Agent,
   Domain,
+  DomainsState,
   Entitlements,
   SSOConnection,
   SSOInput,
@@ -23,7 +24,14 @@ import type {
   Invitation,
   InvitedRole,
   Items,
+  LauncherItem,
   Me,
+  MyMFA,
+  NewSignupLink,
+  SignupJoin,
+  SignupLink,
+  SignupLinkList,
+  SignupPreview,
   Member,
   MyTenant,
   Role,
@@ -84,6 +92,21 @@ export function endpoints(api: ApiClient) {
     resendInvitation: (tid: string, id: string) => api.post<Invitation>(`${t(tid)}/invitations/${id}:resend`),
     revokeInvitation: (tid: string, id: string) => api.del(`${t(tid)}/invitations/${id}`),
 
+    myMFA: () => api.get<MyMFA>("/v1/me/mfa"),
+
+    launcher: (tid: string) => items(api.get<Items<LauncherItem>>(`${t(tid)}/launcher`)),
+
+    signupLinks: (tid: string) => api.get<SignupLinkList>(`${t(tid)}/signup-links`),
+    createSignupLink: (tid: string, body: NewSignupLink) => api.post<SignupLink>(`${t(tid)}/signup-links`, body),
+    revokeSignupLink: (tid: string, id: string, removeMembers = false) =>
+      api.request<{ removed: number }>("DELETE", `${t(tid)}/signup-links/${id}${removeMembers ? "?remove_members=true" : ""}`),
+    /** The join page's preview, once signed in (before sign-in the page asks without the client: fetchSignupPreview). */
+    signupPreview: (code: string) => api.get<SignupPreview>(`/signup/preview?${query({ code })}`),
+    joinSignup: (code: string) => api.post<SignupJoin>("/v1/signup:join", { code }),
+    /** Operators: an organisation's sign-up links and the members who came by one, counted. */
+    adminSignupCounts: (tid: string) =>
+      api.get<{ active_links: number; members: number }>(`/admin/v1/tenants/${encodeURIComponent(tid)}/signup-links`),
+
     apps: () => items(api.get<Items<App>>("/v1/apps")),
     tenantApps: (tid: string) => items(api.get<Items<TenantApp>>(`${t(tid)}/apps`)),
     enableApp: (tid: string, app: string) => api.put<TenantApp>(`${t(tid)}/apps/${encodeURIComponent(app)}`),
@@ -132,6 +155,8 @@ export function endpoints(api: ApiClient) {
     deleteGroupMapping: (tid: string, id: string) => api.del(`${t(tid)}/scim/group-mappings/${id}`),
 
     domains: (tid: string) => items(api.get<Items<Domain>>(`${t(tid)}/domains`)),
+    /** The domains and whether an identity provider is connected, without asking …/sso (404 while none is). */
+    domainsState: (tid: string) => api.get<DomainsState>(`${t(tid)}/domains`),
     addDomain: (tid: string, domain: string) => api.post<Domain>(`${t(tid)}/domains`, { domain }),
     verifyDomain: (tid: string, domain: string) =>
       api.post<Domain>(`${t(tid)}/domains/${encodeURIComponent(domain)}:verify`),

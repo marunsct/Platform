@@ -1,0 +1,222 @@
+# The in-product assistant
+
+For operators. The assistant is a panel in the portal where a member of an organisation asks questions about Matura
+and asks for things to be done. It answers from the documentation that ships inside this version of maturad, reads
+the organisation's data with that person's own permissions, and proposes changes that the person confirms one by one.
+It is not one of an organisation's [agents](agents.md), which are machine identities.
+
+It is off until an operator turns it on: a new installation makes no connection to any model.
+
+## What it can do
+
+| Level (**What it may do**) | The assistant |
+|---|---|
+| `answers` (**Answer from the documentation only**) | answers questions from the embedded guides, the specification and the changelog, and cites the sections it read |
+| `read` (**Also read the organisation's data**) | also reads what the person may read through the API: members, invitations, apps, roles, workspaces, the security policy, recent audit events |
+| `all` (**Also propose changes**) | also proposes changes (invite someone, grant a role, create a workspace…) on a card the person confirms |
+
+Whatever the level:
+
+- It calls Matura's own API, in maturad, with the token of the person who asked. It can never do more than that person
+  can: a member who asks for an admin's action is told why not.
+- It works inside one organisation, the one open in the portal. It cannot reach another organisation or the operator
+  API.
+- Anything that needs a secret typed in (an identity provider, Google or GitHub client secrets, a service instance)
+  is never done by the assistant: it offers a button that opens the right page.
+- Values shown once (agent secrets, invitation links, SCIM tokens) go from maturad straight to the person's screen and
+  never to the model.
+
+## Turning it on
+
+Open **Installation** › **Assistant** (`/portal/operator/assistant`, in the **Platform** group). The page shows the
+status at the top, then the form:
+
+| Field | What to enter |
+|---|---|
+| **Provider** | **Anthropic**, **OpenAI** or **Local model** (Ollama, vLLM, llama.cpp or any server that speaks the OpenAI Chat Completions format) |
+| **Address** | Filled in for Anthropic and OpenAI; required for a local model. See [the rules](#rules-for-the-models-address) |
+| **Model name** | The model's id, as the server calls it |
+| **API key** | Stored sealed with the installation's key and never shown again. Optional for a local model |
+| **Where answers come from** | The sentence everyone using the assistant sees, such as "Model: Claude, at Anthropic, under Acme's agreement". Required to turn it on |
+| **What it may do** | The [level](#what-it-can-do) |
+| **Effort** | How much the model thinks before it answers (Anthropic and OpenAI); **Default** is the provider's |
+| **For organisations that have not chosen** | [Which organisations get it](#which-organisations-get-it) |
+
+Then click **Test connection**, which tries what the form holds without saving it, and **Turn on** (it saves too).
+**Save** keeps changes, **Turn off** stops it. Every replica follows a change within 10 seconds; no restart is
+needed. Each change is recorded on the installation's audit log as `assistant.settings.updated`, naming the fields
+that changed and what happened to the key, never the key.
+
+Once a key is stored the page shows **Key set**, its fingerprint and date, with **Replace** and **Remove**. Changing
+the provider, or the address's host, removes the stored key unless you enter one: a key never follows a changed
+address.
+
+### Anthropic
+
+1. Make an API key in the Anthropic Console, under your organisation's agreement with Anthropic.
+2. **Provider**: **Anthropic**. Keep the address `https://api.anthropic.com` unless you use a gateway.
+3. **Model name**: `claude-opus-5-5` is filled in; a cheaper or faster model works too.
+4. Paste the key, write the **Where answers come from** sentence, choose the level, click **Test connection**, then
+   **Turn on**.
+
+The tick box **Let Anthropic answer a declined request with another model** (Anthropic only) turns on Anthropic's
+server-side refusal fallback.
+
+### OpenAI
+
+1. Make an API key in the OpenAI platform.
+2. **Provider**: **OpenAI**. Keep the address `https://api.openai.com/v1` unless you use a gateway.
+3. **Model name**: required; type the id of a model that can call tools.
+4. Paste the key, write the sentence, choose the level, **Test connection**, **Turn on**.
+
+### A local model with Ollama on the Compose stack
+
+Nothing leaves your machine. On the [local stack](../user-guide/getting-started.md#how-to-start-matura):
+
+1. In `deploy/compose/compose.yaml`, uncomment the `ollama` service at the end (the lines from `# ollama:` to its
+   `volumes:`) and the `# ollama:` line under `volumes:`.
+2. Start it, and fetch a model (`llama3.1` here; any model Ollama offers works):
+
+   ```sh
+   docker compose -f deploy/compose/compose.yaml up -d
+   docker compose -f deploy/compose/compose.yaml exec ollama ollama pull llama3.1
+   ```
+
+3. Open http://localhost:6001/portal/operator/assistant. **Provider**: **Local model**.
+4. **Address**: `http://ollama:11434/v1` (the button **Ollama in Compose** fills it in). **Model name**: `llama3.1`.
+   Leave **API key** empty.
+5. **Where answers come from**: for example "Model: Llama 3.1, running on this installation".
+6. **What it may do**: `answers` for a small model that cannot call tools; `read` or `all` only for one that can.
+7. Click **Test connection**. **The connection works** means the model called the test tool. **The model answers, but
+   cannot use tools** means: keep `answers`, or pull a model that supports tool calling.
+8. Click **Turn on**. Open an organisation: the **Assistant** button is in the top bar.
+
+Ollama running on your computer itself, not in Compose, is `http://host.docker.internal:11434/v1` on Docker Desktop.
+The Compose file does not map that name on Linux.
+
+### On Kubernetes
+
+The chart's `assistant.enabled: true` (the default) lets the page decide; configure the model on the same page.
+A model server in the cluster at a private address must be listed in `networkPolicy.egress.maturadTo` when
+`networkPolicy.egress.enabled` is on, and an ingress must not buffer the answers, which stream. Both, and the limits:
+[Kubernetes guide](kubernetes.md#the-in-product-assistant).
+
+## Which organisations get it
+
+Each organisation's owners choose in **Settings** › **Assistant**, under **Assistant in this organisation**:
+**The installation's default**, **On** or **Off**. Admins see the choice; only owners change it, and the change is on
+the organisation's audit log.
+
+For organisations that have not chosen, the operator's **For organisations that have not chosen** decides:
+
+| Choice | Organisations that have not chosen |
+|---|---|
+| **Automatic** (the default) | on when the model runs at a private or loopback address (a local model), off for an external provider |
+| **On** | on |
+| **Off** | off |
+
+A plan can leave it out: `"features": {"assistant": false}` in the plan's limits, or `max_assistant_tokens_month: 0`.
+A positive `max_assistant_tokens_month` caps the tokens an organisation uses in a calendar month; its owners see the
+use against it in **Settings**.
+
+## Privacy: what is sent where
+
+| Question | Answer |
+|---|---|
+| **What goes to the model** | The person's messages; sections of the documentation; and the results of the reads a question needed, with secrets removed and only the fields the assistant's catalogue allows. Those results can include members' names, email addresses and roles |
+| **What never goes** | Passwords, tokens, client secrets, invitation links and every other value shown once. A message that looks like a secret (a token, a key) is refused before it is sent. The person's own token is used by maturad only |
+| **Where it goes** | Only to the provider you configured. With Anthropic or OpenAI that is a transfer of personal data to a processor you chose; its own retention of what it receives is governed by your agreement with it (some offer their models only with a minimum retention period). A local model keeps everything inside the installation |
+| **What people are told** | The panel shows your **Where answers come from** sentence, and what is sent, the first time a person opens it in an organisation; owners see the same in **Settings** |
+| **What Matura keeps** | Conversations, so that a person can continue one and confirm a change. Their content is sealed with the organisation's key. They are deleted 30 days after their last message (`MATURA_ASSISTANT_RETENTION_DAYS`), with the person's account, and with the organisation when it is purged; they are part of the person's data export |
+| **Who can read a conversation** | Only the person who had it. Owners, admins and operators cannot list or read members' conversations. People delete their own, one or all, under the panel's history |
+
+Prompts, answers and tool results are not written to maturad's logs.
+
+## Confirmation and the audit log
+
+The assistant never changes anything by itself. A change it proposes appears as a card written by maturad from the
+exact API call, not from the model's words: what will happen, with names, and the request behind **Details**. Nothing
+happens until the person clicks **Confirm**; **Cancel** drops it. A sensitive change (removing a member, changing the
+security policy, turning self sign-up on…) also asks the person to type a word shown on the card. A card expires after
+ten minutes and works once. If the assistant had just read text written by someone in the organisation, the card
+says so, so that an instruction planted in a name or a description cannot slip through unnoticed.
+
+A confirmed change is the same API call the portal makes and writes the same audit event, with the person as the
+actor, marked **via assistant**. The audit log can be filtered on that mark.
+
+## Limits
+
+Per person: 10 messages a minute and 200 a day, one answer at a time. Per answer: 12 tool calls, 3 proposals, 120
+seconds, 4,000 output tokens. Per installation: an optional daily token budget. All are settings of maturad:
+[the table](kubernetes.md#the-in-product-assistant). Per organisation: the plan's `max_assistant_tokens_month`
+([above](#which-organisations-get-it)). After three failures in a row the assistant says it is unavailable for a
+minute; the rest of the portal is not affected. The page's **Use today** shows messages, tool calls and tokens across
+every organisation since midnight UTC.
+
+## Turning it off
+
+| Where | Effect |
+|---|---|
+| **Turn off** on Installation › Assistant | Nobody sees it; no connection is made. The configuration stays for later |
+| `MATURA_ASSISTANT=off` (Compose: `MATURA_COMPOSE_ASSISTANT=off` in `deploy/compose/.env`; chart: `assistant.enabled: false`), then restart | The assistant does not exist on the installation, whatever the page says: its routes answer 404 (only `GET /v1/assistant` answers, with `{"enabled": false}`), the portal loads none of its code, and the page says it is turned off in the installation's configuration |
+| **Off** in an organisation's **Settings** | Off for that organisation only |
+
+## Rules for the model's address
+
+Only operators set the address. maturad checks it when it is saved, after the name is resolved, and again at every
+connection:
+
+1. `http` or `https`; no user name or password, query or fragment; at most 2048 characters.
+2. Never allowed, for any provider: cloud metadata and link-local addresses (169.254.0.0/16, fe80::/10, AWS's
+   fd00:ec2::254, Alibaba's 100.100.100.200, Azure's 168.63.129.16), metadata host names such as
+   `metadata.google.internal`, unspecified, multicast, broadcast and reserved addresses, and tunnelling addresses that
+   hide one of these.
+3. Plain `http` only for **Local model**, and only when every address of the host is loopback, private (RFC 1918,
+   fc00::/7) or shared (100.64.0.0/10, as on Tailscale). Compose and Kubernetes service names qualify. Anthropic and
+   OpenAI are always `https`.
+4. Otherwise public, private and loopback addresses are allowed, so a gateway on your network works.
+5. Redirects are never followed, so the key in the request cannot be sent elsewhere.
+6. `https` requests honour `HTTPS_PROXY` and `NO_PROXY`; plain `http` to a local model never uses a proxy.
+
+## When the connection test fails
+
+**Test connection** shows a title, one sentence of advice, the server's own short message and a code.
+
+| Code | What to check |
+|---|---|
+| `auth` | The server refused the API key. Enter it again |
+| `permission` | The key may not use this model |
+| `not_found` | The model id or the address. An OpenAI-compatible server's address ends in `/v1`; for Ollama, `ollama pull` the model first |
+| `rate_limited`, `overloaded` | The server is busy or the key's limit is reached. Try later |
+| `timeout`, `unreachable` | The server runs, the address and DNS are right, and network rules let maturad reach it |
+| `tls` | The server's certificate is not trusted |
+| `refused_address` | The address breaks [the rules](#rules-for-the-models-address), such as plain `http` to a public address |
+| `protocol` | The address answered, but not like a model server (often a redirect or a web page) |
+| `config` | A field is missing: the form names it |
+
+**The model answers, but cannot use tools**: it cannot read or propose anything. Use level `answers`, or a model that
+supports tool calling.
+
+## Development and tests
+
+On a development installation (`MATURA_ENV=development`, as on the Compose stack) a fourth provider, `fake`, answers
+from a script instead of a model. It is chosen only through the API, never on the page:
+
+```sh
+curl -X PATCH http://localhost:6001/admin/v1/assistant -H 'If-Match: "<version>"' -H 'Content-Type: application/json' \
+  -d '{"enabled": true, "provider": "fake", "model": "fake", "label": "Model: the development fake", "level": "all"}'
+```
+
+(with an operator's credentials; `GET /admin/v1/assistant` gives the version). `MATURA_ASSISTANT_FAKE_SCRIPT` names a
+JSON file with its replies, in order; maturad refuses the setting outside development:
+
+```json
+{"replies": [
+  {"tool_calls": [{"name": "create_workspace", "input": {"name": "Launch planning", "reason": "You asked for it."}}]},
+  {"text": "I have proposed creating the workspace **Launch planning**."}
+]}
+```
+
+Each reply is either `text` or `tool_calls` (a tool's `name` and its `input`). The fake starts again from its first
+reply each time the configuration is saved. The end-to-end test `e2e/tests/assistant.spec.ts` uses it with
+`e2e/fixtures/assistant-fake.json`, so no real provider is called.

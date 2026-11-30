@@ -3,7 +3,7 @@
 // The audit log's export and its streaming destinations.
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { dayRange } from "../app/AuditLog";
+import { dayRange } from "../app/queries";
 import { createApiClient } from "../lib/api";
 import { problem, renderPortal, signedIn, type Role, type Routes } from "../test/harness";
 
@@ -56,7 +56,7 @@ describe("exporting the audit log", () => {
 });
 
 describe("streaming destinations", () => {
-  const open = async () => fireEvent.click(await screen.findByRole("button", { name: "Streaming destinations" }));
+  const open = async () => fireEvent.click(await screen.findByRole("tab", { name: "Streaming destinations" }));
 
   it("shows a failing destination's last error, pauses and deletes it", async () => {
     const sent: unknown[] = [];

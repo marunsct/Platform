@@ -263,14 +263,86 @@ annotation, so another controller works with its own class name. Do not use ingr
 2026 and gets no more fixes.
 
 The realm needs no editing. The portal's redirect URIs on the `matura-console` client come from `publicURL`, and
-social sign-in is off unless you configure it: create a Secret with the keys `clientId` and `clientSecret` and set
-`keycloak.socialProviders.google.existingSecret` or `keycloak.socialProviders.github.existingSecret` (redirect URI to
-register with the provider: `<keycloak.hostname>/realms/matura/broker/google/endpoint`, or `github`).
+social sign-in is off unless you [configure it](#sign-in-with-google-or-github).
 
-Keycloak imports the realm only when it does not exist yet. If you change `publicURL` or add a social provider later,
-make the same change in Keycloak's admin console. A realm imported by an earlier version also holds the demo client
-`agentcanvas` (redirect URIs on localhost) and the unconfigured `google` and `github` providers: delete them unless you
-use them.
+Keycloak imports the realm only when it does not exist yet. If you change `publicURL` later, make the same change in
+Keycloak's admin console. What later versions add to the realm file reaches an existing realm through
+[the realm update](#updating-an-existing-realm). A realm imported by an earlier version also holds the demo client
+`agentcanvas` (redirect URIs on localhost) and, from before maturad made them, unconfigured `google` and `github`
+providers: delete them unless you use them.
+
+### Sign-in with Google or GitHub
+
+maturad makes the providers in Keycloak, in a new or an existing realm, from its own settings, and keeps them as the
+settings say. The chart feeds those settings from a Secret per provider with the keys `clientId` and `clientSecret`:
+
+```sh
+kubectl create secret generic matura-google --from-literal=clientId=… --from-literal=clientSecret=…
+helm upgrade … --set keycloak.socialProviders.google.existingSecret=matura-google
+```
+
+| Setting of maturad | Chart | Meaning |
+|---|---|---|
+| `MATURA_SOCIAL_GOOGLE_CLIENT_ID`, `MATURA_SOCIAL_GOOGLE_CLIENT_SECRET` | `keycloak.socialProviders.google.existingSecret` | both set: Google sign-in is on; one without the other: maturad refuses to start |
+| `MATURA_SOCIAL_GOOGLE_HOSTED_DOMAIN` | `keycloak.socialProviders.google.hostedDomain` | optional: only accounts of that Google Workspace domain |
+| `MATURA_SOCIAL_GITHUB_CLIENT_ID`, `MATURA_SOCIAL_GITHUB_CLIENT_SECRET` | `keycloak.socialProviders.github.existingSecret` | the same for GitHub |
+
+Any of the `MATURA_SOCIAL_*` settings (`MATURA_SOCIAL_GOOGLE_*`, `MATURA_SOCIAL_GITHUB_*`) needs
+`MATURA_KEYCLOAK_CLIENT_SECRET` (the chart sets it). Register
+`<keycloak.hostname>/realms/matura/broker/google/endpoint` (or `…/github/endpoint`) as the redirect address with the
+provider; the steps at Google and GitHub are in the [operators' guide](../user-guide/operators.md#how-to-turn-on-google-or-github-sign-in).
+maturad hands the secret to Keycloak's provider; it is never logged, and never in the realm import, a ConfigMap or the
+values. Removing a provider's settings disables a provider that maturad made or adopted (people's links to it are
+kept); one made by hand is left alone. `GET /admin/v1/stats` reports each provider's
+state in `social`: `on`, `off`, `realm-outdated` (run [the realm update](#updating-an-existing-realm)) or `error`
+(maturad's log says why).
+
+A first sign-in with Google or GitHub follows Matura's flow `matura social first login`: it never links the social
+account to an existing account whose address was never confirmed, and refuses addresses of organisations that require
+single sign-on. GitHub addresses are never trusted: a new GitHub account confirms its address by email, so it needs
+working mail.
+
+### Self sign-up links
+
+Owners and admins of an organisation can make [sign-up links](../user-guide/organisation-admins.md#how-to-let-people-sign-up-with-a-link)
+that let people join without an invitation, mainly for demos.
+
+| Setting of maturad | Chart | Meaning |
+|---|---|---|
+| `MATURA_SELF_SIGNUP` | `maturad.selfSignup` (`true`) | `on` (default): organisations may make sign-up links; `off`: making one is refused, and existing links stop working |
+| `MATURA_SIGNUP_LINK_MAX_USES` | `maturad.extraEnv` | the most people one link may let in (default `1000`, at most `10000`) |
+| `MATURA_SIGNUP_MEMBERS_CREATE_TENANTS` | `maturad.signupMembersCreateTenants` (`false`) | `on`: people whose only memberships came from sign-up links may create organisations; default `off` |
+| `MATURA_SIGNUP_UNVERIFIED` | — | not available in this version: `on` is refused at start-up. Sign-up links take confirmed addresses only |
+
+A plan can leave sign-up links out with `"features": {"self_signup": false}`. Anyone can still register and create an
+organisation while `MATURA_TENANT_SIGNUP=open` (the default): for an installation that only shows demos to invited
+people, set it to `operators`.
+
+### Updating an existing realm
+
+`keycloak/update_realm.py` brings a realm that an earlier version imported up to date with the realm file, for what
+Keycloak's import cannot do. It needs Python 3 only, and a Keycloak that runs Matura's image of this release:
+
+```sh
+KC_ADMIN_USER=<admin> KC_ADMIN_PASSWORD=<password> python3 keycloak/update_realm.py --url <keycloak admin URL>
+KC_ADMIN_USER=<admin> KC_ADMIN_PASSWORD=<password> python3 keycloak/update_realm.py --url <keycloak admin URL> --apply
+```
+
+Without `--apply` it changes nothing and lists what is missing (exit status 3; 0 when the realm is current). With it,
+it makes the changes and prints each; run it again at any time. It adds the flow `matura social first login` for
+Google and GitHub; replaces, in the sub-flow `matura sso operator`, Keycloak's role condition by Matura's
+`matura-operator-second-factor`, so that `MATURA_OPERATOR_SECOND_FACTOR=off` holds for operators who sign in through
+an organisation's identity provider too; sets the sign-in theme `matura` where the realm still has Keycloak's own; and
+adds `<publicURL>/agents/consent` to the redirect URIs of `matura-console`. Flows that exist are not edited, a theme
+chosen by hand is kept, and users and sessions are left alone. Reach the admin address as in
+[Reaching Keycloak's administration](#reaching-keycloaks-administration). The Compose stack runs it at every `up`
+(the service `keycloak-realm-update`).
+
+### Other settings of maturad
+
+| Setting | Chart | Meaning |
+|---|---|---|
+| `MATURA_EVENT_SOURCE` | `maturad.eventSource` | the `source` of the CloudEvents maturad sends to apps; default `matura://installation/main` (the chart: `matura://installation/<release>`) |
 
 ### The names on this page
 
@@ -469,6 +541,13 @@ do as a member of an organisation works without it. `MATURA_OPERATOR_SECOND_FACT
 upgraded one has it off until you set it ([below](#an-existing-realm)). Set `off` if your own Keycloak does not say
 `acr` `"2"` after a second factor: its flows need Keycloak's level-of-authentication condition with level 2, as the
 shipped realm's have.
+
+**`off` turns the operators' factor off on both sides.** Keycloak's Matura sign-in steps ask maturad, so with `off`
+an operator signs in with a password (or passkey, or social account) alone and is not made to set a factor up; an
+existing realm needs [the realm update](#updating-an-existing-realm) once for operators who sign in through an
+organisation's identity provider. A factor an operator set up themselves is still asked for. maturad logs a warning at
+start-up, `matura check` reports the gap, and the operator dashboard says "Operators sign in without a second factor".
+No API changes this setting.
 
 **Passkeys or security keys instead of an authenticator app.** Start Keycloak with
 `--spi-authenticator--matura-second-factor--enrol-action=webauthn-register` (and
@@ -812,6 +891,34 @@ maturad limits public lookups, app and SCIM credentials, signed-in requests and 
 `_APP` or `_SCIM` in `maturad.extraEnv` (`<per second>:<burst>`, or `off`). A script that works through many records
 with one operator token is held to `_USER` (50 a second, bursts of 200): honour `Retry-After` on a 429.
 
+## The in-product assistant
+
+Operators choose the assistant's model on **Installation › Assistant**: Anthropic, OpenAI, or a local model on any
+server that speaks the OpenAI Chat Completions format (Ollama, vLLM, llama.cpp). The page stores the provider, the
+address, the model and the API key (sealed with the installation's key, never shown again); it starts turned off, so
+nothing connects to a model until an operator turns it on. Every replica follows a change within 10 seconds.
+
+Turning it on, privacy and the providers: [the assistant guide](assistant.md).
+
+`assistant.enabled: false` (Compose: `MATURA_COMPOSE_ASSISTANT=off` in `deploy/compose/.env`) removes the assistant from the installation, whatever
+the page says: only `GET /v1/assistant` answers, with `{"enabled": false}`, and no model connection is ever made. Its
+limits stay settings of maturad (`maturad.extraEnv`):
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `MATURA_ASSISTANT` | empty | `off` removes the assistant; empty lets the page decide |
+| `MATURA_ASSISTANT_RATE_USER` | `10/minute,200/day` | messages one person may send |
+| `MATURA_ASSISTANT_MAX_TOOL_CALLS` | `12` | tool calls in one answer |
+| `MATURA_ASSISTANT_TURN_TIMEOUT` | `120s` | how long one answer may take (5s to 30m) |
+| `MATURA_ASSISTANT_MAX_OUTPUT_TOKENS` | `4000` | tokens the model may write in one answer |
+| `MATURA_ASSISTANT_DAILY_TOKEN_BUDGET` | `0` (none) | tokens the whole installation may use in a day (UTC) |
+| `MATURA_ASSISTANT_RETENTION_DAYS` | `30` | days a conversation is kept after its last message; `0` keeps it an hour |
+
+With `networkPolicy.egress.enabled`, a model server at a private address (a local model in the cluster) must be listed
+in `networkPolicy.egress.maturadTo`. A hosted provider is a public address and needs nothing. Answers stream as
+server-sent events: an ingress that buffers responses must not buffer `/v1/tenants/*/assistant/conversations/*/turns`
+(maturad sends `X-Accel-Buffering: no` for nginx).
+
 ## Logs
 
 maturad writes JSON lines to standard output. Each request is one `request` line with `request_id` (also in the
@@ -857,7 +964,8 @@ List everything maturad or Keycloak reaches at a private address, or it stops wo
 
 - **maturad:** its database (and pooler), the mail server, registered database servers and Valkey instances, OpenBao or
   Vault, an OpenFGA or (drop-in mode) a Keycloak of your own, a private endpoint of a cloud key service, private
-  targets in `MATURA_OUTBOUND_ALLOW`, and the issuer's address where it resolves to a private one.
+  targets in `MATURA_OUTBOUND_ALLOW`, the assistant's model server when it is a local one, and the issuer's address
+  where it resolves to a private one.
 - **Keycloak:** its database, the mail server, identity providers inside your network.
 - **Cloud identities** use link-local addresses, which are excluded: EKS Pod Identity `169.254.170.23/32` (IPv6
   `fd00:ec2::23/128`); the metadata service for GKE and Azure managed identity `169.254.169.254/32` (some GKE clusters

@@ -5,12 +5,12 @@ import { useState, type FormEvent } from "react";
 import { Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useApp } from "../app/context";
-import { keys, useCurrentTenant } from "../app/queries";
+import { keys, queries, useCurrentTenant } from "../app/queries";
 import { useConnection } from "../app/sso";
 import { Card, QueryView, errorText } from "../app/states";
 import { ApiError } from "../lib/api";
 import type { SSOConnection, SecurityPolicy, SecurityPolicyBody } from "../lib/types";
-import { Button, ConfirmDialog, Field, Input, Textarea, useToast } from "../ui";
+import { Button, Checkbox, ConfirmDialog, Field, InlineAlert, Input, Section, Textarea, useToast } from "../ui";
 
 /** A session limit is typed in minutes and sent in seconds. */
 const minutes = (seconds: number | null) => (seconds === null ? "" : String(Number((seconds / 60).toFixed(2))));
@@ -36,6 +36,8 @@ function PolicyForm({ tid, policy: p, editable, owner }: { tid: string; policy: 
   const [domains, setDomains] = useState(p.allowed_email_domains.join("\n"));
   const [ranges, setRanges] = useState(p.ip_allowlist.join("\n"));
   const [invalid, setInvalid] = useState("");
+  // the policy that waits for a yes: it turns the second-factor rule off
+  const [asking, setAsking] = useState<SecurityPolicyBody | null>(null);
   const save = useMutation({
     mutationFn: (body: SecurityPolicyBody) => ep.putSecurityPolicy(tid, body, p.version),
     onSuccess: (after) => {
@@ -46,6 +48,7 @@ function PolicyForm({ tid, policy: p, editable, owner }: { tid: string; policy: 
     onError: (e) => {
       if (e instanceof ApiError && (e.status === 409 || e.status === 412)) void qc.invalidateQueries({ queryKey: keys.securityPolicy(tid) });
     },
+    onSettled: () => setAsking(null),
   });
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -53,17 +56,33 @@ function PolicyForm({ tid, policy: p, editable, owner }: { tid: string; policy: 
     const idle_timeout = seconds(idle, p.idle_timeout);
     if (session_max_age === undefined || idle_timeout === undefined) return setInvalid("Give session times as a number of minutes, or leave them empty.");
     setInvalid("");
-    save.mutate({ require_mfa: mfa, session_max_age, idle_timeout, allowed_email_domains: list(domains), ip_allowlist: list(ranges) });
+    const body = { require_mfa: mfa, session_max_age, idle_timeout, allowed_email_domains: list(domains), ip_allowlist: list(ranges) };
+    if (p.require_mfa && !mfa) return setAsking(body);
+    save.mutate(body);
   };
   const error = invalid || (save.error ? errorText(save.error) : "");
   return (
     <Card className="p-4">
       <form onSubmit={submit} aria-label="Security policy" noValidate>
         <fieldset disabled={!editable || save.isPending} className="flex flex-col gap-4">
-          <label className="flex items-center gap-2 text-[13px] text-fg">
-            <input type="checkbox" checked={mfa} onChange={(e) => setMFA(e.target.checked)} />
-            Require a second factor
-          </label>
+          <div className="flex flex-col gap-1">
+            {/* turning the rule off is the owners' decision; admins may turn it on (decision D1) */}
+            <Checkbox
+              label="Require a second factor"
+              description={p.require_mfa && !owner ? "Only owners turn this off." : undefined}
+              checked={mfa}
+              disabled={p.require_mfa && !owner}
+              onChange={(e) => setMFA(e.target.checked)}
+            />
+            {mfa && !p.require_mfa ? (
+              <p role="note" className="text-small text-fg-muted">
+                Members without a second factor set one up at their next sign-in, and apps refuse sessions without one until they do.
+              </p>
+            ) : null}
+            {p.require_mfa && !mfa ? (
+              <InlineAlert tone="warning">People will sign in with a password alone. A second factor someone has set up is still asked for.</InlineAlert>
+            ) : null}
+          </div>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Longest sign-in, in minutes" hint="From 5 minutes to 90 days. Empty: the installation's own limit.">
               {(id) => <Input id={id} inputMode="decimal" value={maxAge} onChange={(e) => setMaxAge(e.target.value)} />}
@@ -79,9 +98,9 @@ function PolicyForm({ tid, policy: p, editable, owner }: { tid: string; policy: 
             </Field>
           </div>
           {error ? (
-            <p role="alert" className="text-xs text-danger">
+            <InlineAlert tone="danger" role="alert">
               {error}
-            </p>
+            </InlineAlert>
           ) : null}
           {editable ? (
             <div>
@@ -90,10 +109,20 @@ function PolicyForm({ tid, policy: p, editable, owner }: { tid: string; policy: 
               </Button>
             </div>
           ) : (
-            <p className="text-xs text-fg-muted">Only owners and admins of this organisation change this.</p>
+            <p className="text-small text-fg-muted">Only owners and admins of this organisation change this.</p>
           )}
         </fieldset>
       </form>
+      <ConfirmDialog
+        open={asking !== null}
+        onClose={() => setAsking(null)}
+        onConfirm={() => asking && save.mutate(asking)}
+        loading={save.isPending}
+        danger
+        title="Stop requiring a second factor?"
+        description="Members without a second factor will sign in with a password alone, and apps will accept those sessions. A second factor someone has set up is still asked for."
+        confirmLabel="Stop requiring it"
+      />
     </Card>
   );
 }
@@ -114,14 +143,11 @@ function RequireSSO({ tid, connection: c }: { tid: string; connection: SSOConnec
   });
   return (
     <>
-      <label className="flex items-center gap-2 text-[13px] text-fg">
-        <input type="checkbox" checked={c.sso_only} disabled={change.isPending} onChange={(e) => (e.target.checked ? setAsking(true) : change.mutate(false))} />
-        Require single sign-on
-      </label>
+      <Checkbox label="Require single sign-on" checked={c.sso_only} disabled={change.isPending} onChange={(e) => (e.target.checked ? setAsking(true) : change.mutate(false))} />
       {change.error ? (
-        <p role="alert" className="mt-2 text-xs text-danger">
+        <InlineAlert tone="danger" role="alert" className="mt-2">
           {errorText(change.error)}
-        </p>
+        </InlineAlert>
       ) : null}
       <ConfirmDialog
         open={asking}
@@ -139,23 +165,20 @@ function RequireSSO({ tid, connection: c }: { tid: string; connection: SSOConnec
 function SingleSignOn({ tid, owner }: { tid: string; owner: boolean }) {
   const connection = useConnection(tid);
   return (
-    <section aria-label="Single sign-on only" className="mt-8">
-      <h2 className="text-sm font-semibold text-fg">Single sign-on only</h2>
-      <p className="mt-1 mb-3 text-[13px] text-fg-muted">
-        Whether people in your verified domains must sign in through your identity provider, with no password or social sign-in.
-      </p>
+    <Section
+      title="Single sign-on only"
+      label="Single sign-on only"
+      description="Whether people in your verified domains must sign in through your identity provider, with no password or social sign-in."
+    >
       <QueryView query={connection} forbidden="see single sign-on" rows={1}>
         {(c) => (
           <Card className="p-4">
             {!c ? (
               <>
-                <label className="flex items-center gap-2 text-[13px] text-fg-muted">
-                  <input type="checkbox" checked={false} disabled readOnly />
-                  Require single sign-on
-                </label>
-                <p className="mt-2 text-xs text-fg-muted">
+                <Checkbox label="Require single sign-on" checked={false} disabled readOnly />
+                <p className="mt-2 text-small text-fg-muted">
                   Connect an identity provider first, under{" "}
-                  <Link to="/t/$tid/sso" params={{ tid }} className="text-accent hover:underline">
+                  <Link to="/t/$tid/sso" params={{ tid }} className="text-accent-text underline">
                     Single sign-on
                   </Link>
                   .{owner ? "" : " Only owners can do that and require it."}
@@ -164,33 +187,38 @@ function SingleSignOn({ tid, owner }: { tid: string; owner: boolean }) {
             ) : owner ? (
               <RequireSSO tid={tid} connection={c} />
             ) : (
-              <p className="text-[13px] text-fg">
-                {c.sso_only ? "Single sign-on is required" : "Single sign-on is not required"} <span className="text-xs text-fg-muted">(only owners change this)</span>
+              <p className="text-body text-fg">
+                {c.sso_only ? "Single sign-on is required" : "Single sign-on is not required"} <span className="text-small text-fg-muted">(only owners change this)</span>
               </p>
             )}
           </Card>
         )}
       </QueryView>
-    </section>
+    </Section>
   );
 }
 
 export function SecuritySettings({ tid }: { tid: string }) {
   const { ep } = useApp();
   const { canManage, isOwner } = useCurrentTenant();
-  const policy = useQuery({ queryKey: keys.securityPolicy(tid), queryFn: () => ep.securityPolicy(tid) });
+  const policy = useQuery(queries.securityPolicy(ep, tid));
   return (
     <>
-      <section aria-label="Sign-in and network rules" className="mt-8">
-        <h2 className="text-sm font-semibold text-fg">Security policy</h2>
-        <p className="mt-1 mb-3 text-[13px] text-fg-muted">
-          The second factor and session limits apply at the next sign-in or token refresh; the email domains to new invitations; the IP allow-list to members within seconds.
-        </p>
-        <QueryView query={policy} forbidden="see the security policy" rows={3}>
-          {(p) => <PolicyForm key={p.version} tid={tid} policy={p} editable={canManage} owner={isOwner} />}
-        </QueryView>
-      </section>
-      <SingleSignOn tid={tid} owner={isOwner} />
+      {/* the ids are where Settings' list "On this page" leads */}
+      <div id="settings-security" tabIndex={-1} className="scroll-mt-20 outline-none">
+        <Section
+          title="Security policy"
+          label="Sign-in and network rules"
+          description="The second factor and session limits apply at the next sign-in or token refresh; the email domains to new invitations; the IP allow-list to members within seconds."
+        >
+          <QueryView query={policy} forbidden="see the security policy" rows={3}>
+            {(p) => <PolicyForm key={p.version} tid={tid} policy={p} editable={canManage} owner={isOwner} />}
+          </QueryView>
+        </Section>
+      </div>
+      <div id="settings-sso" tabIndex={-1} className="scroll-mt-20 outline-none">
+        <SingleSignOn tid={tid} owner={isOwner} />
+      </div>
     </>
   );
 }

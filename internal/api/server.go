@@ -73,6 +73,14 @@ type Server struct {
 	limits                      limits            // rate limits (§9.4); off until SetRateLimits
 	// postgresExtensions are the extensions app manifests may list
 	postgresExtensions []string
+	// social is what the social sign-in providers are (social.go, access features §2); the zero value has none on
+	social socialState
+	// signupConf is how organisations' sign-up links work (signup.go, access features §4); see signup()
+	signupConf atomic.Pointer[signupState]
+	// assistant is the in-product assistant (assistant.go); nil: it does not exist here (MATURA_ASSISTANT=off)
+	assistant *assistantState
+	// dispatchTo is the handler Handler built first, which the assistant's calls go through (assistant_dispatch.go)
+	dispatchTo atomic.Pointer[handlerBox]
 }
 
 // seenProfile remembers a profile already written; it is re-checked after a minute so a deactivated account stops
@@ -175,6 +183,18 @@ func (s *Server) RequireOperatorSecondFactor(required bool) {
 	s.operatorWithoutSecondFactor = !required
 }
 
+// SetSelfSignup configures organisations' sign-up links (MATURA_SELF_SIGNUP, MATURA_SIGNUP_*); by default they are
+// allowed, with at most 1000 uses each, and people who joined only by them do not create organisations.
+func (s *Server) SetSelfSignup(c SelfSignup) { s.signupConf.Store(newSignupState(c)) }
+
+// operatorSecondFactor is MATURA_OPERATOR_SECOND_FACTOR as it applies: required or off.
+func (s *Server) operatorSecondFactor() string {
+	if s.operatorWithoutSecondFactor {
+		return "off"
+	}
+	return "required"
+}
+
 // tenantSignup is the setting as the API reports it.
 func (s *Server) tenantSignup() string {
 	if s.operatorSignup {
@@ -195,6 +215,9 @@ func (s *Server) SetSource(src string) {
 
 // SetPortal configures the customer portal served at /portal/ (TS8).
 func (s *Server) SetPortal(c portal.Config) {
+	if c.Social == nil {
+		c.Social = s.socialProviders // the social sign-in providers that are on (social.go)
+	}
 	s.portal = portal.New(c)
 }
 
@@ -209,7 +232,8 @@ func (s *Server) Handler() http.Handler {
 	s.handle(mux, "GET /invitations/accept", s.acceptPageHandler)
 	s.handle(mux, "GET /agents/consent", s.consentPageHandler)
 	s.handle(mux, "GET /invitations/preview", s.limitPublic(s.previewInvitation))
-	s.handle(mux, "GET /v1/sso/discover", s.limitPublic(s.discoverSSO)) // public: home-realm discovery for sign-in pages
+	s.handle(mux, "GET /v1/sso/discover", s.limitPublic(s.discoverSSO))  // public: home-realm discovery for sign-in pages
+	s.handle(mux, "GET /signup/preview", s.limitPublic(s.previewSignup)) // public: the code is the credential
 	s.handle(mux, "GET /portal/config.json", s.portal.ConfigJSON)
 	s.handle(mux, "GET /portal/", s.portal.Files)
 	s.handle(mux, "GET /trust", s.trustPage(false))
@@ -251,6 +275,11 @@ func (s *Server) Handler() http.Handler {
 	s.handle(api, "POST /v1/tenants/{tid}/members", s.addMember)
 	s.handle(api, "PATCH /v1/tenants/{tid}/members/{uid}", s.patchMember)
 	s.handle(api, "DELETE /v1/tenants/{tid}/members/{uid}", s.removeMember)
+	s.handle(api, "GET /v1/tenants/{tid}/launcher", s.launcher)
+	s.handle(api, "GET /v1/tenants/{tid}/signup-links", s.listSignupLinks)
+	s.handle(api, "POST /v1/tenants/{tid}/signup-links", s.createSignupLink)
+	s.handle(api, "DELETE /v1/tenants/{tid}/signup-links/{id}", s.revokeSignupLink)
+	s.handle(api, "POST /v1/signup:join", personOnly(s.joinBySignupLink))
 	s.handle(api, "GET /v1/tenants/{tid}/apps", s.listTenantApps)
 	s.handle(api, "PUT /v1/tenants/{tid}/apps/{app}", s.enableApp)
 	s.handle(api, "DELETE /v1/tenants/{tid}/apps/{app}", s.disableApp)
@@ -377,6 +406,7 @@ func (s *Server) Handler() http.Handler {
 	s.handle(api, "POST /admin/v1/tenants/{tid}/owner-invitation", s.sendOwnerInvitation)
 	s.handle(api, "PUT /admin/v1/tenants/{tid}/apps/{app}/db-server", s.assignDBServer)
 	s.handle(api, "PUT /admin/v1/tenants/{tid}/apps/{app}/bindings/{service}/instance", s.assignInstance)
+	s.handle(api, "GET /admin/v1/tenants/{tid}/signup-links", s.adminSignupCounts)
 	s.handle(api, "GET /admin/v1/tenants/{tid}/support-access", s.adminListSupportAccess)
 	s.handle(api, "POST /admin/v1/tenants/{tid}/support-access", s.requestSupportAccess)
 	s.handle(api, "POST /admin/v1/tenants/{tid}/support-access/{id}", s.endSupportAccess) // {id}:end
@@ -384,6 +414,7 @@ func (s *Server) Handler() http.Handler {
 	s.handle(api, "GET /admin/v1/readiness", s.getReadiness)
 	s.handle(api, "GET /admin/v1/evidence", s.listEvidence)
 	s.handle(api, "POST /admin/v1/evidence", s.recordEvidence)
+	s.registerAssistant(api)
 
 	// app backends, authenticated with their client id and secret (contract §7, technical specification §4)
 	appAPI := http.NewServeMux()
@@ -417,7 +448,9 @@ func (s *Server) Handler() http.Handler {
 			s.handle(mux, rt.pattern, rt.handler)
 		}
 	}
-	return s.served(mux)
+	h := s.served(mux)
+	s.dispatchTo.CompareAndSwap(nil, &handlerBox{h})
+	return h
 }
 
 // served is what every listener puts around its routes.
@@ -470,6 +503,7 @@ const (
 var timedRoutes, timedLimits = func() (*http.ServeMux, map[string]time.Duration) {
 	limits := map[string]time.Duration{
 		"GET /v1/tenants/{tid}/audit/export": 0, // streams for as long as the receiver keeps reading
+		assistantTurnPattern:                 0, // streams; the turn has its own limit (MATURA_ASSISTANT_TURN_TIMEOUT)
 	}
 	for _, p := range []string{
 		"POST /admin/v1/users:import",
@@ -589,6 +623,11 @@ func routed(users, apps *http.ServeMux, next http.Handler) http.Handler {
 func (s *Server) Routes() []string {
 	s.Handler()
 	out := append([]string(nil), s.routes...)
+	if s.assistant == nil { // the assistant's routes exist only while it does
+		for _, rt := range s.assistantRoutes() {
+			out = append(out, rt.pattern)
+		}
+	}
 	if len(s.internalRoutes) == 0 || s.internalApart {
 		for _, rt := range s.internalHandlers() {
 			out = append(out, rt.pattern)
@@ -618,7 +657,8 @@ func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
 // caller, request id and client address go into the context for the audit log.
 func (s *Server) authenticate(next, appNext http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		actor := store.Actor{RequestID: requestID(r), IP: s.clientIP(r).String(), UserAgent: r.UserAgent()}
+		actor := store.Actor{RequestID: requestID(r), IP: s.clientIP(r).String(), UserAgent: r.UserAgent(),
+			Via: viaFrom(r.Context())} // set only on the assistant's own calls (assistant_dispatch.go)
 		w.Header().Set("X-Request-Id", actor.RequestID)
 		if id, secret, ok := r.BasicAuth(); ok {
 			check, retry, allowed := s.checkCredential(r, "app", id, secret)

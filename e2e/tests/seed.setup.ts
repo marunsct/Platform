@@ -11,14 +11,16 @@ import { AUTH_DIR, enrolSecondFactor, expect, signIn, stateFile, type Role, type
 async function firstSignIn(browser: Browser, role: Role, email: string): Promise<string> {
   const context = await browser.newContext({ baseURL: MATURA });
   const page: Page = await context.newPage();
-  const token = page.waitForResponse((r) => r.url().endsWith("/protocol/openid-connect/token") && r.ok());
+  const token = page.waitForResponse((r) => r.url().endsWith("/protocol/openid-connect/token") && r.ok())
+    // its body is read at once: once the page navigates on, the browser no longer has it
+    .then((r) => r.json() as Promise<{ access_token: string }>);
   await page.goto("/portal/account");
   await signIn(page, email);
   // the shipped realm asks an operator for a second factor (plan 23, D4); nobody else is asked
   if (role === "operator") await enrolSecondFactor(page);
   await expect(page.getByRole("heading", { level: 1, name: "My account" })).toBeVisible();
   await expect(page.getByText("verified", { exact: true })).toBeVisible(); // maturad has made the account
-  const { access_token } = await (await token).json();
+  const { access_token } = await token;
   const { acr } = JSON.parse(Buffer.from(access_token.split(".")[1], "base64url").toString());
   expect(acr, `the level of ${role}'s sign-in`).toBe(role === "operator" ? "2" : "1");
   await context.storageState({ path: stateFile(role) });

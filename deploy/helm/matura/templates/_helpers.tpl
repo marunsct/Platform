@@ -31,31 +31,16 @@ app.kubernetes.io/component: {{ .component }}
 {{- end }}
 
 {{/*
-The realm to import: the repository's, plus the social sign-in providers that have a client configured, without mail
-settings when there is no mail server.
+The realm to import: the repository's, without mail settings when there is no mail server. Social sign-in providers
+are not part of it: maturad makes them in Keycloak from its own settings (keycloak.socialProviders feeds maturad).
 */}}
 {{- define "matura.realm" -}}
 {{- $raw := .Files.Get "files/matura-realm.json" -}}
 {{- /* the operator role, and the sign-in steps that require a second factor of its holders */ -}}
 {{- $raw = replace "\"matura-operator\"" (quote .Values.maturad.operatorRole) $raw -}}
-{{- $providers := list -}}
-{{- range $provider := list "google" "github" -}}
-{{- if (index $.Values.keycloak.socialProviders $provider).existingSecret -}}
-{{- $env := printf "MATURA_%s_CLIENT" (upper $provider) -}}
-{{- $providers = append $providers (dict "alias" $provider "providerId" $provider "enabled" true
-      "trustEmail" (eq $provider "google")
-      "firstBrokerLoginFlowAlias" "first broker login" "postBrokerLoginFlowAlias" "matura post broker login"
-      "config" (dict "clientId" (printf "${%s_ID}" $env) "clientSecret" (printf "${%s_SECRET}" $env) "syncMode" "IMPORT")) -}}
-{{- end -}}
-{{- end -}}
-{{- if or $providers (not .Values.smtp.addr) -}}
-{{- $realm := mustFromJson $raw -}}
-{{- if $providers -}}
-{{- $_ := set $realm "identityProviders" $providers -}}
-{{- end -}}
 {{- if not .Values.smtp.addr -}}
+{{- $realm := mustFromJson $raw -}}
 {{- $_ := unset $realm "smtpServer" -}}
-{{- end -}}
 {{- toPrettyJson $realm -}}
 {{- else -}}
 {{- $raw -}}

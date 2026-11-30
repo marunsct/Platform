@@ -28,15 +28,21 @@ const (
 	trustTimeout = 20 * time.Second
 )
 
-const trustCSS = `:root{color-scheme:light dark;--fg:#1a1d21;--muted:#5b636e;--bg:#fff;--line:#e3e6ea;--ok:#0f7a3d;--no:#a3361b;--na:#5b636e}
-@media (prefers-color-scheme:dark){:root{--fg:#e8eaed;--muted:#a1a8b3;--bg:#15171a;--line:#2b2f35;--ok:#4cc37f;--no:#f08a6c;--na:#a1a8b3}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
-main{max-width:46rem;margin:0 auto;padding:2.5rem 1rem}h1{font-size:1.75rem;margin:0 0 .5rem}.lead{font-size:1.125rem;margin:0 0 .25rem}
-.muted{color:var(--muted);font-size:.875rem}a{color:inherit}.controls{list-style:none;padding:0;margin:2rem 0;border-top:1px solid var(--line)}
-.controls li{display:flex;gap:1rem;align-items:flex-start;padding:.875rem 0;border-bottom:1px solid var(--line)}
-.controls small{display:block;color:var(--muted);font-size:.8125rem;margin-top:.125rem}
-.badge{flex:0 0 7.5rem;font-size:.8125rem;font-weight:600}.in-place .badge{color:var(--ok)}.not-in-place .badge{color:var(--no)}.not-applicable .badge{color:var(--na)}
-.notice{margin-top:2rem}`
+const trustCSS = `:root{color-scheme:light dark;--bg:light-dark(oklch(0.975 0.004 200),oklch(0.16 0.008 210));--surface:light-dark(oklch(1 0 0),oklch(0.2 0.009 210));
+--fg:light-dark(oklch(0.21 0.015 220),oklch(0.95 0.005 200));--muted:light-dark(oklch(0.45 0.015 220),oklch(0.74 0.01 200));--line:light-dark(oklch(0.9 0.006 210),oklch(0.28 0.01 210));
+--edge:light-dark(var(--line),oklch(0.37 0.012 210));--link:light-dark(oklch(0.42 0.1 172),oklch(0.8 0.11 172));
+--ok:light-dark(oklch(0.5 0.12 150),oklch(0.74 0.13 150));--no:light-dark(oklch(0.53 0.19 27),oklch(0.68 0.17 27))}
+*{box-sizing:border-box}body{margin:0;padding:2rem 1rem;background:var(--bg);color:var(--fg);font:0.875rem/1.25rem ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
+main{max-width:45rem;margin:0 auto;padding:2rem;background:var(--surface);border-radius:14px;overflow-wrap:anywhere;
+box-shadow:0 0 0 1px var(--edge),0 24px 60px -16px light-dark(oklch(0.2 0.02 220/0.3),transparent)}
+@media (max-width:30rem){body{padding:1rem}main{padding:1.5rem 1.25rem}}
+h1{font-size:1.625rem;line-height:2rem;letter-spacing:-0.015em;font-weight:600;margin:0 0 .75rem}.lead{font-size:1rem;line-height:1.5rem;margin:0 0 .25rem}
+.muted{color:var(--muted);font-size:.8125rem;line-height:1.125rem}a{color:var(--link)}a:focus-visible{outline:2px solid var(--link);outline-offset:2px}
+.controls{list-style:none;padding:0;margin:1.5rem 0;border-top:1px solid var(--line)}
+.controls li{display:flex;gap:1rem;align-items:flex-start;padding:.75rem 0;border-bottom:1px solid var(--line)}
+.controls small{display:block;color:var(--muted);font-size:.75rem;line-height:1rem;margin-top:.125rem}
+.badge{flex:0 0 7rem;font-size:.75rem;line-height:1.25rem;font-weight:600}.in-place .badge{color:var(--ok)}.not-in-place .badge{color:var(--no)}.not-applicable .badge{color:var(--muted)}
+.notice{margin-top:1.5rem}`
 
 var (
 	//go:embed trust.html

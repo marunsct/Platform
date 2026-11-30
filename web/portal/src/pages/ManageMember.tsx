@@ -4,6 +4,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { useApp } from "../app/context";
+import { optimisticList } from "../app/optimistic";
 import { keys } from "../app/queries";
 import { errorText, formatDateTime } from "../app/states";
 import type { Member, Session } from "../lib/types";
@@ -30,14 +31,22 @@ const ask: Record<Exclude<Action, "reactivate">, { title: (name: string) => stri
   },
 };
 
+/** What to say when an action is refused: named for the action, as its button is. */
+const failed: Record<Action, (name: string) => string> = {
+  deactivate: (n) => `Couldn't deactivate ${n}`,
+  reactivate: (n) => `Couldn't reactivate ${n}`,
+  "sign-out": (n) => `Couldn't sign ${n} out`,
+  "reset-mfa": (n) => `Couldn't reset ${n}'s second factors`,
+};
+
 function Sessions({ sessions }: { sessions: UseQueryResult<Session[]> }) {
   if (sessions.isPending) return <Spinner className="size-4" />;
-  if (sessions.isError) return <p className="text-xs text-fg-muted">{errorText(sessions.error)}</p>;
-  if (sessions.data.length === 0) return <p className="text-xs text-fg-muted">Not signed in anywhere.</p>;
+  if (sessions.isError) return <p className="text-small text-fg-muted">{errorText(sessions.error)}</p>;
+  if (sessions.data.length === 0) return <p className="text-small text-fg-muted">Not signed in anywhere.</p>;
   return (
     <ul className="flex max-h-48 flex-col gap-2 overflow-y-auto">
       {sessions.data.map((s) => (
-        <li key={s.id} className="rounded-md border border-border px-3 py-2 text-xs">
+        <li key={s.id} className="rounded-md border border-border px-3 py-2 text-small">
           <div className="font-medium text-fg">
             {s.ip_address}
             {s.clients?.length ? <span className="font-normal text-fg-muted"> · {s.clients.join(", ")}</span> : null}
@@ -58,9 +67,6 @@ function Body({ tid, member: m, onClose }: { tid: string; member: Member; onClos
   const [asking, setAsking] = useState<Exclude<Action, "reactivate"> | null>(null);
   const name = memberName(m);
   const active = m.status === "active";
-  // the server answers only for active members whose account the organisation governs, and the same rule decides
-  // signing them out and resetting their second factors: both are offered once the sessions were read
-  const sessions = useQuery({ queryKey: keys.memberSessions(tid, m.user_id), queryFn: () => ep.memberSessions(tid, m.user_id), enabled: active });
   const act = useMutation({
     mutationFn: async (a: Action): Promise<string> => {
       switch (a) {
@@ -79,8 +85,18 @@ function Body({ tid, member: m, onClose }: { tid: string; member: Member; onClos
         }
       }
     },
+    // the status shows at once; signing out and resetting wait for the server
+    onMutate: async (a) => {
+      if (a !== "deactivate" && a !== "reactivate") return undefined;
+      setAsking(null);
+      const status = a === "deactivate" ? "deactivated" : "active";
+      return optimisticList<Member>(qc, keys.members(tid), { update: (x) => (x.user_id === m.user_id ? { ...x, status } : x) });
+    },
     onSuccess: (done) => toast.success(done),
-    onError: (e) => toast.error("Couldn't do that", errorText(e)),
+    onError: (e, a, rollback) => {
+      rollback?.();
+      toast.error(failed[a](name), errorText(e));
+    },
     onSettled: (_done, _error, a) => {
       setAsking(null);
       // exact: the sessions are under this key, and a deactivated member's must not be asked for again
@@ -88,24 +104,34 @@ function Body({ tid, member: m, onClose }: { tid: string; member: Member; onClos
       if (a !== "deactivate") void qc.invalidateQueries({ queryKey: keys.memberSessions(tid, m.user_id) });
     },
   });
+  const changing = act.isPending && (act.variables === "deactivate" || act.variables === "reactivate");
+  // the server answers only for active members whose account the organisation governs, and the same rule decides
+  // signing them out and resetting their second factors: both are offered once the sessions were read. While the
+  // status is changing the server may still refuse, so they are not asked for yet.
+  // a deactivation that has succeeded may be known here before the member's new status is
+  const sessions = useQuery({
+    queryKey: keys.memberSessions(tid, m.user_id),
+    queryFn: () => ep.memberSessions(tid, m.user_id),
+    enabled: active && !changing && !(act.isSuccess && act.variables === "deactivate"),
+  });
   return (
     <>
-      <Dialog open onClose={onClose} title={`Manage ${name}`} description={m.email ?? undefined} footer={<Button onClick={onClose}>Done</Button>}>
+      <Dialog variant="sheet" open onClose={onClose} title={`Manage ${name}`} description={m.email ?? undefined} footer={<Button onClick={onClose}>Done</Button>}>
         <div className="flex items-center justify-between gap-3">
-          <p className="text-[13px] text-fg-muted">{active ? "Active in this organisation." : "Deactivated: no access to this organisation."}</p>
+          <p className="text-body text-fg-muted">{active ? "Active in this organisation." : "Deactivated: no access to this organisation."}</p>
           {active ? (
-            <Button size="sm" onClick={() => setAsking("deactivate")}>
+            <Button size="sm" variant="danger-ghost" disabled={changing} onClick={() => setAsking("deactivate")}>
               Deactivate
             </Button>
           ) : (
-            <Button size="sm" variant="primary" loading={act.isPending} onClick={() => act.mutate("reactivate")}>
+            <Button size="sm" variant="primary" loading={changing} onClick={() => act.mutate("reactivate")}>
               Reactivate
             </Button>
           )}
         </div>
         {active ? (
           <section aria-label="Sessions" className="flex flex-col gap-2">
-            <h3 className="text-xs font-semibold text-fg">Sessions</h3>
+            <h3 className="text-small font-semibold text-fg">Sessions</h3>
             <Sessions sessions={sessions} />
             {sessions.isSuccess ? (
               <div className="flex flex-wrap gap-2">

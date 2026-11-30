@@ -7,17 +7,8 @@ import { errorText, forbiddenMessage, needsAdmin, SECOND_FACTOR } from "../lib/e
 import { StepUpButton } from "./SecondFactor";
 import { Button, EmptyState, Skeleton } from "../ui";
 
-export function PageHeader({ title, description, actions }: { title: string; description?: ReactNode; actions?: ReactNode }) {
-  return (
-    <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
-      <div className="min-w-0">
-        <h1 className="text-lg font-semibold tracking-tight text-fg">{title}</h1>
-        {description ? <p className="mt-1 text-[13px] text-fg-muted">{description}</p> : null}
-      </div>
-      {actions ? <div className="flex items-center gap-2">{actions}</div> : null}
-    </div>
-  );
-}
+// these three are parts of the UI kit; pages that import them from here keep working
+export { Avatar, Card, PageHeader } from "../ui";
 
 export function LoadingRows({ rows = 4 }: { rows?: number }) {
   return (
@@ -103,22 +94,4 @@ export function relative(iso: string): string {
   if (abs < 3_600_000) return rtf.format(Math.round(diff / 60_000), "minute");
   if (abs < 86_400_000) return rtf.format(Math.round(diff / 3_600_000), "hour");
   return rtf.format(Math.round(diff / 86_400_000), "day");
-}
-
-export function Avatar({ name }: { name: string }) {
-  const initials = name
-    .split(/[\s@.]+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((p) => p[0]!.toUpperCase())
-    .join("");
-  return (
-    <span aria-hidden className="inline-flex size-7 shrink-0 items-center justify-center rounded-full bg-bg-muted text-[11px] font-medium text-fg-muted">
-      {initials || "?"}
-    </span>
-  );
-}
-
-export function Card({ children, className }: { children: ReactNode; className?: string }) {
-  return <div className={"rounded-md border border-border bg-bg-elevated " + (className ?? "")}>{children}</div>;
 }

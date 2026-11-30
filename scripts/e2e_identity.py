@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""End-to-end check of MFA enforcement, step-up (acr), recovery-code prompts, sessions, tenant SSO (OIDC and SAML) and
-SSO-only with break-glass (TS12, TS13) against Keycloak 26.8 with the Matura extension and the realm from
+"""End-to-end check of MFA enforcement, step-up (acr), recovery-code prompts, sessions, tenant SSO (OIDC and SAML),
+SSO-only with break-glass (TS12, TS13) and the first sign-in with a social account (access features §2.3) against Keycloak 26.8 with the Matura extension and the realm from
 keycloak/realm, and a maturad that uses it (MATURA_AUTH=oidc, MATURA_ENV=development, MATURA_KEYCLOAK_CLIENT_SECRET
 set, superuser database URL so the script can seed rows).
 
@@ -496,6 +496,138 @@ if page_kind(r) == "enrol-totp":
         r = enter_otp(s, r, hobby_secret)
         check(acr(s, r) == "2", "social sign-in with the factor has acr 2")
 
+# --- the first sign-in with Google or GitHub (access features §2.3) -----------------------------------------------
+# The throwaway social realm stands in for both: one provider that Keycloak trusts for addresses (as Google), one it
+# does not (as GitHub). Both use Matura's first-login flow, as maturad makes the real ones.
+KCR = f"{KC}/admin/realms/matura"
+FIRST_LOGIN = "matura social first login"
+
+
+def first_login_provider(trusted):
+    alias = f"wt-firstlogin-{'trusted' if trusted else 'untrusted'}-{RUN}"
+    A.post(f"{KCR}/identity-provider/instances", json={
+        "alias": alias, "providerId": "oidc", "enabled": True, "trustEmail": trusted,
+        "firstBrokerLoginFlowAlias": FIRST_LOGIN, "postBrokerLoginFlowAlias": "matura post broker login",
+        "config": {"clientId": "matura", "clientSecret": "social-secret", "authorizationUrl": base + "/auth",
+                   "tokenUrl": base + "/token", "defaultScope": "openid email profile", "syncMode": "IMPORT",
+                   "clientAuthMethod": "client_secret_post"}}).raise_for_status()
+    return alias
+
+
+as_google, as_github = first_login_provider(True), first_login_provider(False)
+
+
+def first_login(alias, user, extra=None):
+    s = sess()
+    page = start_login(s, {"kc_idp_hint": alias, **(extra or {})})
+    return s, follow(s, form_post(s, page, {"username": user, "password": "idp-password-123"}))
+
+
+def account(address):
+    found = A.get(f"{KCR}/users", params={"email": address, "exact": "true"}).json()
+    return found[0] if found else None
+
+
+def links(address):
+    a = account(address)
+    return [l["identityProvider"] for l in A.get(f"{KCR}/users/{a['id']}/federated-identity").json()] if a else []
+
+
+def social_address(kind):
+    address = f"{kind}-{RUN}@home-{RUN}.test"
+    kc_user(social_realm, address, "idp-password-123")
+    return address
+
+
+# a new account: confirmed when the provider is trusted for addresses, else confirmed by mail first
+fresh = social_address("fresh")
+s, r = first_login(as_google, fresh)
+check(done(r) and account(fresh) and account(fresh)["emailVerified"] and links(fresh) == [as_google],
+      f"a first social sign-in makes a confirmed account: {page_kind(r)} {text(r)[:200] if not done(r) else ''}")
+unsure = social_address("unsure")
+s, r = first_login(as_github, unsure)
+check(not done(r) and account(unsure) and not account(unsure)["emailVerified"] and "verify" in text(r).lower(),
+      f"an address the provider is not trusted for is confirmed by mail before the sign-in ends: {text(r)[:200]}")
+r = follow(s, s.get(mail_link(unsure), allow_redirects=False))
+check(done(r) and account(unsure)["emailVerified"], f"and the mailed link finishes it: {page_kind(r)} {text(r)[:200]}")
+
+# an existing confirmed account: linked only after it is proven
+proven = f"proven-{RUN}@home-{RUN}.test"
+kc_user("matura", proven, "correct-horse-battery")
+kc_user(social_realm, proven, "idp-password-123")
+s, r = first_login(as_google, proven)
+check(not done(r) and "already exists" in text(r).lower(),
+      f"an existing confirmed account is not linked without asking: {text(r)[:200]}")
+r = submit(s, r, {"submitAction": "linkAccount"})
+proof = text(r)
+other = BeautifulSoup(r.text, "html.parser").find("form", id="kc-select-try-another-way-form")
+if other is not None:  # prove it by signing in to it, rather than by mail
+    page = follow(s, s.post(other["action"], data={"tryAnotherWay": "on"}, allow_redirects=False))
+    choice = next((li.form for li in BeautifulSoup(page.text, "html.parser").find_all("li")
+                   if li.form is not None and "mail" not in li.get_text().lower()), None)
+    if choice is not None:
+        r = follow(s, s.post(choice["action"], allow_redirects=False,
+                             data={"authenticationExecution": choice.find("input")["value"]}))
+if page_kind(r) == "password":
+    check(links(proven) == [], "nothing is linked before the proof")
+    r = submit(s, r, {"password": "correct-horse-battery"})
+    check(done(r) and links(proven) == [as_google], f"proven by its password, the account is linked: {page_kind(r)}")
+else:
+    check("email" in proof.lower() and links(proven) == [], f"proof is asked for by mail: {proof[:200]}")
+    r = follow(s, s.get(mail_link(proven), allow_redirects=False))
+    check(done(r) and links(proven) == [as_google], f"proven by the mailed link, the account is linked: {page_kind(r)}")
+
+# an account someone registered with the address and never confirmed: never linked (the pre-registration takeover)
+squatted = f"squatted-{RUN}@home-{RUN}.test"
+A.post(f"{KCR}/users", json={"username": squatted, "email": squatted, "emailVerified": False, "enabled": True,
+       "requiredActions": ["VERIFY_EMAIL"], "credentials": [{"type": "password", "value": "mallory-knows-this",
+                                                              "temporary": False}]}).raise_for_status()
+kc_user(social_realm, squatted, "idp-password-123")
+s, r = first_login(as_google, squatted)
+check(not done(r) and "never confirmed" in text(r) and "Forgot password" in text(r),
+      f"an unconfirmed account with the address is refused, with what to do: {text(r)[:300]}")
+check(links(squatted) == [] and not account(squatted)["emailVerified"], "and it is not linked or confirmed")
+A.put(f"{KCR}/users/{account(squatted)['id']}", json={"emailVerified": True, "requiredActions": []}).raise_for_status()
+s, r = first_login(as_google, squatted)
+check(not done(r) and "already exists" in text(r).lower(),
+      f"once its address is confirmed, it may be linked after proof: {text(r)[:200]}")
+
+# (a provider that gives no address is refused with social_no_email: unit tests only, as the throwaway realm that
+# stands in for the provider asks its own users for an address before it answers)
+
+# registration closed: only an invitation for exactly the address, or a usable sign-up code, makes an account
+realm_rep = A.get(KCR).json()
+A.put(KCR, json={"registrationAllowed": False}).raise_for_status()
+try:
+    stranger = social_address("stranger")
+    s, r = first_login(as_google, stranger)
+    check(not done(r) and "does not take new accounts" in text(r) and account(stranger) is None,
+          f"registration closed: a new social account is refused: {text(r)[:200]}")
+    guest = social_address("guest")
+    sql(f"""INSERT INTO invitation (id, tenant_id, email, tenant_role, delivery, token_hash, expires_at, state, version)
+        VALUES (gen_random_uuid(), '{tid}', '{guest.upper()}', 'member', 'link', sha256('{guest}'::bytea),
+        now() + interval '1 day', 'pending', nextval('matura_version_seq'))""")
+    s, r = first_login(as_google, guest)
+    check(done(r) and account(guest) is not None, f"an invited address may make one: {page_kind(r)} {text(r)[:200]}")
+    # a sign-up link of an organisation of its own (a person who needs no second factor makes it)
+    linker = f"linker-{RUN}@home-{RUN}.test"
+    kc_user("matura", linker, "correct-horse-battery")
+    L = sess()
+    L.headers["Authorization"] = "Bearer " + console_token(linker)
+    org = L.post(f"{MD}/v1/tenants", json={"slug": f"demo-{RUN}", "name": "Demo"})
+    check(org.status_code == 201, f"an organisation for the sign-up link: {org.status_code} {org.text[:200]}")
+    made = L.post(f"{MD}/v1/tenants/{org.json()['id']}/signup-links", json={"label": "first login"})
+    check(made.status_code == 201, f"a sign-up link: {made.status_code} {made.text[:200]}")
+    code = urllib.parse.parse_qs(urllib.parse.urlparse(made.json()["url"]).query)["code"][0]
+    demo = social_address("demo")
+    s, r = first_login(as_google, demo, {"matura_signup": "no-such-code"})
+    check(not done(r) and account(demo) is None, f"a dead sign-up code does not: {text(r)[:200]}")
+    s, r = first_login(as_google, demo, {"matura_signup": code})
+    check(done(r) and account(demo) is not None,
+          f"the request's sign-up code reaches maturad and makes the account: {page_kind(r)} {text(r)[:200]}")
+finally:
+    A.put(KCR, json={"registrationAllowed": realm_rep["registrationAllowed"]}).raise_for_status()
+
 # --- SSO only, with break-glass -----------------------------------------------------------------------------------
 member = f"member-{RUN}@{DOMAIN}"
 member_id = kc_user("matura", member, "correct-horse-battery")
@@ -615,6 +747,11 @@ social_member = f"socialite-{RUN}@{DOMAIN}"
 kc_user(social_realm, social_member, "idp-password-123")
 s, r = social_login(social_member)
 check(not done(r) and "requires single sign-on" in text(r), f"SSO-only refuses social sign-in: {text(r)[:200]}")
+newcomer_sso = f"newsocial-{RUN}@{DOMAIN}"
+kc_user(social_realm, newcomer_sso, "idp-password-123")
+s, r = first_login(as_google, newcomer_sso)
+check(not done(r) and "single sign-on" in text(r) and account(newcomer_sso) is None,
+      f"SSO-only refuses a first social sign-in before any account is made: {text(r)[:200]}")
 
 # the tenant's identity provider is the way in
 kc_user(idp_realm, f"sam-{RUN}@{DOMAIN}", "idp-password-123")
@@ -915,9 +1052,13 @@ try:
     check(page_kind(r) == "recovery-setup", f"recovery codes set up at level 1: {page_kind(r)}")
     codes, r = save_recovery_codes(s, r)
     check(acr(s, r) == "1", "that sign-in has acr 1")
+    # with nothing that requires a factor, recovery codes alone do not raise the sign-in (access features §1.3)
     s = sess()
     r = password(s, start(s), codes_user)
-    check(page_kind(r) == "recovery-code", f"the next one asks for a code: {page_kind(r)}")
+    check(acr(s, r) == "1", f"the next one asks for nothing and enrols nothing: {page_kind(r)} {text(r)[:200]}")
+    s = sess()
+    r = password(s, start(s, {"acr_values": "2"}), codes_user)
+    check(page_kind(r) == "recovery-code", f"an app that asks for level 2 gets the code form: {page_kind(r)}")
     refused(s, submit(s, r, {"recoveryCodeInput": codes[0]}), "CONFIGURE_TOTP", "a sign-in with only recovery codes")
     s, r = social_login(late_social)
     refused(s, r, "CONFIGURE_TOTP", "an operator's social sign-in")
@@ -1173,6 +1314,8 @@ else:
     r = M.delete(f"{MD}/v1/tenants/{tid}/sso")
     check(r.status_code == 204, f"disconnect the SAML IdP: {r.status_code} {r.text[:200]}")
 A.delete(f"{KC}/admin/realms/matura/identity-provider/instances/{social}")
+for a in (as_google, as_github):
+    A.delete(f"{KC}/admin/realms/matura/identity-provider/instances/{a}")
 A.delete(f"{KC}/admin/realms/{social_realm}")
 A.delete(f"{KC}/admin/realms/{idp_realm}")
 print("ALL PASS" if ok else "SOME FAILED")

@@ -10,7 +10,8 @@ for (const role of ["owner", "admin"] as Role[]) {
     await visit(page, `/t/${tenant.id}/agents`, "Agents");
     const name = `Reporter ${role}`;
 
-    await page.getByRole("button", { name: "New agent" }).click();
+    // the page header's: while there is no agent the empty state offers the same action (redesign §6, EmptyState)
+    await page.getByRole("button", { name: "New agent" }).first().click();
     await page.getByRole("dialog").getByLabel("Name").fill(name);
     await page.getByRole("dialog").getByRole("button", { name: "Create" }).click();
     const credentials = page.getByRole("dialog").filter({ hasText: `Credentials for ${name}` });

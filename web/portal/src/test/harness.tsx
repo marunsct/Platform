@@ -6,6 +6,7 @@ import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, vi } from "vitest";
 import { AppContext } from "../app/context";
+import { STALE_MS } from "../app/queries";
 import { makeRouter } from "../app/router";
 import { createApiClient } from "../lib/api";
 import type { Auth } from "../lib/auth";
@@ -23,7 +24,8 @@ HTMLDialogElement.prototype.close = function () {
 window.scrollTo = () => {};
 afterEach(cleanup);
 
-export type Reply = { status?: number; body?: unknown; headers?: Record<string, string> };
+/** raw is sent as it is, as a stream is; body is sent as JSON. */
+export type Reply = { status?: number; body?: unknown; raw?: BodyInit; headers?: Record<string, string> };
 /** Keys are "METHOD /path" without the query string. */
 export type Routes = Record<string, Reply | ((body?: unknown) => Reply)>;
 
@@ -46,7 +48,8 @@ export function signedIn(role: Role | null, operator = false): Routes {
   };
 }
 
-export function renderPortal(path: string, routes: Routes, auth: Partial<Auth> = {}) {
+/** prefetch turns the router's loaders on, as in the portal; without it each page asks for what it shows itself. */
+export function renderPortal(path: string, routes: Routes, auth: Partial<Auth> = {}, { prefetch = false } = {}) {
   const calls: string[] = [];
   const fakeAuth: Auth = {
     kind: "dev",
@@ -67,18 +70,21 @@ export function renderPortal(path: string, routes: Routes, auth: Partial<Auth> =
       const r = routes[key];
       const reply = typeof r === "function" ? r(init?.body ? JSON.parse(String(init.body)) : undefined) : (r ?? problem(404, "not-found", "not found"));
       const status = reply.status ?? 200;
-      return new Response(status === 204 ? null : JSON.stringify(reply.body ?? {}), { status, headers: reply.headers });
+      return new Response(status === 204 ? null : (reply.raw ?? JSON.stringify(reply.body ?? {})), { status, headers: reply.headers });
     }) as typeof fetch,
   });
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+  // with loaders: fresh for as long as the portal keeps it, so that what a loader fetched is not asked for again
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: prefetch ? STALE_MS : 0 }, mutations: { retry: false } } });
+  const ep = endpoints(api);
+  const router = makeRouter(createMemoryHistory({ initialEntries: ["/portal" + path] }), prefetch ? { queryClient: qc, ep } : {});
   const view = render(
-    <AppContext.Provider value={{ config: { auth: "dev", issuer: "", client_id: "" }, auth: fakeAuth, ep: endpoints(api) }}>
+    <AppContext.Provider value={{ config: { auth: "dev", issuer: "", client_id: "" }, auth: fakeAuth, ep }}>
       <QueryClientProvider client={qc}>
         <ToastProvider>
-          <RouterProvider router={makeRouter(createMemoryHistory({ initialEntries: ["/portal" + path] }))} />
+          <RouterProvider router={router} />
         </ToastProvider>
       </QueryClientProvider>
     </AppContext.Provider>,
   );
-  return { ...view, calls, auth: fakeAuth };
+  return { ...view, calls, auth: fakeAuth, router, qc };
 }

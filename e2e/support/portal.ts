@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// The test fixture: it fails a test that logs a console error, throws in the page or gets an HTTP error it did not
-// say it expects; and it opens the portal as one of the seeded people.
+// The test fixture: it fails a test that logs a console error, throws in the page, breaks the Content-Security-Policy
+// or gets an HTTP error it did not say it expects; and it opens the portal as one of the seeded people.
 import { createHmac } from "node:crypto";
 import { test as base, expect, type Browser, type BrowserContext, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
@@ -23,7 +23,8 @@ export class Problems {
   private expected: { status: number; url: RegExp }[] = [];
   private known: RegExp[] = [];
 
-  watch(context: BrowserContext) {
+  /** Starts watching a context. Wait for it before opening the context's first page. */
+  async watch(context: BrowserContext) {
     context.on("console", (m) => {
       if (m.type() !== "error") return;
       const status = /status of (\d{3})/.exec(m.text())?.[1];
@@ -35,6 +36,15 @@ export class Problems {
     });
     context.on("response", (r) => {
       if (r.status() >= 400) this.found.push({ status: r.status(), url: r.url(), text: `HTTP ${r.status()}: ${r.request().method()} ${r.url()}` });
+    });
+    // the browser's own console line about a violation does not always say which directive refused what
+    await context.addInitScript(() => {
+      document.addEventListener("securitypolicyviolation", (e) => {
+        console.error(
+          `Content-Security-Policy violation of "${e.effectiveDirective}": ${e.blockedURI || "inline"} refused` +
+            (e.sourceFile ? ` (${e.sourceFile}:${e.lineNumber})` : ""),
+        );
+      });
     });
   }
 
@@ -60,7 +70,7 @@ export const test = base.extend<{ problems: Problems; as: (role: Role) => Promis
   problems: [
     async ({ context }, use) => {
       const problems = new Problems();
-      problems.watch(context);
+      await problems.watch(context);
       await use(problems);
       expect(problems.unexpected(), "console errors, page errors and HTTP errors").toEqual([]);
     },
@@ -86,7 +96,7 @@ function opener(browser: Browser, problems: Problems) {
     async page(storageState?: string) {
       const context = await browser.newContext({ baseURL: MATURA, storageState });
       contexts.push(context);
-      problems.watch(context);
+      await problems.watch(context);
       return context.newPage();
     },
     close: () => Promise.all(contexts.map((c) => c.close())),
@@ -127,7 +137,22 @@ export async function enrolSecondFactor(page: Page) {
 export async function loaded(page: Page, heading: string) {
   await expect(page.getByRole("heading", { level: 1, name: heading, exact: true })).toBeVisible();
   await page.waitForLoadState("networkidle");
-  await expect(page.locator('main [aria-busy="true"], main .animate-pulse, main .animate-spin')).toHaveCount(0);
+  await expect(page.locator(LOADING)).toHaveCount(0);
+}
+
+/** What a page that is still loading shows: every loading state of the portal uses one of these. */
+export const LOADING = 'main [aria-busy="true"], main .animate-pulse, main .animate-spin';
+
+/** Waits until what is entering or leaving has finished moving: until then colours are not final. */
+export async function animationsDone(page: Page) {
+  await page.evaluate(() =>
+    Promise.all(
+      document
+        .getAnimations()
+        .filter((a) => a.effect?.getComputedTiming().iterations !== Infinity)
+        .map((a) => a.finished.catch(() => undefined)), // one that is cancelled is over as well
+    ),
+  );
 }
 
 /** Opens a portal address (signing in again silently) and waits for the page. */

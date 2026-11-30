@@ -27,10 +27,23 @@ type Actor struct {
 	Email string
 	// OnBehalfOf is the person an agent acts for in a delegated call (token act claim): ID is then the agent.
 	OnBehalfOf uuid.UUID
-	RequestID  string
-	IP         string
-	UserAgent  string
+	// Via says the change was made through the in-product assistant (docs/review/2026-11-29-assistant.md §9). Only
+	// package api sets it, from a context value the assistant's dispatcher puts on its own requests.
+	Via       *Via
+	RequestID string
+	IP        string
+	UserAgent string
 }
+
+// Via is how a change was made when not directly: through the assistant, in a conversation, confirming an action.
+type Via struct {
+	Kind         string `json:"kind"` // "assistant"
+	Conversation string `json:"conversation,omitempty"`
+	Action       string `json:"action,omitempty"`
+}
+
+// ViaAssistant is Via.Kind for changes made through the in-product assistant.
+const ViaAssistant = "assistant"
 
 type actorKey struct{}
 
@@ -72,6 +85,7 @@ type AuditActor struct {
 	ID         *uuid.UUID `json:"id"`
 	Email      string     `json:"email"`
 	OnBehalfOf *uuid.UUID `json:"on_behalf_of,omitempty"` // delegated agent calls (TS15)
+	Via        *Via       `json:"via,omitempty"`          // made through the assistant (§9)
 }
 
 var genesis = make([]byte, sha256.Size)
@@ -98,6 +112,16 @@ func (e AuditEvent) Canonical() ([]byte, error) {
 	actor := map[string]any{"kind": e.Actor.Kind, "id": str(e.Actor.ID), "email": e.Actor.Email}
 	if e.Actor.OnBehalfOf != nil { // only delegated events carry it, so older events hash as before
 		actor["on_behalf_of"] = str(e.Actor.OnBehalfOf)
+	}
+	if v := e.Actor.Via; v != nil { // likewise only events made through the assistant
+		via := map[string]any{"kind": v.Kind}
+		if v.Conversation != "" {
+			via["conversation"] = v.Conversation
+		}
+		if v.Action != "" {
+			via["action"] = v.Action
+		}
+		actor["via"] = via
 	}
 	rec := map[string]any{
 		"tenant_id":  str(e.TenantID),
@@ -267,6 +291,14 @@ func audit(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, action, target st
 	if a.OnBehalfOf != uuid.Nil {
 		e.Actor.OnBehalfOf = &a.OnBehalfOf
 	}
+	var via []byte
+	if a.Via != nil && a.Via.Kind != "" {
+		v := *a.Via
+		e.Actor.Via = &v
+		if via, err = json.Marshal(v); err != nil {
+			return err
+		}
+	}
 	canon, err := e.Canonical()
 	if err != nil {
 		return err
@@ -284,11 +316,11 @@ func audit(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, action, target st
 		return err
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO audit_event (tenant_id, seq, time, actor_kind, actor_id, actor_email,
-		action, target, request_id, ip, user_agent, data, prev_hash, hash, actor_on_behalf_of)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+		action, target, request_id, ip, user_agent, data, prev_hash, hash, actor_on_behalf_of, via)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
 		e.TenantID, e.Seq, e.Time, e.Actor.Kind, e.Actor.ID, nullable(e.Actor.Email), action, target,
 		nullable(e.RequestID), nullable(e.IP), nullable(e.UserAgent), dataCanon.Bytes(), prev, sum[:],
-		e.Actor.OnBehalfOf); err != nil {
+		e.Actor.OnBehalfOf, via); err != nil {
 		return err
 	}
 	_, err = tx.Exec(ctx, `UPDATE audit_chain SET seq = $2, hash = $3 WHERE chain = $1`, tenantID, e.Seq, sum[:])
@@ -323,13 +355,19 @@ func (s *Store) RecordAudit(ctx context.Context, sc Scope, tenantID uuid.UUID, a
 }
 
 const auditCols = `id, tenant_id, seq, time, actor_kind, actor_id, coalesce(actor_email, ''), action, target,
-	coalesce(request_id, ''), coalesce(ip, ''), coalesce(user_agent, ''), data, prev_hash, hash, actor_on_behalf_of`
+	coalesce(request_id, ''), coalesce(ip, ''), coalesce(user_agent, ''), data, prev_hash, hash, actor_on_behalf_of, via`
 
 func scanAudit(row pgx.Row) (AuditEvent, error) {
 	var e AuditEvent
-	var prev, hash []byte
+	var prev, hash, via []byte
 	err := row.Scan(&e.ID, &e.TenantID, &e.Seq, &e.Time, &e.Actor.Kind, &e.Actor.ID, &e.Actor.Email, &e.Action,
-		&e.Target, &e.RequestID, &e.IP, &e.UserAgent, &e.Data, &prev, &hash, &e.Actor.OnBehalfOf)
+		&e.Target, &e.RequestID, &e.IP, &e.UserAgent, &e.Data, &prev, &hash, &e.Actor.OnBehalfOf, &via)
+	if err == nil && len(via) > 0 && string(via) != "null" {
+		var v Via
+		if err = json.Unmarshal(via, &v); err == nil {
+			e.Actor.Via = &v
+		}
+	}
 	e.Time = e.Time.UTC()
 	e.PrevHash, e.Hash = hex.EncodeToString(prev), hex.EncodeToString(hash)
 	return e, mapErr(err)
@@ -341,6 +379,7 @@ type AuditQuery struct {
 	Installation bool   // only installation events (tenant_id NULL); operators only
 	Actor        string // user or app id, or an email address
 	Action       string // prefix, e.g. "membership." or "invitation.created"
+	Via          string // only events made this way, e.g. ViaAssistant
 	From, To     *time.Time
 	Before       int64 // cursor: events with a smaller id
 	Limit        int
@@ -395,6 +434,9 @@ func (q AuditQuery) where() (string, []any) {
 		} else {
 			add("lower(actor_email) = lower($?)", q.Actor)
 		}
+	}
+	if q.Via != "" {
+		add("via ->> 'kind' = $?", q.Via)
 	}
 	if q.Action != "" {
 		esc := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q.Action)

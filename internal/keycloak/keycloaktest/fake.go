@@ -63,6 +63,8 @@ type Server struct {
 	Secrets      map[string]string         // client secrets by internal id
 	ServiceUser  map[string]string         // service-account user id by client internal id
 	Flows        []string                  // aliases of the realm's authentication flows
+	MaskSecrets  bool                      // read identity providers back as Keycloak does: clientSecret masked
+	IdPWrites    int                       // identity providers created or updated
 	tokens       map[string]bool
 }
 
@@ -159,6 +161,28 @@ func randomID() string {
 	b := make([]byte, 16)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
+}
+
+// secretMask is what Keycloak shows instead of a secret.
+const secretMask = "**********"
+
+// maskSecret is a copy of an identity provider with its client secret masked.
+func maskSecret(idp map[string]any) map[string]any {
+	out := map[string]any{}
+	for k, v := range idp {
+		out[k] = v
+	}
+	if cfg, ok := idp["config"].(map[string]any); ok {
+		c := map[string]any{}
+		for k, v := range cfg {
+			c[k] = v
+		}
+		if _, ok := c["clientSecret"]; ok {
+			c["clientSecret"] = secretMask
+		}
+		out["config"] = c
+	}
+	return out
 }
 
 // uuidLike returns a random version-4 UUID string, like the ids Keycloak assigns.
@@ -334,12 +358,16 @@ func (f *Server) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.IdPs[alias] = in
+		f.IdPWrites++
 		w.WriteHeader(http.StatusCreated)
 	case "GET identity-provider/instances/*":
 		idp, ok := f.IdPs[parts[2]]
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)
 			return
+		}
+		if f.MaskSecrets {
+			idp = maskSecret(idp)
 		}
 		writeJSON(w, http.StatusOK, idp)
 	case "PUT identity-provider/instances/*":
@@ -349,7 +377,12 @@ func (f *Server) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		var in map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&in)
+		if cfg, _ := in["config"].(map[string]any); cfg != nil && cfg["clientSecret"] == secretMask {
+			old, _ := f.IdPs[parts[2]]["config"].(map[string]any)
+			cfg["clientSecret"] = old["clientSecret"] // as Keycloak: the mask keeps the secret it holds
+		}
 		f.IdPs[parts[2]] = in
+		f.IdPWrites++
 		w.WriteHeader(http.StatusNoContent)
 	case "DELETE identity-provider/instances/*":
 		if _, ok := f.IdPs[parts[2]]; !ok {

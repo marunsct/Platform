@@ -7,6 +7,7 @@
   "resetPasswordAllowed": true,
   "loginWithEmailAllowed": true,
   "duplicateEmailsAllowed": false,
+  "loginTheme": "matura",
   "bruteForceProtected": true,
   "eventsEnabled": true,
   "eventsExpiration": 7776000,
@@ -101,6 +102,7 @@
       "directAccessGrantsEnabled": false,
       "redirectUris": [
         "${MATURA_PUBLIC_URL}/invitations/accept",
+        "${MATURA_PUBLIC_URL}/agents/consent",
         "${MATURA_PUBLIC_URL}/portal/*"
       ],
       "webOrigins": ["+"],
@@ -453,6 +455,165 @@
       ]
     },
     {
+      "alias": "matura social first login",
+      "description": "First sign-in with Google or GitHub: Matura's rules (never link to an account whose address was never confirmed), then create the account or link it after proof",
+      "providerId": "basic-flow",
+      "topLevel": true,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "requirement": "REQUIRED",
+          "priority": 10,
+          "userSetupAllowed": false,
+          "authenticator": "matura-social",
+          "authenticatorFlow": false
+        },
+        {
+          "requirement": "REQUIRED",
+          "priority": 20,
+          "userSetupAllowed": false,
+          "authenticatorFlow": true,
+          "flowAlias": "matura social account"
+        }
+      ]
+    },
+    {
+      "alias": "matura social account",
+      "description": "Create the account, or link the existing one with the same address",
+      "providerId": "basic-flow",
+      "topLevel": false,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "requirement": "ALTERNATIVE",
+          "priority": 10,
+          "userSetupAllowed": false,
+          "authenticator": "idp-create-user-if-unique",
+          "authenticatorFlow": false
+        },
+        {
+          "requirement": "ALTERNATIVE",
+          "priority": 20,
+          "userSetupAllowed": false,
+          "authenticatorFlow": true,
+          "flowAlias": "matura social existing account"
+        }
+      ]
+    },
+    {
+      "alias": "matura social existing account",
+      "description": "An account with the address exists: confirm the link, then prove the account",
+      "providerId": "basic-flow",
+      "topLevel": false,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "requirement": "REQUIRED",
+          "priority": 10,
+          "userSetupAllowed": false,
+          "authenticator": "idp-confirm-link",
+          "authenticatorFlow": false
+        },
+        {
+          "requirement": "REQUIRED",
+          "priority": 20,
+          "userSetupAllowed": false,
+          "authenticatorFlow": true,
+          "flowAlias": "matura social prove account"
+        }
+      ]
+    },
+    {
+      "alias": "matura social prove account",
+      "description": "Prove the existing account: a link mailed to its address, or signing in to it",
+      "providerId": "basic-flow",
+      "topLevel": false,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "requirement": "ALTERNATIVE",
+          "priority": 10,
+          "userSetupAllowed": false,
+          "authenticator": "idp-email-verification",
+          "authenticatorFlow": false
+        },
+        {
+          "requirement": "ALTERNATIVE",
+          "priority": 20,
+          "userSetupAllowed": false,
+          "authenticatorFlow": true,
+          "flowAlias": "matura social reauthenticate"
+        }
+      ]
+    },
+    {
+      "alias": "matura social reauthenticate",
+      "description": "Sign in to the existing account: its password, and its second factor if it has one",
+      "providerId": "basic-flow",
+      "topLevel": false,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "requirement": "REQUIRED",
+          "priority": 10,
+          "userSetupAllowed": false,
+          "authenticator": "idp-username-password-form",
+          "authenticatorFlow": false
+        },
+        {
+          "requirement": "CONDITIONAL",
+          "priority": 20,
+          "userSetupAllowed": false,
+          "authenticatorFlow": true,
+          "flowAlias": "matura social second factor"
+        }
+      ]
+    },
+    {
+      "alias": "matura social second factor",
+      "description": "Challenge for accounts that have a second factor: TOTP, security key, passkey or recovery code",
+      "providerId": "basic-flow",
+      "topLevel": false,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "requirement": "REQUIRED",
+          "priority": 10,
+          "userSetupAllowed": false,
+          "authenticator": "conditional-user-configured",
+          "authenticatorFlow": false
+        },
+        {
+          "requirement": "ALTERNATIVE",
+          "priority": 20,
+          "userSetupAllowed": false,
+          "authenticator": "auth-otp-form",
+          "authenticatorFlow": false
+        },
+        {
+          "requirement": "ALTERNATIVE",
+          "priority": 30,
+          "userSetupAllowed": false,
+          "authenticator": "webauthn-authenticator",
+          "authenticatorFlow": false
+        },
+        {
+          "requirement": "ALTERNATIVE",
+          "priority": 40,
+          "userSetupAllowed": false,
+          "authenticator": "webauthn-authenticator-passwordless",
+          "authenticatorFlow": false
+        },
+        {
+          "requirement": "ALTERNATIVE",
+          "priority": 50,
+          "userSetupAllowed": false,
+          "authenticator": "auth-recovery-authn-code-form",
+          "authenticatorFlow": false
+        }
+      ]
+    },
+    {
       "alias": "matura sso first login",
       "description": "First sign-in through a tenant's identity provider: verified-domain check, then create the account or link it by email",
       "providerId": "basic-flow",
@@ -563,7 +724,7 @@
           "requirement": "REQUIRED",
           "priority": 10,
           "userSetupAllowed": false,
-          "authenticator": "conditional-user-role",
+          "authenticator": "matura-operator-second-factor",
           "authenticatorFlow": false,
           "authenticatorConfig": "matura sso operator role"
         },

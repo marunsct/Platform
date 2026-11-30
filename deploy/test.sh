@@ -2,7 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # Checks the deployment files: the Helm chart, the realm and the Compose file.
 #   deploy/test.sh          static checks (needs helm, docker compose and python3)
-#   deploy/test.sh --live   also builds the Keycloak image and imports the realm into a throwaway container
+#   deploy/test.sh --live   also builds the Keycloak image and imports the realm into a throwaway container, and
+#                           updates the previous release's realm (deploy/testdata/realm-1.0.json) with
+#                           keycloak/update_realm.py. DEPLOYTEST_SUFFIX is added to its image, container and network
+#                           names; DEPLOYTEST_SKIP_MAIL=1 leaves out the mail checks (deploy/test-mail.sh).
 set -uo pipefail
 cd "$(dirname "$0")/.."
 chart=deploy/helm/matura
@@ -185,18 +188,21 @@ check "RO1 an address in extraEnv is the only one" bash -c "set -o pipefail; hel
 if command -v docker >/dev/null; then
   everything=(--set openfga.enabled=true --set openfga.datastore.existingSecret=openfga-db
     --set openfga.presharedKeySecret=openfga-key --set smtp.addr=smtp.example.com:587
-    --set smtp.existingSecret=mail-login)
+    --set smtp.existingSecret=mail-login --set maturad.operatorSecondFactor=off
+    --set keycloak.socialProviders.google.existingSecret=g --set keycloak.socialProviders.github.existingSecret=gh
+    --set assistant.enabled=false)
   rendered=$(mktemp -d)
   for t in maturad migrate keycloak openfga; do
     render "${everything[@]}" --show-only "templates/$t.yaml" > "$rendered/$t"
   done
-  if out=$(docker compose -f deploy/compose/compose.yaml config --format json | python3 -I -c '
+  if out=$(docker compose --env-file /dev/null -f deploy/compose/compose.yaml config --format json | python3 -I -c '
 import json, re, sys
 # compose service: the chart templates that run it
 runs = {"maturad": ["maturad", "migrate"], "keycloak": ["keycloak"], "openfga": ["openfga"],
         "openfga-migrate": ["openfga"]}
 # services that only a development stack has: the chart ships neither a database, a mail server nor Valkey
-development = {"postgres", "mailpit", "valkey", "keycloak-dev-setup", "sign-in-mode-check"}
+development = {"postgres", "mailpit", "valkey", "keycloak-dev-setup", "sign-in-mode-check",
+               "keycloak-realm-update"}  # with the chart, keycloak/update_realm.py is run by hand, once (upgrade.md)
 exempt = {("keycloak", "KC_HTTP_HOST"): "only start-dev listens on localhost by default",
           ("keycloak", "KC_DB"): "fixed in the image (keycloak/Dockerfile)"}
 services = json.load(sys.stdin)["services"]
@@ -511,13 +517,21 @@ only "SMTP development may log in without TLS" keycloak.yaml has 'MATURA_KEYCLOA
 only "SMTP Keycloak trusts the private authority" keycloak.yaml has 'KC_TRUSTSTORE_PATHS, value: /etc/matura/ca' \
   --set trustedCA.existingSecret=my-ca
 
-has "S13 a configured provider is added to the realm" '"alias": "google"' --set keycloak.socialProviders.google.existingSecret=g
-has "S13 its credentials come from the secret" 'name: MATURA_GOOGLE_CLIENT_SECRET' --set keycloak.socialProviders.google.existingSecret=g
+# social sign-in: maturad makes the providers in Keycloak (access features §2.3); the realm import never holds them
+google=(--set keycloak.socialProviders.google.existingSecret=g)
+lacks "S13 a configured provider is not pasted into the realm" '"identityProviders"|MATURA_GOOGLE_CLIENT' "${google[@]}"
+only "S13 maturad takes the provider's id from the secret" maturad.yaml has 'name: MATURA_SOCIAL_GOOGLE_CLIENT_ID' "${google[@]}"
+only "S13 and its secret" maturad.yaml has 'name: MATURA_SOCIAL_GOOGLE_CLIENT_SECRET' "${google[@]}"
+only "S13 Keycloak is not given it" keycloak.yaml lacks 'CLIENT_SECRET.*key: clientSecret' "${google[@]}"
+only "S13 no provider, no setting" maturad.yaml lacks 'MATURA_SOCIAL_' --set keycloak.socialProviders.google.hostedDomain=acme.com
+only "S13 a hosted domain goes with its provider" maturad.yaml has 'MATURA_SOCIAL_GOOGLE_HOSTED_DOMAIN, value: "acme.com"' \
+  "${google[@]}" --set keycloak.socialProviders.google.hostedDomain=acme.com
 
 echo "# compose"
-compose=deploy/compose/compose.yaml
-check "compose file is valid" docker compose -f $compose config -q
-check "S16 every published port is bound to 127.0.0.1" bash -c "docker compose -f $compose config --format json | python3 -I -c '
+# --env-file: a developer's deploy/compose/.env changes nothing here
+compose="--env-file /dev/null -f deploy/compose/compose.yaml"
+check "compose file is valid" docker compose $compose config -q
+check "S16 every published port is bound to 127.0.0.1" bash -c "docker compose $compose config --format json | python3 -I -c '
 import json,sys
 ports=[(n,p) for n,s in json.load(sys.stdin)[\"services\"].items() for p in s.get(\"ports\",[])]
 assert ports and all(p.get(\"host_ip\")==\"127.0.0.1\" for _,p in ports), ports'"
@@ -537,27 +551,32 @@ starts "CM1 development mode when asked for" dev dev
 starts "CM1 and then it is the remembered mode" "" dev
 stops "CM1 a mistyped mode is refused" OIDC "must be oidc"
 rm -f "$mode/mode"; rmdir "$mode"
-check "CM1 maturad waits for the check" bash -c "docker compose -f $compose config --format json | python3 -I -c '
+check "CM1 maturad waits for the check" bash -c "docker compose $compose config --format json | python3 -I -c '
 import json,sys; s=json.load(sys.stdin)[\"services\"]
 assert s[\"maturad\"][\"depends_on\"][\"sign-in-mode-check\"][\"condition\"]==\"service_completed_successfully\"'"
+check "U1 every up brings an existing realm up to date, after the dev setup" bash -c "docker compose $compose config --format json | python3 -I -c '
+import json,sys; s=json.load(sys.stdin)[\"services\"][\"keycloak-realm-update\"]
+assert s[\"command\"][3].endswith(\"/keycloak/update_realm.py\") and s[\"command\"][-1]==\"--apply\", s[\"command\"]
+assert s[\"depends_on\"][\"keycloak-dev-setup\"][\"condition\"]==\"service_completed_successfully\"
+assert all(v[\"read_only\"] for v in s[\"volumes\"])'"
 check "CM1 scripts/e2e.sh keeps its mode for later commands" grep -qE '^  export MATURA_COMPOSE_AUTH=\$1$' scripts/e2e.sh
 
 echo "# images"
 check "C5 every base and third-party image is pinned by digest" bash -c "! {
-  grep -hE '^FROM ' Dockerfile keycloak/Dockerfile; grep -hE '^ +image: ' $compose;
+  grep -hE '^FROM ' Dockerfile keycloak/Dockerfile; grep -hE '^ +image: ' deploy/compose/compose.yaml;
   helm template matura $chart ${base[*]} --set openfga.enabled=true --set openfga.datastore.existingSecret=x |
     grep -E 'image: .*openfga'; } | grep -vE '@sha256:[0-9a-f]{64}'"
 
 if [ "${1:-}" = --live ]; then
   echo "# keycloak image (live)"
-  img=matura-deploytest-keycloak:check name=matura-deploytest-realm
+  img=matura-deploytest-keycloak${DEPLOYTEST_SUFFIX:-}:check name=matura-deploytest-realm${DEPLOYTEST_SUFFIX:-}
   check "image builds" docker build -q -f keycloak/Dockerfile -t $img .
   env=(-e KC_BOOTSTRAP_ADMIN_USERNAME=admin -e KC_BOOTSTRAP_ADMIN_PASSWORD=admin -e MATURA_INTERNAL_TOKEN=$long)
   # refused <what> <message> <docker args…>: the container must stop before importing anything
   refused() {
     local what=$1 want=$2 out; shift 2
     docker rm -f $name >/dev/null 2>&1
-    if out=$(timeout 60 docker run --rm --name $name "${env[@]}" "$@" 2>&1); then fail "$what: started"
+    if out=$(timeout 60 docker run --rm --memory 1g --name $name "${env[@]}" "$@" 2>&1); then fail "$what: started"
     elif grep -qF -- "$want" <<<"$out"; then pass "$what"; else fail "$what: $(tail -n1 <<<"$out")"; fi
     docker rm -f $name >/dev/null 2>&1
   }
@@ -571,9 +590,8 @@ if [ "${1:-}" = --live ]; then
     -e 'MATURA_KEYCLOAK_SMTP_PASSWORD=with"quote' $img start-dev --import-realm
 
   docker rm -f $name >/dev/null 2>&1
-  docker create --name $name "${env[@]}" -e MATURA_KEYCLOAK_CLIENT_SECRET=$long \
+  docker create --name $name --memory 1536m "${env[@]}" -e MATURA_KEYCLOAK_CLIENT_SECRET=$long \
     -e MATURA_PUBLIC_URL=https://id.example.com \
-    -e MATURA_GOOGLE_CLIENT_ID=google-id -e MATURA_GOOGLE_CLIENT_SECRET=google-secret \
     -p 127.0.0.1::8080 $img start-dev --import-realm --http-host=0.0.0.0 >/dev/null
   # the realm exactly as the chart renders it with Google configured
   tmp=$(mktemp -d "$PWD/deploy/.realm.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
@@ -584,6 +602,8 @@ doc = sys.stdin.read().split("matura-realm.json: |-\n", 1)[1].split("\n---", 1)[
 sys.stdout.write(textwrap.dedent(doc))' > "$tmp/matura-realm.json"
   # and, as someone with a Keycloak of their own would, the repository's file itself, with no mail settings given
   sed '0,/"realm": "matura"/s//"realm": "dropin"/' keycloak/realm/matura-realm.json > "$tmp/dropin-realm.json"
+  # and the previous release's realm, as an installation made then still has it
+  sed '0,/"realm": "matura"/s//"realm": "old"/' deploy/testdata/realm-1.0.json > "$tmp/old-realm.json"
   chmod 755 "$tmp"; chmod 644 "$tmp"/*-realm.json
   docker cp "$tmp/." $name:/opt/keycloak/data/import
   docker start $name >/dev/null
@@ -606,13 +626,13 @@ import json,sys; s=json.load(sys.stdin)[\"smtpServer\"]; assert s[\"host\"]==\"\
 import json,sys; assert not json.loads(sys.argv[2]).get('smtpServer')"
   live "S13 the portal's redirect URIs follow the public URL" "
 import json,sys; c={x['clientId']:x for x in json.loads(sys.argv[1])}
-assert sorted(c['matura-console']['redirectUris'])==['https://id.example.com/invitations/accept','https://id.example.com/portal/*']
+assert sorted(c['matura-console']['redirectUris'])==['https://id.example.com/agents/consent','https://id.example.com/invitations/accept','https://id.example.com/portal/*']
 assert c['matura-console']['attributes']['post.logout.redirect.uris']=='https://id.example.com/portal/*'
 assert 'agentcanvas' not in c"
   check "S13 a portal sign-in request on the public URL is accepted" bash -c "docker exec $name bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080; printf \"GET /realms/matura/protocol/openid-connect/auth?client_id=matura-console&response_type=code&scope=openid&code_challenge_method=S256&code_challenge=47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU&redirect_uri=https%%3A%%2F%%2Fid.example.com%%2Fportal%%2Fcallback HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n\" >&3; head -n1 <&3' | grep -q ' 200 '"
-  live "S13 the configured social provider imports with its credentials" "
-import json,sys; p={x['alias']:x for x in json.loads(sys.argv[3])}
-assert list(p)==['google'] and p['google']['config']['clientId']=='google-id'"
+  check "S13 the agent consent page's sign-in request is accepted" bash -c "docker exec $name bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080; printf \"GET /realms/matura/protocol/openid-connect/auth?client_id=matura-console&response_type=code&scope=openid&code_challenge_method=S256&code_challenge=47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU&redirect_uri=https%%3A%%2F%%2Fid.example.com%%2Fagents%%2Fconsent HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n\" >&3; head -n1 <&3' | grep -q ' 200 '"
+  live "S13 the chart's realm has no social provider, Google configured or not" "
+import json,sys; assert json.loads(sys.argv[3] or '[]')==[]"
   # B6: a client that fails to sign in and a change an administrator makes are both kept, the change without what it set
   docker exec $name bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080
     body="grant_type=client_credentials&client_id=matura-admin&client_secret=wrong"
@@ -643,6 +663,13 @@ assert r["attributes"]["adminEventsExpiration"]==w["attributes"]["adminEventsExp
     "$(kcadm get realms/dropin 2>/dev/null)" "$realm"
   check "the token mapper is loaded" bash -c "docker logs $name 2>&1 | grep -q 'matura-token-mapper'"
   port=$(docker port $name 8080/tcp | sed -n 's/.*://p' | head -n1)
+  # U2: the previous release's realm is brought up to date, once, and then matches a fresh import flow for flow
+  if KC_ADMIN_USER=admin KC_ADMIN_PASSWORD=admin python3 -I deploy/test_realm_update.py "http://127.0.0.1:$port" \
+    old dropin keycloak/update_realm.py; then pass "U2 keycloak/update_realm.py updates the previous release's realm"
+  else fail "U2 keycloak/update_realm.py updates the previous release's realm"; fi
+  # a Google provider, as maturad makes it from its settings: the broker's path must reach Keycloak through the ingress
+  kcadm create identity-provider/instances -r matura -s alias=google -s providerId=google -s enabled=true \
+    -s config.clientId=made-up -s config.clientSecret=made-up >/dev/null 2>&1
   render "${pub[@]}" --show-only templates/ingress.yaml > "$tmp/ingress.yaml" 2>/dev/null
   if python3 -I deploy/test_ingress.py "$tmp/ingress.yaml" matura "http://127.0.0.1:$port"; then
     pass "KC1 sign-in works through the published paths, and disguised paths do not reach the master realm"
@@ -650,7 +677,7 @@ assert r["attributes"]["adminEventsExpiration"]==w["attributes"]["adminEventsExp
   [ $failed -eq 0 ] || docker logs $name 2>&1 | grep -E 'ERROR' | head
   docker rm -f $name >/dev/null
 
-  . deploy/test-mail.sh
+  [ -n "${DEPLOYTEST_SKIP_MAIL:-}" ] || . deploy/test-mail.sh
 fi
 
 [ $failed -eq 0 ] && echo "all checks passed" || echo "some checks failed"

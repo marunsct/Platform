@@ -20,7 +20,7 @@ func TestFixesNamePortalPagesThatExist(t *testing.T) {
 		}
 		return string(b)
 	}
-	shell := source("app/Shell.tsx")
+	menu := source("app/nav.ts") // the labels of both navigations
 	// the files that make up each page a fix may send someone to
 	files := map[string][]string{
 		"Settings":  {"pages/Settings.tsx", "pages/Security.tsx"},
@@ -39,7 +39,7 @@ func TestFixesNamePortalPagesThatExist(t *testing.T) {
 		}
 		named++
 		page, part := m[1], m[2]
-		if !regexp.MustCompile(`to: "/t/\$tid/[a-z]+", label: "` + regexp.QuoteMeta(page) + `"`).MatchString(shell) {
+		if !regexp.MustCompile(`to: "/t/\$tid/[a-z]+", label: "` + regexp.QuoteMeta(page) + `"`).MatchString(menu) {
 			t.Errorf("%s: the organisation's menu has no page %q", c.ID, page)
 		}
 		found := false

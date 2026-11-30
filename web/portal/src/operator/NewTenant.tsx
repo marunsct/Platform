@@ -5,10 +5,14 @@ import { useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { slugify } from "../app/CreateTenant";
 import { errorText } from "../app/states";
-import { Button, Dialog, Field, Input, Select, useToast } from "../ui";
-import { operatorKeys, useOperatorApi } from "./api";
+import { Field, FormDialog, Input, Select, useToast } from "../ui";
+import { operatorKeys, tenantsChanged, useOperatorApi } from "./api";
 
 const empty = { name: "", slug: undefined as string | undefined, kind: "company", plan: "", email: "" };
+
+const SLUG_RULE = "3 to 40 lower-case letters, digits or hyphens.";
+// as the server holds it (internal/ids): a hyphen neither first nor last
+const validSlug = (s: string) => /^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$/.test(s);
 
 export function NewTenantDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const api = useOperatorApi();
@@ -21,65 +25,74 @@ export function NewTenantDialog({ open, onClose }: { open: boolean; onClose: () 
   const create = useMutation({
     mutationFn: () => api.createTenant({ name: form.name.trim(), slug, kind: form.kind, owner_email: form.email.trim(), ...(form.plan ? { plan: form.plan } : {}) }),
     onSuccess: (t) => {
-      void qc.invalidateQueries({ queryKey: operatorKeys.all });
+      void tenantsChanged(qc);
       toast.success(`Tenant created; ${form.email.trim()} is invited to own it`);
       setForm(empty);
       onClose();
       void navigate({ to: "/operator/tenants/$tenantId", params: { tenantId: t.id } });
     },
   });
-  const ready = !!form.name.trim() && !!slug && /^[^\s@]+@[^\s@]+$/.test(form.email.trim());
-  const set = (change: Partial<typeof empty>) => setForm((f) => ({ ...f, ...change }));
+  const badSlug = slug !== "" && !validSlug(slug);
+  const ready = !!form.name.trim() && validSlug(slug) && /^[^\s@]+@[^\s@]+$/.test(form.email.trim());
+  const set = (change: Partial<typeof empty>) => {
+    create.reset(); // what the server refused is being changed
+    setForm((f) => ({ ...f, ...change }));
+  };
   const close = () => {
     create.reset();
     onClose();
   };
   return (
-    <Dialog
+    <FormDialog
       open={open}
       onClose={close}
       title="New tenant"
       description="The owner gets an email invitation and has the organisation once they accept it. You do not become a member."
-      onSubmit={() => ready && create.mutate()}
-      footer={
-        <>
-          <Button onClick={close}>Cancel</Button>
-          <Button type="submit" variant="primary" loading={create.isPending} disabled={!ready}>
-            Create tenant
-          </Button>
-        </>
-      }
+      size="lg"
+      submitLabel="Create tenant"
+      loading={create.isPending}
+      disabled={!ready}
+      onSubmit={() => create.mutate()}
+      error={create.error ? errorText(create.error) : undefined}
+      // the first that matches shows the server's words under its field
+      fields={{ slug: /address name|slug/i, email: /e-?mail|owner/i, plan: /\bplan\b/i, name: /\bname\b/i }}
     >
-      <Field label="Name">{(id) => <Input id={id} value={form.name} onChange={(e) => set({ name: e.target.value })} autoFocus maxLength={200} />}</Field>
-      <Field label="Address name" hint="3 to 40 lower-case letters, digits or hyphens. It cannot be changed later.">
-        {(id) => <Input id={id} value={slug} onChange={(e) => set({ slug: e.target.value })} autoComplete="off" spellCheck={false} maxLength={40} />}
-      </Field>
-      <div className="grid grid-cols-2 gap-3">
-        <Field label="Kind">
-          {(id) => (
-            <Select id={id} value={form.kind} onChange={(e) => set({ kind: e.target.value })}>
-              <option value="company">company</option>
-              <option value="shared">shared</option>
-              <option value="personal">personal</option>
-            </Select>
-          )}
-        </Field>
-        <Field label="Plan" error={plans.isError ? "Couldn't load the plans." : undefined}>
-          {(id) => (
-            <Select id={id} value={form.plan} onChange={(e) => set({ plan: e.target.value })}>
-              <option value="">none (no limits)</option>
-              {plans.data?.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </Select>
-          )}
-        </Field>
-      </div>
-      <Field label="Owner's email" error={create.error ? errorText(create.error) : undefined}>
-        {(id) => <Input id={id} type="email" autoComplete="off" value={form.email} onChange={(e) => set({ email: e.target.value })} />}
-      </Field>
-    </Dialog>
+      {(errors) => (
+        <>
+          <Field label="Name" error={errors.name}>
+            {(id) => <Input id={id} value={form.name} onChange={(e) => set({ name: e.target.value })} autoFocus maxLength={200} />}
+          </Field>
+          <Field label="Address name" hint={`${SLUG_RULE} It cannot be changed later.`} error={errors.slug ?? (badSlug ? SLUG_RULE : undefined)}>
+            {(id) => <Input id={id} value={slug} onChange={(e) => set({ slug: e.target.value })} autoComplete="off" spellCheck={false} maxLength={40} />}
+          </Field>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Kind">
+              {(id) => (
+                <Select id={id} value={form.kind} onChange={(e) => set({ kind: e.target.value })}>
+                  <option value="company">company</option>
+                  <option value="shared">shared</option>
+                  <option value="personal">personal</option>
+                </Select>
+              )}
+            </Field>
+            <Field label="Plan" error={errors.plan ?? (plans.isError ? "Couldn't load the plans." : undefined)}>
+              {(id) => (
+                <Select id={id} value={form.plan} onChange={(e) => set({ plan: e.target.value })}>
+                  <option value="">none (no limits)</option>
+                  {plans.data?.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </Select>
+              )}
+            </Field>
+          </div>
+          <Field label="Owner's email" error={errors.email}>
+            {(id) => <Input id={id} type="email" autoComplete="off" value={form.email} onChange={(e) => set({ email: e.target.value })} />}
+          </Field>
+        </>
+      )}
+    </FormDialog>
   );
 }

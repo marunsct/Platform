@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it, vi } from "vitest";
-import { DevAuth, OidcAuth, RedirectingError, decodeJwt, safeReturnPath, type KeyValueStore } from "./auth";
+import { DevAuth, OidcAuth, RedirectingError, decodeJwt, safeReturnPath, type KeyValueStore, loadConfig } from "./auth";
 import { base64url, challengeFor, createPkce } from "./pkce";
 
 class MemoryStore implements KeyValueStore {
@@ -97,9 +97,34 @@ describe("OidcAuth", () => {
     expect(await signIn(s)).toBe("/portal/members");
     expect(s.tokenBodies[0].get("grant_type")).toBe("authorization_code");
     expect(s.tokenBodies[0].get("code_verifier")).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    expect(s.storage.m.size).toBe(0);
+    // nothing of the sign-in stays but the provider's addresses
+    expect([...s.storage.m.keys()]).toEqual(["matura.portal.discovery"]);
+    expect([...s.storage.m.values()].join()).not.toMatch(/at1|rt1|eyJ/);
     expect(await s.auth.headers()).toEqual({ Authorization: "Bearer at1" });
     expect(s.auth.identity()).toMatchObject({ sub: "u1", email: "a@x.io" });
+  });
+
+  it("asks for the provider's addresses once per tab, and again for another issuer", async () => {
+    const s = setup();
+    await signIn(s).catch(() => {}); // no token reply: only the discovery matters here
+    const asked = () => s.fetch.mock.calls.filter(([u]) => String(u).endsWith("openid-configuration")).length;
+    expect(asked()).toBe(1);
+    const again = (issuer: string) =>
+      new OidcAuth({ auth: "oidc", issuer, client_id: "matura-console" }, { fetch: s.fetch as typeof globalThis.fetch, storage: s.storage, navigate: s.navigate, origin: "http://localhost:6001", basePath: "/portal" });
+    await expect(again(issuer).login("/portal/")).rejects.toBeInstanceOf(RedirectingError);
+    expect(asked()).toBe(1);
+    await expect(again(issuer + "-other").login("/portal/")).rejects.toBeInstanceOf(RedirectingError);
+    expect(asked()).toBe(2);
+  });
+
+  it("reads the configuration written into the page, else config.json", async () => {
+    const written = { auth: "oidc", issuer, client_id: "matura-console", product: 'A "<B>"' };
+    const doc = (content: string | null) => ({ querySelector: () => (content === null ? null : { getAttribute: () => content }) }) as unknown as Document;
+    const doFetch = vi.fn(async () => json({ auth: "dev", issuer: "", client_id: "" }));
+    expect(await loadConfig(doc(JSON.stringify(written)), doFetch as typeof fetch, "/portal")).toEqual(written);
+    expect(doFetch).not.toHaveBeenCalled();
+    for (const content of [null, "", "not json", "{}"]) expect((await loadConfig(doc(content), doFetch as typeof fetch, "/portal")).auth).toBe("dev");
+    expect(doFetch).toHaveBeenCalledWith("/portal/config.json", { cache: "no-store" });
   });
 
   it("refuses a callback whose state does not match", async () => {

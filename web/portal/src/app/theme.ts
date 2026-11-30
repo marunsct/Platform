@@ -59,3 +59,23 @@ export function rememberSession(sid: string | undefined): void {
     // private window: the person is asked again after a reload
   }
 }
+
+const RAIL = "matura.portal.rail";
+
+/** Whether the navigation rail is folded to its icons. */
+export function readRail(): boolean {
+  try {
+    return localStorage.getItem(RAIL) === "collapsed";
+  } catch {
+    return false;
+  }
+}
+
+export function rememberRail(collapsed: boolean): void {
+  try {
+    if (collapsed) localStorage.setItem(RAIL, "collapsed");
+    else localStorage.removeItem(RAIL);
+  } catch {
+    // private window: the choice lasts for this page only
+  }
+}

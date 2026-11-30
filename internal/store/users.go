@@ -333,6 +333,9 @@ func (s *Store) DeleteUser(ctx context.Context, sc Scope, id uuid.UUID) error {
 		if err := recordErasure(ctx, tx, cur); err != nil {
 			return err
 		}
+		if err := eraseUserAssistant(ctx, tx, id); err != nil { // their conversations with the assistant
+			return err
+		}
 		v, err := nextVersion(ctx, tx)
 		if err != nil {
 			return err

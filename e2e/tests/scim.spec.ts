@@ -26,6 +26,7 @@ test("owner: create a SCIM token, use it and revoke it", async ({ as }) => {
   await row.getByRole("button", { name: "Revoke" }).click();
   await page.getByRole("dialog").getByRole("button", { name: "Revoke" }).click();
   await expect(row).toHaveCount(0);
+  await expect(page.getByText("Token revoked")).toBeVisible(); // the row goes before the server answers
   expect(await users()).toBe(401);
 });
 
@@ -36,8 +37,10 @@ test("admin: add a group mapping and remove it after confirming", async ({ as })
   await page.getByRole("button", { name: "New mapping" }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Group name").fill("Builders");
-  await dialog.getByLabel("App").selectOption("agentcanvas");
-  await dialog.getByLabel("Role").selectOption("builder");
+  await dialog.getByRole("combobox", { name: "App" }).click();
+  await dialog.getByRole("option", { name: "agentcanvas" }).click();
+  await dialog.getByRole("combobox", { name: "Role" }).click();
+  await dialog.getByRole("option", { name: "builder" }).click();
   await dialog.getByRole("button", { name: "Add" }).click();
   const row = page.getByRole("row", { name: /Builders/ });
   await expect(row).toContainText("builder");

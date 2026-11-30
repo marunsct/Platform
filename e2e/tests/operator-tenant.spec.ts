@@ -18,6 +18,7 @@ test("operator: suspends a tenant with a reason, its member is told, and resumin
     await operatorPage.getByRole("button", { name: "Suspend tenant" }).click();
     await expect(operatorPage.locator("main")).toContainText("unpaid invoice");
     await expect(operatorPage.getByRole("button", { name: "Resume" })).toBeVisible();
+    await expect(operatorPage.getByText("Tenant suspended")).toBeVisible(); // the page changes before the server answers
 
     const member = await as("member");
     await member.goto(`/portal/t/${tenant.id}`);
@@ -28,6 +29,7 @@ test("operator: suspends a tenant with a reason, its member is told, and resumin
     await operatorPage.getByRole("button", { name: "Resume tenant" }).click();
     await expect(operatorPage.getByRole("button", { name: "Suspend" })).toBeVisible();
     await expect(operatorPage.locator("main")).not.toContainText("unpaid invoice");
+    await expect(operatorPage.getByText("Tenant resumed")).toBeVisible();
     await member.reload();
     await loaded(member, tenant.name);
   } finally {

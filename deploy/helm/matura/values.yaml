@@ -40,6 +40,10 @@ maturad:
   # for the installation's own default (required when new; off after an upgrade until you set it; see
   # docs/guide/kubernetes.md, "An existing realm").
   operatorSecondFactor: ""
+  # Organisations' owners and admins may make sign-up links (MATURA_SELF_SIGNUP); false turns them off everywhere.
+  selfSignup: true
+  # People whose only memberships came from sign-up links may create organisations (MATURA_SIGNUP_MEMBERS_CREATE_TENANTS).
+  signupMembersCreateTenants: false
   # Operator access is a person's: a client's service account holding the operator role is refused (its secret alone
   # signs it in). true allows it (MATURA_OPERATOR_SERVICE_ACCOUNTS).
   operatorServiceAccounts: false
@@ -59,6 +63,15 @@ maturad:
   resources:
     requests: { cpu: 100m, memory: 128Mi }
     limits: { memory: 512Mi }
+
+# The in-product assistant (docs/guide/kubernetes.md, "The in-product assistant"). true: operators choose and turn on
+# its model on Installation › Assistant; it starts turned off, so nothing connects to a model until one does. false
+# sets MATURA_ASSISTANT=off: no assistant routes, no button, no model connection, whatever the page says. Its limits
+# (MATURA_ASSISTANT_RATE_USER, _MAX_TOOL_CALLS, _TURN_TIMEOUT, _MAX_OUTPUT_TOKENS, _DAILY_TOKEN_BUDGET,
+# _RETENTION_DAYS) go in maturad.extraEnv. With networkPolicy.egress.enabled, a model server at a private address
+# (a local model in the cluster) must be listed in networkPolicy.egress.maturadTo.
+assistant:
+  enabled: true
 
 # The internal API (/internal/v1), which Keycloak's Matura extension calls with internalToken. maturad serves it on
 # port 6007 behind the Service <release>-matura-internal, which no ingress of the chart reaches; the network policy
@@ -177,10 +190,11 @@ keycloak:
     existingSecret: ""                  # keys: url (jdbc:postgresql://...), username, password
   adminSecret: ""                       # keys: username, password (bootstrap admin)
   importRealm: true                     # imported once, at the first start; later changes are made in Keycloak
-  # Social sign-in, left out of the realm unless configured. Secret keys: clientId, clientSecret. Register
-  # <hostname>/realms/matura/broker/<google|github>/endpoint as the redirect URI with the provider.
+  # Social sign-in: maturad makes the provider in Keycloak (in a new or an existing realm) when its Secret is set.
+  # Secret keys: clientId, clientSecret. Register <hostname>/realms/matura/broker/<google|github>/endpoint as the
+  # redirect URI with the provider. An existing realm needs keycloak/update_realm.py --apply once (docs/guide/upgrade.md).
   socialProviders:
-    google: { existingSecret: "" }
+    google: { existingSecret: "", hostedDomain: "" }   # hostedDomain: only accounts of that Google Workspace
     github: { existingSecret: "" }
   resources:
     requests: { cpu: 500m, memory: 1Gi }

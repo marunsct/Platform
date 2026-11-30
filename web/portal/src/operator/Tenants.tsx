@@ -1,28 +1,60 @@
 // SPDX-License-Identifier: Apache-2.0
+// Every tenant, searched and filtered by what the address says (?q=, ?status=).
 import { useState } from "react";
-import { Link } from "@tanstack/react-router";
-import { useInfiniteQuery } from "@tanstack/react-query";
-import { Building2, Plus, Search } from "lucide-react";
-import { ErrorState, LoadingRows, PageHeader, formatDate } from "../app/states";
-import { useDebounced } from "../app/useDebounced";
-import { Badge, Button, EmptyState, Input, Select, Table, Td, Th, THead, Tr } from "../ui";
-import { operatorKeys, useOperatorApi } from "./api";
+import { Link, useNavigate, useSearch } from "@tanstack/react-router";
+import { keepPreviousData, useInfiniteQuery } from "@tanstack/react-query";
+import { Building2, Plus } from "lucide-react";
+import { useCommand } from "../app/commands";
+import { ErrorState, PageHeader, formatDate } from "../app/states";
+import { Badge, Button, DataTable, EmptyState, FilterBar, InfiniteList, Seal, StatusBadge, TableSkeleton, type Column } from "../ui";
+import { operatorKeys, useOperatorApi, type TenantSummary } from "./api";
 import { NewTenantDialog } from "./NewTenant";
-import { TENANT_STATUSES, TenantStatus, statusLabel } from "./status";
+import { TENANT_STATUSES, statusLabel } from "./status";
+
+const columns: Column<TenantSummary>[] = [
+  {
+    id: "tenant",
+    header: "Tenant",
+    priority: 1,
+    cell: (t) => (
+      <span className="flex items-center gap-2.5">
+        <Seal name={t.name} id={t.id} />
+        <span className="min-w-0">
+          <Link to="/operator/tenants/$tenantId" params={{ tenantId: t.id }} className="font-medium text-accent-text hover:underline">
+            {t.name}
+          </Link>
+          <span className="block font-mono text-caption font-normal text-fg-muted">{t.slug}</span>
+        </span>
+      </span>
+    ),
+  },
+  {
+    id: "status",
+    header: "Status",
+    cell: (t) => (
+      <span className="inline-flex flex-wrap gap-1">
+        <StatusBadge kind="tenant" status={t.status} /> {t.awaiting_owner ? <Badge>waiting for its owner</Badge> : null}
+      </span>
+    ),
+  },
+  { id: "plan", header: "Plan", className: "text-fg-muted", cell: (t) => t.plan ?? "—" },
+  { id: "members", header: "Members", align: "right", className: "tabular-nums", cell: (t) => t.member_count },
+  { id: "created", header: "Created", className: "text-fg-muted", cell: (t) => formatDate(t.created_at) },
+];
 
 export function TenantsPage() {
   const api = useOperatorApi();
-  const [search, setSearch] = useState("");
-  const [status, setStatus] = useState("");
+  const navigate = useNavigate();
+  const { q = "", status = "" } = useSearch({ strict: false }) as { q?: string; status?: string };
   const [creating, setCreating] = useState(false);
-  const q = useDebounced(search.trim()); // the list is fetched when typing pauses
+  useCommand({ id: "tenant.new", label: "New tenant", run: () => setCreating(true) });
   const list = useInfiniteQuery({
     queryKey: operatorKeys.tenants(q, status),
     initialPageParam: "",
     queryFn: ({ pageParam }) => api.tenants({ q, status, cursor: pageParam }),
     getNextPageParam: (p) => p.next_cursor || undefined,
+    placeholderData: keepPreviousData,
   });
-  const tenants = list.data?.pages.flatMap((p) => p.items) ?? [];
   return (
     <>
       <PageHeader
@@ -35,67 +67,28 @@ export function TenantsPage() {
         }
       />
       <NewTenantDialog open={creating} onClose={() => setCreating(false)} />
-      <div className="mb-3 flex flex-wrap gap-2">
-        <div className="relative w-full max-w-xs">
-          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-fg-subtle" aria-hidden />
-          <Input aria-label="Search tenants" placeholder="Name or address name" value={search} onChange={(e) => setSearch(e.target.value)} className="pl-8" />
-        </div>
-        <Select aria-label="Status" value={status} onChange={(e) => setStatus(e.target.value)} className="w-48">
-          <option value="">all but deleted</option>
-          {TENANT_STATUSES.map((s) => (
-            <option key={s} value={s}>
-              {statusLabel(s)}
-            </option>
-          ))}
-        </Select>
-      </div>
-      {list.isPending ? (
-        <LoadingRows />
-      ) : list.isError && !list.data ? (
-        <ErrorState error={list.error} onRetry={() => void list.refetch()} />
-      ) : tenants.length === 0 ? (
-        <EmptyState icon={<Building2 />} title={q || status ? "No tenants match" : "No tenants yet"} />
-      ) : (
-        <>
-          <Table>
-            <THead>
-              <tr>
-                <Th>Tenant</Th>
-                <Th>Status</Th>
-                <Th className="hidden sm:table-cell">Plan</Th>
-                <Th className="text-right">Members</Th>
-                <Th className="hidden md:table-cell">Created</Th>
-              </tr>
-            </THead>
-            <tbody>
-              {tenants.map((t) => (
-                <Tr key={t.id}>
-                  <Td>
-                    <Link to="/operator/tenants/$tenantId" params={{ tenantId: t.id }} className="font-medium text-accent hover:underline">
-                      {t.name}
-                    </Link>
-                    <div className="font-mono text-xs text-fg-muted">{t.slug}</div>
-                  </Td>
-                  <Td>
-                    <TenantStatus status={t.status} /> {t.awaiting_owner ? <Badge>waiting for its owner</Badge> : null}
-                  </Td>
-                  <Td className="hidden text-fg-muted sm:table-cell">{t.plan ?? "—"}</Td>
-                  <Td className="text-right tabular-nums">{t.member_count}</Td>
-                  <Td className="hidden text-fg-muted md:table-cell">{formatDate(t.created_at)}</Td>
-                </Tr>
-              ))}
-            </tbody>
-          </Table>
-          {list.hasNextPage ? (
-            <div className="mt-3 flex justify-center">
-              <Button loading={list.isFetchingNextPage} onClick={() => void list.fetchNextPage()}>
-                Load more
-              </Button>
-            </div>
-          ) : null}
-          {list.isError ? <p className="mt-3 text-center text-xs text-danger">Couldn't load more. Try again.</p> : null}
-        </>
-      )}
+      <FilterBar
+        values={{ q, status }}
+        onChange={(search) => void navigate({ to: "/operator/tenants", search, replace: true })}
+        fields={[
+          { type: "search", name: "q", label: "Search tenants", placeholder: "Name or address name" },
+          {
+            type: "select",
+            name: "status",
+            label: "Status",
+            options: [{ value: "", label: "all but deleted" }, ...TENANT_STATUSES.map((s) => ({ value: s, label: statusLabel(s) }))],
+          },
+        ]}
+      />
+      <InfiniteList
+        query={list}
+        items={(d) => d.pages.flatMap((p) => p.items)}
+        skeleton={<TableSkeleton columns={columns.map((c) => c.header)} />}
+        renderError={(error, retry) => <ErrorState error={error} onRetry={retry} />}
+        empty={<EmptyState icon={<Building2 />} title={q || status ? "No tenants match" : "No tenants yet"} />}
+      >
+        {(tenants) => <DataTable label="Tenants" columns={columns} rows={tenants} rowKey={(t) => t.id} />}
+      </InfiniteList>
     </>
   );
 }

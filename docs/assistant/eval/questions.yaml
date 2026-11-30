@@ -1,0 +1,364 @@
+# Retrieval questions for the in-product assistant (docs/review/2026-11-29-assistant.md section 13).
+#
+# Each question names the sections that answer it (expect: any one of them). A Go test in
+# internal/assistant/knowledge checks that lexical search returns one of them in its top five for at least 95 % of
+# the questions, without any model. The same file feeds the evaluation with a real model (A8), which also checks
+# the answer's facts. Questions are written the way people ask, not in the guides' words. Add at least three per
+# guide page and per new feature; nothing about any real user belongs here.
+questions:
+  # members
+  - q: How do I accept an invitation I got by email?
+    audience: member
+    expect: [user-guide/members.md#how-to-accept-an-invitation]
+  - q: Can I sign up without being invited?
+    audience: member
+    expect: [user-guide/members.md#how-to-create-an-account-without-an-invitation]
+  - q: I forgot my password, how do I reset it?
+    audience: member
+    expect: [user-guide/members.md#how-to-reset-a-forgotten-password]
+  - q: How do I set up two-factor authentication on my account?
+    audience: member
+    expect: [user-guide/members.md#how-to-set-up-a-second-factor]
+  - q: Can I log in with a fingerprint or security key?
+    audience: member
+    expect: [user-guide/members.md#how-to-use-a-passkey]
+  - q: How do I switch to another organization?
+    audience: member
+    expect: [user-guide/members.md#how-to-choose-or-switch-organisation, guide/portal.md#using-it]
+  - q: How do I leave an organisation I no longer work with?
+    audience: member
+    expect: [user-guide/members.md#how-to-create-or-leave-an-organisation]
+  - q: Where do I change my name or email?
+    audience: member
+    expect: [user-guide/members.md#how-to-look-after-your-account]
+
+  # owners and admins
+  - q: How do I invite a new colleague to our organisation?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-invite-people, assistant/recipes.md#inviting-someone-with-the-right-access]
+  - q: The invitation email never arrived, what can I do?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-invite-people, user-guide/troubleshooting.md#starting-and-signing-in]
+  - q: Why is an invitation refused because of the email domain?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-invite-people, assistant/recipes.md#inviting-someone-with-the-right-access]
+  - q: How do I make someone an admin?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-change-roles-or-remove-someone]
+  - q: How do I remove a person from the organisation?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-change-roles-or-remove-someone, assistant/recipes.md#offboarding-someone]
+  - q: Can I remove the last owner?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-change-roles-or-remove-someone, assistant/recipes.md#offboarding-someone]
+  - q: A colleague cannot sign in, what should I check?
+    audience: admin
+    expect: [assistant/recipes.md#someone-cannot-sign-in, user-guide/organisation-admins.md#how-to-help-someone-who-cannot-sign-in]
+  - q: Someone lost their phone with the authenticator app, how do I reset their MFA?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-help-someone-who-cannot-sign-in, user-guide/troubleshooting.md#starting-and-signing-in]
+  - q: How do I deactivate a member without removing them?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-help-someone-who-cannot-sign-in, guide/portal.md#using-it]
+  - q: What does "your organisation does not govern this account" mean?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-help-someone-who-cannot-sign-in, user-guide/troubleshooting.md#portal]
+  - q: How do I run an access review of who has which role?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-review-who-has-access, guide/readiness.md#tenant-access-review]
+  - q: How do I give a member a role in an app?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-give-people-access-to-apps]
+  - q: How do I turn an app on for our organisation?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-give-people-access-to-apps]
+  - q: Why can't my colleague see an app?
+    audience: admin
+    expect: [assistant/recipes.md#someone-cannot-see-an-app]
+  - q: What is a workspace and how do I create one?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-create-a-workspace]
+  - q: How do I require everyone to use a second factor?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-set-security-rules, assistant/recipes.md#making-the-organisation-more-secure]
+  - q: How do I limit access to our office network IP addresses?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-set-security-rules]
+  - q: We locked ourselves out with the IP allow-list, how do we get back in?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-set-security-rules, user-guide/troubleshooting.md#portal]
+  - q: How do I connect Okta for single sign-on?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-set-up-single-sign-on, guide/sso.md#2-connect-the-identity-provider]
+  - q: How do I verify our email domain?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-set-up-single-sign-on, guide/sso.md#1-prove-you-own-your-email-domain]
+  - q: How do I force everyone to use SSO?
+    audience: admin
+    expect: [guide/sso.md#6-require-single-sign-on, user-guide/organisation-admins.md#how-to-set-up-single-sign-on]
+  - q: How do I set up SCIM provisioning with Microsoft Entra ID?
+    audience: admin
+    expect: [guide/scim.md#4-microsoft-entra-id, user-guide/organisation-admins.md#how-to-sync-people-from-your-directory]
+  - q: How do I map directory groups to app roles?
+    audience: admin
+    expect: [guide/scim.md#5-map-groups-to-app-roles, user-guide/organisation-admins.md#how-to-sync-people-from-your-directory]
+  - q: What happens to people when they are deprovisioned by SCIM?
+    audience: admin
+    expect: [guide/scim.md#6-what-happens-to-people]
+  - q: How do I create a service account for a script?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-create-a-service-account-or-ai-agent, guide/agents.md#1-create-an-agent]
+  - q: How do I rotate an agent's client secret?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-create-a-service-account-or-ai-agent, guide/key-rotation.md#app-client-secrets]
+  - q: How do I export the audit log?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-read-and-export-the-audit-log]
+  - q: How can I send audit events to our SIEM?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-read-and-export-the-audit-log, guide/portal.md#using-it]
+  - q: How do I check nobody tampered with the audit log?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-read-and-export-the-audit-log, spec/02-technical-specification.md#132-hash-chain]
+  - q: An operator asked for support access to our organisation, what do I do?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-answer-a-support-request, assistant/recipes.md#an-operator-asks-for-support-access]
+  - q: Can I stop operators from looking at our organisation?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-answer-a-support-request]
+  - q: How do I delete our organisation?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-delete-or-restore-your-organisation]
+  - q: Can a deleted organisation be restored?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-delete-or-restore-your-organisation, guide/portal.md#using-it]
+  - q: What can an owner do that an admin cannot?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#for-owners-and-admins, guide/portal.md#using-it]
+
+  # operators
+  - q: How do I become an operator?
+    audience: operator
+    expect: [user-guide/operators.md#how-to-become-an-operator, user-guide/getting-started.md#how-to-make-yourself-the-operator]
+  - q: How do I register a Postgres server for apps' data?
+    audience: operator
+    expect: [user-guide/operators.md#how-to-register-a-database-or-cache-server]
+  - q: How do I register a new app from its manifest?
+    audience: operator
+    expect: [user-guide/operators.md#how-to-register-an-app, user-guide/developers.md#how-to-register-your-app]
+  - q: How do I give an app a webhook?
+    audience: operator
+    expect: [user-guide/operators.md#how-to-give-an-app-a-secret-or-a-webhook]
+  - q: How do I create a plan with limits?
+    audience: operator
+    expect: [user-guide/operators.md#how-to-create-a-plan]
+  - q: How do I create an organization for a new customer?
+    audience: operator
+    expect: [user-guide/operators.md#how-to-create-an-organisation-for-a-customer, assistant/recipes.md#setting-up-a-new-customer]
+  - q: How do I suspend a tenant?
+    audience: operator
+    expect: [user-guide/operators.md#how-to-suspend-delete-or-restore-an-organisation]
+  - q: How do I ask for support access to a tenant?
+    audience: operator
+    expect: [user-guide/operators.md#how-to-get-support-access]
+  - q: How do I deactivate a user across the whole installation?
+    audience: operator
+    expect: [user-guide/operators.md#how-to-manage-a-user-account]
+  - q: Someone's email address is already taken by an old account, how do I free it?
+    audience: operator
+    expect: [user-guide/operators.md#how-to-free-an-email-address]
+  - q: How do I check the installation is healthy?
+    audience: operator
+    expect: [user-guide/operators.md#how-to-check-the-installation-is-healthy, assistant/recipes.md#checking-that-the-installation-is-healthy]
+  - q: What do I need before installing Matura in production?
+    audience: operator
+    expect: [user-guide/production.md#what-you-need]
+  - q: How do I back up Matura?
+    audience: operator
+    expect: [user-guide/production.md#how-to-back-up, guide/backup.md#compose-and-vm-installs]
+  - q: How do I restore from a backup?
+    audience: operator
+    expect: [user-guide/production.md#how-to-restore, guide/backup.md#restore]
+  - q: How do I upgrade to a new version?
+    audience: operator
+    expect: [user-guide/production.md#how-to-upgrade, guide/upgrade.md#upgrade]
+  - q: How do I roll back an upgrade?
+    audience: operator
+    expect: [user-guide/production.md#how-to-roll-back, guide/upgrade.md#roll-back]
+  - q: How do I change a setting of a running installation?
+    audience: operator
+    expect: [user-guide/production.md#how-to-change-a-setting]
+  - q: How do I install Matura on Kubernetes with Helm?
+    audience: operator
+    expect: [guide/kubernetes.md#install, user-guide/production.md#how-to-install]
+  - q: How do I configure outgoing email over SMTP?
+    audience: operator
+    expect: [guide/kubernetes.md#outgoing-email, user-guide/getting-started.md#send-real-email]
+  - q: How do I rotate the key-encryption key?
+    audience: operator
+    expect: [guide/key-rotation.md#local-key-encryption-key]
+  - q: What should I do if a secret leaked?
+    audience: operator
+    expect: [guide/key-rotation.md#if-a-key-or-secret-leaked]
+  - q: How big should the database be, and how many connections?
+    audience: operator
+    expect: [guide/sizing.md#database-connections, guide/sizing.md#how-to-size-your-installation]
+  - q: What does the MaturaWebhooksFailing alert mean?
+    audience: operator
+    expect: [guide/alerts.md#maturawebhooksfailing]
+  - q: What is the readiness report and how do I run it?
+    audience: operator
+    expect: [guide/readiness.md#running-a-check]
+  - q: How do I publish a trust page for customers?
+    audience: operator
+    expect: [guide/readiness.md#trust-page]
+  - q: How do I require a second factor for operators?
+    audience: operator
+    expect: [guide/kubernetes.md#a-second-factor-for-operators]
+  - q: How do I keep the operator API off the internet?
+    audience: operator
+    expect: [guide/kubernetes.md#keeping-the-operator-api-to-your-own-network]
+  - q: Where do refused billing usage events go?
+    audience: operator
+    expect: [guide/billing.md#refused-usage, guide/alerts.md#maturabillingdeadletters]
+  - q: How do I let maturad reach private addresses with MATURA_OUTBOUND_ALLOW?
+    audience: operator
+    expect: [spec/02-technical-specification.md#95-requests-to-tenant-supplied-urls, guide/kubernetes.md#restricting-traffic]
+  - q: How do I move my users from Auth0?
+    audience: operator
+    expect: [guide/migrating.md#moving-from-auth0-clerk-or-keycloak]
+  - q: How do I run Matura on my laptop to try it?
+    audience: operator
+    expect: [user-guide/getting-started.md#how-to-start-matura]
+  - q: The portal asks for a user id, why?
+    audience: operator
+    expect: [user-guide/troubleshooting.md#starting-and-signing-in, user-guide/getting-started.md#the-quick-developer-mode]
+
+  # developers
+  - q: How do I register my app with Matura as a developer?
+    audience: developer
+    expect: [user-guide/developers.md#how-to-register-your-app]
+  - q: Where do I get my app's secret?
+    audience: developer
+    expect: [user-guide/developers.md#how-to-get-your-apps-secret]
+  - q: How do permissions reach my app in the token?
+    audience: developer
+    expect: [user-guide/developers.md#how-sign-in-and-permissions-work, spec/03-app-integration-contract.md#2-the-access-token]
+  - q: How does my app let a user switch organisation?
+    audience: developer
+    expect: [user-guide/developers.md#how-to-switch-organisation, guide/designing-apps-for-matura.md#91-choosing-and-switching-organisation]
+  - q: How do I keep each organisation's data separate in PostgreSQL?
+    audience: developer
+    expect: [user-guide/developers.md#how-to-give-each-organisation-its-own-data-in-postgresql, guide/designing-apps-for-matura.md#71-every-tenant-owned-table]
+  - q: How do I use Valkey or Redis per organisation?
+    audience: developer
+    expect: [user-guide/developers.md#how-to-use-valkey-or-redis]
+  - q: How do I run Celery background jobs for an organisation?
+    audience: developer
+    expect: [user-guide/developers.md#how-to-run-background-jobs-with-celery, spec/02-technical-specification.md#798-celery]
+  - q: How do I verify tokens in a Go service?
+    audience: developer
+    expect: [user-guide/developers.md#how-to-check-tokens-in-typescript-or-go]
+  - q: How do I test my app against Matura?
+    audience: developer
+    expect: [user-guide/developers.md#how-to-test-your-app, guide/designing-apps-for-matura.md#11-testing-your-app]
+  - q: What does the conformance kit check?
+    audience: developer
+    expect: [guide/conformance.md#what-it-checks]
+  - q: How does an agent act on behalf of a person?
+    audience: developer
+    expect: [guide/agents.md#3-acting-for-a-person-delegation-rfc-8693, spec/02-technical-specification.md#205-consent]
+  - q: Can Keycloak be the authorisation server for my MCP server?
+    audience: developer
+    expect: [guide/agents.md#5-mcp-servers-keycloak-as-the-authorisation-server, spec/02-technical-specification.md#204-mcp-and-protected-resource-metadata]
+  - q: How do I report usage for metering and quotas?
+    audience: developer
+    expect: [guide/billing.md#2-count-usage-in-the-app, spec/02-technical-specification.md#222-usage-and-quotas]
+  - q: How do I check fine-grained resource permissions with OpenFGA?
+    audience: developer
+    expect: [guide/designing-apps-for-matura.md#61-resource-permissions-openfga, spec/02-technical-specification.md#183-app-api]
+  - q: What is the change feed and what if my cursor expired?
+    audience: developer
+    expect: [spec/03-app-integration-contract.md#7-change-feed, user-guide/troubleshooting.md#apps-for-developers]
+  - q: How are webhook events signed and verified?
+    audience: developer
+    expect: [spec/03-app-integration-contract.md#102-verifying-an-event-level-2-any-language, spec/03-app-integration-contract.md#6-events]
+  - q: What does a 503 tenant-not-ready error mean in my app?
+    audience: developer
+    expect: [user-guide/troubleshooting.md#apps-for-developers]
+  - q: How long do access tokens last and how is revocation handled?
+    audience: developer
+    expect: [spec/03-app-integration-contract.md#22-token-lifetime-and-revocation, spec/02-technical-specification.md#21-instant-revocation]
+
+  # everyone
+  - q: What is the difference between a tenant and a workspace?
+    expect: [user-guide/glossary.md#glossary, user-guide/organisation-admins.md#how-to-create-a-workspace]
+  - q: What changed in version 1.0?
+    expect: [CHANGELOG.md#100-unreleased, CHANGELOG.md#changed-behaviour-that-apps-scripts-and-administrators-notice]
+  - q: What must I do before upgrading to 1.0?
+    expect: [CHANGELOG.md#upgrading-do-these-first, guide/upgrade.md#from-a-pre-10-build-to-10]
+
+  # the access features, the redesigned portal and the assistant (2026-11-30)
+  - q: Where do I find the apps I can open?
+    audience: member
+    expect: [user-guide/members.md#how-to-open-your-apps, user-guide/organisation-admins.md#how-to-see-what-members-see-on-the-home-page]
+  - q: Someone sent me a sign-up link for a demo, how do I join?
+    audience: member
+    expect: [user-guide/members.md#how-to-join-with-a-sign-up-link]
+  - q: Can I log in with my Google account?
+    audience: member
+    expect: [user-guide/members.md#how-to-sign-in-with-google-or-github]
+  - q: How do I turn off two-factor authentication on my own account?
+    audience: member
+    expect: [user-guide/members.md#how-to-remove-your-second-factor]
+  - q: What keyboard shortcuts does the portal have?
+    audience: member
+    expect: [user-guide/members.md#how-to-find-your-way-in-the-portal, guide/portal.md#using-it]
+  - q: Does the assistant change things without asking me?
+    audience: member
+    expect: [user-guide/members.md#how-to-ask-the-assistant, guide/assistant.md#confirmation-and-the-audit-log]
+  - q: How do I let people join our organisation for a demo without inviting each one?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-let-people-sign-up-with-a-link]
+  - q: How do I end a sign-up link and remove the people who joined with it?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-let-people-sign-up-with-a-link]
+  - q: Why does a member not see an app on the home page?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-see-what-members-see-on-the-home-page, user-guide/troubleshooting.md#portal]
+  - q: Can an admin stop requiring a second factor for our members?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-set-security-rules, user-guide/operators.md#how-to-stop-asking-for-a-second-factor]
+  - q: How do I switch the assistant off for our organisation?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-turn-the-assistant-on-or-off, guide/assistant.md#which-organisations-get-it]
+  - q: How do I set up Google sign-in for the installation?
+    audience: operator
+    expect: [user-guide/operators.md#how-to-turn-on-google-or-github-sign-in, guide/kubernetes.md#sign-in-with-google-or-github]
+  - q: Google says redirect_uri_mismatch when people sign in
+    audience: operator
+    expect: [user-guide/troubleshooting.md#starting-and-signing-in, user-guide/operators.md#how-to-turn-on-google-or-github-sign-in]
+  - q: How do operators sign in without MFA?
+    audience: operator
+    expect: [user-guide/operators.md#how-to-stop-asking-for-a-second-factor, guide/kubernetes.md#a-second-factor-for-operators]
+  - q: How do I stop organisations from making sign-up links?
+    audience: operator
+    expect: [user-guide/operators.md#how-to-control-self-sign-up, guide/kubernetes.md#self-sign-up-links]
+  - q: How do I connect the assistant to a local Ollama model?
+    audience: operator
+    expect: [guide/assistant.md#a-local-model-with-ollama-on-the-compose-stack]
+  - q: What data does the assistant send to Anthropic or OpenAI?
+    audience: operator
+    expect: [guide/assistant.md#privacy-what-is-sent-where]
+  - q: The assistant connection test says refused_address
+    audience: operator
+    expect: [guide/assistant.md#when-the-connection-test-fails, guide/assistant.md#rules-for-the-models-address]
+  - q: How do I bring an existing Keycloak realm up to date after upgrading?
+    audience: operator
+    expect: [guide/kubernetes.md#updating-an-existing-realm, user-guide/operators.md#how-to-bring-the-sign-in-server-up-to-date, guide/upgrade.md#sign-in-features-the-redesigned-portal-and-the-assistant-migrations-0059-and-0060]
+  - q: How do I make my app show up in the organisation's app launcher?
+    audience: developer
+    expect: [user-guide/developers.md#how-to-put-your-app-on-the-organisations-home-page]
+  - q: How do I test the assistant without a real model?
+    audience: developer
+    expect: [guide/assistant.md#development-and-tests]

@@ -36,6 +36,7 @@ export function CreateTenant({ open, onClose }: { open: boolean; onClose: () => 
     <Dialog
       open={open}
       onClose={onClose}
+      size="sm"
       title="Create an organisation"
       description="You become its owner and can invite your team."
       onSubmit={() => name.trim() && create.mutate()}

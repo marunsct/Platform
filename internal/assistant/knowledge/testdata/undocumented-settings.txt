@@ -1,0 +1,5 @@
+# Settings maturad reads that no embedded documentation names, found when TestDocsSettings was added
+# (2026-11-29). Document each in docs/guide or docs/user-guide/production.md and remove it from this list; the test
+# fails when a listed setting becomes documented, so the list only shrinks. Never add to it: document instead.
+#
+# Empty since 2026-11-30: every setting maturad reads is documented.

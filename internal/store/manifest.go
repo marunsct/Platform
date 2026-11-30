@@ -3,11 +3,15 @@
 package store
 
 import (
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/marunsct/Platform/internal/fga"
 	"github.com/marunsct/Platform/internal/ids"
@@ -30,6 +34,150 @@ type Manifest struct {
 	Conformance json.RawMessage `json:"conformance,omitempty"`
 	// Authorization is the app's resource permission model for OpenFGA (TS11, technical specification §18).
 	Authorization *Authorization `json:"authorization,omitempty"`
+	// Launch says how the portal's launcher opens the app (access features §3); an app without its url is not
+	// launchable.
+	Launch *Launch `json:"launch,omitempty"`
+}
+
+// Launch is where the launcher sends a member to open the app in an organisation: the app starts a sign-in there
+// with matura_tenant set to the organisation the address names (contract §2).
+type Launch struct {
+	// URL is absolute, on the origin of one of the app's redirect URIs, and may hold the placeholders {tenant} (the
+	// organisation's address name), {tenant_id} and {workspace_id} (its default workspace; empty when none).
+	URL string `json:"url,omitempty"`
+	// Description is plain text, at most 140 characters.
+	Description string `json:"description,omitempty"`
+	// Icon is a data: URI of a PNG, SVG or WebP image in base64, at most 32 KB decoded. The portal shows it only in an
+	// <img>, where an SVG runs no script.
+	Icon string `json:"icon,omitempty"`
+}
+
+// Launch limits (access features §3.2).
+const (
+	maxLaunchURL         = 2000
+	maxLaunchDescription = 140
+	maxLaunchIcon        = 32 << 10
+)
+
+// launchPlaceholders are what a launch URL may hold in braces.
+var launchPlaceholders = []string{"{tenant}", "{tenant_id}", "{workspace_id}"}
+
+// iconTypes are the image types a launch icon may have.
+var iconTypes = []string{"image/png", "image/svg+xml", "image/webp"}
+
+// normalize checks the launch block against the app's redirect URIs.
+func (l *Launch) normalize(redirectURIs []string) error {
+	l.URL, l.Description, l.Icon = strings.TrimSpace(l.URL), strings.TrimSpace(l.Description), strings.TrimSpace(l.Icon)
+	if l.URL != "" {
+		if err := checkLaunchURL(l.URL, redirectURIs); err != nil {
+			return err
+		}
+	}
+	if utf8.RuneCountInString(l.Description) > maxLaunchDescription {
+		return invalid("launch description must be at most %d characters", maxLaunchDescription)
+	}
+	if strings.ContainsFunc(l.Description, unicode.IsControl) {
+		return invalid("launch description must be plain text on one line")
+	}
+	if l.Icon != "" {
+		if err := checkLaunchIcon(l.Icon); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkLaunchURL(raw string, redirectURIs []string) error {
+	if len(raw) > maxLaunchURL {
+		return invalid("launch url must be at most %d characters", maxLaunchURL)
+	}
+	rest := raw
+	for _, p := range launchPlaceholders {
+		rest = strings.ReplaceAll(rest, p, "x")
+	}
+	if strings.ContainsAny(rest, "{}") {
+		return invalid("launch url may hold only the placeholders {tenant}, {tenant_id} and {workspace_id}")
+	}
+	u, err := url.Parse(rest)
+	if err != nil || !u.IsAbs() || u.Host == "" || u.Opaque != "" {
+		return invalid("launch url %q must be an absolute https URL", raw)
+	}
+	if u.User != nil {
+		return invalid("launch url must not hold a user name or password")
+	}
+	if u.Fragment != "" || strings.Contains(rest, "#") {
+		return invalid("launch url must not have a fragment (#…)")
+	}
+	switch {
+	case u.Scheme == "https":
+	case u.Scheme == "http" && loopbackHost(u.Hostname()):
+	default:
+		return invalid("launch url %q must use https (http only for localhost)", raw)
+	}
+	if authority := raw[strings.Index(raw, "://")+3:]; strings.Contains(authority[:strings.IndexAny(authority+"/",
+		"/?")], "{") {
+		return invalid("launch url must not have a placeholder in its host: the origin is checked as it is")
+	}
+	origin := u.Scheme + "://" + strings.ToLower(u.Host)
+	for _, r := range redirectURIs {
+		ru, err := url.Parse(strings.TrimSuffix(r, "*"))
+		if err == nil && ru.Host != "" && ru.Scheme+"://"+strings.ToLower(ru.Host) == origin {
+			return nil
+		}
+	}
+	return invalid("launch url must be on the origin of one of the app's redirect URIs (%s is not)", origin)
+}
+
+// loopbackHost says whether a host is this machine: the only hosts a launch url may reach over plain http.
+func loopbackHost(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(host, "."))
+	return h == "localhost" || h == "127.0.0.1" || h == "::1" || strings.HasSuffix(h, ".localhost")
+}
+
+func checkLaunchIcon(icon string) error {
+	rest, ok := strings.CutPrefix(icon, "data:")
+	meta, data, found := strings.Cut(rest, ",")
+	typ, isBase64 := strings.CutSuffix(meta, ";base64")
+	if !ok || !found || !isBase64 || !slices.Contains(iconTypes, strings.ToLower(typ)) {
+		return invalid("launch icon must be a data: URI of type image/png, image/svg+xml or image/webp, in base64")
+	}
+	if base64.StdEncoding.DecodedLen(len(data)) > maxLaunchIcon+3 {
+		return invalid("launch icon must be at most %d KB", maxLaunchIcon>>10)
+	}
+	raw, err := base64.StdEncoding.DecodeString(data)
+	if err != nil {
+		return invalid("launch icon is not valid base64")
+	}
+	if len(raw) == 0 || len(raw) > maxLaunchIcon {
+		return invalid("launch icon must be at most %d KB", maxLaunchIcon>>10)
+	}
+	return nil
+}
+
+// Expand is the launch URL for an organisation, its placeholders replaced, each value percent-encoded; empty when the
+// app has no launch URL.
+func (l *Launch) Expand(tenantSlug, tenantID, workspaceID string) string {
+	if l == nil || l.URL == "" {
+		return ""
+	}
+	return strings.NewReplacer("{tenant_id}", escapeLaunchValue(tenantID), "{workspace_id}",
+		escapeLaunchValue(workspaceID), "{tenant}", escapeLaunchValue(tenantSlug)).Replace(l.URL)
+}
+
+// escapeLaunchValue percent-encodes everything but the characters unreserved in URIs (RFC 3986 §2.3), so that a value
+// is the same in a path and in a query.
+func escapeLaunchValue(v string) string {
+	var b strings.Builder
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		if 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '-' || c == '.' || c == '_' ||
+			c == '~' {
+			b.WriteByte(c)
+		} else {
+			fmt.Fprintf(&b, "%%%02X", c)
+		}
+	}
+	return b.String()
 }
 
 // Authorization holds the app's OpenFGA model: the DSL as a string or the JSON form. Normalize stores the JSON form
@@ -223,6 +371,14 @@ func (m *Manifest) Normalize() error {
 		u, err := url.Parse(r)
 		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.Fragment != "" {
 			return invalid("auth resource %q must be an absolute http(s) URL without a fragment", r)
+		}
+	}
+	if m.Launch != nil {
+		if err := m.Launch.normalize(m.Auth.RedirectURIs); err != nil {
+			return err
+		}
+		if *m.Launch == (Launch{}) {
+			m.Launch = nil
 		}
 	}
 	if a := m.Authorization; a != nil {

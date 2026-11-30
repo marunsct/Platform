@@ -15,6 +15,7 @@ The samples are small, for learning. The full design rules are in
 - [How to build and run the sample](#how-to-build-and-run-the-sample)
 - [How sign-in and permissions work](#how-sign-in-and-permissions-work)
 - [How to switch organisation](#how-to-switch-organisation)
+- [How to put your app on the organisation's home page](#how-to-put-your-app-on-the-organisations-home-page)
 - [How to give each organisation its own data in PostgreSQL](#how-to-give-each-organisation-its-own-data-in-postgresql)
 - [How to use Valkey or Redis](#how-to-use-valkey-or-redis)
 - [How to run background jobs with Celery](#how-to-run-background-jobs-with-celery)
@@ -380,6 +381,33 @@ curl -s http://localhost:6002/realms/matura/protocol/openid-connect/token \
 ([list](troubleshooting.md#apps-for-developers)).
 
 To draw your own list of organisations, call `api.my_tenants(access_token)` from your server.
+
+## How to put your app on the organisation's home page
+
+The portal shows each member a tile for every app they have a role in, on their organisation's home (**Your apps**)
+and in the top bar's **Apps** menu. Add a `launch` block to the manifest so that the tile opens your app:
+
+```json
+"launch": {
+  "url": "http://localhost:8000/login?org={tenant}",
+  "description": "Notes for your team",
+  "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0i…"
+}
+```
+
+| Field | Rules |
+|---|---|
+| `url` | Required for a tile that opens. An absolute `https` address (`http` only for `localhost`, `127.0.0.1`, `[::1]` and names ending in `.localhost`), on the same origin as one of your `auth.redirect_uris`; no user name, no `#`, at most 2000 characters. It may hold `{tenant}` (the organisation's address name), `{tenant_id}` and `{workspace_id}` (its default workspace; empty when none), each replaced and encoded; no other braces, and none in the host. |
+| `description` | Plain text on one line, at most 140 characters. |
+| `icon` | A `data:` URI of a PNG, SVG or WebP image in base64, at most 32 KB. Nothing is fetched from elsewhere. Without one the tile shows the name's first letter. |
+
+At that address your app starts a sign-in with `matura_tenant` set to the organisation the address names, also when
+it already has a session for another organisation; Keycloak's session makes it silent. The sample's `/login?org=`
+does this ([above](#how-to-switch-organisation)). Apply the manifest again to add or change the block; Matura refuses
+a block that breaks a rule and says which.
+
+An app without `launch.url` gets no link: owners and admins see its tile greyed out with **This app has no launch
+address**. `GET /v1/tenants/{tid}/launcher` returns the same list as the page.
 
 ## How to give each organisation its own data in PostgreSQL
 

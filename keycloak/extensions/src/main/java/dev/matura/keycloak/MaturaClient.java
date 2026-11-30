@@ -198,6 +198,40 @@ public final class MaturaClient {
         return post(URI.create(base + "/internal/v1/sign-in-policy"), body);
     }
 
+    /**
+     * Whether the installation's operators need a second factor ({@code /internal/v1/operator-second-factor}): true
+     * unless maturad says {@code off}. A failure to ask is thrown; callers count it as required.
+     */
+    public boolean operatorSecondFactorRequired() throws IOException, InterruptedException {
+        Answer a = post(URI.create(base + "/internal/v1/operator-second-factor"), Map.of());
+        return a.refused() || !"off".equals(a.claims().get("operator_second_factor"));
+    }
+
+    /**
+     * Whether a first sign-in with a social account may make or link an account ({@code /internal/v1/social-login},
+     * access features §2.3). A refusal (no address, single sign-on only, an unconfirmed account with that address,
+     * registration closed) comes back as a refused Answer with the code and the text for the page.
+     *
+     * @param provider             the provider's alias: google or github
+     * @param accountExists        whether an account already has the address
+     * @param accountEmailVerified whether that account confirmed it
+     * @param registrationAllowed  whether the realm takes new accounts
+     * @param signup               the request's {@code matura_signup} code, or null
+     */
+    public Answer socialLogin(String provider, String email, boolean accountExists, boolean accountEmailVerified,
+                              boolean registrationAllowed, String signup) throws IOException, InterruptedException {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("provider", provider);
+        body.put("email", email == null ? "" : email);
+        body.put("account_exists", accountExists);
+        body.put("account_email_verified", accountEmailVerified);
+        body.put("registration_allowed", registrationAllowed);
+        if (signup != null && !signup.isBlank()) {
+            body.put("signup", signup);
+        }
+        return post(URI.create(base + "/internal/v1/social-login"), body);
+    }
+
     private Answer post(URI uri, Map<String, Object> body) throws IOException, InterruptedException {
         HttpRequest httpReq = HttpRequest.newBuilder(uri)
                 .timeout(Duration.ofSeconds(3))

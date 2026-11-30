@@ -5,8 +5,8 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, Tags } from "lucide-react";
 import { PageHeader, QueryView, errorText } from "../app/states";
-import { Badge, Button, Dialog, EmptyState, Field, Input, Table, Td, Th, THead, Tr, useToast } from "../ui";
-import { operatorKeys, useOperatorApi, type Plan, type PlanBody } from "./api";
+import { Badge, Button, DataTable, EmptyState, Field, FormDialog, Input, useToast, type Column } from "../ui";
+import { operatorKeys, plansChanged, useOperatorApi, type Plan, type PlanBody } from "./api";
 import { LimitFields, applyLimits, formOf, validLimits } from "./limits";
 
 const planID = /^[a-z0-9][a-z0-9_-]{0,39}$/;
@@ -34,28 +34,24 @@ function PlanDialog({ plan, onClose }: { plan: Plan | null; onClose: () => void 
       return api.putPlan(id, body);
     },
     onSuccess: (p) => {
-      void qc.invalidateQueries({ queryKey: operatorKeys.all });
+      void plansChanged(qc);
       toast.success(plan ? `Plan ${p.name} saved` : `Plan ${p.name} created`);
       onClose();
     },
   });
   const ready = planID.test(id) && validLimits(limits);
   return (
-    <Dialog
+    <FormDialog
       open
       onClose={onClose}
       title={plan ? `Edit ${plan.name}` : "New plan"}
       description="Limits apply at once to every tenant on the plan. What they already use stays; only additions are refused."
-      className="w-[min(520px,calc(100vw-32px))]"
-      onSubmit={() => ready && save.mutate()}
-      footer={
-        <>
-          <Button onClick={onClose}>Cancel</Button>
-          <Button type="submit" variant="primary" loading={save.isPending} disabled={!ready}>
-            {plan ? "Save" : "Create plan"}
-          </Button>
-        </>
-      }
+      size="lg"
+      submitLabel={plan ? "Save" : "Create plan"}
+      loading={save.isPending}
+      disabled={!ready}
+      onSubmit={() => save.mutate()}
+      error={save.error ? errorText(save.error) : undefined}
     >
       {plan ? null : (
         <Field label="Plan id" hint="Lower-case letters, digits, _ or -. It cannot be changed later.">
@@ -64,12 +60,7 @@ function PlanDialog({ plan, onClose }: { plan: Plan | null; onClose: () => void 
       )}
       <Field label="Name">{(fid) => <Input id={fid} value={name} onChange={(e) => setName(e.target.value)} placeholder={id} autoFocus={!!plan} />}</Field>
       <LimitFields value={limits} onChange={setLimits} />
-      {save.error ? (
-        <p role="alert" className="text-xs text-danger">
-          {errorText(save.error)}
-        </p>
-      ) : null}
-    </Dialog>
+    </FormDialog>
   );
 }
 
@@ -79,6 +70,50 @@ export function PlansPage() {
   const api = useOperatorApi();
   const plans = useQuery({ queryKey: operatorKeys.plans, queryFn: api.plans });
   const [editing, setEditing] = useState<Plan | "new" | null>(null);
+  const count = (id: string, header: string, key: "max_members" | "max_workspaces" | "max_agents"): Column<Plan> => ({
+    id,
+    header,
+    align: "right",
+    className: "tabular-nums",
+    cell: (p) => limit(p.limits[key]),
+  });
+  const columns: Column<Plan>[] = [
+    {
+      id: "plan",
+      header: "Plan",
+      priority: 1,
+      cell: (p) => (
+        <div className="py-1">
+          <div className="font-medium text-fg">{p.name}</div>
+          <div className="font-mono text-caption font-normal text-fg-muted">{p.id}</div>
+        </div>
+      ),
+    },
+    count("members", "Members", "max_members"),
+    count("workspaces", "Workspaces", "max_workspaces"),
+    count("agents", "Agents", "max_agents"),
+    { id: "apps", header: "Apps", className: "text-fg-muted", cell: (p) => (!p.limits.apps || p.limits.apps.includes("*") ? "any app" : p.limits.apps.join(", ") || "none") },
+    {
+      id: "data",
+      header: "Data",
+      className: "text-fg-muted",
+      cell: (p) => (
+        <span>
+          {p.data_mode_required ?? p.data_mode_default} {p.dedicated ? <Badge>dedicated server</Badge> : null}
+        </span>
+      ),
+    },
+    {
+      id: "actions",
+      header: <span className="sr-only">Actions</span>,
+      align: "right",
+      cell: (p) => (
+        <Button size="sm" variant="ghost" aria-label={`Edit ${p.name}`} onClick={() => setEditing(p)}>
+          Edit
+        </Button>
+      ),
+    },
+  ];
   return (
     <>
       <PageHeader
@@ -91,51 +126,19 @@ export function PlansPage() {
         }
       />
       <QueryView query={plans}>
-        {(list) =>
-          list.length === 0 ? (
-            <EmptyState icon={<Tags />} title="No plans">
-              A tenant without a plan has no limits.
-            </EmptyState>
-          ) : (
-            <Table>
-              <THead>
-                <tr>
-                  <Th>Plan</Th>
-                  <Th className="text-right">Members</Th>
-                  <Th className="text-right">Workspaces</Th>
-                  <Th className="text-right">Agents</Th>
-                  <Th className="hidden md:table-cell">Apps</Th>
-                  <Th className="hidden md:table-cell">Data</Th>
-                  <Th aria-label="Actions" />
-                </tr>
-              </THead>
-              <tbody>
-                {list.map((p) => (
-                  <Tr key={p.id}>
-                    <Td>
-                      <div className="font-medium text-fg">{p.name}</div>
-                      <div className="font-mono text-xs text-fg-muted">{p.id}</div>
-                    </Td>
-                    <Td className="text-right tabular-nums">{limit(p.limits.max_members)}</Td>
-                    <Td className="text-right tabular-nums">{limit(p.limits.max_workspaces)}</Td>
-                    <Td className="text-right tabular-nums">{limit(p.limits.max_agents)}</Td>
-                    <Td className="hidden text-fg-muted md:table-cell">
-                      {!p.limits.apps || p.limits.apps.includes("*") ? "any app" : p.limits.apps.join(", ") || "none"}
-                    </Td>
-                    <Td className="hidden text-fg-muted md:table-cell">
-                      {p.data_mode_required ?? p.data_mode_default} {p.dedicated ? <Badge>dedicated server</Badge> : null}
-                    </Td>
-                    <Td className="text-right">
-                      <Button size="sm" variant="ghost" aria-label={`Edit ${p.name}`} onClick={() => setEditing(p)}>
-                        Edit
-                      </Button>
-                    </Td>
-                  </Tr>
-                ))}
-              </tbody>
-            </Table>
-          )
-        }
+        {(list) => (
+          <DataTable
+            label="Plans"
+            columns={columns}
+            rows={list}
+            rowKey={(p) => p.id}
+            empty={
+              <EmptyState icon={<Tags />} title="No plans">
+                A tenant without a plan has no limits.
+              </EmptyState>
+            }
+          />
+        )}
       </QueryView>
       {editing ? <PlanDialog plan={editing === "new" ? null : editing} onClose={() => setEditing(null)} /> : null}
     </>

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// The switcher at the top of the sidebar: the person's own organisations, found by typing, and Installation for
+// The switcher at the top of the rail: the person's own organisations, found by typing, and Installation for
 // operators. Its list follows the combobox-with-listbox pattern: arrow keys, Home, End, Enter, Escape.
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { Link, useMatches, useNavigate } from "@tanstack/react-router";
@@ -7,10 +7,10 @@ import { Building2, Check, ChevronsUpDown, LayoutList, Plus, Server } from "luci
 import { matching, SEARCH_ABOVE } from "./organisations";
 import { rememberTenant } from "./theme";
 import { TenantStatus } from "../operator/status";
-import { cx, Input } from "../ui";
+import { cx, Input, Seal } from "../ui";
 import type { MyTenant } from "../lib/types";
 
-const action = "flex min-h-8 w-full items-center gap-2 rounded px-2 text-left text-[13px] text-fg-muted hover:bg-bg-muted hover:text-fg [&_svg]:size-4 [&_svg]:shrink-0";
+const action = "flex min-h-(--control-h) w-full items-center gap-2 rounded-sm px-2 text-left text-body text-fg-muted hover:bg-bg-muted hover:text-fg [&_svg]:size-4 [&_svg]:shrink-0";
 
 export interface SwitcherProps {
   list: MyTenant[];
@@ -18,12 +18,16 @@ export interface SwitcherProps {
   tid: string;
   /** What the button says. */
   name: string;
+  /** The person's role there, under the name. */
+  role?: string;
+  /** The rail is folded: the button shows the seal alone. */
+  collapsed?: boolean;
   installation: boolean;
   operator: boolean;
   onCreate?: () => void;
 }
 
-export function OrganisationSwitcher({ list, tid, name, installation, operator, onCreate }: SwitcherProps) {
+export function OrganisationSwitcher({ list, tid, name, role, collapsed, installation, operator, onCreate }: SwitcherProps) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -50,22 +54,30 @@ export function OrganisationSwitcher({ list, tid, name, installation, operator, 
     >
       <button
         ref={trigger}
+        type="button"
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
         aria-haspopup="dialog"
-        className="flex h-9 w-full items-center gap-2 rounded-md border border-border bg-bg-elevated px-2 text-left hover:bg-bg-muted"
+        className={cx(
+          "flex min-h-11 w-full items-center gap-2 rounded-sm border border-rail-border text-left hover:bg-rail-hover",
+          collapsed ? "justify-center px-0" : "px-2",
+        )}
       >
-        <span aria-hidden className="inline-flex size-5 shrink-0 items-center justify-center rounded bg-accent text-[10px] font-semibold text-accent-fg">
-          {installation ? <Server className="size-3" /> : name.slice(0, 1).toUpperCase()}
+        <Seal name={name} id={installation ? "installation" : tid || name}>
+          {installation ? <Server /> : undefined}
+        </Seal>
+        <span className={collapsed ? "sr-only" : "min-w-0 flex-1 py-1"}>
+          <span className="block truncate text-body font-medium text-rail-fg">{name}</span>
+          {role ? <span className="block truncate text-caption font-normal text-rail-fg-muted">{role}</span> : null}
         </span>
-        <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{name}</span>
-        <ChevronsUpDown className="size-3.5 shrink-0 text-fg-subtle" aria-hidden />
+        {collapsed ? null : <ChevronsUpDown className="size-3.5 shrink-0 text-rail-fg-muted" aria-hidden />}
       </button>
       {open ? (
         <div
           role="dialog"
           aria-label="Switch organisation"
-          className="fade-in absolute top-full left-0 z-40 mt-1 flex w-full min-w-56 flex-col gap-1 rounded-md border border-border bg-bg-elevated p-1 shadow-lg shadow-black/5"
+          // a surface above the rail: the page's own focus colour, not the rail's
+          className="fade-in absolute top-full left-0 z-40 mt-1 flex w-full min-w-56 flex-col gap-1 rounded-md bg-bg-elevated p-1 text-fg shadow-2 [&_:focus-visible]:outline-accent"
         >
           {operator ? (
             <>
@@ -193,12 +205,12 @@ function OrganisationList({ list, current, onChosen }: { list: MyTenant[]; curre
             // the pointer moves the active entry, without scrolling the list under it
             onMouseMove={() => i !== at && setActive(i)}
             onMouseDown={(e) => e.preventDefault()} // focus stays where typing happens
-            className={cx("flex min-h-8 cursor-pointer items-center gap-2 rounded px-2 py-1 text-[13px]", i === at ? "bg-bg-muted text-fg" : "text-fg-muted", t.id === current && "font-medium text-fg")}
+            className={cx("flex min-h-(--control-h) cursor-pointer items-center gap-2 rounded-sm px-2 py-1 text-body", i === at ? "bg-bg-muted text-fg" : "text-fg-muted", t.id === current && "font-medium text-fg")}
           >
             {t.id === current ? <Check className="size-4 shrink-0" aria-hidden /> : <Building2 className="size-4 shrink-0" aria-hidden />}
             <span className="min-w-0 flex-1 truncate">{t.name}</span>
             {t.status !== "active" ? <TenantStatus status={t.status} /> : null}
-            <span className="text-[11px] text-fg-muted">{t.tenant_role}</span>
+            <span className="text-caption font-normal text-fg-muted">{t.tenant_role}</span>
           </li>
         ))}
       </ul>

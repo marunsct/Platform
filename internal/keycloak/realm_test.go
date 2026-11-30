@@ -82,7 +82,8 @@ func TestRealmRequiresASecondFactorOfOperators(t *testing.T) {
 	conditional("matura sso operator", "matura sso operator second factor")
 	steps := realm.Flows[flows["matura sso operator"]].Executions
 	first, last := steps[0], steps[len(steps)-1]
-	if first.Authenticator != "conditional-user-role" || first.Requirement != "REQUIRED" ||
+	// Matura's condition, which also asks maturad whether operators need one (MATURA_OPERATOR_SECOND_FACTOR)
+	if first.Authenticator != "matura-operator-second-factor" || first.Requirement != "REQUIRED" ||
 		configs[first.Config]["condUserRole"] != cfg.OperatorRole {
 		t.Errorf("the sub-flow's condition: %+v %v", first, configs[first.Config])
 	}
@@ -132,6 +133,67 @@ func TestRealmRecordsSignInEvents(t *testing.T) {
 		"UPDATE_PASSWORD", "UPDATE_TOTP", "REMOVE_TOTP", "UPDATE_CREDENTIAL", "REMOVE_CREDENTIAL"} {
 		if !slices.Contains(realm.EventTypes, want) {
 			t.Errorf("event type %s is not recorded", want)
+		}
+	}
+}
+
+// TestRealmSocialFirstLogin reads the shipped realm's first-login flow for Google and GitHub (access features §2.3):
+// Matura's rules first, then an account is made or, for an existing one, linked only after it is proven; never linked
+// without proof, and the address is never reviewed (edited) before the account exists.
+func TestRealmSocialFirstLogin(t *testing.T) {
+	raw, err := os.ReadFile("../../keycloak/realm/matura-realm.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var realm struct {
+		Flows []struct {
+			Alias      string `json:"alias"`
+			TopLevel   bool   `json:"topLevel"`
+			Executions []struct {
+				Authenticator string `json:"authenticator"`
+				Flow          string `json:"flowAlias"`
+				Requirement   string `json:"requirement"`
+			} `json:"authenticationExecutions"`
+		} `json:"authenticationFlows"`
+	}
+	if err := json.Unmarshal(raw, &realm); err != nil {
+		t.Fatal(err)
+	}
+	type step struct{ what, requirement string }
+	flows := map[string][]step{}
+	for _, f := range realm.Flows {
+		for _, e := range f.Executions {
+			what := e.Authenticator
+			if e.Flow != "" {
+				what = "flow:" + e.Flow
+			}
+			flows[f.Alias] = append(flows[f.Alias], step{what, e.Requirement})
+		}
+	}
+	want := map[string][]step{
+		"matura social first login": {{"matura-social", "REQUIRED"}, {"flow:matura social account", "REQUIRED"}},
+		"matura social account": {{"idp-create-user-if-unique", "ALTERNATIVE"},
+			{"flow:matura social existing account", "ALTERNATIVE"}},
+		"matura social existing account": {{"idp-confirm-link", "REQUIRED"},
+			{"flow:matura social prove account", "REQUIRED"}},
+		"matura social prove account": {{"idp-email-verification", "ALTERNATIVE"},
+			{"flow:matura social reauthenticate", "ALTERNATIVE"}},
+		"matura social reauthenticate": {{"idp-username-password-form", "REQUIRED"},
+			{"flow:matura social second factor", "CONDITIONAL"}},
+		"matura social second factor": {{"conditional-user-configured", "REQUIRED"}, {"auth-otp-form", "ALTERNATIVE"},
+			{"webauthn-authenticator", "ALTERNATIVE"}, {"webauthn-authenticator-passwordless", "ALTERNATIVE"},
+			{"auth-recovery-authn-code-form", "ALTERNATIVE"}},
+	}
+	for alias, steps := range want {
+		if !slices.Equal(flows[alias], steps) {
+			t.Errorf("flow %q: %v, want %v", alias, flows[alias], steps)
+		}
+	}
+	for alias := range want {
+		for _, s := range flows[alias] {
+			if s.what == "idp-auto-link" || s.what == "idp-review-profile" {
+				t.Errorf("flow %q has %s", alias, s.what)
+			}
 		}
 	}
 }

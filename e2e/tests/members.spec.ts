@@ -53,6 +53,7 @@ test("owner: sees a member's sessions, signs them out, deactivates and reactivat
   await page.getByRole("dialog").filter({ hasText: "They stay a member" }).getByRole("button", { name: "Deactivate" }).click();
   await expect(dialog).toContainText("Deactivated: no access to this organisation.");
   await expect(row).toContainText("deactivated");
+  await expect(page.getByText(/ is deactivated$/)).toBeVisible(); // the row changes before the server answers
   expect((await owner.call("GET", `/v1/tenants/${tenant.id}/members`)).items.find((m: { user_id: string }) => m.user_id === memberId).status).toBe("deactivated");
   await dialog.getByRole("button", { name: "Reactivate" }).click();
   await expect(dialog).toContainText("Active in this organisation.");

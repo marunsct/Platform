@@ -4,9 +4,10 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useApp } from "../app/context";
 import { keys } from "../app/queries";
-import { Card, QueryView, errorText } from "../app/states";
+import { QueryView, errorText } from "../app/states";
 import type { SecurityPolicy } from "../lib/types";
-import { Button, ConfirmDialog, useToast } from "../ui";
+import { Button, Card, ConfirmDialog, Section, useToast } from "../ui";
+import { auditChanged } from "./api";
 
 export function TenantSecurity({ tid }: { tid: string }) {
   const { ep } = useApp();
@@ -24,6 +25,7 @@ export function TenantSecurity({ tid }: { tid: string }) {
       ),
     onSuccess: (after) => {
       qc.setQueryData(keys.securityPolicy(tid), after);
+      void auditChanged(qc);
       toast.success("IP allow-list lifted");
     },
     onError: (e) => {
@@ -33,18 +35,17 @@ export function TenantSecurity({ tid }: { tid: string }) {
     onSettled: () => setAsking(false),
   });
   return (
-    <section aria-label="IP allow-list" className="mt-8">
-      <h2 className="mb-3 text-sm font-semibold text-fg">IP allow-list</h2>
+    <Section title="IP allow-list" label="IP allow-list">
       <QueryView query={policy} rows={1}>
         {(p) => (
           <Card className="flex flex-wrap items-center justify-between gap-3 p-4">
             {p.ip_allowlist.length === 0 ? (
-              <p className="text-[13px] text-fg-muted">None: its members may connect from any address.</p>
+              <p className="text-body text-fg-muted">None: its members may connect from any address.</p>
             ) : (
               <>
                 <div className="min-w-0">
-                  <p className="text-[13px] text-fg-muted">Its members may connect only from:</p>
-                  <p className="font-mono text-xs break-words text-fg">{p.ip_allowlist.join(", ")}</p>
+                  <p className="text-body text-fg-muted">Its members may connect only from:</p>
+                  <p className="font-mono text-small break-words text-fg">{p.ip_allowlist.join(", ")}</p>
                 </div>
                 <Button onClick={() => setAsking(true)}>Lift IP allow-list</Button>
               </>
@@ -62,6 +63,6 @@ export function TenantSecurity({ tid }: { tid: string }) {
         description="Do this when the organisation locked itself out. Its members can then connect from any address until an owner or admin sets a new list. The rest of its security policy stays."
         confirmLabel="Lift it"
       />
-    </section>
+    </Section>
   );
 }

@@ -3,6 +3,7 @@
 package api_test
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -55,6 +56,15 @@ func TestSSOOnly(t *testing.T) {
 
 	owner.must(http.StatusNotFound, "PATCH", base, map[string]any{"sso_only": true}) // no connection yet
 	verifyDomain(t, owner, dns, aid, "acme.test")
+	// the domain list says whether a provider is connected, so the organisation's home need not read a 404
+	ssoState := func(want string) {
+		t.Helper()
+		got := admin.must(http.StatusOK, "GET", "/v1/tenants/"+aid+"/domains", nil)["sso"].(map[string]any)
+		if s := fmt.Sprintf("connected=%v sso_only=%v", got["connected"], got["sso_only"]); s != want {
+			t.Errorf("domains' sso: %s, want %s", s, want)
+		}
+	}
+	ssoState("connected=false sso_only=false")
 	fake.Lock()
 	fake.Imports["https://login.acme.test/.well-known/openid-configuration"] = map[string]string{
 		"issuer": "https://login.acme.test/", "authorizationUrl": "https://login.acme.test/authorize",
@@ -65,6 +75,7 @@ func TestSSOOnly(t *testing.T) {
 	if c["sso_only"] != false {
 		t.Fatalf("a new connection requires nothing: %v", c)
 	}
+	ssoState("connected=true sso_only=false")
 	allowed(member.user, "member@acme.test", "password", false, false)
 
 	member.must(http.StatusForbidden, "PATCH", base, map[string]any{"sso_only": true})
@@ -87,6 +98,7 @@ func TestSSOOnly(t *testing.T) {
 	if on["sso_only"] != true || on["version"] == c["version"] {
 		t.Fatalf("enabled: %v", on)
 	}
+	ssoState("connected=true sso_only=true")
 	if again := owner.must(http.StatusOK, "PATCH", base, map[string]any{"sso_only": true}); again["version"] != on["version"] {
 		t.Fatalf("no change keeps the version: %v", again)
 	}

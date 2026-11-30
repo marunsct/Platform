@@ -1,7 +1,8 @@
 # For operators
 
 The **operator** looks after the whole installation. Your pages are under **Installation** in the portal
-(`/portal/operator`). A coloured bar at the top reminds you that changes affect the whole installation.
+(`/portal/operator`). The sidebar takes another colour there and says **Installation: operator pages, across every
+organisation**, to remind you that changes affect the whole installation.
 
 - [How to become an operator](#how-to-become-an-operator)
 - [How to register a database or cache server](#how-to-register-a-database-or-cache-server)
@@ -13,6 +14,11 @@ The **operator** looks after the whole installation. Your pages are under **Inst
 - [How to get support access](#how-to-get-support-access)
 - [How to manage a user account](#how-to-manage-a-user-account)
 - [How to free an email address](#how-to-free-an-email-address)
+- [How to turn on Google or GitHub sign-in](#how-to-turn-on-google-or-github-sign-in)
+- [How to stop asking for a second factor](#how-to-stop-asking-for-a-second-factor)
+- [How to control self sign-up](#how-to-control-self-sign-up)
+- [How to set up the assistant](#how-to-set-up-the-assistant)
+- [How to bring the sign-in server up to date](#how-to-bring-the-sign-in-server-up-to-date)
 - [How to check the installation is healthy](#how-to-check-the-installation-is-healthy)
 
 ## How to become an operator
@@ -167,6 +173,108 @@ Matura sees a new person and refuses it, because the old account still holds the
 
 **Delete** is refused while the old account is the only owner of an organisation. Matura cannot yet move that ownership
 to the new account: if the organisation has no other owner, ask for help before deleting anything.
+
+## How to turn on Google or GitHub sign-in
+
+Matura makes the sign-in buttons itself from two settings per provider: the **client ID** and **client secret** of an
+OAuth client you create at Google or GitHub. The address to register there is
+`<sign-in server>/realms/matura/broker/google/endpoint` (or `github`). It must match character for character: on a
+test machine it is `http://localhost:6002/realms/matura/broker/google/endpoint`, with `localhost`, not `127.0.0.1`.
+
+**Google**
+
+1. Open https://console.cloud.google.com and create or choose a project.
+2. **APIs & Services** → **OAuth consent screen** (or **Google Auth Platform** → **Branding**): an app name and your
+   support address. **Audience**: **External**, status **Testing**, and add under **Test users** every Google address
+   that will sign in (up to 100; Google refuses others until you publish the app). **Data access**: only `openid`,
+   `email` and `profile`, which need no review by Google.
+3. **Clients** → **Create client** → **Web application**. Under **Authorised redirect URIs** add
+   `http://localhost:6002/realms/matura/broker/google/endpoint`. Leave **Authorised JavaScript origins** empty. Google
+   accepts `http` for `localhost` only.
+4. Copy the client ID and secret into `deploy/compose/.env`:
+
+   ```
+   MATURA_COMPOSE_GOOGLE_CLIENT_ID=…
+   MATURA_COMPOSE_GOOGLE_CLIENT_SECRET=…
+   ```
+
+5. For a real server, add `https://<sign-in server>/realms/matura/broker/google/endpoint` to the same client and
+   publish the app (or keep test users).
+
+**GitHub**
+
+1. Open https://github.com/settings/developers → **OAuth Apps** → **New OAuth App** (an OAuth App, not a GitHub App).
+2. Any **Application name**. **Homepage URL**: `http://localhost:6001/portal/`. **Authorization callback URL**:
+   `http://localhost:6002/realms/matura/broker/github/endpoint`. Leave **Enable Device Flow** off.
+3. Click **Register application**, then **Generate a new client secret**. Copy the client ID and the secret (shown
+   once) into `deploy/compose/.env` as `MATURA_COMPOSE_GITHUB_CLIENT_ID=…` and `MATURA_COMPOSE_GITHUB_CLIENT_SECRET=…`.
+4. A GitHub OAuth App has one callback address: make a second app for a real server, with
+   `https://<sign-in server>/realms/matura/broker/github/endpoint`.
+
+Then start the stack again: `docker compose -f deploy/compose/compose.yaml up --build -d`.
+
+**You should see** **Continue with Google** (or GitHub) on the sign-in page within a couple of minutes.
+
+- On Kubernetes the settings are `MATURA_SOCIAL_GOOGLE_CLIENT_ID`, `MATURA_SOCIAL_GOOGLE_CLIENT_SECRET`, the optional
+  `MATURA_SOCIAL_GOOGLE_HOSTED_DOMAIN` (one Google Workspace domain only), `MATURA_SOCIAL_GITHUB_CLIENT_ID` and
+  `MATURA_SOCIAL_GITHUB_CLIENT_SECRET`, fed from a Secret
+  ([Kubernetes guide](../guide/kubernetes.md#sign-in-with-google-or-github)). Set both of a pair, or neither.
+- GitHub sign-up confirms each new address by email, so it needs working mail (on a test machine, the mailbox at
+  http://localhost:6003). Google needs none.
+- GitHub's and Google's pages change often; the field names above are what matters.
+- Remove the lines and start again to turn a provider off. People's links to it are kept.
+
+## How to stop asking for a second factor
+
+| You want | Do |
+|---|---|
+| Operators not asked | `MATURA_OPERATOR_SECOND_FACTOR=off` (test machine: `MATURA_COMPOSE_OPERATOR_SECOND_FACTOR=off` in `deploy/compose/.env`), then restart. An existing sign-in server also needs [the update](#how-to-bring-the-sign-in-server-up-to-date) once. |
+| Members of an organisation not asked | An owner turns **Require a second factor** off in the organisation's **Settings**. |
+| Yourself not asked | [Remove your factor](members.md#how-to-remove-your-second-factor) in **My account**. |
+| Nobody ever asked | The three above. There is no fourth switch. |
+
+A factor a person set up themselves is always asked for. `MATURA_OPERATOR_SECOND_FACTOR` is `required` (the default of a
+new installation) or `off`; an installation upgraded from before it existed is `off` until you set it. With `off`,
+your password alone opens every organisation's support access and the whole operator API: the **Installation**
+dashboard says **Operators sign in without a second factor**, maturad warns when it starts, and `matura check` reports
+it. More: [a second factor for operators](../guide/kubernetes.md#a-second-factor-for-operators).
+
+## How to control self sign-up
+
+Organisations' owners and admins can make [sign-up links](organisation-admins.md#how-to-let-people-sign-up-with-a-link).
+Your settings:
+
+| Setting | Effect |
+|---|---|
+| `MATURA_SELF_SIGNUP` | `on` (default): organisations may make links. `off`: they cannot, and existing links stop working. |
+| `MATURA_SIGNUP_LINK_MAX_USES` | The most people one link may let in. Default 1000. |
+| `MATURA_SIGNUP_MEMBERS_CREATE_TENANTS` | `on`: people who joined only by sign-up links may create organisations. Default `off`. |
+| `MATURA_SIGNUP_UNVERIFIED` | Leave it off. `on` is refused at start-up: every link takes confirmed addresses only. |
+
+A plan can leave links out: `"features": {"self_signup": false}`. People can still register and create organisations
+of their own while `MATURA_TENANT_SIGNUP` is `open`; to show demos to invited people only, set it to `operators`.
+
+## How to set up the assistant
+
+Open **Assistant** under **Platform**. Choose **Anthropic**, **OpenAI** or **Local model**, fill in the address, model
+and key, write the sentence people see about where answers come from, click **Test connection**, then **Turn on**.
+It starts off, and organisations' owners can turn it off for theirs. Step by step, with a local model on a test
+machine and what is sent where: [the assistant guide](../guide/assistant.md).
+
+## How to bring the sign-in server up to date
+
+The sign-in server reads Matura's starting setup (the realm) only once, so an installation made by an earlier version
+lacks what later versions added: Google and GitHub sign-in, the operator rule for company sign-in, Matura's sign-in
+look, and the agent consent page's address. A script adds them:
+
+```sh
+KC_ADMIN_USER=<admin> KC_ADMIN_PASSWORD=<password> python3 keycloak/update_realm.py --url <sign-in server admin address>
+```
+
+It says what is missing and changes nothing. Run it again with `--apply` to make the changes. It leaves users, sessions
+and anything changed by hand alone, and it is safe to run again. On a test machine you need nothing: every
+`docker compose … up` runs it (the service `keycloak-realm-update`). Details:
+[Kubernetes guide](../guide/kubernetes.md#updating-an-existing-realm).
 
 ## How to check the installation is healthy
 

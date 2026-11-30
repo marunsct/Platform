@@ -1,0 +1,307 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Brings a realm that already exists up to date with keycloak/realm/matura-realm.json, for what Keycloak's realm import
+cannot do (it imports a realm only when there is none): access features §6 of docs/review/2026-11-29-access-features.md.
+
+    KC_ADMIN_USER=admin KC_ADMIN_PASSWORD=... python3 keycloak/update_realm.py --url https://login.example.com
+        # says what is missing; exit status 3 when something is, 0 when the realm is current, 1 on error
+    KC_ADMIN_USER=admin KC_ADMIN_PASSWORD=... python3 keycloak/update_realm.py --url https://login.example.com --apply
+        # makes the changes and prints each; run it again at any time: what is in place is left alone
+
+What it does:
+  R1  adds the flow "matura social first login" and its sub-flows, which Google and GitHub sign-in use, exactly as
+      the realm file has them (read from --realm-file). A flow that exists is never edited. maturad binds the providers
+      to it at its next start (MATURA_SOCIAL_*); until then the new flows are unused.
+  R2  in the sub-flow "matura sso operator" (operators who sign in through an organisation's identity provider),
+      replaces Keycloak's condition "conditional-user-role" by Matura's "matura-operator-second-factor" with the same
+      role, so that MATURA_OPERATOR_SECOND_FACTOR=off is obeyed there too. Only when the sub-flow holds exactly the
+      stock condition for that role; otherwise it says so and leaves it alone.
+  theme  sets the realm's sign-in theme to Matura's ("matura", in Matura's Keycloak image), when the realm still has
+      Keycloak's own (none set, or "keycloak"/"keycloak.v2"); a theme chosen by hand is left alone.
+  consent  adds the agent consent page (<maturad>/agents/consent) to the redirect URIs of the portal's client
+      "matura-console", beside each <maturad>/invitations/accept it already has; without it, signing in on that page
+      fails with "Invalid parameter: redirect_uri".
+
+The Keycloak it talks to must run Matura's image of this release (it refuses to change anything otherwise). Needs
+Python 3 only. KC_ADMIN_TOKEN (an access token of a realm administrator) can be given instead of a user and password.
+"""
+import argparse
+import json
+import os
+import sys
+import urllib.parse
+import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from require_operator_second_factor import Keycloak, add_execution, add_subflow, admin_token  # noqa: E402
+
+# the top-level flows this script adds when they are missing, with every sub-flow they hold
+NEW_FLOWS = ["matura social first login"]
+OPERATOR_SUBFLOW = "matura sso operator"
+OPERATOR_CONFIG = "matura sso operator role"
+STOCK_CONDITION = "conditional-user-role"
+OPERATOR_CONDITION = "matura-operator-second-factor"
+INCOMPLETE = " incomplete"  # the alias a new top-level flow has until all of it is in place
+THEME = "matura"
+STOCK_THEMES = ("", "keycloak", "keycloak.v2")
+CONSOLE = "matura-console"
+ACCEPT, CONSENT = "/invitations/accept", "/agents/consent"
+
+
+def q(alias):
+    return urllib.parse.quote(alias, safe="")
+
+
+class Plan:
+    """What is missing, and with --apply what was done."""
+
+    def __init__(self, apply):
+        self.apply, self.pending, self.notes = apply, [], []
+
+    def todo(self, what):
+        self.pending.append(what)
+        print(("changing: " if self.apply else "missing: ") + what, flush=True)
+
+    def note(self, what):
+        self.notes.append(what)
+        print("note: " + what, flush=True)
+
+
+def realm_flows(path):
+    with open(path, encoding="utf-8") as f:
+        realm = json.load(f)
+    flows = {f["alias"]: f for f in realm.get("authenticationFlows", [])}
+    configs = {c["alias"]: c for c in realm.get("authenticatorConfig", [])}
+    return flows, configs
+
+
+def providers_used(alias, flows, seen=None):
+    """Every authenticator the flow and its sub-flows name."""
+    seen = set() if seen is None else seen
+    out = set()
+    for e in flows[alias]["authenticationExecutions"]:
+        if e.get("authenticatorFlow"):
+            if e["flowAlias"] not in seen:
+                seen.add(e["flowAlias"])
+                out |= providers_used(e["flowAlias"], flows, seen)
+        else:
+            out.add(e["authenticator"])
+    return out
+
+
+def subflows(alias, flows):
+    out = []
+    for e in flows[alias]["authenticationExecutions"]:
+        if e.get("authenticatorFlow"):
+            out += [e["flowAlias"]] + subflows(e["flowAlias"], flows)
+    return out
+
+
+def available(kc):
+    """The authenticators, conditions included, this Keycloak offers."""
+    names = set()
+    for path in ("/authentication/authenticator-providers", "/authentication/form-action-providers",
+                 "/authentication/client-authenticator-providers"):
+        names |= {p["id"] for p in kc.call("GET", path) or []}
+    return names
+
+
+def fill(kc, parent, alias, flows, configs):
+    """Adds the executions of the realm file's flow `alias` to the realm's flow `parent` (its copy), in order."""
+    for e in sorted(flows[alias]["authenticationExecutions"], key=lambda e: e.get("priority", 0)):
+        if e.get("authenticatorFlow"):
+            sub = flows[e["flowAlias"]]
+            add_subflow(kc, parent, sub["alias"], sub.get("description", ""))
+            named = next(x for x in kc.executions(parent)
+                         if x.get("authenticationFlow") and x.get("displayName") == sub["alias"] and x["level"] == 0)
+            named["requirement"] = e["requirement"]
+            kc.call("PUT", f"/authentication/flows/{q(parent)}/executions", named)
+            fill(kc, sub["alias"], sub["alias"], flows, configs)
+        else:
+            added = add_execution(kc, parent, e["authenticator"], e["requirement"])
+            if e.get("authenticatorConfig"):
+                c = configs[e["authenticatorConfig"]]
+                kc.call("POST", f"/authentication/executions/{added['id']}/config",
+                        {"alias": c["alias"], "config": c.get("config", {})})
+
+
+def by_alias(kc):
+    return {f["alias"]: f for f in kc.call("GET", "/authentication/flows")}
+
+
+def add_flow(kc, alias, flows, configs):
+    """Makes the top-level flow under a temporary alias and renames it once complete, so that nothing (maturad looks
+    for the alias) sees half of it. A copy left by a run that failed is removed first."""
+    flow = flows[alias]
+    existing = by_alias(kc)
+    half = existing.get(alias + INCOMPLETE)
+    if half:
+        kc.call("DELETE", f"/authentication/flows/{half['id']}")
+        existing = by_alias(kc)
+    # sub-flows are not listed with the top-level flows: ask for each
+    taken = [s for s in subflows(alias, flows) if s in existing
+             or kc.call("GET", f"/authentication/flows/{q(s)}/executions", missing_ok=True) is not None]
+    if taken:
+        sys.exit(f'cannot add "{alias}": the realm already has flows named {taken}; rename or delete them in Keycloak')
+    temp = alias + INCOMPLETE
+    kc.call("POST", "/authentication/flows", {"alias": temp, "description": flow.get("description", ""),
+                                              "providerId": flow.get("providerId", "basic-flow"),
+                                              "topLevel": True, "builtIn": False})
+    fill(kc, temp, alias, flows, configs)
+    made = by_alias(kc)[temp]
+    made.update({"alias": alias, "description": flow.get("description", "")})
+    kc.call("PUT", f"/authentication/flows/{made['id']}", made)
+
+
+def login_theme(kc):
+    """The state of the sign-in theme: 'current', 'stock' (Keycloak's own, to be replaced) or the theme set by hand."""
+    theme = (kc.call("GET", "") or {}).get("loginTheme") or ""
+    if theme == THEME:
+        return "current"
+    return "stock" if theme in STOCK_THEMES else theme
+
+
+def themes_offered(kc, url):
+    """The sign-in themes this Keycloak offers (its server info, outside the realm's admin path)."""
+    req = urllib.request.Request(url.rstrip("/") + "/admin/serverinfo", headers={"Authorization": "Bearer " + kc.token})
+    with urllib.request.urlopen(req, timeout=30) as res:
+        info = json.load(res)
+    return {t["name"] for t in info.get("themes", {}).get("login", [])}
+
+
+def console_client(kc):
+    found = kc.call("GET", "/clients?clientId=" + q(CONSOLE)) or []
+    return found[0] if found else None
+
+
+def consent_uris_missing(client):
+    """The consent page's addresses the portal's client lacks: one beside each invitation-accept address."""
+    uris = client.get("redirectUris") or []
+    wanted = [u[: -len(ACCEPT)] + CONSENT for u in uris if u.endswith(ACCEPT)]
+    return [u for u in wanted if u not in uris]
+
+
+def operator_condition(kc, role):
+    """The state of R2: 'current', 'stock' (with the stock execution), 'other' or 'absent'."""
+    steps = kc.call("GET", f"/authentication/flows/{q(OPERATOR_SUBFLOW)}/executions", missing_ok=True)
+    if steps is None:
+        return "absent", None
+    steps = [e for e in steps if e["level"] == 0]
+    kinds = [e.get("providerId") for e in steps]
+    if OPERATOR_CONDITION in kinds and STOCK_CONDITION not in kinds:
+        return "current", None
+    stock = [e for e in steps if e.get("providerId") == STOCK_CONDITION]
+    if len(stock) == 1 and stock[0].get("requirement") == "REQUIRED" and stock[0].get("authenticationConfig"):
+        config = kc.call("GET", f"/authentication/config/{stock[0]['authenticationConfig']}")
+        values = config.get("config", {})
+        if values.get("condUserRole") == role and values.get("condNot", "false") in ("false", ""):
+            return "stock", (stock[0], config)
+    return "other", None
+
+
+def swap_operator_condition(kc, stock, config, role):
+    """R2 in an order that never leaves operators unasked: Matura's condition is added next to the stock one (both
+    must hold, which is the stock rule while maturad says required), then the stock one is removed, then the new
+    condition takes the config's alias (MaturaSsoAuthenticator reads the role by it) and the first place."""
+    added = add_execution(kc, OPERATOR_SUBFLOW, OPERATOR_CONDITION, "DISABLED")
+    kc.call("POST", f"/authentication/executions/{added['id']}/config",
+            {"alias": OPERATOR_CONFIG + " new", "config": {"condUserRole": role}})
+    added["requirement"] = "REQUIRED"
+    kc.call("PUT", f"/authentication/flows/{q(OPERATOR_SUBFLOW)}/executions", added)
+    kc.call("DELETE", f"/authentication/executions/{stock['id']}")
+    new = next(e for e in kc.executions(OPERATOR_SUBFLOW) if e.get("providerId") == OPERATOR_CONDITION)
+    cfg = kc.call("GET", f"/authentication/config/{new['authenticationConfig']}")
+    cfg["alias"] = config.get("alias", OPERATOR_CONFIG)
+    kc.call("PUT", f"/authentication/config/{cfg['id']}", cfg)
+    for _ in range(10):
+        steps = [e for e in kc.executions(OPERATOR_SUBFLOW) if e["level"] == 0]
+        if steps[0]["id"] == new["id"]:
+            break
+        kc.call("POST", f"/authentication/executions/{new['id']}/raise-priority")
+
+
+def main():
+    p = argparse.ArgumentParser(description="Bring an existing Matura realm up to date (access features §6).")
+    p.add_argument("--url", required=True, help="Keycloak's address, without /realms/…")
+    p.add_argument("--realm", default="matura")
+    p.add_argument("--role", default="matura-operator", help="the operator role (MATURA_OPERATOR_ROLE)")
+    p.add_argument("--realm-file", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "realm",
+                                                        "matura-realm.json"))
+    p.add_argument("--apply", action="store_true", help="make the changes (default: only say what is missing)")
+    args = p.parse_args()
+
+    flows, configs = realm_flows(args.realm_file)
+    kc = Keycloak(args.url, args.realm, admin_token(args.url))
+    if kc.call("GET", "", missing_ok=True) is None:
+        sys.exit(f"Keycloak at {args.url} has no realm {args.realm}")
+    plan = Plan(args.apply)
+    existing = by_alias(kc)
+    missing = [a for a in NEW_FLOWS if a not in existing]
+    for alias in missing:
+        plan.todo(f'the flow "{alias}" ({len(subflows(alias, flows))} sub-flows), for Google and GitHub sign-in')
+    r2, found = operator_condition(kc, args.role)
+    if r2 == "stock":
+        plan.todo(f'the condition of "{OPERATOR_SUBFLOW}" becomes {OPERATOR_CONDITION} (role {args.role}), so that '
+                  f'MATURA_OPERATOR_SECOND_FACTOR=off is obeyed after an organisation\'s identity provider too')
+    elif r2 == "other":
+        plan.note(f'"{OPERATOR_SUBFLOW}" was changed by hand: left as it is. Its condition should be '
+                  f'{OPERATOR_CONDITION} with the role {args.role}')
+    elif r2 == "absent":
+        plan.note(f'the realm has no "{OPERATOR_SUBFLOW}": run keycloak/require_operator_second_factor.py first if '
+                  "operators should give a second factor after an organisation's identity provider")
+
+    theme = login_theme(kc)
+    if theme == "stock":
+        plan.todo(f'the realm\'s sign-in theme becomes "{THEME}" (Matura\'s sign-in and sign-up pages)')
+    elif theme != "current":
+        plan.note(f'the realm\'s sign-in theme is "{theme}", set by hand: left as it is')
+    console = console_client(kc)
+    consent = consent_uris_missing(console) if console else []
+    if console is None:
+        plan.note(f'the realm has no client "{CONSOLE}": the portal\'s redirect URIs were not checked')
+    elif consent:
+        plan.todo(f'the redirect URIs of "{CONSOLE}" gain {consent}, so that signing in on the agent consent page '
+                  "works")
+
+    if not plan.pending:
+        print(f"The realm {args.realm} is up to date.")
+        return 0
+    if not args.apply:
+        print("Nothing was changed. Run again with --apply.")
+        return 3
+    needed = set().union(*(providers_used(a, flows) for a in missing)) if missing else set()
+    if r2 == "stock":
+        needed.add(OPERATOR_CONDITION)
+    lacking = sorted(needed - available(kc))
+    if theme == "stock" and THEME not in themes_offered(kc, args.url):
+        lacking.append(f"the sign-in theme {THEME}")
+    if lacking:
+        sys.exit(f"this Keycloak does not offer {lacking}: run Matura's Keycloak image of this release first; "
+                 "nothing was changed")
+    for alias in missing:
+        add_flow(kc, alias, flows, configs)
+        print(f'done: the flow "{alias}"', flush=True)
+    if r2 == "stock":
+        swap_operator_condition(kc, *found, args.role)
+        print(f'done: the condition of "{OPERATOR_SUBFLOW}"', flush=True)
+    if theme == "stock":
+        kc.call("PUT", "", {"realm": args.realm, "loginTheme": THEME})
+        print(f'done: the sign-in theme "{THEME}"', flush=True)
+    if consent:
+        console = console_client(kc)  # read again just before writing: the whole client is sent back
+        console["redirectUris"] = (console.get("redirectUris") or []) + consent_uris_missing(console)
+        kc.call("PUT", f"/clients/{console['id']}", console)
+        print(f'done: the redirect URIs of "{CONSOLE}"', flush=True)
+    print("The realm is up to date. maturad makes the social sign-in providers you configured within two minutes, "
+          "or at its next start.")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except SystemExit:
+        raise
+    except Exception as err:  # noqa: BLE001 - one line, and exit status 1, for CI and the Compose service
+        print(f"error: {err}", file=sys.stderr)
+        sys.exit(1)

@@ -2,7 +2,6 @@
 // An organisation that was deleted and can still be restored: this stands in for all its pages, since the API refuses
 // its members everything but reading it and restoring it (spec §5.3).
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Trash2 } from "lucide-react";
 import { Button, EmptyState, useToast } from "../ui";
 import { useApp } from "./context";
 import { keys } from "./queries";
@@ -21,7 +20,8 @@ export function PendingDeletion({ tenant: t, owner }: { tenant: Tenant; owner: b
   });
   return (
     <EmptyState
-      icon={<Trash2 />}
+      illustration="list"
+      size="page"
       title={`${t.name} is pending deletion`}
       action={
         owner ? (

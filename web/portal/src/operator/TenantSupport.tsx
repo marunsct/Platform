@@ -5,10 +5,10 @@ import { Link } from "@tanstack/react-router";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { keys, useTenants } from "../app/queries";
 import { until, useEndSupport, useOperatorSupport } from "../app/support";
-import { Card, QueryView, errorText, formatDate } from "../app/states";
+import { LoadingRows, QueryView, errorText, formatDate } from "../app/states";
 import type { SupportAccess, Tenant } from "../lib/types";
-import { Badge, Button, Dialog, Field, Input, Select, useToast, type Tone } from "../ui";
-import { useOperatorApi } from "./api";
+import { Button, Card, Field, FormDialog, Input, Section, Select, StatusBadge, useToast } from "../ui";
+import { auditChanged, useOperatorApi } from "./api";
 
 const DURATIONS = [
   [30, "30 minutes"],
@@ -18,26 +18,26 @@ const DURATIONS = [
   [480, "8 hours"],
 ] as const;
 
-function describe(tenant: Tenant, active?: SupportAccess, pending?: SupportAccess, last?: SupportAccess): { label: string; tone: Tone; text: string } {
-  if (active) return { label: `active until ${until(active.expires_at!)}`, tone: "success", text: "The organisation's pages open for you, read-only." };
+function describe(tenant: Tenant, active?: SupportAccess, pending?: SupportAccess, last?: SupportAccess): { status: string; label: string; text: string } {
+  if (active) return { status: "active", label: `active until ${until(active.expires_at!)}`, text: "The organisation's pages open for you, read-only." };
   if (pending) {
     const stuck = tenant.status !== "active" ? ` Its owners cannot answer while it is ${tenant.status.replace(/_/g, " ")}.` : "";
-    return { label: "pending", tone: "warning", text: `Waiting for an owner of the organisation. A request nobody answers lapses after 24 hours.${stuck}` };
+    return { status: "pending", label: "pending", text: `Waiting for an owner of the organisation. A request nobody answers lapses after 24 hours.${stuck}` };
   }
-  if (tenant.support_access === "off") return { label: "off", tone: "neutral", text: "This organisation does not allow support access." };
+  if (tenant.support_access === "off") return { status: "off", label: "off", text: "This organisation does not allow support access." };
   switch (last?.state) {
     case undefined:
-      return { label: "none", tone: "neutral", text: "You have not asked for access to this organisation." };
+      return { status: "none", label: "none", text: "You have not asked for access to this organisation." };
     case "denied":
-      return { label: "denied", tone: "danger", text: "An owner denied your last request." };
+      return { status: "denied", label: "denied", text: "An owner denied your last request." };
     case "expired":
       return last.starts_at
-        ? { label: "expired", tone: "neutral", text: "Your last access has run out." }
-        : { label: "expired", tone: "neutral", text: "Nobody answered your last request within 24 hours." };
+        ? { status: "expired", label: "expired", text: "Your last access has run out." }
+        : { status: "expired", label: "expired", text: "Nobody answered your last request within 24 hours." };
     case "revoked":
-      return { label: "revoked", tone: "danger", text: "An owner withdrew your last access." };
+      return { status: "revoked", label: "revoked", text: "An owner withdrew your last access." };
     default:
-      return { label: "ended", tone: "neutral", text: "You ended your last access." };
+      return { status: "ended", label: "ended", text: "You ended your last access." };
   }
 }
 
@@ -51,6 +51,7 @@ function RequestDialog({ tenant, open, onClose }: { tenant: Tenant; open: boolea
     mutationFn: () => api.requestSupport(tenant.id, reason.trim(), minutes),
     onSuccess: (a) => {
       void qc.invalidateQueries({ queryKey: keys.operatorSupport(tenant.id) });
+      void auditChanged(qc);
       setReason("");
       onClose();
       toast.success(a.state === "active" ? "Support access started" : "Support access requested", a.state === "active" ? undefined : "The owners are told by email.");
@@ -63,20 +64,16 @@ function RequestDialog({ tenant, open, onClose }: { tenant: Tenant; open: boolea
     onClose();
   };
   return (
-    <Dialog
+    <FormDialog
       open={open}
       onClose={close}
       title="Request support access"
       description={`Read-only access to the admin pages of ${tenant.name}. Its owners see your address, the reason and every use.`}
-      onSubmit={() => reason.trim() && request.mutate()}
-      footer={
-        <>
-          <Button onClick={close}>Cancel</Button>
-          <Button type="submit" variant="primary" loading={request.isPending} disabled={!reason.trim()}>
-            Send request
-          </Button>
-        </>
-      }
+      submitLabel="Send request"
+      loading={request.isPending}
+      disabled={!reason.trim()}
+      onSubmit={() => request.mutate()}
+      error={request.error ? errorText(request.error) : undefined}
     >
       <Field label="Reason" hint="For example a ticket number and what you need to look at.">
         {(id) => <Input id={id} value={reason} onChange={(e) => setReason(e.target.value)} autoFocus maxLength={500} />}
@@ -92,32 +89,29 @@ function RequestDialog({ tenant, open, onClose }: { tenant: Tenant; open: boolea
           </Select>
         )}
       </Field>
-      {request.error ? (
-        <p role="alert" className="text-xs text-danger">
-          {errorText(request.error)}
-        </p>
-      ) : null}
-    </Dialog>
+    </FormDialog>
   );
 }
 
-export function TenantSupport({ tenant }: { tenant: Tenant }) {
-  const mine = useTenants().data?.find((t) => t.id === tenant.id);
-  const support = useOperatorSupport(tenant.id);
-  const end = useEndSupport(tenant.id);
+/** Asked for by the id at once; shown once the record says which organisation it is. */
+export function TenantSupport({ tid, tenant }: { tid: string; tenant: Tenant | undefined }) {
+  const mine = useTenants().data?.find((t) => t.id === tid);
+  const support = useOperatorSupport(tid);
+  const end = useEndSupport(tid);
   const [asking, setAsking] = useState(false);
   const { active, pending } = support;
   const current = active ?? pending;
   const open = (
-    <Link to="/t/$tid" params={{ tid: tenant.id }} className="text-[13px] font-medium text-accent hover:underline">
+    <Link to="/t/$tid" params={{ tid }} className="text-body font-medium text-accent-text hover:underline">
       Open organisation
     </Link>
   );
-  if (tenant.status === "deleting" || tenant.status === "deleted") return null;
+  if (tenant?.status === "deleting" || tenant?.status === "deleted") return null;
   return (
-    <section aria-label="Support access" className="mt-8">
-      <h2 className="mb-3 text-sm font-semibold text-fg">Support access</h2>
-      {mine ? (
+    <Section title="Support access" label="Support access">
+      {!tenant ? (
+        <LoadingRows rows={1} />
+      ) : mine ? (
         <Card className="flex flex-wrap items-center justify-between gap-3 p-4">
           <p className="text-fg-muted">
             You belong to this organisation (role: {mine.tenant_role}) and act there with that role. Support access is for organisations you do not
@@ -134,11 +128,11 @@ export function TenantSupport({ tenant }: { tenant: Tenant }) {
               <Card className="flex flex-wrap items-center justify-between gap-3 p-4">
                 <div className="min-w-0">
                   <p className="flex flex-wrap items-center gap-2">
-                    <Badge tone={s.tone}>{s.label}</Badge>
+                    <StatusBadge kind="support" status={s.status} label={s.label} />
                     <span className="text-fg-muted">{s.text}</span>
                   </p>
                   {shown ? (
-                    <p className="mt-1 text-xs break-words text-fg-subtle">
+                    <p className="mt-1 text-small break-words text-fg-muted">
                       Last request, {formatDate(shown.requested_at)}: {shown.reason}
                     </p>
                   ) : null}
@@ -160,7 +154,7 @@ export function TenantSupport({ tenant }: { tenant: Tenant }) {
           }}
         </QueryView>
       )}
-      <RequestDialog tenant={tenant} open={asking} onClose={() => setAsking(false)} />
-    </section>
+      {tenant ? <RequestDialog tenant={tenant} open={asking} onClose={() => setAsking(false)} /> : null}
+    </Section>
   );
 }

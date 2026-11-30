@@ -15,8 +15,13 @@ import (
 	"time"
 
 	"github.com/marunsct/Platform/internal/keycloak"
+	"github.com/marunsct/Platform/internal/social"
 	"github.com/marunsct/Platform/internal/store"
 )
+
+// ssoAlias is the Keycloak alias of a tenant's identity provider. The prefix keeps it apart from the social sign-in
+// providers' aliases (google, github), which Keycloak's sign-in page and kc_idp_hint would otherwise confuse with it.
+func ssoAlias(slug string) string { return "t-" + slug }
 
 // Enterprise SSO (TS13): verified domains, one identity provider per tenant brokered by Keycloak, and home-realm
 // discovery.
@@ -74,7 +79,17 @@ func (s *Server) listDomains(w http.ResponseWriter, r *http.Request) {
 	for _, d := range list {
 		out = append(out, toDomainOut(d))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+	// whether an identity provider is connected and required, so that a page about the domains (the organisation's
+	// home) need not ask GET …/sso, which answers 404 while there is none
+	sso := map[string]bool{"connected": false, "sso_only": false}
+	switch c, err := s.store.GetSSO(r.Context(), sc, tid); {
+	case err == nil:
+		sso["connected"], sso["sso_only"] = true, c.SSOOnly
+	case !errors.Is(err, store.ErrNotFound):
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": out, "sso": sso})
 }
 
 func (s *Server) addDomain(w http.ResponseWriter, r *http.Request) {
@@ -435,7 +450,11 @@ func (s *Server) createSSO(w http.ResponseWriter, r *http.Request) {
 	if in.DisplayName == "" {
 		in.DisplayName = t.Name
 	}
-	alias := "t-" + t.Slug
+	alias := ssoAlias(t.Slug)
+	if social.Reserved(alias) { // never, while the prefix stays: the social providers' aliases are not for tenants
+		s.fail(w, r, &store.InvalidError{Msg: "this organisation's address name cannot be used for single sign-on"})
+		return
+	}
 	idp, mappers, cfg, err := s.identityProvider(r.Context(), alias, in)
 	var inv *store.InvalidError
 	switch {

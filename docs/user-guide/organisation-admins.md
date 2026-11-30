@@ -9,15 +9,19 @@ Only owners can:
 - make, change, deactivate or remove an owner, including inviting one and resending or withdrawing that invitation;
 - connect or disconnect single sign-on, require it, and remove a verified email domain;
 - change the IP allow-list;
+- turn the **Require a second factor** rule off;
 - create directory-sync tokens;
 - answer support requests and change the support rule;
+- turn the assistant on or off for the organisation;
 - delete the organisation.
 
 - [How to invite people](#how-to-invite-people)
+- [How to let people sign up with a link](#how-to-let-people-sign-up-with-a-link)
 - [How to change roles, or remove someone](#how-to-change-roles-or-remove-someone)
 - [How to help someone who cannot sign in](#how-to-help-someone-who-cannot-sign-in)
 - [How to review who has access](#how-to-review-who-has-access)
 - [How to give people access to apps](#how-to-give-people-access-to-apps)
+- [How to see what members see on the home page](#how-to-see-what-members-see-on-the-home-page)
 - [How to create a workspace](#how-to-create-a-workspace)
 - [How to set security rules](#how-to-set-security-rules)
 - [How to set up single sign-on](#how-to-set-up-single-sign-on)
@@ -25,6 +29,7 @@ Only owners can:
 - [How to create a service account or AI agent](#how-to-create-a-service-account-or-ai-agent)
 - [How to read and export the audit log](#how-to-read-and-export-the-audit-log)
 - [How to answer a support request](#how-to-answer-a-support-request)
+- [How to turn the assistant on or off](#how-to-turn-the-assistant-on-or-off)
 - [How to delete or restore your organisation](#how-to-delete-or-restore-your-organisation)
 
 ## How to invite people
@@ -49,6 +54,38 @@ Admins see no buttons on an invitation for an owner.
 |---|---|
 | The invitation is refused because of the domain | Check **Settings** → **Email domains that may be invited**. |
 | The person is told the plan is full | Remove someone, or ask the operator for a bigger plan. |
+
+## How to let people sign up with a link
+
+A **sign-up link** lets anyone who has it join your organisation as a member, without an invitation. It is meant for
+demos: give it to the people at a session, and end it afterwards. Self sign-up is off until you make a link.
+
+1. Open **Invitations**. Under **Self sign-up**, click **Turn on** (or **New sign-up link** when one exists).
+2. Fill in **New sign-up link**:
+
+   | Field | Effect |
+   |---|---|
+   | **Label** | For you and other admins, such as "Demo, 3 December". |
+   | **Expires** | In 1, 7 (the default) or 30 days, or on a date; at most 90 days. |
+   | **How many people** | 25 by default. The installation sets the most (1000 unless the operator changed it). |
+   | **Who may use it** | **Anyone with the link**, or **Addresses at these domains** (up to 20). Your security policy's email domains apply too. |
+   | **What they get** | **The default role in every enabled app**, or **Roles I choose per app**. Their organisation role is always member. An app's owner role cannot be given this way. |
+
+3. Click **Make link**. Copy the link from **Sign-up link** and pass it on.
+
+**You should see** the link in the list with its label, maker, expiry and how many used it. People who joined are marked
+**joined by sign-up link** under **Members**, where **Only people who joined by sign-up link** shows just them.
+
+- People confirm their email address before they join (with Google sign-in, Google has confirmed it already).
+- Each person takes a seat of your plan. When the plan is full, people are told there are no free seats.
+- At most 10 links work at a time. Anyone who has a link and meets its rules can join: treat it like a key.
+- People who joined only through sign-up links cannot create organisations of their own, unless the operator allows it.
+
+**End a link:** click **End link** and confirm. It stops working at once. People who joined with it stay members, unless
+you also tick **Also remove the … people who joined with it**. A person you removed cannot come back with a link.
+**Turn off self sign-up** ends every link at once.
+
+If the section says sign-up links are turned off by the installation or its plan, ask the operator.
 
 ## How to change roles, or remove someone
 
@@ -102,6 +139,18 @@ token refresh (within about 5 minutes).
 - The table under the app shows its database and other services. **requested** means it is still waiting. If it stays
   so, tell the operator.
 
+## How to see what members see on the home page
+
+The organisation's home (**Overview**) starts with **Your apps**, and the top bar has an **Apps** menu on every page.
+Each person sees a tile for every enabled app in which they hold a role: a grant under App access (people who join
+get each enabled app's default role as one), or, for owners and admins, the app's owner role. Clicking it opens the
+app in this organisation. Nothing else decides it: to show an app to someone, give them a role in it under
+[App access](#how-to-give-people-access-to-apps); to hide it, revoke their roles in it.
+
+Owners and admins also see apps that cannot be opened yet, greyed out: **This app has no launch address** means the
+app's manifest does not say where to open it (the operator or the app's developer adds it), and **being set up** means
+its storage for your organisation is not ready.
+
 ## How to create a workspace
 
 A **workspace** is a part of your organisation, such as a team. It matters only in apps that support it.
@@ -116,7 +165,7 @@ A **workspace** is a part of your organisation, such as a team. It matters only 
 
    | Field | Effect |
    |---|---|
-   | **Require a second factor** | Everyone must use one. They set it up at their next sign-in. |
+   | **Require a second factor** | Everyone must use one. They set it up at their next sign-in. Admins can turn it on; only owners turn it off. Off, people sign in with a password alone, but a factor someone set up is still asked for. |
    | **Longest sign-in, in minutes** | People sign in again after this long. |
    | **Sign out after idle, in minutes** | Ends sign-ins nobody uses. |
    | **Email domains that may be invited** | One per line. Empty means any address. |
@@ -206,6 +255,23 @@ To change the rule (owners only), open **Settings** and pick from **Who may open
 | **With an owner's approval** (the default) | Each request waits for an owner. Choosing it ends access that started without approval. |
 | **Without approval** | Access starts as soon as the operator asks. |
 | **Off** | Operators cannot ask. Choosing it also ends running access and waiting requests at once. |
+
+## How to turn the assistant on or off
+
+When the operator has turned the assistant on, owners choose whether your organisation uses it. It answers questions
+about Matura and, once a person confirms, makes changes for them with their own permissions.
+
+1. Open **Settings** and find **Assistant**.
+2. Pick from **Assistant in this organisation**: **The installation's default**, **On** or **Off**. It saves at once.
+
+**You should see** **Assistant setting saved**, and the **Assistant** button in the top bar appears or goes.
+
+- The section names the model and says what is sent to it: what people type and what it reads to answer, which can
+  include members' names, email addresses and roles. Secrets are never sent.
+- Nobody, owners included, can read another member's conversations. Changes made through it show in the audit log
+  marked **via assistant**; the audit log can show only those.
+- **Used this month** shows the tokens used against your plan's limit, if it has one.
+- "The organisation's plan does not include it": ask the operator.
 
 ## How to delete or restore your organisation
 

@@ -4,31 +4,36 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { KeyRound, Plus } from "lucide-react";
 import { QueryView, errorText, formatDateTime } from "../app/states";
-import type { App } from "../lib/types";
-import { Badge, Button, ConfirmDialog, Dialog, EmptyState, Field, Input, Table, Td, Th, THead, Tr, useToast } from "../ui";
-import { operatorKeys, useOperatorApi, type AppSecret } from "./api";
-import { OnceDialog, type Once } from "./OnceDialog";
+import { Badge, Button, ConfirmDialog, DataTable, EmptyState, Field, FormDialog, Input, OnceDialog, Section, useToast, type Once } from "../ui";
+import { auditChanged, operatorKeys, useOperatorApi, type AppSecret } from "./api";
 
-export function AppSecrets({ app }: { app: App }) {
+/** By the address name, so that it does not wait for the list of apps; name is what to call the app. */
+export function AppSecrets({ slug, name }: { slug: string; name: string }) {
   const api = useOperatorApi();
   const qc = useQueryClient();
   const toast = useToast();
   const [label, setLabel] = useState<string | null>(null);
   const [once, setOnce] = useState<Once | null>(null);
   const [revoking, setRevoking] = useState<AppSecret | null>(null);
-  const secrets = useQuery({ queryKey: operatorKeys.appSecrets(app.slug), queryFn: () => api.appSecrets(app.slug) });
-  const refresh = () => qc.invalidateQueries({ queryKey: operatorKeys.appSecrets(app.slug) });
+  const secrets = useQuery({ queryKey: operatorKeys.appSecrets(slug), queryFn: () => api.appSecrets(slug) });
+  const refresh = () => Promise.all([qc.invalidateQueries({ queryKey: operatorKeys.appSecrets(slug) }), auditChanged(qc)]);
   const add = useMutation({
     // the reply holds the secret: it goes to the dialog and is not kept with the mutation
-    mutationFn: async (name: string) => {
-      const s = await api.createAppSecret(app.slug, name);
-      setOnce({ title: "New app secret", label: "Secret", value: s.secret ?? "", hint: `The app signs in with client id ${s.client_id} and this secret (HTTP Basic).` });
+    mutationFn: async (called: string) => {
+      const s = await api.createAppSecret(slug, called);
+      setOnce({
+        title: "New app secret",
+        label: "Secret",
+        value: s.secret ?? "",
+        hint: `The app signs in with client id ${s.client_id} and this secret (HTTP Basic).`,
+        also: [{ label: "Client id", value: s.client_id }],
+      });
     },
     onSuccess: () => setLabel(null),
     onSettled: refresh, // it may have been made though the reply was lost
   });
   const revoke = useMutation({
-    mutationFn: (s: AppSecret) => api.revokeAppSecret(app.slug, s.id),
+    mutationFn: (s: AppSecret) => api.revokeAppSecret(slug, s.id),
     onSuccess: () => toast.success("Secret revoked"),
     onError: (e) => toast.error("Couldn't revoke the secret", errorText(e)),
     onSettled: () => {
@@ -41,71 +46,61 @@ export function AppSecrets({ app }: { app: App }) {
     setLabel("");
   };
   return (
-    <section aria-label="Secrets" className="mt-8">
-      <div className="mb-3 flex items-center justify-between gap-3">
-        <h2 className="text-sm font-semibold text-fg">Secrets</h2>
+    <Section
+      title="Secrets"
+      label="Secrets"
+      action={
         <Button size="sm" icon={<Plus className="size-3.5" />} onClick={start}>
           New secret
         </Button>
-      </div>
+      }
+    >
       <QueryView query={secrets} rows={2}>
-        {(list) =>
-          list.length === 0 ? (
-            <EmptyState icon={<KeyRound />} title="No secrets">
-              The app's backend needs one to read its change feed and database credentials.
-            </EmptyState>
-          ) : (
-            <Table>
-              <THead>
-                <tr>
-                  <Th>Label</Th>
-                  <Th>Created</Th>
-                  <Th className="hidden sm:table-cell">Last used</Th>
-                  <Th className="w-24" aria-label="Actions" />
-                </tr>
-              </THead>
-              <tbody>
-                {list.map((s) => (
-                  <Tr key={s.id}>
-                    <Td className="font-medium text-fg">{s.label || <span className="text-fg-muted">no label</span>}</Td>
-                    <Td className="text-fg-muted">{formatDateTime(s.created_at)}</Td>
-                    <Td className="hidden text-fg-muted sm:table-cell">{s.last_used_at ? formatDateTime(s.last_used_at) : "never"}</Td>
-                    <Td className="text-right">
-                      {s.revoked_at ? (
-                        <Badge>revoked</Badge>
-                      ) : (
-                        <Button size="sm" variant="ghost" onClick={() => setRevoking(s)}>
-                          Revoke
-                        </Button>
-                      )}
-                    </Td>
-                  </Tr>
-                ))}
-              </tbody>
-            </Table>
-          )
-        }
+        {(list) => (
+          <DataTable
+            label="Secrets"
+            rows={list}
+            rowKey={(s) => s.id}
+            empty={
+              <EmptyState icon={<KeyRound />} title="No secrets">
+                The app's backend needs one to read its change feed and database credentials.
+              </EmptyState>
+            }
+            columns={[
+              { id: "label", header: "Label", priority: 1, className: "font-medium text-fg", cell: (s) => s.label || <span className="text-fg-muted">no label</span> },
+              { id: "created", header: "Created", className: "text-fg-muted", cell: (s) => formatDateTime(s.created_at) },
+              { id: "used", header: "Last used", className: "text-fg-muted", cell: (s) => (s.last_used_at ? formatDateTime(s.last_used_at) : "never") },
+              {
+                id: "actions",
+                header: <span className="sr-only">Actions</span>,
+                align: "right",
+                cell: (s) =>
+                  s.revoked_at ? (
+                    <Badge>revoked</Badge>
+                  ) : (
+                    <Button size="sm" variant="danger-ghost" onClick={() => setRevoking(s)}>
+                      Revoke
+                    </Button>
+                  ),
+              },
+            ]}
+          />
+        )}
       </QueryView>
-      <Dialog
+      <FormDialog
         open={label !== null}
         onClose={() => setLabel(null)}
-        title={`New secret for ${app.name}`}
+        title={`New secret for ${name}`}
         description="Secrets in use keep working; revoke an old one once the app uses the new one."
+        submitLabel="Create secret"
+        loading={add.isPending}
         onSubmit={() => add.mutate(label?.trim() ?? "")}
-        footer={
-          <>
-            <Button onClick={() => setLabel(null)}>Cancel</Button>
-            <Button type="submit" variant="primary" loading={add.isPending}>
-              Create secret
-            </Button>
-          </>
-        }
+        error={add.error ? errorText(add.error) : undefined}
       >
         <Field label="Label" hint="Where it is used, to tell secrets apart.">
           {(id) => <Input id={id} autoFocus value={label ?? ""} onChange={(e) => setLabel(e.target.value)} placeholder="e.g. production" />}
         </Field>
-        {add.error ? <p className="text-xs text-danger">{errorText(add.error)}</p> : null}
-      </Dialog>
+      </FormDialog>
       <OnceDialog secret={once} onClose={() => setOnce(null)} />
       <ConfirmDialog
         open={revoking !== null}
@@ -117,6 +112,6 @@ export function AppSecrets({ app }: { app: App }) {
         description="It stops working at once. A backend that still uses it is refused until you give it another."
         confirmLabel="Revoke"
       />
-    </section>
+    </Section>
   );
 }

@@ -52,6 +52,9 @@ var tenantTables = []tenantTable{
 	{name: "invitation", column: "tenant_id", seed: `INSERT INTO invitation (id, tenant_id, email, tenant_role, delivery,
 		token_hash, expires_at, state, version) VALUES (gen_random_uuid(), '{t}', 'i@x.test', 'member', 'link',
 		decode(md5('{t}'), 'hex'), now() + interval '1 day', 'pending', 1)`},
+	{name: "signup_link", column: "tenant_id", seed: `INSERT INTO signup_link (id, tenant_id, label, token_hash,
+		sealed_code, max_uses, expires_at, version) VALUES (gen_random_uuid(), '{t}', 'L', decode(md5('s{t}'), 'hex'),
+		'\x01', 5, now() + interval '1 day', 1)`},
 	{name: "binding", column: "tenant_id", seed: `INSERT INTO binding (id, tenant_id, app_id, mode, manager, state, version)
 		VALUES (gen_random_uuid(), '{t}', '{app}', 'shared', 'app', 'requested', 1)`},
 	// the view older replicas use, over the binding above; attacked like a table
@@ -112,6 +115,20 @@ var tenantTables = []tenantTable{
 		WHERE tenant_id = '{t}'`},
 	{name: "agent_oversight", column: "tenant_id", seed: `INSERT INTO agent_oversight (tenant_id, app_id, event_id, kind,
 		agent_id, person_id, action, occurred_at) VALUES ('{t}', '{app}', 'e', 'stop', gen_random_uuid(), '{u}', 'a', now())`},
+	// the assistant's: the person's own as well as the tenant's (docs/review/2026-11-29-assistant.md §7)
+	{name: "assistant_conversation", column: "tenant_id", seed: `INSERT INTO assistant_conversation (id, tenant_id, user_id,
+		expires_at) VALUES (gen_random_uuid(), '{t}', '{u}', now() + interval '1 day')`},
+	{name: "assistant_message", column: "tenant_id", seed: `INSERT INTO assistant_message (id, tenant_id, user_id,
+		conversation_id, seq, role, content_sealed) SELECT gen_random_uuid(), '{t}', '{u}', id, 1, 'user', '\x01'
+		FROM assistant_conversation WHERE tenant_id = '{t}'`},
+	{name: "assistant_action", column: "tenant_id", seed: `INSERT INTO assistant_action (id, tenant_id, user_id,
+		conversation_id, turn_seq, operation_id, class, method, path, call_sha256, card_sealed, expires_at)
+		SELECT gen_random_uuid(), '{t}', '{u}', id, 1, 'createWorkspace', 'change', 'POST', '/v1/tenants/{t}/workspaces',
+		'\x01', '\x01', now() + interval '10 minutes' FROM assistant_conversation WHERE tenant_id = '{t}'`},
+	{name: "assistant_usage", column: "tenant_id", seed: `INSERT INTO assistant_usage (tenant_id, user_id, day, turns)
+		VALUES ('{t}', '{u}', current_date, 1)`},
+	{name: "assistant_turn_lease", column: "tenant_id", seed: `INSERT INTO assistant_turn_lease (tenant_id, user_id,
+		conversation_id, token, until) VALUES ('{t}', '{u}', gen_random_uuid(), gen_random_uuid(), now() + interval '1 minute')`},
 }
 
 // sharedTables belong to the installation, not to one tenant. refersToTenant marks the ones that name a tenant all
@@ -126,6 +143,7 @@ var sharedTables = map[string]struct {
 	"app_role":             {why: "installation-wide, guarded by the API (§3)"},
 	"app_secret":           {why: "read to authenticate an app before any scope exists; holds hashes only (§3)"},
 	"app_user":             {why: "installation-wide, guarded by the API (§3); last_tenant_id is a preference", refersToTenant: true},
+	"assistant_settings":   {why: "the installation's model configuration; operator-only row-level security of its own"},
 	"audit_redaction":      {why: "erased people, as hashes"},
 	"billing_export":       {why: "one export cursor per billing provider"},
 	"db_server":            {why: "view of service_instance, security_invoker"},

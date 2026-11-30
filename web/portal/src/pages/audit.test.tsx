@@ -16,7 +16,7 @@ describe("an audit event", () => {
     fireEvent.click(button); // what Enter and Space do on a button
     expect(button.getAttribute("aria-expanded")).toBe("true");
     const details = screen.getByText(/abc123/);
-    expect(button.getAttribute("aria-controls")).toBe(details.id);
+    expect(document.getElementById(button.getAttribute("aria-controls")!)?.contains(details)).toBe(true);
 
     fireEvent.click(button);
     expect(button.getAttribute("aria-expanded")).toBe("false");

@@ -1,71 +1,73 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AppWindow, Plus } from "lucide-react";
+import { AppWindow, ChevronRight, Plus } from "lucide-react";
 import { useApp } from "../app/context";
-import { keys, useCurrentTenant } from "../app/queries";
+import { launchHref, useLauncher } from "../app/Launcher";
+import { optimisticList } from "../app/optimistic";
+import { keys, queries, useCurrentTenant } from "../app/queries";
 import { Card, PageHeader, QueryView, errorText } from "../app/states";
-import { bindingKeys, bindingPlace, bindingTone, bindingsPath, type Binding } from "../lib/bindings";
+import { bindingKeys, bindingPlace, type Binding } from "../lib/bindings";
 import type { App, Grant, Member, TenantApp, Workspace } from "../lib/types";
-import { Badge, Button, ConfirmDialog, Dialog, EmptyState, Field, Select, Table, Td, Th, THead, Tr, useToast } from "../ui";
+import { Avatar, Badge, Button, Combobox, ConfirmDialog, cx, DataTable, EmptyState, Field, FormDialog, Seal, Select, StatusBadge, useToast } from "../ui";
 import { memberName } from "./Members";
+import { usePageSearch } from "./usePageSearch";
 
-function GrantDialog({ app, open, onClose, members, workspaces }: { app: App; open: boolean; onClose: () => void; members: Member[]; workspaces: Workspace[] }) {
+/** An enabled app with at most this many grants starts open. */
+const OPEN_UP_TO = 5;
+/** In the address: no app is open. */
+const NONE = "-";
+const PENDING = "pending-";
+
+interface NewGrant {
+  user: string;
+  role: string;
+  workspace: string;
+}
+
+function GrantDialog({ app, open, onClose, members, workspaces, onGrant }: { app: App; open: boolean; onClose: () => void; members: Member[]; workspaces: Workspace[]; onGrant: (g: NewGrant) => void }) {
   const { ep } = useApp();
-  const { tid } = useCurrentTenant();
-  const qc = useQueryClient();
-  const toast = useToast();
   const roles = useQuery({ queryKey: keys.roles(app.slug), queryFn: () => ep.roles(app.slug), enabled: open });
   const [user, setUser] = useState("");
   const [role, setRole] = useState("");
-  const [ws, setWs] = useState("");
+  const [workspace, setWorkspace] = useState("");
   const [error, setError] = useState("");
-  const grant = useMutation({
-    mutationFn: () => ep.grant(tid, { app: app.slug, user_id: user, role, ...(ws ? { workspace_id: ws } : {}) }),
-    onSuccess: (g) => {
-      qc.setQueryData<Grant[]>(keys.grants(tid), (gs) => [...(gs ?? []), g]);
-      void qc.invalidateQueries({ queryKey: keys.grants(tid) });
-      toast.success("Role granted", `${role} in ${app.name}`);
-      setUser("");
-      setRole("");
-      setWs("");
-      onClose();
-    },
-    onError: (e) => setError(errorText(e)),
-  });
   return (
-    <Dialog
+    <FormDialog
       open={open}
       onClose={onClose}
       title={`Grant a role in ${app.name}`}
       description="The member gets the role's permissions in their next token."
+      submitLabel="Grant"
       onSubmit={() => {
         setError("");
         if (!user || !role) return setError("Choose a member and a role.");
-        grant.mutate();
+        onGrant({ user, role, workspace });
+        setUser("");
+        setRole("");
+        setWorkspace("");
+        onClose();
       }}
-      footer={
-        <>
-          <Button onClick={onClose}>Cancel</Button>
-          <Button type="submit" variant="primary" loading={grant.isPending}>
-            Grant
-          </Button>
-        </>
-      }
     >
       <Field label="Member">
         {(id) => (
-          <Select id={id} value={user} onChange={(e) => setUser(e.target.value)} autoFocus>
-            <option value="">Choose a member…</option>
-            {members
+          <Combobox
+            id={id}
+            aria-label="Member"
+            autoFocus
+            placeholder="Choose a member…"
+            empty="No member matches."
+            value={user}
+            onChange={setUser}
+            options={members
               .filter((m) => m.status === "active")
-              .map((m) => (
-                <option key={m.user_id} value={m.user_id}>
-                  {memberName(m)}
-                  {m.display_name && m.email ? ` (${m.email})` : ""}
-                </option>
-              ))}
-          </Select>
+              .map((m) => ({
+                value: m.user_id,
+                label: memberName(m),
+                description: m.display_name && m.email ? m.email : undefined,
+                avatar: <Avatar name={memberName(m)} id={m.user_id} size="sm" />,
+              }))}
+          />
         )}
       </Field>
       <Field label="Role" error={error || undefined} hint={roles.data?.find((r) => r.name === role)?.description ?? undefined}>
@@ -82,7 +84,7 @@ function GrantDialog({ app, open, onClose, members, workspaces }: { app: App; op
       </Field>
       <Field label="Where" hint="A role for one workspace applies only there.">
         {(id) => (
-          <Select id={id} value={ws} onChange={(e) => setWs(e.target.value)}>
+          <Select id={id} value={workspace} onChange={(e) => setWorkspace(e.target.value)}>
             <option value="">Whole organisation</option>
             {workspaces
               .filter((w) => w.status === "active")
@@ -94,7 +96,7 @@ function GrantDialog({ app, open, onClose, members, workspaces }: { app: App; op
           </Select>
         )}
       </Field>
-    </Dialog>
+    </FormDialog>
   );
 }
 
@@ -102,37 +104,52 @@ function GrantDialog({ app, open, onClose, members, workspaces }: { app: App; op
 function Bindings({ app, bindings }: { app: App; bindings: Binding[] }) {
   return (
     <section aria-label={`Services of ${app.name}`} className="border-t border-border">
-      <Table className="rounded-none border-0">
-        <THead>
-          <tr>
-            <Th>Service</Th>
-            <Th>State</Th>
-            <Th>Mode</Th>
-            <Th className="hidden sm:table-cell">Where</Th>
-          </tr>
-        </THead>
-        <tbody>
-          {bindings.map((b) => (
-            <Tr key={b.id}>
-              <Td className="font-medium text-fg">
+      <DataTable
+        label={`Services of ${app.name}`}
+        className="rounded-none border-0 shadow-none"
+        rows={bindings}
+        rowKey={(b) => b.id}
+        columns={[
+          {
+            id: "service",
+            header: "Service",
+            priority: 1,
+            cell: (b) => (
+              <span className="font-medium text-fg">
                 {b.service} <span className="font-normal text-fg-muted">({b.kind})</span>
-              </Td>
-              <Td>
-                <Badge tone={bindingTone(b.state)}>{b.state}</Badge>
-              </Td>
-              <Td className="text-fg-muted">
+              </span>
+            ),
+          },
+          { id: "state", header: "State", cell: (b) => <StatusBadge kind="binding" status={b.state} label={b.state} /> },
+          {
+            id: "mode",
+            header: "Mode",
+            className: "text-fg-muted",
+            cell: (b) => (
+              <>
                 {b.mode}, managed by {b.manager === "app" ? "the app" : "the platform"}
-              </Td>
-              <Td className="hidden font-mono text-xs break-all text-fg-muted sm:table-cell">{bindingPlace(b)}</Td>
-            </Tr>
-          ))}
-        </tbody>
-      </Table>
+              </>
+            ),
+          },
+          { id: "where", header: "Where", className: "font-mono text-small break-all text-fg-muted", cell: (b) => bindingPlace(b) },
+        ]}
+      />
     </section>
   );
 }
 
-function AppCard({ app, ta, grants, members, workspaces, bindings }: { app: App; ta?: TenantApp; grants: Grant[]; members: Member[]; workspaces: Workspace[]; bindings: Binding[] }) {
+interface CardProps {
+  app: App;
+  ta?: TenantApp;
+  grants: Grant[];
+  members: Member[];
+  workspaces: Workspace[];
+  bindings: Binding[];
+  open: boolean;
+  onOpen: (open: boolean) => void;
+}
+
+function AppCard({ app, ta, grants, members, workspaces, bindings, open, onOpen }: CardProps) {
   const { ep } = useApp();
   const { tid, canManage } = useCurrentTenant();
   const qc = useQueryClient();
@@ -141,116 +158,186 @@ function AppCard({ app, ta, grants, members, workspaces, bindings }: { app: App;
   const [disabling, setDisabling] = useState(false);
   const [revoking, setRevoking] = useState<Grant | null>(null);
   const enabled = ta?.status === "enabled";
+
   const toggle = useMutation({
-    mutationFn: async () => void (enabled ? await ep.disableApp(tid, app.slug) : await ep.enableApp(tid, app.slug)),
-    onSuccess: () => {
+    mutationFn: async (enable: boolean) => void (enable ? await ep.enableApp(tid, app.slug) : await ep.disableApp(tid, app.slug)),
+    onMutate: (enable) => {
       setDisabling(false);
+      if (enable) onOpen(true);
+      const status = enable ? "enabled" : "disabled";
+      const known = qc.getQueryData<TenantApp[]>(keys.tenantApps(tid))?.some((a) => a.app === app.slug);
+      return optimisticList<TenantApp>(
+        qc,
+        keys.tenantApps(tid),
+        known ? { update: (a) => (a.app === app.slug ? { ...a, status } : a) } : { add: { tenant_id: tid, app_id: app.id, app: app.slug, status, version: 0 } },
+      );
+    },
+    onSuccess: (_r, enable) => toast.success(`${app.name} ${enable ? "enabled" : "disabled"}`),
+    onError: (e, enable, rollback) => {
+      rollback?.();
+      toast.error(`Couldn't ${enable ? "enable" : "disable"} ${app.name}`, errorText(e));
+    },
+    onSettled: () => {
       void qc.invalidateQueries({ queryKey: keys.tenantApps(tid) });
       void qc.invalidateQueries({ queryKey: bindingKeys.tenant(tid) });
-      toast.success(`${app.name} ${enabled ? "disabled" : "enabled"}`);
     },
-    onError: (e) => toast.error(`Couldn't ${enabled ? "disable" : "enable"} ${app.name}`, errorText(e)),
   });
-  const revoke = useMutation({
-    mutationFn: (g: Grant) => ep.revokeGrant(tid, g.id),
+
+  const grant = useMutation({
+    mutationFn: (g: NewGrant) => ep.grant(tid, { app: app.slug, user_id: g.user, role: g.role, ...(g.workspace ? { workspace_id: g.workspace } : {}) }),
+    // the row appears at once, marked as pending until the server has it
     onMutate: async (g) => {
-      await qc.cancelQueries({ queryKey: keys.grants(tid) });
-      const prev = qc.getQueryData<Grant[]>(keys.grants(tid));
-      qc.setQueryData<Grant[]>(keys.grants(tid), (gs) => gs?.filter((x) => x.id !== g.id));
-      setRevoking(null);
-      return { prev };
+      const row: Grant = {
+        id: `${PENDING}${crypto.randomUUID()}`,
+        tenant_id: tid,
+        app_id: app.id,
+        app: app.slug,
+        workspace_id: g.workspace || null,
+        subject_type: "user",
+        subject_id: g.user,
+        role: g.role,
+        status: "active",
+        version: 0,
+      };
+      onOpen(true);
+      return { id: row.id, rollback: await optimisticList<Grant>(qc, keys.grants(tid), { add: row }) };
+    },
+    onSuccess: (made, g, ctx) => {
+      qc.setQueryData<Grant[]>(keys.grants(tid), (gs) => gs?.map((x) => (x.id === ctx.id ? made : x)));
+      toast.success("Role granted", `${g.role} in ${app.name}`);
     },
     onError: (e, _g, ctx) => {
-      qc.setQueryData(keys.grants(tid), ctx?.prev);
+      ctx?.rollback();
+      toast.error("Couldn't grant the role", errorText(e));
+    },
+    onSettled: () => void qc.invalidateQueries({ queryKey: keys.grants(tid) }),
+  });
+
+  const revoke = useMutation({
+    mutationFn: (g: Grant) => ep.revokeGrant(tid, g.id),
+    onMutate: (g) => {
+      setRevoking(null);
+      return optimisticList<Grant>(qc, keys.grants(tid), { remove: (x) => x.id === g.id });
+    },
+    onError: (e, _g, rollback) => {
+      rollback?.();
       toast.error("Couldn't revoke the role", errorText(e));
     },
     onSuccess: () => toast.success("Role revoked"),
+    onSettled: () => void qc.invalidateQueries({ queryKey: keys.grants(tid) }),
   });
+
   const appGrants = grants.filter((g) => g.app === app.slug && g.status === "active");
+  // the launcher's address for this app, when the person may open it here
+  const launcherItem = useLauncher(tid, enabled && !toggle.isPending).data?.find((it) => it.app === app.slug);
+  const launch = enabled && launcherItem ? launchHref(launcherItem) : undefined;
   const byId = new Map(members.map((m) => [m.user_id, m]));
   const wsName = new Map(workspaces.map((w) => [w.id, w.name]));
+  const who = (g: Grant) => {
+    const m = byId.get(g.subject_id);
+    return m ? memberName(m) : g.subject_id.slice(0, 8);
+  };
+  const bodyId = `app-${app.slug}`;
+  const shown = enabled && open;
 
   return (
-    <Card>
-      <div className="flex flex-wrap items-center gap-3 p-4">
-        <span className="inline-flex size-8 items-center justify-center rounded-md border border-border bg-bg-subtle text-fg-muted">
-          <AppWindow className="size-4" aria-hidden />
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
-            <span className="font-medium text-fg">{app.name}</span>
-            <Badge tone={enabled ? "success" : "neutral"}>{enabled ? "enabled" : "disabled"}</Badge>
-            {enabled && ta?.placement ? <Badge>{ta.placement.mode} · {ta.placement.state}</Badge> : null}
+    <section aria-label={app.name}>
+      <Card className="overflow-hidden">
+        <div className="flex flex-wrap items-center gap-3 p-4">
+          {enabled ? (
+            <button
+              type="button"
+              aria-expanded={shown}
+              aria-controls={shown ? bodyId : undefined}
+              aria-label={`Details of ${app.name}`}
+              onClick={() => onOpen(!open)}
+              className="-mx-1 flex size-(--control-h) shrink-0 items-center justify-center rounded-sm text-fg-muted hover:bg-bg-muted hover:text-fg"
+            >
+              <ChevronRight aria-hidden className={cx("size-4 transition-transform", shown && "rotate-90")} />
+            </button>
+          ) : null}
+          <Seal name={app.name} id={app.id} size="lg" />
+          <div className="min-w-0 flex-1 basis-40">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-heading break-words text-fg">{app.name}</h2>
+              <StatusBadge kind="app" status={enabled ? "enabled" : "disabled"} />
+              {enabled && ta?.placement ? (
+                <Badge>
+                  {ta.placement.mode} · {ta.placement.state}
+                </Badge>
+              ) : null}
+            </div>
+            <div className="font-mono text-small break-all text-fg-muted">
+              {app.slug}
+              {enabled && appGrants.length ? <span className="font-sans"> · {appGrants.length === 1 ? "1 role granted" : `${appGrants.length} roles granted`}</span> : null}
+            </div>
           </div>
-          <div className="font-mono text-xs text-fg-muted">{app.slug}</div>
-        </div>
-        {canManage ? (
-          <div className="flex gap-2">
-            {enabled ? (
-              <Button size="sm" icon={<Plus className="size-3.5" />} onClick={() => setGranting(true)}>
-                Grant role
+          {launch ? (
+            <a href={launch} rel="noopener noreferrer" className="rounded-sm text-body font-medium text-accent-text hover:underline" aria-label={`Open ${app.name}`}>
+              Open
+            </a>
+          ) : null}
+          {canManage ? (
+            <div className="flex flex-wrap gap-2">
+              {enabled ? (
+                <Button size="sm" icon={<Plus aria-hidden className="size-3.5" />} disabled={toggle.isPending} onClick={() => setGranting(true)}>
+                  Grant role
+                </Button>
+              ) : null}
+              <Button size="sm" variant={enabled ? "danger-ghost" : "primary"} loading={toggle.isPending} onClick={() => (enabled ? setDisabling(true) : toggle.mutate(true))}>
+                {enabled ? "Disable" : "Enable"}
               </Button>
-            ) : null}
-            <Button size="sm" variant={enabled ? "ghost" : "primary"} loading={toggle.isPending} onClick={() => (enabled ? setDisabling(true) : toggle.mutate())}>
-              {enabled ? "Disable" : "Enable"}
-            </Button>
+            </div>
+          ) : null}
+        </div>
+        {shown ? (
+          <div id={bodyId}>
+            <div className="border-t border-border">
+              {appGrants.length === 0 ? (
+                <p className="px-4 py-3 text-body text-fg-muted">
+                  No one holds a role here yet. New members get the default role, <span className="font-medium">{app.manifest.default_role}</span>
+                  {app.manifest.owner_role ? (
+                    <>
+                      ; owners and admins act as <span className="font-medium">{app.manifest.owner_role}</span>
+                    </>
+                  ) : null}
+                  .
+                </p>
+              ) : (
+                <DataTable
+                  label={`Roles in ${app.name}`}
+                  className="rounded-none border-0 shadow-none"
+                  rows={appGrants}
+                  rowKey={(g) => g.id}
+                  rowName={who}
+                  columns={[
+                    {
+                      id: "member",
+                      header: "Member",
+                      priority: 1,
+                      cell: (g) => (
+                        <span className="flex flex-wrap items-center gap-1.5 font-medium text-fg">
+                          {byId.has(g.subject_id) ? who(g) : <span className="font-mono text-small">{who(g)}</span>}
+                          {g.id.startsWith(PENDING) ? <Badge>pending</Badge> : null}
+                        </span>
+                      ),
+                    },
+                    { id: "role", header: "Role", cell: (g) => <Badge tone="accent">{g.role}</Badge> },
+                    { id: "where", header: "Where", className: "text-fg-muted", cell: (g) => (g.workspace_id ? (wsName.get(g.workspace_id) ?? "a workspace") : "Whole organisation") },
+                  ]}
+                  actions={canManage ? (g) => [{ label: "Revoke", danger: true, disabled: g.id.startsWith(PENDING), onSelect: () => setRevoking(g) }] : undefined}
+                />
+              )}
+            </div>
+            {canManage && bindings.length ? <Bindings app={app} bindings={bindings} /> : null}
           </div>
         ) : null}
-      </div>
-      {enabled ? (
-        <div className="border-t border-border">
-          {appGrants.length === 0 ? (
-            <p className="px-4 py-3 text-[13px] text-fg-muted">
-              No one holds a role here yet. New members get the default role, <span className="font-medium">{app.manifest.default_role}</span>
-              {app.manifest.owner_role ? (
-                <>
-                  ; owners and admins act as <span className="font-medium">{app.manifest.owner_role}</span>
-                </>
-              ) : null}
-              .
-            </p>
-          ) : (
-            <Table className="rounded-none border-0">
-              <THead>
-                <tr>
-                  <Th>Member</Th>
-                  <Th>Role</Th>
-                  <Th className="hidden sm:table-cell">Where</Th>
-                  <Th className="w-24" aria-label="Actions" />
-                </tr>
-              </THead>
-              <tbody>
-                {appGrants.map((g) => {
-                  const m = byId.get(g.subject_id);
-                  return (
-                    <Tr key={g.id}>
-                      <Td className="font-medium text-fg">{m ? memberName(m) : <span className="font-mono text-xs">{g.subject_id.slice(0, 8)}</span>}</Td>
-                      <Td>
-                        <Badge tone="accent">{g.role}</Badge>
-                      </Td>
-                      <Td className="hidden text-fg-muted sm:table-cell">{g.workspace_id ? (wsName.get(g.workspace_id) ?? "a workspace") : "Whole organisation"}</Td>
-                      <Td className="text-right">
-                        {canManage ? (
-                          <Button size="sm" variant="ghost" onClick={() => setRevoking(g)}>
-                            Revoke
-                          </Button>
-                        ) : null}
-                      </Td>
-                    </Tr>
-                  );
-                })}
-              </tbody>
-            </Table>
-          )}
-        </div>
-      ) : null}
-      {canManage && enabled && bindings.length ? <Bindings app={app} bindings={bindings} /> : null}
-      {canManage ? <GrantDialog app={app} open={granting} onClose={() => setGranting(false)} members={members} workspaces={workspaces} /> : null}
+      </Card>
+      {canManage ? <GrantDialog app={app} open={granting} onClose={() => setGranting(false)} members={members} workspaces={workspaces} onGrant={(g) => grant.mutate(g)} /> : null}
       <ConfirmDialog
         open={disabling}
         onClose={() => setDisabling(false)}
-        onConfirm={() => toggle.mutate()}
-        loading={toggle.isPending}
+        onConfirm={() => toggle.mutate(false)}
         danger
         title={`Disable ${app.name}?`}
         description="Members can no longer sign in to it for this organisation. Its data and role grants stay, so enabling it again restores access."
@@ -262,43 +349,68 @@ function AppCard({ app, ta, grants, members, workspaces, bindings }: { app: App;
         onConfirm={() => revoking && revoke.mutate(revoking)}
         danger
         title="Revoke this role?"
-        description={revoking ? `${byId.get(revoking.subject_id) ? memberName(byId.get(revoking.subject_id)!) : "The member"} loses ${revoking.role} in ${app.name} at their next token refresh.` : ""}
+        description={revoking ? `${byId.get(revoking.subject_id) ? who(revoking) : "The member"} loses ${revoking.role} in ${app.name} at their next token refresh.` : ""}
         confirmLabel="Revoke"
       />
-    </Card>
+    </section>
   );
 }
 
 export function AppsPage() {
   const { ep } = useApp();
   const { tid, canManage } = useCurrentTenant();
-  const bindings = useQuery({ queryKey: bindingKeys.tenant(tid), queryFn: () => ep.client.get<{ items: Binding[] }>(bindingsPath(tid)).then((r) => r.items), enabled: canManage });
-  const apps = useQuery({ queryKey: keys.apps, queryFn: ep.apps, staleTime: 300_000 });
-  const tenantApps = useQuery({ queryKey: keys.tenantApps(tid), queryFn: () => ep.tenantApps(tid) });
-  const grants = useQuery({ queryKey: keys.grants(tid), queryFn: () => ep.grants(tid) });
-  const members = useQuery({ queryKey: keys.members(tid), queryFn: () => ep.members(tid) });
-  const workspaces = useQuery({ queryKey: keys.workspaces(tid), queryFn: () => ep.workspaces(tid) });
+  const [search, setSearch] = usePageSearch<{ open?: string }>();
+  const bindings = useQuery({ ...queries.bindings(ep, tid), enabled: canManage });
+  const apps = useQuery(queries.apps(ep));
+  const tenantApps = useQuery(queries.tenantApps(ep, tid));
+  const grants = useQuery(queries.grants(ep, tid));
+  const members = useQuery(queries.members(ep, tid));
+  const workspaces = useQuery(queries.workspaces(ep, tid));
   return (
     <>
       <PageHeader title="App access" description="Turn apps on for this organisation and decide who holds which role in each." />
       <QueryView query={tenantApps} forbidden="manage apps">
         {(tas) => (
           <QueryView query={apps}>
-            {(all) =>
-              all.length === 0 ? (
-                <EmptyState icon={<AppWindow />} title="No apps registered">
-                  The installation's operators register apps. Ask one of them if you expected one here.
-                </EmptyState>
-              ) : (
+            {(all) => {
+              if (all.length === 0) {
+                return (
+                  <EmptyState icon={<AppWindow />} title="No apps registered">
+                    The installation's operators register apps. Ask one of them if you expected one here.
+                  </EmptyState>
+                );
+              }
+              const enabled = new Set(tas.filter((t) => t.status === "enabled").map((t) => t.app));
+              // the address says which are open; without it, the enabled apps with few grants
+              const isOpen = (slug: string) =>
+                search.open !== undefined
+                  ? search.open.split(",").includes(slug)
+                  : (grants.data ?? []).filter((g) => g.app === slug && g.status === "active").length <= OPEN_UP_TO;
+              const setOpen = (slug: string, open: boolean) => {
+                if (open === isOpen(slug) && (search.open !== undefined || enabled.has(slug))) return;
+                const now = all.map((a) => a.slug).filter((s) => (s === slug ? open : enabled.has(s) && isOpen(s)));
+                setSearch({ open: now.join(",") || NONE });
+              };
+              return (
                 <div className="flex flex-col gap-3">
                   {[...all]
-                    .sort((a, b) => Number(tas.some((t) => t.app === b.slug && t.status === "enabled")) - Number(tas.some((t) => t.app === a.slug && t.status === "enabled")) || a.name.localeCompare(b.name))
+                    .sort((a, b) => Number(enabled.has(b.slug)) - Number(enabled.has(a.slug)) || a.name.localeCompare(b.name))
                     .map((a) => (
-                      <AppCard key={a.slug} app={a} ta={tas.find((t) => t.app === a.slug)} grants={grants.data ?? []} members={members.data ?? []} workspaces={workspaces.data ?? []} bindings={bindings.data?.filter((b) => b.app_id === a.id) ?? []} />
+                      <AppCard
+                        key={a.slug}
+                        app={a}
+                        ta={tas.find((t) => t.app === a.slug)}
+                        grants={grants.data ?? []}
+                        members={members.data ?? []}
+                        workspaces={workspaces.data ?? []}
+                        bindings={bindings.data?.filter((b) => b.app_id === a.id) ?? []}
+                        open={isOpen(a.slug)}
+                        onOpen={(open) => setOpen(a.slug, open)}
+                      />
                     ))}
                 </div>
-              )
-            }
+              );
+            }}
           </QueryView>
         )}
       </QueryView>

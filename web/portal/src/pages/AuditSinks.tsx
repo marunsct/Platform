@@ -1,19 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0
 // Streaming destinations of the audit log (spec §13.3): maturad POSTs each new event to them, and says how it went.
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Copy, Plus, Radio } from "lucide-react";
+import { Plus, Radio } from "lucide-react";
+import { useCommand } from "../app/commands";
 import { useApp } from "../app/context";
+import { optimisticList } from "../app/optimistic";
 import { keys, useCurrentTenant } from "../app/queries";
 import { QueryView, errorText, formatDateTime } from "../app/states";
 import type { AuditSink } from "../lib/types";
-import { Badge, Button, ConfirmDialog, Dialog, EmptyState, Field, Input, Table, Td, Th, THead, Tr, useToast, type Tone } from "../ui";
+import { Button, Checkbox, ConfirmDialog, CopyField, DataTable, Dialog, EmptyState, Field, FormDialog, Input, StatusBadge, useToast } from "../ui";
 
-const state: Record<AuditSink["status"], { label: string; tone: Tone }> = {
-  active: { label: "active", tone: "success" },
-  failing: { label: "failing", tone: "danger" },
-  disabled: { label: "paused", tone: "neutral" },
-};
+const BUSY_MS = 5_000;
+const QUIET_MS = 30_000;
+/** A destination this young may be about to try for the first time, or to start on the events recorded so far. */
+const NEW_MS = 120_000;
+
+/**
+ * How soon to look at the destinations again: soon while one is failing, new, or working through events (its place in
+ * the log moved since the last look), else now and then.
+ */
+export function sinkInterval(list: AuditSink[] | undefined, moved: boolean, now = Date.now()): number {
+  const busy = list?.some((s) => s.status === "failing" || (s.status === "active" && (!!s.last_error || now - Date.parse(s.created_at) < NEW_MS)));
+  return busy || moved ? BUSY_MS : QUIET_MS;
+}
 
 function LastResult({ sink: s }: { sink: AuditSink }) {
   if (s.last_error) {
@@ -41,7 +51,17 @@ export function AuditSinks({ tid }: { tid: string }) {
   const [created, setCreated] = useState<AuditSink | null>(null);
   const [removing, setRemoving] = useState<AuditSink | null>(null);
   // delivery goes on by itself: look again while this is on screen
-  const sinks = useQuery({ queryKey: keys.auditSinks(tid), queryFn: () => ep.auditSinks(tid), refetchInterval: 5_000 });
+  const moved = useRef(false);
+  const sinks = useQuery({
+    queryKey: keys.auditSinks(tid),
+    queryFn: async () => {
+      const before = qc.getQueryData<AuditSink[]>(keys.auditSinks(tid));
+      const list = await ep.auditSinks(tid);
+      moved.current = list.some((s) => before?.some((b) => b.id === s.id && b.cursor !== s.cursor));
+      return list;
+    },
+    refetchInterval: (q) => sinkInterval(q.state.data, moved.current),
+  });
   const refresh = () => qc.invalidateQueries({ queryKey: keys.auditSinks(tid) });
   const add = useMutation({
     mutationFn: () => ep.createAuditSink(tid, url!.trim(), backfill),
@@ -53,8 +73,12 @@ export function AuditSinks({ tid }: { tid: string }) {
   });
   const change = useMutation({
     mutationFn: ({ id, status }: { id: string; status: "active" | "disabled" }) => ep.setAuditSinkStatus(tid, id, status),
+    onMutate: ({ id, status }) => optimisticList<AuditSink>(qc, keys.auditSinks(tid), { update: (s) => (s.id === id ? { ...s, status } : s) }),
     onSuccess: (s) => toast.success(s.status === "disabled" ? "Delivery paused" : "Delivery resumed"),
-    onError: (e) => toast.error("Couldn't change the destination", errorText(e)),
+    onError: (e, _v, rollback) => {
+      rollback?.();
+      toast.error("Couldn't change the destination", errorText(e));
+    },
     onSettled: refresh,
   });
   const remove = useMutation({
@@ -71,63 +95,52 @@ export function AuditSinks({ tid }: { tid: string }) {
     setBackfill(false);
     setUrl("");
   };
+  useCommand({ id: "audit.destination.add", label: "Add destination", run: start, when: canManage });
   return (
     <>
-      <p className="mb-3 text-[13px] text-fg-muted">
+      <p className="mb-3 text-body text-fg-muted">
         Each new event is sent to every destination, in order, as signed HTTPS requests. Nothing is skipped: a destination that refuses is retried until it accepts.
       </p>
       <QueryView query={sinks} forbidden="see streaming destinations" rows={2}>
         {(list) => (
           <div className="flex flex-col gap-3">
-            {list.length === 0 ? (
-              <EmptyState icon={<Radio />} title="No destinations">
-                Send the log to your SIEM or log store as it happens.
-              </EmptyState>
-            ) : (
-              <Table>
-                <THead>
-                  <tr>
-                    <Th>Destination</Th>
-                    <Th>State</Th>
-                    <Th className="hidden md:table-cell">Last result</Th>
-                    <Th className="w-40" aria-label="Actions" />
-                  </tr>
-                </THead>
-                <tbody>
-                  {list.map((s) => (
-                    <Tr key={s.id}>
-                      <Td className="max-w-xs py-2 font-mono text-xs break-all">{s.url}</Td>
-                      <Td>
-                        <Badge tone={state[s.status].tone}>{state[s.status].label}</Badge>
-                      </Td>
-                      <Td className="hidden py-2 text-xs text-fg-muted md:table-cell">
-                        <LastResult sink={s} />
-                      </Td>
-                      <Td className="text-right whitespace-nowrap">
-                        {canManage ? (
-                          <>
-                            <Button size="sm" variant="ghost" disabled={change.isPending} onClick={() => change.mutate({ id: s.id, status: s.status === "disabled" ? "active" : "disabled" })}>
-                              {s.status === "disabled" ? "Resume" : "Pause"}
-                            </Button>
-                            {s.status === "failing" ? (
-                              <Button size="sm" variant="ghost" disabled={change.isPending} onClick={() => change.mutate({ id: s.id, status: "active" })}>
-                                Retry now
-                              </Button>
-                            ) : null}
-                            <Button size="sm" variant="ghost" onClick={() => setRemoving(s)}>
-                              Delete
-                            </Button>
-                          </>
-                        ) : null}
-                      </Td>
-                    </Tr>
-                  ))}
-                </tbody>
-              </Table>
-            )}
+            <DataTable
+              label="Streaming destinations"
+              rows={list}
+              rowKey={(s) => s.id}
+              rowName={(s) => s.url}
+              empty={
+                <EmptyState icon={<Radio />} title="No destinations">
+                  Send the log to your SIEM or log store as it happens.
+                </EmptyState>
+              }
+              columns={[
+                { id: "url", header: "Destination", priority: 1, className: "sm:max-w-xs", cell: (s) => <span className="min-w-0 py-2 font-mono text-small break-all">{s.url}</span> },
+                { id: "state", header: "State", cell: (s) => <StatusBadge kind="webhook" status={s.status} label={s.status === "disabled" ? "paused" : s.status} /> },
+                {
+                  id: "result",
+                  header: "Last result",
+                  cell: (s) => (
+                    <div className="min-w-0 py-2 text-small break-words text-fg-muted">
+                      <LastResult sink={s} />
+                    </div>
+                  ),
+                },
+              ]}
+              inlineActions={3}
+              actions={
+                canManage
+                  ? (s) => [
+                      { label: s.status === "disabled" ? "Resume" : "Pause", disabled: change.isPending, onSelect: () => change.mutate({ id: s.id, status: s.status === "disabled" ? "active" : "disabled" }) },
+                      ...(s.status === "failing" ? [{ label: "Retry now", disabled: change.isPending, onSelect: () => change.mutate({ id: s.id, status: "active" }) }] : []),
+                      { label: "Delete", danger: true, onSelect: () => setRemoving(s) },
+                    ]
+                  : undefined
+              }
+            />
             {canManage ? (
               <div>
-                <Button icon={<Plus className="size-3.5" />} onClick={start}>
+                <Button icon={<Plus aria-hidden className="size-3.5" />} onClick={start}>
                   Add destination
                 </Button>
               </div>
@@ -135,29 +148,27 @@ export function AuditSinks({ tid }: { tid: string }) {
           </div>
         )}
       </QueryView>
-      <Dialog
+      <FormDialog
         open={url !== null}
         onClose={() => setUrl(null)}
         title="Add a streaming destination"
         description="An HTTPS address that accepts the events and answers 2xx."
-        onSubmit={() => url?.trim() && add.mutate()}
-        footer={
-          <>
-            <Button onClick={() => setUrl(null)}>Cancel</Button>
-            <Button type="submit" variant="primary" loading={add.isPending} disabled={!url?.trim()}>
-              Add
-            </Button>
-          </>
-        }
+        onSubmit={() => add.mutate()}
+        submitLabel="Add"
+        loading={add.isPending}
+        disabled={!url?.trim()}
+        error={add.error ? errorText(add.error) : null}
+        fields={{ url: /./ }}
       >
-        <Field label="URL" error={add.error ? errorText(add.error) : undefined}>
-          {(id) => <Input id={id} autoFocus placeholder="https://siem.acme.com/matura" value={url ?? ""} onChange={(e) => setUrl(e.target.value)} />}
-        </Field>
-        <label className="flex items-center gap-2 text-[13px] text-fg">
-          <input type="checkbox" checked={backfill} onChange={(e) => setBackfill(e.target.checked)} />
-          Also send the events recorded so far
-        </label>
-      </Dialog>
+        {(errors) => (
+          <>
+            <Field label="URL" error={errors.url}>
+              {(id) => <Input id={id} autoFocus placeholder="https://siem.acme.com/matura" value={url ?? ""} onChange={(e) => setUrl(e.target.value)} />}
+            </Field>
+            <Checkbox label="Also send the events recorded so far" checked={backfill} onChange={(e) => setBackfill(e.target.checked)} />
+          </>
+        )}
+      </FormDialog>
       <Dialog
         open={created !== null}
         onClose={() => setCreated(null)}
@@ -166,10 +177,7 @@ export function AuditSinks({ tid }: { tid: string }) {
         description="Your receiver checks each request's Matura-Signature with it. It is shown only now."
         footer={<Button onClick={() => setCreated(null)}>Done</Button>}
       >
-        <div className="flex items-center gap-2">
-          <Input readOnly aria-label="Signing secret" value={created?.secret ?? ""} className="font-mono" onFocus={(e) => e.target.select()} />
-          <Button aria-label="Copy secret" icon={<Copy className="size-3.5" />} onClick={() => void navigator.clipboard?.writeText(created?.secret ?? "").then(() => toast.success("Secret copied"))} />
-        </div>
+        {created ? <CopyField label="Signing secret" value={created.secret ?? ""} copyLabel="Copy secret" /> : null}
       </Dialog>
       <ConfirmDialog
         open={removing !== null}

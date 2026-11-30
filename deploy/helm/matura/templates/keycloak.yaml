@@ -85,14 +85,6 @@ spec:
             - name: KC_BOOTSTRAP_ADMIN_PASSWORD
               valueFrom: { secretKeyRef: { name: {{ .Values.keycloak.adminSecret }}, key: password } }
             - { name: MATURA_PUBLIC_URL, value: {{ trimSuffix "/" .Values.publicURL | quote }} }   # realm redirect URIs
-            {{- range $provider := list "google" "github" }}
-            {{- with (index $.Values.keycloak.socialProviders $provider).existingSecret }}
-            - name: MATURA_{{ upper $provider }}_CLIENT_ID
-              valueFrom: { secretKeyRef: { name: {{ . }}, key: clientId } }
-            - name: MATURA_{{ upper $provider }}_CLIENT_SECRET
-              valueFrom: { secretKeyRef: { name: {{ . }}, key: clientSecret } }
-            {{- end }}
-            {{- end }}
             - { name: MATURA_URL, value: "http://{{ include "matura.internalService" . }}:6007" }
             - name: MATURA_INTERNAL_TOKEN
               valueFrom: { secretKeyRef: { name: {{ include "matura.secrets" . }}, key: internalToken } }

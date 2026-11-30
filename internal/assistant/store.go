@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package assistant
+
+import (
+	"context"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/marunsct/Platform/internal/secrets"
+	"github.com/marunsct/Platform/internal/store"
+)
+
+// Store is what the orchestrator keeps: conversations, messages, actions, usage and the turn lease, always for the
+// principal's own person and organisation. NewStore implements it over *store.Store; tests use a fake.
+type Store interface {
+	Gate(ctx context.Context, p Principal, now time.Time) (store.AssistantGate, error)
+	InstallationUsage(ctx context.Context, day time.Time) (store.AssistantUsage, error)
+	AddUsage(ctx context.Context, p Principal, day time.Time, u store.AssistantUsage) error
+	AcquireTurn(ctx context.Context, p Principal, conversation uuid.UUID, ttl time.Duration) (uuid.UUID, error)
+	ReleaseTurn(ctx context.Context, p Principal, token uuid.UUID) error
+
+	CreateConversation(ctx context.Context, p Principal, title string, keep time.Duration) (store.AssistantConversation, error)
+	Conversations(ctx context.Context, p Principal, limit int) ([]store.AssistantConversation, error)
+	Thread(ctx context.Context, p Principal, conversation uuid.UUID) (store.AssistantThread, error)
+	DeleteConversation(ctx context.Context, p Principal, conversation uuid.UUID) error
+	DeleteConversations(ctx context.Context, p Principal) (int, error)
+	Append(ctx context.Context, p Principal, conversation uuid.UUID, keep time.Duration, title string,
+		msgs []store.NewAssistantMessage) ([]store.AssistantMessage, error)
+
+	CreateAction(ctx context.Context, p Principal, a store.NewAssistantAction) (store.AssistantAction, error)
+	Action(ctx context.Context, p Principal, id uuid.UUID) (store.AssistantAction, error)
+	ClaimAction(ctx context.Context, p Principal, id uuid.UUID) (store.AssistantAction, error)
+	FinishAction(ctx context.Context, p Principal, id uuid.UUID, state string, status int, requestID string) error
+	CancelAction(ctx context.Context, p Principal, id uuid.UUID) error
+
+	// RecordRefusal writes assistant.action.refused to the organisation's audit log: a proposal the server refused
+	// on policy grounds, with the operation and the reason, never the body (§9). The actor comes from ctx.
+	RecordRefusal(ctx context.Context, p Principal, operationID, reason string, data map[string]any) error
+}
+
+// NewStore is the Store over maturad's database. km is the installation's key manager (*secrets.Ring): content is
+// sealed under the organisation's key through it.
+func NewStore(st *store.Store, km secrets.KeyManager) Store { return &dbStore{st: st, km: km} }
+
+type dbStore struct {
+	st *store.Store
+	km secrets.KeyManager
+}
+
+func scope(p Principal) store.Scope { return store.Scope{TenantID: p.TenantID, UserID: p.UserID} }
+
+func (d *dbStore) Gate(ctx context.Context, p Principal, now time.Time) (store.AssistantGate, error) {
+	return d.st.AssistantGate(ctx, scope(p), p.TenantID, p.UserID, now)
+}
+
+func (d *dbStore) InstallationUsage(ctx context.Context, day time.Time) (store.AssistantUsage, error) {
+	return d.st.AssistantInstallationUsage(ctx, day)
+}
+
+func (d *dbStore) AddUsage(ctx context.Context, p Principal, day time.Time, u store.AssistantUsage) error {
+	return d.st.AddAssistantUsage(ctx, scope(p), p.TenantID, p.UserID, day, u)
+}
+
+func (d *dbStore) AcquireTurn(ctx context.Context, p Principal, conversation uuid.UUID, ttl time.Duration) (uuid.UUID, error) {
+	return d.st.AcquireAssistantTurn(ctx, scope(p), p.TenantID, p.UserID, conversation, ttl)
+}
+
+func (d *dbStore) ReleaseTurn(ctx context.Context, p Principal, token uuid.UUID) error {
+	return d.st.ReleaseAssistantTurn(ctx, scope(p), p.TenantID, p.UserID, token)
+}
+
+func (d *dbStore) CreateConversation(ctx context.Context, p Principal, title string, keep time.Duration) (store.AssistantConversation, error) {
+	return d.st.CreateAssistantConversation(ctx, scope(p), d.km, p.TenantID, p.UserID, title, keep)
+}
+
+func (d *dbStore) Conversations(ctx context.Context, p Principal, limit int) ([]store.AssistantConversation, error) {
+	return d.st.ListAssistantConversations(ctx, scope(p), d.km, p.TenantID, p.UserID, limit)
+}
+
+func (d *dbStore) Thread(ctx context.Context, p Principal, conversation uuid.UUID) (store.AssistantThread, error) {
+	return d.st.AssistantThread(ctx, scope(p), d.km, p.TenantID, p.UserID, conversation)
+}
+
+func (d *dbStore) DeleteConversation(ctx context.Context, p Principal, conversation uuid.UUID) error {
+	return d.st.DeleteAssistantConversation(ctx, scope(p), p.TenantID, p.UserID, conversation)
+}
+
+func (d *dbStore) DeleteConversations(ctx context.Context, p Principal) (int, error) {
+	return d.st.DeleteAssistantConversations(ctx, scope(p), p.TenantID, p.UserID)
+}
+
+func (d *dbStore) Append(ctx context.Context, p Principal, conversation uuid.UUID, keep time.Duration, title string,
+	msgs []store.NewAssistantMessage) ([]store.AssistantMessage, error) {
+	return d.st.AppendAssistantMessages(ctx, scope(p), d.km, p.TenantID, p.UserID, conversation, keep, title, msgs)
+}
+
+func (d *dbStore) CreateAction(ctx context.Context, p Principal, a store.NewAssistantAction) (store.AssistantAction, error) {
+	a.TenantID, a.UserID = p.TenantID, p.UserID
+	return d.st.CreateAssistantAction(ctx, scope(p), d.km, a)
+}
+
+func (d *dbStore) Action(ctx context.Context, p Principal, id uuid.UUID) (store.AssistantAction, error) {
+	return d.st.AssistantAction(ctx, scope(p), d.km, p.TenantID, p.UserID, id)
+}
+
+func (d *dbStore) ClaimAction(ctx context.Context, p Principal, id uuid.UUID) (store.AssistantAction, error) {
+	return d.st.ClaimAssistantAction(ctx, scope(p), d.km, p.TenantID, p.UserID, id)
+}
+
+func (d *dbStore) FinishAction(ctx context.Context, p Principal, id uuid.UUID, state string, status int, requestID string) error {
+	return d.st.FinishAssistantAction(ctx, scope(p), p.TenantID, p.UserID, id, state, status, requestID)
+}
+
+func (d *dbStore) CancelAction(ctx context.Context, p Principal, id uuid.UUID) error {
+	return d.st.CancelAssistantAction(ctx, scope(p), p.TenantID, p.UserID, id)
+}
+
+func (d *dbStore) RecordRefusal(ctx context.Context, p Principal, operationID, reason string, data map[string]any) error {
+	ev := map[string]any{"operation_id": operationID, "reason": reason}
+	for k, v := range data {
+		ev[k] = v
+	}
+	return d.st.RecordAudit(ctx, scope(p), p.TenantID, "assistant.action.refused", "assistant/"+operationID, ev)
+}

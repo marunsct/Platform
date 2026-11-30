@@ -19,7 +19,7 @@ done
 
 url="${MATURA_PUBLIC_URL%/}"
 kcadm update "clients/$(client_id matura-console)" -r matura \
-  -s "redirectUris=[\"$url/invitations/accept\",\"$url/portal/*\",\"http://localhost:6005/*\"]" \
+  -s "redirectUris=[\"$url/invitations/accept\",\"$url/agents/consent\",\"$url/portal/*\",\"http://localhost:6005/*\"]" \
   -s "attributes.\"post.logout.redirect.uris\"=$url/portal/*##http://localhost:6005/*"
 json() { local v=${1//\\/\\\\}; printf '"%s"' "${v//\"/\\\"}"; }
 smtp=""

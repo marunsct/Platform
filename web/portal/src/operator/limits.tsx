@@ -56,14 +56,14 @@ export function LimitFields({ value, onChange, overrides }: { value: LimitsForm;
   const empty = overrides ? "the plan's" : "no limit";
   return (
     <>
-      <div className="grid grid-cols-3 gap-3">
+      <div className="grid gap-3 sm:grid-cols-3">
         {counts.map(([k, label]) => (
           <Field key={k} label={`Max ${label.toLowerCase()}`} error={whole(value[k]) ? undefined : "A whole number, or -1."}>
             {(id) => <Input id={id} inputMode="numeric" placeholder={empty} value={value[k]} onChange={(e) => onChange({ ...value, [k]: e.target.value })} />}
           </Field>
         ))}
       </div>
-      <p className="-mt-2 text-xs text-fg-muted">{overrides ? "Empty: the plan's value. -1: no limit." : "Empty or -1: no limit."}</p>
+      <p className="-mt-2 text-small text-fg-muted">{overrides ? "Empty: the plan's value. -1: no limit." : "Empty or -1: no limit."}</p>
       <Field label="Apps">
         {(id) => (
           <Select id={id} value={value.apps} onChange={(e) => onChange({ ...value, apps: e.target.value as LimitsForm["apps"] })}>

@@ -49,6 +49,8 @@ tags:
     description: Tenant memberships.
   - name: invitations
     description: Invitations to join a tenant.
+  - name: signup
+    description: Sign-up links that let people join a tenant by themselves.
   - name: apps
     description: Apps, their roles and which tenants enabled them.
   - name: grants
@@ -89,6 +91,8 @@ tags:
     description: SCIM 2.0 service provider per tenant (RFC 7643/7644), called by the tenant's identity provider.
   - name: internal
     description: Called by Keycloak's Matura extension.
+  - name: assistant
+    description: The in-product assistant (docs/review/2026-11-29-assistant.md); none of it exists with `MATURA_ASSISTANT=off`.
 
 paths:
   # --- health and public pages ------------------------------------------------------------------------------------
@@ -264,6 +268,58 @@ paths:
                 $ref: '#/components/schemas/InvitationPreview'
         '410':
           $ref: '#/components/responses/Gone'
+  /signup/preview:
+    get:
+      operationId: previewSignup
+      summary: Preview a sign-up link
+      description: |
+        Unauthenticated; the code is the credential (per-address limit `MATURA_RATE_LIMIT_PUBLIC`). What the portal's
+        join page (`/portal/join?code=…`) shows before sign-in. Every code that does not let anyone join now answers
+        the same 410 `signup-closed`: one that never existed, expired, was ended or used up, of an organisation that
+        is not active or whose plan has no sign-up links, or when the operator turned them off
+        (`MATURA_SELF_SIGNUP=off`). `Cache-Control: no-store`.
+      tags: [signup]
+      security: []
+      parameters:
+        - name: code
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '200':
+          description: The link is open.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tenant_name, email_verification, allowed_email_domains, social, registration]
+                properties:
+                  tenant_name:
+                    type: string
+                  email_verification:
+                    type: string
+                    enum: [required, none]
+                  allowed_email_domains:
+                    type: array
+                    description: Empty when any address is taken (the organisation's own list still applies).
+                    items:
+                      type: string
+                  social:
+                    type: array
+                    description: The social sign-in providers that are on, to offer as buttons (`kc_idp_hint`).
+                    items:
+                      type: string
+                      enum: [google, github]
+                  registration:
+                    type: boolean
+                    description: |
+                      Whether the realm takes new password accounts (its discovery document lists `create` in
+                      `prompt_values_supported`; true when that cannot be read). False: hide "Create an account".
+        '410':
+          $ref: '#/components/responses/SignupClosed'
   /portal/:
     get:
       operationId: portalApp
@@ -332,6 +388,12 @@ paths:
                     enum: [open, operators]
                     description: |
                       Who may create tenants here (`MATURA_TENANT_SIGNUP`): any signed-in person, or operators only.
+                  can_create_tenant:
+                    type: boolean
+                    description: |
+                      Whether this caller may create an organisation now: operators may; with
+                      `MATURA_TENANT_SIGNUP=operators` nobody else; otherwise anyone but a person all of whose
+                      memberships came from sign-up links, unless `MATURA_SIGNUP_MEMBERS_CREATE_TENANTS=on`.
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -572,7 +634,9 @@ paths:
       summary: Create a tenant
       description: |
         The caller becomes its owner. Only operators may set `plan`, `owner_id`, `owner_email` or a `kind` other than
-        `company`. With `MATURA_TENANT_SIGNUP=operators` anyone else is refused (403 `tenant-signup-closed`).
+        `company`. With `MATURA_TENANT_SIGNUP=operators` anyone else is refused (403 `tenant-signup-closed`), as is
+        a person all of whose memberships came from sign-up links unless `MATURA_SIGNUP_MEMBERS_CREATE_TENANTS=on`
+        (`GET /v1/me` says which as `can_create_tenant`).
         With `owner_email` (not together with `owner_id`) the tenant is created without any member,
         `awaiting_owner`, and an owner invitation is emailed to that address; the operator does not join it.
       tags: [tenants]
@@ -680,6 +744,12 @@ paths:
                   description: Why the tenant is suspended (operators; required to suspend).
                 support_access:
                   $ref: '#/components/schemas/SupportAccessPolicy'
+                assistant:
+                  type: string
+                  enum: ['on', 'off', default]
+                  description: |
+                    Owners only. The in-product assistant in this organisation: on, off, or default (the
+                    installation's default). Audited as `tenant.assistant.changed`; read it with GET /v1/assistant.
       responses:
         '200':
           description: The updated tenant.
@@ -1122,6 +1192,284 @@ paths:
           $ref: '#/components/responses/Conflict'
 
   # --- tenant apps ------------------------------------------------------------------------------------------------
+  /v1/tenants/{tid}/launcher:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+    get:
+      operationId: getLauncher
+      summary: The apps the caller may open in the tenant
+      description: |
+        Any active member. Apps that are registered, active and enabled for the tenant, in which the caller holds at
+        least one role: an active grant in the tenant or any of its workspaces, or the app's `owner_role` for owners
+        and admins. No role, no item; an operator with support access holds none. Apps without a launch address
+        (`launch.url` in the manifest) are listed as `launchable: false` (`reason: no-launch-url`) to owners and
+        admins only. `url` is the manifest's launch address with `{tenant}`, `{tenant_id}` and `{workspace_id}`
+        (the default workspace) filled in, percent-encoded; while the app's storage for the tenant is not ready the
+        item is `state: setting-up` and the portal shows it without a link. `Cache-Control: no-store`.
+      tags: [apps]
+      responses:
+        '200':
+          description: The apps.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/LauncherItem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/tenants/{tid}/signup-links:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+    get:
+      operationId: listSignupLinks
+      summary: List the tenant's sign-up links
+      description: |
+        Owners and admins; operators with support access read it without the addresses. The newest first (at most
+        200). A link that still works has its `url` (the join page with its code), so that it can be copied again;
+        one that no longer does reads `expired`, `used-up` or `revoked`, without `url`. `allowed` says whether the
+        tenant may make links (`MATURA_SELF_SIGNUP` and the plan's `features.self_signup`). `Cache-Control: no-store`.
+      tags: [signup]
+      responses:
+        '200':
+          description: The links.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [allowed, unverified_allowed, max_uses, items]
+                properties:
+                  allowed:
+                    type: boolean
+                  unverified_allowed:
+                    type: boolean
+                    description: Whether `email_verification` may be `none` (`MATURA_SIGNUP_UNVERIFIED`; not yet).
+                  max_uses:
+                    type: integer
+                    description: The most uses a link may have here (`MATURA_SIGNUP_LINK_MAX_USES`).
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/SignupLink'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      operationId: createSignupLink
+      summary: Make a sign-up link
+      description: |
+        Owners and admins. Whoever holds the link and meets its rules joins the tenant as `member` (the role is
+        fixed) until it expires or is used up. At most 10 links that work per tenant. App roles may not be an app's
+        `owner_role` or a role holding `*`, and the app must be enabled. 403 `self-signup-off` when the operator or
+        the plan turned sign-up links off; 403 `signup-unverified-off` for `email_verification: none`. The response
+        holds the link's `url` and is never kept for a replay (`Cache-Control: no-store`; a retry with the same
+        `Idempotency-Key` answers 409 `idempotency-not-replayable`).
+      tags: [signup]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [label]
+              properties:
+                label:
+                  type: string
+                  maxLength: 100
+                expires_in:
+                  type: integer
+                  description: Seconds, 1 hour to 90 days; default 7 days. Not with `expires_at`.
+                expires_at:
+                  type: string
+                  format: date-time
+                max_uses:
+                  type: integer
+                  minimum: 1
+                  description: Default 25; at most `MATURA_SIGNUP_LINK_MAX_USES` (1000 by default).
+                app_roles:
+                  type: array
+                  description: One role per app; replaces that app's default role for people who join.
+                  items:
+                    $ref: '#/components/schemas/InvitedRole'
+                grant_defaults:
+                  type: boolean
+                  default: true
+                  description: Also give each other enabled app's default role. False gives only `app_roles`.
+                allowed_email_domains:
+                  type: array
+                  maxItems: 20
+                  description: Only addresses in these domains; empty takes any (the tenant's own list applies too).
+                  items:
+                    type: string
+                email_verification:
+                  type: string
+                  enum: [required, none]
+                  default: required
+      responses:
+        '201':
+          description: The link, with its address.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SignupLink'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /v1/tenants/{tid}/signup-links/{id}:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    delete:
+      operationId: revokeSignupLink
+      summary: End a sign-up link
+      description: |
+        Owners and admins. The link stops working at once. People who joined with it stay members, unless
+        `remove_members=true`: then those who are still plain members by it are removed (grants revoked,
+        `membership.removed` sent); someone whose role was raised since stays. Ending a link that has ended already
+        changes nothing else.
+      tags: [signup]
+      parameters:
+        - name: remove_members
+          in: query
+          schema:
+            type: boolean
+      responses:
+        '200':
+          description: Ended.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [removed]
+                properties:
+                  removed:
+                    type: integer
+                    description: How many people were removed.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /admin/v1/tenants/{tid}/signup-links:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+    get:
+      operationId: adminSignupCounts
+      summary: A tenant's sign-up links, counted
+      description: |
+        Operators. How many of the tenant's sign-up links work now, and how many of its members (not removed) joined
+        by one. The links themselves, and their addresses, are the tenant's own.
+      tags: [operator, signup]
+      responses:
+        '200':
+          description: The counts.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [active_links, members]
+                properties:
+                  active_links:
+                    type: integer
+                  members:
+                    type: integer
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /v1/signup:join:
+    post:
+      operationId: joinBySignupLink
+      summary: Join a tenant with a sign-up link
+      description: |
+        Called by the signed-in person who opened the link (people only, not agents). Joins as `member`, with the
+        link's app roles and, with `grant_defaults`, each other enabled app's default role; the tenant becomes the one
+        the person's next sign-in opens. Already an active member: 200 with `joined: false`, nothing counted. 410
+        `signup-closed` when the link does not work (as for the preview); 403 `signup-removed` for someone an admin
+        removed or deactivated there, `email-not-verified` for an unconfirmed address, `signup-domain` for an
+        address outside the link's or the tenant's domains; 402 `plan-limit` when the tenant has no free seat
+        (nothing is counted); 429 after 30 joins an hour with one link.
+      tags: [signup]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [code]
+              properties:
+                code:
+                  type: string
+      responses:
+        '200':
+          description: The membership and the tenant.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [membership, tenant, joined]
+                properties:
+                  membership:
+                    $ref: '#/components/schemas/Membership'
+                  tenant:
+                    type: object
+                    required: [id, slug, name]
+                    properties:
+                      id:
+                        type: string
+                        format: uuid
+                      slug:
+                        type: string
+                      name:
+                        type: string
+                  joined:
+                    type: boolean
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '402':
+          $ref: '#/components/responses/PlanLimit'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '410':
+          $ref: '#/components/responses/SignupClosed'
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /v1/tenants/{tid}/apps:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -1682,6 +2030,7 @@ paths:
                       invitation:
                         $ref: '#/components/schemas/Invitation'
                       temporary_password:
+                        x-matura-secret: true
                         type: string
                       account_id:
                         type: string
@@ -1752,6 +2101,7 @@ paths:
                           type: string
                           format: uuid
                         accept_url:
+                          x-matura-secret: true
                           type: string
         '400':
           $ref: '#/components/responses/BadRequest'
@@ -1824,6 +2174,7 @@ paths:
       tags: [audit]
       parameters:
         - $ref: '#/components/parameters/auditActor'
+        - $ref: '#/components/parameters/auditVia'
         - $ref: '#/components/parameters/auditAction'
         - $ref: '#/components/parameters/auditFrom'
         - $ref: '#/components/parameters/auditTo'
@@ -2065,7 +2416,8 @@ paths:
         `ip_allowlist` on every tenant API call by members (403 `ip-not-allowed`; operators are exempt; replicas
         pick a change up within 5 s). The allow-list must include the caller's own address. Because the list binds the
         owners too, only owners and operators change it (403 for admins, who send it back as it is, in any order, to
-        change the rest). `require_mfa`,
+        change the rest). Turning `require_mfa` off is the owners' (and operators') decision too: an admin's request
+        that turns it from true to false is 403; admins may turn it on. `require_mfa`,
         `session_max_age` and `idle_timeout` are stored for Keycloak to enforce; `require_mfa` is also checked at every
         app token (`mfa_required`).
       tags: [security]
@@ -3328,6 +3680,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/auditTenant'
         - $ref: '#/components/parameters/auditActor'
+        - $ref: '#/components/parameters/auditVia'
         - $ref: '#/components/parameters/auditAction'
         - $ref: '#/components/parameters/auditFrom'
         - $ref: '#/components/parameters/auditTo'
@@ -3788,6 +4141,434 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+  # --- the in-product assistant (docs/review/2026-11-29-assistant.md §11.4, §12.1) ------------------------------------
+  /v1/assistant:
+    get:
+      operationId: getAssistant
+      summary: Whether the assistant is available
+      description: |
+        Always served, also when the installation has no assistant (`MATURA_ASSISTANT=off`): then it answers
+        `{"enabled": false, "reason": "installation"}` and no other assistant route exists (404). With `tenant`, for
+        that organisation (404 for one the caller is not a member of); its owners and admins also see the
+        organisation's own setting and this month's usage. People only, not agents.
+      tags: [assistant]
+      parameters:
+        - name: tenant
+          in: query
+          description: An organisation's id.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Whether the caller may use the assistant, and why not.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssistantAvailability'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/tenants/{tid}/assistant/conversations:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+    get:
+      operationId: listAssistantConversations
+      summary: List your conversations with the assistant
+      description: |
+        The caller's own conversations in this organisation, newest first (at most 50). Nobody else's: conversations
+        are private to their person. 404 `assistant-off` when the assistant is not turned on, 403
+        `assistant-organisation` when the organisation or its plan has it off.
+      tags: [assistant]
+      responses:
+        '200':
+          description: The conversations, without their messages.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AssistantConversation'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      operationId: startAssistantConversation
+      summary: Start a conversation with the assistant
+      description: An empty conversation; its title comes from the first message.
+      tags: [assistant]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+      responses:
+        '201':
+          description: The conversation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssistantConversation'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      operationId: deleteAssistantConversations
+      summary: Delete all your conversations
+      description: Every conversation of the caller's in this organisation, with its messages and proposals; also while the assistant is turned off.
+      tags: [assistant]
+      responses:
+        '200':
+          description: How many were deleted.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deleted]
+                properties:
+                  deleted:
+                    type: integer
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/tenants/{tid}/assistant/conversations/{id}:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+      - $ref: '#/components/parameters/id'
+    get:
+      operationId: getAssistantConversation
+      summary: Read one of your conversations
+      description: Its messages (`user`, `assistant`, and the notes `tool` and `outcome`, which the panel may leave out) and its proposals.
+      tags: [assistant]
+      responses:
+        '200':
+          description: The conversation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssistantThread'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      operationId: deleteAssistantConversation
+      summary: Delete one of your conversations
+      description: With its messages and proposals; also while the assistant is turned off.
+      tags: [assistant]
+      responses:
+        '204':
+          description: Deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/tenants/{tid}/assistant/conversations/{id}/turns:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+      - $ref: '#/components/parameters/id'
+    post:
+      operationId: sendAssistantMessage
+      summary: Send a message to the assistant
+      description: |
+        Answers with a stream of server-sent events (`text/event-stream`), one `event:` and one JSON `data:` line
+        each: `text` `{"text"}`, `tool` `{"name", "operation_id", "state", "label"}`, `ask` `{"question",
+        "choices"}`, `action` (an AssistantAction: a proposal waiting for confirmation), `handoff` `{"kind", "page",
+        "url", "label", "fields"}`, `citations` `[{"id", "title", "path", "url"}]`, `usage`, `error` `{"code",
+        "detail"}` (code `declined`: drop the text shown so far), and `done` `{"message_id", "stop"}`, always last.
+        Lines starting with `:` keep the connection open. A refusal before the answer starts is a problem response:
+        429 `rate-limited` with `Retry-After`, 409 `assistant-busy` (another answer of yours is running) or
+        `conversation-too-long`, 402 `plan-limit`, 422 `secret-in-message`, 503 `assistant-budget` or
+        `assistant-unavailable`. The model changes nothing: a change is an `action` the person confirms. If the
+        connection drops, the answer finishes on the server; read the conversation again. Not idempotent: send no
+        `Idempotency-Key`.
+      tags: [assistant]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [message]
+              properties:
+                message:
+                  type: string
+                  description: What the person typed (at most 8000 characters). Never a secret.
+                page:
+                  type: string
+                  maxLength: 300
+                  description: The portal route the person is on; a hint for the model, which grants nothing.
+                record:
+                  type: string
+                  maxLength: 100
+                  description: The id of the record open on that page, if any.
+      responses:
+        '200':
+          description: The answer, as it is written.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '402':
+          $ref: '#/components/responses/PlanLimit'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /v1/tenants/{tid}/assistant/actions/{id}:confirm:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+      - $ref: '#/components/parameters/id'
+    post:
+      operationId: confirmAssistantAction
+      summary: Confirm a proposal
+      description: |
+        Makes exactly the call the proposal stored, as the caller, with every check the API makes, once. A sensitive
+        proposal needs `typed`: the word its card shows (422 `confirmation-mismatch` otherwise, and it can be tried
+        again). 404 for a proposal of someone else's, 410 `action-expired` after ten minutes, 409 `action-decided`
+        once decided, 409 `action-tampered` if the stored call changed. The API's own answer comes back whole for the
+        person's screen, a one-time value included, with `Cache-Control: no-store`; the model never sees it.
+      tags: [assistant]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                typed:
+                  type: string
+      responses:
+        '200':
+          description: The outcome; `status` is the API's, and may be a refusal.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssistantOutcome'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '410':
+          $ref: '#/components/responses/Gone'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /v1/tenants/{tid}/assistant/actions/{id}:cancel:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+      - $ref: '#/components/parameters/id'
+    post:
+      operationId: cancelAssistantAction
+      summary: Cancel a proposal
+      description: Nothing is done; the assistant is told.
+      tags: [assistant]
+      responses:
+        '200':
+          description: The cancelled proposal.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssistantAction'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '410':
+          $ref: '#/components/responses/Gone'
+  /v1/tenants/{tid}/assistant/actions:confirm:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+    post:
+      operationId: confirmAssistantActions
+      summary: Confirm several proposals together
+      description: |
+        Up to ten `change` proposals of one answer, with one press (sensitive ones are confirmed one by one: 400
+        `not-batchable`). Each runs as `confirmAssistantAction` would; one that the API refuses does not stop the
+        others. `complete` is false when a server failure stopped the rest. `Cache-Control: no-store`.
+      tags: [assistant]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [ids]
+              properties:
+                ids:
+                  type: array
+                  items:
+                    type: string
+                    format: uuid
+      responses:
+        '200':
+          description: One outcome per proposal, in the order given.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [results, complete]
+                properties:
+                  results:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AssistantOutcome'
+                  complete:
+                    type: boolean
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '410':
+          $ref: '#/components/responses/Gone'
+  /admin/v1/assistant:
+    get:
+      operationId: getAssistantSettings
+      summary: Read the assistant's model configuration
+      description: |
+        Operators. The stored configuration without the API key (`api_key_set`, `key_fingerprint` and `key_set_at`
+        say whether there is one), this replica's state (`status`: off, on, or error with `last_error`), and today's
+        usage across the installation. 404 when the installation has no assistant (`MATURA_ASSISTANT=off`): the page
+        says it is turned off in the installation's configuration. `ETag` is the version for `If-Match`.
+      tags: [operator, assistant]
+      responses:
+        '200':
+          description: The configuration.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssistantSettings'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      operationId: updateAssistantSettings
+      summary: Change the assistant's model configuration
+      description: |
+        Operators. Fields left out stay as they are. `api_key` is write-only: it is sealed with the installation's
+        key and never returned; `remove_api_key: true` removes it. Changing the provider or the base URL's address
+        without a new key removes the stored key (it is bound to the address it was entered for). A configuration
+        that is turned on must be complete, with a `label`. 400 `invalid-configuration` names the `field`. Every
+        replica follows the change within 10 seconds. Audited as `assistant.settings.updated` with the changed field
+        names, never a key.
+      tags: [operator, assistant]
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AssistantSettingsUpdate'
+      responses:
+        '200':
+          description: The configuration now.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssistantSettings'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+  /admin/v1/assistant:test:
+    post:
+      operationId: testAssistantSettings
+      summary: Test the connection to the model
+      description: |
+        Operators, at most 6 a minute. Sends one small request with one tool to the model of the stored configuration,
+        or of the candidate in the body (the form's contents) applied over it; a candidate without `api_key` uses the
+        stored key only for the address it was entered for. Answers whether the server was reached, whether the model
+        answered and called the tool, and a code, status, the provider's own short message and one sentence of advice
+        when it did not; never a response body or the model's text. 400 `invalid-configuration` for a candidate that
+        cannot be tried.
+      tags: [operator, assistant]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AssistantSettingsUpdate'
+      responses:
+        '200':
+          description: The result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssistantTestResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /admin/v1/readiness:
     get:
       operationId: getReadiness
@@ -4620,6 +5401,7 @@ paths:
                 required: [plaintext]
                 properties:
                   plaintext:
+                    x-matura-secret: true
                     type: string
                     format: byte
         '401':
@@ -5802,17 +6584,25 @@ paths:
       tags: [sso]
       responses:
         '200':
-          description: Claimed and verified domains.
+          description: >-
+            Claimed and verified domains, and whether an identity provider is connected (`sso`), so that a page about
+            the domains need not read `GET /v1/tenants/{tid}/sso`, which answers 404 while none is.
           content:
             application/json:
               schema:
                 type: object
-                required: [items]
+                required: [items, sso]
                 properties:
                   items:
                     type: array
                     items:
                       $ref: '#/components/schemas/Domain'
+                  sso:
+                    type: object
+                    required: [connected, sso_only]
+                    properties:
+                      connected: { type: boolean, description: An identity provider is connected. }
+                      sso_only: { type: boolean, description: It is required for addresses in the verified domains. }
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -6625,12 +7415,19 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [mfa_required, break_glass]
+                required: [mfa_required, break_glass, operator_second_factor]
                 properties:
                   mfa_required:
                     type: boolean
                   break_glass:
                     type: boolean
+                  operator_second_factor:
+                    type: string
+                    enum: [required, off]
+                    description: |
+                      `MATURA_OPERATOR_SECOND_FACTOR` as it applies. The step asks holders of its
+                      `second_factor_role` for a second factor unless this is `off`; a missing or unknown value counts
+                      as `required`.
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -6699,6 +7496,93 @@ paths:
               schema:
                 $ref: '#/components/schemas/TokenRefusal'
 
+  /internal/v1/social-login:
+    post:
+      operationId: checkSocialLogin
+      summary: Check a first sign-in with a social account
+      description: |
+        Asked by the extension's `matura-social` step of the flow `matura social first login` before a first Google or
+        GitHub sign-in makes or links an account (access features §2.3). Not built yet: 501, so the step fails
+        closed.
+      tags: [internal]
+      security:
+        - internalToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                provider:
+                  type: string
+                  enum: [google, github]
+                email:
+                  type: string
+                account_exists:
+                  type: boolean
+                account_email_verified:
+                  type: boolean
+                registration_allowed:
+                  type: boolean
+                signup:
+                  type: string
+                  description: The request's `matura_signup` code, if any.
+      responses:
+        '200':
+          description: The sign-in may go ahead.
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Refused.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenRefusal'
+        '501':
+          description: Not built in this version.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /internal/v1/operator-second-factor:
+    post:
+      operationId: getOperatorSecondFactor
+      summary: Whether operators need a second factor
+      description: |
+        Asked by the extension's condition `matura-operator-second-factor`, which gates the second factor an operator
+        gives after signing in through an organisation's identity provider (sub-flow `matura sso operator`). Takes an
+        empty object (or no body). Keycloak counts a failure, or any answer but `off`, as `required`.
+      tags: [internal]
+      security:
+        - internalToken: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+      responses:
+        '200':
+          description: The installation's rule.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [operator_second_factor]
+                properties:
+                  operator_second_factor:
+                    type: string
+                    enum: [required, off]
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
   /v1/tenants/{tid}/scim/tokens:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -6766,6 +7650,7 @@ paths:
                     required: [token, scim_base_url]
                     properties:
                       token:
+                        x-matura-secret: true
                         type: string
                       scim_base_url:
                         type: string
@@ -7566,6 +8451,13 @@ components:
       description: Only events by this user or app id, or this email address.
       schema:
         type: string
+    auditVia:
+      name: via
+      in: query
+      description: '`assistant`: only events of changes made through the in-product assistant.'
+      schema:
+        type: string
+        enum: [assistant]
     auditAction:
       name: action
       in: query
@@ -7696,6 +8588,12 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+    SignupClosed:
+      description: The sign-up link does not let anyone join now (`signup-closed`); the same for every reason.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
     Gone:
       description: No longer available (invitation used, revoked or expired; or change-feed cursor expired).
       content:
@@ -7792,6 +8690,357 @@ components:
             $ref: '#/components/schemas/Problem'
 
   schemas:
+    # --- the in-product assistant ------------------------------------------------------------------------------------
+    AssistantAvailability:
+      type: object
+      required: [enabled]
+      properties:
+        enabled:
+          type: boolean
+        reason:
+          type: string
+          enum: [installation, unavailable, plan, organisation, inactive]
+          description: |
+            Why not: installation (the installation has no assistant, or it is not turned on), unavailable (turned
+            on, but no model can be used now), plan, organisation (its owners turned it off, or it starts off there),
+            inactive (the organisation is suspended or being deleted).
+        label:
+          type: string
+          description: The operator's sentence about where answers come from, to show in the panel.
+        level:
+          type: string
+          enum: [answers, read, all]
+        turns_left_today:
+          type: integer
+        max_message_chars:
+          type: integer
+        organisation:
+          type: object
+          description: Owners and admins, with `tenant`.
+          required: [setting, can_change, month_tokens, month_token_limit]
+          properties:
+            setting:
+              type: string
+              enum: ['on', 'off', default]
+            can_change:
+              type: boolean
+              description: Owners change it with PATCH /v1/tenants/{tid} and the field assistant.
+            month_tokens:
+              type: integer
+            month_token_limit:
+              type: [integer, 'null']
+              description: From the plan (`max_assistant_tokens_month`); null for none.
+    AssistantConversation:
+      type: object
+      required: [id, tenant_id, user_id, title, created_at, updated_at, expires_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+        title:
+          type: string
+          description: From the first message; empty until then.
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+          description: When retention removes it, unless it changes before.
+    AssistantMessage:
+      type: object
+      required: [id, seq, role, content, citations, input_tokens, output_tokens, tainted, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        seq:
+          type: integer
+        role:
+          type: string
+          enum: [user, assistant, tool, outcome]
+          description: tool and outcome are notes for the model (what the tools did; a confirmed proposal's result).
+        content:
+          type: string
+        citations:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              title:
+                type: string
+              path:
+                type: string
+              url:
+                type: string
+        model:
+          type: string
+        input_tokens:
+          type: integer
+        output_tokens:
+          type: integer
+        tainted:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+    AssistantCard:
+      type: object
+      description: What a proposal does, written by the server from the stored call; only `reason` is the model's.
+      required: [title, summary, operation_id, class, method, path, tainted]
+      properties:
+        title:
+          type: string
+        summary:
+          type: string
+        operation_id:
+          type: string
+        class:
+          type: string
+          enum: [change, sensitive]
+        method:
+          type: string
+        path:
+          type: string
+        body:
+          description: The exact request body.
+        targets:
+          type: array
+          items:
+            type: string
+        reason:
+          type: string
+          description: The assistant's explanation, to show labelled as such below the facts.
+        tainted:
+          type: boolean
+        warning:
+          type: string
+        confirm:
+          type: string
+          description: For a sensitive proposal, what the person types to confirm it.
+        doc:
+          type: string
+    AssistantAction:
+      type: object
+      required: [id, tenant_id, user_id, conversation_id, turn_seq, operation_id, class, method, path, card, tainted,
+        state, expires_at, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+        conversation_id:
+          type: string
+          format: uuid
+        turn_seq:
+          type: integer
+          description: The person's message whose answer proposed it; the change proposals of one answer may be confirmed together.
+        operation_id:
+          type: string
+        class:
+          type: string
+          enum: [change, sensitive]
+        method:
+          type: string
+        path:
+          type: string
+        card:
+          $ref: '#/components/schemas/AssistantCard'
+        tainted:
+          type: boolean
+        state:
+          type: string
+          enum: [proposed, executing, done, failed, cancelled, expired, refused]
+        expires_at:
+          type: string
+          format: date-time
+        result_status:
+          type: integer
+        request_id:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        decided_at:
+          type: string
+          format: date-time
+    AssistantThread:
+      type: object
+      required: [conversation, messages, actions]
+      properties:
+        conversation:
+          $ref: '#/components/schemas/AssistantConversation'
+        messages:
+          type: array
+          items:
+            $ref: '#/components/schemas/AssistantMessage'
+        actions:
+          type: array
+          items:
+            $ref: '#/components/schemas/AssistantAction'
+    AssistantOutcome:
+      type: object
+      required: [action, status, body, problem]
+      properties:
+        action:
+          $ref: '#/components/schemas/AssistantAction'
+        status:
+          type: integer
+          description: The API's status for the call; 0 when it was not made.
+        body:
+          description: The API's answer when it succeeded (null for none). May hold a one-time value, to show once.
+          x-matura-secret: true
+        problem:
+          description: The API's problem document when it refused (null otherwise).
+    AssistantSettings:
+      type: object
+      required: [enabled, provider, base_url, model, effort, max_output_tokens, refusal_fallback, label, level,
+        tenant_default, version, api_key_set, status, model_is_local, usage_today, daily_token_budget]
+      properties:
+        enabled:
+          type: boolean
+        provider:
+          type: string
+          enum: ['', anthropic, openai, openai-compatible, fake]
+          description: openai-compatible is a local model (or any server of that format); fake only in development.
+        base_url:
+          type: string
+          description: Empty for the provider's public endpoint; required for openai-compatible.
+        model:
+          type: string
+        effort:
+          type: string
+        max_output_tokens:
+          type: integer
+        refusal_fallback:
+          type: [boolean, 'null']
+        label:
+          type: string
+        level:
+          type: string
+          enum: ['', answers, read, all]
+        tenant_default:
+          type: string
+          enum: ['', 'on', 'off']
+        key_fingerprint:
+          type: string
+        key_set_at:
+          type: string
+          format: date-time
+        version:
+          type: integer
+        updated_at:
+          type: string
+          format: date-time
+        updated_by:
+          type: string
+          format: uuid
+        api_key_set:
+          type: boolean
+        status:
+          type: string
+          enum: ['off', 'on', error]
+        last_error:
+          type: string
+        endpoint:
+          type: string
+          description: Where requests go.
+        model_is_local:
+          type: boolean
+        usage_today:
+          $ref: '#/components/schemas/AssistantUsage'
+        daily_token_budget:
+          type: integer
+          description: MATURA_ASSISTANT_DAILY_TOKEN_BUDGET; 0 for none.
+    AssistantSettingsUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        enabled:
+          type: boolean
+        provider:
+          type: string
+          enum: [anthropic, openai, openai-compatible, fake]
+        base_url:
+          type: string
+          maxLength: 2048
+        model:
+          type: string
+        effort:
+          type: string
+        max_output_tokens:
+          type: integer
+        refusal_fallback:
+          type: boolean
+        label:
+          type: string
+          maxLength: 300
+        level:
+          type: string
+          enum: ['', answers, read, all]
+        tenant_default:
+          type: string
+          enum: ['', 'on', 'off']
+        api_key:
+          type: string
+          writeOnly: true
+          x-matura-secret: true
+          description: Replaces the stored key. Never returned.
+        remove_api_key:
+          type: boolean
+    AssistantTestResult:
+      type: object
+      required: [reachable, ok, tool_calling, latency_ns]
+      properties:
+        reachable:
+          type: boolean
+        ok:
+          type: boolean
+          description: The model answered.
+        tool_calling:
+          type: boolean
+          description: The model called the test tool; without it, use level answers.
+        code:
+          type: string
+        status:
+          type: integer
+        message:
+          type: string
+          description: The provider's own error message, with anything like a key removed.
+        model:
+          type: string
+        latency_ns:
+          type: integer
+        advice:
+          type: string
+    AssistantUsage:
+      type: object
+      required: [turns, tool_calls, input_tokens, output_tokens]
+      properties:
+        turns:
+          type: integer
+        tool_calls:
+          type: integer
+        input_tokens:
+          type: integer
+        output_tokens:
+          type: integer
     Session:
       type: object
       required: [id, ip_address, started_at, last_access_at, remember_me, clients, current]
@@ -8240,8 +9489,19 @@ components:
                 $ref: '#/components/schemas/MeterUsage'
     Stats:
       type: object
-      required: [tenants, users, apps]
+      required: [tenants, users, apps, operator_second_factor, social]
       properties:
+        operator_second_factor:
+          type: string
+          enum: [required, off]
+          description: |
+            `MATURA_OPERATOR_SECOND_FACTOR` as it applies; `off` means operators sign in without a second factor.
+        social:
+          type: object
+          description: Each social sign-in provider (`google`, `github`) and its state.
+          additionalProperties:
+            type: string
+            enum: [on, off, realm-outdated, error]
         tenants:
           type: object
           additionalProperties:
@@ -8406,7 +9666,102 @@ components:
         items:
           type: array
           items:
-            $ref: '#/components/schemas/Membership'
+            allOf:
+              - $ref: '#/components/schemas/Membership'
+              - type: object
+                required: [source, signup_link_id]
+                properties:
+                  source:
+                    type: string
+                    enum: [other, signup]
+                    description: '`signup`: the person joined through a sign-up link.'
+                  signup_link_id:
+                    type: [string, 'null']
+                    format: uuid
+    LauncherItem:
+      type: object
+      required: [app, name, roles, launchable]
+      properties:
+        app:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        icon:
+          type: string
+          description: A `data:` URI (PNG, SVG or WebP); show it only in an `<img>`.
+        url:
+          type: string
+          description: Where to open the app in this tenant; launchable items only.
+        roles:
+          type: array
+          items:
+            type: string
+        launchable:
+          type: boolean
+        state:
+          type: string
+          enum: [ready, setting-up]
+        reason:
+          type: string
+          enum: [no-launch-url]
+    SignupLink:
+      type: object
+      required: [id, tenant_id, label, app_roles, grant_defaults, allowed_email_domains, email_verification, max_uses,
+        used, expires_at, state, members, version, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        label:
+          type: string
+        app_roles:
+          type: array
+          items:
+            $ref: '#/components/schemas/InvitedRole'
+        grant_defaults:
+          type: boolean
+        allowed_email_domains:
+          type: array
+          items:
+            type: string
+        email_verification:
+          type: string
+          enum: [required, none]
+        max_uses:
+          type: integer
+        used:
+          type: integer
+        expires_at:
+          type: string
+          format: date-time
+        state:
+          type: string
+          enum: [active, expired, used-up, revoked]
+        created_by:
+          type: [string, 'null']
+          format: uuid
+        created_by_email:
+          type: [string, 'null']
+        revoked_at:
+          type: [string, 'null']
+          format: date-time
+        members:
+          type: integer
+          description: People who joined with it and are still plain members by it (what `remove_members` removes).
+        version:
+          type: integer
+          format: int64
+        created_at:
+          type: string
+          format: date-time
+        url:
+          type: string
+          description: The join page with the link's code; only while the link works, and only to owners and admins.
 
     AppApplyResult:
       type: object
@@ -8492,6 +9847,7 @@ components:
               before: {}
               after: {}
         secret:
+          x-matura-secret: true
           type: string
           description: A confidential client's secret, in the answer that created it (or made it confidential) only.
     Manifest:
@@ -8557,6 +9913,26 @@ components:
         owner_role:
           type: string
           description: Role tenant owners and admins get implicitly.
+        launch:
+          type: object
+          additionalProperties: false
+          description: How the portal's launcher opens the app (`GET /v1/tenants/{tid}/launcher`).
+          properties:
+            url:
+              type: string
+              maxLength: 2000
+              description: |
+                Absolute `https` (`http` only for localhost, 127.0.0.1, [::1] and `*.localhost`), without user name or
+                fragment, on the origin of one of `auth.redirect_uris`. May hold `{tenant}` (the tenant's address
+                name), `{tenant_id}` and `{workspace_id}` (the default workspace), outside the host; no other braces.
+                The app starts a sign-in there with `matura_tenant` set to that tenant.
+            description:
+              type: string
+              maxLength: 140
+              description: Plain text on one line.
+            icon:
+              type: string
+              description: A `data:` URI of type image/png, image/svg+xml or image/webp, base64, at most 32 KB decoded.
         tenancy:
           type: object
           description: |
@@ -8767,9 +10143,11 @@ components:
         username:
           type: string
         password:
+          x-matura-secret: true
           type: string
           format: password
         uri:
+          x-matura-secret: true
           type: string
           format: uri
           description: |
@@ -8965,6 +10343,7 @@ components:
         user:
           type: string
         password:
+          x-matura-secret: true
           type: string
           format: password
         search_path:
@@ -9087,6 +10466,7 @@ components:
           required: [client_secret]
           properties:
             client_secret:
+              x-matura-secret: true
               type: string
               description: Shown once.
             token_endpoint:
@@ -9177,6 +10557,7 @@ components:
           required: [accept_url]
           properties:
             accept_url:
+              x-matura-secret: true
               type: string
               format: uri
     InvitationList:
@@ -9354,6 +10735,7 @@ components:
         label:
           type: string
         secret:
+          x-matura-secret: true
           type: string
           description: Only in the create response.
         created_at:
@@ -9388,6 +10770,7 @@ components:
           type: string
           format: uri
         secret:
+          x-matura-secret: true
           type: string
           description: Signing secret; only in the create response.
         status:
@@ -9670,6 +11053,20 @@ components:
               type: string
               format: uuid
               description: A delegated agent call; the person the agent (id) acted for.
+            via:
+              type: object
+              description: The change was made through the in-product assistant, confirming a proposal.
+              required: [kind]
+              properties:
+                kind:
+                  type: string
+                  enum: [assistant]
+                conversation:
+                  type: string
+                  format: uuid
+                action:
+                  type: string
+                  format: uuid
         action:
           type: string
           description: e.g. `membership.added`, `invitation.created`, `security_policy.updated`, `authz.denied`.
@@ -9768,6 +11165,7 @@ components:
           type: string
           format: uri
         secret:
+          x-matura-secret: true
           type: string
           description: Signing secret; only in the create response.
         status:
@@ -10379,9 +11777,11 @@ components:
       required: [plaintext, wrapped, key_version]
       properties:
         plaintext:
+          x-matura-secret: true
           type: string
           format: byte
         wrapped:
+          x-matura-secret: true
           type: string
           format: byte
         key_version:

@@ -3,9 +3,10 @@
 import { useEffect, useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useApp } from "./context";
+import { optimisticList } from "./optimistic";
 import { keys, useMe } from "./queries";
 import { errorText } from "./states";
-import type { SupportDecision } from "../lib/types";
+import type { SupportAccess, SupportDecision } from "../lib/types";
 import { useToast } from "../ui";
 
 /** "1 hour 30 minutes". */
@@ -16,6 +17,8 @@ export function spoken(minutes: number): string {
 
 const decided: Record<SupportDecision, string> = { approve: "Support access approved", deny: "Support access denied", revoke: "Support access revoked" };
 
+const after: Record<SupportDecision, SupportAccess["state"]> = { approve: "active", deny: "denied", revoke: "revoked" };
+
 /** An owner's answer to a support access request. */
 export function useSupportDecision(tid: string) {
   const { ep } = useApp();
@@ -23,8 +26,19 @@ export function useSupportDecision(tid: string) {
   const toast = useToast();
   return useMutation({
     mutationFn: ({ id, action }: { id: string; action: SupportDecision }) => ep.decideSupport(tid, id, action),
+    // shown at once; the server's record, with who answered, follows
+    onMutate: ({ id, action }) =>
+      optimisticList<SupportAccess>(qc, keys.supportAccess(tid), {
+        update: (a) =>
+          a.id !== id
+            ? a
+            : { ...a, state: after[action], expires_at: action === "approve" ? new Date(Date.now() + a.duration_minutes * 60_000).toISOString() : a.expires_at },
+      }),
     onSuccess: (_, { action }) => toast.success(decided[action]),
-    onError: (e) => toast.error("Couldn't answer the request", errorText(e)),
+    onError: (e, _v, rollback) => {
+      rollback?.();
+      toast.error("Couldn't answer the request", errorText(e));
+    },
     // also after a refusal: the request may have lapsed or been withdrawn meanwhile
     onSettled: () => qc.invalidateQueries({ queryKey: keys.supportAccess(tid) }),
   });
@@ -80,8 +94,18 @@ export function useEndSupport(tid: string) {
   const toast = useToast();
   return useMutation({
     mutationFn: (id: string) => ep.endSupport(tid, id),
-    onSuccess: () => toast.success("Support access ended"),
-    onError: (e) => toast.error("Couldn't end the support access", errorText(e)),
+    // A waiting request is withdrawn on the screen at once. Access that is running is not: it is the operator's own
+    // access, and the organisation's pages must be read again only after the server has ended it.
+    onMutate: async (id) => {
+      const withdrawn = qc.getQueryData<SupportAccess[]>(keys.operatorSupport(tid))?.find((a) => a.id === id)?.state === "pending";
+      const rollback = withdrawn ? await optimisticList<SupportAccess>(qc, keys.operatorSupport(tid), { update: (a) => (a.id === id ? { ...a, state: "ended" } : a) }) : undefined;
+      return { withdrawn, rollback };
+    },
+    onSuccess: (_, _id, context) => toast.success(context?.withdrawn ? "Request withdrawn" : "Support access ended"),
+    onError: (e, _id, context) => {
+      context?.rollback?.();
+      toast.error("Couldn't end the support access", errorText(e));
+    },
     onSettled: () => qc.invalidateQueries({ queryKey: keys.operatorSupport(tid) }),
   });
 }

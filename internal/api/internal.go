@@ -66,6 +66,8 @@ func (s *Server) internalHandlers() []route {
 		{"POST /internal/v1/mfa-policy", s.mfaPolicy},
 		{"POST /internal/v1/sign-in-policy", s.signInPolicy},
 		{"POST /internal/v1/sso-login", s.ssoLogin},
+		{"POST /internal/v1/social-login", s.socialLogin},                          // social.go
+		{"POST /internal/v1/operator-second-factor", s.operatorSecondFactorAnswer}, // secondfactor.go
 	}
 }
 
@@ -213,7 +215,7 @@ func (s *Server) signInPolicy(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, out)
+	writeJSON(w, http.StatusOK, s.signInPolicyAnswer(out))
 }
 
 // ssoLogin answers the extension's SSO authenticator for a sign-in through a tenant's identity provider: refused

@@ -1,41 +1,36 @@
 // SPDX-License-Identifier: Apache-2.0
-import { StrictMode, useState, type ReactNode } from "react";
+import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "@tanstack/react-router";
 import "./styles.css";
 import { AppContext, type AppContextValue } from "./app/context";
+import { makeQueryClient, queries } from "./app/queries";
 import { BASE_PATH, makeRouter } from "./app/router";
+import { StartScreen, StartupProblem } from "./app/startup";
 import { applyTheme, readTheme } from "./app/theme";
 import { createApiClient } from "./lib/api";
-import { DevAuth, OidcAuth, RedirectingError, type PortalConfig } from "./lib/auth";
+import { DevAuth, loadConfig, OidcAuth, RedirectingError, type Auth, type PortalConfig } from "./lib/auth";
 import { endpoints } from "./lib/endpoints";
-import { retryDelay, shouldRetry } from "./lib/retry";
-import { DevSignIn } from "./pages/DevSignIn";
-import { Button, Spinner, ToastProvider } from "./ui";
+import { ToastProvider } from "./ui";
 
 applyTheme(readTheme());
 const rootEl = document.getElementById("root")!;
 const root = createRoot(rootEl);
 
-function Centered({ children }: { children: ReactNode }) {
-  return <div className="flex min-h-dvh flex-col items-center justify-center gap-3 px-4 text-center text-[13px] text-fg-muted">{children}</div>;
-}
+const retry = { label: "Try again", run: () => location.assign(BASE_PATH + "/") };
+const leaving = () => root.render(<StartScreen label="Signing in" text="Signing you in…" />);
 
-function Failure({ title, detail }: { title: string; detail: string }) {
-  return (
-    <Centered>
-      <p className="text-sm font-medium text-fg">{title}</p>
-      <p className="max-w-sm">{detail}</p>
-      <Button onClick={() => location.assign(BASE_PATH + "/")}>Try again</Button>
-    </Centered>
-  );
-}
-
-function App({ ctx }: { ctx: AppContextValue }) {
-  const [qc] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: shouldRetry, retryDelay, refetchOnWindowFocus: true, staleTime: 15_000 }, mutations: { retry: false } } }));
-  const [router] = useState(makeRouter);
-  return (
+/** The portal itself. Who is signed in and their organisations are asked for at once, before anything renders. */
+async function start(config: PortalConfig, auth: Auth) {
+  const ctx: AppContextValue = { config, auth, ep: endpoints(createApiClient({ auth })) };
+  const qc = makeQueryClient();
+  void qc.prefetchQuery(queries.me(ctx.ep));
+  void qc.prefetchQuery(queries.tenants(ctx.ep));
+  const router = makeRouter(undefined, { queryClient: qc, ep: ctx.ep });
+  // the outline stays until the first page's chunk is here: rendering before that would show an empty window
+  await router.load().catch(() => {}); // the router shows what went wrong
+  root.render(
     <StrictMode>
       <AppContext.Provider value={ctx}>
         <QueryClientProvider client={qc}>
@@ -44,52 +39,52 @@ function App({ ctx }: { ctx: AppContextValue }) {
           </ToastProvider>
         </QueryClientProvider>
       </AppContext.Provider>
-    </StrictMode>
+    </StrictMode>,
   );
 }
 
 async function boot() {
-  root.render(
-    <Centered>
-      <Spinner label="Loading" />
-    </Centered>,
-  );
-  const res = await fetch(BASE_PATH + "/config.json", { cache: "no-store" });
-  if (!res.ok) throw new Error(`could not load the portal configuration (${res.status})`);
-  const config = (await res.json()) as PortalConfig;
+  root.render(<StartScreen label="Loading" />);
+  const config = await loadConfig(document, window.fetch.bind(window), BASE_PATH);
   const env = { fetch: window.fetch.bind(window), storage: sessionStorage, navigate: (u: string) => location.assign(u), origin: location.origin, basePath: BASE_PATH };
 
   if (config.auth === "dev") {
     const auth = new DevAuth(env);
-    const ctx = { config, auth, ep: endpoints(createApiClient({ auth })) };
-    const render = () => root.render(auth.current() ? <App ctx={ctx} /> : <DevSignIn auth={auth} onDone={render} />);
-    render();
+    if (auth.current()) return start(config, auth);
+    const { DevSignIn } = await import("./pages/DevSignIn"); // development only: a chunk of its own
+    root.render(<DevSignIn auth={auth} onDone={() => void start(config, auth)} />);
     return;
   }
 
   if (!config.issuer || !config.client_id) {
-    root.render(<Failure title="Sign-in is not configured" detail="Set MATURA_ISSUER (and MATURA_PORTAL_CLIENT_ID) on maturad, then reload." />);
+    root.render(<StartupProblem product={config.product} title="Sign-in is not configured" detail="Set MATURA_ISSUER (and MATURA_PORTAL_CLIENT_ID) on maturad, then reload." action={retry} />);
     return;
   }
   const auth = new OidcAuth(config, env);
   if (location.pathname === BASE_PATH + "/callback") {
     const next = await auth.handleCallback(location.search);
     history.replaceState(null, "", next); // the code and state leave the address bar and history
+  } else if (location.pathname === BASE_PATH + "/join") {
+    // the one page shown before sign-in: a sign-up link names its organisation and offers the ways in
+    const startSignIn = (extra: Record<string, string>) =>
+      void auth.login(BASE_PATH + "/join", extra).catch((err: unknown) => {
+        if (err instanceof RedirectingError) return leaving();
+        root.render(<StartupProblem title="Couldn't start signing in" detail={err instanceof Error ? err.message : String(err)} action={retry} />);
+      });
+    const { JoinStart } = await import("./pages/Join"); // a chunk of its own: most visitors never see it
+    root.render(
+      <StrictMode>
+        <JoinStart startSignIn={startSignIn} />
+      </StrictMode>,
+    );
+    return;
   } else {
     await auth.login(location.pathname + location.search + location.hash);
   }
-  root.render(<App ctx={{ config, auth, ep: endpoints(createApiClient({ auth })) }} />);
+  start(config, auth);
 }
 
 boot().catch((err: unknown) => {
-  if (err instanceof RedirectingError) {
-    root.render(
-      <Centered>
-        <Spinner label="Signing in" />
-        Signing you in…
-      </Centered>,
-    );
-    return;
-  }
-  root.render(<Failure title="Couldn't start the portal" detail={err instanceof Error ? err.message : String(err)} />);
+  if (err instanceof RedirectingError) return leaving();
+  root.render(<StartupProblem title="Couldn't start the portal" detail={err instanceof Error ? err.message : String(err)} action={retry} />);
 });

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useState } from "react";
 import { Navigate } from "@tanstack/react-router";
-import { Building2, Plus } from "lucide-react";
+import { Plus } from "lucide-react";
 import { useApp } from "../app/context";
+import { canCreateTenant } from "../app/access";
 import { CreateTenant } from "../app/CreateTenant";
 import { preferred } from "../app/organisations";
 import { useMe, useTenants } from "../app/queries";
@@ -15,7 +16,7 @@ export function HomePage() {
   const me = useMe().data;
   const operator = !!me?.operator;
   const sid = useApp().auth.identity()?.sid;
-  const signup = me?.tenant_signup === "open";
+  const signup = canCreateTenant(me);
   const [creating, setCreating] = useState(false);
   if (tenants.isPending) return <LoadingRows rows={2} />;
   if (tenants.data?.length) {
@@ -31,7 +32,8 @@ export function HomePage() {
       <QueryView query={tenants}>
         {() => (
           <EmptyState
-            icon={<Building2 />}
+            illustration="people"
+            size="page"
             title="You are not in any organisation yet"
             action={
               signup ? (

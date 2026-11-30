@@ -8,9 +8,9 @@ it at **`/portal/`**; there is nothing else to deploy. Technical details: [spec 
 
 | Page | What you can do | Who |
 |---|---|---|
-| Overview | organisation name, plan, status; counts of members, pending invitations (owners and admins), apps and workspaces; rename | everyone sees it; owners and admins rename |
-| Members | search; change a member's organisation role (owner, admin, member); remove a member; leave; **Manage**: deactivate and reactivate, list their sessions, sign them out everywhere, reset their second factors (below) | everyone sees it; owners and admins change roles and manage members; only owners make, change or remove owners, deactivated ones included; the last owner cannot be demoted, deactivated or leave |
-| Invitations | invite by email with an organisation role and a role per enabled app; resend; revoke; state badges (pending, accepted, revoked, expired). Open invitations follow a role that is renamed | owners and admins |
+| Overview (the organisation's home) | **Your apps** first: a tile per enabled app the person holds a role in, which opens it in this organisation (owners and admins also see apps without a launch address, greyed out); then organisation name, plan, status; counts of members, pending invitations (owners and admins), apps and workspaces; rename | everyone sees it; owners and admins rename |
+| Members | search and filter by role, status and "joined by sign-up link"; change a member's organisation role (owner, admin, member); remove a member; leave; **Manage** opens the member's sheet (below) | everyone sees it; owners and admins change roles and manage members; only owners make, change or remove owners, deactivated ones included; the last owner cannot be demoted, deactivated or leave |
+| Invitations | invite by email with an organisation role and a role per enabled app; resend; revoke; state badges (pending, accepted, revoked, expired). Open invitations follow a role that is renamed. **Self sign-up**: sign-up links ([how](../user-guide/organisation-admins.md#how-to-let-people-sign-up-with-a-link)) | owners and admins |
 | App access | enable or disable apps; grant a member an app role for the whole organisation or one workspace; revoke; for each enabled app, its services (database, cache, queue) with their state, mode and where they are | everyone sees it; owners and admins change it and see the services |
 | Workspaces | list, create, rename | everyone sees them; owners and admins change them |
 | Roles | each app's roles, the permissions they grant and which is the default (read-only: roles apply in every organisation, and operators change them in the operator area) | everyone |
@@ -18,15 +18,33 @@ it at **`/portal/`**; there is nothing else to deploy. Technical details: [spec 
 | Single sign-on | verify email domains (TXT record shown to copy; check now, which says when the record is not found yet and shows why); only owners remove a verified one; connect an OIDC or SAML identity provider and copy the redirect URI, entity ID and metadata for its administrator; disconnect | owners and admins manage domains; only owners connect and disconnect (admins see the connection) |
 | Directory sync | SCIM base URL and tokens (created, shown once, revoked); map identity-provider groups to app roles (removing a mapping asks first) | owners manage tokens; owners and admins manage mappings |
 | Audit log | filter by actor, action and dates; open an event for its details and hashes (its action is a button, so the keyboard works); verify the hash chain; **Export** the chosen dates; **Streaming destinations** (below) | owners and admins |
-| Settings | security policy: require a second factor, longest sign-in and idle time, email domains that may be invited, IP allow-list (owners only; a list that leaves out your own address is refused); **Require single sign-on** (owners only; needs a connected identity provider); plan and usage against its limits (read-only); owners delete the organisation (typing its name); support access: choose whether operators need an owner's approval (default), may start without it, or are refused; see every request with who answered and how often it was used; approve, deny, revoke | owners and admins change the security policy; owners require single sign-on, delete the organisation, and change and answer support access; admins see those |
-| My account | your profile as Matura knows it, a link to edit it at the identity provider, your organisations | everyone |
+| Settings | security policy: require a second factor, longest sign-in and idle time, email domains that may be invited, IP allow-list (owners only; a list that leaves out your own address is refused); **Require single sign-on** (owners only; needs a connected identity provider); plan and usage against its limits (read-only); owners delete the organisation (typing its name); support access: choose whether operators need an owner's approval (default), may start without it, or are refused; see every request with who answered and how often it was used; approve, deny, revoke; **Assistant**: whether the organisation uses the [in-product assistant](assistant.md), what is sent to its model, and this month's use | owners and admins change the security policy (only owners turn the second-factor rule off); owners require single sign-on, delete the organisation, change and answer support access, and turn the assistant on or off; admins see those |
+| My account | your profile as Matura knows it, a link to edit it at the identity provider, your organisations; **Second factor: on / off** with a link to manage or remove it; **Appearance**: theme, single-key shortcuts, collapsed sidebar | everyone |
+
+**Finding your way.** The sidebar groups an organisation's pages: **Overview**; **People** (Members, Invitations);
+**Access** (App access, Roles, Workspaces, Agents); **Security** (Single sign-on, Directory sync, Audit log);
+**Settings**. Pages for owners and admins are left out for others. **My account** is at the foot, above the user menu
+(theme, keyboard shortcuts, sign out). On a wide screen the sidebar folds to icons; on a phone it is a menu. The top
+bar holds the breadcrumbs (organisation or Installation › page › record), **Search or jump to**, the **Apps** menu (the
+same apps as **Your apps**, from any page) and, where the organisation uses it, **Assistant**.
+
+**Command palette.** `Ctrl K` (`⌘K` on a Mac), or `/` outside a field, opens it: go to any page of the current
+organisation or of Installation, run the actions the page offers (**Invite people**, **New workspace**, **Register
+app** and so on), open an app, find a member by name or email (two letters or more), switch organisation, and, for
+operators, find a tenant or a user. With the assistant on, its last line asks the assistant what you typed.
+
+**Keyboard shortcuts.** `?` lists them. `g` then `o` (Overview), `m` (Members), `i` (Invitations), `a` (App access),
+`r` (Roles), `w` (Workspaces) or `s` (Settings) goes to that page; `Ctrl J` (`⌘J`) opens the assistant. Shortcuts
+without `Ctrl` or `⌘` do nothing while a field, list, menu or dialog has the focus, and can be turned off in the user
+menu or under **Appearance** (WCAG 2.1.4); the choice is kept in the browser.
 
 The organisation switcher at the top of the sidebar lists your own organisations (operators too), marks suspended
 and deleted ones, and keeps you on the same page when you switch. With more than seven, type part of a name or
 address name; arrow keys and Enter choose, Escape closes. At its bottom, **All organisations** opens the full list
 and **Create organisation** makes another one that you own; a person
-with no organisation is offered the same. **Create organisation** shows only while the installation lets anyone create
-organisations (`MATURA_TENANT_SIGNUP`, below). Theme (light, dark, system) is in the user menu at the bottom.
+with no organisation is offered the same. **Create organisation** shows only while you may create organisations
+(`MATURA_TENANT_SIGNUP`, below; people who joined only by sign-up links may not, unless
+`MATURA_SIGNUP_MEMBERS_CREATE_TENANTS=on`).
 
 **Several organisations.** After you sign in, the portal's home shows **Organisations**: all of yours, with your role
 and any that are suspended or pending deletion marked so (operators see **Installation** first). Later visits open the
@@ -34,11 +52,13 @@ one you used last, never a suspended or deleted one by itself. A link into an or
 name (`/portal/t/acme/members`), opens it directly. A link into an organisation you are not a member of says which
 account you are signed in with and offers another organisation or another account.
 
-**Managing a member.** **Deactivate** keeps them a member, with their role and app roles, but ends their access to
-this organisation at once and refuses them new tokens for it until you **Reactivate** them. Their sessions, signing
-them out and resetting their second factors concern their whole account, so they are offered only for accounts your
-organisation governs (it verified their email domain, or created the account); otherwise the dialog shows the server's
-reason. Signing out ends every session of theirs.
+**Managing a member.** **Manage** (in the row's actions) opens a sheet at the side, **Manage** followed by their
+name, and the address keeps it (`?member=<id>`), so it can be linked and survives a reload; the command palette opens
+the same sheet for a member found by name, read-only for those who may not manage them. **Deactivate** keeps them a
+member, with their role and app roles, but ends their access to this organisation at once and refuses them new tokens
+for it until you **Reactivate** them. Their **Sessions**, **Sign out everywhere** and **Reset second factors** concern
+their whole account, so they are offered only for accounts your organisation governs (it verified their email domain,
+or created the account); otherwise the sheet shows the server's reason. Signing out ends every session of theirs.
 
 **Exporting and streaming the audit log.** **Export** downloads the events of the dates chosen under **From** and
 **To** (all of them without dates), oldest first, one JSON object per line with its hashes; the actor and action
@@ -78,8 +98,10 @@ again, check the list and rotate, create or resend to get a new one.
 ## The operator area
 
 Installation operators (the Keycloak realm role `matura-operator`) have a second area at **`/portal/operator`**, the
-first entry, **Installation**, of the organisation switcher. A coloured strip across the top says that you are in it:
-what you do there is about the whole installation. Anyone else who opens the address is told the page does not exist
+first entry, **Installation**, of the organisation switcher. The sidebar takes another colour there, with the caption
+**Installation: operator pages, across every organisation**: what you do there is about the whole installation. Its
+groups are **Dashboard**; **Customers** (Tenants, Users); **Platform** (Apps, Plans, Services, Assistant); **Audit
+log**. Anyone else who opens the address is told the page does not exist
 (the server refuses `/admin/v1` to them in any case). The shipped realm asks operators for a
 [second factor](kubernetes.md#a-second-factor-for-operators) at sign-in. An operator whose sign-in shows none (it went
 through an organisation's identity provider, or the role was given afterwards) uses the portal as anyone else; the
@@ -88,13 +110,14 @@ factor**, which signs in again asking for it and returns to the same page.
 
 | Page | What you can do |
 |---|---|
-| Dashboard | how many tenants (organisations) and users there are, by status, and each app with the number of tenants using it |
+| Dashboard | how many tenants (organisations) and users there are, by status, and each app with the number of tenants using it; a warning while operators sign in without a second factor (`MATURA_OPERATOR_SECOND_FACTOR=off`) |
 | Tenants | every organisation by address name, with status, plan, members and creation date; search by name or address name; filter by status (deleted ones show only when you ask for them); **Load more** after the first 50; a name opens the tenant's record; **New tenant** (below) |
 | Users | every account, searched by name or email, **Load more** after 50; a user's page shows the profile and the organisations they belong to; **Deactivate** and **Reactivate**, **Revoke tokens**, **Delete** (below) |
 | Apps | every registered app with the number of organisations using it; **Register app** from a manifest; an app's page shows its record, **Update from manifest**, the organisations using it, its roles (**New role**, **Edit**, **Delete**, which apply in every organisation using it), its secrets and its webhooks (below) |
 | Audit log | the installation's own chain, filtered by action, actor and dates, with **Verify chain** (below) |
 | Plans | each plan with its member, workspace and agent limits, apps and data placement; **New plan**; **Edit** the name, those limits and the apps |
 | Services | the Postgres servers and Valkey instances registered for apps' bindings: **Register instance**, **Test**, **Drain** or **Activate**, **Remove** (refused while bindings use it) |
+| Assistant | the [in-product assistant](assistant.md)'s model: provider (Anthropic, OpenAI, Local model), address, model, API key (never shown again), the sentence people see, level, effort, organisations' default; **Test connection**, **Save**, **Turn on** / **Turn off**; today's use |
 | a tenant | its record, with the reason while it is suspended or pending deletion; usage against its limits, with **Change plan** (the plan, and limits of the tenant's own on top of it); each app's bindings, one per service, with their state, mode, place, failure and drift, and **Assign instance** for a dedicated one that waits; **Lift IP allow-list** for an organisation that locked itself out (the rest of its security policy stays); rename; suspend (a reason is required) and resume; delete and restore (below); support access (below) |
 
 **Plans and limits.** A limit may be set below what a tenant already uses: nothing is removed, and the next addition
@@ -175,6 +198,11 @@ stack also adds the portal dev server's `http://localhost:6005/*` (`deploy/compo
 | `MATURA_TENANT_SIGNUP` | `open` (default): anyone signed in may create organisations; `operators`: only operators do, for installations where you onboard each customer (**New tenant**) |
 | `MATURA_AUTH=dev` | development only: the portal asks which user id, email and name to act as (and whether as an operator) and sends `X-Matura-Dev-*` headers instead of signing in; the invitation page accepts as a test user with the invited address |
 
+**The sign-in pages.** Matura's Keycloak image has a sign-in theme of its own, `matura` (the shipped realm uses it;
+an existing realm gets it from [the realm update](kubernetes.md#updating-an-existing-realm)): Keycloak's pages with
+the portal's look, with **Continue with Google** and **Continue with GitHub** above the form on sign-in and sign-up
+when those are on.
+
 **Operators.** In an organisation you are not a member of, you can rename it; its admin pages open only with support
 access it approved, are read-only, and say so when that access is missing. The note above those pages shows until when
 your access lasts and ends it (**End now**). Where you are a member, you act as that member.
@@ -215,11 +243,12 @@ flow works there against a local Keycloak. With a maturad in dev mode no Keycloa
 | Path | What |
 |---|---|
 | `src/lib/` | `pkce.ts`, `auth.ts` (OIDC and dev sign-in), `api.ts` (fetch wrapper, problem+json errors, Idempotency-Key, If-Match), `endpoints.ts` (one function per API call), `types.ts` |
-| `src/ui/` | the design system: Button, Input, Select, Field, Dialog and ConfirmDialog (native `<dialog>`), Table, Badge, Toast, EmptyState, Menu, Spinner and Skeleton |
-| `src/app/` | shell (sidebar, organisation switcher, user menu), router, query hooks, loading/error/forbidden states, theme |
-| `src/pages/` | one file per page |
+| `src/ui/` | the portal's own kit: Button, IconButton, Input, Select, Field, Checkbox, Switch, RadioCards, Dialog (native `<dialog>`, also as a sheet) and ConfirmDialog, Table and DataTable, Badge, Toast, EmptyState, Menu, Popover, Tooltip, Tabs, CommandPalette, Drawer, Meter, Spinner and Skeleton |
+| `src/app/` | shell (rail, top bar, organisation switcher, user menu), `nav.ts` (the groups, page names and breadcrumbs), `commands.ts` (page actions for the palette, `useCommand`), `shortcuts.ts`, the launcher (`Launcher.tsx`), sign-up links (`SignupLinks.tsx`), router, query hooks, loading/error/forbidden states, theme |
+| `src/pages/` | one file per page (the join page for sign-up links is `Join.tsx`) |
+| `src/assistant/` | the assistant's panel, loaded only when the organisation has it |
 | `src/operator/` | the operator area: its pages and API calls, built as a chunk of their own (`pages.ts`) that only that area loads |
-| `src/styles.css` | design tokens as CSS variables for light and dark, mapped into the Tailwind theme |
+| `src/styles.css` | design tokens ("Ink and Paper") as CSS variables for light and dark, mapped into the Tailwind theme; the fonts (Instrument Sans and Geist Mono) ship with the build |
 
 ### Rules
 
@@ -231,12 +260,13 @@ flow works there against a local Keycloak. With a maturad in dev mode no Keycloa
   "you need admin access" (`QueryView` in `src/app/states.tsx` does the first two and the last).
 - **Mutations** show a toast on success and the server's problem `detail` on failure. Role changes and grant
   revokes update the screen first and roll back on error.
-- **Keep the bundle small:** the whole app is about 155 KB gzipped without the operator area's chunk (budget 170 KB, doc 18). Check `npm run build`'s
-  output before adding a dependency.
+- **Keep the bundle small:** `make portal-size` (`scripts/portal-size.mjs`) prints each built file and fails over the
+  budgets: 135 kB gzip for the entry script, 30 kB for the largest page chunk, 12 kB for the stylesheet, 110 kB for
+  all fonts, 215 kB for a cold load. maturad serves the build compressed with gzip. Check before adding a dependency.
 
 ## Not built yet
 
 From doc 05 and TS8/TS9: API keys, groups, per-workspace member lists, bulk CSV invitations and temporary passwords in the portal (the API has both), tenant-scoped custom roles (RL-7; operators edit an app's roles today, under Installation),
 agent grants and expiry, an organisation's own webhooks, branding, and translations. Doc 18's wider gates (Storybook, axe,
-size-limit and Lighthouse in CI, DTCG tokens through Style Dictionary, Base UI, view transitions, command palette)
-are still to come.
+Lighthouse in CI, DTCG tokens through Style Dictionary) are still to come; its choice of Base UI, TanStack Table and
+Inter was replaced by the [portal redesign](../review/2026-11-29-portal-redesign.md).

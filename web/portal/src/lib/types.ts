@@ -23,6 +23,8 @@ export interface Me {
   operator_second_factor_required?: boolean;
   /** Who may create organisations here (MATURA_TENANT_SIGNUP). */
   tenant_signup?: "open" | "operators";
+  /** Whether this person may create an organisation now (people who joined only by sign-up links may not). */
+  can_create_tenant?: boolean;
 }
 
 export interface Tenant {
@@ -97,6 +99,9 @@ export interface Member {
   updated_at: string;
   email?: string | null;
   display_name?: string | null;
+  /** "signup": the person joined through a sign-up link. */
+  source?: "other" | "signup";
+  signup_link_id?: string | null;
 }
 
 export interface PermissionDef {
@@ -121,7 +126,96 @@ export interface App {
     /** How the data of the database "main" is kept; every field is absent for an app without one. */
     tenancy?: { modes?: string[]; managers?: string[]; default?: { mode: string; manager: string } };
     services?: { name: string; kind: string; modes?: string[] }[];
+    /** How the launcher opens the app. */
+    launch?: AppLaunch;
   };
+}
+
+export interface AppLaunch {
+  url?: string;
+  description?: string;
+  /** A data: URI (PNG, SVG or WebP), shown only in an <img>. */
+  icon?: string;
+}
+
+/** An app of the launcher: one the person holds a role in (GET /v1/tenants/{tid}/launcher). */
+export interface LauncherItem {
+  app: string;
+  name: string;
+  description?: string;
+  icon?: string;
+  /** Where to open it in this organisation; launchable items only. */
+  url?: string;
+  roles: string[];
+  launchable: boolean;
+  state?: "ready" | "setting-up";
+  reason?: "no-launch-url";
+}
+
+export type SignupLinkState = "active" | "expired" | "used-up" | "revoked";
+
+export interface SignupLink {
+  id: string;
+  tenant_id: string;
+  label: string;
+  app_roles: InvitedRole[];
+  grant_defaults: boolean;
+  allowed_email_domains: string[];
+  email_verification: "required" | "none";
+  max_uses: number;
+  used: number;
+  expires_at: string;
+  state: SignupLinkState;
+  created_by: string | null;
+  created_by_email: string | null;
+  revoked_at: string | null;
+  /** People who joined with it and are still plain members by it. */
+  members: number;
+  version: number;
+  created_at: string;
+  /** The join page's address, while the link works. */
+  url?: string;
+}
+
+export interface SignupLinkList {
+  allowed: boolean;
+  unverified_allowed: boolean;
+  max_uses: number;
+  items: SignupLink[];
+}
+
+export interface NewSignupLink {
+  label: string;
+  expires_in?: number;
+  expires_at?: string;
+  max_uses: number;
+  app_roles: InvitedRole[];
+  grant_defaults: boolean;
+  allowed_email_domains: string[];
+  email_verification: "required";
+}
+
+/** What the join page shows before sign-in (GET /signup/preview). */
+export interface SignupPreview {
+  tenant_name: string;
+  email_verification: "required" | "none";
+  allowed_email_domains: string[];
+  social: ("google" | "github")[];
+  registration: boolean;
+}
+
+export interface SignupJoin {
+  membership: Member;
+  tenant: { id: string; slug: string; name: string };
+  joined: boolean;
+}
+
+/** The signed-in person's second factors (GET /v1/me/mfa). */
+export interface MyMFA {
+  factors: { id: string; type: string; label: string; created_at: string }[];
+  configured: boolean;
+  required: boolean;
+  required_by: string[];
 }
 
 export interface Placement {
@@ -223,7 +317,7 @@ export interface AuditEvent {
   tenant_id: string | null;
   seq: number;
   time: string;
-  actor: { kind: string; id: string | null; email: string; on_behalf_of?: string };
+  actor: { kind: string; id: string | null; email: string; on_behalf_of?: string; via?: { kind: string } };
   action: string;
   target: string;
   request_id: string;
@@ -246,6 +340,8 @@ export interface AuditFilter {
   action: string;
   from: string;
   to: string;
+  /** "assistant": only changes made through the in-product assistant. */
+  via?: string;
 }
 
 /** A destination the audit log streams to (spec §13.3). */
@@ -305,6 +401,12 @@ export interface GroupMapping {
   role: string;
   version: number;
   created_at: string;
+}
+
+/** GET …/domains in full: `sso` is absent from a maturad older than the portal. */
+export interface DomainsState {
+  items: Domain[];
+  sso?: { connected: boolean; sso_only: boolean };
 }
 
 export interface Domain {

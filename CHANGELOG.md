@@ -7,6 +7,17 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Upgrading: do these first
 
+- **Run the realm update once** after upgrading maturad and Matura's Keycloak image:
+  `python3 keycloak/update_realm.py --url <keycloak admin URL>` to see, then `--apply`. It adds the flow of Google and
+  GitHub sign-in, Matura's operator condition, the sign-in theme `matura` and the agent consent page's redirect URI;
+  Compose runs it at every `up` (service `keycloak-realm-update`). Migrations 0059 (sign-up links) and 0060 (the
+  assistant) run at start. Rolling back needs social sign-in turned off first
+  ([upgrade guide](docs/guide/upgrade.md#sign-in-features-the-redesigned-portal-and-the-assistant-migrations-0059-and-0060)).
+- **Helm chart, social sign-in:** `keycloak.socialProviders.<google|github>.existingSecret` now feeds maturad, which
+  makes the providers in new and existing realms; the chart no longer puts them in the realm import. Providers an
+  earlier import made are adopted after the realm update.
+- **Building from source** needs Anthropic's Go SDK (`github.com/anthropics/anthropic-sdk-go/v2`), maturad's first
+  dependency on a vendor SDK, for the assistant's Anthropic provider.
 - **Upgrade the Keycloak image too.** Part of the protection of operator accounts is in Matura's Keycloak extension.
   As before, upgrade `maturad` first.
 - **Do not upgrade during a database dump, a long export or an open transaction.** A migration now gives up on a table
@@ -114,6 +125,19 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Changed behaviour that apps, scripts and administrators notice
 
+- `MATURA_OPERATOR_SECOND_FACTOR=off` is now obeyed by Keycloak too: operators sign in without being asked for or made
+  to set up a second factor (Compose: `MATURA_COMPOSE_OPERATOR_SECOND_FACTOR=off`). The dashboard and `matura check`
+  say so ([how](docs/user-guide/operators.md#how-to-stop-asking-for-a-second-factor)).
+- Only owners can turn an organisation's **Require a second factor** off; admins can still turn it on.
+- People whose only memberships came from sign-up links cannot create organisations (403 `tenant-signup-closed`)
+  unless `MATURA_SIGNUP_MEMBERS_CREATE_TENANTS=on`; `GET /v1/me` gains `can_create_tenant`.
+- The organisation's home (**Overview**) starts with **Your apps**, so a plain member sees their apps first.
+- `GET /v1/tenants/{tid}/domains` also answers `sso: {connected, sso_only}`.
+- The portal is redesigned ("Ink and Paper"): grouped navigation, a top bar with breadcrumbs, members managed in a
+  sheet at `?member=<id>`, views and filters in the address, self-hosted fonts, and maturad serves it with gzip. Page
+  names, addresses and button texts are kept ([portal guide](docs/guide/portal.md#using-it)).
+- Keycloak's sign-in and sign-up pages use Matura's theme `matura`, with Google and GitHub above the form.
+
 - Tenant owners and admins can no longer list or end the sessions of an operator's account, or reset its second
   factors; SCIM does not link, rename, sign out or erase it. An identity provider cannot sign it in for the first
   time while it has no second factor, and does not link an unverified account that is in use.
@@ -197,6 +221,12 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Security
 
+- Google and GitHub sign-in never link to an existing account whose address was never confirmed (a pre-registered
+  account could have been taken over), never trust an address from GitHub, refuse addresses of organisations that
+  require single sign-on, and create accounts only where the realm takes them, or for an invitation or sign-up link.
+- The assistant acts only through Matura's API with the signed-in person's own token, changes nothing without their
+  confirmation on a card maturad writes, never sends a one-time value or secret to the model, and its conversations
+  are sealed and private to their owner.
 - A tenant owner whose verified domain held an installation operator's address could take that account over.
 - Single sign-on linked an existing account whose address was never verified, leaving its password in place.
 - A member removed from a tenant came back at their next SSO sign-in although a SCIM directory no longer assigned them.
@@ -226,6 +256,11 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - Requests to random paths grew metrics memory without bound; public and credential routes had no rate limit.
 
 ### Fixed
+
+- Signing in on the agent consent page failed with "Invalid parameter: redirect_uri": `matura-console` lacked the
+  page's address. New realms have it; the realm update adds it.
+- Someone who removed their authenticator but kept recovery codes was made to set an authenticator up again at the
+  next sign-in.
 
 - The readiness report and the public trust page no longer recompute every audit chain inside one request; audit reads
   no longer load every erased user.
@@ -307,6 +342,30 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   policy call. The pool gets nine more connections unless the URL sets `pool_max_conns`.
 
 ### Added
+- **Google and GitHub sign-in**, made in Keycloak by maturad from `MATURA_SOCIAL_GOOGLE_CLIENT_ID`, `_CLIENT_SECRET`,
+  `MATURA_SOCIAL_GOOGLE_HOSTED_DOMAIN`, `MATURA_SOCIAL_GITHUB_CLIENT_ID` and `_CLIENT_SECRET` (Compose:
+  `MATURA_COMPOSE_GOOGLE_*`, `MATURA_COMPOSE_GITHUB_*`), with Matura's first-login flow; `GET /admin/v1/stats` reports
+  each provider's state ([set-up](docs/user-guide/operators.md#how-to-turn-on-google-or-github-sign-in)).
+- **App launcher:** a manifest's `launch` block (address with `{tenant}`, description, icon) puts the app on the
+  organisation's home (**Your apps**) and in the top bar's **Apps** menu for everyone holding a role in it;
+  `GET /v1/tenants/{tid}/launcher` ([developers](docs/user-guide/developers.md#how-to-put-your-app-on-the-organisations-home-page)).
+- **Sign-up links:** owners and admins let people join as members without an invitation, with expiry, a use cap,
+  domains and the plan's seats, ended at once with an option to remove who joined; the public page `/portal/join`;
+  `MATURA_SELF_SIGNUP`, `MATURA_SIGNUP_LINK_MAX_USES`, `MATURA_SIGNUP_MEMBERS_CREATE_TENANTS` (and
+  `MATURA_SIGNUP_UNVERIFIED`, refused at start-up in this version)
+  ([how](docs/user-guide/organisation-admins.md#how-to-let-people-sign-up-with-a-link)).
+- **Turning the second factor off**, at each level, in one table:
+  [operators' guide](docs/user-guide/operators.md#how-to-stop-asking-for-a-second-factor). **My account** shows
+  whether yours is on, with a link to manage or remove it.
+- **The in-product assistant:** answers from the documentation embedded in maturad (this changelog included), reads
+  the organisation's data and proposes changes the person confirms, marked **via assistant** in the audit log.
+  Operators choose its model on Installation › Assistant: Anthropic, OpenAI or a local model such as Ollama; it starts
+  off. Owners turn it on or off per organisation; `MATURA_ASSISTANT=off` removes it; limits and retention are
+  `MATURA_ASSISTANT_*` settings ([assistant guide](docs/guide/assistant.md)).
+- Portal: command palette (`Ctrl K` / `⌘K`, `/`), keyboard shortcuts (`g` then a letter; `?` lists them), the
+  **Appearance** section of My account, and the operator page **Assistant**.
+- `keycloak/update_realm.py`, which brings an existing realm up to date with the realm file
+  ([how](docs/guide/kubernetes.md#updating-an-existing-realm)).
 - Celery: `matura.celery` runs tasks per tenant on the app's binding; manifests accept `celery` services; Valkey users
   may run `TIME`. Anyone holding the app secret or shared login can publish a task for any runnable tenant. Disabling
   an app does not stop its tasks.

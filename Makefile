@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-.PHONY: build bin test test-db vet fmt-check up down keycloak-ext portal portal-test portal-dist-check sdk-check \
+.PHONY: build bin test test-db vet fmt-check up down keycloak-ext portal portal-test portal-size portal-dist-check sdk-check \
 	deploy-check vulncheck audit actionlint release-check e2e
 
 # what `maturad version` and `matura version` report for binaries built by `make bin`
@@ -49,8 +49,16 @@ portal:
 portal-test:
 	cd web/portal && npm ci && npm run typecheck && npm test
 
+# page sizes of the built bundle against the budget (docs/review/2026-11-29-portal-redesign.md §8.1); reports only
+# until the entry script is within it: empty PORTAL_SIZE_FLAGS to make an overrun fail
+PORTAL_SIZE_FLAGS = --report-only
+
+portal-size:
+	@node scripts/portal-size.mjs $(PORTAL_SIZE_FLAGS)
+
 # fails when the committed bundle is not what a clean build of web/portal produces
 portal-dist-check: portal
+	@node scripts/portal-size.mjs $(PORTAL_SIZE_FLAGS)
 	@changed="$$(git status --porcelain --untracked-files=all -- internal/portal/dist)"; test -z "$$changed" || \
 		{ echo "$$changed"; echo "internal/portal/dist is not the build of web/portal: run make portal and commit it"; exit 1; }
 

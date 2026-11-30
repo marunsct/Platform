@@ -14,6 +14,13 @@ x-jobs-sample: &jobs
     MATURA_ISSUER: http://localhost:${MATURA_COMPOSE_KEYCLOAK_PORT:-6002}/realms/matura
     MATURA_JWKS_URL: http://keycloak:${MATURA_COMPOSE_KEYCLOAK_PORT:-6002}/realms/matura/protocol/openid-connect/certs
 services:
+  maturad:
+    # the development model "fake" answers with this script (e2e/tests/assistant.spec.ts): from its first reply again
+    # each time an operator saves the assistant's configuration
+    environment:
+      MATURA_ASSISTANT_FAKE_SCRIPT: /e2e/assistant-fake.json
+    volumes:
+      - ../../e2e/fixtures/assistant-fake.json:/e2e/assistant-fake.json:ro
   keycloak:
     ports:
       - "127.0.0.1:${MATURA_E2E_IDP_PORT:-27005}:${MATURA_E2E_IDP_PORT:-27005}"

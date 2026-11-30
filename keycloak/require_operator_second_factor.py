@@ -128,7 +128,8 @@ def add_sso_step(kc, role):
     named = lambda alias: lambda e: e.get("authenticationFlow") and e.get("displayName") == alias
     add_subflow(kc, SSO_FLOW, SSO_SUBFLOW, "Installation operators give a second factor of Matura's as well")
     set_requirement(kc, SSO_FLOW, named(SSO_SUBFLOW), "DISABLED")  # until it is complete
-    condition = add_execution(kc, SSO_SUBFLOW, "conditional-user-role", "REQUIRED")
+    # Matura's condition: the role, and maturad's MATURA_OPERATOR_SECOND_FACTOR (keycloak/update_realm.py, R2)
+    condition = add_execution(kc, SSO_SUBFLOW, "matura-operator-second-factor", "REQUIRED")
     kc.call("POST", f"/authentication/executions/{condition['id']}/config",
             {"alias": "matura sso operator role", "config": {"condUserRole": role}})
     add_subflow(kc, SSO_SUBFLOW, FACTOR_SUBFLOW, "Challenge an operator who has a second factor")

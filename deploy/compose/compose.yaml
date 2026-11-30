@@ -10,6 +10,8 @@
 # How people sign in is MATURA_COMPOSE_AUTH: dev (default, no passwords) or oidc (Keycloak). Set it once in
 # deploy/compose/.env (MATURA_COMPOSE_AUTH=oidc) to keep it; the shell's environment wins over that file. A stack that
 # was started with oidc does not start maturad again without the choice being given (sign-in-mode.sh).
+# Operators sign in without a second factor with MATURA_COMPOSE_OPERATOR_SECOND_FACTOR=off in that file; Google and
+# GitHub sign-in take MATURA_COMPOSE_GOOGLE_CLIENT_ID and _SECRET, MATURA_COMPOSE_GITHUB_CLIENT_ID and _SECRET.
 # To send real email, set MATURA_COMPOSE_SMTP_HOST, _PORT (587, STARTTLS), _FROM, _USER and _PASSWORD in the same file
 # (docs/user-guide/getting-started.md, "Send real email").
 # To run a second copy beside it, give it a project name (-p) and other ports: MATURA_COMPOSE_PORT,
@@ -79,6 +81,22 @@ services:
       - ./dev-realm:/dev-realm:ro
     depends_on:
       keycloak: { condition: service_started }
+
+  keycloak-realm-update:          # brings a realm imported by an earlier version up to date, then exits
+    # Keycloak imports keycloak/realm only into an empty database; this adds what later versions put in the realm
+    # file (keycloak/update_realm.py: the flows of Google and GitHub sign-in, Matura's condition for operators, the
+    # sign-in theme, the agent consent page's redirect URI). It changes nothing when the realm is current, and prints
+    # each change otherwise. Users and data are left alone.
+    image: python:3.13-alpine@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e
+    command: ["python3", "-I", "-B", "/keycloak/update_realm.py", "--url",
+              "http://keycloak:${MATURA_COMPOSE_KEYCLOAK_PORT:-6002}", "--apply"]
+    environment:
+      KC_ADMIN_USER: admin
+      KC_ADMIN_PASSWORD: admin
+    volumes:
+      - ../../keycloak:/keycloak:ro
+    depends_on:
+      keycloak-dev-setup: { condition: service_completed_successfully }
 
   mailpit:                        # catches sign-up and invitation emails: http://localhost:6003
     image: axllent/mailpit:v1.27@sha256:e22dce5b36f93c77082e204a3942fb6b283b7896e057458400a4c88344c3df68
@@ -163,13 +181,30 @@ services:
       MATURA_SMTP_PASSWORD: *smtp-password
       MATURA_OPENFGA_URL: http://openfga:6004         # fine-grained permissions; unset: those endpoints answer 501
       MATURA_OPENFGA_TOKEN: *openfga-key
+      # operators' second factor: empty keeps the installation's default (required for a new one); off stops asking
+      MATURA_OPERATOR_SECOND_FACTOR: ${MATURA_COMPOSE_OPERATOR_SECOND_FACTOR:-}
+      # Google and GitHub sign-in: the OAuth clients you made (docs/user-guide/operators.md); empty: off
+      MATURA_SOCIAL_GOOGLE_CLIENT_ID: ${MATURA_COMPOSE_GOOGLE_CLIENT_ID:-}
+      MATURA_SOCIAL_GOOGLE_CLIENT_SECRET: ${MATURA_COMPOSE_GOOGLE_CLIENT_SECRET:-}
+      MATURA_SOCIAL_GITHUB_CLIENT_ID: ${MATURA_COMPOSE_GITHUB_CLIENT_ID:-}
+      MATURA_SOCIAL_GITHUB_CLIENT_SECRET: ${MATURA_COMPOSE_GITHUB_CLIENT_SECRET:-}
+      # the in-product assistant: off removes it; empty lets Installation › Assistant decide (it starts turned off)
+      MATURA_ASSISTANT: ${MATURA_COMPOSE_ASSISTANT:-}
     ports: ["127.0.0.1:${MATURA_COMPOSE_PORT:-6001}:6001"]
     depends_on:
       postgres: { condition: service_healthy }
       openfga: { condition: service_started }
       sign-in-mode-check: { condition: service_completed_successfully }
 
+  # A local model for the assistant, so nothing leaves this machine: uncomment, run
+  # `docker compose exec ollama ollama pull llama3.1`, then in Installation › Assistant choose "Local model" with the
+  # address http://ollama:11434/v1 and the model llama3.1 (docs/guide/assistant.md).
+  # ollama:
+  #   image: ollama/ollama:0.12.6
+  #   volumes: [ollama:/root/.ollama]
+
 volumes:
   pgdata:
   valkeydata:
   signinmode:
+  # ollama:

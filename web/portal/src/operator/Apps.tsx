@@ -1,26 +1,27 @@
 // SPDX-License-Identifier: Apache-2.0
 // The apps of the installation, and one app: its manifest, the organisations using it, roles, secrets and webhooks.
 // Changes here apply in every organisation using the app.
-import { useState, type ReactNode } from "react";
+import { AppIcon } from "../app/Launcher";
+import { useState } from "react";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AppWindow, ArrowLeft, Building2, Plus, Upload } from "lucide-react";
 import { useApp } from "../app/context";
-import { keys } from "../app/queries";
-import { Card, LoadingRows, PageHeader, QueryView, ErrorState, errorText } from "../app/states";
+import { useCommand } from "../app/commands";
+import { keys, queries } from "../app/queries";
+import { LoadingRows, PageHeader, QueryView, ErrorState, errorText } from "../app/states";
 import type { App, PermissionDef, Role } from "../lib/types";
 import { AppRoles } from "../pages/Roles";
 import { NotFoundPage } from "../pages/NotFound";
-import { Badge, Button, ConfirmDialog, Dialog, EmptyState, Field, Input, Table, Td, Th, THead, Tr, useToast } from "../ui";
-import { operatorKeys, useOperatorApi } from "./api";
+import { Button, Card, Checkbox, ConfirmDialog, DataTable, DescriptionList, EmptyState, Field, FormDialog, InfiniteList, Input, Seal, Section, StatusBadge, TableSkeleton, useToast, type Column, type Description } from "../ui";
+import { auditChanged, operatorKeys, useOperatorApi, type TenantSummary } from "./api";
 import { ManifestDialog } from "./AppManifest";
 import { AppSecrets } from "./AppSecrets";
 import { AppWebhooks } from "./AppWebhooks";
-import { TenantStatus } from "./status";
 
 function useApps() {
   const { ep } = useApp();
-  return useQuery({ queryKey: keys.apps, queryFn: ep.apps });
+  return useQuery(queries.apps(ep));
 }
 
 export function AppsAdminPage() {
@@ -29,6 +30,7 @@ export function AppsAdminPage() {
   const stats = useQuery({ queryKey: operatorKeys.stats, queryFn: api.stats });
   const navigate = useNavigate();
   const [registering, setRegistering] = useState(false);
+  useCommand({ id: "app.register", label: "Register app", run: () => setRegistering(true) });
   const using = new Map(stats.data?.apps.items.map((a) => [a.app, a.tenants]));
   const register = (
     <Button variant="primary" icon={<Upload className="size-3.5" />} onClick={() => setRegistering(true)}>
@@ -39,39 +41,35 @@ export function AppsAdminPage() {
     <>
       <PageHeader title="Apps" description="The apps registered in this installation, and how many organisations use each." actions={register} />
       <QueryView query={apps}>
-        {(all) =>
-          all.length === 0 ? (
-            <EmptyState icon={<AppWindow />} title="No apps registered">
-              Register an app from its manifest, here or with <span className="font-mono">matura app apply</span>.
-            </EmptyState>
-          ) : (
-            <Table>
-              <THead>
-                <tr>
-                  <Th>App</Th>
-                  <Th>Status</Th>
-                  <Th className="text-right">Tenants using it</Th>
-                </tr>
-              </THead>
-              <tbody>
-                {all.map((a) => (
-                  <Tr key={a.slug}>
-                    <Td>
-                      <Link to="/operator/apps/$slug" params={{ slug: a.slug }} className="font-medium text-accent hover:underline">
-                        {a.name}
-                      </Link>
-                      <div className="font-mono text-xs text-fg-muted">{a.slug}</div>
-                    </Td>
-                    <Td>
-                      <Badge tone={a.status === "active" ? "success" : "neutral"}>{a.status}</Badge>
-                    </Td>
-                    <Td className="text-right tabular-nums">{using.get(a.slug) ?? "—"}</Td>
-                  </Tr>
-                ))}
-              </tbody>
-            </Table>
-          )
-        }
+        {(all) => (
+          <DataTable
+            label="Apps"
+            rows={all}
+            rowKey={(a) => a.slug}
+            empty={
+              <EmptyState icon={<AppWindow />} title="No apps registered">
+                Register an app from its manifest, here or with <span className="font-mono">matura app apply</span>.
+              </EmptyState>
+            }
+            columns={[
+              {
+                id: "app",
+                header: "App",
+                priority: 1,
+                cell: (a) => (
+                  <div className="py-1">
+                    <Link to="/operator/apps/$slug" params={{ slug: a.slug }} className="font-medium text-accent-text hover:underline">
+                      {a.name}
+                    </Link>
+                    <div className="font-mono text-caption font-normal text-fg-muted">{a.slug}</div>
+                  </div>
+                ),
+              },
+              { id: "status", header: "Status", cell: (a) => <StatusBadge kind="app" status={a.status} /> },
+              { id: "tenants", header: "Tenants using it", align: "right", className: "tabular-nums", cell: (a) => using.get(a.slug) ?? "—" },
+            ]}
+          />
+        )}
       </QueryView>
       <ManifestDialog
         open={registering}
@@ -91,80 +89,67 @@ function databases(app: App): string {
 }
 
 function Record({ app }: { app: App }) {
-  const rows: [string, ReactNode][] = [
-    ["Address name", <span className="font-mono text-xs">{app.slug}</span>],
-    ["Client id", <span className="font-mono text-xs">{app.client_id}</span>],
-    ["Default role", app.manifest.default_role || "none"],
-    ["Role of owners and admins", app.manifest.owner_role || "none"],
-    ["Databases", databases(app)],
+  const rows: Description[] = [
+    { label: "Address name", value: app.slug, mono: true, copy: app.slug },
+    { label: "Client id", value: app.client_id, mono: true, copy: app.client_id },
+    { label: "Default role", value: app.manifest.default_role || "none" },
+    { label: "Role of owners and admins", value: app.manifest.owner_role || "none" },
+    { label: "Databases", value: databases(app) },
+    // how the launcher opens it (access features §3); placeholders as written, filled in per organisation
+    {
+      label: "Launch address",
+      value: app.manifest.launch?.url ? <span className="font-mono text-small break-all">{app.manifest.launch.url}</span> : "none: members cannot open it from the portal",
+    },
+    { label: "Description", value: app.manifest.launch?.description || "none" },
+    { label: "Icon", value: <AppIcon item={{ name: app.name, icon: app.manifest.launch?.icon }} /> },
   ];
   return (
     <Card>
-      <dl className="divide-y divide-border">
-        {rows.map(([k, v]) => (
-          <div key={k} className="flex items-center justify-between gap-4 px-4 py-3">
-            <dt className="text-fg-muted">{k}</dt>
-            <dd className="min-w-0 text-right break-words text-fg">{v}</dd>
-          </div>
-        ))}
-      </dl>
+      <DescriptionList items={rows} />
     </Card>
   );
 }
 
-function Using({ app }: { app: App }) {
+const tenantColumns: Column<TenantSummary>[] = [
+  {
+    id: "tenant",
+    header: "Tenant",
+    priority: 1,
+    cell: (t) => (
+      <span className="flex items-center gap-2.5 py-1">
+        <Seal name={t.name} id={t.id} />
+        <span className="min-w-0">
+          <Link to="/operator/tenants/$tenantId" params={{ tenantId: t.id }} className="font-medium text-accent-text hover:underline">
+            {t.name}
+          </Link>
+          <span className="block font-mono text-caption font-normal text-fg-muted">{t.slug}</span>
+        </span>
+      </span>
+    ),
+  },
+  { id: "status", header: "Status", cell: (t) => <StatusBadge kind="tenant" status={t.status} /> },
+];
+
+function Using({ slug }: { slug: string }) {
   const api = useOperatorApi();
   const tenants = useInfiniteQuery({
-    queryKey: operatorKeys.appTenants(app.slug),
-    queryFn: ({ pageParam }) => api.appTenants(app.slug, pageParam),
+    queryKey: operatorKeys.appTenants(slug),
+    queryFn: ({ pageParam }) => api.appTenants(slug, pageParam),
     initialPageParam: "",
     getNextPageParam: (last) => last.next_cursor,
   });
-  const list = tenants.data?.pages.flatMap((p) => p.items) ?? [];
   return (
-    <section aria-label="Organisations using it" className="mt-8">
-      <h2 className="mb-3 text-sm font-semibold text-fg">Organisations using it</h2>
-      {tenants.isPending ? (
-        <LoadingRows rows={2} />
-      ) : tenants.isError && list.length === 0 ? (
-        <ErrorState error={tenants.error} onRetry={() => void tenants.refetch()} />
-      ) : list.length === 0 ? (
-        <EmptyState icon={<Building2 />} title="No organisation has enabled it" />
-      ) : (
-        <>
-          <Table>
-            <THead>
-              <tr>
-                <Th>Tenant</Th>
-                <Th>Status</Th>
-              </tr>
-            </THead>
-            <tbody>
-              {list.map((t) => (
-                <Tr key={t.id}>
-                  <Td className="py-2">
-                    <Link to="/operator/tenants/$tenantId" params={{ tenantId: t.id }} className="font-medium text-accent hover:underline">
-                      {t.name}
-                    </Link>
-                    <div className="font-mono text-xs text-fg-muted">{t.slug}</div>
-                  </Td>
-                  <Td>
-                    <TenantStatus status={t.status} />
-                  </Td>
-                </Tr>
-              ))}
-            </tbody>
-          </Table>
-          {tenants.hasNextPage ? (
-            <div className="mt-3 flex justify-center">
-              <Button loading={tenants.isFetchingNextPage} onClick={() => void tenants.fetchNextPage()}>
-                Load more
-              </Button>
-            </div>
-          ) : null}
-        </>
-      )}
-    </section>
+    <Section title="Organisations using it" label="Organisations using it">
+      <InfiniteList
+        query={tenants}
+        items={(d) => d.pages.flatMap((p) => p.items)}
+        skeleton={<TableSkeleton columns={tenantColumns.map((c) => c.header)} rows={2} />}
+        renderError={(error, retry) => <ErrorState error={error} onRetry={retry} />}
+        empty={<EmptyState icon={<Building2 />} title="No organisation has enabled it" />}
+      >
+        {(list) => <DataTable label="Organisations using it" columns={tenantColumns} rows={list} rowKey={(t) => t.id} />}
+      </InfiniteList>
+    </Section>
   );
 }
 
@@ -193,61 +178,59 @@ function RoleDialog({ app, perms, role, open, onClose }: { app: App; perms: Perm
     },
     onSuccess: (r) => {
       void qc.invalidateQueries({ queryKey: keys.roles(app.slug) });
+      void auditChanged(qc);
       toast.success(role ? `Role ${r.name} saved` : `Role ${r.name} created`);
       onClose();
     },
     onError: (e) => setError(errorText(e)),
   });
   return (
-    <Dialog
+    <FormDialog
       open={open}
       onClose={onClose}
       title={role ? `Edit ${role.name}` : `New role in ${app.name}`}
       description="Roles apply in every organisation using this app. Changes reach apps in the next token."
-      className="w-[min(520px,calc(100vw-32px))]"
+      size="lg"
+      submitLabel={role ? "Save" : "Create role"}
+      loading={save.isPending}
       onSubmit={() => {
         setError("");
         if (!name.trim()) return setError("Give the role a name.");
         save.mutate();
       }}
-      footer={
-        <>
-          <Button onClick={onClose}>Cancel</Button>
-          <Button type="submit" variant="primary" loading={save.isPending}>
-            {role ? "Save" : "Create role"}
-          </Button>
-        </>
-      }
+      error={error || undefined}
+      fields={{ name: /give the role a name/i }}
     >
-      <Field label="Name">{(id) => <Input id={id} value={name} onChange={(e) => setName(e.target.value)} autoFocus placeholder="e.g. reviewer" />}</Field>
-      <Field label="Description">{(id) => <Input id={id} value={description} onChange={(e) => setDescription(e.target.value)} />}</Field>
-      <fieldset>
-        <legend className="mb-2 text-xs font-medium text-fg">Permissions</legend>
-        {perms.length === 0 ? <p className="text-xs text-fg-muted">This app's manifest declares no permissions.</p> : null}
-        <div className="flex max-h-64 flex-col gap-1 overflow-y-auto">
-          {perms.map((p) => (
-            <label key={p.name} className="flex cursor-pointer items-start gap-2.5 rounded-md px-2 py-1.5 hover:bg-bg-muted">
-              <input
-                type="checkbox"
-                className="mt-0.5 accent-[var(--accent)]"
-                checked={chosen.has(p.name)}
-                onChange={(e) => {
-                  const next = new Set(chosen);
-                  if (e.target.checked) next.add(p.name);
-                  else next.delete(p.name);
-                  setChosen(next);
-                }}
-              />
-              <span>
-                <span className="font-mono text-xs text-fg">{p.name}</span>
-                {p.description ? <span className="block text-xs text-fg-muted">{p.description}</span> : null}
-              </span>
-            </label>
-          ))}
-        </div>
-      </fieldset>
-      {error ? <p className="text-xs text-danger">{error}</p> : null}
-    </Dialog>
+      {(errors) => (
+        <>
+          <Field label="Name" error={errors.name}>
+            {(id) => <Input id={id} value={name} onChange={(e) => setName(e.target.value)} autoFocus placeholder="e.g. reviewer" />}
+          </Field>
+          <Field label="Description">{(id) => <Input id={id} value={description} onChange={(e) => setDescription(e.target.value)} />}</Field>
+          <fieldset className="min-w-0">
+            <legend className="mb-2 text-small font-medium text-fg">Permissions</legend>
+            {perms.length === 0 ? <p className="text-small text-fg-muted">This app's manifest declares no permissions.</p> : null}
+            <div className="flex max-h-64 flex-col gap-1 overflow-y-auto">
+              {perms.map((p) => (
+                <Checkbox
+                  key={p.name}
+                  className="rounded-sm px-2 py-1.5 hover:bg-bg-muted"
+                  label={<span className="font-mono text-small">{p.name}</span>}
+                  description={p.description}
+                  checked={chosen.has(p.name)}
+                  onChange={(e) => {
+                    const next = new Set(chosen);
+                    if (e.target.checked) next.add(p.name);
+                    else next.delete(p.name);
+                    setChosen(next);
+                  }}
+                />
+              ))}
+            </div>
+          </fieldset>
+        </>
+      )}
+    </FormDialog>
   );
 }
 
@@ -263,6 +246,7 @@ function Roles({ app }: { app: App }) {
     onSuccess: (_x, r) => {
       setDeleting(null);
       void qc.invalidateQueries({ queryKey: keys.roles(app.slug) });
+      void auditChanged(qc);
       toast.success(`Role ${r.name} deleted`);
     },
     onError: (e) => {
@@ -284,7 +268,7 @@ function Roles({ app }: { app: App }) {
             <Button size="sm" variant="ghost" onClick={() => setEditing({ role: r, perms })}>
               Edit
             </Button>
-            <Button size="sm" variant="ghost" onClick={() => setDeleting(r)} disabled={r.is_default} title={r.is_default ? "The default role cannot be deleted" : undefined}>
+            <Button size="sm" variant="danger-ghost" onClick={() => setDeleting(r)} disabled={r.is_default} title={r.is_default ? "The default role cannot be deleted" : undefined}>
               Delete
             </Button>
           </div>
@@ -309,39 +293,43 @@ export function AppAdminPage() {
   const slug = useParams({ strict: false, select: (p: { slug?: string }) => p.slug ?? "" });
   const apps = useApps();
   const [updating, setUpdating] = useState(false);
+  const app = apps.data?.find((a) => a.slug === slug);
+  // there is no request for one app: it is looked up in the list, which may just be catching up with a registration
+  if (apps.data && !app && !apps.isFetching) return <NotFoundPage />;
+  const name = app?.name ?? slug;
   return (
     <>
-      <Link to="/operator/apps" className="mb-3 inline-flex items-center gap-1 text-[13px] text-fg-muted hover:text-fg">
+      <Link to="/operator/apps" className="mb-3 inline-flex items-center gap-1 text-body text-fg-muted hover:text-fg">
         <ArrowLeft className="size-3.5" aria-hidden /> Apps
       </Link>
-      <QueryView query={apps}>
-        {(all) => {
-          const app = all.find((a) => a.slug === slug);
-          if (!app) return <NotFoundPage />;
-          return (
-            <div key={app.slug}>
-              <PageHeader
-                title={app.name}
-                description="What it is, who uses it, and its roles, secrets and webhooks. They apply in every organisation using this app."
-                actions={
-                  <Button icon={<Upload className="size-3.5" />} onClick={() => setUpdating(true)}>
-                    Update from manifest
-                  </Button>
-                }
-              />
-              <Record app={app} />
-              <Using app={app} />
-              <section aria-label="Roles and permissions" className="mt-8">
-                <h2 className="mb-3 text-sm font-semibold text-fg">Roles</h2>
-                <Roles app={app} />
-              </section>
-              <AppSecrets app={app} />
-              <AppWebhooks app={app} />
-              <ManifestDialog open={updating} app={app} onClose={() => setUpdating(false)} onApplied={() => {}} />
-            </div>
-          );
-        }}
-      </QueryView>
+      {app ? (
+        <PageHeader
+          title={app.name}
+          description="What it is, who uses it, and its roles, secrets and webhooks. They apply in every organisation using this app."
+          actions={
+            <Button icon={<Upload className="size-3.5" />} onClick={() => setUpdating(true)}>
+              Update from manifest
+            </Button>
+          }
+        />
+      ) : apps.isError ? null : (
+        <PageHeader title="" loading />
+      )}
+      {apps.isError && !apps.data ? (
+        <QueryView query={apps}>{() => null}</QueryView>
+      ) : (
+        // the sections ask for what is theirs by the address name, without waiting for the list
+        <div key={slug} className="flex flex-col gap-8">
+          {app ? <Record app={app} /> : <LoadingRows />}
+          <Using slug={slug} />
+          <Section title="Roles" label="Roles and permissions">
+            {app ? <Roles app={app} /> : <LoadingRows rows={2} />}
+          </Section>
+          <AppSecrets slug={slug} name={name} />
+          <AppWebhooks slug={slug} name={name} />
+          {app ? <ManifestDialog open={updating} app={app} onClose={() => setUpdating(false)} onApplied={() => {}} /> : null}
+        </div>
+      )}
     </>
   );
 }

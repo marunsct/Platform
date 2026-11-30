@@ -338,3 +338,116 @@ func TestOperatorSecondFactor(t *testing.T) {
 		t.Fatal("MATURA_OPERATOR_SECOND_FACTOR=on accepted")
 	}
 }
+
+// TestSocialProviders: a provider is on with both its client id and secret, refused with one of them, and needs the
+// Keycloak admin client; no error names the secret (access features §2.3).
+func TestSocialProviders(t *testing.T) {
+	t.Setenv("MATURA_DATABASE_URL", "postgres://x")
+	t.Setenv("MATURA_ENV", "development")
+	t.Setenv("MATURA_AUTH", "dev")
+	c, err := FromEnv()
+	if err != nil || c.Social.Any() {
+		t.Fatalf("nothing set: %+v, %v", c.Social, err)
+	}
+	t.Setenv("MATURA_ISSUER", "http://localhost:6002/realms/matura")
+	t.Setenv("MATURA_KEYCLOAK_CLIENT_SECRET", "kc-admin")
+	t.Setenv("MATURA_SOCIAL_GOOGLE_CLIENT_ID", "g-id")
+	t.Setenv("MATURA_SOCIAL_GOOGLE_CLIENT_SECRET", "g-very-secret")
+	t.Setenv("MATURA_SOCIAL_GOOGLE_HOSTED_DOMAIN", "acme.test")
+	if c, err = FromEnv(); err != nil || !c.Social.Google() || c.Social.GitHub() || c.Social.GoogleHostedDomain != "acme.test" {
+		t.Fatalf("google: %+v, %v", c.Social, err)
+	}
+	t.Setenv("MATURA_SOCIAL_GITHUB_CLIENT_ID", "gh-id")
+	_, err = FromEnv()
+	if err == nil || !strings.Contains(err.Error(), "MATURA_SOCIAL_GITHUB_CLIENT_SECRET") {
+		t.Fatalf("github id without secret: %v", err)
+	}
+	t.Setenv("MATURA_SOCIAL_GITHUB_CLIENT_ID", "")
+	t.Setenv("MATURA_SOCIAL_GITHUB_CLIENT_SECRET", "gh-very-secret")
+	if _, err = FromEnv(); err == nil || strings.Contains(err.Error(), "gh-very-secret") {
+		t.Fatalf("github secret without id: %v", err)
+	}
+	t.Setenv("MATURA_SOCIAL_GITHUB_CLIENT_SECRET", "")
+	t.Setenv("MATURA_KEYCLOAK_CLIENT_SECRET", "")
+	if _, err = FromEnv(); err == nil || !strings.Contains(err.Error(), "MATURA_KEYCLOAK_CLIENT_SECRET") ||
+		strings.Contains(err.Error(), "g-very-secret") {
+		t.Fatalf("social without the Keycloak admin client: %v", err)
+	}
+	t.Setenv("MATURA_SOCIAL_GOOGLE_CLIENT_ID", "")
+	t.Setenv("MATURA_SOCIAL_GOOGLE_CLIENT_SECRET", "")
+	if _, err = FromEnv(); err == nil {
+		t.Fatal("a hosted domain without Google was accepted")
+	}
+}
+
+// TestSelfSignupSettings: sign-up links are on by default, their use cap bounded, members who came by one do not
+// create organisations unless allowed, and unconfirmed sign-up is refused (access features §4.2, §5.1).
+func TestSelfSignupSettings(t *testing.T) {
+	t.Setenv("MATURA_DATABASE_URL", "postgres://x")
+	t.Setenv("MATURA_ENV", "development")
+	t.Setenv("MATURA_AUTH", "dev")
+	c, err := FromEnv()
+	if err != nil || !c.SelfSignup || c.SignupLinkMaxUses != 1000 || c.SignupMembersCreateTenants || c.SignupUnverified {
+		t.Fatalf("defaults: %+v, %v", c, err)
+	}
+	t.Setenv("MATURA_SELF_SIGNUP", "off")
+	t.Setenv("MATURA_SIGNUP_MEMBERS_CREATE_TENANTS", "on")
+	t.Setenv("MATURA_SIGNUP_LINK_MAX_USES", "50")
+	if c, err = FromEnv(); err != nil || c.SelfSignup || !c.SignupMembersCreateTenants || c.SignupLinkMaxUses != 50 {
+		t.Fatalf("set: %+v, %v", c, err)
+	}
+	for _, bad := range []string{"0", "10001", "many"} {
+		t.Setenv("MATURA_SIGNUP_LINK_MAX_USES", bad)
+		if _, err := FromEnv(); err == nil {
+			t.Fatalf("MATURA_SIGNUP_LINK_MAX_USES=%s accepted", bad)
+		}
+	}
+	t.Setenv("MATURA_SIGNUP_LINK_MAX_USES", "")
+	t.Setenv("MATURA_SELF_SIGNUP", "maybe")
+	if _, err := FromEnv(); err == nil {
+		t.Fatal("MATURA_SELF_SIGNUP=maybe accepted")
+	}
+	t.Setenv("MATURA_SELF_SIGNUP", "")
+	t.Setenv("MATURA_SIGNUP_UNVERIFIED", "on")
+	if _, err := FromEnv(); err == nil || !strings.Contains(err.Error(), "MATURA_SIGNUP_UNVERIFIED") {
+		t.Fatalf("MATURA_SIGNUP_UNVERIFIED=on accepted: %v", err)
+	}
+}
+
+func TestAssistantSettings(t *testing.T) {
+	t.Setenv("MATURA_DATABASE_URL", "postgres://x")
+	t.Setenv("MATURA_ENV", "development")
+	t.Setenv("MATURA_AUTH", "dev")
+	c, err := FromEnv()
+	if err != nil || c.AssistantOff || c.AssistantLimits.MaxToolCalls != 12 || c.AssistantLimits.RetentionDays != 30 {
+		t.Fatalf("defaults: off %v, %+v, %v", c.AssistantOff, c.AssistantLimits, err)
+	}
+	t.Setenv("MATURA_ASSISTANT", "off")
+	t.Setenv("MATURA_ASSISTANT_RATE_USER", "5/minute,50/day")
+	t.Setenv("MATURA_ASSISTANT_TURN_TIMEOUT", "90s")
+	t.Setenv("MATURA_ASSISTANT_RETENTION_DAYS", "0")
+	c, err = FromEnv()
+	if l := c.AssistantLimits; err != nil || !c.AssistantOff || l.TurnsPerMinute != 5 || l.TurnsPerDay != 50 ||
+		l.TurnTimeout != 90*time.Second || l.RetentionDays != 0 {
+		t.Fatalf("set: off %v, %+v, %v", c.AssistantOff, l, err)
+	}
+	// the development model's script: development only
+	t.Setenv("MATURA_ASSISTANT_FAKE_SCRIPT", "/e2e/assistant-fake.json")
+	if c, err = FromEnv(); err != nil || c.AssistantFakeScript != "/e2e/assistant-fake.json" {
+		t.Fatalf("fake script in development: %q, %v", c.AssistantFakeScript, err)
+	}
+	c.Env = "production"
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "MATURA_ASSISTANT_FAKE_SCRIPT") {
+		t.Fatalf("fake script outside development accepted: %v", err)
+	}
+	t.Setenv("MATURA_ASSISTANT_FAKE_SCRIPT", "")
+	for name, bad := range map[string]string{"MATURA_ASSISTANT": "on-please", "MATURA_ASSISTANT_MAX_TOOL_CALLS": "0",
+		"MATURA_ASSISTANT_TURN_TIMEOUT": "1s", "MATURA_ASSISTANT_DAILY_TOKEN_BUDGET": "-1"} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, bad)
+			if _, err := FromEnv(); err == nil || !strings.Contains(err.Error(), name) {
+				t.Fatalf("%s=%s accepted: %v", name, bad, err)
+			}
+		})
+	}
+}

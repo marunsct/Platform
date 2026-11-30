@@ -2,6 +2,7 @@
 // The operator area's API calls (/admin/v1 and the tenant routes operators have operator scope on). They live here,
 // not in lib/endpoints.ts, so that they load with the area.
 import { useMemo } from "react";
+import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { useApp } from "../app/context";
 import type { ApiClient } from "../lib/api";
 import { query as params } from "../lib/endpoints";
@@ -13,6 +14,10 @@ export interface Stats {
   tenants: Record<string, number>; // by status, plus "total"
   users: Record<string, number>;
   apps: { total: number; items: { app: string; status: string; tenants: number }[] };
+  /** MATURA_OPERATOR_SECOND_FACTOR as it applies; absent from an older maturad. */
+  operator_second_factor?: "required" | "off";
+  /** Each social sign-in provider's state. */
+  social?: Record<string, "on" | "off" | "realm-outdated" | "error">;
 }
 
 export interface TenantSummary extends Tenant {
@@ -110,12 +115,42 @@ export const operatorKeys = {
   users: (q: string) => ["operator", "users", q] as const,
   user: (uid: string) => ["operator", "user", uid] as const,
   plans: ["operator", "plans"] as const,
+  assistant: ["operator", "assistant"] as const,
   ownerInvitation: (tid: string) => ["operator", "tenant", tid, "owner-invitation"] as const,
   tenants: (q: string, status: string) => ["operator", "tenants", q, status] as const,
   appTenants: (app: string) => ["operator", "app", app, "tenants"] as const,
   appSecrets: (app: string) => ["operator", "app", app, "secrets"] as const,
   webhooks: (app: string) => ["operator", "app", app, "webhooks"] as const,
+  serviceInstances: ["operator", "service-instances"] as const,
+  signupCounts: (tid: string) => ["operator", "tenant", tid, "signup"] as const,
+  // under stats: what changes the counts changes these too
+  attention: (status: string) => ["operator", "stats", status] as const,
+  tenantLists: ["operator", "tenants"] as const,
+  userLists: ["operator", "users"] as const,
+  userRecords: ["operator", "user"] as const,
 };
+
+// What an action changes, and no more (docs/review/2026-11-29-portal-redesign.md §8.2). Every change is also an event
+// in the installation's audit log.
+const invalidate = (qc: QueryClient, ...list: QueryKey[]) => Promise.all(list.map((queryKey) => qc.invalidateQueries({ queryKey })));
+
+export const auditChanged = (qc: QueryClient) => invalidate(qc, operatorKeys.audit);
+
+/** A tenant was created, renamed, or changed its status: the lists that name it and the counts. */
+export const tenantsChanged = (qc: QueryClient) =>
+  Promise.all([
+    invalidate(qc, operatorKeys.tenantLists, operatorKeys.stats, operatorKeys.userRecords, operatorKeys.audit),
+    qc.invalidateQueries({ queryKey: ["operator", "app"], predicate: (q) => q.queryKey[3] === "tenants" }),
+  ]);
+
+export const userChanged = (qc: QueryClient, uid: string) => invalidate(qc, operatorKeys.user(uid), operatorKeys.userLists, operatorKeys.stats, operatorKeys.audit);
+
+/** A plan changed: what every tenant on it may use. */
+export const plansChanged = (qc: QueryClient) =>
+  Promise.all([
+    invalidate(qc, operatorKeys.plans, operatorKeys.audit),
+    qc.invalidateQueries({ queryKey: ["operator", "tenant"], predicate: (q) => q.queryKey[3] === "entitlements" }),
+  ]);
 
 const tenantPath = (tid: string) => `/v1/tenants/${encodeURIComponent(tid)}`;
 const adminPath = (tid: string) => `/admin/v1/tenants/${encodeURIComponent(tid)}`;

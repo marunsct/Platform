@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Registering or updating an app from a pasted manifest: the server says what would change (a dry run), and what is
 // applied is the text that was checked.
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { FileUp } from "lucide-react";
 import { keys } from "../app/queries";
 import { errorText } from "../app/states";
 import { ApiError } from "../lib/api";
 import { sentence } from "../lib/errors";
 import type { App } from "../lib/types";
-import { Badge, Button, Dialog, Field, Table, Td, Textarea, Th, THead, Tr, useToast, type Tone } from "../ui";
-import { operatorKeys, useOperatorApi, type ApplyResult } from "./api";
-import { OnceDialog } from "./OnceDialog";
+import { Badge, Button, DataTable, Dialog, Field, InlineAlert, OnceDialog, Textarea, useToast, type Tone } from "../ui";
+import { auditChanged, operatorKeys, useOperatorApi, type ApplyResult } from "./api";
+import { whereJsonFails } from "./json";
 
 const tones: Record<string, Tone> = { added: "success", changed: "warning", removed: "danger", kept: "neutral" };
 
@@ -22,7 +23,8 @@ function parse(text: string, slug: string | undefined): { slug: string; manifest
   try {
     m = JSON.parse(text);
   } catch (e) {
-    return `This is not JSON: ${(e as Error).message}`;
+    const at = whereJsonFails(text);
+    return `This is not JSON${at ? ` (line ${at.line}, column ${at.column})` : ""}: ${(e as Error).message}`;
   }
   if (typeof m !== "object" || m === null || Array.isArray(m)) return "A manifest is a JSON object.";
   const own = (m as { slug?: unknown }).slug;
@@ -45,7 +47,7 @@ function Client({ result: r }: { result: ApplyResult }) {
   const c = r.client;
   if (!c || c.state === "unchanged") return null;
   return (
-    <section aria-label="Sign-in client" className="flex flex-col gap-2 text-[13px] text-fg-muted">
+    <section aria-label="Sign-in client" className="flex flex-col gap-2 text-body text-fg-muted">
       <p>
         {clientWork(r) ? (
           <>
@@ -60,7 +62,7 @@ function Client({ result: r }: { result: ApplyResult }) {
         )}
       </p>
       {c.state === "updated" ? (
-        <ul aria-label="Client settings" className="flex flex-col gap-1 font-mono text-xs break-words">
+        <ul aria-label="Client settings" className="flex flex-col gap-1 font-mono text-small break-words">
           {c.changes.map((x) => (
             <li key={x.path}>
               {x.path}: {shown(x.before)} → <span className="text-fg">{shown(x.after)}</span>
@@ -76,7 +78,7 @@ function Preview({ result: r }: { result: ApplyResult }) {
   if (!r.changed) {
     return (
       <div className="flex flex-col gap-3">
-        <p role="status" className="text-[13px] text-fg">
+        <p role="status" className="text-body text-fg">
           {clientWork(r) ? "No changes to the manifest of " : "No changes: "}
           <span className="font-medium">{r.app.name}</span>
           {clientWork(r) ? "." : " already has this manifest."}
@@ -87,7 +89,7 @@ function Preview({ result: r }: { result: ApplyResult }) {
   }
   return (
     <section aria-label="What will change" className="flex flex-col gap-3">
-      <p role="status" className="text-[13px] text-fg">
+      <p role="status" className="text-body text-fg">
         {r.created ? (
           <>
             This registers <span className="font-medium">{r.app.name}</span> as a new app.
@@ -98,30 +100,19 @@ function Preview({ result: r }: { result: ApplyResult }) {
           </>
         )}
       </p>
-      <Table>
-        <THead>
-          <tr>
-            <Th>Setting</Th>
-            <Th>Change</Th>
-            <Th>Before</Th>
-            <Th>After</Th>
-          </tr>
-        </THead>
-        <tbody>
-          {r.changes.map((c) => (
-            <Tr key={c.path + c.action}>
-              <Td className="py-2 font-mono text-xs">{c.path}</Td>
-              <Td>
-                <Badge tone={tones[c.action]}>{c.action}</Badge>
-              </Td>
-              <Td className="max-w-48 py-2 font-mono text-xs break-words text-fg-muted">{shown(c.before)}</Td>
-              <Td className="max-w-48 py-2 font-mono text-xs break-words">{shown(c.after)}</Td>
-            </Tr>
-          ))}
-        </tbody>
-      </Table>
+      <DataTable
+        label="Changes"
+        rows={r.changes}
+        rowKey={(c) => c.path + c.action}
+        columns={[
+          { id: "setting", header: "Setting", priority: 1, className: "py-2 font-mono text-small break-all", cell: (c) => c.path },
+          { id: "change", header: "Change", cell: (c) => <Badge tone={tones[c.action]}>{c.action}</Badge> },
+          { id: "before", header: "Before", className: "max-w-48 py-2 font-mono text-small break-all text-fg-muted", cell: (c) => shown(c.before) },
+          { id: "after", header: "After", className: "max-w-48 py-2 font-mono text-small break-all", cell: (c) => shown(c.after) },
+        ]}
+      />
       {r.roles.length ? (
-        <ul aria-label="Roles" className="flex flex-col gap-1 text-[13px] text-fg-muted">
+        <ul aria-label="Roles" className="flex flex-col gap-1 text-body text-fg-muted">
           {r.roles.map((role) => (
             <li key={role.name} className="flex flex-wrap items-center gap-2">
               <Badge tone={tones[role.action]}>{role.action}</Badge>
@@ -171,8 +162,17 @@ function Form({ app, onClose, onApplied }: { app?: App; onClose: () => void; onA
         qc.invalidateQueries({ queryKey: keys.apps }),
         qc.invalidateQueries({ queryKey: keys.roles(c.slug) }),
         qc.invalidateQueries({ queryKey: operatorKeys.stats }),
+        auditChanged(qc),
       ]),
   });
+  const file = useRef<HTMLInputElement>(null);
+  const edit = (to: string) => {
+    setText(to);
+    setError("");
+  };
+  const load = (f: File | undefined) => {
+    if (f) void f.text().then(edit, () => setError("Couldn't read the file."));
+  };
   const current = checked && checked.text === text ? checked : null;
   if (done) {
     const finish = () => {
@@ -187,6 +187,7 @@ function Form({ app, onClose, onApplied }: { app?: App; onClose: () => void; onA
             label: "Client secret",
             value: done.client.secret,
             hint: `Of the client ${done.client.client_id} in Keycloak, which the app signs people in with. ${sentence(done.client.detail ?? "")}`,
+            also: [{ label: "Client id", value: done.client.client_id }],
           }}
           onClose={finish}
         />
@@ -215,7 +216,7 @@ function Form({ app, onClose, onApplied }: { app?: App; onClose: () => void; onA
       backdropClose={false}
       title={app ? `Update ${app.name}` : "Register an app"}
       description="Paste the app's manifest as JSON. Nothing is stored until you have seen what changes and applied it."
-      className="w-[min(760px,calc(100vw-32px))]"
+      size="lg"
       onSubmit={() => {
         setError("");
         if (current) {
@@ -241,7 +242,16 @@ function Form({ app, onClose, onApplied }: { app?: App; onClose: () => void; onA
         </>
       }
     >
-      <div className="flex max-h-[60vh] flex-col gap-4 overflow-y-auto">
+      {/* a file dropped here is read into the text, which stays what is checked and applied */}
+      <div
+        className="flex flex-col gap-2"
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={(e) => {
+          if (!e.dataTransfer.files.length) return;
+          e.preventDefault();
+          load(e.dataTransfer.files[0]);
+        }}
+      >
         <Field label="Manifest">
           {(id) => (
             <Textarea
@@ -249,23 +259,37 @@ function Form({ app, onClose, onApplied }: { app?: App; onClose: () => void; onA
               autoFocus
               rows={current ? 6 : 14}
               spellCheck={false}
-              className="shrink-0 font-mono text-xs"
+              className="font-mono text-small"
               placeholder={'{\n  "slug": "notes",\n  "name": "Notes",\n  …\n}'}
               value={text}
-              onChange={(e) => {
-                setText(e.target.value);
-                setError("");
-              }}
+              onChange={(e) => edit(e.target.value)}
             />
           )}
         </Field>
-        {error ? (
-          <p role="alert" className="text-xs text-danger">
-            {error}
-          </p>
-        ) : null}
-        {current ? <Preview result={current.result} /> : null}
+        <div className="flex flex-wrap items-center gap-2 text-small text-fg-muted">
+          <Button size="sm" icon={<FileUp aria-hidden className="size-3.5" />} onClick={() => file.current?.click()}>
+            Choose a JSON file
+          </Button>
+          or drop one on the text.
+          <input
+            ref={file}
+            type="file"
+            accept=".json,application/json"
+            hidden
+            data-manifest-file=""
+            onChange={(e) => {
+              load(e.target.files?.[0]);
+              e.target.value = ""; // the same file chosen again is read again
+            }}
+          />
+        </div>
       </div>
+      {error ? (
+        <InlineAlert tone="danger" role="alert">
+          {error}
+        </InlineAlert>
+      ) : null}
+      {current ? <Preview result={current.result} /> : null}
     </Dialog>
   );
 }

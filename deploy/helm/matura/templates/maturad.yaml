@@ -71,6 +71,23 @@ spec:
             {{- with .Values.maturad.operatorSecondFactor }}
             - { name: MATURA_OPERATOR_SECOND_FACTOR, value: {{ . | quote }} }
             {{- end }}
+            - { name: MATURA_SELF_SIGNUP, value: {{ ternary "on" "off" .Values.maturad.selfSignup | quote }} }
+            - { name: MATURA_SIGNUP_MEMBERS_CREATE_TENANTS, value: {{ ternary "on" "off" .Values.maturad.signupMembersCreateTenants | quote }} }
+            {{- if not .Values.assistant.enabled }}
+            - { name: MATURA_ASSISTANT, value: "off" }
+            {{- end }}
+            {{- range $provider := list "google" "github" }}
+            {{- with (index $.Values.keycloak.socialProviders $provider).existingSecret }}
+            # social sign-in: maturad makes the provider in Keycloak (the Secret's keys: clientId, clientSecret)
+            - name: MATURA_SOCIAL_{{ upper $provider }}_CLIENT_ID
+              valueFrom: { secretKeyRef: { name: {{ . }}, key: clientId } }
+            - name: MATURA_SOCIAL_{{ upper $provider }}_CLIENT_SECRET
+              valueFrom: { secretKeyRef: { name: {{ . }}, key: clientSecret } }
+            {{- end }}
+            {{- end }}
+            {{- if and .Values.keycloak.socialProviders.google.existingSecret .Values.keycloak.socialProviders.google.hostedDomain }}
+            - { name: MATURA_SOCIAL_GOOGLE_HOSTED_DOMAIN, value: {{ .Values.keycloak.socialProviders.google.hostedDomain | quote }} }
+            {{- end }}
             - { name: MATURA_PORTAL_CLIENT_ID, value: {{ .Values.maturad.portalClientID | quote }} }
             - { name: MATURA_PUBLIC_URL, value: {{ .Values.publicURL | quote }} }
             - { name: MATURA_SHUTDOWN_DELAY, value: {{ .Values.maturad.shutdownDelay | quote }} }

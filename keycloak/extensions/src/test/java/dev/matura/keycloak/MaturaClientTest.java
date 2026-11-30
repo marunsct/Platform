@@ -61,7 +61,54 @@ class MaturaClientTest {
             ex.getResponseBody().write(b);
             ex.close();
         });
+        server.createContext("/internal/v1/operator-second-factor", ex -> {
+            lastBody.set(new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            byte[] b = operatorAnswer.getBytes(StandardCharsets.UTF_8);
+            ex.sendResponseHeaders(operatorStatus, b.length);
+            ex.getResponseBody().write(b);
+            ex.close();
+        });
+        server.createContext("/internal/v1/social-login", ex -> {
+            lastBody.set(new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            byte[] b = socialAnswer.getBytes(StandardCharsets.UTF_8);
+            ex.sendResponseHeaders(socialStatus, b.length);
+            ex.getResponseBody().write(b);
+            ex.close();
+        });
         server.start();
+    }
+
+    volatile int operatorStatus = 200;
+    volatile String operatorAnswer = "{\"operator_second_factor\":\"required\"}";
+    volatile int socialStatus = 200;
+    volatile String socialAnswer = "{}";
+
+    @Test
+    void asksWhetherOperatorsNeedASecondFactor() throws Exception {
+        assertTrue(client().operatorSecondFactorRequired());
+        assertEquals("{}", lastBody.get());
+        operatorAnswer = "{\"operator_second_factor\":\"off\"}";
+        assertFalse(client().operatorSecondFactorRequired());
+        operatorAnswer = "{}";
+        assertTrue(client().operatorSecondFactorRequired(), "no field: required");
+        operatorStatus = 500;
+        assertThrows(IOException.class, () -> client().operatorSecondFactorRequired());
+    }
+
+    @Test
+    void asksAboutAFirstSocialSignIn() throws Exception {
+        MaturaClient.Answer a = client().socialLogin("github", "ann@acme.test", true, false, true, "code-1");
+        assertFalse(a.refused());
+        assertTrue(lastBody.get().contains("\"provider\":\"github\""));
+        assertTrue(lastBody.get().contains("\"account_exists\":true"));
+        assertTrue(lastBody.get().contains("\"account_email_verified\":false"));
+        assertTrue(lastBody.get().contains("\"signup\":\"code-1\""));
+        socialStatus = 403;
+        socialAnswer = "{\"error\":\"access_denied\",\"error_description\":\"account_unconfirmed\",\"detail\":\"x\"}";
+        a = client().socialLogin("google", "ann@acme.test", true, false, true, null);
+        assertTrue(a.refused());
+        assertEquals("account_unconfirmed", a.refusal());
+        assertFalse(lastBody.get().contains("signup"));
     }
 
     @AfterEach

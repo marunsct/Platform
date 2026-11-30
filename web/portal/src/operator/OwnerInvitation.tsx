@@ -5,10 +5,10 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Send } from "lucide-react";
 import { keys } from "../app/queries";
-import { Card, QueryView, errorText, formatDate } from "../app/states";
+import { QueryView, errorText, formatDate } from "../app/states";
 import type { Invitation, Tenant } from "../lib/types";
-import { LinkDialog, StateBadge } from "../pages/Invitations";
-import { Button, Dialog, Field, Input, useToast } from "../ui";
+import { LinkDialog } from "../pages/Invitations";
+import { Button, Card, Field, FormDialog, Input, Section, StatusBadge, useToast } from "../ui";
 import { operatorKeys, useOperatorApi } from "./api";
 
 export function OwnerInvitation({ tenant: t }: { tenant: Tenant }) {
@@ -37,17 +37,16 @@ export function OwnerInvitation({ tenant: t }: { tenant: Tenant }) {
   const active = t.status === "active";
   const valid = /^[^\s@]+@[^\s@]+$/.test(email.trim());
   return (
-    <section aria-label="Owner invitation" className="mt-8">
-      <h2 className="mb-3 text-sm font-semibold text-fg">Waiting for its owner</h2>
+    <Section title="Waiting for its owner" label="Owner invitation">
       <QueryView query={invitation} rows={1}>
         {(inv) => (
           <Card className="flex flex-wrap items-center gap-3 p-4">
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-medium break-all text-fg">{inv.email}</span>
-                <StateBadge state={inv.state} />
+                <StatusBadge kind="invitation" status={inv.state} />
               </div>
-              <p className="mt-1 text-xs text-fg-muted">
+              <p className="mt-1 text-small text-fg-muted">
                 Invited {formatDate(inv.created_at)}
                 {inv.state === "pending" ? `, until ${formatDate(inv.expires_at)}` : ""}. The organisation has no member until this is accepted.
                 {active ? "" : " It can be sent while the tenant is active."}
@@ -72,26 +71,25 @@ export function OwnerInvitation({ tenant: t }: { tenant: Tenant }) {
           </Card>
         )}
       </QueryView>
-      <Dialog
+      <FormDialog
         open={changing}
         onClose={() => setChanging(false)}
         title="Invite another owner"
         description="The invitation goes to this address instead, and earlier links stop working."
-        onSubmit={() => valid && send.mutate(email.trim())}
-        footer={
-          <>
-            <Button onClick={() => setChanging(false)}>Cancel</Button>
-            <Button type="submit" variant="primary" loading={send.isPending} disabled={!valid}>
-              Send invitation
-            </Button>
-          </>
-        }
+        submitLabel="Send invitation"
+        loading={send.isPending}
+        disabled={!valid}
+        onSubmit={() => send.mutate(email.trim())}
+        error={changing && send.error ? errorText(send.error) : undefined}
+        fields={{ email: /./ }}
       >
-        <Field label="Owner's email" error={changing && send.error ? errorText(send.error) : undefined}>
-          {(id) => <Input id={id} type="email" autoComplete="off" autoFocus value={email} onChange={(e) => setEmail(e.target.value)} />}
-        </Field>
-      </Dialog>
+        {(errors) => (
+          <Field label="Owner's email" error={errors.email}>
+            {(id) => <Input id={id} type="email" autoComplete="off" autoFocus value={email} onChange={(e) => setEmail(e.target.value)} />}
+          </Field>
+        )}
+      </FormDialog>
       <LinkDialog inv={sent} onClose={() => setSent(null)} />
-    </section>
+    </Section>
   );
 }

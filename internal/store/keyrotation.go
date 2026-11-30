@@ -44,6 +44,17 @@ var sealedColumns = []sealedColumn{
 	byColumn("audit_sink", "id", "secret", "audit_sink:", ""),
 	byColumn("tenant_sso", "tenant_id", "client_secret", "tenant_sso:", ""),
 	byColumn("tenant_key_provider", "tenant_id", "config", "tenant_key_provider:", ""),
+	byColumn("signup_link", "id", "sealed_code", "signup_link:", ""),
+	// the assistant's conversations, sealed under the organisation's key, or the installation's when tenant keys are
+	// off (docs/review/2026-11-29-assistant.md §8.2)
+	byColumn("assistant_conversation", "id", "title_sealed", "assistant_conversation:", ""),
+	byColumn("assistant_message", "id", "content_sealed", "assistant_message:", ""),
+	byColumn("assistant_action", "id", "body_sealed", "assistant_action:", ":body"),
+	byColumn("assistant_action", "id", "card_sealed", "assistant_action:", ":card"),
+	// the model provider's API key, under the installation's key only and bound to the endpoint it was entered for
+	// (provider.KeyAAD): the row is named by that origin
+	{table: "assistant_settings", column: "key_sealed", id: "key_origin", match: "id = 1 AND key_origin = $1",
+		aad: "assistant_settings:api_key:"},
 	// tenant keys sealed by the tenant's own key (BYOK) are not the installation's to open
 	{table: "tenant_key", column: "wrapped", id: "tenant_id::text || ':' || version",
 		match: "tenant_id = split_part($1, ':', 1)::uuid AND version = split_part($1, ':', 2)::int",

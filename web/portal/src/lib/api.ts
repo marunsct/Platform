@@ -13,6 +13,8 @@ export class ApiError extends Error {
     readonly retryAfter?: number,
     /** The organisations a "last-owner" refusal names. */
     readonly tenants?: string[],
+    /** The setting an "invalid-configuration" refusal names. */
+    readonly field?: string,
   ) {
     super(detail || `request failed (${status})`);
     this.name = "ApiError";
@@ -36,6 +38,7 @@ export interface RequestOptions {
   body?: unknown;
   version?: number; // sent as If-Match for optimistic concurrency
   file?: boolean; // the reply is a file: resolve to its Blob
+  stream?: boolean; // the reply is read as it arrives: resolve to the Response; no Idempotency-Key
   signal?: AbortSignal;
 }
 
@@ -69,7 +72,7 @@ export function createApiClient(o: ApiClientOptions): ApiClient {
       headers["Content-Type"] = "application/json";
       body = JSON.stringify(opts.body);
     }
-    if (method === "POST") headers["Idempotency-Key"] = newKey();
+    if (method === "POST" && !opts.stream) headers["Idempotency-Key"] = newKey();
     if (opts.version !== undefined) headers["If-Match"] = `"${opts.version}"`;
 
     let res: Response;
@@ -89,6 +92,7 @@ export function createApiClient(o: ApiClientOptions): ApiClient {
       );
     }
     if (!res.ok) throw await toError(res);
+    if (opts.stream) return res as T;
     if (res.status === 204) return undefined as T;
     if (opts.file) {
       try {
@@ -116,16 +120,18 @@ async function toError(res: Response): Promise<ApiError> {
   let type = "about:blank";
   let detail = "";
   let tenants: string[] | undefined;
+  let field: string | undefined;
   try {
-    const p = (await res.json()) as { type?: string; detail?: string; title?: string; tenants?: string[] };
+    const p = (await res.json()) as { type?: string; detail?: string; title?: string; tenants?: string[]; field?: string };
     type = p.type ?? type;
     detail = p.detail ?? p.title ?? "";
     tenants = p.tenants;
+    field = p.field;
   } catch {
     // not problem+json: keep the status
   }
   const retryAfter = parseRetryAfter(res.headers.get("Retry-After"));
-  return new ApiError(res.status, type, detail || res.statusText || `request failed (${res.status})`, retryAfter, tenants);
+  return new ApiError(res.status, type, detail || res.statusText || `request failed (${res.status})`, retryAfter, tenants, field);
 }
 
 /** Retry-After in seconds: a number of seconds or an HTTP date. */

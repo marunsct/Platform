@@ -97,7 +97,8 @@ func keepKey(ctx context.Context, write func(context.Context) error) (err error)
 func (s *Server) idempotent(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		key := r.Header.Get("Idempotency-Key")
-		if r.Method != http.MethodPost || key == "" {
+		// the assistant's turn streams, which a recorder that buffers the response would hold back
+		if r.Method != http.MethodPost || key == "" || assistantTurnPath(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}

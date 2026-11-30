@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Bot, Copy, KeyRound, Plus } from "lucide-react";
+import { Bot, KeyRound, Plus, Search } from "lucide-react";
 import { AdminPage } from "../app/AdminPage";
+import { useCommand } from "../app/commands";
 import { useApp } from "../app/context";
-import { keys, useCurrentTenant } from "../app/queries";
+import { optimisticList } from "../app/optimistic";
+import { keys, queries, useCurrentTenant } from "../app/queries";
 import { PageHeader, QueryView, errorText, formatDate } from "../app/states";
 import type { Agent, AgentWithSecret } from "../lib/types";
-import { Badge, Button, ConfirmDialog, Dialog, EmptyState, Field, Input, Select, Table, Td, Th, THead, Tr, useToast } from "../ui";
+import { Badge, Button, ConfirmDialog, CopyField, DataTable, Dialog, EmptyState, Field, FilterBar, FormDialog, Input, Select, StatusBadge, useToast } from "../ui";
+import { usePageSearch } from "./usePageSearch";
 
+/** The credentials, shown once: closing the dialog forgets them. */
 function SecretDialog({ agent, onClose }: { agent: AgentWithSecret | null; onClose: () => void }) {
-  const toast = useToast();
   return (
     <Dialog
       open={agent !== null}
@@ -18,21 +21,18 @@ function SecretDialog({ agent, onClose }: { agent: AgentWithSecret | null; onClo
       backdropClose={false}
       title={`Credentials for ${agent?.name ?? ""}`}
       description="Copy the secret now. It is shown once and cannot be retrieved later; rotate it if lost."
-      footer={<Button variant="primary" onClick={onClose}>Done</Button>}
+      footer={
+        <Button variant="primary" onClick={onClose}>
+          Done
+        </Button>
+      }
     >
-      <Field label="Client ID">{(id) => <Input id={id} readOnly value={agent?.client_id ?? ""} />}</Field>
-      <Field label="Client secret" hint={agent?.token_endpoint ? `Token endpoint: ${agent.token_endpoint}` : undefined}>
-        {(id) => (
-          <div className="flex gap-2">
-            <Input id={id} readOnly value={agent?.client_secret ?? ""} className="font-mono" />
-            <Button
-              aria-label="Copy secret"
-              icon={<Copy className="size-3.5" />}
-              onClick={() => void navigator.clipboard?.writeText(agent?.client_secret ?? "").then(() => toast.success("Secret copied"))}
-            />
-          </div>
-        )}
-      </Field>
+      {agent ? (
+        <>
+          <CopyField label="Client ID" value={agent.client_id} copyLabel="Copy ID" />
+          <CopyField label="Client secret" value={agent.client_secret} hint={agent.token_endpoint ? `Token endpoint: ${agent.token_endpoint}` : undefined} copyLabel="Copy secret" />
+        </>
+      ) : null}
     </Dialog>
   );
 }
@@ -60,35 +60,38 @@ function CreateDialog({ open, onClose, onCreated }: { open: boolean; onClose: ()
     },
   });
   return (
-    <Dialog
+    <FormDialog
       open={open}
       onClose={onClose}
       title="New service account or agent"
       description="It becomes a member of this organisation. Give it app roles afterwards under App access."
+      submitLabel="Create"
+      loading={create.isPending}
+      error={error || undefined}
+      fields={{ name: /\bname\b/i }}
       onSubmit={() => {
         setError("");
         if (!name.trim()) return setError("Give it a name.");
         create.mutate();
       }}
-      footer={
-        <>
-          <Button onClick={onClose}>Cancel</Button>
-          <Button type="submit" variant="primary" loading={create.isPending}>Create</Button>
-        </>
-      }
     >
-      <Field label="Type">
-        {(id) => (
-          <Select id={id} value={kind} onChange={(e) => setKind(e.target.value as "service" | "agent")}>
-            <option value="agent">AI agent</option>
-            <option value="service">Service account</option>
-          </Select>
-        )}
-      </Field>
-      <Field label="Name">{(id) => <Input id={id} value={name} onChange={(e) => setName(e.target.value)} autoFocus />}</Field>
-      <Field label="Description">{(id) => <Input id={id} value={description} onChange={(e) => setDescription(e.target.value)} />}</Field>
-      {error ? <p className="text-xs text-danger">{error}</p> : null}
-    </Dialog>
+      {(errors) => (
+        <>
+          <Field label="Type">
+            {(id) => (
+              <Select id={id} value={kind} onChange={(e) => setKind(e.target.value as "service" | "agent")}>
+                <option value="agent">AI agent</option>
+                <option value="service">Service account</option>
+              </Select>
+            )}
+          </Field>
+          <Field label="Name" error={errors.name}>
+            {(id) => <Input id={id} value={name} onChange={(e) => setName(e.target.value)} autoFocus />}
+          </Field>
+          <Field label="Description">{(id) => <Input id={id} value={description} onChange={(e) => setDescription(e.target.value)} />}</Field>
+        </>
+      )}
+    </FormDialog>
   );
 }
 
@@ -105,19 +108,28 @@ function AgentsContent() {
   const { tid, canManage } = useCurrentTenant();
   const qc = useQueryClient();
   const toast = useToast();
+  const [search, setSearch] = usePageSearch<{ q?: string }>();
   const [creating, setCreating] = useState(false);
   const [secret, setSecret] = useState<AgentWithSecret | null>(null);
   const [deleting, setDeleting] = useState<Agent | null>(null);
   const [rotating, setRotating] = useState<Agent | null>(null);
-  const agents = useQuery({ queryKey: keys.agents(tid), queryFn: () => ep.agents(tid) });
+  const agents = useQuery(queries.agents(ep, tid));
+  useCommand({ id: "agent.new", label: "New agent", run: () => setCreating(true), when: canManage });
   const refresh = () => qc.invalidateQueries({ queryKey: keys.agents(tid) });
   const toggle = useMutation({
     mutationFn: (a: Agent) => ep.setAgentStatus(tid, a.id, a.status === "active" ? "deactivated" : "active", a.version),
+    onMutate: (a) =>
+      optimisticList<Agent>(qc, keys.agents(tid), { update: (x) => (x.id === a.id ? { ...x, status: a.status === "active" ? "deactivated" : "active" } : x) }),
     onSuccess: (a) => {
-      void refresh();
+      // the new version, for the next change; the reply may leave the grants out
+      qc.setQueryData<Agent[]>(keys.agents(tid), (as) => as?.map((x) => (x.id === a.id ? { ...x, ...a, grants: a.grants ?? x.grants } : x)));
       toast.success(a.status === "active" ? `${a.name} reactivated` : `${a.name} deactivated`, a.status === "active" ? undefined : "Its tokens are refused straight away.");
     },
-    onError: (e) => toast.error("Couldn't change status", errorText(e)),
+    onError: (e, _a, rollback) => {
+      rollback?.();
+      toast.error("Couldn't change status", errorText(e));
+    },
+    onSettled: refresh,
   });
   const rotate = useMutation({
     mutationFn: (a: Agent) => ep.rotateAgentSecret(tid, a.id),
@@ -147,57 +159,87 @@ function AgentsContent() {
       <PageHeader
         title="Agents"
         description="Service accounts and AI agents that call apps on their own or on behalf of people."
-        actions={canManage ? <Button variant="primary" icon={<Plus className="size-3.5" />} onClick={() => setCreating(true)}>New agent</Button> : undefined}
+        actions={
+          canManage ? (
+            <Button variant="primary" icon={<Plus aria-hidden className="size-4" />} onClick={() => setCreating(true)}>
+              New agent
+            </Button>
+          ) : undefined
+        }
       />
       <QueryView query={agents} forbidden="manage agents">
-        {(list) =>
-          list.length === 0 ? (
-            <EmptyState icon={<Bot />} title="No agents yet">Create one to give a script or an AI agent its own identity and audit trail.</EmptyState>
-          ) : (
-            <Table>
-              <THead>
-                <tr>
-                  <Th>Name</Th>
-                  <Th className="hidden sm:table-cell">Roles</Th>
-                  <Th>Status</Th>
-                  <Th className="hidden md:table-cell">Secret rotated</Th>
-                  <Th className="w-56" aria-label="Actions" />
-                </tr>
-              </THead>
-              <tbody>
-                {list.map((a) => (
-                  <Tr key={a.id}>
-                    <Td>
-                      <div className="flex items-center gap-1.5 font-medium text-fg">
-                        {a.name}
-                        <Badge>{a.kind === "agent" ? "agent" : "service"}</Badge>
+        {(list) => {
+          if (list.length === 0) {
+            return (
+              <EmptyState icon={<Bot />} title="No agents yet" action={canManage ? <Button onClick={() => setCreating(true)}>New agent</Button> : undefined}>
+                Create one to give a script or an AI agent its own identity and audit trail.
+              </EmptyState>
+            );
+          }
+          const needle = (search.q ?? "").trim().toLowerCase();
+          return (
+            <>
+              <FilterBar fields={[{ type: "search", name: "q", label: "Search agents", placeholder: "Search by name or client ID" }]} values={{ q: search.q }} onChange={(v) => setSearch({ q: v.q })} />
+              <DataTable
+                label="Agents"
+                rows={list.filter((a) => !needle || `${a.name} ${a.client_id}`.toLowerCase().includes(needle))}
+                rowKey={(a) => a.id}
+                rowName={(a) => a.name}
+                empty={
+                  <EmptyState icon={<Search />} title="No agents match">
+                    Try another name.
+                  </EmptyState>
+                }
+                columns={[
+                  {
+                    id: "name",
+                    header: "Name",
+                    priority: 1,
+                    cell: (a) => (
+                      <div className="min-w-0 py-1">
+                        <div className="flex flex-wrap items-center gap-1.5 font-medium break-words text-fg">
+                          {a.name}
+                          <Badge>{a.kind === "agent" ? "agent" : "service"}</Badge>
+                        </div>
+                        <div className="font-mono text-small break-all text-fg-muted">{a.client_id}</div>
                       </div>
-                      <div className="truncate font-mono text-xs text-fg-muted">{a.client_id}</div>
-                    </Td>
-                    <Td className="hidden sm:table-cell">
-                      <div className="flex flex-wrap gap-1">
-                        {a.grants.filter((g) => g.status === "active").map((g) => <Badge key={g.id}>{g.app}: {g.role}</Badge>)}
-                      </div>
-                    </Td>
-                    <Td><Badge tone={a.status === "active" ? "success" : "warning"}>{a.status}</Badge></Td>
-                    <Td className="hidden text-fg-muted md:table-cell">{formatDate(a.secret_rotated_at)}</Td>
-                    <Td className="text-right">
-                      <div className="flex justify-end gap-1">
-                        <Button size="sm" variant="ghost" icon={<KeyRound className="size-3.5" />} loading={rotate.isPending && rotate.variables?.id === a.id} onClick={() => setRotating(a)}>
-                          Rotate
-                        </Button>
-                        <Button size="sm" variant="ghost" loading={toggle.isPending && toggle.variables?.id === a.id} onClick={() => toggle.mutate(a)}>
-                          {a.status === "active" ? "Deactivate" : "Reactivate"}
-                        </Button>
-                        <Button size="sm" variant="ghost" onClick={() => setDeleting(a)}>Delete</Button>
-                      </div>
-                    </Td>
-                  </Tr>
-                ))}
-              </tbody>
-            </Table>
-          )
-        }
+                    ),
+                  },
+                  {
+                    id: "roles",
+                    header: "Roles",
+                    cell: (a) => {
+                      const held = (a.grants ?? []).filter((g) => g.status === "active");
+                      return held.length ? (
+                        <div className="flex flex-wrap gap-1 max-sm:justify-end">
+                          {held.map((g) => (
+                            <Badge key={g.id}>
+                              {g.app}: {g.role}
+                            </Badge>
+                          ))}
+                        </div>
+                      ) : (
+                        <span className="text-small text-fg-subtle">—</span>
+                      );
+                    },
+                  },
+                  { id: "status", header: "Status", cell: (a) => <StatusBadge kind="user" status={a.status} /> },
+                  { id: "expires", header: "Expires", className: "text-fg-muted", cell: (a) => formatDate(a.expires_at) },
+                  { id: "rotated", header: "Secret rotated", className: "text-fg-muted", cell: (a) => formatDate(a.secret_rotated_at) },
+                ]}
+                inlineActions={3}
+                actions={(a) => {
+                  const changing = toggle.isPending && toggle.variables?.id === a.id;
+                  return [
+                    { label: "Rotate", icon: <KeyRound aria-hidden className="size-3.5" />, loading: rotate.isPending && rotate.variables?.id === a.id, onSelect: () => setRotating(a) },
+                    { label: a.status === "active" ? "Deactivate" : "Reactivate", disabled: changing, onSelect: () => toggle.mutate(a) },
+                    { label: "Delete", danger: true, onSelect: () => setDeleting(a) },
+                  ];
+                }}
+              />
+            </>
+          );
+        }}
       </QueryView>
       <CreateDialog open={creating} onClose={() => setCreating(false)} onCreated={setSecret} />
       <SecretDialog agent={secret} onClose={() => setSecret(null)} />

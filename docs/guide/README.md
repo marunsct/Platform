@@ -15,6 +15,7 @@
 | [Agents and service accounts](agents.md) | tenant admins creating service accounts and AI agents; developers getting agent and delegated (on-behalf-of) tokens, checking them in an app, and exposing an MCP server with Keycloak as its authorisation server |
 | [Metering, quotas and billing](billing.md) | operators putting meters in plans and sending usage to Stripe, Lago or OpenMeter; developers consuming quota and reporting usage |
 | [Moving from Auth0, Clerk or Keycloak](migrating.md) | operators importing people, organisations and roles with `matura import` |
+| [The in-product assistant](assistant.md) | operators choosing the assistant's model (Anthropic, OpenAI or a local one such as Ollama), what it sends where, its limits, turning it off, and its fake model for tests |
 | [Customer portal](portal.md) | anyone running, using or developing the customer admin portal served at `/portal/` |
 | [End-to-end tests](end-to-end-tests.md) | contributors running the whole product (portal browser tests, scripts, conformance) with one command |
 | [Readiness](readiness.md) | operators checking which security controls are in place (`matura check`), recording evidence, exporting OSCAL, turning on the trust page and filling the policy templates |

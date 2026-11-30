@@ -24,12 +24,21 @@ func (s *Server) getMe(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	out := map[string]any{"user": u, "operator": p.Operator, "tenant_signup": s.tenantSignup()}
+	create, err := s.canCreateTenant(r.Context(), p)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	out := map[string]any{"user": u, "operator": p.Operator, "tenant_signup": s.tenantSignup(),
+		"can_create_tenant": create && p.isPerson()}
 	if p.refused == errOperatorSecondFactor { // the portal leads them to give one
 		out["operator_second_factor_required"] = true
 	}
 	writeJSON(w, http.StatusOK, out)
 }
+
+var errSignupMemberTenant = &apiProblem{http.StatusForbidden, "tenant-signup-closed", "people who joined through a " +
+	"sign-up link do not create organisations here; ask the installation's operators"}
 
 // --- tenants ------------------------------------------------------------------------------------------------------
 
@@ -74,6 +83,14 @@ func (s *Server) createTenant(w http.ResponseWriter, r *http.Request) {
 	owner := p.UserID
 	if !p.Operator && extras {
 		s.fail(w, r, errForbidden)
+		return
+	}
+	if create, err := s.canCreateTenant(r.Context(), p); err != nil {
+		s.fail(w, r, err)
+		return
+	} else if !create {
+		s.auditDenied(r, "tenant-signup-closed")
+		s.fail(w, r, errSignupMemberTenant)
 		return
 	}
 	if in.OwnerEmail != nil {
@@ -129,9 +146,23 @@ func (s *Server) patchTenant(w http.ResponseWriter, r *http.Request) {
 		Status        *string `json:"status"`
 		Reason        string  `json:"reason"`
 		SupportAccess *string `json:"support_access"`
+		// Assistant is the organisation's own setting for the in-product assistant: on, off, or default
+		Assistant *string `json:"assistant"`
 	}
 	if !decode(w, r, &in) {
 		return
+	}
+	var assistantOn *bool
+	if in.Assistant != nil {
+		switch *in.Assistant {
+		case "on", "off":
+			on := *in.Assistant == "on"
+			assistantOn = &on
+		case "default":
+		default:
+			problem(w, http.StatusUnprocessableEntity, "invalid", "assistant must be on, off or default")
+			return
+		}
 	}
 	sc, m, err := s.tenantAccess(r, tid, true)
 	if err != nil {
@@ -142,8 +173,8 @@ func (s *Server) patchTenant(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, errForbidden)
 		return
 	}
-	if in.SupportAccess != nil {
-		// the tenant's owners decide about support access (§5.3): operator scope does not, so an operator needs to be
+	if in.SupportAccess != nil || in.Assistant != nil {
+		// the tenant's owners decide about support access (§5.3) and the assistant (assistant design §8.2): operator scope does not, so an operator needs to be
 		// an owner here, not merely to hold the operator role
 		if sc.Operator {
 			m, err = s.store.MembershipOf(r.Context(), tid, principalFrom(r.Context()).UserID)
@@ -163,9 +194,17 @@ func (s *Server) patchTenant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var t store.Tenant
-	if in.Name != nil || in.Plan != nil || in.SupportAccess != nil || in.Status == nil {
+	if in.Name != nil || in.Plan != nil || in.SupportAccess != nil || (in.Status == nil && in.Assistant == nil) {
 		t, err = s.store.UpdateTenant(r.Context(), sc, tid, store.TenantPatch{Name: in.Name, Plan: in.Plan,
 			SupportAccess: in.SupportAccess}, ver)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		ver = 0
+	}
+	if in.Assistant != nil {
+		t, err = s.store.SetTenantAssistant(r.Context(), sc, tid, assistantOn, ver)
 		if err != nil {
 			s.fail(w, r, err)
 			return

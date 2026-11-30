@@ -35,9 +35,22 @@ func getMember(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID, lock 
 	return scanMember(tx.QueryRow(ctx, q, tenantID, userID))
 }
 
+// Where a membership came from (membership.source).
+const (
+	SourceOther  = "other"
+	SourceSignup = "signup" // a sign-up link (signup.go)
+)
+
 // addMember adds a user, or brings back a removed one with the new role. With enforce, the plan's member limit
 // applies (not when a tenant is created with its owner).
 func addMember(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID, role string, enforce bool) (Membership, error) {
+	return addMemberFrom(ctx, tx, tenantID, userID, role, enforce, SourceOther, nil)
+}
+
+// addMemberFrom is addMember recording where the membership came from: a sign-up link (source signup, with its id)
+// or anything else.
+func addMemberFrom(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID, role string, enforce bool, source string,
+	link *uuid.UUID) (Membership, error) {
 	if !tenantRoles[role] {
 		return Membership{}, invalid("tenant role must be owner, admin, billing or member")
 	}
@@ -59,11 +72,13 @@ func addMember(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID, role 
 	if err != nil {
 		return Membership{}, err
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO membership (tenant_id, user_id, tenant_role, status, version)
-		VALUES ($1, $2, $3, 'active', $4)
+	if _, err := tx.Exec(ctx, `INSERT INTO membership (tenant_id, user_id, tenant_role, status, version, source,
+			signup_link_id)
+		VALUES ($1, $2, $3, 'active', $4, $5, $6)
 		ON CONFLICT (tenant_id, user_id) DO UPDATE SET tenant_role = EXCLUDED.tenant_role, status = 'active',
-			joined_at = now(), version = EXCLUDED.version, updated_at = now()`,
-		tenantID, userID, role, v); err != nil {
+			joined_at = now(), version = EXCLUDED.version, updated_at = now(), source = EXCLUDED.source,
+			signup_link_id = EXCLUDED.signup_link_id`,
+		tenantID, userID, role, v, source, link); err != nil {
 		return Membership{}, mapErr(err)
 	}
 	m, err := getMember(ctx, tx, tenantID, userID, false)
@@ -228,18 +243,36 @@ func (s *Store) MembershipOf(ctx context.Context, tenantID, userID uuid.UUID) (M
 	return out, err
 }
 
-func (s *Store) ListMembers(ctx context.Context, sc Scope, tenantID uuid.UUID) ([]Membership, error) {
-	var out []Membership
+// MemberListing is a member as the organisation's member list shows it: with where the membership came from. Events,
+// snapshots and exports carry Membership alone.
+type MemberListing struct {
+	Membership
+	Source       string     `json:"source"`         // other, or signup: joined through a sign-up link
+	SignupLinkID *uuid.UUID `json:"signup_link_id"` // the link, for source signup
+}
+
+func (s *Store) ListMembers(ctx context.Context, sc Scope, tenantID uuid.UUID) ([]MemberListing, error) {
+	var out []MemberListing
 	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT `+memberCols+` FROM membership m JOIN app_user u ON u.id = m.user_id
+		rows, err := tx.Query(ctx, `SELECT `+memberListingCols+` FROM membership m JOIN app_user u ON u.id = m.user_id
 			WHERE m.tenant_id = $1 AND m.status <> 'removed' AND u.kind = 'human' ORDER BY lower(u.email)`, tenantID)
 		if err != nil {
 			return err
 		}
-		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (Membership, error) { return scanMember(r) })
+		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (MemberListing, error) { return scanMemberListing(r) })
 		return err
 	})
 	return out, err
+}
+
+const memberListingCols = memberCols + `, m.source, m.signup_link_id`
+
+func scanMemberListing(row pgx.Row) (MemberListing, error) {
+	var l MemberListing
+	m := &l.Membership
+	err := row.Scan(&m.TenantID, &m.UserID, &m.TenantRole, &m.Status, &m.JoinedAt, &m.Version, &m.UpdatedAt,
+		&m.Email, &m.DisplayName, &m.Kind, &l.Source, &l.SignupLinkID)
+	return l, mapErr(err)
 }
 
 type MemberPatch struct {
@@ -339,33 +372,38 @@ func (s *Store) RemoveMember(ctx context.Context, sc Scope, tenantID, userID uui
 		if err := lockTenant(ctx, tx, tenantID); err != nil {
 			return err
 		}
-		cur, err := getMember(ctx, tx, tenantID, userID, true)
-		if err != nil || cur.Status == "removed" {
-			return ErrNotFound
-		}
-		if cur.Kind != "human" {
-			return errAgentMember
-		}
-		// anyone may leave; removing another owner is an owner's decision
-		if cur.TenantRole == "owner" && userID != sc.UserID {
-			if err := requireOwner(ctx, tx, sc, tenantID, changeOwners); err != nil {
-				return err
-			}
-		}
-		if err := checkNotLastOwner(ctx, tx, tenantID, cur); err != nil {
-			return err
-		}
-		if err := revokeGrantsOf(ctx, tx, tenantID, userID); err != nil {
-			return err
-		}
-		v, err := nextVersion(ctx, tx)
-		if err != nil {
-			return err
-		}
-		if cur.UpdatedAt, err = markRemoved(ctx, tx, tenantID, userID, v); err != nil {
-			return err
-		}
-		cur.Status, cur.Version = "removed", v
-		return emit(ctx, tx, v, tenantID, "membership.removed", memberSubject(tenantID, userID), cur)
+		return removeMember(ctx, tx, sc, tenantID, userID)
 	})
+}
+
+// removeMember is RemoveMember in tx, which holds lockTenant.
+func removeMember(ctx context.Context, tx pgx.Tx, sc Scope, tenantID, userID uuid.UUID) error {
+	cur, err := getMember(ctx, tx, tenantID, userID, true)
+	if err != nil || cur.Status == "removed" {
+		return ErrNotFound
+	}
+	if cur.Kind != "human" {
+		return errAgentMember
+	}
+	// anyone may leave; removing another owner is an owner's decision
+	if cur.TenantRole == "owner" && userID != sc.UserID {
+		if err := requireOwner(ctx, tx, sc, tenantID, changeOwners); err != nil {
+			return err
+		}
+	}
+	if err := checkNotLastOwner(ctx, tx, tenantID, cur); err != nil {
+		return err
+	}
+	if err := revokeGrantsOf(ctx, tx, tenantID, userID); err != nil {
+		return err
+	}
+	v, err := nextVersion(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if cur.UpdatedAt, err = markRemoved(ctx, tx, tenantID, userID, v); err != nil {
+		return err
+	}
+	cur.Status, cur.Version = "removed", v
+	return emit(ctx, tx, v, tenantID, "membership.removed", memberSubject(tenantID, userID), cur)
 }

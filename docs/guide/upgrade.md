@@ -106,6 +106,9 @@ For an upgrade from an earlier build of 1.0 as much as from `main`. Check the fi
 | The SDKs answer 503, not 401, while no signing key can be loaded, and refuse webhook bodies over 1 MiB | An app that verifies tokens itself outside the SDK's middleware should answer 503 too |
 | The conformance kit is stricter | Run it before you update the kit in a pipeline that blocks releases ([what it checks](conformance.md#what-it-checks)) |
 | `matura import --timeout` limits each request, not the run | Limit the whole run from outside if a job relied on it. See [long imports](migrating.md#long-imports) |
+| An existing realm lacks the flows of Google and GitHub sign-in, Matura's operator condition, the sign-in theme and the agent consent page's redirect URI | Run `keycloak/update_realm.py --apply` once after the upgrade ([migrations 0059 and 0060](#sign-in-features-the-redesigned-portal-and-the-assistant-migrations-0059-and-0060)) |
+| The chart's `keycloak.socialProviders.*` feed maturad, which makes the providers, instead of the realm import | Nothing beyond the realm update; providers made by the old import are adopted |
+| Only owners turn an organisation's second-factor rule off | Tell tenants' admins |
 
 ## Mail settings and the public Keycloak paths
 
@@ -204,6 +207,65 @@ to 0053, before 0055 to 0058 existed.
 | 0056 | [Password changes and the role check](#password-changes-and-the-role-check-migration-0056) |
 | 0057 | New columns for the result of the background audit check. Nothing to do |
 | 0058 | Builds five indexes on `binding` (writes to the table wait for them) and adds a column to `fga_state`. Not timed on a large installation |
+
+## Sign-in features, the redesigned portal and the assistant: migrations 0059 and 0060
+
+This round adds turning the second factor off, Google and GitHub sign-in, the app launcher, sign-up links, the
+redesigned portal and the in-product assistant.
+
+1. Back up as before. Nothing here deletes or rewrites data.
+2. Upgrade maturad and **Matura's Keycloak image** (it carries the new sign-in steps, Matura's condition for operators
+   and the sign-in theme `matura`). The migrations run at start, or in the chart's Job:
+   - `0059` adds the table `signup_link` and two columns to `membership` (`source`, read as `other` for every existing
+     member, and `signup_link_id`). Both columns have a constant default or none, so the table is not rewritten.
+   - `0060` adds the assistant's tables (the model configuration, conversations, messages, actions, usage), a nullable
+     `via` column on `audit_event` and a nullable `assistant` column on `tenant`. Audit chains written before it verify
+     unchanged.
+
+   Either order of maturad and Keycloak works: a new maturad with an old Keycloak leaves social sign-in off
+   (`realm-outdated`); an old maturad with a new Keycloak counts as "second factor required" for operators.
+3. Bring the realm up to date ([the realm update](kubernetes.md#updating-an-existing-realm)):
+
+   ```sh
+   python3 keycloak/update_realm.py --url <keycloak admin URL>            # lists what is missing
+   python3 keycloak/update_realm.py --url <keycloak admin URL> --apply    # makes it
+   ```
+
+   It adds the flow `matura social first login` (Google and GitHub sign-in), swaps the operator condition in
+   `matura sso operator` for Matura's own (so that `MATURA_OPERATOR_SECOND_FACTOR=off` also holds for operators who
+   sign in through an organisation's identity provider), sets the sign-in theme `matura` unless one was chosen by hand,
+   and adds `<publicURL>/agents/consent` to the redirect URIs of `matura-console`, which fixes "Invalid parameter:
+   redirect_uri" when signing in on the agent consent page. The Compose stack runs it at every `up` (service
+   `keycloak-realm-update`); production runs it by hand, once.
+4. If you want Google or GitHub sign-in, set
+   [the social settings](kubernetes.md#sign-in-with-google-or-github) and restart maturad; it makes the providers.
+   With the chart, `keycloak.socialProviders.*` now feeds maturad instead of the realm import. A realm that has
+   `google` or `github` providers from that import keeps them working until step 3; afterwards maturad adopts them and
+   binds the new flow, and people's links are kept.
+5. Check: `GET /admin/v1/stats` shows `social` as `on` for each provider you set, and a sign-in with each works.
+
+**What starts off.** The assistant starts turned off: no model is called until an operator configures one on
+Installation › Assistant ([assistant guide](assistant.md)); `MATURA_ASSISTANT=off` (chart `assistant.enabled: false`)
+removes it altogether. Organisations have no sign-up link until an owner or admin makes one; `MATURA_SELF_SIGNUP=off`
+forbids them. Nothing about operators' second factor changes unless you set `MATURA_OPERATOR_SECOND_FACTOR`.
+
+**Changed behaviour.** Only owners may turn an organisation's **Require a second factor** off (admins may still turn
+it on). Someone with recovery codes left and no factor is no longer made to set an authenticator up again. People
+whose only memberships came from sign-up links cannot create organisations (`MATURA_SIGNUP_MEMBERS_CREATE_TENANTS=on`
+allows it). `GET /v1/tenants/{tid}/domains` also answers `sso: {connected, sso_only}`.
+
+**Building from source.** maturad has a new Go dependency, Anthropic's Go SDK
+(`github.com/anthropics/anthropic-sdk-go/v2`), for the Anthropic provider: a build without internet access needs it
+in the module cache or a proxy.
+
+**Rolling back** to the build before this round: the previous maturad ignores the new tables and columns and keeps
+working on them, so a restore is not needed for the schema. Two things first:
+
+- Providers bound to `matura social first login` need the new Keycloak image. Before going back to the old image,
+  unset the social settings and restart maturad so that it disables them; otherwise social sign-in fails at its first
+  step.
+- Sign-up links stop working with the old maturad (it has no route for them) and work again after upgrading; people
+  who joined stay members. The assistant disappears; its tables are left as they are.
 
 ## Names on data servers: migration 0055
 

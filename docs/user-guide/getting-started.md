@@ -62,8 +62,9 @@ The **operator** runs the installation: registers apps, sets up plans and looks 
 6. Open the **Role mapping** tab. Click **Assign role**, then **Realm roles**. Tick **matura-operator** and
    click **Assign**.
 7. Open a private browser window, go to http://localhost:6001/portal/ and sign in with the new user.
-8. Operators need a second factor. Scan the picture with an authenticator app on your phone, type the six-digit
-   code, give the device a name and click **Submit**.
+8. Operators need a second factor (unless you [turned that off](#more-settings-in-the-settings-file)). Scan the
+   picture with an authenticator app on your phone, type the six-digit code, give the device a name and click
+   **Submit**.
 
    ![Second-factor setup page with a barcode to scan and a link for people who cannot scan](images/second-factor-setup.png)
 
@@ -147,6 +148,22 @@ Links in the emails point to `localhost`, so they open only on the computer that
 Matura needs an address they can reach ([production](production.md)).
 
 To go back to the test mailbox, delete the five lines and run the command again.
+
+## More settings in the settings file
+
+`deploy/compose/.env` takes these too. Add a line, then run `docker compose -f deploy/compose/compose.yaml up --build -d`.
+Empty or missing means the default.
+
+| Line | Effect |
+|---|---|
+| `MATURA_COMPOSE_OPERATOR_SECOND_FACTOR=off` | Operators sign in without a second factor. Empty: they need one (a new stack). |
+| `MATURA_COMPOSE_GOOGLE_CLIENT_ID=…` and `MATURA_COMPOSE_GOOGLE_CLIENT_SECRET=…` | **Continue with Google** on the sign-in page ([make the client](operators.md#how-to-turn-on-google-or-github-sign-in)). |
+| `MATURA_COMPOSE_GITHUB_CLIENT_ID=…` and `MATURA_COMPOSE_GITHUB_CLIENT_SECRET=…` | **Continue with GitHub**, the same way. |
+| `MATURA_COMPOSE_ASSISTANT=off` | Removes the in-product assistant. Empty: operators turn it on under **Installation** → **Assistant** ([how](../guide/assistant.md)); it starts off. |
+
+The client secrets are secrets: Git ignores the file, but do not share it. Each start also brings the sign-in server's
+setup up to date (the service `keycloak-realm-update`), so a stack made by an earlier version gets Google and GitHub
+sign-in and the new sign-in pages without losing its users.
 
 ## The quick developer mode
 

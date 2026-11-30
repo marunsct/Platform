@@ -17,10 +17,15 @@ import (
 // Audit log (TS9, technical specification §13): tenant owners and admins read, export and verify their tenant's
 // chain; operators read every chain.
 
-// auditQuery reads ?actor, ?action (prefix), ?from, ?to (RFC 3339), ?cursor and ?limit.
+// auditQuery reads ?actor, ?action (prefix), ?via (assistant: only changes made through the assistant), ?from, ?to
+// (RFC 3339), ?cursor and ?limit.
 func auditQuery(w http.ResponseWriter, r *http.Request) (store.AuditQuery, bool) {
 	q := r.URL.Query()
-	out := store.AuditQuery{Actor: q.Get("actor"), Action: q.Get("action")}
+	out := store.AuditQuery{Actor: q.Get("actor"), Action: q.Get("action"), Via: q.Get("via")}
+	if out.Via != "" && out.Via != store.ViaAssistant {
+		problem(w, http.StatusBadRequest, "bad-request", "via must be "+store.ViaAssistant)
+		return out, false
+	}
 	out.Limit, _ = strconv.Atoi(q.Get("limit"))
 	for name, dst := range map[string]**time.Time{"from": &out.From, "to": &out.To} {
 		if v := q.Get(name); v != "" {

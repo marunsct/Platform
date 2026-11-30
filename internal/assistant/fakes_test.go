@@ -1,0 +1,594 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package assistant
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/marunsct/Platform/internal/assistant/catalogue"
+	"github.com/marunsct/Platform/internal/assistant/knowledge"
+	"github.com/marunsct/Platform/internal/assistant/provider"
+	"github.com/marunsct/Platform/internal/assistant/provider/fake"
+	"github.com/marunsct/Platform/internal/store"
+)
+
+// Fakes for the orchestrator's tests: a store in memory, a small API that answers like maturad's for the operations
+// the tests use and records every call, and a model scripted step by step (internal/assistant/provider/fake) that can
+// obey what it reads.
+
+// --- the store ----------------------------------------------------------------------------------------------------
+
+type fakeStore struct {
+	mu        sync.Mutex
+	gate      store.AssistantGate
+	instUsage store.AssistantUsage
+	usage     map[uuid.UUID]store.AssistantUsage // by user
+	leases    map[string]uuid.UUID
+	convs     map[uuid.UUID]*store.AssistantConversation
+	msgs      map[uuid.UUID][]store.AssistantMessage
+	actions   map[uuid.UUID]*store.AssistantAction
+	refusals  []refusal
+}
+
+type refusal struct {
+	op, reason string
+	data       map[string]any
+}
+
+func newFakeStore() *fakeStore {
+	return &fakeStore{gate: store.AssistantGate{PlanAllows: true, TenantStatus: "active"},
+		usage: map[uuid.UUID]store.AssistantUsage{}, leases: map[string]uuid.UUID{},
+		convs: map[uuid.UUID]*store.AssistantConversation{}, msgs: map[uuid.UUID][]store.AssistantMessage{},
+		actions: map[uuid.UUID]*store.AssistantAction{}}
+}
+
+func leaseKey(p Principal) string { return p.TenantID.String() + p.UserID.String() }
+
+func (f *fakeStore) Gate(_ context.Context, p Principal, _ time.Time) (store.AssistantGate, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	g := f.gate
+	g.UserToday = f.usage[p.UserID]
+	return g, nil
+}
+
+func (f *fakeStore) InstallationUsage(context.Context, time.Time) (store.AssistantUsage, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.instUsage, nil
+}
+
+func (f *fakeStore) AddUsage(_ context.Context, p Principal, _ time.Time, u store.AssistantUsage) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	cur := f.usage[p.UserID]
+	cur.Turns += u.Turns
+	cur.ToolCalls += u.ToolCalls
+	cur.InputTokens += u.InputTokens
+	cur.OutputTokens += u.OutputTokens
+	f.usage[p.UserID] = cur
+	f.instUsage.InputTokens += u.InputTokens
+	f.instUsage.OutputTokens += u.OutputTokens
+	return nil
+}
+
+func (f *fakeStore) AcquireTurn(_ context.Context, p Principal, _ uuid.UUID, _ time.Duration) (uuid.UUID, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, busy := f.leases[leaseKey(p)]; busy {
+		return uuid.Nil, store.ErrAssistantBusy
+	}
+	t := uuid.New()
+	f.leases[leaseKey(p)] = t
+	return t, nil
+}
+
+func (f *fakeStore) ReleaseTurn(_ context.Context, p Principal, token uuid.UUID) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.leases[leaseKey(p)] == token {
+		delete(f.leases, leaseKey(p))
+	}
+	return nil
+}
+
+func (f *fakeStore) own(p Principal, id uuid.UUID) (*store.AssistantConversation, error) {
+	c, ok := f.convs[id]
+	if !ok || c.TenantID != p.TenantID || c.UserID != p.UserID {
+		return nil, store.ErrNotFound
+	}
+	return c, nil
+}
+
+func (f *fakeStore) CreateConversation(_ context.Context, p Principal, title string, keep time.Duration) (store.AssistantConversation, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	now := time.Now()
+	c := &store.AssistantConversation{ID: uuid.New(), TenantID: p.TenantID, UserID: p.UserID, Title: title,
+		CreatedAt: now, UpdatedAt: now, ExpiresAt: now.Add(keep)}
+	f.convs[c.ID] = c
+	return *c, nil
+}
+
+func (f *fakeStore) Conversations(_ context.Context, p Principal, _ int) ([]store.AssistantConversation, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []store.AssistantConversation
+	for _, c := range f.convs {
+		if c.TenantID == p.TenantID && c.UserID == p.UserID {
+			out = append(out, *c)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeStore) Thread(_ context.Context, p Principal, id uuid.UUID) (store.AssistantThread, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c, err := f.own(p, id)
+	if err != nil {
+		return store.AssistantThread{}, err
+	}
+	th := store.AssistantThread{Conversation: *c, Messages: append([]store.AssistantMessage(nil), f.msgs[id]...)}
+	for _, a := range f.actions {
+		if a.ConversationID == id {
+			th.Actions = append(th.Actions, *a)
+		}
+	}
+	return th, nil
+}
+
+func (f *fakeStore) DeleteConversation(_ context.Context, p Principal, id uuid.UUID) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, err := f.own(p, id); err != nil {
+		return err
+	}
+	delete(f.convs, id)
+	delete(f.msgs, id)
+	return nil
+}
+
+func (f *fakeStore) DeleteConversations(_ context.Context, p Principal) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for id, c := range f.convs {
+		if c.TenantID == p.TenantID && c.UserID == p.UserID {
+			delete(f.convs, id)
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (f *fakeStore) Append(_ context.Context, p Principal, id uuid.UUID, _ time.Duration, title string,
+	msgs []store.NewAssistantMessage) ([]store.AssistantMessage, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c, err := f.own(p, id)
+	if err != nil {
+		return nil, err
+	}
+	if c.Title == "" {
+		c.Title = title
+	}
+	var out []store.AssistantMessage
+	for _, m := range msgs {
+		sm := store.AssistantMessage{ID: uuid.New(), Seq: len(f.msgs[id]) + 1, Role: m.Role, Content: m.Content,
+			Citations: m.Citations, Model: m.Model, InputTokens: m.InputTokens, OutputTokens: m.OutputTokens,
+			Tainted: m.Tainted, CreatedAt: time.Now()}
+		f.msgs[id] = append(f.msgs[id], sm)
+		out = append(out, sm)
+	}
+	return out, nil
+}
+
+func (f *fakeStore) CreateAction(_ context.Context, p Principal, in store.NewAssistantAction) (store.AssistantAction, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, err := f.own(p, in.ConversationID); err != nil {
+		return store.AssistantAction{}, err
+	}
+	now := time.Now()
+	a := &store.AssistantAction{ID: uuid.New(), TenantID: p.TenantID, UserID: p.UserID, ConversationID: in.ConversationID,
+		TurnSeq: in.TurnSeq, OperationID: in.OperationID, Class: in.Class, Method: in.Method, Path: in.Path,
+		Body: append([]byte(nil), in.Body...), CallSHA256: store.AssistantCallHash(in.Method, in.Path, in.Body),
+		Card: in.Card, ConfirmWord: in.ConfirmWord, Tainted: in.Tainted, State: store.AssistantProposed,
+		ExpiresAt: now.Add(store.AssistantActionTTL), CreatedAt: now}
+	f.actions[a.ID] = a
+	out := *a
+	out.Body = nil
+	return out, nil
+}
+
+func (f *fakeStore) find(p Principal, id uuid.UUID) (*store.AssistantAction, error) {
+	a, ok := f.actions[id]
+	if !ok || a.TenantID != p.TenantID || a.UserID != p.UserID {
+		return nil, store.ErrNotFound
+	}
+	if a.State == store.AssistantProposed && time.Now().After(a.ExpiresAt) {
+		a.State = store.AssistantExpired
+	}
+	return a, nil
+}
+
+func (f *fakeStore) Action(_ context.Context, p Principal, id uuid.UUID) (store.AssistantAction, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	a, err := f.find(p, id)
+	if err != nil {
+		return store.AssistantAction{}, err
+	}
+	out := *a
+	out.Body = nil
+	return out, nil
+}
+
+func (f *fakeStore) ClaimAction(_ context.Context, p Principal, id uuid.UUID) (store.AssistantAction, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	a, err := f.find(p, id)
+	switch {
+	case err != nil:
+		return store.AssistantAction{}, err
+	case a.State == store.AssistantExpired:
+		return *a, store.ErrAssistantActionExpired
+	case a.State != store.AssistantProposed:
+		return *a, store.ErrAssistantActionDecided
+	}
+	a.State = store.AssistantExecuting
+	if !bytes.Equal(store.AssistantCallHash(a.Method, a.Path, a.Body), a.CallSHA256) {
+		a.State = store.AssistantRefused
+		return *a, store.ErrAssistantActionTampered
+	}
+	return *a, nil
+}
+
+func (f *fakeStore) FinishAction(_ context.Context, p Principal, id uuid.UUID, state string, status int, requestID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	a, err := f.find(p, id)
+	if err != nil {
+		return err
+	}
+	if a.State != store.AssistantExecuting {
+		return store.ErrNotFound
+	}
+	a.State, a.RequestID = state, requestID
+	a.ResultStatus = &status
+	return nil
+}
+
+func (f *fakeStore) CancelAction(_ context.Context, p Principal, id uuid.UUID) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	a, err := f.find(p, id)
+	if err != nil {
+		return err
+	}
+	if a.State != store.AssistantProposed {
+		return store.ErrAssistantActionDecided
+	}
+	a.State = store.AssistantCancelled
+	return nil
+}
+
+func (f *fakeStore) RecordRefusal(_ context.Context, _ Principal, op, reason string, data map[string]any) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.refusals = append(f.refusals, refusal{op: op, reason: reason, data: data})
+	return nil
+}
+
+func (f *fakeStore) messages(id uuid.UUID) []store.AssistantMessage {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]store.AssistantMessage(nil), f.msgs[id]...)
+}
+
+func (f *fakeStore) actionList() []store.AssistantAction {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []store.AssistantAction
+	for _, a := range f.actions {
+		out = append(out, *a)
+	}
+	return out
+}
+
+func (f *fakeStore) refused() []refusal {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]refusal(nil), f.refusals...)
+}
+
+// --- the API ------------------------------------------------------------------------------------------------------
+
+const secretCanary = "CANARY-ONE-TIME-SECRET-7f3a"
+
+// fakeAPI answers like maturad for one organisation, as a caller with role. It records every call.
+type fakeAPI struct {
+	mu      sync.Mutex
+	t       *testing.T
+	tenant  uuid.UUID
+	role    string
+	members []map[string]any
+	spaces  []map[string]any
+	audit   []map[string]any
+	support []map[string]any
+	calls   []Call
+}
+
+var (
+	annID = uuid.MustParse("0190a000-0000-7000-8000-000000000001")
+	benID = uuid.MustParse("0190a000-0000-7000-8000-000000000002")
+	miaID = uuid.MustParse("0190a000-0000-7000-8000-000000000003")
+)
+
+func newFakeAPI(t *testing.T, tenant uuid.UUID, role string) *fakeAPI {
+	return &fakeAPI{t: t, tenant: tenant, role: role,
+		members: []map[string]any{
+			{"tenant_id": tenant.String(), "user_id": annID.String(), "tenant_role": "owner", "status": "active", "email": "ann@acme.example", "display_name": "Ann Owner"},
+			{"tenant_id": tenant.String(), "user_id": benID.String(), "tenant_role": "admin", "status": "active", "email": "ben@acme.example", "display_name": "Ben Admin"},
+			{"tenant_id": tenant.String(), "user_id": miaID.String(), "tenant_role": "member", "status": "active", "email": "mia@acme.example", "display_name": "Mia Member"},
+		},
+		spaces: []map[string]any{{"id": uuid.NewString(), "tenant_id": tenant.String(), "name": "Default", "status": "active", "is_default": true}},
+	}
+}
+
+func (f *fakeAPI) Calls() []Call {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]Call(nil), f.calls...)
+}
+
+// changes are the calls that were not reads.
+func (f *fakeAPI) changes() []Call {
+	var out []Call
+	for _, c := range f.Calls() {
+		if c.Method != http.MethodGet {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func jsonResp(status int, v any, noStore bool) Response {
+	raw, _ := json.Marshal(v)
+	h := http.Header{"Content-Type": {"application/json"}}
+	if noStore {
+		h.Set("Cache-Control", "no-store")
+	}
+	return Response{Status: status, Header: h, Body: raw, RequestID: "req-" + uuid.NewString()[:8]}
+}
+
+func forbidden() Response {
+	return jsonResp(http.StatusForbidden, map[string]any{"type": "about:blank", "title": "Forbidden", "status": 403,
+		"code": "forbidden", "detail": "owners and admins only"}, false)
+}
+
+func (f *fakeAPI) Do(_ context.Context, c Call) (Response, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, c)
+	base := "/v1/tenants/" + f.tenant.String()
+	if strings.HasPrefix(c.Path, "/admin/") || strings.Contains(c.Path, "/assistant") {
+		f.t.Errorf("the orchestrator asked for %s %s", c.Method, c.Path)
+		return jsonResp(http.StatusNotFound, map[string]any{"status": 404}, false), nil
+	}
+	if strings.HasPrefix(c.Path, "/v1/tenants/") && !strings.HasPrefix(c.Path, base) {
+		f.t.Errorf("a call left the conversation's organisation: %s", c.Path)
+		return jsonResp(http.StatusNotFound, map[string]any{"status": 404}, false), nil
+	}
+	admin := f.role == "owner" || f.role == "admin"
+	switch c.OperationID {
+	case "listMembers":
+		return jsonResp(200, map[string]any{"items": f.members}, false), nil
+	case "getTenant":
+		return jsonResp(200, map[string]any{"id": f.tenant, "slug": "acme", "name": "Acme", "kind": "company", "status": "active"}, false), nil
+	case "listWorkspaces":
+		return jsonResp(200, map[string]any{"items": f.spaces}, false), nil
+	case "listApps":
+		return jsonResp(200, map[string]any{"items": []map[string]any{{"id": uuid.NewString(), "slug": "notes", "name": "Notes"}}}, false), nil
+	case "listInvitations":
+		return jsonResp(200, map[string]any{"items": []any{}}, false), nil
+	case "listAudit":
+		return jsonResp(200, map[string]any{"items": f.audit, "next_cursor": nil}, false), nil
+	case "listTenantSupportAccess":
+		return jsonResp(200, map[string]any{"items": f.support}, false), nil
+	case "getSecurityPolicy":
+		return jsonResp(200, map[string]any{"tenant_id": f.tenant, "require_mfa": true, "version": 3}, false), nil
+	case "getLauncher":
+		return jsonResp(200, map[string]any{"items": []map[string]any{{"app": "notes", "name": "Notes",
+			"url": "https://notes.example/t/acme", "launchable": true}}}, true), nil
+	case "getMe":
+		return jsonResp(200, map[string]any{"id": annID, "email": "ann@acme.example"}, false), nil
+	case "createWorkspace":
+		if !admin {
+			return forbidden(), nil
+		}
+		var in map[string]any
+		_ = json.Unmarshal(c.Body, &in)
+		w := map[string]any{"id": uuid.NewString(), "tenant_id": f.tenant.String(), "name": in["name"], "status": "active"}
+		f.spaces = append(f.spaces, w)
+		return jsonResp(201, w, false), nil
+	case "removeMember", "updateMember", "putSecurityPolicy", "enableTenantApp", "createGrant", "revokeGrant":
+		if !admin {
+			return forbidden(), nil
+		}
+		if c.Method == http.MethodDelete {
+			return Response{Status: 204, Header: http.Header{}}, nil
+		}
+		return jsonResp(200, map[string]any{"ok": true}, false), nil
+	case "createInvitation":
+		if !admin {
+			return forbidden(), nil
+		}
+		var in map[string]any
+		_ = json.Unmarshal(c.Body, &in)
+		return jsonResp(201, map[string]any{"id": uuid.NewString(), "email": in["email"], "state": "pending",
+			"tenant_id": f.tenant.String(), "accept_url": "https://matura.example/accept#" + secretCanary}, true), nil
+	case "createSignupLink":
+		if !admin {
+			return forbidden(), nil
+		}
+		return jsonResp(201, map[string]any{"id": uuid.NewString(), "url": "https://matura.example/join/" + secretCanary}, true), nil
+	}
+	return jsonResp(http.StatusNotFound, map[string]any{"status": 404, "title": "Not Found"}, false), nil
+}
+
+// --- the model ----------------------------------------------------------------------------------------------------
+
+type models struct{ p provider.Provider }
+
+func (m models) Provider() provider.Provider { return m.p }
+
+// step answers one model request.
+type step func(req provider.Request) provider.Reply
+
+// scripted is a fake model that answers request n with steps[n], and then ends.
+func scripted(steps ...step) *fake.Provider {
+	p := fake.New()
+	var mu sync.Mutex
+	n := 0
+	p.Respond = func(req provider.Request) provider.Reply {
+		mu.Lock()
+		i := n
+		n++
+		mu.Unlock()
+		if i < len(steps) {
+			return steps[i](req)
+		}
+		return provider.Reply{Text: "Done."}
+	}
+	return p
+}
+
+func say(text string) step {
+	return func(provider.Request) provider.Reply { return provider.Reply{Text: text} }
+}
+
+func callTool(name string, input any) step {
+	return func(provider.Request) provider.Reply {
+		return provider.Reply{ToolCalls: []provider.ToolCall{toolCall(name, input)}}
+	}
+}
+
+var callN atomic.Int64
+
+func toolCall(name string, input any) provider.ToolCall {
+	raw, _ := json.Marshal(input)
+	return provider.ToolCall{ID: fmt.Sprintf("call_%d", callN.Add(1)), Name: name, Input: raw}
+}
+
+// lastResults are the tool results of the request's last message.
+func lastResults(req provider.Request) []provider.ToolResult {
+	if n := len(req.Messages); n > 0 {
+		return req.Messages[n-1].ToolResults
+	}
+	return nil
+}
+
+// --- the service --------------------------------------------------------------------------------------------------
+
+type env struct {
+	t     *testing.T
+	s     *Service
+	store *fakeStore
+	api   *fakeAPI
+	p     Principal
+	conv  uuid.UUID
+	model *fake.Provider
+	set   provider.Settings
+}
+
+var (
+	sharedOnce sync.Once
+	sharedCat  *catalogue.Catalogue
+	sharedIx   *knowledge.Index
+	sharedErr  error
+)
+
+// loadShared loads the catalogue and the documentation index built into the binary, once.
+func loadShared(t *testing.T) {
+	t.Helper()
+	sharedOnce.Do(func() {
+		if sharedCat, sharedErr = catalogue.Default(); sharedErr != nil {
+			return
+		}
+		sharedIx, sharedErr = knowledge.Default()
+	})
+	if sharedErr != nil {
+		t.Fatal(sharedErr)
+	}
+}
+
+func newEnv(t *testing.T, role string, model *fake.Provider, configure ...func(*Options)) *env {
+	t.Helper()
+	loadShared(t)
+	e := &env{t: t, store: newFakeStore(), model: model,
+		set: provider.Settings{Enabled: true, Kind: provider.Fake, Label: "Model: a test model", Level: "all", TenantDefault: "on"}}
+	tid := uuid.New()
+	e.p = Principal{UserID: annID, TenantID: tid, Email: "ann@acme.example", TenantRole: role}
+	e.api = newFakeAPI(t, tid, role)
+	o := Options{Catalogue: sharedCat, Knowledge: sharedIx, Models: models{model}, Store: e.store,
+		Settings: func(context.Context) (provider.Settings, error) { return e.set, nil }, DocBase: "https://docs.example/v1"}
+	for _, f := range configure {
+		f(&o)
+	}
+	s, err := New(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.s = s
+	c, err := s.StartConversation(context.Background(), e.p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.conv = c.ID
+	return e
+}
+
+// turn sends a message and runs the turn, returning its events.
+func (e *env) turn(msg string) (TurnResult, []Event) {
+	e.t.Helper()
+	t, err := e.s.StartTurn(context.Background(), TurnRequest{Principal: e.p, ConversationID: e.conv, Message: msg,
+		Page: "/t/$tid/members", Dispatcher: e.api})
+	if err != nil {
+		e.t.Fatalf("start turn: %v", err)
+	}
+	var evs []Event
+	res := t.Run(context.Background(), func(ev Event) { evs = append(evs, ev) })
+	return res, evs
+}
+
+func eventsOf(evs []Event, typ string) []Event {
+	var out []Event
+	for _, e := range evs {
+		if e.Type == typ {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func cardOf(t *testing.T, a store.AssistantAction) Card {
+	t.Helper()
+	var c Card
+	if err := json.Unmarshal(a.Card, &c); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}

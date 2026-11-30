@@ -10,6 +10,27 @@ export interface PortalConfig {
   issuer: string;
   client_id: string;
   product?: string;
+  /** The social sign-in providers that are on, as maturad serves them. */
+  social?: ("google" | "github")[];
+}
+
+/**
+ * The configuration maturad writes into index.html (a meta element is not script, so the Content-Security-Policy holds),
+ * else config.json, which the development server and the tests use.
+ */
+export async function loadConfig(doc: Pick<Document, "querySelector">, doFetch: typeof fetch, basePath: string): Promise<PortalConfig> {
+  const written = doc.querySelector('meta[name="matura-portal-config"]')?.getAttribute("content");
+  if (written) {
+    try {
+      const c = JSON.parse(written) as PortalConfig;
+      if (c.auth === "oidc" || c.auth === "dev") return c;
+    } catch {
+      // not what was expected: ask for it
+    }
+  }
+  const res = await doFetch(basePath + "/config.json", { cache: "no-store" });
+  if (!res.ok) throw new Error(`could not load the portal configuration (${res.status})`);
+  return (await res.json()) as PortalConfig;
 }
 
 export interface KeyValueStore {
@@ -60,6 +81,7 @@ export class RedirectingError extends Error {
 }
 
 const FLOW_KEY = "matura.portal.oidc";
+const DISCOVERY_KEY = "matura.portal.discovery"; // the identity provider's addresses, for this tab; no token
 const REAUTH_KEY = "matura.portal.reauth"; // when the last sign-in after a 401 happened
 const STEP_UP_KEY = "matura.portal.stepup"; // this tab went to give a second factor
 const REAUTH_WINDOW_MS = 60_000;
@@ -120,18 +142,40 @@ export class OidcAuth implements Auth {
     return this.tokens !== null;
   }
 
+  /** The identity provider's addresses: asked for once per tab, since a sign-in leaves and loads the portal anew. */
   private discover(): Promise<Endpoints> {
-    this.endpoints ??= this.env
-      .fetch(this.cfg.issuer.replace(/\/$/, "") + "/.well-known/openid-configuration")
-      .then(async (res) => {
-        if (!res.ok) throw new Error(`identity provider discovery failed (${res.status})`);
-        return (await res.json()) as Endpoints;
-      })
-      .catch((err) => {
-        this.endpoints = null;
-        throw err;
-      });
+    if (this.endpoints) return this.endpoints;
+    const kept = this.keptDiscovery();
+    this.endpoints = kept
+      ? Promise.resolve(kept)
+      : this.env
+          .fetch(this.cfg.issuer.replace(/\/$/, "") + "/.well-known/openid-configuration")
+          .then(async (res) => {
+            if (!res.ok) throw new Error(`identity provider discovery failed (${res.status})`);
+            const { authorization_endpoint, token_endpoint, end_session_endpoint } = (await res.json()) as Endpoints;
+            const found: Endpoints = { authorization_endpoint, token_endpoint, end_session_endpoint };
+            if (authorization_endpoint && token_endpoint) this.env.storage.setItem(DISCOVERY_KEY, JSON.stringify({ issuer: this.cfg.issuer, ...found }));
+            return found;
+          })
+          .catch((err) => {
+            this.endpoints = null;
+            throw err;
+          });
     return this.endpoints;
+  }
+
+  private keptDiscovery(): Endpoints | null {
+    try {
+      const k = JSON.parse(this.env.storage.getItem(DISCOVERY_KEY) ?? "null") as (Endpoints & { issuer: string }) | null;
+      return k && k.issuer === this.cfg.issuer && k.authorization_endpoint && k.token_endpoint ? k : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private forgetDiscovery(): void {
+    this.env.storage.removeItem(DISCOVERY_KEY);
+    this.endpoints = null;
   }
 
   /** Sends the browser to the identity provider; returnTo is the portal path to come back to. */
@@ -186,7 +230,10 @@ export class OidcAuth implements Auth {
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams(body).toString(),
     });
-    if (!res.ok) throw new Error(`token request failed (${res.status})`);
+    if (!res.ok) {
+      if (res.status === 404) this.forgetDiscovery(); // the provider moved: look again next time
+      throw new Error(`token request failed (${res.status})`);
+    }
     const t = (await res.json()) as TokenResponse;
     return {
       accessToken: t.access_token,

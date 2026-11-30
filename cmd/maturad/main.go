@@ -36,6 +36,7 @@ import (
 	"github.com/marunsct/Platform/internal/privacy"
 	"github.com/marunsct/Platform/internal/readiness"
 	"github.com/marunsct/Platform/internal/secrets"
+	"github.com/marunsct/Platform/internal/social"
 	"github.com/marunsct/Platform/internal/store"
 	"github.com/marunsct/Platform/internal/version"
 )
@@ -239,6 +240,25 @@ func run(ctx context.Context, log *slog.Logger) error {
 	api.AllowHTTPIdentityProviders = cfg.Env == "development"
 	server.SetDeletionGrace(cfg.DeleteGrace)
 	server.SetTenantSignup(cfg.TenantSignup)
+	server.SetSelfSignup(api.SelfSignup{On: cfg.SelfSignup, MaxUses: cfg.SignupLinkMaxUses,
+		MembersCreateTenants: cfg.SignupMembersCreateTenants, UnverifiedAllowed: cfg.SignupUnverified,
+		DiscoveryURL: realmDiscoveryURL(cfg)})
+	if !cfg.SelfSignup {
+		log.Info("MATURA_SELF_SIGNUP=off: organisations cannot make sign-up links, and existing ones do not work")
+	}
+	// social sign-in (access features §2): the reconciler makes the providers in Keycloak from these settings, and
+	// disables the ones it made when their settings go away. One replica writes (the leader); it retries until
+	// Keycloak answers and does not hold up the start.
+	server.SetSocial(api.SocialSettings{
+		Google: api.SocialProvider{ClientID: cfg.Social.GoogleClientID, ClientSecret: cfg.Social.GoogleClientSecret,
+			HostedDomain: cfg.Social.GoogleHostedDomain},
+		GitHub: api.SocialProvider{ClientID: cfg.Social.GitHubClientID, ClientSecret: cfg.Social.GitHubClientSecret}})
+	if cfg.KeycloakSecret != "" {
+		go server.RunSocial(ctx, func(ctx context.Context) (context.Context, func(), bool, error) {
+			return st.TryLeader(ctx, social.LeaderLock)
+		})
+		log.Info("social sign-in", "google", cfg.Social.Google(), "github", cfg.Social.GitHub())
+	}
 	server.AllowOperatorServiceAccounts(cfg.OperatorServiceAccounts)
 	secondFactor, err := operatorSecondFactor(ctx, st, cfg.OperatorSecondFactor, log)
 	if err != nil {
@@ -260,6 +280,9 @@ func run(ctx context.Context, log *slog.Logger) error {
 	} else {
 		log.Warn("MATURA_SMTP_ADDR is not set: invitation emails are queued but not sent; " +
 			"the API returns each invitation's link so an admin can pass it on")
+	}
+	if err := startAssistant(ctx, cfg, server, log); err != nil { // before the handler is built (assistant.go)
+		return err
 	}
 	reg := metrics.New()
 	reg.Backlog = st.Backlog
@@ -343,6 +366,21 @@ func operatorSecondFactor(ctx context.Context, st *store.Store, setting string, 
 	}
 	log.Info("operator access takes proof of a second factor", "from", from)
 	return true, nil
+}
+
+// realmDiscoveryURL is where maturad reads the realm's OpenID configuration: through MATURA_KEYCLOAK_URL when set (the
+// issuer may be an address only browsers reach), else the issuer itself; empty without an issuer.
+func realmDiscoveryURL(cfg config.Config) string {
+	if cfg.Issuer == "" {
+		return ""
+	}
+	issuer := strings.TrimRight(cfg.Issuer, "/")
+	if cfg.KeycloakURL != "" {
+		if _, realm, err := keycloak.SplitIssuer(cfg.Issuer); err == nil {
+			issuer = strings.TrimRight(cfg.KeycloakURL, "/") + "/realms/" + realm
+		}
+	}
+	return issuer + "/.well-known/openid-configuration"
 }
 
 // checkStoredKeys warns when stored secrets cannot be opened with the configured key-encryption keys, and says when

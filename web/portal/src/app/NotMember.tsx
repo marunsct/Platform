@@ -2,7 +2,6 @@
 // A link into an organisation that is not among the signed-in person's own: the same answer whether or not it exists.
 import { useEffect } from "react";
 import { Link } from "@tanstack/react-router";
-import { Lock } from "lucide-react";
 import { useApp } from "./context";
 import { useMe, useTenants } from "./queries";
 import { Button, EmptyState } from "../ui";
@@ -18,11 +17,12 @@ export function NotMember() {
     <>
       <h1 className="sr-only">Organisation</h1>
       <EmptyState
-        icon={<Lock />}
+        illustration="key"
+        size="page"
         title="Not a member of this organisation"
         action={
           <div className="flex flex-wrap items-center justify-center gap-3">
-            <Link to="/organisations" className="text-[13px] text-accent hover:underline">
+            <Link to="/organisations" className="rounded-sm text-body text-accent-text hover:underline">
               Choose an organisation
             </Link>
             <Button onClick={() => auth.signOut()}>Sign in as someone else</Button>

@@ -14,7 +14,7 @@ test("operator: creates, edits and deletes an app's role without opening a tenan
   await dialog.getByLabel("Name").fill(role);
   await dialog.getByRole("button", { name: "Create role" }).click();
   await expect(page.getByText(`Role ${role} created`)).toBeVisible();
-  const card = page.locator("main div.p-4").filter({ hasText: role });
+  const card = page.locator("main").getByRole("group", { name: role, exact: true });
   await card.getByRole("button", { name: "Edit" }).click();
   await dialog.getByLabel("Description").fill("made by a browser test");
   await dialog.getByRole("button", { name: "Save" }).click();
@@ -102,7 +102,7 @@ test("operator: registers an app from a pasted manifest, and gives it a secret a
   const operator = page;
   const owner = await as("owner");
   await visit(owner, `/t/${tenant.id}/apps`, "App access");
-  const card = owner.locator("main div.rounded-md").filter({ hasText: slug }).first();
+  const card = owner.getByRole("region", { name: `Renamed ${run}`, exact: true });
   await card.getByRole("button", { name: "Enable" }).click();
   await expect(card).toContainText("enabled");
   await visit(operator, `/operator/apps/${slug}`, `Renamed ${run}`);

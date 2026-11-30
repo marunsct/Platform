@@ -26,6 +26,17 @@ function rows(e: Entitlements) {
   ];
 }
 
+/** What is counted against a limit, for the bars above the table. */
+export function usageMeters({ limits, usage }: Entitlements): { label: string; used: number; limit: number | null }[] {
+  const limit = (max: number | null | undefined) => (max === null || max === undefined || max < 0 ? null : max);
+  return [
+    { label: "Members", used: usage.members, limit: limit(limits.max_members) },
+    { label: "Workspaces", used: usage.workspaces, limit: limit(limits.max_workspaces) },
+    { label: "Agents", used: usage.agents, limit: limit(limits.max_agents) },
+    ...usage.meters.map((m) => ({ label: `${m.meter} per ${m.period}`, used: m.used, limit: limit(m.limit) })),
+  ];
+}
+
 export function UsageTable({ entitlements }: { entitlements: Entitlements }) {
   return (
     <Table>

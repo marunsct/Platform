@@ -62,11 +62,20 @@ export async function keycloakAdmin() {
 
 /** maturad's API as the owner of token. */
 export function api(token: string) {
+  return caller(`Bearer ${token}`);
+}
+
+/** maturad's API as an app's backend, with its client id and one of its secrets. */
+export function appApi(clientId: string, secret: string) {
+  return caller(`Basic ${Buffer.from(`${clientId}:${secret}`).toString("base64")}`);
+}
+
+function caller(authorization: string) {
   return async <T = any>(method: string, path: string, body?: unknown): Promise<T> =>
     json<T>(
       await fetch(MATURA + path, {
         method,
-        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        headers: { Authorization: authorization, "Content-Type": "application/json" },
         body: body === undefined ? undefined : JSON.stringify(body),
       }),
       `${method} ${path}`,

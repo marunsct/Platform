@@ -1,0 +1,430 @@
+# What the in-product assistant may do with each operation of api/openapi.yaml
+# (docs/review/2026-11-29-assistant.md section 5.2). Every operationId is classified here, and a test fails when an
+# operation is added to the API without an entry, or an entry names an operation the API no longer has. The owner
+# reviews this file line by line before proposals ship (owner decision A5).
+#
+# class:
+#   read       the assistant may call it during a turn, at once (GET only)
+#   change     the assistant may propose it; the user confirms with one click
+#   sensitive  the assistant may propose it; the card is styled as dangerous and the user types `confirm:` to confirm
+#   handoff    never executed through the assistant: it explains and offers a button to `page`, non-secret fields filled in
+#   never      not known to the model at all
+# when:     rules on the request body, first match wins, that give a call another class than the entry's
+#           (only: the body has no other fields; in: a field's value is one of these)
+# once:     the response carries a value shown only once (Cache-Control: no-store). Its body never reaches the model;
+#           the model gets the status and the `safe` fields. Every field of such a response is either marked secret
+#           (secret-fields.yaml, later x-matura-secret in api/openapi.yaml) or listed in `safe`: a test enforces it
+# redact:   fields removed from the result before the model sees it, beyond the secret marks and privacy_fields
+# card:     the confirmation card's title; {name} is a path parameter or body field, resolved to a display name by
+#           `resolve` (member, app, workspace, role, invitation, agent, domain, grant, sink, mapping, token, tenant, user)
+# doc:      the guide section that explains it (a test checks it resolves)
+# Paths of fields are dotted property names; arrays are transparent (items.email).
+
+version: 1
+
+# removed from every result before the model sees it: personal data the assistant does not need (section 8.2)
+privacy_fields: [ip, ip_address, client_ip, remote_addr, user_agent]
+
+# the longest list the model receives from one call; the rest is cut and the result says so
+max_items: 50
+
+operations:
+  # health, public pages and the portal itself: not API calls the assistant makes
+  live: {class: never}
+  ready: {class: never}
+  trustPage: {class: never}
+  trustJSON: {class: never}
+  getProtectedResourceMetadata: {class: never}
+  invitationAcceptPage: {class: never}
+  agentConsentPage: {class: never}
+  previewInvitation: {class: never, note: "unauthenticated; the invitation token is the credential"}
+  portalApp: {class: never}
+  portalConfig: {class: never}
+  discoverSSO: {class: never}
+  previewSignup: {class: never, note: "unauthenticated; the sign-up page"}
+
+  # the signed-in user
+  getMe: {class: read, doc: "user-guide/members.md#how-to-look-after-your-account"}
+  deleteMe: {class: handoff, page: /account, doc: "spec/02-technical-specification.md#142-a-users-own-data-export-and-erasure"}
+  exportMe: {class: handoff, page: /account, once: true, doc: "spec/02-technical-specification.md#142-a-users-own-data-export-and-erasure", note: "personal data export; downloaded in the portal"}
+  revokeMyTokens: {class: sensitive, confirm: confirm, card: "Stop all your tokens, everywhere", doc: "user-guide/members.md#how-to-look-after-your-account", note: "also ends this conversation's access"}
+  getConsentRequest: {class: never, note: "part of the consent screen"}
+  listMyConsents: {class: read, doc: "guide/agents.md#3-acting-for-a-person-delegation-rfc-8693"}
+  grantConsent: {class: never, note: "consenting to an agent acting for you is the person's own act on the consent screen"}
+  withdrawMyConsent: {class: change, card: "Withdraw your consent for agent {id}", resolve: {id: agent}, doc: "guide/agents.md#3-acting-for-a-person-delegation-rfc-8693"}
+  joinBySignupLink: {class: never, note: "the joining person's own act, with the link"}
+  listMyTenants: {class: read, doc: "user-guide/members.md#how-to-choose-or-switch-organisation"}
+  listMySessions: {class: read, doc: "user-guide/members.md#how-to-look-after-your-account"}
+  signOutEverywhere: {class: sensitive, confirm: confirm, card: "Sign yourself out everywhere", doc: "user-guide/members.md#how-to-look-after-your-account"}
+  deleteMySession: {class: change, card: "End one of your sessions", doc: "user-guide/members.md#how-to-look-after-your-account"}
+  getMyMFA: {class: read, doc: "user-guide/members.md#how-to-set-up-a-second-factor"}
+
+  # organisations
+  listTenants: {class: never, note: "crosses organisations; listMyTenants answers the user's own question"}
+  createTenant: {class: handoff, page: /organisations, doc: "user-guide/members.md#how-to-create-or-leave-an-organisation"}
+  getTenant: {class: read, doc: "guide/portal.md#using-it"}
+  deleteTenant: {class: handoff, page: /t/$tid/settings, doc: "user-guide/organisation-admins.md#how-to-delete-or-restore-your-organisation"}
+  updateTenant:
+    class: sensitive
+    confirm: organisation
+    card: "Change the organisation's settings"
+    when:
+      - {class: handoff, in: {assistant: ["on", "off", default]}}
+      - {class: change, only: [name]}
+    doc: "guide/portal.md#using-it"
+    note: "a rename is a change; the support-access rule, plan and status are sensitive; the assistant's own setting is changed on the Settings page"
+  restoreTenant: {class: handoff, page: /t/$tid/settings, doc: "user-guide/organisation-admins.md#how-to-delete-or-restore-your-organisation"}
+  getEntitlements: {class: read, doc: "guide/portal.md#using-it"}
+  listTenantSupportAccess: {class: read, doc: "user-guide/organisation-admins.md#how-to-answer-a-support-request"}
+  approveSupportAccess: {class: sensitive, confirm: confirm, card: "Approve support access request {id}", doc: "user-guide/organisation-admins.md#how-to-answer-a-support-request"}
+  denySupportAccess: {class: sensitive, confirm: confirm, card: "Deny support access request {id}", doc: "user-guide/organisation-admins.md#how-to-answer-a-support-request"}
+  revokeSupportAccess: {class: change, card: "Revoke support access {id}", doc: "user-guide/organisation-admins.md#how-to-answer-a-support-request"}
+
+  # the app launcher and self sign-up (docs/review/2026-11-29-access-features.md)
+  getLauncher:
+    class: read
+    once: true
+    safe: [items.app, items.name, items.description, items.icon, items.launchable, items.reason, items.roles, items.state, items.url]
+    doc: "user-guide/organisation-admins.md#how-to-give-people-access-to-apps"
+    note: "list_apps and open_app; opening an app is a handoff to its address. Sent with no-store, holds no secret"
+  listSignupLinks:
+    class: read
+    once: true
+    safe: [allowed, max_uses, unverified_allowed, items.id, items.tenant_id, items.label, items.url, items.state, items.allowed_email_domains, items.app_roles.app, items.app_roles.role, items.app_roles.workspace_id, items.grant_defaults, items.email_verification, items.expires_at, items.max_uses, items.used, items.members, items.created_at, items.created_by, items.created_by_email, items.revoked_at, items.version]
+    doc: "user-guide/organisation-admins.md#how-to-let-people-sign-up-with-a-link"
+    note: "a sign-up link is not a secret (section 4.5)"
+  createSignupLink:
+    class: sensitive
+    confirm: organisation
+    once: true
+    safe: [id, tenant_id, label, url, state, allowed_email_domains, app_roles.app, app_roles.role, app_roles.workspace_id, grant_defaults, email_verification, expires_at, max_uses, used, members, created_at, created_by, created_by_email, revoked_at, version]
+    card: "Make a sign-up link that lets people join without an invitation"
+    doc: "user-guide/organisation-admins.md#how-to-let-people-sign-up-with-a-link"
+    note: "turning self sign-up on lets people in without an invitation; refused in a tainted turn unless the user asked in their own words"
+  revokeSignupLink: {class: change, card: "End the sign-up link {id}", doc: "user-guide/organisation-admins.md#how-to-let-people-sign-up-with-a-link"}
+
+  # workspaces
+  listWorkspaces: {class: read, doc: "user-guide/organisation-admins.md#how-to-create-a-workspace"}
+  createWorkspace: {class: change, card: "Create the workspace {name}", doc: "user-guide/organisation-admins.md#how-to-create-a-workspace"}
+  updateWorkspace:
+    class: sensitive
+    confirm: confirm
+    card: "Change the workspace {wid}"
+    resolve: {wid: workspace}
+    when:
+      - {class: change, only: [name]}
+    doc: "user-guide/organisation-admins.md#how-to-create-a-workspace"
+    note: "a rename is a change; archiving or deleting is sensitive"
+
+  # members
+  listMembers: {class: read, doc: "user-guide/organisation-admins.md#how-to-change-roles-or-remove-someone"}
+  addMember: {class: handoff, doc: "spec/02-technical-specification.md#512-adding-members-directly", note: "direct creation, with a temporary password; the portal invites instead"}
+  removeMember: {class: sensitive, confirm: email, card: "Remove {uid} from the organisation", resolve: {uid: member}, doc: "user-guide/organisation-admins.md#how-to-change-roles-or-remove-someone"}
+  updateMember:
+    class: sensitive
+    confirm: email
+    card: "Change {uid}"
+    resolve: {uid: member}
+    when:
+      - {class: change, only: [tenant_role], in: {tenant_role: [admin, member]}}
+    doc: "user-guide/organisation-admins.md#how-to-change-roles-or-remove-someone"
+    note: "a role change between admin and member is a change; making or unmaking an owner, deactivating and removing are sensitive. Changing an owner's role is sensitive too: the orchestrator reads the member's current role before it downgrades"
+
+  # apps and grants
+  listTenantApps: {class: read, doc: "user-guide/organisation-admins.md#how-to-give-people-access-to-apps"}
+  enableTenantApp: {class: change, card: "Enable {app} for the organisation", resolve: {app: app}, doc: "user-guide/organisation-admins.md#how-to-give-people-access-to-apps"}
+  disableTenantApp: {class: sensitive, confirm: confirm, card: "Disable {app} for the organisation", resolve: {app: app}, doc: "user-guide/organisation-admins.md#how-to-give-people-access-to-apps"}
+  listGrants: {class: read, doc: "user-guide/organisation-admins.md#how-to-give-people-access-to-apps"}
+  createGrant: {class: change, card: "Give {user_id} the role {role} in {app}", resolve: {user_id: member, app: app, workspace_id: workspace}, doc: "user-guide/organisation-admins.md#how-to-give-people-access-to-apps"}
+  revokeGrant: {class: change, card: "Revoke the role grant {id}", resolve: {id: grant}, doc: "user-guide/organisation-admins.md#how-to-give-people-access-to-apps"}
+  listApps: {class: read, doc: "user-guide/organisation-admins.md#how-to-give-people-access-to-apps"}
+  listAppRoles: {class: read, doc: "guide/portal.md#using-it"}
+
+  # agents and service accounts
+  listAgents: {class: read, doc: "user-guide/organisation-admins.md#how-to-create-a-service-account-or-ai-agent"}
+  createAgent:
+    class: change
+    once: true
+    safe: [id, name, kind, status, client_id, tenant_id, consent, created_at, created_by, description, expires_at, owner_id, secret_rotated_at, token_endpoint, updated_at, version, grants.app, grants.app_id, grants.id, grants.role, grants.status, grants.subject_id, grants.subject_type, grants.tenant_id, grants.version, grants.workspace_id]
+    card: "Create the {kind} {name}"
+    doc: "user-guide/organisation-admins.md#how-to-create-a-service-account-or-ai-agent"
+  getAgent: {class: read, doc: "user-guide/organisation-admins.md#how-to-create-a-service-account-or-ai-agent"}
+  deleteAgent: {class: sensitive, confirm: confirm, card: "Delete the agent {id}", resolve: {id: agent}, doc: "user-guide/organisation-admins.md#how-to-create-a-service-account-or-ai-agent"}
+  patchAgent:
+    class: sensitive
+    confirm: confirm
+    card: "Change the agent {id}"
+    resolve: {id: agent}
+    when:
+      - {class: change, only: [name, description]}
+    doc: "user-guide/organisation-admins.md#how-to-create-a-service-account-or-ai-agent"
+  listAgentConsents: {class: read, doc: "guide/agents.md#3-acting-for-a-person-delegation-rfc-8693"}
+  withdrawAgentConsent: {class: change, card: "Withdraw {cid}'s consent for the agent {id}", resolve: {id: agent, cid: member}, doc: "guide/agents.md#3-acting-for-a-person-delegation-rfc-8693"}
+  rotateAgentSecret:
+    class: sensitive
+    confirm: confirm
+    once: true
+    safe: [id, name, kind, status, client_id, tenant_id, consent, created_at, created_by, description, expires_at, owner_id, secret_rotated_at, token_endpoint, updated_at, version, grants.app, grants.app_id, grants.id, grants.role, grants.status, grants.subject_id, grants.subject_type, grants.tenant_id, grants.version, grants.workspace_id]
+    card: "Rotate the client secret of {id} (the old one stops at once)"
+    resolve: {id: agent}
+    doc: "user-guide/organisation-admins.md#how-to-create-a-service-account-or-ai-agent"
+
+  # data placement and bindings
+  listTenantPlacements: {class: read, doc: "user-guide/organisation-admins.md#how-to-give-people-access-to-apps"}
+  listTenantBindings: {class: read, doc: "user-guide/organisation-admins.md#how-to-give-people-access-to-apps"}
+
+  # invitations
+  listInvitations: {class: read, doc: "user-guide/organisation-admins.md#how-to-invite-people"}
+  createInvitation:
+    class: change
+    once: true
+    safe: [id, email, state, tenant_id, tenant_role, app_roles.app, app_roles.role, app_roles.workspace_id, created_at, expires_at, delivery, deliver_to, sent_count, invited_by, accepted_at, accepted_by, version, account_id, invitation.id, invitation.email, invitation.state, invitation.tenant_id, invitation.tenant_role, invitation.app_roles.app, invitation.app_roles.role, invitation.app_roles.workspace_id, invitation.created_at, invitation.expires_at, invitation.delivery, invitation.deliver_to, invitation.sent_count, invitation.invited_by, invitation.accepted_at, invitation.accepted_by, invitation.version]
+    card: "Invite {email} as {tenant_role}"
+    when:
+      - {class: handoff, in: {delivery: [temp_password]}}
+      - {class: sensitive, in: {tenant_role: [owner]}}
+    confirm: email
+    doc: "user-guide/organisation-admins.md#how-to-invite-people"
+    note: "inviting an owner is sensitive; a temporary-password account is a handoff. Its target (the address) leaves the organisation, so a tainted proposal needs the address in the user's own words"
+  bulkInvitations: {class: handoff, page: /t/$tid/invitations, once: true, doc: "user-guide/organisation-admins.md#how-to-invite-people", note: "a CSV upload"}
+  resendInvitation:
+    class: change
+    once: true
+    safe: [id, email, state, tenant_id, tenant_role, app_roles.app, app_roles.role, app_roles.workspace_id, created_at, expires_at, delivery, deliver_to, sent_count, invited_by, accepted_at, accepted_by, version]
+    card: "Resend the invitation to {id} (the old link stops working)"
+    resolve: {id: invitation}
+    doc: "user-guide/organisation-admins.md#how-to-invite-people"
+  revokeInvitation: {class: sensitive, confirm: confirm, card: "Revoke the invitation to {id}", resolve: {id: invitation}, doc: "user-guide/organisation-admins.md#how-to-invite-people"}
+  acceptInvitation: {class: never, note: "the invited person's own act, with the invitation's token"}
+
+  # audit
+  listAudit: {class: read, doc: "user-guide/organisation-admins.md#how-to-read-and-export-the-audit-log", note: "at most 50 events per call"}
+  exportAudit: {class: handoff, page: /t/$tid/audit, doc: "user-guide/organisation-admins.md#how-to-read-and-export-the-audit-log"}
+  verifyAudit:
+    class: read
+    once: true
+    safe: [ok, complete, events, verified_seq, anchor_seq, anchor_hash, head_seq, head_hash, checked_at, first_break.id, first_break.seq, first_break.reason, first_break]
+    doc: "user-guide/organisation-admins.md#how-to-read-and-export-the-audit-log"
+    note: "sent with no-store, but holds no secret: every field is safe"
+  listAuditSinks: {class: read, doc: "user-guide/organisation-admins.md#how-to-read-and-export-the-audit-log"}
+  createAuditSink:
+    class: sensitive
+    confirm: confirm
+    once: true
+    safe: [id, kind, status, tenant_id, url, attempts, created_at, cursor, delivered, last_error, last_status, next_attempt_at]
+    card: "Stream the audit log to {url}"
+    doc: "user-guide/organisation-admins.md#how-to-read-and-export-the-audit-log"
+    note: "its effect leaves the organisation: a tainted proposal needs the URL's host in the user's own words"
+  deleteAuditSink: {class: sensitive, confirm: confirm, card: "Delete the streaming destination {id}", resolve: {id: sink}, doc: "user-guide/organisation-admins.md#how-to-read-and-export-the-audit-log"}
+  updateAuditSink:
+    class: sensitive
+    confirm: confirm
+    card: "Change the streaming destination {id}"
+    resolve: {id: sink}
+    when:
+      - {class: change, only: [status]}
+    doc: "user-guide/organisation-admins.md#how-to-read-and-export-the-audit-log"
+    note: "pausing and resuming is a change; a new address is sensitive"
+
+  # security policy
+  getSecurityPolicy: {class: read, doc: "user-guide/organisation-admins.md#how-to-set-security-rules"}
+  putSecurityPolicy: {class: sensitive, confirm: organisation, card: "Replace the organisation's security policy", doc: "user-guide/organisation-admins.md#how-to-set-security-rules", note: "includes turning the second-factor requirement off and the IP allow-list"}
+
+  # data exports and retention
+  listExports: {class: read, doc: "spec/02-technical-specification.md#141-tenant-data-export"}
+  createExport: {class: handoff, doc: "spec/02-technical-specification.md#141-tenant-data-export"}
+  getExport: {class: read, doc: "spec/02-technical-specification.md#141-tenant-data-export"}
+  downloadExport: {class: never, once: true, note: "the export's data, organisation-wide"}
+  getRetention: {class: read, doc: "spec/02-technical-specification.md#144-audit-retention-and-legal-hold"}
+  putRetention: {class: sensitive, confirm: organisation, card: "Change audit retention and legal hold", doc: "spec/02-technical-specification.md#144-audit-retention-and-legal-hold"}
+
+  # operators: apps (phase 3, installation scope; unreachable from an organisation's conversation)
+  applyAppManifest: {class: handoff, page: /operator/apps, once: true, doc: "user-guide/operators.md#how-to-register-an-app"}
+  createAppRole: {class: handoff, page: /operator/apps/$slug, doc: "guide/portal.md#the-operator-area"}
+  deleteAppRole: {class: handoff, page: /operator/apps/$slug, doc: "guide/portal.md#the-operator-area"}
+  updateAppRole: {class: handoff, page: /operator/apps/$slug, doc: "guide/portal.md#the-operator-area"}
+  listAppSecrets: {class: read, doc: "user-guide/operators.md#how-to-give-an-app-a-secret-or-a-webhook"}
+  createAppSecret: {class: handoff, page: /operator/apps/$slug, once: true, doc: "user-guide/operators.md#how-to-give-an-app-a-secret-or-a-webhook"}
+  revokeAppSecret: {class: handoff, page: /operator/apps/$slug, doc: "guide/key-rotation.md#app-client-secrets"}
+  listWebhooks: {class: read, doc: "user-guide/operators.md#how-to-give-an-app-a-secret-or-a-webhook"}
+  createWebhook: {class: handoff, page: /operator/apps/$slug, once: true, doc: "user-guide/operators.md#how-to-give-an-app-a-secret-or-a-webhook"}
+  deleteWebhook: {class: handoff, page: /operator/apps/$slug, doc: "user-guide/operators.md#how-to-give-an-app-a-secret-or-a-webhook"}
+  updateWebhook: {class: handoff, page: /operator/apps/$slug, doc: "user-guide/operators.md#how-to-give-an-app-a-secret-or-a-webhook"}
+  restartWebhook: {class: handoff, page: /operator/apps/$slug, doc: "guide/alerts.md#maturawebhooksfailed"}
+  testWebhook: {class: change, card: "Send a test event to the webhook {id}", doc: "user-guide/operators.md#how-to-give-an-app-a-secret-or-a-webhook"}
+
+  # operators: plans, servers and services
+  listPlans: {class: read, doc: "user-guide/operators.md#how-to-create-a-plan"}
+  putPlan: {class: sensitive, confirm: confirm, card: "Create or replace the plan {id}", doc: "user-guide/operators.md#how-to-create-a-plan"}
+  assignDBServer: {class: handoff, page: /operator/tenants/$tenantId, doc: "user-guide/operators.md#how-to-register-a-database-or-cache-server"}
+  assignBindingInstance: {class: handoff, page: /operator/tenants/$tenantId, doc: "user-guide/operators.md#how-to-register-a-database-or-cache-server"}
+  listServiceInstances: {class: read, doc: "user-guide/operators.md#how-to-register-a-database-or-cache-server"}
+  createServiceInstance: {class: handoff, page: /operator/services, doc: "user-guide/operators.md#how-to-register-a-database-or-cache-server", note: "needs an admin password typed in"}
+  deleteServiceInstance: {class: handoff, page: /operator/services, doc: "user-guide/operators.md#how-to-register-a-database-or-cache-server"}
+  updateServiceInstance: {class: handoff, page: /operator/services, doc: "user-guide/operators.md#how-to-register-a-database-or-cache-server"}
+  testServiceInstance: {class: change, card: "Test the service instance {id}", doc: "user-guide/operators.md#how-to-register-a-database-or-cache-server"}
+  listDBServers: {class: read, doc: "user-guide/operators.md#how-to-register-a-database-or-cache-server"}
+  createDBServer: {class: handoff, page: /operator/services, doc: "user-guide/operators.md#how-to-register-a-database-or-cache-server", note: "needs an admin password typed in"}
+  deleteDBServer: {class: handoff, page: /operator/services, doc: "user-guide/operators.md#how-to-register-a-database-or-cache-server"}
+  updateDBServer: {class: handoff, page: /operator/services, doc: "user-guide/operators.md#how-to-register-a-database-or-cache-server"}
+  testDBServer: {class: change, card: "Test the database server {id}", doc: "user-guide/operators.md#how-to-register-a-database-or-cache-server"}
+
+  # operators: the installation's audit log, tenants, support access
+  adminListAudit: {class: read, doc: "guide/portal.md#the-operator-area"}
+  adminVerifyAudit:
+    class: read
+    once: true
+    safe: [ok, complete, events, verified_seq, anchor_seq, anchor_hash, head_seq, head_hash, checked_at, first_break.id, first_break.seq, first_break.reason, first_break]
+    doc: "guide/portal.md#the-operator-area"
+  adminListTenants: {class: read, doc: "guide/portal.md#the-operator-area"}
+  adminDeleteTenant: {class: handoff, page: /operator/tenants/$tenantId, doc: "user-guide/operators.md#how-to-suspend-delete-or-restore-an-organisation"}
+  suspendTenantAdmin: {class: sensitive, confirm: organisation, card: "Suspend the tenant {tid}", resolve: {tid: tenant}, doc: "user-guide/operators.md#how-to-suspend-delete-or-restore-an-organisation"}
+  resumeTenantAdmin: {class: sensitive, confirm: organisation, card: "Resume the tenant {tid}", resolve: {tid: tenant}, doc: "user-guide/operators.md#how-to-suspend-delete-or-restore-an-organisation"}
+  restoreTenantAdmin: {class: handoff, page: /operator/tenants/$tenantId, doc: "user-guide/operators.md#how-to-suspend-delete-or-restore-an-organisation"}
+  putTenantPlan: {class: sensitive, confirm: organisation, card: "Set the plan of {tid}", resolve: {tid: tenant}, doc: "guide/portal.md#the-operator-area"}
+  getOwnerInvitation: {class: read, doc: "user-guide/operators.md#how-to-create-an-organisation-for-a-customer"}
+  sendOwnerInvitation:
+    class: change
+    once: true
+    safe: [id, email, state, tenant_id, tenant_role, app_roles.app, app_roles.role, app_roles.workspace_id, created_at, expires_at, delivery, deliver_to, sent_count, invited_by, accepted_at, accepted_by, version]
+    card: "Send the owner invitation of {tid} again"
+    resolve: {tid: tenant}
+    doc: "user-guide/operators.md#how-to-create-an-organisation-for-a-customer"
+  adminSignupCounts: {class: read, doc: "guide/portal.md#the-operator-area", note: "counts only; the links are the tenant's own"}
+  adminListSupportAccess: {class: read, doc: "user-guide/operators.md#how-to-get-support-access"}
+  requestSupportAccess: {class: change, card: "Ask {tid} for support access", resolve: {tid: tenant}, doc: "user-guide/operators.md#how-to-get-support-access"}
+  endSupportAccess: {class: change, card: "End your support access to {tid}", resolve: {tid: tenant}, doc: "user-guide/operators.md#how-to-get-support-access"}
+
+  # operators: health, readiness, users, billing, keys
+  adminStats: {class: read, doc: "guide/portal.md#the-operator-area"}
+  getReadiness:
+    class: read
+    once: true
+    safe: [product, generated_at, score, passed, failed, not_applicable, notice, summary, controls.id, controls.title, controls.scope, controls.status, controls.optional, controls.public, controls.docs, controls.fix, controls.evidence, controls.refs.framework, controls.refs.id, controls.tenants.tenant_id, controls.tenants.slug, controls.tenants.status, controls.tenants.evidence]
+    doc: "guide/readiness.md#running-a-check"
+  listEvidence: {class: read, doc: "guide/readiness.md#evidence"}
+  recordEvidence: {class: change, card: "Record evidence", doc: "guide/readiness.md#evidence"}
+  listUsers: {class: read, doc: "user-guide/operators.md#how-to-manage-a-user-account"}
+  getBillingCustomer: {class: read, doc: "guide/billing.md#3-send-usage-to-billing"}
+  putBillingCustomer: {class: handoff, doc: "guide/billing.md#3-send-usage-to-billing"}
+  listBillingExports: {class: read, doc: "guide/billing.md#3-send-usage-to-billing"}
+  listBillingDeadLetters: {class: read, doc: "guide/billing.md#refused-usage"}
+  replayBillingDeadLetters: {class: change, card: "Send all refused usage again", doc: "guide/billing.md#refused-usage"}
+  replayBillingDeadLetter: {class: change, card: "Send the refused usage event {id} again", doc: "guide/billing.md#refused-usage"}
+  importUsers: {class: handoff, doc: "guide/migrating.md#moving-from-auth0-clerk-or-keycloak"}
+  getKeys: {class: handoff, once: true, doc: "guide/key-rotation.md#when-a-previous-key-can-be-removed", note: "key operations stay with operators' own tools"}
+  rewrapKeys: {class: handoff, doc: "guide/key-rotation.md#switching-to-another-key-or-provider"}
+  revokeUserTokens: {class: sensitive, confirm: email, card: "Stop all tokens of {uid}, everywhere", resolve: {uid: user}, doc: "user-guide/operators.md#how-to-manage-a-user-account"}
+  getUser: {class: read, doc: "user-guide/operators.md#how-to-manage-a-user-account"}
+  deleteUser: {class: handoff, page: /operator/users/$userId, doc: "user-guide/operators.md#how-to-manage-a-user-account"}
+  updateUser: {class: sensitive, confirm: email, card: "Deactivate or reactivate {uid}", resolve: {uid: user}, doc: "user-guide/operators.md#how-to-manage-a-user-account"}
+
+  # app backends (HTTP Basic with the app's secret): never through the assistant
+  getAppChanges: {class: never}
+  getAppRevocations: {class: never}
+  newDataKey: {class: never, once: true}
+  unwrapDataKey: {class: never, once: true}
+  recordUsage: {class: never}
+  consumeQuota: {class: never}
+  getAppEntitlements: {class: never}
+  recordOversight: {class: never}
+  getAppSnapshot: {class: never}
+  listAppBindings: {class: never}
+  getAppBinding: {class: never}
+  registerAppBinding: {class: never}
+  markAppBindingReady: {class: never}
+  markAppBindingDeleted: {class: never}
+  getAppBindingCredentials: {class: never, once: true}
+  getAppPlacement: {class: never}
+  registerAppPlacement: {class: never}
+  markAppPlacementReady: {class: never}
+  markAppPlacementDeleted: {class: never}
+  getAppPlacementCredentials: {class: never, once: true}
+  writeAppRelations: {class: never}
+  checkAppPermission: {class: never}
+  batchCheckAppPermissions: {class: never}
+  listAppObjects: {class: never}
+  listAppUsers: {class: never}
+
+  # a member's sessions and second factors
+  listMemberSessions: {class: read, doc: "user-guide/organisation-admins.md#how-to-help-someone-who-cannot-sign-in"}
+  signOutMember: {class: sensitive, confirm: email, card: "Sign {uid} out everywhere", resolve: {uid: member}, doc: "user-guide/organisation-admins.md#how-to-help-someone-who-cannot-sign-in"}
+  revokeMemberTokens: {class: sensitive, confirm: email, card: "Stop {uid}'s tokens for this organisation at once", resolve: {uid: member}, doc: "user-guide/organisation-admins.md#how-to-help-someone-who-cannot-sign-in"}
+  resetMemberMFA: {class: sensitive, confirm: email, card: "Reset {uid}'s second factors", resolve: {uid: member}, doc: "user-guide/organisation-admins.md#how-to-help-someone-who-cannot-sign-in"}
+
+  # access reviews
+  listAccessReviews: {class: read, doc: "user-guide/organisation-admins.md#how-to-review-who-has-access"}
+  startAccessReview: {class: change, card: "Start the access review {name}", doc: "user-guide/organisation-admins.md#how-to-review-who-has-access"}
+  getAccessReview: {class: read, doc: "user-guide/organisation-admins.md#how-to-review-who-has-access"}
+  completeAccessReview: {class: sensitive, confirm: confirm, card: "Apply the access review {id}: revoke what was marked and what nobody decided", doc: "user-guide/organisation-admins.md#how-to-review-who-has-access"}
+  cancelAccessReview: {class: change, card: "Close the access review {id} without changes", doc: "user-guide/organisation-admins.md#how-to-review-who-has-access"}
+  decideAccessReviewItem: {class: change, card: "Mark an item of the access review {id}", doc: "user-guide/organisation-admins.md#how-to-review-who-has-access"}
+
+  # tenant keys: key operations stay in the portal and the operators' tools
+  getTenantKeys: {class: read, doc: "guide/key-rotation.md#tenant-keys"}
+  rotateTenantKey: {class: handoff, doc: "guide/key-rotation.md#tenant-keys"}
+  putTenantKeyProvider: {class: handoff, doc: "guide/key-rotation.md#tenant-keys"}
+  deleteTenantKeyProvider: {class: handoff, doc: "guide/key-rotation.md#tenant-keys"}
+
+  # email domains and single sign-on
+  listDomains: {class: read, doc: "user-guide/organisation-admins.md#how-to-set-up-single-sign-on"}
+  addDomain: {class: change, card: "Claim the email domain {domain}", doc: "guide/sso.md#1-prove-you-own-your-email-domain"}
+  verifyDomain: {class: change, card: "Check the DNS record of {domain} now", doc: "guide/sso.md#1-prove-you-own-your-email-domain"}
+  deleteDomain: {class: sensitive, confirm: confirm, card: "Remove the email domain {domain}", doc: "user-guide/organisation-admins.md#how-to-set-up-single-sign-on"}
+  getSSO: {class: read, doc: "user-guide/organisation-admins.md#how-to-set-up-single-sign-on"}
+  createSSO: {class: handoff, page: /t/$tid/sso, doc: "guide/sso.md#2-connect-the-identity-provider", note: "needs the identity provider's client secret typed in"}
+  deleteSSO: {class: sensitive, confirm: organisation, card: "Disconnect the identity provider", doc: "user-guide/organisation-admins.md#how-to-set-up-single-sign-on"}
+  updateSSO: {class: sensitive, confirm: organisation, card: "Require single sign-on, or stop requiring it", doc: "guide/sso.md#6-require-single-sign-on"}
+
+  # Keycloak's calls to maturad, and SCIM provisioning: never through the assistant
+  getTenantChoices: {class: never}
+  getTokenContext: {class: never}
+  getMFAPolicy: {class: never}
+  checkSignInPolicy: {class: never}
+  checkSSOLogin: {class: never}
+  checkSocialLogin: {class: never}
+  getOperatorSecondFactor: {class: never}
+
+  # directory sync: tokens and group mappings
+  listSCIMTokens: {class: read, doc: "user-guide/organisation-admins.md#how-to-sync-people-from-your-directory"}
+  createSCIMToken:
+    class: change
+    once: true
+    safe: [id, name, prefix, tenant_id, scim_base_url, created_at, created_by, expires_at, last_used_at]
+    card: "Create the SCIM token {name}"
+    doc: "guide/scim.md#2-create-a-scim-token"
+  revokeSCIMToken: {class: sensitive, confirm: confirm, card: "Revoke the SCIM token {id}", resolve: {id: token}, doc: "user-guide/organisation-admins.md#how-to-sync-people-from-your-directory"}
+  listSCIMGroupMappings: {class: read, doc: "guide/scim.md#5-map-groups-to-app-roles"}
+  createSCIMGroupMapping: {class: change, card: "Map the directory group {group} to a role in {app}", resolve: {app: app}, doc: "guide/scim.md#5-map-groups-to-app-roles"}
+  deleteSCIMGroupMapping: {class: sensitive, confirm: confirm, card: "Remove the group mapping {id}", resolve: {id: mapping}, doc: "guide/scim.md#5-map-groups-to-app-roles"}
+  scimServiceProviderConfig: {class: never}
+  scimResourceTypes: {class: never}
+  scimSchemas: {class: never}
+  scimListUsers: {class: never}
+  scimCreateUser: {class: never}
+  scimGetUser: {class: never}
+  scimReplaceUser: {class: never}
+  scimDeleteUser: {class: never}
+  scimPatchUser: {class: never}
+  scimBulk: {class: never}
+  scimListGroups: {class: never}
+  scimCreateGroup: {class: never}
+  scimGetGroup: {class: never}
+  scimReplaceGroup: {class: never}
+  scimDeleteGroup: {class: never}
+  scimPatchGroup: {class: never}
+
+  # the assistant itself: its own routes are never called through it (the dispatcher refuses them too)
+  getAssistant: {class: never}
+  listAssistantConversations: {class: never}
+  startAssistantConversation: {class: never}
+  deleteAssistantConversations: {class: never}
+  getAssistantConversation: {class: never}
+  deleteAssistantConversation: {class: never}
+  sendAssistantMessage: {class: never}
+  confirmAssistantAction: {class: never, note: "only the person confirms, from the card; no tool does"}
+  cancelAssistantAction: {class: never}
+  confirmAssistantActions: {class: never}
+  getAssistantSettings: {class: never}
+  updateAssistantSettings: {class: never, note: "the model configuration takes an API key; Installation › Assistant"}
+  testAssistantSettings: {class: never}

@@ -82,6 +82,7 @@ test("the whole loop: the owner is emailed, answers in the portal and revokes; a
   const banner = owner.getByRole("region", { name: "Support access request" });
   await banner.getByRole("button", { name: "Approve" }).click();
   await expect(banner).toHaveCount(0);
+  await expect(owner.getByText("Support access approved")).toBeVisible(); // the banner goes before the server answers
 
   await operator.reload();
   await expect(section.getByText(/^active until /)).toBeVisible();

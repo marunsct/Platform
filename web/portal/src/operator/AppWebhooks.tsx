@@ -3,76 +3,81 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, Webhook as WebhookIcon } from "lucide-react";
-import { Card, QueryView, errorText, formatDateTime } from "../app/states";
-import type { App } from "../lib/types";
-import { Badge, Button, ConfirmDialog, Dialog, EmptyState, Field, Input, useToast, type Tone } from "../ui";
-import { operatorKeys, useOperatorApi, type Webhook, type WebhookTest } from "./api";
-import { OnceDialog, type Once } from "./OnceDialog";
+import { optimisticList } from "../app/optimistic";
+import { QueryView, errorText, formatDateTime } from "../app/states";
+import { Button, Card, ConfirmDialog, EmptyState, Field, FormDialog, Input, OnceDialog, Section, StatusBadge, useToast, type Once } from "../ui";
+import { auditChanged, operatorKeys, useOperatorApi, type Webhook, type WebhookTest } from "./api";
 
-const tones: Record<Webhook["status"], Tone> = { active: "success", failing: "warning", failed: "danger", disabled: "neutral" };
+// delivery goes on by itself: looked at often while one is failing, now and then otherwise
+const FAILING_MS = 5_000;
+const CALM_MS = 30_000;
 
 function tested(r: WebhookTest): string {
   if (r.ok) return `Test delivered: the receiver answered ${r.status}.`;
   return `Test failed${r.status ? ` with ${r.status}` : ""}: ${r.error ?? "no answer"}`;
 }
 
-function Endpoint({ app, hook: h }: { app: App; hook: Webhook }) {
+function Endpoint({ slug, name, hook: h }: { slug: string; name: string; hook: Webhook }) {
   const api = useOperatorApi();
   const qc = useQueryClient();
   const toast = useToast();
   const [asking, setAsking] = useState<"restart" | "delete" | null>(null);
-  const refresh = () => qc.invalidateQueries({ queryKey: operatorKeys.webhooks(app.slug) });
+  const refresh = () => qc.invalidateQueries({ queryKey: operatorKeys.webhooks(slug) });
   const settled = () => {
     setAsking(null);
-    return refresh();
+    return Promise.all([refresh(), auditChanged(qc)]);
   };
-  const fail = (e: unknown) => toast.error("Couldn't do that", errorText(e));
+  const fail = (what: string) => (e: unknown) => toast.error(`Couldn't ${what}`, errorText(e));
   const set = useMutation({
-    mutationFn: (status: "active" | "disabled") => api.setWebhookStatus(app.slug, h.id, status),
-    onSuccess: (w) => toast.success(w.status === "disabled" ? "Delivery paused" : "Delivery resumed"),
-    onError: fail,
+    mutationFn: (status: "active" | "disabled") => api.setWebhookStatus(slug, h.id, status),
+    onMutate: (status) => optimisticList<Webhook>(qc, operatorKeys.webhooks(slug), { update: (w) => (w.id === h.id ? { ...w, status } : w) }),
+    onSuccess: (w) => toast.success(w.status === "disabled" ? "Webhook disabled" : "Webhook enabled"),
+    onError: (e, status, rollback) => {
+      rollback?.();
+      fail(status === "disabled" ? "disable the webhook" : "enable the webhook")(e);
+    },
     onSettled: settled,
   });
-  const test = useMutation({ mutationFn: () => api.testWebhook(app.slug, h.id), onError: fail, onSettled: refresh });
+  const test = useMutation({ mutationFn: () => api.testWebhook(slug, h.id), onError: fail("test the webhook"), onSettled: refresh });
   const restart = useMutation({
-    mutationFn: () => api.restartWebhook(app.slug, h.id),
+    mutationFn: () => api.restartWebhook(slug, h.id),
     onSuccess: ({ skipped: s }) =>
       toast.success(
         "Delivery restarted",
         s.history_pruned ? "Events were skipped, some of them already pruned: have the app take a snapshot." : `${s.retained_events} of the app's events were skipped.`,
       ),
-    onError: fail,
+    onError: fail("restart delivery"),
     onSettled: settled,
   });
   const remove = useMutation({
-    mutationFn: () => api.deleteWebhook(app.slug, h.id),
+    mutationFn: () => api.deleteWebhook(slug, h.id),
     onSuccess: () => toast.success("Webhook deleted"),
-    onError: fail,
+    onError: fail("delete the webhook"),
     onSettled: settled,
   });
   return (
     <Card>
       <div role="group" aria-label={h.url} className="flex flex-col gap-2 p-4">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="min-w-0 flex-1 font-mono text-xs break-all text-fg">{h.url}</span>
-          <Badge tone={tones[h.status]}>{h.status}</Badge>
+          <span className="min-w-0 flex-1 font-mono text-small break-all text-fg">{h.url}</span>
+          <StatusBadge kind="webhook" status={h.status} />
         </div>
-        <p className="text-xs text-fg-muted">
+        <p className="text-small text-fg-muted">
           {h.delivered} delivered, {h.dropped} dropped
         </p>
         {h.failed_reason ? (
-          <p className="text-xs text-danger">
+          <p className="text-small text-danger">
             Stopped{h.failed_at ? ` ${formatDateTime(h.failed_at)}` : ""}: {h.failed_reason}
           </p>
         ) : null}
         {h.last_error ? (
-          <p className="text-xs text-danger">
+          <p className="text-small text-danger">
             Last error: {h.last_error}
             {h.status === "failing" ? `; next attempt ${formatDateTime(h.next_attempt_at)}` : ""}
           </p>
         ) : null}
         {test.data ? (
-          <p role="status" className={`text-xs ${test.data.ok ? "text-success" : "text-danger"}`}>
+          <p role="status" className={`text-small ${test.data.ok ? "text-success" : "text-danger"}`}>
             {tested(test.data)}
           </p>
         ) : null}
@@ -81,11 +86,11 @@ function Endpoint({ app, hook: h }: { app: App; hook: Webhook }) {
             Test
           </Button>
           {h.status === "disabled" || h.status === "failed" ? (
-            <Button size="sm" loading={set.isPending} onClick={() => set.mutate("active")}>
+            <Button size="sm" disabled={set.isPending} onClick={() => set.mutate("active")}>
               {h.status === "failed" ? "Resume" : "Enable"}
             </Button>
           ) : (
-            <Button size="sm" loading={set.isPending} onClick={() => set.mutate("disabled")}>
+            <Button size="sm" disabled={set.isPending} onClick={() => set.mutate("disabled")}>
               Disable
             </Button>
           )}
@@ -94,7 +99,7 @@ function Endpoint({ app, hook: h }: { app: App; hook: Webhook }) {
               Restart
             </Button>
           ) : null}
-          <Button size="sm" variant="ghost" onClick={() => setAsking("delete")}>
+          <Button size="sm" variant="danger-ghost" onClick={() => setAsking("delete")}>
             Delete
           </Button>
         </div>
@@ -116,40 +121,45 @@ function Endpoint({ app, hook: h }: { app: App; hook: Webhook }) {
         loading={remove.isPending}
         danger
         title="Delete this webhook?"
-        description={`${app.name} gets no more events at ${h.url}.`}
+        description={`${name} gets no more events at ${h.url}.`}
         confirmLabel="Delete"
       />
     </Card>
   );
 }
 
-export function AppWebhooks({ app }: { app: App }) {
+export function AppWebhooks({ slug, name }: { slug: string; name: string }) {
   const api = useOperatorApi();
   const qc = useQueryClient();
   const [url, setUrl] = useState<string | null>(null);
   const [once, setOnce] = useState<Once | null>(null);
-  // delivery goes on by itself: look again while this is on screen
-  const hooks = useQuery({ queryKey: operatorKeys.webhooks(app.slug), queryFn: () => api.webhooks(app.slug), refetchInterval: 5_000 });
+  const hooks = useQuery({
+    queryKey: operatorKeys.webhooks(slug),
+    queryFn: () => api.webhooks(slug),
+    refetchInterval: (q) => (q.state.data?.some((w) => w.status === "failing") ? FAILING_MS : CALM_MS),
+  });
   const add = useMutation({
     mutationFn: async (target: string) => {
-      const w = await api.createWebhook(app.slug, target);
+      const w = await api.createWebhook(slug, target);
       setOnce({ title: "Webhook signing key", label: "Signing key", value: w.secret ?? "", hint: "The receiver verifies each delivery with it (MATURA_WEBHOOK_SECRET in the SDKs)." });
     },
     onSuccess: () => setUrl(null),
-    onSettled: () => qc.invalidateQueries({ queryKey: operatorKeys.webhooks(app.slug) }),
+    onSettled: () => Promise.all([qc.invalidateQueries({ queryKey: operatorKeys.webhooks(slug) }), auditChanged(qc)]),
   });
   const start = () => {
     add.reset();
     setUrl("");
   };
   return (
-    <section aria-label="Webhooks" className="mt-8">
-      <div className="mb-3 flex items-center justify-between gap-3">
-        <h2 className="text-sm font-semibold text-fg">Webhooks</h2>
+    <Section
+      title="Webhooks"
+      label="Webhooks"
+      action={
         <Button size="sm" icon={<Plus className="size-3.5" />} onClick={start}>
           Add webhook
         </Button>
-      </div>
+      }
+    >
       <QueryView query={hooks} rows={2}>
         {(list) =>
           list.length === 0 ? (
@@ -159,33 +169,28 @@ export function AppWebhooks({ app }: { app: App }) {
           ) : (
             <div className="flex flex-col gap-3">
               {list.map((h) => (
-                <Endpoint key={h.id} app={app} hook={h} />
+                <Endpoint key={h.id} slug={slug} name={name} hook={h} />
               ))}
             </div>
           )
         }
       </QueryView>
-      <Dialog
+      <FormDialog
         open={url !== null}
         onClose={() => setUrl(null)}
-        title={`Add a webhook for ${app.name}`}
+        title={`Add a webhook for ${name}`}
         description="It receives events from now on, not those already past."
-        onSubmit={() => url?.trim() && add.mutate(url.trim())}
-        footer={
-          <>
-            <Button onClick={() => setUrl(null)}>Cancel</Button>
-            <Button type="submit" variant="primary" loading={add.isPending} disabled={!url?.trim()}>
-              Add webhook
-            </Button>
-          </>
-        }
+        submitLabel="Add webhook"
+        loading={add.isPending}
+        disabled={!url?.trim()}
+        onSubmit={() => url && add.mutate(url.trim())}
+        error={add.error ? errorText(add.error) : undefined}
       >
         <Field label="Address" hint="An https:// URL of the app's webhook receiver.">
           {(id) => <Input id={id} autoFocus type="url" value={url ?? ""} onChange={(e) => setUrl(e.target.value)} placeholder="https://notes.example.com/matura/events" />}
         </Field>
-        {add.error ? <p className="text-xs text-danger">{errorText(add.error)}</p> : null}
-      </Dialog>
+      </FormDialog>
       <OnceDialog secret={once} onClose={() => setOnce(null)} />
-    </section>
+    </Section>
   );
 }

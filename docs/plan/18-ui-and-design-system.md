@@ -3,6 +3,14 @@
 *2026-10-11 · distilled from [research/ui.md](../research/ui.md), which has versions, licences, sources and the
 full reasoning. Where doc 05 disagrees with this document, this one wins.*
 
+> **Partly replaced (2026-11-30).** The portal redesign
+> ([docs/review/2026-11-29-portal-redesign.md](../review/2026-11-29-portal-redesign.md), owner decisions D2 and D3)
+> replaces three decisions here: the portal keeps and extends its own UI kit instead of Base UI (point 2), its tables
+> are its own `DataTable` with `@tanstack/react-virtual` instead of TanStack Table (point 7), and its type is
+> Instrument Sans with Geist Mono, self-hosted, instead of Inter Variable (point 13, whose look "Quiet Precision"
+> becomes "Ink and Paper"). The command palette and shortcut list of point 9 are built on that kit. Where the two
+> disagree about the portal, the redesign wins.
+
 ## 1. Goal
 
 Every screen Matura puts in front of a person (sign-in, the customer admin portal, the operator console, the widgets

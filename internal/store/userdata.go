@@ -22,6 +22,8 @@ type UserData struct {
 	Grants      []Grant          `json:"grants"`
 	Invitations []Invitation     `json:"invitations"`
 	Audit       UserAudit        `json:"audit"`
+	// Assistant holds the person's conversations with the in-product assistant, in every organisation.
+	Assistant []AssistantExport `json:"assistant_conversations"`
 }
 
 // UserMembership is a membership with its tenant's name, in any state.
@@ -94,10 +96,18 @@ func (s *Store) ExportUserData(ctx context.Context, userID uuid.UUID) (UserData,
 		if len(out.Audit.Events) > MaxUserExportEvents {
 			out.Audit.Events, out.Audit.Truncated = out.Audit.Events[1:], true
 		}
+		if out.Assistant, err = exportUserAssistant(ctx, tx, userID); err != nil {
+			return err
+		}
 		return audit(ctx, tx, uuid.Nil, "user.exported", "users/"+userID.String(), map[string]any{
 			"memberships": len(out.Memberships), "grants": len(out.Grants), "invitations": len(out.Invitations),
-			"audit_events": len(out.Audit.Events), "truncated": out.Audit.Truncated})
+			"audit_events": len(out.Audit.Events), "truncated": out.Audit.Truncated,
+			"assistant_conversations": len(out.Assistant)})
 	})
+	if err == nil {
+		err = s.openUserAssistant(out.Assistant) // outside the transaction: a tenant's key service may be slow
+	}
+	out.Assistant = nonNilSlice(out.Assistant)
 	out.Memberships, out.Grants = nonNilSlice(out.Memberships), nonNilSlice(out.Grants)
 	out.Invitations, out.Audit.Events = nonNilSlice(out.Invitations), nonNilSlice(out.Audit.Events)
 	return out, err

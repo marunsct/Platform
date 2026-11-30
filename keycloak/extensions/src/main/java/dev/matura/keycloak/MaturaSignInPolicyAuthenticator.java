@@ -27,7 +27,9 @@ import java.util.Map;
  *
  * <ul>
  * <li>{@code password}, {@code social}, {@code reset} (forgotten password): when a second factor is required, or the
- * user has one, it raises the level of authentication the sign-in must reach to
+ * user has one (an authenticator app, a security key or a passkey; recovery codes alone are not one, so that a person
+ * who removed their factor is not made to set one up again), it raises the level of authentication the sign-in must
+ * reach to
  * {@value #SECOND_FACTOR_LEVEL}, so the flow's level-2 sub-flow challenges the factor (or enrols one) and the token
  * says {@code acr: "2"}. It never lowers the level an app asked for.</li>
  * <li>{@code direct_grant}: refuses when a second factor is required and the grant could not have checked one. A
@@ -38,7 +40,9 @@ import java.util.Map;
  * The execution's {@code second_factor_role} setting names a realm role whose holders need a second factor whatever
  * their tenants say: the realm file sets it to the installation's operator role. It counts the role however it is held
  * (directly, through a group or in a composite role). A password grant of such an account is refused unless it checked
- * a one-time code.
+ * a one-time code. maturad's answer says whether the installation asks that of its operators at all
+ * ({@code operator_second_factor}: {@code off} when {@code MATURA_OPERATOR_SECOND_FACTOR=off}); anything else, or no
+ * such field (an older maturad), counts as required.
  *
  * <p>If maturad cannot be reached, sign-in fails (closed).
  */
@@ -75,6 +79,27 @@ public class MaturaSignInPolicyAuthenticator implements Authenticator {
             return false;
         }
         return user.hasRole(role);
+    }
+
+    /** Whether maturad's answer says the installation's operators need a second factor: unless it says off. */
+    static boolean operatorSecondFactorRequired(Map<String, Object> answer) {
+        return !"off".equals(answer.get("operator_second_factor"));
+    }
+
+    /**
+     * Whether this sign-in must show a second factor: the user holds the step's role and the installation asks that of
+     * operators, or maturad says one of the user's organisations requires it.
+     */
+    static boolean secondFactorRequired(boolean holdsRole, Map<String, Object> answer) {
+        return (holdsRole && operatorSecondFactorRequired(answer)) || Boolean.TRUE.equals(answer.get("mfa_required"));
+    }
+
+    /**
+     * Whether a browser sign-in is raised to level 2: when a second factor is required, or the user has one. Recovery
+     * codes alone do not raise it: they only stand in for a factor that a rule requires.
+     */
+    static boolean raisesLevel(boolean required, UserModel user) {
+        return required || SecondFactors.has(user);
     }
 
     /** The level the sign-in must reach: at least 2 with a second factor to ask for, else what was requested. */
@@ -114,7 +139,7 @@ public class MaturaSignInPolicyAuthenticator implements Authenticator {
             return;
         }
         boolean operator = holdsSecondFactorRole(context.getAuthenticatorConfig(), context.getRealm(), user);
-        boolean required = operator || Boolean.TRUE.equals(answer.claims().get("mfa_required"));
+        boolean required = secondFactorRequired(operator, answer.claims());
         if ("direct_grant".equals(method)) {
             boolean checked = checkedOneTimeCode(context);
             // having a one-time code is not enough: the flow must have asked for it
@@ -135,7 +160,7 @@ public class MaturaSignInPolicyAuthenticator implements Authenticator {
         } else {
             AuthenticationSessionModel auth = context.getAuthenticationSession();
             String requested = auth.getClientNote(Constants.REQUESTED_LEVEL_OF_AUTHENTICATION);
-            String level = requiredLevel(requested, required || SecondFactors.canBeChallenged(user));
+            String level = requiredLevel(requested, raisesLevel(required, user));
             if (level != null) {
                 auth.setClientNote(Constants.REQUESTED_LEVEL_OF_AUTHENTICATION, level);
             }
