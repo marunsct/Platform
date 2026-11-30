@@ -10,3 +10,7 @@ c0ae4506482086fd79131fa77f1a570181d97226:internal/api/scim_keycloak_test.go:gene
 6e0f66b683474425471f89f32a57531f0e53e6f7:scripts/e2e_invite_signup.mjs:generic-api-key:53
 6e0f66b683474425471f89f32a57531f0e53e6f7:scripts/e2e_invite_signup.mjs:generic-api-key:92
 6e0f66b683474425471f89f32a57531f0e53e6f7:scripts/e2e_invite_signup.mjs:generic-api-key:93
+fa49e357ebdaa2c0ae3ed2ef10b7109ad7553b09:internal/api/assistant_test.go:generic-api-key:298
+fa49e357ebdaa2c0ae3ed2ef10b7109ad7553b09:internal/assistant/limits_test.go:jwt:117
+fa49e357ebdaa2c0ae3ed2ef10b7109ad7553b09:internal/assistant/provider/provider_test.go:generic-api-key:22
+fa49e357ebdaa2c0ae3ed2ef10b7109ad7553b09:web/portal/src/assistant/panel.test.tsx:jwt:245
