@@ -34,6 +34,9 @@ const sequencerLock = 7351002
 func (s *Store) Sequence(ctx context.Context) (int, error) {
 	var n int
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := s.setLimits(ctx, tx); err != nil {
+			return err
+		}
 		var got bool
 		if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock($1)`, sequencerLock).Scan(&got); err != nil || !got {
 			return err
@@ -155,10 +158,14 @@ var pruneBatch = 10000
 // delete, not how much the feed keeps. A row older than keep behind a younger one waits until that one is due. The
 // number deleted is returned with an error too: earlier batches stay deleted.
 func (s *Store) PruneOutbox(ctx context.Context, keep time.Duration) (int64, error) {
+	ctx = LongWork(ctx)
 	var total int64
 	for {
 		var n int64
 		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+			if err := s.setLimits(ctx, tx); err != nil {
+				return err
+			}
 			var through *int64
 			if err := tx.QueryRow(ctx, `SELECT max(seq) FROM (
 					SELECT seq, bool_and(created_at < now() - $1::interval) OVER (ORDER BY seq) AS due

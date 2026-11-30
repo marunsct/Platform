@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/marunsct/Platform/internal/access"
 	"github.com/marunsct/Platform/internal/keycloak"
@@ -243,6 +244,8 @@ func (s *Server) Handler() http.Handler {
 	s.handle(mux, "GET /scim/v2/tenants/{tid}/ServiceProviderConfig", s.scim(s.scimServiceProviderConfig))
 	s.handle(mux, "GET /scim/v2/tenants/{tid}/ResourceTypes", s.scim(s.scimResourceTypes))
 	s.handle(mux, "GET /scim/v2/tenants/{tid}/Schemas", s.scim(s.scimSchemas))
+	s.handle(mux, "GET /scim/v2/tenants/{tid}/ResourceTypes/{id}", s.scim(s.scimGetResourceType))
+	s.handle(mux, "GET /scim/v2/tenants/{tid}/Schemas/{id}", s.scim(s.scimGetSchema))
 	s.handle(mux, "GET /scim/v2/tenants/{tid}/Users", s.scim(s.scimListUsers))
 	s.handle(mux, "POST /scim/v2/tenants/{tid}/Users", s.scim(s.scimCreateUser))
 	s.handle(mux, "GET /scim/v2/tenants/{tid}/Users/{id}", s.scim(s.scimGetUser))
@@ -311,6 +314,14 @@ func (s *Server) Handler() http.Handler {
 	s.handle(api, "PUT /v1/tenants/{tid}/security-policy", s.putSecurityPolicy)
 	s.handle(api, "GET /admin/v1/audit", s.adminListAudit)
 	s.handle(api, "GET /admin/v1/audit:verify", s.adminVerifyAudit)
+	s.handle(api, "GET /admin/v1/audit/export", s.exportInstallationAudit)        // installationsinks.go
+	s.handle(api, "GET /admin/v1/audit/sinks", s.listInstallationSinks)           // installationsinks.go
+	s.handle(api, "POST /admin/v1/audit/sinks", s.createInstallationSink)         // installationsinks.go
+	s.handle(api, "PATCH /admin/v1/audit/sinks/{id}", s.patchInstallationSink)    // installationsinks.go
+	s.handle(api, "DELETE /admin/v1/audit/sinks/{id}", s.deleteInstallationSink)  // installationsinks.go
+	s.handle(api, "GET /admin/v1/operator-tokens", s.listOperatorTokens)          // operatortokens.go
+	s.handle(api, "POST /admin/v1/operator-tokens", s.createOperatorToken)        // operatortokens.go
+	s.handle(api, "DELETE /admin/v1/operator-tokens/{id}", s.revokeOperatorToken) // operatortokens.go
 	s.handle(api, "GET /v1/apps", s.listApps)
 	s.handle(api, "PUT /admin/v1/apps/{slug}", s.applyApp)
 	s.handle(api, "GET /v1/apps/{slug}/roles", s.listRoles)
@@ -348,6 +359,8 @@ func (s *Server) Handler() http.Handler {
 	s.handle(api, "POST /v1/tenants/{tid}/sso", s.createSSO)
 	s.handle(api, "PATCH /v1/tenants/{tid}/sso", s.updateSSO)
 	s.handle(api, "DELETE /v1/tenants/{tid}/sso", s.deleteSSO)
+	s.handle(api, "PUT /v1/tenants/{tid}/sso", s.replaceSSO)
+	s.handle(api, "POST /v1/tenants/{tid}/sso:refresh", s.refreshSSO)
 	s.handle(api, "GET /v1/tenants/{tid}/domains", s.listDomains)
 	s.handle(api, "POST /v1/tenants/{tid}/domains", s.addDomain)
 	s.handle(api, "POST /v1/tenants/{tid}/domains/{domain}", s.verifyDomain) // {domain}:verify
@@ -406,6 +419,7 @@ func (s *Server) Handler() http.Handler {
 	s.handle(api, "POST /admin/v1/tenants/{tid}/owner-invitation", s.sendOwnerInvitation)
 	s.handle(api, "PUT /admin/v1/tenants/{tid}/apps/{app}/db-server", s.assignDBServer)
 	s.handle(api, "PUT /admin/v1/tenants/{tid}/apps/{app}/bindings/{service}/instance", s.assignInstance)
+	s.handle(api, "POST /admin/v1/tenants/{tid}/apps/{app}/bindings/{service}", s.adminBindingAction) // {service}:data-deleted
 	s.handle(api, "GET /admin/v1/tenants/{tid}/signup-links", s.adminSignupCounts)
 	s.handle(api, "GET /admin/v1/tenants/{tid}/support-access", s.adminListSupportAccess)
 	s.handle(api, "POST /admin/v1/tenants/{tid}/support-access", s.requestSupportAccess)
@@ -461,6 +475,12 @@ func (s *Server) served(mux *http.ServeMux) http.Handler {
 		if limit := s.requestLimit(r); limit > 0 {
 			ctx, cancel := context.WithTimeout(r.Context(), limit)
 			defer cancel()
+			if limit == longRequestTimeout {
+				ctx = store.LongWork(ctx)
+				// the server's write timeout would cut the connection long before, and what was done would not be
+				// reported; ordinary and streaming routes keep it. A writer that has no deadline needs none.
+				_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(limit + longWriteGrace))
+			}
 			r = r.WithContext(ctx)
 		}
 		mux.ServeHTTP(w, r)
@@ -497,12 +517,15 @@ const (
 	requestTimeout = 25 * time.Second
 	// longRequestTimeout is for the calls that work through many records.
 	longRequestTimeout = 10 * time.Minute
+	// longWriteGrace is how long after such a call's deadline its answer may still be written.
+	longWriteGrace = 30 * time.Second
 )
 
 // timedRoutes holds the routes whose deadline is not requestTimeout; limits says what it is (0: none).
 var timedRoutes, timedLimits = func() (*http.ServeMux, map[string]time.Duration) {
 	limits := map[string]time.Duration{
 		"GET /v1/tenants/{tid}/audit/export": 0, // streams for as long as the receiver keeps reading
+		"GET /admin/v1/audit/export":         0, // as the tenant's
 		assistantTurnPattern:                 0, // streams; the turn has its own limit (MATURA_ASSISTANT_TURN_TIMEOUT)
 	}
 	for _, p := range []string{
@@ -518,6 +541,9 @@ var timedRoutes, timedLimits = func() (*http.ServeMux, map[string]time.Duration)
 		"PUT /scim/v2/tenants/{tid}/Groups/{id}",
 		"PATCH /scim/v2/tenants/{tid}/Groups/{id}",
 		"DELETE /scim/v2/tenants/{tid}/Groups/{id}",
+		"PUT /v1/tenants/{tid}/apps/{app}",                  // grants the roles of mapped SCIM groups to all their members
+		"POST /v1/tenants/{tid}/scim/group-mappings",        // grants the role to every member of the groups it names
+		"DELETE /v1/tenants/{tid}/scim/group-mappings/{id}", // revokes it from every member
 	} {
 		limits[p] = longRequestTimeout
 	}
@@ -539,6 +565,13 @@ func (s *Server) requestLimit(r *http.Request) time.Duration {
 		return s.requestTimeout
 	}
 	return requestTimeout
+}
+
+// databaseGaveUp says whether Postgres ended a statement at a limit: statement_timeout (or a cancel request) or
+// lock_timeout. The transaction was rolled back, so the caller may try again.
+func databaseGaveUp(err error) bool {
+	var pg *pgconn.PgError
+	return errors.As(err, &pg) && (pg.Code == "57014" || pg.Code == "55P03") // query_canceled, lock_not_available
 }
 
 // statusProbe takes what the router's own answer to an unmatched request would be, without sending it.
@@ -690,6 +723,9 @@ func (s *Server) authenticate(next, appNext http.Handler) http.Handler {
 			}
 			ctx := store.WithActor(withPrincipal(r.Context(), Principal{AppID: app.ID}), actor)
 			appNext.ServeHTTP(w, r.WithContext(withApp(ctx, app)))
+			return
+		}
+		if s.serveOperatorToken(w, r, actor, next) { // an operator API token (operatortokens.go)
 			return
 		}
 		p, err := s.auth.Authenticate(r)
@@ -949,7 +985,7 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, errIPNotAllowed):
 		s.auditDenied(r, "ip-not-allowed")
 		problem(w, http.StatusForbidden, "ip-not-allowed", err.Error())
-	case timedOut(r, err):
+	case timedOut(r, err) || databaseGaveUp(err):
 		s.log.ErrorContext(r.Context(), "request timed out", "method", r.Method, "path", r.URL.Path, "err", err)
 		w.Header().Set("Retry-After", "5")
 		problem(w, http.StatusServiceUnavailable, "timeout", "the request took too long and was stopped; what it had "+
@@ -961,6 +997,11 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 var errForbidden = errors.New("you do not have permission to do this")
+
+// notImplemented answers a route that is registered and documented but whose handler is not written yet.
+func notImplemented(w http.ResponseWriter) {
+	problem(w, http.StatusNotImplemented, "not-implemented", "this endpoint is not built in this version")
+}
 
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))

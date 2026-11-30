@@ -54,11 +54,19 @@ interface until TS17).
   that deadline plus a minute. Meanwhile a retry gets 409 `idempotency-in-flight` with `Retry-After`; after it, 409
   `idempotency-unknown`. The request is **not** run again under that key, because its change may have been committed:
   the caller checks what it made and, if it has to run again, sends it with a new key. The key is cleared with the
-  others after 24 hours.
+  others after 24 hours: the purger deletes expired keys in batches every minute (§5.3), and a claim replaces an
+  expired key it finds before then.
 - Request deadline: every API request has 25 seconds, after which it answers 503 `timeout` with `Retry-After` and
   what it had not committed is rolled back. The calls that work through many records have 10 minutes (user import,
   `keys:rewrap`, bulk invitations, SCIM Bulk and group writes, role renames and deletions, export downloads and app
-  snapshots). The streamed audit export has none.
+  snapshots), and their response may be written until 30 seconds after that, in place of the server's 30 second write
+  timeout. The streamed audit export has none.
+- Database limits: every transaction of maturad sets `statement_timeout` and `lock_timeout` for itself
+  (`MATURA_DB_STATEMENT_TIMEOUT`, `MATURA_DB_LOCK_TIMEOUT`), in the statement that sets the `matura.*` settings.
+  Background loops, tenant exports, `keys:rewrap` and the calls with 10 minutes may run a statement for 10 minutes (or
+  the configured time, if longer); lock waits keep the same limit, except the wait for the advisory lock under which an
+  app's Keycloak client is kept, which ends after 2 minutes. Reaching a limit (SQLSTATE `57014` or `55P03`) answers 503
+  `timeout`. Migrations and leader lock connections are not affected.
 
 ## 3. Control-plane schema
 
@@ -431,11 +439,30 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   **purger** (`internal/lifecycle`, one active replica, advisory lock 7351007,
   every minute) moves due tenants to `deleting` — `tenant.deleting` to every app, placements `retiring` (§7.3 step
   5), pending invitations revoked, support access ended — and marks a `deleting` tenant `deleted` (`tenant.deleted`)
-  once none of its placements holds data. Events: `tenant.suspended`, `tenant.reactivated`, `tenant.updated` (plan,
+  once none of its placements holds data. Each tenant has its own transaction, and each step of a round runs whatever
+  an earlier one did: a tenant (or access review) that fails is logged and tried again next round without holding up
+  the others. Events: `tenant.suspended`, `tenant.reactivated`, `tenant.updated` (plan,
   name, settings, restore to suspended), `tenant.deleting`, `tenant.deleted`; every payload is the tenant with its
   status. In events and snapshots a `pending_deletion` tenant appears as `suspended` (contract statuses are
   unchanged) with `purge_after`, and the operator's `status_reason` is left out; `GET /v1/me/tenants` and member
   reads leave it out too.
+- **What deletion removes.** When a tenant becomes `deleted`, in the same transaction: its keys are destroyed
+  (§9.2), its audit destinations disabled, and the rows that identify its people or claim a shared name are deleted:
+  `tenant_domain` (so another tenant can verify the domain), `scim_token`, `scim_user`, `scim_group`,
+  `scim_group_member`, `scim_group_mapping`, `scim_managed_grant`, `invitation`, `access_review`,
+  `access_review_item`, `support_access`, `agent_consent`, `security_policy`, `billing_customer` and
+  `tenant_export`. Memberships become `removed` and grants `revoked`, without events (apps had `tenant.deleting` and
+  `tenant.deleted`). `tenant.data_purged` records the counts in the tenant's audit log. The SSO connection is marked
+  (`tenant_sso.remove_idp_at`, migration 0062); the purger then removes its identity provider from Keycloak (at once
+  when Keycloak is not configured) and the row (`sso.deleted`); a failure is tried again next round. Tenants deleted
+  before this version are picked up the same way, hourly, while they still hold a domain or an unmarked connection. What
+  stays: the tenant row (slugs are never reused), bindings, the audit log (its own retention, §14.4), usage
+  (`MATURA_USAGE_RETENTION`, §22.2), accounts (`app_user`, which may belong to other tenants), and backups (§10.3).
+- **An app that never confirms.** `POST /admin/v1/tenants/{tid}/apps/{app}/bindings/{service}:data-deleted`
+  (operators, with the second factor operator access requires) stands in for the app's own `:deleted`, for an app
+  that is gone: only while the tenant is `deleting` (409 otherwise) and the binding `retiring`; the app may be
+  disabled. App-managed storage becomes `deleted`; platform-managed storage is dropped by the provisioner. Recorded
+  as `binding.data_deleted_confirmed` in the tenant's and the installation's audit logs.
 - **Who creates tenants.** With `MATURA_TENANT_SIGNUP=open` (default) any signed-in person may, and becomes its
   owner; with `operators` only operators may. The portal offers **Create organisation** (in the switcher, and to a
   person with no organisation) only when it is `open`.
@@ -1642,8 +1669,11 @@ Valkey instance announces), may be private and are not filtered; webhooks never 
 | `MATURA_MIGRATE_DATABASE_URL` | same database, owner role: used by `maturad migrate`, and, when set while serving, to migrate at start-up. A direct connection (migrations hold a session advisory lock) |
 | `MATURA_MIGRATE_LOCK_TIMEOUT` | how long a migration waits for a lock before it gives way and tries again (§10.1): a Go duration from `1ms` to `24h` (default `10s`), or `0` to wait for ever |
 | `MATURA_RUNTIME_ROLE` | role that receives table privileges after migrations (default `matura_app`) |
+| `MATURA_DB_STATEMENT_TIMEOUT` | the longest a statement on the control-plane database may run: a Go duration from `1ms` to `24h` (default `30s`), or `0` for no limit. Long work has at least 10 minutes (§2) |
+| `MATURA_DB_LOCK_TIMEOUT` | the longest such a statement may wait for a lock: a Go duration from `1ms` to `24h` (default `5s`), or `0` for no limit (§2). Migrations have their own, `MATURA_MIGRATE_LOCK_TIMEOUT` |
 | `MATURA_WORKER_DATABASE_URL` | same database, runtime role, over a direct (unpooled) connection: where the background loops hold their locks (§8.1); default `MATURA_DATABASE_URL`. Set it whenever `MATURA_DATABASE_URL` goes through a transaction pooler |
 | `MATURA_HTTP_ADDR` | default `:6001` |
+| `MATURA_LOG_LEVEL` | the least severe lines maturad logs: `debug`, `info` (default), `warn` or `error` |
 | `MATURA_SHUTDOWN_DELAY` | how long maturad keeps serving after `SIGTERM` once readiness fails (Go duration; default `5s`, `0s` in development; §10.2) |
 | `MATURA_INTERNAL_ADDR` | a listener of its own for `/internal/v1` (§4), e.g. `:6007`; it then is not on `MATURA_HTTP_ADDR`. Unset: `MATURA_HTTP_ADDR` serves it. Needs `MATURA_INTERNAL_TOKEN`; an address that cannot be opened stops maturad. It stays open while maturad drains (§10.2) |
 | `MATURA_INTERNAL_ON_PUBLIC` | `on` serves `/internal/v1` on `MATURA_HTTP_ADDR` besides `MATURA_INTERNAL_ADDR`, for an upgrade in progress (default `off`) |
@@ -1665,6 +1695,7 @@ Valkey instance announces), may be private and are not filtered; webhooks never 
 | `MATURA_PORTAL_CLIENT_ID` | public Keycloak client the portal and the accept page sign in with (default `matura-console`) |
 | `MATURA_SMTP_ADDR` | `host:port` of the mail relay; unset: emails are queued, not sent |
 | `MATURA_SMTP_FROM`, `MATURA_SMTP_USER`, `MATURA_SMTP_PASSWORD` | sender address (default `no-reply@matura.local`) and optional login |
+| `MATURA_SMTP_SECURITY` | `starttls` (required), `tls` (TLS from the first byte) or `none` (TLS not required); default `starttls`, `none` in development. Outside development `none` needs a loopback `MATURA_SMTP_ADDR`. Read and checked at start-up; delivery does not apply it yet and still uses STARTTLS only when the server offers it |
 | `MATURA_KEYCLOAK_CLIENT_SECRET` | secret of the realm's `matura-admin` client; unset: the session, MFA and SSO endpoints answer 503 and erasure does not delete Keycloak accounts |
 | `MATURA_KEYCLOAK_CLIENT_ID` | default `matura-admin` |
 | `MATURA_KEYCLOAK_URL` | Keycloak base URL maturad calls (default: from `MATURA_ISSUER`; the realm is always the issuer's). It needs `/realms` and `/admin`, so it must not pass through a proxy that publishes only the sign-in paths: the Helm chart sets it to its Keycloak's Service (`keycloak.adminURL`) |
@@ -1675,7 +1706,11 @@ Valkey instance announces), may be private and are not filtered; webhooks never 
 | `MATURA_OPERATOR_SECOND_FACTOR` | `required` or `off`: whether operator access takes proof of a second factor (`acr` 2); unset: `required` on an installation new at migration 0052, `off` on one upgraded to it (§4) |
 | `MATURA_OPERATOR_SERVICE_ACCOUNTS` | `off` (default) refuses operator access to a client's service account that holds the operator role (§4); `on` allows it |
 | `MATURA_TENANT_SIGNUP` | who may create tenants (`POST /v1/tenants`): `open` (any signed-in person, default) or `operators` (anyone else gets 403 `tenant-signup-closed`; `GET /v1/me` reports the setting as `tenant_signup`) |
+| `MATURA_DEFAULT_PLAN` | the plan of an organisation that someone who is not an operator creates; unset: no plan, so no limits. Read at start-up; not applied yet |
+| `MATURA_MAX_TENANTS_PER_USER` | how many organisations one account may own: a whole number (default `10`), or `0` for any number. Operators are not held to it. Read and checked at start-up; not applied yet |
 | `MATURA_TENANT_DELETE_GRACE` | how long a deleted tenant can be restored before it is purged (Go duration, default `720h`) |
+| `MATURA_USAGE_RETENTION` | how long usage events are kept (§22.2): days such as `400d` (default), or a Go duration of whole days such as `9600h`; at least `35d`. Applied hourly by the purger |
+| `MATURA_INSTALLATION_AUDIT_RETENTION` | how long the installation's own audit events are kept (§14.4): days such as `730d` (at least `400d`), or `keep` (default) to keep them for ever. Applied hourly by the purger |
 | `MATURA_RATE_LIMIT_PUBLIC`, `_AUTH_FAILURES`, `_APP`, `_SCIM`, `_USER` | rate limits, `<per second>:<burst>` or `off` (§9.4) |
 | `MATURA_TRUSTED_PROXIES` | comma-separated addresses or CIDR ranges of reverse proxies whose `X-Forwarded-For` is believed; unset: the connection's address is the client's |
 | `MATURA_PRODUCT_NAME` | name on the trust page and in readiness reports (default `Matura`) |
@@ -1689,8 +1724,8 @@ Valkey instance announces), may be private and are not filtered; webhooks never 
 
 `maturad migrate` applies pending migrations as the owner in `MATURA_MIGRATE_DATABASE_URL`, grants
 `MATURA_RUNTIME_ROLE` its privileges (including `SELECT` on `schema_migrations`) and exits, with status 0 on success.
-Besides those two it reads only `MATURA_MIGRATE_LOCK_TIMEOUT`, so a migration job holds only the owner credential and
-the serving pods only the runtime one. It needs the same certificate authorities as the serving pods to verify the
+Besides those two it reads only `MATURA_MIGRATE_LOCK_TIMEOUT` and `MATURA_LOG_LEVEL`, so a migration job holds only
+the owner credential and the serving pods only the runtime one. It needs the same certificate authorities as the serving pods to verify the
 database (the Helm chart gives it
 `trustedCA.existingSecret` too). A server started without `MATURA_MIGRATE_DATABASE_URL` does not migrate: it refuses to start while any of its
 own migrations is not applied (a database that is ahead is accepted, so old replicas keep running during a rolling
@@ -1923,9 +1958,15 @@ destroys its keys. A person's erasure inside a tenant that lives on is still a p
   4. `audit_redaction` gets a row (§14.3).
   5. `app_user` keeps its id (apps' foreign keys stay valid) with email, name, avatar and locale cleared and status
      `deleted` (`user.deleted`). An old token never brings it back.
-- Then maturad deletes the sign-in account through the `api.UserDirectory` interface (`DeleteUser(ctx, id)`),
-  when one is configured with `Server.SetUserDirectory`; nil skips it. A failure is logged and recorded as
-  `user.directory_delete_failed`; the erasure in Matura stands. maturad does not wire a Keycloak implementation yet.
+  6. The account is queued in `directory_deletion` (migration 0068, operator scope only) for deletion in the
+     identity provider.
+- Then maturad tries that deletion at once through the `api.UserDirectory` interface (`DeleteUser(ctx, id)`, the
+  Keycloak admin client; an account already gone is a success), also when the caller has gone away. A failure is
+  logged and recorded as `user.directory_delete_failed`; the erasure in Matura stands. The privacy worker's leader
+  repeats what is due, after 30 s and then twice as long each time up to an hour, until it succeeds, and then removes
+  the row. Without Keycloak the rows wait. The same queue removes accounts maturad made and then could not use (a
+  refused SCIM provisioning or temporary-password invitation). Only accounts of erased users, and accounts Matura has
+  no user for, are ever deleted: a queued account that a living user holds is taken off the queue.
 
 ### 14.3 Pseudonymising erased users in the audit log
 
@@ -1963,8 +2004,13 @@ Audit events are hashed and append-only, so erasure cannot edit them without bre
 - A trigger on `audit_chain` refuses any change of the anchor except by the owner role, so the runtime role cannot
   hide events from verification by moving it.
 - Verification and exports start at the anchor: the first remaining event's `prev_hash` must equal `anchor_hash`
-  (`TestAuditRetention`). Installation events (no tenant) are not purged yet; archive tiers (doc 07: 7 years) come
-  with the backup module.
+  (`TestAuditRetention`).
+- Installation events (no tenant) are kept for ever unless `MATURA_INSTALLATION_AUDIT_RETENTION` is set (at least
+  400 days). The purger then runs, hourly, `matura_audit_purge_installation(days, limit)` (migration 0063): the same
+  rule on the installation chain, for operator scope only, refusing less than 400 days, at most 50,000 events a
+  transaction, each followed by `audit.purged` in that chain. The owner's DELETE policy on `audit_event` covers both
+  chains; `matura_audit_purge` still refuses anything but the transaction's tenant. Archive tiers (doc 07: 7 years)
+  come with the backup module.
 ## 15. Readiness (TS24, TS25)
 
 Readiness evaluates controls against the installation's real state and reports gaps; it never claims compliance
@@ -2173,16 +2219,23 @@ reach a sign-in account.
 tenant_domain(tenant_id, domain, challenge, verified_at, last_checked_at, last_error, version, created_at)
               PK(tenant_id, domain); UNIQUE(domain) WHERE verified_at IS NOT NULL
 tenant_sso(tenant_id PK, alias UNIQUE, protocol oidc|saml, display_name, config jsonb, client_secret bytea (sealed,
-           AAD "tenant_sso:<tenant id>"), default_tenant_role, sso_only, version, created_by, created_at, updated_at)
+           AAD "tenant_sso:<tenant id>"), default_tenant_role, sso_only, jit, certificate_expires_at,
+           certificate_warned_at, remove_idp_at, version, created_by, created_at, updated_at)
 ```
 
-Both have forced RLS (migration 0011; `sso_only` is migration 0032).
+Both have forced RLS (migration 0011; `sso_only` is migration 0032, `remove_idp_at` 0062, `jit` and the certificate
+columns 0064).
 
 - **Domains:** owners and admins claim a domain and publish `TXT _matura-challenge.<domain>` =
   `matura-verification=<challenge>` (24 random bytes). `POST …:verify` looks it up (`net.Resolver`, 10 s) and marks
   the domain verified; only one tenant can hold a domain verified (409). Changes are audited (`domain.*`). Owners
   and admins remove an unverified domain; a verified one is removed by owners only (403), because the connection and
-  SSO only apply to those, and while `sso_only` is on the last verified domain stays (422).
+  SSO only apply to those, and while `sso_only` is on the last verified domain stays (422). The purger looks up each
+  verified domain's record again when its last check is 30 days old (ten a round, 5 s each, oldest first). A missing
+  record does not unverify the domain: it sets `last_checked_at` and `last_error`, is audited once as
+  `domain.check_failed` (and `domain.check_passed` when it is back), and fails the readiness control
+  `tenant-sso-identity-provider`. `…:verify` on a verified domain checks it at once the same way. A deleted tenant's
+  domains are released when its deletion finishes (§5.3).
 - **Connection:** one per company tenant, after at least one domain is verified. Only owners create it, set
   `sso_only` and delete it; admins read it. Whoever runs the identity provider can sign in as an account whose
   address is in a verified domain (it is linked to the existing account, and no second factor Keycloak holds is asked
@@ -2195,13 +2248,30 @@ Both have forced RLS (migration 0011; `sso_only` is migration 0032).
   flow `matura sso post login`. The OIDC client secret is sealed with the KEK and never returned. The response
   shows what the IdP's administrator registers: `redirect_uri` (OIDC redirect or SAML ACS URL), SAML `entity_id`
   and `metadata_url`. Deleting the connection removes the Keycloak identity provider and its account links.
+- **Changing it:** `PUT /v1/tenants/{tid}/sso` (owners; `If-Match` optional, checked before Keycloak is called)
+  takes the body of `POST` with the protocol unchanged (422 otherwise): Keycloak imports the document again and
+  `PutIdentityProvider` updates provider `t-<slug>` in place and replaces its mappers, so account links, `sso_only`
+  and `jit` stay. An omitted `client_secret` keeps the stored one (unsealed and sent again); an omitted
+  `display_name`, `default_tenant_role` or SAML attribute name keeps its value. Audited `sso.updated`. A save that
+  fails after Keycloak was updated is logged and answered as an error; sending it again repairs it.
+  `POST /v1/tenants/{tid}/sso:refresh` (owners and admins) imports the stored `discovery_url` or `metadata_url` again
+  with every other setting as it is (`sso.refreshed`), for a certificate rollover.
+- **SAML certificate expiry:** at every import maturad parses Keycloak's `signingCertificate` (base64 DER, several
+  separated by commas) and keeps the latest `notAfter` as `certificate_expires_at`, returned with the connection:
+  sign-ins fail once every certificate has expired. The purger mails the tenant's active owners when it is 30 days
+  away or past, once per expiry (`certificate_warned_at`; a new expiry from an import resets it), audited as
+  `sso.certificate_expiring`; the readiness control `tenant-sso-identity-provider` fails meanwhile. OIDC has no
+  certificate to watch (keys come from the provider's JWKS), and a client secret's expiry is not published.
 - **Sign-in:** both flows start with the extension's `matura-sso` authenticator, which calls
   `POST /internal/v1/sso-login`: the asserted email must be in a domain the provider's tenant verified, so a
   tenant's IdP can never sign in someone else's address (`domain_not_verified`). The first-login flow then creates
   the user or links the existing user with the same email (`idp-create-user-if-unique`, `idp-auto-link`); the
   post-login flow passes the user id and maturad adds them to the tenant with the connection's
   `default_tenant_role` and each enabled app's default role (just-in-time). A deactivated membership is refused
-  (`member_deactivated`). So is a removed one while the tenant has a SCIM token that is neither revoked nor expired
+  (`member_deactivated`). With `jit` off (`PATCH …/sso {"jit_provisioning": "off"}`, owners; default `on`) nobody
+  joins at sign-in: someone who is not an active member is refused `not_provisioned` ("your organisation has not
+  given you access"), already at the first-login check when no active member has the asserted address, so Keycloak
+  makes no account. So is a removed one while the tenant has a SCIM token that is neither revoked nor expired
   (`not_provisioned`): the directory decides who belongs then, so signing in does not undo a removal, one made by hand
   included, until the directory provisions the person again. Someone whose account was erased cannot be recognised.
 - **First sign-ins refused.** Before Keycloak links an account, `matura-sso` looks at the one it would link (by the
@@ -2230,7 +2300,7 @@ Both have forced RLS (migration 0011; `sso_only` is migration 0032).
   and 422 `realm-outdated` when the realm lacks the `matura reset credentials` flow that came with these checks (the
   admin role maturad holds can list flows, not read their steps or bindings). Deleting the connection ends it.
 - **Not built yet:** group-to-role mapping from groups asserted at sign-in (SCIM groups map to roles, §19), Ory Polis,
-  certificate expiry warnings, test-connection trace and the portal wizard.
+  test-connection trace and the portal wizard.
 - **Mock identity provider:** `cmd/matura-mockidp` is an OpenID Connect and SAML 2.0 provider for tests and CI
   ([guide](../guide/sso.md#testing-sign-in-in-ci-the-mock-identity-provider)). Its XML signatures come from
   `github.com/russellhaering/goxmldsig` (Apache-2.0; with `github.com/beevik/etree`, BSD-2-Clause), the maintained
@@ -2400,17 +2470,24 @@ directory is told apart (migration 0016).
   first-login flow links by email). The person is adopted if already in the tenant (for example after a
   just-in-time SSO sign-in), otherwise they join with the SSO connection's `default_tenant_role` (else `member`)
   and each enabled app's default role, within `max_members` (403 with "plan limit" otherwise; the Keycloak account
-  created for the attempt is deleted). Agents and service accounts (§20) are never provisioned or listed.
+  created for the attempt is deleted, §14.2). A linked account is changed only once the database would take the
+  provisioning, and Matura records the account in the same transaction as the provisioning. The account of an erased
+  user that is still in Keycloak is not linked: 503, and its deletion is queued. Agents and service accounts (§20)
+  are never provisioned or listed.
 - **Replace and PATCH:** PATCH supports `add`, `replace`, `remove` (any case), paths with sub-attributes
   (`name.familyName`), value filters (`emails[type eq "work"].value`, `members[value eq "…"]`), the enterprise
   schema prefix, path-less values, and Entra ID's forms (`"True"`/`"False"` strings, removing members by a value
   list, `manager` as a plain id). It is applied to the current resource and stored like a PUT under the version
-  that was read (a concurrent change answers 412). A replacement that changes nothing keeps the version, so retries
+  that was read. When the resource changed in between, a request without `If-Match` is applied again (up to three
+  times, then 412); one with it answers 412 (groups likewise). Keycloak is changed only after a trial run of the save
+  in the database (version, unique `userName`, `externalId` and email, last owner), and is put back if the save fails
+  all the same. A replacement that changes nothing keeps the version, so retries
   are harmless. A changed email must stay in a verified domain. When the tenant controls the account (§16.3) it
   follows: in Keycloak, email, first and last name, and user attributes `employeeNumber` and `department` (declared
   in the realm's user profile); in Matura, email and display name. Otherwise (say the person moved the account to an
   address elsewhere) only the tenant's SCIM record changes, and deprovisioning does not sign them out.
-- **Deactivate** (`active: false`): the membership is deactivated (never the last active owner's: 400), grants made
+- **Deactivate** (`active: false`): the membership is deactivated (never the last active owner's: 409, here and on
+  DELETE, audited once per membership state as `scim.last_owner_refused`), grants made
   by group mappings are revoked, and, when the tenant controls the account, the person is signed out of every Keycloak session at once (refresh tokens
   stop; access tokens run out within 5 minutes, and token issuance refuses the deactivated membership). A repeated
   deactivation signs out again, so a retry after Keycloak failed (503) completes it. Reactivating restores the
@@ -2430,14 +2507,15 @@ Groups have `displayName` (unique per tenant, ignoring case), `externalId` and `
 same tenant; others 400). Create, read, list (filters `displayName`, `externalId`, `id`, `members[value eq "…"]`;
 `excludedAttributes=members` skips loading members), PUT, PATCH (answers 204 with the new ETag) and DELETE.
 
-Owners and admins map group names to app roles: `POST /v1/tenants/{tid}/scim/group-mappings {group, app, role}`
-(list, delete). This was chosen over a naming convention (`app:role` as the group name) because group names belong
+Owners and admins map groups to app roles: `POST /v1/tenants/{tid}/scim/group-mappings {group, app, role}`
+(list, delete). `group` names a group by display name (ignoring case), `externalId` (exact) or id. This was chosen over a naming convention (`app:role` as the group name) because group names belong
 to the customer's directory and are used for other things. Grants stay user grants, so apps and tokens need no
-change: after every membership change, rename, deletion, mapping change, deactivation or reactivation maturad
+change: after every group membership change, change of name or `externalId`, deletion, mapping change, enabling of
+an app, deactivation, reactivation or return to the tenant (by SCIM or any other way) maturad
 reconciles each affected person: for every mapped (app, role) of their groups, when they are an active member and
 the app is enabled, a tenant-wide grant is created unless they already hold that role, and remembered in
 `scim_managed_grant`; a remembered grant no longer backed by a group is revoked. Grants made by hand are never
-touched. A mapping made for an app the tenant enables later takes effect at the next change of the group. Renaming
+touched. A mapping made for an app the tenant enables later takes effect when it is enabled. Renaming
 a role moves its mappings to the new name (`scim.mapping_updated`), so the grants they made stay; a mapping of the
 same group to the new name left behind by a deleted role is removed.
 Membership changes are also emitted as `scim_group.member_added` and `scim_group.member_removed` (payload
@@ -2459,12 +2537,14 @@ audit log by `actor=scim:<name>`.
 
 ### 19.6 Bulk
 
-`POST /scim/v2/tenants/{tid}/Bulk` (RFC 7644 §3.7) takes a `BulkRequest` of up to 1000 operations and 1 MB. Each
+`POST /scim/v2/tenants/{tid}/Bulk` (RFC 7644 §3.7) takes a `BulkRequest` of up to 100 operations and 1 MB. Each
 operation runs through the same handler as the single request, in the order sent, with no transaction across them.
 POST needs a `bulkId`; `bulkId:<id>` in a later operation's path or data is replaced by the id the earlier POST
 created, and one naming nothing created earlier fails that operation with 409 `invalidValue` (forward references
 are not reordered). `version` is sent as `If-Match`. `failOnErrors: n` stops after n failures. The `BulkResponse`
 has one entry per operation run with `status`, `location`, `version`, and the SCIM error as `response` on failure.
+No operation is started more than 20 seconds after the request arrived: each one left has an entry with status 503,
+which does not count towards `failOnErrors`, and the client sends those again.
 
 Not built yet: sorting, `or`/`not`/`co`/`sw` filters, per-tenant rate limits, a CSV
 import, SCIM-provisioned agents (§20), and tenant export of SCIM groups.
@@ -2669,6 +2749,11 @@ limited or used meter's current period under `usage.meters`.
 - **Thresholds** — the first time in a period a meter reaches 80% and then 100% of its limit, maturad emits
   `matura.usage.threshold` (`meter`, `period_start`, `used`, `limit`, `percent`, `hard`) to the app, and it is
   audited.
+- **Retention** — the purger deletes usage events that occurred more than `MATURA_USAGE_RETENTION` ago (default 400
+  days, at least 35, the window of late usage), hourly, oldest first, 10,000 a statement (index
+  `usage_event_occurred`, migration 0062). With a billing provider configured only events at or before its export
+  cursor go; events in a dead letter stay. `day` counters older than the retention go as well; `month` and `total`
+  counters stay. After the retention an event id is forgotten, so a reused id is new usage.
 - **SDK** — `GET /v1/apps/{app}/tenants/{tid}/entitlements` gives the tenant's features and the app's meters
   (`ETag`: the tenant's version). The Go SDK's `EntitlementCache` keeps it for 30 s and serves a stale copy when
   maturad is down. `ConsumeQuota` and `RecordUsage` wrap the calls.

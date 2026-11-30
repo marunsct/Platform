@@ -102,8 +102,20 @@ func (s *Store) GetDomain(ctx context.Context, sc Scope, tenantID uuid.UUID, dom
 	return out, err
 }
 
+// The DNS record that proves a tenant holds a domain: TXT DomainChallengePrefix+<domain> =
+// DomainChallengeValue+<challenge>.
+const (
+	DomainChallengePrefix = "_matura-challenge."
+	DomainChallengeValue  = "matura-verification="
+)
+
+// DomainRecheckEvery is how often a verified domain's record is looked up again.
+const DomainRecheckEvery = 30 * 24 * time.Hour
+
 // RecordDomainCheck stores the outcome of a DNS check: verified when checkErr is empty. A domain another tenant
-// verified first answers ErrConflict.
+// verified first answers ErrConflict. A verified domain stays verified whatever a later check finds: it records when
+// it was checked and what went wrong (last_error), and a change between the two is audited
+// (domain.check_failed, domain.check_passed).
 func (s *Store) RecordDomainCheck(ctx context.Context, sc Scope, tenantID uuid.UUID, domain, checkErr string) (Domain, error) {
 	var out Domain
 	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
@@ -112,13 +124,20 @@ func (s *Store) RecordDomainCheck(ctx context.Context, sc Scope, tenantID uuid.U
 		if err != nil {
 			return err
 		}
-		if checkErr != "" {
+		if checkErr != "" || cur.VerifiedAt != nil {
 			out, err = scanDomain(tx.QueryRow(ctx, `UPDATE tenant_domain SET last_checked_at = now(), last_error = $3
-				WHERE tenant_id = $1 AND domain = $2 RETURNING `+domainCols, tenantID, domain, checkErr))
-			return err
-		}
-		if cur.VerifiedAt != nil {
-			out = cur
+				WHERE tenant_id = $1 AND domain = $2 RETURNING `+domainCols, tenantID, domain, nullable(checkErr)))
+			if err != nil || cur.VerifiedAt == nil {
+				return err
+			}
+			switch {
+			case checkErr != "" && cur.LastError == nil:
+				return audit(ctx, tx, tenantID, "domain.check_failed", domainTarget(tenantID, domain),
+					map[string]any{"domain": domain, "error": checkErr})
+			case checkErr == "" && cur.LastError != nil:
+				return audit(ctx, tx, tenantID, "domain.check_passed", domainTarget(tenantID, domain),
+					map[string]any{"domain": domain})
+			}
 			return nil
 		}
 		v, err := nextVersion(ctx, tx)
@@ -137,6 +156,32 @@ func (s *Store) RecordDomainCheck(ctx context.Context, sc Scope, tenantID uuid.U
 		return audit(ctx, tx, tenantID, "domain.verified", domainTarget(tenantID, domain), map[string]any{"domain": domain})
 	})
 	return out, err
+}
+
+// DomainsToRecheck lists up to limit verified domains of tenants that are not deleted whose record was last looked
+// up more than DomainRecheckEvery ago, the oldest check first (the lifecycle worker).
+func (s *Store) DomainsToRecheck(ctx context.Context, limit int) ([]Domain, error) {
+	var out []Domain
+	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT `+domainColsOf("d")+` FROM tenant_domain d
+			JOIN tenant t ON t.id = d.tenant_id AND t.status IN ('active', 'suspended')
+			WHERE d.verified_at IS NOT NULL AND d.last_checked_at < now() - make_interval(secs => $1)
+			ORDER BY d.last_checked_at LIMIT $2`, DomainRecheckEvery.Seconds(), limit)
+		if err != nil {
+			return err
+		}
+		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (Domain, error) { return scanDomain(r) })
+		return err
+	})
+	return out, err
+}
+
+func domainColsOf(alias string) string {
+	cols := strings.Split(domainCols, ", ")
+	for i, c := range cols {
+		cols[i] = alias + "." + c
+	}
+	return strings.Join(cols, ", ")
 }
 
 func errDomainConflict() error {
@@ -191,23 +236,37 @@ type SSOConnection struct {
 	SealedSecret      []byte            `json:"-"`
 	DefaultTenantRole string            `json:"default_tenant_role"`
 	SSOOnly           bool              `json:"sso_only"` // domain addresses must use the identity provider
-	Version           int64             `json:"version"`
-	CreatedAt         time.Time         `json:"created_at"`
-	UpdatedAt         time.Time         `json:"updated_at"`
+	// JITProvisioning is on when signing in through the identity provider makes the person a member, off when only
+	// active members get in.
+	JITProvisioning string `json:"jit_provisioning"`
+	// CertificateExpiresAt is, for SAML, when the last of the identity provider's signing certificates expires.
+	CertificateExpiresAt *time.Time `json:"certificate_expires_at"`
+	Version              int64      `json:"version"`
+	CreatedAt            time.Time  `json:"created_at"`
+	UpdatedAt            time.Time  `json:"updated_at"`
 }
 
 const ssoCols = `tenant_id, alias, protocol, display_name, config, client_secret, default_tenant_role, sso_only,
-	version, created_at, updated_at`
+	jit, certificate_expires_at, version, created_at, updated_at`
 
 func scanSSO(row pgx.Row) (SSOConnection, error) {
 	var c SSOConnection
 	var cfg []byte
+	var jit bool
 	err := row.Scan(&c.TenantID, &c.Alias, &c.Protocol, &c.DisplayName, &cfg, &c.SealedSecret, &c.DefaultTenantRole,
-		&c.SSOOnly, &c.Version, &c.CreatedAt, &c.UpdatedAt)
+		&c.SSOOnly, &jit, &c.CertificateExpiresAt, &c.Version, &c.CreatedAt, &c.UpdatedAt)
 	if err == nil {
 		err = json.Unmarshal(cfg, &c.Config)
 	}
+	c.JITProvisioning = onOff(jit)
 	return c, mapErr(err)
+}
+
+func onOff(b bool) string {
+	if b {
+		return "on"
+	}
+	return "off"
 }
 
 // SSOAAD is the associated data the connection's client secret is sealed with.
@@ -223,8 +282,8 @@ func (s *Store) CreateSSO(ctx context.Context, sc Scope, c SSOConnection) (SSOCo
 	if c.DefaultTenantRole == "" {
 		c.DefaultTenantRole = "member"
 	}
-	if c.DefaultTenantRole == "owner" || !tenantRoles[c.DefaultTenantRole] {
-		return SSOConnection{}, invalid("default_tenant_role must be admin, billing or member")
+	if err := checkDefaultTenantRole(c.DefaultTenantRole); err != nil {
+		return SSOConnection{}, err
 	}
 	cfg, err := json.Marshal(c.Config)
 	if err != nil {
@@ -237,9 +296,10 @@ func (s *Store) CreateSSO(ctx context.Context, sc Scope, c SSOConnection) (SSOCo
 			return err
 		}
 		if out, err = scanSSO(tx.QueryRow(ctx, `INSERT INTO tenant_sso (tenant_id, alias, protocol, display_name, config,
-			client_secret, default_tenant_role, version, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+			client_secret, default_tenant_role, certificate_expires_at, version, created_by)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 			RETURNING `+ssoCols, c.TenantID, c.Alias, c.Protocol, c.DisplayName, cfg, c.SealedSecret,
-			c.DefaultTenantRole, v, uuidOrNil(sc.UserID))); err != nil {
+			c.DefaultTenantRole, c.CertificateExpiresAt, v, uuidOrNil(sc.UserID))); err != nil {
 			return err
 		}
 		return audit(ctx, tx, c.TenantID, "sso.created", ssoTarget(c.TenantID), out)
@@ -273,9 +333,23 @@ func (s *Store) DeleteSSO(ctx context.Context, sc Scope, tenantID uuid.UUID) err
 	})
 }
 
-// SetSSOOnly turns SSO-only on or off for the tenant's connection. Turning it on needs a verified domain: it applies
-// to the addresses in those. ifVersion, when not 0, must be the connection's version; no change keeps the version.
-func (s *Store) SetSSOOnly(ctx context.Context, sc Scope, tenantID uuid.UUID, only bool, ifVersion int64) (SSOConnection, error) {
+func checkDefaultTenantRole(role string) error {
+	if role == "owner" || !tenantRoles[role] {
+		return invalid("default_tenant_role must be admin, billing or member")
+	}
+	return nil
+}
+
+// SSOSwitches are the connection's settings that need no change at Keycloak; nil leaves one as it is.
+type SSOSwitches struct {
+	SSOOnly *bool // addresses in the verified domains must sign in through the identity provider
+	JIT     *bool // signing in through it makes the person a member
+}
+
+// SetSSOSwitches changes SSO-only and joining at sign-in on the tenant's connection. Turning SSO-only on needs a
+// verified domain: it applies to the addresses in those. ifVersion, when not 0, must be the connection's version; no
+// change keeps the version.
+func (s *Store) SetSSOSwitches(ctx context.Context, sc Scope, tenantID uuid.UUID, in SSOSwitches, ifVersion int64) (SSOConnection, error) {
 	var out SSOConnection
 	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
 		if err := lockTenant(ctx, tx, tenantID); err != nil { // as DeleteDomain
@@ -289,11 +363,18 @@ func (s *Store) SetSSOOnly(ctx context.Context, sc Scope, tenantID uuid.UUID, on
 		if ifVersion != 0 && cur.Version != ifVersion {
 			return ErrVersion
 		}
-		if cur.SSOOnly == only {
+		only, jit := cur.SSOOnly, cur.JITProvisioning == "on"
+		if in.SSOOnly != nil {
+			only = *in.SSOOnly
+		}
+		if in.JIT != nil {
+			jit = *in.JIT
+		}
+		if only == cur.SSOOnly && onOff(jit) == cur.JITProvisioning {
 			out = cur
 			return nil
 		}
-		if only {
+		if only && !cur.SSOOnly {
 			var verified bool
 			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM tenant_domain WHERE tenant_id = $1
 				AND verified_at IS NOT NULL)`, tenantID).Scan(&verified); err != nil {
@@ -307,13 +388,132 @@ func (s *Store) SetSSOOnly(ctx context.Context, sc Scope, tenantID uuid.UUID, on
 		if err != nil {
 			return err
 		}
-		if out, err = scanSSO(tx.QueryRow(ctx, `UPDATE tenant_sso SET sso_only = $2, version = $3, updated_at = now()
-			WHERE tenant_id = $1 RETURNING `+ssoCols, tenantID, only, v)); err != nil {
+		if out, err = scanSSO(tx.QueryRow(ctx, `UPDATE tenant_sso SET sso_only = $2, jit = $3, version = $4,
+			updated_at = now() WHERE tenant_id = $1 RETURNING `+ssoCols, tenantID, only, jit, v)); err != nil {
 			return err
 		}
 		return audit(ctx, tx, tenantID, "sso.updated", ssoTarget(tenantID), out)
 	})
 	return out, err
+}
+
+// SSOUpdate is a connection's identity-provider settings after a change (PUT) or a fresh import (:refresh). The
+// protocol, alias, SSO-only and joining at sign-in stay as they are.
+type SSOUpdate struct {
+	DisplayName          string
+	Config               map[string]string
+	SealedSecret         []byte // nil keeps the stored secret
+	DefaultTenantRole    string // empty keeps the current one
+	CertificateExpiresAt *time.Time
+}
+
+// UpdateSSO stores new identity-provider settings for the tenant's connection, recorded as action (sso.updated or
+// sso.refreshed). ifVersion, when not 0, must be the connection's version. A new certificate expiry lets the owners
+// be told again before it.
+func (s *Store) UpdateSSO(ctx context.Context, sc Scope, tenantID uuid.UUID, in SSOUpdate, ifVersion int64,
+	action string) (SSOConnection, error) {
+	if in.DefaultTenantRole != "" {
+		if err := checkDefaultTenantRole(in.DefaultTenantRole); err != nil {
+			return SSOConnection{}, err
+		}
+	}
+	cfg, err := json.Marshal(in.Config)
+	if err != nil {
+		return SSOConnection{}, err
+	}
+	var out SSOConnection
+	err = s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
+		cur, err := scanSSO(tx.QueryRow(ctx, `SELECT `+ssoCols+` FROM tenant_sso WHERE tenant_id = $1
+			AND remove_idp_at IS NULL FOR UPDATE`, tenantID))
+		if err != nil {
+			return err
+		}
+		if ifVersion != 0 && cur.Version != ifVersion {
+			return ErrVersion
+		}
+		v, err := nextVersion(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if out, err = scanSSO(tx.QueryRow(ctx, `UPDATE tenant_sso SET display_name = $2, config = $3,
+				client_secret = coalesce($4, client_secret), default_tenant_role = coalesce(nullif($5, ''), default_tenant_role),
+				certificate_warned_at = CASE WHEN certificate_expires_at IS NOT DISTINCT FROM $6
+					THEN certificate_warned_at END,
+				certificate_expires_at = $6, version = $7, updated_at = now()
+			WHERE tenant_id = $1 RETURNING `+ssoCols, tenantID, in.DisplayName, cfg, in.SealedSecret,
+			in.DefaultTenantRole, in.CertificateExpiresAt, v)); err != nil {
+			return err
+		}
+		return audit(ctx, tx, tenantID, action, ssoTarget(tenantID), out)
+	})
+	return out, err
+}
+
+// SSOCertificateWarning is a connection whose signing certificate expires soon, for the mail to its owners.
+type SSOCertificateWarning struct {
+	TenantID  uuid.UUID
+	Slug      string
+	ExpiresAt time.Time
+}
+
+// WarnExpiringSSOCertificates mails the owners of each active tenant whose identity provider's signing certificate
+// expires within `within` (or has expired) and who were not told yet about that expiry, once per expiry, and
+// records sso.certificate_expiring. Up to 100 a call; it returns those it warned.
+func (s *Store) WarnExpiringSSOCertificates(ctx context.Context, within time.Duration) ([]SSOCertificateWarning, error) {
+	var due []SSOCertificateWarning
+	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT c.tenant_id, t.slug, c.certificate_expires_at FROM tenant_sso c
+			JOIN tenant t ON t.id = c.tenant_id AND t.status = 'active'
+			WHERE c.certificate_expires_at IS NOT NULL AND c.certificate_warned_at IS NULL AND c.remove_idp_at IS NULL
+				AND c.certificate_expires_at < now() + make_interval(secs => $1)
+			ORDER BY c.certificate_expires_at LIMIT 100`, within.Seconds())
+		if err != nil {
+			return err
+		}
+		due, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (SSOCertificateWarning, error) {
+			var w SSOCertificateWarning
+			return w, r.Scan(&w.TenantID, &w.Slug, &w.ExpiresAt)
+		})
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	var out []SSOCertificateWarning
+	var errs []error
+	for _, w := range due {
+		ctx := WithActor(ctx, Actor{Kind: "system", Email: "sso-certificate-check"})
+		sent := false
+		err := s.tx(ctx, Scope{Operator: true, TenantID: w.TenantID}, func(tx pgx.Tx) error {
+			tag, err := tx.Exec(ctx, `UPDATE tenant_sso SET certificate_warned_at = now() WHERE tenant_id = $1
+				AND certificate_expires_at = $2 AND certificate_warned_at IS NULL`, w.TenantID, w.ExpiresAt)
+			if err != nil || tag.RowsAffected() == 0 { // changed meanwhile
+				return err
+			}
+			sent = true
+			day := w.ExpiresAt.UTC().Format("2 January 2006")
+			if err := emailOwners(ctx, tx, w.TenantID, Email{
+				Subject: "Single sign-on for " + w.Slug + " stops working on " + day,
+				Body: "The signing certificate of your organisation's identity provider (" + w.Slug + ") expires on " +
+					day + " (UTC). After that, nobody can sign in through single sign-on.\n\n" +
+					"Ask your identity provider's administrator to publish the new certificate in its metadata, then " +
+					"have an owner or admin read the metadata again in Matura: POST /v1/tenants/" +
+					w.TenantID.String() + "/sso:refresh (the single sign-on guide, \"Change the connection\").\n",
+			}); err != nil {
+				return err
+			}
+			return audit(ctx, tx, w.TenantID, "sso.certificate_expiring", ssoTarget(w.TenantID),
+				map[string]any{"certificate_expires_at": w.ExpiresAt})
+		})
+		if err != nil {
+			errs = append(errs, fmt.Errorf("certificate warning for tenant %s: %w", w.TenantID, err))
+			continue
+		}
+		if sent {
+			out = append(out, w)
+		}
+	}
+	return out, errors.Join(errs...)
 }
 
 // The ways of signing in that Keycloak asks about (SignInPolicy). SSO through a tenant's identity provider is
@@ -465,7 +665,23 @@ func (s *Store) SSOLogin(ctx context.Context, alias string, user UserProfile) (S
 		return out, refuse("domain_not_verified", "this organisation's identity provider may only sign in addresses "+
 			"in its verified domains")
 	}
+	jit := conn.JITProvisioning == "on"
 	if user.ID == uuid.Nil {
+		if jit {
+			return out, nil
+		}
+		// before Keycloak makes an account: someone who is not an active member is not let in anyway
+		var member bool
+		if err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM membership m JOIN app_user u ON u.id = m.user_id
+				WHERE m.tenant_id = $1 AND m.status = 'active' AND lower(u.email) = lower($2))`, conn.TenantID,
+				user.Email).Scan(&member)
+		}); err != nil {
+			return out, err
+		}
+		if !member {
+			return out, errNotJoinedAtSignIn
+		}
 		return out, nil
 	}
 	user.EmailVerified = true
@@ -486,6 +702,8 @@ func (s *Store) SSOLogin(ctx context.Context, alias string, user UserProfile) (S
 			return refuse("member_deactivated", "your membership in this organisation is deactivated")
 		case err != nil && err != ErrNotFound:
 			return err
+		case !jit:
+			return errNotJoinedAtSignIn
 		case err == nil && cur.Status == "removed":
 			var provisioned bool
 			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM scim_token WHERE tenant_id = $1
@@ -509,6 +727,11 @@ func (s *Store) SSOLogin(ctx context.Context, alias string, user UserProfile) (S
 	})
 	return out, err
 }
+
+// errNotJoinedAtSignIn refuses someone who is not an active member when the connection does not make people
+// members at sign-in.
+var errNotJoinedAtSignIn = refuse("not_provisioned", "your organisation has not given you access: ask its admin to "+
+	"add you")
 
 // TenantsRequiringMFA lists the slugs of the active tenants the user is an active member of whose security policy
 // requires a second factor. It reads across tenants (operator scope); only the internal API calls it.

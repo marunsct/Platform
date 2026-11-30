@@ -279,6 +279,8 @@ func (ts *turnState) ask(in json.RawMessage) outcome {
 			choices = append(choices, clip(c, 120))
 		}
 	}
+	// kept with the answer, so that a clicked choice is recognised as the model's words, not the person's (F7)
+	ts.asked = append(ts.asked, choices...)
 	ts.emit(Event{EventAsk, map[string]any{"question": clip(redact.Text(a.Question), 500), "choices": choices}})
 	return outcome{content: map[string]string{"status": "the question is shown to the person; end your turn and wait for their answer"},
 		summary: "asked"}

@@ -41,8 +41,21 @@ import (
 	"github.com/marunsct/Platform/internal/version"
 )
 
+// logLevel is MATURA_LOG_LEVEL, info until a command that reads the configuration sets it.
+var logLevel slog.LevelVar
+
+// setLogLevel applies MATURA_LOG_LEVEL.
+func setLogLevel() error {
+	level, err := config.LogLevel()
+	if err != nil {
+		return err
+	}
+	logLevel.Set(level)
+	return nil
+}
+
 func main() {
-	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: &logLevel}))
 	slog.SetDefault(log) // the store and libraries log through it
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -58,11 +71,17 @@ func main() {
 func command(ctx context.Context, log *slog.Logger, args []string) error {
 	switch {
 	case len(args) == 0:
+		if err := setLogLevel(); err != nil {
+			return err
+		}
 		return run(ctx, log)
 	case len(args) == 1 && (args[0] == "version" || args[0] == "--version"):
 		_, err := fmt.Println(version.Line("maturad"))
 		return err
 	case len(args) == 1 && args[0] == "migrate":
+		if err := setLogLevel(); err != nil {
+			return err
+		}
 		m, err := config.Migration()
 		if err != nil {
 			return err
@@ -166,25 +185,34 @@ func run(ctx context.Context, log *slog.Logger) error {
 		log.Info("background loops take their locks on MATURA_WORKER_DATABASE_URL")
 	}
 	st.SetPasswordRotation(cfg.PostgresPasswordRotation)
+	st.SetDatabaseLimits(cfg.DBStatementTimeout, cfg.DBLockTimeout)
+	st.SetSelfServiceTenants(cfg.DefaultPlan, cfg.MaxTenantsPerUser)
+	if err := st.CheckDefaultPlan(ctx); err != nil {
+		return fmt.Errorf("MATURA_DEFAULT_PLAN: %w", err)
+	}
 	store.AllowHTTPWebhooks = cfg.Env == "development"
+	// what the background loops work through may be large (a purge, an export, a backlog): their statements are given
+	// longer than a request's
+	background := store.LongWork(ctx)
 	// beside the start-up, so a slow key service does not delay it
 	go checkStoredKeys(ctx, log, st, keys)
 	relay := &events.Relay{Store: st, Keys: keys, Log: log, Source: cfg.EventSource}
-	go relay.Run(ctx)
+	go relay.Run(background)
 	provisioner := &placement.Provisioner{Store: st, Keys: keys, Log: log, Extensions: cfg.PostgresExtensions,
 		StatementTimeout: cfg.ProvisionerStatementTimeout}
-	go provisioner.Run(ctx)
-	purger := &lifecycle.Purger{Store: st, Log: log}
-	go purger.Run(ctx)
+	go provisioner.Run(background)
+	// started below, once Keycloak is set up
+	purger := &lifecycle.Purger{Store: st, Log: log, UsageRetention: cfg.UsageRetention,
+		InstallationAuditRetention: cfg.InstallationAuditRetention}
 	streamer := &audit.Streamer{Store: st, Keys: keys, Log: log, Client: cfg.Outbound.Client(10 * time.Second)}
-	go streamer.Run(ctx)
-	privacyWorker := &privacy.Worker{Store: st, Log: log}
-	go privacyWorker.Run(ctx)
+	go streamer.Run(background)
+	privacyWorker := &privacy.Worker{Store: st, Log: log} // started below, as the purger is
 	if adapter, err := billingAdapter(); err != nil {
 		return err
 	} else if adapter != nil {
-		go (&billing.Exporter{Store: st, Adapter: adapter, Log: log}).Run(ctx)
+		go (&billing.Exporter{Store: st, Adapter: adapter, Log: log}).Run(background)
 		log.Info("billing export on", "provider", adapter.Name())
+		purger.BillingProvider = adapter.Name() // usage it has not had yet is kept
 	}
 
 	server := api.New(st, auth, keys, log)
@@ -208,7 +236,7 @@ func run(ctx context.Context, log *slog.Logger) error {
 		svc := &access.Service{Client: &fga.Client{URL: cfg.OpenFGAURL, Token: cfg.OpenFGAToken}, Store: st,
 			StoreName: cfg.OpenFGAStore, Log: log}
 		server.SetAccess(svc)
-		go (&access.Syncer{Service: svc}).Run(ctx)
+		go (&access.Syncer{Service: svc}).Run(background)
 	} else {
 		log.Info("MATURA_OPENFGA_URL is not set: fine-grained permission endpoints answer 501")
 	}
@@ -234,9 +262,12 @@ func run(ctx context.Context, log *slog.Logger) error {
 		}
 		server.SetKeycloak(kc, cfg.Issuer)
 		server.SetUserDirectory(kc) // erasure deletes the Keycloak account too
+		purger.IdentityProviders, privacyWorker.Directory = kc, kc
 	} else {
 		log.Warn("MATURA_KEYCLOAK_CLIENT_SECRET is not set: session, MFA and SSO endpoints answer 503")
 	}
+	go purger.Run(background)
+	go privacyWorker.Run(background)
 	api.AllowHTTPIdentityProviders = cfg.Env == "development"
 	server.SetDeletionGrace(cfg.DeleteGrace)
 	server.SetTenantSignup(cfg.TenantSignup)
@@ -275,8 +306,8 @@ func run(ctx context.Context, log *slog.Logger) error {
 		OperatorServiceAccounts: cfg.OperatorServiceAccounts, OperatorSecondFactor: secondFactor})
 	if cfg.SMTPAddr != "" {
 		mailer := &mail.Mailer{Store: st, Log: log, Sender: mail.SMTP{Addr: cfg.SMTPAddr, From: cfg.SMTPFrom,
-			User: cfg.SMTPUser, Password: cfg.SMTPPassword}}
-		go mailer.Run(ctx)
+			User: cfg.SMTPUser, Password: cfg.SMTPPassword, Security: cfg.SMTPSecurity}}
+		go mailer.Run(background)
 	} else {
 		log.Warn("MATURA_SMTP_ADDR is not set: invitation emails are queued but not sent; " +
 			"the API returns each invitation's link so an admin can pass it on")

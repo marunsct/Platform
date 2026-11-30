@@ -5,6 +5,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -378,12 +379,14 @@ func (s *Store) CancelAccessReview(ctx context.Context, sc Scope, tenantID, revi
 	})
 }
 
-// CompleteDueAccessReviews completes open reviews past their deadline (the lifecycle worker).
+// CompleteDueAccessReviews completes open reviews past their deadline, the most overdue first (the lifecycle
+// worker). One that fails is skipped and reported in the joined error; the others go on.
 func (s *Store) CompleteDueAccessReviews(ctx context.Context) (int, error) {
 	type due struct{ id, tenant uuid.UUID }
 	var list []due
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT id, tenant_id FROM access_review WHERE status = 'open' AND due_at <= now() LIMIT 100`)
+		rows, err := tx.Query(ctx, `SELECT id, tenant_id FROM access_review WHERE status = 'open' AND due_at <= now()
+			ORDER BY due_at LIMIT 100`)
 		if err != nil {
 			return err
 		}
@@ -397,15 +400,17 @@ func (s *Store) CompleteDueAccessReviews(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	n := 0
+	var errs []error
 	for _, d := range list {
 		ctx := WithActor(ctx, Actor{Kind: "system", Email: "access-review-deadline"})
 		if _, err := s.CompleteAccessReview(ctx, Scope{Operator: true}, d.tenant, d.id, nil); err != nil {
 			if _, ok := err.(*InvalidError); ok { // completed meanwhile
 				continue
 			}
-			return n, err
+			errs = append(errs, fmt.Errorf("access review %s of tenant %s: %w", d.id, d.tenant, err))
+			continue
 		}
 		n++
 	}
-	return n, nil
+	return n, errors.Join(errs...)
 }

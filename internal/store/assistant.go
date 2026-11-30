@@ -40,10 +40,17 @@ var (
 
 // Roles of stored messages.
 const (
-	AssistantRoleUser      = "user"      // what the person typed
+	AssistantRoleUser      = "user"      // what the person sent: typed, or a choice clicked (Origin)
 	AssistantRoleAssistant = "assistant" // the model's answer
 	AssistantRoleTool      = "tool"      // a compact summary of what the tools of a turn did, without tenant data
 	AssistantRoleOutcome   = "outcome"   // a confirmed action's redacted result
+)
+
+// Origins of a user message (F7). Only typed text is the person's own words; a choice's text was written by the model.
+// A user message stored without an origin (before migration 0090) has none and counts as neither.
+const (
+	AssistantOriginTyped  = "typed"
+	AssistantOriginChoice = "choice"
 )
 
 // States of a pending action.
@@ -79,6 +86,7 @@ func AssistantCallHash(method, path string, body []byte) []byte {
 
 func assistantTitleAAD(id uuid.UUID) string   { return "assistant_conversation:" + id.String() }
 func assistantMessageAAD(id uuid.UUID) string { return "assistant_message:" + id.String() }
+func assistantChoicesAAD(id uuid.UUID) string { return "assistant_message:" + id.String() + ":choices" }
 func assistantBodyAAD(id uuid.UUID) string    { return "assistant_action:" + id.String() + ":body" }
 func assistantCardAAD(id uuid.UUID) string    { return "assistant_action:" + id.String() + ":card" }
 
@@ -106,9 +114,14 @@ type AssistantMessage struct {
 	InputTokens  int             `json:"input_tokens"`
 	OutputTokens int             `json:"output_tokens"`
 	Tainted      bool            `json:"tainted"`
-	CreatedAt    time.Time       `json:"created_at"`
+	// Origin of a user message: AssistantOriginTyped or AssistantOriginChoice; empty for other roles and for user
+	// messages stored before origins were recorded.
+	Origin string `json:"origin,omitempty"`
+	// Choices are those an answer offered the person to click (its ask), kept so that a clicked one is recognised.
+	Choices   []string  `json:"choices,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
 
-	sealed []byte
+	sealed, choicesSealed []byte
 }
 
 // NewAssistantMessage is a message to append.
@@ -120,6 +133,8 @@ type NewAssistantMessage struct {
 	InputTokens  int
 	OutputTokens int
 	Tainted      bool
+	Origin       string   // user messages only: AssistantOriginTyped or AssistantOriginChoice
+	Choices      []string // assistant messages only: the choices the answer offered
 }
 
 // AssistantAction is a change the assistant proposed.
@@ -180,12 +195,12 @@ func scanAssistantConversation(row pgx.Row) (AssistantConversation, error) {
 }
 
 const assistantMessageCols = `id, seq, role, content_sealed, citations, model, input_tokens, output_tokens, tainted,
-	created_at`
+	coalesce(origin, ''), choices_sealed, created_at`
 
 func scanAssistantMessage(row pgx.Row) (AssistantMessage, error) {
 	var m AssistantMessage
 	err := row.Scan(&m.ID, &m.Seq, &m.Role, &m.sealed, &m.Citations, &m.Model, &m.InputTokens, &m.OutputTokens,
-		&m.Tainted, &m.CreatedAt)
+		&m.Tainted, &m.Origin, &m.choicesSealed, &m.CreatedAt)
 	return m, mapErr(err)
 }
 
@@ -239,7 +254,18 @@ func (c *AssistantConversation) open(km secrets.KeyManager) error {
 func (m *AssistantMessage) open(km secrets.KeyManager) error {
 	t, err := openAssistant(km, m.sealed, assistantMessageAAD(m.ID))
 	m.Content, m.sealed = string(t), nil
-	return err
+	if err != nil {
+		return err
+	}
+	c, err := openAssistant(km, m.choicesSealed, assistantChoicesAAD(m.ID))
+	m.choicesSealed = nil
+	if err != nil || c == nil {
+		return err
+	}
+	if err := json.Unmarshal(c, &m.Choices); err != nil {
+		return fmt.Errorf("opening assistant data: the choices of message %s: %w", m.ID, err)
+	}
+	return nil
 }
 
 func (a *AssistantAction) openCard(km secrets.KeyManager) error {
@@ -386,9 +412,11 @@ func (s *Store) DeleteAssistantConversations(ctx context.Context, sc Scope, tena
 func (s *Store) AppendAssistantMessages(ctx context.Context, sc Scope, km secrets.KeyManager, tenantID, userID, conversationID uuid.UUID,
 	keep time.Duration, title string, msgs []NewAssistantMessage) ([]AssistantMessage, error) {
 	type sealedMsg struct {
-		id     uuid.UUID
-		sealed []byte
-		cites  json.RawMessage
+		id      uuid.UUID
+		sealed  []byte
+		choices []byte
+		origin  *string
+		cites   json.RawMessage
 	}
 	prepared := make([]sealedMsg, len(msgs))
 	for i, m := range msgs {
@@ -400,16 +428,36 @@ func (s *Store) AppendAssistantMessages(ctx context.Context, sc Scope, km secret
 		if m.InputTokens < 0 || m.OutputTokens < 0 {
 			return nil, invalid("token counts cannot be negative")
 		}
+		var origin *string
+		switch {
+		case m.Role == AssistantRoleUser && (m.Origin == AssistantOriginTyped || m.Origin == AssistantOriginChoice):
+			origin = &m.Origin
+		case m.Origin != "":
+			return nil, invalid("origin %q is not one of a user message", m.Origin)
+		}
+		if len(m.Choices) > 0 && m.Role != AssistantRoleAssistant {
+			return nil, invalid("only an answer offers choices")
+		}
 		id := ids.New()
 		ct, err := s.sealAssistant(km, tenantID, []byte(m.Content), assistantMessageAAD(id))
 		if err != nil {
 			return nil, err
 		}
+		var choices []byte
+		if len(m.Choices) > 0 {
+			plain, err := json.Marshal(m.Choices)
+			if err != nil {
+				return nil, err
+			}
+			if choices, err = s.sealAssistant(km, tenantID, plain, assistantChoicesAAD(id)); err != nil {
+				return nil, err
+			}
+		}
 		cites := m.Citations
 		if len(bytes.TrimSpace(cites)) == 0 || string(bytes.TrimSpace(cites)) == "null" {
 			cites = json.RawMessage(`[]`)
 		}
-		prepared[i] = sealedMsg{id: id, sealed: ct, cites: cites}
+		prepared[i] = sealedMsg{id: id, sealed: ct, choices: choices, origin: origin, cites: cites}
 	}
 	var titleSealed []byte
 	if title != "" {
@@ -431,14 +479,16 @@ func (s *Store) AppendAssistantMessages(ctx context.Context, sc Scope, km secret
 			seq++
 			p := prepared[i]
 			msg, err := scanAssistantMessage(tx.QueryRow(ctx, `INSERT INTO assistant_message (id, tenant_id, user_id,
-				conversation_id, seq, role, content_sealed, citations, model, input_tokens, output_tokens, tainted)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING `+assistantMessageCols,
+				conversation_id, seq, role, content_sealed, citations, model, input_tokens, output_tokens, tainted,
+				origin, choices_sealed)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING `+assistantMessageCols,
 				p.id, tenantID, userID, conversationID, seq, m.Role, p.sealed, p.cites, m.Model, m.InputTokens,
-				m.OutputTokens, m.Tainted))
+				m.OutputTokens, m.Tainted, p.origin, p.choices))
 			if err != nil {
 				return err
 			}
 			msg.sealed, msg.Content = nil, m.Content
+			msg.choicesSealed, msg.Choices = nil, m.Choices
 			out = append(out, msg)
 		}
 		_, err := tx.Exec(ctx, `UPDATE assistant_conversation SET updated_at = now(), expires_at = now() + make_interval(secs => $4),

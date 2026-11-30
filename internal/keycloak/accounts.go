@@ -79,10 +79,12 @@ func (c *Client) CreateAccount(ctx context.Context, a Account) (string, error) {
 
 // AccountChange is a partial update of an account; nil fields stay as they are. An attribute set to "" is removed.
 type AccountChange struct {
-	Email      *string
-	FirstName  *string
-	LastName   *string
-	Attributes map[string]string
+	Email *string
+	// EmailVerified says whether the new Email counts as verified; nil with an Email means it does.
+	EmailVerified *bool
+	FirstName     *string
+	LastName      *string
+	Attributes    map[string]string
 }
 
 // UpdateAccount reads the account, applies the change and writes it back, so fields maturad does not know about
@@ -94,7 +96,7 @@ func (c *Client) UpdateAccount(ctx context.Context, id string, ch AccountChange)
 	}
 	if ch.Email != nil {
 		rep["email"] = *ch.Email
-		rep["emailVerified"] = true
+		rep["emailVerified"] = ch.EmailVerified == nil || *ch.EmailVerified
 	}
 	if ch.FirstName != nil {
 		rep["firstName"] = *ch.FirstName

@@ -355,6 +355,37 @@ var Catalogue = []Control{
 		},
 	},
 	{
+		ID: "tenant-sso-identity-provider", Title: "Single sign-on keeps working: certificate and domains current",
+		Scope: scTen,
+		Fix: "Before the SAML signing certificate expires, have the identity provider publish the new one and read it " +
+			"again: POST /v1/tenants/{tid}/sso:refresh. Publish the TXT record of each listed domain again, then " +
+			"POST /v1/tenants/{tid}/domains/{domain}:verify.",
+		Refs: refs(soc2, "CC6.1", iso, "A.8.5"),
+		tenant: func(f Facts, t Tenant) (Status, string) {
+			var gaps []string
+			if e := t.SSOCertificateExpiresAt; e != nil && e.Sub(f.Now) < 30*24*time.Hour {
+				day := e.UTC().Format("2006-01-02")
+				if e.Before(f.Now) {
+					gaps = append(gaps, "the identity provider's signing certificate expired on "+day)
+				} else {
+					gaps = append(gaps, "the identity provider's signing certificate expires on "+day)
+				}
+			}
+			if len(t.DomainsFailingCheck) > 0 {
+				gaps = append(gaps, "the TXT record of "+strings.Join(t.DomainsFailingCheck, ", ")+
+					" was not found at the last check")
+			}
+			if t.SSOCertificateExpiresAt == nil && len(t.DomainsFailingCheck) == 0 {
+				return NotApplicable, "no SAML signing certificate and no failing domain check"
+			}
+			ok := "domains checked"
+			if e := t.SSOCertificateExpiresAt; e != nil {
+				ok = "signing certificate valid until " + e.UTC().Format("2006-01-02") + "; domains checked"
+			}
+			return check(gaps == nil, ok, strings.Join(gaps, "; "))
+		},
+	},
+	{
 		ID: "tenant-ip-allowlist", Title: "Organisations restrict API access by network (optional)", Scope: scTen,
 		Optional: true,
 		Fix:      "Optional: set ip_allowlist in the tenant's security policy to its office or VPN ranges.",

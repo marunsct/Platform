@@ -167,6 +167,18 @@ func (s *Store) EnableApp(ctx context.Context, sc Scope, tenantID uuid.UUID, app
 		if err := checkAppAllowed(ctx, tx, tenantID, app.Slug); err != nil {
 			return err
 		}
+		// SCIM groups mapped to the app's roles before it is enabled get them now, under the lock membership changes
+		// take (taken first, as they do)
+		var mapped bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM scim_group_mapping WHERE tenant_id = $1
+			AND app_id = $2)`, tenantID, app.ID).Scan(&mapped); err != nil {
+			return err
+		}
+		if mapped {
+			if err := lockTenant(ctx, tx, tenantID); err != nil {
+				return err
+			}
+		}
 		v, err := nextVersion(ctx, tx)
 		if err != nil {
 			return err
@@ -191,6 +203,9 @@ func (s *Store) EnableApp(ctx context.Context, sc Scope, tenantID uuid.UUID, app
 		if main != nil {
 			p := main.Placement()
 			out.Placement = &p
+		}
+		if mapped {
+			return reconcileEnabledApp(ctx, tx, tenantID, app.ID)
 		}
 		return nil
 	})

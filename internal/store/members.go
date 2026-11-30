@@ -225,6 +225,9 @@ func recoverOwner(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID, cu
 		if err := emit(ctx, tx, v, tenantID, "membership.updated", memberSubject(tenantID, userID), m); err != nil {
 			return err
 		}
+		if err := reconcileRejoined(ctx, tx, tenantID, userID); err != nil {
+			return err
+		}
 	}
 	return audit(ctx, tx, tenantID, "tenant.owner_recovered", memberSubject(tenantID, userID), previous)
 }
@@ -353,7 +356,13 @@ func (s *Store) UpdateMember(ctx context.Context, sc Scope, tenantID, userID uui
 		if out, err = getMember(ctx, tx, tenantID, userID, false); err != nil {
 			return err
 		}
-		return emit(ctx, tx, v, tenantID, "membership.updated", memberSubject(tenantID, userID), out)
+		if err := emit(ctx, tx, v, tenantID, "membership.updated", memberSubject(tenantID, userID), out); err != nil {
+			return err
+		}
+		if p.Status != nil && *p.Status == "active" { // their SCIM groups' roles come back with them
+			return reconcileRejoined(ctx, tx, tenantID, userID)
+		}
+		return nil
 	})
 	return out, err
 }

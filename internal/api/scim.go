@@ -65,6 +65,8 @@ func (s *Server) scimFail(w http.ResponseWriter, r *http.Request, err error) {
 		writeSCIMError(w, scimErr(http.StatusForbidden, "", "plan limit: "+lim.Msg))
 	case errors.As(err, &inv):
 		writeSCIMError(w, scimErr(http.StatusBadRequest, "invalidValue", inv.Msg))
+	case errors.Is(err, store.ErrSCIMLastOwner):
+		writeSCIMError(w, scimErr(http.StatusConflict, "", err.Error()))
 	case errors.Is(err, store.ErrNotFound), errors.Is(err, keycloak.ErrNotFound):
 		writeSCIMError(w, scimErr(http.StatusNotFound, "", "resource not found"))
 	case errors.Is(err, store.ErrConflict), errors.Is(err, keycloak.ErrConflict):
@@ -76,8 +78,16 @@ func (s *Server) scimFail(w http.ResponseWriter, r *http.Request, err error) {
 		s.log.WarnContext(r.Context(), "keycloak unavailable", "err", err)
 		writeSCIMError(w, scimErr(http.StatusServiceUnavailable, "", "the identity service is not answering; retry"))
 	case errors.As(err, &kerr):
+		// what Keycloak said stays in the log: it is not for the identity provider
 		s.log.ErrorContext(r.Context(), "keycloak refused", "err", err)
-		writeSCIMError(w, scimErr(http.StatusBadGateway, "", "the identity service refused: "+kerr.Body))
+		writeSCIMError(w, scimErr(http.StatusBadGateway, "", "the identity service refused the change; "+
+			"the operator's log says why"))
+	case databaseGaveUp(err):
+		// a statement or lock limit: nothing of the request was committed, and trying again later may succeed
+		s.log.WarnContext(r.Context(), "scim request stopped at a database limit", "method", r.Method, "path",
+			r.URL.Path, "err", err)
+		w.Header().Set("Retry-After", "5")
+		writeSCIMError(w, scimErr(http.StatusServiceUnavailable, "", "the database was busy; retry"))
 	default:
 		s.log.ErrorContext(r.Context(), "scim request failed", "method", r.Method, "path", r.URL.Path, "err", err)
 		writeSCIMError(w, scimErr(http.StatusInternalServerError, "", "something went wrong"))
@@ -186,6 +196,43 @@ func readSCIMBody(w http.ResponseWriter, r *http.Request, v any) error {
 		return scimErr(http.StatusBadRequest, "invalidSyntax", "the body is not valid JSON: "+err.Error())
 	}
 	return nil
+}
+
+// scimPatchRetries is how often a PATCH without If-Match is applied again after a concurrent change.
+const scimPatchRetries = 3
+
+// scimReadHook, when a test sets it, runs between a PATCH's read of a resource and its save.
+var scimReadHook func()
+
+// retryConcurrent runs try, which reads a resource, applies a PATCH and saves it at the version read. A request
+// without If-Match asked for no version check, so when the resource changed in between (store.ErrVersion) it is read
+// again; identity providers do not retry a 412.
+func retryConcurrent(ifVersion int64, try func() error) error {
+	for i := 0; ; i++ {
+		err := try()
+		if ifVersion != 0 || i == scimPatchRetries || !errors.Is(err, store.ErrVersion) {
+			return err
+		}
+	}
+}
+
+// readSCIMPatch reads a PatchOp body and returns it undecoded too: applying the operations may change the values
+// they carry, so every attempt decodes its own (scimPatchOps).
+func readSCIMPatch(w http.ResponseWriter, r *http.Request) (json.RawMessage, error) {
+	var raw json.RawMessage
+	if err := readSCIMBody(w, r, &raw); err != nil {
+		return nil, err
+	}
+	_, err := scimPatchOps(raw)
+	return raw, err
+}
+
+func scimPatchOps(raw json.RawMessage) (scimPatchRequest, error) {
+	var req scimPatchRequest
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return req, scimErr(http.StatusBadRequest, "invalidSyntax", "the body is not valid JSON: "+err.Error())
+	}
+	return req, nil
 }
 
 func scimETag(version int64) string { return `W/"` + strconv.FormatInt(version, 10) + `"` }
@@ -384,9 +431,9 @@ func (s *Server) scimServiceProviderConfig(w http.ResponseWriter, r *http.Reques
 	})
 }
 
-func (s *Server) scimResourceTypes(w http.ResponseWriter, r *http.Request, tid uuid.UUID) {
-	base := s.scimBase(r, tid)
-	types := []map[string]any{
+// scimResourceTypeList is the resource types this server serves, at their meta.location.
+func scimResourceTypeList(base string) []map[string]any {
+	return []map[string]any{
 		{"schemas": []string{"urn:ietf:params:scim:schemas:core:2.0:ResourceType"}, "id": "User", "name": "User",
 			"endpoint": "/Users", "description": "People in the organisation", "schema": scimCoreUser,
 			"schemaExtensions": []any{map[string]any{"schema": scimEnterprise, "required": false}},
@@ -395,19 +442,58 @@ func (s *Server) scimResourceTypes(w http.ResponseWriter, r *http.Request, tid u
 			"endpoint": "/Groups", "description": "Groups, mapped to app roles", "schema": scimCoreGroup,
 			"meta": map[string]any{"resourceType": "ResourceType", "location": base + "/ResourceTypes/Group"}},
 	}
-	writeSCIM(w, http.StatusOK, scimListResponse(r, len(types), 1, types))
 }
 
-func (s *Server) scimSchemas(w http.ResponseWriter, r *http.Request, tid uuid.UUID) {
+// scimSchemaList is the schemas this server serves, at their meta.location.
+func scimSchemaList(base string) ([]map[string]any, error) {
 	var schemas []map[string]any
 	if err := json.Unmarshal(scimSchemasJSON, &schemas); err != nil {
-		s.scimFail(w, r, err)
-		return
+		return nil, err
 	}
 	for _, sc := range schemas {
 		sc["schemas"] = []string{"urn:ietf:params:scim:schemas:core:2.0:Schema"}
 		sc["meta"] = map[string]any{"resourceType": "Schema",
-			"location": s.scimBase(r, tid) + "/Schemas/" + url.PathEscape(sc["id"].(string))}
+			"location": base + "/Schemas/" + url.PathEscape(sc["id"].(string))}
+	}
+	return schemas, nil
+}
+
+// writeSCIMByID answers with the discovery resource whose id the path names.
+func writeSCIMByID(w http.ResponseWriter, r *http.Request, list []map[string]any) {
+	for _, res := range list {
+		if id, _ := res["id"].(string); strings.EqualFold(id, r.PathValue("id")) {
+			writeSCIM(w, http.StatusOK, res)
+			return
+		}
+	}
+	writeSCIMError(w, scimErr(http.StatusNotFound, "", "resource not found"))
+}
+
+func (s *Server) scimResourceTypes(w http.ResponseWriter, r *http.Request, tid uuid.UUID) {
+	types := scimResourceTypeList(s.scimBase(r, tid))
+	writeSCIM(w, http.StatusOK, scimListResponse(r, len(types), 1, types))
+}
+
+// scimGetResourceType is GET /ResourceTypes/{id}, where a resource type's meta.location points.
+func (s *Server) scimGetResourceType(w http.ResponseWriter, r *http.Request, tid uuid.UUID) {
+	writeSCIMByID(w, r, scimResourceTypeList(s.scimBase(r, tid)))
+}
+
+// scimGetSchema is GET /Schemas/{id}, where a schema's meta.location points.
+func (s *Server) scimGetSchema(w http.ResponseWriter, r *http.Request, tid uuid.UUID) {
+	schemas, err := scimSchemaList(s.scimBase(r, tid))
+	if err != nil {
+		s.scimFail(w, r, err)
+		return
+	}
+	writeSCIMByID(w, r, schemas)
+}
+
+func (s *Server) scimSchemas(w http.ResponseWriter, r *http.Request, tid uuid.UUID) {
+	schemas, err := scimSchemaList(s.scimBase(r, tid))
+	if err != nil {
+		s.scimFail(w, r, err)
+		return
 	}
 	writeSCIM(w, http.StatusOK, scimListResponse(r, len(schemas), 1, schemas))
 }

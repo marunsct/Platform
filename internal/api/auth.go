@@ -27,11 +27,13 @@ type Principal struct {
 	Locale        string
 	Operator      bool
 	AppID         uuid.UUID // set for app backends; UserID is then empty
-	SessionID     string    // Keycloak SSO session (the token's sid), when known
-	Kind          string    // of UserID: human (also when the token has no kind claim), service or agent
-	Actor         *Actor    // set when an agent acts for UserID (the token's act claim, RFC 8693)
-	IssuedAt      time.Time // the token's iat, for revocations (§21); zero when unknown
-	TokenTenant   uuid.UUID // the token's tid, when it has one
+	// OperatorTokenID is the operator API token the request came with; UserID is then empty
+	OperatorTokenID uuid.UUID
+	SessionID       string    // Keycloak SSO session (the token's sid), when known
+	Kind            string    // of UserID: human (also when the token has no kind claim), service or agent
+	Actor           *Actor    // set when an agent acts for UserID (the token's act claim, RFC 8693)
+	IssuedAt        time.Time // the token's iat, for revocations (§21); zero when unknown
+	TokenTenant     uuid.UUID // the token's tid, when it has one
 	// ServiceAccount says the token is not a person's sign-in: a client's service account, or a token that does not
 	// show it is a person's. Only operator access asks.
 	ServiceAccount bool

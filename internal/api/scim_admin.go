@@ -10,7 +10,7 @@ import (
 )
 
 // SCIM setup in a tenant (TS14): owners manage the bearer tokens their identity provider uses; owners and admins
-// map SCIM group names to app roles.
+// map SCIM groups (by name, externalId or id) to app roles.
 
 func (s *Server) listSCIMTokens(w http.ResponseWriter, r *http.Request) {
 	tid, ok := pathUUID(w, r, "tid")

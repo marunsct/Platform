@@ -137,6 +137,51 @@ func (s *Store) PurgeAudit(ctx context.Context, tenantID uuid.UUID) (Purge, erro
 	return out, err
 }
 
+// MinInstallationRetentionDays is the shortest retention the installation's own audit chain may have
+// (MATURA_INSTALLATION_AUDIT_RETENTION); matura_audit_purge_installation refuses less.
+const MinInstallationRetentionDays = 400
+
+// installationPurgeBatch is how many installation events one transaction deletes at most.
+const installationPurgeBatch = 50000
+
+// PurgeInstallationAudit deletes the installation chain's events older than days (at least
+// MinInstallationRetentionDays) through matura_audit_purge_installation (migration 0063), a batch per transaction,
+// and records audit.purged in that chain after each. The returned Purge has the total and the last anchor.
+func (s *Store) PurgeInstallationAudit(ctx context.Context, days int) (Purge, error) {
+	out := Purge{TenantID: uuid.Nil}
+	if days < MinInstallationRetentionDays {
+		return out, invalid("the installation audit log is kept at least %d days", MinInstallationRetentionDays)
+	}
+	for ctx.Err() == nil {
+		var batch Purge
+		err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+			var seq *int64
+			var hash []byte
+			if err := tx.QueryRow(ctx, `SELECT purged, anchor_seq, anchor_hash FROM matura_audit_purge_installation($1, $2)`,
+				days, installationPurgeBatch).Scan(&batch.Purged, &seq, &hash); err != nil {
+				return err
+			}
+			if batch.Purged == 0 || seq == nil {
+				return nil
+			}
+			batch.AnchorSeq, batch.AnchorHash = *seq, hex.EncodeToString(hash)
+			return audit(ctx, tx, uuid.Nil, "audit.purged", "audit", batch)
+		})
+		if err != nil {
+			return out, err
+		}
+		if batch.Purged == 0 {
+			break
+		}
+		out.Purged += batch.Purged
+		out.AnchorSeq, out.AnchorHash = batch.AnchorSeq, batch.AnchorHash
+		if batch.Purged < installationPurgeBatch {
+			break
+		}
+	}
+	return out, ctx.Err()
+}
+
 // AuditTenants lists the tenants that have an audit chain, for the retention run.
 func (s *Store) AuditTenants(ctx context.Context) ([]uuid.UUID, error) {
 	var out []uuid.UUID

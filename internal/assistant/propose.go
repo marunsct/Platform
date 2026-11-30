@@ -259,11 +259,14 @@ func bodyDefault(e *catalogue.Entry, name string) (string, bool) {
 
 // namedByUser says whether the person named what a tainted proposal acts on in their own messages (§6): each
 // target by one of its names, or, for a change with no target (a policy, a setting), the change itself by a word
-// of its own in this turn's message.
+// of its own in this turn's message. Only typed messages count: a clicked choice's words are the model's (F7).
 func (ts *turnState) namedByUser(e *catalogue.Entry, c Card, groups [][]string) bool {
 	typed := strings.ToLower(strings.Join(ts.userTexts, "\n"))
 	if len(groups) == 0 {
-		msg := words(ts.userTexts[len(ts.userTexts)-1])
+		if ts.typed == "" {
+			return false
+		}
+		msg := words(ts.typed)
 		for _, w := range words(e.Summary + " " + c.Title + " " + e.Note + " " + splitCamelCase(e.ID)) {
 			if len(w) >= 4 && !stopWords[w] && slices.Contains(msg, w) {
 				return true

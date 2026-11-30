@@ -125,9 +125,14 @@ point-in-time recovery.
 
 ## Deleted tenants and backups
 
-When a deleted tenant is finished, maturad destroys its keys in the live database. **Backups taken before then still
-hold them.** With the installation's key, anyone who restores such a backup and has the KEK can read that tenant's
-sealed data again.
+When a deleted tenant is finished, maturad destroys its keys in the live database and deletes what identifies its
+people or claims a shared name: its domains, SCIM directory, invitations, access reviews, support access, agent
+consents, security policy, billing customer and exports; memberships become removed, grants revoked, and its
+identity provider is removed from Keycloak. The tenant row, its audit log (until its retention), its usage (until
+`MATURA_USAGE_RETENTION`) and accounts that people use elsewhere stay ([technical
+specification §5.3](../spec/02-technical-specification.md#53-operator-console-tenant-lifecycle-entitlements-and-support-access-ts10)).
+**Backups taken before then still hold all of it, keys included.** With the installation's key, anyone who restores
+such a backup and has the KEK can read that tenant's sealed data again.
 
 Only **bring-your-own-key** gives full crypto-shredding: a tenant that seals its keys under its own key, and then
 destroys that key, makes the sealed data unreadable in backups too. This holds for backups taken while its key was in

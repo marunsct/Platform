@@ -147,6 +147,7 @@ var sharedTables = map[string]struct {
 	"audit_redaction":      {why: "erased people, as hashes"},
 	"billing_export":       {why: "one export cursor per billing provider"},
 	"db_server":            {why: "view of service_instance, security_invoker"},
+	"directory_deletion":   {why: "erased and discarded sign-in accounts to delete; operator-only row-level security of its own (TestSharedTableRowSecurity)"},
 	"fga_app_model":        {why: "OpenFGA bookkeeping per app"},
 	"fga_state":            {why: "OpenFGA bookkeeping"},
 	"installation_default": {why: "defaults decided when the installation was first migrated; no tenant's data"},
@@ -161,7 +162,7 @@ var sharedTables = map[string]struct {
 
 // securityDefiner are the functions that run with their owner's rights, and so past row-level security; each must
 // check the scope itself and be tested below.
-var securityDefiner = []string{"matura_audit_purge"}
+var securityDefiner = []string{"matura_audit_purge", "matura_audit_purge_installation"}
 
 // coverageGaps compares the catalogue with the lists above.
 func coverageGaps(ctx context.Context, db *pgxpool.Pool) ([]string, error) {
@@ -505,6 +506,39 @@ func TestCrossTenantIsolation(t *testing.T) {
 			if !denied(err, "transaction's tenant") {
 				t.Errorf("scope %s purging another tenant's audit log: %v", scope, err)
 			}
+		}
+	})
+	// the installation chain's: operator scope only, and it never reaches a tenant's events, however short the
+	// retention it is asked for
+	t.Run("matura_audit_purge_installation", func(t *testing.T) {
+		for _, scope := range []uuid.UUID{a, b, uuid.Nil} {
+			err := as(scope, person[scope], "tenant", func(tx pgx.Tx) error {
+				_, err := tx.Exec(ctx, `SELECT * FROM matura_audit_purge_installation(400, 100)`)
+				return err
+			})
+			if !denied(err, "operator scope only") {
+				t.Errorf("scope %s purging the installation's audit log: %v", scope, err)
+			}
+		}
+		var events int
+		if err := su.QueryRow(ctx, `SELECT count(*) FROM audit_event WHERE tenant_id IS NOT NULL`).Scan(&events); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := su.Exec(ctx, `UPDATE audit_event SET time = time - interval '3000 days'`); err != nil {
+			t.Fatal(err)
+		}
+		var purged int64
+		if err := as(uuid.Nil, uuid.Nil, "operator", func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `SELECT purged FROM matura_audit_purge_installation(400, 100)`).Scan(&purged)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var after int
+		if err := su.QueryRow(ctx, `SELECT count(*) FROM audit_event WHERE tenant_id IS NOT NULL`).Scan(&after); err != nil {
+			t.Fatal(err)
+		}
+		if purged != 0 || after != events {
+			t.Errorf("purging the installation's log deleted %d events, tenants' %d of %d", purged, events-after, events)
 		}
 	})
 }

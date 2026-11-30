@@ -36,7 +36,10 @@ Behind a transaction-mode pooler, the background loops need a direct connection
 | What | Limit | Where it comes from |
 |---|---|---|
 | Rate limits | per replica, defaults in [specification §9.4](../spec/02-technical-specification.md#94-rate-limits) | `MATURA_RATE_LIMIT_*` |
-| Request time | 30 s to read a request, 30 s to write a response | fixed. Not checked against large audit exports, tenant exports, SCIM bulk or `keys:rewrap` |
+| Request time | 30 s to read a request, 30 s to write a response. A request is stopped after 25 s (503 `timeout`); the long calls below have 10 minutes, and may write their answer until 30 s after that. The audit export extends its time while the receiver reads | fixed |
+| Long calls | user import, `keys:rewrap`, bulk invitations, SCIM Bulk and group writes, role renames and deletions, export downloads, app snapshots | fixed. A proxy or load balancer in front has its own timeout, often 60 s: raise it for these paths, or send smaller batches (`matura import --batch`) |
+| SCIM Bulk | 100 operations and 1 MB a request; operations not started within 20 s are answered 503 | fixed |
+| Database statements | 30 s a statement and 5 s a wait for a lock; background loops and the long calls above may run a statement for 10 minutes | `MATURA_DB_STATEMENT_TIMEOUT`, `MATURA_DB_LOCK_TIMEOUT` ([below](#database-time-limits)) |
 | Billing export | at most 500 usage events every 30 s for the whole installation (about 16 a second); more than that queues up | fixed: one batch per round, one leader |
 | Change feed sequencing | 5000 changes per round, a round every 500 ms | fixed, one leader |
 | Webhooks | 16 endpoints at once, each one event at a time | fixed |
@@ -47,6 +50,27 @@ Behind a transaction-mode pooler, the background loops need a direct connection
 
 "At most" figures are ceilings read from the code, not rates anyone has reached. Background loops run on one replica at
 a time, so adding replicas does not raise their throughput.
+
+## Database time limits
+
+`maturad` bounds what it asks of the control-plane database, so that one session that keeps a lock cannot tie up the
+connection pool.
+
+- `MATURA_DB_STATEMENT_TIMEOUT` (default `30s`): how long one statement may run. Background loops (purging, exports,
+  the change feed, billing, audit streaming, provisioning, mail) and the long calls above may run a statement for 10
+  minutes, or longer if you set the variable higher.
+- `MATURA_DB_LOCK_TIMEOUT` (default `5s`): how long a statement waits for a lock. It is the same for background work,
+  which tries again. The one exception is the lock that makes replicas take turns at an app's Keycloak client, which is
+  waited for while Keycloak answers, at most 2 minutes.
+- `0` means no limit. Each transaction sets both for itself, so they work behind a transaction pooler and take the
+  place of any `statement_timeout` or `lock_timeout` set on the server, the role or the database URL.
+- They do not apply to `maturad migrate` (see `MATURA_MIGRATE_LOCK_TIMEOUT`), to the connections the background loops
+  hold their leader locks on, or to registered database servers (`MATURA_PROVISIONER_STATEMENT_TIMEOUT`).
+
+A request that reaches either limit answers 503 `timeout` with `Retry-After`, and what it had not committed is rolled
+back. If these appear, look for the session that holds the lock (`pg_stat_activity`, `pg_blocking_pids`) before raising
+a limit. `maturad` sets no `idle_in_transaction_session_timeout`; set one on the runtime role if you want sessions that
+sit in a transaction ended.
 
 ## What grows in the database
 

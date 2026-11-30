@@ -53,7 +53,8 @@ func (s *Server) readinessFacts(ctx context.Context) (readiness.Facts, error) {
 			IdleTimeout: p.Policy.IdleTimeout, AllowedEmailDomains: len(p.Policy.AllowedEmailDomains),
 			IPAllowlist: len(p.Policy.IPAllowlist), SinksActive: p.SinksActive, SinksFailing: p.SinksFailing,
 			LastAccessReview: p.LastAccessReview, Agents: p.Agents, AgentsWithoutOwner: p.AgentsWithoutOwner,
-			Oversight90d: p.Oversight90d, RetentionDays: p.RetentionDays}
+			Oversight90d: p.Oversight90d, RetentionDays: p.RetentionDays,
+			SSOCertificateExpiresAt: p.SSOCertificateExpiresAt, DomainsFailingCheck: p.DomainsFailingCheck}
 		if t.Status == "active" {
 			t.Audit = chain(chains[t.ID], f.Now)
 		}

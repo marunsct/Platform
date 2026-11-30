@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/marunsct/Platform/internal/access"
 	"github.com/marunsct/Platform/internal/api"
@@ -112,12 +113,13 @@ type scimEnv struct {
 	owner client
 	tid   string
 	scim  scimClient
+	pool  *pgxpool.Pool
 }
 
 // setupSCIM makes tenant acme with verified domains acme.test and testuser.com, the devflow app enabled, and a SCIM
 // token.
 func setupSCIM(t *testing.T) scimEnv {
-	srv, fake, dns := setupIdentity(t)
+	srv, fake, dns, pool := setupIdentityPool(t)
 	op := client{t: t, srv: srv, user: ids.New(), op: true}
 	op.must(http.StatusOK, "PUT", "/admin/v1/apps/devflow", manifest)
 	alice := client{t: t, srv: srv, user: ids.New()}
@@ -127,7 +129,7 @@ func setupSCIM(t *testing.T) scimEnv {
 	verifyDomain(t, alice, dns, tid, "acme.test")
 	verifyDomain(t, alice, dns, tid, "testuser.com")
 	tok := alice.must(http.StatusCreated, "POST", "/v1/tenants/"+tid+"/scim/tokens", map[string]any{"name": "idp"})
-	return scimEnv{srv: srv, fake: fake, dns: dns, owner: alice, tid: tid,
+	return scimEnv{srv: srv, fake: fake, dns: dns, owner: alice, tid: tid, pool: pool,
 		scim: scimClient{t: t, base: tok["scim_base_url"].(string), token: tok["token"].(string)}}
 }
 
@@ -508,10 +510,10 @@ func TestSCIMLinkingAndLimits(t *testing.T) {
 	code, out, _ = c.call("PATCH", "/Users/"+own["id"].(string), map[string]any{
 		"schemas":    []string{"urn:ietf:params:scim:api:messages:2.0:PatchOp"},
 		"Operations": []any{map[string]any{"op": "replace", "path": "active", "value": false}}})
-	if code != http.StatusBadRequest || memberStatus(t, e.owner, e.tid, own["id"].(string)) != "active" {
+	if code != http.StatusConflict || memberStatus(t, e.owner, e.tid, own["id"].(string)) != "active" {
 		t.Fatalf("last owner deactivated: %d %v", code, out)
 	}
-	c.must(http.StatusBadRequest, "DELETE", "/Users/"+own["id"].(string), nil)
+	c.must(http.StatusConflict, "DELETE", "/Users/"+own["id"].(string), nil)
 
 	// plan limit: two seats are taken (alice, jit; removed members do not count); a plan of three allows one more
 	op := client{t: t, srv: e.srv, user: ids.New(), op: true}
@@ -711,7 +713,7 @@ func TestSCIMBulk(t *testing.T) {
 	e := setupSCIM(t)
 	c := e.scim
 	cfg := c.must(http.StatusOK, "GET", "/ServiceProviderConfig", nil)
-	if b := cfg["bulk"].(map[string]any); b["supported"] != true || b["maxOperations"] != 1000.0 {
+	if b := cfg["bulk"].(map[string]any); b["supported"] != true || b["maxOperations"] != 100.0 {
 		t.Fatalf("bulk config: %v", b)
 	}
 	const bulkURN = "urn:ietf:params:scim:api:messages:2.0:BulkRequest"
@@ -755,6 +757,25 @@ func TestSCIMBulk(t *testing.T) {
 	}
 	if ops[4].(map[string]any)["response"].(map[string]any)["scimType"] != "uniqueness" {
 		t.Fatalf("failed entry carries the SCIM error: %v", ops[4])
+	}
+
+	// a display name that contains "bulkId:x" is kept; a PATCH filter on bulkId:x is resolved (B13)
+	out = c.must(http.StatusOK, "POST", "/Bulk", map[string]any{"schemas": []string{bulkURN}, "Operations": []any{
+		map[string]any{"method": "POST", "path": "/Users", "bulkId": "x", "data": scimUserBody("eve@acme.test")},
+		map[string]any{"method": "POST", "path": "/Groups", "bulkId": "g2", "data": map[string]any{
+			"schemas": []string{"urn:ietf:params:scim:schemas:core:2.0:Group"}, "displayName": "Ops bulkId:x",
+			"members": []any{map[string]any{"value": "bulkId:x"}}}},
+		map[string]any{"method": "PATCH", "path": "/Groups/bulkId:g2", "data": map[string]any{
+			"schemas":    []string{"urn:ietf:params:scim:api:messages:2.0:PatchOp"},
+			"Operations": []any{map[string]any{"op": "remove", "path": `members[value eq "bulkId:x"]`}}}},
+	}})
+	ops = out["Operations"].([]any)
+	if len(ops) != 3 || status(0) != "201" || status(1) != "201" || status(2) != "204" {
+		t.Fatalf("results: %v", ops)
+	}
+	group = c.must(http.StatusOK, "GET", "/Groups/"+lastSeg(1), nil)
+	if members, _ := group["members"].([]any); group["displayName"] != "Ops bulkId:x" || len(members) != 0 {
+		t.Fatalf("display name kept and member removed through its bulkId: %v", group)
 	}
 
 	// failOnErrors stops after that many failures

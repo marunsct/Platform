@@ -103,7 +103,9 @@ func createGrant(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, in NewGrant
 }
 
 // grantDefaults gives a new member each enabled app's default role for the whole tenant (RL-4), except apps in
-// skip (an invitation that named roles for them) and apps where the member already has an active grant.
+// skip (an invitation that named roles for them) and apps where the member already has an active grant. It then gives
+// them the roles their SCIM groups are mapped to (someone the directory knows may join this way again), so it comes
+// after any other grant of the join.
 func grantDefaults(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID, skip map[string]bool) error {
 	rows, err := tx.Query(ctx, `SELECT a.slug, r.name FROM tenant_app ta
 		JOIN app a ON a.id = ta.app_id AND a.status = 'active'
@@ -131,7 +133,7 @@ func grantDefaults(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID, s
 			return err
 		}
 	}
-	return nil
+	return reconcileRejoined(ctx, tx, tenantID, userID)
 }
 
 func getGrant(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID) (Grant, error) {

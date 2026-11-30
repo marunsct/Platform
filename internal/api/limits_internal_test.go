@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/marunsct/Platform/internal/ids"
 	"github.com/marunsct/Platform/internal/readiness"
@@ -102,6 +104,11 @@ func TestRequestLimits(t *testing.T) {
 		{"PATCH", "/scim/v2/tenants/t/Groups/g", longRequestTimeout},
 		{"GET", "/scim/v2/tenants/t/Groups/g", requestTimeout},
 		{"PATCH", "/admin/v1/apps/a/roles/r", longRequestTimeout},
+		{"PUT", "/v1/tenants/t/apps/a", longRequestTimeout},
+		{"DELETE", "/v1/tenants/t/apps/a", requestTimeout},
+		{"POST", "/v1/tenants/t/scim/group-mappings", longRequestTimeout},
+		{"GET", "/v1/tenants/t/scim/group-mappings", requestTimeout},
+		{"DELETE", "/v1/tenants/t/scim/group-mappings/m", longRequestTimeout},
 	} {
 		if got := s.requestLimit(httptest.NewRequest(c.method, c.path, nil)); got != c.want {
 			t.Errorf("%s %s: %v, want %v", c.method, c.path, got, c.want)
@@ -325,5 +332,18 @@ func TestTrustPageFailure(t *testing.T) {
 	at := s.trust.at
 	if w := get(); w.Code != http.StatusInternalServerError || !s.trust.at.Equal(at) {
 		t.Fatalf("rendered again at once: %d", w.Code)
+	}
+}
+
+// TestDatabaseTimeoutsAnswerRetry: a statement Postgres ended at a limit is a 503 the caller may try again, not a 500.
+func TestDatabaseTimeoutsAnswerRetry(t *testing.T) {
+	s := New(nil, nil, nil, nil)
+	for code, want := range map[string]int{"57014": http.StatusServiceUnavailable, "55P03": http.StatusServiceUnavailable,
+		"40001": http.StatusInternalServerError} {
+		w := httptest.NewRecorder()
+		s.fail(w, httptest.NewRequest("GET", "/v1/me", nil), fmt.Errorf("reading: %w", &pgconn.PgError{Code: code}))
+		if w.Code != want || (want == http.StatusServiceUnavailable) != (w.Header().Get("Retry-After") != "") {
+			t.Errorf("%s: %d %q %s", code, w.Code, w.Header().Get("Retry-After"), w.Body)
+		}
 	}
 }

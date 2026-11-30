@@ -68,6 +68,7 @@ func (s *Server) internalHandlers() []route {
 		{"POST /internal/v1/sso-login", s.ssoLogin},
 		{"POST /internal/v1/social-login", s.socialLogin},                          // social.go
 		{"POST /internal/v1/operator-second-factor", s.operatorSecondFactorAnswer}, // secondfactor.go
+		{"POST /internal/v1/sign-in-events", s.signInEvents},                       // signinevents.go
 	}
 }
 

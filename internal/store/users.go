@@ -82,18 +82,8 @@ func (s *Store) upsertUser(ctx context.Context, p UserProfile) (User, error) {
 		cur, err := scanUser(tx.QueryRow(ctx, `SELECT `+userCols+` FROM app_user WHERE id = $1 FOR UPDATE`, p.ID))
 		switch {
 		case err == ErrNotFound:
-			v, err := nextVersion(ctx, tx)
-			if err != nil {
-				return err
-			}
-			out, err = scanUser(tx.QueryRow(ctx, `INSERT INTO app_user
-				(id, email, email_verified, display_name, locale, status, version)
-				VALUES ($1, $2, $3, $4, $5, 'active', $6) RETURNING `+userCols,
-				p.ID, nullable(p.Email), p.EmailVerified, nullable(p.DisplayName), nullable(p.Locale), v))
-			if err != nil {
-				return err
-			}
-			return emit(ctx, tx, v, uuid.Nil, "user.created", "users/"+p.ID.String(), out)
+			out, err = insertUser(ctx, tx, p)
+			return err
 		case err != nil:
 			return err
 		}
@@ -121,6 +111,22 @@ func (s *Store) upsertUser(ctx context.Context, p UserProfile) (User, error) {
 		return emit(ctx, tx, v, uuid.Nil, "user.updated", "users/"+p.ID.String(), out)
 	})
 	return out, err
+}
+
+// insertUser records an account Matura has not seen yet, in tx.
+func insertUser(ctx context.Context, tx pgx.Tx, p UserProfile) (User, error) {
+	v, err := nextVersion(ctx, tx)
+	if err != nil {
+		return User{}, err
+	}
+	out, err := scanUser(tx.QueryRow(ctx, `INSERT INTO app_user
+		(id, email, email_verified, display_name, locale, status, version)
+		VALUES ($1, $2, $3, $4, $5, 'active', $6) RETURNING `+userCols,
+		p.ID, nullable(p.Email), p.EmailVerified, nullable(p.DisplayName), nullable(p.Locale), v))
+	if err != nil {
+		return out, err
+	}
+	return out, emit(ctx, tx, v, uuid.Nil, "user.created", "users/"+p.ID.String(), out)
 }
 
 func eq(p *string, s string) bool {
@@ -260,7 +266,8 @@ func (e *LastOwnerError) Error() string {
 }
 
 // DeleteUser erases a person (operators, or the user themselves; GDPR Art. 17): memberships end and grants are
-// revoked (contract events, so apps delete or anonymise the user), pending invitations to their address are
+// revoked (contract events, so apps delete or anonymise the user), their sign-in account is queued for deletion in
+// the identity provider (directorydeletion.go), pending invitations to their address are
 // revoked, invitations to their address carry the pseudonym instead and mail queued or sent to it is deleted, their email and name are pseudonymised in the audit log as it is read (audit_redaction), and the row
 // stays with email and name cleared so apps' foreign keys remain valid (contract §3). Nothing changes when the user
 // is the only owner of a tenant. sc must be operator scope: the erasure spans tenants.
@@ -343,6 +350,10 @@ func (s *Store) DeleteUser(ctx context.Context, sc Scope, id uuid.UUID) error {
 		out, err := scanUser(tx.QueryRow(ctx, `UPDATE app_user SET email = NULL, display_name = NULL, avatar_url = NULL,
 			locale = NULL, status = 'deleted', version = $2, updated_at = now() WHERE id = $1 RETURNING `+userCols, id, v))
 		if err != nil {
+			return err
+		}
+		// with the erasure, so that the sign-in account is deleted even if the caller or the identity provider fails now
+		if err := queueDirectoryDeletion(ctx, tx, id); err != nil {
 			return err
 		}
 		return emit(ctx, tx, v, uuid.Nil, "user.deleted", "users/"+id.String(), out)

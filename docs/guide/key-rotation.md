@@ -46,9 +46,9 @@ unable to open what new replicas write.
 
    Run it again until it answers `"rewrapped": 0` and an empty `failed`. **Do not go on while `failed` names
    anything**: it counts the rows, by table and column, that no configured key could open or that could not be sealed
-   (the log says why). Each row is saved on its own, so a run that is cut short keeps its progress. `maturad` limits a
-   response to 30 s: with many secrets the reply can be lost while the work goes on or stops part way; call again. How
-   long it takes is unmeasured.
+   (the log says why). Each row is saved on its own, so a run that is cut short keeps its progress. The call may take
+   10 minutes; a proxy in front of `maturad` may give up sooner, and then the reply is lost: call again. How long it
+   takes is unmeasured.
 
 4. Check that [nothing needs the old key](#when-a-previous-key-can-be-removed), then remove it: `MATURA_KEK=<new>`,
    `MATURA_KEK_PREVIOUS` unset.

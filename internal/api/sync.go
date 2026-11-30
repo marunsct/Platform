@@ -248,6 +248,15 @@ func (s *Server) deleteWebhook(w http.ResponseWriter, r *http.Request) {
 // webhookAction serves POST …/webhooks/{id}:restart: a failed endpoint starts again at the current end of the feed.
 // The body must say that what it missed is skipped.
 func (s *Server) webhookAction(w http.ResponseWriter, r *http.Request) {
+	if raw, ok := strings.CutSuffix(r.PathValue("id"), ":rotate-secret"); ok {
+		id, err := uuid.Parse(raw)
+		if err != nil {
+			problem(w, http.StatusNotFound, "not-found", "not found")
+			return
+		}
+		s.rotateWebhookSecret(w, r, id) // webhooksecret.go
+		return
+	}
 	raw, found := strings.CutSuffix(r.PathValue("id"), ":restart")
 	id, err := uuid.Parse(raw)
 	if !found || err != nil {

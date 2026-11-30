@@ -273,9 +273,10 @@ func (s *Store) BuildTenantBundle(ctx context.Context, tenantID, exportID uuid.U
 	var out bytes.Buffer
 	// the bundle ends with the audit events: the last field of the last field
 	const closing = `]}}`
+	ctx = LongWork(ctx)
 	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly},
 		func(tx pgx.Tx) error {
-			if err := setScope(ctx, tx, Scope{TenantID: tenantID}); err != nil {
+			if err := s.setScope(ctx, tx, Scope{TenantID: tenantID}); err != nil {
 				return err
 			}
 			red, err := loadRedactor(ctx, tx)

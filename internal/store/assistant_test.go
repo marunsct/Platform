@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/marunsct/Platform/internal/assistant/provider"
@@ -143,6 +144,56 @@ func TestAssistantConversationsArePrivateAndSealed(t *testing.T) {
 	}
 	if n := countAs(t, k.pool, k.a, k.owner, `SELECT count(*) FROM assistant_message`); n != 0 {
 		t.Errorf("%d messages outlive their conversation", n)
+	}
+}
+
+// TestAssistantMessageOrigins (F7): a user message keeps whether it was typed or a clicked choice, and an answer the
+// choices it offered, sealed like its content; neither goes on a message of another role.
+func TestAssistantMessageOrigins(t *testing.T) {
+	k := newKeyed(t)
+	c := newConversation(t, k, k.a, k.owner, "")
+	if _, err := k.st.AppendAssistantMessages(ctx, store.Scope{}, k.ring, k.a, k.owner, c.ID, assistantKeep, "",
+		[]store.NewAssistantMessage{
+			{Role: store.AssistantRoleUser, Content: "Who are the members?", Origin: store.AssistantOriginTyped},
+			{Role: store.AssistantRoleAssistant, Content: "Which one?", Choices: []string{"Remove canary-choice", "Keep"}},
+			{Role: store.AssistantRoleUser, Content: "Remove canary-choice", Origin: store.AssistantOriginChoice},
+			{Role: store.AssistantRoleUser, Content: "from before"},
+		}); err != nil {
+		t.Fatal(err)
+	}
+	th, err := k.st.AssistantThread(ctx, store.Scope{}, k.ring, k.a, k.owner, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := th.Messages
+	if len(m) != 4 || m[0].Origin != "typed" || m[2].Origin != "choice" || m[3].Origin != "" || m[1].Origin != "" ||
+		strings.Join(m[1].Choices, "|") != "Remove canary-choice|Keep" || m[0].Choices != nil {
+		t.Fatalf("messages: %+v", m)
+	}
+	var raw []byte
+	if err := operatorRow(k.pool, `SELECT choices_sealed FROM assistant_message WHERE seq = 2`, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw, []byte("canary-choice")) || raw[0] != secrets.TenantVersion {
+		t.Fatalf("choices are not sealed under the tenant key: %x", raw[:8])
+	}
+	for _, bad := range []store.NewAssistantMessage{
+		{Role: store.AssistantRoleAssistant, Content: "x", Origin: store.AssistantOriginTyped},
+		{Role: store.AssistantRoleUser, Content: "x", Origin: "pasted"},
+		{Role: store.AssistantRoleUser, Content: "x", Choices: []string{"a"}},
+	} {
+		if _, err := k.st.AppendAssistantMessages(ctx, store.Scope{}, k.ring, k.a, k.owner, c.ID, assistantKeep, "",
+			[]store.NewAssistantMessage{bad}); !errors.As(err, new(*store.InvalidError)) {
+			t.Errorf("%+v: %v", bad, err)
+		}
+	}
+	// the database refuses them too
+	for _, q := range []string{`UPDATE assistant_message SET origin = 'typed' WHERE seq = 2 RETURNING seq`,
+		`UPDATE assistant_message SET choices_sealed = decode('00', 'hex') WHERE seq = 1 RETURNING seq`} {
+		var pg *pgconn.PgError
+		if err := operatorRow(k.pool, q, new(int)); !errors.As(err, &pg) || pg.Code != "23514" {
+			t.Errorf("%s: %v", q, err)
+		}
 	}
 }
 

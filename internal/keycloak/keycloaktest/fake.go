@@ -66,6 +66,10 @@ type Server struct {
 	MaskSecrets  bool                      // read identity providers back as Keycloak does: clientSecret masked
 	IdPWrites    int                       // identity providers created or updated
 	tokens       map[string]bool
+
+	RefuseUpdates string          // when set, account updates answer 400 with this message
+	DeletesFail   bool            // answer 503 to account deletions only
+	OnUpdate      func(id string) // runs after an account update, with the server locked
 }
 
 // New starts a fake Keycloak for the realm Realm, closed when the test ends.
@@ -286,10 +290,17 @@ func (f *Server) serve(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "User not found"})
 			return
 		}
+		if f.RefuseUpdates != "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"errorMessage": f.RefuseUpdates})
+			return
+		}
 		var in map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&in)
 		in["id"] = parts[1]
 		f.Accounts[parts[1]] = in
+		if f.OnUpdate != nil {
+			f.OnUpdate(parts[1])
+		}
 		w.WriteHeader(http.StatusNoContent)
 	case "GET users/*/role-mappings/realm/composite":
 		if f.RolesDown {
@@ -323,6 +334,10 @@ func (f *Server) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Sesssion not found"})
 	case "DELETE users/*":
+		if f.DeletesFail {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "unavailable"})
+			return
+		}
 		f.Deleted = append(f.Deleted, parts[1])
 		delete(f.Accounts, parts[1])
 		delete(f.Sessions, parts[1])

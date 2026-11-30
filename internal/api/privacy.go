@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -16,8 +17,9 @@ import (
 // Privacy (TS17, technical specification §14): tenant data export, a user's own export and erasure, audit
 // retention and legal hold.
 
-// UserDirectory deletes an erased user's account in the identity provider. Nil skips it (the account then only
-// stops working in maturad). A Keycloak admin client is meant to implement it.
+// UserDirectory deletes an erased user's account in the identity provider; an account that is already gone is not an
+// error. Nil leaves the deletion queued (the account then only stops working in maturad) until the privacy worker has
+// a directory. A Keycloak admin client is meant to implement it.
 type UserDirectory interface {
 	DeleteUser(ctx context.Context, id uuid.UUID) error
 }
@@ -156,8 +158,9 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
 }
 
 // eraseUser runs the erasure with installation scope (it spans the user's tenants), then deletes the sign-in
-// account through the UserDirectory when one is configured. A directory failure is logged and audited; the
-// erasure in Matura stands and the account can no longer use maturad.
+// account through the UserDirectory when one is configured. The erasure queues that deletion (store.DeleteUser), so a
+// directory failure leaves the erasure standing, the account unable to use maturad, and the privacy worker trying
+// again.
 func (s *Server) eraseUser(w http.ResponseWriter, r *http.Request, id uuid.UUID) {
 	sc := store.Scope{UserID: principalFrom(r.Context()).UserID, Operator: true}
 	if err := s.store.DeleteUser(r.Context(), sc, id); err != nil {
@@ -171,13 +174,50 @@ func (s *Server) eraseUser(w http.ResponseWriter, r *http.Request, id uuid.UUID)
 	}
 	s.seen.Delete(id)
 	if s.directory != nil {
-		if err := s.directory.DeleteUser(r.Context(), id); err != nil {
-			s.log.ErrorContext(r.Context(), "deleting the user in the identity provider failed", "user", id, "err", err)
-			_ = s.store.RecordAudit(r.Context(), sc, uuid.Nil, "user.directory_delete_failed", "users/"+id.String(),
-				map[string]any{"error": err.Error()})
-		}
+		s.deleteDirectoryAccount(r.Context(), s.directory, sc, id)
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// directoryTimeout is how long a request's own attempt at changing or deleting a sign-in account may take.
+const directoryTimeout = 15 * time.Second
+
+// deleteDirectoryAccount tries at once to delete a sign-in account whose deletion is queued, also when the request
+// has been cancelled. What fails stays queued for the privacy worker, and is logged and audited.
+func (s *Server) deleteDirectoryAccount(ctx context.Context, dir UserDirectory, sc store.Scope, id uuid.UUID) {
+	ctx = context.WithoutCancel(ctx)
+	dctx, cancel := context.WithTimeout(ctx, directoryTimeout)
+	defer cancel()
+	cause := dir.DeleteUser(dctx, id)
+	if cause == nil {
+		if err := s.store.DirectoryDeletionDone(ctx, id); err != nil {
+			s.log.ErrorContext(ctx, "clearing a queued account deletion", "user", id, "err", err)
+		}
+		return
+	}
+	s.log.ErrorContext(ctx, "deleting the user in the identity provider failed; it will be tried again", "user", id,
+		"err", cause)
+	if err := s.store.DirectoryDeletionFailed(ctx, id, cause.Error()); err != nil {
+		s.log.ErrorContext(ctx, "recording a failed account deletion", "user", id, "err", err)
+	}
+	if err := s.store.RecordAudit(ctx, sc, uuid.Nil, "user.directory_delete_failed", "users/"+id.String(),
+		map[string]any{"error": cause.Error()}); err != nil {
+		s.log.ErrorContext(ctx, "recording a failed account deletion", "user", id, "err", err)
+	}
+}
+
+// discardAccount removes a Keycloak account maturad has just made and cannot use, so that none is left behind. The
+// deletion is queued first: it happens even if Keycloak does not answer now. An account that another request has
+// meanwhile made someone's (they signed in, or were provisioned) stays.
+func (s *Server) discardAccount(ctx context.Context, id uuid.UUID) {
+	ctx = context.WithoutCancel(ctx)
+	switch queued, err := s.store.QueueDirectoryDeletion(ctx, id); {
+	case err != nil: // delete it all the same: nothing else will
+		s.log.ErrorContext(ctx, "queueing the deletion of an unused account", "user", id, "err", err)
+	case !queued:
+		return
+	}
+	s.deleteDirectoryAccount(ctx, s.kc, store.Scope{Operator: true}, id)
 }
 
 // --- audit retention ----------------------------------------------------------------------------------------------

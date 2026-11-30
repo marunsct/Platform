@@ -7,6 +7,27 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Upgrading: do these first
 
+- **Migrations 0061 to 0064, 0068 and 0090** run at start or in the chart's Job. 0061 builds three indexes on
+  `audit_event`, and nothing that is audited can change until it commits; 0062 builds one on `usage_event`, and usage
+  reports wait for it. On a large audit log, create 0061's indexes beforehand with `CREATE INDEX CONCURRENTLY`
+  ([upgrade guide](docs/guide/upgrade.md#database-limits-lifecycle-sso-and-scim-migrations-0061-to-0064-0068-and-0090)).
+- **Database time limits.** Every transaction of maturad now runs with `statement_timeout` 30 s and `lock_timeout`
+  5 s (`MATURA_DB_STATEMENT_TIMEOUT`, `MATURA_DB_LOCK_TIMEOUT`; `0` for none). They replace limits set on the server,
+  the role or the database URL. A request that reaches one answers 503 `timeout` with `Retry-After` (SCIM: a SCIM
+  503). Background loops and the long calls have 10 minutes a statement.
+- **Tenants deleted before this version are cleaned up** after the upgrade, by the purger's hourly pass: their
+  domains, SCIM directory, invitations, access reviews, support access, agent consents, security policy, billing
+  customer and exports are deleted, memberships become `removed`, grants `revoked`, and their identity providers are
+  removed from Keycloak. Take the backup first if you may need any of it.
+- **Usage events older than 400 days are deleted**, hourly (`MATURA_USAGE_RETENTION`, at least `35d`). Events the
+  billing provider has not had yet are kept. Export what you keep longer before upgrading.
+- **Proxies in front of maturad:** user import, `keys:rewrap`, bulk invitations, SCIM Bulk and group writes, role
+  renames and deletions, export downloads, app snapshots, enabling an app and SCIM group mappings may now take 10
+  minutes. Raise the proxy's timeout for these paths, or send smaller batches.
+- **New settings are checked at start**, and a bad value stops maturad: `MATURA_LOG_LEVEL`, `MATURA_DB_*`,
+  `MATURA_USAGE_RETENTION`, `MATURA_INSTALLATION_AUDIT_RETENTION`, `MATURA_MAX_TENANTS_PER_USER` and
+  `MATURA_SMTP_SECURITY` (`none` outside development needs a mail server on a loopback address).
+  `MATURA_SMTP_SECURITY`, `MATURA_DEFAULT_PLAN` and `MATURA_MAX_TENANTS_PER_USER` are read but not applied yet.
 - **Run the realm update once** after upgrading maturad and Matura's Keycloak image:
   `python3 keycloak/update_realm.py --url <keycloak admin URL>` to see, then `--apply`. It adds the flow of Google and
   GitHub sign-in, Matura's operator condition, the sign-in theme `matura` and the agent consent page's redirect URI;
@@ -125,6 +146,28 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Changed behaviour that apps, scripts and administrators notice
 
+- **Deleting a tenant now removes what identifies its people** when the deletion finishes: its verified domains (so
+  another tenant can verify them), SCIM directory, invitations, access reviews, support access, agent consents,
+  security policy, billing customer and exports; memberships become `removed` and grants `revoked`, without events;
+  its identity provider is removed from Keycloak. `tenant.data_purged` records the counts. The tenant row, audit log,
+  usage, bindings and accounts stay ([what stays](docs/guide/backup.md)).
+- Verified domains are looked up again every 30 days, so maturad needs DNS. A domain whose TXT record is gone stays
+  verified; `last_error` and the audit log (`domain.check_failed`) say so, and the readiness control
+  `tenant-sso-identity-provider` fails until it is back.
+- SCIM: deactivating or deleting the only active owner answers 409 (was 400), audited once
+  (`scim.last_owner_refused`); Bulk takes at most 100 operations (was 1000) and answers 503 for those not started
+  within 20 s; a `PATCH` without `If-Match` is applied again, up to three times, when the resource changed meanwhile.
+  A request stopped at a database limit answers 503 with `Retry-After` instead of 500.
+- SCIM group mappings take effect when the app is enabled, and for someone who is reactivated or rejoins, instead of
+  at the group's next change.
+- The assistant: a choice the person clicks no longer counts as their own words (see Security). In a conversation
+  started before the upgrade, earlier messages do not count either; the person names the target again. Messages in
+  `GET /v1/tenants/{tid}/assistant/conversations/{id}` gain `origin` (user messages) and `choices` (an answer that
+  asked).
+- The purger handles tenants, access reviews and domains one by one: one that fails is logged and tried again next
+  round instead of stopping the round. Expired idempotency keys are deleted by the purger in batches.
+- The API description lists routes that answer 501 `not-implemented` until they are built: operator tokens,
+  installation audit destinations and export, webhook secret rotation and `POST /internal/v1/sign-in-events`.
 - `MATURA_OPERATOR_SECOND_FACTOR=off` is now obeyed by Keycloak too: operators sign in without being asked for or made
   to set up a second factor (Compose: `MATURA_COMPOSE_OPERATOR_SECOND_FACTOR=off`). The dashboard and `matura check`
   say so ([how](docs/user-guide/operators.md#how-to-stop-asking-for-a-second-factor)).
@@ -221,6 +264,15 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Security
 
+- **A clicked choice counted as the person's own words.** A choice in the assistant's question is written by the
+  model; clicking it sent its text as an ordinary message, which counted as the person naming the target of a
+  proposal in a turn that had read organisation-written text. Injected text could thus get past that check with one
+  click (the card's warning and confirmation still held). maturad now records whether a message was typed or a
+  choice, recognising choices from those it stored with the question, and only typed text counts (migration 0090).
+- SCIM answers no longer pass on what Keycloak said; it goes to the operator's log.
+- Erasing a person whose Keycloak account could not be deleted at that moment left the account there for good: the
+  deletion is now queued and retried until it succeeds (migration 0068), also for accounts maturad made and could not
+  use.
 - Google and GitHub sign-in never link to an existing account whose address was never confirmed (a pre-registered
   account could have been taken over), never trust an address from GitHub, refuse addresses of organisations that
   require single sign-on, and create accounts only where the realm takes them, or for an invitation or sign-up link.
@@ -257,6 +309,17 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Fixed
 
+- Long calls (user import, `keys:rewrap`, SCIM Bulk, large downloads) were cut off by the 30 s write timeout and
+  their result lost; they have 10 minutes.
+- A SCIM bulk operation failed with 409 when a display name contained `bulkId:x`: references are resolved only in the
+  path, a PATCH path's filter (`members[value eq "bulkId:x"]`), and data strings that are exactly `bulkId:<id>` under
+  `value` or `$ref`, or a plain-string `manager`.
+- SCIM changed the Keycloak account before saving in the database, so a failed save left the two apart; the save is
+  tried first and Keycloak is put back if it fails anyway.
+- `meta.location` of SCIM schemas and resource types pointed at routes that did not exist
+  (`/Schemas/{id}`, `/ResourceTypes/{id}`).
+- One tenant or access review that failed held up every later step of the purger's round, for ever.
+- A deleted tenant's verified domain stayed taken for ever, and its identity provider stayed in Keycloak.
 - Signing in on the agent consent page failed with "Invalid parameter: redirect_uri": `matura-console` lacked the
   page's address. New realms have it; the realm update adds it.
 - Someone who removed their authenticator but kept recovery codes was made to set an authenticator up again at the
@@ -342,6 +405,18 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   policy call. The pool gets nine more connections unless the URL sets `pool_max_conns`.
 
 ### Added
+- **Changing an SSO connection:** `PUT /v1/tenants/{tid}/sso` (owners) updates the identity provider in place,
+  keeping account links, `sso_only` and `jit_provisioning`; `POST …/sso:refresh` (owners and admins) reads the IdP's
+  metadata again after a certificate rollover. SAML connections show `certificate_expires_at`; owners are mailed 30
+  days before ([SSO guide](docs/guide/sso.md#7-change-the-connection)).
+- `jit_provisioning` on an SSO connection: `off` lets in only people who are already members.
+- SCIM group mappings by `externalId` or group id, which survive a rename at the identity provider.
+- `MATURA_INSTALLATION_AUDIT_RETENTION` (at least `400d`; default: kept for ever) for the installation's own audit
+  chain (migration 0063), and `MATURA_USAGE_RETENTION`.
+- `POST /admin/v1/tenants/{tid}/apps/{app}/bindings/{service}:data-deleted`: an operator confirms the data deletion of
+  an app that never will, so the tenant's deletion can finish.
+- `MATURA_LOG_LEVEL` (`debug`, `info`, `warn`, `error`).
+- The readiness control `tenant-sso-identity-provider` (an expiring SAML certificate, a domain whose record is gone).
 - **Google and GitHub sign-in**, made in Keycloak by maturad from `MATURA_SOCIAL_GOOGLE_CLIENT_ID`, `_CLIENT_SECRET`,
   `MATURA_SOCIAL_GOOGLE_HOSTED_DOMAIN`, `MATURA_SOCIAL_GITHUB_CLIENT_ID` and `_CLIENT_SECRET` (Compose:
   `MATURA_COMPOSE_GOOGLE_*`, `MATURA_COMPOSE_GITHUB_*`), with Matura's first-login flow; `GET /admin/v1/stats` reports

@@ -25,8 +25,17 @@ func (s *Store) WithAppClient(ctx context.Context, sc Scope, slug string,
 	// what was done in Keycloak is recorded even when the caller has gone away meanwhile
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 	defer cancel()
+	ctx = LongWork(ctx)
 	return s.tx(ctx, sc, func(tx pgx.Tx) error {
+		// whoever holds the app's lock keeps it while Keycloak answers, longer than the lock timeout allows: the wait
+		// ends with ctx instead
+		if _, err := tx.Exec(ctx, `SELECT set_config('lock_timeout', '0', true)`); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(7351002, hashtext($1))`, slug); err != nil {
+			return err
+		}
+		if err := s.setLimits(ctx, tx); err != nil {
 			return err
 		}
 		app, err := getAppBySlug(ctx, tx, slug)

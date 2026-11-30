@@ -63,6 +63,9 @@ type Tenant struct {
 	AgentsWithoutOwner  int
 	Oversight90d        int // human oversight records in the last 90 days
 	RetentionDays       int // audit retention (0: unknown)
+	// SSOCertificateExpiresAt is when the SAML identity provider's signing certificate expires; nil: none known
+	SSOCertificateExpiresAt *time.Time
+	DomainsFailingCheck     []string // verified domains whose TXT record was not found at the last check
 }
 
 // Webhooks sums up the app webhook endpoints.

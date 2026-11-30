@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package privacy runs maturad's data-protection background work (TS17, technical specification §14): it builds
-// tenant export bundles, clears expired ones, purges audit events past each tenant's retention, and verifies the
-// audit chains a little at a time (§13).
+// tenant export bundles, clears expired ones, purges audit events past each tenant's retention, verifies the
+// audit chains a little at a time (§13), and deletes the sign-in accounts of erased users in the identity provider,
+// trying again until it has.
 package privacy
 
 import (
@@ -11,7 +12,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"sync"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/marunsct/Platform/internal/store"
 )
@@ -29,7 +33,14 @@ type Worker struct {
 	VerifyBudget time.Duration
 	VerifyEvery  time.Duration
 	FullEvery    time.Duration
-	lastPurgeAt  time.Time
+	// Directory is where erased users' sign-in accounts are deleted; nil when Keycloak is not configured.
+	Directory   Directory
+	lastPurgeAt time.Time
+}
+
+// Directory deletes a user's sign-in account. An account that is already gone is not an error.
+type Directory interface {
+	DeleteUser(ctx context.Context, id uuid.UUID) error
 }
 
 func (w *Worker) defaults() {
@@ -73,6 +84,23 @@ func (w *Worker) Run(ctx context.Context) {
 }
 
 func (w *Worker) lead(ctx context.Context) {
+	// beside the rest: an identity provider that does not answer holds up nothing else
+	var deletions sync.WaitGroup
+	defer deletions.Wait()
+	deletions.Add(1)
+	go func() {
+		defer deletions.Done()
+		for {
+			if err := w.DirectoryDeletions(ctx); err != nil && ctx.Err() == nil {
+				w.Log.Warn("privacy worker: deleting sign-in accounts failed", "err", err)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(w.Interval):
+			}
+		}
+	}()
 	tick := time.NewTicker(w.Interval)
 	defer tick.Stop()
 	for {
@@ -97,6 +125,52 @@ func (w *Worker) lead(ctx context.Context) {
 		case <-tick.C:
 		}
 	}
+}
+
+const (
+	directoryBatch   = 50
+	directoryTimeout = 15 * time.Second
+	// directoryGiveWay ends a round after this many failures in a row: the identity provider is likely not answering
+	directoryGiveWay = 3
+)
+
+// DirectoryDeletions deletes the sign-in accounts whose deletion is due. A failure is recorded and tried again later
+// (store.DirectoryDeletionFailed). Without a Directory the queue waits.
+func (w *Worker) DirectoryDeletions(ctx context.Context) error {
+	w.defaults()
+	if w.Directory == nil {
+		return nil
+	}
+	due, err := w.Store.DueDirectoryDeletions(ctx, directoryBatch)
+	if err != nil {
+		return err
+	}
+	failures := 0
+	for _, id := range due {
+		dctx, cancel := context.WithTimeout(ctx, directoryTimeout)
+		err := w.Directory.DeleteUser(dctx, id)
+		cancel()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err == nil {
+			failures = 0
+			if err := w.Store.DirectoryDeletionDone(ctx, id); err != nil {
+				return err
+			}
+			w.Log.Info("sign-in account deleted in the identity provider", "user", id)
+			continue
+		}
+		w.Log.Warn("deleting a sign-in account in the identity provider failed; it will be tried again", "user", id,
+			"err", err)
+		if err := w.Store.DirectoryDeletionFailed(ctx, id, err.Error()); err != nil {
+			return err
+		}
+		if failures++; failures == directoryGiveWay {
+			break
+		}
+	}
+	return nil
 }
 
 // Exports builds every queued export and clears expired bundles.

@@ -6,6 +6,8 @@ package config
 import (
 	"errors"
 	"fmt"
+	"log/slog"
+	"net"
 	"net/netip"
 	"net/url"
 	"os"
@@ -67,6 +69,11 @@ type Config struct {
 	// Outbound says what URLs tenants supply may reach: public addresses, MATURA_OUTBOUND_ALLOW and, in
 	// development, loopback and private addresses.
 	Outbound outbound.Policy
+	// UsageRetention is how long usage events are kept (MATURA_USAGE_RETENTION, default 400 days, at least 35).
+	UsageRetention time.Duration
+	// InstallationAuditRetention is how long the installation's own audit events are kept
+	// (MATURA_INSTALLATION_AUDIT_RETENTION, at least 400 days); zero, the default, keeps them for ever.
+	InstallationAuditRetention time.Duration
 	// PostgresPasswordRotation is how often the passwords of platform-managed database roles change
 	// (MATURA_POSTGRES_PASSWORD_ROTATION); zero turns it off.
 	PostgresPasswordRotation time.Duration
@@ -79,6 +86,19 @@ type Config struct {
 	// MigrateLockTimeout is how long a migration run at start-up waits for a lock before it gives way and tries again
 	// (MATURA_MIGRATE_LOCK_TIMEOUT); zero waits for ever.
 	MigrateLockTimeout time.Duration
+	// DBStatementTimeout and DBLockTimeout bound the control plane's statements and lock waits
+	// (MATURA_DB_STATEMENT_TIMEOUT, MATURA_DB_LOCK_TIMEOUT); zero is no limit.
+	DBStatementTimeout time.Duration
+	DBLockTimeout      time.Duration
+	// DefaultPlan is the plan of an organisation that someone who is not an operator creates (MATURA_DEFAULT_PLAN);
+	// empty: none.
+	DefaultPlan string
+	// MaxTenantsPerUser is how many organisations one account may own (MATURA_MAX_TENANTS_PER_USER, default 10);
+	// zero is any number. Operators are not held to it.
+	MaxTenantsPerUser int
+	// SMTPSecurity is how mail travels to the relay (MATURA_SMTP_SECURITY): starttls (required), tls (from the first
+	// byte) or none (TLS not required). Default starttls, none in development.
+	SMTPSecurity string
 	// InternalAddr is a listener of its own for /internal/v1 (MATURA_INTERNAL_ADDR); empty: HTTPAddr serves it.
 	InternalAddr string
 	// InternalOnPublic has HTTPAddr serve /internal/v1 besides InternalAddr (MATURA_INTERNAL_ON_PUBLIC=on).
@@ -168,6 +188,61 @@ func Migration() (MigrationSettings, error) {
 	return m, err
 }
 
+// LogLevel is MATURA_LOG_LEVEL: debug, info (default), warn or error. It is read on its own, since `maturad migrate`
+// takes it too.
+func LogLevel() (slog.Level, error) {
+	switch v := os.Getenv("MATURA_LOG_LEVEL"); strings.ToLower(v) {
+	case "debug":
+		return slog.LevelDebug, nil
+	case "", "info":
+		return slog.LevelInfo, nil
+	case "warn":
+		return slog.LevelWarn, nil
+	case "error":
+		return slog.LevelError, nil
+	default:
+		return slog.LevelInfo, fmt.Errorf("MATURA_LOG_LEVEL must be debug, info, warn or error, got %q", v)
+	}
+}
+
+// days reads a retention: a whole number of days such as 400d (or a Go duration that is whole days, such as
+// 9600h), def when unset, at least least days. With keep, an unset value, 0 or "keep" means for ever (0).
+func days(name, def string, least int, keep bool) (time.Duration, error) {
+	v := strings.ToLower(strings.TrimSpace(getenv(name, def)))
+	if keep && (v == "" || v == "0" || v == "keep") {
+		return 0, nil
+	}
+	var d time.Duration
+	var err error
+	if n, ok := strings.CutSuffix(v, "d"); ok {
+		var i int
+		if i, err = strconv.Atoi(n); err == nil {
+			d = time.Duration(i) * 24 * time.Hour
+		}
+	} else {
+		d, err = time.ParseDuration(v)
+	}
+	if err != nil || d%(24*time.Hour) != 0 || d < time.Duration(least)*24*time.Hour || d > 100*365*24*time.Hour {
+		also := ""
+		if keep {
+			also = ", or keep (the default) to keep them for ever"
+		}
+		return 0, fmt.Errorf("%s must be a number of days from %d, such as %dd%s; got %q", name, least, least, also, v)
+	}
+	return d, nil
+}
+
+// databaseLimit is a time limit Postgres applies, def when unset; 0 is no limit. Postgres counts it in
+// milliseconds, so a shorter one would turn it off.
+func databaseLimit(name, def string) (time.Duration, error) {
+	v := getenv(name, def)
+	d, err := time.ParseDuration(v)
+	if err != nil || d < 0 || (d > 0 && d < time.Millisecond) || d > 24*time.Hour {
+		return 0, fmt.Errorf("%s must be a duration from 1ms to 24h such as %s, or 0 for no limit, got %q", name, def, v)
+	}
+	return d, nil
+}
+
 // migrateLockTimeout is MATURA_MIGRATE_LOCK_TIMEOUT, default 10s; 0 waits for ever. Postgres counts it in
 // milliseconds, so a shorter one would turn it off.
 func migrateLockTimeout() (time.Duration, error) {
@@ -227,6 +302,22 @@ func FromEnv() (Config, error) {
 	if c.MigrateLockTimeout, err = migrateLockTimeout(); err != nil {
 		return c, err
 	}
+	if c.DBStatementTimeout, err = databaseLimit("MATURA_DB_STATEMENT_TIMEOUT", "30s"); err != nil {
+		return c, err
+	}
+	if c.DBLockTimeout, err = databaseLimit("MATURA_DB_LOCK_TIMEOUT", "5s"); err != nil {
+		return c, err
+	}
+	c.DefaultPlan = strings.TrimSpace(os.Getenv("MATURA_DEFAULT_PLAN"))
+	tenants := getenv("MATURA_MAX_TENANTS_PER_USER", "10")
+	if c.MaxTenantsPerUser, err = strconv.Atoi(tenants); err != nil || c.MaxTenantsPerUser < 0 {
+		return c, fmt.Errorf("MATURA_MAX_TENANTS_PER_USER must be a whole number, or 0 for no limit, got %q", tenants)
+	}
+	smtpSecurity := "starttls"
+	if c.Env == "development" {
+		smtpSecurity = "none"
+	}
+	c.SMTPSecurity = strings.ToLower(getenv("MATURA_SMTP_SECURITY", smtpSecurity))
 	statement := getenv("MATURA_PROVISIONER_STATEMENT_TIMEOUT", "2m")
 	if c.ProvisionerStatementTimeout, err = time.ParseDuration(statement); err != nil ||
 		c.ProvisionerStatementTimeout < time.Second || c.ProvisionerStatementTimeout > 24*time.Hour {
@@ -239,6 +330,12 @@ func FromEnv() (Config, error) {
 		return c, fmt.Errorf("MATURA_TENANT_DELETE_GRACE must be a duration such as 720h (30 days), got %q", grace)
 	}
 	c.DeleteGrace = d
+	if c.UsageRetention, err = days("MATURA_USAGE_RETENTION", "400d", 35, false); err != nil {
+		return c, err
+	}
+	if c.InstallationAuditRetention, err = days("MATURA_INSTALLATION_AUDIT_RETENTION", "", 400, true); err != nil {
+		return c, err
+	}
 	c.OperatorSecondFactor = strings.ToLower(os.Getenv("MATURA_OPERATOR_SECOND_FACTOR"))
 	if v := c.OperatorSecondFactor; v != "" && v != "required" && v != "off" {
 		return c, fmt.Errorf("MATURA_OPERATOR_SECOND_FACTOR must be required or off, got %q", v)
@@ -363,6 +460,16 @@ func (c Config) Validate() error {
 	if c.SMTPAddr != "" && !strings.Contains(c.SMTPFrom, "@") {
 		return errors.New("MATURA_SMTP_FROM must be an email address")
 	}
+	switch c.SMTPSecurity {
+	case "", "starttls", "tls":
+	case "none":
+		if c.Env != "development" && c.SMTPAddr != "" && !loopback(c.SMTPAddr) {
+			return errors.New("MATURA_SMTP_SECURITY=none sends invitation links and temporary passwords in clear: it " +
+				"needs MATURA_ENV=development, or a mail server on this machine (a loopback MATURA_SMTP_ADDR)")
+		}
+	default:
+		return fmt.Errorf("MATURA_SMTP_SECURITY must be starttls, tls or none, got %q", c.SMTPSecurity)
+	}
 	if c.OpenFGAURL != "" {
 		u, err := url.Parse(c.OpenFGAURL)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
@@ -451,6 +558,18 @@ func onOff(name string) (bool, error) {
 	default:
 		return false, fmt.Errorf("%s must be on or off, got %q", name, v)
 	}
+}
+
+// loopback says whether the host of a host:port address is this machine.
+func loopback(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if a, err := netip.ParseAddr(host); err == nil {
+		return a.Unmap().IsLoopback()
+	}
+	return strings.EqualFold(strings.TrimSuffix(host, "."), "localhost")
 }
 
 // publicHTTPS requires an https URL whose host is not this machine.

@@ -251,6 +251,7 @@ operations:
   deleteWebhook: {class: handoff, page: /operator/apps/$slug, doc: "user-guide/operators.md#how-to-give-an-app-a-secret-or-a-webhook"}
   updateWebhook: {class: handoff, page: /operator/apps/$slug, doc: "user-guide/operators.md#how-to-give-an-app-a-secret-or-a-webhook"}
   restartWebhook: {class: handoff, page: /operator/apps/$slug, doc: "guide/alerts.md#maturawebhooksfailed"}
+  rotateWebhookSecret: {class: handoff, page: /operator/apps/$slug, once: true, doc: "user-guide/operators.md#how-to-give-an-app-a-secret-or-a-webhook"}
   testWebhook: {class: change, card: "Send a test event to the webhook {id}", doc: "user-guide/operators.md#how-to-give-an-app-a-secret-or-a-webhook"}
 
   # operators: plans, servers and services
@@ -276,6 +277,15 @@ operations:
     once: true
     safe: [ok, complete, events, verified_seq, anchor_seq, anchor_hash, head_seq, head_hash, checked_at, first_break.id, first_break.seq, first_break.reason, first_break]
     doc: "guide/portal.md#the-operator-area"
+  adminExportAudit: {class: handoff, page: /operator/audit, doc: "guide/portal.md#the-operator-area"}
+  listInstallationAuditSinks: {class: read, doc: "guide/portal.md#the-operator-area"}
+  createInstallationAuditSink: {class: handoff, page: /operator/audit, once: true, doc: "guide/portal.md#the-operator-area", note: "sends the installation's audit log out of the installation"}
+  updateInstallationAuditSink: {class: handoff, page: /operator/audit, doc: "guide/portal.md#the-operator-area"}
+  deleteInstallationAuditSink: {class: handoff, page: /operator/audit, doc: "guide/portal.md#the-operator-area"}
+  listOperatorTokens: {class: read, doc: "spec/02-technical-specification.md#4-authentication-of-callers-to-maturad"}
+  createOperatorToken: {class: handoff, once: true, doc: "spec/02-technical-specification.md#4-authentication-of-callers-to-maturad", note: "an operator credential is made by the operator's own tools"}
+  revokeOperatorToken: {class: handoff, doc: "spec/02-technical-specification.md#4-authentication-of-callers-to-maturad"}
+  adminMarkBindingDataDeleted: {class: handoff, page: /operator/tenants/$tenantId, doc: "user-guide/operators.md#how-to-suspend-delete-or-restore-an-organisation", note: "irreversible: the tenant's keys are destroyed once every binding is confirmed"}
   adminListTenants: {class: read, doc: "guide/portal.md#the-operator-area"}
   adminDeleteTenant: {class: handoff, page: /operator/tenants/$tenantId, doc: "user-guide/operators.md#how-to-suspend-delete-or-restore-an-organisation"}
   suspendTenantAdmin: {class: sensitive, confirm: organisation, card: "Suspend the tenant {tid}", resolve: {tid: tenant}, doc: "user-guide/operators.md#how-to-suspend-delete-or-restore-an-organisation"}
@@ -374,7 +384,9 @@ operations:
   getSSO: {class: read, doc: "user-guide/organisation-admins.md#how-to-set-up-single-sign-on"}
   createSSO: {class: handoff, page: /t/$tid/sso, doc: "guide/sso.md#2-connect-the-identity-provider", note: "needs the identity provider's client secret typed in"}
   deleteSSO: {class: sensitive, confirm: organisation, card: "Disconnect the identity provider", doc: "user-guide/organisation-admins.md#how-to-set-up-single-sign-on"}
-  updateSSO: {class: sensitive, confirm: organisation, card: "Require single sign-on, or stop requiring it", doc: "guide/sso.md#6-require-single-sign-on"}
+  updateSSO: {class: sensitive, confirm: organisation, card: "Change who may sign in through single sign-on, or require it", doc: "guide/sso.md#6-require-single-sign-on"}
+  replaceSSO: {class: handoff, page: /t/$tid/sso, doc: "guide/sso.md#7-change-the-connection", note: "takes the identity provider's client secret"}
+  refreshSSO: {class: sensitive, confirm: organisation, card: "Read the identity provider's settings again", doc: "guide/sso.md#7-change-the-connection", note: "may change which signing certificate is trusted"}
 
   # Keycloak's calls to maturad, and SCIM provisioning: never through the assistant
   getTenantChoices: {class: never}
@@ -384,6 +396,7 @@ operations:
   checkSSOLogin: {class: never}
   checkSocialLogin: {class: never}
   getOperatorSecondFactor: {class: never}
+  recordSignInEvent: {class: never}
 
   # directory sync: tokens and group mappings
   listSCIMTokens: {class: read, doc: "user-guide/organisation-admins.md#how-to-sync-people-from-your-directory"}
@@ -400,6 +413,8 @@ operations:
   scimServiceProviderConfig: {class: never}
   scimResourceTypes: {class: never}
   scimSchemas: {class: never}
+  scimGetResourceType: {class: never}
+  scimGetSchema: {class: never}
   scimListUsers: {class: never}
   scimCreateUser: {class: never}
   scimGetUser: {class: never}

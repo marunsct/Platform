@@ -604,5 +604,54 @@ func (s *Store) ReplayDeadLetters(ctx context.Context, sc Scope, id int64) (int6
 	return n, err
 }
 
+// MinUsageRetention is the shortest usage retention (MATURA_USAGE_RETENTION): usage may arrive this late, and an
+// event id must stay known for as long as a retry of it can come.
+const MinUsageRetention = usageWindow
+
+// usagePruneBatch is how many usage events one statement deletes at most.
+const usagePruneBatch = 10000
+
+// PruneUsage deletes usage events that occurred more than retention ago, oldest first, in batches. With a billing
+// provider (its name; empty: none) only events already exported to it go; events in a dead letter stay until the
+// letter is replayed or dropped. Day counters older than the retention go too; month and total counters stay. After
+// the retention an event id may be used again. It returns how many events it deleted.
+func (s *Store) PruneUsage(ctx context.Context, retention time.Duration, provider string) (int64, error) {
+	if retention < MinUsageRetention {
+		return 0, invalid("usage is kept at least %d days", int(MinUsageRetention/(24*time.Hour)))
+	}
+	secs := retention.Seconds()
+	var total int64
+	for ctx.Err() == nil {
+		var n int64
+		err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+			tag, err := tx.Exec(ctx, `DELETE FROM usage_event u WHERE (u.tenant_id, u.app_id, u.event_id) IN (
+				SELECT v.tenant_id, v.app_id, v.event_id FROM usage_event v
+				WHERE v.occurred_at < now() - make_interval(secs => $1)
+					AND ($2 = '' OR v.export_seq <= coalesce((SELECT cursor FROM billing_export WHERE provider = $2), 0))
+					AND NOT EXISTS (SELECT 1 FROM billing_dead_letter d
+						WHERE (d.tenant_id, d.app_id, d.event_id) = (v.tenant_id, v.app_id, v.event_id))
+				ORDER BY v.occurred_at LIMIT $3)`, secs, provider, usagePruneBatch)
+			n = tag.RowsAffected()
+			return err
+		})
+		if err != nil {
+			return total, err
+		}
+		total += n
+		if n < usagePruneBatch {
+			break
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return total, err
+	}
+	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `DELETE FROM usage_counter WHERE period = 'day'
+			AND period_start < now() - make_interval(secs => $1)`, secs)
+		return err
+	})
+	return total, err
+}
+
 // ErrQuotaExceeded is a refused quota consume (the API answers 200 with allowed false; this is for SDK helpers).
 var ErrQuotaExceeded = errors.New("quota exceeded")

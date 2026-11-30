@@ -156,6 +156,11 @@ func applyMigrations(ctx context.Context, conn *pgx.Conn, runtimeRole, before st
 		// out (scripts/backup.sh), and a restored function is PUBLIC's to execute until this takes it back again
 		`REVOKE ALL ON FUNCTION matura_audit_purge(uuid) FROM PUBLIC`,
 		`GRANT EXECUTE ON FUNCTION matura_audit_purge(uuid) TO ` + role,
+		// the same for the installation chain's (migration 0063; a migration stopped before it has none)
+		`DO $$ BEGIN IF to_regprocedure('matura_audit_purge_installation(integer, integer)') IS NOT NULL THEN
+			REVOKE ALL ON FUNCTION matura_audit_purge_installation(integer, integer) FROM PUBLIC;
+			GRANT EXECUTE ON FUNCTION matura_audit_purge_installation(integer, integer) TO ` + role + `;
+		END IF; END $$`,
 		`GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ` + role,
 	} {
 		if _, err := conn.Exec(ctx, stmt); err != nil {

@@ -49,6 +49,16 @@ type NewTenant struct {
 	Plan string
 }
 
+// SetSelfServiceTenants sets the plan of an organisation that someone who is not an operator creates
+// (MATURA_DEFAULT_PLAN; empty: none) and how many organisations one account may own (MATURA_MAX_TENANTS_PER_USER;
+// 0: any number). Call it before the store is used. Neither is applied yet.
+func (s *Store) SetSelfServiceTenants(defaultPlan string, maxPerUser int) {
+	s.defaultPlan, s.maxTenantsPerUser = defaultPlan, maxPerUser
+}
+
+// CheckDefaultPlan is the start-up check of the default plan. It checks nothing yet.
+func (s *Store) CheckDefaultPlan(context.Context) error { return nil }
+
 // CreateTenant creates the tenant, its default workspace and the owners' memberships in one transaction.
 func (s *Store) CreateTenant(ctx context.Context, sc Scope, in NewTenant, ownerID uuid.UUID,
 	coOwners ...uuid.UUID) (Tenant, error) {

@@ -39,6 +39,9 @@ type SMTP struct {
 	From     string
 	User     string
 	Password string
+	// Security is MATURA_SMTP_SECURITY: starttls, tls or none (none does not require TLS). Send does not apply it
+	// yet: it upgrades when the server offers STARTTLS, whatever this says.
+	Security string
 }
 
 func (s SMTP) Send(ctx context.Context, to, subject, body string) error {

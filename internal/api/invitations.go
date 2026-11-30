@@ -361,6 +361,7 @@ func (s *Server) createTempPasswordInvitation(w http.ResponseWriter, r *http.Req
 	}
 	token, err := newInvitationToken() // not sent; the invitation is accepted by its account's first sign-in
 	if err != nil {
+		s.discardAccount(r.Context(), account)
 		s.fail(w, r, err)
 		return
 	}
@@ -379,7 +380,7 @@ func (s *Server) createTempPasswordInvitation(w http.ResponseWriter, r *http.Req
 		AppRoles: appRoles, DeliverTo: deliverTo, InvitedBy: principalFrom(r.Context()).UserID, Token: token,
 		Delivery: "temp_password", AccountID: account, TTL: store.TempPasswordTTL}, compose)
 	if err != nil {
-		_ = s.kc.DeleteUser(r.Context(), account) // no account is left behind for a refused invitation
+		s.discardAccount(r.Context(), account) // no account is left behind for a refused invitation
 		s.fail(w, r, err)
 		return
 	}

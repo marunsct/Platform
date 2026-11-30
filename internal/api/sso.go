@@ -5,14 +5,18 @@ package api
 import (
 	"context"
 	"crypto/rand"
+	"crypto/x509"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/marunsct/Platform/internal/keycloak"
 	"github.com/marunsct/Platform/internal/social"
@@ -41,8 +45,8 @@ var AllowHTTPIdentityProviders bool
 const (
 	ssoFirstLoginFlow = "matura sso first login"
 	ssoPostLoginFlow  = "matura sso post login"
-	challengePrefix   = "_matura-challenge."
-	challengeValue    = "matura-verification="
+	challengePrefix   = store.DomainChallengePrefix
+	challengeValue    = store.DomainChallengeValue
 	// a realm flow that came with the sign-in policy steps SSO-only depends on: its presence shows the realm has them
 	// (the admin role maturad holds may list flows, not read their steps or bindings)
 	ssoOnlyFlow = "matura reset credentials"
@@ -226,14 +230,205 @@ func (s *Server) getSSO(w http.ResponseWriter, r *http.Request) {
 // The connection decides who can sign in as the tenant's people, owners included: whoever runs the identity provider
 // can assert any address in a verified domain. So only owners create, change and delete it; admins read it.
 
-// updateSSO changes the connection's settings that need no change at Keycloak: whether SSO is required.
+// replaceSSO is PUT /v1/tenants/{tid}/sso: new identity-provider settings for the connection (owners; If-Match
+// optional). Keycloak's provider is updated in place, so account links stay, and so do sso_only and
+// jit_provisioning. An omitted client_secret keeps the stored one; an omitted display_name, default_tenant_role or
+// SAML attribute name keeps the current one.
+func (s *Server) replaceSSO(w http.ResponseWriter, r *http.Request) {
+	tid, ok := pathUUID(w, r, "tid")
+	if !ok {
+		return
+	}
+	var in ssoIn
+	if !decode(w, r, &in) {
+		return
+	}
+	sc, err := s.ownerAccess(r, tid)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	ver, err := ifMatch(r)
+	if err != nil {
+		problem(w, http.StatusBadRequest, "bad-request", err.Error())
+		return
+	}
+	if !s.needKeycloak(w) {
+		return
+	}
+	cur, err := s.store.GetSSO(r.Context(), sc, tid)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if ver != 0 && ver != cur.Version { // before Keycloak is changed
+		s.fail(w, r, store.ErrVersion)
+		return
+	}
+	if in.Protocol != cur.Protocol {
+		s.fail(w, r, &store.InvalidError{Msg: "protocol must stay " + cur.Protocol + ": to change it, delete the " +
+			"connection and create it again"})
+		return
+	}
+	keep := func(v *string, current string) {
+		if *v == "" {
+			*v = current
+		}
+	}
+	keep(&in.DisplayName, cur.DisplayName)
+	if in.Protocol == "saml" {
+		keep(&in.EmailAttribute, cur.Config["email_attribute"])
+		keep(&in.FirstNameAttr, cur.Config["first_name_attribute"])
+		keep(&in.LastNameAttr, cur.Config["last_name_attribute"])
+	}
+	secret := in.ClientSecret
+	if in.Protocol == "oidc" && secret == "" {
+		if secret, err = s.storedClientSecret(tid, cur); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+	}
+	in.ClientSecret = secret
+	update, ok := s.putIdentityProvider(w, r, tid, cur.Alias, in)
+	if !ok {
+		return
+	}
+	update.DefaultTenantRole = in.DefaultTenantRole
+	c, err := s.store.UpdateSSO(r.Context(), sc, tid, update, ver, "sso.updated")
+	if err != nil {
+		s.log.ErrorContext(r.Context(), "the identity provider was updated in Keycloak but not saved; send the change "+
+			"again", "alias", cur.Alias, "err", err)
+		s.fail(w, r, err)
+		return
+	}
+	w.Header().Set("ETag", etag(c.Version))
+	writeJSON(w, http.StatusOK, s.toSSOOut(c))
+}
+
+// refreshSSO is POST /v1/tenants/{tid}/sso:refresh (owners and admins): Keycloak reads the stored discovery document
+// or metadata URL again and the identity provider is updated with what it finds there, for example a new signing
+// certificate. Nothing is retyped and nothing else changes.
+func (s *Server) refreshSSO(w http.ResponseWriter, r *http.Request) {
+	tid, ok := pathUUID(w, r, "tid")
+	if !ok {
+		return
+	}
+	sc, _, err := s.tenantAccess(r, tid, true)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if !s.needKeycloak(w) {
+		return
+	}
+	cur, err := s.store.GetSSO(r.Context(), sc, tid)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	in := ssoIn{Protocol: cur.Protocol, DisplayName: cur.DisplayName}
+	switch cur.Protocol {
+	case "oidc":
+		in.DiscoveryURL, in.ClientID = cur.Config["discovery_url"], cur.Config["client_id"]
+		if in.ClientSecret, err = s.storedClientSecret(tid, cur); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+	case "saml":
+		in.MetadataURL, in.EmailAttribute = cur.Config["metadata_url"], cur.Config["email_attribute"]
+		in.FirstNameAttr, in.LastNameAttr = cur.Config["first_name_attribute"], cur.Config["last_name_attribute"]
+	}
+	update, ok := s.putIdentityProvider(w, r, tid, cur.Alias, in)
+	if !ok {
+		return
+	}
+	update.SealedSecret = nil // the same secret, still sealed as it was
+	c, err := s.store.UpdateSSO(r.Context(), sc, tid, update, 0, "sso.refreshed")
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.Header().Set("ETag", etag(c.Version))
+	writeJSON(w, http.StatusOK, s.toSSOOut(c))
+}
+
+// storedClientSecret opens the connection's sealed OIDC client secret.
+func (s *Server) storedClientSecret(tid uuid.UUID, c store.SSOConnection) (string, error) {
+	if len(c.SealedSecret) == 0 {
+		return "", &store.InvalidError{Msg: "client_secret is required: none is stored"}
+	}
+	b, err := s.store.ForTenant(s.keys, tid).Open(c.SealedSecret, store.SSOAAD(tid))
+	if err != nil {
+		return "", fmt.Errorf("opening the stored client secret: %w", err)
+	}
+	return string(b), nil
+}
+
+// putIdentityProvider has Keycloak read the identity provider's settings for in and brings the provider with this
+// alias to them. It answers the request itself when that fails. The update it returns has everything but the
+// default tenant role.
+func (s *Server) putIdentityProvider(w http.ResponseWriter, r *http.Request, tid uuid.UUID, alias string,
+	in ssoIn) (store.SSOUpdate, bool) {
+	idp, mappers, cfg, err := s.identityProvider(r.Context(), alias, in)
+	var inv *store.InvalidError
+	switch {
+	case errors.As(err, &inv):
+		s.fail(w, r, err)
+		return store.SSOUpdate{}, false
+	case errors.Is(err, keycloak.ErrNotFound) || isBadRequest(err):
+		problem(w, http.StatusUnprocessableEntity, "invalid",
+			"Keycloak could not read the identity provider's discovery document or metadata at that URL")
+		return store.SSOUpdate{}, false
+	case err != nil:
+		s.kcFail(w, r, err)
+		return store.SSOUpdate{}, false
+	}
+	var sealed []byte
+	if in.Protocol == "oidc" {
+		if sealed, err = s.store.ForTenant(s.keys, tid).Seal([]byte(in.ClientSecret), store.SSOAAD(tid)); err != nil {
+			s.fail(w, r, err)
+			return store.SSOUpdate{}, false
+		}
+	}
+	if err := s.kc.PutIdentityProvider(r.Context(), idp, mappers); err != nil {
+		s.kcFail(w, r, err)
+		return store.SSOUpdate{}, false
+	}
+	return store.SSOUpdate{DisplayName: in.DisplayName, Config: cfg, SealedSecret: sealed,
+		CertificateExpiresAt: certificateExpiry(idp.Config)}, true
+}
+
+// certificateExpiry is when the last of a SAML identity provider's signing certificates expires, from the
+// configuration Keycloak imported (signingCertificate: base64 DER, several separated by commas). Sign-ins fail once
+// all of them have expired. nil when there is none that parses.
+func certificateExpiry(cfg map[string]string) *time.Time {
+	var last *time.Time
+	for _, c := range strings.Split(cfg["signingCertificate"], ",") {
+		der, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(c), ""))
+		if err != nil || len(der) == 0 {
+			continue
+		}
+		cert, err := x509.ParseCertificate(der)
+		if err != nil {
+			continue
+		}
+		if t := cert.NotAfter.UTC(); last == nil || t.After(*last) {
+			last = &t
+		}
+	}
+	return last
+}
+
+// updateSSO changes the connection's settings that need no change at Keycloak: whether SSO is required, and
+// whether signing in makes people members (jit_provisioning).
 func (s *Server) updateSSO(w http.ResponseWriter, r *http.Request) {
 	tid, ok := pathUUID(w, r, "tid")
 	if !ok {
 		return
 	}
 	var in struct {
-		SSOOnly *bool `json:"sso_only"`
+		SSOOnly *bool   `json:"sso_only"`
+		JIT     *string `json:"jit_provisioning"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -243,9 +438,21 @@ func (s *Server) updateSSO(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	if in.SSOOnly == nil {
-		s.fail(w, r, &store.InvalidError{Msg: "sso_only is required"})
+	if in.SSOOnly == nil && in.JIT == nil {
+		s.fail(w, r, &store.InvalidError{Msg: "send sso_only, jit_provisioning or both"})
 		return
+	}
+	var change store.SSOSwitches
+	change.SSOOnly = in.SSOOnly
+	if in.JIT != nil {
+		switch *in.JIT {
+		case "on", "off":
+			on := *in.JIT == "on"
+			change.JIT = &on
+		default:
+			s.fail(w, r, &store.InvalidError{Msg: "jit_provisioning must be on or off"})
+			return
+		}
 	}
 	ver, err := ifMatch(r)
 	if err != nil {
@@ -253,7 +460,7 @@ func (s *Server) updateSSO(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Turning it on in a realm whose flows do not ask maturad would require nothing, so say so instead.
-	if *in.SSOOnly {
+	if in.SSOOnly != nil && *in.SSOOnly {
 		if !s.needKeycloak(w) {
 			return
 		}
@@ -268,7 +475,7 @@ func (s *Server) updateSSO(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	c, err := s.store.SetSSOOnly(r.Context(), sc, tid, *in.SSOOnly, ver)
+	c, err := s.store.SetSSOSwitches(r.Context(), sc, tid, change, ver)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -481,7 +688,8 @@ func (s *Server) createSSO(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c, err := s.store.CreateSSO(r.Context(), sc, store.SSOConnection{TenantID: tid, Alias: alias, Protocol: in.Protocol,
-		DisplayName: in.DisplayName, Config: cfg, SealedSecret: sealed, DefaultTenantRole: in.DefaultTenantRole})
+		DisplayName: in.DisplayName, Config: cfg, SealedSecret: sealed, DefaultTenantRole: in.DefaultTenantRole,
+		CertificateExpiresAt: certificateExpiry(idp.Config)})
 	if err != nil {
 		if derr := s.kc.DeleteIdentityProvider(context.WithoutCancel(r.Context()), alias); derr != nil {
 			s.log.ErrorContext(r.Context(), "removing identity provider after a failed save", "alias", alias, "err", derr)

@@ -81,6 +81,7 @@ a large installation takes a while; the trust page keeps its result for five min
 | [tenant-session-limits](#tenant-session-limits) | Organisations limit session length and idle time | tenant | | CC6.1 | A.8.5 | | | |
 | [tenant-invite-domains](#tenant-invite-domains) | Company invitations are limited to the company's domains | tenant | | CC6.2 | A.5.16 | | | |
 | [tenant-audit-streaming](#tenant-audit-streaming) | Company audit logs stream to the company's own systems | tenant | | CC7.2 | A.8.15 | | | |
+| [tenant-sso-identity-provider](#tenant-sso-identity-provider) | Single sign-on keeps working: certificate and domains current | tenant | | CC6.1 | A.8.5 | | | |
 | [tenant-ip-allowlist](#tenant-ip-allowlist) | Organisations restrict API access by network (optional) | tenant | | CC6.6 | A.8.20 | | | |
 
 Tenant controls are evaluated for every **active** tenant they apply to and pass only when all of them pass; the
@@ -237,6 +238,15 @@ Company tenants only: passes when `allowed_email_domains` is not empty, which ma
 ### tenant-audit-streaming
 
 Company tenants only: passes when at least one audit destination is delivering and none is failing.
+
+### tenant-sso-identity-provider
+
+Fails when the signing certificate of the organisation's SAML identity provider expires within 30 days (or has
+expired), or when a verified domain's TXT record was not found at its last check. maturad reads the certificate's
+expiry whenever it imports the provider's metadata (connecting it, `PUT …/sso`, `POST …/sso:refresh`), mails the
+owners 30 days before, and looks up every verified domain's record again every 30 days; a domain whose record is gone
+stays verified. Not applicable to an organisation with neither a SAML certificate nor a failing domain check. See the
+[single sign-on guide](sso.md#7-change-the-connection).
 
 ### tenant-ip-allowlist
 

@@ -49,6 +49,7 @@ var sealedColumns = []sealedColumn{
 	// off (docs/review/2026-11-29-assistant.md §8.2)
 	byColumn("assistant_conversation", "id", "title_sealed", "assistant_conversation:", ""),
 	byColumn("assistant_message", "id", "content_sealed", "assistant_message:", ""),
+	byColumn("assistant_message", "id", "choices_sealed", "assistant_message:", ":choices"),
 	byColumn("assistant_action", "id", "body_sealed", "assistant_action:", ":body"),
 	byColumn("assistant_action", "id", "card_sealed", "assistant_action:", ":card"),
 	// the model provider's API key, under the installation's key only and bound to the endpoint it was entered for
@@ -224,6 +225,7 @@ type RewrapResult struct {
 // row changed meanwhile (a new password, a destroyed or moved tenant key) is left as it now is.
 func (s *Store) RewrapSecrets(ctx context.Context, ring *secrets.Ring) (RewrapResult, error) {
 	res := RewrapResult{Failed: map[string]int{}}
+	ctx = LongWork(ctx)
 	items, err := s.sealedItems(ctx)
 	if err != nil {
 		return res, err

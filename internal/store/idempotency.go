@@ -46,18 +46,14 @@ func (s *Store) ClaimIdempotencyKey(ctx context.Context, principal uuid.UUID, ke
 	if len(lease) > 0 {
 		abandonedAfter = lease[0]
 	}
-	// keys live 24 hours; expired ones are cleared here rather than by a separate job, in operator scope because
-	// row-level security keeps a caller to its own keys
-	if err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `DELETE FROM idempotency_key WHERE created_at < now() - interval '24 hours'`)
-		return err
-	}); err != nil {
-		return nil, err
-	}
 	var out *StoredResponse
 	err := s.tx(ctx, Scope{UserID: principal}, func(tx pgx.Tx) error {
+		// keys live IdempotencyTTL: an expired one the purger has not deleted yet (PruneIdempotencyKeys) is replaced
 		tag, err := tx.Exec(ctx, `INSERT INTO idempotency_key (principal, key, request_hash) VALUES ($1, $2, $3)
-			ON CONFLICT DO NOTHING`, principal, key, requestHash)
+			ON CONFLICT (principal, key) DO UPDATE SET request_hash = EXCLUDED.request_hash, status = NULL,
+				response = NULL, content_type = NULL, replayable = true, created_at = now()
+			WHERE idempotency_key.created_at < now() - make_interval(secs => $4)`,
+			principal, key, requestHash, IdempotencyTTL.Seconds())
 		if err != nil {
 			return err
 		}
@@ -103,6 +99,36 @@ func (s *Store) CompleteIdempotencyKey(ctx context.Context, principal uuid.UUID,
 			WHERE principal = $1 AND key = $2`, principal, key, r.Status, r.Body, r.ContentType, !r.Withheld)
 		return err
 	})
+}
+
+// IdempotencyTTL is how long a key is kept with its response (technical specification §2).
+const IdempotencyTTL = 24 * time.Hour
+
+// idempotencyPruneBatch is how many expired keys one statement deletes at most.
+const idempotencyPruneBatch = 10000
+
+// PruneIdempotencyKeys deletes the keys older than IdempotencyTTL, in batches (the lifecycle purger, each round). A
+// claim replaces an expired key that is still there, so this only keeps the table small.
+func (s *Store) PruneIdempotencyKeys(ctx context.Context) (int64, error) {
+	var total int64
+	for ctx.Err() == nil {
+		var n int64
+		err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+			tag, err := tx.Exec(ctx, `DELETE FROM idempotency_key WHERE ctid = ANY (ARRAY(
+				SELECT ctid FROM idempotency_key WHERE created_at < now() - make_interval(secs => $1)
+				ORDER BY created_at LIMIT $2))`, IdempotencyTTL.Seconds(), idempotencyPruneBatch)
+			n = tag.RowsAffected()
+			return err
+		})
+		if err != nil {
+			return total, err
+		}
+		total += n
+		if n < idempotencyPruneBatch {
+			break
+		}
+	}
+	return total, ctx.Err()
 }
 
 // ReleaseIdempotencyKey forgets a key whose request failed on the server side, so the client can retry.

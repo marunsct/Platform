@@ -5,7 +5,7 @@
   "score": 63.6,
   "passed": 14,
   "failed": 8,
-  "not_applicable": 4,
+  "not_applicable": 5,
   "controls": [
     {
       "id": "install-kek",
@@ -678,6 +678,41 @@
           "slug": "globex",
           "status": "pass",
           "evidence": "1 destinations delivering"
+        }
+      ]
+    },
+    {
+      "id": "tenant-sso-identity-provider",
+      "title": "Single sign-on keeps working: certificate and domains current",
+      "scope": "tenant",
+      "status": "not-applicable",
+      "evidence": "no active tenant this control applies to",
+      "fix": "Before the SAML signing certificate expires, have the identity provider publish the new one and read it again: POST /v1/tenants/{tid}/sso:refresh. Publish the TXT record of each listed domain again, then POST /v1/tenants/{tid}/domains/{domain}:verify.",
+      "docs": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#tenant-sso-identity-provider",
+      "public": false,
+      "optional": false,
+      "refs": [
+        {
+          "framework": "SOC 2",
+          "id": "CC6.1"
+        },
+        {
+          "framework": "ISO/IEC 27001:2022",
+          "id": "A.8.5"
+        }
+      ],
+      "tenants": [
+        {
+          "tenant_id": "0192a000-0000-7000-8000-000000000001",
+          "slug": "acme",
+          "status": "not-applicable",
+          "evidence": "no SAML signing certificate and no failing domain check"
+        },
+        {
+          "tenant_id": "0192a000-0000-7000-8000-000000000002",
+          "slug": "globex",
+          "status": "not-applicable",
+          "evidence": "no SAML signing certificate and no failing domain check"
         }
       ]
     },

@@ -22,6 +22,11 @@ curl -X POST "$MATURA/v1/tenants/$TID/domains/acme.com:verify" -H "Authorization
 ```
 
 A 422 `domain-not-verified` says what was found; try again later. A domain can be verified by one organisation only.
+Keep the record published: Matura looks it up again every 30 days. A domain whose record is gone stays verified, but
+`last_error` says what the check found (`last_checked_at` when), your audit log shows `domain.check_failed`, and the
+installation's readiness report lists it until the record is back (`domain.check_passed`; `…:verify` checks at once).
+When an organisation is deleted, its domains are released at the end of the deletion, so another organisation can
+verify them.
 Only owners remove a verified domain, and while SSO only is on (below) the last one cannot be removed: turn the rule
 off first, or verify another domain.
 Verifying a domain also lets your owners and admins manage the sessions and second factors of people with addresses
@@ -100,6 +105,11 @@ first-name and last-name attributes under the names you gave (defaults `email`, 
   account with none of these, as a [user import](migrating.md) leaves one, is linked.
 - They join your organisation with `default_tenant_role` (member unless you chose admin or billing) and each enabled
   app's default role. Someone whose membership you deactivated is refused.
+- To stop people joining at sign-in, owners set `jit_provisioning` to `off`
+  (`PATCH /v1/tenants/$TID/sso` with `{"jit_provisioning": "off"}`; `on` is the default). Only people who are already
+  active members then get in; everyone else is refused ("your organisation has not given you access: ask its admin to
+  add you", `not_provisioned`), before an account is made for them. Add people by invitation, import or
+  [SCIM](scim.md).
 - Someone who was removed from your organisation joins again at their next sign-in, unless you have a live
   [SCIM](scim.md) token: your directory decides who belongs then, and the sign-in is refused ("your organisation's
   directory has not assigned you", `not_provisioned`) until it provisions them again. This covers a removal by hand
@@ -190,10 +200,42 @@ new flows only when all are complete, and test a sign-in with an administrator s
 also ask [operators for a second factor](kubernetes.md#a-second-factor-for-operators); a realm whose flows are current
 but older than that rule gets it from `keycloak/require_operator_second_factor.py`.
 
-## 7. Not built yet
+## 7. Change the connection
 
-Group-to-role mapping from groups asserted at sign-in (groups provisioned by SCIM can be mapped: see [SCIM provisioning](scim.md)), certificate
-expiry warnings, a test-connection trace, and the guided setup in the customer portal.
+When your identity provider's settings change (an expired or rotated OIDC client secret, a new discovery URL, a new
+SAML metadata address), owners send the new settings with `PUT`; the protocol stays the same:
+
+```sh
+curl -X PUT "$MATURA/v1/tenants/$TID/sso" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+     -H 'If-Match: "<version>"' -d '{
+  "protocol": "oidc",
+  "discovery_url": "https://login.microsoftonline.com/<tenant-id>/v2.0",
+  "client_id": "…", "client_secret": "<the new secret>"
+}'
+```
+
+Keycloak reads the discovery document or metadata again and its identity provider is updated in place: the links
+between accounts and your IdP stay, and so do `sso_only` and `jit_provisioning`. Leave out `client_secret` to keep the
+stored one; a `display_name`, `default_tenant_role` or SAML attribute name you leave out keeps its current value.
+`If-Match` is optional (412 when the connection changed meanwhile). It is recorded as `sso.updated`.
+
+When only the IdP's own metadata changed, for example after it rolled its SAML signing certificate, owners and admins
+read it again without retyping anything:
+
+```sh
+curl -X POST "$MATURA/v1/tenants/$TID/sso:refresh" -H "Authorization: Bearer $TOKEN"
+```
+
+That is recorded as `sso.refreshed`. For SAML, the connection shows `certificate_expires_at`: when the last of the
+IdP's signing certificates expires and sign-ins stop. Matura mails your owners 30 days before
+(`sso.certificate_expiring` in the audit log), and the installation's readiness report flags it. Publish the new
+certificate at the IdP before then, and refresh.
+
+## 8. Not built yet
+
+Group-to-role mapping from groups asserted at sign-in (groups provisioned by SCIM can be mapped: see [SCIM provisioning](scim.md)),
+a test-connection trace, and the guided setup in the customer portal. OIDC client secrets have no expiry Matura can
+read: note yours, and change it with `PUT` before it runs out.
 
 ## Testing sign-in in CI: the mock identity provider
 

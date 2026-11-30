@@ -121,6 +121,9 @@ func (s *Server) idempotent(next http.Handler) http.Handler {
 			principal = p.AppID
 		}
 		if principal == uuid.Nil {
+			principal = p.OperatorTokenID
+		}
+		if principal == uuid.Nil {
 			principal = scimTokenFrom(r.Context()).ID
 		}
 		principal = keyOwner(principal, p)

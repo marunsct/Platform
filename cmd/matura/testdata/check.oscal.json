@@ -1458,6 +1458,48 @@
           },
           {
             "collected": "2026-10-17T09:30:00Z",
+            "description": "no active tenant this control applies to",
+            "links": [
+              {
+                "href": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#tenant-sso-identity-provider",
+                "rel": "reference"
+              }
+            ],
+            "methods": [
+              "TEST"
+            ],
+            "props": [
+              {
+                "name": "matura-status",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "not-applicable"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "SOC 2 CC6.1"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "ISO/IEC 27001:2022 A.8.5"
+              }
+            ],
+            "subjects": [
+              {
+                "subject-uuid": "169313e3-1e15-5a04-a747-ef1d7e5a5c55",
+                "title": "Acme Cloud",
+                "type": "component"
+              }
+            ],
+            "title": "Single sign-on keeps working: certificate and domains current",
+            "types": [
+              "control-objective"
+            ],
+            "uuid": "1a40dbf9-c3c7-5790-a119-0190640f08cf"
+          },
+          {
+            "collected": "2026-10-17T09:30:00Z",
             "description": "1 of 1 tenants",
             "links": [
               {

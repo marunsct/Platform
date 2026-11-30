@@ -3139,6 +3139,50 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+  /admin/v1/apps/{slug}/webhooks/{id}:rotate-secret:
+    parameters:
+      - $ref: '#/components/parameters/slug'
+      - $ref: '#/components/parameters/id'
+    post:
+      operationId: rotateWebhookSecret
+      summary: Replace a webhook endpoint's signing secret
+      description: |
+        Operators. Makes a new signing secret. Until the old one expires, every delivery carries two `v1` signatures in
+        `Matura-Signature`, the new secret's first, so a receiver that holds either one accepts it. The response
+        carries the new secret once (`Cache-Control: no-store`). Recorded as `app.webhook.secret_rotated`.
+      tags: [operator, apps]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                overlap_seconds:
+                  type: integer
+                  minimum: 0
+                  default: 86400
+                  description: How long the old secret still signs; 0 ends it at once.
+      responses:
+        '200':
+          description: The endpoint, with its new signing secret.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Webhook'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
   /admin/v1/apps/{slug}/webhooks/{id}/test:
     parameters:
       - $ref: '#/components/parameters/slug'
@@ -3329,6 +3373,38 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+  /admin/v1/tenants/{tid}/apps/{app}/bindings/{service}:data-deleted:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+      - $ref: '#/components/parameters/app'
+      - $ref: '#/components/parameters/service'
+    post:
+      operationId: adminMarkBindingDataDeleted
+      summary: Confirm for an app that a binding's data is deleted
+      description: |
+        Operators, with a second factor, for an app that is gone and cannot confirm (a disabled app too). Only while
+        the tenant is `deleting` and the binding `retiring` (409 otherwise), and as the app's own `:deleted` call
+        otherwise: Matura then drops platform-managed
+        storage, and the tenant's deletion finishes when every binding is confirmed. Recorded in the tenant's and the
+        installation's audit logs.
+      tags: [operator, bindings]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: The binding.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Binding'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
   /admin/v1/service-instances:
     get:
       operationId: listServiceInstances
@@ -3731,6 +3807,232 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+  /admin/v1/audit/export:
+    get:
+      operationId: adminExportAudit
+      summary: Export the installation's audit log
+      description: |
+        Operators. Streams the installation chain (events with no tenant) oldest first as NDJSON, one `AuditEvent` per
+        line with its hashes, so the receiver can check the chain itself. The export is itself recorded
+        (`audit.exported`). An export that fails before its first line answers an error; one that fails later has its
+        connection dropped, so a file cut short is never a complete response.
+      tags: [operator, audit]
+      parameters:
+        - $ref: '#/components/parameters/auditFrom'
+        - $ref: '#/components/parameters/auditTo'
+      responses:
+        '200':
+          description: The events, one JSON object per line.
+          content:
+            application/x-ndjson:
+              schema:
+                $ref: '#/components/schemas/AuditEvent'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /admin/v1/audit/sinks:
+    get:
+      operationId: listInstallationAuditSinks
+      summary: List the installation log's streaming destinations
+      description: Operators. Includes delivery state. A tenant's destinations are not among them.
+      tags: [operator, audit]
+      responses:
+        '200':
+          description: The destinations.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditSinkList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      operationId: createInstallationAuditSink
+      summary: Stream the installation log to a destination
+      description: |
+        Operators; at most 10. As `POST /v1/tenants/{tid}/audit/sinks`, for the installation chain: tenants' events
+        are never sent to it. The response carries the signing secret once (`Cache-Control: no-store`). Delivery only
+        reaches public addresses, or private targets the operator allows (`MATURA_OUTBOUND_ALLOW`), and follows no
+        redirects.
+      tags: [operator, audit]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [url]
+              properties:
+                kind:
+                  type: string
+                  enum: [webhook]
+                  default: webhook
+                url:
+                  type: string
+                  format: uri
+                backfill:
+                  type: boolean
+                  default: false
+      responses:
+        '201':
+          description: The destination, with its signing secret.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditSink'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /admin/v1/audit/sinks/{id}:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    patch:
+      operationId: updateInstallationAuditSink
+      summary: Change a destination of the installation log
+      description: Operators. Change the URL, or disable and re-enable delivery.
+      tags: [operator, audit]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                url:
+                  type: string
+                  format: uri
+                status:
+                  type: string
+                  enum: [active, disabled]
+      responses:
+        '200':
+          description: The updated destination.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditSink'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+    delete:
+      operationId: deleteInstallationAuditSink
+      summary: Delete a destination of the installation log
+      description: Operators.
+      tags: [operator, audit]
+      responses:
+        '204':
+          description: Deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /admin/v1/operator-tokens:
+    get:
+      operationId: listOperatorTokens
+      summary: List operator API tokens
+      description: |
+        Operators, from a person's own sign-in with a second factor; an operator token is refused here (403). Newest
+        first, revoked and expired ones included. The tokens themselves are never returned.
+      tags: [operator]
+      responses:
+        '200':
+          description: The tokens.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperatorTokenList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      operationId: createOperatorToken
+      summary: Make an operator API token
+      description: |
+        Operators, from a person's own sign-in with a second factor; an operator token cannot make one (403). The
+        token (`mop_...`) is sent as a bearer token and reaches only the routes its scopes name; it never satisfies a
+        route that needs an owner or support access. The response carries it once (`Cache-Control: no-store`). It
+        lives at most 90 days.
+      tags: [operator]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, scopes]
+              properties:
+                name:
+                  type: string
+                scopes:
+                  type: array
+                  minItems: 1
+                  uniqueItems: true
+                  items:
+                    $ref: '#/components/schemas/OperatorScope'
+                expires_at:
+                  type: string
+                  format: date-time
+                  description: At most 90 days from now, which is also the default.
+      responses:
+        '201':
+          description: The token's record, with the token itself.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperatorToken'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /admin/v1/operator-tokens/{id}:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    delete:
+      operationId: revokeOperatorToken
+      summary: Revoke an operator API token
+      description: >-
+        Operators, from a person's own sign-in with a second factor; an operator token is refused here (403). The token
+        stops working at once.
+      tags: [operator]
+      responses:
+        '204':
+          description: Revoked.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /admin/v1/tenants:
     get:
       operationId: adminListTenants
@@ -4316,7 +4618,10 @@ paths:
               properties:
                 message:
                   type: string
-                  description: What the person typed (at most 8000 characters). Never a secret.
+                  description: |
+                    What the person typed, or the text of a choice they clicked (at most 8000 characters). Never a
+                    secret. A message that is the text of a choice offered earlier in the conversation (spaces and
+                    case aside) is stored as a choice, not as the person's own words.
                 page:
                   type: string
                   maxLength: 300
@@ -6737,38 +7042,7 @@ paths:
         content:
           application/json:
             schema:
-              type: object
-              additionalProperties: false
-              required: [protocol]
-              properties:
-                protocol:
-                  type: string
-                  enum: [oidc, saml]
-                display_name:
-                  type: string
-                discovery_url:
-                  type: string
-                  format: uri
-                  description: OIDC issuer or its discovery document.
-                client_id:
-                  type: string
-                client_secret:
-                  type: string
-                  writeOnly: true
-                metadata_url:
-                  type: string
-                  format: uri
-                  description: SAML IdP metadata.
-                email_attribute:
-                  type: string
-                  description: SAML attribute holding the email (default `email`).
-                first_name_attribute:
-                  type: string
-                last_name_attribute:
-                  type: string
-                default_tenant_role:
-                  type: string
-                  enum: [admin, billing, member]
+              $ref: '#/components/schemas/SSOSettings'
       responses:
         '201':
           description: The connection.
@@ -6790,11 +7064,52 @@ paths:
           $ref: '#/components/responses/Unprocessable'
         '503':
           $ref: '#/components/responses/IdentityUnavailable'
+    put:
+      operationId: replaceSSO
+      summary: Change the identity provider's settings
+      description: |
+        Owners. The same body as `POST`, with the connection's protocol unchanged (422 otherwise). Keycloak reads the
+        discovery document or metadata again and updates the identity provider in place: account links, `sso_only`
+        and `jit_provisioning` stay. An omitted `client_secret` keeps the stored one; an omitted `display_name`,
+        `default_tenant_role` or SAML attribute name keeps its current value. Recorded as `sso.updated`.
+      tags: [sso]
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SSOSettings'
+      responses:
+        '200':
+          description: The connection.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SSOConnection'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '502':
+          description: Keycloak refused the request.
+        '503':
+          $ref: '#/components/responses/IdentityUnavailable'
     patch:
       operationId: updateSSO
-      summary: Require single sign-on, or stop requiring it
+      summary: Require single sign-on, or turn joining at sign-in on or off
       description: |
-        Owners. With `sso_only`, addresses in the tenant's verified domains can sign in only through this
+        Owners. Send `sso_only`, `jit_provisioning` or both. With `jit_provisioning` off, signing in through the
+        identity provider makes nobody a member: a person who is not already an active member is refused. With `sso_only`, addresses in the tenant's verified domains can sign in only through this
         identity provider: Keycloak refuses their passwords, passkeys, social sign-ins, sign-ups and forgotten-password
         links. The tenant's active owners are the exception (break-glass): they keep password and passkey sign-in in
         the browser and the forgotten-password link, always with a second factor, and each use is audited
@@ -6810,10 +7125,13 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [sso_only]
+              minProperties: 1
               properties:
                 sso_only:
                   type: boolean
+                jit_provisioning:
+                  type: string
+                  enum: ['on', 'off']
       responses:
         '200':
           description: The connection.
@@ -6851,6 +7169,38 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/IdentityUnavailable'
+  /v1/tenants/{tid}/sso:refresh:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+    post:
+      operationId: refreshSSO
+      summary: Read the identity provider's metadata again
+      description: |
+        Owners and admins. Imports the stored discovery or metadata URL again and updates the identity provider in
+        Keycloak, for example after a signing certificate was replaced. Nothing is retyped. Recorded as
+        `sso.refreshed`.
+      tags: [sso]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: The connection.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SSOConnection'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '502':
+          description: Keycloak refused the request.
         '503':
           $ref: '#/components/responses/IdentityUnavailable'
   /v1/sso/discover:
@@ -7583,6 +7933,59 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
 
+  /internal/v1/sign-in-events:
+    post:
+      operationId: recordSignInEvent
+      summary: Record a sign-in, a failed sign-in or a sign-out
+      description: |
+        Sent by the extension's event listener `matura-events`, which does not make a sign-in wait for the answer.
+        Recorded as `user.signed_in`, `user.sign_in_failed` or `user.signed_out` in the audit log of the organisation
+        the token is for; else of each organisation the person is an active member of that has the client's app enabled;
+        else, and for unknown users, in the installation log. Failures are rate limited per user.
+      tags: [internal]
+      security:
+        - internalToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [type]
+              properties:
+                type:
+                  type: string
+                  enum: [LOGIN, LOGIN_ERROR, LOGOUT]
+                time:
+                  type: string
+                  format: date-time
+                user_id:
+                  type: string
+                  format: uuid
+                  description: Absent when Keycloak knows no such user.
+                client_id:
+                  type: string
+                tenant:
+                  type: string
+                  description: The organisation the sign-in's token is for, when there is one.
+                ip:
+                  type: string
+                error:
+                  type: string
+                  description: Keycloak's error code, for `LOGIN_ERROR`.
+                idp_alias:
+                  type: string
+                  description: The identity provider signed in through, if any.
+      responses:
+        '204':
+          description: Taken.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /v1/tenants/{tid}/scim/tokens:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -7719,10 +8122,12 @@ paths:
       operationId: createSCIMGroupMapping
       summary: Map a SCIM group to an app role
       description: |
-        Owners and admins. Members of every SCIM group whose displayName equals `group` (ignoring case) get the app
-        role for the whole tenant while they are active members and the app is enabled; the grant is revoked when
-        they leave the group, the group or mapping is deleted, or they are deactivated. Grants made by hand are never
-        touched. Existing members get the role at once (`grant.added` events).
+        Owners and admins. `group` names SCIM groups by displayName (ignoring case), by externalId (as sent) or by
+        the group's id; the externalId and the id stay when the identity provider renames the group, a displayName
+        does not. Members of every group it names get the app role for the whole tenant while they are active members
+        and the app is enabled; the grant is revoked when they leave the group, the group or mapping is deleted, or
+        they are deactivated. Grants made by hand are never touched. Existing members get the role at once
+        (`grant.added` events).
       tags: [scim-setup]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -7825,6 +8230,35 @@ paths:
                 $ref: '#/components/schemas/SCIMListResponse'
         '401':
           $ref: '#/components/responses/SCIMError'
+  /scim/v2/tenants/{tid}/ResourceTypes/{id}:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+      - name: id
+        in: path
+        required: true
+        description: '`User` or `Group`.'
+        schema:
+          type: string
+    get:
+      operationId: scimGetResourceType
+      summary: One SCIM resource type
+      description: RFC 7644 §4. Where a resource type's `meta.location` points.
+      tags: [scim]
+      security:
+        - scimToken: []
+      responses:
+        '429':
+          $ref: '#/components/responses/SCIMRateLimited'
+        '200':
+          description: The resource.
+          content:
+            application/scim+json:
+              schema:
+                type: object
+        '401':
+          $ref: '#/components/responses/SCIMError'
+        '404':
+          $ref: '#/components/responses/SCIMError'
   /scim/v2/tenants/{tid}/Schemas:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -7845,6 +8279,35 @@ paths:
               schema:
                 $ref: '#/components/schemas/SCIMListResponse'
         '401':
+          $ref: '#/components/responses/SCIMError'
+  /scim/v2/tenants/{tid}/Schemas/{id}:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+      - name: id
+        in: path
+        required: true
+        description: The schema's URN.
+        schema:
+          type: string
+    get:
+      operationId: scimGetSchema
+      summary: One SCIM schema
+      description: RFC 7644 §4. Where a schema's `meta.location` points.
+      tags: [scim]
+      security:
+        - scimToken: []
+      responses:
+        '429':
+          $ref: '#/components/responses/SCIMRateLimited'
+        '200':
+          description: The resource.
+          content:
+            application/scim+json:
+              schema:
+                type: object
+        '401':
+          $ref: '#/components/responses/SCIMError'
+        '404':
           $ref: '#/components/responses/SCIMError'
   /scim/v2/tenants/{tid}/Users:
     parameters:
@@ -7888,7 +8351,8 @@ paths:
         one is created (email verified, no password: sign-in goes through the tenant's SSO). Someone already in the
         tenant (say, who joined through SSO) is adopted; anyone else joins with the SSO connection's default role (else
         member) and the enabled apps' default roles, within the plan's member limit (403). A userName or externalId
-        already provisioned answers 409 uniqueness; `Idempotency-Key` replays a retried create.
+        already provisioned answers 409 uniqueness; `Idempotency-Key` replays a retried create. Adopting the tenant's
+        only active owner with `active: false` answers 409: make someone else owner first.
       tags: [scim]
       security:
         - scimToken: []
@@ -7963,7 +8427,7 @@ paths:
       summary: Replace a provisioned user
       description: |
         Replaces the user. A replacement that changes nothing keeps the version. `active: false` deactivates the
-        membership (never the last owner's, 400), revokes group-made grants and signs the person out everywhere in
+        membership (never the only active owner's: 409, audited once per membership version), revokes group-made grants and signs the person out everywhere in
         Keycloak. Name, email, employeeNumber and department follow on the account. Sign-out and account changes
         happen only while the account's email is in a verified domain, or SCIM or a temporary-password invitation of
         this tenant created it. `If-Match` mismatch: 412.
@@ -8005,8 +8469,9 @@ paths:
       summary: Change a provisioned user
       description: |
         RFC 7644 PATCH (add, replace, remove; paths with sub-attributes, value filters and the enterprise extension
-        prefix; path-less values). Applied to the current resource and saved like PUT. Accepts Entra ID's forms
-        (`"False"` strings, capitalised ops, manager as a plain id).
+        prefix; path-less values). Applied to the current resource and saved like PUT, so deactivating the only
+        active owner answers 409. Accepts Entra ID's forms (`"False"` strings, capitalised ops, manager as a plain
+        id).
       tags: [scim]
       security:
         - scimToken: []
@@ -8046,7 +8511,9 @@ paths:
       description: |
         Removes the membership (grants revoked, contract events) and SCIM group memberships, and signs the person out.
         The account is erased (as `DELETE /v1/me` would) only when SCIM created it, its email domain is verified by
-        the tenant and the person belongs to no other tenant (personal ones included); otherwise it stays.
+        the tenant and the person belongs to no other tenant (personal ones included); otherwise it stays. The
+        tenant's only active owner is not removed: 409, audited once per membership version, until someone else is
+        owner.
       tags: [scim]
       security:
         - scimToken: []
@@ -8061,7 +8528,11 @@ paths:
           $ref: '#/components/responses/SCIMError'
         '404':
           $ref: '#/components/responses/SCIMError'
+        '409':
+          $ref: '#/components/responses/SCIMError'
         '412':
+          $ref: '#/components/responses/SCIMError'
+        '503':
           $ref: '#/components/responses/SCIMError'
   /scim/v2/tenants/{tid}/Bulk:
     parameters:
@@ -8070,10 +8541,12 @@ paths:
       operationId: scimBulk
       summary: Run several SCIM operations in one request
       description: |
-        RFC 7644 §3.7. Up to 1000 operations and 1 MB. Each runs as the single request would, in the order sent, with
+        RFC 7644 §3.7. Up to 100 operations and 1 MB. Each runs as the single request would, in the order sent, with
         no transaction across them. `bulkId:<id>` in a later path or data names the resource an earlier POST with that
         bulkId created (409 `invalidValue` if none did). `failOnErrors` stops after that many failed operations.
         Each entry has `status`, `location` and `version`, and `response` (a SCIM error) when it failed.
+        No operation is started more than 20 seconds after the request arrived; each one left has status 503, does not
+        count towards `failOnErrors`, and is to be sent again.
       tags: [scim]
       security:
         - scimToken: []
@@ -8792,6 +9265,19 @@ components:
           type: integer
         tainted:
           type: boolean
+        origin:
+          type: string
+          enum: [typed, choice]
+          description: |
+            A user message only: typed, or the text of a choice the assistant offered earlier in the conversation,
+            which the portal sends when the person clicks it. The server decides it from the choices it stored. Only
+            typed text counts as the person naming what a proposal in a tainted turn acts on. Absent on user messages
+            stored before this was recorded, which count as neither.
+        choices:
+          type: array
+          items:
+            type: string
+          description: An answer only, when it asked a question with choices; the model wrote them.
         created_at:
           type: string
           format: date-time
@@ -9081,8 +9567,12 @@ components:
         last_checked_at:
           type: [string, 'null']
           format: date-time
+          description: When the TXT record was last looked up; a verified domain is looked up again every 30 days.
         last_error:
           type: [string, 'null']
+          description: >-
+            What the last lookup found wrong. On a verified domain the record is gone: the domain stays verified,
+            but publish the record again.
         record_name:
           type: string
           description: Where to publish the TXT record, `_matura-challenge.<domain>`.
@@ -9094,6 +9584,39 @@ components:
         created_at:
           type: string
           format: date-time
+    SSOSettings:
+      type: object
+      additionalProperties: false
+      required: [protocol]
+      properties:
+        protocol:
+          type: string
+          enum: [oidc, saml]
+        display_name:
+          type: string
+        discovery_url:
+          type: string
+          format: uri
+          description: OIDC issuer or its discovery document.
+        client_id:
+          type: string
+        client_secret:
+          type: string
+          writeOnly: true
+        metadata_url:
+          type: string
+          format: uri
+          description: SAML IdP metadata.
+        email_attribute:
+          type: string
+          description: SAML attribute holding the email (default `email`).
+        first_name_attribute:
+          type: string
+        last_name_attribute:
+          type: string
+        default_tenant_role:
+          type: string
+          enum: [admin, billing, member]
     SSOConnection:
       type: object
       required: [tenant_id, alias, protocol, display_name, config, default_tenant_role, sso_only, idp_hint,
@@ -9122,6 +9645,14 @@ components:
           description: >-
             Addresses in the tenant's verified domains must sign in through this identity provider; the tenant's
             owners keep a password sign-in with a second factor (break-glass).
+        jit_provisioning:
+          type: string
+          enum: ['on', 'off']
+          description: Whether signing in through this identity provider makes the person a member.
+        certificate_expires_at:
+          type: [string, 'null']
+          format: date-time
+          description: SAML only; when the identity provider's signing certificate stops being valid.
         idp_hint:
           type: string
           description: Pass as `kc_idp_hint` in the authorisation request to go straight to this IdP.
@@ -10772,7 +11303,11 @@ components:
         secret:
           x-matura-secret: true
           type: string
-          description: Signing secret; only in the create response.
+          description: Signing secret; only in the create and `:rotate-secret` responses.
+        previous_secret_expires_at:
+          type: [string, 'null']
+          format: date-time
+          description: After `:rotate-secret`, until when the old secret signs too.
         status:
           type: string
           enum: [active, failing, failed, disabled]
@@ -11043,7 +11578,7 @@ components:
           properties:
             kind:
               type: string
-              enum: [user, operator, app, system, agent, service, directory]
+              enum: [user, operator, operator-token, app, system, agent, service, directory]
             id:
               type: [string, 'null']
               format: uuid
@@ -11156,8 +11691,9 @@ components:
           type: string
           format: uuid
         tenant_id:
-          type: string
+          type: [string, 'null']
           format: uuid
+          description: Null for a destination of the installation log.
         kind:
           type: string
           enum: [webhook]
@@ -11232,6 +11768,50 @@ components:
         updated_at:
           type: [string, 'null']
           format: date-time
+    OperatorScope:
+      type: string
+      enum: [apps:write, evidence:write, readiness:read, tenants:read, tenants:write, service-instances:write,
+        keys:rewrap, audit:read]
+    OperatorToken:
+      type: object
+      required: [id, name, scopes, created_by, created_at, expires_at, last_used_at, revoked_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        scopes:
+          type: array
+          items:
+            $ref: '#/components/schemas/OperatorScope'
+        secret:
+          x-matura-secret: true
+          type: string
+          description: The token, `mop_...`; only in the create response.
+        created_by:
+          type: string
+          format: uuid
+        created_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+        last_used_at:
+          type: [string, 'null']
+          format: date-time
+        revoked_at:
+          type: [string, 'null']
+          format: date-time
+    OperatorTokenList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/OperatorToken'
     EvidenceKind:
       type: string
       enum: [restore-test, access-review, vulnerability-scan]
@@ -11598,7 +12178,7 @@ components:
           minimum: 0
         Operations:
           type: array
-          maxItems: 1000
+          maxItems: 100
           items:
             type: object
             required: [method, path]
@@ -11972,7 +12552,9 @@ components:
           format: uuid
         group:
           type: string
-          description: SCIM group displayName, matched ignoring case.
+          description: |
+            The SCIM group's displayName (matched ignoring case), externalId (matched as sent) or id. A mapping by
+            externalId or id survives a rename at the identity provider.
         app:
           type: string
         role:

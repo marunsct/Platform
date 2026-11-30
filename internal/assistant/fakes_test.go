@@ -188,7 +188,7 @@ func (f *fakeStore) Append(_ context.Context, p Principal, id uuid.UUID, _ time.
 	for _, m := range msgs {
 		sm := store.AssistantMessage{ID: uuid.New(), Seq: len(f.msgs[id]) + 1, Role: m.Role, Content: m.Content,
 			Citations: m.Citations, Model: m.Model, InputTokens: m.InputTokens, OutputTokens: m.OutputTokens,
-			Tainted: m.Tainted, CreatedAt: time.Now()}
+			Tainted: m.Tainted, Origin: m.Origin, Choices: m.Choices, CreatedAt: time.Now()}
 		f.msgs[id] = append(f.msgs[id], sm)
 		out = append(out, sm)
 	}

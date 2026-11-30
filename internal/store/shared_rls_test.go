@@ -14,8 +14,8 @@ import (
 	"github.com/marunsct/Platform/internal/testdb"
 )
 
-// TestSharedTableRowSecurity: idempotency keys are the caller's own and webhook endpoints are operator-only at the
-// database too (decision D3), while expired keys of other callers are still cleared.
+// TestSharedTableRowSecurity: idempotency keys are the caller's own, and webhook endpoints and queued account
+// deletions are operator-only at the database too (decision D3), while expired keys of other callers are still cleared.
 func TestSharedTableRowSecurity(t *testing.T) {
 	ctx := context.Background()
 	pool := testdb.New(t)
@@ -63,15 +63,18 @@ func TestSharedTableRowSecurity(t *testing.T) {
 		t.Error("a caller wrote a key for someone else")
 	}
 
-	// another caller's expired key is cleared on the next claim
+	// another caller's expired key is cleared by the purger's batch, in operator scope
 	if err := as(uuid.Nil, "operator", func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `UPDATE idempotency_key SET created_at = now() - interval '25 hours' WHERE principal = $1`, bob)
 		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.ClaimIdempotencyKey(ctx, alice, "k2", []byte("h")); err != nil {
-		t.Fatal(err)
+	if n, err := st.PruneIdempotencyKeys(ctx); err != nil || n != 1 {
+		t.Fatalf("prune: %d %v", n, err)
+	}
+	if n := count(alice, "tenant", keys); n != 1 {
+		t.Errorf("the caller's own key went too: %d left", n)
 	}
 	if n := count(bob, "tenant", keys); n != 0 {
 		t.Errorf("%d expired keys left", n)
@@ -95,6 +98,34 @@ func TestSharedTableRowSecurity(t *testing.T) {
 	}
 	if n := count(uuid.Nil, "operator", hooks); n != 1 {
 		t.Errorf("operator scope sees %d webhook endpoints, want 1", n)
+	}
+
+	if queued, err := st.QueueDirectoryDeletion(ctx, ids.New()); err != nil || !queued {
+		t.Fatalf("queueing an account deletion: %v %v", queued, err)
+	}
+	const deletions = `SELECT count(*) FROM directory_deletion`
+	if n := count(alice, "tenant", deletions); n != 0 {
+		t.Errorf("tenant scope sees %d queued deletions, want 0", n)
+	}
+	if n := count(uuid.Nil, "operator", deletions); n != 1 {
+		t.Errorf("operator scope sees %d queued deletions, want 1", n)
+	}
+	if err := as(alice, "tenant", func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `INSERT INTO directory_deletion (user_id) VALUES ($1)`, bob)
+		return err
+	}); err == nil {
+		t.Error("tenant scope queued an account deletion")
+	}
+	for _, sql := range []string{`DELETE FROM directory_deletion`, `UPDATE directory_deletion SET attempts = 9`} {
+		if err := as(alice, "tenant", func(tx pgx.Tx) error {
+			tag, err := tx.Exec(ctx, sql)
+			if err == nil && tag.RowsAffected() != 0 {
+				t.Errorf("tenant scope: %s changed %d rows", sql, tag.RowsAffected())
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

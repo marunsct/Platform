@@ -70,6 +70,7 @@ type Turn struct {
 	lease    uuid.UUID
 	thread   store.AssistantThread
 	userSeq  int
+	origin   string // of the person's message: store.AssistantOriginTyped or store.AssistantOriginChoice
 	closed   bool
 }
 
@@ -166,14 +167,14 @@ func (s *Service) StartTurn(ctx context.Context, req TurnRequest) (*Turn, error)
 	if err != nil {
 		return nil, err
 	}
-	t := &Turn{s: s, req: req, settings: st, lease: lease, thread: th}
+	t := &Turn{s: s, req: req, settings: st, lease: lease, thread: th, origin: originOf(msg, th.Messages)}
 	t.req.Message = msg
 	title := ""
 	if th.Conversation.Title == "" {
 		title = titleOf(msg)
 	}
 	stored, err := s.o.Store.Append(ctx, p, req.ConversationID, s.Keep(), title,
-		[]store.NewAssistantMessage{{Role: store.AssistantRoleUser, Content: msg}})
+		[]store.NewAssistantMessage{{Role: store.AssistantRoleUser, Content: msg, Origin: t.origin}})
 	if err != nil {
 		t.Close()
 		return nil, err
@@ -181,6 +182,25 @@ func (s *Service) StartTurn(ctx context.Context, req TurnRequest) (*Turn, error)
 	t.userSeq = stored[0].Seq
 	return t, nil
 }
+
+// originOf says whether msg is the text of a choice the assistant offered earlier in the conversation, which the
+// portal sends when the person clicks it, or typed (F7). The server decides from the choices it stored, not from
+// anything the browser says: a choice's words are the model's, however the message arrived. Someone who types a
+// choice's exact text is counted as having chosen it, which can only make the assistant ask again.
+func originOf(msg string, history []store.AssistantMessage) string {
+	m := sameText(msg)
+	for _, h := range history {
+		for _, c := range h.Choices {
+			if sameText(c) == m {
+				return store.AssistantOriginChoice
+			}
+		}
+	}
+	return store.AssistantOriginTyped
+}
+
+// sameText is s as compared with a choice: spaces collapsed, case ignored.
+func sameText(s string) string { return strings.ToLower(strings.Join(strings.Fields(s), " ")) }
 
 // titleOf is a conversation's title from its first message.
 func titleOf(msg string) string {
@@ -213,7 +233,9 @@ type turnState struct {
 	userSeq   int
 	level     string
 	emit      func(Event)
-	userTexts []string // what the person typed in this conversation, this turn's message last
+	userTexts []string // what the person typed in this conversation, this turn's message last if typed
+	typed     string   // this turn's message if the person typed it; empty for a clicked choice
+	asked     []string // the choices this turn's questions offered
 	tainted   bool
 	toolCalls int
 	proposals []proposed
@@ -245,7 +267,9 @@ func (t *Turn) Run(ctx context.Context, emit func(Event)) TurnResult {
 		level: level(t.settings), emit: emit, resolved: map[string]resolution{}}
 	history := historyMessages(t.thread.Messages)
 	for _, m := range t.thread.Messages {
-		if m.Role == store.AssistantRoleUser {
+		// only typed text is the person's own words: a clicked choice was written by the model (F7), and a message
+		// stored before origins were recorded is not known to be typed
+		if m.Role == store.AssistantRoleUser && m.Origin == store.AssistantOriginTyped {
 			ts.userTexts = append(ts.userTexts, m.Content)
 		}
 		// taint sticks to a conversation: text read in an earlier turn can still be in what the model says now
@@ -253,7 +277,10 @@ func (t *Turn) Run(ctx context.Context, emit func(Event)) TurnResult {
 			ts.tainted = true
 		}
 	}
-	ts.userTexts = append(ts.userTexts, t.req.Message)
+	if t.origin == store.AssistantOriginTyped {
+		ts.typed = t.req.Message
+		ts.userTexts = append(ts.userTexts, t.req.Message)
+	}
 	messages := append(history, provider.Message{Role: provider.User, Text: t.req.Message})
 
 	res := TurnResult{Stop: StopEnd}
@@ -382,7 +409,7 @@ func (t *Turn) Run(ctx context.Context, emit func(Event)) TurnResult {
 		msgs = append(msgs, store.NewAssistantMessage{Role: store.AssistantRoleTool, Content: strings.Join(ts.summaries, "\n")})
 	}
 	msgs = append(msgs, store.NewAssistantMessage{Role: store.AssistantRoleAssistant, Content: res.Text, Citations: cites,
-		Model: model, InputTokens: res.InputTokens, OutputTokens: res.OutputTokens, Tainted: ts.tainted})
+		Model: model, InputTokens: res.InputTokens, OutputTokens: res.OutputTokens, Tainted: ts.tainted, Choices: ts.asked})
 	if stored, err := s.o.Store.Append(sctx, p, t.req.ConversationID, s.Keep(), "", msgs); err != nil {
 		s.log.Warn("assistant: storing a turn's answer failed", "conversation", t.req.ConversationID, "err", err)
 	} else {

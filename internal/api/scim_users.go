@@ -303,10 +303,12 @@ func (s *Server) writeSCIMUser(w http.ResponseWriter, r *http.Request, tid uuid.
 	writeSCIM(w, status, projectSCIM(r, res))
 }
 
+var errSCIMNoKeycloak = scimErr(http.StatusServiceUnavailable, "", "this installation has not configured "+
+	"Keycloak's admin API, which provisioning needs")
+
 func (s *Server) scimNeedKeycloak(w http.ResponseWriter) bool {
 	if s.kc == nil {
-		writeSCIMError(w, scimErr(http.StatusServiceUnavailable, "", "this installation has not configured "+
-			"Keycloak's admin API, which provisioning needs"))
+		writeSCIMError(w, errSCIMNoKeycloak)
 		return false
 	}
 	return true
@@ -419,6 +421,7 @@ func (s *Server) scimCreateUser(w http.ResponseWriter, r *http.Request, tid uuid
 		s.scimFail(w, r, err)
 		return
 	}
+	var linked *keycloak.Account // the account that exists already, which the change below may have to put back
 	acct, err := s.kc.AccountByEmail(ctx, in.Email)
 	switch {
 	case err == nil:
@@ -445,10 +448,8 @@ func (s *Server) scimCreateUser(w http.ResponseWriter, r *http.Request, tid uuid
 				"provisioned: accounts that run this installation are managed by its operators"))
 			return
 		}
-		if err := s.kc.UpdateAccount(ctx, acct.ID, accountChange(in)); err != nil {
-			s.scimFail(w, r, err)
-			return
-		}
+		found := acct
+		linked = &found
 	case errors.Is(err, keycloak.ErrNotFound):
 		ch := accountChange(in)
 		attrs := map[string][]string{}
@@ -472,34 +473,58 @@ func (s *Server) scimCreateUser(w http.ResponseWriter, r *http.Request, tid uuid
 		s.scimFail(w, r, fmt.Errorf("keycloak account id %q is not a UUID", acct.ID))
 		return
 	}
-	undo := func() {
+	// fail answers with err, first removing the account made for this request
+	fail := func(err error) {
 		if in.CreatedAccount {
-			if err := s.kc.DeleteUser(context.WithoutCancel(ctx), in.UserID); err != nil {
-				s.log.ErrorContext(ctx, "removing a Keycloak account after a failed provisioning", "err", err)
-			}
+			s.discardAccount(ctx, in.UserID)
 		}
+		s.scimFail(w, r, err)
 	}
-	if u, err := s.store.GetUser(ctx, in.UserID); err == nil && u.Kind != "human" {
-		undo()
-		s.scimFail(w, r, scimErr(http.StatusConflict, "uniqueness", "this address belongs to an agent or service "+
-			"account, which SCIM does not manage"))
+	u, err := s.store.GetUser(ctx, in.UserID)
+	switch {
+	case err == nil && u.Kind != "human":
+		fail(scimErr(http.StatusConflict, "uniqueness", "this address belongs to an agent or service account, which "+
+			"SCIM does not manage"))
 		return
-	} else if errors.Is(err, store.ErrNotFound) {
-		if _, err := s.store.UpsertUser(ctx, store.UserProfile{ID: in.UserID, Email: in.Email, EmailVerified: true,
-			DisplayName: deref(in.DisplayName)}); err != nil {
-			undo()
-			s.scimFail(w, r, err)
+	case err == nil && u.Status == "deleted":
+		// the person was erased and their account is still there: have it deleted; the retry then makes a new one
+		if _, err := s.store.QueueDirectoryDeletion(ctx, in.UserID); err != nil {
+			fail(err)
 			return
 		}
-	} else if err != nil {
-		undo()
-		s.scimFail(w, r, err)
+		fail(scimErr(http.StatusServiceUnavailable, "", "an account with this address is being erased; retry"))
 		return
+	case err != nil && !errors.Is(err, store.ErrNotFound):
+		fail(err)
+		return
+	}
+	in.Account = &store.UserProfile{ID: in.UserID, Email: in.Email, EmailVerified: true,
+		DisplayName: deref(in.DisplayName)}
+	if linked != nil {
+		// everything the database would refuse is found before the account changes
+		if err := s.store.CheckSCIMProvision(ctx, in); err != nil {
+			fail(err)
+			return
+		}
+		// an account maturad made and discarded may still be waiting to be deleted: it is in use again, as one made
+		// for this request
+		kept, err := s.store.KeepDirectoryAccount(ctx, in.UserID)
+		if err != nil {
+			fail(err)
+			return
+		}
+		in.CreatedAccount = kept
+		if err := s.kc.UpdateAccount(ctx, linked.ID, accountChange(in)); err != nil {
+			fail(err)
+			return
+		}
 	}
 	out, err := s.store.ProvisionSCIMUser(ctx, in)
 	if err != nil {
-		undo()
-		s.scimFail(w, r, err)
+		if linked != nil {
+			s.restoreSCIMAccount(ctx, store.SCIMUser{TenantID: tid, UserID: in.UserID}, *linked)
+		}
+		fail(err)
 		return
 	}
 	if !out.Active {
@@ -536,11 +561,17 @@ func (s *Server) scimReplaceUser(w http.ResponseWriter, r *http.Request, tid uui
 		s.scimFail(w, r, err)
 		return
 	}
-	s.scimSaveUser(w, r, cur, in, ifv, !in.Active)
+	out, err := s.scimSaveUser(r, cur, in, ifv, !in.Active)
+	if err != nil {
+		s.scimFail(w, r, err)
+		return
+	}
+	s.writeSCIMUser(w, r, tid, http.StatusOK, out)
 }
 
-// scimPatchUser applies the operations to the current resource and saves the result like a PUT. Without If-Match
-// the version read here is required, so a concurrent change is not lost (412).
+// scimPatchUser applies the operations to the current resource and saves the result like a PUT, at the version read
+// here. When the resource changed in between, a request without If-Match is applied again (retryConcurrent); one with
+// it answers 412.
 func (s *Server) scimPatchUser(w http.ResponseWriter, r *http.Request, tid uuid.UUID) {
 	uid, ok := scimUserID(w, r)
 	if !ok {
@@ -551,35 +582,46 @@ func (s *Server) scimPatchUser(w http.ResponseWriter, r *http.Request, tid uuid.
 		s.scimFail(w, r, err)
 		return
 	}
-	var req scimPatchRequest
-	if err := readSCIMBody(w, r, &req); err != nil {
-		s.scimFail(w, r, err)
-		return
-	}
-	cur, err := s.store.GetSCIMUser(r.Context(), tid, uid)
+	raw, err := readSCIMPatch(w, r)
 	if err != nil {
 		s.scimFail(w, r, err)
 		return
 	}
-	if ifv != 0 && ifv != cur.Version {
-		s.scimFail(w, r, store.ErrVersion)
-		return
-	}
-	res, err := asJSONMap(s.scimUserResource(s.scimBase(r, tid), cur))
+	var out store.SCIMUser
+	err = retryConcurrent(ifv, func() error {
+		req, err := scimPatchOps(raw)
+		if err != nil {
+			return err
+		}
+		cur, err := s.store.GetSCIMUser(r.Context(), tid, uid)
+		if err != nil {
+			return err
+		}
+		if ifv != 0 && ifv != cur.Version {
+			return store.ErrVersion
+		}
+		res, err := asJSONMap(s.scimUserResource(s.scimBase(r, tid), cur))
+		if err != nil {
+			return err
+		}
+		if err := applySCIMPatch(res, req.Operations); err != nil {
+			return err
+		}
+		in, err := parseSCIMUser(res)
+		if err != nil {
+			return err
+		}
+		if scimReadHook != nil {
+			scimReadHook()
+		}
+		out, err = s.scimSaveUser(r, cur, in, cur.Version, !in.Active && patchTouches(req.Operations, "active"))
+		return err
+	})
 	if err != nil {
 		s.scimFail(w, r, err)
 		return
 	}
-	if err := applySCIMPatch(res, req.Operations); err != nil {
-		s.scimFail(w, r, err)
-		return
-	}
-	in, err := parseSCIMUser(res)
-	if err != nil {
-		s.scimFail(w, r, err)
-		return
-	}
-	s.scimSaveUser(w, r, cur, in, cur.Version, !in.Active && patchTouches(req.Operations, "active"))
+	s.writeSCIMUser(w, r, tid, http.StatusOK, out)
 }
 
 // patchTouches says whether an operation names the attribute, by path or as a key of a path-less value.
@@ -608,22 +650,23 @@ func (s *Server) controlsSCIMAccount(ctx context.Context, tid, uid uuid.UUID) (b
 	return err == nil && !operators, err
 }
 
-// scimSaveUser stores a replacement. The account, in Keycloak and in Matura, follows only when the tenant controls it
-// (controlsSCIMAccount); otherwise only the tenant's SCIM record changes. Deactivation signs the person out
-// everywhere; so does a repeated request to deactivate (deactivating), so a retry after a failed sign-out completes
-// it. When Keycloak cannot say whose account it is, a change to the account answers 503 with nothing saved; a
-// deactivation that changes nothing of the account is saved first, and the 503 asks for the retry that signs out.
-func (s *Server) scimSaveUser(w http.ResponseWriter, r *http.Request, cur, in store.SCIMUser, ifv int64, deactivating bool) {
+// scimSaveUser stores a replacement and returns the user as stored. The account, in Keycloak and in Matura, follows
+// only when the tenant controls it (controlsSCIMAccount); otherwise only the tenant's SCIM record changes. Keycloak is
+// changed only once the database would take the change, and is put back if saving it fails all the same. Deactivation
+// signs the person out everywhere; so does a repeated request to deactivate (deactivating), so a retry after a failed
+// sign-out completes it. When Keycloak cannot say whose account it is, a change to the account answers 503 with
+// nothing saved; a deactivation that changes nothing of the account is saved first, and the 503 asks for the retry
+// that signs out.
+func (s *Server) scimSaveUser(r *http.Request, cur, in store.SCIMUser, ifv int64, deactivating bool) (store.SCIMUser, error) {
 	ctx := r.Context()
 	in.TenantID, in.UserID, in.CreatedAccount = cur.TenantID, cur.UserID, cur.CreatedAccount
+	var none store.SCIMUser
 	if ifv != 0 && ifv != cur.Version {
-		s.scimFail(w, r, store.ErrVersion)
-		return
+		return none, store.ErrVersion
 	}
 	if !strings.EqualFold(cur.Email, in.Email) {
 		if err := s.checkSCIMDomain(ctx, cur.TenantID, in.Email); err != nil {
-			s.scimFail(w, r, err)
-			return
+			return none, err
 		}
 	}
 	changesKeycloak := accountFieldsChanged(cur, in)
@@ -633,40 +676,74 @@ func (s *Server) scimSaveUser(w http.ResponseWriter, r *http.Request, cur, in st
 	if changesAccount {
 		var err error
 		if governed, err = s.controlsSCIMAccount(ctx, cur.TenantID, cur.UserID); err != nil {
-			s.scimFail(w, r, err)
-			return
+			return none, err
 		}
 	}
+	var previous *keycloak.Account // the account as it was, once changed
 	if governed && changesKeycloak {
-		if !s.scimNeedKeycloak(w) {
-			return
+		if s.kc == nil {
+			return none, errSCIMNoKeycloak
+		}
+		if err := s.store.CheckSCIMReplacement(ctx, in, ifv, governed); err != nil {
+			return none, err
+		}
+		acct, err := s.kc.Account(ctx, cur.UserID.String())
+		if err != nil {
+			return none, err
 		}
 		if err := s.kc.UpdateAccount(ctx, cur.UserID.String(), accountChange(in)); err != nil {
-			s.scimFail(w, r, err)
-			return
+			return none, err
 		}
+		previous = &acct
 	}
 	before, out, err := s.store.ReplaceSCIMUser(ctx, in, ifv, governed)
 	if err != nil {
-		s.scimFail(w, r, err)
-		return
+		if previous != nil {
+			s.restoreSCIMAccount(ctx, cur, *previous)
+		}
+		return none, err
 	}
 	s.seen.Delete(out.UserID)
 	if !out.Active && (before.Active || deactivating) {
 		if !changesAccount {
 			if governed, err = s.controlsSCIMAccount(ctx, cur.TenantID, out.UserID); err != nil {
-				s.scimFail(w, r, err)
-				return
+				return none, err
 			}
 		}
 		if governed {
 			if err := s.scimSignOut(r, cur.TenantID, out.UserID); err != nil {
-				s.scimFail(w, r, err)
-				return
+				return none, err
 			}
 		}
 	}
-	s.writeSCIMUser(w, r, cur.TenantID, http.StatusOK, out)
+	return out, nil
+}
+
+// restoreSCIMAccount puts back what a change that Matura then did not save did to the Keycloak account: prev, the
+// account as it was, or, when someone else has saved the user since cur was read, what that save holds. It runs even
+// if the request has been cancelled. A failure leaves the two apart until the directory's next change; it is logged
+// and audited.
+func (s *Server) restoreSCIMAccount(ctx context.Context, cur store.SCIMUser, prev keycloak.Account) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), directoryTimeout)
+	defer cancel()
+	change := keycloak.AccountChange{FirstName: &prev.FirstName, LastName: &prev.LastName,
+		Attributes: map[string]string{"employeeNumber": prev.Attribute("employeeNumber"),
+			"department": prev.Attribute("department")}}
+	if prev.Email != "" {
+		change.Email, change.EmailVerified = &prev.Email, &prev.EmailVerified
+	}
+	if latest, err := s.store.GetSCIMUser(ctx, cur.TenantID, cur.UserID); err == nil && latest.Version != cur.Version {
+		change = accountChange(latest)
+	}
+	if err := s.kc.UpdateAccount(ctx, cur.UserID.String(), change); err != nil {
+		s.log.ErrorContext(ctx, "putting a Keycloak account back after a failed SCIM change", "user", cur.UserID,
+			"err", err)
+		if err := s.store.RecordAudit(ctx, store.Scope{TenantID: cur.TenantID}, cur.TenantID,
+			"scim.account_restore_failed", "tenants/"+cur.TenantID.String()+"/members/"+cur.UserID.String(),
+			map[string]any{"user_id": cur.UserID}); err != nil {
+			s.log.ErrorContext(ctx, "recording a failed restore", "err", err)
+		}
+	}
 }
 
 // scimSignOut ends every Keycloak session of a deprovisioned person (refresh tokens stop at once).
@@ -760,11 +837,7 @@ func (s *Server) scimEraseIfAlone(r *http.Request, tid, uid uuid.UUID) {
 		s.log.ErrorContext(ctx, "erasing a deprovisioned user", "user", uid, "err", err)
 		return
 	}
-	if s.kc != nil {
-		if err := s.kc.DeleteUser(ctx, uid); err != nil {
-			s.log.ErrorContext(ctx, "deleting a deprovisioned user's account", "user", uid, "err", err)
-			_ = s.store.RecordAudit(ctx, store.Scope{Operator: true}, uuid.Nil, "user.directory_delete_failed",
-				"users/"+uid.String(), map[string]any{"error": err.Error()})
-		}
+	if s.kc != nil { // otherwise the queued deletion waits
+		s.deleteDirectoryAccount(ctx, s.kc, store.Scope{Operator: true}, uid)
 	}
 }

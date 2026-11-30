@@ -18,6 +18,7 @@ Dates are those of the runs. "main" is the last state of `main` before 1.0 (migr
 | Keycloak 26.4.7 to 26.8.2 on a realm main imported, with the [realm steps](kubernetes.md#upgrading-keycloak-from-264-to-268) | Executed on 2026-11-27 |
 | [Moving the internal API](#the-internal-api-moves-to-its-own-port) under sign-in load, two maturad and two Keycloak replicas: both upgrades of the two-step path refused none of 180 password grants; one plain `helm upgrade` refused 22 of 121, and `helm rollback` to the old chart 27 of 89 | Executed on 2026-11-27 on a kind cluster (Kubernetes 1.35), without an ingress |
 | The OpenFGA database upgrade | **Untested** |
+| Migrations 0061 to 0064, 0068 and 0090 on a large database, and building 0061's indexes beforehand | **Untested** and not timed; they ran on the test databases of 2026-11-30 only |
 
 No version of Matura has been released yet, so no upgrade between two released versions has been done.
 
@@ -109,6 +110,12 @@ For an upgrade from an earlier build of 1.0 as much as from `main`. Check the fi
 | An existing realm lacks the flows of Google and GitHub sign-in, Matura's operator condition, the sign-in theme and the agent consent page's redirect URI | Run `keycloak/update_realm.py --apply` once after the upgrade ([migrations 0059 and 0060](#sign-in-features-the-redesigned-portal-and-the-assistant-migrations-0059-and-0060)) |
 | The chart's `keycloak.socialProviders.*` feed maturad, which makes the providers, instead of the realm import | Nothing beyond the realm update; providers made by the old import are adopted |
 | Only owners turn an organisation's second-factor rule off | Tell tenants' admins |
+| Migration 0061 builds three indexes on `audit_event`; nothing that is audited can change until it commits | On a large audit log, [create them beforehand](#before-the-upgrade-the-audit-indexes-of-0061) |
+| Every transaction has `statement_timeout` 30 s and `lock_timeout` 5 s, replacing limits set on the server, role or URL | Nothing, unless you need longer: `MATURA_DB_STATEMENT_TIMEOUT`, `MATURA_DB_LOCK_TIMEOUT` ([sizing](sizing.md#database-time-limits)) |
+| Tenants deleted before the upgrade lose their domains, SCIM directory, invitations and the rest within the first hour, and their identity providers in Keycloak | Take the backup first if you may need any of it |
+| Usage events older than 400 days are deleted hourly | Export them first, or set `MATURA_USAGE_RETENTION` longer |
+| Long calls may take 10 minutes | Raise your proxy's or load balancer's timeout for them ([sizing](sizing.md)) |
+| maturad looks up verified domains' TXT records every 30 days | Let it reach DNS. A record that is gone does not unverify the domain |
 
 ## Mail settings and the public Keycloak paths
 
@@ -266,6 +273,71 @@ working on them, so a restore is not needed for the schema. Two things first:
   step.
 - Sign-up links stop working with the old maturad (it has no route for them) and work again after upgrading; people
   who joined stay members. The assistant disappears; its tables are left as they are.
+
+## Database limits, lifecycle, SSO and SCIM: migrations 0061 to 0064, 0068 and 0090
+
+This round adds the database time limits, the cleanup of deleted tenants, usage and installation audit retention,
+changing an SSO connection, SCIM fixes, retried erasure in Keycloak, and the assistant's record of what was typed. The
+numbers 0065 to 0067 and 0069 to 0089 are kept for work already planned.
+
+| Migration | What it does | Lock it takes |
+|---|---|---|
+| 0061 | Three indexes on `audit_event` for searches by actor and by time | Writes to `audit_event`, so every audited change, wait for the whole build. Reads the whole log |
+| 0062 | `tenant_sso.remove_idp_at` and an index on `usage_event (occurred_at)` | Usage reports wait for the index build |
+| 0063 | The function that applies `MATURA_INSTALLATION_AUDIT_RETENTION`; the owner's delete policy on `audit_event` covers the installation chain | Short |
+| 0064 | `tenant_sso.jit`, the SAML certificate columns and two small indexes | Short |
+| 0068 | The table `directory_deletion` (accounts still to be deleted in Keycloak) | None on existing tables |
+| 0090 | `assistant_message.origin` and `choices_sealed` | Short |
+
+Everything else is nullable or has a constant default, so no table is rewritten, and an earlier build of 1.0 keeps
+working beside the new schema during a rolling upgrade.
+
+### Before the upgrade: the audit indexes of 0061
+
+Building 0061's indexes reads all of `audit_event`, and until the migration commits nothing that is audited can
+change: requests that write wait, and fail at their deadline. On a large log, create the indexes beforehand, without
+blocking writes, as the owner role (`MATURA_MIGRATE_DATABASE_URL`) and outside a transaction, one statement at a time:
+
+```sql
+CREATE INDEX CONCURRENTLY IF NOT EXISTS audit_event_actor ON audit_event (tenant_id, actor_id, id);
+CREATE INDEX CONCURRENTLY IF NOT EXISTS audit_event_on_behalf_of ON audit_event (tenant_id, actor_on_behalf_of, id)
+    WHERE actor_on_behalf_of IS NOT NULL;
+CREATE INDEX CONCURRENTLY IF NOT EXISTS audit_event_time ON audit_event (tenant_id, time);
+```
+
+The names and columns must be these: 0061 then finds the indexes and does nothing. A concurrent build that fails or is
+cancelled leaves an invalid index, which 0061 would also take as present. Check before upgrading that this lists
+none of the three, and drop any it lists with `DROP INDEX CONCURRENTLY <name>` before building it again:
+
+```sql
+SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid;
+```
+
+0062's index on `usage_event` cannot be built beforehand: run the upgrade when apps report little usage. How long
+either takes on a large installation has not been measured.
+
+### After the upgrade
+
+- **Deleted tenants.** Within the first hour the purger finishes tenants deleted before this version: their domains,
+  SCIM directory, invitations, access reviews, support access, agent consents, security policy, billing customer and
+  exports are deleted, memberships become `removed`, grants `revoked`, and their identity providers are removed from
+  Keycloak ([backups](backup.md) still hold them). The log says `data of tenants deleted before this version purged`.
+- **Retention.** Usage events older than `MATURA_USAGE_RETENTION` (default `400d`) are deleted hourly, except those
+  the billing provider has not had yet. The installation's own audit events are kept for ever unless
+  `MATURA_INSTALLATION_AUDIT_RETENTION` is set (at least `400d`).
+- **Database limits.** Watch for 503 `timeout` answers and `request timed out` in the log. Find the session that holds
+  the lock before raising a limit ([sizing](sizing.md#database-time-limits)).
+- **SSO and domains.** Owners of SAML connections are mailed 30 days before the IdP's signing certificate expires,
+  once the certificate has been read: at the next `PUT …/sso` or `POST …/sso:refresh`, which owners and admins can
+  run now. Verified domains are looked up again over the following 30 days.
+- **The assistant.** A user message stored before 0090 has no origin and does not count as typed, so in an existing
+  conversation a sensitive proposal after reading organisation text may be refused until the person names the target
+  again.
+
+**Rolling back** to an earlier build of 1.0: it ignores the new columns and the table and keeps working, so the schema
+needs no restore. What it lacks: it does not retry deletions in Keycloak (queued rows wait), applies no retention,
+re-checks no domain and does not remove deleted tenants' identity providers; its requests have no database limits.
+Data the new build deleted (deleted tenants' rows, old usage) comes back only from the backup.
 
 ## Names on data servers: migration 0055
 
