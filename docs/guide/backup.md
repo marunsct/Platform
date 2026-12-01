@@ -330,6 +330,8 @@ then prunes it, and a weekly one that runs `restore-test` on the newest backup a
 
 - **Restore test's server.** It creates and drops `restore_test_*` databases on the server it connects to, which
   takes the disk space and load of a second copy. `backup.restoreTest.databaseSecret` points it at another server.
+  That server needs the same database roles (`matura_owner` and the others, [restore](#restore)): row-level security
+  policies name them, and the restore of `matura` fails without them.
 - **Off the cluster.** The volume is not an off-site copy. `backup.copy` runs an image of yours (rclone, a cloud's CLI)
   after each successful backup with the volume read-only at `/backups`; its credentials go in `backup.copy.env` or
   `envFrom`. The chart has no object-storage setting of its own. Pruning removes files from the volume only: give the
