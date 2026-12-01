@@ -85,7 +85,9 @@ func TestAgents(t *testing.T) {
 	aid := acme["id"].(string)
 	base := "/v1/tenants/" + aid
 	alice.must(http.StatusOK, "PUT", base+"/apps/agentcanvas", nil)
-	alice.asOperator().must(http.StatusCreated, "POST", base+"/members", map[string]any{"user_id": bob.user}) // viewer
+	alice.asOperator().must(http.StatusCreated, "POST", base+"/members", map[string]any{"user_id": bob.user})
+	alice.must(http.StatusCreated, "POST", base+"/grants", map[string]any{"app": "agentcanvas", "user_id": bob.user,
+		"role": "viewer"})
 
 	newAgent := map[string]any{"kind": "agent", "name": "Report bot", "description": "Writes weekly reports",
 		"grants": []map[string]any{{"app": "agentcanvas", "role": "runner"}}}

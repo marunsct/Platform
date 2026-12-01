@@ -819,3 +819,72 @@ granted together) should not need new panel work, only entries:
   conversation belongs to one person and one organisation.
 - **What that round should avoid:** adding its own chat entry point, its own confirmation dialog for assistant
   proposals, or model-written form labels. One assistant, one card, server-written forms.
+
+## 12. S1 as built: what U1 and S2 build on
+
+*Added 2026-11-30 with work package S1. Migrations 0091 (the widget role, the origin `quoted`, the `steps` column,
+the new checks NOT VALID) and 0092 (their validation, in a file of its own as CONTRIBUTING.md asks). The contract is
+in `api/openapi.yaml` (`sendAssistantMessage`, `AssistantMessage`, `AssistantCard`, `AssistantAskWidget`,
+`AssistantHandoffWidget`, `AssistantNextWidget`, `AssistantOutcome`); the shapes below are the same.*
+
+**Differences from sections 5.1 to 5.5.** The next-step event is `next` with `{type: "next", id, items}`, not a bare
+list. A card's page is `card.page` (path, organisation filled in) and `card.page_title`. `form_id` and `task` are on
+the card, not the action (no column needed). The catalogue's `next:` names **operations**, not tasks: after a
+confirmation the server offers, for each, the first registered task whose operation it is. Steps are `done` or
+`failed` once stored (a step still running when the turn ended is `failed`). A message that quotes a proposal's card
+("Propose it again") is a third origin, `quoted`; a message whose text equals an earlier non-typed message keeps that
+origin, so "Ask again" on an answer stays not typed.
+
+### 12.1 What U1 (the panel) needs
+
+| Area | Contract |
+|---|---|
+| Sending | `POST …/turns` takes exactly one of `message`, `answer: {ask_id, values, other}` and `repeat: {action_id}` (400 otherwise), plus `page` and `record` |
+| Answering | `values` has one list per question, in order: option `value`s for `one` (at most one) and `many`, one string for `text`. `other` is what was typed under "Something else…"; it may come with empty lists. Errors: 404 `not-found` (no such question), 409 `question-answered` (answered, or something followed it: read the conversation again), 422 `invalid` whose detail starts with the question's header (show it at that question), 422 `secret-in-message` |
+| What the server writes | One or two user messages: what was chosen (`origin: choice`, lines `Header: Label`, with ` (value)` where the value is an id) and what was typed (`origin: typed`). Two consecutive user messages are one bubble. To show labels only, strip ` (value)` using the stored question's options |
+| Propose it again | Send `repeat: {action_id}`, never the sentence (the server still recognises the sentence from older panels). 409 `action-waiting` for a proposal still waiting. "Try again" after a failed answer or repeat resends the same body, not text |
+| Events | `ask`: `{type, id, questions: [{header, question, kind, options: [{value, label, description?}], source?, format?}]}` plus the old `question` and `choices` (ignore them); `handoff`: `{type, id, kind, page?, url?, label, fields, why, prefill}` (`why` secret, operator, level or class; `prefill` false: show each field with a copy button); `next`: `{type, id, items: [{kind: task or page, id, label}]}` after an answer that asked, proposed and handed off nothing; `error`: `{code, detail, retry}` (Try again only when `retry`); `tool`: `state` running or done |
+| Reading a conversation | `messages[]` has `role: widget` with `widget` (the same object as its event; its `id` is the message's), placed after the answer it belongs to: ask, handoff, next. An ask is answered when a user message follows it. Show next steps only when they are the last message. The answer's `steps: [{label, state}]` feed "Checked N things" |
+| Cards | `card.facts: [{label, value}]` (show them; fall back to the summary when absent), `card.action` (the primary button's name; Confirm when absent), `card.page` and `card.page_title` (the outcome bar's link), `card.form_id` (offer Edit; S2). `POST …/actions/{id}:confirm` answers with `next` (always a list) |
+| Kinds of next step | `page`: open `id`. `task`: start the task's form with S2's `POST …/tasks`; until S2 lands no task is ever sent (the registry is empty) |
+| Development | `MATURA_ASSISTANT_FAKE_SCRIPT=internal/assistant/provider/fake/scripts/structured-input.json` (development only) gives, in order: a text and a `tenant_roles` question, a proposal after the answer, a members-and-apps question, an answer with next steps, a handoff to single sign-on. `TestStructuredInputScript` keeps it in step with the tools |
+
+### 12.2 What S2 (task forms) needs
+
+| Area | Contract |
+|---|---|
+| Registry to next steps | `assistant.Options.Tasks []TaskRef{ID, Title, Operation, Roles, Next}`: fill it from `tasks.yaml` (in `assistant.New` or `api.EnableAssistant`). Nothing else is needed for next steps: after an answer, tasks whose operation's catalogue `doc` was cited, offered when the level is `all` and the person's role is in `Roles`; after a confirmation, `Card.Task`'s `Next`, else the tasks of the catalogue entry's `next:` operations |
+| Form widgets | Type `WidgetForm` (`"form"`); the store takes any widget type. Within a turn (`start_task`) use `turnState.addWidget(WidgetForm, fields, nil)`, which streams it and stores it after the answer with the event's id. From the `…/tasks` route (no turn) append `store.NewAssistantMessage{Role: AssistantRoleWidget, ID, Widget}` with `Store.Append`. A form's later state (submitted, cancelled) needs a new store method that re-seals one widget's content under the same id (`assistantMessageAAD`), or a second widget that names the first: S2 decides; either is within `internal/store/assistant.go` and needs no migration |
+| Options | `turnState.sourceOptions(source, arg)` loads members, apps, app roles (arg: the app's slug), workspaces and organisation roles as the person, at most 50, and refuses a source below the `read` level (organisation roles excepted). Use it for a form's `one`, `many` and `pairs` fields |
+| Submitting | `doPropose` needs a `turnState`. Add a constructor for one outside a model turn: the conversation's taint from its stored messages, `userTexts` the conversation's typed messages plus the values the person typed or changed in the form (not kept "Suggested" values), `emit` a no-op, `userSeq` the conversation's last seq. Then call `doPropose` and set `Card.FormID` and `Card.Task` before storing (`card()` returns the card; the store call is in `doPropose`, so add the two fields as parameters or set them on the turnState) |
+| Answers and origins | A form's submit is not a user message; store an `outcome` note as for confirmations. Prefilled values are not typed. Outward fields are not prefilled in a tainted conversation (`leavesOrganisation` and `externalFields` in `propose.go` say which are outward) |
+| Routes and catalogue | The new routes go under `/v1/tenants/{tid}/assistant/conversations/{id}/tasks…` with `never` entries in `catalogue.yaml`; the dispatcher already refuses every `/assistant` path |
+| Handoff prefill | `prefillPages` in `widgets.go` lists the pages that read a handoff's fields from the link (U2): today the invitations page (which also holds the sign-up link dialog) and single sign-on |
+
+### 12.3 S2 as built: task forms (the contract U1 builds against)
+
+*Added 2026-11-30 with work package S2. No migration: a form's later state is written into its own widget (the
+store re-seals that one widget under the same id, compare-and-swap). The contract is in `api/openapi.yaml`
+(`startAssistantTask`, `submitAssistantTask`, `cancelAssistantTask`, `AssistantFormWidget`, `AssistantFormField`).*
+
+**Differences from 5.3.** Five first tasks, not four: role collections exist now, and a collection is given with its
+own operation (`assignRoleCollection`), so "Give a role collection" (`give_collection`) is a task of its own beside
+"Give access to an app" (`grant_app_role`, one app role, `createGrant`). The invitation and sign-up link forms offer
+collections (`collections`, source `role_collections`; the link's form lists only collections without full access).
+No task assumes default roles: no role is preselected, the sign-up link sends `grant_defaults: false` (as its dialog
+does), and with no collection and no app role the person joins with no access to an app (the field's help says so).
+`listRoleCollections` became `read` and `assignRoleCollection` `change` in the catalogue, as the portals plan names
+them; `ask` takes the source `role_collections` too.
+
+| Area | Contract |
+|---|---|
+| Tasks | `invite_member` (createInvitation), `grant_app_role` (createGrant), `give_collection` (assignRoleCollection), `create_signup_link` (createSignupLink, sensitive), `create_workspace` (createWorkspace). Owners and admins. Offered only at level `all` |
+| Starting from the panel | `POST …/assistant/conversations/{id}/tasks` `{task}` → 201 the form (below). No model call, no message counted. 404 `not-found` (conversation or task), 403 `task-not-offered` (role or level), 409 `too-many-forms` (20 open in the conversation), 409 `task-unavailable` (a required choice has nothing to choose, such as no enabled app; the detail says what) |
+| Starting from the model | Tool `start_task({task, prefill: [{name, value}]})`; event `form` with the same object, stored as a widget after the answer (an answer that starts a form gets no next steps) |
+| The form | `{type: "form", id, task, title, description, origin: "person" \| "assistant", steps: [{title, fields: [field]}], values: {name: value}, suggested: [name], search: {name: text}, state: "open" \| "proposed" \| "cancelled", action_id?}`. `values` holds the defaults and the prefill; `suggested` names the prefilled ones (tag them "Suggested"); `search` is prefill text that matched no single option: put it in that field's search box, value empty |
+| A field | `{name, label, help?, kind, required, options?, options_by?, depends?, then_label?, default?, max_length?, min?, max?}`. Kinds and their values: `text`, `email`, `date` (YYYY-MM-DD) a string; `number` a number; `switch` a boolean; `one` an option's `value`; `many` a list of values; `pairs` a list of `{value, then}` (first choice from `options`, second from `options_by[value]`, at most one pair per first value). A `one` field with `depends` takes its options from `options_by[values[depends]]` (the role of the chosen app). Options are `{value, label, description?}` as in ask. Show an optional field with no options not at all |
+| Submitting | `POST …/tasks/{form_id}:submit` `{values: {name: value}}` (every value, not only changed ones) → 201 `{action, form}`: the proposal (its card has `form_id` and `task`) and the form, now `proposed` with `action_id`. Nothing is executed; confirm with `…/actions/{id}:confirm` as for any card. Submitting again (Edit, then Continue) cancels the proposal still waiting and makes a new one. Errors: 422 `invalid` or `secret-in-message` with `fields: {name: detail}` (show each at its field; `detail` is the first), 422 `refused` (a tainted conversation: type the values yourself; `fields` names them when it can), 409 `form-closed` (cancelled, or its proposal was confirmed), 409 `conflict` (two changes of one form at once: read the conversation again), 404 `not-found` (not this person's, this organisation's or this conversation's). The problem's `fields` member sits beside `type`, `title`, `status` and `detail` |
+| Cancelling | `POST …/tasks/{form_id}:cancel` → 200 the form, `cancelled`; a waiting proposal of it is cancelled too. Again is 200. 409 `form-closed` once its proposal was confirmed |
+| Reading a conversation | A form is a `widget` message whose `widget` is the form as it now stands (its `state`, `values`, `suggested`, `action_id` change in place; the message keeps its id and place). Draw a `proposed` form as its card: the action with `id == action_id` in `actions`, and Edit back to the fields. A `cancelled` one folds to one line |
+| What the model is told | An `outcome` note on submit ("the person filled the form …; a proposal is waiting") and on cancel; no values. A form is not a user message |
+| Origins and taint | Values the person typed or changed (not a kept "Suggested" one) count as their own words for a tainted proposal; outward fields (`email`, the link's domains) are never prefilled in a tainted conversation, and a kept suggested outward value is refused at its field. A form the person opened themselves counts as asked in their own words |

@@ -10,6 +10,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import AxeBuilder from "@axe-core/playwright";
 import type { Page } from "@playwright/test";
 import { animationsDone, expect, LOADING, seed, test, type Role } from "../support/portal";
+import { callerAs } from "../support/people";
 
 type Theme = "light" | "dark";
 type Viewport = "desktop" | "phone";
@@ -30,11 +31,16 @@ const ROUTES = [
   "/t/$tid/apps",
   "/t/$tid/workspaces",
   "/t/$tid/roles",
+  "/t/$tid/collections",
+  "/t/$tid/collections/$id",
   "/t/$tid/agents",
   "/t/$tid/audit",
   "/t/$tid/scim",
   "/t/$tid/sso",
   "/t/$tid/settings",
+  // the organisation's own page of apps, for its members: its address name in place of $slug
+  "/o/$slug",
+  "/o/$slug/account",
   "/operator",
   "/operator/tenants",
   "/operator/tenants/$tenantId",
@@ -112,11 +118,13 @@ async function violations(page: Page): Promise<{ rule: string; where: string }[]
 }
 
 for (const role of ROLES) {
-  test(`a11y: ${role}, every route in both themes at both widths`, async ({ as, problems }) => {
+  test(`a11y: ${role}, every route in both themes at both widths`, async ({ as, browser, problems }) => {
     test.setTimeout(600_000);
     // an organisation without an identity provider, and an operator who is not a member of the organisation
     problems.expectHttp(404, /\/v1\/tenants\/[^/]+\/sso$/);
     if (role === "operator") problems.expectHttp(403, /\/v1\/tenants\//);
+    // the operator is not a member: the organisation's portal says so, as for any name
+    if (role === "operator") problems.expectHttp(404, /\/v1\/portal\//);
     const { tenant } = seed();
     const page = await as(role);
     await page.setViewportSize(VIEWPORTS.desktop);
@@ -127,13 +135,15 @@ for (const role of ROLES) {
       $tenantId: tenant.id,
       $userId: role === "operator" ? await firstRecord(page, "/operator/users") : "00000000-0000-0000-0000-000000000000",
       $slug: "agentcanvas",
+      // a collection of the organisation's, for its owner; anyone else gets Not found whatever the id
+      $id: role === "owner" ? (await (await callerAs(browser, "owner"))<{ id: string }>("POST", `/v1/tenants/${tenant.id}/role-collections`, { name: `A11y ${Date.now().toString(36)}` })).id : "00000000-0000-0000-0000-000000000000",
     };
 
     const report: { route: Route; viewport: Viewport; theme: Theme; rule: string; where: string }[] = [];
     const wrong: string[] = [];
     for (const route of ROUTES) {
       await test.step(route, async () => {
-        const path = route.replace(/\$\w+/g, (name) => ids[name as keyof typeof ids]);
+        const path = route.startsWith("/o/") ? route.replace("$slug", tenant.slug) : route.replace(/\$\w+/g, (name) => ids[name as keyof typeof ids]);
         await page.setViewportSize(VIEWPORTS.desktop);
         await page.emulateMedia({ colorScheme: "light" });
         await settled(page, path);

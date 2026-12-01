@@ -182,7 +182,8 @@ func (s *Server) createSignupLink(w http.ResponseWriter, r *http.Request) {
 		ExpiresAt           *time.Time          `json:"expires_at"`
 		MaxUses             int                 `json:"max_uses"`
 		AppRoles            []store.InvitedRole `json:"app_roles"`
-		GrantDefaults       *bool               `json:"grant_defaults"`
+		Collections         []uuid.UUID         `json:"collections"`
+		GrantDefaults       bool                `json:"grant_defaults"` // the earlier rule; off unless asked
 		AllowedEmailDomains []string            `json:"allowed_email_domains"`
 		EmailVerification   string              `json:"email_verification"`
 	}
@@ -219,7 +220,6 @@ func (s *Server) createSignupLink(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	grantDefaults := in.GrantDefaults == nil || *in.GrantDefaults
 	code, err := newInvitationToken() // 256 bits, 43 characters
 	if err != nil {
 		s.fail(w, r, err)
@@ -232,7 +232,7 @@ func (s *Server) createSignupLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	l, err := s.store.CreateSignupLink(r.Context(), sc, tid, store.NewSignupLink{ID: id, Label: in.Label, TTL: ttl,
-		MaxUses: in.MaxUses, AppRoles: in.AppRoles, GrantDefaults: grantDefaults,
+		MaxUses: in.MaxUses, AppRoles: in.AppRoles, Collections: in.Collections, GrantDefaults: in.GrantDefaults,
 		AllowedEmailDomains: in.AllowedEmailDomains, EmailVerification: in.EmailVerification,
 		CreatedBy: principalFrom(r.Context()).UserID, Code: code, SealedCode: sealed, MaxUsesLimit: s.signup().MaxUses})
 	if errors.Is(err, store.ErrSelfSignupOff) {

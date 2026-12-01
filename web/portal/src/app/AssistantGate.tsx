@@ -20,6 +20,12 @@ export interface PanelRequest {
   n: number;
 }
 
+/** What the panel reports upward: proposals waiting for the person, and an answer that ended unseen. */
+export interface PanelNews {
+  waiting: number;
+  answered: boolean;
+}
+
 export default function AssistantGate({ tid }: { tid: string }) {
   const { ep } = useApp();
   const status = useQuery(availability(ep, tid));
@@ -27,6 +33,8 @@ export default function AssistantGate({ tid }: { tid: string }) {
   // null until first opened: from then on the panel stays mounted, so that closing it loses nothing
   const [asked, setAsked] = useState<PanelRequest | null>(null);
   const [slot, setSlot] = useState<HTMLElement | null>(null);
+  // what the panel says is waiting, shown on the button while the panel is closed
+  const [news, setNews] = useState<PanelNews>({ waiting: 0, answered: false });
   useLayoutEffect(() => setSlot(document.getElementById("assistant-slot")), []);
   const open = useCallback((draft = "") => setAsked((a) => ({ open: true, draft, n: (a?.n ?? 0) + 1 })), []);
   const close = useCallback(() => setAsked((a) => a && { ...a, open: false, draft: "" }), []);
@@ -34,6 +42,8 @@ export default function AssistantGate({ tid }: { tid: string }) {
   const toggle = () => (asked?.open ? close() : open());
   useShortcuts({ "mod+j": on ? toggle : undefined });
   if (!on && !asked) return null;
+  const waiting = news.waiting ? `, ${news.waiting} change${news.waiting === 1 ? "" : "s"} waiting` : news.answered ? ", new answer" : "";
+  const said = asked && !asked.open ? waiting : "";
   return (
     <>
       {slot && on
@@ -47,13 +57,19 @@ export default function AssistantGate({ tid }: { tid: string }) {
               icon={<Sparkles aria-hidden className="size-4" />}
             >
               <span className="max-sm:sr-only">Assistant</span>
+              {said ? (
+                <>
+                  <span aria-hidden className="absolute top-1 right-1 size-1.5 rounded-full bg-accent" />
+                  <span className="sr-only">{said}</span>
+                </>
+              ) : null}
             </Button>,
             slot,
           )
         : null}
       {asked ? (
         <Suspense fallback={null}>
-          <Panel tid={tid} status={status.data} request={asked} onClose={close} />
+          <Panel tid={tid} status={status.data} request={asked} onClose={close} onNews={setNews} />
         </Suspense>
       ) : null}
     </>

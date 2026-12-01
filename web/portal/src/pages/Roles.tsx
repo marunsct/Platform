@@ -112,8 +112,8 @@ export function AppRoles({
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <h2 className="text-heading break-words text-fg">{r.name}</h2>
-                        {r.is_default ? <Badge tone="accent">default</Badge> : null}
-                        {app.manifest.owner_role === r.name ? <Badge tone="accent">owners and admins</Badge> : null}
+                        {r.is_default ? <Badge tone="accent">suggested</Badge> : null}
+                        {app.manifest.owner_role === r.name ? <Badge tone="accent">owners</Badge> : null}
                         <Badge>{r.origin === "manifest" ? (r.edited ? "manifest, edited" : "from manifest") : "custom"}</Badge>
                       </div>
                       {r.description ? <p className="mt-1 text-body text-fg-muted">{r.description}</p> : null}

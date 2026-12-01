@@ -7,6 +7,18 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Upgrading: do these first
 
+- **Migrations 0072 to 0075, 0091 and 0092, and access to apps only through roles.** The migrations add the tables
+  of organisation portals, role collections and linked Google and GitHub accounts, and the assistant's widgets; they
+  are numbered below 0090 and are applied all the same. After them, maturad changes each organisation once: admins
+  no longer hold apps' owner roles implicitly (each is given them as ordinary grants first), new members get no
+  default roles, pending invitations keep the default roles they promised, and an organisation with single sign-on
+  or a SCIM token gets a collection "New members (as before …)" given to everyone who joins. **Nothing is revoked.**
+  Owners are mailed and see a review screen of what the earlier rules gave; `matura check` reports organisations not
+  changed yet. Organisations created by this build follow the new rules from the start, with no change, mail or
+  review. Rolling back gives admins their implicit roles again
+  ([upgrade guide](docs/guide/upgrade.md#portals-role-collections-and-linking-migrations-0072-to-0075-0091-and-0092)).
+- **Run the realm update again** (`keycloak/update_realm.py --apply`): it adds the events of connecting and
+  disconnecting Google and GitHub and gives `matura-console` the account page as its home address.
 - **Migrations 0061 to 0064, 0068 and 0090** run at start or in the chart's Job. 0061 builds three indexes on
   `audit_event`, and nothing that is audited can change until it commits; 0062 builds one on `usage_event`, and usage
   reports wait for it. On a large audit log, create 0061's indexes beforehand with `CREATE INDEX CONCURRENTLY`
@@ -146,6 +158,18 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Changed behaviour that apps, scripts and administrators notice
 
+- **Access to apps is only through roles.** Only an organisation's owners hold an app's `owner_role` without a
+  grant; admins hold what they are given. A manifest's `default_role` is now the role suggested where an admin picks
+  one and is never granted by itself: people who join get what their invitation, sign-up link, role collections and
+  directory groups name. An app may get a token with empty `roles` and `perms` for a member, and must handle it
+  ([design rules](docs/guide/designing-apps-for-matura.md#6-authorisation-design-rules)). SSO and SCIM joins get only
+  the collections marked "everyone who joins" and their groups' roles.
+- New sign-up links have `grant_defaults` off unless the request sets it; links made earlier keep theirs.
+- Revoking by hand a grant a role collection made answers 409 naming the collection.
+- Members land on their organisation's portal (`/portal/o/<address name>`) after sign-in, not on its Overview; owners
+  and admins still land on the Overview. A member reaches the organisation's pages from **Organisation details**.
+- The assistant's panel: the line under the message box names the model and links **What is sent?**; there is no
+  "About the model" any more. The confirm button names the act (**Send invitation**, **Give access**…).
 - **Deleting a tenant now removes what identifies its people** when the deletion finishes: its verified domains (so
   another tenant can verify them), SCIM directory, invitations, access reviews, support access, agent consents,
   security policy, billing customer and exports; memberships become `removed` and grants `revoked`, without events;
@@ -264,6 +288,17 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Security
 
+- **Admins were app admins without a trace.** Every admin of an organisation held each app's owner role implicitly,
+  with no grant and nothing in the audit log, and every new member got each app's default role. Now only owners hold
+  the owner role implicitly; an admin's access to an app is a grant, recorded like anyone else's.
+- **Disconnecting Google or GitHub** needs a sign-in from the last five minutes, with the second factor when the
+  account has one, and is refused when it is the account's last way in (409 `last-sign-in-method`). Connecting asks
+  for the same fresh sign-in. Every change, also one made on Keycloak's own account page, is audited
+  (`account.identity.linked`, `.unlinked`) and mailed to the person.
+- **An organisation's own portal** gets tokens only for that organisation's active members (anyone else gets none,
+  not even an ID token), with the portal client as audience and no app roles; they work on the two read-only routes
+  of the Portal API and are refused everywhere else. CORS answers on `/v1/portal/` only, for registered origins,
+  never with credentials. Return addresses are exact, without wildcards.
 - **A clicked choice counted as the person's own words.** A choice in the assistant's question is written by the
   model; clicking it sent its text as an ordinary message, which counted as the person naming the target of a
   proposal in a turn that had read organisation-written text. Injected text could thus get past that check with one
@@ -405,6 +440,37 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   policy call. The pool gets nine more connections unless the URL sets `pool_max_conns`.
 
 ### Added
+
+- **A portal per organisation** for its members at `/portal/o/<address name>` (`/o/<address name>` redirects there):
+  the apps they may open under the organisation's logo, accent colour, welcome line and support link, set by owners
+  and admins in **Settings › Portal** ([admins' guide](docs/user-guide/organisation-admins.md#how-to-set-up-your-organisations-portal)).
+- **An organisation's own portal**: owners register its addresses, maturad makes the Keycloak client
+  `matura-portal-<organisation id>`, and the portal reads `GET /v1/portal/{org}` and `/v1/portal/{org}/apps`
+  ([Portal API](docs/spec/04-portal-api.md), [guide](docs/guide/portals.md)); the client library
+  `@matura/sdk/portal` and `sdk/portal-starter`. `MATURA_EXTERNAL_PORTALS` (on by default), the plan feature
+  `external_portal`, and `DELETE /admin/v1/tenants/{tid}/portal/external` for operators.
+- **Role collections**: bundles of roles of several apps, given to members, directory groups (a SCIM group mapping
+  may name a collection), invitations, sign-up links or everyone who joins; materialised as ordinary grants. At most
+  100 per organisation and 50 roles each; a change reaching more than 1,000 people answers 202 and is applied in the
+  background ([how](docs/user-guide/organisation-admins.md#how-to-use-role-collections)). A member's sheet shows
+  where each of their roles comes from (`GET /v1/tenants/{tid}/members/{uid}/access`).
+- **The review after the change to access only through roles**, with **Revoke selected** and **Keep all**
+  ([how](docs/user-guide/organisation-admins.md#how-to-review-access-after-the-upgrade)).
+- **Sign-in methods** on My account: connect Google or GitHub to an existing account, see and disconnect them
+  (`GET /v1/me/identities`, `POST /v1/me/identities:sync`, `DELETE /v1/me/identities/{alias}`)
+  ([how](docs/user-guide/members.md#how-to-connect-google-or-github-to-your-account)).
+- **The assistant's task forms**: Invite someone, Give access to an app, Give a role collection, Set up self sign-up
+  and Create a workspace, written by the server; submitting one makes a card to confirm, nothing more
+  ([assistant guide](docs/guide/assistant.md#task-forms)).
+- **The assistant and the new features** (`internal/assistant/catalogue/catalogue.yaml`, to be reviewed by the owner):
+  it reads role collections, who holds them, a member's access, the portal's settings and the person's own sign-in
+  methods; it proposes making, renaming and deleting a collection and giving one to a member (changing a
+  collection's roles or making one with roles is sensitive), and changing the portal's colour, welcome line and
+  support link (disconnecting the organisation's own portal is sensitive). The logo, the own portal and its secret,
+  taking a collection back, and connecting or disconnecting Google or GitHub stay on their pages.
+- **The Portal API's early refusals are readable by portals**: `401` for an invalid, expired or revoked token and
+  `429` name the request's origin when it is an origin of a connected portal, and expose `Retry-After` and
+  `WWW-Authenticate`.
 - **Changing an SSO connection:** `PUT /v1/tenants/{tid}/sso` (owners) updates the identity provider in place,
   keeping account links, `sso_only` and `jit_provisioning`; `POST …/sso:refresh` (owners and admins) reads the IdP's
   metadata again after a certificate rollover. SAML connections show `certificate_expires_at`; owners are mailed 30

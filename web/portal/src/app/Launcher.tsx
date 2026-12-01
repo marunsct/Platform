@@ -130,6 +130,7 @@ function LauncherEmpty({ tid, manager, org }: { tid: string; manager: boolean; o
     <EmptyState
       icon={<AppWindow />}
       title="No apps yet"
+      ask="empty"
       action={
         manager ? (
           <Link to="/t/$tid/apps" params={{ tid }} className="rounded-sm text-body text-accent-text hover:underline">

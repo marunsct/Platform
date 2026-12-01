@@ -12,11 +12,13 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/marunsct/Platform/internal/api"
 	"github.com/marunsct/Platform/internal/ids"
 	"github.com/marunsct/Platform/internal/mail"
+	"github.com/marunsct/Platform/internal/testdb"
 )
 
 // fakeSender keeps what the mailer sends.
@@ -66,7 +68,8 @@ func rolesOf(c client, tid, uid string) map[string]string {
 }
 
 // TestInvitations covers UM-1, UM-2 and RL-4: an invited user accepts and lands in the tenant with the invitation's
-// tenant role and app roles, plus the default role of every other enabled app; spent, revoked, expired and
+// tenant role and app roles (plus, in an organisation not yet changed to access only through roles, the default role of
+// every other enabled app); spent, revoked, expired and
 // misdirected links are refused.
 func TestInvitations(t *testing.T) {
 	srv, st, _, pool := setupPool(t)
@@ -79,6 +82,7 @@ func TestInvitations(t *testing.T) {
 	carol := client{t: t, srv: srv, user: ids.New()}
 	acme := owner.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "acme", "name": "Acme"})
 	tid := acme["id"].(string)
+	testdb.BeforeAccessChange(t, pool, uuid.MustParse(tid)) // joining gives default roles
 	owner.must(http.StatusOK, "PUT", "/v1/tenants/"+tid+"/apps/devflow", nil)
 	owner.must(http.StatusOK, "PUT", "/v1/tenants/"+tid+"/apps/agentcanvas", nil)
 	base := "/v1/tenants/" + tid + "/invitations"

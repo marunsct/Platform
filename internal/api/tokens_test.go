@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/marunsct/Platform/internal/ids"
+	"github.com/marunsct/Platform/internal/testdb"
 )
 
 func tokenContext(t *testing.T, base, token string, body map[string]any) (int, map[string]any) {
@@ -39,7 +40,7 @@ func strs(v any) []string {
 // TestTokenContext: the claims Keycloak puts in a token follow memberships, grants, workspaces and the owner role,
 // and are refused for non-members, disabled apps and deactivated users (technical specification §6, RL-2, RL-5).
 func TestTokenContext(t *testing.T) {
-	srv := setup(t)
+	srv, _, _, pool := setupPool(t)
 	op := client{t: t, srv: srv, user: ids.New(), op: true}
 	canvas := map[string]any{
 		"slug": "agentcanvas", "name": "AgentCanvas",
@@ -61,6 +62,7 @@ func TestTokenContext(t *testing.T) {
 	bob.must(http.StatusOK, "GET", "/v1/me", nil)
 	acme := alice.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "acme", "name": "Acme"})
 	aid := acme["id"].(string)
+	testdb.BeforeAccessChange(t, pool, uuid.MustParse(aid)) // joining gives default roles
 	alice.must(http.StatusOK, "PUT", "/v1/tenants/"+aid+"/apps/agentcanvas", nil)
 	// bob gets agentcanvas's default role, viewer, on joining (RL-4)
 	alice.asOperator().must(http.StatusCreated, "POST", "/v1/tenants/"+aid+"/members", map[string]any{"user_id": bob.user})

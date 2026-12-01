@@ -31,6 +31,10 @@ calls your app's own API to see whether it keeps tenants apart and refuses what 
 Seed and event checks run only when the manifest has a `webhook_path`. Tokens carry `typ` (`Bearer`), `iss`, `aud`, `azp`, `sub`,
 `iat`, `exp`, `email`, `email_verified`, `name`, `tid`, `tenant`, `wid`, `troles`, `roles`, `perms`, `ver`,
 `pmode` and `sid` (contract §2); `perms` lists every permission the manifest names, so the app must not need `"*"`.
+`roles` holds the manifest's `owner_role`, else its `default_role`, else its first role. The kit mints these tokens
+itself and gives its test users that role directly, so a run does not depend on Matura's grant rules (where only an
+organisation's owners hold `owner_role` without a grant, and `default_role` is only suggested). Test the case of a
+member with no role in your app (empty `roles` and `perms`) yourself.
 The forged tokens carry the published key's `kid`, so that an app looking the key up by it gets as far as the signature.
 
 **What a pass does not show.** The kit does not send `matura.tenant.suspended` or `matura.revocation.created` and

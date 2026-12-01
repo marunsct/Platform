@@ -694,7 +694,18 @@ func (s *Store) SSOLogin(ctx context.Context, alias string, user UserProfile) (S
 	}
 	ctx = WithActor(ctx, Actor{Kind: "user", ID: u.ID, Email: user.Email})
 	err = s.tx(ctx, Scope{TenantID: conn.TenantID, UserID: u.ID}, func(tx pgx.Tx) error {
-		cur, err := getMember(ctx, tx, conn.TenantID, u.ID, true)
+		cur, err := getMember(ctx, tx, conn.TenantID, u.ID, false)
+		if err == nil && cur.Status == "active" { // the usual sign-in: nothing to lock
+			return nil
+		}
+		if err != nil && err != ErrNotFound {
+			return err
+		}
+		// a join may follow: the tenant's lock (grantOnJoin's), before the membership's row
+		if err := lockTenant(ctx, tx, conn.TenantID); err != nil {
+			return err
+		}
+		cur, err = getMember(ctx, tx, conn.TenantID, u.ID, true)
 		switch {
 		case err == nil && cur.Status == "active":
 			return nil
@@ -723,7 +734,8 @@ func (s *Store) SSOLogin(ctx context.Context, alias string, user UserProfile) (S
 			return err
 		}
 		out.Joined = true
-		return grantDefaults(ctx, tx, conn.TenantID, u.ID, nil)
+		// the collections given to everyone who joins and the directory groups' roles; nobody chose roles here
+		return grantOnJoin(ctx, tx, conn.TenantID, u.ID, Join{Source: "directory"})
 	})
 	return out, err
 }

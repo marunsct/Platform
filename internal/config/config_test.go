@@ -414,6 +414,25 @@ func TestSelfSignupSettings(t *testing.T) {
 	}
 }
 
+// TestExternalPortalSettings: organisations may connect a portal of their own unless the installation says off
+// (docs/review/2026-11-30-portals-roles-linking.md, decision D3).
+func TestExternalPortalSettings(t *testing.T) {
+	t.Setenv("MATURA_DATABASE_URL", "postgres://x")
+	t.Setenv("MATURA_ENV", "development")
+	t.Setenv("MATURA_AUTH", "dev")
+	if c, err := FromEnv(); err != nil || !c.ExternalPortals {
+		t.Fatalf("default: %v, %v", c.ExternalPortals, err)
+	}
+	t.Setenv("MATURA_EXTERNAL_PORTALS", "off")
+	if c, err := FromEnv(); err != nil || c.ExternalPortals {
+		t.Fatalf("off: %v, %v", c.ExternalPortals, err)
+	}
+	t.Setenv("MATURA_EXTERNAL_PORTALS", "sometimes")
+	if _, err := FromEnv(); err == nil || !strings.Contains(err.Error(), "MATURA_EXTERNAL_PORTALS") {
+		t.Fatalf("MATURA_EXTERNAL_PORTALS=sometimes accepted: %v", err)
+	}
+}
+
 func TestAssistantSettings(t *testing.T) {
 	t.Setenv("MATURA_DATABASE_URL", "postgres://x")
 	t.Setenv("MATURA_ENV", "development")

@@ -19,6 +19,7 @@ Dates are those of the runs. "main" is the last state of `main` before 1.0 (migr
 | [Moving the internal API](#the-internal-api-moves-to-its-own-port) under sign-in load, two maturad and two Keycloak replicas: both upgrades of the two-step path refused none of 180 password grants; one plain `helm upgrade` refused 22 of 121, and `helm rollback` to the old chart 27 of 89 | Executed on 2026-11-27 on a kind cluster (Kubernetes 1.35), without an ingress |
 | The OpenFGA database upgrade | **Untested** |
 | Migrations 0061 to 0064, 0068 and 0090 on a large database, and building 0061's indexes beforehand | **Untested** and not timed; they ran on the test databases of 2026-11-30 only |
+| Migrations 0072 to 0075, 0091 and 0092, the one-time change to access only through roles, and rolling back from it | **Untested** on a large database and not timed; the change ran in the store's tests on databases made by the previous build |
 
 No version of Matura has been released yet, so no upgrade between two released versions has been done.
 
@@ -116,6 +117,10 @@ For an upgrade from an earlier build of 1.0 as much as from `main`. Check the fi
 | Usage events older than 400 days are deleted hourly | Export them first, or set `MATURA_USAGE_RETENTION` longer |
 | Long calls may take 10 minutes | Raise your proxy's or load balancer's timeout for them ([sizing](sizing.md)) |
 | maturad looks up verified domains' TXT records every 30 days | Let it reach DNS. A record that is gone does not unverify the domain |
+| Access to apps is only through roles: admins no longer hold apps' owner roles implicitly, and new members get no default roles. Nothing is revoked at the upgrade | Tell organisations' owners to [review](#portals-role-collections-and-linking-migrations-0072-to-0075-0091-and-0092) what the earlier rules gave (they are mailed too); `matura check` reports organisations whose one-time change has not run |
+| Apps that assumed every member holds at least their default role | Make them handle a token with empty `roles` and `perms` ([design rules](designing-apps-for-matura.md#6-authorisation-design-rules)). Organisations can give everyone who joins a role collection instead |
+| An existing realm does not keep the events of connecting and disconnecting Google or GitHub, and `matura-console` has no home address | Run `keycloak/update_realm.py --apply` once after the upgrade ([below](#portals-role-collections-and-linking-migrations-0072-to-0075-0091-and-0092)) |
+| Organisations' owners may connect a portal of their own (`MATURA_EXTERNAL_PORTALS`, on by default) | Set it `off` (chart `maturad.externalPortals: false`) before upgrading if you do not want that |
 
 ## Mail settings and the public Keycloak paths
 
@@ -338,6 +343,124 @@ either takes on a large installation has not been measured.
 needs no restore. What it lacks: it does not retry deletions in Keycloak (queued rows wait), applies no retention,
 re-checks no domain and does not remove deleted tenants' identity providers; its requests have no database limits.
 Data the new build deleted (deleted tenants' rows, old usage) comes back only from the backup.
+
+## Portals, role collections and linking: migrations 0072 to 0075, 0091 and 0092
+
+This round adds a portal per organisation for its members (and an organisation's own portal, on the
+[Portal API](../spec/04-portal-api.md)), role collections, access to apps only through roles, connecting Google and
+GitHub on **My account**, and the assistant's task forms.
+
+### The migrations
+
+They are numbered below 0090, which an earlier build of 1.0 may already have applied: the numbers were kept for this
+work. `maturad migrate` applies every file that `schema_migrations` does not list, in name order, so a database at
+0090 applies 0072 to 0075 and then 0091 and 0092; a new one applies them in plain order.
+
+| Migration | What it does | Lock it takes |
+|---|---|---|
+| 0072 | The table `tenant_portal`: each organisation's branding and its own portal (addresses, origins, the Keycloak client maturad made), with row-level security. No row means Matura's portal without branding | Short. Creating its key to `tenant` makes writes to `tenant` wait until the file commits |
+| 0073 | The tables of role collections (`role_collection`, `_item`, `_assignment`, `_grant`) with row-level security; `invitation.collections` and `signup_link.collections` (`jsonb`, default `[]`); `tenant.access_v2_at` (null until the organisation's one-time change) | Short, but in one transaction: requests that read or write `invitation`, `signup_link` or `tenant` (almost every request) wait until it commits, since it adds columns to them, and writes to the tables the new keys point at (`app_user`, `app_role`, `workspace`, `membership`, `role_grant`) wait too. The new columns have constant defaults or none, so nothing is rewritten |
+| 0074 | The table `user_identity` (the Google and GitHub links maturad last saw), a person's own under row-level security | Short |
+| 0075 | `tenant.access_reviewed_at`, nullable | Short: requests that read or write `tenant` wait for the moment it takes |
+| 0091 | The assistant's turn protocol: a message role `widget`, the origin `quoted`, a column `steps`; the checks it replaces are added `NOT VALID` | `assistant_message` is locked while it runs: the assistant waits, nothing else. The new column's own rule may read the table once; it is not rewritten |
+| 0092 | Validates 0091's two checks in a file of its own | Reads `assistant_message`; writes go on |
+
+Nothing existing is changed or rewritten, and the previous build never names the new tables and columns, so it keeps
+working beside this schema during a rolling upgrade. Do not upgrade during a long transaction: a migration gives up
+on a lock after `MATURA_MIGRATE_LOCK_TIMEOUT` and tries again, as [above](#how-migrations-work).
+
+### Access to apps only through roles
+
+From this build:
+
+1. Only an organisation's **owners** hold an app's `owner_role` without a grant. Admins no longer do.
+2. **Nothing is granted by default.** A manifest's `default_role` is only the role suggested where an admin picks one.
+   A person who joins gets what their invitation, sign-up link, role collections (including those marked "everyone
+   who joins") and directory groups name, and otherwise nothing.
+3. Everything else is a grant, made by hand or by a role collection. Collections make ordinary grants, so tokens,
+   events, the change feed and the SDKs do not change.
+
+**The one-time change per organisation.** It is for organisations that exist already. An organisation created by this
+build follows the three rules from the moment it exists, with no change, audit record, mail or review. (One that a
+replica of the previous build creates during a rolling upgrade is changed like the others.) After the migrations, the
+replica that holds the leader lock of the role collections worker changes the organisations, up to 50 every five
+seconds, oldest first, each in one transaction under the organisation's lock. Until an organisation's change has run, its admins still hold the owner roles
+implicitly, so at no moment has anyone lost access. The change:
+
+- gives every admin, as an ordinary grant, the owner role of each enabled app they do not hold yet (apps hear of it
+  as `grant.added`);
+- writes into each pending invitation the default role of every enabled app it does not name (and, for an admin's
+  invitation, each app's owner role): what it promised when it was sent;
+- for an organisation with single sign-on or a working SCIM token, makes a collection **New members (as before …)**,
+  named with the date of the change, holding each enabled app's default role, given to everyone who joins, since its people arrive with nobody
+  choosing roles;
+- leaves sign-up links as they are: a link made with `grant_defaults` keeps giving default roles; new links have it
+  off;
+- **revokes nothing**: every existing grant stays, including those the earlier default rule made;
+- sets `tenant.access_v2_at`, writes `tenant.access.changed` to the organisation's audit log with the numbers, and,
+  when anything changed for it, mails its owners **How access to apps works in … has changed** with the three rules
+  and a link to the review (through the mail outbox: it needs working mail).
+
+An organisation being deleted is only marked. Running the change again does nothing. maturad logs
+`access only through roles: changing organisations` with the number pending, then
+`access only through roles: organisations changed`.
+
+**What owners review.** The organisation's **Overview** shows **How access to apps works has changed** to owners and
+admins while something is left to review. It leads to **Review access**
+(`/portal/t/<organisation id>/apps?review=defaults`): the grants the earlier rule probably made (an app's default role,
+for the whole organisation, made within five seconds of the person joining, before the change, and not by a collection
+or a directory group; the screen says it is a guess) and the admins' new grants. **Revoke selected** revokes; **Keep
+all** keeps them and clears the notice (`tenant.access.reviewed`). Steps for owners:
+[review access after the upgrade](../user-guide/organisation-admins.md#how-to-review-access-after-the-upgrade).
+
+**`matura check`** reports organisations whose change has not run yet (`access_changes_pending` in its JSON):
+"Access only through roles: N organisations have not had the one-time change yet". It should be gone within seconds
+of the upgrade; if it stays, check that maturad runs and read its log.
+
+**Apps.** Tokens of admins now carry exactly their grants; after the change those include the owner roles they held
+before. A member who joins later and is given nothing gets a token with no roles and no permissions: apps that assumed
+every member could at least read must handle that ([design rules](designing-apps-for-matura.md#6-authorisation-design-rules)).
+
+### The realm, and the rest
+
+1. Upgrade maturad and **Matura's Keycloak image** together, maturad first as always.
+2. Bring the realm up to date once ([the realm update](kubernetes.md#updating-an-existing-realm)):
+
+   ```sh
+   python3 keycloak/update_realm.py --url <keycloak admin URL>            # lists what is missing
+   python3 keycloak/update_realm.py --url <keycloak admin URL> --apply    # makes it
+   ```
+
+   It now also adds `FEDERATED_IDENTITY_LINK`, `REMOVE_FEDERATED_IDENTITY` and their `_ERROR` forms to the event types
+   the realm keeps (when it keeps a list), and gives `matura-console` the account page `<publicURL>/portal/account` as
+   its home address unless one was set by hand. Compose runs it at every `up` (service `keycloak-realm-update`).
+3. **Connecting Google or GitHub** needs nothing more: people use **My account** › **Sign-in methods**, through
+   Keycloak's `idp_link` action and the providers you already configured. maturad's service account needs no new role.
+4. **Organisations' own portals** are allowed by default (`MATURA_EXTERNAL_PORTALS=on`; chart
+   `maturad.externalPortals`; a plan's `features.external_portal`). maturad makes a Keycloak client
+   `matura-portal-<organisation id>` for each one an owner connects, with the rights it already has for apps' clients.
+   Set `off` before upgrading if you do not want them.
+5. Members now land on their organisation's portal (`/portal/o/<address name>`) instead of its Overview; `/o/<address
+   name>` redirects there. Nothing needs configuring: it is part of the portal maturad serves.
+
+### Rolling back
+
+To the previous build of 1.0: it keeps working on the new schema, so no restore is needed for it. What changes:
+
+- **Admins hold every app's owner role implicitly again**, whatever an owner revoked on the review screen, and every
+  new member gets each enabled app's default role again. The grants the change and the collections made stay as
+  ordinary grants.
+- Role collections do nothing: nothing reconciles them, the collections an invitation or a sign-up link names are not
+  given, and a grant a collection made can be revoked by hand.
+- The members' portal, `/o/…`, the Portal API and its CORS answers are gone; members land on the Overview again.
+  Organisations' own portals cannot list apps. Branding and portal settings stay in `tenant_portal`.
+- **Sign-in methods** disappears from **My account**. Links stay in Keycloak and can still be managed on Keycloak's
+  own account page; changes made meanwhile are recorded when the new build next reads them.
+- The assistant's task forms are gone; conversations stay.
+
+Upgrading again does not repeat the one-time change (`access_v2_at` is set): grants the previous build made in the
+meantime are not listed on the review screen. An organisation the previous build created in the meantime has not had
+the change, so it gets it then.
 
 ## Names on data servers: migration 0055
 

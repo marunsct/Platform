@@ -460,6 +460,61 @@
     }
   }
 
+  /* the assistant (docs/review/2026-11-30-assistant-ux.md 4.11): its docked panel, the dots while it thinks and the
+     caret after the words that are arriving */
+  .assistant-dock {
+    animation: assistant-dock-in var(--dur-move) var(--ease-enter);
+  }
+  .assistant-dock[data-closing] {
+    animation: assistant-dock-out var(--dur-exit-move) var(--ease-leave) forwards;
+    pointer-events: none;
+  }
+  @keyframes assistant-dock-in {
+    from {
+      opacity: 0;
+      transform: translateX(16px);
+    }
+  }
+  @keyframes assistant-dock-out {
+    to {
+      opacity: 0;
+      transform: translateX(16px);
+    }
+  }
+  .assistant-dots > span {
+    animation: assistant-dot 1.2s ease-in-out infinite;
+  }
+  .assistant-dots > :nth-child(2) {
+    animation-delay: 0.2s;
+  }
+  .assistant-dots > :nth-child(3) {
+    animation-delay: 0.4s;
+  }
+  @keyframes assistant-dot {
+    0%,
+    100% {
+      opacity: 0.3;
+    }
+    50% {
+      opacity: 1;
+    }
+  }
+  .assistant-live > div > :last-child::after {
+    content: "";
+    display: inline-block;
+    width: 2px;
+    height: 1em;
+    margin-left: 2px;
+    vertical-align: text-bottom;
+    background: currentColor;
+    animation: assistant-blink 1s steps(1) infinite;
+  }
+  @keyframes assistant-blink {
+    50% {
+      opacity: 0;
+    }
+  }
+
   /* a button gives way under the pointer */
   .press {
     transition:
@@ -565,6 +620,16 @@
   }
   .pop[data-closing] {
     animation-name: opacity-out;
+  }
+  .assistant-dock {
+    animation-name: opacity-in;
+  }
+  .assistant-dock[data-closing] {
+    animation-name: opacity-out;
+  }
+  .assistant-dots > span,
+  .assistant-live > div > :last-child::after {
+    animation: none;
   }
   .press:active {
     transform: none;

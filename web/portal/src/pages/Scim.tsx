@@ -4,13 +4,23 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { KeyRound, Plus, RefreshCw } from "lucide-react";
 import { AdminPage } from "../app/AdminPage";
 import { CodeValue } from "../app/CodeValue";
+import { accessChanged, useCollections } from "../app/collections";
 import { useCommand } from "../app/commands";
 import { useApp } from "../app/context";
 import { optimisticList } from "../app/optimistic";
 import { keys, queries, useCurrentTenant } from "../app/queries";
 import { Card, PageHeader, QueryView, errorText, formatDate } from "../app/states";
 import type { GroupMapping, ScimTokenList, ScimTokenWithSecret } from "../lib/types";
-import { Button, Combobox, ConfirmDialog, CopyField, DataTable, Dialog, EmptyState, Field, FormDialog, Input, Section, useToast } from "../ui";
+import { Button, Combobox, ConfirmDialog, CopyField, DataTable, Dialog, EmptyState, Field, FormDialog, Input, Section, Select, useToast } from "../ui";
+
+/** What a new mapping gives: a role in an app, or a role collection. */
+interface NewMapping {
+  group: string;
+  to: "role" | "collection";
+  app: string;
+  role: string;
+  collection: string;
+}
 
 export function ScimPage() {
   return (
@@ -29,12 +39,16 @@ function ScimContent() {
   const [created, setCreated] = useState<ScimTokenWithSecret | null>(null);
   const [revoking, setRevoking] = useState<string | null>(null);
   const [removing, setRemoving] = useState<GroupMapping | null>(null);
-  const [mapping, setMapping] = useState<{ group: string; app: string; role: string } | null>(null);
+  const [mapping, setMapping] = useState<NewMapping | null>(null);
   const [error, setError] = useState("");
   const tokens = useQuery({ ...queries.scimTokens(ep, tid), enabled: isOwner });
   const mappings = useQuery(queries.groupMappings(ep, tid));
   const apps = useQuery(queries.tenantApps(ep, tid));
   const roles = useQuery({ queryKey: keys.roles(mapping?.app ?? ""), queryFn: () => ep.roles(mapping!.app), enabled: !!mapping?.app });
+
+  // asked for when the form is open, or when a mapping names a collection
+  const collections = useCollections(tid, canManage && (!!mapping || !!mappings.data?.some((m) => m.collection_id)));
+  const collectionName = (m: GroupMapping) => m.collection ?? collections.data?.find((c) => c.id === m.collection_id)?.name ?? "a collection";
 
   const createToken = useMutation({
     mutationFn: (name: string) => ep.createScimToken(tid, name),
@@ -70,11 +84,14 @@ function ScimContent() {
     onSettled: () => qc.invalidateQueries({ queryKey: keys.scimTokens(tid) }),
   });
   const addMapping = useMutation({
-    mutationFn: () => ep.createGroupMapping(tid, mapping!),
+    mutationFn: () => {
+      const { group, to, app, role, collection } = mapping!;
+      return ep.createGroupMapping(tid, to === "collection" ? { group, collection_id: collection } : { group, app, role });
+    },
     onSuccess: () => {
       setMapping(null);
       void qc.invalidateQueries({ queryKey: keys.groupMappings(tid) });
-      void qc.invalidateQueries({ queryKey: keys.grants(tid) });
+      accessChanged(qc, tid);
       toast.success("Mapping added");
     },
     onError: (e) => setError(errorText(e)),
@@ -91,7 +108,7 @@ function ScimContent() {
     },
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: keys.groupMappings(tid) });
-      void qc.invalidateQueries({ queryKey: keys.grants(tid) });
+      accessChanged(qc, tid);
     },
   });
   const newToken = () => {
@@ -100,7 +117,7 @@ function ScimContent() {
   };
   const newMapping = () => {
     setError("");
-    setMapping({ group: "", app: "", role: "" });
+    setMapping({ group: "", to: "role", app: "", role: "", collection: "" });
   };
   useCommand({ id: "scim.token.new", label: "New token", run: newToken, when: isOwner });
   useCommand({ id: "scim.mapping.new", label: "New mapping", run: newMapping, when: canManage });
@@ -165,12 +182,12 @@ function ScimContent() {
                 label="Group to role mappings"
                 rows={list}
                 rowKey={(m) => m.id}
-                rowName={(m) => `${m.group}, ${m.role} in ${m.app}`}
-                empty={<EmptyState icon={<RefreshCw />} title="No mappings">Map an identity-provider group to an app role so its members get access automatically.</EmptyState>}
+                rowName={(m) => (m.collection_id ? `${m.group}, collection ${collectionName(m)}` : `${m.group}, ${m.role} in ${m.app}`)}
+                empty={<EmptyState icon={<RefreshCw />} title="No mappings" ask="empty">Map an identity-provider group to an app role so its members get access automatically.</EmptyState>}
                 columns={[
                   { id: "group", header: "Group", priority: 1, cell: (m) => <span className="font-medium break-words text-fg">{m.group}</span> },
-                  { id: "app", header: "App", cell: (m) => m.app },
-                  { id: "role", header: "Role", cell: (m) => m.role },
+                  { id: "app", header: "App", cell: (m) => (m.collection_id ? "—" : m.app) },
+                  { id: "role", header: "Role", cell: (m) => (m.collection_id ? `Collection: ${collectionName(m)}` : m.role) },
                 ]}
                 actions={canManage ? (m) => [{ label: "Remove", danger: true, onSelect: () => setRemoving(m) }] : undefined}
               />
@@ -201,7 +218,10 @@ function ScimContent() {
         open={mapping !== null}
         onClose={() => setMapping(null)}
         title="Map a group to a role"
-        onSubmit={() => (mapping && mapping.group.trim() && mapping.app && mapping.role ? addMapping.mutate() : setError("Fill in group, app and role."))}
+        onSubmit={() => {
+          if (mapping?.to === "collection") return mapping.group.trim() && mapping.collection ? addMapping.mutate() : setError("Fill in group and collection.");
+          return mapping && mapping.group.trim() && mapping.app && mapping.role ? addMapping.mutate() : setError("Fill in group, app and role.");
+        }}
         submitLabel="Add"
         loading={addMapping.isPending}
         error={error}
@@ -209,29 +229,55 @@ function ScimContent() {
         <Field label="Group name" hint="Matches the SCIM group's display name, ignoring case.">
           {(id) => <Input id={id} autoFocus value={mapping?.group ?? ""} onChange={(e) => setMapping((m) => m && { ...m, group: e.target.value })} />}
         </Field>
-        <Field label="App">
-          {(id) => (
-            <Combobox
-              id={id}
-              placeholder="Choose…"
-              options={(apps.data ?? []).map((a) => ({ value: a.app, label: a.app }))}
-              value={mapping?.app ?? ""}
-              onChange={(app) => setMapping((m) => m && { ...m, app, role: app === m.app ? m.role : "" })}
-            />
-          )}
-        </Field>
-        <Field label="Role">
-          {(id) => (
-            <Combobox
-              id={id}
-              placeholder="Choose…"
-              options={(roles.data ?? []).map((r) => ({ value: r.name, label: r.name }))}
-              value={mapping?.role ?? ""}
-              onChange={(role) => setMapping((m) => m && { ...m, role })}
-              disabled={!mapping?.app}
-            />
-          )}
-        </Field>
+        {collections.data?.length ? (
+          <Field label="Give">
+            {(id) => (
+              <Select id={id} value={mapping?.to ?? "role"} onChange={(e) => setMapping((m) => m && { ...m, to: e.target.value as NewMapping["to"] })}>
+                <option value="role">A role in an app</option>
+                <option value="collection">A role collection</option>
+              </Select>
+            )}
+          </Field>
+        ) : null}
+        {mapping?.to === "collection" ? (
+          <Field label="Collection">
+            {(id) => (
+              <Combobox
+                id={id}
+                placeholder="Choose…"
+                options={(collections.data ?? []).map((c) => ({ value: c.id, label: c.name }))}
+                value={mapping.collection}
+                onChange={(collection) => setMapping((m) => m && { ...m, collection })}
+              />
+            )}
+          </Field>
+        ) : (
+          <>
+            <Field label="App">
+              {(id) => (
+                <Combobox
+                  id={id}
+                  placeholder="Choose…"
+                  options={(apps.data ?? []).map((a) => ({ value: a.app, label: a.app }))}
+                  value={mapping?.app ?? ""}
+                  onChange={(app) => setMapping((m) => m && { ...m, app, role: app === m.app ? m.role : "" })}
+                />
+              )}
+            </Field>
+            <Field label="Role">
+              {(id) => (
+                <Combobox
+                  id={id}
+                  placeholder="Choose…"
+                  options={(roles.data ?? []).map((r) => ({ value: r.name, label: r.name }))}
+                  value={mapping?.role ?? ""}
+                  onChange={(role) => setMapping((m) => m && { ...m, role })}
+                  disabled={!mapping?.app}
+                />
+              )}
+            </Field>
+          </>
+        )}
       </FormDialog>
       <ConfirmDialog
         open={removing !== null}
@@ -239,7 +285,13 @@ function ScimContent() {
         onConfirm={() => removing && delMapping.mutate(removing.id)}
         danger
         title="Remove this mapping?"
-        description={removing ? `People who hold ${removing.role} in ${removing.app} only because they are in the group ${removing.group} lose it. Roles granted by hand stay.` : ""}
+        description={
+          !removing
+            ? ""
+            : removing.collection_id
+              ? `People who hold the roles of the collection ${collectionName(removing)} only because they are in the group ${removing.group} lose them. Roles granted by hand stay.`
+              : `People who hold ${removing.role} in ${removing.app} only because they are in the group ${removing.group} lose it. Roles granted by hand stay.`
+        }
         confirmLabel="Remove mapping"
       />
       <ConfirmDialog open={revoking !== null} onClose={() => setRevoking(null)} onConfirm={() => revoking && revoke.mutate(revoking)} danger title="Revoke this token?" description="The identity provider using it can no longer sync." confirmLabel="Revoke" />

@@ -38,7 +38,9 @@ tags:
   - name: health
     description: Probes and liveness.
   - name: portal
-    description: The customer portal web app.
+    description: |
+      The customer portal web app, each organisation's portal, and the Portal API (docs/spec/04-portal-api.md) that
+      an organisation's own portal calls.
   - name: me
     description: The signed-in user.
   - name: tenants
@@ -1201,7 +1203,7 @@ paths:
       description: |
         Any active member. Apps that are registered, active and enabled for the tenant, in which the caller holds at
         least one role: an active grant in the tenant or any of its workspaces, or the app's `owner_role` for owners
-        and admins. No role, no item; an operator with support access holds none. Apps without a launch address
+        (and for admins of an organisation made before access only through roles, until its change, `access.changed_at`). No role, no item; an operator with support access holds none. Apps without a launch address
         (`launch.url` in the manifest) are listed as `launchable: false` (`reason: no-launch-url`) to owners and
         admins only. `url` is the manifest's launch address with `{tenant}`, `{tenant_id}` and `{workspace_id}`
         (the default workspace) filled in, percent-encoded; while the app's storage for the tenant is not ready the
@@ -1305,10 +1307,20 @@ paths:
                   description: One role per app; replaces that app's default role for people who join.
                   items:
                     $ref: '#/components/schemas/InvitedRole'
+                collections:
+                  type: array
+                  description: |
+                    Role collections to give. A collection holding an app's owner role or a role holding `*` is
+                    refused, as such roles are.
+                  items:
+                    type: string
+                    format: uuid
                 grant_defaults:
                   type: boolean
-                  default: true
-                  description: Also give each other enabled app's default role. False gives only `app_roles`.
+                  default: false
+                  description: |
+                    Also give each other enabled app's default role (the rule before access only through roles; links
+                    made before it keep it).
                 allowed_email_domains:
                   type: array
                   maxItems: 20
@@ -1557,11 +1569,17 @@ paths:
             format: uuid
       responses:
         '200':
-          description: The grants.
+          description: The grants, each with its sources.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/GrantList'
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/GrantListing'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -1623,7 +1641,9 @@ paths:
     delete:
       operationId: revokeGrant
       summary: Revoke a grant
-      description: Owners and admins.
+      description: |
+        Owners and admins. A grant a role collection made is refused (409, naming the collection): it goes when no
+        collection of the person wants it. A collection the person holds that wants the role then grants it again.
       tags: [grants]
       responses:
         '204':
@@ -2009,6 +2029,12 @@ paths:
                   type: array
                   items:
                     $ref: '#/components/schemas/InvitedRole'
+                collections:
+                  type: array
+                  description: Role collections to give at acceptance. With neither, the person joins with no access to any app.
+                  items:
+                    type: string
+                    format: uuid
                 delivery:
                   type: string
                   enum: [link, temp_password]
@@ -2060,7 +2086,7 @@ paths:
       summary: Invite people from a CSV
       description: |
         Owners and admins. A header row naming `email` and optionally `tenant_role`, `app_roles` (`app:role`
-        separated by `;`) and `deliver_to`, then up to 500 rows (1 MB). Each row becomes a link invitation or an
+        separated by `;`), `collections` (role collections' names separated by `;`) and `deliver_to`, then up to 500 rows (1 MB). Each row becomes a link invitation or an
         error of its own, so one bad row does not stop the rest.
       tags: [invitations]
       requestBody:
@@ -4558,7 +4584,10 @@ paths:
     get:
       operationId: getAssistantConversation
       summary: Read one of your conversations
-      description: Its messages (`user`, `assistant`, and the notes `tool` and `outcome`, which the panel may leave out) and its proposals.
+      description: |
+        Its messages and its proposals. Messages are `user` and `assistant`, the notes `tool` and `outcome` (for the
+        model; the panel may leave them out), and `widget`: what the panel drew besides text (a question, a button to a
+        page, next steps), in order after the answer it belongs to, so that a conversation opened again shows them.
       tags: [assistant]
       responses:
         '200':
@@ -4595,14 +4624,24 @@ paths:
       operationId: sendAssistantMessage
       summary: Send a message to the assistant
       description: |
+        The body is one of `message` (what the person typed), `answer` (their answer to the conversation's latest
+        question) and `repeat` (Propose it again, for a proposal that was decided). For an answer and a repeat the
+        server writes the person's message itself.
+
         Answers with a stream of server-sent events (`text/event-stream`), one `event:` and one JSON `data:` line
-        each: `text` `{"text"}`, `tool` `{"name", "operation_id", "state", "label"}`, `ask` `{"question",
-        "choices"}`, `action` (an AssistantAction: a proposal waiting for confirmation), `handoff` `{"kind", "page",
-        "url", "label", "fields"}`, `citations` `[{"id", "title", "path", "url"}]`, `usage`, `error` `{"code",
-        "detail"}` (code `declined`: drop the text shown so far), and `done` `{"message_id", "stop"}`, always last.
+        each: `text` `{"text"}`, `tool` `{"name", "operation_id", "state", "label"}` (`state` running or done),
+        `ask` (an AssistantAskWidget, with, for one release, `question` and `choices`: the first question's text
+        and option labels), `form` (an AssistantFormWidget: a task's form the assistant started), `action` (an
+        AssistantAction: a proposal waiting for confirmation), `handoff` (an AssistantHandoffWidget), `citations` `[{"id", "title", "path", "url"}]`, `next` (an AssistantNextWidget,
+        after an answer that asked, proposed and handed off nothing), `usage`, `error` `{"code", "detail", "retry"}`
+        (code `declined`: drop the text shown so far; `retry`: sending the same message again may help), and `done`
+        `{"message_id", "stop"}`, always last. A widget event's `id` is the id of the message it is stored as. An
+        answer that starts a form is followed by no `next`.
         Lines starting with `:` keep the connection open. A refusal before the answer starts is a problem response:
-        429 `rate-limited` with `Retry-After`, 409 `assistant-busy` (another answer of yours is running) or
-        `conversation-too-long`, 402 `plan-limit`, 422 `secret-in-message`, 503 `assistant-budget` or
+        429 `rate-limited` with `Retry-After`, 409 `assistant-busy` (another answer of yours is running),
+        `conversation-too-long`, `question-answered` (the question was answered, or a newer one asked) or
+        `action-waiting` (a repeat of a proposal still waiting), 402 `plan-limit`, 422 `secret-in-message` or
+        `invalid` (an answer that is not one of the stored options), 503 `assistant-budget` or
         `assistant-unavailable`. The model changes nothing: a change is an `action` the person confirms. If the
         connection drops, the answer finishes on the server; read the conversation again. Not idempotent: send no
         `Idempotency-Key`.
@@ -4614,14 +4653,53 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [message]
+              description: Exactly one of message, answer and repeat.
               properties:
                 message:
                   type: string
                   description: |
-                    What the person typed, or the text of a choice they clicked (at most 8000 characters). Never a
-                    secret. A message that is the text of a choice offered earlier in the conversation (spaces and
-                    case aside) is stored as a choice, not as the person's own words.
+                    What the person typed (at most 8000 characters). Never a secret. A message that is the text of a
+                    choice offered earlier in the conversation (spaces and case aside) is stored as a choice, and one
+                    that quotes the title of one of the conversation's proposal cards as quoted: neither counts as the
+                    person's own words, whatever the browser says.
+                answer:
+                  type: object
+                  additionalProperties: false
+                  required: [ask_id, values]
+                  description: |
+                    The answer to the conversation's latest question, which nothing has followed. The server checks
+                    each value against the options it stored and writes the person's message: what was chosen
+                    ("Role: Admin", with the id where it differs from the label) as a choice, and what was typed (a
+                    text question's answer, `other`) as typed. An option the server loaded from the organisation's
+                    data makes the answer tainted.
+                  properties:
+                    ask_id:
+                      type: string
+                      format: uuid
+                      description: The question's `id`.
+                    values:
+                      type: array
+                      maxItems: 3
+                      description: One list per question, in order; for a text question one string, what was typed.
+                      items:
+                        type: array
+                        items:
+                          type: string
+                    other:
+                      type: [string, 'null']
+                      description: What the person typed instead of choosing ("Something else…").
+                repeat:
+                  type: object
+                  additionalProperties: false
+                  required: [action_id]
+                  description: |
+                    Propose it again: the server writes "Please propose this again: <the card's title>" (after a 412,
+                    "The record changed. …") as the person's message, stored as quoted. 404 for a proposal not in this
+                    conversation, 409 `action-waiting` for one still waiting.
+                  properties:
+                    action_id:
+                      type: string
+                      format: uuid
                 page:
                   type: string
                   maxLength: 300
@@ -4653,6 +4731,151 @@ paths:
           $ref: '#/components/responses/Unprocessable'
         '429':
           $ref: '#/components/responses/RateLimited'
+  /v1/tenants/{tid}/assistant/conversations/{id}/tasks:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+      - $ref: '#/components/parameters/id'
+    post:
+      operationId: startAssistantTask
+      summary: Start a task's form
+      description: |
+        The panel's task cards and next steps (docs/review/2026-11-30-assistant-ux.md §5.3, §12.3): the server writes
+        the task's form, with its options read from the organisation as the caller and its defaults, stores it in
+        the conversation as a `form` widget and answers it. No model is called and no message is counted, so it works
+        when the day's messages are used up. Owners and admins, where the installation lets the assistant propose
+        changes: 403 `task-not-offered` otherwise. 404 for an unknown task or a conversation of someone else's,
+        409 `too-many-forms` (20 open in the conversation), 409 `task-unavailable` when a required choice has nothing
+        to choose (the detail says what, such as no enabled app).
+      tags: [assistant]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [task]
+              properties:
+                task:
+                  type: string
+                  maxLength: 64
+                  description: The task's id, such as invite_member (a next step's `id`).
+      responses:
+        '201':
+          description: The form.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssistantFormWidget'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /v1/tenants/{tid}/assistant/conversations/{id}/tasks/{form_id}:submit:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+      - $ref: '#/components/parameters/id'
+      - name: form_id
+        in: path
+        required: true
+        description: The form's `id`.
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: submitAssistantTask
+      summary: Submit a task's form
+      description: |
+        Checks every value against the form the server stored (a choice must be one of its options), builds the
+        task's request and proposes it exactly as the assistant's proposals are made: the catalogue's class, the
+        API's schema, the card, the taint rule. Nothing is executed: the answer is the proposal, to confirm with
+        `confirmAssistantAction`, and the form, now `proposed`. Submitting again cancels the form's proposal still
+        waiting and makes a new one. Errors at fields are 422 with `fields` (`{name: detail}`): `invalid`,
+        `secret-in-message` (a value that looks like a secret; secrets are typed in the portal's own pages), or
+        `refused` (this conversation read the organisation's data, and what the change acts on must be typed by the
+        person). 409 `form-closed` for a cancelled form or one whose proposal was confirmed; 404 for a form of
+        someone else's or of another conversation.
+      tags: [assistant]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [values]
+              properties:
+                values:
+                  type: object
+                  maxProperties: 50
+                  description: |
+                    Every value of the form, by field name: a string for text, email, date and one; a number; a
+                    boolean for a switch; a list of option values for many; a list of `{value, then}` for pairs.
+                  additionalProperties: true
+      responses:
+        '201':
+          description: The proposal, waiting for confirmation, and the form.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [action, form]
+                properties:
+                  action:
+                    $ref: '#/components/schemas/AssistantAction'
+                  form:
+                    $ref: '#/components/schemas/AssistantFormWidget'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /v1/tenants/{tid}/assistant/conversations/{id}/tasks/{form_id}:cancel:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+      - $ref: '#/components/parameters/id'
+      - name: form_id
+        in: path
+        required: true
+        description: The form's `id`.
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: cancelAssistantTask
+      summary: Cancel a task's form
+      description: |
+        Closes the form; its proposal still waiting is cancelled too, and the assistant is told that nothing was
+        changed. Cancelling a cancelled form answers it again. 409 `form-closed` once its proposal was confirmed.
+      tags: [assistant]
+      responses:
+        '200':
+          description: The form, cancelled.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssistantFormWidget'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
   /v1/tenants/{tid}/assistant/actions/{id}:confirm:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -5287,6 +5510,13 @@ paths:
                               type: array
                               items:
                                 $ref: '#/components/schemas/InvitedRole'
+                            collections:
+                              type: array
+                              description: |
+                                Role collections of the organisation to give, by name (ignoring case). An unknown name
+                                is reported in `issues` and none of them is given.
+                              items:
+                                type: string
       responses:
         '200':
           description: One result per person.
@@ -8120,7 +8350,7 @@ paths:
           $ref: '#/components/responses/NotFound'
     post:
       operationId: createSCIMGroupMapping
-      summary: Map a SCIM group to an app role
+      summary: Map a SCIM group to an app role or a role collection
       description: |
         Owners and admins. `group` names SCIM groups by displayName (ignoring case), by externalId (as sent) or by
         the group's id; the externalId and the id stay when the identity provider renames the group, a displayName
@@ -8128,6 +8358,11 @@ paths:
         and the app is enabled; the grant is revoked when they leave the group, the group or mapping is deleted, or
         they are deactivated. Grants made by hand are never touched. Existing members get the role at once
         (`grant.added` events).
+
+        With `collection_id`, the group's members get the role collection instead: the mapping is the collection's
+        assignment to the group (source `directory`; its id is the assignment's, also listed under the collection's
+        assignments). 202 when the group has more members than one request handles: the collection is `applying`
+        until the worker has given them its roles.
       tags: [scim-setup]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -8138,7 +8373,8 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [group, app, role]
+              required: [group]
+              description: Either `app` and `role`, or `collection_id`.
               properties:
                 group:
                   type: string
@@ -8146,9 +8382,19 @@ paths:
                   type: string
                 role:
                   type: string
+                collection_id:
+                  type: string
+                  format: uuid
+                  description: Give the group's members a role collection instead of one role.
       responses:
         '201':
           description: The mapping.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SCIMGroupMapping'
+        '202':
+          description: The mapping to a collection; its roles reach the group's members in the background.
           content:
             application/json:
               schema:
@@ -8177,9 +8423,14 @@ paths:
     delete:
       operationId: deleteSCIMGroupMapping
       summary: Remove a group-to-role mapping
-      description: Owners and admins. The grants the mapping made are revoked.
+      description: |
+        Owners and admins. The grants the mapping made are revoked. For a mapping to a role collection, the
+        collection is taken from the group, as `DELETE …/role-collections/{id}/assignments/{aid}` would (202 when the
+        group is too large for one request).
       tags: [scim-setup]
       responses:
+        '202':
+          description: A mapping to a collection, removed; its roles leave the group's members in the background.
         '204':
           description: Removed.
         '401':
@@ -8760,6 +9011,753 @@ paths:
           $ref: '#/components/responses/SCIMError'
         '412':
           $ref: '#/components/responses/SCIMError'
+  # --- an organisation's portal (docs/review/2026-11-30-portals-roles-linking.md §1) -------------------------------
+  /o/{slug}:
+    parameters:
+      - name: slug
+        in: path
+        required: true
+        description: The organisation's address name.
+        schema:
+          type: string
+    get:
+      operationId: organisationPortal
+      summary: A short address of an organisation's portal
+      description: |
+        Public. Answers 302 to the organisation's built-in portal (`/portal/o/{slug}`), whatever the name: nothing
+        about an organisation is told before sign-in, and the portal itself answers an unknown name as it answers one
+        the signed-in person does not belong to.
+      tags: [portal]
+      security: []
+      responses:
+        '302':
+          description: To the organisation's portal.
+          headers:
+            Location:
+              description: '`/portal/o/{slug}`'
+              schema:
+                type: string
+  /v1/tenants/{tid}/portal:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+    get:
+      operationId: getPortalSettings
+      summary: The organisation's portal settings
+      description: |
+        Any active member reads the address and the branding; owners and admins also read the organisation's own
+        portal (`external_url` to `client`) and `allowed`. Operators with support access read it as admins do.
+      tags: [portal]
+      responses:
+        '200':
+          description: The settings; an organisation that never changed them has the built-in portal without branding.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TenantPortal'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      operationId: putPortalSettings
+      summary: Change the organisation's portal
+      description: |
+        Owners and admins change the branding (`logo`, `accent`, `welcome`, `support_url`); only owners connect,
+        change or point members at the organisation's own portal (`mode` to `send_members`; 403 for an admin). Fields
+        left out keep their value; `null` clears one. `logo` is a `data:` URI of a PNG, SVG or WebP of at most 64 KB
+        decoded. `accent` is `#rrggbb` with a contrast of at least 3:1 against the portal's light and dark surfaces.
+
+        The organisation's own portal: `external_url` is an absolute `https` address (`http` only for `localhost`,
+        `127.0.0.1`, `[::1]` and names ending in `.localhost`) without user name or fragment; `redirect_uris` (1 to
+        5) and `post_logout_redirect_uris` (0 to 5) follow the same rule and take no wildcard; the CORS origins are
+        derived from them. Connecting it makes a Keycloak client, `matura-portal-<tenant id>`, bound to the
+        organisation: its tokens exist only for the organisation's active members and are good on the Portal API
+        alone. `connection` says what to paste into the portal; for `client: confidential` it holds the client secret,
+        in this response only (`Cache-Control: no-store`), when one was made (connecting, or turning a public client
+        confidential). `send_members` stays false until the owner turns it on; `{"send_members": false}` alone sends
+        members back to Matura's portal and keeps the portal connected. `mode: builtin` (or
+        `DELETE …/portal/external`) disconnects it; the addresses are changed only together with `mode: external`. An
+        admin is refused (403) only when the request changes the organisation's own portal; sending its fields back
+        unchanged is not a change. 409 when a Keycloak client with the portal's client id exists that Matura did not
+        make for this organisation. 403
+        `external-portals-off` when the installation (`MATURA_EXTERNAL_PORTALS=off`) or the plan
+        (`features.external_portal`) does not allow it.
+      tags: [portal]
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TenantPortalUpdate'
+      responses:
+        '200':
+          description: The settings, with what to paste into the organisation's own portal when it was connected.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/TenantPortal'
+                  - type: object
+                    properties:
+                      connection:
+                        $ref: '#/components/schemas/PortalConnection'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /v1/tenants/{tid}/portal:rotate-secret:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+    post:
+      operationId: rotatePortalSecret
+      summary: Give the organisation's own portal a new client secret
+      description: |
+        Owners, for a portal that signs in on its server (`client: confidential`). The old secret stops at once. The
+        new one is in this response only (`Cache-Control: no-store`).
+      tags: [portal]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: What to paste into the portal, with the new secret.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PortalConnection'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /v1/tenants/{tid}/portal/external:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+    delete:
+      operationId: disconnectExternalPortal
+      summary: Disconnect the organisation's own portal
+      description: |
+        Owners. Its client is disabled, its tokens stop working, and members land on Matura's portal again. The
+        addresses are kept, so that it can be connected again.
+      tags: [portal]
+      responses:
+        '204':
+          description: Disconnected.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /admin/v1/tenants/{tid}/portal/external:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+    delete:
+      operationId: adminDisconnectExternalPortal
+      summary: Turn off an organisation's own portal
+      description: Operators. As the owners' disconnect, recorded in the organisation's audit log and the installation's.
+      tags: [operator]
+      responses:
+        '204':
+          description: Disconnected.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/portal/{org}:
+    parameters:
+      - $ref: '#/components/parameters/org'
+    get:
+      operationId: getPortal
+      summary: An organisation's portal, for a member
+      description: |
+        The Portal API (docs/spec/04-portal-api.md, version 1): the organisation, its branding, who is asking and
+        where its members land. Takes the console's token for any organisation the person is an active member of,
+        and the token of the organisation's own portal client for that organisation only (its `tid`, issued to that
+        client and for it); with another organisation in the path, and on every other route, such a token is refused
+        (401). Agents' tokens are refused here (403, or 401 for a portal client's token). A member of a suspended
+        organisation, or one pending deletion, gets 403 `tenant-suspended` or `tenant-pending-deletion`. `links.manage` is there for owners and
+        admins only. A signed-in person who is no member gets the 404 of an unknown name. `Cache-Control: no-store`.
+        A browser at a registered origin of the organisation's own portal gets `Access-Control-Allow-Origin`.
+      tags: [portal]
+      responses:
+        '200':
+          description: The organisation's portal.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PortalInfo'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    options:
+      operationId: preflightPortal
+      summary: CORS preflight of the Portal API
+      description: |
+        No token. Answered for an `Origin` that is a registered origin of an organisation's own portal that is
+        connected: `Access-Control-Allow-Origin` that origin, `-Allow-Methods: GET`, `-Allow-Headers: Authorization`,
+        `-Max-Age: 600`, `Vary: Origin`. Any other origin gets no CORS headers. Never `*`, never credentials.
+      tags: [portal]
+      security: []
+      responses:
+        '204':
+          description: The preflight's answer.
+  /v1/portal/{org}/apps:
+    parameters:
+      - $ref: '#/components/parameters/org'
+    get:
+      operationId: listPortalApps
+      summary: The apps a member may open, for a portal
+      description: |
+        The Portal API: the launcher's items that can be opened, for the caller, with the same tokens as
+        `GET /v1/portal/{org}`. Items that cannot be opened are never listed. `Cache-Control: no-store`.
+      tags: [portal]
+      responses:
+        '200':
+          description: The apps.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PortalAppList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    options:
+      operationId: preflightPortalApps
+      summary: CORS preflight of the Portal API's apps
+      description: As the organisation's preflight.
+      tags: [portal]
+      security: []
+      responses:
+        '204':
+          description: The preflight's answer.
+
+  # --- role collections (docs/review/2026-11-30-portals-roles-linking.md §2) -----------------------------------------
+  /v1/tenants/{tid}/role-collections:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+    get:
+      operationId: listRoleCollections
+      summary: List the organisation's role collections
+      description: Owners and admins; operators with support access. By name.
+      tags: [grants]
+      responses:
+        '200':
+          description: The collections.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/RoleCollection'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      operationId: createRoleCollection
+      summary: Make a role collection
+      description: |
+        Owners and admins. A name unique in the organisation (ignoring case); roles of enabled apps, each for the
+        whole organisation or one workspace. At most 100 collections per organisation and 50 roles per collection.
+        Nobody holds it yet.
+      tags: [grants]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name]
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 100
+                description:
+                  type: string
+                  maxLength: 500
+                on_join:
+                  type: boolean
+                  default: false
+                  description: Give it to everyone who joins the organisation, by any way.
+                items:
+                  type: array
+                  maxItems: 50
+                  items:
+                    $ref: '#/components/schemas/RoleCollectionItem'
+      responses:
+        '201':
+          description: The collection.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoleCollection'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /v1/tenants/{tid}/role-collections/{id}:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+      - $ref: '#/components/parameters/id'
+    get:
+      operationId: getRoleCollection
+      summary: A role collection
+      description: Owners and admins; operators with support access.
+      tags: [grants]
+      responses:
+        '200':
+          description: The collection.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoleCollection'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      operationId: updateRoleCollection
+      summary: Change a role collection
+      description: |
+        Owners and admins. `items` replaces the roles: everyone who holds the collection gets the roles added and
+        loses the roles removed that nothing else gives them (`grant.added`, `grant.revoked`). Up to 1,000 people
+        are changed in the request (200); above that the answer is 202 with `state: applying`, and the change is
+        applied in the background. Adding an app's owner role or a role holding `*` to a collection a sign-up link
+        names is refused (422).
+      tags: [grants]
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 100
+                description:
+                  type: string
+                  maxLength: 500
+                on_join:
+                  type: boolean
+                items:
+                  type: array
+                  maxItems: 50
+                  items:
+                    $ref: '#/components/schemas/RoleCollectionItem'
+      responses:
+        '200':
+          description: The collection, changed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoleCollection'
+        '202':
+          description: The collection, being applied.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoleCollection'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+    delete:
+      operationId: deleteRoleCollection
+      summary: Delete a role collection
+      description: |
+        Owners and admins. Everyone who held it loses the roles it gave that nothing else gives them. Refused (409)
+        while a pending invitation or a sign-up link that works names it. For more than 1,000 people the request
+        works in batches of 500 before it answers; if it is cut short, the collection is left empty (`applying`
+        until the background finishes the revocations) and can be deleted again.
+      tags: [grants]
+      responses:
+        '204':
+          description: Deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /v1/tenants/{tid}/role-collections/{id}/assignments:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+      - $ref: '#/components/parameters/id'
+    get:
+      operationId: listRoleCollectionAssignments
+      summary: Who holds a role collection
+      description: |
+        Owners and admins; operators with support access. People who hold it directly, then directory groups, then
+        each active member who holds it through one of those groups (`through_group`).
+      tags: [grants]
+      responses:
+        '200':
+          description: The assignments.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/RoleCollectionAssignment'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      operationId: assignRoleCollection
+      summary: Give a role collection to a member or a directory group
+      description: |
+        Owners and admins. `user_id` (an active member) or `group` (a directory group, named as group mappings name
+        them). The roles are granted at once; for a group with more than 1,000 members the answer is 202 and the
+        grants are made in the background.
+      tags: [grants]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                user_id:
+                  type: string
+                  format: uuid
+                group:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+      responses:
+        '201':
+          description: The assignment.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoleCollectionAssignment'
+        '202':
+          description: The assignment, being applied.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoleCollectionAssignment'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /v1/tenants/{tid}/role-collections/{id}/assignments/{aid}:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+      - $ref: '#/components/parameters/id'
+      - name: aid
+        in: path
+        required: true
+        description: The assignment's id.
+        schema:
+          type: string
+          format: uuid
+    delete:
+      operationId: unassignRoleCollection
+      summary: Take a role collection back
+      description: |
+        Owners and admins. The member, or the group's members, lose the roles it gave that nothing else gives them.
+        A person who holds it through a group keeps it until the group's assignment goes.
+      tags: [grants]
+      responses:
+        '204':
+          description: Taken back.
+        '202':
+          description: Being taken back in the background (a group of more than 1,000 members).
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/tenants/{tid}/members/{uid}/access:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+      - $ref: '#/components/parameters/uid'
+    get:
+      operationId: getMemberAccess
+      summary: A member's access to apps, and where it comes from
+      description: |
+        Owners and admins, and a member for themselves. The collections the member holds, and per app each role in
+        effect with its sources: `direct` (a grant by hand), `collection`, `directory` (a group mapping) or `owner`
+        (an organisation's owners hold each app's owner role without a grant).
+      tags: [grants]
+      responses:
+        '200':
+          description: The member's access.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemberAccess'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/tenants/{tid}/grants:revoke:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+    post:
+      operationId: revokeGrants
+      summary: Revoke several role grants
+      description: |
+        Owners and admins, for the review of the grants the earlier rules made (up to 500 at once). Each grant is
+        revoked as `DELETE …/grants/{id}` would; one a collection or a directory group made is not, and is listed
+        with the reason.
+      tags: [grants]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [ids]
+              properties:
+                ids:
+                  type: array
+                  minItems: 1
+                  maxItems: 500
+                  uniqueItems: true
+                  items:
+                    type: string
+                    format: uuid
+      responses:
+        '200':
+          description: What was revoked, and what was not.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [revoked, refused]
+                properties:
+                  revoked:
+                    type: array
+                    items:
+                      type: string
+                      format: uuid
+                  refused:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, reason]
+                      properties:
+                        id:
+                          type: string
+                          format: uuid
+                        reason:
+                          type: string
+                          enum: [not-found, collection, directory]
+                        collection:
+                          type: string
+                          description: The collection's name, when a collection made it.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/tenants/{tid}/access:keep:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+    post:
+      operationId: keepTenantAccess
+      summary: Keep every grant the earlier rules made
+      description: |
+        Owners and admins: "Keep all" on the review after the organisation moved to access only through roles. The
+        grants stay as they are (and keep their `earlier_rule` in the grant list); the organisation has nothing left
+        to review, so `access.to_review` is 0 from then on and the notice goes. Audited as `tenant.access.reviewed`.
+        Again changes nothing; 409 before the organisation's change has run.
+      tags: [grants]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: The organisation's access state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TenantAccess'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  # --- sign-in methods (docs/review/2026-11-30-portals-roles-linking.md §3) ------------------------------------------
+  /v1/me/identities:
+    get:
+      operationId: listMyIdentities
+      summary: My sign-in methods
+      description: |
+        People only. Whether a password is set, how many passkeys, and each social sign-in provider that is on
+        (Google, GitHub) with whether it is linked to the account and whether it may be disconnected; the
+        organisations whose single sign-on the account uses, read-only. `can_link` is false (`reason: sso-only`) for
+        an address in a domain of an organisation that allows single sign-on only. Links made elsewhere (Keycloak's
+        account page) are recorded and announced when this is read.
+      tags: [me]
+      responses:
+        '200':
+          description: The sign-in methods.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MyIdentities'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/IdentityUnavailable'
+  /v1/me/identities:sync:
+    post:
+      operationId: syncMyIdentities
+      summary: Record what changed in my sign-in methods
+      description: |
+        People only. The portal calls it on its return from connecting a provider at Keycloak
+        (`kc_action=idp_link:<alias>`): each link made or gone since it was last seen is recorded in the audit log
+        (`account.identity.linked`, `.unlinked`) and announced by email.
+      tags: [me]
+      responses:
+        '200':
+          description: The sign-in methods, as now.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MyIdentities'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/IdentityUnavailable'
+  /v1/me/identities/{alias}:
+    parameters:
+      - name: alias
+        in: path
+        required: true
+        description: The provider, `google` or `github`. An organisation's own provider is never disconnected here.
+        schema:
+          type: string
+    delete:
+      operationId: unlinkMyIdentity
+      summary: Disconnect Google or GitHub from my account
+      description: |
+        People only, from a sign-in at most five minutes old (otherwise 401 with `WWW-Authenticate` error
+        `insufficient_user_authentication` and `max_age=300`: sign in again and retry), with the second factor when
+        the account has one. Refused with 409 `last-sign-in-method` when nothing else would let the person in (no
+        password, passkey or other linked provider that is on). Recorded and announced by email.
+      tags: [me]
+      responses:
+        '204':
+          description: Disconnected.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/IdentityUnavailable'
+
 components:
   securitySchemes:
     bearer:
@@ -8840,6 +9838,13 @@ components:
       schema:
         type: string
         format: uuid
+    org:
+      name: org
+      in: path
+      required: true
+      description: The organisation's address name (slug) or id.
+      schema:
+        type: string
     wid:
       name: wid
       in: path
@@ -9240,10 +10245,13 @@ components:
           type: integer
         role:
           type: string
-          enum: [user, assistant, tool, outcome]
-          description: tool and outcome are notes for the model (what the tools did; a confirmed proposal's result).
+          enum: [user, assistant, tool, outcome, widget]
+          description: |
+            tool and outcome are notes for the model (what the tools did; a confirmed proposal's result); widget is
+            what the panel drew (its `widget`), never sent to the model.
         content:
           type: string
+          description: Empty for a widget.
         citations:
           type: array
           items:
@@ -9267,17 +10275,38 @@ components:
           type: boolean
         origin:
           type: string
-          enum: [typed, choice]
+          enum: [typed, choice, quoted]
           description: |
-            A user message only: typed, or the text of a choice the assistant offered earlier in the conversation,
-            which the portal sends when the person clicks it. The server decides it from the choices it stored. Only
-            typed text counts as the person naming what a proposal in a tainted turn acts on. Absent on user messages
-            stored before this was recorded, which count as neither.
+            A user message only: typed; choice, what was chosen among the options of a question (written by the
+            model or read from the organisation); quoted, a message that quotes a proposal's card (Propose it again),
+            whose values the model proposed. The server decides it from what it stored. Only typed text counts as the
+            person naming what a proposal in a tainted turn acts on. Absent on user messages stored before this was
+            recorded, which count as neither.
         choices:
           type: array
           items:
             type: string
-          description: An answer only, when it asked a question with choices; the model wrote them.
+          description: An answer only, when it asked a question; the labels of its options.
+        widget:
+          description: A widget message only (role widget).
+          oneOf:
+            - $ref: '#/components/schemas/AssistantAskWidget'
+            - $ref: '#/components/schemas/AssistantHandoffWidget'
+            - $ref: '#/components/schemas/AssistantNextWidget'
+            - $ref: '#/components/schemas/AssistantFormWidget'
+        steps:
+          type: array
+          description: An answer only, what it checked, in order.
+          items:
+            type: object
+            required: [label, state]
+            properties:
+              label:
+                type: string
+                description: A documentation section's title or an API operation's summary; no data of the organisation.
+              state:
+                type: string
+                enum: [done, failed]
         created_at:
           type: string
           format: date-time
@@ -9317,6 +10346,251 @@ components:
           description: For a sensitive proposal, what the person types to confirm it.
         doc:
           type: string
+        facts:
+          type: array
+          description: The request's values, labelled, with the names the server resolved ("Organisation role · Admin").
+          items:
+            type: object
+            required: [label, value]
+            properties:
+              label:
+                type: string
+              value:
+                type: string
+        action:
+          type: string
+          description: The confirm button's verb ("Send invitation"); absent for Confirm.
+        page:
+          type: string
+          description: The portal page where the result is seen, with the organisation filled in.
+        page_title:
+          type: string
+        form_id:
+          type: string
+          description: The task form the proposal came from, if any; the panel offers Edit.
+        task:
+          type: string
+          description: That form's task.
+    AssistantAskWidget:
+      type: object
+      description: |
+        Questions the assistant asks, one to three, answered together with `answer`. `header` and `question` are the
+        model's words; options are the model's, or, with `source`, the organisation's records as the server read them
+        for the person (their `value` is the record's id).
+      required: [type, id, questions]
+      properties:
+        type:
+          type: string
+          enum: [ask]
+        id:
+          type: string
+          format: uuid
+        questions:
+          type: array
+          items:
+            type: object
+            required: [header, question, kind, options]
+            properties:
+              header:
+                type: string
+                maxLength: 16
+              question:
+                type: string
+              kind:
+                type: string
+                enum: [one, many, text]
+              options:
+                type: array
+                items:
+                  type: object
+                  required: [value, label]
+                  properties:
+                    value:
+                      type: string
+                    label:
+                      type: string
+                    description:
+                      type: string
+              source:
+                type: string
+                enum: [members, apps, app_roles, workspaces, tenant_roles, role_collections]
+              format:
+                type: string
+                enum: [text, email]
+    AssistantHandoffWidget:
+      type: object
+      description: A button to a portal page (kind page) or to one of the person's apps (kind app).
+      required: [type, id, kind, label]
+      properties:
+        type:
+          type: string
+          enum: [handoff]
+        id:
+          type: string
+          format: uuid
+        kind:
+          type: string
+          enum: [page, app]
+        page:
+          type: string
+        url:
+          type: string
+        label:
+          type: string
+        fields:
+          type: object
+          additionalProperties:
+            type: string
+          description: Non-secret values for the page's form.
+        why:
+          type: string
+          enum: [secret, operator, level, class]
+          description: |
+            Why it is done on the page: it needs a secret typed in, only an operator may do it, the installation's
+            level does not let the assistant propose it, or the catalogue keeps it on the page.
+        prefill:
+          type: boolean
+          description: The page fills its form from the link; elsewhere show each value with a copy button.
+    AssistantOption:
+      type: object
+      required: [value, label]
+      properties:
+        value:
+          type: string
+          description: The value an answer names; an id for options read from the organisation.
+        label:
+          type: string
+        description:
+          type: string
+    AssistantFormField:
+      type: object
+      description: |
+        One field of a task's form, written by the server from its task registry. Values by kind: text, email, date
+        (YYYY-MM-DD) and one a string; number a number; switch a boolean; many a list of option values; pairs a list
+        of `{value, then}`, the first from `options` and the second from `options_by[value]`, one pair per first
+        value. A one field with `depends` takes its options from `options_by[the value of depends]`. An optional
+        field without options is not shown.
+      required: [name, label, kind, required]
+      properties:
+        name:
+          type: string
+        label:
+          type: string
+        help:
+          type: string
+        kind:
+          type: string
+          enum: [text, email, number, date, switch, one, many, pairs]
+        required:
+          type: boolean
+        options:
+          type: array
+          items:
+            $ref: '#/components/schemas/AssistantOption'
+        options_by:
+          type: object
+          additionalProperties:
+            type: array
+            items:
+              $ref: '#/components/schemas/AssistantOption'
+        depends:
+          type: string
+        then_label:
+          type: string
+          description: The label of a pair's second choice.
+        default:
+          description: The value the form starts with (also in the form's values).
+        max_length:
+          type: integer
+        min:
+          type: number
+        max:
+          type: number
+    AssistantFormWidget:
+      type: object
+      description: |
+        A task's form (event and widget `form`). Everything but `values` is the server's, from its task registry and
+        the organisation's records read as the person. `values` holds the defaults, what the assistant filled in
+        (named in `suggested`; show them tagged "Suggested") and, once submitted, what was submitted. Values the
+        assistant filled in and the person kept are not the person's own words.
+      required: [type, id, task, title, origin, steps, values, suggested, state]
+      properties:
+        type:
+          type: string
+          enum: [form]
+        id:
+          type: string
+          format: uuid
+        task:
+          type: string
+        title:
+          type: string
+        description:
+          type: string
+        origin:
+          type: string
+          enum: [person, assistant]
+          description: Who started it, the person (a task card, a next step) or the assistant.
+        steps:
+          type: array
+          items:
+            type: object
+            required: [title, fields]
+            properties:
+              title:
+                type: string
+              fields:
+                type: array
+                maxItems: 5
+                items:
+                  $ref: '#/components/schemas/AssistantFormField'
+        values:
+          type: object
+          additionalProperties: true
+        suggested:
+          type: array
+          items:
+            type: string
+        search:
+          type: object
+          additionalProperties:
+            type: string
+          description: What the assistant named that matched no single option, by field; put it in the field's search box.
+        state:
+          type: string
+          enum: [open, proposed, cancelled]
+        action_id:
+          type: string
+          format: uuid
+          description: Its latest proposal, once submitted; its state is the action's.
+    AssistantNextStep:
+      type: object
+      description: Written by the server only, from the task registry and the product map.
+      required: [kind, id, label]
+      properties:
+        kind:
+          type: string
+          enum: [task, page]
+        id:
+          type: string
+          description: The task's id, or the page's path with the organisation filled in.
+        label:
+          type: string
+    AssistantNextWidget:
+      type: object
+      required: [type, id, items]
+      properties:
+        type:
+          type: string
+          enum: [next]
+        id:
+          type: string
+          format: uuid
+        items:
+          type: array
+          maxItems: 3
+          items:
+            $ref: '#/components/schemas/AssistantNextStep'
     AssistantAction:
       type: object
       required: [id, tenant_id, user_id, conversation_id, turn_seq, operation_id, class, method, path, card, tainted,
@@ -9382,8 +10656,13 @@ components:
             $ref: '#/components/schemas/AssistantAction'
     AssistantOutcome:
       type: object
-      required: [action, status, body, problem]
+      required: [action, status, body, problem, next]
       properties:
+        next:
+          type: array
+          description: What is offered once the change is done (also stored in the conversation as a next widget).
+          items:
+            $ref: '#/components/schemas/AssistantNextStep'
         action:
           $ref: '#/components/schemas/AssistantAction'
         status:
@@ -9796,6 +11075,10 @@ components:
           description: When a tenant pending deletion is purged.
         support_access:
           $ref: '#/components/schemas/SupportAccessPolicy'
+        access:
+          $ref: '#/components/schemas/TenantAccess'
+        portal:
+          $ref: '#/components/schemas/PortalPlace'
         awaiting_owner:
           type: boolean
           description: |
@@ -10084,6 +11367,8 @@ components:
             requires_mfa:
               type: boolean
               description: The tenant's security policy requires a second factor.
+            portal:
+              $ref: '#/components/schemas/PortalPlace'
     AppTenantChoice:
       description: What an app learns of one of its user's organisations with the user's token.
       type: object
@@ -10254,6 +11539,12 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/InvitedRole'
+        collections:
+          type: array
+          description: The role collections it gives.
+          items:
+            type: string
+            format: uuid
         grant_defaults:
           type: boolean
         allowed_email_domains:
@@ -11019,6 +12310,519 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Grant'
+    GrantListing:
+      description: A grant as the organisation's list shows it, with why it is held.
+      allOf:
+        - $ref: '#/components/schemas/Grant'
+        - type: object
+          required: [created_at, sources]
+          properties:
+            created_at:
+              type: string
+              format: date-time
+            sources:
+              type: array
+              description: |
+                What made it: `collection` (one entry per collection behind it), `directory` (a group mapping, with
+                the group), or `direct` (by hand) alone.
+              items:
+                $ref: '#/components/schemas/GrantSource'
+            earlier_rule:
+              type: string
+              enum: [default, admin]
+              description: |
+                Present on an active grant the rules before access only through roles probably made (a guess, for
+                the review after the change): `default`, the app's default role for the whole organisation, not from
+                a collection or a directory group, made within five seconds of the person's joining and before the
+                change; `admin`, an admin's owner role the change made explicit. `access.to_review` counts them.
+    # --- an organisation's portal, role collections, sign-in methods (docs/review/2026-11-30-portals-roles-linking.md)
+    PortalPlace:
+      type: object
+      description: Where the organisation's members land.
+      required: [mode, url]
+      properties:
+        mode:
+          type: string
+          enum: [builtin, external]
+          description: |
+            `builtin`: Matura's portal for the organisation; `external`: the organisation's own, once its owner sent
+            members there.
+        url:
+          type: string
+          format: uri
+    TenantPortal:
+      type: object
+      description: |
+        An organisation's portal. Members read `address` and the branding; owners and admins also the organisation's
+        own portal, from `external_url` to `client`, and `allowed`.
+      required: [tenant_id, mode, address, logo, accent, welcome, support_url, send_members, version]
+      properties:
+        tenant_id:
+          type: string
+          format: uuid
+        mode:
+          type: string
+          enum: [builtin, external]
+          description: |
+            `external` while the organisation's own portal is connected (its client enabled), `builtin` otherwise.
+            Where members land is `send_members`.
+        address:
+          type: string
+          format: uri-reference
+          description: |
+            The built-in portal's address (`…/portal/o/<slug>`): absolute in the API's answers, the path
+            `/portal/o/<slug>` in a tenant export (which is made without knowing where maturad is reached).
+        logo:
+          type: [string, 'null']
+          description: A `data:` URI (PNG, SVG or WebP, at most 64 KB decoded); show it only in an `<img>`.
+        accent:
+          type: [string, 'null']
+          pattern: '^#[0-9a-f]{6}$'
+        welcome:
+          type: [string, 'null']
+          maxLength: 140
+        support_url:
+          type: [string, 'null']
+          maxLength: 500
+          description: An `https:` or `mailto:` address.
+        external_url:
+          type: [string, 'null']
+          description: The organisation's own portal, where members are sent once `send_members` is on.
+        redirect_uris:
+          type: array
+          items:
+            type: string
+        post_logout_redirect_uris:
+          type: array
+          items:
+            type: string
+        origins:
+          type: array
+          description: Derived from the addresses above; the Portal API answers CORS for these.
+          items:
+            type: string
+        client_id:
+          type: [string, 'null']
+          description: The Keycloak client of the organisation's own portal (`matura-portal-<tenant id>`).
+        client:
+          type: [string, 'null']
+          enum: [public, confidential, null]
+          description: '`public`: it signs in from the browser (PKCE); `confidential`: from its server, with a secret.'
+        connected:
+          type: boolean
+          description: The organisation's own portal is connected and its client enabled.
+        send_members:
+          type: boolean
+        allowed:
+          type: boolean
+          description: The installation and the plan let the organisation connect a portal of its own.
+        version:
+          type: integer
+          format: int64
+        updated_at:
+          type: [string, 'null']
+          format: date-time
+    TenantPortalUpdate:
+      type: object
+      additionalProperties: false
+      description: Fields left out keep their value; `null` clears one.
+      properties:
+        mode:
+          type: string
+          enum: [builtin, external]
+        logo:
+          type: [string, 'null']
+        accent:
+          type: [string, 'null']
+          pattern: '^#[0-9a-f]{6}$'
+        welcome:
+          type: [string, 'null']
+          maxLength: 140
+        support_url:
+          type: [string, 'null']
+          maxLength: 500
+        external_url:
+          type: [string, 'null']
+          maxLength: 500
+        redirect_uris:
+          type: array
+          minItems: 1
+          maxItems: 5
+          items:
+            type: string
+        post_logout_redirect_uris:
+          type: array
+          maxItems: 5
+          items:
+            type: string
+        client:
+          type: string
+          enum: [public, confidential]
+        send_members:
+          type: boolean
+    PortalConnection:
+      type: object
+      description: What an organisation's own portal is configured with.
+      required: [issuer, api_url, organisation, client_id]
+      properties:
+        issuer:
+          type: string
+          format: uri
+        api_url:
+          type: string
+          format: uri
+        organisation:
+          type: string
+          description: The organisation's address name, for `/v1/portal/{org}`.
+        client_id:
+          type: string
+        client_secret:
+          x-matura-secret: true
+          type: string
+          description: A confidential client's secret, in the response that made it only.
+    PortalInfo:
+      type: object
+      description: An organisation's portal, for one of its members (the Portal API, version 1).
+      required: [organisation, me, portal, links]
+      properties:
+        organisation:
+          type: object
+          required: [id, slug, name, logo, accent, welcome, support_url]
+          properties:
+            id:
+              type: string
+              format: uuid
+            slug:
+              type: string
+            name:
+              type: string
+            logo:
+              type: [string, 'null']
+            accent:
+              type: [string, 'null']
+            welcome:
+              type: [string, 'null']
+            support_url:
+              type: [string, 'null']
+        me:
+          type: object
+          required: [id, name, email, tenant_role]
+          properties:
+            id:
+              type: string
+              format: uuid
+            name:
+              type: [string, 'null']
+            email:
+              type: [string, 'null']
+            tenant_role:
+              $ref: '#/components/schemas/TenantRole'
+        portal:
+          $ref: '#/components/schemas/PortalPlace'
+        links:
+          type: object
+          required: [account, organisations]
+          properties:
+            account:
+              type: string
+              format: uri
+              description: My account, in Matura's portal.
+            organisations:
+              type: string
+              format: uri
+              description: The person's organisations, in Matura's portal; an organisation's own portal links here to switch.
+            manage:
+              type: string
+              format: uri
+              description: The organisation's admin pages; owners and admins only.
+    PortalApp:
+      type: object
+      required: [app, name, roles, state]
+      properties:
+        app:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        icon:
+          type: string
+          description: A `data:` URI (PNG, SVG or WebP); show it only in an `<img>`.
+        url:
+          type: string
+          description: Where to open the app in this organisation; absent while it is being set up.
+        roles:
+          type: array
+          items:
+            type: string
+        state:
+          type: string
+          enum: [ready, setting-up]
+    PortalAppList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PortalApp'
+    TenantAccess:
+      type: object
+      description: |
+        How access to apps works in the organisation (§2.5 of the plan): `changed_at` is since when it has been access
+        only through roles: its creation, or, for an organisation made before that rule, the moment of its one-time
+        change (null until then). Owners and admins only.
+      required: [changed_at, admins_granted, to_review, reviewed_at]
+      properties:
+        changed_at:
+          type: [string, 'null']
+          format: date-time
+        admins_granted:
+          type: integer
+          description: Grants of apps' owner roles the change made for admins.
+        to_review:
+          type: integer
+          description: |
+            Active grants with `earlier_rule` (see GrantListing): those the default-role rule probably made and the
+            admins' grants of the change, until they are revoked; 0 once `reviewed_at` is set.
+        reviewed_at:
+          type: [string, 'null']
+          format: date-time
+          description: When an owner or admin chose to keep them all (`POST …/access:keep`); null until then.
+    RoleCollectionItem:
+      type: object
+      additionalProperties: false
+      required: [app, role]
+      properties:
+        app:
+          type: string
+          description: App slug.
+        role:
+          type: string
+        workspace_id:
+          type: [string, 'null']
+          format: uuid
+          description: Only in this workspace; null or absent for the whole organisation.
+        full_access:
+          type: boolean
+          readOnly: true
+          description: The app's owner role, or a role holding `*`.
+    RoleCollection:
+      type: object
+      required: [id, tenant_id, name, description, on_join, state, items, people, groups, version, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        description:
+          type: string
+        on_join:
+          type: boolean
+          description: Given to everyone who joins the organisation.
+        state:
+          type: string
+          enum: [ready, applying]
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/RoleCollectionItem'
+        people:
+          type: integer
+          description: Members who hold it, directly or through a group.
+        groups:
+          type: integer
+          description: Directory groups it is given to.
+        version:
+          type: integer
+          format: int64
+        created_by:
+          type: [string, 'null']
+          format: uuid
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    RoleCollectionAssignment:
+      type: object
+      required: [id, collection_id, subject, source, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        collection_id:
+          type: string
+          format: uuid
+        subject:
+          type: string
+          enum: [user, group]
+        user_id:
+          type: string
+          format: uuid
+        email:
+          type: [string, 'null']
+        display_name:
+          type: [string, 'null']
+        group:
+          type: string
+        source:
+          type: string
+          enum: [manual, invitation, signup_link, directory]
+        through_group:
+          type: boolean
+          description: |
+            Present and true on a listing's row for an active member who holds the collection through a directory
+            group: `subject: user`, `source: directory`, `group` names the group, and `id` is the group's assignment
+            (deleting it takes the collection from the whole group). Not removable on its own.
+        created_by:
+          type: [string, 'null']
+          format: uuid
+        created_at:
+          type: string
+          format: date-time
+    GrantSource:
+      type: object
+      description: Why a role is held.
+      required: [kind]
+      properties:
+        kind:
+          type: string
+          enum: [direct, collection, directory, owner]
+        collection_id:
+          type: string
+          format: uuid
+        collection:
+          type: string
+          description: The collection's name.
+        group:
+          type: string
+          description: The directory group, for `directory` and for a collection held through a group.
+    MemberAccess:
+      type: object
+      required: [user_id, collections, apps]
+      properties:
+        user_id:
+          type: string
+          format: uuid
+        collections:
+          type: array
+          items:
+            type: object
+            required: [id, name]
+            properties:
+              id:
+                type: string
+                format: uuid
+              name:
+                type: string
+              assignment_id:
+                type: string
+                format: uuid
+                description: The member's own assignment; absent when held through a group only.
+              groups:
+                type: array
+                items:
+                  type: string
+        apps:
+          type: array
+          items:
+            type: object
+            required: [app, name, roles]
+            properties:
+              app:
+                type: string
+              name:
+                type: string
+              roles:
+                type: array
+                items:
+                  type: object
+                  required: [role, workspace_id, sources]
+                  properties:
+                    role:
+                      type: string
+                    workspace_id:
+                      type: [string, 'null']
+                      format: uuid
+                    grant_id:
+                      type: string
+                      format: uuid
+                    sources:
+                      type: array
+                      items:
+                        $ref: '#/components/schemas/GrantSource'
+    MyIdentities:
+      type: object
+      required: [password, passkeys, providers, organisation_sso, can_link]
+      properties:
+        password:
+          type: boolean
+        passkeys:
+          type: integer
+        providers:
+          type: array
+          description: The social sign-in providers that are on, and those still linked that were turned off.
+          items:
+            type: object
+            required: [alias, name, linked, enabled, can_unlink]
+            properties:
+              alias:
+                type: string
+                enum: [google, github]
+              name:
+                type: string
+              linked:
+                type: boolean
+              enabled:
+                type: boolean
+                description: False when the operator turned the provider off; its link cannot be used.
+              username:
+                type: string
+                description: The provider's name for the linked account.
+              since:
+                type: string
+                format: date-time
+              can_unlink:
+                type: boolean
+              reason:
+                type: string
+                enum: [last-sign-in-method]
+        organisation_sso:
+          type: array
+          items:
+            type: object
+            required: [organisation_id, organisation, linked]
+            properties:
+              organisation_id:
+                type: string
+                format: uuid
+              organisation:
+                type: string
+              linked:
+                type: boolean
+        can_link:
+          type: boolean
+        reason:
+          type: string
+          enum: [sso-only]
+          description: Why `can_link` is false.
+    UserIdentity:
+      type: object
+      required: [alias, external_username, first_seen_at]
+      properties:
+        alias:
+          type: string
+        external_username:
+          type: string
+        first_seen_at:
+          type: string
+          format: date-time
 
     InvitedRole:
       type: object
@@ -11052,6 +12856,12 @@ components:
           type: [array, 'null']
           items:
             $ref: '#/components/schemas/InvitedRole'
+        collections:
+          type: array
+          description: The role collections it gives at acceptance.
+          items:
+            type: string
+            format: uuid
         delivery:
           type: string
           enum: [link, temp_password]
@@ -11929,6 +13739,11 @@ components:
           type: object
           description: Settings policy templates are filled from (docs/guide/readiness.md).
           additionalProperties: true
+        access_changes_pending:
+          type: integer
+          description: |
+            Organisations made before access only through roles whose one-time change has not run yet (not a control).
+            The worker runs it within seconds of an upgrade; `matura check` reports a number above 0.
     Trust:
       type: object
       required: [product, generated_at, notice, in_place, applicable, controls]
@@ -12051,6 +13866,14 @@ components:
           $ref: '#/components/schemas/SecurityPolicy'
         retention:
           $ref: '#/components/schemas/Retention'
+        role_collections:
+          type: array
+          items:
+            $ref: '#/components/schemas/RoleCollection'
+        portal:
+          description: The portal's settings, when the tenant changed any; without the client's internal id.
+          allOf:
+            - $ref: '#/components/schemas/TenantPortal'
         audit:
           type: object
           required: [anchor_seq, anchor_hash, head_seq, head_hash, events]
@@ -12114,6 +13937,11 @@ components:
                 $ref: '#/components/schemas/AuditEvent'
             truncated:
               type: boolean
+        identities:
+          type: array
+          description: The Google and GitHub accounts linked to the user's, as Matura last saw them.
+          items:
+            $ref: '#/components/schemas/UserIdentity'
     Retention:
       type: object
       required: [tenant_id, retention_days, legal_hold, legal_hold_reason, anchor_seq, version, updated_at]
@@ -12531,7 +14359,7 @@ components:
           type: [string, 'null']
         outcome:
           type: [string, 'null']
-          enum: [kept, revoked, already_gone, owner_kept, last_owner_kept, null]
+          enum: [kept, revoked, already_gone, owner_kept, last_owner_kept, collection_kept, null]
     OversightRecorded:
       type: object
       required: [id, recorded]
@@ -12542,7 +14370,8 @@ components:
           type: boolean
     SCIMGroupMapping:
       type: object
-      required: [id, tenant_id, group, app, role, version, created_at]
+      description: A group mapped to one app role (`app`, `role`) or to a role collection (`collection_id`).
+      required: [id, tenant_id, group, version, created_at]
       properties:
         id:
           type: string
@@ -12559,6 +14388,12 @@ components:
           type: string
         role:
           type: string
+        collection_id:
+          type: string
+          format: uuid
+        collection:
+          type: string
+          description: The collection's name.
         version:
           type: integer
           format: int64

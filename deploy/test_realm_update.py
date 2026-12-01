@@ -7,7 +7,9 @@ KC_ADMIN_USER and KC_ADMIN_PASSWORD sign in to the master realm. It runs the scr
 changed), with it (each change printed), and twice more (exit 0, nothing to do); then it compares the flows the script
 made, and the one it changed, with the same flows of the fresh realm, execution by execution (order, kind,
 requirement, settings), and the sign-in theme and the portal client's redirect URIs (the agent consent page among
-them) with the fresh realm's. Exit status 0 when all of that holds.
+them) and home address with the fresh realm's. The old realm is first given the list of event types an earlier version's realm file kept
+(the realm file beside the script, without the linking events); afterwards it must keep the realm file's list. Exit
+status 0 when all of that holds.
 """
 import json
 import os
@@ -17,6 +19,9 @@ import urllib.parse
 import urllib.request
 
 url, old, fresh, script = sys.argv[1:5]
+with open(os.path.join(os.path.dirname(os.path.abspath(script)), "realm", "matura-realm.json"), encoding="utf-8") as f:
+    EVENTS = sorted(json.load(f)["enabledEventTypes"])
+LINKING = [e for e in EVENTS if "FEDERATED_IDENTITY" in e]
 FLOWS = ["matura social first login", "matura sso operator"]
 failed = []
 
@@ -47,6 +52,17 @@ def get(realm, path):
         return json.load(res)
 
 
+def put(realm, body):
+    req = urllib.request.Request(f"{url}/admin/realms/{realm}", data=json.dumps(body).encode(), method="PUT",
+                                 headers={"Authorization": "Bearer " + token(),
+                                          "Content-Type": "application/json"})
+    urllib.request.urlopen(req, timeout=30).close()
+
+
+def events(realm):
+    return sorted(get(realm, "").get("enabledEventTypes") or [])
+
+
 def shape(realm, flow):
     """The flow as a list of what decides a sign-in: depth, order, kind, requirement and the settings of each step."""
     out = []
@@ -60,16 +76,19 @@ def shape(realm, flow):
     return out
 
 
+check(len(LINKING) == 4, f"the realm file keeps the four events of linking and unlinking: {LINKING}")
+put(old, {"realm": old, "enabledEventTypes": [e for e in EVENTS if e not in LINKING]})
 code, out = run()
 check(code == 3, f"without --apply, the old realm has changes pending (exit {code})")
 check("Nothing was changed" in out and "matura social first login" in out and "matura sso operator" in out
-      and "sign-in theme" in out and "/agents/consent" in out,
+      and "sign-in theme" in out and "/agents/consent" in out and "FEDERATED_IDENTITY_LINK" in out
+      and "/portal/account" in out,
       "and it says which: " + out.strip().replace("\n", " | ")[:300])
 check(all(f["alias"] != "matura social first login" for f in get(old, "/authentication/flows"))
-      and not get(old, "").get("loginTheme"), "and changes nothing")
+      and not get(old, "").get("loginTheme") and not set(LINKING) & set(events(old)), "and changes nothing")
 
 code, out = run("--apply")
-check(code == 0 and out.count("done:") == 4, f"--apply makes all four changes (exit {code}): " + out.strip()[-400:])
+check(code == 0 and out.count("done:") == 6, f"--apply makes all six changes (exit {code}): " + out.strip()[-400:])
 
 for args in ([], ["--apply"]):
     code, out = run(*args)
@@ -88,6 +107,10 @@ check(theme_old == theme_fresh == "matura", f"the sign-in theme is Matura's, as 
 uris_old, uris_fresh = sorted(console(old)["redirectUris"]), sorted(console(fresh)["redirectUris"])
 check(uris_old == uris_fresh and any(u.endswith("/agents/consent") for u in uris_old),
       f"the portal client's redirect URIs, the agent consent page among them, are a fresh import's: {uris_old}")
+home_old, home_fresh = console(old).get("baseUrl"), console(fresh).get("baseUrl")
+check(home_old == home_fresh and str(home_old).endswith("/portal/account"),
+      f"the portal client's home address is a fresh import's: {home_old}")
+check(events(old) == EVENTS, f"the realm keeps the realm file's event types: {events(old)}")
 check(all(not f["alias"].endswith(" incomplete") for f in get(old, "/authentication/flows")),
       "no half-made flow is left")
 sys.exit(1 if failed else 0)

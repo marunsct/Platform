@@ -7,7 +7,7 @@ import { renderPortal, signedIn, type Routes } from "../test/harness";
 
 const org = (id: string, slug: string, over: Record<string, unknown> = {}) => ({
   id, slug, name: slug[0]!.toUpperCase() + slug.slice(1), kind: "company", status: "active", plan: null, data_mode_default: "shared",
-  version: 1, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", tenant_role: "member", ...over,
+  version: 1, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", tenant_role: "owner", ...over,
 });
 
 function mine(list: ReturnType<typeof org>[], operator = false): Routes {

@@ -22,6 +22,8 @@ type importTenant struct {
 	Name       string              `json:"name"`
 	TenantRole string              `json:"tenant_role"` // owner, admin, billing or member (default)
 	AppRoles   []store.InvitedRole `json:"app_roles"`
+	// Collections are the organisation's role collections to give, by name (ignoring case); they must exist there
+	Collections []string `json:"collections"`
 }
 
 type importUser struct {
@@ -248,6 +250,9 @@ func (s *Server) importUsers(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			res.Joined = append(res.Joined, t.Slug)
+			if err := s.store.GiveRoleCollections(ctx, op, tid, ids[i], t.Collections); err != nil {
+				res.Issues = append(res.Issues, t.Slug+": collections: "+errorMessage(err))
+			}
 			for _, ar := range t.AppRoles {
 				if _, err := s.store.EnableApp(ctx, op, tid, ar.App); err != nil && !errors.Is(err, store.ErrConflict) {
 					res.Issues = append(res.Issues, t.Slug+"/"+ar.App+": "+errorMessage(err))

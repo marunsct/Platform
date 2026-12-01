@@ -1,28 +1,42 @@
 # Customer portal
 
 The customer portal is where an organisation's owners and admins manage their people and access without calling the
-API: members, invitations, app access and role grants, workspaces, each app's roles, and My account. maturad serves
-it at **`/portal/`**; there is nothing else to deploy. Technical details: [spec §5.2](../spec/02-technical-specification.md).
+API: members, invitations, app access and role grants, role collections, workspaces, each app's roles, and My account.
+maturad serves it at **`/portal/`**; there is nothing else to deploy. Technical details:
+[spec §5.2](../spec/02-technical-specification.md). The same bundle serves each organisation's portal for its members,
+`/portal/o/<address name>` ([organisation portals](portals.md)).
 
 ## Using it
 
+**Where people land.** After sign-in, a person with several organisations chooses one once per sign-in session;
+later visits open the one used last. In it, owners and admins land on the **Overview**, and members on the
+organisation's portal of apps (`/portal/o/<address name>`): the organisation's logo, colour and welcome line, a tile
+per app they hold a role in, **No apps yet** when they hold none, and no admin navigation
+([organisation portals](portals.md#maturas-portal-for-an-organisation)). If the organisation has a portal of its own
+and its owner turned on **Send members to this portal**, members are sent to that address instead. From the
+members' portal, **Organisation details** in the person menu opens the organisation's pages a member may read
+(Overview, Members, App access, Roles, Workspaces); owners and admins see **Manage organisation** there, and on the
+Overview and in the organisation switcher **Open the portal**.
+
 | Page | What you can do | Who |
 |---|---|---|
-| Overview (the organisation's home) | **Your apps** first: a tile per enabled app the person holds a role in, which opens it in this organisation (owners and admins also see apps without a launch address, greyed out); then organisation name, plan, status; counts of members, pending invitations (owners and admins), apps and workspaces; rename | everyone sees it; owners and admins rename |
-| Members | search and filter by role, status and "joined by sign-up link"; change a member's organisation role (owner, admin, member); remove a member; leave; **Manage** opens the member's sheet (below) | everyone sees it; owners and admins change roles and manage members; only owners make, change or remove owners, deactivated ones included; the last owner cannot be demoted, deactivated or leave |
-| Invitations | invite by email with an organisation role and a role per enabled app; resend; revoke; state badges (pending, accepted, revoked, expired). Open invitations follow a role that is renamed. **Self sign-up**: sign-up links ([how](../user-guide/organisation-admins.md#how-to-let-people-sign-up-with-a-link)) | owners and admins |
-| App access | enable or disable apps; grant a member an app role for the whole organisation or one workspace; revoke; for each enabled app, its services (database, cache, queue) with their state, mode and where they are | everyone sees it; owners and admins change it and see the services |
+| Overview (the organisation's home) | **Your apps** first: a tile per enabled app the person holds a role in, which opens it in this organisation (owners and admins also see apps without a launch address, greyed out); then organisation name, plan, status; counts of members, pending invitations (owners and admins), apps and workspaces; rename; **Open the portal**; **Needs attention**, including **How access to apps works has changed** until the [review](../user-guide/organisation-admins.md#how-to-review-access-after-the-upgrade) is done | everyone sees it; owners and admins rename and see the notices |
+| Members | search and filter by role, status and "joined by sign-up link"; **App access** per member (the number of apps, or **none**); change a member's organisation role (owner, admin, member); remove a member; leave; **Manage** opens the member's sheet (below) | everyone sees it; owners and admins change roles and manage members; only owners make, change or remove owners, deactivated ones included; the last owner cannot be demoted, deactivated or leave |
+| Invitations | invite by email with an organisation role, role collections and a role per enabled app (a warning when the person would get no access to any app); resend; revoke; state badges (pending, accepted, revoked, expired). Open invitations follow a role that is renamed. **Self sign-up**: sign-up links, which also name collections ([how](../user-guide/organisation-admins.md#how-to-let-people-sign-up-with-a-link)) | owners and admins |
+| App access | enable or disable apps; grant a member an app role for the whole organisation or one workspace (the app's suggested role is chosen first); revoke (refused for a role a collection gives); for each enabled app, its services (database, cache, queue) with their state, mode and where they are. `?review=defaults` is **Review access** after the change to access only through roles | everyone sees it; owners and admins change it, review access and see the services |
+| Role collections | bundles of roles of several apps, each role for the whole organisation or one workspace; give them to people, directory groups or everyone who joins; see where they are used ([how](../user-guide/organisation-admins.md#how-to-use-role-collections)) | owners and admins |
 | Workspaces | list, create, rename | everyone sees them; owners and admins change them |
-| Roles | each app's roles, the permissions they grant and which is the default (read-only: roles apply in every organisation, and operators change them in the operator area) | everyone |
+| Roles | each app's roles, the permissions they grant, which is the default (the suggested one) and which owners hold (**owners**) (read-only: roles apply in every organisation, and operators change them in the operator area) | everyone |
 | Agents | create service accounts and AI agents (client secret shown once); rotate the secret (asks first); deactivate (kill switch) or reactivate; delete | owners and admins |
 | Single sign-on | verify email domains (TXT record shown to copy; check now, which says when the record is not found yet and shows why); only owners remove a verified one; connect an OIDC or SAML identity provider and copy the redirect URI, entity ID and metadata for its administrator; disconnect | owners and admins manage domains; only owners connect and disconnect (admins see the connection) |
 | Directory sync | SCIM base URL and tokens (created, shown once, revoked); map identity-provider groups to app roles (removing a mapping asks first) | owners manage tokens; owners and admins manage mappings |
 | Audit log | filter by actor, action and dates; open an event for its details and hashes (its action is a button, so the keyboard works); verify the hash chain; **Export** the chosen dates; **Streaming destinations** (below) | owners and admins |
+| Settings › Portal | the organisation's portal: its address to copy; branding (logo, accent colour, welcome line, support link) with a preview; **Members use** Matura's portal or **Our own portal**, which connects one ([organisation portals](portals.md#use-a-portal-of-your-own)) | owners and admins change the branding; only owners connect, change or disconnect the organisation's own portal and choose where members land |
 | Settings | security policy: require a second factor, longest sign-in and idle time, email domains that may be invited, IP allow-list (owners only; a list that leaves out your own address is refused); **Require single sign-on** (owners only; needs a connected identity provider); plan and usage against its limits (read-only); owners delete the organisation (typing its name); support access: choose whether operators need an owner's approval (default), may start without it, or are refused; see every request with who answered and how often it was used; approve, deny, revoke; **Assistant**: whether the organisation uses the [in-product assistant](assistant.md), what is sent to its model, and this month's use | owners and admins change the security policy (only owners turn the second-factor rule off); owners require single sign-on, delete the organisation, change and answer support access, and turn the assistant on or off; admins see those |
-| My account | your profile as Matura knows it, a link to edit it at the identity provider, your organisations; **Second factor: on / off** with a link to manage or remove it; **Appearance**: theme, single-key shortcuts, collapsed sidebar | everyone |
+| My account | your profile as Matura knows it, a link to edit it at the identity provider, your organisations; **Sign-in methods**: password, Google and GitHub with **Connect** and **Disconnect**, an organisation's single sign-on, passkeys ([how](../user-guide/members.md#how-to-connect-google-or-github-to-your-account); only with real sign-in); **Second factor: on / off** with a link to manage or remove it; **Appearance**: theme, single-key shortcuts, collapsed sidebar. Inside an organisation's portal it is `/portal/o/<address name>/account` | everyone |
 
 **Finding your way.** The sidebar groups an organisation's pages: **Overview**; **People** (Members, Invitations);
-**Access** (App access, Roles, Workspaces, Agents); **Security** (Single sign-on, Directory sync, Audit log);
+**Access** (App access, Roles, Role collections, Workspaces, Agents); **Security** (Single sign-on, Directory sync, Audit log);
 **Settings**. Pages for owners and admins are left out for others. **My account** is at the foot, above the user menu
 (theme, keyboard shortcuts, sign out). On a wide screen the sidebar folds to icons; on a phone it is a menu. The top
 bar holds the breadcrumbs (organisation or Installation › page › record), **Search or jump to**, the **Apps** menu (the
@@ -34,7 +48,7 @@ app** and so on), open an app, find a member by name or email (two letters or mo
 operators, find a tenant or a user. With the assistant on, its last line asks the assistant what you typed.
 
 **Keyboard shortcuts.** `?` lists them. `g` then `o` (Overview), `m` (Members), `i` (Invitations), `a` (App access),
-`r` (Roles), `w` (Workspaces) or `s` (Settings) goes to that page; `Ctrl J` (`⌘J`) opens the assistant. Shortcuts
+`r` (Roles), `c` (Role collections), `w` (Workspaces) or `s` (Settings) goes to that page; `Ctrl J` (`⌘J`) opens the assistant. Shortcuts
 without `Ctrl` or `⌘` do nothing while a field, list, menu or dialog has the focus, and can be turned off in the user
 menu or under **Appearance** (WCAG 2.1.4); the choice is kept in the browser.
 
@@ -59,6 +73,10 @@ member, with their role and app roles, but ends their access to this organisatio
 for it until you **Reactivate** them. Their **Sessions**, **Sign out everywhere** and **Reset second factors** concern
 their whole account, so they are offered only for accounts your organisation governs (it verified their email domain,
 or created the account); otherwise the sheet shows the server's reason. Signing out ends every session of theirs.
+**Access to apps** in the sheet lists the role collections they hold (**Add a collection**, or remove one; one held
+through a directory group is changed there), then per app each role in effect with where it comes from (**by hand**,
+**collection (…)**, **directory (…)**, **owner**), **Remove** for roles given by hand, and **Give a role**; **No
+access to any app** when they have none.
 
 **Exporting and streaming the audit log.** **Export** downloads the events of the dates chosen under **From** and
 **To** (all of them without dates), oldest first, one JSON object per line with its hashes; the actor and action
@@ -261,12 +279,14 @@ flow works there against a local Keycloak. With a maturad in dev mode no Keycloa
 - **Mutations** show a toast on success and the server's problem `detail` on failure. Role changes and grant
   revokes update the screen first and roll back on error.
 - **Keep the bundle small:** `make portal-size` (`scripts/portal-size.mjs`) prints each built file and fails over the
-  budgets: 135 kB gzip for the entry script, 30 kB for the largest page chunk, 12 kB for the stylesheet, 110 kB for
+  budgets: 142 kB gzip for the entry script (raised from 135 kB, which stays the target; the reason is in the
+  script), 30 kB for the largest page chunk, 25 kB for the assistant's chunk, 12 kB for the stylesheet, 110 kB for
   all fonts, 215 kB for a cold load. maturad serves the build compressed with gzip. Check before adding a dependency.
 
 ## Not built yet
 
 From doc 05 and TS8/TS9: API keys, groups, per-workspace member lists, bulk CSV invitations and temporary passwords in the portal (the API has both), tenant-scoped custom roles (RL-7; operators edit an app's roles today, under Installation),
-agent grants and expiry, an organisation's own webhooks, branding, and translations. Doc 18's wider gates (Storybook, axe,
+agent grants and expiry, an organisation's own webhooks, branding of the admin pages (the members' portal has its
+own, under **Settings › Portal**), a domain of an organisation's own for its portal, and translations. Doc 18's wider gates (Storybook, axe,
 Lighthouse in CI, DTCG tokens through Style Dictionary) are still to come; its choice of Base UI, TanStack Table and
 Inter was replaced by the [portal redesign](../review/2026-11-29-portal-redesign.md).

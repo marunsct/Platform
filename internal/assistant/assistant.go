@@ -95,6 +95,8 @@ type Problem struct {
 	Code       string
 	Detail     string
 	RetryAfter time.Duration
+	// Fields are errors at a task form's fields, by field name (the problem's fields member).
+	Fields map[string]string
 }
 
 func (p *Problem) Error() string { return p.Code + ": " + p.Detail }
@@ -273,8 +275,14 @@ type Options struct {
 	// DocBase is where citations link to: the guides at the running release's tag. Empty: citations carry the
 	// section's path only.
 	DocBase string
-	Now     func() time.Time
-	Log     *slog.Logger
+	// Tasks are the tasks with a form the server writes (the task registry, work package S2), for next steps.
+	// Without them, they are those of Forms.
+	Tasks []TaskRef
+	// Forms is the task registry (LoadTasks, DefaultTasks): the forms the server writes for start_task and the task
+	// routes. Empty: no task is offered and the model has no start_task.
+	Forms []*Task
+	Now   func() time.Time
+	Log   *slog.Logger
 }
 
 // Service is the assistant. It holds no tenant data between calls and is safe for concurrent use.
@@ -296,6 +304,9 @@ func New(o Options) (*Service, error) {
 	if o.Catalogue == nil || o.Knowledge == nil || o.Store == nil || o.Models == nil || o.Settings == nil {
 		return nil, errors.New("assistant: Catalogue, Knowledge, Models, Settings and Store are required")
 	}
+	if o.Tasks == nil {
+		o.Tasks = TaskRefs(o.Forms)
+	}
 	s := &Service{o: o, limits: o.Limits.withDefaults(), redact: redact.New(o.Catalogue), now: o.Now, log: o.Log,
 		screens: o.Knowledge.Corpus().Screens}
 	if s.now == nil {
@@ -311,7 +322,7 @@ func New(o Options) (*Service, error) {
 	for _, t := range s.tools {
 		s.byName[t.name] = t
 	}
-	s.system = systemPrompt(o.Knowledge.Corpus().ProductMap())
+	s.system = systemPrompt(o.Knowledge.Corpus().ProductMap(), o.Forms)
 	return s, nil
 }
 

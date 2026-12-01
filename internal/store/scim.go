@@ -333,8 +333,8 @@ func (s *Store) scimLastOwner(ctx context.Context, tenantID, userID uuid.UUID, e
 
 // ProvisionSCIMUser records a provisioned user whose account exists in the identity provider; in.Account is recorded
 // with it when Matura does not know the account yet. A person already in the tenant (say, who joined through SSO just
-// in time) is adopted; anyone else joins with the SSO connection's default tenant role (else member) and each enabled
-// app's default role, within the plan's member limit.
+// in time) is adopted; anyone else joins with the SSO connection's default tenant role (else member), within the plan's
+// member limit, and gets the role collections given to everyone who joins (grantOnJoin).
 func (s *Store) ProvisionSCIMUser(ctx context.Context, in SCIMUser) (SCIMUser, error) {
 	out, err := s.provisionSCIMUser(ctx, in, false)
 	if errors.Is(err, ErrConflict) && in.Account != nil {
@@ -392,7 +392,8 @@ func (s *Store) provisionSCIMUser(ctx context.Context, in SCIMUser, dryRun bool)
 			if _, err := addMember(ctx, tx, tid, uid, role, true); err != nil {
 				return err
 			}
-			if err := grantDefaults(ctx, tx, tid, uid, nil); err != nil {
+			// the collections given to everyone who joins and the directory groups' roles; nobody chose roles here
+			if err := grantOnJoin(ctx, tx, tid, uid, Join{Source: "directory"}); err != nil {
 				return err
 			}
 		}

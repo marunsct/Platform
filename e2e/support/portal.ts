@@ -22,6 +22,7 @@ export class Problems {
   private found: { status?: number; url: string; text: string }[] = [];
   private expected: { status: number; url: RegExp }[] = [];
   private known: RegExp[] = [];
+  private consoleKnown: RegExp[] = [];
 
   /** Starts watching a context. Wait for it before opening the context's first page. */
   async watch(context: BrowserContext) {
@@ -53,6 +54,11 @@ export class Problems {
     this.expected.push({ status, url });
   }
 
+  /** A console error with a known cause outside Matura, such as a refusal the browser may not read (CORS). */
+  expectConsole(message: RegExp) {
+    this.consoleKnown.push(message);
+  }
+
   /** A page error with a known cause outside Matura. */
   expectPageError(message: RegExp) {
     this.known.push(message);
@@ -62,6 +68,7 @@ export class Problems {
     return this.found
       .filter((f) => !this.expected.some((e) => e.status === f.status && e.url.test(f.url)))
       .filter((f) => !(f.text.startsWith("page error: ") && this.known.some((re) => re.test(f.text))))
+      .filter((f) => !(f.text.startsWith("console: ") && this.consoleKnown.some((re) => re.test(f.text))))
       .map((f) => f.text);
   }
 }

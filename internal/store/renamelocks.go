@@ -75,6 +75,7 @@ func lockNow(ctx context.Context, tx pgx.Tx, query string, args ...any) error {
 func lockRenamedRows(ctx context.Context, tx pgx.Tx, app App, from, to string) ([]uuid.UUID, error) {
 	rows, err := tx.Query(ctx, `SELECT tenant_id FROM role_grant WHERE app_id = $1 AND role = $2
 		UNION SELECT tenant_id FROM scim_group_mapping WHERE app_id = $1 AND role IN ($2, $3)
+		UNION SELECT tenant_id FROM role_collection_item WHERE app_id = $1 AND role = $2
 		UNION SELECT tenant_id FROM invitation WHERE state IN ('pending', 'expired')
 			AND app_roles @> jsonb_build_array(jsonb_build_object('app', $4::text, 'role', $2::text))
 		ORDER BY 1`, app.ID, from, to, app.Slug)
@@ -95,6 +96,10 @@ func lockRenamedRows(ctx context.Context, tx pgx.Tx, app App, from, to string) (
 			WHERE app_id = $1 AND role = $2) FOR KEY SHARE`, []any{app.ID, from}},
 		{`SELECT 1 FROM role_grant WHERE app_id = $1 AND role = $2 FOR UPDATE`, []any{app.ID, from}},
 		{`SELECT 1 FROM scim_group_mapping WHERE app_id = $1 AND role IN ($2, $3) FOR UPDATE`, []any{app.ID, from, to}},
+		// a collection's items follow the rename (ON UPDATE CASCADE), and their workspaces are checked as keys
+		{`SELECT 1 FROM workspace WHERE (tenant_id, id) IN (SELECT tenant_id, workspace_id FROM role_collection_item
+			WHERE app_id = $1 AND role = $2) FOR KEY SHARE`, []any{app.ID, from}},
+		{`SELECT 1 FROM role_collection_item WHERE app_id = $1 AND role = $2 FOR UPDATE`, []any{app.ID, from}},
 		{`SELECT 1 FROM invitation i WHERE ` + invitationNames + ` FOR UPDATE`, []any{app.Slug, from}},
 	} {
 		if err := lockNow(ctx, tx, l.query, l.args...); err != nil {

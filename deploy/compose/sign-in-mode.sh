@@ -16,7 +16,8 @@ if [ -z "$chosen" ] && [ "$last" = oidc ]; then
 NOT STARTING maturad: this stack uses real sign-in (oidc), but MATURA_COMPOSE_AUTH is not set, which would silently
 switch it to development mode, where anyone is whoever they say they are. Choose one:
 
-  keep real sign-in, from now on:   echo MATURA_COMPOSE_AUTH=oidc > deploy/compose/.env
+  keep real sign-in, from now on:   echo MATURA_COMPOSE_AUTH=oidc >> deploy/compose/.env
+                                    (adds the line; if the file already sets MATURA_COMPOSE_AUTH, change that line)
   keep it for this terminal only:   export MATURA_COMPOSE_AUTH=oidc
   switch to development mode:       export MATURA_COMPOSE_AUTH=dev
 

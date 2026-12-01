@@ -50,7 +50,7 @@ describe("creating an organisation", () => {
     });
     fireEvent.click(await screen.findByRole("button", { name: /Acme/ }));
     fireEvent.click(screen.getByRole("button", { name: "Create organisation" }));
-    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Second" } });
+    fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "Second" } });
     fireEvent.click(screen.getByRole("button", { name: "Create" }));
     await waitFor(() => expect(sent).toEqual({ name: "Second", slug: "second" }));
   });

@@ -207,6 +207,10 @@ func run(ctx context.Context, log *slog.Logger) error {
 	streamer := &audit.Streamer{Store: st, Keys: keys, Log: log, Client: cfg.Outbound.Client(10 * time.Second)}
 	go streamer.Run(background)
 	privacyWorker := &privacy.Worker{Store: st, Log: log} // started below, as the purger is
+	// each organisation's one-time change to access only through roles, and role collection changes too large for
+	// one request (docs/review/2026-11-30-portals-roles-linking.md §2.3, §2.5); it needs no OpenFGA
+	go (&access.CollectionsWorker{Store: st, Log: log, PublicURL: cfg.PublicURL,
+		ProductName: cfg.ProductName}).Run(background)
 	if adapter, err := billingAdapter(); err != nil {
 		return err
 	} else if adapter != nil {
@@ -263,6 +267,7 @@ func run(ctx context.Context, log *slog.Logger) error {
 		server.SetKeycloak(kc, cfg.Issuer)
 		server.SetUserDirectory(kc) // erasure deletes the Keycloak account too
 		purger.IdentityProviders, privacyWorker.Directory = kc, kc
+		purger.PortalClients = kc // organisations' own portals (internal/lifecycle/portals.go)
 	} else {
 		log.Warn("MATURA_KEYCLOAK_CLIENT_SECRET is not set: session, MFA and SSO endpoints answer 503")
 	}
@@ -276,6 +281,10 @@ func run(ctx context.Context, log *slog.Logger) error {
 		DiscoveryURL: realmDiscoveryURL(cfg)})
 	if !cfg.SelfSignup {
 		log.Info("MATURA_SELF_SIGNUP=off: organisations cannot make sign-up links, and existing ones do not work")
+	}
+	server.SetExternalPortals(cfg.ExternalPortals)
+	if !cfg.ExternalPortals {
+		log.Info("MATURA_EXTERNAL_PORTALS=off: organisations cannot connect a portal of their own, and connected ones do not work")
 	}
 	// social sign-in (access features §2): the reconciler makes the providers in Keycloak from these settings, and
 	// disables the ones it made when their settings go away. One replica writes (the leader); it retries until

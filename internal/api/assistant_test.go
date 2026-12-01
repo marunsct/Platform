@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -837,4 +838,117 @@ func TestAssistantSettingsReachEveryReplica(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+// turnWith sends a turn's body (message, answer or repeat) and reads the whole answer.
+func (e *assistantEnv) turnWith(c client, conv string, body map[string]any) []sse {
+	e.t.Helper()
+	res, err := http.DefaultClient.Do(c.request("POST", e.base()+"/conversations/"+conv+"/turns", body))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(res.Body)
+		e.t.Fatalf("turn: %d %s", res.StatusCode, b)
+	}
+	evs, _ := readEvents(e.t, res.Body, nil)
+	return evs
+}
+
+// TestAssistantAnswerAndRepeat (docs/review/2026-11-30-assistant-ux.md §5): a question's options come from the
+// organisation, the answer is posted by value and written into the conversation by the server, widgets and steps come
+// back with the conversation, a confirmation says what comes next, and Propose it again is asked for by the
+// proposal's id.
+func TestAssistantAnswerAndRepeat(t *testing.T) {
+	e := newAssistantEnv(t)
+	conv := e.conversation(e.owner)
+	e.model.set(fake.New(
+		call("ask", map[string]any{"questions": []any{
+			map[string]any{"header": "Member", "question": "Who?", "kind": "one", "options": nil, "source": "members", "source_arg": nil, "format": nil},
+			map[string]any{"header": "Role", "question": "Which role?", "kind": "one", "options": nil, "source": "tenant_roles", "source_arg": nil, "format": nil},
+		}}),
+		say("Choose above."),
+		say("Thanks."),
+	))
+	evs := e.turn(e.owner, conv, "change someone's role")
+	asks := ofType(evs, "ask")
+	if len(asks) != 1 {
+		t.Fatalf("events: %+v", evs)
+	}
+	var ask struct {
+		ID        string `json:"id"`
+		Type      string `json:"type"`
+		Questions []struct {
+			Options []struct{ Value, Label string } `json:"options"`
+		} `json:"questions"`
+		Choices []string `json:"choices"`
+	}
+	if err := json.Unmarshal(asks[0].Data, &ask); err != nil || ask.Type != "ask" || len(ask.Questions) != 2 || len(ask.Choices) != 2 {
+		t.Fatalf("ask: %s", asks[0].Data)
+	}
+	member := ""
+	for _, o := range ask.Questions[0].Options {
+		if o.Value == e.member.user.String() {
+			member = o.Value
+		}
+	}
+	if member == "" {
+		t.Fatalf("the member is not among the options: %s", asks[0].Data)
+	}
+	turns := e.base() + "/conversations/" + conv + "/turns"
+	// one of message, answer and repeat; values among the options
+	e.owner.must(http.StatusBadRequest, "POST", turns, map[string]any{"message": "x", "answer": map[string]any{"ask_id": ask.ID, "values": [][]string{{member}, {"admin"}}}})
+	e.owner.must(http.StatusBadRequest, "POST", turns, map[string]any{"answer": map[string]any{"values": [][]string{}}})
+	if _, out := e.owner.do("POST", turns, map[string]any{"answer": map[string]any{"ask_id": ask.ID, "values": [][]string{{"someone"}, {"admin"}}}}); out["status"] != float64(http.StatusUnprocessableEntity) {
+		t.Fatalf("a value outside the options: %v", out)
+	}
+	e.turnWith(e.owner, conv, map[string]any{"answer": map[string]any{"ask_id": ask.ID, "values": [][]string{{member}, {"admin"}}, "other": nil}})
+	if code, out := e.owner.do("POST", turns, map[string]any{"answer": map[string]any{"ask_id": ask.ID, "values": [][]string{{member}, {"admin"}}}}); code != http.StatusConflict || !strings.HasSuffix(fmt.Sprint(out["type"]), "/question-answered") {
+		t.Fatalf("answered twice: %d %v", code, out)
+	}
+	th := e.owner.must(http.StatusOK, "GET", e.base()+"/conversations/"+conv, nil)
+	var kinds []string
+	for _, raw := range th["messages"].([]any) {
+		m := raw.(map[string]any)
+		k := m["role"].(string)
+		if w, ok := m["widget"].(map[string]any); ok {
+			k += ":" + w["type"].(string)
+		}
+		if o, ok := m["origin"].(string); ok {
+			k += ":" + o
+		}
+		kinds = append(kinds, k)
+	}
+	if got := strings.Join(kinds, ","); got != "user:typed,tool,assistant,widget:ask,user:choice,assistant" {
+		t.Fatalf("messages: %s", got)
+	}
+	if first := th["messages"].([]any)[2].(map[string]any); first["steps"] == nil {
+		t.Fatalf("the answer has no steps: %v", first)
+	}
+
+	// a confirmation carries its next steps (the task of the catalogue's next: createGrant), and the decided proposal
+	// can be repeated
+	id := e.proposal(e.owner, conv, "create_workspace", map[string]any{"name": "Marketing", "reason": "asked"})
+	out := e.owner.must(http.StatusOK, "POST", e.base()+"/actions/"+id+":confirm", nil)
+	if next, ok := out["next"].([]any); !ok || len(next) != 1 || next[0].(map[string]any)["id"] != "grant_app_role" {
+		t.Fatalf("outcome: %v", out)
+	}
+	card := out["action"].(map[string]any)["card"].(map[string]any)
+	if card["action"] != "Create workspace" || card["page_title"] != "Workspaces" || card["facts"] == nil {
+		t.Fatalf("card: %v", card)
+	}
+	e.model.set(fake.New(say("Proposing it again.")))
+	e.turnWith(e.owner, conv, map[string]any{"repeat": map[string]any{"action_id": id}})
+	msgs := e.owner.must(http.StatusOK, "GET", e.base()+"/conversations/"+conv, nil)["messages"].([]any)
+	var last map[string]any
+	for _, raw := range msgs {
+		if m := raw.(map[string]any); m["role"] == "user" {
+			last = m
+		}
+	}
+	if last["origin"] != "quoted" || last["content"] != "Please propose this again: Create the workspace Marketing" {
+		t.Fatalf("the repeat: %v", last)
+	}
+	e.owner.must(http.StatusNotFound, "POST", turns, map[string]any{"repeat": map[string]any{"action_id": ids.New()}})
 }

@@ -7,6 +7,7 @@ import { useRailCollapsed, useThemeChoice } from "../app/preferences";
 import { useMe, useTenants } from "../app/queries";
 import { PageHeader, QueryView } from "../app/states";
 import { setSingleKeys, useSingleKeys } from "../app/shortcuts";
+import { SignInMethods } from "../app/SignInMethods";
 import type { MyTenant } from "../lib/types";
 import { Avatar, Badge, Card, DataTable, DescriptionList, EmptyState, RadioCards, Seal, Section, Switch, type Column } from "../ui";
 
@@ -149,6 +150,7 @@ export function AccountPage() {
             );
           }}
         </QueryView>
+        <SignInMethods />
         <SecurityRows />
         <Section title="My organisations">
           <QueryView query={tenants} rows={2}>

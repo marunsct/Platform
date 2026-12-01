@@ -44,6 +44,9 @@ export function MembersPage() {
   const [sent, setSent] = useState<Invitation | null>(null);
   const members = useQuery(queries.members(ep, tid));
   const grants = useQuery(queries.grants(ep, tid));
+  const tenantApps = useQuery(queries.tenantApps(ep, tid));
+  const apps = useQuery(queries.apps(ep));
+  const tenant = useQuery({ ...queries.tenant(ep, tid), enabled: canManage });
   // the labels of sign-up links, for "joined by sign-up link (label)"; owners and admins only
   const links = useQuery({ ...queries.signupLinks(ep, tid), enabled: canManage });
   const linkLabel = (id: string | null | undefined) => links.data?.items.find((l) => l.id === id)?.label;
@@ -57,6 +60,20 @@ export function MembersPage() {
     }
     return m;
   }, [grants.data]);
+
+  /** How many apps a person can open: those they hold a role in, and for an owner those with an owner role. */
+  const appCount = useMemo(() => {
+    if (!grants.data) return null;
+    const enabled = tenantApps.data && new Set(tenantApps.data.filter((a) => a.status === "enabled").map((a) => a.app));
+    const owned = (apps.data ?? []).filter((a) => a.manifest?.owner_role && enabled?.has(a.slug)).map((a) => a.slug);
+    // until the organisation has moved to access only through roles, its admins hold the owner roles too
+    const adminsToo = tenant.data?.access?.changed_at === null;
+    return (m: Member) => {
+      const held = new Set(grants.data.filter((g) => g.status === "active" && g.subject_id === m.user_id && (!enabled || enabled.has(g.app))).map((g) => g.app));
+      if (m.tenant_role === "owner" || (adminsToo && m.tenant_role === "admin")) owned.forEach((a) => held.add(a));
+      return m.status === "active" ? held.size : 0;
+    };
+  }, [grants.data, tenantApps.data, apps.data, tenant.data]);
 
   const changeRole = useMutation({
     mutationFn: ({ uid, role }: { uid: string; role: TenantRole }) => ep.setMemberRole(tid, uid, role),
@@ -136,6 +153,16 @@ export function MembersPage() {
         </div>
       ),
     },
+    {
+      id: "access",
+      header: "App access",
+      className: "sm:w-28",
+      cell: (m) => {
+        if (!appCount) return <span className="text-small text-fg-subtle">—</span>;
+        const n = appCount(m);
+        return n ? <span className="text-small whitespace-nowrap text-fg">{n === 1 ? "1 app" : `${n} apps`}</span> : <Badge tone="warning">none</Badge>;
+      },
+    },
     { id: "joined", header: "Joined", className: "text-fg-muted sm:whitespace-nowrap", cell: (m) => formatDate(m.joined_at) },
   ];
 
@@ -171,7 +198,7 @@ export function MembersPage() {
               (!search.status || m.status === search.status) &&
               (search.source !== "signup" || m.source === "signup"),
           );
-          if (list.length === 0) return <EmptyState illustration="people" title="No members yet" />;
+          if (list.length === 0) return <EmptyState illustration="people" title="No members yet" ask="empty" />;
           return (
             <>
               <FilterBar

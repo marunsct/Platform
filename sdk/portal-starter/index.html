@@ -1,0 +1,41 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- 1. connect-src: your Matura address and your identity provider's origin, nothing else -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self';
+    img-src 'self' data:; connect-src http://localhost:6001 http://localhost:6002; base-uri 'none'; form-action 'none';
+    object-src 'none'">
+  <meta name="referrer" content="no-referrer">
+  <!-- 2. the settings Matura shows when you connect this portal (Settings, Portal). None of them is a secret -->
+  <meta name="matura-api" content="http://localhost:6001">
+  <meta name="matura-issuer" content="http://localhost:6002/realms/matura">
+  <meta name="matura-organisation" content="acme">
+  <meta name="matura-client-id" content="matura-portal-00000000-0000-0000-0000-000000000000">
+  <title>Your apps</title>
+  <link rel="stylesheet" href="portal.css">
+  <script src="portal.js" type="module"></script>
+</head>
+<body>
+  <header id="bar">
+    <img id="logo" alt="" hidden>
+    <strong id="name">Your apps</strong>
+    <button id="sign-out" type="button" hidden>Sign out</button>
+  </header>
+  <main>
+    <h1>Your apps</h1>
+    <p id="welcome" hidden></p>
+    <p id="status" role="status">Loading</p>
+    <button id="sign-in" type="button" hidden>Sign in</button>
+    <ul id="apps"></ul>
+  </main>
+  <footer>
+    <a id="account" hidden>My account</a>
+    <a id="organisations" hidden>Switch organisation</a>
+    <a id="manage" hidden>Manage organisation</a>
+    <a id="support" hidden>Support</a>
+  </footer>
+</body>
+</html>

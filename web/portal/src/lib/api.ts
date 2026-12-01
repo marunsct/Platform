@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // HTTP client for maturad's API on the same origin. Errors come back as problem+json (RFC 9457) and surface as
-// ApiError; a 401 starts signing in again (once: see Auth.reauthenticate); every POST carries an Idempotency-Key so
-// a retry never runs twice.
+// ApiError; a 401 starts signing in again (once: see Auth.reauthenticate), unless the server asks for a newer or
+// stronger sign-in for one action, which the page that asked does; every POST carries an Idempotency-Key so a retry
+// never runs twice.
 import type { Auth } from "./auth";
+
+/** The problem type of a 401 for a session that is good but too old, or too weak, for the action (RFC 9470). */
+const STEP_UP = "insufficient-user-authentication";
 
 export class ApiError extends Error {
   constructor(
@@ -15,6 +19,10 @@ export class ApiError extends Error {
     readonly tenants?: string[],
     /** The setting an "invalid-configuration" refusal names. */
     readonly field?: string,
+    /** What an "insufficient-user-authentication" refusal asks the next sign-in for. */
+    readonly signIn?: { maxAge?: number; acrValues?: string },
+    /** What a refusal says about each field of a form, by name. */
+    readonly fields?: Record<string, string>,
   ) {
     super(detail || `request failed (${status})`);
     this.name = "ApiError";
@@ -83,8 +91,10 @@ export function createApiClient(o: ApiClientOptions): ApiClient {
       throw new ApiError(0, "network", "Could not reach the server. Check your connection and try again.");
     }
     if (res.status === 401) {
+      const refused = await toError(res);
+      if (refused.code === STEP_UP) throw refused; // signing in again here would only meet the same refusal
       if (o.auth.reauthenticate()) throw new ApiError(401, "unauthenticated", "Your session ended. Signing you in again…");
-      const { detail } = await toError(res);
+      const { detail } = refused;
       throw new ApiError(
         401,
         "session-rejected",
@@ -121,17 +131,21 @@ async function toError(res: Response): Promise<ApiError> {
   let detail = "";
   let tenants: string[] | undefined;
   let field: string | undefined;
+  let signIn: ApiError["signIn"];
+  let fields: Record<string, string> | undefined;
   try {
-    const p = (await res.json()) as { type?: string; detail?: string; title?: string; tenants?: string[]; field?: string };
+    const p = (await res.json()) as { type?: string; detail?: string; title?: string; tenants?: string[]; field?: string; max_age?: number; acr_values?: string; fields?: Record<string, string> };
+    fields = p.fields;
     type = p.type ?? type;
     detail = p.detail ?? p.title ?? "";
     tenants = p.tenants;
     field = p.field;
+    if (p.max_age !== undefined || p.acr_values !== undefined) signIn = { maxAge: p.max_age, acrValues: p.acr_values };
   } catch {
     // not problem+json: keep the status
   }
   const retryAfter = parseRetryAfter(res.headers.get("Retry-After"));
-  return new ApiError(res.status, type, detail || res.statusText || `request failed (${res.status})`, retryAfter, tenants, field);
+  return new ApiError(res.status, type, detail || res.statusText || `request failed (${res.status})`, retryAfter, tenants, field, signIn, fields);
 }
 
 /** Retry-After in seconds: a number of seconds or an HTTP date. */

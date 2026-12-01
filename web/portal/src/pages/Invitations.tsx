@@ -3,6 +3,7 @@ import { lazy, Suspense, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Search, UserPlus } from "lucide-react";
 import { AdminPage } from "../app/AdminPage";
+import { useCollections } from "../app/collections";
 import { useCommand } from "../app/commands";
 import { useApp } from "../app/context";
 import { JoinPolicy } from "../app/JoinPolicy";
@@ -10,6 +11,7 @@ import { optimisticList } from "../app/optimistic";
 import { keys, queries, useCurrentTenant } from "../app/queries";
 import { PageHeader, QueryView, errorText, formatDate, formatDateTime, relative } from "../app/states";
 import { needsInvitation } from "../lib/errors";
+import { cleared, prefill } from "../lib/prefill";
 import type { Invitation, InvitationState } from "../lib/types";
 import { Badge, Button, ConfirmDialog, cx, DataTable, EmptyState, FilterBar, StatusBadge, Tooltip, useToast, type Column, type RowAction } from "../ui";
 import { InviteDialog, LinkDialog } from "./InviteDialog";
@@ -63,12 +65,15 @@ function InvitationsContent() {
   const { tid, canManage, isOwner } = useCurrentTenant();
   const qc = useQueryClient();
   const toast = useToast();
-  const [search, setSearch] = usePageSearch<{ invite?: boolean; q?: string; state?: string }>();
+  const [search, setSearch] = usePageSearch<{ invite?: boolean; signup?: boolean; q?: string; state?: string }>();
   const [sent, setSent] = useState<Invitation | null>(null);
   const [revoking, setRevoking] = useState<Invitation | null>(null);
-  const setInviting = (invite: boolean) => setSearch({ invite });
+  // closing the dialog takes what its link carried out of the address
+  const setInviting = (invite: boolean) => setSearch({ invite, ...(invite ? {} : cleared("invite")) });
   const invitations = useQuery(queries.invitations(ep, tid));
   useCommand({ id: "invitation.invite", label: "Invite people", run: () => setInviting(true), when: canManage });
+  // the names of the collections invitations give, asked for only when one names any
+  const collections = useCollections(tid, !!invitations.data?.some((i) => i.collections?.length));
 
   const change = (id: string, to: (x: Invitation) => Invitation) =>
     optimisticList<Invitation>(qc, keys.invitations(tid), { update: (x) => (x.id === id ? to(x) : x) });
@@ -120,7 +125,10 @@ function InvitationsContent() {
       cell: (inv) => (
         <div className="flex flex-wrap gap-1 max-sm:justify-end">
           <Badge tone={inv.tenant_role === "member" ? "neutral" : "accent"}>{inv.tenant_role}</Badge>
-          {inv.app_roles.map((r) => (
+          {inv.collections?.map((id) => (
+            <Badge key={id}>collection: {collections.data?.find((c) => c.id === id)?.name ?? "…"}</Badge>
+          ))}
+          {inv.app_roles?.map((r) => (
             <Badge key={r.app + r.role}>
               {r.app}: {r.role}
             </Badge>
@@ -172,7 +180,7 @@ function InvitationsContent() {
       {canManage ? <JoinPolicy /> : null}
       {canManage ? (
         <Suspense fallback={null}>
-          <SignupLinks tid={tid} />
+          <SignupLinks tid={tid} prefill={search.signup ? prefill("signup", search).values : undefined} onClosed={() => setSearch({ signup: false, ...cleared("signup") })} />
         </Suspense>
       ) : null}
       <QueryView query={invitations} forbidden="see and send invitations">
@@ -182,6 +190,7 @@ function InvitationsContent() {
               <EmptyState
                 illustration="people"
                 title="No invitations yet"
+                ask="empty"
                 action={
                   canManage ? (
                     <Button variant="primary" onClick={() => setInviting(true)}>
@@ -222,6 +231,7 @@ function InvitationsContent() {
       {canManage ? (
         <InviteDialog
           open={!!search.invite}
+          initial={prefill("invite", search).values}
           onClose={() => setInviting(false)}
           onSent={(inv) => {
             setInviting(false);

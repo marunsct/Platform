@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 # Checks scripts/backup.sh against a real Postgres and OpenFGA (throwaway containers): a permission tuple written
-# before the backup survives restore-test and a real restore. Needs docker, curl and python3.
+# before the backup survives restore-test and a real restore. Needs docker, curl and python3. BACKUP_TEST_SUFFIX is
+# added to its container and network names, BACKUP_TEST_PORT is OpenFGA's port on this machine (default 16904).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-n=matura-deploytest-backup port=${BACKUP_TEST_PORT:-16904}
+n=matura-deploytest-backup${BACKUP_TEST_SUFFIX:-} port=${BACKUP_TEST_PORT:-16904}
 cleanup() { docker rm -f -v $n-pg $n-fga >/dev/null 2>&1 || true; docker network rm $n >/dev/null 2>&1 || true; }
 trap cleanup EXIT; cleanup
 docker network create $n >/dev/null

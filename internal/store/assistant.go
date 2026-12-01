@@ -44,14 +44,26 @@ const (
 	AssistantRoleAssistant = "assistant" // the model's answer
 	AssistantRoleTool      = "tool"      // a compact summary of what the tools of a turn did, without tenant data
 	AssistantRoleOutcome   = "outcome"   // a confirmed action's redacted result
+	// AssistantRoleWidget is what the server drew besides text: a question, a button to a page, next steps
+	// (docs/review/2026-11-30-assistant-ux.md §5.1). Its content is a JSON object with a type; never sent to the model.
+	AssistantRoleWidget = "widget"
 )
 
-// Origins of a user message (F7). Only typed text is the person's own words; a choice's text was written by the model.
-// A user message stored without an origin (before migration 0090) has none and counts as neither.
+// Origins of a user message (F7). Only typed text is the person's own words; a choice's text was written by the model,
+// and a message that quotes a card (Propose it again) carries the values the model proposed. A user message stored
+// without an origin (before migration 0090) has none and counts as neither.
 const (
 	AssistantOriginTyped  = "typed"
 	AssistantOriginChoice = "choice"
+	AssistantOriginQuoted = "quoted"
 )
+
+// AssistantStep is one thing an answer checked: a documentation section read or an API operation called, by its
+// label (the section's title or the operation's summary, never tenant data), and how it ended: done or failed.
+type AssistantStep struct {
+	Label string `json:"label"`
+	State string `json:"state"`
+}
 
 // States of a pending action.
 const (
@@ -118,10 +130,14 @@ type AssistantMessage struct {
 	// messages stored before origins were recorded.
 	Origin string `json:"origin,omitempty"`
 	// Choices are those an answer offered the person to click (its ask), kept so that a clicked one is recognised.
-	Choices   []string  `json:"choices,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
+	Choices []string `json:"choices,omitempty"`
+	// Widget is a widget message's JSON object (its content is then empty).
+	Widget json.RawMessage `json:"widget,omitempty"`
+	// Steps are what an answer checked.
+	Steps     []AssistantStep `json:"steps,omitempty"`
+	CreatedAt time.Time       `json:"created_at"`
 
-	sealed, choicesSealed []byte
+	sealed, choicesSealed, steps []byte
 }
 
 // NewAssistantMessage is a message to append.
@@ -133,8 +149,14 @@ type NewAssistantMessage struct {
 	InputTokens  int
 	OutputTokens int
 	Tainted      bool
-	Origin       string   // user messages only: AssistantOriginTyped or AssistantOriginChoice
+	Origin       string   // user messages only: AssistantOriginTyped, AssistantOriginChoice or AssistantOriginQuoted
 	Choices      []string // assistant messages only: the choices the answer offered
+	// ID, when not zero, is the message's id: a widget's is sent to the portal before it is stored.
+	ID uuid.UUID
+	// Widget is a widget message's JSON object, with a "type"; Content stays empty.
+	Widget json.RawMessage
+	// Steps are what an answer checked (assistant messages only).
+	Steps []AssistantStep
 }
 
 // AssistantAction is a change the assistant proposed.
@@ -195,12 +217,18 @@ func scanAssistantConversation(row pgx.Row) (AssistantConversation, error) {
 }
 
 const assistantMessageCols = `id, seq, role, content_sealed, citations, model, input_tokens, output_tokens, tainted,
-	coalesce(origin, ''), choices_sealed, created_at`
+	coalesce(origin, ''), choices_sealed, steps, created_at`
 
 func scanAssistantMessage(row pgx.Row) (AssistantMessage, error) {
 	var m AssistantMessage
 	err := row.Scan(&m.ID, &m.Seq, &m.Role, &m.sealed, &m.Citations, &m.Model, &m.InputTokens, &m.OutputTokens,
-		&m.Tainted, &m.Origin, &m.choicesSealed, &m.CreatedAt)
+		&m.Tainted, &m.Origin, &m.choicesSealed, &m.steps, &m.CreatedAt)
+	if err == nil && len(m.steps) > 0 {
+		if err = json.Unmarshal(m.steps, &m.Steps); err != nil {
+			err = fmt.Errorf("the steps of message %s: %w", m.ID, err)
+		}
+	}
+	m.steps = nil
 	return m, mapErr(err)
 }
 
@@ -256,6 +284,12 @@ func (m *AssistantMessage) open(km secrets.KeyManager) error {
 	m.Content, m.sealed = string(t), nil
 	if err != nil {
 		return err
+	}
+	if m.Role == AssistantRoleWidget {
+		if !json.Valid(t) {
+			return fmt.Errorf("opening assistant data: widget %s is not JSON", m.ID)
+		}
+		m.Widget, m.Content = json.RawMessage(t), ""
 	}
 	c, err := openAssistant(km, m.choicesSealed, assistantChoicesAAD(m.ID))
 	m.choicesSealed = nil
@@ -417,13 +451,38 @@ func (s *Store) AppendAssistantMessages(ctx context.Context, sc Scope, km secret
 		choices []byte
 		origin  *string
 		cites   json.RawMessage
+		steps   any
 	}
 	prepared := make([]sealedMsg, len(msgs))
 	for i, m := range msgs {
 		switch m.Role {
-		case AssistantRoleUser, AssistantRoleAssistant, AssistantRoleTool, AssistantRoleOutcome:
+		case AssistantRoleUser, AssistantRoleAssistant, AssistantRoleTool, AssistantRoleOutcome, AssistantRoleWidget:
 		default:
 			return nil, invalid("unknown message role %q", m.Role)
+		}
+		content := []byte(m.Content)
+		switch {
+		case m.Role == AssistantRoleWidget:
+			var w struct {
+				Type string `json:"type"`
+			}
+			if m.Content != "" || json.Unmarshal(m.Widget, &w) != nil || w.Type == "" {
+				return nil, invalid("a widget is a JSON object with a type, and no content")
+			}
+			content = m.Widget
+		case len(m.Widget) > 0:
+			return nil, invalid("only a widget message has a widget")
+		}
+		var steps any // NULL, or the steps as JSON
+		if len(m.Steps) > 0 {
+			if m.Role != AssistantRoleAssistant {
+				return nil, invalid("only an answer has steps")
+			}
+			raw, err := json.Marshal(m.Steps)
+			if err != nil {
+				return nil, err
+			}
+			steps = json.RawMessage(raw)
 		}
 		if m.InputTokens < 0 || m.OutputTokens < 0 {
 			return nil, invalid("token counts cannot be negative")
@@ -432,14 +491,19 @@ func (s *Store) AppendAssistantMessages(ctx context.Context, sc Scope, km secret
 		switch {
 		case m.Role == AssistantRoleUser && (m.Origin == AssistantOriginTyped || m.Origin == AssistantOriginChoice):
 			origin = &m.Origin
+		case m.Role == AssistantRoleUser && m.Origin == AssistantOriginQuoted:
+			origin = &m.Origin
 		case m.Origin != "":
 			return nil, invalid("origin %q is not one of a user message", m.Origin)
 		}
 		if len(m.Choices) > 0 && m.Role != AssistantRoleAssistant {
 			return nil, invalid("only an answer offers choices")
 		}
-		id := ids.New()
-		ct, err := s.sealAssistant(km, tenantID, []byte(m.Content), assistantMessageAAD(id))
+		id := m.ID
+		if id == uuid.Nil {
+			id = ids.New()
+		}
+		ct, err := s.sealAssistant(km, tenantID, content, assistantMessageAAD(id))
 		if err != nil {
 			return nil, err
 		}
@@ -457,7 +521,7 @@ func (s *Store) AppendAssistantMessages(ctx context.Context, sc Scope, km secret
 		if len(bytes.TrimSpace(cites)) == 0 || string(bytes.TrimSpace(cites)) == "null" {
 			cites = json.RawMessage(`[]`)
 		}
-		prepared[i] = sealedMsg{id: id, sealed: ct, choices: choices, origin: origin, cites: cites}
+		prepared[i] = sealedMsg{id: id, sealed: ct, choices: choices, origin: origin, cites: cites, steps: steps}
 	}
 	var titleSealed []byte
 	if title != "" {
@@ -480,14 +544,14 @@ func (s *Store) AppendAssistantMessages(ctx context.Context, sc Scope, km secret
 			p := prepared[i]
 			msg, err := scanAssistantMessage(tx.QueryRow(ctx, `INSERT INTO assistant_message (id, tenant_id, user_id,
 				conversation_id, seq, role, content_sealed, citations, model, input_tokens, output_tokens, tainted,
-				origin, choices_sealed)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING `+assistantMessageCols,
+				origin, choices_sealed, steps)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING `+assistantMessageCols,
 				p.id, tenantID, userID, conversationID, seq, m.Role, p.sealed, p.cites, m.Model, m.InputTokens,
-				m.OutputTokens, m.Tainted, p.origin, p.choices))
+				m.OutputTokens, m.Tainted, p.origin, p.choices, p.steps))
 			if err != nil {
 				return err
 			}
-			msg.sealed, msg.Content = nil, m.Content
+			msg.sealed, msg.Content, msg.Widget = nil, m.Content, m.Widget
 			msg.choicesSealed, msg.Choices = nil, m.Choices
 			out = append(out, msg)
 		}
@@ -500,6 +564,63 @@ func (s *Store) AppendAssistantMessages(ctx context.Context, sc Scope, km secret
 		return nil, err
 	}
 	return out, nil
+}
+
+// UpdateAssistantWidget changes one widget of one of the person's conversations in place: a task form's state
+// (docs/review/2026-11-30-assistant-ux.md §12.3). change gets the widget as stored and returns what replaces it, of
+// the same type; an error from change is returned as it is and nothing is written. The new content is sealed again
+// under the message's id, and written only if the stored content is still what change was given (compare and swap,
+// tried again a few times), so that two requests that change one form at once are applied one after the other.
+// ErrNotFound when there is no such widget in the conversation for this person and organisation.
+func (s *Store) UpdateAssistantWidget(ctx context.Context, sc Scope, km secrets.KeyManager, tenantID, userID, conversationID,
+	id uuid.UUID, change func(json.RawMessage) (json.RawMessage, error)) (json.RawMessage, error) {
+	sc = assistantScope(sc, tenantID, userID)
+	for range 4 {
+		var old []byte
+		err := s.tx(ctx, sc, func(tx pgx.Tx) error {
+			return mapErr(tx.QueryRow(ctx, `SELECT m.content_sealed FROM assistant_message m
+				JOIN assistant_conversation c ON c.id = m.conversation_id
+				WHERE m.tenant_id = $1 AND m.user_id = $2 AND m.conversation_id = $3 AND m.id = $4 AND m.role = 'widget'
+				AND c.tenant_id = $1 AND c.user_id = $2 AND c.expires_at > now()`,
+				tenantID, userID, conversationID, id).Scan(&old))
+		})
+		if err != nil {
+			return nil, err
+		}
+		plain, err := openAssistant(km, old, assistantMessageAAD(id))
+		if err != nil {
+			return nil, err
+		}
+		next, err := change(json.RawMessage(plain))
+		if err != nil {
+			return nil, err
+		}
+		var was, now struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(plain, &was) != nil || json.Unmarshal(next, &now) != nil || now.Type == "" || now.Type != was.Type {
+			return nil, invalid("a widget keeps its type")
+		}
+		sealed, err := s.sealAssistant(km, tenantID, next, assistantMessageAAD(id))
+		if err != nil {
+			return nil, err
+		}
+		var n int64
+		err = s.tx(ctx, sc, func(tx pgx.Tx) error {
+			tag, err := tx.Exec(ctx, `UPDATE assistant_message SET content_sealed = $5
+				WHERE tenant_id = $1 AND user_id = $2 AND conversation_id = $3 AND id = $4 AND role = 'widget'
+				AND content_sealed = $6`, tenantID, userID, conversationID, id, sealed, old)
+			n = tag.RowsAffected()
+			return err
+		})
+		if err != nil {
+			return nil, err
+		}
+		if n == 1 {
+			return next, nil
+		}
+	}
+	return nil, fmt.Errorf("%w: the widget changed while it was being changed", ErrConflict)
 }
 
 // CreateAssistantAction stores a proposal, which waits AssistantActionTTL for the person's confirmation.

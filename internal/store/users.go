@@ -343,6 +343,9 @@ func (s *Store) DeleteUser(ctx context.Context, sc Scope, id uuid.UUID) error {
 		if err := eraseUserAssistant(ctx, tx, id); err != nil { // their conversations with the assistant
 			return err
 		}
+		if err := eraseUserIdentities(ctx, tx, id); err != nil { // the Google and GitHub accounts linked to theirs
+			return err
+		}
 		v, err := nextVersion(ctx, tx)
 		if err != nil {
 			return err

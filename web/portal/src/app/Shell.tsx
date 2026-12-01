@@ -5,21 +5,23 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNod
 import { Navigate, Outlet, useMatches, useNavigate, useRouterState } from "@tanstack/react-router";
 import { useApp } from "./context";
 import { findOrganisation } from "./organisations";
-import { PendingDeletion } from "./PendingDeletion";
 import { useRailCollapsed } from "./preferences";
 import { tenantNav } from "./nav";
 import { useCurrentTenant, useMe, useTenants } from "./queries";
 import { Rail, useInOperatorArea, useOrganisationName } from "./Rail";
 import { useShortcuts } from "./shortcuts";
 import { ErrorState, LoadingRows } from "./states";
-import { SupportNote } from "./SupportNote";
-import { useOperatorSupport } from "./support";
 import { rememberSession, rememberTenant } from "./theme";
 import { useTitleParts } from "./title";
 import { TopBar } from "./TopBar";
+import { UserShell } from "./UserShell";
 import { Button, cx, DocumentTitleContext, Drawer } from "../ui";
 
 // states few people meet, and what opens on demand: chunks of their own
+const PendingDeletion = lazy(() => import("./PendingDeletion").then((m) => ({ default: m.PendingDeletion })));
+const supportNote = () => import("./SupportNote");
+const SupportNote = lazy(() => supportNote().then((m) => ({ default: m.SupportNote })));
+const WhileSupported = lazy(() => supportNote().then((m) => ({ default: m.WhileSupported })));
 const SupportBanner = lazy(() => import("./SupportBanner").then((m) => ({ default: m.SupportBanner })));
 const NotMember = lazy(() => import("./NotMember").then((m) => ({ default: m.NotMember })));
 const SecondFactorNeeded = lazy(() => import("./SecondFactor").then((m) => ({ default: m.SecondFactorNeeded })));
@@ -28,16 +30,20 @@ const AssistantGate = lazy(() => import("./AssistantGate"));
 const Palette = lazy(() => loadPalette().then((m) => ({ default: m.PortalPalette })));
 const ShortcutList = lazy(() => loadPalette().then((m) => ({ default: m.ShortcutList })));
 
-/** An operator who is not a member of the organisation has its assistant only with the support access it approved. */
-function SupportedAssistant({ tid }: { tid: string }) {
-  return useOperatorSupport(tid).active ? <AssistantGate tid={tid} /> : null;
-}
-
 /** Whether a thing opened on demand has been asked for: it stays mounted from then on, so that it can leave. */
 function useOnce(open: boolean) {
   const asked = useRef(false);
   asked.current ||= open;
   return asked.current;
+}
+
+/**
+ * The frame of the page at the address: an organisation's portal for its members (/o/<name>) has UserShell, without
+ * the admin navigation (docs/review/2026-11-30-portals-roles-linking.md §1.2); every other page has Shell.
+ */
+export function Frame() {
+  const portal = useMatches().some((m) => m.routeId.startsWith("/o/"));
+  return portal ? <UserShell /> : <Shell />;
 }
 
 export function Shell({ children }: { children?: ReactNode }) {
@@ -152,7 +158,10 @@ export function Shell({ children }: { children?: ReactNode }) {
             entry ? (
               <AssistantGate key={tid} tid={tid} />
             ) : role === "operator" ? (
-              <SupportedAssistant key={tid} tid={tid} />
+              // an operator who is not a member of the organisation
+              <WhileSupported key={tid} tid={tid}>
+                <AssistantGate tid={tid} />
+              </WhileSupported>
             ) : null
           ) : null}
         </Suspense>

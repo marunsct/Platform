@@ -186,13 +186,38 @@ func (f *fakeStore) Append(_ context.Context, p Principal, id uuid.UUID, _ time.
 	}
 	var out []store.AssistantMessage
 	for _, m := range msgs {
-		sm := store.AssistantMessage{ID: uuid.New(), Seq: len(f.msgs[id]) + 1, Role: m.Role, Content: m.Content,
+		mid := m.ID
+		if mid == uuid.Nil {
+			mid = uuid.New()
+		}
+		sm := store.AssistantMessage{ID: mid, Seq: len(f.msgs[id]) + 1, Role: m.Role, Content: m.Content,
 			Citations: m.Citations, Model: m.Model, InputTokens: m.InputTokens, OutputTokens: m.OutputTokens,
-			Tainted: m.Tainted, Origin: m.Origin, Choices: m.Choices, CreatedAt: time.Now()}
+			Tainted: m.Tainted, Origin: m.Origin, Choices: m.Choices, Widget: m.Widget, Steps: m.Steps, CreatedAt: time.Now()}
 		f.msgs[id] = append(f.msgs[id], sm)
 		out = append(out, sm)
 	}
 	return out, nil
+}
+
+func (f *fakeStore) UpdateWidget(_ context.Context, p Principal, conv, id uuid.UUID,
+	change func(json.RawMessage) (json.RawMessage, error)) (json.RawMessage, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, err := f.own(p, conv); err != nil {
+		return nil, err
+	}
+	for i, m := range f.msgs[conv] {
+		if m.ID != id || m.Role != store.AssistantRoleWidget {
+			continue
+		}
+		next, err := change(append(json.RawMessage(nil), m.Widget...))
+		if err != nil {
+			return nil, err
+		}
+		f.msgs[conv][i].Widget = next
+		return next, nil
+	}
+	return nil, store.ErrNotFound
 }
 
 func (f *fakeStore) CreateAction(_ context.Context, p Principal, in store.NewAssistantAction) (store.AssistantAction, error) {
@@ -329,12 +354,16 @@ type fakeAPI struct {
 	audit   []map[string]any
 	support []map[string]any
 	calls   []Call
+	deny    map[string]bool // operations answered 403
 }
 
 var (
 	annID = uuid.MustParse("0190a000-0000-7000-8000-000000000001")
 	benID = uuid.MustParse("0190a000-0000-7000-8000-000000000002")
 	miaID = uuid.MustParse("0190a000-0000-7000-8000-000000000003")
+	// role collections: one a sign-up link may give, one that gives full access to an app
+	salesID = uuid.MustParse("0190a000-0000-7000-8000-0000000000c1")
+	keysID  = uuid.MustParse("0190a000-0000-7000-8000-0000000000c2")
 )
 
 func newFakeAPI(t *testing.T, tenant uuid.UUID, role string) *fakeAPI {
@@ -393,7 +422,19 @@ func (f *fakeAPI) Do(_ context.Context, c Call) (Response, error) {
 		return jsonResp(http.StatusNotFound, map[string]any{"status": 404}, false), nil
 	}
 	admin := f.role == "owner" || f.role == "admin"
+	if f.deny[c.OperationID] {
+		return forbidden(), nil
+	}
 	switch c.OperationID {
+	case "listTenantApps":
+		return jsonResp(200, map[string]any{"items": []map[string]any{{"app": "notes", "status": "enabled"},
+			{"app": "old", "status": "disabled"}}}, false), nil
+	case "listAppRoles":
+		if !strings.Contains(c.Path, "/apps/notes/") {
+			return jsonResp(http.StatusNotFound, map[string]any{"status": 404}, false), nil
+		}
+		return jsonResp(200, map[string]any{"items": []map[string]any{{"app": "notes", "name": "editor", "description": "Edits notes"},
+			{"app": "notes", "name": "viewer", "description": nil}}}, false), nil
 	case "listMembers":
 		return jsonResp(200, map[string]any{"items": f.members}, false), nil
 	case "getTenant":
@@ -424,7 +465,13 @@ func (f *fakeAPI) Do(_ context.Context, c Call) (Response, error) {
 		w := map[string]any{"id": uuid.NewString(), "tenant_id": f.tenant.String(), "name": in["name"], "status": "active"}
 		f.spaces = append(f.spaces, w)
 		return jsonResp(201, w, false), nil
-	case "removeMember", "updateMember", "putSecurityPolicy", "enableTenantApp", "createGrant", "revokeGrant":
+	case "listRoleCollections":
+		return jsonResp(200, map[string]any{"items": []map[string]any{
+			{"id": salesID.String(), "tenant_id": f.tenant.String(), "name": "Sales", "description": "", "on_join": false,
+				"items": []map[string]any{{"app": "notes", "role": "editor", "full_access": false}}},
+			{"id": keysID.String(), "tenant_id": f.tenant.String(), "name": "Full control", "description": "Everything in Notes",
+				"on_join": false, "items": []map[string]any{{"app": "notes", "role": "owner", "full_access": true}}}}}, false), nil
+	case "removeMember", "updateMember", "putSecurityPolicy", "enableTenantApp", "createGrant", "revokeGrant", "assignRoleCollection":
 		if !admin {
 			return forbidden(), nil
 		}
@@ -591,4 +638,33 @@ func cardOf(t *testing.T, a store.AssistantAction) Card {
 		t.Fatal(err)
 	}
 	return c
+}
+
+// question is one question of an ask with the model's own options (none for kind text).
+func question(header, text, kind string, options ...string) map[string]any {
+	q := map[string]any{"header": header, "question": text, "kind": kind, "options": nil, "source": nil,
+		"source_arg": nil, "format": nil}
+	if len(options) > 0 {
+		var opts []any
+		for _, o := range options {
+			opts = append(opts, map[string]any{"label": o, "description": nil})
+		}
+		q["options"] = opts
+	}
+	return q
+}
+
+// sourced is one question whose options the server loads from source.
+func sourced(header, text, kind, source string, arg any) map[string]any {
+	return map[string]any{"header": header, "question": text, "kind": kind, "options": nil, "source": source,
+		"source_arg": arg, "format": nil}
+}
+
+// askOf is the ask tool's input.
+func askOf(questions ...map[string]any) map[string]any {
+	qs := make([]any, len(questions))
+	for i, q := range questions {
+		qs[i] = q
+	}
+	return map[string]any{"questions": qs}
 }

@@ -17,6 +17,7 @@ organisation**, to remind you that changes affect the whole installation.
 - [How to turn on Google or GitHub sign-in](#how-to-turn-on-google-or-github-sign-in)
 - [How to stop asking for a second factor](#how-to-stop-asking-for-a-second-factor)
 - [How to control self sign-up](#how-to-control-self-sign-up)
+- [How to control organisations' own portals](#how-to-control-organisations-own-portals)
 - [How to set up the assistant](#how-to-set-up-the-assistant)
 - [How to bring the sign-in server up to date](#how-to-bring-the-sign-in-server-up-to-date)
 - [How to check the installation is healthy](#how-to-check-the-installation-is-healthy)
@@ -191,7 +192,8 @@ test machine it is `http://localhost:6002/realms/matura/broker/google/endpoint`,
 3. **Clients** → **Create client** → **Web application**. Under **Authorised redirect URIs** add
    `http://localhost:6002/realms/matura/broker/google/endpoint`. Leave **Authorised JavaScript origins** empty. Google
    accepts `http` for `localhost` only.
-4. Copy the client ID and secret into `deploy/compose/.env`:
+4. Add the client ID and secret to `deploy/compose/.env` as two new lines, keeping the lines already in the file
+   (create it if there is none):
 
    ```
    MATURA_COMPOSE_GOOGLE_CLIENT_ID=…
@@ -206,14 +208,22 @@ test machine it is `http://localhost:6002/realms/matura/broker/google/endpoint`,
 1. Open https://github.com/settings/developers → **OAuth Apps** → **New OAuth App** (an OAuth App, not a GitHub App).
 2. Any **Application name**. **Homepage URL**: `http://localhost:6001/portal/`. **Authorization callback URL**:
    `http://localhost:6002/realms/matura/broker/github/endpoint`. Leave **Enable Device Flow** off.
-3. Click **Register application**, then **Generate a new client secret**. Copy the client ID and the secret (shown
-   once) into `deploy/compose/.env` as `MATURA_COMPOSE_GITHUB_CLIENT_ID=…` and `MATURA_COMPOSE_GITHUB_CLIENT_SECRET=…`.
+3. Click **Register application**, then **Generate a new client secret**. Add the client ID and the secret (shown
+   once) to `deploy/compose/.env` as two new lines, `MATURA_COMPOSE_GITHUB_CLIENT_ID=…` and
+   `MATURA_COMPOSE_GITHUB_CLIENT_SECRET=…`, keeping the lines already there.
 4. A GitHub OAuth App has one callback address: make a second app for a real server, with
    `https://<sign-in server>/realms/matura/broker/github/endpoint`.
 
 Then start the stack again: `docker compose -f deploy/compose/compose.yaml up --build -d`.
 
-**You should see** **Continue with Google** (or GitHub) on the sign-in page within a couple of minutes.
+**You should see** **Continue with Google** (or GitHub) on the sign-in page within a couple of minutes, and
+**Connect** next to it under **Sign-in methods** on **My account**.
+
+People who already have an account connect Google or GitHub to it there
+([how](members.md#how-to-connect-google-or-github-to-your-account)); the same redirect address serves both. Each
+connection and disconnection is in the installation's audit log (`account.identity.linked`, `.unlinked`) and is
+emailed to the person. On a sign-in server made by an earlier version, run
+[the update](#how-to-bring-the-sign-in-server-up-to-date) once, so that it keeps the linking events too.
 
 - On Kubernetes the settings are `MATURA_SOCIAL_GOOGLE_CLIENT_ID`, `MATURA_SOCIAL_GOOGLE_CLIENT_SECRET`, the optional
   `MATURA_SOCIAL_GOOGLE_HOSTED_DOMAIN` (one Google Workspace domain only), `MATURA_SOCIAL_GITHUB_CLIENT_ID` and
@@ -222,7 +232,8 @@ Then start the stack again: `docker compose -f deploy/compose/compose.yaml up --
 - GitHub sign-up confirms each new address by email, so it needs working mail (on a test machine, the mailbox at
   http://localhost:6003). Google needs none.
 - GitHub's and Google's pages change often; the field names above are what matters.
-- Remove the lines and start again to turn a provider off. People's links to it are kept.
+- Remove the lines and start again to turn a provider off. People's links to it are kept but cannot be used to sign
+  in; **My account** marks them **turned off**, and people can still disconnect them.
 
 ## How to stop asking for a second factor
 
@@ -254,6 +265,21 @@ Your settings:
 A plan can leave links out: `"features": {"self_signup": false}`. People can still register and create organisations
 of their own while `MATURA_TENANT_SIGNUP` is `open`; to show demos to invited people only, set it to `operators`.
 
+## How to control organisations' own portals
+
+Every organisation has Matura's portal for its members (`/portal/o/<address name>`). Its owners may also connect a
+portal they built, which signs members in through Matura and reads their apps from the
+[Portal API](../spec/04-portal-api.md) ([what it can do](../guide/portals.md#use-a-portal-of-your-own)).
+
+| To | Do |
+|---|---|
+| Forbid it everywhere | `MATURA_EXTERNAL_PORTALS=off` (test machine: add the line `MATURA_COMPOSE_EXTERNAL_PORTALS=off` to `deploy/compose/.env`; chart: `maturad.externalPortals: false`), then restart. Connected portals stop working at once and members land on Matura's portal. |
+| Forbid it for one plan | `"features": {"external_portal": false}` in the plan's limits. |
+| Turn off one organisation's own portal | `curl -X DELETE -H "Authorization: Bearer $OPERATOR_TOKEN" $MATURA/admin/v1/tenants/<id>/portal/external`. Its sign-in stops, members land on Matura's portal again, and the organisation's audit log says an operator did it. There is no button for it yet. |
+
+Matura makes each connected portal a sign-in client named `matura-portal-<organisation id>`. Deleting the
+organisation removes it.
+
 ## How to set up the assistant
 
 Open **Assistant** under **Platform**. Choose **Anthropic**, **OpenAI** or **Local model**, fill in the address, model
@@ -261,11 +287,17 @@ and key, write the sentence people see about where answers come from, click **Te
 It starts off, and organisations' owners can turn it off for theirs. Step by step, with a local model on a test
 machine and what is sent where: [the assistant guide](../guide/assistant.md).
 
+People use it from the **Assistant** button of an organisation's pages. Owners and admins also get forms for five
+common tasks, which make a card to confirm and need no model call
+([how it is used](members.md#how-to-ask-the-assistant)). Your **Where answers come from** sentence is shown under its
+message box, beside **What is sent?**.
+
 ## How to bring the sign-in server up to date
 
 The sign-in server reads Matura's starting setup (the realm) only once, so an installation made by an earlier version
 lacks what later versions added: Google and GitHub sign-in, the operator rule for company sign-in, Matura's sign-in
-look, and the agent consent page's address. A script adds them:
+look, the agent consent page's address, the portal's account page as the home address of its sign-in client, and
+keeping the events of connecting and disconnecting Google or GitHub. A script adds them:
 
 ```sh
 KC_ADMIN_USER=<admin> KC_ADMIN_PASSWORD=<password> python3 keycloak/update_realm.py --url <sign-in server admin address>

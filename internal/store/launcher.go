@@ -30,7 +30,8 @@ type LauncherItem struct {
 }
 
 // Launcher lists the apps enabled in the tenant, active, in which the user holds a role: an active grant in the
-// tenant or any of its workspaces, or the app's owner role, which owners and admins hold implicitly. An app without a
+// tenant or any of its workspaces, or the app's owner role, which owners hold implicitly (and admins until the
+// organisation's change to access only through roles: implicitRole). An app without a
 // launch address is listed as not launchable; the API shows those to owners and admins only.
 func (s *Store) Launcher(ctx context.Context, sc Scope, tenantID, userID uuid.UUID, tenantRole string) ([]LauncherItem, error) {
 	out := []LauncherItem{}
@@ -45,6 +46,10 @@ func (s *Store) Launcher(ctx context.Context, sc Scope, tenantID, userID uuid.UU
 		wid := ""
 		if workspace != nil {
 			wid = workspace.String()
+		}
+		implicit, err := implicitRole(ctx, tx, tenantID, tenantRole)
+		if err != nil {
+			return err
 		}
 		rows, err := tx.Query(ctx, `SELECT a.slug, a.name, a.manifest,
 				coalesce((SELECT array_agg(DISTINCT g.role ORDER BY g.role) FROM role_grant g
@@ -70,7 +75,7 @@ func (s *Store) Launcher(ctx context.Context, sc Scope, tenantID, userID uuid.UU
 			if err := json.Unmarshal(raw, &m); err != nil {
 				return err
 			}
-			if m.OwnerRole != "" && (tenantRole == "owner" || tenantRole == "admin") && !slices.Contains(it.Roles, m.OwnerRole) {
+			if m.OwnerRole != "" && implicit && !slices.Contains(it.Roles, m.OwnerRole) {
 				it.Roles = append(it.Roles, m.OwnerRole)
 				slices.Sort(it.Roles)
 			}

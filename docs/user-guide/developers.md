@@ -69,7 +69,7 @@ The SDKs (ready-made libraries) are not published yet. Use them from your copy o
    | `slug` | Your app's short name. Also its client id. |
    | `redirect_uris` | Where sign-in may send people back. |
    | `public_client` | `true`: sign-in uses PKCE and needs no secret. |
-   | `default_role` | What every member gets. `owner_role` is what owners and admins act as. |
+   | `default_role` | The role Matura suggests when an admin gives someone a role; it is not granted by itself. `owner_role` is the role an organisation's owners hold without being given it. |
    | `tenancy` | `shared` mode, storage managed by Matura (`platform`). |
    | `services` | A cache, a queue and Celery. Leave out what you do not need. |
 
@@ -384,8 +384,10 @@ To draw your own list of organisations, call `api.my_tenants(access_token)` from
 
 ## How to put your app on the organisation's home page
 
-The portal shows each member a tile for every app they have a role in, on their organisation's home (**Your apps**)
-and in the top bar's **Apps** menu. Add a `launch` block to the manifest so that the tile opens your app:
+The portal shows each member a tile for every app they have a role in, on their organisation's portal
+(`/portal/o/<address name>`, **Your apps**), on its home for owners and admins, and in the top bar's **Apps** menu.
+An organisation's own portal reads the same list from the [Portal API](../spec/04-portal-api.md). Add a `launch` block
+to the manifest so that the tile opens your app:
 
 ```json
 "launch": {
@@ -402,7 +404,14 @@ and in the top bar's **Apps** menu. Add a `launch` block to the manifest so that
 | `icon` | A `data:` URI of a PNG, SVG or WebP image in base64, at most 32 KB. Nothing is fetched from elsewhere. Without one the tile shows the name's first letter. |
 
 At that address your app starts a sign-in with `matura_tenant` set to the organisation the address names, also when
-it already has a session for another organisation; Keycloak's session makes it silent. The sample's `/login?org=`
+it already has a session for another organisation: an address that names another organisation means "switch"
+([contract §2.4](../spec/03-app-integration-contract.md#24-choosing-and-switching-the-tenant)). Keycloak's session
+makes it silent.
+
+Only people with a role in your app see its tile, and only an organisation's owners hold your manifest's
+`owner_role` without being given it. `default_role` is the role Matura suggests when an admin gives a role; it is not
+granted by itself. A member who opens your app some other way gets a token with no roles and no permissions: show
+them a page that says so, not an error. The sample's `/login?org=`
 does this ([above](#how-to-switch-organisation)). Apply the manifest again to add or change the block; Matura refuses
 a block that breaks a rule and says which.
 

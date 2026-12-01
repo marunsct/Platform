@@ -54,18 +54,21 @@ type Server struct {
 	Mappers      map[string][]map[string]any
 	Imports      map[string]map[string]string // import-config answers by fromUrl
 	TokenCalls   int
-	Logouts      []string                  // user ids signed out everywhere
-	Deleted      []string                  // user ids whose accounts were deleted
-	ActionEmails []string                  // "<user id>:<actions>" of execute-actions emails sent
-	Accounts     map[string]map[string]any // user representations by id
-	Down         bool                      // answer 503 to every admin call, as if Keycloak were failing
-	Clients      map[string]map[string]any // client representations by internal id
-	Secrets      map[string]string         // client secrets by internal id
-	ServiceUser  map[string]string         // service-account user id by client internal id
-	Flows        []string                  // aliases of the realm's authentication flows
-	MaskSecrets  bool                      // read identity providers back as Keycloak does: clientSecret masked
-	IdPWrites    int                       // identity providers created or updated
-	tokens       map[string]bool
+	Logouts      []string                       // user ids signed out everywhere
+	Deleted      []string                       // user ids whose accounts were deleted
+	ActionEmails []string                       // "<user id>:<actions>" of execute-actions emails sent
+	Accounts     map[string]map[string]any      // user representations by id
+	Federated    map[string][]FederatedIdentity // links to identity providers by user id (federated.go)
+	// FederatedDown answers 503 to federated-identity calls only
+	FederatedDown bool
+	Down          bool                      // answer 503 to every admin call, as if Keycloak were failing
+	Clients       map[string]map[string]any // client representations by internal id
+	Secrets       map[string]string         // client secrets by internal id
+	ServiceUser   map[string]string         // service-account user id by client internal id
+	Flows         []string                  // aliases of the realm's authentication flows
+	MaskSecrets   bool                      // read identity providers back as Keycloak does: clientSecret masked
+	IdPWrites     int                       // identity providers created or updated
+	tokens        map[string]bool
 
 	RefuseUpdates string          // when set, account updates answer 400 with this message
 	DeletesFail   bool            // answer 503 to account deletions only
@@ -79,7 +82,8 @@ func New(t testing.TB) *Server {
 		IdPs:       map[string]map[string]any{}, Mappers: map[string][]map[string]any{},
 		Imports: map[string]map[string]string{}, Clients: map[string]map[string]any{}, Secrets: map[string]string{},
 		ServiceUser: map[string]string{}, Accounts: map[string]map[string]any{}, tokens: map[string]bool{},
-		Flows: []string{"matura browser", "matura reset credentials"}}
+		Federated: map[string][]FederatedIdentity{},
+		Flows:     []string{"matura browser", "matura reset credentials"}}
 	f.Server = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.Close)
 	return f
@@ -342,6 +346,7 @@ func (f *Server) serve(w http.ResponseWriter, r *http.Request) {
 		delete(f.Accounts, parts[1])
 		delete(f.Sessions, parts[1])
 		delete(f.Credentials, parts[1])
+		delete(f.Federated, parts[1])
 		w.WriteHeader(http.StatusNoContent)
 	case "GET users/*/credentials":
 		writeJSON(w, http.StatusOK, orEmpty(f.Credentials[parts[1]]))
@@ -528,6 +533,9 @@ func (f *Server) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"type": "secret", "value": f.Secrets[parts[1]]})
 	default:
+		if f.serveFederated(w, r, route, parts) {
+			return
+		}
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "fake keycloak does not serve " + route})
 	}
 }
@@ -537,7 +545,8 @@ func pattern(parts []string) []string {
 	fixed := map[string]bool{"users": true, "sessions": true, "logout": true, "credentials": true,
 		"identity-provider": true, "instances": true, "mappers": true, "import-config": true, "clients": true,
 		"service-account-user": true, "client-secret": true, "protocol-mappers": true, "models": true, "execute-actions-email": true,
-		"authentication": true, "flows": true, "role-mappings": true, "realm": true, "composite": true}
+		"authentication": true, "flows": true, "role-mappings": true, "realm": true, "composite": true,
+		"federated-identity": true}
 	out := make([]string, len(parts))
 	for i, p := range parts {
 		if fixed[p] {

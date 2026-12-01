@@ -171,7 +171,7 @@ function AgentsContent() {
         {(list) => {
           if (list.length === 0) {
             return (
-              <EmptyState icon={<Bot />} title="No agents yet" action={canManage ? <Button onClick={() => setCreating(true)}>New agent</Button> : undefined}>
+              <EmptyState icon={<Bot />} title="No agents yet" ask="empty" action={canManage ? <Button onClick={() => setCreating(true)}>New agent</Button> : undefined}>
                 Create one to give a script or an AI agent its own identity and audit trail.
               </EmptyState>
             );

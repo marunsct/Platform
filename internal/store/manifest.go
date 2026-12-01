@@ -25,9 +25,13 @@ type Manifest struct {
 	Auth        ManifestAuth    `json:"auth"`
 	Permissions []PermissionDef `json:"permissions,omitempty"` // the catalogue; derived from roles when empty
 	Roles       []RoleDef       `json:"roles,omitempty"`       // starter roles, editable in Matura (ADR 0008)
-	DefaultRole string          `json:"default_role"`
-	OwnerRole   string          `json:"owner_role,omitempty"` // role tenant owners and admins get implicitly
-	Tenancy     Tenancy         `json:"tenancy"`
+	// DefaultRole is the role Matura suggests for a new member; it is not granted by itself (access only through
+	// roles, docs/review/2026-11-30-portals-roles-linking.md §2.2)
+	DefaultRole string `json:"default_role"`
+	// OwnerRole is the role an organisation's owners hold without a grant (and its admins, until the organisation's
+	// change to access only through roles: implicitRole)
+	OwnerRole string  `json:"owner_role,omitempty"`
+	Tenancy   Tenancy `json:"tenancy"`
 	// Services are what the app needs, by name (ADR 0010, §7.9.2). The one named "main" is what tenancy describes.
 	Services []Service `json:"services,omitempty"`
 	// Conformance is read by matura-conformance (docs/guide/conformance.md); maturad keeps it but does not use it.

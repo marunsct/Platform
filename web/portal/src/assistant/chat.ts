@@ -1,62 +1,193 @@
 // SPDX-License-Identifier: Apache-2.0
 // One conversation as the panel shows it: sending a message and reading the answer as it arrives, confirming and
-// cancelling proposals, and reading the conversation again when the stream drops. The server keeps the truth; what a
+// cancelling proposals, task forms, and reading the conversation again when the stream drops. The server keeps the truth; what a
 // confirmation answers is never kept here beyond the shown-once dialog.
 import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { labelsOnly } from "./answers";
 import { oneTimeValues } from "./oneTime";
 import { readEvents } from "./stream";
-import type { Action, Citation, Conversation, Handoff, Message, Outcome, Thread } from "./types";
+import type { Action, Ask, Citation, Conversation, Handoff, Message, NextStep, Outcome, Question, TaskValues, TaskWidget, Thread, Turn } from "./types";
 import { useApp } from "../app/context";
 import { ApiError } from "../lib/api";
 import { errorText, sentence } from "../lib/errors";
 import type { Once } from "../ui/OnceDialog";
 
 export type Item =
-  | { kind: "user"; key: string; text: string }
-  | { kind: "answer"; key: string; text: string; citations: Citation[] }
+  /** typed: the person's own words, which alone may be brought back or sent again as a message. */
+  | { kind: "user"; key: string; text: string; typed: boolean }
+  /** live while the answer's words are still arriving. */
+  | { kind: "answer"; key: string; text: string; citations: Citation[]; live?: boolean }
+  /** What the assistant looked at for one answer; folded once the answer is being written. */
+  | { kind: "steps"; key: string; steps: Step[]; folded: boolean }
   | { kind: "action"; key: string; action: Action; note?: string; changed?: boolean }
-  | { kind: "ask"; key: string; question: string; choices: string[] }
+  /** picked: what is chosen so far, for each question; error: why the server refused the answer. */
+  | { kind: "ask"; key: string; ask: Ask; picked: string[][]; error?: string }
   | { kind: "handoff"; key: string; handoff: Handoff }
-  | { kind: "notice"; key: string; text: string; next?: "check" | "new" };
+  | { kind: "next"; key: string; steps: NextStep[] }
+  | FormItem
+  | Notice;
+
+/** A task form and where the person is in it: kept here, so that History or a closed panel loses nothing. */
+export interface FormItem {
+  kind: "form";
+  key: string;
+  form: TaskWidget;
+  values: TaskValues;
+  step: number;
+  /** The names still marked as filled in by the assistant. */
+  suggested: string[];
+  /** The fields are shown again, in place of the review. */
+  editing: boolean;
+  errors: Record<string, string>;
+  note?: string;
+  busy?: boolean;
+  /** The person started it: the focus goes to it. */
+  focus?: boolean;
+}
+
+/** What goes out again: the same body, and what the person's bubble shows for it. */
+export interface Sent {
+  turn: Turn;
+  shown: string;
+  typed: boolean;
+}
+
+/** ended: it was running when the answer stopped, and nothing says how it went. */
+export interface Step {
+  id: string;
+  label: string;
+  state: "running" | "done" | "refused" | "ended";
+}
+
+export interface Notice {
+  kind: "notice";
+  key: string;
+  text: string;
+  tone: "info" | "warning" | "danger";
+  /** check and stopped read the conversation again; new starts one. */
+  next?: "check" | "stopped" | "new";
+  /** What failed, which "Try again" sends once more. */
+  again?: Sent;
+}
 
 export interface TurnContext {
-  page: string;
+  /** Left out once the person asked for the page not to be sent. */
+  page?: string;
   record?: string;
 }
 
 let made = 0;
 const key = () => `live-${++made}`;
 
-const notice = (text: string, next?: "check" | "new"): Item => ({ kind: "notice", key: key(), text, next });
+const notice = (text: string, tone: Notice["tone"] = "info", more: Pick<Notice, "next" | "again"> = {}): Item => ({ kind: "notice", key: key(), text, tone, ...more });
+const checkAgain = { next: "check" } as const;
+
+/** A form as it arrives: its defaults, with what the server already filled in over them. */
+function formItem(key: string, form: TaskWidget): FormItem {
+  const defaults = form.steps.flatMap((s) => s.fields).filter((f) => f.default !== undefined && f.default !== null);
+  const values = { ...Object.fromEntries(defaults.map((f) => [f.name, f.default])), ...form.values };
+  return { kind: "form", key, form, values, step: 0, suggested: form.suggested ?? [], editing: false, errors: {} };
+}
+
+/** Adds a form to the list; one already there is replaced where it stands. */
+function putForm(list: Item[], item: FormItem): Item[] {
+  const at = list.findIndex((i) => i.kind === "form" && i.form.id === item.form.id);
+  if (at < 0) list.push(item);
+  else list[at] = { ...item, key: list[at]!.key };
+  return list;
+}
+
+/** The answer is over: nothing is being written or looked at any more. folded: what to do with its steps. */
+const finished = (list: Item[], trail: string, folded: boolean): Item[] =>
+  list.map((i) => {
+    if (i.kind === "answer") return i.live ? { ...i, live: false } : i;
+    if (i.kind !== "steps" || i.key !== trail) return i;
+    return { ...i, folded, steps: i.steps.map((s) => (s.state === "running" ? { ...s, state: "ended" as const } : s)) };
+  });
 
 /** A stored conversation: its messages, each answer's proposals after it; the notes for the model are left out. */
 export function fromThread(t: Thread): Item[] {
   const items: Item[] = [];
-  let turn: number | null = null;
+  const messages = [...t.messages].sort((a: Message, b: Message) => a.seq - b.seq);
+  // each proposal follows the answer to the person's message before it
+  const starts = messages.filter((m, i) => m.role === "user" && messages[i - 1]?.role !== "user").map((m) => m.seq);
+  const turnOf = (seq: number) => starts.filter((s) => s <= seq).at(-1) ?? -1;
+  let turn = -1;
   const proposals = () => {
     for (const action of t.actions) {
-      if (action.turn_seq === turn) items.push({ kind: "action", key: action.id, action, changed: action.state === "failed" && action.result_status === 412 });
+      if (turnOf(action.turn_seq) === turn) items.push({ kind: "action", key: action.id, action, changed: action.state === "failed" && action.result_status === 412 });
     }
   };
-  for (const m of [...t.messages].sort((a: Message, b: Message) => a.seq - b.seq)) {
+  let questions: Question[] = [];
+  let before: Message["role"] | undefined;
+  for (const m of messages) {
     if (m.role === "user") {
-      proposals();
-      turn = m.seq;
-      items.push({ kind: "user", key: m.id, text: m.content });
+      const text = m.origin === "choice" ? labelsOnly(m.content, questions) : m.content;
+      const typed = m.origin === "typed";
+      const last = items.at(-1);
+      // what was chosen and what was typed with it are one bubble
+      if (before === "user" && last?.kind === "user") items[items.length - 1] = { ...last, text: `${last.text}\n${text}`, typed: false };
+      else {
+        proposals();
+        turn = m.seq;
+        items.push({ kind: "user", key: m.id, text, typed });
+      }
     } else if (m.role === "assistant") {
-      items.push({ kind: "answer", key: m.id, text: m.content, citations: m.citations ?? [] });
+      if (m.steps?.length) {
+        const steps = m.steps.map((s, n): Step => ({ id: `${m.id} ${n}`, label: s.label, state: s.state === "done" ? "done" : "ended" }));
+        items.push({ kind: "steps", key: `${m.id}-steps`, steps, folded: true });
+      }
+      if (m.content || m.citations?.length) items.push({ kind: "answer", key: m.id, text: m.content, citations: m.citations ?? [] });
+    } else if (m.role === "widget" && m.widget) {
+      const w = m.widget;
+      if (w.type === "ask") {
+        questions = w.questions ?? [];
+        items.push({ kind: "ask", key: m.id, ask: { ...w, id: m.id }, picked: [] });
+      } else if (w.type === "handoff") items.push({ kind: "handoff", key: m.id, handoff: w });
+      else if (w.type === "form") putForm(items, formItem(m.id, w));
     }
+    before = m.role;
   }
   proposals();
+  // next steps are offered only while nothing has followed them
+  const end = messages.at(-1);
+  if (end?.widget?.type === "next") items.push({ kind: "next", key: end.id, steps: end.widget.items });
   return items;
 }
 
+/** A row of a pairs field on which nothing was chosen yet: the server refuses it, so it is not sent. */
+const emptyRow = (x: unknown) => typeof x === "object" && x !== null && "value" in x && !(x as { value: unknown }).value;
+
+/** The values that are sent: every one that is filled in (the server reads one left out as empty). */
+export const filled = (values: TaskValues): TaskValues =>
+  Object.fromEntries(
+    Object.entries(values)
+      .map(([k, v]) => [k, Array.isArray(v) ? v.filter((x) => !emptyRow(x)) : v] as const)
+      .filter(([, v]) => v !== "" && v !== undefined && v !== null && !(Array.isArray(v) && !v.length)),
+  );
+
 /** What a refusal before the answer started says, and what the person can do about it. */
-function refusal(e: ApiError): Item {
-  if (e.code === "conversation-too-long") return notice(sentence(e.detail), "new");
-  if (e.status === 429 && e.retryAfter && e.retryAfter < 3600) return notice(`${sentence(e.detail)} Try again in ${e.retryAfter} second${e.retryAfter === 1 ? "" : "s"}.`);
-  return notice(sentence(e.detail) || errorText(e));
+function refusal(e: ApiError, again: Sent): Item {
+  if (e.code === "conversation-too-long") return notice(sentence(e.detail), "info", { next: "new" });
+  if (e.code === "action-waiting") return notice(sentence(e.detail), "info");
+  if (e.status === 429 && e.retryAfter && e.retryAfter < 3600)
+    return notice(`${sentence(e.detail)} Try again in ${e.retryAfter} second${e.retryAfter === 1 ? "" : "s"}.`, "info", { again });
+  const said = sentence(e.detail) || errorText(e);
+  // a limit that holds until tomorrow or next month: trying again changes nothing
+  if (e.code === "assistant-budget" || e.status === 429 || e.status === 402) return notice(said);
+  return e.status >= 500 ? notice(said, "danger", { again }) : notice(said, "warning");
+}
+
+/** Whether the stored conversation holds what was sent. */
+function arrived(t: Thread, turn: Turn): boolean {
+  const mine = t.messages.filter((m) => m.role === "user").sort((a, b) => a.seq - b.seq);
+  const last = mine.at(-1);
+  if (!last) return false;
+  if ("message" in turn) return last.content === turn.message.trim();
+  if ("answer" in turn) return last.seq > (t.messages.find((m) => m.id === turn.answer.ask_id)?.seq ?? Infinity);
+  const about = t.actions.find((a) => a.id === turn.repeat.action_id);
+  return last.origin === "quoted" && last.seq > (about?.turn_seq ?? 0);
 }
 
 export function useChat(tid: string, onSecret: (secret: Once) => void) {
@@ -65,7 +196,6 @@ export function useChat(tid: string, onSecret: (secret: Once) => void) {
   const base = `/v1/tenants/${encodeURIComponent(tid)}/assistant`;
   const [items, setItems] = useState<Item[]>([]);
   const [streaming, setStreaming] = useState(false);
-  const [activity, setActivity] = useState("");
   const [confirming, setConfirming] = useState<string[]>([]);
   const conversation = useRef("");
   const stream = useRef<AbortController | null>(null);
@@ -83,7 +213,6 @@ export function useChat(tid: string, onSecret: (secret: Once) => void) {
     stream.current?.abort();
     sending.current = false;
     setStreaming(false);
-    setActivity("");
     conversation.current = id;
     setItems([]);
   }
@@ -104,16 +233,25 @@ export function useChat(tid: string, onSecret: (secret: Once) => void) {
       const list = fromThread(await read(conversation.current));
       if (at !== shown.current) return;
       const last = list.at(-1);
-      if (last?.kind === "user") list.push(notice(then ?? "There is no answer yet. The assistant may still be writing it.", "check"));
+      if (last?.kind === "user") list.push(notice(then ?? "There is no answer yet. The assistant may still be writing it.", "info", checkAgain));
       setItems(list);
     } catch (e) {
       if (at !== shown.current) return;
-      setItems((list) => [...list.filter((i) => i.kind !== "notice"), notice(`The conversation could not be read. ${errorText(e)}`, "check")]);
+      setItems((list) => [...list.filter((i) => i.kind !== "notice"), notice(`The conversation could not be read. ${errorText(e)}`, "warning", checkAgain)]);
     }
   }
 
-  /** False when the message was not taken, so that the composer can have it back. */
-  async function send(message: string, context: TurnContext): Promise<boolean> {
+  /** The conversation to write into, made when there is none yet; "" when another one is shown by now. */
+  async function started(at: number): Promise<string> {
+    if (conversation.current) return conversation.current;
+    const c = await ep.client.post<Conversation>(`${base}/conversations`);
+    if (at !== shown.current) return "";
+    return (conversation.current ||= c.id);
+  }
+
+  /** False when what was sent was not taken, so that the composer can have it back. */
+  async function send(sent: Sent, context: TurnContext): Promise<boolean> {
+    const { turn } = sent;
     if (sending.current) return false;
     sending.current = true;
     const at = shown.current;
@@ -121,38 +259,64 @@ export function useChat(tid: string, onSecret: (secret: Once) => void) {
     const abort = new AbortController();
     stream.current = abort;
     setStreaming(true);
-    setItems((list) => [...list.filter((i) => i.kind !== "notice"), { kind: "user", key: mine, text: message }]);
+    // what was offered next goes, and an earlier refusal with it
+    setItems((list) => [
+      ...list.filter((i) => i.kind !== "notice" && i.kind !== "next").map((i) => (i.kind === "ask" && i.error ? { ...i, error: undefined } : i)),
+      { kind: "user", key: mine, text: sent.shown, typed: sent.typed },
+    ]);
     const current = () => at === shown.current;
     const drop = (why: Item) => setItems((list) => [...list.filter((i) => i.key !== mine), why]);
     // the answer being written, so that a declined one can be taken away
     const written: string[] = [];
     let answer = "";
+    // the steps of this answer, and whether it failed: its steps then stay open
+    const trail = key();
+    let failed = false;
     let ended = false;
+    const settled = (folded: boolean) => setItems((list) => finished(list, trail, folded));
     const on = (type: string, data: unknown) => {
       if (!current()) return;
       // the fields of whichever event this is
-      const d = data as { text?: string; label?: string; code?: string; detail?: string; question?: string; choices?: string[] };
-      if (type !== "tool") setActivity("");
+      const d = data as { id?: string; text?: string; name?: string; operation_id?: string; state?: string; label?: string; code?: string; detail?: string; retry?: boolean; items?: NextStep[] };
+      if (type === "ask" || type === "action" || type === "handoff" || type === "form") setItems((list) => list.map((i) => (i.kind === "answer" && i.live ? { ...i, live: false } : i)));
       if (type === "text") {
         if (!answer) {
           const k = (answer = key());
           written.push(k);
-          add({ kind: "answer", key: k, text: "", citations: [] });
+          setItems((list) => [...list.map((i) => (i.key === trail && i.kind === "steps" ? { ...i, folded: true } : i)), { kind: "answer", key: k, text: "", citations: [], live: true }]);
         }
         const k = answer;
         setItems((list) => list.map((i) => (i.key === k && i.kind === "answer" ? { ...i, text: i.text + String(d.text) } : i)));
       } else if (type === "tool") {
-        setActivity(d.label ?? "");
+        const step: Step = {
+          id: `${d.name} ${d.operation_id ?? ""} ${d.label}`,
+          label: d.label ?? "Checking",
+          state: d.state === "running" ? "running" : !d.state || d.state === "done" ? "done" : "refused",
+        };
+        setItems((list) => {
+          if (!list.some((i) => i.key === trail)) return [...list, { kind: "steps", key: trail, steps: [step], folded: false }];
+          return list.map((i) => {
+            if (i.key !== trail || i.kind !== "steps") return i;
+            // the end of a step that was running takes its line
+            const at = i.steps.findIndex((s) => s.state === "running" && s.id === step.id);
+            return { ...i, steps: at < 0 ? [...i.steps, step] : i.steps.map((s, n) => (n === at ? step : s)) };
+          });
+        });
       } else if (type === "ask") {
         answer = "";
-        add({ kind: "ask", key: key(), question: d.question ?? "", choices: d.choices ?? [] });
+        add({ kind: "ask", key: d.id ?? key(), ask: data as Ask, picked: [] });
       } else if (type === "action") {
         answer = "";
         const action = data as Action;
         add({ kind: "action", key: action.id, action });
       } else if (type === "handoff") {
         answer = "";
-        add({ kind: "handoff", key: key(), handoff: data as Handoff });
+        add({ kind: "handoff", key: d.id ?? key(), handoff: data as Handoff });
+      } else if (type === "form") {
+        answer = "";
+        setItems((list) => putForm([...list], formItem(d.id ?? key(), data as TaskWidget)));
+      } else if (type === "next") {
+        offer(d.items ?? [], d.id);
       } else if (type === "citations") {
         const k = written.at(-1) ?? key();
         const citations = data as Citation[];
@@ -160,24 +324,25 @@ export function useChat(tid: string, onSecret: (secret: Once) => void) {
           list.some((i) => i.key === k) ? list.map((i) => (i.key === k && i.kind === "answer" ? { ...i, citations } : i)) : [...list, { kind: "answer", key: k, text: "", citations }],
         );
       } else if (type === "error") {
-        if (d.code === "declined") {
+        failed = true;
+        const declined = d.code === "declined";
+        if (declined) {
           answer = "";
           const gone = new Set(written);
           setItems((list) => list.filter((i) => !gone.has(i.key)));
         }
-        add(notice(String(d.detail ?? "The assistant could not answer.")));
+        settled(false);
+        const said = String(d.detail ?? "The assistant could not answer.");
+        add(declined ? notice(said) : notice(said, "danger", d.retry ? { again: sent } : {}));
       } else if (type === "done") {
         ended = true;
+        if (!failed) settled(true);
       }
     };
     try {
-      if (!conversation.current) {
-        const c = await ep.client.post<Conversation>(`${base}/conversations`);
-        if (!current()) return true;
-        conversation.current = c.id;
-      }
+      if (!(await started(at))) return true;
       const res = await ep.client.request<Response>("POST", `${base}/conversations/${encodeURIComponent(conversation.current)}/turns`, {
-        body: { message, page: context.page, record: context.record },
+        body: { ...turn, page: context.page, record: context.record },
         stream: true,
         signal: abort.signal,
       });
@@ -187,20 +352,34 @@ export function useChat(tid: string, onSecret: (secret: Once) => void) {
     } catch (e) {
       if (!current()) return true;
       if (abort.signal.aborted) {
-        add(notice("Stopped. The assistant may still finish the answer.", conversation.current ? "check" : undefined));
+        settled(false);
+        add(notice("You stopped this answer.", "warning", conversation.current ? { next: "stopped" } : {}));
         return true;
       }
       if (e instanceof ApiError && e.status !== 0) {
         // refused before anything started: the message was not stored
-        if (e.code === "not-found") {
-          conversation.current = "";
-          drop(notice("This conversation no longer exists. Send your message again to start a new one."));
-        } else drop(refusal(e));
         if (e.code.startsWith("assistant-")) void qc.invalidateQueries({ queryKey: ["assistant", tid] });
+        if ("answer" in turn && (e.status === 422 || e.code === "question-answered" || e.code === "not-found")) {
+          if (e.status === 422) {
+            // shown at the question, which is still to be answered
+            const id = turn.answer.ask_id;
+            setItems((list) => list.filter((i) => i.key !== mine).map((i) => (i.kind === "ask" && i.ask.id === id ? { ...i, error: sentence(e.detail) } : i)));
+          } else {
+            // what became of the question the conversation says
+            await reread();
+            if (current()) add(notice(sentence(e.detail), "warning"));
+          }
+          return false;
+        }
+        if (e.code === "not-found" && !("repeat" in turn)) {
+          conversation.current = "";
+          // nothing of it is left to act on
+          setItems([notice("This conversation no longer exists. Send your message again to start a new one.", "warning")]);
+        } else drop(refusal(e, sent));
         return false;
       }
       if (!conversation.current) {
-        drop(notice(errorText(e)));
+        drop(notice(errorText(e), "danger", { again: sent }));
         return false;
       }
       // the connection dropped: the turn goes on at the server, which says what became of it
@@ -208,23 +387,32 @@ export function useChat(tid: string, onSecret: (secret: Once) => void) {
         const thread = await read(conversation.current);
         if (!current()) return true;
         const stored = fromThread(thread);
-        const sent = thread.messages.filter((m) => m.role === "user").at(-1)?.content === message.trim();
-        if (stored.at(-1)?.kind === "user") stored.push(notice("The connection dropped before the answer arrived. The assistant finishes it on the server.", "check"));
-        if (!sent) stored.push(notice("The connection dropped and your message did not arrive. Send it again."));
+        const took = arrived(thread, turn);
+        if (took && stored.at(-1)?.kind === "user") stored.push(notice("The connection dropped before the answer arrived. The assistant finishes it on the server.", "warning", checkAgain));
+        if (!took) stored.push(notice("The connection dropped and your message did not arrive. Send it again.", "warning", { again: sent }));
         setItems(stored);
-        return sent;
+        return took;
       } catch {
-        if (current()) add(notice("The connection dropped. The conversation could not be read again.", "check"));
+        if (current()) {
+          settled(false);
+          add(notice("The connection dropped. The conversation could not be read again.", "warning", checkAgain));
+        }
         return true;
       }
     } finally {
       if (current()) {
         sending.current = false;
         setStreaming(false);
-        setActivity("");
         void qc.invalidateQueries({ queryKey: ["assistant", tid] });
       }
     }
+  }
+
+  /** Shows what is offered next, last, in place of what was offered before. */
+  function offer(steps: NextStep[], id?: string) {
+    if (!steps.length) return;
+    const item: Item = { kind: "next", key: id ?? key(), steps: steps.slice(0, 3) };
+    setItems((list) => [...list.filter((i) => i.kind !== "next"), item]);
   }
 
   function settle(o: Outcome) {
@@ -235,6 +423,7 @@ export function useChat(tid: string, onSecret: (secret: Once) => void) {
       changed,
       note: changed ? "The record changed since this was proposed." : refused ? sentence(o.problem?.detail || o.problem?.title || "the change was not made") : undefined,
     });
+    if (!refused && o.next?.length) offer(o.next);
     // handed to the dialog, and kept nowhere else
     const once = refused ? null : oneTimeValues(o.action.operation_id, o.action.card.title, o.body);
     if (once) onSecret(once);
@@ -255,7 +444,7 @@ export function useChat(tid: string, onSecret: (secret: Once) => void) {
       } else if (code === "action-decided" || code === "action-tampered" || (e instanceof ApiError && e.status === 0)) {
         // what happened is not known here: the conversation says
         await reread();
-        if (at === shown.current) add(notice(e instanceof ApiError && e.status === 0 ? "The reply was lost. The cards show what was done." : sentence((e as ApiError).detail)));
+        if (at === shown.current) add(notice(e instanceof ApiError && e.status === 0 ? "The reply was lost. The cards show what was done." : sentence((e as ApiError).detail), "warning"));
       } else {
         ids.forEach((id) => patchAction(id, { note: e instanceof ApiError ? sentence(e.detail) || errorText(e) : errorText(e) }));
       }
@@ -281,7 +470,7 @@ export function useChat(tid: string, onSecret: (secret: Once) => void) {
       changedData();
       if (!r.complete) {
         await reread();
-        add(notice("Not every change was tried. The cards show what was done."));
+        add(notice("Not every change was tried. The cards show what was done.", "warning"));
       }
     });
 
@@ -291,20 +480,104 @@ export function useChat(tid: string, onSecret: (secret: Once) => void) {
       patchAction(id, { action });
     });
 
+  const patchItem = <K extends "ask" | "form">(of: string, kind: K, change: Partial<Extract<Item, { kind: K }>>) =>
+    setItems((list) => list.map((i) => (i.kind === kind && i.key === of ? ({ ...i, ...change } as Item) : i)));
+
+  const tasks = () => `${base}/conversations/${encodeURIComponent(conversation.current)}/tasks`;
+
+  /** Opens a task's form without asking the model: what a task card and a next step do. */
+  async function startTask(task: string) {
+    if (sending.current) return;
+    sending.current = true;
+    const at = shown.current;
+    setItems((list) => list.filter((i) => i.kind !== "notice"));
+    try {
+      if (!(await started(at))) return;
+      const form = await ep.client.post<TaskWidget>(tasks(), { task });
+      if (at !== shown.current) return;
+      setItems((list) => putForm(list.filter((i) => i.kind !== "next"), { ...formItem(form.id, form), focus: true }));
+    } catch (e) {
+      if (at === shown.current) add(notice(e instanceof ApiError ? sentence(e.detail) || errorText(e) : errorText(e), "warning"));
+    } finally {
+      if (at === shown.current) sending.current = false;
+    }
+  }
+
+  /** What a request about a form was refused for, at its fields where the server names them. */
+  function refusedForm(item: FormItem, e: unknown) {
+    const errors = (e instanceof ApiError && e.fields) || {};
+    const names = item.form.steps.map((s) => s.fields.map((f) => f.name));
+    const at = names.findIndex((step) => step.some((n) => n in errors));
+    // what is said about no field of this form is said on the card
+    const placed = at >= 0 && Object.keys(errors).every((n) => names.some((step) => step.includes(n)));
+    const said = e instanceof ApiError ? sentence(e.detail) || errorText(e) : errorText(e);
+    patchItem(item.key, "form", { busy: false, errors, editing: true, note: placed ? undefined : said, ...(at >= 0 ? { step: at } : {}) });
+  }
+
+  /** Sends a form: the server makes a proposal of it, which is confirmed on its card. Nothing is changed here. */
+  async function submitTask(item: FormItem) {
+    const at = shown.current;
+    patchItem(item.key, "form", { busy: true, errors: {}, note: undefined });
+    try {
+      const out = await ep.client.post<{ action: Action; form: TaskWidget }>(`${tasks()}/${encodeURIComponent(item.form.id)}:submit`, { values: filled(item.values) });
+      if (at !== shown.current) return;
+      patchItem(item.key, "form", { busy: false, editing: false, form: out.form });
+      add({ kind: "action", key: out.action.id, action: out.action });
+    } catch (e) {
+      if (at === shown.current) refusedForm(item, e);
+    }
+  }
+
+  /** Back to the fields: a proposal still waiting is cancelled, and the next Continue makes a new one. */
+  async function editTask(item: FormItem, waiting?: string) {
+    if (waiting) {
+      const at = shown.current;
+      patchItem(item.key, "form", { busy: true });
+      try {
+        const action = await ep.client.post<Action>(`${base}/actions/${encodeURIComponent(waiting)}:cancel`);
+        if (at !== shown.current) return;
+        patchAction(waiting, { action });
+      } catch (e) {
+        // decided meanwhile: the conversation says how
+        if (at !== shown.current) return;
+        await reread();
+        if (at === shown.current) add(notice(e instanceof ApiError ? sentence(e.detail) || errorText(e) : errorText(e), "warning"));
+        return;
+      }
+    }
+    patchItem(item.key, "form", { busy: false, editing: true, step: 0, focus: true });
+  }
+
+  async function cancelTask(item: FormItem) {
+    const at = shown.current;
+    patchItem(item.key, "form", { busy: true, note: undefined });
+    try {
+      const form = await ep.client.post<TaskWidget>(`${tasks()}/${encodeURIComponent(item.form.id)}:cancel`);
+      if (at === shown.current) patchItem(item.key, "form", { busy: false, editing: false, form });
+    } catch (e) {
+      if (at === shown.current) refusedForm(item, e);
+    }
+  }
+
   return {
     base,
     items,
     streaming,
-    activity,
     confirming,
     send,
     stop: () => stream.current?.abort(),
     check: () => void reread(),
+    checkStopped: () => void reread("There is no answer yet. The assistant may still finish it on the server."),
     open,
     fresh: () => leave(""),
     current: () => conversation.current,
     confirm,
     confirmAll,
     cancel,
+    patchItem,
+    startTask,
+    submitTask,
+    editTask,
+    cancelTask,
   };
 }

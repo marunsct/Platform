@@ -167,14 +167,15 @@ func (s *Store) EnableApp(ctx context.Context, sc Scope, tenantID uuid.UUID, app
 		if err := checkAppAllowed(ctx, tx, tenantID, app.Slug); err != nil {
 			return err
 		}
-		// SCIM groups mapped to the app's roles before it is enabled get them now, under the lock membership changes
-		// take (taken first, as they do)
-		var mapped bool
+		// SCIM groups mapped to the app's roles, and the holders of role collections that name them (collections.go),
+		// get them now, under the lock membership changes take (taken first, as they do)
+		var mapped, collected bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM scim_group_mapping WHERE tenant_id = $1
-			AND app_id = $2)`, tenantID, app.ID).Scan(&mapped); err != nil {
+			AND app_id = $2), EXISTS (SELECT 1 FROM role_collection_item WHERE tenant_id = $1 AND app_id = $2)`,
+			tenantID, app.ID).Scan(&mapped, &collected); err != nil {
 			return err
 		}
-		if mapped {
+		if mapped || collected {
 			if err := lockTenant(ctx, tx, tenantID); err != nil {
 				return err
 			}
@@ -205,7 +206,12 @@ func (s *Store) EnableApp(ctx context.Context, sc Scope, tenantID uuid.UUID, app
 			out.Placement = &p
 		}
 		if mapped {
-			return reconcileEnabledApp(ctx, tx, tenantID, app.ID)
+			if err := reconcileEnabledApp(ctx, tx, tenantID, app.ID); err != nil {
+				return err
+			}
+		}
+		if collected {
+			return reconcileCollectionsOfApp(ctx, tx, tenantID, app.ID)
 		}
 		return nil
 	})

@@ -129,6 +129,19 @@ var tenantTables = []tenantTable{
 		VALUES ('{t}', '{u}', current_date, 1)`},
 	{name: "assistant_turn_lease", column: "tenant_id", seed: `INSERT INTO assistant_turn_lease (tenant_id, user_id,
 		conversation_id, token, until) VALUES ('{t}', '{u}', gen_random_uuid(), gen_random_uuid(), now() + interval '1 minute')`},
+	// an organisation's portal and its role collections (docs/review/2026-11-30-portals-roles-linking.md §1.5, §2.4)
+	{name: "tenant_portal", column: "tenant_id", seed: `INSERT INTO tenant_portal (tenant_id, accent, version)
+		VALUES ('{t}', '#0055aa', 1)`},
+	{name: "role_collection", column: "tenant_id", seed: `INSERT INTO role_collection (id, tenant_id, name, version)
+		VALUES (gen_random_uuid(), '{t}', 'Analyst', 1)`},
+	{name: "role_collection_item", column: "tenant_id", seed: `INSERT INTO role_collection_item (tenant_id, collection_id,
+		app_id, role) SELECT '{t}', id, '{app}', 'viewer' FROM role_collection WHERE tenant_id = '{t}'`},
+	{name: "role_collection_assignment", column: "tenant_id", seed: `INSERT INTO role_collection_assignment (id, tenant_id,
+		collection_id, subject, user_id, source) SELECT gen_random_uuid(), '{t}', id, 'user', '{u}', 'manual'
+		FROM role_collection WHERE tenant_id = '{t}'`},
+	{name: "role_collection_grant", column: "tenant_id", seed: `INSERT INTO role_collection_grant (tenant_id, grant_id,
+		collection_id, user_id) SELECT '{t}', g.id, c.id, '{u}' FROM role_grant g, role_collection c
+		WHERE g.tenant_id = '{t}' AND c.tenant_id = '{t}'`},
 }
 
 // sharedTables belong to the installation, not to one tenant. refersToTenant marks the ones that name a tenant all
@@ -157,6 +170,7 @@ var sharedTables = map[string]struct {
 	"plan":                 {why: "installation-wide, guarded by the API (§3)"},
 	"service_instance":     {why: "installation-wide, guarded by the API (§3)"},
 	"schema_migrations":    {why: "migration bookkeeping"},
+	"user_identity":        {why: "a person's linked sign-in identities, across organisations; the person's own by row-level security (TestSharedTableRowSecurity)"},
 	"webhook_endpoint":     {why: "operator-only row-level security of its own (TestSharedTableRowSecurity)"},
 }
 

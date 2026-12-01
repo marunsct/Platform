@@ -95,6 +95,10 @@ func (s *Store) TokenContextFor(ctx context.Context, req TokenRequest) (TokenCon
 	case err != ErrNotFound:
 		return TokenContext{}, err
 	}
+	// an organisation's own portal (portaltokens.go): the organisation is the client's
+	if out, ok, err := s.portalTokenContext(ctx, req); ok || err != nil {
+		return out, err
+	}
 	u, err := s.UpsertUser(ctx, req.User)
 	if err != nil {
 		return TokenContext{}, err
@@ -301,7 +305,7 @@ func chooseWorkspace(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, want st
 }
 
 // rolesFor returns the user's roles for the app in the tenant: active grants for the whole tenant or the chosen
-// workspace, plus the manifest's owner role for tenant owners and admins (RL-5).
+// workspace, plus the manifest's owner role for those who hold it without a grant (implicitRole).
 func rolesFor(ctx context.Context, tx pgx.Tx, app App, tenantID, userID uuid.UUID, tenantRole string, wid uuid.UUID) ([]string, error) {
 	rows, err := tx.Query(ctx, `SELECT DISTINCT role FROM role_grant WHERE tenant_id = $1 AND app_id = $2
 		AND subject_type = 'user' AND subject_id = $3 AND status = 'active'
@@ -313,12 +317,33 @@ func rolesFor(ctx context.Context, tx pgx.Tx, app App, tenantID, userID uuid.UUI
 	if err != nil {
 		return nil, err
 	}
-	if app.Manifest.OwnerRole != "" && (tenantRole == "owner" || tenantRole == "admin") &&
-		!slices.Contains(roles, app.Manifest.OwnerRole) {
-		roles = append(roles, app.Manifest.OwnerRole)
+	if app.Manifest.OwnerRole != "" && !slices.Contains(roles, app.Manifest.OwnerRole) {
+		implicit, err := implicitRole(ctx, tx, tenantID, tenantRole)
+		if err != nil {
+			return nil, err
+		}
+		if implicit {
+			roles = append(roles, app.Manifest.OwnerRole)
+		}
 	}
 	sort.Strings(roles)
 	return roles, nil
+}
+
+// implicitRole says whether a member whose tenant role is tenantRole holds each app's owner role without a grant
+// (RL-5, docs/review/2026-11-30-portals-roles-linking.md §2.2): owners always; admins only until the organisation's
+// one-time change to access only through roles has run (tenant.access_v2_at, accessupgrade.go), which first gives them
+// those roles as grants, so that there is no moment in which they have lost access; nobody else.
+func implicitRole(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, tenantRole string) (bool, error) {
+	switch tenantRole {
+	case "owner":
+		return true, nil
+	case "admin":
+		var before bool
+		err := tx.QueryRow(ctx, `SELECT access_v2_at IS NULL FROM tenant WHERE id = $1`, tenantID).Scan(&before)
+		return before, mapErr(err)
+	}
+	return false, nil
 }
 
 // permsOf expands roles into the sorted union of their permissions; any "*" makes it ["*"] (technical spec §6).

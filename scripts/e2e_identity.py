@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """End-to-end check of MFA enforcement, step-up (acr), recovery-code prompts, sessions, tenant SSO (OIDC and SAML),
-SSO-only with break-glass (TS12, TS13) and the first sign-in with a social account (access features §2.3) against Keycloak 26.8 with the Matura extension and the realm from
+SSO-only with break-glass (TS12, TS13), the first sign-in with a social account (access features §2.3) and linking and
+disconnecting one from a signed-in account, against Keycloak 26.8 with the Matura extension and the realm from
 keycloak/realm, and a maturad that uses it (MATURA_AUTH=oidc, MATURA_ENV=development, MATURA_KEYCLOAK_CLIENT_SECRET
 set, superuser database URL so the script can seed rows).
 
@@ -19,6 +20,8 @@ The SAML part runs when MATURA_E2E_SAMLIDP is where this script reaches a mock i
 
 MATURA_E2E_SAML_METADATA is the metadata URL maturad and Keycloak fetch (default $MATURA_E2E_SAMLIDP/saml/metadata);
 for addresses that are not public, maturad needs MATURA_OUTBOUND_ALLOW.
+
+The linking part is skipped in a realm that has a provider named google or github: it makes and removes its own.
 
 Needs requests and beautifulsoup4. It turns on direct grants for matura-console (to get an owner token) and creates
 throwaway realms as the tenant's OIDC identity provider and as a social one, which it deletes. Do not run it against
@@ -270,7 +273,7 @@ email = f"mfa-{RUN}@{DOMAIN}"
 uid = kc_user("matura", email, "correct-horse-battery")
 tid = str(uuid.uuid4())
 sql(f"""INSERT INTO app_user (id, email, email_verified, status, version) VALUES ('{uid}', '{email}', true, 'active', nextval('matura_version_seq'));
-INSERT INTO tenant (id, slug, name, kind, status, version) VALUES ('{tid}', 'acme-{tid[:6]}', 'Acme', 'company', 'active', nextval('matura_version_seq'));
+INSERT INTO tenant (id, slug, name, kind, status, version, access_v2_at) VALUES ('{tid}', 'acme-{tid[:6]}', 'Acme', 'company', 'active', nextval('matura_version_seq'), now());
 INSERT INTO membership (tenant_id, user_id, tenant_role, status, version) VALUES ('{tid}', '{uid}', 'owner', 'active', nextval('matura_version_seq'));""")
 
 s = sess()
@@ -627,6 +630,160 @@ try:
           f"the request's sign-up code reaches maturad and makes the account: {page_kind(r)} {text(r)[:200]}")
 finally:
     A.put(KCR, json={"registrationAllowed": realm_rep["registrationAllowed"]}).raise_for_status()
+
+# --- linking Google and GitHub from a signed-in account (plan of 2026-11-30, portals and linking, §3) ---------------
+# The same requests as the portal's "Sign-in methods": kc_action=idp_link:<alias> with max_age, then maturad's
+# /v1/me/identities. Stand-ins of the throwaway social realm take the names google and github. Being of another kind
+# than maturad makes them, maturad reports them as not on; listing, recording and disconnecting work as for real ones.
+# Keycloak asks "Do you want to link your account with …?" before it goes to the provider.
+SECOND = "idp-password-123"
+
+
+def action_status(r):
+    q = urllib.parse.parse_qs(urllib.parse.urlparse(r.headers.get("Location", "")).query)
+    return q.get("kc_action_status", [None])[0]
+
+
+def access_token(s, r):
+    """Exchanges the code the sign-in ended with and returns the access token."""
+    code = urllib.parse.parse_qs(urllib.parse.urlparse(r.headers["Location"]).query)["code"][0]
+    return sess().post(f"{KC}/realms/matura/protocol/openid-connect/token", data={
+        "grant_type": "authorization_code", "client_id": "matura-console", "code": code,
+        "redirect_uri": REDIRECT, "code_verifier": s.verifier}).json()["access_token"]
+
+
+def mine(token, method="GET", path=""):
+    return requests.request(method, f"{MD}/v1/me/identities{path}", headers={"Authorization": "Bearer " + token})
+
+
+def account_id(realm, address):
+    return A.get(f"{KC}/admin/realms/{realm}/users", params={"email": address, "exact": "true"}).json()[0]["id"]
+
+
+def ask_link(s, alias, max_age="300"):
+    return start(s, {"kc_action": "idp_link:" + alias, "max_age": max_age})
+
+
+def link(s, alias, user):
+    """From Keycloak's confirmation through the provider's sign-in, to where that ends."""
+    r = ask_link(s, alias)
+    r = submit(s, r, {"continue": ""})
+    if page_kind(r) == "password":
+        r = password(s, r, user, SECOND)
+    if page_kind(r) == "profile":
+        r = submit(s, r, {})
+    return r
+
+
+def recorded(user_id, action):
+    return int(sql(f"SELECT count(*) FROM audit_event WHERE tenant_id IS NULL "
+                   f"AND action = 'account.identity.{action}' AND target = 'users/{user_id}/identities/google'"))
+
+
+def mailed(to, subject):
+    for _ in range(60):
+        found = requests.get(f"{MAIL}/api/v1/search", params={"query": f'to:{to} subject:"{subject}"'}).json()
+        if found.get("messages"):
+            return True
+        time.sleep(1)
+    return False
+
+
+taken = [n for n in ("google", "github") if A.get(f"{KCR}/identity-provider/instances/{n}").status_code != 404]
+if taken:
+    print(f"SKIP linking: the realm has the providers {taken}, which this script does not replace")
+else:
+    try:
+        for name in ("google", "github"):
+            A.post(f"{KCR}/identity-provider/instances", json={
+                "alias": name, "providerId": "oidc", "enabled": True, "trustEmail": name == "google",
+                "firstBrokerLoginFlowAlias": FIRST_LOGIN, "postBrokerLoginFlowAlias": "matura post broker login",
+                "config": {"clientId": "matura", "clientSecret": "social-secret", "authorizationUrl": base + "/auth",
+                           "tokenUrl": base + "/token", "defaultScope": "openid email profile", "syncMode": "IMPORT",
+                           "clientAuthMethod": "client_secret_post"}}).raise_for_status()
+        person, other = f"linking-{RUN}@home-{RUN}.test", f"linking2-{RUN}@home-{RUN}.test"
+        person_id = kc_user("matura", person, "correct-horse-battery")
+        kc_user("matura", other, "correct-horse-battery")
+        theirs = social_address("theirs")  # their account at the provider, of another address
+        s = sess()
+        r = password(s, start(s), person)
+        check(done(r), f"the person signs in with a password: {page_kind(r)}")
+        time.sleep(2)
+        r = ask_link(s, "google", max_age="1")
+        check(page_kind(r) == "password" and "re-authenticate" in text(r).lower(),
+              f"a session older than max_age signs in again before linking: {text(r)[:200]}")
+        r = ask_link(s, "google")
+        check(not done(r) and "link your account" in text(r).lower(), f"linking is confirmed first: {text(r)[:200]}")
+        r = submit(s, r, {"cancel-aia": "true"})
+        check(done(r) and action_status(r) == "cancelled" and links(person) == [],
+              f"cancelling comes back with kc_action_status=cancelled and links nothing: {action_status(r)}")
+        r = link(s, "google", theirs)
+        check(done(r) and action_status(r) == "success" and links(person) == ["google"],
+              f"linked from a signed-in account: {page_kind(r)} {action_status(r)} {text(r)[:200]}")
+        token = access_token(s, r)
+        got = mine(token, "POST", ":sync")
+        google = next((p for p in got.json().get("providers", []) if p["alias"] == "google"), {})
+        check(got.status_code == 200 and google.get("linked") and google.get("username") == theirs
+              and google.get("can_unlink"), f"maturad lists the link: {got.status_code} {got.text[:300]}")
+        check(recorded(person_id, "linked") == 1, "and records it in the audit log")
+        check(mailed(person, "Google was connected"), "and mails the person")
+
+        s2 = sess()
+        r = start(s2, {"kc_idp_hint": "google"})
+        r = password(s2, r, theirs, SECOND)
+        check(done(r) and claims(s2, r).get("sub") == person_id,
+              f"signing in with the provider reaches the same account: {page_kind(r)} {text(r)[:200]}")
+
+        s3 = sess()
+        password(s3, start(s3), other)
+        r = link(s3, "google", theirs)
+        check(not done(r) and "already linked to another user" in text(r) and links(other) == [],
+              f"an identity linked elsewhere is refused on Keycloak's page: {text(r)[:300]}")
+        back = BeautifulSoup(r.text, "html.parser").find("a", id="backToApplication")
+        check(back is not None and back["href"].endswith("/portal/account"),
+              f"which offers the way back to the account page: {back}")
+
+        r = mine(direct_grant(person)["access_token"], "DELETE", "/google")  # a token without a recent sign-in
+        check(r.status_code == 401 and r.json()["type"].endswith("/insufficient-user-authentication")
+              and r.json()["max_age"] == 300 and links(person) == ["google"],
+              f"disconnecting wants a recent sign-in: {r.status_code} {r.text[:300]}")
+        r = start(s, {"max_age": "300"})  # as the portal signs in again; this session is recent enough
+        token = access_token(s, r)
+        r = mine(token, "DELETE", "/google")
+        check(r.status_code == 204 and links(person) == [], f"disconnected: {r.status_code} {r.text[:300]}")
+        check(recorded(person_id, "unlinked") == 1, "the disconnect is in the audit log")
+        check(mailed(person, "Google was disconnected"), "and mailed")
+
+        # a link made elsewhere (here by the administrator; Keycloak's account page does the same) is seen later
+        A.post(f"{KCR}/users/{person_id}/federated-identity/google", json={
+            "identityProvider": "google", "userId": account_id(social_realm, theirs), "userName": theirs
+        }).raise_for_status()
+        mine(token).raise_for_status()
+        check(recorded(person_id, "linked") == 2, "a link made elsewhere is recorded when it is next seen")
+
+        # the last way in is kept
+        for c in A.get(f"{KCR}/users/{person_id}/credentials").json():
+            A.delete(f"{KCR}/users/{person_id}/credentials/{c['id']}").raise_for_status()
+        s4 = sess()
+        r = password(s4, start(s4, {"kc_idp_hint": "google"}), theirs, SECOND)
+        token = access_token(s4, r)
+        got = mine(token).json()
+        google = next(p for p in got["providers"] if p["alias"] == "google")
+        check(not got["password"] and not google["can_unlink"] and google.get("reason") == "last-sign-in-method",
+              f"the only way in is marked as such: {got}")
+        r = mine(token, "DELETE", "/google")
+        check(r.status_code == 409 and r.json()["type"].endswith("/last-sign-in-method") and links(person) == ["google"],
+              f"and is not disconnected: {r.status_code} {r.text[:300]}")
+        r = start(s4, {"kc_action": "UPDATE_PASSWORD"})
+        if page_kind(r) == "password":
+            r = password(s4, r, theirs, SECOND)
+        r = submit(s4, r, {"password-new": "another-correct-horse", "password-confirm": "another-correct-horse"})
+        check(done(r) and action_status(r) == "success", f"a password is set from the account: {page_kind(r)}")
+        r = mine(access_token(s4, r), "DELETE", "/google")
+        check(r.status_code == 204 and links(person) == [], f"after which it disconnects: {r.status_code} {r.text[:300]}")
+    finally:
+        for name in ("google", "github"):
+            A.delete(f"{KCR}/identity-provider/instances/{name}")
 
 # --- SSO only, with break-glass -----------------------------------------------------------------------------------
 member = f"member-{RUN}@{DOMAIN}"

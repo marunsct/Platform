@@ -49,6 +49,12 @@ var openAPIAliases = map[string]string{
 	"POST /admin/v1/tenants/{tid}/apps/{app}/bindings/{service}:data-deleted": "POST /admin/v1/tenants/{tid}/apps/{app}/bindings/{service}",
 	"POST /v1/tenants/{tid}/assistant/actions/{id}:confirm":                   "POST /v1/tenants/{tid}/assistant/actions/{id}",
 	"POST /v1/tenants/{tid}/assistant/actions/{id}:cancel":                    "POST /v1/tenants/{tid}/assistant/actions/{id}",
+	// a task form's submit and cancel
+	"POST /v1/tenants/{tid}/assistant/conversations/{id}/tasks/{form_id}:submit": "POST /v1/tenants/{tid}/assistant/conversations/{id}/tasks/{form_id}",
+	"POST /v1/tenants/{tid}/assistant/conversations/{id}/tasks/{form_id}:cancel": "POST /v1/tenants/{tid}/assistant/conversations/{id}/tasks/{form_id}",
+	// the Portal API's CORS preflight is one route for every path under it, outside authentication (cors.go)
+	"OPTIONS /v1/portal/{org}":      "OPTIONS /v1/portal/",
+	"OPTIONS /v1/portal/{org}/apps": "OPTIONS /v1/portal/",
 }
 
 var openAPIMethods = []string{"get", "put", "post", "delete", "patch", "head", "options", "trace"}

@@ -13,7 +13,12 @@ Only owners can:
 - create directory-sync tokens;
 - answer support requests and change the support rule;
 - turn the assistant on or off for the organisation;
+- connect, change or disconnect the organisation's own portal, and choose where members land (**Members use**,
+  **Send members to this portal**);
 - delete the organisation.
+
+Owners hold every enabled app's owner role without being given it. Nobody else does: admins, like members, have the
+roles they are given.
 
 - [How to invite people](#how-to-invite-people)
 - [How to let people sign up with a link](#how-to-let-people-sign-up-with-a-link)
@@ -21,7 +26,10 @@ Only owners can:
 - [How to help someone who cannot sign in](#how-to-help-someone-who-cannot-sign-in)
 - [How to review who has access](#how-to-review-who-has-access)
 - [How to give people access to apps](#how-to-give-people-access-to-apps)
+- [How to use role collections](#how-to-use-role-collections)
+- [How to review access after the upgrade](#how-to-review-access-after-the-upgrade)
 - [How to see what members see on the home page](#how-to-see-what-members-see-on-the-home-page)
+- [How to set up your organisation's portal](#how-to-set-up-your-organisations-portal)
 - [How to create a workspace](#how-to-create-a-workspace)
 - [How to set security rules](#how-to-set-security-rules)
 - [How to set up single sign-on](#how-to-set-up-single-sign-on)
@@ -37,13 +45,21 @@ Only owners can:
 1. Open **Invitations** and click **Invite people**.
 2. Type the person's email.
 3. Choose an **Organisation role**: owner, admin or member. Only owners can choose owner.
-4. If apps are switched on, choose a role in each, or leave **Default role**.
+4. Choose what they get in the apps: **Collections** ([role collections](#how-to-use-role-collections)) and, under
+   **App roles**, a role per enabled app (**No role** leaves that app out). Nothing is given by default. With neither,
+   the dialog warns **This person will be a member with no access to any app.** Under **Collections** the dialog also
+   names the collections everyone who joins gets anyway.
 5. Click **Send invitation**.
 
 ![Invite dialog with email, organisation role and app role fields](images/invite-dialog.png)
 
 **You should see** **Invitation sent**, with a link shown once. If no email arrives, copy that link and send it to the
-person yourself. In the list, the invitation shows **pending**, and **accepted** once they join.
+person yourself. In the list, the invitation shows **pending**, and **accepted** once they join. They get the roles and
+collections it names when they accept.
+
+- An owner needs nothing: owners hold every app's owner role. An admin is invited with no app roles unless you choose
+  some.
+- A CSV upload of invitations takes a `collections` column: collection names separated by `;`.
 
 - **Send again:** click **Resend**. This makes a new link.
 - **Withdraw:** click **Revoke** and confirm.
@@ -69,8 +85,11 @@ demos: give it to the people at a session, and end it afterwards. Self sign-up i
    | **Expires** | In 1, 7 (the default) or 30 days, or on a date; at most 90 days. |
    | **How many people** | 25 by default. The installation sets the most (1000 unless the operator changed it). |
    | **Who may use it** | **Anyone with the link**, or **Addresses at these domains** (up to 20). Your security policy's email domains apply too. |
-   | **What they get** | **The default role in every enabled app**, or **Roles I choose per app**. Their organisation role is always member. An app's owner role cannot be given this way. |
+   | **Collections** | [Role collections](#how-to-use-role-collections) to give. A collection that holds an app's owner role, or a role with every permission, is not offered: such roles cannot be given by a link. |
+   | **Roles** | One role per enabled app, or **No role**. Their organisation role is always member. An app's owner role cannot be given this way. |
 
+   A link gives only what it names, plus the collections given to everyone who joins. With nothing chosen, the dialog
+   warns **This person will be a member with no access to any app.**
 3. Click **Make link**. Copy the link from **Sign-up link** and pass it on.
 
 **You should see** the link in the list with its label, maker, expiry and how many used it. People who joined are marked
@@ -80,6 +99,10 @@ demos: give it to the people at a session, and end it afterwards. Self sign-up i
 - Each person takes a seat of your plan. When the plan is full, people are told there are no free seats.
 - At most 10 links work at a time. Anyone who has a link and meets its rules can join: treat it like a key.
 - People who joined only through sign-up links cannot create organisations of their own, unless the operator allows it.
+- A link made before [access became only through roles](#how-to-review-access-after-the-upgrade) with **The default
+  role in every enabled app** keeps giving each enabled app's default role, as it promised. New links never do.
+- While a working link names a collection, the collection cannot be deleted, and a role with full access cannot be
+  added to it.
 
 **End a link:** click **End link** and confirm. It stops working at once. People who joined with it stay members, unless
 you also tick **Also remove the … people who joined with it**. A person you removed cannot come back with a link.
@@ -123,8 +146,14 @@ yet: it is done through the API ([how](../guide/readiness.md#tenant-access-revie
 
 ## How to give people access to apps
 
+People reach an app only through roles: a role you give them here or on their **Manage** sheet, or one a
+[role collection](#how-to-use-role-collections), their invitation, their sign-up link or a directory group gives.
+Only owners hold an app's owner role without being given it. Admins manage access, but their own access to an app
+is a role like anyone else's: an admin who gives themselves one is recorded in the audit log.
+
 1. Open **App access**.
-2. Click **Enable** on the app. (The operator [registers apps](operators.md#how-to-register-an-app) first.)
+2. Click **Enable** on the app to turn it on for your organisation. (The operator
+   [registers apps](operators.md#how-to-register-an-app) first.)
 3. To give someone a role, click **Grant role**. Choose the **Member**, the **Role** and **Where** (the whole
    organisation or one workspace). Click **Grant**.
 
@@ -133,23 +162,130 @@ yet: it is done through the API ([how](../guide/readiness.md#tenant-access-revie
 **You should see** the app marked **enabled** and the role in the list. People get it at their next sign-in or
 token refresh (within about 5 minutes).
 
-- Everyone gets the app's **default role** without any grant.
-- The **Roles** page shows what each role allows.
-- **Revoke** takes a role away. **Disable** turns the app off for your organisation and keeps its data.
+- Nobody gets a role by default. The app's **default role** is only the role suggested: **Grant role** starts with
+  it chosen. Enabling an app gives existing members nothing.
+- The **Roles** page shows what each role allows; **owners** marks the role owners hold.
+- A member's **Manage** sheet has **Access to apps**: their collections, then per app each role with where it comes
+  from (**by hand**, **collection (…)**, **directory (…)**, **owner**), **Give a role**, and **Remove** for roles
+  given by hand. **No access to any app** means they have none. The **Members** list shows **App access** per person,
+  or **none**.
+- **Revoke** takes a role away. A role a collection gives cannot be revoked by hand: Matura refuses and names the
+  collection; take the role out of the collection, or the collection from the person. **Disable** turns the app off
+  for your organisation and keeps its data.
 - The table under the app shows its database and other services. **requested** means it is still waiting. If it stays
   so, tell the operator.
 
+## How to use role collections
+
+A **role collection** is a bundle of roles from one or more apps, such as "Analyst: viewer in Notes, reviewer in
+AgentCanvas". Give it to people instead of giving roles one by one. Giving it makes ordinary roles, so apps see no
+difference.
+
+1. Open **Role collections** (under **Access**; `g` then `c`) and click **New collection**. Type a **Name** and,
+   if you like, a **Description**. Click **Create**.
+2. On **Roles**, tick the roles each enabled app should give. For an app that uses workspaces, choose **In**: **Whole
+   organisation** or one workspace. **full access** marks a role that is the app's owner role or holds every
+   permission: give it with care. Apps that are not enabled are under **Not enabled here**.
+3. A bar says what the change does ("adds viewer in Notes for 12 people"). Click **Save**.
+4. Give it to people:
+   - **People** → **Add people**: choose members (**Choose all members** adds everyone), then **Add**.
+   - **Directory groups** → **Add group**: the group's name as your identity provider syncs it
+     ([directory sync](#how-to-sync-people-from-your-directory)). Its members hold the collection while they are in it.
+   - **Used by** → **Give to everyone who joins**: everyone who joins from now on gets it, by invitation, sign-up link,
+     single sign-on or directory sync. Members who are already here are not changed.
+   - In an invitation or a sign-up link, under **Collections**, or on a member's **Manage** sheet with **Add a
+     collection**.
+
+**You should see** the collection in the list with its apps, number of roles, people and groups, and **everyone who
+joins** when that is on. People get its roles at their next sign-in or token refresh.
+
+- Changing a collection's roles changes them for everyone who holds it. Removing a person, a group or the collection
+  takes away the roles it gave them that nothing else gives them.
+- A role a collection gave cannot be revoked by hand under **App access**: Matura refuses and names the collection.
+  If the person also holds it by hand, removing the collection leaves it.
+- People who hold it through a directory group are removed from the group, not here (**Through a group**).
+- **Used by** lists pending invitations and working sign-up links that name it. While one does, the collection cannot
+  be deleted. A collection a working sign-up link names cannot get a **full access** role.
+- **applying**: the change reached more than 1,000 people. Matura answers at once and applies it in the background, in
+  batches; the page updates by itself. **Saved: the change is being applied** says so.
+- At most 100 collections per organisation and 50 roles per collection.
+- **Duplicate** (in the **⋯** menu) copies the roles, not the people. **Delete** says who loses which roles.
+- Owners and admins manage collections. Every change is in the audit log (`role_collection.created`, `.updated`,
+  `.deleted`, `.assigned`, `.unassigned`).
+
+## How to review access after the upgrade
+
+If your organisation existed when your installation moved to this version, it changed once to access only through
+roles. An organisation created since follows these rules from the start and has nothing to review. The three rules:
+
+1. Only owners hold an app's owner role without being given it.
+2. Nothing is given by default: a person gets what their invitation, sign-up link, role collections or directory
+   groups name.
+3. Everything else is a role given by hand or by a collection. Admins manage access, and a role they give themselves is
+   recorded in the audit log.
+
+Nobody lost access in the change, and nothing was revoked:
+
+- Each admin was given, as an ordinary role, the owner role of every enabled app they did not hold yet.
+- Each pending invitation now names the default roles it would have given (and an admin's invitation the owner roles).
+- An organisation with single sign-on or a directory-sync token got a collection **New members (as before …)** with
+  each enabled app's default role, given to everyone who joins. Change it, or turn **Give to everyone who joins** off.
+- Every role people already held stays, including those the earlier rule gave every new member.
+
+Owners got an email, **How access to apps works in … has changed**, and the audit log has `tenant.access.changed`. While
+there is something to review, **Overview** shows **How access to apps works has changed** under what needs attention.
+
+1. Click that notice, or the link in the email. **Review access** opens (`/portal/t/<organisation>/apps?review=defaults`).
+2. Read the two lists:
+   - **Probably given automatically**: an app's default role, for the whole organisation, given within seconds of the
+     person joining, before the change, and not by a collection or a directory group. This is a guess: some may have
+     been given by hand.
+   - **Admins who were given their role explicitly**: the owner roles the change gave admins.
+3. Tick what to take away (or **Select all**) and click **Revoke selected**, then **Revoke**. Or click **Keep all**.
+
+**You should see** **1 role revoked** (or how many), or **Kept: nothing was revoked**. The notice goes once nothing is
+left to review, or once someone chose **Keep all**. The roles you kept stay listed, and any of them can still be
+revoked later. A role a collection or directory group gives is not revoked here: the page says which.
+
 ## How to see what members see on the home page
 
-The organisation's home (**Overview**) starts with **Your apps**, and the top bar has an **Apps** menu on every page.
-Each person sees a tile for every enabled app in which they hold a role: a grant under App access (people who join
-get each enabled app's default role as one), or, for owners and admins, the app's owner role. Clicking it opens the
-app in this organisation. Nothing else decides it: to show an app to someone, give them a role in it under
-[App access](#how-to-give-people-access-to-apps); to hide it, revoke their roles in it.
+Members land on the organisation's portal ([set it up](#how-to-set-up-your-organisations-portal)), which shows **Your
+apps**. The organisation's **Overview** starts with **Your apps** too, and the top bar has an **Apps** menu on every
+page. Each person sees a tile for every enabled app in which they hold a role: one given under App access, by a
+[role collection](#how-to-use-role-collections), an invitation, a sign-up link or a directory group, or, for owners,
+the app's owner role. Clicking it opens the app in this organisation. Nothing else decides it: to show an app to
+someone, give them a role in it ([App access](#how-to-give-people-access-to-apps)); to hide it, revoke their roles in
+it. A member with no role sees **No apps yet**.
 
-Owners and admins also see apps that cannot be opened yet, greyed out: **This app has no launch address** means the
-app's manifest does not say where to open it (the operator or the app's developer adds it), and **being set up** means
-its storage for your organisation is not ready.
+Owners and admins also see apps that cannot be opened yet on the Overview, greyed out: **This app has no launch
+address** means the app's manifest does not say where to open it (the operator or the app's developer adds it), and
+**being set up** means its storage for your organisation is not ready. The members' portal shows neither.
+
+## How to set up your organisation's portal
+
+Members land on your organisation's portal at `/portal/o/<address name>` after signing in. It shows their apps under
+your logo and colour, without the admin pages. Owners and admins land on the Overview and open it with **Open the
+portal**.
+
+1. Open **Settings** and find **Portal**. **Address of the portal** has the address to copy and hand out, and **Open**.
+2. Under branding, set what you want:
+
+   | Field | Effect |
+   |---|---|
+   | **Logo** | **Choose a logo**: a PNG, SVG or WebP file of at most 64 KB. **Remove** takes it away. |
+   | **Accent colour** | A line under the top bar. It must stand out on light and dark pages: very light or very dark colours are refused. Empty: Matura's own. |
+   | **Welcome line** | One line under **Your apps**, at most 140 characters. |
+   | **Support link** | An `https:` or `mailto:` address. Members see **Support** in the footer and **Contact support** when they have no app. |
+
+3. Check the preview, then click **Save branding**.
+
+**You should see** **Portal branding saved**. Members see the change the next time they open the portal.
+
+- `/o/<address name>` on your Matura address is a short form of the portal's address.
+- Owners and admins change the branding. Only owners choose **Members use**: **Matura's portal** or **Our own
+  portal**, a portal your organisation built. Connecting one, and sending members there: [your own
+  portal](../guide/portals.md#use-a-portal-of-your-own). The installation or your plan may not allow it.
+- Branding changes are in the audit log (`tenant.portal.updated`).
 
 ## How to create a workspace
 
@@ -199,6 +335,9 @@ Okta or Microsoft Entra ID).
 
 Only connect an identity provider whose administrators you trust like owners: it can sign in as your people.
 
+People who join at their first sign-in through it get no app roles of their own: only the
+[collections given to everyone who joins](#how-to-use-role-collections) and what their directory groups give.
+
 > **Removing a verified domain** (owners only) stops single sign-on and the "require single sign-on" rule for its
 > addresses. While that rule is on, you cannot remove the last verified domain: turn the rule off first, or verify
 > another domain. Admins can remove only a domain that is not verified yet.
@@ -213,6 +352,10 @@ Provider-specific help: [SSO guide](../guide/sso.md).
 2. Open **Directory sync**. Owners: click **New token**, name it and click **Create**.
 3. Copy the token now (it is shown once) and the **SCIM base URL**. Paste both into your identity provider.
 4. To give a directory group a role, click **New mapping**, type the group name, pick the app and role, and click **Add**.
+   To give it a [role collection](#how-to-use-role-collections) instead, choose **Give**: **A role collection**.
+
+People your directory creates get only what their groups' mappings and the collections given to everyone who joins
+give them.
 
 Steps for Okta and Entra ID: [SCIM guide](../guide/scim.md).
 
@@ -272,6 +415,11 @@ about Matura and, once a person confirms, makes changes for them with their own 
   marked **via assistant**; the audit log can show only those.
 - **Used this month** shows the tokens used against your plan's limit, if it has one.
 - "The organisation's plan does not include it": ask the operator.
+
+**Using it.** Owners and admins get forms for five tasks in the panel: **Invite someone**, **Give access to an app**,
+**Give a role collection**, **Set up self sign-up** and **Create a workspace**. Submitting a form only makes a card;
+nothing changes until you press the card's button. Details: [how to ask the
+assistant](members.md#how-to-ask-the-assistant).
 
 ## How to delete or restore your organisation
 

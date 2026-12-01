@@ -50,6 +50,7 @@ func (s *Server) reservedClient(clientID string) bool {
 		own = append(own, s.kc.ClientID())
 	}
 	return slices.Contains(reservedClientIDs, id) || strings.HasSuffix(id, "-realm") ||
+		strings.HasPrefix(id, store.PortalClientPrefix) || // organisations' own portals (portalsettings.go)
 		slices.ContainsFunc(own, func(o string) bool { return o != "" && strings.EqualFold(o, id) })
 }
 

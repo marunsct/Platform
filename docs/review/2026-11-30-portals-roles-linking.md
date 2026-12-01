@@ -392,6 +392,9 @@ portal hand-off to Settings (a secret is shown). For §3: linking and unlinking 
 
 ### 2.5 The upgrade: nobody is locked out without being told
 
+This is for organisations that exist before the new rules. A new organisation is created with `tenant.access_v2_at`
+set: the rules hold from the start, and it has no step, audit record, mail or review.
+
 A one-time step per organisation, run by the worker that holds the leader lock after the migration, each
 organisation in one transaction that ends by setting `tenant.access_v2_at`. Until that is set for an organisation,
 `implicitRole` still counts its admins, so there is no moment in which someone has lost access.

@@ -770,5 +770,6 @@
     "restore_tests_90d": 2,
     "last_access_review": null,
     "last_vulnerability_scan": "2026-10-15T09:30:00Z"
-  }
+  },
+  "access_changes_pending": 0
 }

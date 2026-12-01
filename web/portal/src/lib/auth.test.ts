@@ -270,3 +270,35 @@ describe("signing in again after a 401", () => {
     expect(out.auth.reauthenticate()).toBe(true);
   });
 });
+
+describe("coming back from an action at the identity provider", () => {
+  const good = () => json({ access_token: jwt({ sub: "u1" }), expires_in: 300 });
+
+  async function goAndReturn(extra: Record<string, string>, answer: string, resume?: { unlink: string; sub: string }) {
+    const s = setup([good()]);
+    await expect(s.auth.login("/portal/account", extra, resume)).rejects.toBeInstanceOf(RedirectingError);
+    const url = new URL(s.navigate.mock.calls.at(-1)![0]);
+    const next = await s.auth.handleCallback(`?code=abc&state=${url.searchParams.get("state")}${answer}`);
+    return { ...s, url, next };
+  }
+
+  it("asks for the action and tells how it ended, once, on an address without Keycloak's parameters", async () => {
+    const s = await goAndReturn({ kc_action: "idp_link:google", max_age: "300" }, "&kc_action=idp_link&kc_action_status=cancelled");
+    expect(s.url.searchParams.get("kc_action")).toBe("idp_link:google");
+    expect(s.url.searchParams.get("max_age")).toBe("300");
+    expect(s.next).toBe("/portal/account");
+    expect(s.auth.returned()).toEqual({ action: "idp_link:google", status: "cancelled", resume: undefined });
+    s.auth.returnHandled();
+    expect(s.auth.returned()).toBeNull();
+  });
+
+  it("keeps what was to be done", async () => {
+    const s = await goAndReturn({ max_age: "300" }, "", { unlink: "google", sub: "u1" });
+    expect(s.auth.returned()).toEqual({ action: undefined, status: undefined, resume: { unlink: "google", sub: "u1" } });
+  });
+
+  it("believes no status it did not ask for, nor one it does not know", async () => {
+    expect((await goAndReturn({}, "&kc_action_status=success")).auth.returned()).toBeNull();
+    expect((await goAndReturn({ kc_action: "UPDATE_PASSWORD" }, "&kc_action_status=odd")).auth.returned()?.status).toBeUndefined();
+  });
+});

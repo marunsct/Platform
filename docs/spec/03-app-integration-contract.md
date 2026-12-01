@@ -69,6 +69,15 @@ Roles are defined and edited in Matura (ADR 0008), so the app does not know whic
 Matura expands them into `perms`. An app checks `perms` and never needs role names, which is what makes a check
 possible in any language with only a JWT library (ADR 0009).
 
+**Who holds which role.** Access to an app is only through roles. The manifest's `owner_role` is the role a tenant's
+**owners** hold without a grant; nobody else holds a role they were not given, tenant admins included. The
+manifest's `default_role` is the role Matura suggests where an admin picks one; it is **not** granted by itself, to
+new members or anyone. Every other role in `roles` comes from a grant (`matura_role_grant`), whether an admin made it
+by hand or a role collection, an invitation, a sign-up link or a directory group did; the token and the tables cannot
+tell these apart. So a member of a tenant that enabled the app may get a token with empty `roles` and `perms`: the
+app answers such a person as having no access (and says whom to ask), and must not assume every member can at least
+read.
+
 Example:
 
 ```json
@@ -148,6 +157,13 @@ an address that names another tenant than the token means "switch", not "trust".
 | Its own switcher, without a redirect | A refresh with the form parameter `matura_tenant=<slug or id>` (a code exchange takes it too) |
 | The one used last, never a page (it draws its own chooser) | `matura_tenant=@last` in the authorisation request |
 | No page at all | `prompt=none`; with `@choose` and a page to show, the answer is `interaction_required` |
+
+**The launch address.** The tile of a tenant's portal opens the manifest's `launch.url` with the tenant in it
+(`{tenant}`, `{tenant_id}`). The app reads the organisation the address names (an address name, `[a-z0-9-]{1,63}`, or
+a UUID; nothing else) and, unless its current token is already for that tenant, starts a sign-in with
+`matura_tenant=<it>`, also when it holds a session for another tenant: the address means "switch". Once the token is
+for that tenant it drops the parameter from the address. After one refused attempt it stops and shows the refusal,
+so that a refusal cannot send the browser round in a circle.
 
 **Several tabs.** The organisation named at sign-in belongs to the sign-in session and client, so another tab can
 change it. An app that can be open in several tabs sends `matura_tenant` with every refresh and compares `tid`

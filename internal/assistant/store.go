@@ -4,6 +4,7 @@ package assistant
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -28,6 +29,10 @@ type Store interface {
 	DeleteConversations(ctx context.Context, p Principal) (int, error)
 	Append(ctx context.Context, p Principal, conversation uuid.UUID, keep time.Duration, title string,
 		msgs []store.NewAssistantMessage) ([]store.AssistantMessage, error)
+	// UpdateWidget changes one stored widget in place (a task form's state): change gets it as stored and returns its
+	// replacement, applied only if nothing changed it meanwhile (store.Store.UpdateAssistantWidget).
+	UpdateWidget(ctx context.Context, p Principal, conversation, id uuid.UUID,
+		change func(json.RawMessage) (json.RawMessage, error)) (json.RawMessage, error)
 
 	CreateAction(ctx context.Context, p Principal, a store.NewAssistantAction) (store.AssistantAction, error)
 	Action(ctx context.Context, p Principal, id uuid.UUID) (store.AssistantAction, error)
@@ -94,6 +99,11 @@ func (d *dbStore) DeleteConversations(ctx context.Context, p Principal) (int, er
 func (d *dbStore) Append(ctx context.Context, p Principal, conversation uuid.UUID, keep time.Duration, title string,
 	msgs []store.NewAssistantMessage) ([]store.AssistantMessage, error) {
 	return d.st.AppendAssistantMessages(ctx, scope(p), d.km, p.TenantID, p.UserID, conversation, keep, title, msgs)
+}
+
+func (d *dbStore) UpdateWidget(ctx context.Context, p Principal, conversation, id uuid.UUID,
+	change func(json.RawMessage) (json.RawMessage, error)) (json.RawMessage, error) {
+	return d.st.UpdateAssistantWidget(ctx, scope(p), d.km, p.TenantID, p.UserID, conversation, id, change)
 }
 
 func (d *dbStore) CreateAction(ctx context.Context, p Principal, a store.NewAssistantAction) (store.AssistantAction, error) {

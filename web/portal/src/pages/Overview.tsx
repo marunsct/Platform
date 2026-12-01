@@ -6,6 +6,7 @@ import { Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AppWindow, FolderKanban, Mail, Pencil, Users } from "lucide-react";
 import { useApp } from "../app/context";
+import { externalPortal } from "../app/portalAddress";
 import { LauncherSection } from "../app/Launcher";
 import { keys, queries, useCurrentTenant } from "../app/queries";
 import { PageHeader, QueryView, errorText } from "../app/states";
@@ -65,6 +66,9 @@ export function OverviewPage() {
   // the organisation's own admins, while it is open: nobody else is asked about, so nothing new can be refused
   const administers = canManage && entry?.status === "active";
 
+  const own = entry && externalPortal(entry);
+  const portalLink = "inline-flex min-h-(--control-h) items-center rounded-sm border border-border-strong px-3 text-body font-medium text-fg hover:bg-bg-muted";
+
   return (
     <>
       <div className="flex items-start gap-3 [&_h1]:text-display">
@@ -90,19 +94,30 @@ export function OverviewPage() {
               ) : undefined
             }
             actions={
-              canEditTenant ? (
-                <Button
-                  icon={<Pencil className="size-3.5" />}
-                  // renaming needs the record's version
-                  disabled={!tenant.data}
-                  onClick={() => {
-                    setName(tenant.data!.name);
-                    setRenaming(true);
-                  }}
-                >
-                  Rename
-                </Button>
-              ) : undefined
+              <>
+                {administers && own ? (
+                  <a href={own} rel="noopener noreferrer" className={portalLink}>
+                    Open the portal
+                  </a>
+                ) : administers && entry ? (
+                  <Link to="/o/$slug" params={{ slug: entry.slug }} className={portalLink}>
+                    Open the portal
+                  </Link>
+                ) : null}
+                {canEditTenant ? (
+                  <Button
+                    icon={<Pencil className="size-3.5" />}
+                    // renaming needs the record's version
+                    disabled={!tenant.data}
+                    onClick={() => {
+                      setName(tenant.data!.name);
+                      setRenaming(true);
+                    }}
+                  >
+                    Rename
+                  </Button>
+                ) : null}
+              </>
             }
           />
         </div>

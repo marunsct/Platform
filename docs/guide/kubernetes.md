@@ -302,6 +302,13 @@ account to an existing account whose address was never confirmed, and refuses ad
 single sign-on. GitHub addresses are never trusted: a new GitHub account confirms its address by email, so it needs
 working mail.
 
+People connect Google or GitHub to an account they already have under **My account** › **Sign-in methods**, through
+Keycloak's application-initiated action `idp_link` with the same redirect address; disconnecting goes through maturad
+(`DELETE /v1/me/identities/{alias}`), which asks for a sign-in from the last five minutes and refuses to remove the last
+way into an account ([members' guide](../user-guide/members.md#how-to-connect-google-or-github-to-your-account)).
+maturad records each change in `user_identity` (migration 0074), audits it as `account.identity.linked` or
+`.unlinked`, and mails the person.
+
 ### Self sign-up links
 
 Owners and admins of an organisation can make [sign-up links](../user-guide/organisation-admins.md#how-to-let-people-sign-up-with-a-link)
@@ -318,6 +325,17 @@ A plan can leave sign-up links out with `"features": {"self_signup": false}`. An
 organisation while `MATURA_TENANT_SIGNUP=open` (the default): for an installation that only shows demos to invited
 people, set it to `operators`.
 
+### An organisation's own portal
+
+| Setting of maturad | Chart | Meaning |
+|---|---|---|
+| `MATURA_EXTERNAL_PORTALS` | `maturad.externalPortals` (`true`) | `on` (default): an organisation's owners may connect a portal of their own, which signs its members in through Matura and lists their apps; `off`: none can be connected, and connected ones stop working (members land on Matura's portal) |
+
+A plan forbids it with `"features": {"external_portal": false}`; an operator turns off one organisation's with
+`DELETE /admin/v1/tenants/{tid}/portal/external`. Each connected portal is a Keycloak client
+`matura-portal-<organisation id>` that maturad makes with its service account, as it makes apps' clients
+([organisation portals](portals.md#use-a-portal-of-your-own)).
+
 ### Updating an existing realm
 
 `keycloak/update_realm.py` brings a realm that an earlier version imported up to date with the realm file, for what
@@ -332,9 +350,12 @@ Without `--apply` it changes nothing and lists what is missing (exit status 3; 0
 it makes the changes and prints each; run it again at any time. It adds the flow `matura social first login` for
 Google and GitHub; replaces, in the sub-flow `matura sso operator`, Keycloak's role condition by Matura's
 `matura-operator-second-factor`, so that `MATURA_OPERATOR_SECOND_FACTOR=off` holds for operators who sign in through
-an organisation's identity provider too; sets the sign-in theme `matura` where the realm still has Keycloak's own; and
-adds `<publicURL>/agents/consent` to the redirect URIs of `matura-console`. Flows that exist are not edited, a theme
-chosen by hand is kept, and users and sessions are left alone. Reach the admin address as in
+an organisation's identity provider too; sets the sign-in theme `matura` where the realm still has Keycloak's own;
+adds `<publicURL>/agents/consent` to the redirect URIs of `matura-console`; gives `matura-console` the account page
+`<publicURL>/portal/account` as its home address, so that Keycloak's error pages (such as after connecting a Google
+account another account uses) offer a way back; and adds `FEDERATED_IDENTITY_LINK`, `REMOVE_FEDERATED_IDENTITY` and
+their `_ERROR` forms to the event types the realm keeps, when it keeps a list. Flows that exist are not edited, a theme
+or home address chosen by hand is kept, and users and sessions are left alone. Reach the admin address as in
 [Reaching Keycloak's administration](#reaching-keycloaks-administration). The Compose stack runs it at every `up`
 (the service `keycloak-realm-update`).
 
@@ -736,7 +757,7 @@ your own to it.
 ./kcadm.sh update realms/matura $C -s eventsEnabled=true -s eventsExpiration=7776000 \
   -s 'eventsListeners=["jboss-logging"]' -s adminEventsEnabled=true -s adminEventsDetailsEnabled=false \
   -s 'attributes.adminEventsExpiration=7776000' \
-  -s 'enabledEventTypes=["LOGIN","LOGIN_ERROR","LOGOUT","CLIENT_LOGIN_ERROR","REGISTER","IDENTITY_PROVIDER_LOGIN","IDENTITY_PROVIDER_LOGIN_ERROR","RESET_PASSWORD","RESET_PASSWORD_ERROR","UPDATE_PASSWORD","UPDATE_TOTP","REMOVE_TOTP","UPDATE_CREDENTIAL","REMOVE_CREDENTIAL"]'
+  -s 'enabledEventTypes=["LOGIN","LOGIN_ERROR","LOGOUT","CLIENT_LOGIN_ERROR","REGISTER","IDENTITY_PROVIDER_LOGIN","IDENTITY_PROVIDER_LOGIN_ERROR","RESET_PASSWORD","RESET_PASSWORD_ERROR","UPDATE_PASSWORD","UPDATE_TOTP","REMOVE_TOTP","UPDATE_CREDENTIAL","REMOVE_CREDENTIAL","FEDERATED_IDENTITY_LINK","FEDERATED_IDENTITY_LINK_ERROR","REMOVE_FEDERATED_IDENTITY","REMOVE_FEDERATED_IDENTITY_ERROR"]'
 ```
 
 ## Upgrading Keycloak from 26.4 to 26.8

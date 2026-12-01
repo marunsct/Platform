@@ -84,6 +84,15 @@ describe("api client", () => {
     expect(err.message).toContain("audience not accepted");
   });
 
+  it("leaves a 401 that asks for a newer sign-in to the caller", async () => {
+    const { ep, auth } = client(
+      () => new Response(JSON.stringify({ type: "https://matura.dev/problems/insufficient-user-authentication", detail: "sign in again", max_age: 300, acr_values: "2" }), { status: 401 }),
+    );
+    const err = await ep.unlinkMyIdentity("google").catch((e) => e);
+    expect(err).toMatchObject({ status: 401, code: "insufficient-user-authentication", signIn: { maxAge: 300, acrValues: "2" } });
+    expect(auth.reauthenticate).not.toHaveBeenCalled();
+  });
+
   it("reports network failures as ApiError status 0", async () => {
     const { ep } = client(() => {
       throw new TypeError("fetch failed");

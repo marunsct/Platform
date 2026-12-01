@@ -20,6 +20,7 @@ check_typescript() {
     npm install --no-audit --no-fund "$tmp"/ts/*.tgz
     test -f node_modules/@matura/sdk/LICENSE
     test -f node_modules/@matura/sdk/dist/index.d.ts
+    test -f node_modules/@matura/sdk/dist/portal.d.ts
     cat > main.js <<'JS'
 import assert from "node:assert/strict";
 import { FakeIssuer, InvalidToken, Verifier } from "@matura/sdk";
@@ -29,6 +30,14 @@ const verifier = new Verifier({ issuer: issuer.issuer, audience: "notes", jwks: 
 assert.equal((await verifier.verify(issuer.token({ userId: "u1" }))).userId, "u1");
 await assert.rejects(verifier.verify(issuer.token({ extra: { typ: "ID" } })), InvalidToken);
 console.log("typescript: the packed SDK verifies a test token");
+
+// the second entry, for organisations' own portals: it loads alone and refuses an address before any request
+const portal = await import("@matura/sdk/portal");
+for (const name of ["createPortal", "authorizationUrl", "exchangeCode", "refresh", "verifyIdToken", "fetchOrganisation", "fetchApps"]) {
+  assert.equal(typeof portal[name], "function", name);
+}
+await assert.rejects(portal.fetchApps({ matura: "http://matura.example.com", organisation: "demo" }, "token"));
+console.log("typescript: @matura/sdk/portal loads from the packed SDK");
 JS
     node main.js
 }

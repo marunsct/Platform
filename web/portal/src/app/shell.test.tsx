@@ -32,7 +32,7 @@ describe("the rail and the top bar", () => {
     renderPortal("/t/t1/members", routes());
     await heading("Members");
     expect(within(main()).getAllByRole("link").map((a) => a.textContent)).toEqual([
-      "Overview", "Members", "Invitations", "App access", "Roles", "Workspaces", "Agents", "Single sign-on", "Directory sync", "Audit log", "Settings", "My account",
+      "Overview", "Members", "Invitations", "App access", "Roles", "Role collections", "Workspaces", "Agents", "Single sign-on", "Directory sync", "Audit log", "Settings", "My account",
     ]);
     for (const group of ["People", "Access", "Security"]) expect(within(main()).getByText(group)).toBeTruthy();
     const crumbs = screen.getByRole("navigation", { name: "Breadcrumb" });

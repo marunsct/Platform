@@ -93,17 +93,48 @@ func addMemberFrom(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID, r
 	return m, emit(ctx, tx, v, tenantID, "membership.added", memberSubject(tenantID, userID), m)
 }
 
-// AddMember adds a user with an account; they get each enabled app's default role (RL-4).
+// AddMember adds a user with an account. They get the role collections given to everyone who joins and their
+// directory groups' roles (grantOnJoin); no app's default role, once the organisation has moved to access only
+// through roles (docs/review/2026-11-30-portals-roles-linking.md §2.2).
 func (s *Store) AddMember(ctx context.Context, sc Scope, tenantID, userID uuid.UUID, role string) (Membership, error) {
 	var out Membership
 	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
+		if err := lockTenant(ctx, tx, tenantID); err != nil { // grantOnJoin's lock, before the membership's row
+			return err
+		}
 		var err error
 		if out, err = addMember(ctx, tx, tenantID, userID, role, true); err != nil {
 			return err
 		}
-		return grantDefaults(ctx, tx, tenantID, userID, nil)
+		return grantOnJoin(ctx, tx, tenantID, userID, Join{Source: "manual", By: nilIfZero(ActorFrom(ctx).ID)})
 	})
 	return out, err
+}
+
+// GiveRoleCollections gives an active member the tenant's collections named (ignoring case), as a user import asks
+// (source manual): one they hold already is left as it is; an unknown name is refused, and nothing is given.
+func (s *Store) GiveRoleCollections(ctx context.Context, sc Scope, tenantID, userID uuid.UUID, names []string) error {
+	if len(names) == 0 {
+		return nil
+	}
+	return s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
+		if err := lockTenant(ctx, tx, tenantID); err != nil {
+			return err
+		}
+		ids, err := collectionIDsByName(ctx, tx, tenantID, names)
+		if err != nil {
+			return err
+		}
+		m, err := getMember(ctx, tx, tenantID, userID, false)
+		if err != nil || m.Status != "active" || m.Kind != "human" {
+			return invalid("the user is not an active member of this organisation")
+		}
+		if err := joinCollections(ctx, tx, tenantID, userID, Join{Source: "manual", Collections: distinctIDs(ids),
+			By: nilIfZero(ActorFrom(ctx).ID), Member: true}); err != nil {
+			return err
+		}
+		return reconcileCollections(ctx, tx, tenantID, []uuid.UUID{userID})
+	})
 }
 
 // Why ImportOwners leaves a person without the owner role.
@@ -199,7 +230,8 @@ func recoverOwner(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID, cu
 		if _, err := addMember(ctx, tx, tenantID, userID, "owner", false); err != nil {
 			return err
 		}
-		if err := grantDefaults(ctx, tx, tenantID, userID, nil); err != nil {
+		if err := grantOnJoin(ctx, tx, tenantID, userID, Join{Source: "manual",
+			By: nilIfZero(ActorFrom(ctx).ID)}); err != nil {
 			return err
 		}
 	} else {
@@ -372,7 +404,11 @@ func markRemoved(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID, v i
 	var at time.Time
 	err := tx.QueryRow(ctx, `UPDATE membership SET status = 'removed', version = $3, updated_at = now()
 		WHERE tenant_id = $1 AND user_id = $2 RETURNING updated_at`, tenantID, userID, v).Scan(&at)
-	return at, mapErr(err)
+	if err != nil {
+		return at, mapErr(err)
+	}
+	// the role collections they held here go with the membership (collections.go)
+	return at, leaveCollections(ctx, tx, tenantID, userID)
 }
 
 // RemoveMember ends the membership and revokes the user's app role grants in the tenant.

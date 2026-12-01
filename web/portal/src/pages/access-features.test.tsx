@@ -298,7 +298,7 @@ describe("sign-up links", () => {
     fireEvent.change(within(dialog).getByLabelText("How many people"), { target: { value: "2" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Make link" }));
     await waitFor(() =>
-      expect(sent).toEqual([{ label: "Demo", max_uses: 2, app_roles: [], grant_defaults: true, allowed_email_domains: [], email_verification: "required", expires_in: 7 * 24 * 3600 }]),
+      expect(sent).toEqual([{ label: "Demo", max_uses: 2, app_roles: [], grant_defaults: false, allowed_email_domains: [], email_verification: "required", expires_in: 7 * 24 * 3600 }]),
     );
     expect(((await screen.findByLabelText("Sign-up link")) as HTMLInputElement).value).toBe(link.url);
   });
@@ -323,14 +323,14 @@ describe("sign-up links", () => {
 
 describe("a sign-up link's request", () => {
   it("is refused without a label or a number of people", () => {
-    const f = { label: "", expiry: "7d" as const, date: "", uses: "25", domains: "", chosen: {}, defaults: true };
+    const f = { label: "", expiry: "7d" as const, date: "", uses: "25", domains: "", chosen: {} };
     expect(typeof linkBody(f)).toBe("string");
     expect(typeof linkBody({ ...f, label: "x", uses: "0" })).toBe("string");
   });
   it("takes a date as the end of that day, and domains as a list", () => {
-    const body = linkBody({ label: "x", expiry: "date", date: "2030-01-02", uses: "5", domains: "a.test, b.test", chosen: { notes: "viewer", wiki: "" }, defaults: false });
-    expect(body).toMatchObject({ allowed_email_domains: ["a.test", "b.test"], app_roles: [{ app: "notes", role: "viewer" }], grant_defaults: false });
+    const body = linkBody({ label: "x", expiry: "date", date: "2030-01-02", uses: "5", domains: "a.test, b.test", chosen: { notes: "viewer", wiki: "" }, collections: ["c1"] });
+    expect(body).toMatchObject({ allowed_email_domains: ["a.test", "b.test"], app_roles: [{ app: "notes", role: "viewer" }], collections: ["c1"], grant_defaults: false });
     expect((body as { expires_at: string }).expires_at.startsWith("2030-01-0")).toBe(true);
-    expect(typeof linkBody({ label: "x", expiry: "date", date: "2000-01-01", uses: "5", domains: "", chosen: {}, defaults: true }, Date.parse("2026-01-01"))).toBe("string");
+    expect(typeof linkBody({ label: "x", expiry: "date", date: "2000-01-01", uses: "5", domains: "", chosen: {} }, Date.parse("2026-01-01"))).toBe("string");
   });
 });

@@ -197,6 +197,98 @@ func TestAssistantMessageOrigins(t *testing.T) {
 	}
 }
 
+// TestAssistantWidgetsAndSteps (docs/review/2026-11-30-assistant-ux.md §5.1, §5.5): a widget is stored sealed like
+// any message, under the id it was sent with, and comes back as JSON in its place; an answer keeps its steps; a
+// message that quotes a card is stored as quoted. They are the person's own data: exported with the conversation,
+// hidden from everyone else, and gone with it.
+func TestAssistantWidgetsAndSteps(t *testing.T) {
+	k := newKeyed(t)
+	c := newConversation(t, k, k.a, k.owner, "")
+	askID := uuid.New()
+	widget := json.RawMessage(`{"type":"ask","id":"` + askID.String() + `","questions":[{"header":"Member","question":"Who?","kind":"one","options":[{"value":"1","label":"canary-widget"}],"source":"members"}]}`)
+	steps := []store.AssistantStep{{Label: "List members", State: "done"}, {Label: "Reading Invite people", State: "failed"}}
+	if _, err := k.st.AppendAssistantMessages(ctx, store.Scope{}, k.ring, k.a, k.owner, c.ID, assistantKeep, "",
+		[]store.NewAssistantMessage{
+			{Role: store.AssistantRoleUser, Content: "Give someone access", Origin: store.AssistantOriginTyped},
+			{Role: store.AssistantRoleAssistant, Content: "Who?", Steps: steps},
+			{Role: store.AssistantRoleWidget, ID: askID, Widget: widget},
+			{Role: store.AssistantRoleUser, Content: "The record changed. Please propose this again: x", Origin: store.AssistantOriginQuoted},
+		}); err != nil {
+		t.Fatal(err)
+	}
+	th, err := k.st.AssistantThread(ctx, store.Scope{}, k.ring, k.a, k.owner, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := th.Messages
+	if len(m) != 4 || m[2].ID != askID || m[2].Role != "widget" || m[2].Content != "" || !bytes.Contains(m[2].Widget, []byte("canary-widget")) ||
+		len(m[1].Steps) != 2 || m[1].Steps[1] != steps[1] || m[0].Steps != nil || m[3].Origin != "quoted" {
+		t.Fatalf("messages: %+v", m)
+	}
+	var raw []byte
+	if err := operatorRow(k.pool, `SELECT content_sealed FROM assistant_message WHERE id = '`+askID.String()+`'`, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw, []byte("canary-widget")) || raw[0] != secrets.TenantVersion {
+		t.Fatalf("the widget is not sealed under the tenant key: %x", raw[:8])
+	}
+	for _, bad := range []store.NewAssistantMessage{
+		{Role: store.AssistantRoleWidget, Content: "text", Widget: widget},
+		{Role: store.AssistantRoleWidget, Widget: json.RawMessage(`{"no":"type"}`)},
+		{Role: store.AssistantRoleWidget, Widget: json.RawMessage(`[1]`)},
+		{Role: store.AssistantRoleAssistant, Content: "x", Widget: widget},
+		{Role: store.AssistantRoleUser, Content: "x", Steps: steps},
+		{Role: store.AssistantRoleAssistant, Content: "x", Origin: store.AssistantOriginQuoted},
+	} {
+		if _, err := k.st.AppendAssistantMessages(ctx, store.Scope{}, k.ring, k.a, k.owner, c.ID, assistantKeep, "",
+			[]store.NewAssistantMessage{bad}); !errors.As(err, new(*store.InvalidError)) {
+			t.Errorf("%+v: %v", bad, err)
+		}
+	}
+	// the database refuses them too
+	for _, q := range []string{
+		`UPDATE assistant_message SET steps = '[]' WHERE seq = 1 RETURNING seq`,
+		`UPDATE assistant_message SET steps = '{}' WHERE seq = 2 RETURNING seq`,
+		`UPDATE assistant_message SET origin = 'quoted' WHERE seq = 3 RETURNING seq`,
+		`UPDATE assistant_message SET role = 'note' WHERE seq = 3 RETURNING seq`,
+		`UPDATE assistant_message SET origin = 'pasted' WHERE seq = 1 RETURNING seq`,
+		`UPDATE assistant_message SET choices_sealed = decode('00', 'hex') WHERE seq = 3 RETURNING seq`,
+	} {
+		var pg *pgconn.PgError
+		if err := operatorRow(k.pool, q, new(int)); !errors.As(err, &pg) || pg.Code != "23514" {
+			t.Errorf("%s: %v", q, err)
+		}
+	}
+	// nobody else sees them, not even another member of the organisation
+	other := user(t, k.st, "w@acme.test")
+	if _, err := k.st.AddMember(ctx, store.Scope{UserID: k.owner}, k.a, other, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if n := countAs(t, k.pool, k.a, other, `SELECT count(*) FROM assistant_message WHERE role = 'widget'`); n != 0 {
+		t.Fatalf("another member sees %d widgets", n)
+	}
+	if n := countAs(t, k.pool, k.a, k.owner, `SELECT count(*) FROM assistant_message WHERE role = 'widget'`); n != 1 {
+		t.Fatalf("the person sees %d widgets", n)
+	}
+	// exported with the conversation, as JSON
+	data, err := k.st.ExportUserData(ctx, k.owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, _ := json.Marshal(data.Assistant)
+	if !strings.Contains(string(out), `"widget":{"type":"ask"`) || !strings.Contains(string(out), `"steps":[{"label":"List members","state":"done"}`) {
+		t.Fatalf("export: %s", out)
+	}
+	// and deleted with it
+	if err := k.st.DeleteAssistantConversation(ctx, store.Scope{}, k.a, k.owner, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := operatorRow(k.pool, `SELECT count(*) FROM assistant_message WHERE conversation_id = '`+c.ID.String()+`'`, &n); err != nil || n != 0 {
+		t.Fatalf("%d messages remain (%v)", n, err)
+	}
+}
+
 func proposal(k *keyed, c store.AssistantConversation, uid uuid.UUID) store.NewAssistantAction {
 	return store.NewAssistantAction{TenantID: c.TenantID, UserID: uid, ConversationID: c.ID, TurnSeq: 1,
 		OperationID: "createWorkspace", Class: "change", Method: "POST",

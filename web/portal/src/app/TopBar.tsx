@@ -10,7 +10,7 @@ import { trail } from "./nav";
 import { useInOperatorArea, useNavTenant, useOrganisationName } from "./Rail";
 import { keys, useCurrentTenant } from "./queries";
 import { isMac } from "./shortcuts";
-import type { App, Tenant, User } from "../lib/types";
+import type { App, RoleCollection, Tenant, User } from "../lib/types";
 import { Breadcrumbs, Button, IconButton, Kbd, type Crumb } from "../ui";
 
 /**
@@ -26,14 +26,17 @@ function useCached<T>(key: QueryKey): T | undefined {
   );
 }
 
-/** The name of the record an operator's page is about, from what the page itself reads: nothing is asked for it. */
+/** The name of the record a page is about, from what the page itself reads: nothing is asked for it. */
 function useRecordName(): string | undefined {
-  const params = (useMatches().at(-1)?.params ?? {}) as { tenantId?: string; userId?: string; slug?: string };
-  const { tenantId = "", userId = "", slug = "" } = params;
+  const params = (useMatches().at(-1)?.params ?? {}) as { tenantId?: string; userId?: string; slug?: string; tid?: string; id?: string };
+  const { tenantId = "", userId = "", slug = "", tid = "", id = "" } = params;
   const tenant = useCached<Tenant>(keys.tenant(tenantId));
   // the key of operator/api.ts, whose module is the operator area's chunk
   const user = useCached<User>(["operator", "user", userId]);
   const apps = useCached<App[]>(keys.apps);
+  // the key of app/collections.tsx, which loads with the collections' pages
+  const collection = useCached<RoleCollection>(["tenant", tid, "role-collections", id]);
+  if (id) return collection?.name;
   if (tenantId) return tenant?.name;
   if (userId) return user?.display_name || user?.email || undefined;
   return slug ? (apps?.find((a) => a.slug === slug)?.name ?? slug) : undefined;

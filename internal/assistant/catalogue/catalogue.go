@@ -77,6 +77,10 @@ type Entry struct {
 	Page    string            `yaml:"page"`
 	Doc     string            `yaml:"doc"`
 	Note    string            `yaml:"note"`
+	// Action is the verb on a proposal's confirm button ("Send invitation"); empty: Confirm.
+	Action string `yaml:"action"`
+	// Next are the operations whose tasks the person is offered once this one is done (most relevant first).
+	Next []string `yaml:"next"`
 
 	ID      string `yaml:"-"`
 	Method  string `yaml:"-"`
@@ -91,7 +95,7 @@ type Entry struct {
 
 // ResolveKinds are the kinds of record a card's placeholder can name.
 var ResolveKinds = []string{"member", "user", "app", "workspace", "role", "invitation", "agent", "domain", "grant",
-	"sink", "mapping", "token", "tenant"}
+	"sink", "mapping", "token", "tenant", "collection"}
 
 // Catalogue is the parsed catalogue. It is read-only and safe for concurrent use.
 type Catalogue struct {
@@ -169,6 +173,14 @@ func Load(catalogue, openapi, secretFields []byte) (*Catalogue, error) {
 		for _, r := range e.When {
 			if !slices.Contains(classes, r.Class) {
 				return nil, fmt.Errorf("catalogue.yaml: %s: a when rule's class %q is not one of %v", id, r.Class, classes)
+			}
+		}
+		if (e.Action != "" || len(e.Next) > 0) && !e.Class.Proposable() {
+			return nil, fmt.Errorf("catalogue.yaml: %s: only a change or sensitive operation has an action and next", id)
+		}
+		for _, n := range e.Next {
+			if next, ok := c.Operations[n]; !ok || next == nil || !next.Class.Proposable() {
+				return nil, fmt.Errorf("catalogue.yaml: %s: next names %q, which is not a change or sensitive operation", id, n)
 			}
 		}
 		e.ID = id

@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // The ink rail: which organisation (or the whole installation), its pages in groups, and the person. It is the main
 // navigation on a desktop and fills the drawer on a phone (docs/review/2026-11-29-portal-redesign.md §4.2, §5).
-import { useState, type ReactNode } from "react";
+import { lazy, Suspense, useState, type ReactNode } from "react";
 import { Link, useMatches } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { Check, Keyboard, LogOut, Monitor, Moon, PanelLeftClose, PanelLeftOpen, Sun, UserRound, X } from "lucide-react";
 import { canCreateTenant } from "./access";
 import { useApp } from "./context";
-import { CreateTenant } from "./CreateTenant";
 import { OPERATOR_NAV, tenantNav, type NavItem } from "./nav";
 import { OrganisationSwitcher } from "./OrganisationSwitcher";
 import { findOrganisation } from "./organisations";
@@ -18,6 +17,9 @@ import { lastTenant } from "./theme";
 import { PRODUCT } from "./title";
 import { permissions } from "../lib/permissions";
 import { Avatar, Badge, cx, Menu, MenuItem, MenuLabel, MenuSeparator, Tooltip } from "../ui";
+
+// opened on demand: a chunk of its own
+const CreateTenant = lazy(() => import("./CreateTenant").then((m) => ({ default: m.CreateTenant })));
 
 /** Whether the account holds the operator role, usable now or after a second factor. */
 function useOperatorAccount() {
@@ -68,7 +70,11 @@ function TenantSwitcher({ collapsed }: { collapsed: boolean }) {
   if (tenants.isPending) return <div className="h-11 w-full animate-pulse rounded-sm bg-rail-hover motion-reduce:animate-none" />;
   return (
     <>
-      {creating ? <CreateTenant open onClose={() => setCreating(false)} /> : null}
+      {creating ? (
+        <Suspense fallback={null}>
+          <CreateTenant open onClose={() => setCreating(false)} />
+        </Suspense>
+      ) : null}
       <OrganisationSwitcher
         list={tenants.data ?? []}
         tid={tid}

@@ -125,6 +125,9 @@ func setupSCIM(t *testing.T) scimEnv {
 	alice := client{t: t, srv: srv, user: ids.New()}
 	acme := alice.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "acme", "name": "Acme"})
 	tid := acme["id"].(string)
+	// the SCIM tests tell a person's default role (devflow:operator) from the roles groups give, as in an organisation
+	// not yet changed to access only through roles
+	testdb.BeforeAccessChange(t, pool, uuid.MustParse(tid))
 	alice.must(http.StatusOK, "PUT", "/v1/tenants/"+tid+"/apps/devflow", nil)
 	verifyDomain(t, alice, dns, tid, "acme.test")
 	verifyDomain(t, alice, dns, tid, "testuser.com")

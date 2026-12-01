@@ -35,12 +35,15 @@ type ConfirmRequest struct {
 type ConfirmResult struct {
 	Action   store.AssistantAction
 	Response Response
+	// Next are the steps offered once the change is done, written by the server (also stored as a widget).
+	Next []NextStep
 }
 
 // Confirm executes one proposal.
 func (s *Service) Confirm(ctx context.Context, req ConfirmRequest) (ConfirmResult, error) {
 	p := req.Principal
-	if _, err := s.require(ctx, p); err != nil {
+	st, err := s.require(ctx, p)
+	if err != nil {
 		return ConfirmResult{}, err
 	}
 	a, err := s.o.Store.Action(ctx, p, req.ActionID)
@@ -55,14 +58,15 @@ func (s *Service) Confirm(ctx context.Context, req ConfirmRequest) (ConfirmResul
 		return ConfirmResult{Action: a}, problem(http.StatusUnprocessableEntity, CodeTyped,
 			"type "+quote(a.ConfirmWord)+" to confirm")
 	}
-	return s.execute(ctx, p, req.Dispatcher, a.ID)
+	return s.execute(ctx, p, level(st), req.Dispatcher, a.ID)
 }
 
 // ConfirmBatch executes several change proposals of one turn together, with one press (§5.3): at most MaxBatch,
 // all of class change, all of one turn of one conversation, and all still waiting. Sensitive proposals are always
 // confirmed one by one. The results are in the order of ids; one that fails does not stop the others.
 func (s *Service) ConfirmBatch(ctx context.Context, p Principal, ids []uuid.UUID, d Dispatcher) ([]ConfirmResult, error) {
-	if _, err := s.require(ctx, p); err != nil {
+	st, err := s.require(ctx, p)
+	if err != nil {
 		return nil, err
 	}
 	if len(ids) == 0 || len(ids) > s.limits.MaxBatch {
@@ -93,7 +97,7 @@ func (s *Service) ConfirmBatch(ctx context.Context, p Principal, ids []uuid.UUID
 	}
 	out := make([]ConfirmResult, 0, len(ids))
 	for _, id := range ids {
-		r, err := s.execute(ctx, p, d, id)
+		r, err := s.execute(ctx, p, level(st), d, id)
 		if err != nil {
 			if pr, ok := AsProblem(err); ok && pr.Status < 500 {
 				out = append(out, r)
@@ -108,7 +112,7 @@ func (s *Service) ConfirmBatch(ctx context.Context, p Principal, ids []uuid.UUID
 
 // execute claims the action (proposed → executing, once), checks its hash, makes the stored call and records the
 // outcome, with a redacted note of it in the conversation for the model's next turn.
-func (s *Service) execute(ctx context.Context, p Principal, d Dispatcher, id uuid.UUID) (ConfirmResult, error) {
+func (s *Service) execute(ctx context.Context, p Principal, lvl string, d Dispatcher, id uuid.UUID) (ConfirmResult, error) {
 	if d == nil {
 		return ConfirmResult{}, errors.New("assistant: a confirmation needs a Dispatcher")
 	}
@@ -176,11 +180,19 @@ func (s *Service) execute(ctx context.Context, p Principal, d Dispatcher, id uui
 	}
 	raw, _ := json.Marshal(note)
 	what := "the person confirmed an action; its outcome: " + string(raw)
-	if _, err := s.o.Store.Append(sctx, p, a.ConversationID, s.Keep(), "", []store.NewAssistantMessage{
-		{Role: store.AssistantRoleOutcome, Content: what, Tainted: tainted}}); err != nil {
+	msgs := []store.NewAssistantMessage{{Role: store.AssistantRoleOutcome, Content: what, Tainted: tainted}}
+	var next []NextStep
+	if state == store.AssistantDone {
+		var c Card
+		_ = json.Unmarshal(a.Card, &c)
+		if next = s.nextAfterConfirm(p, lvl, e, c.Task); len(next) > 0 {
+			msgs = append(msgs, newNext(next).message())
+		}
+	}
+	if _, err := s.o.Store.Append(sctx, p, a.ConversationID, s.Keep(), "", msgs); err != nil {
 		s.log.Warn("assistant: storing an action's outcome failed", "action", id, "err", err)
 	}
-	return ConfirmResult{Action: a, Response: resp}, nil
+	return ConfirmResult{Action: a, Response: resp, Next: next}, nil
 }
 
 // Cancel discards a proposal, and tells the model so in the conversation.

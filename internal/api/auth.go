@@ -33,7 +33,10 @@ type Principal struct {
 	Kind            string    // of UserID: human (also when the token has no kind claim), service or agent
 	Actor           *Actor    // set when an agent acts for UserID (the token's act claim, RFC 8693)
 	IssuedAt        time.Time // the token's iat, for revocations (§21); zero when unknown
-	TokenTenant     uuid.UUID // the token's tid, when it has one
+	// AuthTime is when the person last signed in, the token's auth_time: what asks for a recent sign-in (unlinking a
+	// sign-in method, docs/review/2026-11-30-portals-roles-linking.md §3.3) reads it. Zero when the token has none.
+	AuthTime    time.Time
+	TokenTenant uuid.UUID // the token's tid, when it has one
 	// ServiceAccount says the token is not a person's sign-in: a client's service account, or a token that does not
 	// show it is a person's. Only operator access asks.
 	ServiceAccount bool
@@ -116,6 +119,15 @@ func (DevAuthenticator) Authenticate(r *http.Request) (Principal, error) {
 		}
 		issued = time.Unix(sec, 0)
 	}
+	// development sign-in has just happened unless the request says when it did
+	signedIn := issued
+	if v := r.Header.Get("X-Matura-Dev-Auth-Time"); v != "" { // unix seconds, to test what wants a recent sign-in
+		sec, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			return Principal{}, errors.New("X-Matura-Dev-Auth-Time must be unix seconds")
+		}
+		signedIn = time.Unix(sec, 0)
+	}
 	var tenant uuid.UUID
 	if v := r.Header.Get("X-Matura-Dev-Tenant"); v != "" {
 		if tenant, err = uuid.Parse(v); err != nil {
@@ -124,6 +136,7 @@ func (DevAuthenticator) Authenticate(r *http.Request) (Principal, error) {
 	}
 	return Principal{
 		IssuedAt:    issued,
+		AuthTime:    signedIn,
 		TokenTenant: tenant,
 		// development sign-in has a second factor unless the request says it has none
 		SecondFactor:        r.Header.Get("X-Matura-Dev-Second-Factor") != "false",
@@ -157,17 +170,18 @@ type actClaim struct {
 
 type claims struct {
 	jwt.RegisteredClaims
-	PreferredUsername string    `json:"preferred_username"`
-	ACR               any       `json:"acr"`
-	Email             string    `json:"email"`
-	EmailVerified     bool      `json:"email_verified"`
-	Name              string    `json:"name"`
-	Locale            string    `json:"locale"`
-	SessionID         string    `json:"sid"`
-	Kind              string    `json:"kind"`
-	TenantID          string    `json:"tid"`
-	AuthorizedParty   string    `json:"azp"`
-	Act               *actClaim `json:"act"`
+	PreferredUsername string           `json:"preferred_username"`
+	ACR               any              `json:"acr"`
+	AuthTime          *jwt.NumericDate `json:"auth_time"`
+	Email             string           `json:"email"`
+	EmailVerified     bool             `json:"email_verified"`
+	Name              string           `json:"name"`
+	Locale            string           `json:"locale"`
+	SessionID         string           `json:"sid"`
+	Kind              string           `json:"kind"`
+	TenantID          string           `json:"tid"`
+	AuthorizedParty   string           `json:"azp"`
+	Act               *actClaim        `json:"act"`
 	RealmAccess       struct {
 		Roles []string `json:"roles"`
 	} `json:"realm_access"`
@@ -225,13 +239,17 @@ func (a JWTAuthenticator) authenticate(r *http.Request, audience ...jwt.ParserOp
 	if err != nil {
 		return Principal{}, claims{}, err
 	}
-	var issued time.Time
+	var issued, signedIn time.Time
 	if c.IssuedAt != nil {
 		issued = c.IssuedAt.Time
+	}
+	if c.AuthTime != nil {
+		signedIn = c.AuthTime.Time
 	}
 	tenant, _ := uuid.Parse(c.TenantID)
 	return Principal{
 		IssuedAt:       issued,
+		AuthTime:       signedIn,
 		TokenTenant:    tenant,
 		Kind:           kindOf(c.Kind),
 		Actor:          actor,

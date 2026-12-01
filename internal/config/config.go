@@ -117,6 +117,10 @@ type Config struct {
 	// SignupUnverified would let a sign-up link take addresses nobody confirmed (MATURA_SIGNUP_UNVERIFIED); on is
 	// refused at start-up until that work is built (decision D7 of the access-features plan).
 	SignupUnverified bool
+	// ExternalPortals lets organisations' owners connect a portal of their own (MATURA_EXTERNAL_PORTALS, default on;
+	// docs/review/2026-11-30-portals-roles-linking.md §1.3, decision D3). Off, none can be connected and those that
+	// are connected stop: their tokens are refused and members land on Matura's portal.
+	ExternalPortals bool
 	// AssistantOff is MATURA_ASSISTANT=off: the in-product assistant does not exist on this installation, whatever its
 	// model configuration page says. Unset (the default), the page decides; the stored configuration starts disabled.
 	AssistantOff bool
@@ -358,6 +362,9 @@ func FromEnv() (Config, error) {
 		return c, err
 	}
 	if c.SignupUnverified, err = onOff("MATURA_SIGNUP_UNVERIFIED"); err != nil {
+		return c, err
+	}
+	if c.ExternalPortals, err = onOffDefault("MATURA_EXTERNAL_PORTALS", true); err != nil {
 		return c, err
 	}
 	uses := getenv("MATURA_SIGNUP_LINK_MAX_USES", "1000")

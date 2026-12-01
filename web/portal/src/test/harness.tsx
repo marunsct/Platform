@@ -9,7 +9,7 @@ import { AppContext } from "../app/context";
 import { STALE_MS } from "../app/queries";
 import { makeRouter } from "../app/router";
 import { createApiClient } from "../lib/api";
-import type { Auth } from "../lib/auth";
+import type { Auth, PortalConfig } from "../lib/auth";
 import { endpoints } from "../lib/endpoints";
 import { ToastProvider } from "../ui";
 
@@ -49,7 +49,12 @@ export function signedIn(role: Role | null, operator = false): Routes {
 }
 
 /** prefetch turns the router's loaders on, as in the portal; without it each page asks for what it shows itself. */
-export function renderPortal(path: string, routes: Routes, auth: Partial<Auth> = {}, { prefetch = false } = {}) {
+export function renderPortal(
+  path: string,
+  routes: Routes,
+  auth: Partial<Auth> = {},
+  { prefetch = false, config = { auth: "dev", issuer: "", client_id: "" } }: { prefetch?: boolean; config?: PortalConfig } = {},
+) {
   const calls: string[] = [];
   const fakeAuth: Auth = {
     kind: "dev",
@@ -59,6 +64,9 @@ export function renderPortal(path: string, routes: Routes, auth: Partial<Auth> =
     signOut: vi.fn(),
     stepUp: vi.fn(),
     steppedUp: () => false,
+    login: vi.fn(() => new Promise<never>(() => {})), // the browser leaves
+    returned: () => null,
+    returnHandled: () => {},
     ...auth,
   };
   const api = createApiClient({
@@ -78,7 +86,7 @@ export function renderPortal(path: string, routes: Routes, auth: Partial<Auth> =
   const ep = endpoints(api);
   const router = makeRouter(createMemoryHistory({ initialEntries: ["/portal" + path] }), prefetch ? { queryClient: qc, ep } : {});
   const view = render(
-    <AppContext.Provider value={{ config: { auth: "dev", issuer: "", client_id: "" }, auth: fakeAuth, ep }}>
+    <AppContext.Provider value={{ config, auth: fakeAuth, ep }}>
       <QueryClientProvider client={qc}>
         <ToastProvider>
           <RouterProvider router={router} />

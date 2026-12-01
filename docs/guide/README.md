@@ -17,6 +17,7 @@
 | [Moving from Auth0, Clerk or Keycloak](migrating.md) | operators importing people, organisations and roles with `matura import` |
 | [The in-product assistant](assistant.md) | operators choosing the assistant's model (Anthropic, OpenAI or a local one such as Ollama), what it sends where, its limits, turning it off, and its fake model for tests |
 | [Customer portal](portal.md) | anyone running, using or developing the customer admin portal served at `/portal/` |
+| [Organisation portals](portals.md) | owners and admins branding the portal where their members open apps (`/portal/o/<name>`); developers building an organisation's own portal on the [Portal API](../spec/04-portal-api.md) with `@matura/sdk/portal` or the starter |
 | [End-to-end tests](end-to-end-tests.md) | contributors running the whole product (portal browser tests, scripts, conformance) with one command |
 | [Readiness](readiness.md) | operators checking which security controls are in place (`matura check`), recording evidence, exporting OSCAL, turning on the trust page and filling the policy templates |
 | [Conformance kit](conformance.md) | anyone checking that an app, in any language, refuses bad tokens and missing permissions, keeps tenants apart and verifies signed events |

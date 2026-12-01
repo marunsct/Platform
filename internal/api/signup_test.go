@@ -122,9 +122,10 @@ func TestSignupLinks(t *testing.T) {
 	member.must(http.StatusForbidden, "GET", "/v1/tenants/"+o.tid+"/signup-links", nil)
 	member.must(http.StatusForbidden, "POST", "/v1/tenants/"+o.tid+"/signup-links", map[string]any{"label": "x"})
 
-	// an admin makes one: member only, the defaults of the plan
+	// an admin makes one: member only, the defaults of the plan; with the earlier rule's default roles, asked for
+	// (a link gives them only when asked: docs/review/2026-11-30-portals-roles-linking.md §2.5)
 	l := o.link(o.admin, map[string]any{"label": "Demo, 3 December", "max_uses": 2,
-		"app_roles": []map[string]any{{"app": "agentcanvas", "role": "viewer"}}})
+		"app_roles": []map[string]any{{"app": "agentcanvas", "role": "viewer"}}, "grant_defaults": true})
 	code := codeOf(t, l)
 	if len(code) != 43 || l["state"] != "active" || l["used"] != 0.0 || l["email_verification"] != "required" ||
 		l["grant_defaults"] != true || l["created_by"] != o.admin.user.String() {
@@ -198,6 +199,10 @@ func TestSignupLinks(t *testing.T) {
 	}
 	customer := client{t: t, srv: srv, user: ids.New(), email: "cara@customer.test"}
 	customer.must(http.StatusOK, "POST", "/v1/signup:join", map[string]any{"code": codeOf(t, domains)})
+	// a link made without grant_defaults gives no default role, even before the organisation's change
+	if roles := rolesOf(o.owner, o.tid, customer.user.String()); domains["grant_defaults"] != false || len(roles) != 0 {
+		t.Fatalf("a link without grant_defaults: %v, roles %v", domains["grant_defaults"], roles)
+	}
 
 	// the second use of two; then it is used up, for the preview and the join alike
 	bob := client{t: t, srv: srv, user: ids.New()}

@@ -115,6 +115,18 @@ curl -X POST "$MATURA/v1/tenants/$TID/scim/group-mappings" -H "Authorization: Be
 `app` is the app's slug and `role` one of its roles. `GET` lists mappings and `DELETE …/group-mappings/{id}` removes
 one.
 
+A mapping may name a [role collection](../user-guide/organisation-admins.md#how-to-use-role-collections) instead of
+an app and role, so that the group's members get all of its roles (in the portal: **Give**, **A role collection**):
+
+```sh
+curl -X POST "$MATURA/v1/tenants/$TID/scim/group-mappings" -H "Authorization: Bearer $TOKEN" \
+     -H 'Content-Type: application/json' -d '{"group": "Finance", "collection_id": "<collection id>"}'
+```
+
+Give `app` and `role`, or `collection_id`, not both. Such a mapping is the collection given to the group: it shows on
+the collection's **Directory groups** tab too, and removing either removes both. A group with more members than one
+request handles answers 202 and the collection shows **applying** until every member has its roles.
+
 - Matura keeps the grants in step with group membership. Joining, leaving, renaming or deleting a group, changing a
   mapping, deactivating or reactivating a person all add or revoke the grants the mapping made. Grants made by hand
   are never touched.
@@ -128,7 +140,7 @@ one.
 
 | IdP action | In Matura |
 |---|---|
-| **Create**, email in a verified domain | If a Matura account with that email exists, it is linked (refused with 409 while the account has not verified the email, and for an [operator's account](#operator-accounts)); otherwise one is created (email verified, no password). The person joins the organisation with the default role and each enabled app's default role. Someone who is already a member, for example after signing in through SSO, is adopted. |
+| **Create**, email in a verified domain | If a Matura account with that email exists, it is linked (refused with 409 while the account has not verified the email, and for an [operator's account](#operator-accounts)); otherwise one is created (email verified, no password). The person joins the organisation with the default role (member), the roles their groups' mappings give, and the collections given to everyone who joins; no app's default role. Someone who is already a member, for example after signing in through SSO, is adopted. |
 | **Create**, other domain | Refused (400). |
 | **Create**, organisation full | Refused (403, "plan limit"). Raise `max_members` or remove members. |
 | **Update** | Name, email (in a verified domain), employee number and department are kept in your organisation's record. They are copied to the person's Matura profile and sign-in account only while that account's email is in your verified domains, or SCIM or your temporary-password invitation created it. |

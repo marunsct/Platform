@@ -74,7 +74,7 @@ questions:
     expect: [user-guide/organisation-admins.md#how-to-give-people-access-to-apps]
   - q: Why can't my colleague see an app?
     audience: admin
-    expect: [assistant/recipes.md#someone-cannot-see-an-app]
+    expect: [assistant/recipes.md#someone-cannot-see-an-app, assistant/recipes.md#someone-in-the-organisations-portal-cannot-see-an-app, user-guide/organisation-admins.md#how-to-see-what-members-see-on-the-home-page]
   - q: What is a workspace and how do I create one?
     audience: admin
     expect: [user-guide/organisation-admins.md#how-to-create-a-workspace]
@@ -362,3 +362,137 @@ questions:
   - q: How do I test the assistant without a real model?
     audience: developer
     expect: [guide/assistant.md#development-and-tests]
+
+  # portals, role collections, linking Google and GitHub, and the assistant's task forms (2026-11-30, second round)
+  - q: How do I connect my Google account to my existing account?
+    audience: member
+    expect: [user-guide/members.md#how-to-connect-google-or-github-to-your-account]
+  - q: How do I disconnect GitHub from my account?
+    audience: member
+    expect: [user-guide/members.md#how-to-connect-google-or-github-to-your-account]
+  - q: Why is the Disconnect button greyed out next to Google?
+    audience: member
+    expect: [user-guide/members.md#how-to-connect-google-or-github-to-your-account, user-guide/troubleshooting.md#portal]
+  - q: I got an email that Google was connected to my account, what now?
+    audience: member
+    expect: [user-guide/members.md#how-to-connect-google-or-github-to-your-account, spec/02-technical-specification.md#164-linked-google-and-github-accounts]
+  - q: Where is my organisation's portal with my apps?
+    audience: member
+    expect: [user-guide/members.md#how-to-open-your-apps, guide/portals.md#maturas-portal-for-an-organisation]
+  - q: My portal says No apps yet, why?
+    audience: member
+    expect: [user-guide/members.md#how-to-open-your-apps, user-guide/troubleshooting.md#portal, assistant/recipes.md#someone-in-the-organisations-portal-cannot-see-an-app]
+  - q: Does submitting a form in the assistant change anything?
+    audience: member
+    expect: [user-guide/members.md#how-to-ask-the-assistant, guide/assistant.md#task-forms]
+  - q: What is sent to the model when I ask the assistant?
+    audience: member
+    expect: [user-guide/members.md#how-to-ask-the-assistant, guide/assistant.md#privacy-what-is-sent-where]
+  - q: How do I create a role collection?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-use-role-collections]
+  - q: How do I give a role collection to everyone who joins?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-use-role-collections]
+  - q: How many role collections can an organisation have, and how many roles in each?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-use-role-collections, spec/01-functional-specification.md#44-apps-and-roles-rl]
+  - q: A role collection shows applying, what does that mean?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-use-role-collections]
+  - q: Can a directory group get a role collection?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-use-role-collections, guide/scim.md#5-map-groups-to-app-roles]
+  - q: Revoking a role says a role collection gives it
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-use-role-collections, user-guide/troubleshooting.md#portal, user-guide/organisation-admins.md#how-to-give-people-access-to-apps]
+  - q: How do I review access after the upgrade?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-review-access-after-the-upgrade]
+  - q: What does Probably given automatically mean when I review access?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-review-access-after-the-upgrade]
+  - q: What does Keep all do on the review of access?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-review-access-after-the-upgrade]
+  - q: Do admins still hold every app's owner role after the upgrade?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-review-access-after-the-upgrade, user-guide/organisation-admins.md#how-to-give-people-access-to-apps, guide/upgrade.md#access-to-apps-only-through-roles]
+  - q: The overview says how access to apps works has changed
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-review-access-after-the-upgrade, user-guide/troubleshooting.md#portal]
+  - q: How do I put our logo and accent colour on the members' portal?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-set-up-your-organisations-portal, guide/portals.md#brand-your-portal]
+  - q: How do I set the welcome line and support link of our portal?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-set-up-your-organisations-portal, guide/portals.md#brand-your-portal]
+  - q: Where do members land after they sign in?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-set-up-your-organisations-portal, user-guide/members.md#how-to-open-your-apps, guide/portal.md#using-it]
+  - q: How do we connect a portal our organisation built?
+    audience: admin
+    expect: [guide/portals.md#use-a-portal-of-your-own, guide/portals.md#connect-it, user-guide/organisation-admins.md#how-to-set-up-your-organisations-portal]
+  - q: Why does the invite dialog warn that the person will be a member with no access to any app?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-invite-people]
+  - q: Do new members still get the app's default role?
+    audience: admin
+    expect: [user-guide/organisation-admins.md#how-to-give-people-access-to-apps, user-guide/organisation-admins.md#how-to-review-access-after-the-upgrade]
+  - q: A member opens the organisation's portal and cannot see an app
+    audience: admin
+    expect: [assistant/recipes.md#someone-in-the-organisations-portal-cannot-see-an-app]
+  - q: How do I give someone a role collection with the assistant?
+    audience: admin
+    expect: [assistant/recipes.md#giving-someone-a-role-collection, guide/assistant.md#task-forms]
+  - q: How do I set up access for a new team?
+    audience: admin
+    expect: [assistant/recipes.md#setting-up-access-for-a-new-team]
+  - q: How do I stop organisations from connecting their own portal?
+    audience: operator
+    expect: [user-guide/operators.md#how-to-control-organisations-own-portals, guide/kubernetes.md#an-organisations-own-portal]
+  - q: How does an operator turn off one organisation's own portal?
+    audience: operator
+    expect: [user-guide/operators.md#how-to-control-organisations-own-portals, guide/kubernetes.md#an-organisations-own-portal]
+  - q: What does MATURA_EXTERNAL_PORTALS do?
+    audience: operator
+    expect: [user-guide/operators.md#how-to-control-organisations-own-portals, guide/kubernetes.md#an-organisations-own-portal, guide/portals.md#before-you-connect]
+  - q: Which task forms does the assistant offer?
+    audience: operator
+    expect: [guide/assistant.md#task-forms]
+  - q: Can the assistant fill in a task form for me?
+    audience: admin
+    expect: [guide/assistant.md#task-forms, user-guide/members.md#how-to-ask-the-assistant]
+  - q: What do migrations 0072 to 0075 do, and which locks do they take?
+    audience: operator
+    expect: [guide/upgrade.md#the-migrations, guide/upgrade.md#portals-role-collections-and-linking-migrations-0072-to-0075-0091-and-0092]
+  - q: What happens to admins' access to apps when I upgrade?
+    audience: operator
+    expect: [guide/upgrade.md#access-to-apps-only-through-roles, guide/upgrade.md#portals-role-collections-and-linking-migrations-0072-to-0075-0091-and-0092]
+  - q: matura check says organisations have not had the one-time change yet
+    audience: operator
+    expect: [guide/upgrade.md#access-to-apps-only-through-roles]
+  - q: What happens if I roll back after the change to access only through roles?
+    audience: operator
+    expect: [guide/upgrade.md#rolling-back, guide/upgrade.md#portals-role-collections-and-linking-migrations-0072-to-0075-0091-and-0092]
+  - q: Which events does the realm update add for linking Google and GitHub?
+    audience: operator
+    expect: [guide/upgrade.md#the-realm-and-the-rest, guide/kubernetes.md#updating-an-existing-realm, user-guide/operators.md#how-to-bring-the-sign-in-server-up-to-date]
+  - q: Which routes accept the token of an organisation's own portal?
+    audience: developer
+    expect: [spec/04-portal-api.md#who-may-call, spec/02-technical-specification.md#6-token-mapper-ts5, spec/02-technical-specification.md#4-authentication-of-callers-to-maturad]
+  - q: Does the Portal API send CORS headers?
+    audience: developer
+    expect: [spec/04-portal-api.md#cors, spec/02-technical-specification.md#6-token-mapper-ts5]
+  - q: What does owner_role mean in my app's manifest now?
+    audience: developer
+    expect: [guide/designing-apps-for-matura.md#6-authorisation-design-rules, spec/03-app-integration-contract.md#2-the-access-token, user-guide/developers.md#how-to-put-your-app-on-the-organisations-home-page, user-guide/developers.md#how-to-register-your-app]
+  - q: How should my app handle a token with no roles?
+    audience: developer
+    expect: [guide/designing-apps-for-matura.md#6-authorisation-design-rules, spec/03-app-integration-contract.md#2-the-access-token, user-guide/developers.md#how-to-put-your-app-on-the-organisations-home-page]
+  - q: Must my launch address switch organisation when matura_tenant names another one?
+    audience: developer
+    expect: [spec/03-app-integration-contract.md#24-choosing-and-switching-the-tenant, guide/designing-apps-for-matura.md#9-user-interface, user-guide/developers.md#how-to-put-your-app-on-the-organisations-home-page]
+  - q: How does disconnecting Google work in the API?
+    audience: developer
+    expect: [spec/02-technical-specification.md#164-linked-google-and-github-accounts]

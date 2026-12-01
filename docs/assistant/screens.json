@@ -46,6 +46,27 @@
       "suggestions": ["What is a sign-up link?", "Why was my sign-up refused?"]
     },
     {
+      "path": "/o/$slug",
+      "title": "Your apps (the organisation's portal)",
+      "area": "organisation",
+      "who": ["member", "admin", "owner"],
+      "can": [
+        "open the apps you have a role in, with the organisation's logo, colour and welcome line",
+        "switch to another organisation's portal, open My account, sign out; owners and admins open the admin pages from the menu"
+      ],
+      "doc": "guide/portal.md#using-it",
+      "suggestions": ["Why don't I see an app?", "How do I get access to an app?"]
+    },
+    {
+      "path": "/o/$slug/account",
+      "title": "My account (in the organisation's portal)",
+      "area": "account",
+      "who": ["anyone signed in"],
+      "can": ["see your profile, your sign-in methods and your organisations, inside the organisation's portal"],
+      "doc": "user-guide/members.md#how-to-look-after-your-account",
+      "suggestions": ["How do I connect Google to my account?", "How do I set up a second factor?"]
+    },
+    {
       "path": "/t/$tid",
       "title": "Overview",
       "area": "organisation",
@@ -85,7 +106,7 @@
         "only owners invite an owner or change an owner's invitation"
       ],
       "doc": "user-guide/organisation-admins.md#how-to-invite-people",
-      "suggestions": ["Invite someone", "Resend an invitation", "Why was an invitation refused?"]
+      "suggestions": ["Invite someone", "Set up self sign-up", "How do I resend an invitation?", "Why was an invitation refused?"]
     },
     {
       "path": "/t/$tid/apps",
@@ -99,7 +120,7 @@
         "owners and admins see each app's services (database, cache, queue) with their state, mode and place"
       ],
       "doc": "user-guide/organisation-admins.md#how-to-give-people-access-to-apps",
-      "suggestions": ["Give someone a role in an app", "Why can't I see an app?", "Which apps are enabled?"]
+      "suggestions": ["Give access to an app", "Why can't I see an app?", "Which apps are enabled?"]
     },
     {
       "path": "/t/$tid/workspaces",
@@ -121,6 +142,30 @@
       ],
       "doc": "guide/portal.md#using-it",
       "suggestions": ["What can the default role do?", "Who changes app roles?"]
+    },
+    {
+      "path": "/t/$tid/collections",
+      "title": "Role collections",
+      "area": "organisation",
+      "who": ["admin", "owner"],
+      "can": [
+        "see the organisation's role collections: bundles of roles from one or more apps",
+        "owners and admins make a collection and give it to people instead of giving roles one by one"
+      ],
+      "doc": "user-guide/organisation-admins.md#how-to-give-people-access-to-apps",
+      "suggestions": ["Give a role collection", "What is a role collection?", "How do I give a collection to everyone who joins?"]
+    },
+    {
+      "path": "/t/$tid/collections/$id",
+      "title": "Role collection",
+      "area": "organisation",
+      "who": ["admin", "owner"],
+      "can": [
+        "change a collection's roles (each app's roles, the whole organisation or one workspace)",
+        "give it to people or directory groups, take it back, and see the invitations and sign-up links that use it"
+      ],
+      "doc": "user-guide/organisation-admins.md#how-to-give-people-access-to-apps",
+      "suggestions": ["Give a role collection", "Who holds this collection?", "What happens when I remove a role from it?"]
     },
     {
       "path": "/t/$tid/agents",
@@ -161,7 +206,7 @@
         "owners and admins map identity-provider groups to app roles and remove mappings"
       ],
       "doc": "user-guide/organisation-admins.md#how-to-sync-people-from-your-directory",
-      "suggestions": ["How do I connect Okta?", "Map a group to an app role"]
+      "suggestions": ["How do I connect Okta?", "How do I map a group to an app role?"]
     },
     {
       "path": "/t/$tid/sso",
@@ -190,7 +235,7 @@
         "owners choose whether operators need approval for support access, and approve, deny or revoke requests; admins see them"
       ],
       "doc": "user-guide/organisation-admins.md#how-to-set-security-rules",
-      "suggestions": ["Require a second factor", "Answer a support request", "What does our plan allow?"]
+      "suggestions": ["How do I require a second factor?", "How do I answer a support request?", "What does our plan allow?"]
     },
     {
       "path": "/operator",

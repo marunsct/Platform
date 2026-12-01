@@ -35,18 +35,72 @@ their email domain, or created the account.
 1. On **App access**, check that the app is **enabled** for the organisation. Only owners and admins enable it, and
    the operator must have registered it first
    ([give people access to apps](../user-guide/organisation-admins.md#how-to-give-people-access-to-apps)).
-2. Check their role in the app. Everyone gets the app's **default role**; other roles need a grant, for the whole
+2. Check their role in the app on their **Manage** sheet (**Access to apps**). Access is only through roles: nobody
+   gets the app's **default role** by themselves, and only owners hold the owner role without a grant. Give a role by
+   hand, or a [role collection](../user-guide/organisation-admins.md#how-to-use-role-collections), for the whole
    organisation or one workspace. The **Roles** page shows what each role allows.
 3. A new grant reaches them at their next sign-in or token refresh, within about five minutes.
 4. If the app's services show **requested** for long, the operator must register a database or cache server.
 
+## Someone in the organisation's portal cannot see an app
+<!-- audience: admin -->
+
+A member's portal (`/portal/o/<address name>`) shows a tile only for an enabled app in which they hold a role, that
+can be opened. Check, in this order:
+
+1. **Do they see No apps yet?** They hold no role in any app. Since access became only through roles, a person who
+   joins gets only what their invitation, sign-up link, directory groups and the collections given to everyone who
+   joins name ([what members see](../user-guide/organisation-admins.md#how-to-see-what-members-see-on-the-home-page)).
+2. **Is the app enabled?** On **App access**, the app must be **enabled** for the organisation.
+3. **Do they hold a role in it?** Their **Manage** sheet lists each role with where it comes from. If none, give one:
+   **Give access to an app** in the assistant's **Do** cards, **Grant role** on **App access**, or a collection with
+   **Give a role collection** ([role collections](../user-guide/organisation-admins.md#how-to-use-role-collections)).
+4. **Was a role taken away?** A role a collection gave goes when the role leaves the collection or the person leaves
+   it; a role a directory group gave goes when they leave the group.
+5. **Can the app be opened?** An app whose storage is **being set up**, or whose manifest has no launch address, has no
+   working tile in the members' portal. Owners and admins see it greyed out on the Overview.
+6. **Was it an admin after the upgrade?** Admins no longer hold apps' owner roles implicitly; the upgrade gave them as
+   grants, which someone may have revoked on **Review access**
+   ([review after the upgrade](../user-guide/organisation-admins.md#how-to-review-access-after-the-upgrade)).
+7. **Does the organisation use a portal of its own?** Then members see that portal; it reads the same list
+   ([own portal](../guide/portals.md#use-a-portal-of-your-own)).
+
+The change reaches them at their next sign-in or token refresh; the portal shows it when reloaded.
+
+## Giving someone a role collection
+<!-- audience: admin -->
+
+1. Make sure the collection exists and holds the right roles: **Role collections**, then the collection's **Roles**
+   tab ([role collections](../user-guide/organisation-admins.md#how-to-use-role-collections)).
+2. In the assistant, the **Do** card **Give a role collection**, or ask ("give Mia the Analyst collection"): the form
+   asks for **Role collection** and **Member**, chosen from lists. Nothing changes yet.
+3. **Continue** shows the card, "Give the role collection … to …". **Give collection** gives it; **Edit** goes back;
+   **Cancel** drops it.
+4. The person gets every role of the collection at their next sign-in. To give it to a whole team, give it to their
+   directory group on the collection's **Directory groups** tab, or turn on **Give to everyone who joins**.
+5. To take it away, remove the person on the collection's **People** tab, or the chip on their **Manage** sheet. A role
+   the collection gave cannot be revoked by hand on **App access**.
+
+## Setting up access for a new team
+<!-- audience: admin -->
+
+1. Create a role collection named after the job (for example "Analyst") with a role in each app the team needs.
+2. Invite each person with the assistant's **Invite someone** form: email, organisation role, then the collection
+   under **Role collections**. With no collection and no app role, the form says they join with no access to any app.
+3. Or, for a demo, **Set up self sign-up**: a sign-up link that names the collection. A collection with full access
+   to an app cannot be given by a link.
+4. If your people arrive through single sign-on or directory sync, give the collection to their directory group, or
+   mark it **Give to everyone who joins**.
+
 ## Inviting someone with the right access
 <!-- audience: admin -->
 
-1. Ask for the email, the organisation role (owner, admin or member; only owners invite owners) and, for each enabled
-   app, a role or the default role.
-2. Invite them on **Invitations** ([how to invite people](../user-guide/organisation-admins.md#how-to-invite-people)).
-   The link is shown once; pass it on yourself if no email arrives.
+1. Ask for the email, the organisation role (owner, admin or member; only owners invite owners) and what they need in
+   the apps: role collections, or a role per enabled app. Nothing is given by default: with neither, they join with no
+   access to any app. Owners need nothing.
+2. Invite them on **Invitations** ([how to invite people](../user-guide/organisation-admins.md#how-to-invite-people)),
+   or with the assistant's **Invite someone** form; the invitation is sent only when you press **Send invitation** on
+   the card. The link is shown once; pass it on yourself if no email arrives.
 3. If the invitation is refused because of the domain, check **Email domains that may be invited** on **Settings**.
 4. **Resend** makes a new link and the old one stops working; **Revoke** withdraws it.
 

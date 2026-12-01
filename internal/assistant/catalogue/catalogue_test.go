@@ -11,6 +11,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	apispec "github.com/marunsct/Platform/api"
 	"github.com/marunsct/Platform/internal/assistant/knowledge"
 )
 
@@ -293,6 +294,24 @@ func TestFindAndDescribe(t *testing.T) {
 	for _, p := range d.Parameters {
 		if p.Name == TenantParam || p.Name == "Idempotency-Key" {
 			t.Errorf("describe shows %s, which the server sets", p.Name)
+		}
+	}
+}
+
+// TestActionAndNext: a card's verb and the operations offered next belong to proposals only, and next names only
+// operations that can be proposed (docs/review/2026-11-30-assistant-ux.md §5.4).
+func TestActionAndNext(t *testing.T) {
+	c := load(t)
+	if e, _ := c.Get("createInvitation"); e.Action != "Send invitation" || !slices.Equal(e.Next, []string{"createInvitation", "createGrant"}) {
+		t.Fatalf("createInvitation: action %q next %v", e.Action, e.Next)
+	}
+	for _, bad := range []string{
+		"operations:\n  listMembers: {class: read, action: \"Look\"}\n",
+		"operations:\n  createWorkspace: {class: change, next: [listMembers]}\n  listMembers: {class: read}\n",
+		"operations:\n  createWorkspace: {class: change, next: [noSuchOperation]}\n",
+	} {
+		if _, err := Load([]byte(bad), apispec.OpenAPI, nil); err == nil {
+			t.Errorf("accepted:\n%s", bad)
 		}
 	}
 }

@@ -2,10 +2,11 @@
 // @vitest-environment jsdom
 // The assistant in the portal: off, asking and answering, proposals and their confirmation, and what happens when
 // things go wrong.
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApiClient } from "../lib/api";
 import { problem, renderPortal, signedIn, type Role, type Routes } from "../test/harness";
+import { EmptyState } from "../ui/EmptyState";
 
 const BASE = "/v1/tenants/t1/assistant";
 const TURN = `POST ${BASE}/conversations/c1/turns`;
@@ -52,6 +53,27 @@ function ask(box: HTMLElement, text: string) {
 }
 
 const log = () => screen.getByRole("log", { name: "Conversation" });
+const welcome = () => screen.findByRole("heading", { name: "How can I help with Acme?" });
+const docked = () => vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+const value = (box: HTMLElement) => (box as HTMLTextAreaElement).value;
+
+/** An answer the test writes event by event. */
+function streamed(...first: [string, unknown][]) {
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  const body = new ReadableStream<Uint8Array>({
+    start(c) {
+      controller = c;
+      if (first.length) c.enqueue(new TextEncoder().encode(sse(...first)));
+    },
+  });
+  return {
+    body,
+    send: (...events: [string, unknown][]) => act(async () => controller.enqueue(new TextEncoder().encode(sse(...events)))),
+    end: () => act(async () => controller.close()),
+    // what a browser does to the body of a request that is aborted
+    abort: () => act(async () => controller.error(new DOMException("aborted", "AbortError"))),
+  };
+}
 
 beforeEach(() => localStorage.clear());
 afterEach(() => vi.unstubAllGlobals());
@@ -69,18 +91,118 @@ describe("where the assistant is off", () => {
 });
 
 describe("the panel", () => {
-  it("opens with Ctrl J, asks what is needed, says where answers come from once, and closes", async () => {
-    renderPortal("/t/t1/members", routes());
+  it("opens with Ctrl J, says what it can do and where answers come from, once what is sent, and closes", async () => {
+    renderPortal("/t/t1/members", routes({ [TURN]: { raw: sse(["text", { text: "Ann." }], done) } }));
     await screen.findByRole("button", { name: "Assistant" });
     fireEvent.keyDown(document.body, { key: "j", ctrlKey: true });
-    await screen.findByText("What do you need?");
-    expect(screen.getByRole("button", { name: "Invite someone" })).toBeTruthy();
-    expect(screen.getByText(on.label)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Got it" }));
-    expect(screen.queryByText(on.label)).toBeNull();
+    await welcome();
+    expect(screen.getByText(/prepare changes for you\. Nothing changes until you confirm it\./)).toBeTruthy();
+    expect(within(screen.getByRole("region", { name: "Do" })).getAllByRole("button")).toHaveLength(4);
+    expect(within(log()).getByText(/is sent to that model/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Who are the owners?" }));
+    await screen.findByText("Ann.");
+    expect(within(log()).queryByText(/is sent to that model/)).toBeNull();
     expect(localStorage.getItem("matura.portal.assistant.seen.t1")).toBe("1");
+    // still reachable
+    fireEvent.click(screen.getByRole("button", { name: "What is sent?" }));
+    expect(within(screen.getByRole("dialog", { name: "What is sent" })).getByText(on.label)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Close assistant" }));
-    await waitFor(() => expect(screen.queryByText("What do you need?")).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("log", { name: "Conversation" })).toBeNull());
+  });
+
+  it.each([
+    ["all", "owner", "I answer from Matura's documentation, look things up in Acme, and prepare changes for you. Nothing changes until you confirm it.", 4],
+    ["all", "member", "I answer from Matura's documentation and look things up in Acme with your permissions.", 0],
+    ["read", "owner", "I answer from Matura's documentation and look things up in Acme with your permissions. I cannot make changes here; I show you the page instead.", 0],
+    ["answers", "owner", "I answer from Matura's documentation. I cannot see Acme's data.", 0],
+  ] as const)("states what it can do at level %s to an %s", async (level, role, said, tasks) => {
+    await openPanel(routes({ "GET /v1/assistant": { body: { ...on, level } } }, role));
+    await screen.findByText(said);
+    expect(screen.queryByRole("region", { name: "Do" })?.querySelectorAll("button").length ?? 0).toBe(tasks);
+    expect(screen.getByRole("button", { name: "What can I do here?" })).toBeTruthy();
+  });
+
+  it("names its header buttons in tooltips", async () => {
+    await openPanel(routes());
+    for (const name of ["New conversation", "History", "More", "Close assistant"]) {
+      const button = screen.getByRole("button", { name });
+      act(() => button.focus());
+      expect(screen.getByRole("tooltip", { hidden: true }).textContent).toBe(name);
+      act(() => button.blur());
+    }
+  });
+
+  it("has a menu for what is sent, the keys, and the settings of those who manage", async () => {
+    const view = await openPanel(routes());
+    const more = () => fireEvent.click(screen.getByRole("button", { name: "More" }));
+    more();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Keyboard shortcuts" }));
+    expect(within(screen.getByRole("dialog", { name: "Keyboard shortcuts" })).getByText("Shift Enter")).toBeTruthy();
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Keyboard shortcuts" })).getByRole("button", { name: "Close" }));
+    more();
+    fireEvent.click(screen.getByRole("menuitem", { name: "About and privacy" }));
+    expect(within(screen.getByRole("dialog", { name: "About and privacy" })).getByText(on.label)).toBeTruthy();
+    fireEvent.click(within(screen.getByRole("dialog", { name: "About and privacy" })).getByRole("button", { name: "Close" }));
+    more();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Assistant settings" }));
+    await waitFor(() => expect(view.router.state.location.pathname).toMatch(/\/t\/t1\/settings$/));
+    expect(view.router.state.location.hash).toBe("settings-assistant");
+  });
+
+  it("offers a member no settings", async () => {
+    await openPanel(routes({}, "member"));
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
+    expect(screen.getByRole("menuitem", { name: "About and privacy" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "Assistant settings" })).toBeNull();
+  });
+
+  it("says which page it sends, until the person takes it away", async () => {
+    const sent: unknown[] = [];
+    const view = await openPanel(
+      routes({
+        [TURN]: (body) => {
+          sent.push(body);
+          return { raw: sse(["text", { text: `Answer ${sent.length}.` }], done) };
+        },
+      }),
+    );
+    expect(screen.getByText("On: Members")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Do not send the page" }));
+    expect(screen.queryByText("On: Members")).toBeNull();
+    ask(view.box, "One");
+    await screen.findByText("Answer 1.");
+    fireEvent.click(screen.getByRole("button", { name: "New conversation" }));
+    expect(screen.getByText("On: Members")).toBeTruthy();
+    expect(sent).toEqual([{ message: "One" }]);
+  });
+
+  it("says how many messages are left when few are", async () => {
+    await openPanel(routes({ "GET /v1/assistant": { body: { ...on, turns_left_today: 7 } } }));
+    expect(screen.getByText("7 messages left today")).toBeTruthy();
+  });
+
+  it("puts a notice in the composer's place when today's messages are used up", async () => {
+    renderPortal("/t/t1/members", routes({ "GET /v1/assistant": { body: { ...on, turns_left_today: undefined } } }));
+    fireEvent.click(await screen.findByRole("button", { name: "Assistant" }));
+    await screen.findByText("You have reached today's limit of messages. It starts again tomorrow. Task forms still work.");
+    expect(screen.queryByRole("textbox", { name: "Message to the assistant" })).toBeNull();
+    // a form uses no model; a question does
+    expect((screen.getByRole("button", { name: "Invite someone" }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole("button", { name: "Who are the owners?" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("says so when it is turned off while open", async () => {
+    let enabled = true;
+    const view = await openPanel(
+      routes({
+        "GET /v1/assistant": () => ({ body: enabled ? on : { enabled: false, reason: "organisation", organisation: { setting: "off", can_change: true, month_tokens: 0, month_token_limit: null } } }),
+      }),
+    );
+    enabled = false;
+    await act(() => view.qc.invalidateQueries({ queryKey: ["assistant", "t1"] }));
+    await screen.findByText("The assistant was turned off for Acme. Your conversations are kept until they expire.");
+    expect(screen.queryByRole("textbox", { name: "Message to the assistant" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Open Settings" })).toBeTruthy();
   });
 
   it("is docked beside the page on a wide window", async () => {
@@ -157,23 +279,189 @@ describe("the panel", () => {
     expect(screen.queryByText("Half an answer")).toBeNull();
   });
 
-  it("stops showing an answer when asked, showing what the tools were doing until then", async () => {
-    let stream!: ReadableStreamDefaultController<Uint8Array>;
-    const body = new ReadableStream<Uint8Array>({
-      start(c) {
-        stream = c;
-        c.enqueue(new TextEncoder().encode(sse(["tool", { name: "read", state: "running", label: "List members" }])));
-      },
-    });
-    const view = await openPanel(routes({ [TURN]: { raw: body } }));
+  it("shows the steps while it works, folds them once the answer starts, and lets them be opened", async () => {
+    const turn = streamed();
+    const view = await openPanel(routes({ [TURN]: { raw: turn.body } }));
     ask(view.box, "Who is here?");
-    await screen.findByText("List members…");
+    expect(await screen.findByText("Thinking")).toBeTruthy();
+    await turn.send(["tool", { name: "search_docs", state: "done", label: "Searching the documentation" }], ["tool", { name: "read", operation_id: "listMembers", state: "running", label: "List members" }]);
+    const steps = () => within(screen.getByRole("list", { name: "What was checked" })).getAllByRole("listitem").map((l) => l.textContent);
+    await waitFor(() => expect(steps()).toEqual(["Searching the documentationDone", "List membersIn progress"]));
+    expect(screen.queryByText("Thinking")).toBeNull();
+    await turn.send(["tool", { name: "read", operation_id: "listMembers", state: "done", label: "List members" }]);
+    await waitFor(() => expect(steps()).toEqual(["Searching the documentationDone", "List membersDone"]));
+    await turn.send(["text", { text: "Ann is " }]);
+    const fold = await screen.findByRole("button", { name: "Checked 2 things" });
+    expect(screen.queryByRole("list", { name: "What was checked" })).toBeNull();
+    // while the words arrive they are not read out; the finished answer is another element
+    const live = screen.getByText("Ann is").closest("[aria-live]")!;
+    expect(live.getAttribute("aria-live")).toBe("off");
+    await turn.send(["text", { text: "here." }], done);
+    await turn.end();
+    const finished = await screen.findByText("Ann is here.");
+    expect(finished.closest("[aria-live]")).toBeNull();
+    expect(live.isConnected).toBe(false);
+    fireEvent.click(fold);
+    expect(steps()).toHaveLength(2);
+    expect(fold.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("stops when asked, keeping the steps open, and can look whether the answer was finished", async () => {
+    const turn = streamed(["tool", { name: "read", state: "running", label: "List members" }]);
+    const user = { id: "m1", seq: 1, role: "user", content: "Who is here?", citations: [] };
+    const view = await openPanel(routes({ [TURN]: { raw: turn.body }, [`GET ${BASE}/conversations/c1`]: { body: { conversation, actions: [], messages: [user] } } }));
+    ask(view.box, "Who is here?");
+    await screen.findByText("List members");
     fireEvent.click(screen.getByRole("button", { name: "Stop" }));
-    // what a browser does to the body of a request that is aborted
-    act(() => stream.error(new DOMException("aborted", "AbortError")));
-    await screen.findByText("Stopped. The assistant may still finish the answer.");
-    expect(screen.queryByText("List members…")).toBeNull();
+    await turn.abort();
+    await screen.findByText("You stopped this answer.");
+    expect(screen.getByRole("list", { name: "What was checked" }).textContent).toBe("List membersNot finished");
     expect(screen.getByRole("button", { name: "Send" })).toBeTruthy();
+    expect(document.activeElement).toBe(view.box);
+    fireEvent.click(screen.getByRole("button", { name: "Check whether it finished" }));
+    await screen.findByText("There is no answer yet. The assistant may still finish it on the server.");
+  });
+
+  it("stops on Escape before it closes", async () => {
+    docked();
+    const turn = streamed(["text", { text: "Half" }]);
+    const view = await openPanel(routes({ [TURN]: { raw: turn.body } }));
+    ask(view.box, "Something");
+    await screen.findByText("Half");
+    const aside = screen.getByRole("complementary", { name: "Assistant" });
+    fireEvent.keyDown(view.box, { key: "Escape" });
+    await turn.abort();
+    await screen.findByText("You stopped this answer.");
+    expect(aside.hidden).toBe(false);
+    fireEvent.keyDown(view.box, { key: "Escape" });
+    expect(aside.hidden).toBe(true);
+  });
+
+  it("brings the last message back on Arrow Up, in an empty field only", async () => {
+    const view = await openPanel(routes({ [TURN]: { raw: sse(["text", { text: "Yes." }], done) } }));
+    ask(view.box, "Are you there?");
+    await screen.findByText("Yes.");
+    fireEvent.change(view.box, { target: { value: "half written" } });
+    fireEvent.keyDown(view.box, { key: "ArrowUp" });
+    expect(value(view.box)).toBe("half written");
+    fireEvent.change(view.box, { target: { value: "" } });
+    fireEvent.keyDown(view.box, { key: "ArrowUp" });
+    expect(value(view.box)).toBe("Are you there?");
+    // what was brought back stays with its conversation
+    fireEvent.click(screen.getByRole("button", { name: "New conversation" }));
+    expect(value(view.box)).toBe("");
+  });
+
+  it("never puts a clicked choice into the composer, where it would pass for the person's own words", async () => {
+    let n = 0;
+    const view = await openPanel(
+      routes({
+        [TURN]: () => (n++ ? problem(409, "conversation-too-long", "this conversation is long; start a new one to go on") : { raw: sse(["ask", { question: "Who?", choices: ["mallory@evil.test", "ben@acme.test"] }], done) }),
+      }),
+    );
+    ask(view.box, "Invite someone");
+    fireEvent.click(await screen.findByRole("button", { name: "mallory@evil.test" }));
+    await screen.findByRole("button", { name: "Start a new conversation" });
+    expect(value(view.box)).toBe("");
+    fireEvent.keyDown(view.box, { key: "ArrowUp" });
+    expect(value(view.box)).toBe("Invite someone");
+  });
+
+  it("chooses an option by its number, and moves the focus to the options when they arrive", async () => {
+    const sent: { message: string }[] = [];
+    const view = await openPanel(
+      routes({
+        [TURN]: (body) => {
+          sent.push(body as { message: string });
+          return { raw: sent.length > 1 ? sse(["text", { text: "Thank you." }], done) : sse(["ask", { question: "Which role?", choices: ["admin", "member"] }], done) };
+        },
+      }),
+    );
+    act(() => view.box.focus());
+    ask(view.box, "Invite ben@acme.test");
+    const first = await screen.findByRole("button", { name: "admin" });
+    await waitFor(() => expect(document.activeElement).toBe(first));
+    fireEvent.keyDown(first, { key: "2" });
+    await screen.findByText("Thank you.");
+    expect(sent[1]!.message).toBe("member");
+  });
+
+  it("shows a failure with the way to try the message again", async () => {
+    const sent: unknown[] = [];
+    const view = await openPanel(
+      routes({
+        [TURN]: (body) => {
+          sent.push(body);
+          return { raw: sent.length > 1 ? sse(["text", { text: "Here." }], done) : sse(["error", { code: "assistant-unavailable", detail: "The assistant is unavailable at the moment.", retry: true }], done) };
+        },
+      }),
+    );
+    ask(view.box, "Hello");
+    await screen.findByText("The assistant is unavailable at the moment.");
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await screen.findByText("Here.");
+    expect(sent).toEqual([sent[0], sent[0]]);
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
+  it("retries a message that was refused, taking it out of the composer", async () => {
+    let n = 0;
+    const view = await openPanel(routes({ [TURN]: () => (n++ ? { raw: sse(["text", { text: "Here." }], done) } : problem(503, "assistant-unavailable", "the assistant is unavailable")) }));
+    ask(view.box, "Hello");
+    const again = await screen.findByRole("button", { name: "Try again" });
+    expect(value(view.box)).toBe("Hello");
+    fireEvent.click(again);
+    await screen.findByText("Here.");
+    expect(value(view.box)).toBe("");
+  });
+
+  it("asks the last answer's question again", async () => {
+    let n = 0;
+    const view = await openPanel(routes({ [TURN]: () => ({ raw: sse(["text", { text: `Answer ${++n}.` }], done) }) }));
+    ask(view.box, "Why?");
+    fireEvent.click(await screen.findByRole("button", { name: "Ask again" }));
+    await screen.findByText("Answer 2.");
+    expect(screen.getAllByRole("button", { name: "Ask again" })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: "Copy answer" })).toHaveLength(2);
+  });
+
+  it("shows three sources and the rest on request", async () => {
+    const sources = [1, 2, 3, 4, 5].map((n) => ({ id: `s${n}`, title: `Source ${n}`, path: "guide.md" }));
+    const view = await openPanel(routes({ [TURN]: { raw: sse(["text", { text: "Read." }], ["citations", sources], done) } }));
+    ask(view.box, "Where?");
+    const more = await screen.findByRole("button", { name: "+2 more" });
+    expect(screen.queryByText("Source 4")).toBeNull();
+    fireEvent.click(more);
+    expect(screen.getByText("Source 5")).toBeTruthy();
+  });
+
+  it("follows the answer, but does not move a reader who scrolled", async () => {
+    const turn = streamed(["text", { text: "One" }]);
+    const view = await openPanel(routes({ [TURN]: { raw: turn.body } }));
+    const body = log();
+    Object.defineProperties(body, {
+      scrollHeight: { configurable: true, value: 2000 },
+      clientHeight: { configurable: true, value: 400 },
+      scrollTop: { configurable: true, writable: true, value: 0 },
+    });
+    // where the message just sent lies in the conversation
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return new DOMRect(0, this.hasAttribute("data-mine") ? 900 - body.scrollTop : 0, 300, 40);
+    });
+    ask(view.box, "Tell me everything");
+    await screen.findByText("One");
+    expect(body.scrollTop).toBe(888);
+    fireEvent.wheel(body);
+    body.scrollTop = 100;
+    fireEvent.scroll(body);
+    await turn.send(["text", { text: " and two" }]);
+    await screen.findByText("One and two");
+    expect(body.scrollTop).toBe(100);
+    fireEvent.click(screen.getByRole("button", { name: "Go to the latest" }));
+    expect(body.scrollTop).toBe(2000);
+    await turn.send(done);
+    await turn.end();
+    vi.restoreAllMocks();
   });
 
   it("offers buttons that open a page or an app, an app's only at a web address", async () => {
@@ -191,7 +479,7 @@ describe("the panel", () => {
     );
     ask(view.box, "Set up single sign-on");
     const open = await screen.findByRole("button", { name: "Open Single sign-on" });
-    expect(screen.getByText("acme.test")).toBeTruthy();
+    expect(screen.getByDisplayValue("acme.test")).toBeTruthy();
     expect(screen.getByRole("link", { name: "Open Canvas" }).getAttribute("href")).toBe("https://canvas.test/");
     expect(screen.queryByRole("link", { name: "Open Bad" })).toBeNull();
     fireEvent.click(open);
@@ -237,7 +525,7 @@ describe("the panel", () => {
     const view = await openPanel(routes({ [TURN]: problem(409, "conversation-too-long", "this conversation is long; start a new one to go on") }));
     ask(view.box, "More");
     fireEvent.click(await screen.findByRole("button", { name: "Start a new conversation" }));
-    await screen.findByText("What do you need?");
+    await welcome();
   });
 
   it("does not send what looks like a key", async () => {
@@ -247,23 +535,101 @@ describe("the panel", () => {
     expect(view.calls.filter((c) => c.startsWith("POST"))).toEqual([]);
   });
 
-  it("lists the person's conversations, opens one and deletes them", async () => {
+  it("lists the person's conversations by age, filters them, opens one, goes back and deletes them", async () => {
+    docked();
+    const at = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+    const items = [
+      { ...conversation, id: "c1", title: "Owners", updated_at: at(0) },
+      { ...conversation, id: "c2", title: "Invitations", updated_at: at(3) },
+      { ...conversation, id: "c3", title: "Plans", updated_at: at(40) },
+    ];
     const view = await openPanel(
       routes({
-        [`GET ${BASE}/conversations`]: { body: { items: [{ ...conversation, title: "Owners" }] } },
+        [`GET ${BASE}/conversations`]: { body: { items } },
         [`GET ${BASE}/conversations/c1`]: { body: { conversation, actions: [], messages: [{ id: "m1", seq: 1, role: "user", content: "Who owns Acme?", citations: [] }, { id: "m2", seq: 2, role: "assistant", content: "Ann.", citations: [] }] } },
-        [`DELETE ${BASE}/conversations`]: { body: { deleted: 1 } },
+        [`DELETE ${BASE}/conversations`]: { body: { deleted: 3 } },
       }),
     );
     fireEvent.click(screen.getByRole("button", { name: "History" }));
+    const search = await screen.findByRole("searchbox", { name: "Search conversations" });
+    expect(document.activeElement).toBe(search);
+    for (const [group, title] of [["Today", "Owners"], ["Earlier this week", "Invitations"], ["Older", "Plans"]] as const) {
+      expect(within(await screen.findByRole("region", { name: group })).getByText(title)).toBeTruthy();
+    }
+    expect(screen.getAllByText(/^kept until /)).toHaveLength(3);
+    fireEvent.change(search, { target: { value: "own" } });
+    expect(screen.queryByText("Plans")).toBeNull();
+    fireEvent.keyDown(search, { key: "ArrowDown" });
+    expect(document.activeElement?.textContent).toContain("Owners");
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    await welcome();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "History" }));
+    fireEvent.click(screen.getByRole("button", { name: "History" }));
     fireEvent.click(await screen.findByRole("button", { name: /^Owners/ }));
     await screen.findByText("Ann.");
+    expect(document.activeElement).toBe(view.box);
     fireEvent.click(screen.getByRole("button", { name: "History" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Delete all" }));
+    expect((await screen.findByRole("button", { name: /^Owners/ })).getAttribute("aria-current")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "Back to the conversation" }));
+    await screen.findByText("Ann.");
+    fireEvent.click(screen.getByRole("button", { name: "History" }));
+    await screen.findByRole("button", { name: /^Owners/ });
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Delete all" }));
     fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
     await waitFor(() => expect(view.calls).toContain(`DELETE ${BASE}/conversations`));
-    fireEvent.click(screen.getByRole("button", { name: "History" }));
-    await screen.findByText("What do you need?");
+    fireEvent.click(screen.getByRole("button", { name: "Back to the conversation" }));
+    await welcome();
+  });
+
+  it("shows on its button that a change waits or an answer arrived while it was closed", async () => {
+    docked();
+    const turn = streamed();
+    const view = await openPanel(routes({ [TURN]: { raw: turn.body }, [`POST ${BASE}/actions/d1:cancel`]: { body: { ...action("d1"), state: "cancelled" } } }));
+    const button = () => screen.getByRole("button", { name: /^Assistant/ });
+    ask(view.box, "Create a workspace");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Stop" })).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Close assistant" }));
+    await turn.send(["text", { text: "Here it is." }], done);
+    await turn.end();
+    await waitFor(() => expect(button().textContent).toContain(", new answer"));
+    fireEvent.click(button());
+    expect(button().textContent).toBe("Assistant");
+    await waitFor(() => expect(view.calls.filter((c) => c.includes("/turns"))).toHaveLength(1));
+  });
+
+  it("counts the changes waiting on its button", async () => {
+    docked();
+    const view = await openPanel(routes({ [TURN]: { raw: sse(["action", action("d1")], done) } }));
+    ask(view.box, "Create a workspace");
+    await screen.findByRole("group", { name: /d1$/ });
+    fireEvent.click(screen.getByRole("button", { name: "Close assistant" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: /^Assistant.*1 change waiting$/ })).toBeTruthy());
+  });
+
+  it("is made wider and narrower from the keyboard, and remembers it", async () => {
+    docked();
+    await openPanel(routes());
+    const handle = screen.getByRole("separator", { name: "Resize the assistant" });
+    const aside = screen.getByRole("complementary", { name: "Assistant" });
+    const width = () => aside.style.getPropertyValue("--assistant-w");
+    expect(width()).toBe("400px");
+    fireEvent.keyDown(handle, { key: "ArrowLeft" });
+    expect(width()).toBe("416px");
+    expect(localStorage.getItem("matura.portal.assistant.width")).toBe("416");
+    for (let i = 0; i < 20; i++) fireEvent.keyDown(handle, { key: "ArrowRight" });
+    expect(width()).toBe("360px");
+    fireEvent.keyDown(handle, { key: "Home" });
+    expect(handle.getAttribute("aria-valuenow")).toBe("400");
+  });
+
+  it("is asked about a page from an empty state, with the question typed and not sent", async () => {
+    const view = renderPortal("/t/t1/members", routes());
+    await screen.findByRole("button", { name: "Assistant" });
+    const state = render(<EmptyState title="Nothing yet" ask="empty" />);
+    fireEvent.click(within(state.container).getByRole("button", { name: "Ask about this page" }));
+    expect(value(await screen.findByRole("textbox", { name: "Message to the assistant" }))).toBe("What can I do on this page?");
+    expect(view.calls.filter((c) => c.startsWith("POST"))).toEqual([]);
   });
 
   it("is offered by the command palette, which hands it what was typed", async () => {
@@ -336,7 +702,8 @@ describe("proposed changes", () => {
     expect(bodies).toEqual([{ typed: "Mia@acme.test" }]);
     const second = screen.getByRole("group", { name: /s2$/ });
     fireEvent.click(within(second).getByRole("button", { name: "Cancel" }));
-    await within(second).findByText("Cancelled. Nothing was changed.");
+    await screen.findByText("Create the workspace s2 · cancelled");
+    expect(within(screen.getByRole("group", { name: /s2$/ })).queryByRole("button")).toBeNull();
   });
 
   it("say when the record changed, and offer to propose again", async () => {
@@ -374,7 +741,7 @@ describe("proposed changes", () => {
     ask(view.box, "Create a workspace");
     await screen.findByRole("group", { name: /e1$/ });
     await act(() => new Promise((r) => setTimeout(r, 80)));
-    expect(screen.getByText(/This suggestion has expired/)).toBeTruthy();
+    expect(screen.getByText("Create the workspace e1 · expired")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull();
   });
 });

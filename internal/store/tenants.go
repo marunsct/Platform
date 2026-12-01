@@ -102,7 +102,9 @@ func (in *NewTenant) check() error {
 	return nil
 }
 
-// createTenant writes a checked tenant and its default workspace, and leaves tx in the new tenant's scope.
+// createTenant writes a checked tenant and its default workspace, and leaves tx in the new tenant's scope. Every
+// tenant is created here, and follows access only through roles from the start (access_v2_at, accessupgrade.go): the
+// one-time change, its audit record and its mail are for tenants made before that rule.
 func createTenant(ctx context.Context, tx pgx.Tx, in NewTenant, awaitingOwner bool) (Tenant, error) {
 	id := ids.New()
 	if err := setTenant(ctx, tx, id); err != nil {
@@ -123,7 +125,8 @@ func createTenant(ctx context.Context, tx pgx.Tx, in NewTenant, awaitingOwner bo
 		return Tenant{}, err
 	}
 	out, err := scanTenant(tx.QueryRow(ctx, `INSERT INTO tenant (id, slug, name, kind, status, plan,
-		data_mode_default, version, awaiting_owner) VALUES ($1, $2, $3, $4, 'active', $5, $6, $7, $8)
+		data_mode_default, version, awaiting_owner, access_v2_at)
+		VALUES ($1, $2, $3, $4, 'active', $5, $6, $7, $8, now())
 		RETURNING `+tenantCols,
 		id, in.Slug, in.Name, in.Kind, nullable(in.Plan), mode, v, awaitingOwner))
 	if err != nil {
@@ -268,7 +271,13 @@ type WorkspacePatch struct {
 
 func (s *Store) UpdateWorkspace(ctx context.Context, sc Scope, tenantID, id uuid.UUID, p WorkspacePatch) (Workspace, error) {
 	var out Workspace
+	reactivating := p.Status != nil && *p.Status == "active"
 	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
+		if reactivating { // the collections' grants in it are reconciled below; the tenant's lock comes first
+			if err := lockForCollections(ctx, tx, tenantID); err != nil {
+				return err
+			}
+		}
 		cur, err := scanWorkspace(tx.QueryRow(ctx, `SELECT `+workspaceCols+` FROM workspace
 			WHERE tenant_id = $1 AND id = $2 FOR UPDATE`, tenantID, id))
 		if err != nil {
@@ -298,7 +307,13 @@ func (s *Store) UpdateWorkspace(ctx context.Context, sc Scope, tenantID, id uuid
 		if err != nil {
 			return err
 		}
-		return emit(ctx, tx, v, tenantID, typ, "tenants/"+tenantID.String()+"/workspaces/"+id.String(), out)
+		if err := emit(ctx, tx, v, tenantID, typ, "tenants/"+tenantID.String()+"/workspaces/"+id.String(), out); err != nil {
+			return err
+		}
+		if reactivating && cur.Status != "active" { // the roles collections name in it, which waited for it
+			return reconcileCollectionsOfWorkspace(ctx, tx, tenantID, id)
+		}
+		return nil
 	})
 	return out, err
 }

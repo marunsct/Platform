@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronRight, Copy, TriangleAlert } from "lucide-react";
+import { accessNoticeDue } from "../app/accessNotice";
 import { useApp } from "../app/context";
 import { queries } from "../app/queries";
 import { formatDate, formatDateTime } from "../app/states";
@@ -32,8 +33,8 @@ const textLink = "rounded-sm text-small text-accent-text hover:underline";
 interface Notice {
   key: string;
   text: string;
-  to: "/t/$tid/settings" | "/t/$tid/invitations" | "/t/$tid/audit" | "/t/$tid/sso";
-  search?: { view: "destinations" };
+  to: "/t/$tid/settings" | "/t/$tid/invitations" | "/t/$tid/audit" | "/t/$tid/sso" | "/t/$tid/apps";
+  search?: { view: "destinations" } | { review: "defaults" };
 }
 
 /** Only what needs someone to act, each a link to where it is done; nothing at all when nothing does. */
@@ -46,7 +47,12 @@ export function NeedsAttention({ tid }: { tid: string }) {
   // the domains' answer says whether an identity provider is connected: …/sso itself answers 404 while none is
   const domains = useQuery(queries.domainsState(ep, tid));
 
+  const tenant = useQuery(queries.tenant(ep, tid));
+
   const notices: Notice[] = [];
+  if (accessNoticeDue(tenant.data?.access)) {
+    notices.push({ key: "access", text: "How access to apps works has changed", to: "/t/$tid/apps", search: { review: "defaults" } });
+  }
   if (support.data?.some((a) => a.state === "pending")) {
     notices.push({ key: "support", text: "A support access request is waiting for an answer", to: "/t/$tid/settings" });
   }

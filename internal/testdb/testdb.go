@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -43,6 +44,31 @@ type URLs struct {
 	Runtime string // the runtime role maturad runs as
 	Owner   string // the owner that runs migrations
 	Super   string // the test server's superuser
+}
+
+// BeforeAccessChange puts tenants back to how an installation upgraded from an earlier build has them: made before
+// access only through roles (tenant.access_v2_at NULL), waiting for the one-time change (store.ChangeAccessModel). A
+// tenant the store creates follows the new rules at once. pool is the runtime pool.
+func BeforeAccessChange(t *testing.T, pool *pgxpool.Pool, tenantIDs ...uuid.UUID) {
+	t.Helper()
+	ctx := context.Background()
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT set_config('matura.scope', 'operator', true)`); err != nil {
+			return err
+		}
+		for _, id := range tenantIDs {
+			tag, err := tx.Exec(ctx, `UPDATE tenant SET access_v2_at = NULL WHERE id = $1`, id)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() != 1 {
+				return fmt.Errorf("tenant %s: %d rows updated", id, tag.RowsAffected())
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("before the access change: %v", err)
+	}
 }
 
 // New returns a pool for the runtime role on a fresh, migrated database.

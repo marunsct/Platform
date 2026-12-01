@@ -167,5 +167,11 @@ func printTable(w io.Writer, rep readiness.Report) {
 			fmt.Fprintf(w, "   maps to: %s\n", strings.Join(r, "; "))
 		}
 	}
+	if rep.AccessChangesPending > 0 {
+		fmt.Fprintf(w, "\nAccess only through roles: %d %s not had the one-time change yet. maturad's role "+
+			"collections worker runs it within seconds of an upgrade; if this stays, check that maturad is running and "+
+			"its log (\"access only through roles\"). Until then their admins hold every app's owner role implicitly.\n",
+			rep.AccessChangesPending, map[bool]string{true: "organisation has", false: "organisations have"}[rep.AccessChangesPending == 1])
+	}
 	fmt.Fprintf(w, "\n%s\n", readiness.Notice)
 }

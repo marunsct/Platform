@@ -21,6 +21,12 @@ What it does:
   consent  adds the agent consent page (<maturad>/agents/consent) to the redirect URIs of the portal's client
       "matura-console", beside each <maturad>/invitations/accept it already has; without it, signing in on that page
       fails with "Invalid parameter: redirect_uri".
+  home     gives the same client the account page (<maturad>/portal/account) as its home address, so that Keycloak's
+           error pages offer a way back: such as after connecting a Google account that another account uses, which
+           Keycloak does not answer with a return to the portal. An address set by hand is left alone.
+  events   adds the events of linking and unlinking Google and GitHub to the kinds the realm keeps, when it keeps a list
+           of kinds (an empty list keeps every kind). Nothing is taken from the list, and whether events are kept at all
+           is not changed.
 
 The Keycloak it talks to must run Matura's image of this release (it refuses to change anything otherwise). Needs
 Python 3 only. KC_ADMIN_TOKEN (an access token of a realm administrator) can be given instead of a user and password.
@@ -46,6 +52,9 @@ THEME = "matura"
 STOCK_THEMES = ("", "keycloak", "keycloak.v2")
 CONSOLE = "matura-console"
 ACCEPT, CONSENT = "/invitations/accept", "/agents/consent"
+HOME = "/portal/account"
+LINK_EVENTS = ["FEDERATED_IDENTITY_LINK", "FEDERATED_IDENTITY_LINK_ERROR", "REMOVE_FEDERATED_IDENTITY",
+               "REMOVE_FEDERATED_IDENTITY_ERROR"]
 
 
 def q(alias):
@@ -181,6 +190,21 @@ def consent_uris_missing(client):
     return [u for u in wanted if u not in uris]
 
 
+def home_missing(client):
+    """The home address the portal's client should get, when it has none: beside its one invitation-accept address.
+    None when it has one, or when there is no telling which maturad it is (none, or several)."""
+    if client.get("baseUrl"):
+        return None
+    found = [u[: -len(ACCEPT)] + HOME for u in client.get("redirectUris") or [] if u.endswith(ACCEPT)]
+    return found[0] if len(found) == 1 else None
+
+
+def link_events_missing(kc):
+    """The linking events the realm's list of kept event types lacks. An empty list keeps every type: nothing lacks."""
+    kept = (kc.call("GET", "") or {}).get("enabledEventTypes") or []
+    return [e for e in LINK_EVENTS if e not in kept] if kept else []
+
+
 def operator_condition(kc, role):
     """The state of R2: 'current', 'stock' (with the stock execution), 'other' or 'absent'."""
     steps = kc.call("GET", f"/authentication/flows/{q(OPERATOR_SUBFLOW)}/executions", missing_ok=True)
@@ -263,6 +287,17 @@ def main():
         plan.todo(f'the redirect URIs of "{CONSOLE}" gain {consent}, so that signing in on the agent consent page '
                   "works")
 
+    home = home_missing(console) if console else None
+    if home:
+        plan.todo(f'"{CONSOLE}" gets the home address {home}, which Keycloak\'s error pages link back to')
+    elif console and not console.get("baseUrl"):
+        plan.note(f'"{CONSOLE}" has no home address, and its redirect URIs do not name one maturad: set the client\'s '
+                  f"Home URL to <maturad>{HOME} so that Keycloak's error pages offer a way back")
+    events = link_events_missing(kc)
+    if events:
+        plan.todo(f"the kinds of events the realm keeps gain {events}, so that linking and unlinking Google and GitHub "
+                  "are recorded")
+
     if not plan.pending:
         print(f"The realm {args.realm} is up to date.")
         return 0
@@ -292,6 +327,15 @@ def main():
         console["redirectUris"] = (console.get("redirectUris") or []) + consent_uris_missing(console)
         kc.call("PUT", f"/clients/{console['id']}", console)
         print(f'done: the redirect URIs of "{CONSOLE}"', flush=True)
+    if home:
+        console = console_client(kc)  # read again just before writing: the whole client is sent back
+        console["baseUrl"] = home
+        kc.call("PUT", f"/clients/{console['id']}", console)
+        print(f'done: the home address of "{CONSOLE}"', flush=True)
+    if events:
+        kept = kc.call("GET", "").get("enabledEventTypes") or []  # read again just before writing
+        kc.call("PUT", "", {"realm": args.realm, "enabledEventTypes": kept + link_events_missing(kc)})
+        print("done: the kinds of events the realm keeps", flush=True)
     print("The realm is up to date. maturad makes the social sign-in providers you configured within two minutes, "
           "or at its next start.")
     return 0

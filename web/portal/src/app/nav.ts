@@ -8,6 +8,7 @@ import {
   Database,
   FolderKanban,
   KeyRound,
+  Layers,
   LayoutDashboard,
   Mail,
   RefreshCw,
@@ -50,6 +51,7 @@ export const TENANT_NAV: NavGroup[] = [
     items: [
       { to: "/t/$tid/apps", label: "App access", icon: AppWindow, key: "a" },
       { to: "/t/$tid/roles", label: "Roles", icon: ShieldCheck, key: "r" },
+      { to: "/t/$tid/collections", label: "Role collections", icon: Layers, admin: true, key: "c" },
       { to: "/t/$tid/workspaces", label: "Workspaces", icon: FolderKanban, key: "w" },
       { to: "/t/$tid/agents", label: "Agents", icon: Bot, admin: true },
     ],
@@ -98,6 +100,8 @@ const PAGES: Record<string, string> = {
   "/organisations": "All organisations",
   "/account": "My account",
   "/join": "Join",
+  "/o/$slug": "Your apps",
+  "/o/$slug/account": "My account",
   ...Object.fromEntries([...TENANT_NAV, ...OPERATOR_NAV].flatMap((g) => g.items.map((i) => [i.to, i.label]))),
 };
 
@@ -113,10 +117,14 @@ export interface Step {
  */
 export function trail(routeId: string, scope: { tid?: string; organisation?: string; record?: string }): Step[] {
   const path = pagePath(routeId);
-  const detail = /^(\/operator\/(?:tenants|users|apps))\/\$\w+$/.exec(path)?.[1];
+  const detail = /^(\/operator\/(?:tenants|users|apps)|\/t\/\$tid\/collections)\/\$\w+$/.exec(path)?.[1];
   const page = PAGES[detail ?? path];
   if (!page) return [];
-  if (path.startsWith("/t/$tid")) return [{ label: scope.organisation ?? "Organisation", to: "/t/$tid", params: { tid: scope.tid ?? "" } }, { label: page }];
+  if (path.startsWith("/t/$tid")) {
+    const params = { tid: scope.tid ?? "" };
+    const organisation: Step = { label: scope.organisation ?? "Organisation", to: "/t/$tid", params };
+    return detail ? [organisation, { label: page, to: detail, params }, { label: scope.record ?? "…" }] : [organisation, { label: page }];
+  }
   if (path.startsWith("/operator")) {
     const root: Step = { label: "Installation", to: "/operator" };
     return detail ? [root, { label: page, to: detail }, { label: scope.record ?? "…" }] : [root, { label: page }];

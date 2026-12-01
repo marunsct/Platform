@@ -100,6 +100,48 @@ func TestSharedTableRowSecurity(t *testing.T) {
 		t.Errorf("operator scope sees %d webhook endpoints, want 1", n)
 	}
 
+	// a person's linked identities are their own (migration 0074)
+	for _, p := range []uuid.UUID{alice, bob} {
+		if err := as(uuid.Nil, "operator", func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `INSERT INTO app_user (id, kind, status, version) VALUES ($1, 'human', 'active', 1)
+				ON CONFLICT DO NOTHING`, p); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `INSERT INTO user_identity (user_id, alias, external_username) VALUES ($1, 'google', 'x')`, p)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const identities = `SELECT count(*) FROM user_identity`
+	if n := count(alice, "tenant", identities); n != 1 {
+		t.Errorf("a person sees %d linked identities, want their own", n)
+	}
+	if n := count(uuid.Nil, "tenant", identities); n != 0 {
+		t.Errorf("no person sees %d linked identities, want 0", n)
+	}
+	if n := count(uuid.Nil, "operator", identities); n != 2 {
+		t.Errorf("operator scope sees %d linked identities, want 2", n)
+	}
+	if err := as(alice, "tenant", func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `INSERT INTO user_identity (user_id, alias) VALUES ($1, 'github')`, bob)
+		return err
+	}); err == nil {
+		t.Error("a person recorded a linked identity for someone else")
+	}
+	for _, sql := range []string{`DELETE FROM user_identity WHERE user_id <> '` + alice.String() + `'`,
+		`UPDATE user_identity SET external_username = 'y' WHERE user_id <> '` + alice.String() + `'`} {
+		if err := as(alice, "tenant", func(tx pgx.Tx) error {
+			tag, err := tx.Exec(ctx, sql)
+			if err == nil && tag.RowsAffected() != 0 {
+				t.Errorf("a person's scope: %s changed %d rows of someone else", sql, tag.RowsAffected())
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	if queued, err := st.QueueDirectoryDeletion(ctx, ids.New()); err != nil || !queued {
 		t.Fatalf("queueing an account deletion: %v %v", queued, err)
 	}

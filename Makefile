@@ -49,9 +49,9 @@ portal:
 portal-test:
 	cd web/portal && npm ci && npm run typecheck && npm test
 
-# page sizes of the built bundle against the budget (docs/review/2026-11-29-portal-redesign.md §8.1); reports only
-# until the entry script is within it: empty PORTAL_SIZE_FLAGS to make an overrun fail
-PORTAL_SIZE_FLAGS = --report-only
+# page sizes of the built bundle against the budget (docs/review/2026-11-29-portal-redesign.md §8.1, and the entry
+# script's figure in scripts/portal-size.mjs): an overrun fails; PORTAL_SIZE_FLAGS=--report-only only prints it
+PORTAL_SIZE_FLAGS =
 
 portal-size:
 	@node scripts/portal-size.mjs $(PORTAL_SIZE_FLAGS)

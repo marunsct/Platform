@@ -119,6 +119,9 @@ type Facts struct {
 	DatabaseRole string
 	Latest       map[string]*Evidence // newest evidence of each kind
 	Recent       map[string]int       // evidence of each kind in the last 90 days
+	// AccessChangesPending counts organisations whose one-time change to access only through roles has not run yet
+	// (docs/review/2026-11-30-portals-roles-linking.md §2.5); not a control, reported beside them
+	AccessChangesPending int
 }
 
 type Status string
@@ -189,6 +192,10 @@ type Report struct {
 	NotApplicable int       `json:"not_applicable"`
 	Controls      []Result  `json:"controls"`
 	Summary       Summary   `json:"summary"`
+	// AccessChangesPending counts organisations whose change to access only through roles has not run yet: the
+	// worker that holds the leader lock runs it within seconds of the upgrade, so more than 0 for long means it is not
+	// running (matura check says so)
+	AccessChangesPending int `json:"access_changes_pending"`
 }
 
 // Evaluate runs every control in the catalogue against the facts.
@@ -208,6 +215,7 @@ func Evaluate(f Facts) Report {
 	}
 	r.Score = Score(r.Passed, r.Passed+r.Failed)
 	r.Summary = summarise(f)
+	r.AccessChangesPending = f.AccessChangesPending
 	return r
 }
 

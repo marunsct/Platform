@@ -159,7 +159,8 @@ func TestAppTokenReadsItsUsersOrganisationsOnly(t *testing.T) {
 			!strings.HasPrefix(path, "/scim/") && !strings.HasPrefix(path, "/internal/") {
 			continue
 		}
-		if pattern == "GET /v1/me/tenants" || pattern == "GET /v1/sso/discover" { // the second is public
+		// the second is public, the third a CORS preflight, which carries no token
+		if pattern == "GET /v1/me/tenants" || pattern == "GET /v1/sso/discover" || pattern == "OPTIONS /v1/portal/" {
 			continue
 		}
 		for strings.Contains(path, "{") {

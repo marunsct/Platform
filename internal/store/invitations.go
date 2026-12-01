@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -42,16 +43,19 @@ type Invitation struct {
 	Email      string        `json:"email"`
 	TenantRole string        `json:"tenant_role"`
 	AppRoles   []InvitedRole `json:"app_roles"`
-	Delivery   string        `json:"delivery"`
-	DeliverTo  *string       `json:"deliver_to"`
-	ExpiresAt  time.Time     `json:"expires_at"`
-	State      string        `json:"state"` // pending, accepted, revoked, expired
-	InvitedBy  *uuid.UUID    `json:"invited_by"`
-	AcceptedBy *uuid.UUID    `json:"accepted_by"`
-	AcceptedAt *time.Time    `json:"accepted_at"`
-	SentCount  int           `json:"sent_count"`
-	Version    int64         `json:"version"`
-	CreatedAt  time.Time     `json:"created_at"`
+	// Collections are the role collections it gives at acceptance (docs/review/2026-11-30-portals-roles-linking.md
+	// §2.3); one deleted since is skipped.
+	Collections []uuid.UUID `json:"collections"`
+	Delivery    string      `json:"delivery"`
+	DeliverTo   *string     `json:"deliver_to"`
+	ExpiresAt   time.Time   `json:"expires_at"`
+	State       string      `json:"state"` // pending, accepted, revoked, expired
+	InvitedBy   *uuid.UUID  `json:"invited_by"`
+	AcceptedBy  *uuid.UUID  `json:"accepted_by"`
+	AcceptedAt  *time.Time  `json:"accepted_at"`
+	SentCount   int         `json:"sent_count"`
+	Version     int64       `json:"version"`
+	CreatedAt   time.Time   `json:"created_at"`
 }
 
 // Recipient is where the invitation email goes: deliver_to when set, else the invited address.
@@ -65,13 +69,13 @@ func (i Invitation) Recipient() string {
 // a pending invitation past its expiry reads as expired without a background job
 const invitationCols = `id, tenant_id, email, tenant_role, app_roles, delivery, deliver_to, expires_at,
 	CASE WHEN state = 'pending' AND expires_at <= now() THEN 'expired' ELSE state END,
-	invited_by, accepted_by, accepted_at, sent_count, version, created_at`
+	invited_by, accepted_by, accepted_at, sent_count, version, created_at, collections`
 
 func scanInvitation(row pgx.Row) (Invitation, error) {
 	var i Invitation
-	var roles []byte
+	var roles, collections []byte
 	err := row.Scan(&i.ID, &i.TenantID, &i.Email, &i.TenantRole, &roles, &i.Delivery, &i.DeliverTo, &i.ExpiresAt,
-		&i.State, &i.InvitedBy, &i.AcceptedBy, &i.AcceptedAt, &i.SentCount, &i.Version, &i.CreatedAt)
+		&i.State, &i.InvitedBy, &i.AcceptedBy, &i.AcceptedAt, &i.SentCount, &i.Version, &i.CreatedAt, &collections)
 	if err != nil {
 		return i, mapErr(err)
 	}
@@ -80,6 +84,12 @@ func scanInvitation(row pgx.Row) (Invitation, error) {
 	}
 	if i.AppRoles == nil {
 		i.AppRoles = []InvitedRole{}
+	}
+	if err := json.Unmarshal(collections, &i.Collections); err != nil {
+		return i, err
+	}
+	if i.Collections == nil {
+		i.Collections = []uuid.UUID{}
 	}
 	return i, nil
 }
@@ -94,9 +104,13 @@ type NewInvitation struct {
 	Email      string
 	TenantRole string
 	AppRoles   []InvitedRole
-	DeliverTo  string
-	InvitedBy  uuid.UUID
-	Token      string // the secret in the link; only its hash is kept
+	// Collections are role collections to give at acceptance, by id; CollectionNames by name (ignoring case, the CSV
+	// column), added to them. With neither and no AppRoles the person joins with no access to any app.
+	Collections     []uuid.UUID
+	CollectionNames []string
+	DeliverTo       string
+	InvitedBy       uuid.UUID
+	Token           string // the secret in the link; only its hash is kept
 	// temporary-password invitations (TS6): the account maturad created, accepted at its first sign-in
 	Delivery  string        // link (default) or temp_password
 	AccountID uuid.UUID     // with temp_password
@@ -165,6 +179,9 @@ func (in *NewInvitation) check() error {
 	if in.AppRoles == nil {
 		in.AppRoles = []InvitedRole{}
 	}
+	if in.Collections == nil {
+		in.Collections = []uuid.UUID{}
+	}
 	if in.Delivery == "" {
 		in.Delivery = "link"
 	}
@@ -191,6 +208,17 @@ func createInvitation(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, in New
 		if err := checkInvitedRoles(ctx, tx, tenantID, in.AppRoles); err != nil {
 			return err
 		}
+		collections := in.Collections
+		if len(in.CollectionNames) > 0 {
+			named, err := collectionIDsByName(ctx, tx, tenantID, in.CollectionNames)
+			if err != nil {
+				return err
+			}
+			collections = distinctIDs(append(slices.Clone(collections), named...))
+		}
+		if err := checkJoinCollections(ctx, tx, tenantID, collections, false); err != nil {
+			return err
+		}
 		var member bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM membership m JOIN app_user u ON u.id = m.user_id
 			WHERE m.tenant_id = $1 AND lower(u.email) = lower($2) AND m.status = 'active')`,
@@ -209,6 +237,7 @@ func createInvitation(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, in New
 			return err
 		}
 		roles, _ := json.Marshal(in.AppRoles)
+		named, _ := json.Marshal(collections)
 		var deliverTo, invitedBy any
 		if in.DeliverTo != "" {
 			deliverTo = in.DeliverTo
@@ -221,10 +250,11 @@ func createInvitation(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, in New
 			account = in.AccountID
 		}
 		if out, err = scanInvitation(tx.QueryRow(ctx, `INSERT INTO invitation (id, tenant_id, email, tenant_role,
-			app_roles, delivery, deliver_to, token_hash, expires_at, state, invited_by, sent_count, version, account_id)
-			VALUES ($1, $2, $3, $4, $5, $11, $6, $7, now() + $8 * interval '1 second', 'pending', $9, 1, $10, $12)
+			app_roles, delivery, deliver_to, token_hash, expires_at, state, invited_by, sent_count, version, account_id,
+			collections)
+			VALUES ($1, $2, $3, $4, $5, $11, $6, $7, now() + $8 * interval '1 second', 'pending', $9, 1, $10, $12, $13)
 			RETURNING `+invitationCols, ids.New(), tenantID, in.Email, in.TenantRole, roles, deliverTo,
-			HashToken(in.Token), int64(in.TTL.Seconds()), invitedBy, v, in.Delivery, account)); err != nil {
+			HashToken(in.Token), int64(in.TTL.Seconds()), invitedBy, v, in.Delivery, account, named)); err != nil {
 			return err
 		}
 		if err := auditInvitation(ctx, tx, "invitation.created", out); err != nil {
@@ -387,10 +417,11 @@ func (s *Store) RevokeInvitation(ctx context.Context, sc Scope, tenantID, id uui
 	})
 }
 
-// AcceptInvitation adds the signed-in user to the invitation's tenant with its tenant role and app roles, plus
-// each other enabled app's default role (RL-4). The user's verified email must be the invited one. A user who is already
-// a member keeps their tenant role and gains the invitation's app roles. An app role that can no longer be granted
-// (the app was disabled or the role deleted since) is skipped.
+// AcceptInvitation adds the signed-in user to the invitation's tenant with its tenant role, app roles and role
+// collections, and the collections given to everyone who joins (grantOnJoin); no app's default role once the
+// organisation has moved to access only through roles. The user's verified email must be the invited one. A user who
+// is already a member keeps their tenant role and gains the invitation's app roles and collections. An app role that
+// can no longer be granted (the app was disabled or the role deleted since), or a collection deleted since, is skipped.
 func (s *Store) AcceptInvitation(ctx context.Context, userID uuid.UUID, email string, emailVerified bool,
 	token string) (Invitation, Membership, error) {
 	var tenantID uuid.UUID
@@ -406,6 +437,10 @@ func (s *Store) AcceptInvitation(ctx context.Context, userID uuid.UUID, email st
 	var inv Invitation
 	var m Membership
 	err = s.tx(ctx, Scope{TenantID: tenantID, UserID: userID}, func(tx pgx.Tx) error {
+		// the tenant's lock, which acceptPending takes, before the invitation's row (as the access change takes them)
+		if err := lockTenant(ctx, tx, tenantID); err != nil {
+			return err
+		}
 		var err error
 		if inv, err = scanInvitation(tx.QueryRow(ctx, `SELECT `+invitationCols+` FROM invitation
 			WHERE tenant_id = $1 AND token_hash = $2 FOR UPDATE`, tenantID, HashToken(token))); err != nil {
@@ -460,7 +495,8 @@ func (s *Store) PreviewInvitation(ctx context.Context, token string) (Invitation
 func auditInvitation(ctx context.Context, tx pgx.Tx, action string, inv Invitation) error {
 	return audit(ctx, tx, inv.TenantID, action, "tenants/"+inv.TenantID.String()+"/invitations/"+inv.ID.String(),
 		map[string]any{"id": inv.ID, "email": inv.Email, "tenant_role": inv.TenantRole, "app_roles": inv.AppRoles,
-			"deliver_to": inv.DeliverTo, "state": inv.State, "expires_at": inv.ExpiresAt, "sent_count": inv.SentCount})
+			"collections": inv.Collections, "deliver_to": inv.DeliverTo, "state": inv.State, "expires_at": inv.ExpiresAt,
+			"sent_count": inv.SentCount})
 }
 
 // acceptPending makes the user a member with the invitation's roles and marks it accepted, in tx.
@@ -477,8 +513,13 @@ func acceptPending(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, inv Invit
 		}
 	}
 	// ErrConflict: already a member, who keeps the role they have, unless the tenant waits for them to own it
+	existing := false
 	switch _, err := addMember(ctx, tx, tenantID, userID, inv.TenantRole, !first); {
-	case errors.Is(err, ErrConflict) && first:
+	case errors.Is(err, ErrConflict):
+		existing = true
+		if !first {
+			break
+		}
 		cur, err := getMember(ctx, tx, tenantID, userID, true)
 		if err != nil {
 			return inv, err
@@ -507,7 +548,9 @@ func acceptPending(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, inv Invit
 			return inv, err
 		}
 	}
-	if err := grantDefaults(ctx, tx, tenantID, userID, named); err != nil {
+	// the collections it names, those given to everyone who joins (not to a member already), the directory's
+	if err := grantOnJoin(ctx, tx, tenantID, userID, Join{Source: "invitation", Collections: inv.Collections,
+		By: inv.InvitedBy, Named: named, Member: existing}); err != nil {
 		return inv, err
 	}
 	v, err := nextVersion(ctx, tx)
@@ -554,6 +597,9 @@ func (s *Store) AcceptTempPasswordInvitations(ctx context.Context, userID uuid.U
 			continue
 		}
 		err := s.tx(ctx, Scope{TenantID: p.tenant, UserID: userID}, func(tx pgx.Tx) error {
+			if err := lockTenant(ctx, tx, p.tenant); err != nil { // before the invitation's row, as above
+				return err
+			}
 			inv, err := getInvitation(ctx, tx, p.tenant, p.id)
 			if err != nil || inv.State != "pending" {
 				return err

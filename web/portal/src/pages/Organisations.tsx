@@ -3,28 +3,47 @@
 // who have several, and where links to "choose an organisation" lead.
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, Navigate } from "@tanstack/react-router";
-import { Plus, Server } from "lucide-react";
+import { ExternalLink, Plus, Server } from "lucide-react";
 import { useApp } from "../app/context";
 import { canCreateTenant } from "../app/access";
 import { CreateTenant } from "../app/CreateTenant";
 import { matching, preferred, SEARCH_ABOVE } from "../app/organisations";
+import { externalPortal } from "../app/portalAddress";
 import { useMe, useTenants } from "../app/queries";
 import { Card, PageHeader, QueryView } from "../app/states";
-import { lastTenant, rememberSession } from "../app/theme";
+import { lastTenant, rememberSession, rememberTenant } from "../app/theme";
 import { TenantStatus } from "../operator/status";
 import { Badge, Button, Input, Seal } from "../ui";
+import type { MyTenant } from "../lib/types";
 
 const row = "flex min-h-14 items-center gap-3 px-4 py-2 text-body hover:bg-bg-muted";
 
-/** One organisation; with focus, the page starts on it, so that Enter continues. */
-function Entry({ tid, focus, children }: { tid: string; focus: boolean; children: ReactNode }) {
+/**
+ * One organisation; with focus, the page starts on it, so that Enter continues. It leads where the person lands there:
+ * a member to its portal (Matura's or its own), an owner or admin to its home.
+ */
+function Entry({ t, focus, children }: { t: MyTenant; focus: boolean; children: ReactNode }) {
   const ref = useRef<HTMLAnchorElement>(null);
   const [first] = useState(focus); // where the page starts, not wherever typing leaves it
   useEffect(() => {
     if (first) ref.current?.focus();
   }, [first]);
-  return (
-    <Link ref={ref} to="/t/$tid" params={{ tid }} className={row}>
+  const member = t.tenant_role === "member";
+  const own = member ? externalPortal(t) : undefined;
+  if (own) {
+    return (
+      <a ref={ref} href={own} rel="noopener noreferrer" onClick={() => rememberTenant(t.id)} className={row}>
+        {children}
+        <ExternalLink aria-label="its own portal" className="size-4 shrink-0 text-fg-subtle" />
+      </a>
+    );
+  }
+  return member ? (
+    <Link ref={ref} to="/o/$slug" params={{ slug: t.slug }} className={row}>
+      {children}
+    </Link>
+  ) : (
+    <Link ref={ref} to="/t/$tid" params={{ tid: t.id }} className={row}>
       {children}
     </Link>
   );
@@ -82,7 +101,7 @@ export function OrganisationsPage() {
                   ) : null}
                   {shown.map((t) => (
                     <li key={t.id}>
-                      <Entry tid={t.id} focus={t.id === first}>
+                      <Entry t={t} focus={t.id === first}>
                         <Seal name={t.name} id={t.id} />
                         <span className="min-w-0 flex-1">
                           <span className="block truncate font-medium text-fg">{t.name}</span>

@@ -88,7 +88,7 @@ export function WorkspacesPage() {
         {(list) => {
           if (list.length === 0) {
             return (
-              <EmptyState icon={<FolderKanban />} title="No workspaces yet" action={canManage ? <Button onClick={() => setCreating(true)}>New workspace</Button> : undefined}>
+              <EmptyState icon={<FolderKanban />} title="No workspaces yet" ask="empty" action={canManage ? <Button onClick={() => setCreating(true)}>New workspace</Button> : undefined}>
                 A workspace keeps one team's or project's data apart in the apps that support it, and a role can be granted in one workspace only.
               </EmptyState>
             );

@@ -1,1 +1,0 @@
-import{$ as e,et as t}from"./vendor-ExIG8CGi.js";function n(){let n=t({strict:!1}),r=e();return[n,e=>{r({to:`.`,search:t=>Object.fromEntries(Object.entries({...t,...e}).filter(([,e])=>e!==void 0&&e!==``&&e!==!1)),replace:!0,resetScroll:!1})}]}export{n as t};

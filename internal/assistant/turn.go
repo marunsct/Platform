@@ -27,15 +27,23 @@ type Event struct {
 
 // Event types.
 const (
-	EventText      = "text"      // {"text"}: a piece of the answer
-	EventTool      = "tool"      // {"name", "operation_id", "state", "label"}: a discreet activity line
-	EventAsk       = "ask"       // {"question", "choices"}
-	EventAction    = "action"    // a store.AssistantAction with its card: a proposal waiting for confirmation
-	EventHandoff   = "handoff"   // {"kind", "page", "url", "label", "fields"}: a button
+	EventText = "text" // {"text"}: a piece of the answer
+	EventTool = "tool" // {"name", "operation_id", "state", "label"}: a discreet activity line
+	// EventAsk is an AskWidget with, for one release, the old {"question", "choices"} of its first question.
+	EventAsk    = "ask"
+	EventAction = "action" // a store.AssistantAction with its card: a proposal waiting for confirmation
+	// EventHandoff is {"id", "kind", "page", "url", "label", "fields", "why", "prefill"}: a button (a widget).
+	EventHandoff   = "handoff"
 	EventCitations = "citations" // [{"id", "title", "path", "url"}]
-	EventUsage     = "usage"     // {"input_tokens", "output_tokens", "tool_calls"}
-	EventError     = "error"     // {"code", "detail"}; code declined means: drop the text shown so far
-	EventDone      = "done"      // {"message_id", "stop"}
+	// EventNext is a NextWidget: at most three next steps, written by the server.
+	EventNext = "next"
+	// EventForm is a FormWidget: a task's form, written by the server (start_task).
+	EventForm  = "form"
+	EventUsage = "usage" // {"input_tokens", "output_tokens", "tool_calls"}
+	// EventError is {"code", "detail", "retry"}; code declined means: drop the text shown so far. retry says whether
+	// sending the same message again may help.
+	EventError = "error"
+	EventDone  = "done" // {"message_id", "stop"}
 )
 
 // Stops of a turn, in the done event.
@@ -48,11 +56,17 @@ const (
 	StopError     = "error"
 )
 
-// TurnRequest is one message the person sent.
+// TurnRequest is one message the person sent: what they typed (Message), their answer to the latest question
+// (Answer), or the request to propose a decided proposal again (Repeat). Exactly one of the three is given.
 type TurnRequest struct {
 	Principal      Principal
 	ConversationID uuid.UUID
 	Message        string
+	// Answer answers the conversation's latest question (§5.2); the server writes the person's message from it.
+	Answer *Answer
+	// Repeat is a proposal of this conversation that is no longer waiting ("Propose it again"); the server writes the
+	// person's message from its card, and it is not their own words.
+	Repeat uuid.UUID
 	// Page is the portal route the person is on and Record the id of the record they have open, if any: hints for
 	// the model, which grant nothing (§12.3).
 	Page   string
@@ -70,8 +84,16 @@ type Turn struct {
 	lease    uuid.UUID
 	thread   store.AssistantThread
 	userSeq  int
-	origin   string // of the person's message: store.AssistantOriginTyped or store.AssistantOriginChoice
+	in       input
 	closed   bool
+}
+
+// input is what a turn starts from: the person's messages to store, in order, and what the model is sent.
+type input struct {
+	msgs  []store.NewAssistantMessage
+	text  string // what the model is sent as the person's message
+	typed string // the part the person typed: their own words
+	taint bool   // it holds text written in the organisation (an option read from its data)
 }
 
 // Citation is a documentation section an answer used.
@@ -103,17 +125,24 @@ func (s *Service) StartTurn(ctx context.Context, req TurnRequest) (*Turn, error)
 		return nil, err
 	}
 	msg := strings.TrimSpace(req.Message)
+	given := 0
+	for _, g := range []bool{msg != "", req.Answer != nil, req.Repeat != uuid.Nil} {
+		if g {
+			given++
+		}
+	}
 	switch {
-	case msg == "":
+	case given == 0:
 		return nil, problem(http.StatusBadRequest, CodeInvalid, "the message is empty")
+	case given > 1:
+		return nil, problem(http.StatusBadRequest, CodeInvalid, "send one of message, answer and repeat")
 	case utf8.RuneCountInString(msg) > s.limits.MaxMessageChars:
 		return nil, problem(http.StatusUnprocessableEntity, CodeInvalid, "the message is too long")
 	case req.Dispatcher == nil:
 		return nil, errors.New("assistant: a turn needs a Dispatcher")
 	}
-	if what, ok := LooksSecret(msg); ok {
-		return nil, problem(http.StatusUnprocessableEntity, CodeSecret,
-			"the message seems to contain "+what+"; remove it and send again. Secrets are entered in the portal's own forms, never in the conversation")
+	if err := secretProblem(msg); err != nil {
+		return nil, err
 	}
 	now := s.now()
 	key := p.TenantID.String() + ":" + p.UserID.String()
@@ -150,15 +179,33 @@ func (s *Service) StartTurn(ctx context.Context, req TurnRequest) (*Turn, error)
 	if err != nil {
 		return nil, err
 	}
-	turns, chars := 0, 0
+	turns, chars, prevUser := 0, 0, false
 	for _, m := range th.Messages {
-		if m.Role == store.AssistantRoleUser {
+		// an answer may be stored as two messages, what was chosen and what was typed: one turn
+		if m.Role == store.AssistantRoleUser && !prevUser {
 			turns++
 		}
-		chars += len(m.Content)
+		prevUser = m.Role == store.AssistantRoleUser
+		chars += len(m.Content) // a widget's content is empty: it is not sent to the model
 	}
 	if turns >= s.limits.MaxTurns || chars/4 > s.limits.MaxHistoryTokens {
 		return nil, problem(http.StatusConflict, CodeTooLong, "this conversation is long; start a new one to go on")
+	}
+	var in input
+	switch {
+	case req.Answer != nil:
+		in, err = s.answerOf(th, *req.Answer)
+	case req.Repeat != uuid.Nil:
+		in, err = repeatOf(th, req.Repeat)
+	default:
+		in = input{text: msg, msgs: []store.NewAssistantMessage{{Role: store.AssistantRoleUser, Content: msg,
+			Origin: s.originOf(msg, th)}}}
+		if in.msgs[0].Origin == store.AssistantOriginTyped {
+			in.typed = msg
+		}
+	}
+	if err != nil {
+		return nil, err
 	}
 	lease, err := s.o.Store.AcquireTurn(ctx, p, req.ConversationID, s.limits.TurnTimeout+30*time.Second)
 	if errors.Is(err, store.ErrAssistantBusy) {
@@ -167,36 +214,111 @@ func (s *Service) StartTurn(ctx context.Context, req TurnRequest) (*Turn, error)
 	if err != nil {
 		return nil, err
 	}
-	t := &Turn{s: s, req: req, settings: st, lease: lease, thread: th, origin: originOf(msg, th.Messages)}
-	t.req.Message = msg
+	t := &Turn{s: s, req: req, settings: st, lease: lease, thread: th, in: in}
+	if req.Answer != nil {
+		// checked again under the lease: another answer may have been stored since the conversation was read
+		if t.thread, err = s.o.Store.Thread(ctx, p, req.ConversationID); err == nil {
+			t.in, err = s.answerOf(t.thread, *req.Answer)
+		}
+		if err != nil {
+			t.Close()
+			return nil, err
+		}
+		th, in = t.thread, t.in
+	}
+	t.req.Message = in.text
 	title := ""
 	if th.Conversation.Title == "" {
-		title = titleOf(msg)
+		title = titleOf(in.text)
 	}
-	stored, err := s.o.Store.Append(ctx, p, req.ConversationID, s.Keep(), title,
-		[]store.NewAssistantMessage{{Role: store.AssistantRoleUser, Content: msg, Origin: t.origin}})
+	stored, err := s.o.Store.Append(ctx, p, req.ConversationID, s.Keep(), title, in.msgs)
 	if err != nil {
 		t.Close()
 		return nil, err
 	}
-	t.userSeq = stored[0].Seq
+	t.userSeq = stored[len(stored)-1].Seq
 	return t, nil
 }
 
-// originOf says whether msg is the text of a choice the assistant offered earlier in the conversation, which the
-// portal sends when the person clicks it, or typed (F7). The server decides from the choices it stored, not from
-// anything the browser says: a choice's words are the model's, however the message arrived. Someone who types a
-// choice's exact text is counted as having chosen it, which can only make the assistant ask again.
-func originOf(msg string, history []store.AssistantMessage) string {
+// secretProblem refuses text that seems to hold a secret.
+func secretProblem(text string) error {
+	if what, ok := LooksSecret(text); ok {
+		return problem(http.StatusUnprocessableEntity, CodeSecret,
+			"the message seems to contain "+what+"; remove it and send again. Secrets are entered in the portal's own forms, never in the conversation")
+	}
+	return nil
+}
+
+// originOf says where msg came from: the text of a choice the assistant offered earlier in the conversation, which
+// the portal sends when the person clicks it (F7); text quoting the card of one of the conversation's proposals,
+// which the portal's "Propose it again" sends and whose values the model proposed; the text of an earlier message that
+// was not typed (an answer the server wrote, sent again); or typed. The server decides from
+// what it stored, not from anything the browser says. Someone who types a choice's exact text, or a card's title,
+// is counted as not having typed it, which can only make the assistant ask again.
+func (s *Service) originOf(msg string, th store.AssistantThread) string {
 	m := sameText(msg)
-	for _, h := range history {
+	for _, h := range th.Messages {
 		for _, c := range h.Choices {
 			if sameText(c) == m {
 				return store.AssistantOriginChoice
 			}
 		}
+		// the same words again ("Ask again" resends the last message): as they were the first time
+		if h.Role == store.AssistantRoleUser && (h.Origin == store.AssistantOriginChoice || h.Origin == store.AssistantOriginQuoted) &&
+			sameText(h.Content) == m {
+			return h.Origin
+		}
+	}
+	for _, a := range th.Actions {
+		if title, ok := s.quotable(a); ok && strings.Contains(m, sameText(title)) {
+			return store.AssistantOriginQuoted
+		}
 	}
 	return store.AssistantOriginTyped
+}
+
+// quotable returns the title of a proposal's card when it holds values the model chose: every title but an
+// operation's fixed sentence, and long enough not to turn up in ordinary words by chance.
+func (s *Service) quotable(a store.AssistantAction) (string, bool) {
+	var c Card
+	if json.Unmarshal(a.Card, &c) != nil || utf8.RuneCountInString(strings.TrimSpace(c.Title)) < 8 {
+		return "", false
+	}
+	if e, ok := s.o.Catalogue.Get(a.OperationID); ok && len(e.Placeholders()) == 0 {
+		fixed := e.Card
+		if fixed == "" {
+			fixed = e.Summary
+		}
+		if sameText(fixed) == sameText(c.Title) {
+			return "", false
+		}
+	}
+	return c.Title, true
+}
+
+// repeatOf is the person's message for "Propose it again": written by the server from the proposal's card, and
+// quoted, since the card's values are the model's.
+func repeatOf(th store.AssistantThread, id uuid.UUID) (input, error) {
+	for _, a := range th.Actions {
+		if a.ID != id {
+			continue
+		}
+		if a.State == store.AssistantProposed {
+			return input{}, problem(http.StatusConflict, CodeWaiting, "this suggestion is still waiting for your decision")
+		}
+		var c Card
+		if err := json.Unmarshal(a.Card, &c); err != nil {
+			return input{}, err
+		}
+		lead := "Please propose this again: "
+		if a.State == store.AssistantFailed && a.ResultStatus != nil && *a.ResultStatus == http.StatusPreconditionFailed {
+			lead = "The record changed. Please propose this again: "
+		}
+		msg := lead + c.Title
+		return input{text: msg, msgs: []store.NewAssistantMessage{{Role: store.AssistantRoleUser, Content: msg,
+			Origin: store.AssistantOriginQuoted}}}, nil
+	}
+	return input{}, problem(http.StatusNotFound, CodeNotFound, "no such suggestion in this conversation")
 }
 
 // sameText is s as compared with a choice: spaces collapsed, case ignored.
@@ -233,15 +355,21 @@ type turnState struct {
 	userSeq   int
 	level     string
 	emit      func(Event)
+	page      string   // the page the person is on, a hint
 	userTexts []string // what the person typed in this conversation, this turn's message last if typed
-	typed     string   // this turn's message if the person typed it; empty for a clicked choice
+	typed     string   // what the person typed in this turn; empty for a clicked choice
 	asked     []string // the choices this turn's questions offered
+	widgets   []store.NewAssistantMessage
+	steps     []store.AssistantStep
 	tainted   bool
 	toolCalls int
 	proposals []proposed
 	citations []Citation
 	summaries []string
 	resolved  map[string]resolution // resolutions made for cards in this turn
+	openForms int                   // the conversation's task forms not closed yet
+	// formID and task are the task form a proposal comes from (SubmitTask), for its card.
+	formID, task string
 }
 
 type proposed struct {
@@ -264,22 +392,19 @@ func (t *Turn) Run(ctx context.Context, emit func(Event)) TurnResult {
 		emit = func(Event) {}
 	}
 	ts := &turnState{s: s, ctx: ctx, p: p, d: t.req.Dispatcher, conv: t.req.ConversationID, userSeq: t.userSeq,
-		level: level(t.settings), emit: emit, resolved: map[string]resolution{}}
-	history := historyMessages(t.thread.Messages)
-	for _, m := range t.thread.Messages {
-		// only typed text is the person's own words: a clicked choice was written by the model (F7), and a message
-		// stored before origins were recorded is not known to be typed
-		if m.Role == store.AssistantRoleUser && m.Origin == store.AssistantOriginTyped {
-			ts.userTexts = append(ts.userTexts, m.Content)
-		}
-		// taint sticks to a conversation: text read in an earlier turn can still be in what the model says now
-		if m.Tainted {
-			ts.tainted = true
-		}
+		level: level(t.settings), page: t.req.Page, resolved: map[string]resolution{}}
+	ts.emit = func(ev Event) {
+		ts.step(ev)
+		emit(ev)
 	}
-	if t.origin == store.AssistantOriginTyped {
-		ts.typed = t.req.Message
-		ts.userTexts = append(ts.userTexts, t.req.Message)
+	history := historyMessages(t.thread.Messages)
+	ts.history(t.thread)
+	if t.in.typed != "" {
+		ts.typed = t.in.typed
+		ts.userTexts = append(ts.userTexts, t.in.typed)
+	}
+	if t.in.taint { // an option the person chose from the organisation's data: its text reaches the model now
+		ts.tainted = true
 	}
 	messages := append(history, provider.Message{Role: provider.User, Text: t.req.Message})
 
@@ -353,7 +478,7 @@ func (t *Turn) Run(ctx context.Context, emit func(Event)) TurnResult {
 			// the partial text is discarded (§11.2): the portal drops what it showed on this error
 			text.Reset()
 			text.WriteString(declinedText)
-			emit(Event{EventError, map[string]string{"code": StopDeclined, "detail": declinedText}})
+			emit(Event{EventError, map[string]any{"code": StopDeclined, "detail": declinedText, "retry": false}})
 			res.Stop = StopDeclined
 			break
 		}
@@ -393,7 +518,7 @@ func (t *Turn) Run(ctx context.Context, emit func(Event)) TurnResult {
 	if prov == nil {
 		res.Stop = StopError
 		text.WriteString(unavailableTxt)
-		emit(Event{EventError, map[string]string{"code": CodeUnavailable, "detail": unavailableTxt}})
+		emit(Event{EventError, map[string]any{"code": CodeUnavailable, "detail": unavailableTxt, "retry": false}})
 	}
 
 	res.Text, res.Tainted, res.ToolCalls = text.String(), ts.tainted, ts.toolCalls
@@ -408,12 +533,25 @@ func (t *Turn) Run(ctx context.Context, emit func(Event)) TurnResult {
 	if len(ts.summaries) > 0 {
 		msgs = append(msgs, store.NewAssistantMessage{Role: store.AssistantRoleTool, Content: strings.Join(ts.summaries, "\n")})
 	}
+	answer := len(msgs)
 	msgs = append(msgs, store.NewAssistantMessage{Role: store.AssistantRoleAssistant, Content: res.Text, Citations: cites,
-		Model: model, InputTokens: res.InputTokens, OutputTokens: res.OutputTokens, Tainted: ts.tainted, Choices: ts.asked})
+		Model: model, InputTokens: res.InputTokens, OutputTokens: res.OutputTokens, Tainted: ts.tainted, Choices: ts.asked,
+		Steps: ts.finalSteps()})
+	// the widgets drawn during the turn follow the answer they belong to
+	msgs = append(msgs, ts.widgets...)
+	// what the person is offered next, only after an answer that asked, proposed and handed off nothing
+	var next *NextWidget
+	if res.Stop == StopEnd && len(ts.proposals) == 0 && len(ts.widgets) == 0 {
+		if items := s.nextAfterAnswer(p, ts.level, ts.page, ts.citations); len(items) > 0 {
+			w := newNext(items)
+			next = &w
+			msgs = append(msgs, w.message())
+		}
+	}
 	if stored, err := s.o.Store.Append(sctx, p, t.req.ConversationID, s.Keep(), "", msgs); err != nil {
 		s.log.Warn("assistant: storing a turn's answer failed", "conversation", t.req.ConversationID, "err", err)
 	} else {
-		res.MessageID = stored[len(stored)-1].ID
+		res.MessageID = stored[answer].ID
 	}
 	if err := s.o.Store.AddUsage(sctx, p, s.now(), store.AssistantUsage{Turns: 1, ToolCalls: ts.toolCalls,
 		InputTokens: int64(res.InputTokens), OutputTokens: int64(res.OutputTokens)}); err != nil {
@@ -421,6 +559,9 @@ func (t *Turn) Run(ctx context.Context, emit func(Event)) TurnResult {
 	}
 	if len(ts.citations) > 0 {
 		emit(Event{EventCitations, ts.citations})
+	}
+	if next != nil {
+		emit(Event{EventNext, next})
 	}
 	emit(Event{EventUsage, map[string]int{"input_tokens": res.InputTokens, "output_tokens": res.OutputTokens,
 		"tool_calls": ts.toolCalls}})
@@ -448,7 +589,8 @@ func (t *Turn) failed(ctx context.Context, err error, text *strings.Builder, emi
 		text.WriteString("\n\n")
 	}
 	text.WriteString(unavailableTxt)
-	emit(Event{EventError, map[string]string{"code": CodeUnavailable, "detail": unavailableTxt, "provider_code": code}})
+	emit(Event{EventError, map[string]any{"code": CodeUnavailable, "detail": unavailableTxt, "provider_code": code,
+		"retry": true}})
 	return StopError
 }
 
@@ -478,6 +620,7 @@ func historyMessages(stored []store.AssistantMessage) []provider.Message {
 		case store.AssistantRoleOutcome:
 			add(provider.Assistant, "[Matura: "+m.Content+"]")
 		}
+		// widgets are what the portal drew; the model's record of them is the tool summary
 	}
 	return out
 }

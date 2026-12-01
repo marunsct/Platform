@@ -55,6 +55,7 @@ type SignupLink struct {
 	TenantID            uuid.UUID     `json:"tenant_id"`
 	Label               string        `json:"label"`
 	AppRoles            []InvitedRole `json:"app_roles"`
+	Collections         []uuid.UUID   `json:"collections"` // role collections it gives; one deleted since is skipped
 	GrantDefaults       bool          `json:"grant_defaults"`
 	AllowedEmailDomains []string      `json:"allowed_email_domains"`
 	EmailVerification   string        `json:"email_verification"`
@@ -85,16 +86,16 @@ const signupLinkCols = `l.id, l.tenant_id, l.label, l.app_roles, l.grant_default
 	l.created_by, u.email, l.revoked_at,
 	(SELECT count(*) FROM membership m WHERE m.tenant_id = l.tenant_id AND m.signup_link_id = l.id
 		AND m.source = 'signup' AND m.tenant_role = 'member' AND m.status <> 'removed'),
-	l.version, l.created_at, l.sealed_code`
+	l.version, l.created_at, l.sealed_code, l.collections`
 
 const signupLinkFrom = ` FROM signup_link l LEFT JOIN app_user u ON u.id = l.created_by`
 
 func scanSignupLink(row pgx.Row) (SignupLink, error) {
 	var l SignupLink
-	var roles []byte
+	var roles, collections []byte
 	err := row.Scan(&l.ID, &l.TenantID, &l.Label, &roles, &l.GrantDefaults, &l.AllowedEmailDomains,
 		&l.EmailVerification, &l.MaxUses, &l.Used, &l.ExpiresAt, &l.State, &l.CreatedBy, &l.CreatedByEmail,
-		&l.RevokedAt, &l.Members, &l.Version, &l.CreatedAt, &l.SealedCode)
+		&l.RevokedAt, &l.Members, &l.Version, &l.CreatedAt, &l.SealedCode, &collections)
 	if err != nil {
 		return l, mapErr(err)
 	}
@@ -103,6 +104,12 @@ func scanSignupLink(row pgx.Row) (SignupLink, error) {
 	}
 	if l.AppRoles == nil {
 		l.AppRoles = []InvitedRole{}
+	}
+	if err := json.Unmarshal(collections, &l.Collections); err != nil {
+		return l, err
+	}
+	if l.Collections == nil {
+		l.Collections = []uuid.UUID{}
 	}
 	if l.AllowedEmailDomains == nil {
 		l.AllowedEmailDomains = []string{}
@@ -118,6 +125,7 @@ type NewSignupLink struct {
 	TTL                 time.Duration
 	MaxUses             int
 	AppRoles            []InvitedRole
+	Collections         []uuid.UUID // role collections, none holding an app's owner role or a "*" role
 	GrantDefaults       bool
 	AllowedEmailDomains []string
 	EmailVerification   string
@@ -179,6 +187,9 @@ func (in *NewSignupLink) check() error {
 	in.AllowedEmailDomains = domains
 	if in.AppRoles == nil {
 		in.AppRoles = []InvitedRole{}
+	}
+	if in.Collections == nil {
+		in.Collections = []uuid.UUID{}
 	}
 	for i, r := range in.AppRoles {
 		if slices.ContainsFunc(in.AppRoles[:i], func(o InvitedRole) bool { return o.App == r.App }) {
@@ -264,20 +275,26 @@ func (s *Store) CreateSignupLink(ctx context.Context, sc Scope, tenantID uuid.UU
 		if err := checkSignupRoles(ctx, tx, tenantID, in.AppRoles); err != nil {
 			return err
 		}
+		if err := checkJoinCollections(ctx, tx, tenantID, in.Collections, true); err != nil {
+			return err
+		}
 		v, err := nextVersion(ctx, tx)
 		if err != nil {
 			return err
 		}
 		roles, _ := json.Marshal(in.AppRoles)
+		collections, _ := json.Marshal(in.Collections)
 		var by any
 		if in.CreatedBy != uuid.Nil {
 			by = in.CreatedBy
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO signup_link (id, tenant_id, label, token_hash, sealed_code, app_roles,
-				grant_defaults, allowed_email_domains, email_verification, max_uses, expires_at, created_by, version)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now() + $11 * interval '1 second', $12, $13)`,
+				grant_defaults, allowed_email_domains, email_verification, max_uses, expires_at, created_by, version,
+				collections)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now() + $11 * interval '1 second', $12, $13, $14)`,
 			in.ID, tenantID, in.Label, HashToken(in.Code), in.SealedCode, roles, in.GrantDefaults,
-			in.AllowedEmailDomains, in.EmailVerification, in.MaxUses, int64(in.TTL.Seconds()), by, v); err != nil {
+			in.AllowedEmailDomains, in.EmailVerification, in.MaxUses, int64(in.TTL.Seconds()), by, v,
+			collections); err != nil {
 			return mapErr(err)
 		}
 		if out, err = getSignupLink(ctx, tx, tenantID, in.ID, false); err != nil {
@@ -290,7 +307,8 @@ func (s *Store) CreateSignupLink(ctx context.Context, sc Scope, tenantID uuid.UU
 
 func auditSignupLink(ctx context.Context, tx pgx.Tx, action string, l SignupLink) error {
 	return audit(ctx, tx, l.TenantID, action, signupLinkTarget(l.TenantID, l.ID), map[string]any{
-		"id": l.ID, "label": l.Label, "app_roles": l.AppRoles, "grant_defaults": l.GrantDefaults,
+		"id": l.ID, "label": l.Label, "app_roles": l.AppRoles, "collections": l.Collections,
+		"grant_defaults":        l.GrantDefaults,
 		"allowed_email_domains": l.AllowedEmailDomains, "email_verification": l.EmailVerification,
 		"max_uses": l.MaxUses, "used": l.Used, "expires_at": l.ExpiresAt, "state": l.State})
 }
@@ -556,10 +574,16 @@ func (s *Store) JoinBySignupLink(ctx context.Context, who Joiner, code string, a
 				return err
 			}
 		}
-		if l.GrantDefaults {
-			if err := grantDefaults(ctx, tx, tenantID, who.ID, named); err != nil {
-				return err
-			}
+		// the link's collections (none of which may hold a role a link cannot give: checked again, as the roles are,
+		// since a collection may have changed while an older maturad ran), those given to everyone who joins, the
+		// directory's; the default roles only for a link made with grant_defaults
+		given, err := signupCollections(ctx, tx, tenantID, l.Collections)
+		if err != nil {
+			return err
+		}
+		if err := grantOnJoin(ctx, tx, tenantID, who.ID, Join{Source: "signup_link", Collections: given,
+			By: l.CreatedBy, Named: named, Defaults: l.GrantDefaults, NoDefaults: !l.GrantDefaults}); err != nil {
+			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE signup_link SET used = used + 1 WHERE tenant_id = $1 AND id = $2`,
 			tenantID, l.ID); err != nil {
@@ -578,6 +602,29 @@ func (s *Store) JoinBySignupLink(ctx context.Context, who Joiner, code string, a
 	}
 	if refused != nil {
 		return SignupJoin{}, refused
+	}
+	return out, nil
+}
+
+// signupCollections is the link's collections that it may still give: those that exist and hold no app's owner role
+// and no role holding "*" (UpdateRoleCollection refuses to add one to a collection a usable link names, but the
+// owner role of an app may change with its manifest). One it may not give is skipped and audited.
+func signupCollections(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, ids []uuid.UUID) ([]uuid.UUID, error) {
+	out := make([]uuid.UUID, 0, len(ids))
+	for _, id := range ids {
+		err := checkJoinCollections(ctx, tx, tenantID, []uuid.UUID{id}, true)
+		var bad *InvalidError
+		switch {
+		case err == nil:
+			out = append(out, id)
+		case errors.As(err, &bad):
+			if err := audit(ctx, tx, tenantID, "authz.denied", collectionTarget(tenantID, id),
+				map[string]any{"reason": "signup-collection-refused", "detail": bad.Msg}); err != nil {
+				return nil, err
+			}
+		default:
+			return nil, err
+		}
 	}
 	return out, nil
 }

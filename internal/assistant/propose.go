@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/marunsct/Platform/internal/assistant/catalogue"
+	"github.com/marunsct/Platform/internal/assistant/knowledge"
 	"github.com/marunsct/Platform/internal/assistant/redact"
 	"github.com/marunsct/Platform/internal/store"
 )
@@ -40,6 +41,23 @@ type Card struct {
 	// Confirm is what the person types to confirm a sensitive proposal.
 	Confirm string `json:"confirm,omitempty"`
 	Doc     string `json:"doc,omitempty"`
+	// Facts are the request's values, labelled, with the names the server resolved: "Organisation role · Admin".
+	Facts []Fact `json:"facts,omitempty"`
+	// Action is the confirm button's verb from the catalogue ("Send invitation"); empty: Confirm.
+	Action string `json:"action,omitempty"`
+	// Page is where the result is seen, with the organisation filled in, and PageTitle its name ("Invitations").
+	Page      string `json:"page,omitempty"`
+	PageTitle string `json:"page_title,omitempty"`
+	// FormID is the task form the proposal came from and Task that form's task (work package S2); the portal offers
+	// Edit for it, and the task's next steps follow its confirmation.
+	FormID string `json:"form_id,omitempty"`
+	Task   string `json:"task,omitempty"`
+}
+
+// Fact is one labelled value of a card, written by the server from the stored request.
+type Fact struct {
+	Label string `json:"label"`
+	Value string `json:"value"`
 }
 
 func (ts *turnState) proposeTool(in json.RawMessage) outcome {
@@ -65,7 +83,9 @@ func (ts *turnState) refuse(op, reason, message string) outcome {
 		"conversation": ts.conv.String(), "tainted": ts.tainted}); err != nil {
 		ts.s.log.Warn("assistant: recording a refusal failed", "err", err)
 	}
-	return failf("refused: %s", message)
+	out := failf("refused: %s", message)
+	out.reason = reason
+	return out
 }
 
 func (ts *turnState) doPropose(op string, params []pair, rawBody, reason string) outcome {
@@ -114,6 +134,7 @@ func (ts *turnState) doPropose(op string, params []pair, rawBody, reason string)
 		path += "?" + query
 	}
 	card.Path = path
+	card.FormID, card.Task = ts.formID, ts.task
 	raw, err := json.Marshal(card)
 	if err != nil {
 		return failf("the card could not be written")
@@ -168,6 +189,7 @@ func (ts *turnState) card(e *catalogue.Entry, class catalogue.Class, values map[
 	}
 	var groups [][]string
 	var emails []string
+	facts := factList{}
 	title := e.Card
 	if title == "" {
 		title = e.Summary
@@ -203,6 +225,7 @@ func (ts *turnState) card(e *catalogue.Entry, class catalogue.Class, values map[
 			}
 			c.Targets = append(c.Targets, shown)
 			groups = append(groups, group)
+			facts.add(name, factLabel(name, kind), shown)
 		}
 		title = strings.ReplaceAll(title, "{"+name+"}", shown)
 	}
@@ -222,8 +245,25 @@ func (ts *turnState) card(e *catalogue.Entry, class catalogue.Class, values map[
 		groups = append(groups, group)
 		c.Targets = append(c.Targets, v)
 	}
+	// the rest of the body, as sent, except what looks like a secret (none is proposed: the catalogue hands those off)
+	for _, name := range append(e.Placeholders(), e.BodyFields()...) {
+		v, ok := body[name]
+		if !ok {
+			if def, found := bodyDefault(e, name); found && slices.Contains(e.Placeholders(), name) {
+				v, ok = def, true
+			}
+		}
+		if ok && !catalogue.NameLooksSecret(name) {
+			facts.add(name, factLabel(name, ""), ts.factValue(name, v))
+		}
+	}
+	c.Facts = facts.list
 	c.Title = title
 	c.Class = string(class)
+	c.Action = e.Action
+	if sc, ok := ts.s.resultPage(e); ok {
+		c.Page, c.PageTitle = ts.fillPage(sc.Path), sc.Title
+	}
 	if r := strings.TrimSpace(redact.Text(reason)); r != "" {
 		c.Reason = clip(r, 300)
 	}
@@ -244,6 +284,110 @@ func (ts *turnState) card(e *catalogue.Entry, class catalogue.Class, values map[
 		}
 	}
 	return c, groups, class
+}
+
+// factList collects a card's facts, each field once, at most twelve.
+type factList struct {
+	list []Fact
+	seen []string
+}
+
+func (f *factList) add(name, label, value string) {
+	if value == "" || slices.Contains(f.seen, name) || len(f.list) == 12 {
+		return
+	}
+	f.seen = append(f.seen, name)
+	f.list = append(f.list, Fact{Label: label, Value: clip(value, 300)})
+}
+
+// factLabels name the fields that cards show most; others are named from the field.
+var factLabels = map[string]string{"email": "Email address", "tenant_role": "Organisation role", "app_roles": "App access",
+	"user_id": "Member", "uid": "Member", "app": "App", "role": "Role", "workspace_id": "Workspace", "wid": "Workspace",
+	"name": "Name", "label": "Label", "delivery": "Delivery", "expires_at": "Expires", "max_uses": "Uses at most",
+	"allowed_email_domains": "Email domains", "email_verification": "Email verification", "id": "Record",
+	"collections": "Role collections", "grant_defaults": "Also each app's default role"}
+
+var kindLabels = map[string]string{"member": "Member", "user": "Member", "app": "App", "workspace": "Workspace",
+	"invitation": "Invitation", "agent": "Agent", "grant": "Role grant", "sink": "Destination", "domain": "Domain",
+	"mapping": "Group mapping", "token": "Token", "tenant": "Organisation", "role": "Role", "collection": "Role collection"}
+
+func factLabel(name, kind string) string {
+	if l, ok := factLabels[name]; ok && (kind == "" || name != "id") {
+		return l
+	}
+	if l, ok := kindLabels[kind]; ok {
+		return l
+	}
+	l := strings.ReplaceAll(name, "_", " ")
+	if l == "" {
+		return l
+	}
+	return strings.ToUpper(l[:1]) + l[1:]
+}
+
+// factValue writes one body value for a card: text as it is, a role in words, yes or no, lists joined; app roles as
+// "App · role", with the app's name where the person's reads give it.
+func (ts *turnState) factValue(name string, v any) string {
+	switch x := v.(type) {
+	case nil:
+		return ""
+	case string:
+		if name == "tenant_role" && x != "" {
+			return strings.ToUpper(x[:1]) + x[1:]
+		}
+		if kind := map[string]string{"user_id": "member", "workspace_id": "workspace", "app": "app", "collections": "collection"}[name]; kind != "" {
+			if r := ts.resolve(kind, x); r.found {
+				return r.label
+			}
+		}
+		return redact.Text(x)
+	case bool:
+		if x {
+			return "Yes"
+		}
+		return "No"
+	case float64, json.Number:
+		return fmt.Sprint(x)
+	case []any:
+		var parts []string
+		for _, el := range x {
+			switch y := el.(type) {
+			case map[string]any:
+				app, role := field(y, "app"), field(y, "role")
+				if app == "" || role == "" {
+					continue
+				}
+				if r := ts.resolve("app", app); r.found {
+					app = r.label
+				}
+				parts = append(parts, redact.Text(app)+" · "+redact.Text(role))
+			default:
+				item := ""
+				if name == "collections" { // each a collection's id, shown by its name
+					item = name
+				}
+				if s := ts.factValue(item, y); s != "" {
+					parts = append(parts, s)
+				}
+			}
+		}
+		return strings.Join(parts, ", ")
+	}
+	return "" // objects are in the technical details
+}
+
+// resultPage is the organisation's page where an operation's result is seen: its own page, or the first page about
+// the same section of the documentation.
+func (s *Service) resultPage(e *catalogue.Entry) (knowledge.Screen, bool) {
+	if e.Page != "" {
+		return s.screens.Find(e.Page)
+	}
+	for _, sc := range s.screens.Screens {
+		if e.Doc != "" && sc.Doc == e.Doc && sc.Area == "organisation" && !strings.Contains(strings.TrimPrefix(sc.Path, "/t/$tid"), "$") {
+			return sc, true
+		}
+	}
+	return knowledge.Screen{}, false
 }
 
 // bodyDefault is the default the operation's schema gives a body field.
@@ -376,6 +520,8 @@ var resolvers = map[string]resolver{
 	"mapping": {op: "listSCIMGroupMappings", match: []string{"id"}, label: named("group_name")},
 	"token":   {op: "listSCIMTokens", match: []string{"id"}, label: named("name", "prefix")},
 	"tenant":  {op: "getTenant", one: true, match: []string{"id"}, label: named("name", "slug")},
+	// the role collections of docs/review/2026-11-30-portals-roles-linking.md §2
+	"collection": {op: "listRoleCollections", match: []string{"id"}, label: named("name")},
 }
 
 func init() { resolvers["user"] = resolvers["member"] }

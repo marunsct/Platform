@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -162,6 +163,84 @@ func TestMigrationsGiveWayToALock(t *testing.T) {
 	var applied int
 	if err := app.QueryRow(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&applied); err != nil || applied != 1 {
 		t.Fatalf("recorded %d times: %v", applied, err)
+	}
+}
+
+// TestMigrationsBelowTheNewestApply: a file numbered below the newest one a database has is still applied. Migrations
+// 0072 to 0074 were added after 0090 had shipped (docs/review/2026-11-30-portals-roles-linking.md): a database migrated
+// by the version before them has 0090 and not them, and Migrate must apply them, once, rather than stop at the newest.
+func TestMigrationsBelowTheNewestApply(t *testing.T) {
+	connect := scratchDatabase(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	c := connect()
+	names, err := fs.Glob(migrationFiles, "migrations/*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := []string{"migrations/0072_tenant_portal.sql", "migrations/0073_role_collections.sql",
+		"migrations/0074_user_identity.sql"}
+	if !slices.Contains(names, "migrations/0090_assistant_message_origin.sql") {
+		t.Fatal("0090 is gone: this test no longer describes a database of the version before 0072 to 0074")
+	}
+	// the version before: every file but those three, 0090 among them, in name order
+	if err := applyMigrations(ctx, c, "", held[0][len("migrations/"):]); err != nil {
+		t.Fatal(err)
+	}
+	o := newMigrateOptions(nil)
+	for _, name := range names {
+		if name <= held[len(held)-1] {
+			continue
+		}
+		sql, err := migrationFiles.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := applyFile(ctx, c, name, string(sql), o); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	applied := func() (out []string) {
+		t.Helper()
+		rows, err := c.Query(ctx, `SELECT name FROM schema_migrations ORDER BY name`)
+		if err == nil {
+			out, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	before := applied()
+	if before[len(before)-1] < "migrations/0090" || slices.ContainsFunc(held, func(h string) bool { return slices.Contains(before, h) }) {
+		t.Fatalf("the starting database is not the one described: %v", before)
+	}
+
+	if err := Migrate(ctx, c, ""); err != nil {
+		t.Fatalf("migrating a database at 0090: %v", err)
+	}
+	after := applied()
+	for _, h := range held {
+		if !slices.Contains(after, h) {
+			t.Errorf("%s was not applied to a database at 0090", h)
+		}
+	}
+	if len(after) != len(names) {
+		t.Errorf("%d migrations recorded, %d files", len(after), len(names))
+	}
+	for _, table := range []string{"tenant_portal", "role_collection", "role_collection_item",
+		"role_collection_assignment", "role_collection_grant", "user_identity"} {
+		var found bool
+		if err := c.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL`, table).Scan(&found); err != nil || !found {
+			t.Errorf("table %s: %v %v", table, found, err)
+		}
+	}
+	// and a second run changes nothing
+	if err := Migrate(ctx, c, ""); err != nil {
+		t.Fatal(err)
+	}
+	if again := applied(); len(again) != len(after) {
+		t.Errorf("a second run recorded %d migrations, the first %d", len(again), len(after))
 	}
 }
 

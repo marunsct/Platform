@@ -4,7 +4,7 @@
 
 | Problem | Cause and fix |
 |---|---|
-| The portal asks for a **User id** | Matura is in developer mode. Run `echo MATURA_COMPOSE_AUTH=oidc > deploy/compose/.env`, then `docker compose -f deploy/compose/compose.yaml up -d`. |
+| The portal asks for a **User id** | Matura is in developer mode. Add the line `MATURA_COMPOSE_AUTH=oidc` to `deploy/compose/.env`, or change the `MATURA_COMPOSE_AUTH` line that is there, keeping the other lines ([step 2](getting-started.md#how-to-start-matura)); then `docker compose -f deploy/compose/compose.yaml up -d`. |
 | `service "sign-in-mode-check" didn't complete successfully` | The stack used real sign-in and this start did not say which mode. Read `docker compose -f deploy/compose/compose.yaml logs sign-in-mode-check`, then [choose the mode](getting-started.md#how-to-start-matura). |
 | `port is already allocated` | Another program uses a port. [Set other ports](getting-started.md#how-to-stop-restart-or-delete-it). |
 | The page does not load just after starting | The sign-in server takes longer than Matura. Wait a minute and reload. See the logs with `docker compose -f deploy/compose/compose.yaml logs keycloak maturad`. |
@@ -42,6 +42,13 @@
 | Finding the pages a `matura check` fix names | **Security policy** is on the organisation's **Settings** page; **Streaming destinations** is a tab of its **Audit log** page. An older `matura check` called them **Security** and **Audit**. |
 | An app's storage shows **failed** | See [database and cache servers](operators.md#how-to-register-a-database-or-cache-server). |
 | An app is missing from **Your apps** | You hold no role in it, or it is not enabled. Ask an admin ([what decides it](organisation-admins.md#how-to-see-what-members-see-on-the-home-page)). |
+| **No apps yet** in the organisation's portal after joining | Nothing is given by default: your invitation, sign-up link or directory group named no role. An admin gives you one, or a [role collection](organisation-admins.md#how-to-use-role-collections). |
+| An admin lost an app's admin role | Since access became only through roles, only owners hold an app's owner role without a grant. The upgrade gave admins theirs as grants; one revoked since must be given again ([review after the upgrade](organisation-admins.md#how-to-review-access-after-the-upgrade)). |
+| Revoking a role says **the role collection … gives this role** | A collection gave it. Take the role out of the collection, or the collection from the person ([role collections](organisation-admins.md#how-to-use-role-collections)). |
+| **How access to apps works has changed** on the Overview | Roles the earlier rules gave are waiting for a decision. [Review them](organisation-admins.md#how-to-review-access-after-the-upgrade). |
+| **Disconnect** is greyed out under **Sign-in methods** | It is your only way to sign in. Set a password first ([how](members.md#how-to-connect-google-or-github-to-your-account)). |
+| No **Sign-in methods** on **My account** | The installation runs in developer mode, or maturad cannot reach the sign-in server's administration. |
+| A member opening the portal is sent to another website | The organisation uses a portal of its own and sends members there ([your own portal](../guide/portals.md#use-a-portal-of-your-own)). |
 | **This app has no launch address** | The app's manifest has no `launch.url` ([developers](developers.md#how-to-put-your-app-on-the-organisations-home-page)). |
 | No **Assistant** button | The operator has not turned it on, or your organisation has it off (**Settings** → **Assistant**). |
 | The assistant says it is unavailable | The model server failed. The operator runs **Test connection** ([what the results mean](../guide/assistant.md#when-the-connection-test-fails)). |

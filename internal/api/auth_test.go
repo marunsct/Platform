@@ -52,6 +52,15 @@ func TestJWTAuthenticator(t *testing.T) {
 	if err != nil || p.UserID != sub || !p.Operator || p.Email != "ana@acme.test" || !p.EmailVerified {
 		t.Fatalf("valid token: %+v %v", p, err)
 	}
+	// when the person signed in, for what wants a recent sign-in; zero without the claim
+	if !p.AuthTime.IsZero() {
+		t.Errorf("auth_time without the claim: %v", p.AuthTime)
+	}
+	signedIn := time.Now().Add(-3 * time.Minute).Truncate(time.Second)
+	if p, err := check(sign(key, func(c jwt.MapClaims) { c["auth_time"] = signedIn.Unix() })); err != nil ||
+		!p.AuthTime.Equal(signedIn) {
+		t.Errorf("auth_time: %v, want %v (%v)", p.AuthTime, signedIn, err)
+	}
 	for name, token := range map[string]string{
 		"missing":        "",
 		"wrong key":      sign(other, nil),

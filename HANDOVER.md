@@ -1,6 +1,6 @@
 # Handover
 
-*Last updated 2026-11-26. Read this first when starting work on Matura in a new project or session. Update it at the
+*Last updated 2026-11-30. Read this first when starting work on Matura in a new project or session. Update it at the
 end of every sprint.*
 
 ## 1. What Matura is
@@ -18,7 +18,31 @@ self-hosted, open standards, nothing phones home).
 
 ## 2. Status
 
-### Now (2026-11-26)
+### Now (2026-11-30): portals, role collections, linking, assistant forms
+
+Built on `launch-readiness` (uncommitted when this was written), from the plans
+[portals, role collections and linking](docs/review/2026-11-30-portals-roles-linking.md) and
+[assistant UX](docs/review/2026-11-30-assistant-ux.md) §12:
+
+- **A portal per organisation** for members at `/portal/o/<name>` with branding (Settings › Portal), where members
+  land; an organisation's **own portal** as a Keycloak client `matura-portal-<id>` on the read-only
+  [Portal API](docs/spec/04-portal-api.md) with CORS, `@matura/sdk/portal` and `sdk/portal-starter`;
+  `MATURA_EXTERNAL_PORTALS`. Guide: [docs/guide/portals.md](docs/guide/portals.md).
+- **Access only through roles and role collections** (migrations 0073, 0075): only owners hold an app's owner role
+  implicitly; nothing is granted by default; a new organisation follows this from creation; for each existing one a
+  one-time change, run by the leader after migration, turns admins' implicit roles into grants and revokes nothing;
+  owners review on `/t/<id>/apps?review=defaults`.
+  [Upgrade notes](docs/guide/upgrade.md#portals-role-collections-and-linking-migrations-0072-to-0075-0091-and-0092).
+- **Sign-in methods** on My account: connect Google or GitHub (`idp_link`), disconnect through maturad (migration
+  0074); the realm update adds the link events and the console's home address.
+- **Assistant task forms** (migrations 0091, 0092): five server-written forms; submitting makes a card, nothing runs
+  until it is confirmed. Recipes and evaluation cases: `docs/assistant/`.
+- Open: there is no operator button to turn off one organisation's portal (the admin route exists). The owner's own
+  website as `demo`'s portal and the AgentCanvas `matura_tenant` fix (plan §1.4, §1.7) belong to their own
+  repositories and are not tracked here. Linking was not tried with real Google or GitHub clients from this
+  repository's documents.
+
+### Earlier (2026-11-26)
 
 - An end-to-end review ([doc 22](docs/plan/22-launch-readiness-plan.md)) found that Matura was not ready to launch and
   listed the work to 1.0. It is being done on the branch `launch-readiness`, which also merges the work of 2026-10-18

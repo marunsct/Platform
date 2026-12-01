@@ -13,7 +13,7 @@ It is off until an operator turns it on: a new installation makes no connection 
 |---|---|
 | `answers` (**Answer from the documentation only**) | answers questions from the embedded guides, the specification and the changelog, and cites the sections it read |
 | `read` (**Also read the organisation's data**) | also reads what the person may read through the API: members, invitations, apps, roles, workspaces, the security policy, recent audit events |
-| `all` (**Also propose changes**) | also proposes changes (invite someone, grant a role, create a workspace…) on a card the person confirms |
+| `all` (**Also propose changes**) | also proposes changes (invite someone, grant a role, create a workspace…) on a card the person confirms, and offers owners and admins [task forms](#task-forms) |
 
 Whatever the level:
 
@@ -126,7 +126,7 @@ use against it in **Settings**.
 | **What goes to the model** | The person's messages; sections of the documentation; and the results of the reads a question needed, with secrets removed and only the fields the assistant's catalogue allows. Those results can include members' names, email addresses and roles |
 | **What never goes** | Passwords, tokens, client secrets, invitation links and every other value shown once. A message that looks like a secret (a token, a key) is refused before it is sent. The person's own token is used by maturad only |
 | **Where it goes** | Only to the provider you configured. With Anthropic or OpenAI that is a transfer of personal data to a processor you chose; its own retention of what it receives is governed by your agreement with it (some offer their models only with a minimum retention period). A local model keeps everything inside the installation |
-| **What people are told** | The panel shows your **Where answers come from** sentence, and what is sent, the first time a person opens it in an organisation; owners see the same in **Settings** |
+| **What people are told** | Your **Where answers come from** sentence is under the panel's message box, beside **What is sent?**, which explains what goes to the model (also under **More** › **About and privacy**). The first time a person opens the panel in an organisation, the welcome shows the same; owners see it in **Settings** |
 | **What Matura keeps** | Conversations, so that a person can continue one and confirm a change. Their content is sealed with the organisation's key. They are deleted 30 days after their last message (`MATURA_ASSISTANT_RETENTION_DAYS`), with the person's account, and with the organisation when it is purged; they are part of the person's data export |
 | **Who can read a conversation** | Only the person who had it. Owners, admins and operators cannot list or read members' conversations. People delete their own, one or all, under the panel's history |
 
@@ -135,14 +135,46 @@ Prompts, answers and tool results are not written to maturad's logs.
 ## Confirmation and the audit log
 
 The assistant never changes anything by itself. A change it proposes appears as a card written by maturad from the
-exact API call, not from the model's words: what will happen, with names, and the request behind **Details**. Nothing
-happens until the person clicks **Confirm**; **Cancel** drops it. A sensitive change (removing a member, changing the
-security policy, turning self sign-up on…) also asks the person to type a word shown on the card. A card expires after
-ten minutes and works once. If the assistant had just read text written by someone in the organisation, the card
-says so, so that an instruction planted in a name or a description cannot slip through unnoticed.
+exact API call, not from the model's words: what will happen, with names and facts, and the request behind
+**Technical details**. Nothing happens until the person clicks the card's button, which names the act (**Send
+invitation**, **Give access**, **Give collection**, **Create link**, **Create workspace**…) or reads **Confirm**;
+**Cancel** drops it. A sensitive change (removing a member, changing the security policy, turning self sign-up on…)
+also asks the person to type a word shown on the card. A card expires after ten minutes and works once. If the
+assistant had just read text written by someone in the organisation, the card says so, so that an instruction
+planted in a name or a description cannot slip through unnoticed.
 
 A confirmed change is the same API call the portal makes and writes the same audit event, with the person as the
 actor, marked **via assistant**. The audit log can be filtered on that mark.
+
+## Task forms
+
+For the tasks it knows end to end, the assistant shows a form instead of asking question after question. maturad
+writes the form from its task registry (`internal/assistant/tasks.yaml`): every label, help text, choice and default
+is the server's, never the model's. Offered to owners and admins, at level `all` only:
+
+| Task | Form | Makes |
+|---|---|---|
+| **Invite someone** (`invite_member`) | email, organisation role; then role collections and app roles | an invitation (`createInvitation`); inviting an owner is a sensitive card that asks for the address to be typed |
+| **Give access to an app** (`grant_app_role`) | member, app, role, workspace (only for an app whose roles are per workspace) | a grant (`createGrant`) |
+| **Give a role collection** (`give_collection`) | role collection, member | the collection given to that member (`assignRoleCollection`) |
+| **Set up self sign-up** (`create_signup_link`) | label, domains, expiry, how many people; then collections (only those without full access) and app roles | a sign-up link (`createSignupLink`), a sensitive card that asks for the organisation's address name to be typed |
+| **Create a workspace** (`create_workspace`) | name | a workspace (`createWorkspace`) |
+
+- **Starting one.** The welcome's **Do** cards, the **Next** steps under an answer and after a confirmed change open
+  a form without any model call. The model starts one too (`start_task`) when the person asks in words, filling in
+  what the sentence held; such values are tagged **Suggested**. An address to invite or a domain is never filled in
+  by the model after it has read text written in the organisation: the person types it.
+- **Submitting** makes a proposal through the same checks as any other (catalogue class, the API's schema, the card,
+  the taint rule, limits) and shows its card in place of the form. **Nothing runs until the card is confirmed.**
+  **Edit** returns to the form and replaces the waiting proposal. **Cancel** closes the form.
+- **No default roles.** No role is preselected; with no collection and no app role a person who joins gets no access
+  to any app, and the help text says so. The sign-up link form always sends `grant_defaults: false`.
+- **No secrets.** No form has a field for a password, key, token or secret, and a value that looks like one is refused
+  at its field. Tasks that need one (connecting an identity provider, an organisation's own portal) are handed off to
+  their page.
+- **Limits.** Opening a form from the panel is not a message and does not count against the day's messages, so forms
+  work when those are used up. A conversation holds at most 20 open forms.
+- The model is told that a form was submitted or cancelled, never the values.
 
 ## Limits
 

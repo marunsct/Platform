@@ -39,9 +39,22 @@ import type {
   SupportDecision,
   SupportPolicy,
   Tenant,
+  TenantAccess,
   TenantApp,
   TenantRole,
   Workspace,
+  GrantsRevoked,
+  MemberAccess,
+  MyIdentities,
+  NewRoleCollection,
+  PortalApp,
+  PortalInfo,
+  PortalConnection,
+  RoleCollection,
+  RoleCollectionAssignment,
+  RoleCollectionPatch,
+  TenantPortal,
+  TenantPortalUpdate,
 } from "./types";
 
 const t = (tid: string) => `/v1/tenants/${encodeURIComponent(tid)}`;
@@ -63,6 +76,8 @@ export function endpoints(api: ApiClient) {
     entitlements: (tid: string) => api.get<Entitlements>(`${t(tid)}/entitlements`),
     deleteTenant: (tid: string, version: number) => api.request<Tenant>("DELETE", t(tid), { version }),
     restoreTenant: (tid: string) => api.post<Tenant>(`${t(tid)}:restore`),
+    /** "Keep all" on the review after the change to access only through roles. */
+    keepAccess: (tid: string) => api.post<TenantAccess>(`${t(tid)}/access:keep`),
 
     // support access, the organisation's side: every request, its owners' answers and the setting
     supportAccess: (tid: string) => items(api.get<Items<SupportAccess>>(`${t(tid)}/support-access`)),
@@ -87,7 +102,7 @@ export function endpoints(api: ApiClient) {
     resetMemberMFA: (tid: string, uid: string) => api.post<{ removed: number }>(`${t(tid)}/members/${uid}:reset-mfa`),
 
     invitations: (tid: string) => items(api.get<Items<Invitation>>(`${t(tid)}/invitations`)),
-    invite: (tid: string, body: { email: string; tenant_role: TenantRole; app_roles: InvitedRole[] }) =>
+    invite: (tid: string, body: { email: string; tenant_role: TenantRole; app_roles: InvitedRole[]; collections?: string[] }) =>
       api.post<Invitation>(`${t(tid)}/invitations`, { ...body, delivery: "link" }),
     resendInvitation: (tid: string, id: string) => api.post<Invitation>(`${t(tid)}/invitations/${id}:resend`),
     revokeInvitation: (tid: string, id: string) => api.del(`${t(tid)}/invitations/${id}`),
@@ -150,7 +165,7 @@ export function endpoints(api: ApiClient) {
     createScimToken: (tid: string, name: string) => api.post<ScimTokenWithSecret>(`${t(tid)}/scim/tokens`, { name }),
     revokeScimToken: (tid: string, id: string) => api.del(`${t(tid)}/scim/tokens/${id}`),
     groupMappings: (tid: string) => items(api.get<Items<GroupMapping>>(`${t(tid)}/scim/group-mappings`)),
-    createGroupMapping: (tid: string, body: { group: string; app: string; role: string }) =>
+    createGroupMapping: (tid: string, body: { group: string } & ({ app: string; role: string } | { collection_id: string })) =>
       api.post<GroupMapping>(`${t(tid)}/scim/group-mappings`, body),
     deleteGroupMapping: (tid: string, id: string) => api.del(`${t(tid)}/scim/group-mappings/${id}`),
 
@@ -165,6 +180,36 @@ export function endpoints(api: ApiClient) {
     createSSO: (tid: string, body: SSOInput) => api.post<SSOConnection>(`${t(tid)}/sso`, body),
     deleteSSO: (tid: string) => api.del(`${t(tid)}/sso`),
     setSSOOnly: (tid: string, sso_only: boolean, version: number) => api.patch<SSOConnection>(`${t(tid)}/sso`, { sso_only }, version),
+
+    // an organisation's portal (docs/review/2026-11-30-portals-roles-linking.md §1)
+    portalSettings: (tid: string) => api.get<TenantPortal>(`${t(tid)}/portal`),
+    putPortalSettings: (tid: string, body: TenantPortalUpdate, version: number) =>
+      api.request<TenantPortal>("PUT", `${t(tid)}/portal`, { body, version }),
+    rotatePortalSecret: (tid: string) => api.post<PortalConnection>(`${t(tid)}/portal:rotate-secret`),
+    disconnectExternalPortal: (tid: string) => api.del(`${t(tid)}/portal/external`),
+    /** The Portal API: org is the organisation's address name or id. */
+    portal: (org: string) => api.get<PortalInfo>(`/v1/portal/${encodeURIComponent(org)}`),
+    portalApps: (org: string) => items(api.get<Items<PortalApp>>(`/v1/portal/${encodeURIComponent(org)}/apps`)),
+
+    // role collections (§2)
+    roleCollections: (tid: string) => items(api.get<Items<RoleCollection>>(`${t(tid)}/role-collections`)),
+    roleCollection: (tid: string, id: string) => api.get<RoleCollection>(`${t(tid)}/role-collections/${id}`),
+    createRoleCollection: (tid: string, body: NewRoleCollection) => api.post<RoleCollection>(`${t(tid)}/role-collections`, body),
+    updateRoleCollection: (tid: string, id: string, body: RoleCollectionPatch, version: number) =>
+      api.patch<RoleCollection>(`${t(tid)}/role-collections/${id}`, body, version),
+    deleteRoleCollection: (tid: string, id: string) => api.del(`${t(tid)}/role-collections/${id}`),
+    collectionAssignments: (tid: string, id: string) =>
+      items(api.get<Items<RoleCollectionAssignment>>(`${t(tid)}/role-collections/${id}/assignments`)),
+    assignRoleCollection: (tid: string, id: string, to: { user_id: string } | { group: string }) =>
+      api.post<RoleCollectionAssignment>(`${t(tid)}/role-collections/${id}/assignments`, to),
+    unassignRoleCollection: (tid: string, id: string, aid: string) => api.del(`${t(tid)}/role-collections/${id}/assignments/${aid}`),
+    memberAccess: (tid: string, uid: string) => api.get<MemberAccess>(`${t(tid)}/members/${uid}/access`),
+    revokeGrants: (tid: string, ids: string[]) => api.post<GrantsRevoked>(`${t(tid)}/grants:revoke`, { ids }),
+
+    // sign-in methods (§3)
+    myIdentities: () => api.get<MyIdentities>("/v1/me/identities"),
+    syncMyIdentities: () => api.post<MyIdentities>("/v1/me/identities:sync"),
+    unlinkMyIdentity: (alias: string) => api.del(`/v1/me/identities/${encodeURIComponent(alias)}`),
 
     securityPolicy: (tid: string) => api.get<SecurityPolicy>(`${t(tid)}/security-policy`),
     /** Replaces the whole policy; version 0 (none was ever set) is not checked by the server. */

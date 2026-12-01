@@ -56,6 +56,21 @@ export interface Identity {
   name?: string;
 }
 
+/** What a page load came back from: a login() that asked Keycloak for an action, or left something to do on return. */
+export interface SignInReturn {
+  /** The kc_action that was asked for, such as "idp_link:google" or "UPDATE_PASSWORD". */
+  action?: string;
+  /** Keycloak's kc_action_status; absent when no action was asked for. */
+  status?: "success" | "cancelled" | "error";
+  resume?: Resume;
+}
+
+/** Disconnecting a provider, to be done after signing in again, and only for the account that asked. */
+export interface Resume {
+  unlink: string;
+  sub: string;
+}
+
 export interface Auth {
   readonly kind: "oidc" | "dev";
   /** Headers that authenticate an API request; may refresh tokens first. */
@@ -65,6 +80,14 @@ export interface Auth {
    * refuses, so the caller shows the error instead of going round again.
    */
   reauthenticate(): boolean;
+  /**
+   * Signs in at the identity provider with these extra parameters (kc_action, max_age, acr_values) and comes back to
+   * returnTo, where returned() then tells what came of it.
+   */
+  login(returnTo: string, extra?: Record<string, string>, resume?: Resume): Promise<never>;
+  /** What this page load came back from; the same until returnHandled(). */
+  returned(): SignInReturn | null;
+  returnHandled(): void;
   /** Signs in again asking for a second factor (acr_values=2) and comes back to this page. */
   stepUp(): void;
   /** Whether this tab has already come back from stepUp, so that a server still asking means it did not help. */
@@ -125,6 +148,7 @@ export class OidcAuth implements Auth {
   private endpoints: Promise<Endpoints> | null = null;
   private refreshing: Promise<Tokens> | null = null;
   private leaving = false; // a sign-in after a 401 is under way
+  private back: SignInReturn | null = null;
   private readonly now: () => number;
 
   constructor(
@@ -179,11 +203,12 @@ export class OidcAuth implements Auth {
   }
 
   /** Sends the browser to the identity provider; returnTo is the portal path to come back to. */
-  async login(returnTo: string, extra: Record<string, string> = {}): Promise<never> {
+  async login(returnTo: string, extra: Record<string, string> = {}, resume?: Resume): Promise<never> {
     const ep = await this.discover();
     const { verifier, challenge } = await createPkce();
     const state = randomString(16);
-    this.env.storage.setItem(FLOW_KEY, JSON.stringify({ verifier, state, returnTo }));
+    // what was asked for is kept with the state, so that only the sign-in that asked is believed about it
+    this.env.storage.setItem(FLOW_KEY, JSON.stringify({ verifier, state, returnTo, action: extra.kc_action, resume }));
     const q = new URLSearchParams({
       response_type: "code",
       client_id: this.cfg.client_id,
@@ -198,12 +223,23 @@ export class OidcAuth implements Auth {
     throw new RedirectingError();
   }
 
-  /** Completes the redirect back from the identity provider and returns the path to continue at. */
+  returned(): SignInReturn | null {
+    return this.back;
+  }
+
+  returnHandled(): void {
+    this.back = null;
+  }
+
+  /**
+   * Completes the redirect back from the identity provider and returns the path to continue at. Keycloak's
+   * kc_action and kc_action_status stay behind on the callback's address, which that path replaces.
+   */
   async handleCallback(search: string): Promise<string> {
     const params = new URLSearchParams(search);
     const raw = this.env.storage.getItem(FLOW_KEY);
     this.env.storage.removeItem(FLOW_KEY); // a code and verifier are good for one try only
-    const saved = raw ? (JSON.parse(raw) as { verifier: string; state: string; returnTo: string }) : null;
+    const saved = raw ? (JSON.parse(raw) as { verifier: string; state: string; returnTo: string; action?: string; resume?: Resume }) : null;
     if (params.get("error")) {
       throw new Error(params.get("error_description") || params.get("error") || "sign-in failed");
     }
@@ -221,6 +257,14 @@ export class OidcAuth implements Auth {
     });
     // back from signing in after a 401: the window for refusing another round starts now, however long it took
     if (this.env.storage.getItem(REAUTH_KEY)) this.env.storage.setItem(REAUTH_KEY, String(this.now()));
+    if (saved.action || saved.resume) {
+      const status = saved.action ? params.get("kc_action_status") : null;
+      this.back = {
+        action: saved.action,
+        status: status === "success" || status === "cancelled" || status === "error" ? status : undefined,
+        resume: saved.resume,
+      };
+    }
     return safeReturnPath(saved.returnTo, this.env.basePath);
   }
 
@@ -371,6 +415,17 @@ export class DevAuth implements Auth {
     this.signOut();
     return true;
   }
+
+  // development sign-in has no identity provider to go to
+  login(): Promise<never> {
+    return Promise.reject(new Error("development sign-in has no identity provider"));
+  }
+
+  returned(): SignInReturn | null {
+    return null;
+  }
+
+  returnHandled(): void {}
 
   // development sign-in has no second factor to ask for: maturad takes it as given
   stepUp(): void {}

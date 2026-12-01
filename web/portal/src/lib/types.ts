@@ -42,6 +42,8 @@ export interface Tenant {
   support_access?: SupportPolicy;
   /** An operator created it and its owner has not accepted the invitation yet. */
   awaiting_owner?: boolean;
+  /** How access to apps works here: owners and admins only (docs/review/2026-11-30-portals-roles-linking.md §2.5). */
+  access?: TenantAccess;
   version: number;
   created_at: string;
   updated_at: string;
@@ -77,6 +79,8 @@ export interface MyTenant extends Tenant {
   tenant_role: TenantRole;
   /** The organisation an app token was last issued for, or that was last joined. */
   last_used?: boolean;
+  /** Where its members land: Matura's portal for it, or its own. */
+  portal?: PortalPlace;
 }
 
 export interface Workspace {
@@ -159,6 +163,8 @@ export interface SignupLink {
   tenant_id: string;
   label: string;
   app_roles: InvitedRole[];
+  /** The role collections it gives. */
+  collections?: string[];
   grant_defaults: boolean;
   allowed_email_domains: string[];
   email_verification: "required" | "none";
@@ -190,6 +196,7 @@ export interface NewSignupLink {
   expires_at?: string;
   max_uses: number;
   app_roles: InvitedRole[];
+  collections?: string[];
   grant_defaults: boolean;
   allowed_email_domains: string[];
   email_verification: "required";
@@ -256,6 +263,11 @@ export interface Grant {
   role: string;
   status: string;
   version: number;
+  /** In the organisation's list of grants: when it was made, and why it is held (`direct`: by hand alone). */
+  created_at?: string;
+  sources?: GrantSource[];
+  /** The rules before access only through roles probably made it: a guess, for the review after the change. */
+  earlier_rule?: "default" | "admin";
 }
 
 export interface InvitedRole {
@@ -272,6 +284,8 @@ export interface Invitation {
   email: string;
   tenant_role: TenantRole;
   app_roles: InvitedRole[];
+  /** The role collections it gives at acceptance. */
+  collections?: string[];
   delivery: string;
   deliver_to: string | null;
   expires_at: string;
@@ -397,8 +411,11 @@ export interface GroupMapping {
   id: string;
   tenant_id: string;
   group: string;
-  app: string;
-  role: string;
+  app?: string;
+  role?: string;
+  /** Set instead of app and role when the group is given a role collection. */
+  collection_id?: string;
+  collection?: string;
   version: number;
   created_at: string;
 }
@@ -498,4 +515,191 @@ export interface Entitlements {
     apps: string[];
     meters: { meter: string; period: string; used: number; limit: number | null; hard: boolean }[];
   };
+}
+
+// --- an organisation's portal, role collections and sign-in methods (docs/review/2026-11-30-portals-roles-linking.md)
+
+/** Where an organisation's members land. */
+export interface PortalPlace {
+  mode: "builtin" | "external";
+  url: string;
+}
+
+/** GET /v1/tenants/{tid}/portal. Members read the address and the branding; owners and admins the rest. */
+export interface TenantPortal {
+  tenant_id: string;
+  mode: "builtin" | "external";
+  /** The built-in portal's address, …/portal/o/<slug>. */
+  address: string;
+  /** A data: URI; show it only in an <img>. */
+  logo: string | null;
+  /** #rrggbb */
+  accent: string | null;
+  welcome: string | null;
+  support_url: string | null;
+  external_url?: string | null;
+  redirect_uris?: string[];
+  post_logout_redirect_uris?: string[];
+  origins?: string[];
+  client_id?: string | null;
+  client?: "public" | "confidential" | null;
+  connected?: boolean;
+  send_members: boolean;
+  /** The installation and the plan let the organisation connect a portal of its own. */
+  allowed?: boolean;
+  version: number;
+  updated_at?: string | null;
+  /** What to paste into the organisation's own portal, in the answer that connected it. */
+  connection?: PortalConnection;
+}
+
+/** PUT /v1/tenants/{tid}/portal: what is left out keeps its value; null clears it. */
+export interface TenantPortalUpdate {
+  mode?: "builtin" | "external";
+  logo?: string | null;
+  accent?: string | null;
+  welcome?: string | null;
+  support_url?: string | null;
+  external_url?: string | null;
+  redirect_uris?: string[];
+  post_logout_redirect_uris?: string[];
+  client?: "public" | "confidential";
+  send_members?: boolean;
+}
+
+/** What an organisation's own portal is configured with; the secret only in the answer that made it. */
+export interface PortalConnection {
+  issuer: string;
+  api_url: string;
+  organisation: string;
+  client_id: string;
+  client_secret?: string;
+}
+
+/** GET /v1/portal/{org}: the Portal API's organisation, for one of its members. */
+export interface PortalInfo {
+  organisation: {
+    id: string;
+    slug: string;
+    name: string;
+    logo: string | null;
+    accent: string | null;
+    welcome: string | null;
+    support_url: string | null;
+  };
+  me: { id: string; name: string | null; email: string | null; tenant_role: TenantRole };
+  portal: PortalPlace;
+  links: { account: string; organisations: string; manage?: string };
+}
+
+/** GET /v1/portal/{org}/apps: an app the member may open. */
+export interface PortalApp {
+  app: string;
+  name: string;
+  description?: string;
+  icon?: string;
+  url?: string;
+  roles: string[];
+  state: "ready" | "setting-up";
+}
+
+/** How access to apps works in an organisation (§2.5): changed_at is null until it moved to access only through roles. */
+export interface TenantAccess {
+  changed_at: string | null;
+  admins_granted: number;
+  to_review: number;
+  /** When an owner or admin chose to keep them all; null until then. */
+  reviewed_at: string | null;
+}
+
+export interface RoleCollectionItem {
+  app: string;
+  role: string;
+  workspace_id?: string | null;
+  /** The app's owner role, or a role holding "*". */
+  full_access?: boolean;
+}
+
+export interface RoleCollection {
+  id: string;
+  tenant_id: string;
+  name: string;
+  description: string;
+  on_join: boolean;
+  state: "ready" | "applying";
+  items: RoleCollectionItem[];
+  people: number;
+  groups: number;
+  version: number;
+  created_by?: string | null;
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface NewRoleCollection {
+  name: string;
+  description?: string;
+  on_join?: boolean;
+  items?: RoleCollectionItem[];
+}
+
+export type RoleCollectionPatch = Partial<Pick<RoleCollection, "name" | "description" | "on_join" | "items">>;
+
+export interface RoleCollectionAssignment {
+  id: string;
+  collection_id: string;
+  subject: "user" | "group";
+  user_id?: string;
+  email?: string | null;
+  display_name?: string | null;
+  group?: string;
+  source: "manual" | "invitation" | "signup_link" | "directory";
+  /** A member who holds it through a group: `id` is the group's assignment, so it cannot be taken from them alone. */
+  through_group?: boolean;
+  created_by?: string | null;
+  created_at: string;
+}
+
+/** Why a role is held. */
+export interface GrantSource {
+  kind: "direct" | "collection" | "directory" | "owner";
+  collection_id?: string;
+  collection?: string;
+  group?: string;
+}
+
+/** GET /v1/tenants/{tid}/members/{uid}/access */
+export interface MemberAccess {
+  user_id: string;
+  collections: { id: string; name: string; assignment_id?: string; groups?: string[] }[];
+  apps: {
+    app: string;
+    name: string;
+    roles: { role: string; workspace_id: string | null; grant_id?: string; sources: GrantSource[] }[];
+  }[];
+}
+
+/** POST /v1/tenants/{tid}/grants:revoke */
+export interface GrantsRevoked {
+  revoked: string[];
+  refused: { id: string; reason: "not-found" | "collection" | "directory"; collection?: string }[];
+}
+
+/** GET /v1/me/identities: the person's sign-in methods. */
+export interface MyIdentities {
+  password: boolean;
+  passkeys: number;
+  providers: {
+    alias: "google" | "github";
+    name: string;
+    linked: boolean;
+    enabled: boolean;
+    username?: string;
+    since?: string;
+    can_unlink: boolean;
+    reason?: "last-sign-in-method";
+  }[];
+  organisation_sso: { organisation_id: string; organisation: string; linked: boolean }[];
+  can_link: boolean;
+  reason?: "sso-only";
 }

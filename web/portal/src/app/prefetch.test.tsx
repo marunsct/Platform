@@ -17,6 +17,7 @@ const tenantRoutes = (role: "owner" | "member"): Routes => ({
   "GET /v1/tenants/t1/entitlements": { body: { tenant_id: "t1", plan: null, limits: {}, overrides: null, usage: { members: 1, workspaces: 0, agents: 0, apps: [], meters: [] } } },
   "GET /v1/tenants/t1/security-policy": { body: { tenant_id: "t1", require_mfa: false, session_max_age: null, idle_timeout: null, allowed_email_domains: [], ip_allowlist: [], version: 1, updated_at: null } },
   "GET /v1/apps": none,
+  "GET /v1/tenants/t1/portal": { body: { tenant_id: "t1", mode: "builtin", address: "https://x/portal/o/acme", logo: null, accent: null, welcome: null, support_url: null, send_members: false, version: 1 } },
 });
 
 const settled = async (calls: string[]) => {

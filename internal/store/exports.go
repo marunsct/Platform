@@ -252,7 +252,11 @@ type TenantBundle struct {
 	Bindings       []Binding       `json:"bindings,omitempty"` // of services other than "main", which placements are
 	SecurityPolicy SecurityPolicy  `json:"security_policy"`
 	Retention      Retention       `json:"retention"`
-	Audit          BundleAudit     `json:"audit"`
+	// RoleCollections are the tenant's role collections with their roles (collections.go)
+	RoleCollections []RoleCollection `json:"role_collections"`
+	// Portal is its portal's settings, when it changed any (portal.go), without the client's internal id
+	Portal *TenantPortal `json:"portal,omitempty"`
+	Audit  BundleAudit   `json:"audit"` // last: it is written page by page
 }
 
 // BundleAudit is the tenant's audit chain from its anchor to its head, with hashes, so the receiver can check it.
@@ -353,6 +357,12 @@ func (s *Store) BuildTenantBundle(ctx context.Context, tenantID, exportID uuid.U
 			if b.Retention, err = getRetention(ctx, tx, tenantID); err != nil {
 				return err
 			}
+			if b.RoleCollections, err = exportRoleCollections(ctx, tx, tenantID); err != nil {
+				return err
+			}
+			if b.Portal, err = exportTenantPortal(ctx, tx, tenantID); err != nil {
+				return err
+			}
 			var head, anchor []byte
 			err = tx.QueryRow(ctx, `SELECT seq, hash, anchor_seq, anchor_hash FROM audit_chain WHERE chain = $1`, tenantID).
 				Scan(&b.Audit.HeadSeq, &head, &b.Audit.AnchorSeq, &anchor)
@@ -368,6 +378,7 @@ func (s *Store) BuildTenantBundle(ctx context.Context, tenantID, exportID uuid.U
 			b.Audit.HeadHash, b.Audit.AnchorHash = hex.EncodeToString(head), hex.EncodeToString(anchor)
 			b.Workspaces, b.Members, b.Invitations = nonNilSlice(b.Workspaces), nonNilSlice(b.Members), nonNilSlice(b.Invitations)
 			b.Grants, b.Roles, b.Placements = nonNilSlice(b.Grants), nonNilSlice(b.Roles), nonNilSlice(b.Placements)
+			b.RoleCollections = nonNilSlice(b.RoleCollections)
 			b.Audit.Events = []AuditEvent{}
 			empty, err := json.Marshal(b)
 			if err != nil {

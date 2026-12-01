@@ -82,6 +82,9 @@ type Server struct {
 	assistant *assistantState
 	// dispatchTo is the handler Handler built first, which the assistant's calls go through (assistant_dispatch.go)
 	dispatchTo atomic.Pointer[handlerBox]
+	// externalPortalsOff is MATURA_EXTERNAL_PORTALS=off: organisations may not connect a portal of their own
+	// (portalsettings.go); the zero value allows it, the default
+	externalPortalsOff bool
 }
 
 // seenProfile remembers a profile already written; it is re-checked after a minute so a deactivated account stops
@@ -237,6 +240,8 @@ func (s *Server) Handler() http.Handler {
 	s.handle(mux, "GET /signup/preview", s.limitPublic(s.previewSignup)) // public: the code is the credential
 	s.handle(mux, "GET /portal/config.json", s.portal.ConfigJSON)
 	s.handle(mux, "GET /portal/", s.portal.Files)
+	s.handle(mux, "GET /o/{slug}", s.organisationPortal)    // portalapi.go: a short address of an organisation's portal
+	s.handle(mux, "OPTIONS /v1/portal/", s.portalPreflight) // cors.go: a preflight carries no token
 	s.handle(mux, "GET /trust", s.trustPage(false))
 	s.handle(mux, "GET /trust.json", s.trustPage(true))
 	s.handle(mux, "GET /.well-known/oauth-protected-resource", s.protectedResource)
@@ -279,6 +284,14 @@ func (s *Server) Handler() http.Handler {
 	s.handle(api, "PATCH /v1/tenants/{tid}/members/{uid}", s.patchMember)
 	s.handle(api, "DELETE /v1/tenants/{tid}/members/{uid}", s.removeMember)
 	s.handle(api, "GET /v1/tenants/{tid}/launcher", s.launcher)
+	// an organisation's portal (docs/review/2026-11-30-portals-roles-linking.md §1): portalsettings.go, portalapi.go
+	s.handle(api, "GET /v1/tenants/{tid}/portal", s.getPortalSettings)
+	s.handle(api, "PUT /v1/tenants/{tid}/portal", s.putPortalSettings)
+	s.handle(api, "POST /v1/tenants/{tid}/portal:rotate-secret", s.rotatePortalSecret)
+	s.handle(api, "DELETE /v1/tenants/{tid}/portal/external", s.disconnectExternalPortal)
+	s.handle(api, "DELETE /admin/v1/tenants/{tid}/portal/external", s.adminDisconnectExternalPortal)
+	s.handle(api, "GET /v1/portal/{org}", s.getPortal)
+	s.handle(api, "GET /v1/portal/{org}/apps", s.listPortalApps)
 	s.handle(api, "GET /v1/tenants/{tid}/signup-links", s.listSignupLinks)
 	s.handle(api, "POST /v1/tenants/{tid}/signup-links", s.createSignupLink)
 	s.handle(api, "DELETE /v1/tenants/{tid}/signup-links/{id}", s.revokeSignupLink)
@@ -289,6 +302,18 @@ func (s *Server) Handler() http.Handler {
 	s.handle(api, "GET /v1/tenants/{tid}/grants", s.listGrants)
 	s.handle(api, "POST /v1/tenants/{tid}/grants", s.createGrant)
 	s.handle(api, "DELETE /v1/tenants/{tid}/grants/{id}", s.revokeGrant)
+	// role collections (docs/review/2026-11-30-portals-roles-linking.md §2): collections.go
+	s.handle(api, "POST /v1/tenants/{tid}/grants:revoke", s.revokeGrants)
+	s.handle(api, "POST /v1/tenants/{tid}/access:keep", s.keepTenantAccess)
+	s.handle(api, "GET /v1/tenants/{tid}/role-collections", s.listRoleCollections)
+	s.handle(api, "POST /v1/tenants/{tid}/role-collections", s.createRoleCollection)
+	s.handle(api, "GET /v1/tenants/{tid}/role-collections/{id}", s.getRoleCollection)
+	s.handle(api, "PATCH /v1/tenants/{tid}/role-collections/{id}", s.patchRoleCollection)
+	s.handle(api, "DELETE /v1/tenants/{tid}/role-collections/{id}", s.deleteRoleCollection)
+	s.handle(api, "GET /v1/tenants/{tid}/role-collections/{id}/assignments", s.listCollectionAssignments)
+	s.handle(api, "POST /v1/tenants/{tid}/role-collections/{id}/assignments", s.assignRoleCollection)
+	s.handle(api, "DELETE /v1/tenants/{tid}/role-collections/{id}/assignments/{aid}", s.unassignRoleCollection)
+	s.handle(api, "GET /v1/tenants/{tid}/members/{uid}/access", s.getMemberAccess)
 	s.handle(api, "GET /v1/tenants/{tid}/agents", s.listAgents)
 	s.handle(api, "POST /v1/tenants/{tid}/agents", s.createAgent)
 	s.handle(api, "GET /v1/tenants/{tid}/agents/{id}", s.getAgent)
@@ -353,6 +378,10 @@ func (s *Server) Handler() http.Handler {
 	s.handle(api, "DELETE /v1/me/sessions", personOnly(s.signOutEverywhere))
 	s.handle(api, "DELETE /v1/me/sessions/{id}", personOnly(s.deleteMySession))
 	s.handle(api, "GET /v1/me/mfa", personOnly(s.myMFA))
+	// sign-in methods (docs/review/2026-11-30-portals-roles-linking.md §3): identities.go
+	s.handle(api, "GET /v1/me/identities", personOnly(s.listMyIdentities))
+	s.handle(api, "POST /v1/me/identities:sync", personOnly(s.syncMyIdentities))
+	s.handle(api, "DELETE /v1/me/identities/{alias}", personOnly(s.unlinkMyIdentity))
 	s.handle(api, "GET /v1/tenants/{tid}/members/{uid}/sessions", s.memberSessions)
 	s.handle(api, "POST /v1/tenants/{tid}/members/{uid}", s.memberAction) // {uid}:sign-out, {uid}:reset-mfa
 	s.handle(api, "GET /v1/tenants/{tid}/sso", s.getSSO)
@@ -544,6 +573,12 @@ var timedRoutes, timedLimits = func() (*http.ServeMux, map[string]time.Duration)
 		"PUT /v1/tenants/{tid}/apps/{app}",                  // grants the roles of mapped SCIM groups to all their members
 		"POST /v1/tenants/{tid}/scim/group-mappings",        // grants the role to every member of the groups it names
 		"DELETE /v1/tenants/{tid}/scim/group-mappings/{id}", // revokes it from every member
+		// a collection's change reaches up to 1,000 people in the request (more go to the worker)
+		"PATCH /v1/tenants/{tid}/role-collections/{id}",
+		"DELETE /v1/tenants/{tid}/role-collections/{id}",
+		"POST /v1/tenants/{tid}/role-collections/{id}/assignments", // a directory group may have any number of members
+		"DELETE /v1/tenants/{tid}/role-collections/{id}/assignments/{aid}",
+		"POST /v1/tenants/{tid}/grants:revoke",
 	} {
 		limits[p] = longRequestTimeout
 	}
@@ -730,17 +765,23 @@ func (s *Server) authenticate(next, appNext http.Handler) http.Handler {
 		}
 		p, err := s.auth.Authenticate(r)
 		var forApp *tokenClients // set when the caller sent an app's token, on the one route that takes it
-		if a, ok := s.auth.(appTokenAuthenticator); err != nil && ok && appTokenRoute(r) {
-			if q, clients, appErr := a.AuthenticateAppToken(r); appErr == nil {
+		// set when the caller sent a token of an organisation's own portal, on the Portal API (portalapi.go)
+		var forPortal *tokenClients
+		if a, ok := s.auth.(appTokenAuthenticator); err != nil && ok && (appTokenRoute(r) || portalAPIRoute(r)) {
+			if q, clients, appErr := a.AuthenticateAppToken(r); appErr == nil && appTokenRoute(r) {
 				p, forApp, err = q, &clients, nil
+			} else if appErr == nil {
+				p, forPortal, err = q, &clients, nil
 			}
 		}
 		if err != nil {
+			s.allowPortalRefusal(w, r)
 			s.unauthenticated(w, err.Error())
 			return
 		}
 		noteCaller(r, "user", p.UserID)
 		if ok, retry := s.takeUser(p); !ok { // before anything reads the database
+			s.allowPortalRefusal(w, r)
 			rateLimited(w, retry)
 			return
 		}
@@ -751,6 +792,7 @@ func (s *Server) authenticate(next, appNext http.Handler) http.Handler {
 			s.fail(w, r, err)
 			return
 		} else if gone {
+			s.allowPortalRefusal(w, r)
 			w.Header().Set("WWW-Authenticate", s.bearerChallenge()+`, error="invalid_token", error_description="token revoked"`)
 			problem(w, http.StatusUnauthorized, "token-revoked", "this token was revoked; sign in again or get a new token")
 			return
@@ -763,6 +805,12 @@ func (s *Server) authenticate(next, appNext http.Handler) http.Handler {
 				return
 			}
 			r = r.WithContext(withTokenApp(r.Context(), app))
+		} else if forPortal != nil { // records nothing about the person either: the portal's claims are not maturad's
+			ctx, ok := s.portalOfToken(w, r, p, *forPortal)
+			if !ok {
+				return
+			}
+			r = r.WithContext(ctx)
 		} else if last, ok := s.seen.Load(p.UserID); !ok || last.profile != profile ||
 			time.Since(last.at) > time.Minute {
 			u, err := s.store.UpsertUser(r.Context(), profile)
@@ -820,6 +868,13 @@ func (s *Server) authenticate(next, appNext http.Handler) http.Handler {
 // organisations (technical specification §6). Every other route takes maturad's audience only.
 func appTokenRoute(r *http.Request) bool {
 	return r.Method == http.MethodGet && r.URL.Path == "/v1/me/tenants"
+}
+
+// portalAPIRoute says whether r is on the Portal API, where an organisation's own portal calls with its client's token
+// (docs/review/2026-11-30-portals-roles-linking.md §1.3); portalOfToken decides whether that token may. Every other
+// route refuses such a token, as it refuses an app's.
+func portalAPIRoute(r *http.Request) bool {
+	return r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/portal/")
 }
 
 // appOfToken finds the active app the token is for and checks that its user may still call. It records nothing about

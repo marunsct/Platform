@@ -10,6 +10,7 @@ import { spoken, until, useSupportDecision } from "../app/support";
 import { UsageTable, usageMeters } from "../app/UsageTable";
 import { SecuritySettings } from "./Security";
 import { AssistantSettings, useAssistantSettings } from "./settings/Assistant";
+import { PortalSettings, usePortalSettings } from "./settings/Portal";
 import type { SupportAccess, SupportDecision, SupportPolicy, Tenant } from "../lib/types";
 import { Button, DataTable, EmptyState, Field, FormDialog, Input, Meter, Section, Select, StatusBadge, useToast } from "../ui";
 
@@ -269,7 +270,9 @@ function SettingsContent() {
   const { tid, isOwner } = useCurrentTenant();
   const tenant = useQuery(queries.tenant(ep, tid));
   const assistant = useAssistantSettings(tid);
+  const portal = usePortalSettings(tid);
   const sections: [string, string][] = [
+    ...(portal ? [["settings-portal", "Portal"] as [string, string]] : []),
     ["settings-support", "Support access"],
     ["settings-security", "Security policy"],
     ["settings-sso", "Single sign-on only"],
@@ -283,6 +286,11 @@ function SettingsContent() {
       <div className="lg:grid lg:grid-cols-[12rem_minmax(0,var(--container-form))] lg:gap-8">
         <OnThisPage sections={sections} />
         <div className="flex max-w-form min-w-0 flex-col gap-8">
+          {portal ? (
+            <Anchor id="settings-portal">
+              <PortalSettings tid={tid} />
+            </Anchor>
+          ) : null}
           <Anchor id="settings-support">
             <Section
               title="Support access"

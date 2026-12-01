@@ -85,6 +85,11 @@ func (s *Server) EnableAssistant(ctx context.Context, c AssistantConfig) error {
 	if err != nil {
 		return err
 	}
+	// the task registry is checked against the catalogue and the API's schema here: a bad one stops the start
+	forms, err := assistant.DefaultTasks(cat)
+	if err != nil {
+		return err
+	}
 	build := c.Build
 	if build == nil {
 		build = providers.New
@@ -107,7 +112,7 @@ func (s *Server) EnableAssistant(ctx context.Context, c AssistantConfig) error {
 	a.svc, err = assistant.New(assistant.Options{Catalogue: cat, Knowledge: ix, Models: a.sw,
 		Settings: func(context.Context) (provider.Settings, error) { return *a.settings.Load(), nil },
 		Store:    assistant.NewStore(s.store, s.keys), Limits: c.Limits, ModelIsLocal: a.local.Load,
-		DocBase: c.DocBase, Now: c.Now, Log: s.log})
+		DocBase: c.DocBase, Forms: forms, Now: c.Now, Log: s.log})
 	if err != nil {
 		return err
 	}
@@ -209,6 +214,9 @@ func (s *Server) assistantRoutes() []route {
 		{"GET /v1/tenants/{tid}/assistant/conversations/{id}", personOnly(s.getAssistantConversation)},
 		{"DELETE /v1/tenants/{tid}/assistant/conversations/{id}", personOnly(s.deleteAssistantConversation)},
 		{assistantTurnPattern, personOnly(s.assistantTurn)},
+		{"POST /v1/tenants/{tid}/assistant/conversations/{id}/tasks", personOnly(s.startAssistantTask)},
+		// {form_id}:submit, {form_id}:cancel
+		{"POST /v1/tenants/{tid}/assistant/conversations/{id}/tasks/{form_id}", personOnly(s.assistantTask)},
 		{"POST /v1/tenants/{tid}/assistant/actions/{id}", personOnly(s.assistantAction)}, // {id}:confirm, {id}:cancel
 		{"POST /v1/tenants/{tid}/assistant/actions:confirm", personOnly(s.confirmAssistantActions)},
 		{"GET /admin/v1/assistant", s.getAssistantSettings},
@@ -246,7 +254,15 @@ func (s *Server) assistantFail(w http.ResponseWriter, r *http.Request, err error
 		if p.RetryAfter > 0 {
 			w.Header().Set("Retry-After", strconv.Itoa(int((p.RetryAfter+time.Second-1)/time.Second)))
 		}
+		if len(p.Fields) > 0 { // a task form's errors, at their fields
+			problemWith(w, p.Status, p.Code, p.Detail, map[string]any{"fields": p.Fields})
+			return
+		}
 		problem(w, p.Status, p.Code, p.Detail)
+		return
+	}
+	if errors.Is(err, store.ErrConflict) {
+		problem(w, http.StatusConflict, "conflict", "the form changed meanwhile; read the conversation again")
 		return
 	}
 	s.fail(w, r, err)
@@ -465,10 +481,15 @@ func (s *Server) assistantTurn(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// one of message, answer (to the latest question) and repeat (Propose it again)
 	var in struct {
-		Message string `json:"message"`
-		Page    string `json:"page"`
-		Record  string `json:"record"`
+		Message string            `json:"message"`
+		Answer  *assistant.Answer `json:"answer"`
+		Repeat  *struct {
+			ActionID uuid.UUID `json:"action_id"`
+		} `json:"repeat"`
+		Page   string `json:"page"`
+		Record string `json:"record"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -477,8 +498,17 @@ func (s *Server) assistantTurn(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusBadRequest, "bad-request", "page is at most 300 characters and record at most 100")
 		return
 	}
-	t, err := s.assistant.svc.StartTurn(r.Context(), assistant.TurnRequest{Principal: p, ConversationID: id,
-		Message: in.Message, Page: in.Page, Record: in.Record, Dispatcher: s.dispatcher(r)})
+	if in.Answer != nil && (in.Answer.AskID == uuid.Nil || len(in.Answer.Values) > 3) ||
+		in.Repeat != nil && in.Repeat.ActionID == uuid.Nil {
+		problem(w, http.StatusBadRequest, "bad-request", "answer needs ask_id and a list of values per question; repeat needs action_id")
+		return
+	}
+	req := assistant.TurnRequest{Principal: p, ConversationID: id, Message: in.Message, Answer: in.Answer,
+		Page: in.Page, Record: in.Record, Dispatcher: s.dispatcher(r)}
+	if in.Repeat != nil {
+		req.Repeat = in.Repeat.ActionID
+	}
+	t, err := s.assistant.svc.StartTurn(r.Context(), req)
 	if err != nil {
 		s.assistantFail(w, r, err)
 		return
@@ -538,6 +568,89 @@ func (s *Server) assistantTurn(w http.ResponseWriter, r *http.Request) {
 	wg.Wait()
 }
 
+// --- task forms ---------------------------------------------------------------------------------------------------
+
+// startAssistantTask is POST …/conversations/{id}/tasks {"task"}: the person starts a task's form from the panel (a
+// task card, a next step). No model call; the form is stored in the conversation and answered (201).
+func (s *Server) startAssistantTask(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.assistantPrincipal(w, r)
+	if !ok {
+		return
+	}
+	id, ok := pathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+	var in struct {
+		Task string `json:"task"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if in.Task == "" || len(in.Task) > 64 {
+		problem(w, http.StatusBadRequest, "bad-request", "task is a task's id")
+		return
+	}
+	f, err := s.assistant.svc.StartTask(r.Context(), assistant.TaskStart{Principal: p, ConversationID: id, Task: in.Task,
+		Dispatcher: s.dispatcher(r)})
+	if err != nil {
+		s.assistantFail(w, r, err)
+		return
+	}
+	noStore(w)
+	writeJSON(w, http.StatusCreated, f)
+}
+
+// assistantTask is POST …/conversations/{id}/tasks/{form_id}:submit {"values": {…}}, which proposes the form's
+// change (201 {action, form}; nothing is executed), and …/{form_id}:cancel, which closes the form (200, the form).
+func (s *Server) assistantTask(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.assistantPrincipal(w, r)
+	if !ok {
+		return
+	}
+	conv, ok := pathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+	raw, verb, _ := strings.Cut(r.PathValue("form_id"), ":")
+	formID, err := uuid.Parse(raw)
+	if err != nil || (verb != "submit" && verb != "cancel") {
+		problem(w, http.StatusNotFound, "not-found", "not found")
+		return
+	}
+	noStore(w)
+	if verb == "cancel" {
+		var in struct{}
+		if !decodeOptional(w, r, &in) {
+			return
+		}
+		f, err := s.assistant.svc.CancelTask(r.Context(), p, conv, formID)
+		if err != nil {
+			s.assistantFail(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, f)
+		return
+	}
+	var in struct {
+		Values map[string]any `json:"values"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if len(in.Values) > 50 {
+		problem(w, http.StatusBadRequest, "bad-request", "a form has at most 50 values")
+		return
+	}
+	res, err := s.assistant.svc.SubmitTask(r.Context(), assistant.TaskSubmit{Principal: p, ConversationID: conv,
+		FormID: formID, Values: in.Values, Dispatcher: s.dispatcher(r)})
+	if err != nil {
+		s.assistantFail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, res)
+}
+
 // --- confirmations ------------------------------------------------------------------------------------------------
 
 // assistantOutcome is a confirmed action's result for the person's screen: the action as it now stands and the API's
@@ -550,11 +663,13 @@ type assistantOutcome struct {
 	// Body is the API's JSON answer when it succeeded (null for none); Problem its problem document when it did not.
 	Body    json.RawMessage `json:"body"`
 	Problem json.RawMessage `json:"problem"`
+	// Next are the steps offered once the change is done, written by the server.
+	Next []assistant.NextStep `json:"next"`
 }
 
 func outcomeOf(r assistant.ConfirmResult) assistantOutcome {
 	out := assistantOutcome{Action: r.Action, Status: r.Response.Status, Body: json.RawMessage("null"),
-		Problem: json.RawMessage("null")}
+		Problem: json.RawMessage("null"), Next: nonNil(r.Next)}
 	body := r.Response.Body
 	if len(body) == 0 || !json.Valid(body) {
 		return out

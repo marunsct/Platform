@@ -2,6 +2,10 @@
 import type { ReactNode } from "react";
 import { cx } from "./cx";
 import { Illustration, type IllustrationKind } from "./Illustration";
+import { useAssistantOpener } from "../app/assistant";
+
+// what "Ask about this page" puts into the assistant's composer, unsent
+const QUESTIONS = { empty: "What can I do on this page?", error: "Why can I not see this page?" };
 
 export function EmptyState({
   icon,
@@ -10,6 +14,7 @@ export function EmptyState({
   children,
   action,
   link,
+  ask,
   size = "section",
   className,
 }: {
@@ -21,10 +26,13 @@ export function EmptyState({
   action?: ReactNode;
   /** Where the guide explains this. */
   link?: { href: string; label: string };
+  /** Offers to ask the assistant about this state, where the assistant is on. */
+  ask?: keyof typeof QUESTIONS;
   /** "page" for a state that is the whole page. */
   size?: "section" | "page";
   className?: string;
 }) {
+  const assistant = useAssistantOpener();
   return (
     <div className={cx("flex flex-col items-center justify-center gap-2 rounded-md border border-border bg-bg-elevated px-6 text-center shadow-soft", size === "page" ? "py-16" : "py-12", className)}>
       {illustration ? (
@@ -39,6 +47,11 @@ export function EmptyState({
         <a href={link.href} target="_blank" rel="noreferrer" className="rounded-sm text-small text-accent-text hover:underline">
           {link.label}
         </a>
+      ) : null}
+      {ask && assistant ? (
+        <button type="button" onClick={() => assistant(QUESTIONS[ask])} className="min-h-(--control-h-sm) rounded-sm px-1 text-small text-accent-text hover:underline">
+          Ask about this page
+        </button>
       ) : null}
     </div>
   );

@@ -43,7 +43,12 @@ const TENANT_PAGES: Record<TenantPage, { member?: Reads; intent?: Reads; admin?:
     // what pages/OverviewAdmin.tsx shows (the domains' answer says whether an identity provider is connected)
     open: ({ ep }, t) => [queries.supportAccess(ep, t), queries.entitlements(ep, t), queries.auditSinks(ep, t), queries.domainsState(ep, t), queries.recentAudit(ep, t)],
   },
-  members: { member: ({ ep }, t) => [queries.members(ep, t), queries.grants(ep, t)], manager: ({ ep }, t) => [queries.signupLinks(ep, t)] },
+  members: {
+    // the apps are what "App access" counts
+    member: ({ ep }, t) => [queries.members(ep, t), queries.grants(ep, t), queries.tenantApps(ep, t), queries.apps(ep)],
+    // the organisation's record says whether it moved to access only through roles
+    manager: ({ ep }, t) => [queries.signupLinks(ep, t), queries.tenant(ep, t)],
+  },
   invitations: { admin: ({ ep }, t) => [queries.invitations(ep, t)], manager: ({ ep }, t) => [queries.signupLinks(ep, t)] },
   apps: {
     member: ({ ep }, t) => [queries.apps(ep), queries.tenantApps(ep, t), queries.grants(ep, t), queries.members(ep, t), queries.workspaces(ep, t)],
@@ -58,6 +63,7 @@ const TENANT_PAGES: Record<TenantPage, { member?: Reads; intent?: Reads; admin?:
   settings: {
     admin: (c, t) => [
       queries.tenant(c.ep, t),
+      { queryKey: ["tenant", t, "portal"], queryFn: () => c.ep.portalSettings(t) },
       queries.supportAccess(c.ep, t),
       queries.members(c.ep, t),
       queries.entitlements(c.ep, t),

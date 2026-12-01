@@ -40,6 +40,9 @@ func (s *Server) readinessFacts(ctx context.Context) (readiness.Facts, error) {
 		return f, err
 	}
 	f.Installation = chain(chains[uuid.Nil], f.Now)
+	if f.AccessChangesPending, err = s.store.AccessChangesPending(ctx); err != nil {
+		return f, err
+	}
 	if f.DatabaseRole, err = s.store.RuntimeRoleProblem(ctx); err != nil {
 		return f, err
 	}

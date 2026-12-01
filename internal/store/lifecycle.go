@@ -264,7 +264,10 @@ func (s *Store) FinishDeletedTenants(ctx context.Context) (int, error) {
 // tenantDataTables are what purgeTenantData deletes of a deleted tenant, in this order (members of groups and
 // review items before what they belong to).
 var tenantDataTables = []string{"tenant_domain", "scim_token", "scim_group_member", "scim_group_mapping",
-	"scim_managed_grant", "scim_group", "scim_user", "invitation", "access_review_item", "access_review",
+	"scim_managed_grant", "scim_group", "scim_user",
+	// role collections (collections.go): the links to grants first, the collections last
+	"role_collection_grant", "role_collection_assignment", "role_collection_item", "role_collection",
+	"invitation", "access_review_item", "access_review",
 	"support_access", "agent_consent", "security_policy", "billing_customer", "tenant_export"}
 
 // purgeTenantData removes, in the caller's transaction, what of a deleted tenant identifies its people or claims a

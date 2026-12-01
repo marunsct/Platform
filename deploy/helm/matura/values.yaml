@@ -44,6 +44,9 @@ maturad:
   selfSignup: true
   # People whose only memberships came from sign-up links may create organisations (MATURA_SIGNUP_MEMBERS_CREATE_TENANTS).
   signupMembersCreateTenants: false
+  # An organisation's owners may connect a portal of their own (MATURA_EXTERNAL_PORTALS); false forbids it everywhere
+  # and stops those that are connected.
+  externalPortals: true
   # Operator access is a person's: a client's service account holding the operator role is refused (its secret alone
   # signs it in). true allows it (MATURA_OPERATOR_SERVICE_ACCOUNTS).
   operatorServiceAccounts: false

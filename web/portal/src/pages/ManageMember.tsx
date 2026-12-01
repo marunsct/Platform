@@ -4,6 +4,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { useApp } from "../app/context";
+import { useMemberAccess } from "../app/MemberAccess";
 import { optimisticList } from "../app/optimistic";
 import { keys } from "../app/queries";
 import { errorText, formatDateTime } from "../app/states";
@@ -114,6 +115,7 @@ function Body({ tid, member: m, onClose }: { tid: string; member: Member; onClos
     queryFn: () => ep.memberSessions(tid, m.user_id),
     enabled: active && !changing && !(act.isSuccess && act.variables === "deactivate"),
   });
+  const access = useMemberAccess(tid, m, name, active);
   return (
     <>
       <Dialog variant="sheet" open onClose={onClose} title={`Manage ${name}`} description={m.email ?? undefined} footer={<Button onClick={onClose}>Done</Button>}>
@@ -129,6 +131,7 @@ function Body({ tid, member: m, onClose }: { tid: string; member: Member; onClos
             </Button>
           )}
         </div>
+        {access.section}
         {active ? (
           <section aria-label="Sessions" className="flex flex-col gap-2">
             <h3 className="text-small font-semibold text-fg">Sessions</h3>
@@ -146,6 +149,7 @@ function Body({ tid, member: m, onClose }: { tid: string; member: Member; onClos
           </section>
         ) : null}
       </Dialog>
+      {access.dialogs}
       <ConfirmDialog
         open={asking !== null}
         onClose={() => setAsking(null)}

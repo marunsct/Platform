@@ -166,16 +166,28 @@ func TestTenantExport(t *testing.T) {
 	if bundle.Format != store.ExportFormat || bundle.ExportID.String() != eid {
 		t.Fatalf("bundle header: %s %s", bundle.Format, bundle.ExportID)
 	}
-	// round trip: the bundle says what the API says
+	// round trip: the bundle says what the API says, but for what the API adds for its screens: the tenant's access
+	// state (owners and admins), and a grant's created_at, sources and earlier_rule (the review after the change to
+	// access only through roles)
+	without := func(v map[string]any, keys ...string) map[string]any {
+		for _, k := range keys {
+			delete(v, k)
+		}
+		return v
+	}
+	grants := alice.must(http.StatusOK, "GET", base+"/grants", nil)["items"].([]any)
+	for _, g := range grants {
+		without(g.(map[string]any), "created_at", "sources", "earlier_rule")
+	}
 	for _, c := range []struct {
 		name string
 		api  any
 		got  any
 	}{
-		{"tenant", alice.must(http.StatusOK, "GET", base, nil), bundle.Tenant},
+		{"tenant", without(alice.must(http.StatusOK, "GET", base, nil), "access"), bundle.Tenant},
 		{"workspaces", alice.must(http.StatusOK, "GET", base+"/workspaces", nil)["items"], bundle.Workspaces},
 		{"members", alice.must(http.StatusOK, "GET", base+"/members", nil)["items"], bundle.Members},
-		{"grants", alice.must(http.StatusOK, "GET", base+"/grants", nil)["items"], bundle.Grants},
+		{"grants", grants, bundle.Grants},
 		{"invitations", alice.must(http.StatusOK, "GET", base+"/invitations", nil)["items"], bundle.Invitations},
 		{"placements", alice.must(http.StatusOK, "GET", base+"/placements", nil)["items"], bundle.Placements},
 		{"security policy", alice.must(http.StatusOK, "GET", base+"/security-policy", nil), bundle.SecurityPolicy},

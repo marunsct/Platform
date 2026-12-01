@@ -1,0 +1,16 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+:root { --accent: #4b6bd6; color-scheme: light dark; font-family: system-ui, sans-serif; line-height: 1.5; }
+body { margin: 0; }
+header { display: flex; gap: 0.75rem; align-items: center; padding: 0.75rem 1rem; border-bottom: 2px solid var(--accent); }
+header button { margin-left: auto; }
+#logo { max-height: 2.5rem; max-width: 10rem; }
+main, footer { max-width: 60rem; margin: 0 auto; padding: 1rem; }
+footer { display: flex; flex-wrap: wrap; gap: 1rem; }
+button { font: inherit; padding: 0.35rem 0.9rem; cursor: pointer; }
+#apps { display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: 0.75rem; padding: 0; list-style: none; }
+#apps li > * { display: flex; flex-direction: column; gap: 0.35rem; height: 100%; box-sizing: border-box; padding: 1rem;
+  border: 1px solid GrayText; border-radius: 0.5rem; color: inherit; text-decoration: none; overflow-wrap: anywhere; }
+#apps a:hover, #apps a:focus-visible { border-color: var(--accent); }
+#apps img { width: 2.5rem; height: 2.5rem; }
+#apps small { opacity: 0.75; }
+[hidden] { display: none !important; }

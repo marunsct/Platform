@@ -7,6 +7,7 @@ You use apps that sign you in through Matura. This page covers joining, signing 
 - [How to create an account without an invitation](#how-to-create-an-account-without-an-invitation)
 - [How to sign in](#how-to-sign-in)
 - [How to sign in with Google or GitHub](#how-to-sign-in-with-google-or-github)
+- [How to connect Google or GitHub to your account](#how-to-connect-google-or-github-to-your-account)
 - [How to reset a forgotten password](#how-to-reset-a-forgotten-password)
 - [How to set up a second factor](#how-to-set-up-a-second-factor)
 - [How to remove your second factor](#how-to-remove-your-second-factor)
@@ -53,7 +54,8 @@ and meets its rules joins as a member, until it expires or is used up.
    have an account**.
 3. A new account confirms its email address first: open the **Verify email** message and follow its link.
 
-**You should see** the organisation's home with **Your apps**. You are a member, with the roles the link gives.
+**You should see** the organisation's portal with **Your apps**. You are a member, with the roles the link names. If
+it names none, the portal says **No apps yet** until an admin gives you access.
 
 | Problem | Fix |
 |---|---|
@@ -100,15 +102,52 @@ GitHub** above the form.
 **You should see** the portal or app you started from, signed in. A second factor you or your organisation set up is
 still asked for after Google or GitHub.
 
-**Connect it to your account later:** **My account** → **Edit profile and security** → **Account security** →
-**Linked accounts**, then **Link account** next to Google or GitHub. Remove it the same way.
+**Connect it to your account later:** **My account** → **Sign-in methods** → **Connect**
+([how](#how-to-connect-google-or-github-to-your-account)).
 
 | Problem | Fix |
 |---|---|
-| **An account with this address exists and its address was never confirmed** | Sign in to that account with its password (**Forgot Password?** if you do not know it), confirm the address, then link Google or GitHub as above. |
+| **An account with this address exists and its address was never confirmed** | Sign in to that account with its password (**Forgot Password?** if you do not know it), confirm the address, then [connect Google or GitHub](#how-to-connect-google-or-github-to-your-account). |
 | **Your GitHub account shows no email address** | Make an address public in GitHub, or sign in another way. |
 | **This installation does not take new accounts** | Ask for an invitation, then use its link. |
 | Refused, and your organisation requires single sign-on | Use your company's own sign-in. |
+
+## How to connect Google or GitHub to your account
+
+Once connected, you can sign in to your account with Google or GitHub as well as your password. The installation
+must offer them, and Matura must use real sign-in.
+
+1. Open **My account** (under your name). Find **Sign-in methods**. It lists **Password**, then **Google** and
+   **GitHub** (only those the installation offers), your organisation's single sign-on if you have one (**Managed by**
+   followed by its name) and **Passkeys**.
+2. Click **Connect** next to Google or GitHub.
+3. If you signed in more than five minutes ago, sign in again. If your account has a second factor, give it too.
+4. At Google or GitHub, choose the account to connect and allow it.
+
+**You should see** **Google connected** (or GitHub), and the row says **Connected as** followed by that account and
+the date. An email tells you it was connected.
+
+**To disconnect:** click **Disconnect** on the row and confirm. If you signed in more than five minutes ago, you sign in
+again first (with your second factor, if you have one), and the portal then finishes disconnecting. **You should see**
+**Google disconnected**, and an email says so.
+
+- **Disconnect** is greyed out when that account is your only way to sign in: **This is your only way to sign in. Set
+  a password first.** Click **Set a password** on the **Password** row, then disconnect.
+- Each connection and disconnection is emailed to you and recorded in the audit log of the installation and of each
+  organisation you belong to. A connection made elsewhere (on the sign-in server's own account page) is recorded and
+  emailed when **My account** next shows it. **If this was not you**, change your password and sign out everywhere.
+- **Turned off** on a connected row: the operator turned that sign-in off. It cannot be used; you can still disconnect
+  it.
+- A company sign-in (single sign-on) is managed by its organisation, not here.
+- **Sign-in methods** does not show when the installation runs in developer mode.
+
+| Problem | Fix |
+|---|---|
+| **Connecting was cancelled** | You left Google or GitHub without allowing it. Click **Connect** again. |
+| **Google was not connected** (or GitHub) | That Google or GitHub account may already be connected to another Matura account. Try again, or choose another account. |
+| **Not connected: your organisation allows its single sign-on only** | Your address belongs to an organisation that requires its own sign-in. Use that. |
+| No **Connect** button | The installation does not offer that provider, or your organisation requires single sign-on. |
+| **Set a password first** when disconnecting | It is your only way in. Set a password, or connect the other provider, first. |
 
 ## How to reset a forgotten password
 
@@ -163,23 +202,34 @@ You may be asked to save recovery codes after your first passkey sign-in.
 
 ## How to open your apps
 
-Your organisation's home in the portal (**Overview**, `/portal/t/<organisation>`) starts with **Your apps**: one tile
-for each app you have a role in.
+Each organisation has a portal for its members: **Your apps**, one tile for each app you have a role in, with the
+organisation's logo, colour and welcome line. Its address is `/portal/o/<organisation's address name>`, for example
+`http://localhost:6001/portal/o/acme`; `/o/acme` is a short form an admin can hand out.
 
-1. Open the portal and the organisation (the one you used last opens by itself).
-2. Click an app's tile (or **Apps** in the top bar, from any page).
+1. Open the portal (`/portal/`) and sign in. As a member you land on your organisation's portal; with several
+   organisations you choose one first (the one you used last opens by itself later).
+2. Click an app's tile. With more than eight apps, type part of a name in **Search apps**.
 
 **You should see** the app, signed in to that organisation, without being asked which one.
 
 - A tile marked **being set up** cannot be opened yet: the app's storage for this organisation is not ready.
-- **You have no role in any app here**: ask an admin of the organisation to give you one.
-- **No apps yet**: the organisation has not enabled any app.
+- **No apps yet** with **You have no access to an app in …. Ask one of its admins.**: you hold no role in any app
+  there. Access comes only from roles an admin gives you, or that your invitation, sign-up link or directory group
+  gives. **Contact support** appears when the organisation set a support link.
+- The top bar has **Organisations** (each of yours opens its portal; one with an external-link mark has a portal of
+  its own) and your name: **Your apps**, **My account**, the theme, **Organisation details** (the organisation's
+  pages you may read, such as Members) and **Sign out**. Owners and admins see **Manage organisation** instead.
+- The footer has **Support** when the organisation set a support link.
+- Some organisations use a portal they built. Matura then sends you there when you open `/portal/`.
+
+Owners and admins land on the organisation's **Overview** instead, and open the portal with **Open the portal**.
 
 ## How to find your way in the portal
 
-The sidebar groups the pages: **Overview**; **People** (Members, Invitations); **Access** (App access, Roles,
-Workspaces, Agents); **Security** (Single sign-on, Directory sync, Audit log); **Settings**. You see only the pages
-your role may use. **My account** is at the bottom, above your name.
+These are the organisation's own pages, which members reach from **Organisation details** in their portal. The
+sidebar groups the pages: **Overview**; **People** (Members, Invitations); **Access** (App access, Roles, Role
+collections, Workspaces, Agents); **Security** (Single sign-on, Directory sync, Audit log); **Settings**. You see only
+the pages your role may use. **My account** is at the bottom, above your name.
 
 **Search or jump to** (`Ctrl K`, or `⌘K` on a Mac, or `/`): type part of a page, an action (**Invite people**), an
 app (**Open** Notes), a member's name, or another organisation, and press Enter.
@@ -191,6 +241,7 @@ app (**Open** Notes), a member's name, or another organisation, and press Enter.
 | `g` then `i` | Invitations |
 | `g` then `a` | App access |
 | `g` then `r` | Roles |
+| `g` then `c` | Role collections (owners and admins) |
 | `g` then `w` | Workspaces |
 | `g` then `s` | Settings |
 | `?` | the list of shortcuts |
@@ -200,18 +251,35 @@ or in **My account** → **Appearance**.
 
 ## How to ask the assistant
 
-If your organisation uses it, the top bar has an **Assistant** button (`Ctrl J`, or `⌘J`).
+If your organisation uses it, the top bar of the organisation's pages has an **Assistant** button (`Ctrl J`, or
+`⌘J`). It is not in the organisation's portal of apps: open **Organisation details** there first.
 
-1. Click **Assistant** and type a question ("How do I invite someone?") or what you need ("Give Ben the editor role
-   in Notes").
-2. It answers from Matura's documentation, and links the sections it read. It may ask you which person, role or app.
-3. For a change, it shows a card saying exactly what will happen. Nothing changes until you click **Confirm**. For
-   some changes you type a word shown on the card first. **Cancel** drops it.
+1. Click **Assistant**. A new conversation says what it can do here, with questions to ask (**Ask**) and, for owners
+   and admins, tasks to do (**Do**).
+2. Type a question ("How do I invite someone?") or what you need ("Give Ben the editor role in Notes"), or click a
+   suggestion.
+3. It answers from Matura's documentation and links the sections it read (**Checked 3 things** lists what it looked
+   at). When it needs a detail, it asks with a list to choose from, such as the members called Ben; **Something
+   else…** lets you type instead.
+4. For a change, it shows a card that says exactly what will happen. **Nothing changes until you click the card's
+   button**, which names the act (**Send invitation**, **Give access**, **Create link**…), or **Confirm**. For some
+   changes, such as a sign-up link, you type the word the card asks for first. **Cancel** drops it. A card expires
+   after ten minutes.
 
-It can do only what you may do yourself, in the organisation that is open. What you type, and what it reads to
-answer, goes to the model named under **About the model**; never type a password or secret. Your conversations are
-visible to you only and are deleted after 30 days by default; delete them sooner in the panel's history. Changes you confirmed
-show in the audit log marked **via assistant**.
+**Forms for common tasks** (owners and admins). **Invite someone**, **Give access to an app**, **Give a role
+collection**, **Set up self sign-up** and **Create a workspace** open a form in the panel, from the **Do** cards, from
+**Next** after an answer, or when you ask in your own words (`invite ben@acme.example as admin`). The form's fields come
+from Matura, not from the model. A value the assistant filled in is tagged **Suggested**: check it. Fill in each step
+and click **Continue**; **Back** keeps what you typed. The last step is the card: still nothing has changed. **Edit**
+returns to the form; **Cancel** closes it ("Nothing was changed"). Forms use no model, so they also work when today's
+messages are used up. No form ever asks for a password, key or secret: such things are done on their page, which the
+assistant offers to open.
+
+It can do only what you may do yourself, in the organisation that is open. Under the message box is the name of the
+model it uses and **What is sent?**: what you type, and what it reads to answer (names, email addresses and roles can
+be among it), goes to that model; a message that seems to hold a secret is refused, and secrets in what it reads are removed. Never type a password or secret. Your conversations are
+visible to you only and are deleted after 30 days by default; delete them sooner under **History**. Changes you
+confirmed show in the audit log marked **via assistant**.
 
 ## How to choose or switch organisation
 
@@ -221,7 +289,10 @@ If you belong to more than one organisation, you are asked which one to use.
 
 **In an app:** click the app's switch button, if it has one. Otherwise sign out and sign in again.
 
-**In the portal:**
+**In the organisation's portal of apps:** click **Organisations** at the top right, then another organisation, or
+**All organisations**.
+
+**In the organisation's pages:**
 
 1. Click the organisation name at the top left.
 2. Click another organisation, or **All organisations**.
@@ -252,16 +323,16 @@ The last owner cannot leave. Make someone else an owner first.
 
 ## How to look after your account
 
-**My account** in the portal shows your email, name and organisations.
+**My account** in the portal shows your email, name, **Sign-in methods** and organisations.
 
 ![My account page showing email, display name, status and the person's organisations](images/my-account.png)
 
 | To | Go to **Edit profile and security**, then |
 |---|---|
 | Change your name | **Personal info**, edit, **Save** |
-| Change your password | **Account security** → **Signing in** → **Update** next to your password |
+| Change your password | **Account security** → **Signing in** → **Update** next to your password (or **Change** on the **Password** row of **Sign-in methods**) |
 | See where you are signed in, or sign out elsewhere | **Account security** → **Device activity** |
 | Add or remove a second factor or passkey | **Account security** → **Signing in** |
-| Connect or disconnect Google or GitHub | **Account security** → **Linked accounts** |
+| Connect or disconnect Google or GitHub | Use **Sign-in methods** on **My account** instead ([how](#how-to-connect-google-or-github-to-your-account)) |
 
 To sign out of the portal, click your name at the bottom left, then **Sign out**.

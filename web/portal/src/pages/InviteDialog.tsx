@@ -1,47 +1,63 @@
 // SPDX-License-Identifier: Apache-2.0
 // Inviting someone, and the link of an invitation: used by Invitations, Members and the operator's owner invitation.
 import { useState } from "react";
-import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { CollectionPicker, NoAccessAlert, useCollections, useEnabledApps } from "../app/collections";
 import { useApp } from "../app/context";
-import { keys, queries, useCurrentTenant } from "../app/queries";
+import { keys, useCurrentTenant } from "../app/queries";
 import { errorText } from "../app/states";
 import { TENANT_ROLES, type Invitation, type InvitedRole, type TenantRole } from "../lib/types";
 import { Button, CopyField, Dialog, Field, FormDialog, Input, Select } from "../ui";
 
-/** The apps enabled in the organisation, each with its roles. */
-function useEnabledAppRoles(tid: string, enabled: boolean) {
-  const { ep } = useApp();
-  const tenantApps = useQuery({ ...queries.tenantApps(ep, tid), enabled });
-  const apps = useQuery({ ...queries.apps(ep), enabled });
-  const slugs = (tenantApps.data ?? []).filter((a) => a.status === "enabled").map((a) => a.app);
-  const roles = useQueries({ queries: slugs.map((s) => ({ queryKey: keys.roles(s), queryFn: () => ep.roles(s), staleTime: 60_000 })) });
-  return slugs.map((slug, i) => ({
-    slug,
-    name: apps.data?.find((a) => a.slug === slug)?.name ?? slug,
-    roles: roles[i]?.data ?? [],
-  }));
-}
-
-export function InviteDialog({ open, onClose, onSent }: { open: boolean; onClose: () => void; onSent: (inv: Invitation) => void }) {
+export function InviteDialog({
+  open,
+  onClose,
+  onSent,
+  initial,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onSent: (inv: Invitation) => void;
+  /** Values from a link, filled in when the dialog opens; nothing is sent until the person does. */
+  initial?: { email?: string; tenant_role?: string };
+}) {
   const { ep } = useApp();
   const { tid, isOwner } = useCurrentTenant();
   const qc = useQueryClient();
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<TenantRole>("member");
   const [appRoles, setAppRoles] = useState<Record<string, string>>({});
+  const [chosen, setChosen] = useState<string[]>([]);
   const [error, setError] = useState("");
-  const apps = useEnabledAppRoles(tid, open);
+  const [filled, setFilled] = useState("");
+  const link = open && (initial?.email || initial?.tenant_role) ? JSON.stringify(initial) : "";
+  if (link !== filled) {
+    setFilled(link);
+    if (link) {
+      setEmail(initial?.email ?? "");
+      setRole(TENANT_ROLES.find((r) => r === initial?.tenant_role && r !== "owner") ?? "member");
+      setAppRoles({});
+      setChosen([]);
+      setError("");
+    }
+  }
+  const apps = useEnabledApps(tid, open).list;
+  const collections = useCollections(tid, open).data ?? [];
+  // owners hold every app's owner role; everyone else gets what is named here, or by "everyone who joins"
+  const nothing = role !== "owner" && !chosen.length && !Object.values(appRoles).some(Boolean) && !collections.some((c) => c.on_join && c.items.length);
   const invite = useMutation({
     mutationFn: () => {
       const app_roles: InvitedRole[] = Object.entries(appRoles)
         .filter(([, r]) => r)
         .map(([app, r]) => ({ app, role: r }));
-      return ep.invite(tid, { email: email.trim(), tenant_role: role, app_roles });
+      const body = { email: email.trim(), tenant_role: role, app_roles, ...(chosen.length ? { collections: chosen } : {}) };
+      return ep.invite(tid, body);
     },
     onSuccess: (inv) => {
       void qc.invalidateQueries({ queryKey: keys.invitations(tid) });
       setEmail("");
       setAppRoles({});
+      setChosen([]);
       setRole("member");
       onSent(inv);
     },
@@ -82,6 +98,7 @@ export function InviteDialog({ open, onClose, onSent }: { open: boolean; onClose
               </Select>
             )}
           </Field>
+          {collections.length > 0 ? <CollectionPicker collections={collections} value={chosen} onChange={setChosen} /> : null}
           {apps.length > 0 ? (
             <fieldset className="flex flex-col gap-2">
               <legend className="mb-2 text-small font-medium text-fg">App roles</legend>
@@ -89,7 +106,7 @@ export function InviteDialog({ open, onClose, onSent }: { open: boolean; onClose
                 <div key={a.slug} className="grid grid-cols-[1fr_1.3fr] items-center gap-3">
                   <span className="truncate text-body text-fg-muted">{a.name}</span>
                   <Select aria-label={`Role in ${a.name}`} value={appRoles[a.slug] ?? ""} onChange={(e) => setAppRoles({ ...appRoles, [a.slug]: e.target.value })}>
-                    <option value="">Default role{a.roles.find((r) => r.is_default) ? ` (${a.roles.find((r) => r.is_default)!.name})` : ""}</option>
+                    <option value="">No role</option>
                     {a.roles.map((r) => (
                       <option key={r.name} value={r.name}>
                         {r.name}
@@ -100,6 +117,7 @@ export function InviteDialog({ open, onClose, onSent }: { open: boolean; onClose
               ))}
             </fieldset>
           ) : null}
+          {nothing ? <NoAccessAlert /> : null}
         </>
       )}
     </FormDialog>

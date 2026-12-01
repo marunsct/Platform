@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Check, CheckCircle2, Globe, KeyRound, Plus, RefreshCw } from "lucide-react";
@@ -11,8 +11,10 @@ import { keys, queries, useCurrentTenant } from "../app/queries";
 import { useConnection } from "../app/sso";
 import { Card, PageHeader, QueryView, errorText, formatDate, formatDateTime } from "../app/states";
 import { ApiError } from "../lib/api";
+import { cleared, prefill } from "../lib/prefill";
 import { TENANT_ROLES, type SSOInput, type SSOProtocol, type TenantRole } from "../lib/types";
 import { Badge, Button, ConfirmDialog, CopyField, cx, EmptyState, Field, FormDialog, Input, Section, Select, useToast } from "../ui";
+import { usePageSearch } from "./usePageSearch";
 
 function DomainsSection() {
   const { ep } = useApp();
@@ -72,7 +74,7 @@ function DomainsSection() {
         <QueryView query={domains} forbidden="manage domains">
           {(list) =>
             list.length === 0 ? (
-              <EmptyState icon={<Globe />} title="No domains yet">Add the domain your people's email addresses use, then publish the TXT record we show.</EmptyState>
+              <EmptyState icon={<Globe />} title="No domains yet" ask="empty">Add the domain your people's email addresses use, then publish the TXT record we show.</EmptyState>
             ) : (
               <ul className="flex flex-col gap-3">
                 {list.map((d) => (
@@ -228,6 +230,18 @@ function ConnectionSection() {
     setError("");
     setForm({ ...blank });
   };
+  // a link may open the form with values that are no secret: they are taken once, and leave the address
+  const [search, setSearch] = usePageSearch<{ connect?: boolean }>();
+  const known = conn.data !== undefined;
+  const unconnected = conn.data === null;
+  useEffect(() => {
+    if (!search.connect || !known) return;
+    if (isOwner && unconnected) {
+      setError("");
+      setForm({ ...blank, ...(prefill("sso", search).values as Partial<SSOInput>) });
+    }
+    setSearch({ connect: false, ...cleared("sso") });
+  }, [search.connect, known, unconnected, isOwner]);
   const submit = () => {
     if (!form) return;
     setError("");

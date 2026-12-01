@@ -61,6 +61,12 @@ role names. Outside a middleware chain: `matura.Authenticate(ctx, verifier, r)` 
 return errors wrapping `ErrInvalidToken` and `ErrForbidden`. When a token carries `perms_ref` instead of `perms`, call
 `p.Expand(rolePermissions)` with the permissions per role from `matura_app_role`. The raw claims are in `p.Claims`.
 
+Access to an app is only through roles. Your manifest's `owner_role` is the role an organisation's **owners** hold
+without a grant; `default_role` is only the role Matura suggests when an admin gives one, never granted by itself. A
+member who was given nothing gets a valid token with empty `p.Roles` and `p.Permissions`: `RequirePermission`
+answers 403, so show such a person a "no access" page rather than an error
+([contract §2](../../docs/spec/03-app-integration-contract.md#2-the-access-token)).
+
 To create the token's tenant, user and membership rows on first sight (just in time, version 0):
 
 ```go

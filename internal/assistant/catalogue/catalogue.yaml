@@ -18,6 +18,8 @@
 # card:     the confirmation card's title; {name} is a path parameter or body field, resolved to a display name by
 #           `resolve` (member, app, workspace, role, invitation, agent, domain, grant, sink, mapping, token, tenant, user)
 # doc:      the guide section that explains it (a test checks it resolves)
+# action:   the confirm button's verb on the card ("Send invitation"); change and sensitive only
+# next:     operations whose task forms are offered once this one is done (docs/review/2026-11-30-assistant-ux.md 5.4)
 # Paths of fields are dotted property names; arrays are transparent (items.email).
 
 version: 1
@@ -90,22 +92,23 @@ operations:
   listSignupLinks:
     class: read
     once: true
-    safe: [allowed, max_uses, unverified_allowed, items.id, items.tenant_id, items.label, items.url, items.state, items.allowed_email_domains, items.app_roles.app, items.app_roles.role, items.app_roles.workspace_id, items.grant_defaults, items.email_verification, items.expires_at, items.max_uses, items.used, items.members, items.created_at, items.created_by, items.created_by_email, items.revoked_at, items.version]
+    safe: [allowed, max_uses, unverified_allowed, items.id, items.tenant_id, items.label, items.url, items.state, items.allowed_email_domains, items.app_roles.app, items.app_roles.role, items.app_roles.workspace_id, items.collections, items.grant_defaults, items.email_verification, items.expires_at, items.max_uses, items.used, items.members, items.created_at, items.created_by, items.created_by_email, items.revoked_at, items.version]
     doc: "user-guide/organisation-admins.md#how-to-let-people-sign-up-with-a-link"
     note: "a sign-up link is not a secret (section 4.5)"
   createSignupLink:
     class: sensitive
     confirm: organisation
     once: true
-    safe: [id, tenant_id, label, url, state, allowed_email_domains, app_roles.app, app_roles.role, app_roles.workspace_id, grant_defaults, email_verification, expires_at, max_uses, used, members, created_at, created_by, created_by_email, revoked_at, version]
+    safe: [id, tenant_id, label, url, state, allowed_email_domains, app_roles.app, app_roles.role, app_roles.workspace_id, collections, grant_defaults, email_verification, expires_at, max_uses, used, members, created_at, created_by, created_by_email, revoked_at, version]
     card: "Make a sign-up link that lets people join without an invitation"
+    action: "Create link"
     doc: "user-guide/organisation-admins.md#how-to-let-people-sign-up-with-a-link"
     note: "turning self sign-up on lets people in without an invitation; refused in a tainted turn unless the user asked in their own words"
-  revokeSignupLink: {class: change, card: "End the sign-up link {id}", doc: "user-guide/organisation-admins.md#how-to-let-people-sign-up-with-a-link"}
+  revokeSignupLink: {class: change, card: "End the sign-up link {id}", action: "End link", doc: "user-guide/organisation-admins.md#how-to-let-people-sign-up-with-a-link"}
 
   # workspaces
   listWorkspaces: {class: read, doc: "user-guide/organisation-admins.md#how-to-create-a-workspace"}
-  createWorkspace: {class: change, card: "Create the workspace {name}", doc: "user-guide/organisation-admins.md#how-to-create-a-workspace"}
+  createWorkspace: {class: change, card: "Create the workspace {name}", action: "Create workspace", next: [createGrant], doc: "user-guide/organisation-admins.md#how-to-create-a-workspace"}
   updateWorkspace:
     class: sensitive
     confirm: confirm
@@ -119,11 +122,12 @@ operations:
   # members
   listMembers: {class: read, doc: "user-guide/organisation-admins.md#how-to-change-roles-or-remove-someone"}
   addMember: {class: handoff, doc: "spec/02-technical-specification.md#512-adding-members-directly", note: "direct creation, with a temporary password; the portal invites instead"}
-  removeMember: {class: sensitive, confirm: email, card: "Remove {uid} from the organisation", resolve: {uid: member}, doc: "user-guide/organisation-admins.md#how-to-change-roles-or-remove-someone"}
+  removeMember: {class: sensitive, confirm: email, card: "Remove {uid} from the organisation", action: "Remove member", resolve: {uid: member}, doc: "user-guide/organisation-admins.md#how-to-change-roles-or-remove-someone"}
   updateMember:
     class: sensitive
     confirm: email
     card: "Change {uid}"
+    action: "Change member"
     resolve: {uid: member}
     when:
       - {class: change, only: [tenant_role], in: {tenant_role: [admin, member]}}
@@ -132,11 +136,11 @@ operations:
 
   # apps and grants
   listTenantApps: {class: read, doc: "user-guide/organisation-admins.md#how-to-give-people-access-to-apps"}
-  enableTenantApp: {class: change, card: "Enable {app} for the organisation", resolve: {app: app}, doc: "user-guide/organisation-admins.md#how-to-give-people-access-to-apps"}
-  disableTenantApp: {class: sensitive, confirm: confirm, card: "Disable {app} for the organisation", resolve: {app: app}, doc: "user-guide/organisation-admins.md#how-to-give-people-access-to-apps"}
+  enableTenantApp: {class: change, card: "Enable {app} for the organisation", action: "Enable app", next: [createGrant], resolve: {app: app}, doc: "user-guide/organisation-admins.md#how-to-give-people-access-to-apps"}
+  disableTenantApp: {class: sensitive, confirm: confirm, card: "Disable {app} for the organisation", action: "Disable app", resolve: {app: app}, doc: "user-guide/organisation-admins.md#how-to-give-people-access-to-apps"}
   listGrants: {class: read, doc: "user-guide/organisation-admins.md#how-to-give-people-access-to-apps"}
-  createGrant: {class: change, card: "Give {user_id} the role {role} in {app}", resolve: {user_id: member, app: app, workspace_id: workspace}, doc: "user-guide/organisation-admins.md#how-to-give-people-access-to-apps"}
-  revokeGrant: {class: change, card: "Revoke the role grant {id}", resolve: {id: grant}, doc: "user-guide/organisation-admins.md#how-to-give-people-access-to-apps"}
+  createGrant: {class: change, card: "Give {user_id} the role {role} in {app}", action: "Give access", next: [createGrant], resolve: {user_id: member, app: app, workspace_id: workspace}, doc: "user-guide/organisation-admins.md#how-to-give-people-access-to-apps"}
+  revokeGrant: {class: change, card: "Revoke the role grant {id}", action: "Revoke access", resolve: {id: grant}, doc: "user-guide/organisation-admins.md#how-to-give-people-access-to-apps"}
   listApps: {class: read, doc: "user-guide/organisation-admins.md#how-to-give-people-access-to-apps"}
   listAppRoles: {class: read, doc: "guide/portal.md#using-it"}
 
@@ -178,8 +182,10 @@ operations:
   createInvitation:
     class: change
     once: true
-    safe: [id, email, state, tenant_id, tenant_role, app_roles.app, app_roles.role, app_roles.workspace_id, created_at, expires_at, delivery, deliver_to, sent_count, invited_by, accepted_at, accepted_by, version, account_id, invitation.id, invitation.email, invitation.state, invitation.tenant_id, invitation.tenant_role, invitation.app_roles.app, invitation.app_roles.role, invitation.app_roles.workspace_id, invitation.created_at, invitation.expires_at, invitation.delivery, invitation.deliver_to, invitation.sent_count, invitation.invited_by, invitation.accepted_at, invitation.accepted_by, invitation.version]
+    safe: [id, email, state, tenant_id, tenant_role, app_roles.app, app_roles.role, app_roles.workspace_id, collections, created_at, expires_at, delivery, deliver_to, sent_count, invited_by, accepted_at, accepted_by, version, account_id, invitation.id, invitation.email, invitation.state, invitation.tenant_id, invitation.tenant_role, invitation.app_roles.app, invitation.app_roles.role, invitation.app_roles.workspace_id, invitation.collections, invitation.created_at, invitation.expires_at, invitation.delivery, invitation.deliver_to, invitation.sent_count, invitation.invited_by, invitation.accepted_at, invitation.accepted_by, invitation.version]
     card: "Invite {email} as {tenant_role}"
+    action: "Send invitation"
+    next: [createInvitation, createGrant]
     when:
       - {class: handoff, in: {delivery: [temp_password]}}
       - {class: sensitive, in: {tenant_role: [owner]}}
@@ -190,11 +196,12 @@ operations:
   resendInvitation:
     class: change
     once: true
-    safe: [id, email, state, tenant_id, tenant_role, app_roles.app, app_roles.role, app_roles.workspace_id, created_at, expires_at, delivery, deliver_to, sent_count, invited_by, accepted_at, accepted_by, version]
+    safe: [id, email, state, tenant_id, tenant_role, app_roles.app, app_roles.role, app_roles.workspace_id, collections, created_at, expires_at, delivery, deliver_to, sent_count, invited_by, accepted_at, accepted_by, version]
     card: "Resend the invitation to {id} (the old link stops working)"
+    action: "Resend invitation"
     resolve: {id: invitation}
     doc: "user-guide/organisation-admins.md#how-to-invite-people"
-  revokeInvitation: {class: sensitive, confirm: confirm, card: "Revoke the invitation to {id}", resolve: {id: invitation}, doc: "user-guide/organisation-admins.md#how-to-invite-people"}
+  revokeInvitation: {class: sensitive, confirm: confirm, card: "Revoke the invitation to {id}", action: "Revoke invitation", resolve: {id: invitation}, doc: "user-guide/organisation-admins.md#how-to-invite-people"}
   acceptInvitation: {class: never, note: "the invited person's own act, with the invitation's token"}
 
   # audit
@@ -296,7 +303,7 @@ operations:
   sendOwnerInvitation:
     class: change
     once: true
-    safe: [id, email, state, tenant_id, tenant_role, app_roles.app, app_roles.role, app_roles.workspace_id, created_at, expires_at, delivery, deliver_to, sent_count, invited_by, accepted_at, accepted_by, version]
+    safe: [id, email, state, tenant_id, tenant_role, app_roles.app, app_roles.role, app_roles.workspace_id, collections, created_at, expires_at, delivery, deliver_to, sent_count, invited_by, accepted_at, accepted_by, version]
     card: "Send the owner invitation of {tid} again"
     resolve: {tid: tenant}
     doc: "user-guide/operators.md#how-to-create-an-organisation-for-a-customer"
@@ -310,7 +317,7 @@ operations:
   getReadiness:
     class: read
     once: true
-    safe: [product, generated_at, score, passed, failed, not_applicable, notice, summary, controls.id, controls.title, controls.scope, controls.status, controls.optional, controls.public, controls.docs, controls.fix, controls.evidence, controls.refs.framework, controls.refs.id, controls.tenants.tenant_id, controls.tenants.slug, controls.tenants.status, controls.tenants.evidence]
+    safe: [product, generated_at, score, passed, failed, not_applicable, notice, summary, controls.id, controls.title, controls.scope, controls.status, controls.optional, controls.public, controls.docs, controls.fix, controls.evidence, controls.refs.framework, controls.refs.id, controls.tenants.tenant_id, controls.tenants.slug, controls.tenants.status, controls.tenants.evidence, access_changes_pending]
     doc: "guide/readiness.md#running-a-check"
   listEvidence: {class: read, doc: "guide/readiness.md#evidence"}
   recordEvidence: {class: change, card: "Record evidence", doc: "guide/readiness.md#evidence"}
@@ -440,6 +447,61 @@ operations:
   confirmAssistantAction: {class: never, note: "only the person confirms, from the card; no tool does"}
   cancelAssistantAction: {class: never}
   confirmAssistantActions: {class: never}
+  startAssistantTask: {class: never, note: "the person's own request from the panel; the model starts a form with start_task"}
+  submitAssistantTask: {class: never, note: "only the person submits a form; no tool does"}
+  cancelAssistantTask: {class: never}
   getAssistantSettings: {class: never}
   updateAssistantSettings: {class: never, note: "the model configuration takes an API key; Installation › Assistant"}
   testAssistantSettings: {class: never}
+
+  # an organisation's portal, role collections and sign-in methods (docs/review/2026-11-30-portals-roles-linking.md
+  # §1.5, §2.4, §3.3), classed by work package 9 as the plan names them; the owner reviews these lines
+  organisationPortal: {class: never, note: "public: a redirect to the organisation's portal"}
+  getPortalSettings: {class: read, redact: [logo], doc: "user-guide/organisation-admins.md#how-to-set-up-your-organisations-portal", note: "the branding and the own portal's addresses and client id; no secret. The logo (a data: URI) is left out"}
+  putPortalSettings:
+    class: handoff
+    page: /t/$tid/settings
+    once: true
+    card: "Change the branding of the organisation's portal"
+    when:
+      - {class: change, only: [accent, welcome, support_url]}
+    doc: "guide/portals.md#brand-your-portal"
+    note: "the accent colour, welcome line and support link are a change; the logo (a file), where members land and the organisation's own portal (its client secret is shown once) are set on Settings › Portal"
+  rotatePortalSecret: {class: handoff, page: /t/$tid/settings, once: true, doc: "guide/portals.md#use-a-portal-of-your-own", note: "a new client secret is shown once, in the portal"}
+  disconnectExternalPortal: {class: sensitive, confirm: organisation, card: "Disconnect the organisation's own portal", action: "Disconnect portal", doc: "guide/portals.md#use-a-portal-of-your-own", note: "its sign-in client is turned off and members land on Matura's portal again"}
+  adminDisconnectExternalPortal: {class: never, note: "operators turn an organisation's own portal off with the API; not a request the assistant answers"}
+  getPortal: {class: never, once: true, note: "the Portal API, for portals; sent with no-store, holds no secret"}
+  listPortalApps: {class: never, once: true, note: "the Portal API, for portals; getLauncher answers the assistant"}
+  preflightPortal: {class: never, note: "public: a CORS preflight"}
+  preflightPortalApps: {class: never, note: "public: a CORS preflight"}
+  listRoleCollections: {class: read, doc: "user-guide/organisation-admins.md#how-to-use-role-collections", note: "the task forms list collections from it"}
+  getRoleCollection: {class: read, doc: "user-guide/organisation-admins.md#how-to-use-role-collections"}
+  createRoleCollection:
+    class: sensitive
+    confirm: confirm
+    card: "Create the role collection {name}"
+    action: "Create collection"
+    when:
+      - {class: change, only: [name, description]}
+    doc: "user-guide/organisation-admins.md#how-to-use-role-collections"
+    note: "an empty collection is a change; one made with roles or given to everyone who joins is sensitive, since its roles may give full access to an app"
+  updateRoleCollection:
+    class: sensitive
+    confirm: confirm
+    card: "Change the role collection {id}"
+    action: "Change collection"
+    resolve: {id: collection}
+    when:
+      - {class: change, only: [name, description]}
+    doc: "user-guide/organisation-admins.md#how-to-use-role-collections"
+    note: "a rename is a change; changing its roles or everyone-who-joins changes the access of everyone who holds it, and may add an app's owner role or a role holding *: sensitive"
+  deleteRoleCollection: {class: sensitive, confirm: confirm, card: "Delete the role collection {id}", action: "Delete collection", resolve: {id: collection}, doc: "user-guide/organisation-admins.md#how-to-use-role-collections", note: "everyone who holds it loses the roles it gave"}
+  listRoleCollectionAssignments: {class: read, doc: "user-guide/organisation-admins.md#how-to-use-role-collections"}
+  assignRoleCollection: {class: change, card: "Give the role collection {id} to {user_id}", action: "Give collection", next: [createGrant], resolve: {id: collection, user_id: member}, doc: "user-guide/organisation-admins.md#how-to-use-role-collections", note: "the task give_collection proposes it for one member. Giving it to a directory group (group) is done on the collection's page"}
+  unassignRoleCollection: {class: handoff, page: /t/$tid/collections, doc: "user-guide/organisation-admins.md#how-to-use-role-collections", note: "the plan names it a change; an assignment has no name a card could show (no resolver), so it is taken back on the collection's People tab"}
+  getMemberAccess: {class: read, doc: "user-guide/organisation-admins.md#how-to-use-role-collections", note: "a person's roles per app with where each comes from"}
+  revokeGrants: {class: never, note: "the review screen's bulk revoke"}
+  keepTenantAccess: {class: never, note: "the review screen's Keep all: the owner's or admin's decision about what the earlier rules gave"}
+  listMyIdentities: {class: read, doc: "user-guide/members.md#how-to-connect-google-or-github-to-your-account", note: "the person's own sign-in methods"}
+  syncMyIdentities: {class: never, note: "the portal's, on its return from Keycloak"}
+  unlinkMyIdentity: {class: never, note: "the person's own act, after a fresh sign-in"}

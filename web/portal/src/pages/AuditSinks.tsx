@@ -110,7 +110,7 @@ export function AuditSinks({ tid }: { tid: string }) {
               rowKey={(s) => s.id}
               rowName={(s) => s.url}
               empty={
-                <EmptyState icon={<Radio />} title="No destinations">
+                <EmptyState icon={<Radio />} title="No destinations" ask="empty">
                   Send the log to your SIEM or log store as it happens.
                 </EmptyState>
               }

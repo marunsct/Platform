@@ -39,6 +39,9 @@ type Purger struct {
 	// IdentityProviders is where the identity providers of deleted tenants are removed; nil when Keycloak is not
 	// configured.
 	IdentityProviders IdentityProviders
+	// PortalClients is where the clients of deleted tenants' own portals are removed (portals.go); nil when Keycloak
+	// is not configured.
+	PortalClients PortalClients
 	// Resolver looks up the TXT records of verified domains again; nil: the system's.
 	Resolver TXTResolver
 	// UsageRetention is how long usage events are kept (MATURA_USAGE_RETENTION); 0: DefaultUsageRetention.
@@ -135,6 +138,7 @@ func (p *Purger) Round(ctx context.Context) (purged, finished int, err error) {
 		}
 	}
 	step("identity providers of deleted tenants", p.removeIdentityProviders(ctx))
+	step("portals of deleted tenants", p.removePortals(ctx))
 	// access reviews past their deadline are completed (un-decided items revoked unless the review keeps them)
 	if n, err := p.Store.CompleteDueAccessReviews(ctx); err != nil {
 		step("access reviews past their deadline", err)

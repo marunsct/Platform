@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
+import type { ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 import { until, useEndSupport, useOperatorSupport } from "./support";
 import { Banner, Button } from "../ui";
+
+/** What an operator who is not a member has only with the support access the organisation approved. */
+export function WhileSupported({ tid, children }: { tid: string; children: ReactNode }) {
+  return useOperatorSupport(tid).active ? children : null;
+}
 
 /** The note above an organisation's pages for an operator who is not a member of it. */
 export function SupportNote({ tid }: { tid: string }) {

@@ -6,7 +6,10 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/marunsct/Platform/internal/ids"
+	"github.com/marunsct/Platform/internal/testdb"
 )
 
 func launchable(slug, url string) map[string]any {
@@ -30,7 +33,7 @@ func launcherItems(c client, tid string) map[string]map[string]any {
 
 // TestLauncher: the apps a person may open in an organisation (access features §3).
 func TestLauncher(t *testing.T) {
-	srv := setup(t)
+	srv, _, _, pool := setupPool(t)
 	op := client{t: t, srv: srv, user: ids.New(), op: true}
 	op.must(http.StatusOK, "PUT", "/admin/v1/apps/notes", launchable("notes", "https://notes.example.com/login?org={tenant}"))
 	plain := launchable("plain", "")
@@ -47,6 +50,7 @@ func TestLauncher(t *testing.T) {
 	member.must(http.StatusOK, "GET", "/v1/me", nil)
 	acme := owner.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "acme-co", "name": "Acme"})
 	tid := acme["id"].(string)
+	testdb.BeforeAccessChange(t, pool, uuid.MustParse(tid)) // joining gives default roles
 	for _, app := range []string{"notes", "plain", "other"} {
 		owner.must(http.StatusOK, "PUT", "/v1/tenants/"+tid+"/apps/"+app, nil)
 	}

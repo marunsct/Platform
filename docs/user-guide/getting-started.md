@@ -20,11 +20,14 @@ You need Git, Docker with Docker Compose, and a web browser. The commands are fo
    git clone https://github.com/marunsct/Platform matura && cd matura
    ```
 
-2. Turn on real sign-in. This writes your choice to a small settings file, which Docker Compose reads every time.
+2. Turn on real sign-in. This adds a line to a small settings file, `deploy/compose/.env`, which Docker Compose
+   reads every time; its other lines are kept.
 
    ```sh
-   echo MATURA_COMPOSE_AUTH=oidc > deploy/compose/.env
+   grep -q '^MATURA_COMPOSE_AUTH=' deploy/compose/.env 2>/dev/null || printf '\nMATURA_COMPOSE_AUTH=oidc\n' >> deploy/compose/.env
    ```
+
+   If the file has a `MATURA_COMPOSE_AUTH=` line already, change it to `MATURA_COMPOSE_AUTH=oidc` instead.
 
 3. Start everything.
 
@@ -151,8 +154,8 @@ To go back to the test mailbox, delete the five lines and run the command again.
 
 ## More settings in the settings file
 
-`deploy/compose/.env` takes these too. Add a line, then run `docker compose -f deploy/compose/compose.yaml up --build -d`.
-Empty or missing means the default.
+`deploy/compose/.env` takes these too. Add a line (or change the line if the file has it already; keep the others),
+then run `docker compose -f deploy/compose/compose.yaml up --build -d`. Empty or missing means the default.
 
 | Line | Effect |
 |---|---|
@@ -160,6 +163,7 @@ Empty or missing means the default.
 | `MATURA_COMPOSE_GOOGLE_CLIENT_ID=…` and `MATURA_COMPOSE_GOOGLE_CLIENT_SECRET=…` | **Continue with Google** on the sign-in page ([make the client](operators.md#how-to-turn-on-google-or-github-sign-in)). |
 | `MATURA_COMPOSE_GITHUB_CLIENT_ID=…` and `MATURA_COMPOSE_GITHUB_CLIENT_SECRET=…` | **Continue with GitHub**, the same way. |
 | `MATURA_COMPOSE_ASSISTANT=off` | Removes the in-product assistant. Empty: operators turn it on under **Installation** → **Assistant** ([how](../guide/assistant.md)); it starts off. |
+| `MATURA_COMPOSE_EXTERNAL_PORTALS=off` | Organisations cannot connect a portal of their own, and connected ones stop working ([organisations' own portals](operators.md#how-to-control-organisations-own-portals)). Empty: they may. |
 
 The client secrets are secrets: Git ignores the file, but do not share it. Each start also brings the sign-in server's
 setup up to date (the service `keycloak-realm-update`), so a stack made by an earlier version gets Google and GitHub
@@ -178,8 +182,8 @@ service "sign-in-mode-check" didn't complete successfully: exit 1
 ```
 
 Run `docker compose -f deploy/compose/compose.yaml logs sign-in-mode-check` to see the choices. To keep real sign-in,
-run the `echo` line from [step 2](#how-to-start-matura) and start again. To switch to developer mode on purpose, put
-`MATURA_COMPOSE_AUTH=dev` in the same file, or `export` it. `down -v` forgets the choice with the data, but not the
+run the command from [step 2](#how-to-start-matura) and start again. To switch to developer mode on purpose, change
+that line of the same file to `MATURA_COMPOSE_AUTH=dev`, or `export` it. `down -v` forgets the choice with the data, but not the
 settings file.
 
 1. Start with `docker compose -f deploy/compose/compose.yaml up --build -d` and open http://localhost:6001/portal/.

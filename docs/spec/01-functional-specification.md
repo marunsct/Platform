@@ -52,6 +52,7 @@ Requirement ids are stable; acceptance criteria are tested by the sprint named.
 | ID-6 | Signing out of one app ends the session for every app in the installation (single sign-out) | the other app's next request is refused within the token lifetime (5 min) | TS5 |
 | ID-7 | Apps get a short-lived access token (5 min) and a rotating refresh token; tokens carry user, tenant, workspace, roles and a version (contract §2) | token under 2 KB | TS5 |
 | ID-8 | Machine clients (an app's background workers) use client credentials and act on one tenant at a time | a worker token names its tenant and is refused for another tenant | TS7 |
+| ID-9 | A signed-in user connects Google or GitHub to their account from the account page and disconnects it there. Disconnecting needs a sign-in from the last five minutes (and the second factor when the account has one) and is refused when it is the account's last way in. Every change, wherever made, is audited and mailed to the user | an old session is made to sign in again; an account made by Google with no password cannot disconnect it (409); a link made on Keycloak's page is audited when next seen | portals plan §3 |
 
 ### 4.2 Tenants and workspaces (TN)
 
@@ -82,14 +83,18 @@ Requirement ids are stable; acceptance criteria are tested by the sprint named.
 | RL-1 | Operators register an app from its manifest (`matura app apply`), which creates its OIDC client, its permission catalogue, its starter roles, its default role and its data-mode settings | applying the same manifest twice changes nothing | TS2 / TS5 |
 | RL-2 | Tenants enable or disable apps; a disabled app refuses the tenant's users | token request for a disabled app fails | TS2 |
 | RL-3 | Admins grant app roles to members for the whole tenant or one workspace; a member can hold several roles | grants appear in the next token and in the app's contract tables | TS2 / TS7c |
-| RL-4 | New members of a tenant get each enabled app's default role unless the invitation says otherwise | tested | TS6 |
-| RL-5 | Tenant `owner` and `admin` imply the app's highest role only if the manifest says so (`ownerRole`) | AgentCanvas owners are `admin`; DevFlow owners are `admin` | TS2 |
+| RL-4 | Nothing is granted by default: a new member gets the app roles and role collections their invitation or sign-up link names, the collections marked "everyone who joins" and their directory groups' roles, and nothing else. The manifest's default role is only the role suggested where an admin picks one | a member invited with nothing has a token without roles and sees no app; pending invitations from before the change keep the default roles they promised | TS6 |
+| RL-5 | Only the tenant role `owner` implies an app's role, the manifest's `owner_role`, without a grant; admins hold the roles they are given. This holds for a new tenant from the moment it exists. Each tenant made before the rule changes once (after migration 0073): its admins' implicit roles become grants first, nothing is revoked, and its owners are told and can review what the earlier rules gave | AgentCanvas owners are `admin`; an admin promoted after the change holds nothing until given it; the change run twice changes nothing | TS2 |
 | RL-6 | Apps check permissions, not role names: the token's `perms` claim, or the SDK's `require_permission("workflow.write")`; role names are for people | example app uses permissions only | TS5 / TS7 |
 | RL-7 | Custom roles per tenant (a new name with a subset of the app's permissions) | M2 | TS8 |
 | RL-8 | Operators create, rename, edit and delete an app's roles in Matura, picking permissions from the app's catalogue; no app release is needed | a new role is grantable at once; a permission outside the catalogue is refused | TS2 |
 | RL-9 | Role changes reach apps without a release: `app.role.*` events update `matura_app_role`, and the next token carries the new `perms` | DevFlow honours an edited role within one token lifetime (5 min) | TS5 / TS7c |
 | RL-10 | Re-applying a manifest never overwrites a role created or edited in Matura, and refuses to drop a permission a role still uses | tested | TS2 |
 | RL-11 | A role that someone holds, or that is the app's default role, cannot be deleted | refused with the reason | TS2 |
+| RL-12 | Owners and admins make role collections: roles of any enabled apps, each for the whole tenant or one workspace; at most 100 per tenant and 50 roles each | a role of an app that is not enabled, a foreign workspace or a 101st collection is refused | portals plan §2 |
+| RL-13 | A collection is given to members, directory groups, invitations, sign-up links, or everyone who joins. Giving it makes ordinary grants, which tokens, events, the change feed and the contract tables show like any other; changing or taking it changes them for everyone who holds it | two tiles after a collection with roles in two apps is given; removing a role removes that grant for everyone | portals plan §2 |
+| RL-14 | A grant a collection made cannot be revoked by hand (409 naming the collection); it goes when no collection of the person wants it. A change reaching more than 1,000 people is applied in the background, the collection showing `applying` | 1,500 people: 202, then every grant in place | portals plan §2 |
+| RL-15 | A sign-up link cannot give a collection that holds an app's owner role or a role with every permission, and such a role cannot be added to a collection a working link gives | refused with the reason | portals plan §2 |
 
 ### 4.5 Data placement (DP)
 
@@ -136,6 +141,8 @@ Requirement ids are stable; acceptance criteria are tested by the sprint named.
 | OP-3 | Support access: an operator asks for read-only access to one tenant for at most 8 hours with a reason; an owner approves or denies it (or the tenant allows access without approval, or turns requests off); owners can revoke it and the operator can end it; it expires by itself; the tenant sees every request, decision and use. No token impersonation | TS10 |
 | CO-3 | Account page for every user: profile, tenants, sessions, sign-out everywhere | TS8 |
 | CO-4 | Embeddable React components for apps that prefer their own pages: tenant switcher, members table, invite dialog | TS7 / TS8 |
+| CO-5 | Each tenant has a portal for its members at `/portal/o/<slug>`: the apps they may open, under the tenant's logo, accent colour, welcome line and support link, with no admin navigation. Members land there after sign-in; owners and admins land on the tenant's home. Before sign-in nothing about a tenant is shown, and a non-member gets the same answer as for an unknown name | portals plan §1 |
+| CO-6 | A tenant's owners may connect a portal of their own: Matura makes it an OIDC client bound to that tenant, whose tokens exist only for the tenant's active members and work only on the read-only Portal API ([04](04-portal-api.md)); members are sent there once an owner turns that on. Operators can forbid it (setting, plan) or turn off one tenant's | portals plan §1 |
 
 ## 5. Main journeys
 

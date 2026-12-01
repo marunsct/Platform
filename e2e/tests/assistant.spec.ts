@@ -32,30 +32,31 @@ test("operator: the model configuration page stores a local model, and never sho
   const page = await as("operator");
   await visit(page, "/operator/assistant", "Assistant");
   const status = page.getByRole("region", { name: "Status" });
-  await expect(status).toContainText("Off");
+  // an installation where nothing was ever configured says so; otherwise it is configured and off
+  await expect(status).toContainText(/Off|not set up/);
 
   await page.getByRole("radio", { name: /Local model/ }).check();
   // .invalid never resolves: the test reaches no server at all
   await page.getByLabel("Address").fill("http://model.e2e.invalid:11434/v1");
   await page.getByLabel("Model name").fill("llama3.1");
   await page.getByLabel("Where answers come from").fill("Model: Llama, running on this installation");
-  await page.getByLabel("What it may do").selectOption("read");
+  await page.getByRole("radio", { name: "Also look things up in the organisation" }).check();
   await page.getByRole("button", { name: "Test connection" }).click();
   await expect(page.getByRole("status").filter({ hasText: "The connection test failed" })).toBeVisible({ timeout: 30_000 });
   await expect(page.getByText("the server was not reached")).toBeVisible();
-  await page.getByRole("button", { name: "Save" }).click();
+  await page.getByRole("button", { name: "Save without turning on" }).click();
   await expect(page.getByText("Assistant configuration saved")).toBeVisible();
 
   await page.reload();
   await expect(page.getByLabel("Address")).toHaveValue("http://model.e2e.invalid:11434/v1");
   await expect(page.getByLabel("Model name")).toHaveValue("llama3.1");
-  await expect(page.getByLabel("What it may do")).toHaveValue("read");
+  await expect(page.getByRole("radio", { name: "Also look things up in the organisation" })).toBeChecked();
   await expect(status).toContainText("Off"); // saving does not turn it on
 
   // a key typed in is sealed and never comes back, to the page or to the API
   const key = `e2e-local-key-${seed().run}`;
   await page.getByLabel("API key").fill(key);
-  await page.getByRole("button", { name: "Save" }).click();
+  await page.getByRole("button", { name: "Save without turning on" }).click();
   await expect(page.getByRole("group", { name: "API key" })).toContainText("Key set");
   await page.reload();
   await expect(page.getByRole("group", { name: "API key" })).toContainText("Fingerprint");
@@ -87,7 +88,7 @@ test("owner: asks for a change, confirms the card, and the audit log says it cam
   const before = await owner<{ items: { name: string }[] }>("GET", `/v1/tenants/${tenant.id}/workspaces`);
   expect(before.items.map((w) => w.name)).not.toContain("Launch planning"); // proposing changed nothing
 
-  await card.getByRole("button", { name: "Confirm" }).click();
+  await card.getByRole("button", { name: "Create workspace" }).click(); // the card's verb (catalogue action)
   await expect(card).toContainText("Done.");
   const after = await owner<{ items: { name: string }[] }>("GET", `/v1/tenants/${tenant.id}/workspaces`);
   expect(after.items.map((w) => w.name)).toContain("Launch planning");
@@ -98,4 +99,32 @@ test("owner: asks for a change, confirms the card, and the audit log says it cam
   const events = await owner<{ items: { action: string; actor: { via?: { kind: string; conversation?: string } } }[] }>(
     "GET", `/v1/tenants/${tenant.id}/audit?action=workspace.created`);
   expect(events.items.some((e) => e.actor.via?.kind === "assistant" && !!e.actor.via.conversation)).toBe(true);
+});
+
+test("owner: a task card opens the server's form, which proposes a card and changes nothing until it is confirmed", async ({ as, browser }) => {
+  test.setTimeout(120_000);
+  const { run, tenant } = seed();
+  const owner = await caller(browser, "owner");
+  const email = `task-form-${run}@portal.e2e.test`;
+  const invited = async () => (await owner<{ items: { email: string }[] }>("GET", `/v1/tenants/${tenant.id}/invitations`)).items.some((i) => i.email === email);
+
+  const page = await as("owner");
+  await visit(page, `/t/${tenant.id}/members`, "Members");
+  await page.getByRole("button", { name: "Assistant", exact: true }).click();
+  const panel = page.getByRole("complementary", { name: "Assistant" });
+  await panel.getByRole("button", { name: "New conversation" }).click();
+  // the welcome's task card: no message is sent and no model is asked
+  await panel.getByRole("button", { name: "Invite someone" }).click();
+  const form = panel.getByRole("group", { name: "Form: Invite someone" });
+  await form.getByLabel("Email address").fill(email);
+  await form.getByRole("button", { name: "Continue" }).click();
+  await expect(form.getByText("Role collections").or(form.getByText("App roles")).first()).toBeVisible(); // the second step
+  await form.getByRole("button", { name: "Continue" }).click();
+
+  const card = panel.getByRole("group", { name: `Proposed change: Invite ${email} as member` });
+  await expect(card).toBeVisible({ timeout: 30_000 });
+  expect(await invited()).toBe(false); // a submitted form is a proposal, nothing more
+  await card.getByRole("button", { name: "Send invitation" }).click();
+  await expect(card).toContainText("Done.");
+  expect(await invited()).toBe(true);
 });

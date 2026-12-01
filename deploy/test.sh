@@ -545,7 +545,7 @@ starts "CM1 a first start needs no choice" "" dev
 starts "CM1 development mode stays without a choice" "" dev
 starts "CM1 real sign-in on request" oidc oidc
 stops "CM1 real sign-in is not dropped for lack of the choice" "" "NOT STARTING maturad"
-stops "CM1 nor on the next try" "" "echo MATURA_COMPOSE_AUTH=oidc > deploy/compose/.env"
+stops "CM1 nor on the next try" "" "echo MATURA_COMPOSE_AUTH=oidc >> deploy/compose/.env"
 starts "CM1 real sign-in again" oidc oidc
 starts "CM1 development mode when asked for" dev dev
 starts "CM1 and then it is the remembered mode" "" dev

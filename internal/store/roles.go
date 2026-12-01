@@ -199,6 +199,9 @@ func deleteRole(ctx context.Context, tx pgx.Tx, app App, r Role, v int64, defaul
 	if _, err := tx.Exec(ctx, `DELETE FROM role_grant WHERE app_id = $1 AND role = $2`, app.ID, r.Name); err != nil {
 		return err
 	}
+	if err := removeRoleFromCollections(ctx, tx, app, r.Name, v); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, `DELETE FROM app_role WHERE app_id = $1 AND name = $2`, app.ID, r.Name); err != nil {
 		return err
 	}
@@ -344,6 +347,9 @@ func (s *Store) UpdateRole(ctx context.Context, sc Scope, appSlug, name string, 
 			return err
 		}
 		if err := renameRoleInSCIMMappings(ctx, tx, app.ID, cur.Name, newName, v); err != nil {
+			return err
+		}
+		if err := renameRoleInCollections(ctx, tx, app.ID, cur.Name, newName, v); err != nil {
 			return err
 		}
 		return renameRoleInInvitations(ctx, tx, app.Slug, cur.Name, newName, v)

@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
-// Installation › Assistant (docs/review/2026-11-29-assistant.md §11.4): which model the assistant uses, its address and
-// key, turning it on and off, a connection test, and today's use. The key is write-only: it is typed here, sent, and
+// Installation › Assistant (docs/review/2026-11-29-assistant.md §11.4, laid out as 2026-11-30-assistant-ux.md §4.13):
+// the state and today's use on top, then the three steps of setting it up (connect a model, choose what it may do, say
+// what people are told), and one primary button at the foot. The key is write-only: it is typed here, sent, and
 // forgotten; the server says only whether one is set, its fingerprint and since when.
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Bot } from "lucide-react";
+import { Bot, ChevronRight } from "lucide-react";
 import { useApp } from "../app/context";
 import { PageHeader, QueryView, errorText, formatDateTime } from "../app/states";
 import { ApiError } from "../lib/api";
 import { sentence } from "../lib/errors";
-import { Badge, Button, Card, Checkbox, ConfirmDialog, DescriptionList, EmptyState, Field, InlineAlert, Input, RadioCards, Section, Select, useToast } from "../ui";
+import { Badge, Button, Card, Checkbox, ConfirmDialog, EmptyState, Field, InlineAlert, Input, Meter, RadioCards, Section, Select, useToast } from "../ui";
 import { auditChanged, operatorKeys } from "./api";
 
 type Provider = "anthropic" | "openai" | "openai-compatible" | "fake";
@@ -60,6 +61,8 @@ const PRESETS: Record<Provider, { url: string; model: string; efforts: string[] 
   fake: { url: "", model: "", efforts: [] },
 };
 
+const EFFORTS: Record<string, string> = { "": "Default", none: "None", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Maximum" };
+
 const LOCAL_ADDRESSES: [string, string][] = [
   ["Ollama in Compose", "http://ollama:11434/v1"],
   ["Ollama on the host", "http://host.docker.internal:11434/v1"],
@@ -71,7 +74,8 @@ interface Form {
   url: string;
   model: string;
   effort: string;
-  label: string;
+  /** undefined: not written by anyone, so it follows the provider and the model. */
+  label: string | undefined;
   level: "answers" | "read" | "all";
   tenantDefault: "" | "on" | "off";
   /** undefined: not changed here. */
@@ -86,13 +90,45 @@ function fieldsFor(s: AssistantSettings, provider: Provider): Pick<Form, "provid
     : { provider, url: preset.url, model: preset.model, effort: "" };
 }
 
-const formOf = (s: AssistantSettings): Form => ({
-  ...fieldsFor(s, s.provider || "anthropic"),
-  label: s.label,
-  level: s.level || "all",
-  tenantDefault: s.tenant_default,
-  fallback: undefined,
-});
+/** Whether an address is evidently on the installation's own machine or private network. */
+function isPrivateHost(host: string): boolean {
+  if (host.startsWith("[")) return /^\[(::1\]|f[cd])/.test(host);
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) return /^(10|127|192\.168|172\.(1[6-9]|2\d|3[01]))\./.test(host);
+  // a bare name is a Compose service or a machine on this network
+  return !host.includes(".") || /\.(internal|local|localhost|lan|home\.arpa)$/.test(host);
+}
+
+/** The sentence about where answers come from that a provider, address and model suggest; "" while they cannot. */
+function suggestedLabel({ provider, url, model }: Pick<Form, "provider" | "url" | "model">): string {
+  const name = model.trim();
+  if (!name || provider === "fake") return "";
+  let host: string;
+  try {
+    host = new URL(url.trim() || PRESETS[provider].url).hostname;
+  } catch {
+    return "";
+  }
+  if (!host) return "";
+  const own = PRESETS[provider].url;
+  let where = `at ${host}`;
+  if (provider === "openai-compatible") {
+    if (isPrivateHost(host)) where = "running on this installation";
+  } else if (host === new URL(own).hostname) where = provider === "anthropic" ? "at Anthropic" : "at OpenAI";
+  return `Model: ${name}, ${where}`.slice(0, 300);
+}
+
+const labelOf = (f: Form) => f.label ?? suggestedLabel(f);
+
+function formOf(s: AssistantSettings): Form {
+  const fields = fieldsFor(s, s.provider || "anthropic");
+  return {
+    ...fields,
+    label: s.label && s.label !== suggestedLabel(fields) ? s.label : undefined,
+    level: s.level || "all",
+    tenantDefault: s.tenant_default,
+    fallback: undefined,
+  };
+}
 
 /** The PATCH and test body: what the form holds. The provider's own address is sent as none. */
 function bodyOf(f: Form, key: string) {
@@ -102,7 +138,7 @@ function bodyOf(f: Form, key: string) {
     base_url: url === PRESETS[f.provider].url ? "" : url,
     model: f.model.trim(),
     effort: PRESETS[f.provider].efforts.length ? f.effort : "",
-    label: f.label.trim(),
+    label: labelOf(f).trim(),
     level: f.level,
     tenant_default: f.tenantDefault,
     ...(f.provider === "anthropic" && f.fallback !== undefined ? { refusal_fallback: f.fallback } : {}),
@@ -148,41 +184,65 @@ const STATUS = {
   error: { tone: "danger", word: "Error", text: "The assistant is turned on, but this configuration cannot be used." },
 } as const;
 
-function Status({ settings: s }: { settings: AssistantSettings }) {
+/** What the assistant is doing now, with the way to stop it and today's use against the daily budget. */
+function Status({ settings: s, action, failure }: { settings: AssistantSettings; action: ReactNode; failure: ReactNode }) {
+  // nothing has ever been set up: there is no state or use to report yet
+  if (!s.provider && !s.enabled) {
+    return (
+      <section aria-label="Status">
+        <EmptyState icon={<Bot />} title="The assistant is not set up">
+          Three steps: connect a model, choose what it may do, turn it on.
+        </EmptyState>
+      </section>
+    );
+  }
   const status = STATUS[s.status];
   const u = s.usage_today;
-  const n = (v: number) => v.toLocaleString();
+  const count = (v: number, one: string) => `${v.toLocaleString()} ${one}${v === 1 ? "" : "s"}`;
   return (
-    <>
-      <Section title="Status" label="Status">
-        <Card className="flex flex-col gap-2 p-4">
-          <p className="flex flex-wrap items-center gap-2 text-body text-fg">
+    <section aria-label="Status">
+      <Card className="flex flex-col gap-3 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+          <p className="flex min-w-0 flex-wrap items-center gap-2 text-body text-fg">
             <Badge tone={status.tone}>{status.word}</Badge>
             {status.text}
           </p>
-          {s.status === "error" && s.last_error ? <InlineAlert tone="danger">{sentence(s.last_error)}</InlineAlert> : null}
-          {s.endpoint ? (
-            <p className="text-small break-all text-fg-muted">
-              Requests go to {s.endpoint}
-              {s.model_is_local ? ", on this installation's own network" : ""}.
-            </p>
-          ) : null}
-        </Card>
-      </Section>
-      <Section title="Use today" label="Use today" description="Across every organisation, since midnight UTC.">
-        <Card>
-          <DescriptionList
-            items={[
-              { label: "Messages", value: n(u.turns) },
-              { label: "Tool calls", value: n(u.tool_calls) },
-              { label: "Input tokens", value: n(u.input_tokens) },
-              { label: "Output tokens", value: n(u.output_tokens) },
-              { label: "Daily token budget", value: s.daily_token_budget ? n(s.daily_token_budget) : "none" },
-            ]}
-          />
-        </Card>
-      </Section>
-    </>
+          {action}
+        </div>
+        {failure}
+        {s.status === "error" && s.last_error ? <InlineAlert tone="danger">{sentence(s.last_error)}</InlineAlert> : null}
+        {s.endpoint ? (
+          <p className="text-small break-all text-fg-muted">
+            Requests go to {s.endpoint}
+            {s.model_is_local ? ", on this installation's own network" : ""}.
+          </p>
+        ) : null}
+        <div className="flex flex-col gap-1.5">
+          <Meter label="Used today" used={u.input_tokens + u.output_tokens} limit={s.daily_token_budget || null} unit="tokens" />
+          <p className="text-small text-fg-muted">
+            {count(u.turns, "message")} · {count(u.tool_calls, "tool call")} · every organisation, since midnight UTC
+          </p>
+        </div>
+      </Card>
+    </section>
+  );
+}
+
+/** One of the three steps of setting the assistant up. */
+function Step({ n, name, children }: { n: number; name: string; children: ReactNode }) {
+  return (
+    <Section
+      title={
+        <>
+          <span className="tabular mr-2 text-fg-muted">{n}</span>
+          {name}
+        </>
+      }
+      label={name}
+      className="gap-4!"
+    >
+      {children}
+    </Section>
   );
 }
 
@@ -206,6 +266,7 @@ function Result({ result: r }: { result: TestResult }) {
 }
 
 type Doing = "save" | "on" | "off" | "test" | "remove";
+type Place = "status" | "test" | "foot";
 
 function Configuration({ settings, reload }: { settings: AssistantSettings; reload: () => Promise<AssistantSettings> }) {
   const { ep } = useApp();
@@ -219,9 +280,11 @@ function Configuration({ settings, reload }: { settings: AssistantSettings; relo
   const [replacing, setReplacing] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [doing, setDoing] = useState<Doing | null>(null);
-  const [failure, setFailure] = useState<{ field?: string; text: string } | null>(null);
+  // at: where a refusal that names no field on show is said, beside what was pressed
+  const [failure, setFailure] = useState<{ field?: string; text: string; at: Place } | null>(null);
+  const [advanced, setAdvanced] = useState(false);
   const [result, setResult] = useState<TestResult | null>(null);
-  const dirty = key !== "" || JSON.stringify(form) !== JSON.stringify(formOf(base));
+  const dirty = key !== "" || JSON.stringify(bodyOf(form, "")) !== JSON.stringify(bodyOf(formOf(base), ""));
   // a change made elsewhere is taken up while nothing here is unsaved
   if (settings.version > base.version && !dirty && !doing) {
     setBase(settings);
@@ -237,10 +300,11 @@ function Configuration({ settings, reload }: { settings: AssistantSettings; relo
   const moved = base.api_key_set && (form.provider !== base.provider || origin(form.provider, form.url) !== origin(base.provider, base.base_url));
   const askKey = !base.api_key_set || moved || replacing;
   const error = (field: string) => (failure?.field === field ? sentence(failure.text) : undefined);
-  const shownFields = ["provider", "base_url", "model", "effort", "label", "level", "tenant_default", ...(askKey ? ["api_key"] : [])];
+  const shownFields = ["provider", "base_url", "model", "api_key", "level", "tenant_default", "label", ...(preset.efforts.length ? ["effort"] : [])];
 
   /** One request at a time. Not react-query mutations: their cache would keep the key. */
   async function run(what: Doing, request: () => Promise<void>) {
+    const at: Place = what === "test" ? "test" : what === "off" ? "status" : "foot";
     setDoing(what);
     setFailure(null);
     setResult(null);
@@ -254,13 +318,13 @@ function Configuration({ settings, reload }: { settings: AssistantSettings; relo
           setForm(formOf(fresh));
           setKey("");
           setReplacing(false);
-          setFailure({ text: "Someone else changed this configuration. The form now shows the current one: make your change again" });
+          setFailure({ at, text: "Someone else changed this configuration. The form now shows the current one: make your change again" });
         } catch (again) {
-          setFailure({ text: errorText(again) });
+          setFailure({ at, text: errorText(again) });
         }
       } else if (e instanceof ApiError && e.code === "invalid-configuration") {
-        setFailure({ field: e.field, text: e.detail });
-      } else setFailure({ text: errorText(e) });
+        setFailure({ at, field: e.field, text: e.detail });
+      } else setFailure({ at, text: errorText(e) });
     }
     setDoing(null);
   }
@@ -295,19 +359,45 @@ function Configuration({ settings, reload }: { settings: AssistantSettings; relo
     setRemoving(false);
   };
   const busy = doing !== null;
+  // the newer of what the query and this page's own requests have said
+  const current = settings.version >= base.version ? settings : base;
+  const refusal = (at: Place) =>
+    failure?.at === at && !(failure.field && shownFields.includes(failure.field)) ? (
+      <InlineAlert role="alert" tone="danger">
+        {sentence(failure.field ? `${failure.field}: ${failure.text}` : failure.text)}
+      </InlineAlert>
+    ) : null;
+  const refused = (field: string) =>
+    error(field) ? (
+      <InlineAlert role="alert" tone="danger">
+        {error(field)}
+      </InlineAlert>
+    ) : null;
+  const shownLabel = labelOf(form);
 
   return (
     <div className="flex max-w-form flex-col gap-8">
-      <Status settings={settings.version >= base.version ? settings : base} />
-      <Section title="Model" label="Model">
-        <form
-          noValidate
-          className="flex flex-col gap-4"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (!busy) void save();
-          }}
-        >
+      <Status
+        settings={current}
+        failure={refusal("status")}
+        action={
+          base.enabled ? (
+            <Button variant="danger-ghost" loading={doing === "off"} disabled={busy} onClick={() => void turnOff()}>
+              Turn off
+            </Button>
+          ) : null
+        }
+      />
+      <form
+        noValidate
+        className="flex flex-col gap-8"
+        // Enter in a field saves; it never turns the assistant on
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!busy && dirty) void save();
+        }}
+      >
+        <Step n={1} name="Connect a model">
           <RadioCards
             label="Provider"
             value={form.provider}
@@ -324,7 +414,7 @@ function Configuration({ settings, reload }: { settings: AssistantSettings; relo
               ...(base.provider === "fake" ? [{ value: "fake" as const, label: "Fake", description: "Development only." }] : []),
             ]}
           />
-          {error("provider") ? <InlineAlert tone="danger">{error("provider")}</InlineAlert> : null}
+          {refused("provider")}
           <div className="flex flex-col gap-2">
             <Field
               label="Address"
@@ -351,7 +441,7 @@ function Configuration({ settings, reload }: { settings: AssistantSettings; relo
             {local ? (
               <div className="flex flex-wrap gap-2">
                 {LOCAL_ADDRESSES.map(([name, url]) => (
-                  <Button key={url} size="sm" onClick={() => set({ url })}>
+                  <Button key={url} size="sm" disabled={busy} onClick={() => set({ url })}>
                     {name}
                   </Button>
                 ))}
@@ -416,74 +506,114 @@ function Configuration({ settings, reload }: { settings: AssistantSettings; relo
               {error("api_key") ? <InlineAlert tone="danger">{error("api_key")}</InlineAlert> : null}
             </div>
           )}
-          <Field label="Where answers come from" error={error("label")} hint="Shown to everyone who uses the assistant, such as “Model: Llama, running on this installation”. Required to turn it on.">
-            {(id) => <Input id={id} value={form.label} onChange={(e) => set({ label: e.target.value })} maxLength={300} />}
-          </Field>
-          <Field label="What it may do" error={error("level")} hint="Every change it proposes waits for the person to confirm it.">
-            {(id) => (
-              <Select id={id} value={form.level} onChange={(e) => set({ level: e.target.value as Form["level"] })}>
-                <option value="answers">Answer from the documentation only</option>
-                <option value="read">Also read the organisation's data</option>
-                <option value="all">Also propose changes</option>
-              </Select>
-            )}
-          </Field>
-          {preset.efforts.length ? (
-            <Field label="Effort" error={error("effort")} hint="How much the model thinks before it answers.">
-              {(id) => (
-                <Select id={id} value={form.effort} onChange={(e) => set({ effort: e.target.value })}>
-                  {preset.efforts.map((v) => (
-                    <option key={v} value={v}>
-                      {v === "" ? "Default" : v === "none" ? "Send none" : v}
-                    </option>
-                  ))}
-                </Select>
-              )}
-            </Field>
-          ) : null}
-          <Field label="For organisations that have not chosen" error={error("tenant_default")} hint="Their owners can turn it on or off in Settings.">
-            {(id) => (
-              <Select id={id} value={form.tenantDefault} onChange={(e) => set({ tenantDefault: e.target.value as Form["tenantDefault"] })}>
-                <option value="">Automatic: on for a model on a private network, otherwise off</option>
-                <option value="on">On</option>
-                <option value="off">Off</option>
-              </Select>
-            )}
-          </Field>
-          {form.provider === "anthropic" ? (
-            <Checkbox
-              label="Let Anthropic answer a declined request with another model"
-              description="Its server-side refusal fallback."
-              checked={form.fallback ?? base.refusal_fallback ?? bodyOf(form, "").base_url === ""}
-              onChange={(e) => set({ fallback: e.target.checked })}
-            />
-          ) : null}
-          {failure && !(failure.field && shownFields.includes(failure.field)) ? (
-            <InlineAlert role="alert" tone="danger">
-              {sentence(failure.field ? `${failure.field}: ${failure.text}` : failure.text)}
-            </InlineAlert>
-          ) : null}
-          {result ? <Result result={result} /> : null}
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-col items-start gap-2">
             <Button loading={doing === "test"} disabled={busy} onClick={() => void test()}>
               Test connection
             </Button>
-            <Button type="submit" variant={base.enabled ? "primary" : "secondary"} loading={doing === "save"} disabled={busy}>
-              Save
-            </Button>
+            <p className="text-small text-fg-muted">It tries what the form holds, without saving it.</p>
+            {refusal("test")}
+            {result ? <Result result={result} /> : null}
+          </div>
+        </Step>
+        <Step n={2} name="What it may do">
+          <RadioCards
+            label="What it may do"
+            hideLabel
+            value={form.level}
+            disabled={busy}
+            onChange={(level) => set({ level })}
+            options={[
+              { value: "answers", label: "Answer from the documentation", description: "It reads nothing of an organisation's data." },
+              { value: "read", label: "Also look things up in the organisation", description: "With the permissions of the person asking, and no others." },
+              { value: "all", label: "Also prepare changes", description: "Each one is confirmed by the person before anything changes." },
+            ]}
+          />
+          {refused("level")}
+          <div className="flex flex-col gap-1.5">
+            <RadioCards
+              label="For organisations that have not chosen"
+              value={form.tenantDefault || "automatic"}
+              disabled={busy}
+              onChange={(v) => set({ tenantDefault: v === "automatic" ? "" : v })}
+              options={[
+                { value: "automatic", label: "Automatic", description: "On for a model on a private network, otherwise off." },
+                { value: "on", label: "On", description: "They have it until an owner turns it off." },
+                { value: "off", label: "Off", description: "They have it once an owner turns it on." },
+              ]}
+            />
+            <p className="text-small text-fg-muted">Their owners can turn it on or off in Settings.</p>
+            {refused("tenant_default")}
+          </div>
+        </Step>
+        <Step n={3} name="What people are told">
+          <Field label="Where answers come from" error={error("label")} hint="Everyone who uses the assistant sees this. It is filled in from the model until you write your own. Required to turn it on.">
+            {(id) => <Input id={id} value={shownLabel} onChange={(e) => set({ label: e.target.value })} maxLength={300} />}
+          </Field>
+          {shownLabel.trim() ? (
+            <div role="group" aria-label="Preview" className="flex flex-col gap-1">
+              <p className="text-small font-medium text-fg">Shown in the panel as</p>
+              <p className="flex max-w-100 items-baseline gap-1 rounded-sm border border-border bg-bg-subtle px-3 py-2 text-caption text-fg-muted">
+                <span className="truncate">{shownLabel.trim()}</span>
+                <span className="shrink-0">· What is sent?</span>
+              </p>
+            </div>
+          ) : null}
+        </Step>
+        {preset.efforts.length || form.provider === "anthropic" ? (
+          <details className="group" open={advanced || !!error("effort")} onToggle={(e) => setAdvanced(e.currentTarget.open)}>
+            <summary className="inline-flex cursor-pointer list-none items-center gap-1 rounded-sm text-body font-medium text-fg">
+              <ChevronRight aria-hidden className="size-4 transition-transform group-open:rotate-90" />
+              Advanced
+            </summary>
+            <div className="mt-3 flex flex-col gap-4">
+              {preset.efforts.length ? (
+                <Field label="Effort" error={error("effort")} hint="How much the model thinks before it answers.">
+                  {(id) => (
+                    <Select id={id} value={form.effort} disabled={busy} onChange={(e) => set({ effort: e.target.value })}>
+                      {preset.efforts.map((v) => (
+                        <option key={v} value={v}>
+                          {EFFORTS[v] ?? v}
+                        </option>
+                      ))}
+                    </Select>
+                  )}
+                </Field>
+              ) : null}
+              {form.provider === "anthropic" ? (
+                <Checkbox
+                  label="Let Anthropic answer a declined request with another model"
+                  description="Its server-side refusal fallback."
+                  disabled={busy}
+                  checked={form.fallback ?? base.refusal_fallback ?? bodyOf(form, "").base_url === ""}
+                  onChange={(e) => set({ fallback: e.target.checked })}
+                />
+              ) : null}
+            </div>
+          </details>
+        ) : null}
+        <div className="flex flex-col gap-3 border-t border-border pt-4">
+          {refusal("foot")}
+          <div className="flex flex-wrap justify-end gap-2">
             {base.enabled ? (
-              <Button variant="danger-ghost" loading={doing === "off"} disabled={busy} onClick={() => void turnOff()}>
-                Turn off
+              <Button type="submit" variant="primary" loading={doing === "save"} disabled={busy || !dirty}>
+                Save changes
               </Button>
             ) : (
-              <Button variant="primary" loading={doing === "on"} disabled={busy} onClick={() => void turnOn()}>
-                Turn on
-              </Button>
+              <>
+                {/* a configuration may be kept, or a key replaced, while the assistant stays off */}
+                {dirty ? (
+                  <Button type="submit" variant="ghost" loading={doing === "save"} disabled={busy}>
+                    Save without turning on
+                  </Button>
+                ) : null}
+                <Button variant="primary" loading={doing === "on"} disabled={busy} onClick={() => void turnOn()}>
+                  Turn on
+                </Button>
+              </>
             )}
           </div>
-          <p className="text-small text-fg-muted">Test connection tries what the form holds without saving it. {base.enabled ? "" : "Turn on saves it too."}</p>
-        </form>
-      </Section>
+        </div>
+      </form>
       <ConfirmDialog
         open={removing}
         onClose={() => setRemoving(false)}

@@ -4,13 +4,14 @@
 // (useSignupLinks, useSignupApps, linkBody) are kept apart from the markup so that the redesign restyles the markup
 // alone, and can move the section elsewhere.
 import { useState } from "react";
-import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link2 } from "lucide-react";
+import { CollectionPicker, fullAccess, NoAccessAlert, useCollections, useEnabledApps } from "./collections";
 import { useApp } from "./context";
 import { keys } from "./queries";
 import { signupLinksKey } from "./signupKey";
 import { Card, errorText, formatDate } from "./states";
-import type { NewSignupLink, Role, SignupLink, SignupLinkState } from "../lib/types";
+import type { NewSignupLink, SignupLink, SignupLinkState } from "../lib/types";
 import { Badge, Button, ConfirmDialog, CopyField, Dialog, Field, Input, Select, Table, Td, Th, THead, Tr, useToast, type Tone } from "../ui";
 
 export { signupLinksKey };
@@ -22,28 +23,14 @@ export function useSignupLinks(tid: string) {
 
 /** The enabled apps, each with the roles a link may give: not the app's owner role, not a role holding "*". */
 export function useSignupApps(tid: string, enabled: boolean) {
-  const { ep } = useApp();
-  const tenantApps = useQuery({ queryKey: keys.tenantApps(tid), queryFn: () => ep.tenantApps(tid), enabled });
-  const apps = useQuery({ queryKey: keys.apps, queryFn: ep.apps, enabled, staleTime: 300_000 });
-  const slugs = (tenantApps.data ?? []).filter((a) => a.status === "enabled").map((a) => a.app);
-  const roles = useQueries({ queries: slugs.map((s) => ({ queryKey: keys.roles(s), queryFn: () => ep.roles(s), staleTime: 60_000, enabled })) });
-  return slugs.map((slug, i) => {
-    const app = apps.data?.find((a) => a.slug === slug);
-    const all: Role[] = roles[i]?.data ?? [];
-    return {
-      slug,
-      name: app?.name ?? slug,
-      defaultRole: all.find((r) => r.is_default)?.name ?? app?.manifest.default_role,
-      roles: all.filter((r) => r.name !== app?.manifest.owner_role && !r.permissions.includes("*")),
-    };
-  });
+  return useEnabledApps(tid, enabled).list.map((a) => ({ ...a, roles: a.roles.filter((r) => !fullAccess(a, r)) }));
 }
 
 export type Expiry = "1d" | "7d" | "30d" | "date";
 const DAY = 24 * 3600;
 
 /** The request a filled-in dialog makes; a string is what is wrong with it. */
-export function linkBody(f: { label: string; expiry: Expiry; date: string; uses: string; domains: string; chosen: Record<string, string>; defaults: boolean }, now = Date.now()): NewSignupLink | string {
+export function linkBody(f: { label: string; expiry: Expiry; date: string; uses: string; domains: string; chosen: Record<string, string>; collections?: string[] }, now = Date.now()): NewSignupLink | string {
   const label = f.label.trim();
   if (!label) return "Give the link a label, such as the demo it is for.";
   const max_uses = Number(f.uses);
@@ -54,7 +41,9 @@ export function linkBody(f: { label: string; expiry: Expiry; date: string; uses:
     app_roles: Object.entries(f.chosen)
       .filter(([, role]) => role)
       .map(([app, role]) => ({ app, role })),
-    grant_defaults: f.defaults,
+    ...(f.collections?.length ? { collections: f.collections } : {}),
+    // nothing is given by default: a link gives what it names
+    grant_defaults: false,
     allowed_email_domains: f.domains.split(/[\s,;]+/).filter(Boolean),
     email_verification: "required",
   };
@@ -73,7 +62,29 @@ const stateWord: Record<SignupLinkState, string> = { active: "open", expired: "e
 
 const ANYONE = "Anyone who has this link and meets its rules becomes a member until it expires.";
 
-function NewLinkDialog({ tid, open, onClose, onMade, maxUses }: { tid: string; open: boolean; onClose: () => void; onMade: (l: SignupLink) => void; maxUses: number }) {
+/** What a link to this page may fill the new link's dialog with (lib/prefill.ts). */
+export interface SignupPrefill {
+  label?: string;
+  max_uses?: string;
+  domains?: string;
+  expiry?: string;
+}
+
+function NewLinkDialog({
+  tid,
+  open,
+  onClose,
+  onMade,
+  maxUses,
+  initial,
+}: {
+  tid: string;
+  open: boolean;
+  onClose: () => void;
+  onMade: (l: SignupLink) => void;
+  maxUses: number;
+  initial: SignupPrefill | undefined;
+}) {
   const { ep } = useApp();
   const qc = useQueryClient();
   const apps = useSignupApps(tid, open);
@@ -83,8 +94,26 @@ function NewLinkDialog({ tid, open, onClose, onMade, maxUses }: { tid: string; o
   const [uses, setUses] = useState("25");
   const [who, setWho] = useState<"anyone" | "domains">("anyone");
   const [domains, setDomains] = useState("");
-  const [what, setWhat] = useState<"defaults" | "chosen">("defaults");
   const [chosen, setChosen] = useState<Record<string, string>>({});
+  const [given, setGiven] = useState<string[]>([]);
+  const [filled, setFilled] = useState("");
+  const link = open && initial && Object.keys(initial).length ? JSON.stringify(initial) : "";
+  if (link !== filled) {
+    setFilled(link);
+    if (link) {
+      setLabel(initial?.label ?? "");
+      setExpiry((["1d", "30d"] as const).find((e) => e === initial?.expiry) ?? "7d");
+      setUses(initial?.max_uses ?? "25");
+      setWho(initial?.domains ? "domains" : "anyone");
+      setDomains(initial?.domains ?? "");
+      setChosen({});
+      setGiven([]);
+    }
+  }
+  const collections = useCollections(tid, open).data ?? [];
+  // a collection that gives full access to an app is refused, as such roles are
+  const offered = collections.filter((c) => !c.items.some((i) => i.full_access));
+  const nothing = !given.length && !Object.values(chosen).some(Boolean) && !collections.some((c) => c.on_join && c.items.length);
   const [invalid, setInvalid] = useState("");
   const make = useMutation({
     mutationFn: (body: NewSignupLink) => ep.createSignupLink(tid, body),
@@ -94,7 +123,7 @@ function NewLinkDialog({ tid, open, onClose, onMade, maxUses }: { tid: string; o
     },
   });
   const submit = () => {
-    const body = linkBody({ label, expiry, date, uses, domains: who === "domains" ? domains : "", chosen: what === "chosen" ? chosen : {}, defaults: what === "defaults" });
+    const body = linkBody({ label, expiry, date, uses, domains: who === "domains" ? domains : "", chosen, collections: given });
     if (typeof body === "string") return setInvalid(body);
     setInvalid("");
     make.mutate(body);
@@ -149,23 +178,22 @@ function NewLinkDialog({ tid, open, onClose, onMade, maxUses }: { tid: string; o
             {(id) => <Input id={id} placeholder="customer.com" value={domains} onChange={(e) => setDomains(e.target.value)} />}
           </Field>
         ) : null}
-        <Field label="What they get">
-          {(id) => (
-            <Select id={id} value={what} onChange={(e) => setWhat(e.target.value as "defaults" | "chosen")}>
-              <option value="defaults">The default role in every enabled app</option>
-              <option value="chosen">Roles I choose per app</option>
-            </Select>
-          )}
-        </Field>
+        {collections.length ? (
+          <CollectionPicker
+            collections={collections}
+            offered={offered}
+            value={given}
+            onChange={setGiven}
+            hint={offered.length < collections.length ? "Collections that give full access to an app cannot be used in a link." : undefined}
+          />
+        ) : null}
         {apps.length ? (
-          <ul aria-label="App roles" className="flex flex-col gap-2 text-[13px]">
-            {apps.map((a) =>
-              what === "defaults" ? (
-                <li key={a.slug} className="flex justify-between gap-3">
-                  <span className="text-fg">{a.name}</span>
-                  <span className="text-fg-muted">{a.defaultRole ?? "no default role"}</span>
-                </li>
-              ) : (
+          <div className="flex flex-col gap-2">
+            <p aria-hidden className="text-small font-medium text-fg">
+              Roles
+            </p>
+            <ul aria-label="App roles" className="flex flex-col gap-2 text-[13px]">
+              {apps.map((a) => (
                 <li key={a.slug}>
                   <Field label={a.name}>
                     {(id) => (
@@ -180,12 +208,13 @@ function NewLinkDialog({ tid, open, onClose, onMade, maxUses }: { tid: string; o
                     )}
                   </Field>
                 </li>
-              ),
-            )}
-          </ul>
+              ))}
+            </ul>
+          </div>
         ) : (
           <p className="text-[13px] text-fg-muted">No app is enabled here yet.</p>
         )}
+        {nothing ? <NoAccessAlert /> : null}
         <p className="text-xs text-fg-muted">Address confirmation: required. People confirm their email address before they join.</p>
         {error ? (
           <p role="alert" className="text-[13px] text-danger">
@@ -198,7 +227,16 @@ function NewLinkDialog({ tid, open, onClose, onMade, maxUses }: { tid: string; o
 }
 
 /** The section "Self sign-up": the links, making one, ending one or all. */
-export function SignupLinks({ tid }: { tid: string }) {
+export function SignupLinks({
+  tid,
+  prefill,
+  onClosed,
+}: {
+  tid: string;
+  /** Given when the page's link asks for the new link's dialog. */
+  prefill?: SignupPrefill;
+  onClosed?: () => void;
+}) {
   const { ep } = useApp();
   const qc = useQueryClient();
   const toast = useToast();
@@ -235,6 +273,11 @@ export function SignupLinks({ tid }: { tid: string }) {
       toast.error("Couldn't end every link", errorText(e));
     },
   });
+
+  const close = () => {
+    setMaking(false);
+    if (prefill) onClosed?.();
+  };
 
   const data = links.data;
   const open = data?.items.filter((l) => l.state === "active") ?? [];
@@ -308,7 +351,18 @@ export function SignupLinks({ tid }: { tid: string }) {
           </tbody>
         </Table>
       ) : null}
-      <NewLinkDialog tid={tid} open={making} maxUses={data?.max_uses ?? 1000} onClose={() => setMaking(false)} onMade={(l) => { setMaking(false); setMade(l); }} />
+      <NewLinkDialog
+        tid={tid}
+        // from a link too, where links may be made at all
+        open={making || (!!prefill && !!data?.allowed)}
+        initial={prefill}
+        maxUses={data?.max_uses ?? 1000}
+        onClose={close}
+        onMade={(l) => {
+          close();
+          setMade(l);
+        }}
+      />
       <Dialog open={!!made} onClose={() => setMade(null)} title="Sign-up link made" footer={<Button variant="primary" onClick={() => setMade(null)}>Done</Button>}>
         {made?.url ? <CopyField label="Sign-up link" value={made.url} hint={ANYONE} /> : null}
       </Dialog>

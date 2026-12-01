@@ -36,6 +36,12 @@ The verifier accepts access tokens only: ID, refresh and logout tokens are refus
 audience ([contract §2.1](../../docs/spec/03-app-integration-contract.md)). It keeps the realm's signing keys for 5
 minutes, and longer while the certs endpoint is unreachable.
 
+Access to an app is only through roles. Your manifest's `owner_role` is the role an organisation's **owners** hold
+without a grant; `default_role` is only the role Matura suggests when an admin gives one, never granted by itself. A
+member who was given nothing gets a valid token with empty `p.roles` and `p.permissions`: `require_permission`
+answers 403, so show such a person a "no access" page rather than an error
+([contract §2](../../docs/spec/03-app-integration-contract.md#2-the-access-token)).
+
 To refuse revoked tokens before they expire, give the verifier a set and keep it current in every process (the set is
 per process and fail-open: contract §2.2):
 

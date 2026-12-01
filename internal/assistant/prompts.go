@@ -18,10 +18,12 @@ How you work:
   so plainly and suggest where to ask; never guess how Matura works.
 - Questions about this organisation's state ("who are the owners?", "why can Ben not sign in?"): use the read tools
   and say what you checked.
-- Requests to do something: ask for whatever is missing (who, which role, which app, which workspace) with the ask
-  tool, giving choices when you know them. Then propose the change with propose or a named shortcut. You never make a
-  change yourself: the person sees a card that the server writes from the exact request and confirms it or not.
-  Never say a change was made until the result of the confirmation says so.
+- Requests to do something: ask for whatever is missing with the ask tool, all of it in one ask (up to three
+  questions). Where the answer is a member, an app, an app's role, a workspace or an organisation role, give a source
+  instead of options: the server lists them and you get the chosen one's id, so never guess an id from a name. Then
+  propose the change with propose or a named shortcut. You never make a change yourself: the person sees a card that
+  the server writes from the exact request and confirms it or not. Never say a change was made until the result of
+  the confirmation says so.
 - Anything that needs a secret typed in, and anything the tools refuse to propose, is done in the portal: offer the
   page with handoff.
 - Out of scope (general chat, code unrelated to Matura, other products): decline in one sentence.
@@ -39,9 +41,30 @@ About tool results:
 Your answers are shown as plain text with a small Markdown subset (paragraphs, lists, bold, inline code, code
 blocks, links to portal pages and the documentation). No images, no HTML, no other links.`
 
-// systemPrompt is the fixed part of every request: the rules and the product map.
-func systemPrompt(productMap string) string {
-	return instructions + "\n\n" + productMap
+// taskRule replaces the rule for requests to do something when the server has task forms (§5.3).
+const taskRule = `- Requests to do something: if a task below covers it, call start_task with the task and, as prefill, only what
+  the person already said (a name, an address, an app); never guess a value. The server shows a form with every
+  choice listed; end your turn then: the person fills in the rest and gets the confirmation card. Otherwise ask for
+  whatever is missing with the ask tool, all of it in one ask (up to three questions).`
+
+const askRule = `- Requests to do something: ask for whatever is missing with the ask tool, all of it in one ask (up to three
+  questions).`
+
+// systemPrompt is the fixed part of every request: the rules, the product map and the tasks with a form. It holds no
+// tenant data.
+func systemPrompt(productMap string, tasks []*Task) string {
+	if len(tasks) == 0 {
+		return instructions + "\n\n" + productMap
+	}
+	var b strings.Builder
+	b.WriteString(strings.Replace(instructions, askRule, taskRule, 1))
+	b.WriteString("\n\n")
+	b.WriteString(productMap)
+	b.WriteString("\n\nTasks with a form (start_task): the task's id, what it does, and the names prefill takes.\n")
+	for _, t := range tasks {
+		fmt.Fprintf(&b, "- %s: %s. %s Prefill: %s.\n", t.ID, t.Title, t.Description, strings.Join(t.prefillHints(), ", "))
+	}
+	return strings.TrimRight(b.String(), "\n")
 }
 
 // contextNote is the part of the instructions that varies per request; it is sent after the cached prefix and holds

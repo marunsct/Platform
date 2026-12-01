@@ -26,7 +26,7 @@ export function LoadingRows({ rows = 4 }: { rows?: number }) {
 
 export function NeedAdmin({ what }: { what: string }) {
   return (
-    <EmptyState icon={<Lock />} title="You need admin access">
+    <EmptyState icon={<Lock />} title="You need admin access" ask="error">
       Only owners and admins of this organisation can {what}. Ask one of them to change your role if you need it.
     </EmptyState>
   );
@@ -37,7 +37,7 @@ export function Forbidden({ error, what }: { error: ApiError; what: string }) {
   if (needsAdmin(error)) return <NeedAdmin what={what} />;
   const { title, text } = forbiddenMessage(error);
   return (
-    <EmptyState icon={<Lock />} title={title} action={error.code === SECOND_FACTOR ? <StepUpButton /> : undefined}>
+    <EmptyState icon={<Lock />} title={title} ask="error" action={error.code === SECOND_FACTOR ? <StepUpButton /> : undefined}>
       {text}
     </EmptyState>
   );
@@ -49,6 +49,7 @@ export function ErrorState({ error, onRetry, extra }: { error: unknown; onRetry?
   return (
     <EmptyState
       icon={<CircleAlert />}
+      ask="error"
       title={error instanceof ApiError && error.notFound ? "Not found" : "Couldn't load this"}
       action={
         onRetry || extra || stepUp ? (

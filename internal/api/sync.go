@@ -57,7 +57,7 @@ func (s *Server) myTenants(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"items": forApp(out)})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": nonNil(out)})
+	writeJSON(w, http.StatusOK, map[string]any{"items": s.choicesWithPortals(r.Context(), out)}) // portalapi.go
 }
 
 // appTenantChoice is all an app learns of its user's organisations: enough to offer a choice. The rest of a tenant's

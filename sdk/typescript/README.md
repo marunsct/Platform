@@ -40,6 +40,11 @@ ID, refresh and logout tokens are refused ([contract §2.1](../../docs/spec/03-a
 (`p.has("note.write")`, `*` grants all), not role names. When a token carries `perms_ref` instead of `perms`, call
 `p.expand(rolePermissions)` with the permissions per role from `matura_app_role`.
 
+Access to an app is only through roles. Your manifest's `owner_role` is the role an organisation's **owners** hold
+without a grant; `default_role` is only the role Matura suggests when an admin gives one, never granted by itself. A
+member who was given nothing gets a valid token with empty `roles` and `perms`: answer them with a "no access" page,
+not an error ([contract §2](../../docs/spec/03-app-integration-contract.md#2-the-access-token)).
+
 ## Revoked tokens
 
 To refuse revoked tokens before they expire, give the verifier a set and keep it current in every process (the set is
@@ -232,6 +237,48 @@ const ok = await api.check("notes", tenantId, `user:${p.userId}`, "editor", `doc
 const results = await api.batchCheck("notes", tenantId, checks, { fresh: true });  // up to 50, in order
 const docs = await api.listObjects("notes", tenantId, `user:${p.userId}`, "viewer", "document");
 ```
+
+## A portal of your own: `@matura/sdk/portal`
+
+A second entry of this package, with no dependency (not even on Node.js), for a portal an organisation builds itself:
+it signs the organisation's members in through Matura and lists the apps each may open from the
+[Portal API](../../docs/spec/04-portal-api.md). Guide, with a whole server example and the Content Security Policy:
+[organisation portals](../../docs/guide/portals.md); a portal without a build step: [sdk/portal-starter](../portal-starter/README.md).
+
+In the browser (a portal registered as signing in from **the browser**: a public client, PKCE, tokens in memory):
+
+```ts
+import { createPortal, PortalError } from "@matura/sdk/portal";
+
+const portal = createPortal({
+  matura: "https://matura.example.com",
+  issuer: "https://id.example.com/realms/matura",
+  clientId: "matura-portal-<organisation id>",
+  organisation: "acme",
+  postLogoutRedirectUri: "https://apps.acme.example/", // optional; redirectUri defaults to the page without its query
+});
+if (!(await portal.handleCallback()) && !portal.signedIn()) await portal.signIn();
+const { organisation, me, links } = await portal.organisation(); // name, logo, accent, welcome, support_url
+const apps = await portal.apps();                              // [{app, name, description, icon, url, roles, state}]
+// portal.user(), portal.signOut(); after PortalError "mfa_required": portal.signIn({ acrValues: "2" })
+```
+
+On a server (a portal registered as signing in from **its server**: a confidential client):
+
+| Function | Does |
+|---|---|
+| `authorizationUrl(client, { redirectUri, acrValues?, prompt? })` | the sign-in address with PKCE, `state` and `nonce`; keep `state`, `nonce` and `codeVerifier` for the callback |
+| `exchangeCode(client, { callbackUrl, redirectUri, state, nonce, codeVerifier })` | checks the callback and exchanges the code; the ID token is verified (signature, issuer, audience, expiry, nonce) |
+| `refresh(client, tokens)` | new tokens; a refresh token works once |
+| `verifyIdToken(client, idToken, { nonce? })` | checks an ID token completely |
+| `fetchOrganisation(api, accessToken)`, `fetchApps(api, accessToken)` | `GET /v1/portal/{org}` and `/v1/portal/{org}/apps` |
+
+`client` is `{ issuer, clientId, clientSecret }` and `api` is `{ matura, organisation }`; both take
+`allowInsecureHttp: true` for `http` on a private network. Failures are `PortalError` with a stable `code`: the
+identity provider's (`not_a_member`, `mfa_required`, `session_expired`, `portal_disconnected`, …), the API's
+(`unauthenticated`, `not-found`, …) or the library's (`sign_in_required`, `state_mismatch`, `invalid_id_token`,
+`invalid_response`, `network`). A client secret is refused where there is a `document`. The portal's access token
+works on those two routes only, and only for its own organisation.
 
 ## Testing with FakeIssuer
 

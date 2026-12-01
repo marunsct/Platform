@@ -155,9 +155,16 @@ Most apps want level 2: any screen that lists people ("assigned to", "created by
    roles:                     # starter roles only; operators edit them in Matura
      - { name: editor, permissions: [doc.read, doc.edit] }
      - { name: viewer, permissions: [doc.read] }
-   default_role: viewer
+   default_role: viewer       # suggested when an admin gives a role; never granted by itself
+   owner_role: editor         # held by the organisation's owners without a grant
    tenancy: { modes: [shared], managers: [platform] }
    ```
+
+   **Who holds which role.** Access to your app is only through roles. `owner_role` is the role an organisation's
+   **owners** hold without a grant; nobody else holds a role they were not given (admins included: theirs are grants
+   like anyone's). `default_role` is the role Matura suggests where an admin picks one; it is **not** granted by
+   itself, to new members or anyone. Everyone else's roles come from grants, made by hand, by a role collection, an
+   invitation, a sign-up link or a directory group; the token and the contract tables cannot tell these apart.
 
 2. **Check `perms` in code, never role names.** Roles are renamed and edited in Matura; permissions are stable
    because your code defines them. `"*"` means everything.
@@ -175,6 +182,9 @@ Most apps want level 2: any screen that lists people ("assigned to", "created by
    to Matura's resource permissions (§6.1).
 6. **Never widen a permission by renaming it.** Add a new permission, ship code that checks it, then remove the old
    one; the manifest refuses removals that a role still uses.
+7. **Handle a token with no roles.** A member of an organisation that enabled your app may hold no role in it:
+   `roles` and `perms` are empty. Do not assume every member can at least read. Answer such a person with a page that
+   says they have no access and whom to ask (an admin of their organisation), not with an error or an empty app.
 
 ### 6.1 Resource permissions (OpenFGA)
 
@@ -607,6 +617,12 @@ Go, `revs.poll(api, "notes", { signal })` in TypeScript, `asyncio.create_task(re
    (`https://<matura>/portal/t/<slug>/members`; the tenant's id works in place of its slug), or embed the Matura widgets when they ship (TS7, `@matura/react`).
 5. **Explain refusals.** A 403 says which permission is missing, so a tenant admin knows which role to grant.
 6. **Show "deleted user"** when `matura_user.status = 'deleted'`.
+7. **Honour `matura_tenant` at your launch address.** The tile in an organisation's portal opens your manifest's
+   `launch.url` with the organisation in it (`{tenant}`). There, start a sign-in with `matura_tenant` set to that
+   organisation even when the browser already has a session of your app for another one: an address that names
+   another organisation than the token means "switch" ([contract §2.4](../spec/03-app-integration-contract.md#24-choosing-and-switching-the-tenant)).
+   Accept only an address name or an id, drop the parameter from the address once the token is for that
+   organisation, and stop after one refused attempt rather than loop.
 
 ### 9.1 Choosing and switching organisation
 
@@ -708,7 +724,10 @@ token the page sends it.
 
 ## 12. Checklist before you ship
 
-- [ ] Manifest lists every permission the code checks; starter roles and a default role are set.
+- [ ] Manifest lists every permission the code checks; starter roles, a suggested `default_role` and an `owner_role`
+      are set.
+- [ ] A member with no role in the app (empty `roles` and `perms`) gets a clear "no access" page.
+- [ ] The launch address honours `matura_tenant`: it switches organisation instead of reusing another's session.
 - [ ] Every route checks a permission on the server, or is explicitly public.
 - [ ] Records shared per person or group have an authorization model; tuples are written with the data and checked
       before records are returned.

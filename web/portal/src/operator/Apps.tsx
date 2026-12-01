@@ -92,8 +92,8 @@ function Record({ app }: { app: App }) {
   const rows: Description[] = [
     { label: "Address name", value: app.slug, mono: true, copy: app.slug },
     { label: "Client id", value: app.client_id, mono: true, copy: app.client_id },
-    { label: "Default role", value: app.manifest.default_role || "none" },
-    { label: "Role of owners and admins", value: app.manifest.owner_role || "none" },
+    { label: "Suggested role", value: app.manifest.default_role || "none" },
+    { label: "Role of owners", value: app.manifest.owner_role || "none" },
     { label: "Databases", value: databases(app) },
     // how the launcher opens it (access features §3); placeholders as written, filled in per organisation
     {

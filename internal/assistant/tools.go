@@ -49,6 +49,8 @@ type outcome struct {
 	content any
 	isError bool
 	summary string
+	// reason is a refusal's reason on policy grounds (refuse): tainted, handoff, scope, unknown.
+	reason string
 }
 
 func failf(format string, a ...any) outcome {
@@ -90,6 +92,17 @@ var pairs = map[string]any{"type": "array", "description": "name and value of ea
 const reasonDesc = "one sentence for the person on why you propose this; shown below the facts, labelled as yours"
 
 func (s *Service) buildTools() []*tool {
+	tools := s.coreTools()
+	if len(s.o.Forms) > 0 {
+		// after propose, so that the tools before it keep their order for providers' prefix caches
+		i := slices.IndexFunc(tools, func(t *tool) bool { return t.name == "propose" }) + 1
+		tools = slices.Insert(tools, i, &tool{name: "start_task", level: levelAll, run: (*turnState).startTask,
+			description: startTaskDescription, schema: startTaskSchema(s.o.Forms)})
+	}
+	return tools
+}
+
+func (s *Service) coreTools() []*tool {
 	return []*tool{
 		{name: "search_docs", level: levelAnswers, run: (*turnState).searchDocs,
 			description: "Search Matura's documentation for the running version. Returns the best sections with their ids. Search before answering any question about the product.",
@@ -99,10 +112,7 @@ func (s *Service) buildTools() []*tool {
 		{name: "read_doc", level: levelAnswers, run: (*turnState).readDoc,
 			description: "Read one documentation section in full, by the id search_docs gave. Cite what you read.",
 			schema:      obj(map[string]any{"section_id": str("the section's id")})},
-		{name: "ask", level: levelAnswers, run: (*turnState).ask,
-			description: "Ask the person a question, with choices shown as buttons when you know them. End your turn after asking.",
-			schema: obj(map[string]any{"question": str("the question"),
-				"choices": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "choices; empty for a free answer"}})},
+		{name: "ask", level: levelAnswers, run: (*turnState).ask, description: askDescription, schema: askSchema},
 		{name: "handoff", level: levelAnswers, run: (*turnState).handoff,
 			description: "Offer a button that opens a portal page, for what is done there: anything that needs a secret typed in, or that you may not propose. Fields prefill non-secret form fields where the page supports it.",
 			schema: obj(map[string]any{"page": str("the page's path from the product map, such as /t/$tid/settings"), "fields": pairs,
@@ -262,29 +272,7 @@ func (ts *turnState) readDoc(in json.RawMessage) outcome {
 		summary: "read " + sec.ID}
 }
 
-// --- asking and handing off --------------------------------------------------------------------------------------
-
-func (ts *turnState) ask(in json.RawMessage) outcome {
-	var a struct {
-		Question string   `json:"question"`
-		Choices  []string `json:"choices"`
-	}
-	if err := decodeInput(in, &a); err != nil || strings.TrimSpace(a.Question) == "" {
-		return failf("ask needs a question")
-	}
-	// the model's words, shown as text; choices are short
-	choices := make([]string, 0, min(len(a.Choices), 12))
-	for _, c := range a.Choices {
-		if c = strings.TrimSpace(redact.Text(c)); c != "" && len(choices) < 12 {
-			choices = append(choices, clip(c, 120))
-		}
-	}
-	// kept with the answer, so that a clicked choice is recognised as the model's words, not the person's (F7)
-	ts.asked = append(ts.asked, choices...)
-	ts.emit(Event{EventAsk, map[string]any{"question": clip(redact.Text(a.Question), 500), "choices": choices}})
-	return outcome{content: map[string]string{"status": "the question is shown to the person; end your turn and wait for their answer"},
-		summary: "asked"}
-}
+// --- handing off --------------------------------------------------------------------------------------------------
 
 func clip(s string, n int) string {
 	r := []rune(s)
@@ -310,11 +298,15 @@ func (ts *turnState) handoff(in json.RawMessage) outcome {
 	}
 	page := strings.TrimSuffix(strings.TrimSpace(a.Page), "/")
 	sc, ok := ts.s.screens.Find(page)
-	if !ok && a.OperationID != nil {
-		if e, found := ts.s.o.Catalogue.Get(*a.OperationID); found && e.Page != "" {
-			page = e.Page
-			sc, ok = ts.s.screens.Find(page)
+	var op *catalogue.Entry
+	if a.OperationID != nil {
+		if e, found := ts.s.o.Catalogue.Get(*a.OperationID); found && e.Class.Visible() {
+			op = e
 		}
+	}
+	if !ok && op != nil && op.Page != "" {
+		page = op.Page
+		sc, ok = ts.s.screens.Find(page)
 	}
 	if !ok {
 		return failf("no portal page %q; use a path from the product map", a.Page)
@@ -330,7 +322,8 @@ func (ts *turnState) handoff(in json.RawMessage) outcome {
 		}
 		fields[clip(name, 64)] = clip(redact.Text(f.Value), 300)
 	}
-	ts.emit(Event{EventHandoff, map[string]any{"kind": "page", "page": ts.fillPage(page), "label": sc.Title, "fields": fields}})
+	ts.addWidget(WidgetHandoff, map[string]any{"kind": "page", "page": ts.fillPage(page), "label": sc.Title, "fields": fields,
+		"why": ts.handoffWhy(op, sc.Area), "prefill": slices.Contains(prefillPages, page)}, nil)
 	return outcome{content: map[string]string{"status": "a button to " + sc.Title + " is shown to the person"}, summary: "handoff " + page}
 }
 
@@ -528,7 +521,7 @@ func (ts *turnState) openApp(in json.RawMessage) outcome {
 			return failf("%s cannot be opened from here (%s)", a.App, redact.Text(it.Reason))
 		}
 		// the address comes from the app's registration, not from the model
-		ts.emit(Event{EventHandoff, map[string]any{"kind": "app", "url": it.URL, "label": "Open " + redact.Text(it.Name)}})
+		ts.addWidget(WidgetHandoff, map[string]any{"kind": "app", "url": it.URL, "label": "Open " + redact.Text(it.Name)}, nil)
 		return outcome{content: map[string]string{"status": "a button that opens the app is shown to the person"}, summary: "open_app"}
 	}
 	return failf("the person has no role in an app %q in this organisation, or it is not enabled", a.App)

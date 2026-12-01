@@ -9,6 +9,7 @@ const pages = [
   { path: "/apps", nav: "App access", heading: "App access", admin: false },
   { path: "/workspaces", nav: "Workspaces", heading: "Workspaces", admin: false },
   { path: "/roles", nav: "Roles", heading: "Roles", admin: false },
+  { path: "/collections", nav: "Role collections", heading: "Role collections", admin: true },
   { path: "/agents", nav: "Agents", heading: "Agents", admin: true },
   { path: "/sso", nav: "Single sign-on", heading: "Single sign-on", admin: true },
   { path: "/scim", nav: "Directory sync", heading: "Directory sync", admin: true },
@@ -36,8 +37,9 @@ for (const role of ["owner", "admin", "member"] as Role[]) {
     }
     await visit(page, "/account", "My account");
     await expect(page.getByRole("row", { name: new RegExp(tenant.name) })).toContainText(role);
+    // members land on the organisation's portal, owners and admins on its home
     await page.goto("/portal/");
-    await loaded(page, tenant.name);
+    await loaded(page, manages ? tenant.name : "Your apps");
     await page.goto("/portal/no/such/page");
     await expect(page.getByText(/not found/i).first()).toBeVisible();
   });

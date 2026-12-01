@@ -20,7 +20,8 @@ import (
 // purgedTables are the tables whose rows of a deleted tenant FinishDeletedTenants deletes (technical specification
 // §5.3).
 var purgedTables = []string{"tenant_domain", "scim_token", "scim_group_member", "scim_group_mapping",
-	"scim_managed_grant", "scim_group", "scim_user", "invitation", "access_review_item", "access_review",
+	"scim_managed_grant", "scim_group", "scim_user", "role_collection_grant", "role_collection_assignment",
+	"role_collection_item", "role_collection", "invitation", "access_review_item", "access_review",
 	"support_access", "agent_consent", "security_policy", "billing_customer", "tenant_export"}
 
 // seedTenants puts a row of each of two tenants in every table (the isolation test's seeds) and returns the tenants

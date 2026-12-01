@@ -105,7 +105,25 @@ idempotency_key(principal, key, request_hash, status, response bytea NULL, conte
 deletion_confirmation(tenant_id, app_id, confirmed_by, confirmed_at, note)
 support_access(id, tenant_id → tenant, operator_id → app_user, reason, duration_minutes ≤ 480, state, auto_approved,
                requested_at, decided_by, decided_at, starts_at, expires_at, ended_by, ended_at, last_used_at, uses)
+tenant_portal(tenant_id PK → tenant, mode builtin|external, logo, accent, welcome, support_url, external_url,
+              redirect_uris text[], post_logout_uris text[], origins text[], client_id UNIQUE, client_uuid,
+              client_kind public|confidential, send_members, version, …)          (0072)
+role_collection(id, tenant_id, name UNIQUE per tenant ignoring case, description, on_join, state ready|applying,
+                version, created_by, …)                                            (0073)
+role_collection_item(tenant_id, collection_id, app_id, role → app_role, workspace_id NULL → workspace)
+role_collection_assignment(id, tenant_id, collection_id, subject user|group, user_id → membership, group_name,
+                           source manual|invitation|signup_link|directory, created_by, created_at)
+role_collection_grant(tenant_id, grant_id → role_grant, collection_id, user_id)   PK(tenant_id, grant_id, collection_id)
+user_identity(user_id → app_user, alias, external_username, first_seen_at)         PK(user_id, alias)   (0074)
 ```
+
+Migration 0073 also adds `invitation.collections` and `signup_link.collections` (`jsonb`, ids of role collections) and
+`tenant.access_v2_at`, since when access to apps in the tenant is only through roles: the moment its one-time change
+ran (§6.1), or its creation for a tenant made since (the application sets it; the column has no default); 0075 adds
+`tenant.access_reviewed_at` ("Keep all" on the review). The four collection tables and `tenant_portal` are
+tenant-owned with the policy below. `user_identity` holds the Google and GitHub links maturad last saw in Keycloak
+(§16.4); its policy lets a person read and write only their own rows (`user_id = matura_current_user()`), and operator
+scope every row, for erasure and a person's export.
 
 RLS policy on tenant-owned tables:
 
@@ -153,6 +171,7 @@ deadlocks with them. After 20 attempts it answers 409 and the role keeps its nam
 |---|---|---|
 | Console user / end user | Keycloak access token with `aud: matura-api` | tenant from `tid`; tenant role decides what they may change |
 | App, for its user | the access token the app received for that user (`aud`: an active app's client id) | `GET /v1/me/tenants` only, about that user and that app (§6); 401 on every other route |
+| An organisation's own portal, for its member | the access token of the portal's client `matura-portal-<tenant id>` (`aud` and `azp`: that client) | `GET /v1/portal/{org}` and `GET /v1/portal/{org}/apps` only, for that client's tenant and the token's `tid`; never operator; agents' tokens refused; 401 on every other route ([Portal API](04-portal-api.md), §6) |
 | Operator | Keycloak token with realm role `matura-operator`, from a person's own sign-in with a second factor (`acr: "2"`) | `operator` scope; every operator action is logged with a reason header for destructive calls; the shipped realm requires the factor to sign in (§16.2) and maturad asks the token for it |
 | App backend | client-credentials token of the app's confidential client | that app only; tenant given per call and checked against `tenant_app` |
 | Keycloak SPI | client-credentials token of `matura-keycloak` | internal endpoints `/internal/v1/*` only |
@@ -272,8 +291,12 @@ The OpenAPI 3.1 document lives in `api/openapi.yaml` and is the source for gener
   rest runs in the invitation's tenant. Refused with **410** when the invitation is accepted, revoked, expired, the
   tenant is not active or the token is unknown ("ask your admin for a new invitation"), and **403** when the
   signed-in email is not the invited one (`wrong-invitee`) or is not verified (`email-not-verified`). Otherwise: membership with the tenant role (an existing member keeps theirs),
-  the invitation's app roles (one that can no longer be granted is skipped), each other enabled app's default role
-  (RL-4), and the invitation marked accepted. Members added directly (`POST …/members`, §5.1.2) get default roles too.
+  the invitation's app roles (one that can no longer be granted is skipped), its role collections (`collections`, a
+  deleted one skipped), the collections marked "everyone who joins" (not for someone who was a member already), the
+  person's directory groups' roles, and the invitation marked accepted (RL-4). No app's default role is given once
+  the tenant has had its change to access only through roles (§6.1); before it, each other enabled app's default role
+  is, as it was. Members added directly (`POST …/members`, §5.1.2) get the collections given to everyone who joins.
+  With neither app roles nor collections, the person joins with no access to any app; the portal warns first.
   Membership and grant changes reach apps as usual; invitations themselves are not contract events.
 - **Role renames:** pending and expired invitations that name the role follow it (`invitation.updated`).
 - **Accept page:** `GET /invitations/accept` is a self-contained page served by maturad. It shows the tenant and
@@ -623,6 +646,30 @@ nothing, the stored profile included. An agent's token, delegated ones included,
 (§20.3). Apps get no maturad audience, so their tokens cannot manage anything (plan 25, D8); there are no CORS headers,
 so the call is made from the app's backend. The SDKs' `myTenants(userToken)` makes it.
 
+**A token of an organisation's own portal.** When an owner connects a portal of their own (Settings › Portal),
+maturad makes a Keycloak client `matura-portal-<tenant id>` (standard flow only, PKCE `S256`, web origins exactly the
+origins derived from its registered addresses, the Matura token mapper as its only mapper; the prefix is reserved, so
+no app can take it). token-context has a branch for these clients, as it has one for agents:
+
+- the tenant is the client's, whatever `matura_tenant` or the last-used tenant says;
+- the person must be a human with an active account and an active member of it, the tenant open, its session limits and second-factor
+  rule met (the same codes as below: `not_a_member`, `user_inactive`, `tenant_suspended`, `tenant_pending_deletion`,
+  `session_expired`, `mfa_required`), and the portal connected and allowed (`MATURA_EXTERNAL_PORTALS`, the plan's
+  `features.external_portal`), else `portal_disconnected`; a person who is not a member gets **no token at all**, not
+  even an ID token, so a tenant cannot use its portal client to learn who visits its site;
+- the claims are `tid`, the tenant's name claims and `troles`; the audience is the portal client itself; there are no
+  app roles and no permissions, and the token never has the audience `matura-api`.
+
+maturad accepts such a token only on `GET /v1/portal/{org}` and `GET /v1/portal/{org}/apps`, only when `{org}` is that
+client's tenant (address name or id) and equals the token's `tid`, never as an operator; an agent's token is refused.
+Every other route answers 401. The routes, the answers and the errors are in the [Portal API](04-portal-api.md).
+
+**CORS** is answered on `/v1/portal/` only. A preflight (`OPTIONS`, no token) from an origin of an enabled external
+portal (a set kept in memory, refreshed on change and every minute) gets `Access-Control-Allow-Origin` with that
+origin, `Allow-Methods: GET`, `Allow-Headers: Authorization`, `Max-Age: 600` and `Vary: Origin`; the real answer
+carries `Access-Control-Allow-Origin` only for an origin of the portal the token belongs to. Never `*`, never
+`Access-Control-Allow-Credentials`: the API takes bearer tokens, not cookies. Every other route sends no CORS headers.
+
 **What is checked at every token issue** (first issue, every refresh, every switch), whatever the chooser or the app
 asked. A refusal is `access_denied` with the code as description:
 
@@ -672,6 +719,41 @@ A manifest without `permissions` gets a catalogue made of every permission its r
 leaves every other role alone, adds new catalogue entries, and fails with the list of roles concerned if it would
 remove a permission a role still uses or a role someone holds. A starter role deleted in Matura comes back on the
 next apply unless the manifest drops it too.
+
+**Access only through roles.** `owner_role` is the role a tenant's **owners** hold in the app without a grant, in
+tokens (`roles`, `perms`), agents' tokens and consent, and the launcher; nobody else holds a role without one.
+`default_role` (`is_default` on its row) is the role Matura suggests where an admin picks one; it is not granted by
+itself. Every other role is a `role_grant` row, made by hand, by a SCIM group mapping, or by a role collection
+(remembered in `role_collection_grant`, as SCIM's are in `scim_managed_grant`). A person with no grant in an app gets
+a token with no roles and no permissions, and no tile. Join paths call one function, `grantOnJoin`: the roles and
+collections the invitation or sign-up link names, the collections with `on_join`, then the person's directory groups.
+
+**The reconciler of role collections** (`reconcileCollections`) runs in the transaction of every change that can
+alter what someone holds: a collection's roles change, it is given or taken, a person joins, is reactivated or leaves,
+an app is enabled, a role is renamed or deleted, a directory group's members or mappings change, a grant is revoked
+by hand. It grants each wanted role (an active member, an active and enabled app, an existing role, an active
+workspace) that the person does not hold, and revokes a collection's grant that no collection of the person wants any
+more; a role also held by hand gets no second grant. Revoking a collection's grant by hand answers 409 naming the
+collection. Up to 1,000 affected people are handled in the request under the tenant's lock; above that the request
+answers 202, the collection is `applying`, and the role collections worker (the replica that holds its leader lock)
+applies it in batches of 500. Limits: 100 collections per tenant, 50 roles per collection. Audit:
+`role_collection.created`, `.updated` (with the roles added and removed), `.deleted`, `.assigned`, `.unassigned`.
+
+**The change of a tenant** (`store.ChangeAccessModel`, run by the same worker after migration 0073, up to 50 tenants a
+round, each in one transaction under its lock). It concerns only tenants made before access only through roles: every
+tenant created since (`createTenant`, whichever way) has `access_v2_at` set to its creation in the same transaction, so
+only its owners have implicit access from the start and it gets no change, no `tenant.access.changed`, no mail and
+nothing to review. For the others: until `tenant.access_v2_at` is set, the tenant's admins also hold the
+owner role implicitly (`implicitRole`) and every join still gives default roles. The change gives each admin the owner
+role of every enabled app as a grant (`created_at` equal to `access_v2_at`), writes each enabled app's default role
+(and an admin's owner roles) into pending invitations that do not name the app, makes the collection "New members (as
+before …)" with `on_join` for a tenant with single sign-on or a working SCIM token, sets `access_v2_at`, audits
+`tenant.access.changed` and mails the owners when anything changed. It revokes nothing. `GET /v1/tenants/{tid}` gains
+`access: {changed_at, admins_granted, to_review, reviewed_at}`; grants in `GET …/grants` gain `sources` and
+`earlier_rule` (`admin`, or `default`: the app's default role, tenant-wide, made within five seconds of the person
+joining, before the change, not by a collection or group); `POST …/grants:revoke` revokes a list (refusing those a
+collection or group made) and `POST …/access:keep` records "Keep all" (`tenant.access.reviewed`).
+`GET …/members/{uid}/access` gives, per app, each role with its sources (`direct`, `collection`, `directory`, `owner`).
 
 ### 6.2 The app's Keycloak client (RL-1)
 
@@ -2213,6 +2295,28 @@ SCIM deactivation that changes nothing of the account is saved first and the 503
 client (`MATURA_KEYCLOAK_CLIENT_SECRET` unset) no account is recognised as an operator's, and none of these calls can
 reach a sign-in account.
 
+### 16.4 Linked Google and GitHub accounts
+
+A person connects Google or GitHub to their account from My account › Sign-in methods. The portal starts its own
+sign-in with Keycloak's application-initiated action `kc_action=idp_link:<alias>` and `max_age=300` (and
+`acr_values=2` when the account has a second factor), so a session older than five minutes signs in again first;
+Keycloak links the identity to the signed-in account (it refuses one already linked to another account) and returns
+with `kc_action_status`. The portal then calls `POST /v1/me/identities:sync`.
+
+| Route (the person's own, `personOnly`; Keycloak's admin API for the token's own subject only) | Does |
+|---|---|
+| `GET /v1/me/identities` | `{password, passkeys, providers: [{alias, name, linked, enabled, username, since, can_unlink, reason}], organisation_sso, can_link, reason}`: only the providers that are on, plus linked ones that were turned off (`enabled: false`); `can_link` false with `reason: sso-only` for an address of a tenant that allows its single sign-on only. Reading also syncs |
+| `POST /v1/me/identities:sync` | compares Keycloak's links with `user_identity` (0074) and records each new, vanished or changed link once, wherever it was made |
+| `DELETE /v1/me/identities/{alias}` | disconnects `google` or `github` only (a tenant's own provider is never disconnected here, 404): 409 `last-sign-in-method` when no password, passkey or other enabled linked provider remains; 401 `insufficient-user-authentication` with `max_age=300` (and `acr_values=2` when the account has a second factor) unless the token's `auth_time` is at most five minutes old and, for an account with a second factor, its `acr` shows one. Disconnects of one person are serialised |
+
+Each change is audited as `account.identity.linked` or `.unlinked` (provider, external user name, and `source`
+`matura` or `keycloak`) in the installation's log and in the log of each tenant the person is an active member of,
+and mailed to a confirmed address ("Google was connected to your … account", with "If this was not you, change your
+password and sign out everywhere"). `user_identity` is erased with the person and is part of their own export. The
+realm keeps `FEDERATED_IDENTITY_LINK`, `REMOVE_FEDERATED_IDENTITY` and their `_ERROR` events
+([realm update](../guide/kubernetes.md#updating-an-existing-realm)). Turning a provider off disables it in Keycloak;
+links stay, cannot be used, and can be disconnected.
+
 ## 17. Enterprise SSO (TS13)
 
 ```
@@ -2267,7 +2371,8 @@ columns 0064).
   tenant's IdP can never sign in someone else's address (`domain_not_verified`). The first-login flow then creates
   the user or links the existing user with the same email (`idp-create-user-if-unique`, `idp-auto-link`); the
   post-login flow passes the user id and maturad adds them to the tenant with the connection's
-  `default_tenant_role` and each enabled app's default role (just-in-time). A deactivated membership is refused
+  `default_tenant_role`, the role collections marked "everyone who joins" and their directory groups' roles
+  (just-in-time; no app's default role once the tenant has had its change, §6.1). A deactivated membership is refused
   (`member_deactivated`). With `jit` off (`PATCH …/sso {"jit_provisioning": "off"}`, owners; default `on`) nobody
   joins at sign-in: someone who is not an active member is refused `not_provisioned` ("your organisation has not
   given you access"), already at the first-login check when no active member has the asserted address, so Keycloak
@@ -2469,7 +2574,8 @@ directory is told apart (migration 0016).
   with the email as username, email verified, no password (the person signs in through the tenant's SSO, whose
   first-login flow links by email). The person is adopted if already in the tenant (for example after a
   just-in-time SSO sign-in), otherwise they join with the SSO connection's `default_tenant_role` (else `member`)
-  and each enabled app's default role, within `max_members` (403 with "plan limit" otherwise; the Keycloak account
+  with the collections marked "everyone who joins" and their groups' roles (no app's default role once the tenant has
+  had its change, §6.1), within `max_members` (403 with "plan limit" otherwise; the Keycloak account
   created for the attempt is deleted, §14.2). A linked account is changed only once the database would take the
   provisioning, and Matura records the account in the same transaction as the provisioning. The account of an erased
   user that is still in Keycloak is not linked: 503, and its deletion is queued. Agents and service accounts (§20)

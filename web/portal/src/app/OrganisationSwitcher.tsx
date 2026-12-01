@@ -3,8 +3,9 @@
 // operators. Its list follows the combobox-with-listbox pattern: arrow keys, Home, End, Enter, Escape.
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { Link, useMatches, useNavigate } from "@tanstack/react-router";
-import { Building2, Check, ChevronsUpDown, LayoutList, Plus, Server } from "lucide-react";
+import { Building2, Check, ChevronsUpDown, LayoutGrid, LayoutList, Plus, Server } from "lucide-react";
 import { matching, SEARCH_ABOVE } from "./organisations";
+import { externalPortal } from "./portalAddress";
 import { rememberTenant } from "./theme";
 import { TenantStatus } from "../operator/status";
 import { cx, Input, Seal } from "../ui";
@@ -33,6 +34,8 @@ export function OrganisationSwitcher({ list, tid, name, role, collapsed, install
   const trigger = useRef<HTMLButtonElement>(null);
   const navigate = useNavigate();
   const close = () => setOpen(false);
+  const current = installation ? undefined : list.find((t) => t.id === tid);
+  const own = current && externalPortal(current);
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => !root.current?.contains(e.target as Node) && close();
@@ -98,6 +101,18 @@ export function OrganisationSwitcher({ list, tid, name, role, collapsed, install
           ) : null}
           <OrganisationList list={list} current={installation ? "" : tid} onChosen={close} />
           <div className="h-px bg-border" />
+          {/* the organisation's portal for its members: Matura's, or its own */}
+          {own ? (
+            <a href={own} rel="noopener noreferrer" onClick={close} className={action}>
+              <LayoutGrid aria-hidden />
+              Open the portal
+            </a>
+          ) : current ? (
+            <Link to="/o/$slug" params={{ slug: current.slug }} onClick={close} className={action}>
+              <LayoutGrid aria-hidden />
+              Open the portal
+            </Link>
+          ) : null}
           <Link to="/organisations" onClick={close} className={action}>
             <LayoutList aria-hidden />
             All organisations
@@ -143,6 +158,13 @@ function OrganisationList({ list, current, onChosen }: { list: MyTenant[]; curre
   const choose = (t: MyTenant) => {
     onChosen();
     rememberTenant(t.id);
+    // from an organisation's home, a member of the one chosen lands on its portal; any other page stays the same page
+    if (t.tenant_role === "member" && (section === "/t/$tid/" || section === "/t/$tid")) {
+      const own = externalPortal(t);
+      if (own) location.assign(own);
+      else void navigate({ to: "/o/$slug", params: { slug: t.slug } });
+      return;
+    }
     void navigate({ to: section as "/t/$tid", params: { tid: t.id } });
   };
   const onKeyDown = (e: KeyboardEvent) => {

@@ -26,7 +26,11 @@
     "UPDATE_TOTP",
     "REMOVE_TOTP",
     "UPDATE_CREDENTIAL",
-    "REMOVE_CREDENTIAL"
+    "REMOVE_CREDENTIAL",
+    "FEDERATED_IDENTITY_LINK",
+    "FEDERATED_IDENTITY_LINK_ERROR",
+    "REMOVE_FEDERATED_IDENTITY",
+    "REMOVE_FEDERATED_IDENTITY_ERROR"
   ],
   "adminEventsEnabled": true,
   "adminEventsDetailsEnabled": false,
@@ -96,6 +100,7 @@
     {
       "clientId": "matura-console",
       "name": "Matura consoles",
+      "baseUrl": "${MATURA_PUBLIC_URL}/portal/account",
       "enabled": true,
       "publicClient": true,
       "standardFlowEnabled": true,

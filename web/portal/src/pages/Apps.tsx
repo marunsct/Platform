@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AppWindow, ChevronRight, Plus } from "lucide-react";
 import { useApp } from "../app/context";
+import { AdminPage } from "../app/AdminPage";
 import { launchHref, useLauncher } from "../app/Launcher";
 import { optimisticList } from "../app/optimistic";
 import { keys, queries, useCurrentTenant } from "../app/queries";
-import { Card, PageHeader, QueryView, errorText } from "../app/states";
+import { Card, LoadingRows, PageHeader, QueryView, errorText } from "../app/states";
 import { bindingKeys, bindingPlace, type Binding } from "../lib/bindings";
 import type { App, Grant, Member, TenantApp, Workspace } from "../lib/types";
 import { Avatar, Badge, Button, Combobox, ConfirmDialog, cx, DataTable, EmptyState, Field, FormDialog, Seal, Select, StatusBadge, useToast } from "../ui";
@@ -19,6 +20,9 @@ const OPEN_UP_TO = 5;
 const NONE = "-";
 const PENDING = "pending-";
 
+// the review after the change to access only through roles is a chunk of its own
+const AccessReview = lazy(() => import("../app/AccessReview").then((m) => ({ default: m.AccessReview })));
+
 interface NewGrant {
   user: string;
   role: string;
@@ -29,7 +33,9 @@ function GrantDialog({ app, open, onClose, members, workspaces, onGrant }: { app
   const { ep } = useApp();
   const roles = useQuery({ queryKey: keys.roles(app.slug), queryFn: () => ep.roles(app.slug), enabled: open });
   const [user, setUser] = useState("");
-  const [role, setRole] = useState("");
+  // null until the person chooses: then the app's suggested role stands
+  const [picked, setRole] = useState<string | null>(null);
+  const role = picked ?? roles.data?.find((r) => r.name === app.manifest.default_role)?.name ?? "";
   const [workspace, setWorkspace] = useState("");
   const [error, setError] = useState("");
   return (
@@ -44,7 +50,7 @@ function GrantDialog({ app, open, onClose, members, workspaces, onGrant }: { app
         if (!user || !role) return setError("Choose a member and a role.");
         onGrant({ user, role, workspace });
         setUser("");
-        setRole("");
+        setRole(null);
         setWorkspace("");
         onClose();
       }}
@@ -295,13 +301,13 @@ function AppCard({ app, ta, grants, members, workspaces, bindings, open, onOpen 
             <div className="border-t border-border">
               {appGrants.length === 0 ? (
                 <p className="px-4 py-3 text-body text-fg-muted">
-                  No one holds a role here yet. New members get the default role, <span className="font-medium">{app.manifest.default_role}</span>
+                  No one holds a role here yet.
                   {app.manifest.owner_role ? (
                     <>
-                      ; owners and admins act as <span className="font-medium">{app.manifest.owner_role}</span>
+                      {" "}
+                      Owners act as <span className="font-medium">{app.manifest.owner_role}</span>.
                     </>
                   ) : null}
-                  .
                 </p>
               ) : (
                 <DataTable
@@ -357,6 +363,18 @@ function AppCard({ app, ta, grants, members, workspaces, bindings, open, onOpen 
 }
 
 export function AppsPage() {
+  const [search] = usePageSearch<{ review?: string }>();
+  if (search.review !== "defaults") return <AppList />;
+  return (
+    <AdminPage title="Review access" what="review access to apps">
+      <Suspense fallback={<LoadingRows />}>
+        <AccessReview />
+      </Suspense>
+    </AdminPage>
+  );
+}
+
+function AppList() {
   const { ep } = useApp();
   const { tid, canManage } = useCurrentTenant();
   const [search, setSearch] = usePageSearch<{ open?: string }>();

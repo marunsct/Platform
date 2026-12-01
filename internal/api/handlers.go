@@ -52,7 +52,7 @@ func (s *Server) listTenants(w http.ResponseWriter, r *http.Request) {
 	if !p.isPerson() { // an agent learns of its token's organisation only
 		ts = slices.DeleteFunc(ts, func(t store.Tenant) bool { return t.ID != p.TokenTenant })
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": nonNil(ts)})
+	writeJSON(w, http.StatusOK, map[string]any{"items": s.tenantsWithPortals(r.Context(), ts)}) // portalapi.go
 }
 
 func (s *Server) createTenant(w http.ResponseWriter, r *http.Request) {
@@ -119,7 +119,7 @@ func (s *Server) getTenant(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	sc, _, err := s.tenantAccess(r, tid, false)
+	sc, m, err := s.tenantAccess(r, tid, false)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -129,8 +129,24 @@ func (s *Server) getTenant(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	out := tenantOut{Tenant: tenantFor(sc, t)}
+	switch m.TenantRole {
+	case "owner", "admin", "support": // how access to apps works here, for those who manage it (and support reads)
+		a, err := s.store.GetTenantAccess(r.Context(), sc, tid)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		out.Access = &a
+	}
 	w.Header().Set("ETag", etag(t.Version))
-	writeJSON(w, http.StatusOK, tenantFor(sc, t))
+	writeJSON(w, http.StatusOK, out)
+}
+
+// tenantOut is a tenant as GET /v1/tenants/{tid} shows it: with Access for owners, admins and support access.
+type tenantOut struct {
+	store.Tenant
+	Access *store.TenantAccess `json:"access,omitempty"`
 }
 
 func etag(v int64) string { return `"` + strconv.FormatInt(v, 10) + `"` }

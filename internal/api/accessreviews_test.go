@@ -9,10 +9,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/marunsct/Platform/internal/ids"
 	"github.com/marunsct/Platform/internal/lifecycle"
+	"github.com/marunsct/Platform/internal/testdb"
 )
 
 // TestAccessReviews (TS11, technical specification §18.4): owners and admins review grants and tenant roles;
@@ -30,6 +32,7 @@ func TestAccessReviews(t *testing.T) {
 		c.must(http.StatusOK, "GET", "/v1/me", nil)
 	}
 	aid := alice.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "acme", "name": "Acme"})["id"].(string)
+	testdb.BeforeAccessChange(t, pool, uuid.MustParse(aid)) // members get default roles
 	base := "/v1/tenants/" + aid
 	alice.must(http.StatusOK, "PUT", base+"/apps/devflow", nil)
 	alice.asOperator().must(http.StatusCreated, "POST", base+"/members", map[string]any{"user_id": bob.user, "tenant_role": "admin"})

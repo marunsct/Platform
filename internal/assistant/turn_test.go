@@ -348,7 +348,7 @@ func TestTheModelDeclining(t *testing.T) {
 		t.Fatalf("result: %+v", res)
 	}
 	errs := eventsOf(evs, EventError)
-	if len(errs) != 1 || errs[0].Data.(map[string]string)["code"] != StopDeclined {
+	if len(errs) != 1 || errs[0].Data.(map[string]any)["code"] != StopDeclined || errs[0].Data.(map[string]any)["retry"] != false {
 		t.Fatalf("events: %+v", evs)
 	}
 }
@@ -359,7 +359,7 @@ func TestAskAndHandoff(t *testing.T) {
 	model := scripted(
 		func(provider.Request) provider.Reply {
 			return provider.Reply{ToolCalls: []provider.ToolCall{
-				toolCall("ask", map[string]any{"question": "Which role?", "choices": []string{"member", "admin"}}),
+				toolCall("ask", askOf(question("Role", "Which role?", "one", "member", "admin"))),
 				toolCall("handoff", map[string]any{"page": "/t/$tid/settings", "operation_id": nil,
 					"fields": []any{map[string]any{"name": "client_secret", "value": "s3cret"}, map[string]any{"name": "name", "value": "Acme"}}}),
 				toolCall("handoff", map[string]any{"page": "https://evil.example/", "operation_id": nil, "fields": []any{}}),
@@ -370,7 +370,8 @@ func TestAskAndHandoff(t *testing.T) {
 	e := newEnv(t, "owner", model)
 	_, evs := e.turn("Invite someone")
 	asks := eventsOf(evs, EventAsk)
-	if len(asks) != 1 || asks[0].Data.(map[string]any)["question"] != "Which role?" {
+	if len(asks) != 1 || asks[0].Data.(map[string]any)["question"] != "Which role?" ||
+		strings.Join(asks[0].Data.(map[string]any)["choices"].([]string), ",") != "member,admin" {
 		t.Fatalf("ask: %+v", evs)
 	}
 	hs := eventsOf(evs, EventHandoff)
@@ -379,7 +380,8 @@ func TestAskAndHandoff(t *testing.T) {
 	}
 	h := hs[0].Data.(map[string]any)
 	fields := h["fields"].(map[string]string)
-	if h["page"] != "/t/"+e.p.TenantID.String()+"/settings" || fields["name"] != "Acme" || fields["client_secret"] != "" {
+	if h["page"] != "/t/"+e.p.TenantID.String()+"/settings" || fields["name"] != "Acme" || fields["client_secret"] != "" ||
+		h["why"] != WhyClass || h["prefill"] != false || h["id"] == nil {
 		t.Fatalf("handoff: %+v", h)
 	}
 	if r := lastResults(model.Requests()[1]); !r[2].IsError {

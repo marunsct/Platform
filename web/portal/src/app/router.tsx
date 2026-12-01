@@ -4,12 +4,11 @@
 import { createRootRouteWithContext, createRoute, createRouter, lazyRouteComponent, Outlet, type RouterHistory } from "@tanstack/react-router";
 import { OperatorLayout } from "./OperatorLayout";
 import { operatorPage, tenantPage, type PortalRouterContext } from "./prefetch";
-import { Shell } from "./Shell";
+import { Frame } from "./Shell";
 import { ErrorState, LoadingRows } from "./states";
 import { quietSkippedTransitions } from "./viewTransition";
 import { HomePage } from "../pages/Home";
 import { NotFoundPage } from "../pages/NotFound";
-import { OrganisationsPage } from "../pages/Organisations";
 import { OverviewPage } from "../pages/Overview";
 
 type Search = Record<string, unknown>;
@@ -27,12 +26,26 @@ function strings<K extends string>(...names: K[]) {
   };
 }
 
-const root = createRootRouteWithContext<Partial<PortalRouterContext>>()({ component: () => <Shell />, notFoundComponent: NotFoundPage });
+/** Search parameters that are on or left out. */
+function flags<K extends string>(...names: K[]) {
+  return (s: Search): { [P in K]?: boolean } => {
+    const out: { [P in K]?: boolean } = {};
+    for (const n of names) if (s[n] === true || s[n] === "true") out[n] = true;
+    return out;
+  };
+}
+
+// the admin frame, or a member's frame for an organisation's portal (/o/…): Shell.tsx chooses
+const root = createRootRouteWithContext<Partial<PortalRouterContext>>()({ component: () => <Frame />, notFoundComponent: NotFoundPage });
 const home = createRoute({ getParentRoute: () => root, path: "/", component: HomePage });
-const organisations = createRoute({ getParentRoute: () => root, path: "/organisations", component: OrganisationsPage });
+const organisations = createRoute({ getParentRoute: () => root, path: "/organisations", component: lazyRouteComponent(() => import("../pages/Organisations"), "OrganisationsPage") });
 const account = createRoute({ getParentRoute: () => root, path: "/account", component: lazyRouteComponent(() => import("../pages/Account"), "AccountPage") });
 // a sign-up link, once signed in; before sign-in main.tsx shows the join page without the router (pages/Join.tsx)
 const join = createRoute({ getParentRoute: () => root, path: "/join", component: lazyRouteComponent(() => import("../pages/Join"), "JoinPage") });
+// an organisation's portal for its members, in UserShell (docs/review/2026-11-30-portals-roles-linking.md §1.2)
+const orgPortal = createRoute({ getParentRoute: () => root, path: "/o/$slug", component: Outlet });
+const orgHome = createRoute({ getParentRoute: () => orgPortal, path: "/", component: lazyRouteComponent(() => import("../pages/OrgPortal"), "OrgPortalPage") });
+const orgAccount = createRoute({ getParentRoute: () => orgPortal, path: "/account", component: lazyRouteComponent(() => import("../pages/Account"), "AccountPage") });
 const tenant = createRoute({ getParentRoute: () => root, path: "/t/$tid", component: Outlet });
 const overview = createRoute({ getParentRoute: () => tenant, path: "/", component: OverviewPage, loader: tenantPage("overview") });
 const members = createRoute({
@@ -47,9 +60,10 @@ const invitations = createRoute({
   path: "/invitations",
   component: lazyRouteComponent(() => import("../pages/Invitations"), "InvitationsPage"),
   loader: tenantPage("invitations"),
-  validateSearch: (s: Search): { invite?: boolean; q?: string; state?: string } => ({
-    ...(s.invite === true || s.invite === "true" ? { invite: true } : {}),
-    ...strings("q", "state")(s),
+  // invite and signup open a dialog, which takes the other values of the link (lib/prefill.ts)
+  validateSearch: (s: Search) => ({
+    ...flags("invite", "signup")(s),
+    ...strings("q", "state", "email", "tenant_role", "label", "max_uses", "domains", "expiry")(s),
   }),
 });
 const apps = createRoute({
@@ -57,7 +71,7 @@ const apps = createRoute({
   path: "/apps",
   component: lazyRouteComponent(() => import("../pages/Apps"), "AppsPage"),
   loader: tenantPage("apps"),
-  validateSearch: strings("open"),
+  validateSearch: strings("open", "review"),
 });
 const workspaces = createRoute({
   getParentRoute: () => tenant,
@@ -72,6 +86,19 @@ const roles = createRoute({
   component: lazyRouteComponent(() => import("../pages/Roles"), "RolesPage"),
   loader: tenantPage("roles"),
   validateSearch: strings("app", "q"),
+});
+// role collections (docs/review/2026-11-30-portals-roles-linking.md §2.6)
+const collections = createRoute({
+  getParentRoute: () => tenant,
+  path: "/collections",
+  component: lazyRouteComponent(() => import("../pages/Collections"), "CollectionsPage"),
+  validateSearch: strings("q"),
+});
+const collection = createRoute({
+  getParentRoute: () => tenant,
+  path: "/collections/$id",
+  component: lazyRouteComponent(() => import("../pages/Collection"), "CollectionPage"),
+  validateSearch: strings("tab"),
 });
 const agents = createRoute({
   getParentRoute: () => tenant,
@@ -88,7 +115,13 @@ const audit = createRoute({
   validateSearch: strings("view", "actor", "action", "from", "to", "via"),
 });
 const scim = createRoute({ getParentRoute: () => tenant, path: "/scim", component: lazyRouteComponent(() => import("../pages/Scim"), "ScimPage"), loader: tenantPage("scim") });
-const sso = createRoute({ getParentRoute: () => tenant, path: "/sso", component: lazyRouteComponent(() => import("../pages/Sso"), "SsoPage"), loader: tenantPage("sso") });
+const sso = createRoute({
+  getParentRoute: () => tenant,
+  path: "/sso",
+  component: lazyRouteComponent(() => import("../pages/Sso"), "SsoPage"),
+  loader: tenantPage("sso"),
+  validateSearch: (s: Search) => ({ ...flags("connect")(s), ...strings("protocol", "display_name", "discovery_url", "client_id", "metadata_url", "default_tenant_role")(s) }),
+});
 const settings = createRoute({
   getParentRoute: () => tenant,
   path: "/settings",
@@ -145,7 +178,15 @@ const operatorAudit = createRoute({
 });
 
 const operatorRoutes = operator.addChildren([operatorAudit, dashboard, operatorTenants, operatorTenant, operatorUsers, operatorUser, operatorApps, operatorApp, operatorPlans, operatorServices, operatorAssistant]);
-const routeTree = root.addChildren([home, organisations, account, join, operatorRoutes, tenant.addChildren([overview, members, invitations, apps, workspaces, roles, agents, audit, scim, sso, settings])]);
+const routeTree = root.addChildren([
+  home,
+  organisations,
+  account,
+  join,
+  operatorRoutes,
+  orgPortal.addChildren([orgHome, orgAccount]),
+  tenant.addChildren([overview, members, invitations, apps, workspaces, roles, collections, collection, agents, audit, scim, sso, settings]),
+]);
 
 export const BASE_PATH = "/portal";
 

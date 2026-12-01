@@ -331,7 +331,19 @@ func applyRevoke(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, it AccessRe
 		if err != nil {
 			return "", err
 		}
-		return "revoked", revokeGrant(ctx, tx, g)
+		// a grant a role collection made stays while the collection wants it: the collection is what to change
+		var ce *CollectionGrantError
+		if err := refuseCollectionGrant(ctx, tx, g); errors.As(err, &ce) {
+			return "collection_kept", nil
+		} else if err != nil {
+			return "", err
+		}
+		if err := revokeGrant(ctx, tx, g); err != nil {
+			return "", err
+		}
+		// a collection the person holds may want the role this grant gave by hand (CompleteAccessReview holds the
+		// tenant's lock, as reconciling needs)
+		return "revoked", reconcileCollections(ctx, tx, tenantID, []uuid.UUID{g.SubjectID})
 	default: // tenant_role
 		m, err := getMember(ctx, tx, tenantID, it.UserID, true)
 		if err == ErrNotFound || (err == nil && (m.Status == "removed" || m.TenantRole != it.Role)) {

@@ -103,8 +103,13 @@ first-name and last-name attributes under the names you gave (defaults `email`, 
   sign-in is refused; the operator deletes that account (Keycloak's admin console, and **Installation, then Users** if
   Matura lists it), and the person signs in again. Nobody should verify an account they did not create. An unverified
   account with none of these, as a [user import](migrating.md) leaves one, is linked.
-- They join your organisation with `default_tenant_role` (member unless you chose admin or billing) and each enabled
-  app's default role. Someone whose membership you deactivated is refused.
+- They join your organisation with `default_tenant_role` (member unless you chose admin or billing), the
+  [role collections given to everyone who joins](../user-guide/organisation-admins.md#how-to-use-role-collections)
+  and what their directory groups give; no app's default role, and nothing else. Organisations that had single
+  sign-on when access became only through roles got a collection **New members (as before …)** that gives each
+  enabled app's default role to everyone who joins, as before
+  ([the upgrade](../user-guide/organisation-admins.md#how-to-review-access-after-the-upgrade)); change it or turn it
+  off. Someone whose membership you deactivated is refused.
 - To stop people joining at sign-in, owners set `jit_provisioning` to `off`
   (`PATCH /v1/tenants/$TID/sso` with `{"jit_provisioning": "off"}`; `on` is the default). Only people who are already
   active members then get in; everyone else is refused ("your organisation has not given you access: ask its admin to

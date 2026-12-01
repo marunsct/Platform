@@ -102,8 +102,10 @@ func (s *Server) createInvitation(w http.ResponseWriter, r *http.Request) {
 		Email      string              `json:"email"`
 		TenantRole string              `json:"tenant_role"`
 		AppRoles   []store.InvitedRole `json:"app_roles"`
-		Delivery   string              `json:"delivery"`
-		DeliverTo  string              `json:"deliver_to"`
+		// role collections to give at acceptance; with neither these nor app_roles the person joins with no access
+		Collections []uuid.UUID `json:"collections"`
+		Delivery    string      `json:"delivery"`
+		DeliverTo   string      `json:"deliver_to"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -120,7 +122,7 @@ func (s *Server) createInvitation(w http.ResponseWriter, r *http.Request) {
 	switch in.Delivery {
 	case "", "link":
 	case "temp_password":
-		s.createTempPasswordInvitation(w, r, tid, sc, in.Email, in.TenantRole, in.AppRoles, in.DeliverTo)
+		s.createTempPasswordInvitation(w, r, tid, sc, in.Email, in.TenantRole, in.AppRoles, in.Collections, in.DeliverTo)
 		return
 	default:
 		problem(w, http.StatusUnprocessableEntity, "invalid", "delivery must be link or temp_password")
@@ -132,7 +134,7 @@ func (s *Server) createInvitation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	inv, err := s.store.CreateInvitation(r.Context(), sc, tid, store.NewInvitation{Email: in.Email,
-		TenantRole: in.TenantRole, AppRoles: in.AppRoles, DeliverTo: in.DeliverTo,
+		TenantRole: in.TenantRole, AppRoles: in.AppRoles, Collections: in.Collections, DeliverTo: in.DeliverTo,
 		InvitedBy: principalFrom(r.Context()).UserID, Token: token}, s.compose(r, tid, token))
 	if err != nil {
 		s.fail(w, r, err)
@@ -317,7 +319,7 @@ var errTempPasswordDomain = &apiProblem{http.StatusForbidden, "domain-not-verifi
 // tenant verified, since whoever creates the account knows its password. Only for addresses without an account (409
 // otherwise: send a link). The password is in this response only, and in an email to deliver_to when one is given.
 func (s *Server) createTempPasswordInvitation(w http.ResponseWriter, r *http.Request, tid uuid.UUID, sc store.Scope,
-	email, role string, appRoles []store.InvitedRole, deliverTo string) {
+	email, role string, appRoles []store.InvitedRole, collections []uuid.UUID, deliverTo string) {
 	if !s.needKeycloak(w) {
 		return
 	}
@@ -377,7 +379,8 @@ func (s *Server) createTempPasswordInvitation(w http.ResponseWriter, r *http.Req
 				inv.ExpiresAt.UTC().Format("2 January 2006 15:04 MST") + ". Pass it on in person if you can.\n"}
 	}
 	inv, err := s.store.CreateInvitation(r.Context(), sc, tid, store.NewInvitation{Email: email, TenantRole: role,
-		AppRoles: appRoles, DeliverTo: deliverTo, InvitedBy: principalFrom(r.Context()).UserID, Token: token,
+		AppRoles: appRoles, Collections: collections, DeliverTo: deliverTo,
+		InvitedBy: principalFrom(r.Context()).UserID, Token: token,
 		Delivery: "temp_password", AccountID: account, TTL: store.TempPasswordTTL}, compose)
 	if err != nil {
 		s.discardAccount(r.Context(), account) // no account is left behind for a refused invitation
@@ -390,8 +393,9 @@ func (s *Server) createTempPasswordInvitation(w http.ResponseWriter, r *http.Req
 }
 
 // POST /v1/tenants/{tid}/invitations:bulk with a CSV body (text/csv): header email[,tenant_role][,app_roles]
-// [,deliver_to], app_roles as app:role separated by ";". Up to 500 rows; each becomes a link invitation, or a
-// per-row error, so one bad row does not stop the rest.
+// [,collections][,deliver_to], app_roles as app:role separated by ";", collections as role collections' names
+// separated by ";". Up to 500 rows; each becomes a link invitation, or a per-row error, so one bad row does not stop
+// the rest.
 func (s *Server) bulkInvitations(w http.ResponseWriter, r *http.Request) {
 	tid, ok := pathUUID(w, r, "tid")
 	if !ok {
@@ -410,7 +414,8 @@ func (s *Server) bulkInvitations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(rows) < 2 {
-		problem(w, http.StatusUnprocessableEntity, "invalid", "send a header row (email,tenant_role,app_roles,deliver_to) and at least one row")
+		problem(w, http.StatusUnprocessableEntity, "invalid",
+			"send a header row (email,tenant_role,app_roles,collections,deliver_to) and at least one row")
 		return
 	}
 	if len(rows) > 501 {
@@ -456,6 +461,12 @@ func (s *Server) bulkInvitations(w http.ResponseWriter, r *http.Request) {
 			}
 			apps = append(apps, store.InvitedRole{App: strings.TrimSpace(app), Role: strings.TrimSpace(rl)})
 		}
+		var collections []string
+		for _, name := range strings.Split(get(row, "collections"), ";") {
+			if name = strings.TrimSpace(name); name != "" {
+				collections = append(collections, name)
+			}
+		}
 		if res.Status == "" && role == "owner" && !sc.Operator && m.TenantRole != "owner" {
 			res.Status, res.Error = "error", "only owners invite owners"
 		}
@@ -466,7 +477,7 @@ func (s *Server) bulkInvitations(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			inv, err := s.store.CreateInvitation(r.Context(), sc, tid, store.NewInvitation{Email: res.Email,
-				TenantRole: role, AppRoles: apps, DeliverTo: get(row, "deliver_to"),
+				TenantRole: role, AppRoles: apps, CollectionNames: collections, DeliverTo: get(row, "deliver_to"),
 				InvitedBy: principalFrom(r.Context()).UserID, Token: token}, s.compose(r, tid, token))
 			var inv2 *store.InvalidError
 			var oo *store.OwnerOnlyError
