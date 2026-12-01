@@ -188,6 +188,7 @@ export interface SignupLinkList {
   unverified_allowed: boolean;
   max_uses: number;
   items: SignupLink[];
+  next_cursor?: string | null;
 }
 
 export interface NewSignupLink {
@@ -301,6 +302,8 @@ export interface Invitation {
 
 export interface Items<T> {
   items: T[];
+  /** More follow: pass it back as `cursor` (the list convention of /v1; lib/endpoints.ts everyPage). */
+  next_cursor?: string | null;
 }
 
 export interface Agent {

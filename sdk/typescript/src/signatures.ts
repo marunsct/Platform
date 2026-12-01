@@ -39,8 +39,9 @@ export interface VerifyOptions {
 
 /**
  * Throw {@link BadSignature} unless `header` signs `body` with `secret` within the tolerance.
- * Matura signs with the endpoint's one secret and sends one `v1=` value (a secret cannot be rotated yet); a header
- * with several is accepted when any one matches.
+ * Matura sends one `v1=` value for each secret it signs with: after an operator rotates the endpoint's secret
+ * (`:rotate-secret`), the new secret's first and the replaced one's until it expires, so a receiver holding either
+ * accepts the event. A header is accepted when any one matches.
  */
 export function verify(secret: Secret, body: Body, header: string | null | undefined, opts: VerifyOptions = {}): void {
   if (!header) throw new BadSignature("missing Matura-Signature");

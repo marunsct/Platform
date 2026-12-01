@@ -79,7 +79,13 @@ func (s *Store) emailHolder(ctx context.Context, email string, except uuid.UUID)
 func (s *Store) upsertUser(ctx context.Context, p UserProfile) (User, error) {
 	var out User
 	err := s.tx(ctx, Scope{UserID: p.ID}, func(tx pgx.Tx) error {
-		cur, err := scanUser(tx.QueryRow(ctx, `SELECT `+userCols+` FROM app_user WHERE id = $1 FOR UPDATE`, p.ID))
+		// Nearly every call changes nothing, so the row is read without a lock; only a profile that differs locks it,
+		// and is compared again with what the row says then.
+		const read = `SELECT ` + userCols + ` FROM app_user WHERE id = $1`
+		cur, err := scanUser(tx.QueryRow(ctx, read, p.ID))
+		if err == nil && !profileCurrent(cur, p) {
+			cur, err = scanUser(tx.QueryRow(ctx, read+` FOR UPDATE`, p.ID))
+		}
 		switch {
 		case err == ErrNotFound:
 			out, err = insertUser(ctx, tx, p)
@@ -87,14 +93,7 @@ func (s *Store) upsertUser(ctx context.Context, p UserProfile) (User, error) {
 		case err != nil:
 			return err
 		}
-		// a deleted account is never brought back by an old token; agents' profiles are managed in Matura (their
-		// Keycloak service-account users have no name or email)
-		if cur.Status == "deleted" || cur.Kind != "human" {
-			out = cur
-			return nil
-		}
-		if eq(cur.Email, p.Email) && cur.EmailVerified == p.EmailVerified && eq(cur.DisplayName, p.DisplayName) &&
-			eq(cur.Locale, p.Locale) {
+		if profileCurrent(cur, p) {
 			out = cur
 			return nil
 		}
@@ -112,6 +111,37 @@ func (s *Store) upsertUser(ctx context.Context, p UserProfile) (User, error) {
 	})
 	return out, err
 }
+
+// profileCurrent says whether the record needs no change for a token with profile p: it says the same, or it is not
+// a token's to change. A deleted account is never brought back by an old token; agents' profiles are managed in
+// Matura (their Keycloak service-account users have no name or email).
+func profileCurrent(cur User, p UserProfile) bool {
+	return cur.Status == "deleted" || cur.Kind != "human" ||
+		eq(cur.Email, p.Email) && cur.EmailVerified == p.EmailVerified && eq(cur.DisplayName, p.DisplayName) &&
+			eq(cur.Locale, p.Locale)
+}
+
+// signedInUser reads, without a lock and in tx, the account a token is being issued to. ready is true when there is
+// nothing to write before the token is made: the account is recorded, its profile is current, and no invitation with
+// a temporary password waits for this sign-in. tx must be in operator scope, which sees every tenant's invitations.
+func signedInUser(ctx context.Context, tx pgx.Tx, p UserProfile) (u User, ready bool, err error) {
+	var invited bool
+	u, err = scanUser(rowAnd{tx.QueryRow(ctx, `SELECT `+userCols+`, EXISTS (SELECT 1 FROM invitation i
+		WHERE i.account_id = app_user.id AND i.state = 'pending' AND i.delivery = 'temp_password')
+		FROM app_user WHERE id = $1`, p.ID), []any{&invited}})
+	if err == ErrNotFound {
+		return u, false, nil
+	}
+	return u, err == nil && profileCurrent(u, p) && !(invited && u.Status == "active"), err
+}
+
+// rowAnd is a row with more columns after those its reader scans.
+type rowAnd struct {
+	row  pgx.Row
+	more []any
+}
+
+func (r rowAnd) Scan(dest ...any) error { return r.row.Scan(append(dest, r.more...)...) }
 
 // insertUser records an account Matura has not seen yet, in tx.
 func insertUser(ctx context.Context, tx pgx.Tx, p UserProfile) (User, error) {
@@ -269,9 +299,12 @@ func (e *LastOwnerError) Error() string {
 // revoked (contract events, so apps delete or anonymise the user), their sign-in account is queued for deletion in
 // the identity provider (directorydeletion.go), pending invitations to their address are
 // revoked, invitations to their address carry the pseudonym instead and mail queued or sent to it is deleted, their email and name are pseudonymised in the audit log as it is read (audit_redaction), and the row
-// stays with email and name cleared so apps' foreign keys remain valid (contract §3). Nothing changes when the user
-// is the only owner of a tenant. sc must be operator scope: the erasure spans tenants.
-func (s *Store) DeleteUser(ctx context.Context, sc Scope, id uuid.UUID) error {
+// stays with email and name cleared so apps' foreign keys remain valid (contract §3). What organisations' directories
+// provisioned about them (SCIM records and group memberships) is deleted, its userName, externalId, addresses and
+// names pseudonymised in the audit log like the email; known are values of such records the database no longer
+// holds (a record SCIM deleted just before), to be pseudonymised the same way. Nothing changes when the user is the
+// only owner of a tenant. sc must be operator scope: the erasure spans tenants.
+func (s *Store) DeleteUser(ctx context.Context, sc Scope, id uuid.UUID, known ...string) error {
 	return s.tx(ctx, sc, func(tx pgx.Tx) error {
 		cur, err := scanUser(tx.QueryRow(ctx, `SELECT `+userCols+` FROM app_user WHERE id = $1 FOR UPDATE`, id))
 		if err != nil {
@@ -337,7 +370,11 @@ func (s *Store) DeleteUser(ctx context.Context, sc Scope, id uuid.UUID) error {
 				return err
 			}
 		}
-		if err := recordErasure(ctx, tx, cur); err != nil {
+		directory, err := eraseDirectoryRecords(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if err := recordErasure(ctx, tx, cur, append(directory, known...)); err != nil {
 			return err
 		}
 		if err := eraseUserAssistant(ctx, tx, id); err != nil { // their conversations with the assistant

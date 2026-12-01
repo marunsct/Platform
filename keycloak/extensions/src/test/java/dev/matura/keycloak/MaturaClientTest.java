@@ -12,9 +12,13 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -161,6 +165,26 @@ class MaturaClientTest {
             assertTrue(lastBody.get().contains("\"idp_alias\":\"t-acme\""), lastBody.get());
         }
         assertEquals(3, calls.get());
+    }
+
+    /** A large cache is swept of expired answers, but at most once a second (not on every call). */
+    @Test
+    void sweepsExpiredAnswersAtMostOnceASecond() throws Exception {
+        AtomicLong now = new AtomicLong(1_000_000);
+        Clock clock = new Clock() {
+            @Override public ZoneId getZone() { return ZoneOffset.UTC; }
+            @Override public Clock withZone(ZoneId zone) { return this; }
+            @Override public Instant instant() { return Instant.ofEpochMilli(now.get()); }
+        };
+        MaturaClient c = new MaturaClient("http://127.0.0.1:" + server.getAddress().getPort(), "secret-token",
+                Duration.ofMillis(100), clock, 0);
+        c.tokenContext(req("one"));         // sweeps; nothing has expired
+        now.addAndGet(500);
+        c.tokenContext(req("two"));         // "one" has expired, but the last sweep was half a second ago
+        assertEquals(2, c.cached());
+        now.addAndGet(500);
+        c.tokenContext(req("three"));       // a second after the last sweep: "one" and "two" go
+        assertEquals(1, c.cached());
     }
 
     @Test

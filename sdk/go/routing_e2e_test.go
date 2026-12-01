@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	matura "github.com/marunsct/Platform/sdk/go"
+	"github.com/marunsct/Platform/sdk/go/maturapg"
 )
 
 // routingWorld is what scripts/e2e_sdk_routing.py made on a real maturad: an app that lists pg_trgm, and two migrated
@@ -74,7 +75,7 @@ func TestRealControlPlane(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	client := matura.NewClient(w.URL, w.ClientID, w.Secret)
-	tenants := matura.NewTenantPool(client, w.App, &matura.TenantPoolOptions{MaxConns: 1, SharedMaxConns: 1})
+	tenants := maturapg.NewTenantPool(client, w.App, &maturapg.TenantPoolOptions{MaxConns: 1, SharedMaxConns: 1})
 	defer tenants.Close()
 	modes := []string{"shared", "schema", "database"}
 
@@ -139,7 +140,7 @@ func TestRealControlPlane(t *testing.T) {
 	}
 
 	// the contract tables of every tenant's storage, from the real snapshot and change feed
-	contract := matura.NewContract()
+	contract := maturapg.NewContract()
 	directoryChecks(ctx, t, w, client, contract)
 
 	// shared mode: the runtime role writes a new user's rows from the token
@@ -286,7 +287,7 @@ func (w routingWorld) rotate(ctx context.Context, t *testing.T) {
 // TenantPool must absorb.
 func rotationLoad(ctx context.Context, t *testing.T, w routingWorld, client *matura.Client, all []string) {
 	t.Helper()
-	tenants := matura.NewTenantPool(client, w.App, &matura.TenantPoolOptions{MaxConns: 2, SharedMaxConns: 3,
+	tenants := maturapg.NewTenantPool(client, w.App, &maturapg.TenantPoolOptions{MaxConns: 2, SharedMaxConns: 3,
 		MaxAge: time.Hour, Configure: func(c *pgxpool.Config) { c.MaxConnLifetime = 300 * time.Millisecond }})
 	defer tenants.Close()
 	var done, failed atomic.Int64
@@ -342,11 +343,11 @@ func rotationLoad(ctx context.Context, t *testing.T, w routingWorld, client *mat
 // directoryChecks: TenantSync keeps each tenant's contract tables in that tenant's storage, one storage that cannot be
 // written neither blocks the others nor loses its changes.
 func directoryChecks(ctx context.Context, t *testing.T, w routingWorld, client *matura.Client,
-	contract *matura.Contract) {
+	contract *maturapg.Contract) {
 	t.Helper()
-	sync := &matura.TenantSync{Client: client, App: w.App, Contract: contract, RetryAfter: time.Millisecond}
+	sync := &maturapg.TenantSync{Client: client, App: w.App, Contract: contract, RetryAfter: time.Millisecond}
 	all := slices.Concat(w.Tenants["shared"], w.Tenants["schema"], w.Tenants["database"])
-	catchUp := func() *matura.SyncReport {
+	catchUp := func() *maturapg.SyncReport {
 		t.Helper()
 		r, err := sync.CatchUp(ctx, 0)
 		if err != nil {

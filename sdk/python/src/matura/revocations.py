@@ -10,6 +10,8 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
+from .errors import no_retry
+
 #: How long a revocation matters: the longest token lifetime plus skew, with margin (seconds).
 REVOCATION_WINDOW = 15 * 60
 
@@ -101,7 +103,8 @@ class Revocations:
             interval = 5.0
         while True:
             try:
-                await self.load(api)
+                with no_retry():  # the next round is the retry
+                    await self.load(api)
             except Exception as exc:  # noqa: BLE001 - polling must outlive any failed load
                 if on_error is not None:
                     on_error(exc)

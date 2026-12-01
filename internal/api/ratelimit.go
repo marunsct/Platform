@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/marunsct/Platform/internal/metrics/stats"
 	"github.com/marunsct/Platform/internal/ratelimit"
 )
 
@@ -38,6 +39,17 @@ type limits struct {
 func (s *Server) SetRateLimits(l RateLimits) {
 	s.limits = limits{public: ratelimit.New(l.Public), failures: ratelimit.New(l.AuthFailures),
 		apps: ratelimit.New(l.Apps), scim: ratelimit.New(l.SCIM), users: ratelimit.New(l.Users)}
+}
+
+// countUntrustedForwarded counts a request that carries X-Forwarded-For from a peer maturad does not believe: with a
+// proxy missing from MATURA_TRUSTED_PROXIES, that is every request.
+func (s *Server) countUntrustedForwarded(r *http.Request) {
+	if r.Header.Get("X-Forwarded-For") == "" || viaFrom(r.Context()) != nil { // the assistant's own calls repeat one
+		return
+	}
+	if peer, err := netip.ParseAddrPort(r.RemoteAddr); err == nil && !s.trusted(peer.Addr().Unmap()) {
+		stats.UntrustedForwarded()
+	}
 }
 
 // addressKey is what per-address limits count: the client address as trusted proxies report it, with an IPv6
@@ -68,11 +80,14 @@ func tooMany(w http.ResponseWriter, retry time.Duration) string {
 	return "too many requests; retry in " + strconv.Itoa(seconds) + " s"
 }
 
-func rateLimited(w http.ResponseWriter, retry time.Duration) {
+// rateLimited answers 429; kind, one of stats.RateLimitKinds, says which limit refused.
+func rateLimited(w http.ResponseWriter, kind string, retry time.Duration) {
+	stats.RateLimited(kind)
 	problem(w, http.StatusTooManyRequests, "rate-limited", tooMany(w, retry))
 }
 
-func scimRateLimited(w http.ResponseWriter, retry time.Duration) {
+func scimRateLimited(w http.ResponseWriter, kind string, retry time.Duration) {
+	stats.RateLimited(kind)
 	writeSCIMError(w, scimErr(http.StatusTooManyRequests, "", tooMany(w, retry)))
 }
 
@@ -81,7 +96,7 @@ func (s *Server) limitPublic(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if s.limits.public != nil {
 			if ok, retry := s.limits.public.Take(s.addressKey(r)); !ok {
-				rateLimited(w, retry)
+				rateLimited(w, "public", retry)
 				return
 			}
 		}
@@ -104,6 +119,7 @@ func (s *Server) takeUser(p Principal) (ok bool, retry time.Duration) {
 // (a shared NAT, or a proxy missing from MATURA_TRUSTED_PROXIES) cannot lock working integrations out.
 type credentialCheck struct {
 	l        *limits
+	kind     string // one of stats.AuthKinds
 	key      string
 	hash     [sha256.Size]byte
 	reserved bool // a failure token is held until the outcome is known
@@ -112,10 +128,14 @@ type credentialCheck struct {
 // checkCredential is called before the credential (identified by its parts) is looked up. ok is false when the
 // address has failed too often; retry then says how long to wait.
 func (s *Server) checkCredential(r *http.Request, kind string, parts ...string) (c credentialCheck, retry time.Duration, ok bool) {
-	if s.limits.failures == nil {
-		return c, 0, true
+	counted := kind
+	if kind == "optoken" {
+		counted = "operator_token"
 	}
-	c = credentialCheck{l: &s.limits, key: kind + " " + s.addressKey(r),
+	if s.limits.failures == nil {
+		return credentialCheck{kind: counted}, 0, true
+	}
+	c = credentialCheck{l: &s.limits, kind: counted, key: kind + " " + s.addressKey(r),
 		hash: sha256.Sum256([]byte(kind + "\x00" + strings.Join(parts, "\x00")))}
 	if c.l.known.has(c.hash) {
 		return c, 0, true
@@ -138,6 +158,7 @@ func (c credentialCheck) accepted() {
 
 // refused: the credential is wrong, which counts.
 func (c credentialCheck) refused() {
+	stats.AuthFailed(c.kind)
 	if c.l == nil {
 		return
 	}

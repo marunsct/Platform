@@ -71,7 +71,7 @@ func newCollectionWorld(t *testing.T, members int) collectionWorld {
 // roles is what the person holds, as "app:role" or "app:role@workspace", sorted.
 func (w collectionWorld) roles(t *testing.T, u uuid.UUID) []string {
 	t.Helper()
-	gs, err := w.st.ListGrants(ctx, w.sc, w.t.ID, store.GrantFilter{UserID: u})
+	gs, _, err := w.st.ListGrants(ctx, w.sc, w.t.ID, store.GrantFilter{UserID: u}, store.Page{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func (w collectionWorld) roles(t *testing.T, u uuid.UUID) []string {
 
 func (w collectionWorld) grant(t *testing.T, u uuid.UUID, app, role string) store.GrantListing {
 	t.Helper()
-	gs, err := w.st.ListGrants(ctx, w.sc, w.t.ID, store.GrantFilter{UserID: u, App: app})
+	gs, _, err := w.st.ListGrants(ctx, w.sc, w.t.ID, store.GrantFilter{UserID: u, App: app}, store.Page{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +202,7 @@ func TestCollectionGrants(t *testing.T) {
 	if g2.ID != g.ID || len(g2.Sources) != 2 {
 		t.Fatalf("two collections: %+v (first grant %s)", g2, g.ID)
 	}
-	list, err := w.st.ListCollectionAssignments(ctx, w.sc, w.t.ID, analyst.ID)
+	list, _, err := w.st.ListCollectionAssignments(ctx, w.sc, w.t.ID, analyst.ID, store.Page{})
 	if err != nil || len(list) != 2 {
 		t.Fatalf("assignments: %v %+v", err, list)
 	}
@@ -289,7 +289,7 @@ func TestCollectionRules(t *testing.T) {
 	if got, _ := w.st.GetRoleCollection(ctx, w.sc, w.t.ID, scoped.ID); got.People != 0 {
 		t.Fatalf("people after leaving: %d", got.People)
 	}
-	list, err := w.st.ListCollectionAssignments(ctx, w.sc, w.t.ID, scoped.ID)
+	list, _, err := w.st.ListCollectionAssignments(ctx, w.sc, w.t.ID, scoped.ID, store.Page{})
 	if err != nil || len(list) != 0 {
 		t.Fatalf("assignments after leaving: %v %+v", err, list)
 	}
@@ -315,7 +315,7 @@ func TestCollectionThroughGroups(t *testing.T) {
 	}
 	want(t, "group member", w.roles(t, b), "devflow:operator", "notes:reader")
 	want(t, "not in the group", w.roles(t, c))
-	list, err := w.st.ListCollectionAssignments(ctx, w.sc, w.t.ID, eng.ID)
+	list, _, err := w.st.ListCollectionAssignments(ctx, w.sc, w.t.ID, eng.ID, store.Page{})
 	if err != nil || len(list) != 2 || !list[0].ThroughGroup || *list[0].UserID != b || list[0].Source != "directory" {
 		t.Fatalf("assignments with people through the group: %v %+v", err, list)
 	}
@@ -398,7 +398,7 @@ func TestJoinGivesCollections(t *testing.T) {
 	if err != nil || len(acc.Collections) != 2 {
 		t.Fatalf("access %v %+v", err, acc)
 	}
-	list, _ := w.st.ListCollectionAssignments(ctx, w.sc, w.t.ID, named.ID)
+	list, _, _ := w.st.ListCollectionAssignments(ctx, w.sc, w.t.ID, named.ID, store.Page{})
 	if len(list) != 1 || list[0].Source != "invitation" {
 		t.Fatalf("assignment %+v", list)
 	}
@@ -446,7 +446,7 @@ func TestJoinGivesCollections(t *testing.T) {
 
 func mustGrants(t *testing.T, w collectionWorld, u uuid.UUID) []store.GrantListing {
 	t.Helper()
-	gs, err := w.st.ListGrants(ctx, w.sc, w.t.ID, store.GrantFilter{UserID: u})
+	gs, _, err := w.st.ListGrants(ctx, w.sc, w.t.ID, store.GrantFilter{UserID: u}, store.Page{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -545,7 +545,7 @@ func TestAccessChange(t *testing.T) {
 	want(t, "promoted admin", launcher(member, "admin"), "devflow:viewer")
 
 	// pending invitations name what they would have given
-	invs, err := st.ListInvitations(ctx, sc, acme.ID)
+	invs, _, err := st.ListInvitations(ctx, sc, acme.ID, store.Page{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -708,7 +708,7 @@ func TestNewOrganisationFollowsNewRules(t *testing.T) {
 
 func mustGrantsOf(t *testing.T, st *store.Store, sc store.Scope, tid, u uuid.UUID) []store.GrantListing {
 	t.Helper()
-	gs, err := st.ListGrants(ctx, sc, tid, store.GrantFilter{UserID: u})
+	gs, _, err := st.ListGrants(ctx, sc, tid, store.GrantFilter{UserID: u}, store.Page{})
 	if err != nil {
 		t.Fatal(err)
 	}

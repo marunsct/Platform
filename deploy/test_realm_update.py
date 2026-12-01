@@ -8,7 +8,8 @@ changed), with it (each change printed), and twice more (exit 0, nothing to do);
 made, and the one it changed, with the same flows of the fresh realm, execution by execution (order, kind,
 requirement, settings), and the sign-in theme and the portal client's redirect URIs (the agent consent page among
 them) and home address with the fresh realm's. The old realm is first given the list of event types an earlier version's realm file kept
-(the realm file beside the script, without the linking events); afterwards it must keep the realm file's list. Exit
+(the realm file beside the script, without the linking events and CODE_TO_TOKEN_ERROR) and Keycloak's own event
+listener only; afterwards it must keep the realm file's list and listeners, Matura's "matura-events" among them. Exit
 status 0 when all of that holds.
 """
 import json
@@ -20,8 +21,11 @@ import urllib.request
 
 url, old, fresh, script = sys.argv[1:5]
 with open(os.path.join(os.path.dirname(os.path.abspath(script)), "realm", "matura-realm.json"), encoding="utf-8") as f:
-    EVENTS = sorted(json.load(f)["enabledEventTypes"])
+    REALM = json.load(f)
+EVENTS = sorted(REALM["enabledEventTypes"])
+LISTENERS = sorted(REALM["eventsListeners"])
 LINKING = [e for e in EVENTS if "FEDERATED_IDENTITY" in e]
+ADDED = LINKING + ["CODE_TO_TOKEN_ERROR"]  # the kinds an earlier realm file did not keep
 FLOWS = ["matura social first login", "matura sso operator"]
 failed = []
 
@@ -63,6 +67,10 @@ def events(realm):
     return sorted(get(realm, "").get("enabledEventTypes") or [])
 
 
+def listeners(realm):
+    return sorted(get(realm, "").get("eventsListeners") or [])  # Keycloak keeps them as a set
+
+
 def shape(realm, flow):
     """The flow as a list of what decides a sign-in: depth, order, kind, requirement and the settings of each step."""
     out = []
@@ -76,19 +84,22 @@ def shape(realm, flow):
     return out
 
 
-check(len(LINKING) == 4, f"the realm file keeps the four events of linking and unlinking: {LINKING}")
-put(old, {"realm": old, "enabledEventTypes": [e for e in EVENTS if e not in LINKING]})
+check(len(LINKING) == 4 and "CODE_TO_TOKEN_ERROR" in EVENTS,
+      f"the realm file keeps the four events of linking and unlinking, and refused tokens: {EVENTS}")
+check("matura-events" in LISTENERS, f"the realm file lists Matura's event listener: {LISTENERS}")
+put(old, {"realm": old, "enabledEventTypes": [e for e in EVENTS if e not in ADDED], "eventsListeners": ["jboss-logging"]})
 code, out = run()
 check(code == 3, f"without --apply, the old realm has changes pending (exit {code})")
 check("Nothing was changed" in out and "matura social first login" in out and "matura sso operator" in out
       and "sign-in theme" in out and "/agents/consent" in out and "FEDERATED_IDENTITY_LINK" in out
-      and "/portal/account" in out,
+      and "CODE_TO_TOKEN_ERROR" in out and "/portal/account" in out and "matura-events" in out,
       "and it says which: " + out.strip().replace("\n", " | ")[:300])
 check(all(f["alias"] != "matura social first login" for f in get(old, "/authentication/flows"))
-      and not get(old, "").get("loginTheme") and not set(LINKING) & set(events(old)), "and changes nothing")
+      and not get(old, "").get("loginTheme") and not set(ADDED) & set(events(old))
+      and listeners(old) == ["jboss-logging"], "and changes nothing")
 
 code, out = run("--apply")
-check(code == 0 and out.count("done:") == 6, f"--apply makes all six changes (exit {code}): " + out.strip()[-400:])
+check(code == 0 and out.count("done:") == 7, f"--apply makes all seven changes (exit {code}): " + out.strip()[-400:])
 
 for args in ([], ["--apply"]):
     code, out = run(*args)
@@ -111,6 +122,8 @@ home_old, home_fresh = console(old).get("baseUrl"), console(fresh).get("baseUrl"
 check(home_old == home_fresh and str(home_old).endswith("/portal/account"),
       f"the portal client's home address is a fresh import's: {home_old}")
 check(events(old) == EVENTS, f"the realm keeps the realm file's event types: {events(old)}")
+check(listeners(old) == LISTENERS == listeners(fresh),
+      f"the realm has the realm file's event listeners, as a fresh import: {listeners(old)}")
 check(all(not f["alias"].endswith(" incomplete") for f in get(old, "/authentication/flows")),
       "no half-made flow is left")
 sys.exit(1 if failed else 0)

@@ -71,8 +71,20 @@ func FromChange(source string, c store.Change) Envelope {
 
 // Sign returns the Matura-Signature header value: t=<unix>,v1=<hex HMAC-SHA256 of "t.body">.
 func Sign(secret []byte, at time.Time, body []byte) string {
+	return SignAll([][]byte{secret}, at, body)
+}
+
+// SignAll signs body with each secret, in order, under one timestamp: t=<unix>,v1=<first>,v1=<second>…. While an
+// endpoint's secret is being rotated it is given the new secret and the one it replaced, so that a receiver holding
+// either accepts the event.
+func SignAll(secrets [][]byte, at time.Time, body []byte) string {
 	t := strconv.FormatInt(at.Unix(), 10)
-	return "t=" + t + ",v1=" + hex.EncodeToString(mac(secret, t, body))
+	var b strings.Builder
+	b.WriteString("t=" + t)
+	for _, s := range secrets {
+		b.WriteString(",v1=" + hex.EncodeToString(mac(s, t, body)))
+	}
+	return b.String()
 }
 
 func mac(secret []byte, t string, body []byte) []byte {
@@ -88,8 +100,9 @@ const Tolerance = 5 * time.Minute
 
 var ErrBadSignature = errors.New("webhook signature does not match")
 
-// Verify checks a Matura-Signature header the way every receiver should (contract §10.2). Sign writes one v1 value, and
-// an endpoint's secret cannot be rotated yet; a header with several v1 values is accepted when any one matches.
+// Verify checks a Matura-Signature header the way every receiver should (contract §10.2). A header has one v1 value
+// for each secret it was signed with: two while an endpoint's secret is being rotated (the new secret's first, then
+// the one it replaced, until that expires); it is accepted when any one matches.
 func Verify(secret []byte, header string, body []byte, now time.Time) error {
 	var t string
 	var sigs []string

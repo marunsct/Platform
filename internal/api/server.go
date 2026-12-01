@@ -23,6 +23,7 @@ import (
 
 	"github.com/marunsct/Platform/internal/access"
 	"github.com/marunsct/Platform/internal/keycloak"
+	"github.com/marunsct/Platform/internal/metrics/stats"
 	"github.com/marunsct/Platform/internal/outbound"
 	"github.com/marunsct/Platform/internal/portal"
 	"github.com/marunsct/Platform/internal/ratelimit"
@@ -38,9 +39,14 @@ type Server struct {
 	keys  secrets.KeyManager
 	log   *slog.Logger
 	seen  seenCache // profiles lately written, so unchanged ones skip the database
+	// jobsWake tells this replica's job runner that a job was queued here (jobs.go)
+	jobsWake jobsWake
 
-	denied         *ratelimit.Limiter // how often a refusal is written to the audit log (auditDenied)
-	requestTimeout time.Duration      // how long an ordinary request may take; 0: requestTimeout
+	denied *ratelimit.Limiter // how often a refusal is written to the audit log (auditDenied)
+	// signInFailures is how often a failed sign-in Keycloak reports is written to the audit log, per account and, for
+	// unknown accounts, per address and in all (signinevents.go)
+	signInFailures *ratelimit.Limiter
+	requestTimeout time.Duration // how long an ordinary request may take; 0: requestTimeout
 
 	source         string      // CloudEvents source of this installation
 	internalRoutes []route     // /internal/v1 routes for Keycloak (TS5)
@@ -71,6 +77,7 @@ type Server struct {
 	revocations                 revocationCache   // recent token revocations (§21)
 	ring                        *secrets.Ring     // the key ring, when keys is one (key rotation, tenant keys)
 	draining                    atomic.Bool       // shutting down: readiness fails
+	outdated                    atomic.Bool       // a newer maturad's schema: readiness fails
 	limits                      limits            // rate limits (§9.4); off until SetRateLimits
 	// postgresExtensions are the extensions app manifests may list
 	postgresExtensions []string
@@ -160,7 +167,8 @@ func New(st *store.Store, auth Authenticator, keys secrets.KeyManager, log *slog
 	ring, _ := keys.(*secrets.Ring)
 	return &Server{store: st, auth: auth, keys: keys, ring: ring, log: log, source: "matura://installation/main",
 		deleteGrace: 30 * 24 * time.Hour, install: readiness.Install{Product: "Matura"},
-		denied: ratelimit.New(ratelimit.Limit{Rate: deniedRate, Burst: deniedBurst})}
+		denied:         ratelimit.New(ratelimit.Limit{Rate: deniedRate, Burst: deniedBurst}),
+		signInFailures: ratelimit.New(ratelimit.Limit{Rate: signInFailureRate, Burst: signInFailureBurst})}
 }
 
 // SetPostgresExtensions sets the extensions an app's manifest may list (MATURA_POSTGRES_EXTENSIONS); none by default.
@@ -416,6 +424,8 @@ func (s *Server) Handler() http.Handler {
 	s.handle(api, "GET /admin/v1/keys", s.getKeys)
 	s.handle(api, "POST /admin/v1/keys:rewrap", s.rewrapKeys)
 	s.handle(api, "POST /admin/v1/users:import", s.importUsers)
+	s.handle(api, "GET /admin/v1/jobs", s.listJobs)
+	s.handle(api, "GET /admin/v1/jobs/{id}", s.getJob)
 	s.handle(api, "GET /admin/v1/tenants/{tid}/billing", s.getBillingCustomer)
 	s.handle(api, "PUT /admin/v1/tenants/{tid}/billing", s.putBillingCustomer)
 	s.handle(api, "GET /admin/v1/billing/exports", s.billingExports)
@@ -499,6 +509,7 @@ func (s *Server) Handler() http.Handler {
 // served is what every listener puts around its routes.
 func (s *Server) served(mux *http.ServeMux) http.Handler {
 	return s.observe(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.countUntrustedForwarded(r)
 		// the deadline covers everything the request waits for, authentication included: nothing then keeps a
 		// database connection for longer, however long a lock is held
 		if limit := s.requestLimit(r); limit > 0 {
@@ -708,7 +719,15 @@ func (s *Server) Routes() []string {
 // stops accepting them. Other requests are served as before.
 func (s *Server) Drain() { s.draining.Store(true) }
 
+// DrainOutdated is Drain for a maturad that a newer one's migration has left behind, which readiness says.
+func (s *Server) DrainOutdated() { s.outdated.Store(true) }
+
 func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
+	if s.outdated.Load() {
+		problem(w, http.StatusServiceUnavailable, "not-ready",
+			"a newer maturad has migrated the database past what this one can work beside")
+		return
+	}
 	if s.draining.Load() {
 		problem(w, http.StatusServiceUnavailable, "shutting-down", "maturad is shutting down")
 		return
@@ -731,7 +750,7 @@ func (s *Server) authenticate(next, appNext http.Handler) http.Handler {
 		if id, secret, ok := r.BasicAuth(); ok {
 			check, retry, allowed := s.checkCredential(r, "app", id, secret)
 			if !allowed {
-				rateLimited(w, retry)
+				rateLimited(w, "auth", retry)
 				return
 			}
 			app, err := s.store.AuthenticateApp(r.Context(), id, secret)
@@ -753,7 +772,7 @@ func (s *Server) authenticate(next, appNext http.Handler) http.Handler {
 			actor.Kind, actor.ID = "app", app.ID
 			noteCaller(r, actor.Kind, actor.ID)
 			if ok, retry := s.limits.apps.Take(app.ID.String()); !ok {
-				rateLimited(w, retry)
+				rateLimited(w, "app", retry)
 				return
 			}
 			ctx := store.WithActor(withPrincipal(r.Context(), Principal{AppID: app.ID}), actor)
@@ -775,6 +794,9 @@ func (s *Server) authenticate(next, appNext http.Handler) http.Handler {
 			}
 		}
 		if err != nil {
+			if r.Header.Get("Authorization") != "" { // a request without a credential is not a refused one
+				stats.AuthFailed("token")
+			}
 			s.allowPortalRefusal(w, r)
 			s.unauthenticated(w, err.Error())
 			return
@@ -782,7 +804,7 @@ func (s *Server) authenticate(next, appNext http.Handler) http.Handler {
 		noteCaller(r, "user", p.UserID)
 		if ok, retry := s.takeUser(p); !ok { // before anything reads the database
 			s.allowPortalRefusal(w, r)
-			rateLimited(w, retry)
+			rateLimited(w, "user", retry)
 			return
 		}
 		if info := reqinfo.From(r.Context()); info != nil && p.TokenTenant != uuid.Nil {
@@ -792,6 +814,7 @@ func (s *Server) authenticate(next, appNext http.Handler) http.Handler {
 			s.fail(w, r, err)
 			return
 		} else if gone {
+			stats.AuthFailed("revoked_token")
 			s.allowPortalRefusal(w, r)
 			w.Header().Set("WWW-Authenticate", s.bearerChallenge()+`, error="invalid_token", error_description="token revoked"`)
 			problem(w, http.StatusUnauthorized, "token-revoked", "this token was revoked; sign in again or get a new token")
@@ -931,6 +954,11 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+// problemTypePrefix starts every problem type: urn:matura:problem:<name>. A URN needs no domain, and the names are
+// part of the API (the ProblemType schema of api/openapi.yaml lists them; TestOpenAPIProblemTypes). Until the
+// problem types became URNs they were https://matura.dev/problems/<name>; the SDKs read both.
+const problemTypePrefix = "urn:matura:problem:"
+
 func problem(w http.ResponseWriter, status int, typ, detail string) {
 	problemWith(w, status, typ, detail, nil)
 }
@@ -938,7 +966,7 @@ func problem(w http.ResponseWriter, status int, typ, detail string) {
 // problemWith adds extension members to the problem (RFC 9457 §3.2).
 func problemWith(w http.ResponseWriter, status int, typ, detail string, ext map[string]any) {
 	body := map[string]any{
-		"type":   "https://matura.dev/problems/" + typ,
+		"type":   problemTypePrefix + typ,
 		"title":  http.StatusText(status),
 		"status": status,
 		"detail": detail,
@@ -1016,6 +1044,10 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, store.ErrSupportAccessOff):
 		s.auditDenied(r, "support-access-off")
 		problem(w, http.StatusForbidden, "support-access-off", err.Error())
+	case errors.Is(err, store.ErrBadCursor):
+		problem(w, http.StatusBadRequest, "bad-request", err.Error())
+	case errors.Is(err, store.ErrTooManyRows):
+		problem(w, http.StatusUnprocessableEntity, "too-many-rows", err.Error())
 	case errors.As(err, &inv):
 		problem(w, http.StatusUnprocessableEntity, "invalid", inv.Msg)
 	case errors.Is(err, store.ErrNotFound):
@@ -1052,11 +1084,6 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 var errForbidden = errors.New("you do not have permission to do this")
-
-// notImplemented answers a route that is registered and documented but whose handler is not written yet.
-func notImplemented(w http.ResponseWriter) {
-	problem(w, http.StatusNotImplemented, "not-implemented", "this endpoint is not built in this version")
-}
 
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
@@ -1130,6 +1157,14 @@ func isRefusal(err error) bool {
 // tenantScope is tenantAccess before it explains a refused operator.
 func (s *Server) tenantScope(r *http.Request, tid uuid.UUID, manage bool) (store.Scope, store.Membership, error) {
 	p := principalFrom(r.Context())
+	// an operator token acts with operator scope on the routes where operators do, and is nobody's member: what its
+	// scopes allow was decided before it got here (operatortokens.go)
+	if p.OperatorTokenID != uuid.Nil {
+		if p.Operator && operatorTenantRoutes[r.Pattern] {
+			return store.Scope{Operator: true}.InTenant(tid), store.Membership{TenantRole: "operator"}, nil
+		}
+		return store.Scope{}, store.Membership{}, errForbidden
+	}
 	// an agent's token, its own or one delegated to it, is good in the tenant it was issued for and nowhere else
 	// (§20.3); the answer is the same whether or not the person or agent belongs to the other tenant
 	if !p.isPerson() && p.TokenTenant != tid {

@@ -206,12 +206,19 @@ func (s *Store) GetAgent(ctx context.Context, sc Scope, tenantID, id uuid.UUID) 
 	return out, err
 }
 
-// ListAgents returns the tenant's agents that are not deleted, by name, with their grants.
-func (s *Store) ListAgents(ctx context.Context, sc Scope, tenantID uuid.UUID) ([]Agent, error) {
-	out := []Agent{}
-	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
+// ListAgents returns the tenant's agents that are not deleted, by name, with their grants, a page at a time; next is
+// "" on the last page.
+func (s *Store) ListAgents(ctx context.Context, sc Scope, tenantID uuid.UUID, p Page) (out []Agent, next string, err error) {
+	after, err := p.after("agents", "su")
+	if err != nil {
+		return nil, "", err
+	}
+	out = []Agent{}
+	err = s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
+		// the cursor keeps the name as it is; PostgreSQL lowers it as it lowers the rows
 		rows, err := tx.Query(ctx, `SELECT `+agentCols+` FROM agent WHERE tenant_id = $1 AND status <> 'deleted'
-			ORDER BY lower(name), id`, tenantID)
+				AND ($2 OR (lower(name), id) > (lower($3), $4::uuid))
+			ORDER BY lower(name), id LIMIT $5`, tenantID, after == nil, keyAt(after, 0), uuidOr(keyAt(after, 1)), p.Size()+1)
 		if err != nil {
 			return err
 		}
@@ -219,10 +226,14 @@ func (s *Store) ListAgents(ctx context.Context, sc Scope, tenantID uuid.UUID) ([
 		if err != nil {
 			return err
 		}
+		list, next = cut(list, p, "agents", func(a Agent) []string { return []string{a.Name, a.ID.String()} })
+		ids := make([]uuid.UUID, len(list))
+		for i, a := range list {
+			ids[i] = a.ID
+		}
 		grants, err := tx.Query(ctx, `SELECT `+grantCols+` FROM role_grant g JOIN app a ON a.id = g.app_id
-			JOIN agent ag ON ag.id = g.subject_id AND ag.tenant_id = g.tenant_id
-			WHERE g.tenant_id = $1 AND g.subject_type = 'user' AND g.status = 'active' ORDER BY a.slug, g.role, g.id`,
-			tenantID)
+			WHERE g.tenant_id = $1 AND g.subject_type = 'user' AND g.status = 'active' AND g.subject_id = ANY($2)
+			ORDER BY a.slug, g.role, g.id`, tenantID, ids)
 		if err != nil {
 			return err
 		}
@@ -242,7 +253,10 @@ func (s *Store) ListAgents(ctx context.Context, sc Scope, tenantID uuid.UUID) ([
 		}
 		return nil
 	})
-	return out, err
+	if err != nil {
+		return nil, "", err
+	}
+	return out, next, nil
 }
 
 // AgentPatch changes an agent. ClearExpiry removes expires_at; Status is active or deactivated.

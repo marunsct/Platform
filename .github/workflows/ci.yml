@@ -45,9 +45,6 @@ jobs:
         run: go mod tidy -diff && (cd sdk/go && go mod tidy -diff)
       - run: go vet ./...
       - run: go test -count=1 -race ./...
-      - name: Go SDK (its own module)
-        working-directory: sdk/go
-        run: go vet ./... && go test -count=1 -race ./...
 
   # what Matura does on the database servers operators register, on the Postgres versions it supports there, over
   # connections that need the password
@@ -119,6 +116,32 @@ jobs:
       - name: The Valkey driver and its API
         run: go test -count=1 -race -run Valkey ./internal/placement ./internal/api ./internal/conformance
 
+  # the Go SDK, a module of its own, on every Go release it supports: the one its go.mod names, the oldest, and the
+  # newest
+  sdk-go:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        go: ["1.26", "1.27"]
+    env:
+      MATURA_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
+      GOTOOLCHAIN: local # a newer toolchain is not fetched in place of the one under test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ matrix.go }}
+          cache-dependency-path: sdk/go/go.sum
+      - name: Start Postgres
+        run: scripts/ci/service.sh postgres matura-ci-postgres -p 127.0.0.1:5432:5432
+      - run: go vet ./...
+        working-directory: sdk/go
+      - run: go test -count=1 -race ./...
+        working-directory: sdk/go
+
   portal:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -160,6 +183,14 @@ jobs:
         working-directory: sdk/typescript
       - run: npm test
         working-directory: sdk/typescript
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "20" # the oldest the package declares
+      - name: The built package loads with require() and with import on Node.js 20
+        working-directory: sdk/typescript
+        run: |
+          node -e 'require("@matura/sdk"); require("@matura/sdk/portal")'
+          node --input-type=module -e 'await import("@matura/sdk"); await import("@matura/sdk/portal")'
 
   sdk-python:
     runs-on: ubuntu-24.04

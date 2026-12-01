@@ -17,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/marunsct/Platform/internal/metrics/stats"
 	"github.com/marunsct/Platform/internal/store"
 )
 
@@ -67,13 +68,16 @@ func (w *Worker) defaults() {
 // Run loops until ctx ends, taking over when the active replica goes away.
 func (w *Worker) Run(ctx context.Context) {
 	w.defaults()
+	stats.Standing(stats.Privacy)
 	for ctx.Err() == nil {
 		lctx, release, ok, err := w.Store.TryLeader(ctx, lockKey)
 		if err != nil && ctx.Err() == nil {
 			w.Log.Warn("privacy worker: leader check failed", "err", err)
 		}
 		if ok {
+			done := stats.Leading(stats.Privacy)
 			w.lead(lctx)
+			done()
 			release()
 		}
 		select {
@@ -86,13 +90,20 @@ func (w *Worker) Run(ctx context.Context) {
 func (w *Worker) lead(ctx context.Context) {
 	// beside the rest: an identity provider that does not answer holds up nothing else
 	var deletions sync.WaitGroup
+	defer stats.Idle(stats.DirectoryDeletions) // after the loop has ended
 	defer deletions.Wait()
 	deletions.Add(1)
 	go func() {
 		defer deletions.Done()
 		for {
-			if err := w.DirectoryDeletions(ctx); err != nil && ctx.Err() == nil {
-				w.Log.Warn("privacy worker: deleting sign-in accounts failed", "err", err)
+			err := w.DirectoryDeletions(ctx)
+			if ctx.Err() == nil {
+				if w.Directory != nil { // without one the queue waits, and nothing was done
+					stats.Round(stats.DirectoryDeletions, err)
+				}
+				if err != nil {
+					w.Log.Warn("privacy worker: deleting sign-in accounts failed", "err", err)
+				}
 			}
 			select {
 			case <-ctx.Done():
@@ -104,20 +115,23 @@ func (w *Worker) lead(ctx context.Context) {
 	tick := time.NewTicker(w.Interval)
 	defer tick.Stop()
 	for {
-		if err := w.Exports(ctx); err != nil && ctx.Err() == nil {
-			w.Log.Warn("privacy worker: export round failed", "err", err)
+		var failed []error // of this round's steps: one that fails does not hold up the others
+		step := func(what string, err error) {
+			if err != nil && ctx.Err() == nil {
+				failed = append(failed, err)
+				w.Log.Warn("privacy worker: "+what+" failed", "err", err)
+			}
 		}
+		step("export round", w.Exports(ctx))
 		if time.Since(w.lastPurgeAt) >= w.PurgeEvery {
-			if _, err := w.Purge(ctx); err != nil && ctx.Err() == nil {
-				w.Log.Warn("privacy worker: retention run failed", "err", err)
-			}
-			if err := w.Assistant(ctx); err != nil && ctx.Err() == nil {
-				w.Log.Warn("privacy worker: assistant retention run failed", "err", err)
-			}
+			_, err := w.Purge(ctx)
+			step("retention run", err)
+			step("assistant retention run", w.Assistant(ctx))
 			w.lastPurgeAt = time.Now()
 		}
-		if err := w.Verify(ctx); err != nil && ctx.Err() == nil {
-			w.Log.Warn("privacy worker: audit verification failed", "err", err)
+		step("audit verification", w.Verify(ctx))
+		if ctx.Err() == nil {
+			stats.Round(stats.Privacy, errors.Join(failed...))
 		}
 		select {
 		case <-ctx.Done():

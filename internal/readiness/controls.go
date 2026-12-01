@@ -77,6 +77,51 @@ func storedKeys(f Facts) (Status, string) {
 	return Pass, "every stored secret is sealed under the current key"
 }
 
+func tokenLifetime(f Facts) (Status, string) {
+	limit := f.Install.MaxTokenLifetime
+	if limit == 0 || f.Install.TokenLifetimes == nil {
+		return NotApplicable, "access tokens are not verified on this installation"
+	}
+	longest, refused := f.Install.TokenLifetimes()
+	switch {
+	case limit > longestSafeToken:
+		return Fail, fmt.Sprintf("MATURA_MAX_TOKEN_LIFETIME is %s: apps' SDKs forget a revocation after 15 minutes, so "+
+			"a revoked token that lives longer than %s works in them again", limit, longestSafeToken)
+	case refused > 0:
+		return Fail, fmt.Sprintf("this replica refused %d tokens since it started because they live longer than %s "+
+			"(the longest: %s): the people and apps holding them cannot use Matura", refused, limit, longest)
+	case longest == 0:
+		return NotApplicable, "this replica has verified no access token since it started"
+	}
+	return Pass, fmt.Sprintf("tokens living longer than %s are refused; the longest this replica has seen lives %s",
+		limit, longest)
+}
+
+// longestSafeToken is the longest access token whose revocation every SDK still holds when the token expires.
+const longestSafeToken = 10 * time.Minute
+
+func trustedProxies(f Facts) (Status, string) {
+	n, seen := f.Install.TrustedProxies, f.UntrustedForwarded
+	switch {
+	case n == 0 && seen == 0:
+		return NotApplicable, "MATURA_TRUSTED_PROXIES is not set, and this replica has had no request with " +
+			"X-Forwarded-For: nothing shows a proxy in front of it"
+	case n == 0:
+		return Fail, fmt.Sprintf("MATURA_TRUSTED_PROXIES is not set and this replica has had %d requests with "+
+			"X-Forwarded-For: behind a proxy every client then has the proxy's address, in IP allow-lists, the audit "+
+			"log and the rate limits", seen)
+	case seen > 0:
+		return Pass, fmt.Sprintf("%d trusted address ranges; %d requests since this replica started carried "+
+			"X-Forwarded-For from elsewhere and it was not believed (a proxy missing from the list, or clients that "+
+			"send the header themselves)", n, seen)
+	}
+	return Pass, fmt.Sprintf("%d trusted address ranges; no request has carried X-Forwarded-For from elsewhere", n)
+}
+
+// idleOperatorToken is how long an operator token may go unused before install-operator-tokens asks for it to be
+// revoked.
+const idleOperatorToken = 30 * 24 * time.Hour
+
 // Catalogue is every control, in report order. Mappings are deliberately conservative: a control is listed against
 // a clause only where it is a direct, technical contribution to it.
 var Catalogue = []Control{
@@ -131,6 +176,13 @@ var Catalogue = []Control{
 		},
 	},
 	{
+		ID: "install-token-lifetime", Title: "Access tokens are short-lived", Scope: scIns,
+		Fix: "Set the access token lifespan of the realm, and of any client that overrides it, to at most " +
+			"MATURA_MAX_TOKEN_LIFETIME, and leave that at 10 minutes or less.",
+		Refs:    refs(soc2, "CC6.1", iso, "A.8.5"),
+		install: tokenLifetime,
+	},
+	{
 		ID: "install-operator-sign-in", Title: "Operator access takes a person's sign-in with a second factor",
 		Scope: scIns,
 		Fix: "Set MATURA_OPERATOR_SECOND_FACTOR=required, leave MATURA_OPERATOR_SERVICE_ACCOUNTS off and give " +
@@ -147,6 +199,29 @@ var Catalogue = []Control{
 			}
 			return check(gaps == nil, "operator access takes a person's own sign-in that had a second factor; a "+
 				"client's service account is refused", strings.Join(gaps, "; "))
+		},
+	},
+	{
+		ID: "install-operator-tokens", Title: "Operator API tokens are in use, scoped and short-lived", Scope: scIns,
+		Fix: "Revoke the operator tokens nothing has used for 30 days (DELETE /admin/v1/operator-tokens/{id}), and give " +
+			"each job a token of its own with only the scopes it needs.",
+		Refs: refs(soc2, "CC6.2", iso, "A.5.18", iso, "A.8.2"),
+		install: func(f Facts) (Status, string) {
+			if len(f.OperatorTokens) == 0 {
+				return NotApplicable, "no live operator tokens"
+			}
+			var idle []string
+			for _, t := range f.OperatorTokens {
+				switch {
+				case t.LastUsedAt == nil && f.Now.Sub(t.CreatedAt) > idleOperatorToken:
+					idle = append(idle, fmt.Sprintf("%q (made %s, never used)", t.Name, t.CreatedAt.Format(time.DateOnly)))
+				case t.LastUsedAt != nil && f.Now.Sub(*t.LastUsedAt) > idleOperatorToken:
+					idle = append(idle, fmt.Sprintf("%q (last used %s)", t.Name, t.LastUsedAt.Format(time.DateOnly)))
+				}
+			}
+			ev := fmt.Sprintf("%d live operator tokens, each scoped and expiring within 90 days", len(f.OperatorTokens))
+			return check(idle == nil, ev+"; every one used in the last 30 days",
+				ev+"; unused for over 30 days: "+strings.Join(idle, ", "))
 		},
 	},
 	{
@@ -167,6 +242,13 @@ var Catalogue = []Control{
 			return check(err == nil && u.Scheme == "https", "MATURA_PUBLIC_URL is "+f.Install.PublicURL,
 				"MATURA_PUBLIC_URL is "+f.Install.PublicURL+", not https")
 		},
+	},
+	{
+		ID: "install-trusted-proxies", Title: "Client addresses behind a proxy are the clients' own", Scope: scIns,
+		Fix: "Set MATURA_TRUSTED_PROXIES (the chart's trustedProxies) to the addresses or CIDR ranges your reverse " +
+			"proxy or ingress controller connects from.",
+		Refs:    refs(soc2, "CC6.6", iso, "A.8.15"),
+		install: trustedProxies,
 	},
 	{
 		ID: "install-smtp", Title: "Outgoing email is configured", Scope: scIns,

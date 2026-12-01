@@ -89,7 +89,13 @@ the people are. People not yet sent may be corrected in the export. A batch that
 when some people in it failed (the run still exits with status 1): to try them again, run without `--state`, or delete
 the file. Delete it too before an unrelated import.
 
-`--timeout` (default 10 minutes) is how long each request may take, not the whole run.
+Each batch runs as a job in maturad (`POST /admin/v1/users:import` with `Prefer: respond-async`; see
+`GET /admin/v1/jobs/{id}` in `api/openapi.yaml`): the command sends it, then asks every two seconds how it is doing until
+it has ended, so a slow identity provider or a cut connection no longer loses the batch's results, and a replica that
+restarts meanwhile has another replica start the batch again (an import may be repeated). A maturad from before jobs
+answers each batch at once, and the command takes that answer as before. `--timeout` (default 30 minutes) is how long
+one batch may take, its wait included, not the whole run; a batch that is still running then goes on in maturad, and
+running the command again finds what it made.
 
 | Exit status | Meaning |
 |---|---|

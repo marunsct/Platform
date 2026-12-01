@@ -159,7 +159,7 @@ describe("disconnecting", () => {
   };
   const stepUp = (acr?: string): Reply => ({
     status: 401,
-    body: { type: "https://matura.dev/problems/insufficient-user-authentication", detail: "Sign in again", max_age: 300, ...(acr ? { acr_values: acr } : {}) },
+    body: { type: "urn:matura:problem:insufficient-user-authentication", detail: "Sign in again", max_age: 300, ...(acr ? { acr_values: acr } : {}) },
   });
   const m = methods({ providers: [linked] });
 

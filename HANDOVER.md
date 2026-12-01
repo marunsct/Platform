@@ -1,6 +1,6 @@
 # Handover
 
-*Last updated 2026-11-30. Read this first when starting work on Matura in a new project or session. Update it at the
+*Last updated 2026-12-01. Read this first when starting work on Matura in a new project or session. Update it at the
 end of every sprint.*
 
 ## 1. What Matura is
@@ -18,7 +18,32 @@ self-hosted, open standards, nothing phones home).
 
 ## 2. Status
 
-### Now (2026-11-30): portals, role collections, linking, assistant forms
+### Now (2026-12-01): the backend review is built
+
+Every item of the [backend review](docs/review/2026-11-29-backend.md) (waves 1 to 3) is built on `launch-readiness`.
+Rounds two and three were committed on 2026-12-01. What changed for operators and app developers is in
+[CHANGELOG.md](CHANGELOG.md) and [upgrading](docs/guide/upgrade.md) (migrations up to 0099). The third round:
+
+- Lists of `/v1` and snapshots come in pages; a snapshot over 5,000 rows needs `limit`. Update apps' SDKs before
+  maturad.
+- Problem types are `urn:matura:problem:<name>`; contract §12 says what is frozen at 1.0.
+- `maturad migrate --check`, the `schema_compat` table (0097) and `maturad reconcile`.
+- Access tokens over 10 minutes or without `iat` are refused; revocations allow 5 s of clock difference; the internal
+  token can be changed without an outage.
+- Imports and key rewraps as jobs (0098); `matura import` follows them.
+- `If-Match` on workspaces, members and app roles; `PATCH` of a tenant changes `status` or `assistant` alone.
+- Tenant exports hold more sections; erasure removes SCIM records too (0099).
+- Matura's Keycloak image must be rebuilt (event listener, sign-in metrics).
+
+Open:
+
+- `deploy/test-backup.sh` passed on 2026-12-01 (the owner allowed it). It found that GPG run inside a container whose
+  process 1 is Postgres restarts the database; the script now refuses that and the guides run it from a container of
+  its own. The documented Compose commands themselves and a full restore of an installation are untested.
+- The internal-token rotation, `maturad reconcile` against a restored installation, the chart's backup CronJobs and
+  an upgrade on a cluster are untested; the documents say so where they describe them.
+
+### Earlier (2026-11-30): portals, role collections, linking, assistant forms
 
 Built on `launch-readiness` (uncommitted when this was written), from the plans
 [portals, role collections and linking](docs/review/2026-11-30-portals-roles-linking.md) and

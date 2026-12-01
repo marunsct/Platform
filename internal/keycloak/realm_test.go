@@ -7,6 +7,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/marunsct/Platform/internal/config"
@@ -123,12 +124,19 @@ func TestRealmRecordsSignInEvents(t *testing.T) {
 		t.Errorf("kept for %d s and (admin) %q s, want %d: without them the tables grow for ever", realm.EventsExpiration,
 			realm.Attributes["adminEventsExpiration"], ninetyDays)
 	}
-	// every listener must exist in the shipped image: Keycloak's own log listener, so far
-	if want := []string{"jboss-logging"}; !slices.Equal(realm.EventsListeners, want) {
+	// every listener must exist in the shipped image: Keycloak's own log listener, and Matura's, which reports sign-ins
+	// to maturad's audit log (keycloak/extensions: MaturaEventListenerFactory)
+	if want := []string{"jboss-logging", "matura-events"}; !slices.Equal(realm.EventsListeners, want) {
 		t.Errorf("listeners: %v, want %v", realm.EventsListeners, want)
 	}
-	// an empty list would store every type, token exchanges and refreshes included
-	for _, want := range []string{"LOGIN", "LOGIN_ERROR", "LOGOUT", "CLIENT_LOGIN_ERROR", "REGISTER",
+	factories, err := os.ReadFile("../../keycloak/extensions/src/main/resources/META-INF/services/" +
+		"org.keycloak.events.EventListenerProviderFactory")
+	if err != nil || !strings.Contains(string(factories), "dev.matura.keycloak.MaturaEventListenerFactory") {
+		t.Errorf("the extension does not register the listener matura-events: %v", err)
+	}
+	// an empty list would store every type, token exchanges and refreshes included. CODE_TO_TOKEN_ERROR keeps a token
+	// refused after the sign-in (an organisation's portal, a person who is not a member).
+	for _, want := range []string{"LOGIN", "LOGIN_ERROR", "LOGOUT", "CODE_TO_TOKEN_ERROR", "CLIENT_LOGIN_ERROR", "REGISTER",
 		"IDENTITY_PROVIDER_LOGIN", "IDENTITY_PROVIDER_LOGIN_ERROR", "RESET_PASSWORD", "RESET_PASSWORD_ERROR",
 		"UPDATE_PASSWORD", "UPDATE_TOTP", "REMOVE_TOTP", "UPDATE_CREDENTIAL", "REMOVE_CREDENTIAL"} {
 		if !slices.Contains(realm.EventTypes, want) {

@@ -5,7 +5,9 @@
 // It signs in with the client-credentials grant of a confidential client whose service account holds only the
 // realm-management roles it needs (view-users, manage-users, view-identity-providers, manage-identity-providers,
 // view-clients, manage-clients; the `matura-admin` client in keycloak/realm/matura-realm.json). The access token is cached until shortly before
-// it expires and fetched again once when Keycloak answers 401.
+// it expires and fetched again once when Keycloak answers 401. Callers that need a token while one is being fetched
+// share that sign-in, each waiting only as long as its own context allows; a failed sign-in is answered to everyone
+// who asks in the next second, without asking Keycloak again.
 package keycloak
 
 import (
@@ -20,6 +22,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/sync/singleflight"
 )
 
 var (
@@ -71,10 +75,18 @@ type Client struct {
 	cfg  Config
 	http *http.Client
 
-	mu      sync.Mutex
+	flight singleflight.Group // the sign-in in progress, shared by everyone waiting for a token
+
+	mu      sync.Mutex // guards the fields below; never held across a call to Keycloak
 	token   string
 	expires time.Time
+	failed  error     // the last sign-in's failure
+	retryAt time.Time // until then, failed is the answer
 }
+
+// failureMemory is how long a failed sign-in is answered from memory: callers that queued behind a Keycloak that does
+// not answer fail at once instead of each spending a timeout of its own.
+const failureMemory = time.Second
 
 // New checks the configuration and returns a client. It does not contact Keycloak.
 func New(cfg Config) (*Client, error) {
@@ -117,13 +129,55 @@ func SplitIssuer(issuer string) (base, realm string, err error) {
 	return u.String(), realm, nil
 }
 
-// accessToken returns a cached token, or signs in again when it expires within 30 seconds (or force is set).
-func (c *Client) accessToken(ctx context.Context, force bool) (string, error) {
+// accessToken returns a cached token, or signs in again when it expires within 30 seconds. refused is a token that
+// Keycloak has just answered with 401 ("" for none): it is not returned again. One sign-in runs at a time and everyone
+// who needs a token waits for it, until ctx ends.
+func (c *Client) accessToken(ctx context.Context, refused string) (string, error) {
+	if token, err := c.cachedToken(refused); token != "" || err != nil {
+		return token, err
+	}
+	done := c.flight.DoChan("sign-in", func() (any, error) {
+		// someone else's sign-in may have ended between the look above and this one starting
+		if token, err := c.cachedToken(refused); token != "" || err != nil {
+			return token, err
+		}
+		// not ctx: the others waiting for this sign-in must not fail because the first one's request ended
+		token, life, err := c.signIn(context.WithoutCancel(ctx))
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if err != nil {
+			c.failed, c.retryAt = err, time.Now().Add(failureMemory)
+			return "", err
+		}
+		c.token, c.expires, c.failed = token, time.Now().Add(life), nil
+		return token, nil
+	})
+	select {
+	case <-ctx.Done():
+		return "", fmt.Errorf("%w: waiting to sign in: %w", ErrUnavailable, ctx.Err())
+	case r := <-done:
+		token, _ := r.Val.(string)
+		return token, r.Err
+	}
+}
+
+// cachedToken is the answer that needs no call to Keycloak: the cached token, or the failure of a sign-in that has
+// just failed. Both empty: sign in.
+func (c *Client) cachedToken(refused string) (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !force && c.token != "" && time.Until(c.expires) > 30*time.Second {
+	switch {
+	case c.token != "" && c.token != refused && (refused != "" || time.Until(c.expires) > 30*time.Second):
+		// with a refused token, a different one is one that was fetched since
 		return c.token, nil
+	case c.failed != nil && time.Now().Before(c.retryAt):
+		return "", c.failed
 	}
+	return "", nil
+}
+
+// signIn asks Keycloak for a token with the client-credentials grant, within the configured timeout.
+func (c *Client) signIn(ctx context.Context) (string, time.Duration, error) {
 	form := url.Values{"grant_type": {"client_credentials"}, "client_id": {c.cfg.ClientID},
 		"client_secret": {c.cfg.ClientSecret}}
 	ctx, cancel := context.WithTimeout(ctx, c.cfg.Timeout)
@@ -132,27 +186,26 @@ func (c *Client) accessToken(ctx context.Context, force bool) (string, error) {
 		c.cfg.BaseURL+"/realms/"+url.PathEscape(c.cfg.Realm)+"/protocol/openid-connect/token",
 		strings.NewReader(form.Encode()))
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	res, err := c.http.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrUnavailable, err)
+		return "", 0, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
 	defer res.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 	if res.StatusCode != http.StatusOK {
-		return "", &Error{Op: "client-credentials sign-in", Status: res.StatusCode, Body: short(body)}
+		return "", 0, &Error{Op: "client-credentials sign-in", Status: res.StatusCode, Body: short(body)}
 	}
 	var tok struct {
 		AccessToken string `json:"access_token"`
 		ExpiresIn   int    `json:"expires_in"`
 	}
 	if err := json.Unmarshal(body, &tok); err != nil || tok.AccessToken == "" {
-		return "", fmt.Errorf("keycloak: token response without access_token")
+		return "", 0, fmt.Errorf("keycloak: token response without access_token")
 	}
-	c.token, c.expires = tok.AccessToken, time.Now().Add(time.Duration(tok.ExpiresIn)*time.Second)
-	return c.token, nil
+	return tok.AccessToken, time.Duration(tok.ExpiresIn) * time.Second, nil
 }
 
 // do calls the admin API at path (relative to /admin/realms/{realm}/), sending in as JSON and decoding the answer
@@ -172,8 +225,9 @@ func (c *Client) send(ctx context.Context, method, path string, in, out any) (ht
 		}
 	}
 	op := method + " " + path
+	refused := "" // the token Keycloak answered 401 to
 	for attempt := 0; ; attempt++ {
-		token, err := c.accessToken(ctx, attempt > 0)
+		token, err := c.accessToken(ctx, refused)
 		if err != nil {
 			return nil, err
 		}
@@ -204,6 +258,7 @@ func (c *Client) send(ctx context.Context, method, path string, in, out any) (ht
 			return nil, fmt.Errorf("%w: %s: %v", ErrUnavailable, op, err)
 		}
 		if res.StatusCode == http.StatusUnauthorized && attempt == 0 {
+			refused = token
 			continue
 		}
 		if res.StatusCode >= 300 {

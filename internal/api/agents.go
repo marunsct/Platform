@@ -71,12 +71,16 @@ func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	out, err := s.store.ListAgents(r.Context(), sc, tid)
+	page, ok := pageOf(w, r)
+	if !ok {
+		return
+	}
+	out, next, err := s.store.ListAgents(r.Context(), sc, tid, page)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+	writeJSON(w, http.StatusOK, listPage(out, next))
 }
 
 func (s *Server) getAgent(w http.ResponseWriter, r *http.Request) {
@@ -236,8 +240,9 @@ func (s *Server) patchAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Keycloak follows the saved state, so a deactivation is never lost to a failed Keycloak call: maturad already
-	// refuses the agent's tokens, and repeating the PATCH retries the client update.
-	if s.kc != nil && (a.Name != cur.Name || !strEq(a.Description, cur.Description) || a.Status != cur.Status) {
+	// refuses the agent's tokens, and repeating the PATCH retries the client update. So it is made whenever the request
+	// names something the client holds, changed or not: on the repeat the saved agent has it already.
+	if s.kc != nil && (in.Name != nil || in.Description != nil || in.Status != nil) {
 		if err := s.kc.UpdateAgentClient(r.Context(), a.ClientUUID, agentClient(a), a.Status == "active"); err != nil {
 			s.kcFail(w, r, err)
 			return

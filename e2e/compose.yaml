@@ -19,6 +19,8 @@ services:
     # each time an operator saves the assistant's configuration
     environment:
       MATURA_ASSISTANT_FAKE_SCRIPT: /e2e/assistant-fake.json
+      # the tests of many organisations make one account own thirty of them, more than the default limit of ten
+      MATURA_MAX_TENANTS_PER_USER: "0"
     volumes:
       - ../../e2e/fixtures/assistant-fake.json:/e2e/assistant-fake.json:ro
   keycloak:

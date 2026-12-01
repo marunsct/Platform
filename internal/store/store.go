@@ -53,11 +53,14 @@ type Store struct {
 	tenantKeys  *TenantKeys   // per-tenant keys (TS17); nil until EnableTenantKeys
 	// how often the passwords of platform-managed database roles change (SetPasswordRotation); 0: never
 	passwordRotation time.Duration
+	// maxTokenLifetime is the longest access token accepted (SetMaxTokenLifetime); zero: the default
+	maxTokenLifetime time.Duration
 	// limits on the request pool's statements and lock waits (SetDatabaseLimits); 0: none
 	statementTimeout, lockTimeout time.Duration
 	// self-service organisations (SetSelfServiceTenants): their plan, and how many one account may own (0: any)
 	defaultPlan       string
 	maxTenantsPerUser int
+	billingProvider   string // where usage is exported to (SetBillingProvider), for Backlog
 }
 
 func New(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }

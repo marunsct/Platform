@@ -62,17 +62,21 @@ func (s *Server) listExports(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	page, ok := pageOf(w, r)
+	if !ok {
+		return
+	}
 	sc, err := s.ownerAccess(r, tid)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	out, err := s.store.ListExports(r.Context(), sc, tid)
+	out, next, err := s.store.ListExports(r.Context(), sc, tid, page)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": nonNil(out)})
+	writeJSON(w, http.StatusOK, listPage(out, next))
 }
 
 func (s *Server) getExport(w http.ResponseWriter, r *http.Request) {

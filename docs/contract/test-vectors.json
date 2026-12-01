@@ -1504,7 +1504,7 @@
         },
         "status": 409,
         "response": {
-          "type": "https://matura.dev/problems/tenant-suspended",
+          "type": "urn:matura:problem:tenant-suspended",
           "title": "Conflict",
           "status": 409,
           "detail": "the tenant is suspended"
@@ -1541,6 +1541,541 @@
           "mode": "shared",
           "expires_at": "2027-01-01T00:00:00Z"
         }
+      }
+    ]
+  },
+  "fields": {
+    "description": "Field encryption under tenant keys (technical specification \u00a79.2): 'mfe1:' + base64url(wrapped data key) + ':' + base64url(12-byte nonce || AES-256-GCM ciphertext and tag), both without padding. The additional data is 'tenant:' + tenant + '|' + aad, in UTF-8. 'keys' are the data keys as the data-keys endpoints send them (standard base64); a decrypter asks to unwrap the wrapped bytes of the value and gets that plaintext. Every valid value opens to 'plaintext' (standard base64) with its tenant and aad; every other value is refused. The 'written by' cases were written by each SDK.",
+    "app": "notes",
+    "keys": [
+      {
+        "plaintext": "lWPRBZ+Pjs9PWAwF6d6xoPkwKbOyBWMVTPkut0QkY24=",
+        "wrapped": "SfdKfgTq8gXwo4e16HApc3zLSiRw7lrHwz6VVCzYC8dZs6ur6noyUqbwI2ey4jb3sY/sAbePo3DDG8FIwA=="
+      },
+      {
+        "plaintext": "8vMNt2yBQzKx5VVi0me3EWp3w0GGY1laGObow4PbCUg=",
+        "wrapped": "1wPbFhB3G1z7zKX1HGyL6TwkEw8t645u5fvnKlsE+jq1d+xZYMTGRB1Jl+INx1H6QTTfRPjxRLt9L6ZnRA=="
+      }
+    ],
+    "cases": [
+      {
+        "name": "a text field",
+        "tenant": "0192b7a4-6000-7000-8000-000000000001",
+        "aad": "users.email:1",
+        "plaintext": "YW5hQGFjbWUuZXhhbXBsZQ==",
+        "value": "mfe1:SfdKfgTq8gXwo4e16HApc3zLSiRw7lrHwz6VVCzYC8dZs6ur6noyUqbwI2ey4jb3sY_sAbePo3DDG8FIwA:CtKldtkcipUFVbLpGUwoXOZ4xh_r2-GreE-wfo0RiqeTX8HDiKxsw665Gag",
+        "valid": true
+      },
+      {
+        "name": "an empty plaintext",
+        "tenant": "0192b7a4-6000-7000-8000-000000000001",
+        "aad": "users.note:1",
+        "plaintext": "",
+        "value": "mfe1:SfdKfgTq8gXwo4e16HApc3zLSiRw7lrHwz6VVCzYC8dZs6ur6noyUqbwI2ey4jb3sY_sAbePo3DDG8FIwA:18spZItForkjJdzHdpEat07Nd9Ys7qH1xglBVA",
+        "valid": true
+      },
+      {
+        "name": "binary plaintext",
+        "tenant": "0192b7a4-6000-7000-8000-000000000001",
+        "aad": "files.blob:7",
+        "plaintext": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+/w==",
+        "value": "mfe1:SfdKfgTq8gXwo4e16HApc3zLSiRw7lrHwz6VVCzYC8dZs6ur6noyUqbwI2ey4jb3sY_sAbePo3DDG8FIwA:u4g9v0WVNYKwZx8MzAAQyrGY8Xp6Xr6Tq7XfYBVbScKZut2iAQOHDyZ54hb8DP3oZ1NA5JYcv55TwMwQSKs-d3-7-6rHjYcs-lq4wO-mIoPfixJV-tRNUbbPbMv-Mrcw7sAPVqMYsp6Vx3DMQFDGPp4jxPss0WaLofyigDglhiu0buvWIogHEA4010F8eCNVId92j9dvWf0VfJ-Y5qmELtjohPMPU--j5B_p17PzNxuuWLKKfwOA5MxRoACh7hVdiVquRvCwWYnx9BrX8vUzazMOKQZjyPtnL-rNQuOHEHlXjzMjtqL9N6_Zhosy1bSID53xuo7CDITBl7jHVtgRmXETDBm-hDHbqztLeNNnD-7TiOk8MSXZjtoj7Zw",
+        "valid": true
+      },
+      {
+        "name": "non-ASCII place and text",
+        "tenant": "0192b7a4-6000-7000-8000-000000000001",
+        "aad": "kunden.stra\u00dfe:\u00e9",
+        "plaintext": "WsO8cmljaCDigJMg5p2x5Lqs",
+        "value": "mfe1:SfdKfgTq8gXwo4e16HApc3zLSiRw7lrHwz6VVCzYC8dZs6ur6noyUqbwI2ey4jb3sY_sAbePo3DDG8FIwA:eAYlNqJ3v1GuY2XnG8YACqn-qd8OiEbGF165FcwJ3_SCjtig0eu1BgdH8KSK-w",
+        "valid": true
+      },
+      {
+        "name": "no additional data",
+        "tenant": "0192b7a4-6000-7000-8000-000000000001",
+        "aad": "",
+        "plaintext": "eA==",
+        "value": "mfe1:SfdKfgTq8gXwo4e16HApc3zLSiRw7lrHwz6VVCzYC8dZs6ur6noyUqbwI2ey4jb3sY_sAbePo3DDG8FIwA:RCV5UB2OFkHT3GGNGniv4an0PQxgXkBR1zrCIY8",
+        "valid": true
+      },
+      {
+        "name": "the additional data holds the separator",
+        "tenant": "0192b7a4-6000-7000-8000-000000000001",
+        "aad": "a|b:c",
+        "plaintext": "cGlwZXM=",
+        "value": "mfe1:SfdKfgTq8gXwo4e16HApc3zLSiRw7lrHwz6VVCzYC8dZs6ur6noyUqbwI2ey4jb3sY_sAbePo3DDG8FIwA:AmMNI5mJoY4ITq0Pkc2FVcIM3MNDhfmmLj4cUNgUkcSF",
+        "valid": true
+      },
+      {
+        "name": "a second data key",
+        "tenant": "0192b7a4-6000-7000-8000-000000000002",
+        "aad": "users.email:2",
+        "plaintext": "Ym9AYWNtZS5leGFtcGxl",
+        "value": "mfe1:1wPbFhB3G1z7zKX1HGyL6TwkEw8t645u5fvnKlsE-jq1d-xZYMTGRB1Jl-INx1H6QTTfRPjxRLt9L6ZnRA:bC9T7roTxTbWiZ2IP6-G42GM4crnqSHwGISuqV6T4tR4PBWqRbN81VfS4Q",
+        "valid": true
+      },
+      {
+        "name": "written by the Python SDK",
+        "tenant": "0192b7a4-6000-7000-8000-000000000001",
+        "aad": "users.email:interop",
+        "plaintext": "d3JpdHRlbiBieSBQeXRob24=",
+        "value": "mfe1:SfdKfgTq8gXwo4e16HApc3zLSiRw7lrHwz6VVCzYC8dZs6ur6noyUqbwI2ey4jb3sY_sAbePo3DDG8FIwA:8r9JPoxwN7wdH9HsL4WLOx4uXzRQLm3D4M9vYnEcw6evFJYGV-5mpa5c6fjp",
+        "valid": true
+      },
+      {
+        "name": "written by the TypeScript SDK",
+        "tenant": "0192b7a4-6000-7000-8000-000000000001",
+        "aad": "users.email:interop",
+        "plaintext": "d3JpdHRlbiBieSBUeXBlU2NyaXB0",
+        "value": "mfe1:SfdKfgTq8gXwo4e16HApc3zLSiRw7lrHwz6VVCzYC8dZs6ur6noyUqbwI2ey4jb3sY_sAbePo3DDG8FIwA:Bwp0ISB01kIWDfAU1U0pAU8tIXIRh1RtCfhLlB3aFbPQw5_HCUAGFjPgNXPZlO5oEw",
+        "valid": true
+      },
+      {
+        "name": "written by the Go SDK",
+        "tenant": "0192b7a4-6000-7000-8000-000000000001",
+        "aad": "users.email:interop",
+        "plaintext": "d3JpdHRlbiBieSBHbw==",
+        "value": "mfe1:SfdKfgTq8gXwo4e16HApc3zLSiRw7lrHwz6VVCzYC8dZs6ur6noyUqbwI2ey4jb3sY_sAbePo3DDG8FIwA:vFBM5MfIZXwQfjkcmxZKfm2AnnlykkpcivLqzB-wp61l78k5ku9NjOU",
+        "valid": true
+      },
+      {
+        "name": "another tenant",
+        "tenant": "0192b7a4-6000-7000-8000-000000000002",
+        "aad": "users.email:1",
+        "value": "mfe1:SfdKfgTq8gXwo4e16HApc3zLSiRw7lrHwz6VVCzYC8dZs6ur6noyUqbwI2ey4jb3sY_sAbePo3DDG8FIwA:CtKldtkcipUFVbLpGUwoXOZ4xh_r2-GreE-wfo0RiqeTX8HDiKxsw665Gag",
+        "valid": false
+      },
+      {
+        "name": "another place",
+        "tenant": "0192b7a4-6000-7000-8000-000000000001",
+        "aad": "users.email:2",
+        "value": "mfe1:SfdKfgTq8gXwo4e16HApc3zLSiRw7lrHwz6VVCzYC8dZs6ur6noyUqbwI2ey4jb3sY_sAbePo3DDG8FIwA:CtKldtkcipUFVbLpGUwoXOZ4xh_r2-GreE-wfo0RiqeTX8HDiKxsw665Gag",
+        "valid": false
+      },
+      {
+        "name": "changed ciphertext",
+        "tenant": "0192b7a4-6000-7000-8000-000000000001",
+        "aad": "users.email:1",
+        "value": "mfe1:SfdKfgTq8gXwo4e16HApc3zLSiRw7lrHwz6VVCzYC8dZs6ur6noyUqbwI2ey4jb3sY_sAbePo3DDG8FIwA:CtKldtkcipUFVbLpGEwoXOZ4xh_r2-GreE-wfo0RiqeTX8HDiKxsw665Gag",
+        "valid": false
+      },
+      {
+        "name": "changed tag",
+        "tenant": "0192b7a4-6000-7000-8000-000000000001",
+        "aad": "users.email:1",
+        "value": "mfe1:SfdKfgTq8gXwo4e16HApc3zLSiRw7lrHwz6VVCzYC8dZs6ur6noyUqbwI2ey4jb3sY_sAbePo3DDG8FIwA:CtKldtkcipUFVbLpGUwoXOZ4xh_r2-GreE-wfo0RiqeTX8HDiKxsw665Gak",
+        "valid": false
+      },
+      {
+        "name": "changed nonce",
+        "tenant": "0192b7a4-6000-7000-8000-000000000001",
+        "aad": "users.email:1",
+        "value": "mfe1:SfdKfgTq8gXwo4e16HApc3zLSiRw7lrHwz6VVCzYC8dZs6ur6noyUqbwI2ey4jb3sY_sAbePo3DDG8FIwA:C9KldtkcipUFVbLpGUwoXOZ4xh_r2-GreE-wfo0RiqeTX8HDiKxsw665Gag",
+        "valid": false
+      },
+      {
+        "name": "shorter than a nonce",
+        "tenant": "0192b7a4-6000-7000-8000-000000000001",
+        "aad": "users.email:1",
+        "value": "mfe1:SfdKfgTq8gXwo4e16HApc3zLSiRw7lrHwz6VVCzYC8dZs6ur6noyUqbwI2ey4jb3sY_sAbePo3DDG8FIwA:c2hvcnQ",
+        "valid": false
+      },
+      {
+        "name": "a nonce and no tag",
+        "tenant": "0192b7a4-6000-7000-8000-000000000001",
+        "aad": "users.email:1",
+        "value": "mfe1:SfdKfgTq8gXwo4e16HApc3zLSiRw7lrHwz6VVCzYC8dZs6ur6noyUqbwI2ey4jb3sY_sAbePo3DDG8FIwA:AAAAAAAAAAAAAAAA",
+        "valid": false
+      },
+      {
+        "name": "another format version",
+        "tenant": "0192b7a4-6000-7000-8000-000000000001",
+        "aad": "users.email:1",
+        "value": "mfe2:SfdKfgTq8gXwo4e16HApc3zLSiRw7lrHwz6VVCzYC8dZs6ur6noyUqbwI2ey4jb3sY_sAbePo3DDG8FIwA:CtKldtkcipUFVbLpGUwoXOZ4xh_r2-GreE-wfo0RiqeTX8HDiKxsw665Gag",
+        "valid": false
+      },
+      {
+        "name": "not an encrypted field",
+        "tenant": "0192b7a4-6000-7000-8000-000000000001",
+        "aad": "users.email:1",
+        "value": "ana@acme.example",
+        "valid": false
+      },
+      {
+        "name": "no body",
+        "tenant": "0192b7a4-6000-7000-8000-000000000001",
+        "aad": "users.email:1",
+        "value": "mfe1:SfdKfgTq8gXwo4e16HApc3zLSiRw7lrHwz6VVCzYC8dZs6ur6noyUqbwI2ey4jb3sY_sAbePo3DDG8FIwA",
+        "valid": false
+      },
+      {
+        "name": "a part too many",
+        "tenant": "0192b7a4-6000-7000-8000-000000000001",
+        "aad": "users.email:1",
+        "value": "mfe1:SfdKfgTq8gXwo4e16HApc3zLSiRw7lrHwz6VVCzYC8dZs6ur6noyUqbwI2ey4jb3sY_sAbePo3DDG8FIwA:CtKldtkcipUFVbLpGUwoXOZ4xh_r2-GreE-wfo0RiqeTX8HDiKxsw665Gag:x",
+        "valid": false
+      },
+      {
+        "name": "padded base64",
+        "tenant": "0192b7a4-6000-7000-8000-000000000001",
+        "aad": "users.email:1",
+        "value": "mfe1:SfdKfgTq8gXwo4e16HApc3zLSiRw7lrHwz6VVCzYC8dZs6ur6noyUqbwI2ey4jb3sY_sAbePo3DDG8FIwA:CtKldtkcipUFVbLpGUwoXOZ4xh_r2-GreE-wfo0RiqeTX8HDiKxsw665Gag=",
+        "valid": false
+      },
+      {
+        "name": "a character outside the URL alphabet",
+        "tenant": "0192b7a4-6000-7000-8000-000000000001",
+        "aad": "users.email:1",
+        "value": "mfe1:SfdKfgTq8gXwo4e16HApc3zLSiRw7lrHwz6VVCzYC8dZs6ur6noyUqbwI2ey4jb3sY_sAbePo3DDG8FIwA:+tKldtkcipUFVbLpGUwoXOZ4xh_r2-GreE-wfo0RiqeTX8HDiKxsw665Gag",
+        "valid": false
+      }
+    ]
+  },
+  "quota": {
+    "description": "Entitlements, usage and quotas (technical specification \u00a722): what each call sends and what it makes of the answer. 'args' are the call's values; times are RFC 3339.",
+    "app": "notes",
+    "tenant": "0192b7a4-6000-7000-8000-000000000001",
+    "calls": [
+      {
+        "name": "entitlements",
+        "call": "entitlements",
+        "args": {},
+        "request": {
+          "method": "GET",
+          "path": "/v1/apps/notes/tenants/0192b7a4-6000-7000-8000-000000000001/entitlements",
+          "body": null
+        },
+        "status": 200,
+        "response": {
+          "tenant_id": "0192b7a4-6000-7000-8000-000000000001",
+          "plan": {
+            "id": "0192b7a4-6000-7000-8000-0000000000aa",
+            "name": "team"
+          },
+          "features": {
+            "export": true,
+            "sso": false
+          },
+          "meters": [
+            {
+              "meter": "notes.runs",
+              "period": "month",
+              "period_start": "2026-11-01T00:00:00Z",
+              "used": 42,
+              "limit": 1000,
+              "hard": true
+            },
+            {
+              "meter": "notes.tokens",
+              "period": "total",
+              "period_start": "1970-01-01T00:00:00Z",
+              "used": 9007199254,
+              "limit": null,
+              "hard": false
+            }
+          ],
+          "version": 41
+        }
+      },
+      {
+        "name": "usage reported, one event again",
+        "call": "record_usage",
+        "args": {
+          "events": [
+            {
+              "id": "run-1",
+              "meter": "runs",
+              "quantity": 3
+            },
+            {
+              "id": "run-2",
+              "meter": "runs",
+              "quantity": 1,
+              "time": "2026-11-20T10:00:00Z"
+            }
+          ]
+        },
+        "request": {
+          "method": "POST",
+          "path": "/v1/apps/notes/tenants/0192b7a4-6000-7000-8000-000000000001/usage",
+          "body": {
+            "events": [
+              {
+                "id": "run-1",
+                "meter": "runs",
+                "quantity": 3
+              },
+              {
+                "id": "run-2",
+                "meter": "runs",
+                "quantity": 1,
+                "time": "2026-11-20T10:00:00Z"
+              }
+            ]
+          }
+        },
+        "status": 200,
+        "response": {
+          "results": [
+            {
+              "id": "run-1",
+              "status": "recorded"
+            },
+            {
+              "id": "run-2",
+              "status": "duplicate"
+            }
+          ]
+        },
+        "result": {
+          "run-1": "recorded",
+          "run-2": "duplicate"
+        }
+      },
+      {
+        "name": "quota allowed",
+        "call": "consume_quota",
+        "args": {
+          "id": "job-1",
+          "meter": "runs",
+          "quantity": 1
+        },
+        "request": {
+          "method": "POST",
+          "path": "/v1/apps/notes/tenants/0192b7a4-6000-7000-8000-000000000001/quota:consume",
+          "body": {
+            "id": "job-1",
+            "meter": "runs",
+            "quantity": 1
+          }
+        },
+        "status": 200,
+        "response": {
+          "allowed": true,
+          "meter": "notes.runs",
+          "used": 43,
+          "limit": 1000,
+          "remaining": 957,
+          "period": "month"
+        },
+        "result": {
+          "allowed": true,
+          "used": 43,
+          "limit": 1000,
+          "remaining": 957,
+          "duplicate": false
+        }
+      },
+      {
+        "name": "quota refused at the limit",
+        "call": "consume_quota",
+        "args": {
+          "id": "job-2",
+          "meter": "runs",
+          "quantity": 5000
+        },
+        "request": {
+          "method": "POST",
+          "path": "/v1/apps/notes/tenants/0192b7a4-6000-7000-8000-000000000001/quota:consume",
+          "body": {
+            "id": "job-2",
+            "meter": "runs",
+            "quantity": 5000
+          }
+        },
+        "status": 200,
+        "response": {
+          "allowed": false,
+          "meter": "notes.runs",
+          "used": 43,
+          "limit": 1000,
+          "remaining": 957,
+          "period": "month"
+        },
+        "result": {
+          "allowed": false,
+          "used": 43,
+          "limit": 1000,
+          "remaining": 957,
+          "duplicate": false
+        }
+      },
+      {
+        "name": "quota consumed before",
+        "call": "consume_quota",
+        "args": {
+          "id": "job-1",
+          "meter": "runs",
+          "quantity": 1
+        },
+        "request": {
+          "method": "POST",
+          "path": "/v1/apps/notes/tenants/0192b7a4-6000-7000-8000-000000000001/quota:consume",
+          "body": {
+            "id": "job-1",
+            "meter": "runs",
+            "quantity": 1
+          }
+        },
+        "status": 200,
+        "response": {
+          "allowed": true,
+          "meter": "notes.runs",
+          "used": 43,
+          "limit": 1000,
+          "remaining": 957,
+          "period": "month",
+          "duplicate": true
+        },
+        "result": {
+          "allowed": true,
+          "used": 43,
+          "limit": 1000,
+          "remaining": 957,
+          "duplicate": true
+        }
+      },
+      {
+        "name": "quota without a limit",
+        "call": "consume_quota",
+        "args": {
+          "id": "job-3",
+          "meter": "runs",
+          "quantity": 2,
+          "time": "2026-11-20T10:00:00Z"
+        },
+        "request": {
+          "method": "POST",
+          "path": "/v1/apps/notes/tenants/0192b7a4-6000-7000-8000-000000000001/quota:consume",
+          "body": {
+            "id": "job-3",
+            "meter": "runs",
+            "quantity": 2,
+            "time": "2026-11-20T10:00:00Z"
+          }
+        },
+        "status": 200,
+        "response": {
+          "allowed": true,
+          "meter": "notes.runs",
+          "used": 45,
+          "limit": null,
+          "remaining": null,
+          "period": "month"
+        },
+        "result": {
+          "allowed": true,
+          "used": 45,
+          "limit": null,
+          "remaining": null,
+          "duplicate": false
+        }
+      }
+    ]
+  },
+  "problems": {
+    "description": "What an SDK's error makes of an answer: 'problem' is the problem's type without its 'urn:matura:problem:' prefix ('' without one; of a type in the earlier form, an https URI, its last path segment), 'detail' its detail, 'retry_after' the Retry-After header in seconds (null without one).",
+    "cases": [
+      {
+        "name": "rate limited",
+        "status": 429,
+        "headers": {
+          "Content-Type": "application/problem+json",
+          "Retry-After": "1"
+        },
+        "body": "{\"type\":\"urn:matura:problem:rate-limited\",\"status\":429,\"detail\":\"slow down\"}",
+        "problem": "rate-limited",
+        "detail": "slow down",
+        "retry_after": 1
+      },
+      {
+        "name": "tenant suspended",
+        "status": 409,
+        "headers": {
+          "Content-Type": "application/problem+json"
+        },
+        "body": "{\"type\":\"urn:matura:problem:tenant-suspended\",\"status\":409,\"detail\":\"the organisation is suspended\"}",
+        "problem": "tenant-suspended",
+        "detail": "the organisation is suspended",
+        "retry_after": null
+      },
+      {
+        "name": "tenant not ready",
+        "status": 409,
+        "headers": {
+          "Content-Type": "application/problem+json"
+        },
+        "body": "{\"type\":\"urn:matura:problem:tenant-not-ready\",\"status\":409,\"detail\":\"not ready\"}",
+        "problem": "tenant-not-ready",
+        "detail": "not ready",
+        "retry_after": null
+      },
+      {
+        "name": "timeout",
+        "status": 503,
+        "headers": {
+          "Content-Type": "application/problem+json",
+          "Retry-After": "5"
+        },
+        "body": "{\"type\":\"urn:matura:problem:timeout\",\"status\":503,\"detail\":\"stopped\"}",
+        "problem": "timeout",
+        "detail": "stopped",
+        "retry_after": 5
+      },
+      {
+        "name": "the earlier form of type, an https URI",
+        "status": 409,
+        "headers": {
+          "Content-Type": "application/problem+json"
+        },
+        "body": "{\"type\":\"https://matura.dev/problems/tenant-suspended\",\"status\":409,\"detail\":\"suspended\"}",
+        "problem": "tenant-suspended",
+        "detail": "suspended",
+        "retry_after": null
+      },
+      {
+        "name": "the earlier form of type, with a trailing slash",
+        "status": 422,
+        "headers": {
+          "Content-Type": "application/problem+json"
+        },
+        "body": "{\"type\":\"https://matura.dev/problems/invalid/\",\"detail\":\"no\"}",
+        "problem": "invalid",
+        "detail": "no",
+        "retry_after": null
+      },
+      {
+        "name": "about:blank",
+        "status": 400,
+        "headers": {
+          "Content-Type": "application/problem+json"
+        },
+        "body": "{\"type\":\"about:blank\",\"detail\":\"bad\"}",
+        "problem": "",
+        "detail": "bad",
+        "retry_after": null
+      },
+      {
+        "name": "not a problem document",
+        "status": 502,
+        "headers": {
+          "Content-Type": "text/html"
+        },
+        "body": "<html>Bad Gateway</html>",
+        "problem": "",
+        "detail": "",
+        "retry_after": null
+      },
+      {
+        "name": "an unreadable Retry-After",
+        "status": 429,
+        "headers": {
+          "Retry-After": "soon"
+        },
+        "body": "{}",
+        "problem": "",
+        "detail": "",
+        "retry_after": null
       }
     ]
   }

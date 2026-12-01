@@ -288,7 +288,7 @@ func TestBindingCalls(t *testing.T) {
 	op.must(http.StatusOK, "POST", "/admin/v1/tenants/"+one+":suspend", map[string]any{"reason": "unpaid"})
 	for _, service := range []string{"main", "reports"} {
 		if p := want(app, http.StatusConflict, "POST", base+"/"+service+"/credentials", of(one)); !strings.HasSuffix(
-			fmt.Sprint(p["type"]), "/tenant-suspended") {
+			fmt.Sprint(p["type"]), ":tenant-suspended") {
 			t.Fatalf("%s while suspended: %v", service, p)
 		}
 	}

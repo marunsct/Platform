@@ -82,7 +82,7 @@ func TestInstantRevocation(t *testing.T) {
 	if code := tokenCall(t, bob, old, "", "GET", "/v1/me"); code != http.StatusOK {
 		t.Fatalf("a tenant revocation stopped a token for no tenant: %d", code)
 	}
-	if code := tokenCall(t, bob, time.Now().Add(2*time.Second), acme, "GET", "/v1/tenants/"+acme); code != http.StatusOK {
+	if code := tokenCall(t, bob, time.Now().Add(10*time.Second), acme, "GET", "/v1/tenants/"+acme); code != http.StatusOK {
 		t.Fatalf("a token issued after the revocation is refused: %d", code)
 	}
 	if code, _ := alice.do("POST", "/v1/tenants/"+acme+"/members/"+ids.New().String()+":revoke-tokens", nil); code != http.StatusNotFound {

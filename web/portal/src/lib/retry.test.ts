@@ -5,7 +5,7 @@ import { ApiError, createApiClient, parseRetryAfter } from "./api";
 import { errorText } from "./errors";
 import { retryDelay, shouldRetry } from "./retry";
 
-const limited = (retryAfter?: number) => new ApiError(429, "https://matura.dev/problems/rate-limited", "slow down", retryAfter);
+const limited = (retryAfter?: number) => new ApiError(429, "urn:matura:problem:rate-limited", "slow down", retryAfter);
 
 afterEach(() => vi.useRealTimers());
 

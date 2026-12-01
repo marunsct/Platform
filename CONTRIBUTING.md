@@ -51,5 +51,7 @@ migration is never edited. Review each new one against this list:
 - [ ] Row-level security is forced on tenant-owned tables. It applies to the owner too, so a migration that reads or
       changes rows sets `matura.scope` to `operator` first.
 - [ ] The previous release's `maturad` still works against the new schema (columns it does not know have defaults). If
-      it cannot, the changelog says so, because it decides whether the release can be rolled back
-      ([upgrading](docs/guide/upgrade.md#roll-back)).
+      it cannot, the file carries the line `-- matura:breaks-older-binaries` in its leading comment, which stops older
+      versions from serving the database ([upgrading](docs/guide/upgrade.md#which-versions-can-serve-a-database)), and
+      the changelog says that the upgrade needs an outage. Otherwise the file is added to `additiveMigrations` in
+      `internal/store/schemacompat_test.go`; the tests fail for a file in neither.

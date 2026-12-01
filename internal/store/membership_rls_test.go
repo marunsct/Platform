@@ -62,7 +62,7 @@ func TestOwnMembershipIsReadOnlyOutsideItsTenant(t *testing.T) {
 		t.Fatalf("the membership is now %s in %s", status, in)
 	}
 	// still listed from outside
-	mine, err := s.ListTenants(ctx, store.Scope{UserID: both})
+	mine, _, err := s.ListTenants(ctx, store.Scope{UserID: both}, store.TenantListQuery{})
 	if err != nil || len(mine) != 2 {
 		t.Fatalf("my tenants: %d, %v", len(mine), err)
 	}

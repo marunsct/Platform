@@ -192,7 +192,7 @@ describe("the join page before sign-in", () => {
 
   it("says a closed link is closed, whatever the reason", async () => {
     history.replaceState(null, "", "/portal/join?code=old");
-    render(<JoinStart startSignIn={vi.fn()} storage={store()} doFetch={reply(410, { type: "https://matura.dev/problems/signup-closed" })} />);
+    render(<JoinStart startSignIn={vi.fn()} storage={store()} doFetch={reply(410, { type: "urn:matura:problem:signup-closed" })} />);
     expect(await screen.findByText("This sign-up link is no longer open")).toBeTruthy();
   });
 

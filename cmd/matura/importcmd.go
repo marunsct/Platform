@@ -16,6 +16,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -398,7 +399,8 @@ func importCmd(args []string, stdout, stderr io.Writer) int {
 	flags.Usage = func() {
 		fmt.Fprint(stderr, `usage: matura import <auth0|clerk|keycloak> --users FILE [flags]
 
-Moves people, their organisations and roles into Matura (POST /admin/v1/users:import). Passwords are not moved:
+Moves people, their organisations and roles into Matura (POST /admin/v1/users:import, each batch a job that maturad
+runs and this command follows; a maturad without jobs answers each batch at once). Passwords are not moved:
 people set a new one (--send-password-email mails them the link). An organisation that already has an owner gets
 no further owner from an import. Run with --dry-run first.
 
@@ -431,7 +433,7 @@ refusing), 3 signed out (get a token and run again)
 	sendEmail := flags.Bool("send-password-email", false, "email new accounts a link to set their password")
 	dryRun := flags.Bool("dry-run", false, "print what would be imported (JSON) and send nothing")
 	size := flags.Int("batch", 500, "people per request (at most 1000; an organisation's owners are not split)")
-	timeout := flags.Duration("timeout", 10*time.Minute, "how long to wait for maturad's answer to each request")
+	timeout := flags.Duration("timeout", 30*time.Minute, "how long to wait for each batch's result")
 	stateFile := flags.String("state", "", "record the batches sent in this file, and skip them when run again")
 	if err := flags.Parse(args[1:]); err != nil {
 		return 2
@@ -601,29 +603,58 @@ func (r *importRun) stop(code int, err error, sent, total int) int {
 	return code
 }
 
-// sendBatch sends one request, with a token renewed when it is about to expire, and once more with a new one when
-// maturad answers 401.
+// sendBatch sends one batch as an import job and waits for its result (maturad that does not run jobs answers at once).
+// Each request is made with a token renewed when it is about to expire, and once more with a new one when maturad
+// answers 401. --timeout bounds the whole batch, its wait included.
 func (r *importRun) sendBatch(users []ImportUser) (importResponse, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), r.timeout)
+	defer cancel()
+	var res importResponse
+	var job string
+	err := r.authorized(func() (err error) {
+		res, job, err = sendImport(ctx, r.base, r.tokens.token, users, r.sendEmail)
+		return err
+	})
+	for err == nil && job != "" {
+		var done bool
+		err = r.authorized(func() (err error) {
+			res, done, err = pollImport(ctx, r.base, r.tokens.token, job)
+			return err
+		})
+		if err != nil || done {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			err = fmt.Errorf("maturad's import job %s did not end within --timeout %s; it goes on, and a new run "+
+				"finds what it made", job, r.timeout)
+		case <-time.After(jobPoll):
+		}
+	}
+	return res, err
+}
+
+// jobPoll is how often matura import asks how its job is doing.
+var jobPoll = 2 * time.Second
+
+// authorized makes a request with call, first renewing a token about to expire, and once more with a new one when
+// maturad answers 401.
+func (r *importRun) authorized(call func() error) error {
 	if r.tokens.command != "" && expiresSoon(r.tokens.token, time.Now()) {
 		if err := r.tokens.refresh(r.timeout); err != nil {
 			// the token may still do: a 401 says when it does not
 			fmt.Fprintln(r.stderr, "matura import:", err)
 		}
 	}
-	once := func() (importResponse, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), r.timeout)
-		defer cancel()
-		return sendImport(ctx, r.base, r.tokens.token, users, r.sendEmail)
-	}
-	res, err := once()
+	err := call()
 	var signedOut signedOutError
 	if r.tokens.command != "" && errors.As(err, &signedOut) {
 		if err := r.tokens.refresh(r.timeout); err != nil {
-			return importResponse{}, signedOutError{err.Error()}
+			return signedOutError{err.Error()}
 		}
-		res, err = once()
+		err = call()
 	}
-	return res, err
+	return err
 }
 
 func shellQuote(s string) string {
@@ -776,32 +807,86 @@ type importResponse struct {
 	counts map[string]int
 }
 
-func sendImport(ctx context.Context, base, token string, users []ImportUser, sendEmail bool) (importResponse, error) {
+// sendImport posts a batch asking for a job (Prefer: respond-async): it returns the job's id, or, from a maturad that
+// answered at once (one from before jobs), the result.
+func sendImport(ctx context.Context, base, token string, users []ImportUser, sendEmail bool) (importResponse, string, error) {
 	body, _ := json.Marshal(map[string]any{"users": users, "send_password_email": sendEmail})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(base, "/")+"/admin/v1/users:import",
-		bytes.NewReader(body))
+	status, raw, err := importCall(ctx, http.MethodPost, strings.TrimRight(base, "/")+"/admin/v1/users:import", token, body)
 	if err != nil {
-		return importResponse{}, err
+		return importResponse{}, "", err
 	}
-	req.Header.Set("Content-Type", "application/json")
+	if status == http.StatusAccepted {
+		var j struct{ ID string }
+		if err := json.Unmarshal(raw, &j); err != nil || j.ID == "" {
+			return importResponse{}, "", fmt.Errorf("maturad answered 202 without a job")
+		}
+		return importResponse{}, j.ID, nil
+	}
+	out, err := readImportResponse(raw)
+	return out, "", err
+}
+
+// pollImport asks how an import job is doing: done, with its result, once it succeeded; an error once it failed.
+func pollImport(ctx context.Context, base, token, job string) (importResponse, bool, error) {
+	_, raw, err := importCall(ctx, http.MethodGet, strings.TrimRight(base, "/")+"/admin/v1/jobs/"+url.PathEscape(job), token, nil)
+	if err != nil {
+		return importResponse{}, false, err
+	}
+	var j struct {
+		State  string          `json:"state"`
+		Result json.RawMessage `json:"result"`
+		Error  string          `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &j); err != nil {
+		return importResponse{}, false, err
+	}
+	switch j.State {
+	case "succeeded":
+		out, err := readImportResponse(j.Result)
+		return out, true, err
+	case "failed":
+		return importResponse{}, true, fmt.Errorf("maturad's import job %s failed: %s", job, j.Error)
+	}
+	return importResponse{}, false, nil
+}
+
+// importCall makes one request to maturad and returns a success's status and body; an error status is an error (401 a
+// signedOutError).
+func importCall(ctx context.Context, method, target, token string, body []byte) (int, []byte, error) {
+	var rd io.Reader
+	if body != nil {
+		rd = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, target, rd)
+	if err != nil {
+		return 0, nil, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Prefer", "respond-async")
+	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return importResponse{}, err
+		return 0, nil, err
 	}
 	defer res.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(res.Body, 64<<20))
-	if res.StatusCode != http.StatusOK {
+	if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusAccepted {
 		var p struct{ Detail string }
 		_ = json.Unmarshal(raw, &p)
 		msg := fmt.Sprintf("maturad answered %d: %s", res.StatusCode, p.Detail)
 		if res.StatusCode == http.StatusUnauthorized {
-			return importResponse{}, signedOutError{msg}
+			return 0, nil, signedOutError{msg}
 		}
-		return importResponse{}, errors.New(msg)
+		return 0, nil, errors.New(msg)
 	}
+	return res.StatusCode, raw, nil
+}
+
+func readImportResponse(raw []byte) (importResponse, error) {
 	var out importResponse
 	var counts map[string]any
 	if err := json.Unmarshal(raw, &out); err != nil {

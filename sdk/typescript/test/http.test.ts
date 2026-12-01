@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { createServer, type IncomingMessage } from "node:http";
+import type { AddressInfo } from "node:net";
 import { describe, it } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 
 import {
-  FakeIssuer, Forbidden, InvalidToken, Principal, Verifier, authenticate, requirePermission, requireTenant, sign,
-  signedEvent, webhookHandler,
+  FakeIssuer, Forbidden, InvalidToken, Principal, TenantSuspended, Verifier, authenticate, currentPrincipal,
+  maturaMiddleware, requirePermission, requireTenant, sign, signedEvent, webhookHandler, withPrincipal,
 } from "../src/index.js";
 import { contractDb } from "./helpers.js";
 
@@ -30,6 +33,84 @@ describe("authenticate and requirePermission", () => {
     assert.throws(() => requireTenant(new Principal({ ...writer, tenantId: null })), Forbidden);
     const multi = await authenticate(v, { authorization: ["Bearer " + iss.token({ perms: ["*"] })] });
     requirePermission(multi, "a", "b");
+  });
+});
+
+describe("maturaMiddleware", () => {
+  const iss = new FakeIssuer({ audience: "notes" });
+  const v = new Verifier({ issuer: iss.issuer, audience: "notes", jwks: iss.jwks });
+  const t = randomUUID();
+
+  async function served(headers: Record<string, string>, options: Parameters<typeof maturaMiddleware>[1] = {}) {
+    // each request is served with its own principal, also after an await
+    const server = createServer((req, res) => {
+      const request = req as IncomingMessage & { principal?: Principal };
+      maturaMiddleware(v, options)(request, res, async (err) => {
+        if (err) {
+          res.statusCode = 500;
+          return res.end(String(err));
+        }
+        await delay(Math.random() * 5);
+        res.end(JSON.stringify([currentPrincipal()?.userId, request.principal?.userId]));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+      return await Promise.all([headers, headers].map(async (h) => {
+        const r = await fetch(url, { headers: h });
+        return { status: r.status, headers: r.headers, body: await r.text() };
+      }));
+    } finally {
+      server.close();
+    }
+  }
+
+  it("puts the principal into the request and its async context", async () => {
+    const users = [randomUUID(), randomUUID(), randomUUID()];
+    const answers = await Promise.all(users.map((userId) =>
+      served({ authorization: "Bearer " + iss.token({ userId, tenantId: t, perms: ["note.read"] }) })));
+    answers.forEach((two, i) => two.forEach((a) => assert.deepEqual(JSON.parse(a.body), [users[i], users[i]])));
+    assert.equal(currentPrincipal(), undefined);
+  });
+
+  it("answers refusals as problem+json and hands other errors on", async () => {
+    const token = "Bearer " + iss.token({ perms: ["note.read"] });
+    const [unsigned] = await served({});
+    assert.equal(unsigned!.status, 401);
+    assert.equal(unsigned!.headers.get("www-authenticate"), 'Bearer realm="matura"');
+    assert.equal(unsigned!.headers.get("content-type"), "application/problem+json");
+    const [forbidden] = await served({ authorization: token }, { permissions: ["note.write"] });
+    assert.equal(forbidden!.status, 403);
+    assert.match(JSON.parse(forbidden!.body).detail, /note\.write/);
+    assert.equal((await served({ authorization: token }, { tenant: true }))[0]!.status, 403);
+    const [failed] = await served({ authorization: token }, { onPrincipal: () => Promise.reject(new Error("no database")) });
+    assert.deepEqual([failed!.status, failed!.body], [500, "Error: no database"]);
+    const down = new Verifier({ issuer: iss.issuer, audience: "notes", jwksUrl: "http://127.0.0.1:1/certs" });
+    const answer = await withPrincipal(down, () => new Response("never"))(
+      new Request("http://app/", { headers: { authorization: token } }), undefined);
+    assert.equal(answer.status, 503);
+    assert.ok(Number(answer.headers.get("retry-after")) > 0);
+  });
+
+  it("wraps a Next.js route handler", async () => {
+    const user = randomUUID();
+    const route = withPrincipal(v, async (_request, principal, context: { params: { id: string } }) => {
+      await delay(1);
+      if (context.params.id === "gone") throw new TenantSuspended(t, "the organisation is suspended");
+      if (context.params.id === "boom") throw new Error("boom");
+      return Response.json([principal.userId, currentPrincipal()?.userId]);
+    }, { permissions: ["note.read"] });
+    const request = (perms: string[]) => new Request("http://app/notes", {
+      headers: { authorization: "Bearer " + iss.token({ userId: user, perms }) },
+    });
+    assert.deepEqual(await (await route(request(["note.read"]), { params: { id: "1" } })).json(), [user, user]);
+    assert.equal((await route(request([]), { params: { id: "1" } })).status, 403);
+    assert.equal((await route(new Request("http://app/notes"), { params: { id: "1" } })).status, 401);
+    const suspended = await route(request(["*"]), { params: { id: "gone" } });
+    assert.deepEqual([suspended.status, (await suspended.json() as { type: string }).type],
+      [403, "urn:matura:problem:tenant-suspended"]);
+    await assert.rejects(route(request(["*"]), { params: { id: "boom" } }), /boom/);
   });
 });
 

@@ -4,7 +4,6 @@ package matura
 
 import (
 	"context"
-	"net/http"
 )
 
 // Fine-grained permissions (TS11): resource-level checks on OpenFGA through maturad, in one tenant. Objects are
@@ -40,7 +39,7 @@ func tenantPath(app, tenant string) string { return "/v1/apps/" + seg(app) + "/t
 // or a delete is not an error.
 func (c *Client) WriteRelations(ctx context.Context, app, tenant string, writes, deletes []Tuple) error {
 	body := map[string]any{"writes": nonNilTuples(writes), "deletes": nonNilTuples(deletes)}
-	return c.do(ctx, http.MethodPost, tenantPath(app, tenant)+"/relations", nil, body, nil, false)
+	return c.post(ctx, tenantPath(app, tenant)+"/relations", body, nil)
 }
 
 func nonNilTuples(t []Tuple) []Tuple {
@@ -60,7 +59,7 @@ func (c *Client) Check(ctx context.Context, app, tenant, user, relation, object 
 		Allowed bool `json:"allowed"`
 	}
 	body := o.body(map[string]any{"user": user, "relation": relation, "object": object})
-	err := c.do(ctx, http.MethodPost, tenantPath(app, tenant)+":check", nil, body, &out, false)
+	err := c.post(ctx, tenantPath(app, tenant)+":check", body, &out)
 	return out.Allowed, err
 }
 
@@ -79,8 +78,7 @@ func (c *Client) BatchCheck(ctx context.Context, app, tenant string, checks []Tu
 	var out struct {
 		Results []CheckResult `json:"results"`
 	}
-	err := c.do(ctx, http.MethodPost, tenantPath(app, tenant)+":batch-check", nil,
-		o.body(map[string]any{"checks": checks}), &out, false)
+	err := c.post(ctx, tenantPath(app, tenant)+":batch-check", o.body(map[string]any{"checks": checks}), &out)
 	return out.Results, err
 }
 
@@ -93,8 +91,7 @@ func (c *Client) ListObjects(ctx context.Context, app, tenant, user, relation, t
 	var out struct {
 		Objects []string `json:"objects"`
 	}
-	err := c.do(ctx, http.MethodPost, tenantPath(app, tenant)+":list-objects", nil,
-		o.body(map[string]any{"user": user, "relation": relation, "type": typ}), &out, false)
+	err := c.post(ctx, tenantPath(app, tenant)+":list-objects", o.body(map[string]any{"user": user, "relation": relation, "type": typ}), &out)
 	return out.Objects, err
 }
 
@@ -112,6 +109,6 @@ func (c *Client) ListUsers(ctx context.Context, app, tenant, object, relation, u
 	var out struct {
 		Users []string `json:"users"`
 	}
-	err := c.do(ctx, http.MethodPost, tenantPath(app, tenant)+":list-users", nil, o.body(body), &out, false)
+	err := c.post(ctx, tenantPath(app, tenant)+":list-users", o.body(body), &out)
 	return out.Users, err
 }

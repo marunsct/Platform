@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-/** Framework-agnostic HTTP helpers: authenticate a request, check permissions, receive webhooks. */
+/**
+ * HTTP helpers: authenticate a request, check permissions, receive webhooks. They depend on no framework;
+ * {@link maturaMiddleware} fits Express and Connect, {@link withPrincipal} a Next.js route handler.
+ */
+
+import { AsyncLocalStorage } from "node:async_hooks";
 
 import { InvalidEvent, type Contract, type Executor } from "./contract.js";
 import type { Transaction } from "./feed.js";
@@ -7,8 +12,8 @@ import type { Principal } from "./principal.js";
 import type { Revocations } from "./revocations.js";
 import { BadSignature, verify as verifySignature } from "./signatures.js";
 import type { TenantSync } from "./tenant-sync.js";
-import { RoutingError } from "./tenant.js";
-import { bearer, type Verifier } from "./tokens.js";
+import { RoutingError, tenantProblem } from "./tenant.js";
+import { InvalidToken, KeysUnavailable, bearer, type Verifier } from "./tokens.js";
 
 /** Request headers as Node (`IncomingMessage.headers`), Express, or fetch (`Headers`) give them. */
 export type HeaderBag = Headers | Record<string, string | string[] | undefined>;
@@ -55,6 +60,141 @@ export function requireTenant(principal: Principal): Principal {
   return principal;
 }
 
+const requests = new AsyncLocalStorage<Principal>();
+
+/** The principal of the request being served (behind {@link maturaMiddleware} or {@link withPrincipal}). */
+export function currentPrincipal(): Principal | undefined {
+  return requests.getStore();
+}
+
+/** Run `fn` with `principal` as the {@link currentPrincipal}: for a framework of your own, a job or a test. */
+export function runWithPrincipal<T>(principal: Principal, fn: () => T): T {
+  return requests.run(principal, fn);
+}
+
+/** What a route asks of its caller. */
+export interface RequireOptions {
+  /** Permissions the caller needs, all of them (`*` grants all). */
+  permissions?: string[];
+  /** The token must be for a tenant. */
+  tenant?: boolean;
+  /** Runs once the token is verified, for example to write the just-in-time contract rows. A rejection fails the request. */
+  onPrincipal?: (principal: Principal) => unknown;
+}
+
+export interface ErrorAnswer {
+  status: number;
+  headers: Record<string, string>;
+  /** problem+json. */
+  body: string;
+}
+
+/**
+ * The answer for a request refused with `InvalidToken` (401), `Forbidden` (403), a tenant that cannot be served
+ * (`TenantNotReady` 503, `TenantSuspended` and `NoTenant` 403) or `KeysUnavailable` (503); null for any other error.
+ */
+export function errorAnswer(err: unknown): ErrorAnswer | null {
+  const answer = (status: number, detail: string, headers: Record<string, string> = {}): ErrorAnswer => ({
+    status, headers: { "content-type": "application/problem+json", ...headers },
+    body: JSON.stringify({ status, detail }),
+  });
+  if (err instanceof InvalidToken) return answer(401, err.message, { "www-authenticate": 'Bearer realm="matura"' });
+  // the detail does not say why: that names the endpoint and the network error
+  if (err instanceof KeysUnavailable) {
+    return answer(503, "sign-in cannot be checked at the moment; try again", { "retry-after": String(Math.ceil(err.retryAfterSeconds)) });
+  }
+  if (err instanceof Forbidden) return answer(403, err.message);
+  return tenantProblem(err);
+}
+
+async function admit(verifier: Verifier, headers: HeaderBag, options: RequireOptions): Promise<Principal> {
+  const principal = await authenticate(verifier, headers);
+  if (options.tenant) requireTenant(principal);
+  requirePermission(principal, ...(options.permissions ?? []));
+  await options.onPrincipal?.(principal);
+  return principal;
+}
+
+/** The part of an Express or Connect request the middleware uses; it sets `principal`. */
+export interface MiddlewareRequest {
+  headers: HeaderBag;
+  principal?: Principal;
+}
+
+/** The part of a `node:http` response (so Express's and Connect's) the middleware uses. */
+export interface MiddlewareResponse {
+  statusCode: number;
+  setHeader(name: string, value: string): unknown;
+  end(body: string): unknown;
+}
+
+/**
+ * Express and Connect middleware: verifies the bearer token, sets `req.principal`, and runs the rest of the request
+ * with it as the {@link currentPrincipal}. A refused request is answered as {@link errorAnswer} says; other errors go
+ * to `next`. Body parsers that read the request as a stream belong before it, or the context is lost.
+ *
+ * ```ts
+ * app.use("/api", maturaMiddleware(verifier));
+ * app.post("/api/notes", maturaMiddleware(verifier, { permissions: ["note.write"] }), addNote);
+ * ```
+ */
+export function maturaMiddleware(verifier: Verifier, options: RequireOptions = {}): (
+  req: MiddlewareRequest,
+  res: MiddlewareResponse,
+  next: (err?: unknown) => void,
+) => void {
+  const refuse = (err: unknown, res: MiddlewareResponse, next: (err?: unknown) => void): void => {
+    const answer = errorAnswer(err);
+    if (!answer) return next(err);
+    res.statusCode = answer.status;
+    for (const [name, value] of Object.entries(answer.headers)) res.setHeader(name, value);
+    res.end(answer.body);
+  };
+  return (req, res, next) => {
+    admit(verifier, req.headers, options).then(
+      (principal) => {
+        req.principal = principal;
+        requests.run(principal, () => {
+          try {
+            next();
+          } catch (err) {
+            refuse(err, res, next);
+          }
+        });
+      },
+      (err) => refuse(err, res, next),
+    );
+  };
+}
+
+/**
+ * A Next.js route handler (or any handler of fetch's `Request` and `Response`) for signed-in callers: verifies the
+ * bearer token, then calls `handler` with the principal, which is also the {@link currentPrincipal} meanwhile. A refused
+ * request, also one `handler` refuses by throwing `Forbidden` or a tenant error, is answered as {@link errorAnswer}
+ * says.
+ *
+ * ```ts
+ * export const POST = withPrincipal(verifier, async (request, principal) => Response.json(await add(principal)),
+ *   { permissions: ["note.write"] });
+ * ```
+ */
+export function withPrincipal<C = unknown>(
+  verifier: Verifier,
+  handler: (request: Request, principal: Principal, context: C) => Response | Promise<Response>,
+  options: RequireOptions = {},
+): (request: Request, context: C) => Promise<Response> {
+  return async (request, context) => {
+    try {
+      const principal = await admit(verifier, request.headers, options);
+      return await requests.run(principal, async () => handler(request, principal, context));
+    } catch (err) {
+      const answer = errorAnswer(err);
+      if (!answer) throw err;
+      return new Response(answer.body, { status: answer.status, headers: answer.headers });
+    }
+  };
+}
+
 export interface WebhookResponse {
   status: number;
   /** Empty for 204; otherwise JSON `{"detail": "…"}`. */
@@ -63,8 +203,9 @@ export interface WebhookResponse {
 
 export interface WebhookHandlerOptions {
   /**
-   * The endpoint's signing secret (`whsec_…`). Give two while an endpoint is being replaced by another, which gets a
-   * secret of its own.
+   * The endpoint's signing secret (`whsec_…`). After an operator rotates it (`:rotate-secret`) Matura signs with the
+   * new and the replaced secret until the overlap ends, so either one is accepted; give the new one before then. Give
+   * two also while an endpoint is being replaced by another, which gets a secret of its own.
    */
   secret: string | Uint8Array | (string | Uint8Array)[];
   /**

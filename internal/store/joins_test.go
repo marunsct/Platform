@@ -20,7 +20,7 @@ import (
 // sources lists the sources of the person's assignments of the collection.
 func assignmentSources(t *testing.T, w collectionWorld, c store.RoleCollection, u uuid.UUID) []string {
 	t.Helper()
-	list, err := w.st.ListCollectionAssignments(ctx, w.sc, w.t.ID, c.ID)
+	list, _, err := w.st.ListCollectionAssignments(ctx, w.sc, w.t.ID, c.ID, store.Page{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +155,7 @@ func TestEveryJoinPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	links, err := w.st.ListSignupLinks(ctx, w.sc, w.t.ID)
+	links, _, err := w.st.ListSignupLinks(ctx, w.sc, w.t.ID, store.Page{})
 	if err != nil || len(links) == 0 || len(links[0].Collections) != 1 || links[0].Collections[0] != analysts.ID {
 		t.Fatalf("the link's collections: %v %+v", err, links)
 	}

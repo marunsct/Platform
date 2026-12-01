@@ -7,6 +7,72 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Upgrading: do these first
 
+- **Update the SDKs of your apps first, then maturad.** SDKs from before this release cannot read large snapshots
+  (they do not page) and compare problem types as the earlier URIs (see lists, snapshots and problem types
+  below).
+- **Migrations 0097 to 0099** (which versions can serve a database, background jobs, erasure of directory records) run
+  after those below. None of them stops an earlier build of 1.0 from working beside the new schema. 0099 builds an
+  index on `scim_user`, which holds writes to it until it commits, and **deletes** the SCIM records and group
+  memberships of people already erased; take the backup first
+  ([upgrade guide](docs/guide/upgrade.md#lists-in-pages-problem-types-jobs-and-erasure-migrations-0098-and-0099)).
+- **Access tokens that live longer than 10 minutes, or carry no `iat` claim, are refused** (401, naming the setting).
+  The shipped realm issues 5-minute tokens: check your realm's access token lifespan and clients that override it, then
+  shorten them or set `MATURA_MAX_TOKEN_LIFETIME` (chart `maturad.maxTokenLifetime`, 1 minute to 24 hours). Above 10
+  minutes apps are exposed, because their SDKs forget a revocation after 15
+  ([upgrade guide](docs/guide/upgrade.md#schema-compatibility-reconcile-and-token-lifetimes-migration-0097)).
+- **Problem types are URNs:** every error's `type` is `urn:matura:problem:<name>` (was
+  `https://matura.dev/problems/<name>`; the names are the same). The SDKs and the portal of this release read both.
+  Code that compares the whole URI, or takes the text after the last `/`, must change.
+- **Rebuild or pull Matura's Keycloak image** of this release and upgrade it after maturad: its extension carries the
+  sign-in event listener and a cheaper answer cache, and the image now counts sign-ins and their errors in Keycloak's
+  metrics. With an image of your own, build it with `--event-metrics-user-enabled=true`.
+- **Helm chart:** this upgrade restarts the pods once (annotation `checksum/refs`, for Secrets you reference), and the
+  Secret the chart makes gains an empty key `internalTokenPrevious`.
+- **Migrations 0093 to 0096** (operator tokens, destinations for the installation's audit log, a second webhook
+  signing secret, the 120-character limit on names) run at start or in the chart's Job. 0093 takes a short exclusive
+  lock on `audit_event`, then reads it once without stopping writes
+  ([upgrade guide](docs/guide/upgrade.md#operator-tokens-webhooks-sign-in-events-mail-and-backups-migrations-0093-to-0096)).
+- **maturad now requires TLS for mail.** `MATURA_SMTP_SECURITY` is applied: outside development the default is
+  `starttls`, and nothing is sent to a server that offers no STARTTLS (the messages wait and are retried). `none`
+  needs a mail server on a loopback address. The server's certificate and name are checked whenever TLS is used.
+- **Helm chart, mail:** `smtp.security` now reaches maturad too. With `tls` it speaks TLS from the first byte to
+  `smtp.addr`; `smtp.maturadAddr` is no longer needed, and one set beside `tls` is still treated as the server's
+  STARTTLS address. The chart refuses `smtp.security: none` outside development unless maturad's mail address is a
+  loopback one.
+- **Self-service organisations are limited.** An account may own 10 organisations
+  (`MATURA_MAX_TENANTS_PER_USER`; `0` for any number; operators are not held to it), and with
+  `MATURA_DEFAULT_PLAN` those people create get that plan. The plan must exist, or maturad does not start.
+- **Names of organisations and workspaces** have at most 120 characters and no control characters (422; also in user
+  import). Longer names already stored stay until someone changes them.
+- **Go SDK, breaking:** what it does in PostgreSQL moved to the package `…/sdk/go/maturapg`: `Contract`,
+  `NewContract`, `Sync`, `TenantSync`, `TenantPool`, `NewTenantPool`, `WithTenant`, `WithPrincipalTenant`,
+  `SetTenant` and the webhook handlers that write the contract tables (`maturapg.NewWebhookHandler`,
+  `maturapg.NewTenantWebhookHandler`). `matura.NewWebhookHandler(secret, apply)` now takes a function, and
+  `WebhookHandler.Apply` replaces its `Contract`, `DB` and `Tenants` fields. The module needs Go 1.26 or later, and
+  an app that does not import `maturapg` does not build pgx.
+- **SDKs repeat calls.** All three make calls to maturad that are safe to repeat up to 3 more times after 429, 502,
+  503, 504 and failed connections, waiting at most 30 s in all, and send an `Idempotency-Key` with the other `POST`s.
+  An app with its own retries around them should turn one of the two off ([Go](sdk/go/README.md),
+  [Python](sdk/python/README.md), [TypeScript](sdk/typescript/README.md)).
+- **Lists of `/v1` come a page at a time, and so do snapshots.** A script or integration that reads
+  `GET /v1/tenants`, `…/members`, `…/grants`, `…/invitations`, `…/workspaces`, `…/agents`, `…/signup-links`,
+  `…/support-access`, `…/access-reviews` or `…/role-collections/{id}/assignments` now gets 100 items unless it asks
+  for more (`limit`, at most 1,000) and must follow `next_cursor` (passed back as `cursor`), which a list answers only
+  when it left items out. An app's `GET /v1/apps/{app}/snapshot` without `limit` answers `422 too-many-rows` above
+  5,000 rows instead of one very large answer: update the SDKs, which read snapshots in pages, before upgrading
+  maturad; an app on an earlier SDK fails its catch-up once a tenant or the index is larger than that
+  ([contract §7](docs/spec/03-app-integration-contract.md#7-change-feed)). `GET /v1/tenants/{tid}/exports`, which
+  stopped at the 50 newest without a sign, is paged the same way.
+- **Sign-ins in the audit log:** upgrade maturad, then Matura's Keycloak image, then run
+  `keycloak/update_realm.py --apply`: it adds the event listener `matura-events` and the event
+  `CODE_TO_TOKEN_ERROR`. A realm that keeps no events needs
+  [this command](docs/guide/kubernetes.md#sign-in-events-in-an-existing-realm) instead. Expect more audit events.
+- **The backup script is new.** `scripts/backup.sh` was largely rewritten (encryption, signatures, a manifest, a new
+  order of dumps, `latest`, `prune`), and the chart can run it from CronJobs (`backup.enabled`, off by default). Its
+  test (`deploy/test-backup.sh`, throwaway PostgreSQL and OpenFGA) passed on 2026-12-01; the CronJobs have not run on
+  a cluster. Run `backup`, `restore-test` and a restore on a copy of your data before you rely on it. **With the
+  Compose stack, run it from a container of its own**, no longer inside the database container, where GPG would restart
+  the database; the script now refuses GPG there ([backups](docs/guide/backup.md)).
 - **Migrations 0072 to 0075, 0091 and 0092, and access to apps only through roles.** The migrations add the tables
   of organisation portals, role collections and linked Google and GitHub accounts, and the assistant's widgets; they
   are numbered below 0090 and are applied all the same. After them, maturad changes each organisation once: admins
@@ -39,7 +105,6 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - **New settings are checked at start**, and a bad value stops maturad: `MATURA_LOG_LEVEL`, `MATURA_DB_*`,
   `MATURA_USAGE_RETENTION`, `MATURA_INSTALLATION_AUDIT_RETENTION`, `MATURA_MAX_TENANTS_PER_USER` and
   `MATURA_SMTP_SECURITY` (`none` outside development needs a mail server on a loopback address).
-  `MATURA_SMTP_SECURITY`, `MATURA_DEFAULT_PLAN` and `MATURA_MAX_TENANTS_PER_USER` are read but not applied yet.
 - **Run the realm update once** after upgrading maturad and Matura's Keycloak image:
   `python3 keycloak/update_realm.py --url <keycloak admin URL>` to see, then `--apply`. It adds the flow of Google and
   GitHub sign-in, Matura's operator condition, the sign-in theme `matura` and the agent consent page's redirect URI;
@@ -64,12 +129,10 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   settings of your own there.
 - **Helm chart, identity and drains:** maturad runs as a ServiceAccount of its own: bind cloud and OpenBao roles to
   it. The disruption budget is now `maxUnavailable: 1`; a values file that sets `minAvailable` keeps that.
-- **Sign-in events:** an existing realm records none until you run
-  [this command](docs/guide/kubernetes.md#sign-in-events-in-an-existing-realm).
 - **Audit verification:** `audit:verify` answers the stored result of a background check; add `?full=true` to check
   now. Until that check has reached the end of a chain, `matura check` and the trust page fail the chain's control
   ("not yet verified").
-- **`matura import --timeout`** is now the wait for each request, not for the whole run.
+- **`matura import --timeout`** now bounds each batch, its wait included (default 30 minutes), not the whole run.
 - **Conformance kit:** stricter. An app that passed before may fail now
   ([what it checks](docs/guide/conformance.md#what-it-checks)).
 - **Compose: real email.** Set `MATURA_COMPOSE_SMTP_*` in `deploy/compose/.env` to deliver through your own mail server
@@ -87,8 +150,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   the issuer's realm, so a realm of another name works with the chart's Keycloak.
 - **Keycloak's mail (Helm chart).** An existing realm keeps the mail settings it was imported with (often
   `mailpit:1025`, which no cluster has): after upgrading,
-  [move it to your server](docs/guide/kubernetes.md#mail-settings-of-an-existing-realm). `smtp.security: tls` also
-  needs `smtp.maturadAddr`, and an SMTP login holding `"`, `\` or `${` needs `keycloak.importRealm: false`
+  [move it to your server](docs/guide/kubernetes.md#mail-settings-of-an-existing-realm). An SMTP login holding `"`,
+  `\` or `${` needs `keycloak.importRealm: false`
   ([upgrade guide](docs/guide/upgrade.md#mail-settings-and-the-public-keycloak-paths)).
 - Scripts that use a client's service account as operator stop working: `maturad` refuses it
   (403 `operator-service-account`) unless `MATURA_OPERATOR_SERVICE_ACCOUNTS=on`. Operator clients need the `basic` and
@@ -158,6 +221,55 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Changed behaviour that apps, scripts and administrators notice
 
+- **A token issued within 5 seconds after a revocation is refused**, as one issued before it, to allow for Keycloak's
+  clock being ahead of the database's: someone who signs in again within those seconds is asked once more. maturad
+  keeps and lists a revocation for as long as a token it covers could be accepted.
+- **A newer schema can stop an older maturad.** A migration an older version cannot work beside is marked; from
+  migration 0097 on, a maturad that lacks a marked migration refuses to start and to migrate, and a replica already
+  serving fails readiness within 30 seconds and stops its background work (metric `matura_schema_compatible`, alert
+  `MaturaSchemaIncompatible`). `maturad migrate --check` (with the new version, changes nothing) exits 0 when a rolling
+  upgrade may keep the old version serving, 2 when it needs an outage and 1 when it cannot tell
+  ([upgrade guide](docs/guide/upgrade.md#which-versions-can-serve-a-database)). A start with
+  `MATURA_MIGRATE_DATABASE_URL` set checks the schema after migrating too.
+- **`If-Match` is honoured on workspaces, members and app roles:** their `PATCH` answers an `ETag`, and a stale
+  version now gets 412 `version-mismatch` where the header was ignored before.
+- **`PATCH /v1/tenants/{tid}` changes `status` or `assistant` alone:** sent with other fields it answers 422, where it
+  could save the fields and then fail on the status.
+- **Keycloak's refusals reach operators only:** a 502 `keycloak-error` tells a tenant's admins that the identity
+  service refused, without its message, which operators and maturad's log still get.
+- **Imports and key rewraps can run as jobs:** with `Prefer: respond-async`, `POST /admin/v1/users:import` and
+  `…/keys:rewrap` answer 202 with a job that one replica runs (`GET /admin/v1/jobs/{id}`, kept a day after it ends;
+  migration 0098, background loop `jobs`). Without the header they answer as before. `matura import` asks for jobs,
+  follows them, and still works against an earlier maturad.
+- **Tenant exports hold more** ([what is in them](docs/spec/02-technical-specification.md#141-tenant-data-export)):
+  also role collection assignments, sign-up links, domains, the SSO connection, SCIM connections, users, groups and
+  mappings, agents and their consents, access reviews, oversight records, entitlements, usage counters, the billing
+  link, support access and audit destinations, never their secrets or codes. The format is still
+  `matura.tenant-export/v1`: a reader must ignore fields it does not know. A larger bundle reaches the 64 MiB limit
+  sooner.
+- **Erasing a person removes what directories provisioned about them:** their SCIM records and group memberships in
+  every organisation are deleted, and the audit log shows the pseudonym for their userName, externalId, addresses and
+  names. A directory that still assigns them may provision them again.
+- **No list is cut without a sign.** The lists above, and `/admin/v1/tenants/{tid}/support-access`, follow one
+  convention: `limit` (default 100, at most 1,000; more is taken as 1,000, less than 1 is `400`), `cursor`, and
+  `next_cursor` whenever items were left out. Pages are read in a fixed order after the last item's place, so an item
+  added or removed between two pages neither repeats another nor hides one. Invitations (cut at 500 before), sign-up
+  links and support access requests (cut at 200) now list every one. `GET /v1/tenants/{tid}/members` takes `q`
+  (email or display name, any case). A cursor of another list, or a made-up one, is `400`. The portal reads every
+  page of the lists it shows; the assistant reads records page by page when it shows them on a card, and says when an
+  organisation has more members (or other choices) than a question or form offers.
+- **Snapshots in pages, and what they cannot carry is repaired** (contract §7). `GET /v1/apps/{app}/snapshot` takes
+  `limit` (at most 5,000) and `page` and answers `next_page`; parts come in the order workspaces, memberships, users,
+  grants. Every page carries `as_of_version`; the index adds `tenants_left` (tenants that turned the app off or are
+  being or were deleted, with their rows and the app's switch), and a tenant that turned the app off answers its row
+  with `app_status: "disabled"` rather than 404. The SDKs' `Sync` and `TenantSync` read snapshots in pages (each in a
+  transaction of its own) and, after an expired cursor, mark deleted the roles the index no longer names and revoke
+  their grants, give tenants that left the `matura.tenant_app.disabled`, `matura.tenant.deleting` and `.deleted`
+  events they missed (with the app's hooks, once), and mark purged tenants deleted. New SDK helpers: Go
+  `Client.SnapshotPage`, `SnapshotPages`, `Index`, `maturapg.Contract.ApplyLeft`, `Reconcile`; Python
+  `snapshot_pages`, `index`, `SyncMaturaAPI.tenants`, `Contract.apply_left`, `reconcile`; TypeScript `snapshotPages`,
+  `index`, `Contract.applyLeft`, `reconcile`. The Go client returns `ErrResponseTooLarge` for an answer over 64 MiB
+  instead of parsing a cut one.
 - **Access to apps is only through roles.** Only an organisation's owners hold an app's `owner_role` without a
   grant; admins hold what they are given. A manifest's `default_role` is now the role suggested where an admin picks
   one and is never granted by itself: people who join get what their invitation, sign-up link, role collections and
@@ -190,8 +302,40 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   asked).
 - The purger handles tenants, access reviews and domains one by one: one that fails is logged and tried again next
   round instead of stopping the round. Expired idempotency keys are deleted by the purger in batches.
-- The API description lists routes that answer 501 `not-implemented` until they are built: operator tokens,
-  installation audit destinations and export, webhook secret rotation and `POST /internal/v1/sign-in-events`.
+- **Operator tokens.** `POST /admin/v1/operator-tokens` gives automation a scoped token (`mop_…`) that lives at
+  most 90 days, in place of a person's password and second factor. It reaches only the routes of its scopes (403
+  `operator-token-scope`), and the audit log names it as actor kind `operator-token`. The readiness control
+  `install-operator-tokens` names tokens unused for 30 days
+  ([how](docs/guide/kubernetes.md#scripts-and-ci)).
+- **The installation's own audit log** can be exported (`GET /admin/v1/audit/export`) and streamed to destinations
+  (`/admin/v1/audit/sinks`).
+- **Webhook signing secrets can be rotated** (`POST /admin/v1/apps/{slug}/webhooks/{id}:rotate-secret`). For the
+  overlap (24 hours unless asked otherwise, at most 7 days) each delivery carries two `v1` signatures. A receiver of
+  your own must accept any one of them
+  ([key rotation](docs/guide/key-rotation.md#webhook-and-audit-stream-secrets)).
+- The webhook relay no longer opens the secret of an endpoint that has nothing new, and it and the audit streamer keep
+  an opened secret for 5 minutes, so a key service is asked far less often.
+- **Sign-ins, failed sign-ins and sign-outs** appear in audit logs (`user.signed_in`, `user.sign_in_failed`,
+  `user.signed_out`), with the address they came from.
+- At the limit on organisations per account, `POST /v1/tenants` answers 402 `plan-limit` (`limit` `max_tenants`).
+- Repeating a `PATCH` of an agent that names its name, description or status now reaches Keycloak again, so a failed
+  update there is repaired. Callers that need Keycloak's admin token share one sign-in, and a failed one is answered
+  for a second without asking again.
+- **Metrics and alerts:** maturad reports failed and waiting work, each background loop's leader and rounds, calls to
+  other services, refused requests, database pools and the process, with 20 new alert rules (placements,
+  provisioning, audit chains and destinations, exports, deletions, permission and billing sync, pools, dependencies,
+  key services), new thresholds under `metrics.prometheusRule.thresholds` and a larger Grafana dashboard
+  ([monitoring](docs/guide/alerts.md)). Review the alerts before you route them to someone on call.
+- **SDKs:** the three now cover plan entitlements, usage and quotas, field encryption (the same values in all three)
+  and typed API errors, and `Sync` and `TenantSync` prune `matura_inbox`. TypeScript also ships CommonJS and adds
+  `maturaMiddleware`, `withPrincipal` and `currentPrincipal`; its placement, credential and binding calls return
+  typed results, so TypeScript code that treated them as untyped may need a change. Python errors are
+  `matura.MaturaAPIError`, still an `httpx.HTTPStatusError`
+  ([what each SDK has](docs/guide/designing-apps-for-matura.md#what-each-sdk-has)).
+- **Backups:** the databases are dumped `matura` first, then `keycloak`, then `openfga`; dumps can be encrypted (age
+  or GPG) and signed; `manifest.json` records each dump's time and log position; `restore` checks the files first;
+  `restore-test --report` needs an operator token with the scope `evidence:write`. After a restore, force a full
+  permission sync ([restore](docs/guide/backup.md#restore)). As above, untested.
 - `MATURA_OPERATOR_SECOND_FACTOR=off` is now obeyed by Keycloak too: operators sign in without being asked for or made
   to set up a second factor (Compose: `MATURA_COMPOSE_OPERATOR_SECOND_FACTOR=off`). The dashboard and `matura check`
   say so ([how](docs/user-guide/operators.md#how-to-stop-asking-for-a-second-factor)).
@@ -284,10 +428,21 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   `previous_role`); a late rename no longer moves newer grants. A rename that cannot get its locks answers 409.
 - **SDKs:** TypeScript and Python gain `poll`; Python keeps the last good signing keys through a JWKS outage and
   refetches at most every `jwks_refetch_min_seconds`; TypeScript times out the JWKS fetch (`jwksTimeoutSeconds`);
-  revocation stays per process and fail-open, bounded by the 5-minute access-token lifetime.
+  revocation stays per process and fail-open, bounded by the access-token lifetime (5 minutes in the shipped realm).
 
 ### Security
 
+- Erasure left a person's SCIM records (userName, externalId, addresses, names, enterprise attributes) and group
+  memberships behind, and the audit log still showed their userName and externalId. Both are removed, also for people
+  erased before this release (migration 0099).
+- maturad accepted access tokens of any lifetime although apps forget a revocation after 15 minutes, and a Keycloak
+  clock slightly ahead of the database's could let a token issued just before a revocation survive it. Long tokens are
+  refused and 5 seconds of difference are allowed for.
+- A tenant's admins could read Keycloak's error messages in `keycloak-error` answers.
+- maturad sent invitation links and temporary passwords without TLS to a mail server that offered no STARTTLS, which
+  an attacker on the network could bring about. It now requires TLS outside development.
+- Operator automation needed a person's password and authenticator key in a script; operator tokens replace that with
+  scoped, expiring credentials.
 - **Admins were app admins without a trace.** Every admin of an organisation held each app's owner role implicitly,
   with no grant and nothing in the audit log, and every new member got each app's default role. Now only owners hold
   the owner role implicitly; an admin's access to an app is a grant, recorded like anyone else's.
@@ -344,6 +499,11 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Fixed
 
+- Issuing a token no longer locks the person's row, and runs fewer transactions, when their profile has not changed.
+  The Keycloak extension sweeps its answer cache at most once a second instead of on every call once it is large.
+- A change of the internal token no longer costs a sign-in outage: `MATURA_INTERNAL_TOKEN_PREVIOUS` (chart
+  `secrets.internalTokenPrevious`) lists tokens still accepted beside the current one
+  ([steps](docs/guide/key-rotation.md#the-internal-token); not tried on a cluster).
 - Long calls (user import, `keys:rewrap`, SCIM Bulk, large downloads) were cut off by the 30 s write timeout and
   their result lost; they have 10 minutes.
 - A SCIM bulk operation failed with 409 when a display name contained `bulkId:x`: references are resolved only in the
@@ -441,6 +601,14 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Added
 
+- **`maturad reconcile`** compares the database with Keycloak and the data servers, for after a restore
+  (`--after-restore`, `--repair`, `--json`; exit status 2 while differences or unchecked things remain). Not yet run
+  against a restored installation ([reconcile](docs/guide/backup.md#reconcile-after-a-restore)).
+- **A catalogue of problem types** (the `ProblemType` schema of `api/openapi.yaml`) and a statement of what stays
+  stable in the contract ([contract §12](docs/spec/03-app-integration-contract.md)).
+- Readiness controls `install-token-lifetime` and `install-trusted-proxies`.
+- Helm chart: `keycloak.metrics.serviceMonitor` scrapes Keycloak and adds the alerts `MaturaKeycloakDown` and
+  `MaturaSignInErrors` (off by default; [monitoring](docs/guide/alerts.md#keycloak)).
 - **A portal per organisation** for its members at `/portal/o/<address name>` (`/o/<address name>` redirects there):
   the apps they may open under the organisation's logo, accent colour, welcome line and support link, set by owners
   and admins in **Settings › Portal** ([admins' guide](docs/user-guide/organisation-admins.md#how-to-set-up-your-organisations-portal)).

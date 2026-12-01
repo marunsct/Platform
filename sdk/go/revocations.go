@@ -131,7 +131,8 @@ func (s *Revocations) Poll(ctx context.Context, c *Client, app string, interval 
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
-		if err := s.Load(ctx, c, app); err != nil && onError != nil && ctx.Err() == nil {
+		// once each time: the next tick is the retry
+		if err := s.Load(WithoutRetry(ctx), c, app); err != nil && onError != nil && ctx.Err() == nil {
 			onError(err)
 		}
 		select {

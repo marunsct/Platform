@@ -342,7 +342,7 @@ func TestUserDataRights(t *testing.T) {
 
 	// the only owner of a tenant cannot be erased, and is told which
 	_, out := bob.do("DELETE", "/v1/me", nil)
-	if out["status"] != float64(http.StatusConflict) || !strings.HasSuffix(out["type"].(string), "/last-owner") ||
+	if out["status"] != float64(http.StatusConflict) || !strings.HasSuffix(out["type"].(string), ":last-owner") ||
 		!reflect.DeepEqual(out["tenants"], []any{bid}) {
 		t.Fatalf("last owner: %v", out)
 	}

@@ -6,7 +6,7 @@
 {{- $runbook := .runbookURL }}
 # Alert rules for maturad's metrics (docs/guide/alerts.md has a runbook for each; deploy/helm/matura/ci/test-alerts.sh
 # checks them). The queue gauges are read from the database, so every replica reports the same value: they are
-# aggregated with max.
+# aggregated with max. A threshold that values kept from an earlier chart lack has its default here.
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:
@@ -144,5 +144,249 @@ spec:
             {{- if $runbook }}
             runbook_url: {{ printf "%s#maturabillingdeadletters" $runbook | quote }}
             {{- end }}
+        - alert: MaturaSchemaIncompatible
+          expr: {{ printf "matura_schema_compatible{%s} == 0" $sel | quote }}
+          for: 1m
+          labels: { severity: critical }
+          annotations:
+            summary: A maturad replica is too old for the database
+            description: {{ "{{ $labels.instance }} runs a version that a newer migration stopped: it fails readiness and does no background work." | quote }}
+            {{- if $runbook }}
+            runbook_url: {{ printf "%s#maturaschemaincompatible" $runbook | quote }}
+            {{- end }}
+        - alert: MaturaNoLeader
+          expr: {{ printf "max by (loop) (matura_leader{%s}) == 0" $sel | quote }}
+          for: 10m
+          labels: { severity: warning }
+          annotations:
+            summary: No replica leads a background loop
+            description: {{ "No replica has led the background loop {{ $labels.loop }} for 10 minutes: its work waits." | quote }}
+            {{- if $runbook }}
+            runbook_url: {{ printf "%s#maturanoleader" $runbook | quote }}
+            {{- end }}
+        - alert: MaturaBackgroundLoopFailing
+          expr: {{ printf "max by (loop) (matura_background_consecutive_failures{%s}) > 0" $sel | quote }}
+          for: 15m
+          labels: { severity: warning }
+          annotations:
+            summary: A background loop keeps failing
+            description: {{ "Every round of the background loop {{ $labels.loop }} has ended in an error for 15 minutes." | quote }}
+            {{- if $runbook }}
+            runbook_url: {{ printf "%s#maturabackgroundloopfailing" $runbook | quote }}
+            {{- end }}
+        - alert: MaturaDatabasePoolSaturated
+          expr: {{ printf "matura_db_pool_acquired_conns{%s} / matura_db_pool_max_conns{%s} > %v" $sel $sel ($t.poolSaturationRatio | default 0.9) | quote }}
+          for: 10m
+          labels: { severity: warning }
+          annotations:
+            summary: A database connection pool is nearly used up
+            description: {{ "{{ $labels.instance }} uses {{ $value | humanizePercentage }} of its {{ $labels.pool }} pool's connections." | quote }}
+            {{- if $runbook }}
+            runbook_url: {{ printf "%s#maturadatabasepoolsaturated" $runbook | quote }}
+            {{- end }}
+        - alert: MaturaDependencyErrors
+          expr: |-
+            sum by (target) (rate(matura_outbound_requests_total{ {{- $sel }},target=~"keycloak|openfga",code=~"5xx|error"}[5m]))
+              / sum by (target) (rate(matura_outbound_requests_total{ {{- $sel }},target=~"keycloak|openfga"}[5m]))
+              > {{ $t.dependencyErrorRatio | default 0.2 }}
+              and sum by (target) (rate(matura_outbound_requests_total{ {{- $sel }},target=~"keycloak|openfga"}[5m]))
+              > {{ $t.dependencyMinRequestRate | default 0.02 }}
+          for: 10m
+          labels: { severity: critical }
+          annotations:
+            summary: Keycloak or OpenFGA is not answering maturad
+            description: {{ "{{ $value | humanizePercentage }} of maturad's calls to {{ $labels.target }} fail." | quote }}
+            {{- if $runbook }}
+            runbook_url: {{ printf "%s#maturadependencyerrors" $runbook | quote }}
+            {{- end }}
+        - alert: MaturaKeyServiceErrors
+          expr: {{ printf "sum by (provider) (increase(matura_key_service_errors_total{%s}[15m])) > %v" $sel ($t.keyServiceErrors | default 5) | quote }}
+          for: 15m
+          labels: { severity: warning }
+          annotations:
+            summary: Calls to a key service fail
+            description: {{ "Calls to the key service {{ $labels.provider }} keep failing: secrets sealed under it do not open." | quote }}
+            {{- if $runbook }}
+            runbook_url: {{ printf "%s#maturakeyserviceerrors" $runbook | quote }}
+            {{- end }}
+        - alert: MaturaPlacementsFailing
+          expr: {{ printf "max(matura_bindings_failed{%s}) > 0" $sel | quote }}
+          for: 15m
+          labels: { severity: warning }
+          annotations:
+            summary: Provisioning fails
+            description: {{ "{{ $value }} bindings are failed: apps cannot use their storage." | quote }}
+            {{- if $runbook }}
+            runbook_url: {{ printf "%s#maturaplacementsfailing" $runbook | quote }}
+            {{- end }}
+        - alert: MaturaProvisioningStuck
+          expr: {{ printf "max(matura_binding_oldest_requested_seconds{%s}) > %v" $sel ($t.bindingRequestedSeconds | default 1800) | quote }}
+          for: 5m
+          labels: { severity: warning }
+          annotations:
+            summary: Storage is not being provisioned
+            description: {{ "A binding has waited {{ $value | humanizeDuration }} to be provisioned." | quote }}
+            {{- if $runbook }}
+            runbook_url: {{ printf "%s#maturaprovisioningstuck" $runbook | quote }}
+            {{- end }}
+        - alert: MaturaPasswordChangesFailing
+          expr: {{ printf "max(matura_password_changes_failing{%s}) > 0" $sel | quote }}
+          for: 1h
+          labels: { severity: warning }
+          annotations:
+            summary: Database password changes fail
+            description: {{ "{{ $value }} bindings have a password change that keeps failing." | quote }}
+            {{- if $runbook }}
+            runbook_url: {{ printf "%s#maturapasswordchangesfailing" $runbook | quote }}
+            {{- end }}
+        - alert: MaturaDriftFindings
+          expr: {{ printf "max(matura_drift_findings{%s}) > 0" $sel | quote }}
+          for: 2h
+          labels: { severity: warning }
+          annotations:
+            summary: Provisioned storage differs from its record
+            description: {{ "{{ $value }} bindings have drift that maturad could not repair." | quote }}
+            {{- if $runbook }}
+            runbook_url: {{ printf "%s#maturadriftfindings" $runbook | quote }}
+            {{- end }}
+        - alert: MaturaDriftChecksOverdue
+          expr: {{ printf "max(matura_drift_checks_overdue{%s}) > 0" $sel | quote }}
+          for: 2h
+          labels: { severity: warning }
+          annotations:
+            summary: Drift checks are late
+            description: {{ "{{ $value }} bindings have not been checked for drift in time." | quote }}
+            {{- if $runbook }}
+            runbook_url: {{ printf "%s#maturadriftchecksoverdue" $runbook | quote }}
+            {{- end }}
+        - alert: MaturaAuditChainBroken
+          expr: {{ printf "max(matura_audit_chains_broken{%s}) > 0" $sel | quote }}
+          for: 1m
+          labels: { severity: critical }
+          annotations:
+            summary: The audit log was changed outside maturad
+            description: {{ "{{ $value }} audit chains do not verify." | quote }}
+            {{- if $runbook }}
+            runbook_url: {{ printf "%s#maturaauditchainbroken" $runbook | quote }}
+            {{- end }}
+        - alert: MaturaAuditSinksFailing
+          expr: {{ printf "max(matura_audit_sinks_failing{%s}) > 0" $sel | quote }}
+          for: 15m
+          labels: { severity: warning }
+          annotations:
+            summary: An audit destination is failing
+            description: {{ "{{ $value }} audit destinations are not accepting events." | quote }}
+            {{- if $runbook }}
+            runbook_url: {{ printf "%s#maturaauditsinksfailing" $runbook | quote }}
+            {{- end }}
+        - alert: MaturaAuditSinkLag
+          expr: {{ printf "max(matura_audit_sink_lag_events{%s}) > %v" $sel ($t.auditSinkLagEvents | default 1000) | quote }}
+          for: 30m
+          labels: { severity: warning }
+          annotations:
+            summary: An audit destination is far behind
+            description: {{ "The furthest-behind audit destination has {{ $value }} events still to receive." | quote }}
+            {{- if $runbook }}
+            runbook_url: {{ printf "%s#maturaauditsinklag" $runbook | quote }}
+            {{- end }}
+        - alert: MaturaExportsFailed
+          expr: {{ printf "max(matura_exports_failed_24h{%s}) > 0" $sel | quote }}
+          for: 5m
+          labels: { severity: warning }
+          annotations:
+            summary: Tenant exports failed
+            description: {{ "{{ $value }} tenant exports failed in the last 24 hours." | quote }}
+            {{- if $runbook }}
+            runbook_url: {{ printf "%s#maturaexportsfailed" $runbook | quote }}
+            {{- end }}
+        - alert: MaturaEmailsFailed
+          expr: {{ printf "max(matura_emails_failed_24h{%s}) > 0" $sel | quote }}
+          for: 5m
+          labels: { severity: warning }
+          annotations:
+            summary: Emails were given up on
+            description: {{ "{{ $value }} emails could not be delivered in the last 24 hours and will not be tried again." | quote }}
+            {{- if $runbook }}
+            runbook_url: {{ printf "%s#maturaemailsfailed" $runbook | quote }}
+            {{- end }}
+        - alert: MaturaTenantDeletionStuck
+          expr: {{ printf "max(matura_tenant_oldest_deleting_seconds{%s}) > %v" $sel ($t.tenantDeletingSeconds | default 604800) | quote }}
+          for: 1h
+          labels: { severity: warning }
+          annotations:
+            summary: A tenant's deletion does not finish
+            description: {{ "A tenant has been deleting for {{ $value | humanizeDuration }}: an app has not confirmed that its data is gone." | quote }}
+            {{- if $runbook }}
+            runbook_url: {{ printf "%s#maturatenantdeletionstuck" $runbook | quote }}
+            {{- end }}
+        - alert: MaturaDirectoryDeletionsWaiting
+          expr: {{ printf "max(matura_directory_deletion_oldest_seconds{%s}) > %v" $sel ($t.directoryDeletionAgeSeconds | default 3600) | quote }}
+          for: 5m
+          labels: { severity: warning }
+          annotations:
+            summary: Sign-in accounts are not being deleted
+            description: {{ "A sign-in account has waited {{ $value | humanizeDuration }} to be deleted in the identity provider." | quote }}
+            {{- if $runbook }}
+            runbook_url: {{ printf "%s#maturadirectorydeletionswaiting" $runbook | quote }}
+            {{- end }}
+        - alert: MaturaPermissionSyncBehind
+          expr: {{ printf "max(matura_fga_sync_lag_seconds{%s}) > %v" $sel ($t.permissionSyncLagSeconds | default 300) | quote }}
+          for: 2m
+          labels: { severity: warning }
+          annotations:
+            summary: OpenFGA is behind Matura's records
+            description: {{ "The oldest change not mirrored into OpenFGA is {{ $value | humanizeDuration }} old: permission checks may answer from before it." | quote }}
+            {{- if $runbook }}
+            runbook_url: {{ printf "%s#maturapermissionsyncbehind" $runbook | quote }}
+            {{- end }}
+        - alert: MaturaPermissionChangeSkipped
+          expr: {{ printf "max(increase(matura_fga_sync_skipped_total{%s}[1h])) > 0" $sel | quote }}
+          labels: { severity: warning }
+          annotations:
+            summary: A permission change was skipped
+            description: "The permission sync gave up on a change: OpenFGA may differ from Matura's records."
+            {{- if $runbook }}
+            runbook_url: {{ printf "%s#maturapermissionchangeskipped" $runbook | quote }}
+            {{- end }}
+        - alert: MaturaBillingExportStuck
+          expr: {{ printf "max(matura_billing_export_oldest_pending_seconds{%s}) > %v" $sel ($t.billingExportAgeSeconds | default 3600) | quote }}
+          for: 15m
+          labels: { severity: warning }
+          annotations:
+            summary: Usage is not reaching the billing provider
+            description: {{ "A usage event has waited {{ $value | humanizeDuration }} to be exported." | quote }}
+            {{- if $runbook }}
+            runbook_url: {{ printf "%s#maturabillingexportstuck" $runbook | quote }}
+            {{- end }}
+    {{- if and $.Values.keycloak.enabled (($.Values.keycloak.metrics).serviceMonitor).enabled }}
+    {{- $kc := .keycloakSelector | default (printf "namespace=%q,job=%q" $.Release.Namespace (printf "%s-keycloak" $fullname)) }}
+    - name: matura-keycloak
+      rules:
+        - alert: MaturaKeycloakDown
+          expr: {{ printf "absent(up{%s} == 1)" $kc | quote }}
+          for: 5m
+          labels: { severity: critical }
+          annotations:
+            summary: No Keycloak replica can be scraped
+            description: "Prometheus has had no successful scrape of any Keycloak replica for 5 minutes: nobody can sign in, or its metrics port cannot be reached."
+            {{- if $runbook }}
+            runbook_url: {{ printf "%s#maturakeycloakdown" $runbook | quote }}
+            {{- end }}
+        - alert: MaturaSignInErrors
+          expr: |-
+            sum(rate(keycloak_user_events_total{ {{- $kc }},event=~"login|code_to_token|refresh_token",error!=""}[5m]))
+              / sum(rate(keycloak_user_events_total{ {{- $kc }},event=~"login|code_to_token|refresh_token"}[5m]))
+              > {{ $t.keycloakSignInErrorRatio | default 0.5 }}
+              and sum(rate(keycloak_user_events_total{ {{- $kc }},event=~"login|code_to_token|refresh_token"}[5m]))
+              > {{ $t.keycloakSignInMinRequestRate | default 0.05 }}
+          for: 10m
+          labels: { severity: critical }
+          annotations:
+            summary: Many sign-ins fail
+            description: {{ "{{ $value | humanizePercentage }} of sign-ins and token requests end in an error." | quote }}
+            {{- if $runbook }}
+            runbook_url: {{ printf "%s#maturasigninerrors" $runbook | quote }}
+            {{- end }}
+    {{- end }}
 {{- end }}
 {{- end }}

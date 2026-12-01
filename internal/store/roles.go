@@ -274,6 +274,7 @@ type RolePatch struct {
 	Description *string
 	Permissions *[]string
 	IsDefault   *bool // only true: makes this the role new members get
+	IfVersion   int64 // when non-zero, must equal the stored version (If-Match)
 }
 
 // UpdateRole edits a role in Matura (RL-8). The role is marked edited, so manifests stop changing it (RL-10).
@@ -287,6 +288,9 @@ func (s *Store) UpdateRole(ctx context.Context, sc Scope, appSlug, name string, 
 		cur, err := getRole(ctx, tx, app.ID, name, true)
 		if err != nil {
 			return err
+		}
+		if p.IfVersion != 0 && p.IfVersion != cur.Version {
+			return ErrVersion
 		}
 		cat, err := catalogueOf(ctx, tx, app.ID)
 		if err != nil {

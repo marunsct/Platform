@@ -13,7 +13,9 @@ RUN mvn -q -B package
 
 # Keycloak's build step: these options are fixed in the image, so they are not repeated at run time
 FROM --platform=$BUILDPLATFORM quay.io/keycloak/keycloak:26.8.2@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3 AS build
-ENV KC_DB=postgres KC_HEALTH_ENABLED=true KC_METRICS_ENABLED=true
+# KC_EVENT_METRICS_USER_ENABLED counts sign-ins and their errors (keycloak_user_events_total), which the chart's
+# alert MaturaSignInErrors reads
+ENV KC_DB=postgres KC_HEALTH_ENABLED=true KC_METRICS_ENABLED=true KC_EVENT_METRICS_USER_ENABLED=true
 COPY --from=extension /src/target/matura-keycloak-*.jar /opt/keycloak/providers/
 RUN /opt/keycloak/bin/kc.sh build
 

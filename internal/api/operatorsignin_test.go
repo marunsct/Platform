@@ -124,7 +124,7 @@ func TestOperatorServiceAccounts(t *testing.T) {
 				if allowed && name == "without a name" {
 					// not named as a service account, so a second factor is asked, which it cannot show
 					out := s.call(http.StatusForbidden, token, "GET", "/admin/v1/stats", nil)
-					if out["type"] != "https://matura.dev/problems/operator-second-factor-required" {
+					if out["type"] != "urn:matura:problem:operator-second-factor-required" {
 						t.Errorf("%s: %v", name, out)
 					}
 					continue
@@ -150,7 +150,7 @@ func TestOperatorServiceAccounts(t *testing.T) {
 					{"POST", "/v1/tenants", map[string]any{"slug": "forbot", "name": "B", "owner_email": "x@example.test"}},
 				} {
 					out := s.call(http.StatusForbidden, token, c.method, c.path, c.body)
-					if out["type"] != "https://matura.dev/problems/operator-service-account" {
+					if out["type"] != "urn:matura:problem:operator-service-account" {
 						t.Errorf("%s: %s %s: %v", name, c.method, c.path, out)
 					}
 				}
@@ -190,13 +190,13 @@ func TestRefusedOperatorStaysAMember(t *testing.T) {
 	s.call(http.StatusOK, token, "GET", "/v1/tenants/"+tid+"/members", nil)
 	// a plan is the operator's to change, its owner's not
 	out := s.call(http.StatusForbidden, token, "PATCH", "/v1/tenants/"+tid, map[string]any{"plan": "free"})
-	if out["type"] != "https://matura.dev/problems/operator-service-account" {
+	if out["type"] != "urn:matura:problem:operator-service-account" {
 		t.Errorf("plan: %v", out)
 	}
 	// someone without the role is told nothing about it
 	other := s.token(person(ids.New(), "pat"))
 	out = s.call(http.StatusForbidden, other, "GET", "/admin/v1/stats", nil)
-	if out["type"] != "https://matura.dev/problems/operator-only" {
+	if out["type"] != "urn:matura:problem:operator-only" {
 		t.Errorf("non-operator: %v", out)
 	}
 	s.call(http.StatusNotFound, other, "GET", "/v1/tenants/"+tid, nil)
@@ -238,7 +238,7 @@ func TestOperatorSecondFactor(t *testing.T) {
 	theirs := s.call(http.StatusCreated, owner, "POST", "/v1/tenants",
 		map[string]any{"slug": "theirs", "name": "Theirs"})["id"].(string)
 
-	const problem = "https://matura.dev/problems/operator-second-factor-required"
+	const problem = "urn:matura:problem:operator-second-factor-required"
 	for name, token := range map[string]string{"acr 1": weak("1"), "acr 0": weak("0"), "no acr": weak(nil),
 		"a number": weak(2), "a level's name": weak("gold")} {
 		for _, c := range []struct {
@@ -321,7 +321,7 @@ func TestAllowedServiceAccountsGiveNoSecondFactor(t *testing.T) {
 			map[string]any{"preferred_username": nil}),
 	} {
 		out := s.call(http.StatusForbidden, token, "GET", "/admin/v1/stats", nil)
-		if out["type"] != "https://matura.dev/problems/operator-second-factor-required" {
+		if out["type"] != "urn:matura:problem:operator-second-factor-required" {
 			t.Errorf("%s: %v", name, out)
 		}
 	}

@@ -284,20 +284,48 @@ type MemberListing struct {
 	Membership
 	Source       string     `json:"source"`         // other, or signup: joined through a sign-up link
 	SignupLinkID *uuid.UUID `json:"signup_link_id"` // the link, for source signup
+
+	sortKey string // lower(email), as PostgreSQL lowers it: the page's key
 }
 
-func (s *Store) ListMembers(ctx context.Context, sc Scope, tenantID uuid.UUID) ([]MemberListing, error) {
-	var out []MemberListing
-	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT `+memberListingCols+` FROM membership m JOIN app_user u ON u.id = m.user_id
-			WHERE m.tenant_id = $1 AND m.status <> 'removed' AND u.kind = 'human' ORDER BY lower(u.email)`, tenantID)
+// MemberQuery is a page of the member list, with Q matching email or display name (case-insensitive, any part).
+type MemberQuery struct {
+	Page
+	Q string
+}
+
+// ListMembers lists the tenant's people (not removed; service accounts and agents have their own list) by email, a
+// page at a time; next is "" on the last page.
+func (s *Store) ListMembers(ctx context.Context, sc Scope, tenantID uuid.UUID, q MemberQuery) (out []MemberListing, next string, err error) {
+	after, err := q.after("members", "su")
+	if err != nil {
+		return nil, "", err
+	}
+	err = s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT `+memberListingCols+`, coalesce(lower(u.email), '')
+			FROM membership m JOIN app_user u ON u.id = m.user_id
+			WHERE m.tenant_id = $1 AND m.status <> 'removed' AND u.kind = 'human'
+				AND ($2 = '' OR u.email ILIKE $3 OR u.display_name ILIKE $3)
+				AND ($4 OR (coalesce(lower(u.email), ''), m.user_id) > ($5, $6::uuid))
+			ORDER BY coalesce(lower(u.email), ''), m.user_id LIMIT $7`,
+			tenantID, q.Q, likePattern(q.Q), after == nil, keyAt(after, 0), uuidOr(keyAt(after, 1)), q.Size()+1)
 		if err != nil {
 			return err
 		}
-		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (MemberListing, error) { return scanMemberListing(r) })
+		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (MemberListing, error) {
+			var l MemberListing
+			m := &l.Membership
+			err := r.Scan(&m.TenantID, &m.UserID, &m.TenantRole, &m.Status, &m.JoinedAt, &m.Version, &m.UpdatedAt,
+				&m.Email, &m.DisplayName, &m.Kind, &l.Source, &l.SignupLinkID, &l.sortKey)
+			return l, err
+		})
 		return err
 	})
-	return out, err
+	if err != nil {
+		return nil, "", err
+	}
+	out, next = cut(out, q.Page, "members", func(l MemberListing) []string { return []string{l.sortKey, l.UserID.String()} })
+	return out, next, nil
 }
 
 const memberListingCols = memberCols + `, m.source, m.signup_link_id`
@@ -313,6 +341,7 @@ func scanMemberListing(row pgx.Row) (MemberListing, error) {
 type MemberPatch struct {
 	TenantRole *string
 	Status     *string // active or deactivated
+	IfVersion  int64   // when non-zero, must equal the stored version (If-Match)
 }
 
 // changeOwners is what requireOwner refuses to others than owners about membership.
@@ -357,6 +386,9 @@ func (s *Store) UpdateMember(ctx context.Context, sc Scope, tenantID, userID uui
 		}
 		if cur.Kind != "human" {
 			return errAgentMember
+		}
+		if p.IfVersion != 0 && p.IfVersion != cur.Version {
+			return ErrVersion
 		}
 		if p.TenantRole != nil && !tenantRoles[*p.TenantRole] {
 			return invalid("tenant role must be owner, admin, billing or member")

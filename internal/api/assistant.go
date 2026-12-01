@@ -900,7 +900,7 @@ func (s *Server) testAssistantSettings(w http.ResponseWriter, r *http.Request) {
 	a := s.assistant
 	p := principalFrom(r.Context())
 	if ok, retry := a.tests.Take(p.UserID.String()); !ok {
-		rateLimited(w, retry)
+		rateLimited(w, "assistant_test", retry)
 		return
 	}
 	var in assistantUpdate

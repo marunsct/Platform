@@ -517,3 +517,26 @@ async def test_a_retiring_tenant_is_reported_until_confirmed(world):
         assert (await sync.catch_up()).retiring == [t]
     fake.tenants[t]["state"] = "deleted"
     assert (await sync.catch_up()).retiring == []
+
+
+async def test_catch_up_prunes_every_storage_s_inbox(world):
+    fake, tenants = world
+    sync = synced(fake)
+    await sync.catch_up()
+    homes = [tenants["shared"][0], *tenants["schema"], *tenants["database"]]
+
+    def age(event_id: str, days: int) -> None:
+        for t in homes:
+            fake.sql(t, "INSERT INTO matura_inbox (event_id, received_at) VALUES (:i, now() - make_interval(days => :d))",
+                     i=event_id, d=days)
+
+    age("old", 8)
+    age("fresh", 6)
+    sync._pruned = None  # an hour has passed
+    assert (await sync.catch_up()).ok
+    for t in homes:
+        ids = fake.column(t, "matura_inbox", "event_id")
+        assert "fresh" in ids and "old" not in ids
+    age("older", 8)
+    await sync.catch_up()
+    assert "older" in fake.column(homes[0], "matura_inbox", "event_id")  # not again within the hour

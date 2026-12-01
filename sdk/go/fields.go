@@ -160,7 +160,7 @@ func (f *FieldCipher) mint(ctx context.Context, tenant string, flight *keyFlight
 		Plaintext []byte `json:"plaintext"`
 		Wrapped   []byte `json:"wrapped"`
 	}
-	err := f.Client.do(ctx, http.MethodPost, f.path(tenant), nil, nil, &out, false)
+	err := f.Client.post(ctx, f.path(tenant), nil, &out)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	defer close(flight.done)
@@ -257,7 +257,7 @@ func (f *FieldCipher) unwrap(ctx context.Context, tenant, wrapped string) ([]byt
 	var out struct {
 		Plaintext []byte `json:"plaintext"`
 	}
-	if err := f.Client.do(ctx, http.MethodPost, f.path(tenant)+":unwrap", nil, map[string]any{"wrapped": raw}, &out, false); err != nil {
+	if err := f.Client.post(ctx, f.path(tenant)+":unwrap", map[string]any{"wrapped": raw}, &out); err != nil {
 		return nil, keyError(err)
 	}
 	f.mu.Lock()

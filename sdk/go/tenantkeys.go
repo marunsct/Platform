@@ -12,6 +12,12 @@ import (
 	"time"
 )
 
+const (
+	staleRetry = 5 * time.Second
+	// credentials held are used no longer than this while maturad cannot be reached
+	staleLimit = time.Hour
+)
+
 // BindingSource answers how to log in to a tenant's binding of a service: *Client does.
 type BindingSource interface {
 	BindingCredentials(ctx context.Context, app, tenant, service, purpose string) (*BindingCredentials, error)
@@ -112,7 +118,7 @@ func (s KeySpace) Pattern() (string, error) {
 // It returns an error wrapping ErrNoTenant, ErrTenantNotReady or ErrTenantSuspended for a tenant that cannot be
 // served (see WriteTenantError).
 func (t *TenantKeys) For(ctx context.Context, tenantID string) (KeySpace, error) {
-	tid, err := canonicalTenant(tenantID)
+	tid, err := CanonicalTenantID(tenantID)
 	if err != nil {
 		return KeySpace{}, err
 	}
@@ -146,7 +152,7 @@ func (t *TenantKeys) Login(tenantID string) func(context.Context) (string, strin
 
 // Expire says the server refused this password: maturad is asked again before it is used for another connection.
 func (t *TenantKeys) Expire(tenantID, password string) {
-	tid, err := canonicalTenant(tenantID)
+	tid, err := CanonicalTenantID(tenantID)
 	if err != nil {
 		return
 	}
@@ -159,7 +165,7 @@ func (t *TenantKeys) Expire(tenantID, password string) {
 
 // Invalidate forgets what is cached for a tenant, so the next call asks maturad again.
 func (t *TenantKeys) Invalidate(tenantID string) {
-	tid, err := canonicalTenant(tenantID)
+	tid, err := CanonicalTenantID(tenantID)
 	if err != nil {
 		return
 	}
@@ -240,7 +246,8 @@ func (t *TenantKeys) credentials(ctx context.Context, tid string) (BindingCreden
 
 func (t *TenantKeys) fetch(ctx context.Context, tid string) (BindingCredentials, error) {
 	var none BindingCredentials
-	cr, err := t.source.BindingCredentials(ctx, t.app, tid, t.service, PurposeRuntime)
+	// once: credentials already held serve instead, and a caller is waiting
+	cr, err := t.source.BindingCredentials(WithoutRetry(ctx), t.app, tid, t.service, PurposeRuntime)
 	if err != nil {
 		return none, err
 	}
@@ -276,7 +283,7 @@ func (t *TenantKeys) keep(tid string, cr BindingCredentials, generation uint64) 
 // failed decides what a failed refresh leaves: the credentials held, when the failure may pass and they have not
 // expired, else the error, with nothing of the tenant kept.
 func (t *TenantKeys) failed(tid string, err error) (BindingCredentials, error) {
-	refusal, passing := classify(tid, err)
+	refusal, passing := ClassifyError(tid, err)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if passing {

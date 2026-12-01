@@ -3,6 +3,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"slices"
@@ -47,11 +48,17 @@ type importResult struct {
 	Issues  []string `json:"issues,omitempty"` // memberships or roles that could not be made
 }
 
+// importRequest is what POST /admin/v1/users:import takes, and what an import job keeps until it has run.
+type importRequest struct {
+	Users             []importUser `json:"users"`
+	SendPasswordEmail bool         `json:"send_password_email"`
+}
+
 // POST /admin/v1/users:import {users, send_password_email}: accounts are created at Keycloak (or found by email),
 // then tenants are created for their owners, then everyone joins with their tenant and app roles. A tenant that
 // exists and has an active owner gets no further owner from an import (store.ImportOwners), and the operator's own
 // account joins only tenants it owns (store.ImportSelf). Idempotent: running it again finds the accounts and
-// memberships it made.
+// memberships it made. With "Prefer: respond-async" it answers 202 with a job that does the work (jobs.go).
 func (s *Server) importUsers(w http.ResponseWriter, r *http.Request) {
 	if !principalFrom(r.Context()).Operator {
 		problem(w, http.StatusForbidden, "forbidden", "operators only")
@@ -60,10 +67,7 @@ func (s *Server) importUsers(w http.ResponseWriter, r *http.Request) {
 	if !s.needKeycloak(w) {
 		return
 	}
-	var in struct {
-		Users             []importUser `json:"users"`
-		SendPasswordEmail bool         `json:"send_password_email"`
-	}
+	var in importRequest
 	if !decode(w, r, &in) {
 		return
 	}
@@ -71,12 +75,43 @@ func (s *Server) importUsers(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusUnprocessableEntity, "invalid", "send 1 to 1000 users per request")
 		return
 	}
-	ctx, op := r.Context(), store.Scope{Operator: true}
+	if respondAsync(r) {
+		s.startJob(w, r, store.JobUsersImport, in)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.runImport(r.Context(), principalFrom(r.Context()).UserID, in, nil))
+}
+
+// importAnswer is what an import answers: the counts and each person's result.
+type importAnswer struct {
+	Created  int            `json:"created"`
+	Existing int            `json:"existing"`
+	Failed   int            `json:"failed"`
+	Results  []importResult `json:"results"`
+}
+
+// runImport does an import for the operator self. progress, when not nil, is told how many of 2 × the people are done:
+// each person counts once their account is, and again once their memberships are.
+func (s *Server) runImport(ctx context.Context, self uuid.UUID, in importRequest, progress func(done, total int)) importAnswer {
+	op := store.Scope{Operator: true}
 	results := make([]importResult, len(in.Users))
 	ids := make([]uuid.UUID, len(in.Users))
+	total, done := 2*len(in.Users), 0
+	step := func() {
+		done++
+		if progress != nil {
+			progress(done, total)
+		}
+	}
+	if progress != nil {
+		progress(0, total)
+	}
 
 	// 1. accounts
 	for i, u := range in.Users {
+		if i > 0 {
+			step()
+		}
 		res := &results[i]
 		res.Email = strings.TrimSpace(u.Email)
 		if !strings.Contains(res.Email, "@") {
@@ -131,6 +166,7 @@ func (s *Server) importUsers(w http.ResponseWriter, r *http.Request) {
 		}
 		ids[i], res.UserID = uid, uid.String()
 	}
+	step()
 
 	// 2. owners: tenants that do not exist yet are made with all their owners in the request; in the others the
 	// owner role is assigned only if there is no active owner
@@ -207,8 +243,8 @@ func (s *Server) importUsers(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 3. memberships and app roles
-	self := principalFrom(ctx).UserID
 	for i, u := range in.Users {
+		step()
 		if ids[i] == uuid.Nil {
 			continue
 		}
@@ -269,8 +305,8 @@ func (s *Server) importUsers(w http.ResponseWriter, r *http.Request) {
 	for _, res := range results {
 		counts[res.Status]++
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"created": counts["created"], "existing": counts["existing"],
-		"failed": counts["error"], "results": results})
+	return importAnswer{Created: counts["created"], Existing: counts["existing"], Failed: counts["error"],
+		Results: results}
 }
 
 func errorMessage(err error) string {

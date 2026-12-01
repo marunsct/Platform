@@ -22,9 +22,16 @@ type MeterUsage struct {
 	Hard        bool      `json:"hard"`
 }
 
-// TenantEntitlements are a tenant's features and this app's meters.
+// Plan names a tenant's plan.
+type Plan struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// TenantEntitlements are a tenant's plan, features and this app's meters.
 type TenantEntitlements struct {
 	TenantID string          `json:"tenant_id"`
+	Plan     *Plan           `json:"plan"` // nil: no plan
 	Features map[string]bool `json:"features"`
 	Meters   []MeterUsage    `json:"meters"`
 	Version  int64           `json:"version"`
@@ -47,7 +54,7 @@ type Usage struct {
 	ID       string    `json:"id"`
 	Meter    string    `json:"meter"`
 	Quantity int64     `json:"quantity"`
-	Time     time.Time `json:"time,omitempty"`
+	Time     time.Time `json:"time,omitzero"` // default: now
 }
 
 // RecordUsage reports usage for a tenant (at most 1000 events); it returns "recorded" or "duplicate" per event.
@@ -55,8 +62,8 @@ func (c *Client) RecordUsage(ctx context.Context, app, tenant string, events []U
 	var out struct {
 		Results []struct{ ID, Status string } `json:"results"`
 	}
-	if err := c.do(ctx, http.MethodPost, "/v1/apps/"+seg(app)+"/tenants/"+seg(tenant)+"/usage", nil,
-		map[string]any{"events": events}, &out, false); err != nil {
+	if err := c.post(ctx, "/v1/apps/"+seg(app)+"/tenants/"+seg(tenant)+"/usage", map[string]any{"events": events},
+		&out); err != nil {
 		return nil, err
 	}
 	res := make(map[string]string, len(out.Results))
@@ -81,7 +88,7 @@ type Quota struct {
 // retry with the same ID gets the first answer and consumes nothing more).
 func (c *Client) ConsumeQuota(ctx context.Context, app, tenant string, u Usage) (*Quota, error) {
 	var out Quota
-	if err := c.do(ctx, http.MethodPost, "/v1/apps/"+seg(app)+"/tenants/"+seg(tenant)+"/quota:consume", nil, u, &out, false); err != nil {
+	if err := c.post(ctx, "/v1/apps/"+seg(app)+"/tenants/"+seg(tenant)+"/quota:consume", u, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -188,7 +195,8 @@ func (c *EntitlementCache) entry(tenant string) *cachedEntitlements {
 func (c *EntitlementCache) refresh(ctx context.Context, entry *cachedEntitlements) {
 	done := make(chan struct{})
 	entry.inflight = done
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), entitlementTimeout)
+	// once: what is held serves meanwhile, and the next fetch comes with the back-off
+	ctx, cancel := context.WithTimeout(WithoutRetry(context.WithoutCancel(ctx)), entitlementTimeout)
 	client, app := c.Client, c.App
 	go func() {
 		defer cancel()

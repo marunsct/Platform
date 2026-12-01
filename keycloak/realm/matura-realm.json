@@ -11,11 +11,12 @@
   "bruteForceProtected": true,
   "eventsEnabled": true,
   "eventsExpiration": 7776000,
-  "eventsListeners": ["jboss-logging"],
+  "eventsListeners": ["jboss-logging", "matura-events"],
   "enabledEventTypes": [
     "LOGIN",
     "LOGIN_ERROR",
     "LOGOUT",
+    "CODE_TO_TOKEN_ERROR",
     "CLIENT_LOGIN_ERROR",
     "REGISTER",
     "IDENTITY_PROVIDER_LOGIN",

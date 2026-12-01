@@ -21,7 +21,12 @@ def sign(secret: str | bytes, body: bytes, at: int | None = None) -> str:
 
 
 def verify(secret: str | bytes, header: str | None, body: bytes, now: float | None = None) -> None:
-    """Raise :class:`BadSignature` unless ``header`` signs ``body`` with ``secret`` within five minutes."""
+    """Raise :class:`BadSignature` unless ``header`` signs ``body`` with ``secret`` within five minutes.
+
+    Matura sends one ``v1`` value for each secret it signs with: after an operator rotates the endpoint's secret
+    (``:rotate-secret``), the new secret's first and the replaced one's until it expires, so a receiver holding either
+    accepts the event. A header is accepted when any one matches.
+    """
     if not header:
         raise BadSignature("missing Matura-Signature")
     key = secret.encode() if isinstance(secret, str) else secret

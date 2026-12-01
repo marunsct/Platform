@@ -93,7 +93,8 @@ func TestAgentConsent(t *testing.T) {
 	if code, _ := bob.do("GET", base+"/agents/"+agentID+"/consents", nil); code != http.StatusForbidden {
 		t.Fatalf("a member lists consents: %d", code)
 	}
-	later := time.Now().Add(time.Second) // a token got after the consent changed (iat is whole seconds)
+	// a token got after the consent changed, past the seconds allowed for Keycloak's clock (iat is whole seconds)
+	later := time.Now().Add(10 * time.Second)
 	if code, _ := viaAgentAs(t, srv.URL, bob.user, agentID, aid, later).Get(base + "/workspaces"); code != 200 {
 		t.Fatalf("delegated call with consent: %d", code)
 	}

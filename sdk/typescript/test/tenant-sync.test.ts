@@ -209,6 +209,29 @@ describe("TenantSync", { skip: adminUrl ? false : "MATURA_TEST_DATABASE_URL is n
     }
   });
 
+  it("prunes every storage's inbox, at most once an hour", async () => {
+    const sync = syncOf();
+    await sync.catchUp();
+    const homes = [by.shared[0], ...by.schema, ...by.database];
+    const add = async (id: string, days: number): Promise<void> => {
+      for (const t of homes) {
+        await fake.asOwner(t, (c) => c.query(
+          "INSERT INTO matura_inbox (event_id, received_at) VALUES ($1, now() - make_interval(days => $2))", [id, days]));
+      }
+    };
+    await add("old", 8);
+    await add("fresh", 6);
+    (sync as unknown as { prunedAt: number | undefined }).prunedAt = undefined; // an hour has passed
+    assert.deepEqual((await sync.catchUp()).failed, {});
+    for (const t of homes) {
+      const ids = await fake.column(t, "SELECT event_id FROM matura_inbox");
+      assert.ok(ids.includes("fresh") && !ids.includes("old"), t.mode);
+    }
+    await add("older", 8);
+    await sync.catchUp();
+    assert.ok((await fake.column(homes[0]!, "SELECT event_id FROM matura_inbox")).includes("older"));
+  });
+
   it("neither blocks the others nor loses events for a storage it cannot write", async () => {
     const [bad, good] = by.shared;
     let broken = true;

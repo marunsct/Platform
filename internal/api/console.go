@@ -190,12 +190,16 @@ func (s *Server) adminListSupportAccess(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	out, err := s.store.ListSupportAccess(r.Context(), operatorScope(r), tid)
+	page, ok := pageOf(w, r)
+	if !ok {
+		return
+	}
+	out, next, err := s.store.ListSupportAccess(r.Context(), operatorScope(r), tid, page)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": nonNil(out)})
+	writeJSON(w, http.StatusOK, listPage(out, next))
 }
 
 // endSupportAccess serves POST /admin/v1/tenants/{tid}/support-access/{id}:end, for the operator who asked.
@@ -230,12 +234,16 @@ func (s *Server) listSupportAccess(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	out, err := s.store.ListSupportAccess(r.Context(), sc, tid)
+	page, ok := pageOf(w, r)
+	if !ok {
+		return
+	}
+	out, next, err := s.store.ListSupportAccess(r.Context(), sc, tid, page)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": nonNil(out)})
+	writeJSON(w, http.StatusOK, listPage(out, next))
 }
 
 // supportAccessDecision serves POST /v1/tenants/{tid}/support-access/{id}:approve, :deny and :revoke (owners).

@@ -186,6 +186,7 @@ func TestEverySealedColumnIsRewrapped(t *testing.T) {
 		"app_secret.secret_hash", "invitation.token_hash", "signup_link.token_hash", "idempotency_key.request_hash", "idempotency_key.response",
 		"audit_event.prev_hash", "audit_event.hash", "audit_chain.hash", "audit_chain.anchor_hash",
 		"audit_redaction.email_hash", "audit_redaction.name_hash", "scim_token.hash", "assistant_action.call_sha256",
+		"operator_token.token_hash",
 		// sealed under the tenant's key only (or a plain zip file), never under the installation's
 		"tenant_export.bundle", "tenant_export.sha256",
 	}

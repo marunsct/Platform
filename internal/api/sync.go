@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/marunsct/Platform/internal/events"
+	"github.com/marunsct/Platform/internal/metrics/stats"
 	"github.com/marunsct/Platform/internal/store"
 )
 
@@ -303,7 +304,7 @@ func (s *Server) testWebhook(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, store.ErrNotFound)
 		return
 	}
-	key, err := s.store.WebhookKey(r.Context(), s.keys, id)
+	keys, err := s.store.WebhookKeys(r.Context(), s.keys, id) // signed as deliveries are, during a rotation too
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -315,7 +316,7 @@ func (s *Server) testWebhook(w http.ResponseWriter, r *http.Request) {
 	body, _ := json.Marshal(e)
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	status, err := events.Post(ctx, webhookClient, hook.URL, key, e.ID, body)
+	status, err := events.PostAll(ctx, webhookClient, hook.URL, keys, e.ID, body)
 	res := map[string]any{"ok": err == nil, "status": status}
 	if err != nil {
 		res["error"] = err.Error()
@@ -323,7 +324,7 @@ func (s *Server) testWebhook(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
-var webhookClient = &http.Client{Timeout: 10 * time.Second,
+var webhookClient = &http.Client{Timeout: 10 * time.Second, Transport: stats.Transport(stats.Webhook, nil),
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 // --- app backends: change feed and snapshot (contract §7) ----------------------------------------------------------
@@ -370,26 +371,48 @@ func (s *Server) appChanges(w http.ResponseWriter, r *http.Request) {
 		"has_more": len(changes) == store.FeedLimit(limit)})
 }
 
+// appSnapshot is GET /v1/apps/{app}/snapshot: the index (no tenant) or one tenant's state, a page at a time with
+// ?limit= (at most store.SnapshotCap) and ?page= (the previous page's next_page). Without a limit the whole snapshot
+// comes in one answer, or 422 too-many-rows when it holds more than store.SnapshotCap rows.
 func (s *Server) appSnapshot(w http.ResponseWriter, r *http.Request) {
 	app, ok := ownApp(w, r)
 	if !ok {
 		return
 	}
-	var tid uuid.UUID
-	if v := r.URL.Query().Get("tenant"); v != "" {
+	query := r.URL.Query()
+	q := store.SnapshotQuery{Page: query.Get("page")}
+	if v := query.Get("tenant"); v != "" {
 		var err error
-		if tid, err = uuid.Parse(v); err != nil {
+		if q.Tenant, err = uuid.Parse(v); err != nil {
 			problem(w, http.StatusNotFound, "not-found", "not found")
 			return
 		}
 	}
-	snap, err := s.store.AppSnapshot(r.Context(), app, tid)
+	if l := query.Get("limit"); l != "" {
+		n, err := strconv.Atoi(l)
+		if err != nil || n < 1 {
+			problem(w, http.StatusBadRequest, "bad-request", "limit must be a whole number from 1 to "+
+				strconv.Itoa(store.SnapshotCap))
+			return
+		}
+		q.Limit = n
+	}
+	snap, err := s.store.AppSnapshot(r.Context(), app, q)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"cursor": strconv.FormatInt(snap.Cursor, 10), "tenant": snap.Tenant,
-		"workspaces": nonNil(snap.Workspaces), "users": nonNil(snap.Users), "memberships": nonNil(snap.Members),
-		"grants": nonNil(snap.Grants), "placement": snap.Placement, "roles": nonNil(snap.Roles),
-		"tenants": snap.Tenants})
+	out := map[string]any{"cursor": strconv.FormatInt(snap.Cursor, 10), "as_of_version": snap.AsOfVersion,
+		"tenant": snap.Tenant, "workspaces": nonNil(snap.Workspaces), "users": nonNil(snap.Users),
+		"memberships": nonNil(snap.Members), "grants": nonNil(snap.Grants), "placement": snap.Placement,
+		"roles": nonNil(snap.Roles)}
+	if q.Tenant == uuid.Nil {
+		out["tenants"], out["tenants_left"] = nonNil(snap.Tenants), nonNil(snap.TenantsLeft)
+	} else {
+		out["app_status"] = snap.AppStatus
+	}
+	if snap.NextPage != "" {
+		out["next_page"] = snap.NextPage
+	}
+	writeJSON(w, http.StatusOK, out)
 }

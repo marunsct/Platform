@@ -13,25 +13,42 @@ cd /path/to/your/app && npm install /path/to/matura/sdk/typescript
 
 Once published it will be `npm install @matura/sdk`.
 
-## Verify a token (Express)
+Both module systems work: `import` gets the ES modules, `require()` the CommonJS build (`dist/cjs`), on every Node.js
+from 20, and so does the `@matura/sdk/portal` entry. Use one of the two in a process: they are two copies of the
+SDK, so `instanceof` and `currentPrincipal()` do not reach across them.
+
+## Verify tokens (Express, Next.js)
 
 ```ts
 import express from "express";
-import { Verifier, authenticate, requirePermission, InvalidToken, Forbidden } from "@matura/sdk";
+import { Verifier, currentPrincipal, maturaMiddleware } from "@matura/sdk";
 
 const verifier = new Verifier({ issuer: "https://id.example.com/realms/matura", audience: "notes" });
 const app = express();
 
-app.post("/notes", async (req, res, next) => {
-  try {
-    const p = requirePermission(await authenticate(verifier, req.headers), "note.write");
-    res.json({ tenant: p.tenantId, user: p.userId });
-  } catch (err) {
-    if (err instanceof InvalidToken || err instanceof Forbidden) return res.status(err.status).json({ detail: err.message });
-    next(err);
-  }
+app.post("/notes", maturaMiddleware(verifier, { permissions: ["note.write"], tenant: true }), async (req, res) => {
+  const p = currentPrincipal()!;           // also req.principal, and anywhere below this handler
+  res.json({ tenant: p.tenantId, user: p.userId });
 });
 ```
+
+`maturaMiddleware` (Express and Connect) answers a missing or bad token 401 and a missing permission 403, as
+problem+json, answers 503 with `Retry-After` while no signing key can be loaded, and hands other errors to `next`. It
+runs the rest of the request in an `AsyncLocalStorage` context, so `currentPrincipal()` is the request's principal in
+everything it calls; put body parsers that read the request stream before it. `onPrincipal` runs after the token is
+verified, for example `contract.applyPrincipal`.
+
+A Next.js route handler (`app/notes/route.ts`, Node.js runtime), or any handler of fetch's `Request` and `Response`:
+
+```ts
+import { withPrincipal } from "@matura/sdk";
+
+export const POST = withPrincipal(verifier, async (request, principal) => Response.json(await add(principal)),
+  { permissions: ["note.write"] });
+```
+
+Without either: `await authenticate(verifier, req.headers)`, `requirePermission(p, "note.write")`,
+`errorAnswer(err)` for the answer to a refusal, and `runWithPrincipal(p, fn)` to set the context yourself.
 
 Keys come from `${issuer}/protocol/openid-connect/certs` and are cached for 5 minutes; a token signed with a new key
 fetches them again. RS256/384/512, PS256 and ES256/384 are accepted; `none` and `HS*` never are. A fetch times out after 10 seconds, the
@@ -68,6 +85,56 @@ const orgs = await api.myTenants(userToken); // orgs[i].slug, .name, .selectable
 ```
 
 It answers for the token's app and user only; the app's secret is not sent.
+
+## Calls to maturad: errors and retries
+
+An error answer throws `MaturaAPIError`: `status`, `problem` (the problem document's `type` without its
+`urn:matura:problem:` prefix: `"tenant-suspended"`, `"tenant-not-ready"`, `"rate-limited"`, …; `problemName` also
+reads the earlier form, `https://matura.dev/problems/<name>`), `detail`, `retryAfterSeconds` and `body`. A
+connection that fails throws what `fetch` throws.
+
+Calls that are safe to repeat are made up to 3 more times after 429, 502, 503, 504 and failed connections (not after a
+timeout), waiting as `Retry-After` says or a short, growing time; a call gives up rather than wait over 30 seconds in
+all. That covers every GET and PUT, the POSTs that only read or repeat harmlessly (credentials, data keys, permission
+checks and relation writes, usage and quotas), and the other POSTs, which carry an `Idempotency-Key` made for each
+call. `new MaturaAPI({ …, maxRetries: 0 })` makes each request once, as does `withoutRetry(() => api.placement(…))`;
+the tenant routers do so, as they serve held credentials instead. Requests are sent with
+`User-Agent: matura-sdk-typescript/<version>`.
+
+## Plan entitlements, usage and quotas
+
+```ts
+import { EntitlementCache } from "@matura/sdk";
+
+const features = new EntitlementCache({ api, app: "notes" });          // one per process
+if (await features.has(tenantId, "export")) { /* … */ }
+const quota = await api.consumeQuota("notes", tenantId, { id: runId, meter: "runs", quantity: 1 }); // before the work
+if (!quota.allowed) { /* quota.used, quota.limit */ }
+await api.recordUsage("notes", tenantId, [{ id: runId, meter: "tokens", quantity: 812 }]);          // after it
+```
+
+Use ids that name the work (a run or job id): usage with an id seen before counts nothing. `EntitlementCache` keeps a
+tenant's entitlements for 30 s (`ttlMs`). Older ones are returned at once and refreshed in the background, so only a
+tenant it does not hold waits for maturad; while maturad cannot be reached `get` returns the older entry
+(`lastError` says why) and asks again after 5 s at the earliest. It holds at most 10,000 tenants (`maxTenants`). Call
+`forget(tenantId)` on `matura.tenant.updated`.
+
+## Encrypted fields (crypto-shredding)
+
+```ts
+import { FieldCipher } from "@matura/sdk";
+
+const cipher = new FieldCipher({ api, app: "notes" });                  // one per process
+const sealed = await cipher.encrypt(tenantId, email, `users.email:${userId}`);       // a text value "mfe1:…"
+const opened = (await cipher.decrypt(tenantId, sealed, `users.email:${userId}`)).toString();
+```
+
+Values are encrypted here (AES-256-GCM) under a data key sealed with the tenant's key, and every Matura SDK reads
+them. The last argument binds a value to its place: decrypting needs the same. Once a tenant is deleted its values
+cannot be opened again (`TenantKeyDestroyed`); `TenantKeyUnavailable` means the tenant's own key refused (try
+later), and `FieldError` a value that was changed or belongs elsewhere. Plaintext data keys are kept in memory only: a
+tenant's key for new values for an hour (`maxAgeMs`), keys that opened values for 5 minutes, at most 10,000
+(`maxKeys`). Call `cipher.forget(tenantId)` on `matura.tenant.deleted`.
 
 ## Create the contract tables
 
@@ -133,6 +200,10 @@ const sync = new Sync({ api, app: "notes", contract, transaction });
 await sync.catchUp(); // at start-up and hourly; takes a snapshot first, and again if the cursor expired (HTTP 410)
 ```
 
+`contract.apply` records each event id in `matura_inbox`. `Sync.catchUp` and `TenantSync.catchUp` delete ids older
+than 7 days, at most once an hour per object, in transactions of their own (at most 100,000 ids a time). An app that
+runs neither calls `contract.pruneInbox(db)` itself (10,000 ids a call; it resolves to how many).
+
 ## Contract tables in every tenant's storage
 
 `Sync` and `webhookHandler({contract})` write one database. With tenants in `schema` or `database` mode the `matura_*`
@@ -150,6 +221,9 @@ the feed: one that is unreachable, suspended, not migrated or whose hook fails i
 `report.failed`, holds nobody back, and gets the same changes later; new and moved storage gets a full copy. The handler
 answers 204 although a storage could not be written, so **run `catchUp` periodically** or that event is lost.
 `report.retiring` lists tenants being deleted. `appManaged` gives the URL of storage the app created itself.
+
+`placement`, `credentials`, `binding` and `bindingCredentials` answer with the typed `Placement`, `Credentials`,
+`Binding` and `BindingCredentials` (the field names are the API's).
 
 ## Data placement
 
@@ -296,7 +370,7 @@ const { body, headers } = signedEvent("whsec_test", { id: "evt_1", type: "matura
 
 ```sh
 npm install
-npm run build      # tsc → dist/ with declarations
+npm run build      # tsc → dist/ (ES modules) and dist/cjs/ (CommonJS), with declarations
 npm test           # compiles src and test to build-test/, runs node:test (includes docs/contract/test-vectors.json)
 npm run typecheck
 ```
@@ -308,5 +382,6 @@ PostgreSQL superuser) to also run the tenant routing tests.
 
 - When no signing keys can be loaded, verification fails with `KeysUnavailable`: answer 503, not 401.
 - The webhook receiver refuses bodies over 1 MiB (`maxBytes`). Set your framework's own body limit too.
-- A snapshot adds and updates rows but removes none, so after missed changes an app reconciles removed roles and
-  organisations itself (contract §7, "What a snapshot does not repair").
+- Snapshots are read a page at a time (`snapshotPages`, `index`, 1,000 rows a page); after the whole snapshot the bootstrap
+  repairs what it cannot carry as rows: deleted roles and their grants, tenants that turned the app off or were deleted
+  or purged, with the app's hooks (`Contract.applyLeft`, `Contract.reconcile`; contract §7). Hooks must be idempotent.

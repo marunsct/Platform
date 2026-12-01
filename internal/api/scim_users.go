@@ -809,7 +809,7 @@ func (s *Server) scimDeleteUser(w http.ResponseWriter, r *http.Request, tid uuid
 		}
 	}
 	if erasable {
-		s.scimEraseIfAlone(r, tid, uid)
+		s.scimEraseIfAlone(r, tid, uid, cur)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -827,13 +827,22 @@ func (s *Server) accountInVerifiedDomain(ctx context.Context, tid, uid uuid.UUID
 	return s.store.IsVerifiedDomain(ctx, tid, *u.Email)
 }
 
-func (s *Server) scimEraseIfAlone(r *http.Request, tid, uid uuid.UUID) {
+// scimEraseIfAlone erases a deprovisioned person who belongs nowhere else. rec is the SCIM record just deleted: its
+// userName, externalId and names are pseudonymised in the audit log with the rest.
+func (s *Server) scimEraseIfAlone(r *http.Request, tid, uid uuid.UUID, rec store.SCIMUser) {
 	ctx := context.WithoutCancel(r.Context())
 	n, err := s.store.OtherMemberships(ctx, tid, uid)
 	if err != nil || n > 0 {
 		return
 	}
-	if err := s.store.DeleteUser(ctx, store.Scope{Operator: true}, uid); err != nil {
+	known := []string{rec.UserName, rec.Email, deref(rec.ExternalID), deref(rec.GivenName), deref(rec.FamilyName),
+		deref(rec.DisplayName)}
+	for _, e := range rec.Emails {
+		if v, ok := e["value"].(string); ok {
+			known = append(known, v)
+		}
+	}
+	if err := s.store.DeleteUser(ctx, store.Scope{Operator: true}, uid, known...); err != nil {
 		s.log.ErrorContext(ctx, "erasing a deprovisioned user", "user", uid, "err", err)
 		return
 	}

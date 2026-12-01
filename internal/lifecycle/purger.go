@@ -14,6 +14,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/marunsct/Platform/internal/metrics/stats"
 	"github.com/marunsct/Platform/internal/store"
 )
 
@@ -89,21 +90,28 @@ func (p *Purger) defaults() {
 // Run loops until ctx ends, taking over when the active replica goes away.
 func (p *Purger) Run(ctx context.Context) {
 	p.defaults()
+	stats.Standing(stats.Purger)
 	for ctx.Err() == nil {
 		lctx, release, ok, err := p.Store.TryLeader(ctx, purgerLock)
 		if err != nil && ctx.Err() == nil {
 			p.Log.Warn("purger: leader check failed", "err", err)
 		}
 		if ok {
+			done := stats.Leading(stats.Purger)
 			for lctx.Err() == nil {
-				if _, _, err := p.Round(lctx); err != nil && lctx.Err() == nil {
-					p.Log.Warn("purger round failed", "err", err)
+				_, _, err := p.Round(lctx)
+				if lctx.Err() == nil {
+					stats.Round(stats.Purger, err)
+					if err != nil {
+						p.Log.Warn("purger round failed", "err", err)
+					}
 				}
 				select {
 				case <-lctx.Done():
 				case <-time.After(p.Interval):
 				}
 			}
+			done()
 			release()
 		}
 		select {

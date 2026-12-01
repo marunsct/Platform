@@ -97,7 +97,7 @@ func TestTenantKeys(t *testing.T) {
 	}
 	// a suspension: an event makes the next call ask, and nothing held is used
 	f.err = &matura.APIError{Status: http.StatusConflict,
-		Body: []byte(`{"type":"https://matura.dev/problems/tenant-suspended"}`)}
+		Body: []byte(`{"type":"urn:matura:problem:tenant-suspended"}`)}
 	var e matura.Event
 	if err := json.Unmarshal([]byte(`{"type":"matura.tenant.suspended","data":{"object":"tenant","tenant":{"id":"`+
 		cacheA+`"}}}`), &e); err != nil {

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -191,98 +192,274 @@ func (s *Store) PruneOutbox(ctx context.Context, keep time.Duration) (int64, err
 	}
 }
 
-// Snapshot is the current state of one tenant as an app sees it, and the feed cursor to continue from.
+// Snapshot is the current state of one tenant as an app sees it, or without a tenant the index of tenants, and the
+// feed cursor to continue from. A snapshot comes a page at a time (contract §7; docs/review/2026-11-29-backend.md A9,
+// D1): NextPage continues it, and every page is applied as it comes.
 type Snapshot struct {
-	Cursor     int64        `json:"cursor"`
-	Tenant     *Tenant      `json:"tenant,omitempty"`
-	Workspaces []Workspace  `json:"workspaces,omitempty"`
-	Users      []User       `json:"users,omitempty"`
-	Members    []Membership `json:"memberships,omitempty"`
-	Grants     []Grant      `json:"grants,omitempty"`
-	Placement  *Placement   `json:"placement,omitempty"`
-	Roles      []Role       `json:"roles"`
-	Tenants    []uuid.UUID  `json:"tenants,omitempty"` // without a tenant: the tenants that enabled the app
+	Cursor int64 `json:"cursor"`
+	// AsOfVersion is the newest version handed out when the snapshot began: a row the app holds with a version up to
+	// it that the complete snapshot does not name was deleted (roles) or left (tenants) while the app was not looking.
+	AsOfVersion int64        `json:"as_of_version"`
+	Tenant      *Tenant      `json:"tenant,omitempty"`
+	Workspaces  []Workspace  `json:"workspaces,omitempty"`
+	Users       []User       `json:"users,omitempty"`
+	Members     []Membership `json:"memberships,omitempty"`
+	Grants      []Grant      `json:"grants,omitempty"`
+	Placement   *Placement   `json:"placement,omitempty"`
+	Roles       []Role       `json:"roles"`             // the app's every live role, on every page
+	Tenants     []uuid.UUID  `json:"tenants,omitempty"` // without a tenant: the tenants that have the app enabled
+	// TenantsLeft, without a tenant: the tenants that had the app and turned it off, or are being deleted or were
+	// deleted, as they are now
+	TenantsLeft []TenantLeft `json:"tenants_left,omitempty"`
+	// AppStatus, with a tenant: the tenant's switch for the app; a tenant that turned it off answers its row only
+	AppStatus string `json:"app_status,omitempty"`
+	NextPage  string `json:"next_page,omitempty"`
 }
 
-// AppSnapshot returns the app's roles and, for a tenant that enabled the app, its full directory. Without a tenant
-// it lists the tenants to snapshot next. The cursor is taken first, so replaying the feed from it can only repeat
+// TenantLeft is a tenant an app should no longer serve, with what it missed: the tenant's row (its status deleting
+// or deleted) and the app's switch for it (disabled), each with its version.
+type TenantLeft struct {
+	Tenant     Tenant `json:"tenant"`
+	AppStatus  string `json:"app_status"`
+	AppVersion int64  `json:"app_version"`
+}
+
+// SnapshotQuery asks for a page of a snapshot: Tenant's (uuid.Nil: the index), Limit rows at most after Page.
+type SnapshotQuery struct {
+	Tenant uuid.UUID
+	Limit  int    // 0: the whole snapshot in one answer, refused with ErrTooManyRows above SnapshotCap rows
+	Page   string // the previous page's NextPage
+}
+
+// SnapshotCap is the most rows a snapshot answers without a limit, and the largest limit a page takes (a variable for
+// tests).
+var SnapshotCap = 5000
+
+// ErrTooManyRows: a snapshot asked for without a limit would hold more than SnapshotCap rows.
+var ErrTooManyRows = errors.New("this snapshot holds more rows than one answer carries; ask for it a page at a " +
+	"time with limit and page (contract §7)")
+
+// snapshotParts are a snapshot's parts in the order they come: memberships before users, so that a user's row never
+// arrives before the membership that lets a tenant's storage hold it.
+var snapshotParts = map[bool][]string{true: {"tenants", "left"}, false: {"workspaces", "memberships", "users", "grants"}}
+
+// snapshotPage decodes a snapshot's page token: the part to go on with and the last id given in it.
+func snapshotPage(q SnapshotQuery) (part int, after uuid.UUID, err error) {
+	if q.Page == "" {
+		return 0, uuid.Nil, nil
+	}
+	keys, err := Page{Cursor: q.Page}.after("snapshot", "sss")
+	if err != nil || keys[0] != q.Tenant.String() {
+		return 0, uuid.Nil, ErrBadCursor
+	}
+	part = slices.Index(snapshotParts[q.Tenant == uuid.Nil], keys[1])
+	if part < 0 {
+		return 0, uuid.Nil, ErrBadCursor
+	}
+	if keys[2] != "" {
+		if after, err = uuid.Parse(keys[2]); err != nil {
+			return 0, uuid.Nil, ErrBadCursor
+		}
+	}
+	return part, after, nil
+}
+
+// AppSnapshot returns a page of the app's snapshot: its roles and, for a tenant that enabled the app, its directory;
+// without a tenant, the tenants to snapshot next and those that left. A tenant that had the app and turned it off
+// answers its row only. The cursor is taken first, so replaying the feed from the first page's cursor can only repeat
 // changes already included, which the version rule ignores.
-func (s *Store) AppSnapshot(ctx context.Context, app App, tenantID uuid.UUID) (Snapshot, error) {
+func (s *Store) AppSnapshot(ctx context.Context, app App, q SnapshotQuery) (Snapshot, error) {
+	part, after, err := snapshotPage(q)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	size := q.Limit
+	if size <= 0 || size > SnapshotCap {
+		size = SnapshotCap
+	}
 	if _, err := s.Sequence(ctx); err != nil {
 		return Snapshot{}, err
 	}
 	var out Snapshot
-	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+	err = s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(ctx, feedHead).Scan(&out.Cursor); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `SELECT last_value FROM matura_version_seq`).Scan(&out.AsOfVersion); err != nil {
 			return err
 		}
 		var err error
 		if out.Roles, err = listRoles(ctx, tx, app.ID); err != nil {
 			return err
 		}
-		if tenantID == uuid.Nil {
-			rows, err := tx.Query(ctx, `SELECT tenant_id FROM tenant_app WHERE app_id = $1 AND status = 'enabled'
-				ORDER BY tenant_id`, app.ID)
+		if q.Tenant != uuid.Nil {
+			var version int64
+			err := tx.QueryRow(ctx, `SELECT status, version FROM tenant_app WHERE tenant_id = $1 AND app_id = $2`,
+				q.Tenant, app.ID).Scan(&out.AppStatus, &version)
+			if err != nil {
+				return mapErr(err)
+			}
+			t, err := scanTenant(tx.QueryRow(ctx, `SELECT `+tenantCols+` FROM tenant WHERE id = $1`, q.Tenant))
 			if err != nil {
 				return err
 			}
-			out.Tenants, err = pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
-			return err
+			t = t.Contract()
+			out.Tenant = &t
+			if out.AppStatus != "enabled" {
+				return nil
+			}
+			p, err := scanPlacement(tx.QueryRow(ctx, `SELECT `+placementCols+` FROM binding WHERE tenant_id = $1
+				AND app_id = $2 AND service = 'main'`, q.Tenant, app.ID))
+			switch {
+			case err == nil:
+				out.Placement = &p
+			case err != ErrNotFound:
+				return err
+			}
 		}
-		var enabled bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM tenant_app WHERE tenant_id = $1 AND app_id = $2
-			AND status = 'enabled')`, tenantID, app.ID).Scan(&enabled); err != nil {
-			return err
-		}
-		if !enabled {
-			return ErrNotFound
-		}
-		t, err := scanTenant(tx.QueryRow(ctx, `SELECT `+tenantCols+` FROM tenant WHERE id = $1`, tenantID))
-		if err != nil {
-			return err
-		}
-		t = t.Contract()
-		out.Tenant = &t
-		rows, err := tx.Query(ctx, `SELECT `+workspaceCols+` FROM workspace WHERE tenant_id = $1 ORDER BY id`, tenantID)
-		if err != nil {
-			return err
-		}
-		if out.Workspaces, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (Workspace, error) { return scanWorkspace(r) }); err != nil {
-			return err
-		}
-		rows, err = tx.Query(ctx, `SELECT `+memberCols+` FROM membership m JOIN app_user u ON u.id = m.user_id
-			WHERE m.tenant_id = $1 ORDER BY m.user_id`, tenantID)
-		if err != nil {
-			return err
-		}
-		if out.Members, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (Membership, error) { return scanMember(r) }); err != nil {
-			return err
-		}
-		rows, err = tx.Query(ctx, `SELECT `+userCols+` FROM app_user WHERE id IN
-			(SELECT user_id FROM membership WHERE tenant_id = $1) ORDER BY id`, tenantID)
-		if err != nil {
-			return err
-		}
-		if out.Users, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (User, error) { return scanUser(r) }); err != nil {
-			return err
-		}
-		rows, err = tx.Query(ctx, `SELECT `+grantCols+` FROM role_grant g JOIN app a ON a.id = g.app_id
-			WHERE g.tenant_id = $1 AND g.app_id = $2 ORDER BY g.id`, tenantID, app.ID)
-		if err != nil {
-			return err
-		}
-		if out.Grants, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (Grant, error) { return scanGrant(r) }); err != nil {
-			return err
-		}
-		p, err := scanPlacement(tx.QueryRow(ctx, `SELECT `+placementCols+` FROM binding WHERE tenant_id = $1
-			AND app_id = $2 AND service = 'main'`, tenantID, app.ID))
-		switch {
-		case err == nil:
-			out.Placement = &p
-		case err != ErrNotFound:
-			return err
+		parts := snapshotParts[q.Tenant == uuid.Nil]
+		left := size
+		for ; part < len(parts); part, after = part+1, uuid.Nil {
+			n, last, err := out.readPart(ctx, tx, app, q.Tenant, parts[part], after, left+1)
+			if err != nil {
+				return err
+			}
+			if n > left { // more of this part than the page holds: the page ends at its last row kept
+				out.trim(parts[part], left)
+				out.NextPage = cursorOf("snapshot", q.Tenant.String(), parts[part], last.String())
+				return nil
+			}
+			if left -= n; left == 0 && part+1 < len(parts) {
+				out.NextPage = cursorOf("snapshot", q.Tenant.String(), parts[part+1], "")
+				return nil
+			}
 		}
 		return nil
 	})
-	return out, err
+	if err != nil {
+		return Snapshot{}, err
+	}
+	if q.Limit <= 0 && out.NextPage != "" {
+		return Snapshot{}, ErrTooManyRows
+	}
+	return out, nil
+}
+
+// readPart appends up to limit rows of one part after an id and returns how many it read and, when it read limit,
+// the id of the last row a page cut before the extra one keeps.
+func (out *Snapshot) readPart(ctx context.Context, tx pgx.Tx, app App, tenantID uuid.UUID, part string, after uuid.UUID,
+	limit int) (int, uuid.UUID, error) {
+	var keys []uuid.UUID
+	var err error
+	switch part {
+	case "tenants":
+		rows, qerr := tx.Query(ctx, `SELECT tenant_id FROM tenant_app WHERE app_id = $1 AND status = 'enabled'
+			AND tenant_id > $2 ORDER BY tenant_id LIMIT $3`, app.ID, after, limit)
+		if qerr != nil {
+			return 0, uuid.Nil, qerr
+		}
+		var got []uuid.UUID
+		if got, err = pgx.CollectRows(rows, pgx.RowTo[uuid.UUID]); err == nil {
+			out.Tenants = append(out.Tenants, got...)
+			keys = got
+		}
+	case "left":
+		rows, qerr := tx.Query(ctx, `SELECT `+tenantColsOf("t")+`, ta.status, ta.version
+			FROM tenant_app ta JOIN tenant t ON t.id = ta.tenant_id
+			WHERE ta.app_id = $1 AND (ta.status <> 'enabled' OR t.status IN ('deleting', 'deleted'))
+				AND ta.tenant_id > $2 ORDER BY ta.tenant_id LIMIT $3`, app.ID, after, limit)
+		if qerr != nil {
+			return 0, uuid.Nil, qerr
+		}
+		var got []TenantLeft
+		if got, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (TenantLeft, error) {
+			var l TenantLeft
+			err := r.Scan(append(tenantDest(&l.Tenant), &l.AppStatus, &l.AppVersion)...)
+			l.Tenant = l.Tenant.Contract()
+			return l, err
+		}); err == nil {
+			out.TenantsLeft = append(out.TenantsLeft, got...)
+			for _, l := range got {
+				keys = append(keys, l.Tenant.ID)
+			}
+		}
+	case "workspaces":
+		rows, qerr := tx.Query(ctx, `SELECT `+workspaceCols+` FROM workspace WHERE tenant_id = $1 AND id > $2
+			ORDER BY id LIMIT $3`, tenantID, after, limit)
+		if qerr != nil {
+			return 0, uuid.Nil, qerr
+		}
+		var got []Workspace
+		if got, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (Workspace, error) { return scanWorkspace(r) }); err == nil {
+			out.Workspaces = append(out.Workspaces, got...)
+			for _, w := range got {
+				keys = append(keys, w.ID)
+			}
+		}
+	case "users":
+		rows, qerr := tx.Query(ctx, `SELECT `+userCols+` FROM app_user WHERE id IN
+			(SELECT user_id FROM membership WHERE tenant_id = $1) AND id > $2 ORDER BY id LIMIT $3`, tenantID, after, limit)
+		if qerr != nil {
+			return 0, uuid.Nil, qerr
+		}
+		var got []User
+		if got, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (User, error) { return scanUser(r) }); err == nil {
+			out.Users = append(out.Users, got...)
+			for _, u := range got {
+				keys = append(keys, u.ID)
+			}
+		}
+	case "memberships":
+		rows, qerr := tx.Query(ctx, `SELECT `+memberCols+` FROM membership m JOIN app_user u ON u.id = m.user_id
+			WHERE m.tenant_id = $1 AND m.user_id > $2 ORDER BY m.user_id LIMIT $3`, tenantID, after, limit)
+		if qerr != nil {
+			return 0, uuid.Nil, qerr
+		}
+		var got []Membership
+		if got, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (Membership, error) { return scanMember(r) }); err == nil {
+			out.Members = append(out.Members, got...)
+			for _, m := range got {
+				keys = append(keys, m.UserID)
+			}
+		}
+	case "grants":
+		rows, qerr := tx.Query(ctx, `SELECT `+grantCols+` FROM role_grant g JOIN app a ON a.id = g.app_id
+			WHERE g.tenant_id = $1 AND g.app_id = $2 AND g.id > $3 ORDER BY g.id LIMIT $4`, tenantID, app.ID, after, limit)
+		if qerr != nil {
+			return 0, uuid.Nil, qerr
+		}
+		var got []Grant
+		if got, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (Grant, error) { return scanGrant(r) }); err == nil {
+			out.Grants = append(out.Grants, got...)
+			for _, g := range got {
+				keys = append(keys, g.ID)
+			}
+		}
+	}
+	if err != nil {
+		return 0, uuid.Nil, err
+	}
+	last := uuid.Nil
+	if len(keys) == limit && limit > 1 {
+		last = keys[limit-2]
+	}
+	return len(keys), last, nil
+}
+
+// trim keeps the first n rows of a part: a page reads each part once, so its slice holds that read alone.
+func (out *Snapshot) trim(part string, n int) {
+	switch part {
+	case "tenants":
+		out.Tenants = out.Tenants[:n]
+	case "left":
+		out.TenantsLeft = out.TenantsLeft[:n]
+	case "workspaces":
+		out.Workspaces = out.Workspaces[:n]
+	case "users":
+		out.Users = out.Users[:n]
+	case "memberships":
+		out.Members = out.Members[:n]
+	case "grants":
+		out.Grants = out.Grants[:n]
+	}
 }

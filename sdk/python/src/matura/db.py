@@ -26,6 +26,7 @@ from sqlalchemy import URL, create_engine, event, text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import Session
 
+from .errors import no_retry
 from .logins import log_in_again
 from .placements import (
     CredentialCache,
@@ -210,8 +211,9 @@ class TenantRouter(_Router):
                     return held
                 generation = self.cache.generation(tid)
                 try:
-                    check_placement(tid, await self.api.placement(tid))
-                    answer = Credentials.from_response(tid, await self.api.credentials(tid))
+                    with no_retry():  # credentials already held serve instead, and a request is waiting
+                        check_placement(tid, await self.api.placement(tid))
+                        answer = Credentials.from_response(tid, await self.api.credentials(tid))
                 except Exception as exc:  # noqa: BLE001 - _failed raises what it does not cover
                     return self._failed(tid, exc)
                 if self.cache.put(tid, answer, generation):
@@ -320,8 +322,9 @@ class SyncTenantRouter(_Router):
                     return held
                 generation = self.cache.generation(tid)
                 try:
-                    check_placement(tid, self.api.placement(tid))
-                    answer = Credentials.from_response(tid, self.api.credentials(tid))
+                    with no_retry():  # credentials already held serve instead, and a request is waiting
+                        check_placement(tid, self.api.placement(tid))
+                        answer = Credentials.from_response(tid, self.api.credentials(tid))
                 except Exception as exc:  # noqa: BLE001 - _failed raises what it does not cover
                     return self._failed(tid, exc)
                 if self.cache.put(tid, answer, generation):

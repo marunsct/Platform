@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/MicahParks/keyfunc/v3"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/marunsct/Platform/internal/access"
 	"github.com/marunsct/Platform/internal/api"
@@ -31,6 +33,7 @@ import (
 	"github.com/marunsct/Platform/internal/lifecycle"
 	"github.com/marunsct/Platform/internal/mail"
 	"github.com/marunsct/Platform/internal/metrics"
+	"github.com/marunsct/Platform/internal/metrics/stats"
 	"github.com/marunsct/Platform/internal/placement"
 	"github.com/marunsct/Platform/internal/portal"
 	"github.com/marunsct/Platform/internal/privacy"
@@ -61,13 +64,23 @@ func main() {
 	defer stop()
 	context.AfterFunc(ctx, stop) // a second signal ends the process at once
 	if err := command(ctx, log, os.Args[1:]); err != nil {
+		var told exitStatus
+		if errors.As(err, &told) { // the command has said what it found
+			os.Exit(int(told))
+		}
 		log.Error("maturad stopped", "err", err)
 		os.Exit(1)
 	}
 }
 
-// command runs the subcommand in args: none serves, `migrate` migrates the database and exits, `version` says which
-// build this is and needs no configuration.
+// exitStatus ends a command that did what it was asked with a status that says what it found.
+type exitStatus int
+
+func (s exitStatus) Error() string { return fmt.Sprintf("exit status %d", int(s)) }
+
+// command runs the subcommand in args: none serves, `migrate` migrates the database and exits (`migrate --check` only
+// says what it would apply), `reconcile` compares the database with Keycloak and the data servers (reconcile.go), and
+// `version` says which build this is and needs no configuration.
 func command(ctx context.Context, log *slog.Logger, args []string) error {
 	switch {
 	case len(args) == 0:
@@ -87,8 +100,20 @@ func command(ctx context.Context, log *slog.Logger, args []string) error {
 			return err
 		}
 		return migrate(ctx, log, m)
+	case len(args) == 2 && args[0] == "migrate" && args[1] == "--check":
+		m, err := config.Migration()
+		if err != nil {
+			return err
+		}
+		return migrateCheck(ctx, os.Stdout, m)
+	case len(args) >= 1 && args[0] == "reconcile":
+		if err := setLogLevel(); err != nil {
+			return err
+		}
+		return reconcileCommand(ctx, os.Stdout, args[1:])
 	}
-	return fmt.Errorf("unknown arguments %q: run maturad to serve, maturad migrate or maturad version", args)
+	return fmt.Errorf("unknown arguments %q: run maturad to serve, maturad migrate [--check], maturad reconcile "+
+		"[--after-restore] [--repair] [--json] or maturad version", args)
 }
 
 // run serves until ctx ends.
@@ -119,12 +144,13 @@ func run(ctx context.Context, log *slog.Logger) error {
 	if err := checkRuntimeRole(ctx, cfg, pool, "MATURA_DATABASE_URL", log); err != nil {
 		return err
 	}
-	// without the owner URL (a migration job runs `maturad migrate`), never serve on a schema that lacks something
-	if cfg.MigrateDatabaseURL == "" {
-		if err := store.New(pool).CheckSchema(ctx); err != nil {
-			return fmt.Errorf("refusing to start: %w; run `maturad migrate` with MATURA_MIGRATE_DATABASE_URL, "+
-				"or set that variable here to migrate at start-up", err)
-		}
+	// never serve on a schema that lacks something, or that a newer maturad changed past what this one can work beside
+	if err := store.New(pool).CheckSchema(ctx); errors.Is(err, store.ErrSchemaAhead) {
+		return fmt.Errorf("refusing to start: %w; run that version or a newer one (docs/guide/upgrade.md, "+
+			"\"Rolling back\")", err)
+	} else if err != nil {
+		return fmt.Errorf("refusing to start: %w; run `maturad migrate` with MATURA_MIGRATE_DATABASE_URL, "+
+			"or set that variable here to migrate at start-up", err)
 	}
 
 	kek := cfg.KEK
@@ -136,13 +162,7 @@ func run(ctx context.Context, log *slog.Logger) error {
 		kek = base64.StdEncoding.EncodeToString(b)
 		log.Warn("MATURA_KEK is not set: using a random key for this run; stored secrets will not open after a restart")
 	}
-	var previous []string
-	for _, k := range strings.Split(os.Getenv("MATURA_KEK_PREVIOUS"), ",") {
-		if k = strings.TrimSpace(k); k != "" {
-			previous = append(previous, k)
-		}
-	}
-	keys, err := secrets.RingFromConfig(secrets.RingConfig{Provider: cfg.KEKProvider, LocalKEK: kek, Previous: previous})
+	keys, err := keyRing(cfg, kek)
 	if err != nil {
 		return err
 	}
@@ -153,11 +173,18 @@ func run(ctx context.Context, log *slog.Logger) error {
 	}
 
 	var auth api.Authenticator
+	lifetimes := &api.TokenLifetimes{} // what the readiness control install-token-lifetime reports
+	var maxLifetime time.Duration      // zero: tokens are not verified
 	switch cfg.Auth {
 	case "dev":
 		log.Warn("MATURA_AUTH=dev: requests are trusted from X-Matura-Dev-* headers; never use this outside development")
 		auth = api.DevAuthenticator{}
 	default:
+		maxLifetime = cfg.MaxTokenLifetime
+		if maxLifetime > store.DefaultMaxTokenLifetime {
+			log.Warn("MATURA_MAX_TOKEN_LIFETIME is longer than 10m: apps' SDKs forget a revocation after 15 minutes, "+
+				"so a revoked token that lives longer works in them again", "max", maxLifetime.String())
+		}
 		jwks := strings.TrimRight(cfg.Issuer, "/") + "/protocol/openid-connect/certs"
 		if v := os.Getenv("MATURA_JWKS_URL"); v != "" {
 			jwks = v
@@ -170,10 +197,11 @@ func run(ctx context.Context, log *slog.Logger) error {
 			return err
 		}
 		auth = api.JWTAuthenticator{Keyfunc: kf.Keyfunc, Issuer: cfg.Issuer, Audience: cfg.Audience,
-			OperatorRole: cfg.OperatorRole}
+			OperatorRole: cfg.OperatorRole, MaxLifetime: cfg.MaxTokenLifetime, Lifetimes: lifetimes}
 	}
 
 	st := store.New(pool)
+	pools := map[string]*pgxpool.Pool{"main": pool} // for the metrics
 	if cfg.WorkerDatabaseURL != "" && cfg.WorkerDatabaseURL != cfg.DatabaseURL {
 		locks, err := openLockPool(ctx, cfg, log)
 		if err != nil {
@@ -182,18 +210,24 @@ func run(ctx context.Context, log *slog.Logger) error {
 		defer locks.Close()
 		defer cancel() // as for pool: the loops let go before it closes
 		st.UseLockPool(locks)
+		pools["worker"] = locks
 		log.Info("background loops take their locks on MATURA_WORKER_DATABASE_URL")
 	}
 	st.SetPasswordRotation(cfg.PostgresPasswordRotation)
+	st.SetMaxTokenLifetime(cfg.MaxTokenLifetime)
 	st.SetDatabaseLimits(cfg.DBStatementTimeout, cfg.DBLockTimeout)
 	st.SetSelfServiceTenants(cfg.DefaultPlan, cfg.MaxTenantsPerUser)
 	if err := st.CheckDefaultPlan(ctx); err != nil {
 		return fmt.Errorf("MATURA_DEFAULT_PLAN: %w", err)
 	}
 	store.AllowHTTPWebhooks = cfg.Env == "development"
+	// the background loops end with ctx, and as soon as a newer maturad's migration says this one cannot work beside
+	// it (schema.go)
+	loops, stopLoops := context.WithCancel(ctx)
+	defer stopLoops()
 	// what the background loops work through may be large (a purge, an export, a backlog): their statements are given
 	// longer than a request's
-	background := store.LongWork(ctx)
+	background := store.LongWork(loops)
 	// beside the start-up, so a slow key service does not delay it
 	go checkStoredKeys(ctx, log, st, keys)
 	relay := &events.Relay{Store: st, Keys: keys, Log: log, Source: cfg.EventSource}
@@ -204,7 +238,9 @@ func run(ctx context.Context, log *slog.Logger) error {
 	// started below, once Keycloak is set up
 	purger := &lifecycle.Purger{Store: st, Log: log, UsageRetention: cfg.UsageRetention,
 		InstallationAuditRetention: cfg.InstallationAuditRetention}
-	streamer := &audit.Streamer{Store: st, Keys: keys, Log: log, Client: cfg.Outbound.Client(10 * time.Second)}
+	sinks := cfg.Outbound.Client(10 * time.Second)
+	sinks.Transport = stats.Transport(stats.AuditSink, sinks.Transport)
+	streamer := &audit.Streamer{Store: st, Keys: keys, Log: log, Client: sinks}
 	go streamer.Run(background)
 	privacyWorker := &privacy.Worker{Store: st, Log: log} // started below, as the purger is
 	// each organisation's one-time change to access only through roles, and role collection changes too large for
@@ -214,31 +250,25 @@ func run(ctx context.Context, log *slog.Logger) error {
 	if adapter, err := billingAdapter(); err != nil {
 		return err
 	} else if adapter != nil {
+		st.SetBillingProvider(adapter.Name()) // before serving: the metrics report its backlog
 		go (&billing.Exporter{Store: st, Adapter: adapter, Log: log}).Run(background)
 		log.Info("billing export on", "provider", adapter.Name())
 		purger.BillingProvider = adapter.Name() // usage it has not had yet is kept
 	}
 
 	server := api.New(st, auth, keys, log)
-	var byok []string
-	for _, p := range strings.Split(os.Getenv("MATURA_BYOK_PROVIDERS"), ",") {
-		if p = strings.TrimSpace(strings.ToLower(p)); p != "" {
-			byok = append(byok, p)
-		}
-	}
-	customer := &secrets.CustomerKeys{Providers: byok, AllowHTTP: cfg.Env == "development", Outbound: cfg.Outbound}
-	tenantKeysOn := false
-	if v := strings.ToLower(os.Getenv("MATURA_TENANT_KEYS")); v != "off" && v != "false" {
-		tenantKeysOn = true
+	customer := customerKeys(cfg)
+	sealing := tenantKeysOn()
+	if sealing {
 		server.EnableTenantKeys(keys, customer)
-		log.Info("tenant keys on", "customer_managed_providers_preview", byok)
+		log.Info("tenant keys on", "customer_managed_providers_preview", customer.Providers)
 	} else {
 		server.OpenTenantKeys(keys, customer)
 		log.Info("tenant keys off: nothing new is sealed under them; what already is still opens")
 	}
 	if cfg.OpenFGAURL != "" {
-		svc := &access.Service{Client: &fga.Client{URL: cfg.OpenFGAURL, Token: cfg.OpenFGAToken}, Store: st,
-			StoreName: cfg.OpenFGAStore, Log: log}
+		svc := &access.Service{Client: &fga.Client{URL: cfg.OpenFGAURL, Token: cfg.OpenFGAToken,
+			HTTP: countedClient(stats.OpenFGA)}, Store: st, StoreName: cfg.OpenFGAStore, Log: log}
 		server.SetAccess(svc)
 		go (&access.Syncer{Service: svc}).Run(background)
 	} else {
@@ -249,18 +279,14 @@ func run(ctx context.Context, log *slog.Logger) error {
 	server.SetPostgresExtensions(cfg.PostgresExtensions)
 	server.SetTrustedProxies(cfg.TrustedProxies)
 	server.SetRateLimits(api.RateLimits(cfg.RateLimits))
-	server.EnableInternal(cfg.InternalToken)
+	server.EnableInternal(cfg.InternalToken, cfg.InternalTokenPrevious...)
+	if len(cfg.InternalTokenPrevious) > 0 {
+		log.Warn("MATURA_INTERNAL_TOKEN_PREVIOUS is set: earlier internal tokens are still accepted; remove it once "+
+			"every Keycloak sends the current one (docs/guide/key-rotation.md)", "tokens", len(cfg.InternalTokenPrevious))
+	}
 	server.SetProtectedResource(cfg.PublicURL, cfg.Audience, cfg.Issuer)
 	if cfg.KeycloakSecret != "" {
-		base, realm, err := keycloak.SplitIssuer(cfg.Issuer)
-		if err != nil {
-			return err
-		}
-		if cfg.KeycloakURL != "" {
-			base = cfg.KeycloakURL
-		}
-		kc, err := keycloak.New(keycloak.Config{BaseURL: base, Realm: realm, ClientID: cfg.KeycloakClientID,
-			ClientSecret: cfg.KeycloakSecret})
+		kc, err := keycloakClient(cfg)
 		if err != nil {
 			return err
 		}
@@ -294,7 +320,7 @@ func run(ctx context.Context, log *slog.Logger) error {
 			HostedDomain: cfg.Social.GoogleHostedDomain},
 		GitHub: api.SocialProvider{ClientID: cfg.Social.GitHubClientID, ClientSecret: cfg.Social.GitHubClientSecret}})
 	if cfg.KeycloakSecret != "" {
-		go server.RunSocial(ctx, func(ctx context.Context) (context.Context, func(), bool, error) {
+		go server.RunSocial(loops, func(ctx context.Context) (context.Context, func(), bool, error) {
 			return st.TryLeader(ctx, social.LeaderLock)
 		})
 		log.Info("social sign-in", "google", cfg.Social.Google(), "github", cfg.Social.GitHub())
@@ -310,9 +336,10 @@ func run(ctx context.Context, log *slog.Logger) error {
 	server.SetPortal(portal.Config{Auth: cfg.Auth, Issuer: cfg.Issuer, ClientID: cfg.PortalClientID})
 	server.SetReadiness(readiness.Install{Product: cfg.ProductName, Env: cfg.Env, Auth: cfg.Auth,
 		KEKConfigured: cfg.KEK != "" || (cfg.KEKProvider != "" && cfg.KEKProvider != "local"), KEKProvider: cfg.KEKProvider,
-		TenantKeys: tenantKeysOn, SMTPConfigured: cfg.SMTPAddr != "", MetricsEnabled: cfg.MetricsAddr != "",
+		TenantKeys: sealing, SMTPConfigured: cfg.SMTPAddr != "", MetricsEnabled: cfg.MetricsAddr != "",
 		PublicURL: cfg.PublicURL, TrustPage: cfg.TrustPage, SecurityContact: cfg.SecurityContact,
-		OperatorServiceAccounts: cfg.OperatorServiceAccounts, OperatorSecondFactor: secondFactor})
+		OperatorServiceAccounts: cfg.OperatorServiceAccounts, OperatorSecondFactor: secondFactor,
+		TrustedProxies: len(cfg.TrustedProxies), MaxTokenLifetime: maxLifetime, TokenLifetimes: lifetimes.Seen})
 	if cfg.SMTPAddr != "" {
 		mailer := &mail.Mailer{Store: st, Log: log, Sender: mail.SMTP{Addr: cfg.SMTPAddr, From: cfg.SMTPFrom,
 			User: cfg.SMTPUser, Password: cfg.SMTPPassword, Security: cfg.SMTPSecurity}}
@@ -321,11 +348,20 @@ func run(ctx context.Context, log *slog.Logger) error {
 		log.Warn("MATURA_SMTP_ADDR is not set: invitation emails are queued but not sent; " +
 			"the API returns each invitation's link so an admin can pass it on")
 	}
-	if err := startAssistant(ctx, cfg, server, log); err != nil { // before the handler is built (assistant.go)
+	if err := startAssistant(loops, cfg, server, log); err != nil { // before the handler is built (assistant.go)
 		return err
 	}
+	// operators' long work: imports and rewraps asked for as jobs (Prefer: respond-async); after the server's setup,
+	// which the jobs use
+	go server.RunJobs(background)
 	reg := metrics.New()
-	reg.Backlog = st.Backlog
+	reg.Backlog, reg.Pools, reg.PermissionSync = st.Backlog, pools, cfg.OpenFGAURL != ""
+	schema := &schemaWatch{check: st.CheckCompatible, log: log, incompatible: func() {
+		server.DrainOutdated() // readiness fails, so load balancers send nothing more
+		stopLoops()
+	}}
+	reg.SchemaCompatible = schema.Compatible
+	go schema.run(ctx, schemaCheckInterval)
 	var metricsFailed <-chan error
 	if cfg.MetricsAddr != "" {
 		stopMetrics, failed, err := listenMetrics(cfg.MetricsAddr, reg, log)
@@ -356,6 +392,48 @@ func run(ctx context.Context, log *slog.Logger) error {
 		return fmt.Errorf("MATURA_HTTP_ADDR: %w", err)
 	}
 	return serve(ctx, log, srv, ln, either(metricsFailed, internalFailed), server.Drain, cfg.ShutdownDelay)
+}
+
+// countedClient is the HTTP client for a service of the installation's own, with its 10 s limit a request, whose
+// calls the metrics count under target.
+func countedClient(target string) *http.Client {
+	return &http.Client{Timeout: 10 * time.Second, Transport: stats.Transport(target, nil)}
+}
+
+// keyRing is the key-encryption keys: kek as the local one, and the earlier ones of MATURA_KEK_PREVIOUS*.
+func keyRing(cfg config.Config, kek string) (*secrets.Ring, error) {
+	var previous []string
+	for _, k := range strings.Split(os.Getenv("MATURA_KEK_PREVIOUS"), ",") {
+		if k = strings.TrimSpace(k); k != "" {
+			previous = append(previous, k)
+		}
+	}
+	return secrets.RingFromConfig(secrets.RingConfig{Provider: cfg.KEKProvider, LocalKEK: kek, Previous: previous})
+}
+
+// customerKeys are the providers tenants may bring their own key from (MATURA_BYOK_PROVIDERS).
+func customerKeys(cfg config.Config) *secrets.CustomerKeys {
+	var byok []string
+	for _, p := range strings.Split(os.Getenv("MATURA_BYOK_PROVIDERS"), ",") {
+		if p = strings.TrimSpace(strings.ToLower(p)); p != "" {
+			byok = append(byok, p)
+		}
+	}
+	return &secrets.CustomerKeys{Providers: byok, AllowHTTP: cfg.Env == "development", Outbound: cfg.Outbound}
+}
+
+// customerWrapper is how the store reaches tenants' own keys; nil when no provider is allowed.
+func customerWrapper(c *secrets.CustomerKeys) store.CustomerWrapper {
+	if len(c.Providers) == 0 {
+		return nil
+	}
+	return c.Wrapper
+}
+
+// tenantKeysOn is MATURA_TENANT_KEYS, on unless turned off.
+func tenantKeysOn() bool {
+	v := strings.ToLower(os.Getenv("MATURA_TENANT_KEYS"))
+	return v != "off" && v != "false"
 }
 
 // probeTimeout bounds the start-up check of the key-encryption key.

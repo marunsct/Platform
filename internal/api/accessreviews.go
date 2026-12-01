@@ -21,12 +21,16 @@ func (s *Server) listAccessReviews(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	out, err := s.store.ListAccessReviews(r.Context(), sc, tid)
+	page, ok := pageOf(w, r)
+	if !ok {
+		return
+	}
+	out, next, err := s.store.ListAccessReviews(r.Context(), sc, tid, page)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+	writeJSON(w, http.StatusOK, listPage(out, next))
 }
 
 func (s *Server) startAccessReview(w http.ResponseWriter, r *http.Request) {

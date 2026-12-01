@@ -6,10 +6,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -27,8 +29,10 @@ type Principal struct {
 	Locale        string
 	Operator      bool
 	AppID         uuid.UUID // set for app backends; UserID is then empty
-	// OperatorTokenID is the operator API token the request came with; UserID is then empty
+	// OperatorTokenID is the operator API token the request came with; UserID is then empty. Such a caller reaches
+	// only the routes its OperatorScopes name (operatortokens.go), and is never a person.
 	OperatorTokenID uuid.UUID
+	OperatorScopes  []string
 	SessionID       string    // Keycloak SSO session (the token's sid), when known
 	Kind            string    // of UserID: human (also when the token has no kind claim), service or agent
 	Actor           *Actor    // set when an agent acts for UserID (the token's act claim, RFC 8693)
@@ -50,9 +54,11 @@ type Principal struct {
 	refused *apiProblem
 }
 
-// isPerson says the caller is a person acting themselves: not an agent or service account, and not an agent acting
-// for someone.
-func (p Principal) isPerson() bool { return p.Actor == nil && kindOf(p.Kind) == "human" }
+// isPerson says the caller is a person acting themselves: not an agent or service account, not an agent acting for
+// someone, and not an operator token.
+func (p Principal) isPerson() bool {
+	return p.Actor == nil && kindOf(p.Kind) == "human" && p.OperatorTokenID == uuid.Nil
+}
 
 // Actor is the agent a delegated token names in its act claim.
 type Actor struct {
@@ -111,16 +117,20 @@ func (DevAuthenticator) Authenticate(r *http.Request) (Principal, error) {
 	if err != nil {
 		return Principal{}, err
 	}
-	issued := time.Now()
+	// a development token is made as the request arrives, by this process's clock: it counts as issued past the skew
+	// allowed for Keycloak's (store.RevocationSkew), so that signing in again after a revocation works at once
+	now := time.Now()
+	issued := now.Add(store.RevocationSkew + time.Second)
+	signedIn := now
 	if v := r.Header.Get("X-Matura-Dev-Issued-At"); v != "" { // unix seconds, to test revocations
 		sec, err := strconv.ParseInt(v, 10, 64)
 		if err != nil {
 			return Principal{}, errors.New("X-Matura-Dev-Issued-At must be unix seconds")
 		}
 		issued = time.Unix(sec, 0)
+		signedIn = issued
 	}
 	// development sign-in has just happened unless the request says when it did
-	signedIn := issued
 	if v := r.Header.Get("X-Matura-Dev-Auth-Time"); v != "" { // unix seconds, to test what wants a recent sign-in
 		sec, err := strconv.ParseInt(v, 10, 64)
 		if err != nil {
@@ -160,6 +170,57 @@ type JWTAuthenticator struct {
 	Issuer       string
 	Audience     string
 	OperatorRole string
+	// MaxLifetime is the longest a token may live, exp minus iat (MATURA_MAX_TOKEN_LIFETIME); zero: the default,
+	// store.DefaultMaxTokenLifetime. Revocations are only kept long enough for tokens within it (§21).
+	MaxLifetime time.Duration
+	// Lifetimes, when set, records what was seen, for the readiness control install-token-lifetime.
+	Lifetimes *TokenLifetimes
+}
+
+// TokenLifetimes is what this process has seen of the lifetimes of verified tokens.
+type TokenLifetimes struct {
+	mu      sync.Mutex
+	longest time.Duration
+	refused int64
+}
+
+func (t *TokenLifetimes) saw(lifetime time.Duration, refused bool) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.longest = max(t.longest, lifetime)
+	if refused {
+		t.refused++
+	}
+}
+
+// Seen is the longest lifetime of a verified token and how many were refused for living too long.
+func (t *TokenLifetimes) Seen() (longest time.Duration, refused int64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.longest, t.refused
+}
+
+// checkLifetime refuses a token that lives longer than the installation accepts: a revocation is forgotten some
+// minutes after that, and the token would work again. A token without iat is refused too: no revocation could cover
+// it.
+func (a JWTAuthenticator) checkLifetime(c claims) error {
+	limit := a.MaxLifetime
+	if limit <= 0 {
+		limit = store.DefaultMaxTokenLifetime
+	}
+	if c.IssuedAt == nil || c.ExpiresAt == nil {
+		return errors.New("invalid access token: it does not say when it was issued (iat)")
+	}
+	lifetime := c.ExpiresAt.Sub(c.IssuedAt.Time)
+	a.Lifetimes.saw(lifetime, lifetime > limit)
+	if lifetime > limit {
+		return fmt.Errorf("the access token lives %s, longer than the %s this installation accepts "+
+			"(MATURA_MAX_TOKEN_LIFETIME): shorten the access token lifespan of the realm or of the client", lifetime, limit)
+	}
+	return nil
 }
 
 type actClaim struct {
@@ -230,6 +291,9 @@ func (a JWTAuthenticator) authenticate(r *http.Request, audience ...jwt.ParserOp
 	}
 	if !isAccessToken(parsed.Header, token) {
 		return Principal{}, claims{}, errors.New("not an access token: send the access token, not an ID or refresh token")
+	}
+	if err := a.checkLifetime(c); err != nil {
+		return Principal{}, claims{}, err
 	}
 	id, err := uuid.Parse(c.Subject)
 	if err != nil {

@@ -32,7 +32,7 @@ export type Routes = Record<string, Reply | ((body?: unknown) => Reply)>;
 export const problem = (status: number, code: string, detail: string, headers?: Record<string, string>): Reply => ({
   status,
   headers,
-  body: { type: `https://matura.dev/problems/${code}`, title: code, status, detail },
+  body: { type: `urn:matura:problem:${code}`, title: code, status, detail },
 });
 
 export type Role = "owner" | "admin" | "member";

@@ -36,7 +36,7 @@ func (c *Client) MyTenants(ctx context.Context, userToken string) ([]MyTenant, e
 		Items []MyTenant `json:"items"`
 	}
 	bearer := func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+userToken) }
-	if err := c.send(ctx, bearer, http.MethodGet, "/v1/me/tenants", nil, nil, &out, false); err != nil {
+	if err := c.send(ctx, bearer, call{method: http.MethodGet, path: "/v1/me/tenants"}, &out); err != nil {
 		return nil, err
 	}
 	return out.Items, nil

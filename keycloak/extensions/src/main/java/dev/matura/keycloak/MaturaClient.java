@@ -15,6 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Calls maturad's internal API (technical specification §6): {@code POST /internal/v1/token-context}, whose answers
@@ -81,8 +82,15 @@ public final class MaturaClient {
     private final Duration ttl;
     private final Clock clock;
     private final Map<String, Cached> cache = new ConcurrentHashMap<>();
+    private final int sweepAbove;                   // expired answers are removed once the cache holds more than this
+    private final AtomicLong nextSweep = new AtomicLong(Long.MIN_VALUE);
 
     public MaturaClient(String baseUrl, String token, Duration ttl, Clock clock) {
+        this(baseUrl, token, ttl, clock, 10_000);
+    }
+
+    MaturaClient(String baseUrl, String token, Duration ttl, Clock clock, int sweepAbove) {
+        this.sweepAbove = sweepAbove;
         this.base = baseUrl.replaceAll("/+$", "");
         this.endpoint = URI.create(base + "/internal/v1/token-context");
         this.token = token;
@@ -129,11 +137,25 @@ public final class MaturaClient {
         }
         Answer answer = post(endpoint, body);
         cache.put(req.key(), new Cached(answer, now + ttl.toMillis()));
-        if (cache.size() > 10_000) {
-            cache.entrySet().removeIf(e -> e.getValue().expiresAt() <= now);
-        }
+        sweep(now);
         return answer;
     }
+
+    /**
+     * Removes expired answers from a large cache, at most once a second: a sweep reads every entry, and with more live
+     * ones than {@code sweepAbove} it would otherwise run on every call.
+     */
+    private void sweep(long now) {
+        if (cache.size() <= sweepAbove) {
+            return;
+        }
+        long due = nextSweep.get();
+        if (now >= due && nextSweep.compareAndSet(due, now + 1_000)) {
+            cache.entrySet().removeIf(e -> e.getValue().expiresAt() <= now);
+        }
+    }
+
+    int cached() { return cache.size(); }
 
     /**
      * The organisations the user may choose between when signing in to the client, not cached. {@code idpAlias} is

@@ -74,6 +74,10 @@ checksum. Nothing is generated: a value comes from the chart's values, else from
 {{- range $key := list "kek" "internalToken" "keycloakClientSecret" -}}
 {{- $_ := set $data $key (get $.Values.secrets $key | default (get $old $key | default "" | b64dec)) -}}
 {{- end -}}
+{{- /* from the values alone: leaving it out is how a token stops being accepted */ -}}
+{{- with .Values.secrets.internalTokenPrevious -}}
+{{- $_ := set $data "internalTokenPrevious" . -}}
+{{- end -}}
 {{- end -}}
 {{- toYaml $data -}}
 {{- end }}
@@ -201,4 +205,24 @@ spec:
   maxUnavailable: 1
   selector:
     matchLabels: {{- include "matura.selector" (dict "root" $root "component" $component) | nindent 6 }}
+{{- end }}
+
+{{/*
+A checksum of the other Secrets a component reads (list root names), for its pods' annotations, so that an upgrade
+restarts them when one was renamed or, with a cluster to look in, changed. helm template, and tools that render that
+way (Argo CD, a Flux dry run), see names only: there a reloader restarts the pods (docs/guide/kubernetes.md,
+"Changed Secrets").
+*/}}
+{{- define "matura.refsChecksum" -}}
+{{- $root := index . 0 -}}
+{{- $seen := dict -}}
+{{- range $name := index . 1 | compact | uniq | sortAlpha -}}
+{{- $_ := set $seen $name ((lookup "v1" "Secret" $root.Release.Namespace $name).data | default dict) -}}
+{{- end -}}
+{{- toJson $seen | sha256sum | trunc 16 -}}
+{{- end }}
+
+{{/* The Service of Keycloak's metrics port. */}}
+{{- define "matura.keycloakMetricsService" -}}
+{{- include "matura.fullname" . | trunc 46 | trimSuffix "-" }}-keycloak-metrics
 {{- end }}

@@ -29,8 +29,10 @@ spec:
     metadata:
       labels: {{- include "matura.podLabels" (list . "keycloak" .Values.keycloak.podLabels) | nindent 8 }}
       annotations:
-        checksum/secrets: {{ include "matura.secretData" . | sha256sum | trunc 16 }}
-        {{- with omit (.Values.keycloak.podAnnotations | default dict) "checksum/secrets" }}
+        {{- /* without maturad's earlier internal tokens: adding or removing them restarts maturad only */}}
+        checksum/secrets: {{ omit (include "matura.secretData" . | fromYaml) "internalTokenPrevious" | toYaml | sha256sum | trunc 16 }}
+        checksum/refs: {{ include "matura.refsChecksum" (list . (list .Values.keycloak.database.existingSecret .Values.smtp.existingSecret .Values.trustedCA.existingSecret)) }}
+        {{- with omit (.Values.keycloak.podAnnotations | default dict) "checksum/secrets" "checksum/refs" }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
     spec:
@@ -167,6 +169,24 @@ spec:
   selector: {{- include "matura.selector" (dict "root" . "component" "keycloak") | nindent 4 }}
   ports:
     - { name: http, port: 6002, targetPort: http }
+{{- if ((.Values.keycloak.metrics).serviceMonitor).enabled }}
+---
+# Keycloak's metrics (its management port, which also answers health checks), for Prometheus only.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "matura.keycloakMetricsService" . }}
+  labels:
+    {{- include "matura.labels" . | nindent 4 }}
+    app.kubernetes.io/component: keycloak-metrics
+    matura.dev/job: {{ $fullname }}-keycloak        # the "job" Prometheus gives the series
+spec:
+  type: ClusterIP
+  clusterIP: None
+  selector: {{- include "matura.selector" (dict "root" . "component" "keycloak") | nindent 4 }}
+  ports:
+    - { name: management, port: 9000, targetPort: management }
+{{- end }}
 {{- if .Values.podDisruptionBudget.enabled }}
 ---
 {{ include "matura.pdb" (list . "keycloak") }}

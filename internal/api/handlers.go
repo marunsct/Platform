@@ -42,17 +42,27 @@ var errSignupMemberTenant = &apiProblem{http.StatusForbidden, "tenant-signup-clo
 
 // --- tenants ------------------------------------------------------------------------------------------------------
 
+// listTenants is GET /v1/tenants: the caller's organisations (an operator's: every one), by slug, a page at a time.
 func (s *Server) listTenants(w http.ResponseWriter, r *http.Request) {
+	page, ok := pageOf(w, r)
+	if !ok {
+		return
+	}
 	p := principalFrom(r.Context())
-	ts, err := s.store.ListTenants(r.Context(), store.Scope{UserID: p.UserID, Operator: p.Operator})
+	q := store.TenantListQuery{Page: page}
+	if !p.isPerson() { // an agent learns of its token's organisation only
+		q.Only = p.TokenTenant
+		if q.Only == uuid.Nil {
+			writeJSON(w, http.StatusOK, listPage([]store.Tenant{}, ""))
+			return
+		}
+	}
+	ts, next, err := s.store.ListTenants(r.Context(), store.Scope{UserID: p.UserID, Operator: p.Operator}, q)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	if !p.isPerson() { // an agent learns of its token's organisation only
-		ts = slices.DeleteFunc(ts, func(t store.Tenant) bool { return t.ID != p.TokenTenant })
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": s.tenantsWithPortals(r.Context(), ts)}) // portalapi.go
+	writeJSON(w, http.StatusOK, listPage(s.tenantsWithPortals(r.Context(), ts), next)) // portalapi.go
 }
 
 func (s *Server) createTenant(w http.ResponseWriter, r *http.Request) {
@@ -168,6 +178,20 @@ func (s *Server) patchTenant(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
+	// each of these is its own change, made in one transaction: a request that named one of them with other fields
+	// could commit half of what it asked (docs/review/2026-11-29-backend.md A12 item 3)
+	fields := 0
+	for _, set := range []bool{in.Name != nil, in.Plan != nil, in.SupportAccess != nil, in.Status != nil,
+		in.Assistant != nil} {
+		if set {
+			fields++
+		}
+	}
+	if fields > 1 && (in.Status != nil || in.Assistant != nil) {
+		problem(w, http.StatusUnprocessableEntity, "invalid", "status and assistant are each changed on their own, "+
+			"not with other fields (or use POST /admin/v1/tenants/{tid}:suspend and :resume)")
+		return
+	}
 	var assistantOn *bool
 	if in.Assistant != nil {
 		switch *in.Assistant {
@@ -210,24 +234,14 @@ func (s *Server) patchTenant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var t store.Tenant
-	if in.Name != nil || in.Plan != nil || in.SupportAccess != nil || (in.Status == nil && in.Assistant == nil) {
-		t, err = s.store.UpdateTenant(r.Context(), sc, tid, store.TenantPatch{Name: in.Name, Plan: in.Plan,
-			SupportAccess: in.SupportAccess}, ver)
-		if err != nil {
-			s.fail(w, r, err)
-			return
-		}
-		ver = 0
-	}
-	if in.Assistant != nil {
+	switch {
+	case in.Assistant != nil:
 		t, err = s.store.SetTenantAssistant(r.Context(), sc, tid, assistantOn, ver)
 		if err != nil {
 			s.fail(w, r, err)
 			return
 		}
-		ver = 0
-	}
-	if in.Status != nil { // the same as :suspend and :resume
+	case in.Status != nil: // the same as :suspend and :resume
 		act := map[string]string{"suspended": "suspend", "active": "resume"}[*in.Status]
 		if act == "" {
 			problem(w, http.StatusUnprocessableEntity, "invalid",
@@ -236,6 +250,13 @@ func (s *Server) patchTenant(w http.ResponseWriter, r *http.Request) {
 		}
 		t, err = s.store.ChangeTenantStatus(r.Context(), sc, tid, store.TenantAction{Do: act, Reason: in.Reason,
 			IfVersion: ver})
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+	default:
+		t, err = s.store.UpdateTenant(r.Context(), sc, tid, store.TenantPatch{Name: in.Name, Plan: in.Plan,
+			SupportAccess: in.SupportAccess}, ver)
 		if err != nil {
 			s.fail(w, r, err)
 			return
@@ -343,12 +364,16 @@ func (s *Server) listWorkspaces(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	ws, err := s.store.ListWorkspaces(r.Context(), sc, tid)
+	page, ok := pageOf(w, r)
+	if !ok {
+		return
+	}
+	ws, next, err := s.store.ListWorkspaces(r.Context(), sc, tid, page)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": nonNil(ws)})
+	writeJSON(w, http.StatusOK, listPage(ws, next))
 }
 
 func (s *Server) createWorkspace(w http.ResponseWriter, r *http.Request) {
@@ -391,16 +416,23 @@ func (s *Server) patchWorkspace(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
+	ver, err := ifMatch(r)
+	if err != nil {
+		problem(w, http.StatusBadRequest, "bad-request", err.Error())
+		return
+	}
 	sc, _, err := s.tenantAccess(r, tid, true)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	ws, err := s.store.UpdateWorkspace(r.Context(), sc, tid, wid, store.WorkspacePatch{Name: in.Name, Status: in.Status})
+	ws, err := s.store.UpdateWorkspace(r.Context(), sc, tid, wid, store.WorkspacePatch{Name: in.Name, Status: in.Status,
+		IfVersion: ver})
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
+	w.Header().Set("ETag", etag(ws.Version))
 	writeJSON(w, http.StatusOK, ws)
 }
 
@@ -416,12 +448,20 @@ func (s *Server) listMembers(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	ms, err := s.store.ListMembers(r.Context(), sc, tid)
+	page, ok := pageOf(w, r)
+	if !ok {
+		return
+	}
+	q, ok := searchOf(w, r)
+	if !ok {
+		return
+	}
+	ms, next, err := s.store.ListMembers(r.Context(), sc, tid, store.MemberQuery{Page: page, Q: q})
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": nonNil(ms)})
+	writeJSON(w, http.StatusOK, listPage(ms, next))
 }
 
 var errDirectAdd = &apiProblem{http.StatusForbidden, "domain-not-verified", "only people whose email is in a " +
@@ -525,17 +565,24 @@ func (s *Server) patchMember(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
+	ver, err := ifMatch(r)
+	if err != nil {
+		problem(w, http.StatusBadRequest, "bad-request", err.Error())
+		return
+	}
 	sc, _, err := s.tenantAccess(r, tid, true)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
 	// the store refuses anyone but an owner a change to or from owner
-	out, err := s.store.UpdateMember(r.Context(), sc, tid, uid, store.MemberPatch{TenantRole: in.TenantRole, Status: in.Status})
+	out, err := s.store.UpdateMember(r.Context(), sc, tid, uid, store.MemberPatch{TenantRole: in.TenantRole,
+		Status: in.Status, IfVersion: ver})
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
+	w.Header().Set("ETag", etag(out.Version))
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -701,12 +748,16 @@ func (s *Server) listGrants(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	out, err := s.store.ListGrants(r.Context(), sc, tid, f)
+	page, ok := pageOf(w, r)
+	if !ok {
+		return
+	}
+	out, next, err := s.store.ListGrants(r.Context(), sc, tid, f, page)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": nonNil(out)})
+	writeJSON(w, http.StatusOK, listPage(out, next))
 }
 
 func (s *Server) createGrant(w http.ResponseWriter, r *http.Request) {
@@ -801,12 +852,19 @@ func (s *Server) patchRole(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
+	ver, err := ifMatch(r)
+	if err != nil {
+		problem(w, http.StatusBadRequest, "bad-request", err.Error())
+		return
+	}
 	out, err := s.store.UpdateRole(r.Context(), operatorScope(r), r.PathValue("slug"), r.PathValue("name"),
-		store.RolePatch{Name: in.Name, Description: in.Description, Permissions: in.Permissions, IsDefault: in.IsDefault})
+		store.RolePatch{Name: in.Name, Description: in.Description, Permissions: in.Permissions, IsDefault: in.IsDefault,
+			IfVersion: ver})
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
+	w.Header().Set("ETag", etag(out.Version))
 	writeJSON(w, http.StatusOK, out)
 }
 

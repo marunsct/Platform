@@ -11,8 +11,6 @@ import (
 	"net/http"
 	"strconv"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 )
 
 type principalKey struct{}
@@ -134,35 +132,31 @@ func RequireTenant() func(http.Handler) http.Handler {
 }
 
 // WebhookHandler receives Matura's signed events (POST /matura/events): it verifies the signature, parses the
-// CloudEvent and applies it in one transaction (contract §10.2). It answers 204 (applied, or already applied), 401
-// (bad signature), 400 (not a Matura event) or 500 (database error, so Matura retries).
+// CloudEvent and hands it to Apply (contract §10.2). It answers 204 (Apply returned nil), 401 (bad signature), 400
+// (not a Matura event: also when Apply's error wraps ErrInvalidEvent or ErrNotRouted) or 500 (any other error, so
+// Matura retries).
 //
-// With Tenants set, the event goes to the storage of the tenant it is about (TenantSync.Apply) instead of DB, and a
-// storage that cannot be written is still answered 204: TenantSync.CatchUp brings it up to date.
+// For the contract tables, maturapg.NewWebhookHandler and maturapg.NewTenantWebhookHandler make one.
 type WebhookHandler struct {
-	// Secrets are the signing secrets (whsec_…) a request may be signed with: normally the endpoint's one. Give two
-	// while an endpoint is being replaced by another, which gets a secret of its own.
-	Secrets   [][]byte
-	Contract  *Contract   // applies the event and runs its hooks
-	DB        TxBeginner  // each event is applied in one transaction
-	Tenants   *TenantSync // contract tables in every tenant's storage; Contract and DB are then not used
+	// Secrets are the signing secrets (whsec_…) a request may be signed with: normally the endpoint's one. After an
+	// operator rotates it (:rotate-secret) Matura signs with the new and the replaced secret until the overlap ends,
+	// so either one is accepted; give the new one before then. Give two also while an endpoint is being replaced by
+	// another, which gets a secret of its own.
+	Secrets [][]byte
+	// Apply writes the event down, once: an event may arrive again, and out of order.
+	Apply     func(ctx context.Context, e *Event) error
 	Tolerance time.Duration
 	Now       func() time.Time
 	MaxBytes  int64                            // largest body accepted (default 1 MiB)
-	OnError   func(r *http.Request, err error) // database and hook errors, for logging
+	OnError   func(r *http.Request, err error) // Apply's errors, for logging
 	// Revocations, when set, get each matura.revocation.created event (the Verifier using them then refuses the
 	// revoked tokens at once).
 	Revocations *Revocations
 }
 
 // NewWebhookHandler returns a handler for one signing secret.
-func NewWebhookHandler(secret string, contract *Contract, db TxBeginner) *WebhookHandler {
-	return &WebhookHandler{Secrets: [][]byte{[]byte(secret)}, Contract: contract, DB: db}
-}
-
-// NewTenantWebhookHandler returns a handler for contract tables in every tenant's storage.
-func NewTenantWebhookHandler(secret string, tenants *TenantSync) *WebhookHandler {
-	return &WebhookHandler{Secrets: [][]byte{[]byte(secret)}, Tenants: tenants}
+func NewWebhookHandler(secret string, apply func(ctx context.Context, e *Event) error) *WebhookHandler {
+	return &WebhookHandler{Secrets: [][]byte{[]byte(secret)}, Apply: apply}
 }
 
 func (h *WebhookHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -205,21 +199,10 @@ func (h *WebhookHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if h.Revocations != nil {
 		h.Revocations.Apply(&e)
 	}
-	if h.Tenants != nil {
-		var report *SyncReport
-		if report, err = h.Tenants.Apply(r.Context(), &e); err == nil {
-			for _, behind := range []map[string]string{report.Waiting, report.Failed} {
-				for tenant, why := range behind {
-					h.Tenants.log().Warn("matura: event left to the next catch-up", "event", e.ID, "tenant", tenant,
-						"reason", why)
-				}
-			}
-		}
+	if h.Apply == nil {
+		err = errors.New("matura: the webhook handler has no Apply")
 	} else {
-		err = pgx.BeginFunc(r.Context(), h.DB, func(tx pgx.Tx) error {
-			_, err := h.Contract.Apply(r.Context(), tx, &e)
-			return err
-		})
+		err = h.Apply(r.Context(), &e)
 	}
 	switch {
 	case errors.Is(err, ErrInvalidEvent), errors.Is(err, ErrNotRouted):

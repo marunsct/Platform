@@ -15,7 +15,7 @@ import httpx
 from sqlalchemy import create_engine, make_url, text
 from sqlalchemy.pool import NullPool
 
-PROBLEMS = "https://matura.dev/problems/"
+PROBLEMS = "urn:matura:problem:"
 
 
 def admin_url() -> str | None:

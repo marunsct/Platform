@@ -14,7 +14,7 @@ async function fakePermissions() {
     const body = JSON.parse(req.body || "{}");
     const path = new URL(req.url, "http://x").pathname;
     if (!path.startsWith("/v1/apps/notes/tenants/t1")) {
-      return [501, { type: "https://matura.dev/problems/permissions-not-configured", status: 501, detail: "no OpenFGA" }];
+      return [501, { type: "urn:matura:problem:permissions-not-configured", status: 501, detail: "no OpenFGA" }];
     }
     if (path.endsWith("/relations")) {
       body.writes.forEach((t: RelationTuple) => tuples.add(key(t)));

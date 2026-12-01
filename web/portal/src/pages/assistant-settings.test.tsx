@@ -132,7 +132,7 @@ describe("the model configuration page", () => {
   });
 
   it("puts a refusal at its field", async () => {
-    operatorPage({ "PATCH /admin/v1/assistant": { status: 400, body: { type: "https://matura.dev/problems/invalid-configuration", detail: "name the model, as the server calls it", field: "model" } } });
+    operatorPage({ "PATCH /admin/v1/assistant": { status: 400, body: { type: "urn:matura:problem:invalid-configuration", detail: "name the model, as the server calls it", field: "model" } } });
     await screen.findByText(/Fingerprint/);
     click("Turn on");
     await screen.findByText("Name the model, as the server calls it.");

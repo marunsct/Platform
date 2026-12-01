@@ -13,18 +13,29 @@ export {
   BadSignature, TOLERANCE_SECONDS, sign, verify, verify as verifySignature, type Body, type Secret, type VerifyOptions,
 } from "./signatures.js";
 export {
-  CONTRACT_VERSION, Contract, InvalidEvent, ddl, type Dialect, type Executor, type Hook, type MaturaEvent,
-  type QueryResult, type Statement,
+  CONTRACT_VERSION, Contract, InvalidEvent, ddl, leftEvents, listedIn, type Dialect, type Executor, type Hook,
+  type MaturaEvent, type QueryResult, type Statement,
 } from "./contract.js";
 export {
-  CursorExpired, MaturaAPI, MaturaAPIError, Sync, snapshotEvents, type ChangesPage, type CheckOptions,
+  CursorExpired, MaturaAPI, SNAPSHOT_PAGE, Sync, snapshotEvents, type ChangesPage, type CheckOptions,
   type Binding, type BindingCredentials, type CheckResult, type Credentials, type RelationTuple,
-  type MaturaAPIOptions, type MyTenant, type Placement, type Snapshot, type StorageRegistration, type SyncOptions, type Transaction,
+  type MaturaAPIOptions, type MyTenant, type Placement, type Snapshot, type SnapshotIndex, type StorageRegistration, type SyncOptions,
+  type TenantLeft, type Transaction,
 } from "./feed.js";
+export { MaturaAPIError, PROBLEM_TYPE_PREFIX, problemName, VERSION, withoutRetry } from "./errors.js";
+export {
+  EntitlementCache, hasFeature, type EntitlementCacheOptions, type MeterUsage, type Quota, type TenantEntitlements,
+  type Usage,
+} from "./entitlements.js";
+export {
+  FieldCipher, FieldError, TenantKeyDestroyed, TenantKeyUnavailable, type DataKey, type DataKeySource,
+  type FieldCipherOptions,
+} from "./fields.js";
 export { TenantSync, type PgConnection, type SyncReport, type TenantSyncOptions } from "./tenant-sync.js";
 export {
-  Forbidden, authenticate, header, requirePermission, requireTenant, webhookHandler, type HeaderBag,
-  type WebhookHandlerOptions, type WebhookResponse,
+  Forbidden, authenticate, currentPrincipal, errorAnswer, header, maturaMiddleware, requirePermission, requireTenant,
+  runWithPrincipal, webhookHandler, withPrincipal, type ErrorAnswer, type HeaderBag, type MiddlewareRequest,
+  type MiddlewareResponse, type RequireOptions, type WebhookHandlerOptions, type WebhookResponse,
 } from "./http.js";
 export {
   REVOCATION_WINDOW_SECONDS, Revocations, covers, type PollOptions, type Revocation,

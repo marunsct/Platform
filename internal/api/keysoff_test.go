@@ -95,7 +95,7 @@ func TestTurningTenantKeysOff(t *testing.T) {
 		res.Body.Close()
 		var doc map[string]any
 		if res.StatusCode != http.StatusNotImplemented || json.Unmarshal(body, &doc) != nil ||
-			doc["type"] != "https://matura.dev/problems/tenant-keys-off" || doc["plaintext"] != nil {
+			doc["type"] != "urn:matura:problem:tenant-keys-off" || doc["plaintext"] != nil {
 			t.Errorf("%s %s with tenant keys off: %d %s", c.method, c.path, res.StatusCode, body)
 		}
 	}

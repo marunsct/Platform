@@ -9,6 +9,7 @@
  */
 
 import type { MaturaEvent } from "./contract.js";
+import { withoutRetry } from "./errors.js";
 import type { BindingCredentials } from "./feed.js";
 import type { Principal } from "./principal.js";
 import { classify, RoutingError, TenantError, TenantNotReady, tenantIdOf } from "./tenant.js";
@@ -224,7 +225,8 @@ export class TenantKeys {
       const generation = this.generation.get(tenant) ?? 0;
       let space: KeySpace;
       try {
-        space = spaceOf(tenant, await this.o.api.bindingCredentials(this.o.app, tenant, this.service));
+        // no retries: credentials already held serve instead, and a request is waiting
+        space = spaceOf(tenant, await withoutRetry(() => this.o.api.bindingCredentials(this.o.app, tenant, this.service)));
       } catch (err) {
         return this.failed(tenant, err);
       }

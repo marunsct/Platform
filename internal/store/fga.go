@@ -79,6 +79,15 @@ func (s *Store) SetFGACursor(ctx context.Context, cursor *int64) error {
 	})
 }
 
+// AdvanceFGACursor moves the cursor after changes were applied. A cursor cleared meanwhile stays cleared, so that a
+// full sync asked for while a round ran (`maturad reconcile`) is not lost.
+func (s *Store) AdvanceFGACursor(ctx context.Context, cursor int64) error {
+	return s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE fga_state SET cursor = $1, synced_at = now() WHERE cursor IS NOT NULL`, cursor)
+		return err
+	})
+}
+
 // SkipFGAChange moves the sync's cursor past a change it cannot apply, counts it and records it in the installation's
 // audit log. Nothing applies the change afterwards; a full sync (a cleared cursor) mirrors what is then true.
 func (s *Store) SkipFGAChange(ctx context.Context, c Change, cause error) error {

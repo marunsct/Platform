@@ -3,7 +3,7 @@
 # through mail catchers (Mailpit) that require a login, over STARTTLS and over TLS, and the commands the guide gives for
 # an existing realm do what they say. Uses test.sh's img, long, tmp, chart, render, pass and fail.
 echo "# outgoing email (live)"
-net=matura-deploytest-mail kc=matura-deploytest-mail-kc
+net=matura-deploytest-mail${DEPLOYTEST_SUFFIX:-} kc=matura-deploytest-mail-kc${DEPLOYTEST_SUFFIX:-}
 catchers=(starttls tls plain untrusted)
 mail_cleanup() {
   docker rm -f -v "$kc" >/dev/null 2>&1

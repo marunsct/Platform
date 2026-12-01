@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/marunsct/Platform/internal/metrics/stats"
 	"github.com/marunsct/Platform/internal/reqinfo"
 	"github.com/marunsct/Platform/internal/store"
 )
@@ -139,6 +140,7 @@ func cut(s string, n int) string {
 // auditDenied records a refused request in the tenant's audit log (or the installation's when the path names no
 // tenant), unless the caller has had that refusal recorded too often lately. It never fails the response.
 func (s *Server) auditDenied(r *http.Request, reason string) {
+	stats.Denied(reason) // every one, also those the limit below keeps out of the audit log
 	p := principalFrom(r.Context())
 	var tid uuid.UUID
 	if v := r.PathValue("tid"); v != "" {

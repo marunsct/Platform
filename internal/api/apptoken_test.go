@@ -222,9 +222,9 @@ func TestAppTokenReadsItsUsersOrganisationsOnly(t *testing.T) {
 	op.must(http.StatusNoContent, "POST", "/admin/v1/users/"+sam.user.String()+":revoke-tokens", nil)
 	time.Sleep(1100 * time.Millisecond)
 	if code, out, raw := call(mine, "GET", "/v1/me/tenants"); code != http.StatusUnauthorized ||
-		out["type"] != "https://matura.dev/problems/token-revoked" {
+		out["type"] != "urn:matura:problem:token-revoked" {
 		t.Errorf("revoked: %d %s", code, raw)
 	}
-	later := sign(func(c jwt.MapClaims) { c["iat"] = time.Now().Add(2 * time.Second).Unix() })
+	later := sign(func(c jwt.MapClaims) { c["iat"] = time.Now().Add(10 * time.Second).Unix() })
 	list(later, "", "acme", "noapp no app_not_enabled")
 }

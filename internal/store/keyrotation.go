@@ -41,6 +41,9 @@ var sealedColumns = []sealedColumn{
 	byColumn("binding", "id", "pending_role_secret", "placement:", ":runtime").as("placement"),
 	byColumn("binding", "id", "pending_owner_secret", "placement:", ":owner").as("placement"),
 	byColumn("webhook_endpoint", "id", "secret", "webhook:", ""),
+	// the secret a rotation replaced, while it still signs (it was moved from secret, so it has the same data)
+	{table: "webhook_endpoint", column: "previous_secret", id: "id::text", match: "id = $1::uuid",
+		where: "previous_secret_expires_at > now()", aad: "webhook:"},
 	byColumn("audit_sink", "id", "secret", "audit_sink:", ""),
 	byColumn("tenant_sso", "tenant_id", "client_secret", "tenant_sso:", ""),
 	byColumn("tenant_key_provider", "tenant_id", "config", "tenant_key_provider:", ""),
@@ -222,18 +225,29 @@ type RewrapResult struct {
 // earlier key-encryption keys can be removed from the configuration. Secrets sealed under tenant keys are left as
 // they are (their tenant keys are rewrapped). Key services are called with no transaction open and each row is saved on
 // its own, only if it still holds what was read: a run that is cut short keeps its progress and can be repeated, and a
-// row changed meanwhile (a new password, a destroyed or moved tenant key) is left as it now is.
-func (s *Store) RewrapSecrets(ctx context.Context, ring *secrets.Ring) (RewrapResult, error) {
+// row changed meanwhile (a new password, a destroyed or moved tenant key) is left as it now is. progress, when given and
+// not nil, is told how many of the secrets are done before each one and at the end.
+func (s *Store) RewrapSecrets(ctx context.Context, ring *secrets.Ring, progress ...func(done, total int)) (RewrapResult, error) {
 	res := RewrapResult{Failed: map[string]int{}}
 	ctx = LongWork(ctx)
 	items, err := s.sealedItems(ctx)
 	if err != nil {
 		return res, err
 	}
+	tell := func(done int) {
+		for _, p := range progress {
+			if p != nil {
+				p(done, len(items))
+			}
+		}
+	}
+	handled := 0
+	defer func() { tell(handled) }()
 	for _, it := range items {
 		if err = ctx.Err(); err != nil {
 			break
 		}
+		tell(handled)
 		out, changed, rerr := ring.Rewrap(it.ct, it.aad())
 		switch {
 		case rerr != nil:
@@ -259,6 +273,7 @@ func (s *Store) RewrapSecrets(ctx context.Context, ring *secrets.Ring) (RewrapRe
 		if err != nil {
 			break
 		}
+		handled++
 	}
 	// recorded even when the run was cut short: what it saved stays saved
 	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)

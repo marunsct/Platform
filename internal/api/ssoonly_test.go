@@ -87,7 +87,7 @@ func TestSSOOnly(t *testing.T) {
 	fake.Flows = []string{"matura browser", "matura post broker login"}
 	fake.Unlock()
 	if code, out := owner.do("PATCH", base, map[string]any{"sso_only": true}); code != 422 ||
-		out["type"] != "https://matura.dev/problems/realm-outdated" {
+		out["type"] != "urn:matura:problem:realm-outdated" {
 		t.Fatalf("outdated realm: %d %v", code, out)
 	}
 	fake.Lock()

@@ -78,5 +78,7 @@
 | Sign-ins fail during or after an upgrade; your own Keycloak gets 404 from Matura | The internal API moved to port 6007. See [upgrade](production.md#how-to-upgrade). |
 | Keycloak pods stay in `Init` | They wait until maturad answers on port 6007. Check `kubectl logs deploy/matura`. |
 | Anyone with a database login can run `matura_audit_purge` after a restore | Run `maturad migrate` (an upgrade or restart that migrates does too): it takes the right back. See [restore](production.md#how-to-restore). |
-| `403 operator-second-factor-required` from a script | The token must show a second factor. See [Scripts and CI](../guide/kubernetes.md#scripts-and-ci). |
-| `403 operator-service-account` | Scripts must use a person-like account, not a client's service account. |
+| `403 operator-second-factor-required` from a script | The token must show a second factor; or give the script an operator token. See [Scripts and CI](../guide/kubernetes.md#scripts-and-ci). |
+| `403 operator-service-account` | Scripts must use an operator token or a person-like account, not a client's service account. |
+| `403 operator-token-scope` | The operator token lacks the scope the problem names (`scope`), or no token may call that address (`scope` is null). Make a token with that scope; see [Scripts and CI](../guide/kubernetes.md#scripts-and-ci). |
+| `401` with a `mop_` token | The operator token is wrong, expired (90 days at most) or revoked. Make a new one. |

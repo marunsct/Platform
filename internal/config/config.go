@@ -44,28 +44,34 @@ type Config struct {
 	KEK                  string // base64 key-encryption key for stored secrets
 	KEKProvider          string // where the key-encryption key lives: local (MATURA_KEK), transit, awskms, gcpkms, azurekv
 	InternalToken        string // shared with Keycloak's Matura extension for /internal/v1
-	EventSource          string // CloudEvents source of this installation
-	PublicURL            string // where people reach maturad, for links in emails
-	InviteAcceptURL      string // page invitation links open; default <PublicURL>/invitations/accept
-	PortalClientID       string // public Keycloak client the portal and the accept page sign in with (PKCE)
-	SMTPAddr             string // host:port of the mail relay; empty: emails are queued but not sent
-	SMTPFrom             string
-	SMTPUser             string
-	SMTPPassword         string
-	DeleteGrace          time.Duration // how long a deleted tenant can be restored; default 30 days
-	TenantSignup         string        // who may create tenants: open (anyone signed in, the default) or operators
-	ShutdownDelay        time.Duration // how long maturad keeps serving after readiness fails on shutdown
-	RateLimits           RateLimits
-	TrustedProxies       []netip.Prefix // reverse proxies whose X-Forwarded-For is believed (IP allow-lists, audit)
-	KeycloakURL          string         // Keycloak base URL maturad calls (default: from Issuer)
-	KeycloakClientID     string         // confidential client whose service account manages the realm
-	KeycloakSecret       string         // empty: session, MFA and SSO endpoints answer 503
-	ProductName          string         // name shown on the trust page and in readiness reports
-	TrustPage            bool           // serve the public trust page at /trust (MATURA_TRUST_PAGE=on)
-	SecurityContact      string         // optional address the trust page gives for security reports
-	OpenFGAURL           string         // OpenFGA HTTP API; empty turns fine-grained permissions off (TS11)
-	OpenFGAToken         string         // OpenFGA preshared key, if it requires one
-	OpenFGAStore         string         // name of the installation's OpenFGA store
+	// InternalTokenPrevious are earlier internal tokens still accepted (MATURA_INTERNAL_TOKEN_PREVIOUS, comma
+	// separated), for changing the token without a sign-in outage.
+	InternalTokenPrevious []string
+	// MaxTokenLifetime is the longest an access token may live, exp minus iat (MATURA_MAX_TOKEN_LIFETIME, default
+	// 10 minutes). How long revocations are kept follows it.
+	MaxTokenLifetime time.Duration
+	EventSource      string // CloudEvents source of this installation
+	PublicURL        string // where people reach maturad, for links in emails
+	InviteAcceptURL  string // page invitation links open; default <PublicURL>/invitations/accept
+	PortalClientID   string // public Keycloak client the portal and the accept page sign in with (PKCE)
+	SMTPAddr         string // host:port of the mail relay; empty: emails are queued but not sent
+	SMTPFrom         string
+	SMTPUser         string
+	SMTPPassword     string
+	DeleteGrace      time.Duration // how long a deleted tenant can be restored; default 30 days
+	TenantSignup     string        // who may create tenants: open (anyone signed in, the default) or operators
+	ShutdownDelay    time.Duration // how long maturad keeps serving after readiness fails on shutdown
+	RateLimits       RateLimits
+	TrustedProxies   []netip.Prefix // reverse proxies whose X-Forwarded-For is believed (IP allow-lists, audit)
+	KeycloakURL      string         // Keycloak base URL maturad calls (default: from Issuer)
+	KeycloakClientID string         // confidential client whose service account manages the realm
+	KeycloakSecret   string         // empty: session, MFA and SSO endpoints answer 503
+	ProductName      string         // name shown on the trust page and in readiness reports
+	TrustPage        bool           // serve the public trust page at /trust (MATURA_TRUST_PAGE=on)
+	SecurityContact  string         // optional address the trust page gives for security reports
+	OpenFGAURL       string         // OpenFGA HTTP API; empty turns fine-grained permissions off (TS11)
+	OpenFGAToken     string         // OpenFGA preshared key, if it requires one
+	OpenFGAStore     string         // name of the installation's OpenFGA store
 	// Outbound says what URLs tenants supply may reach: public addresses, MATURA_OUTBOUND_ALLOW and, in
 	// development, loopback and private addresses.
 	Outbound outbound.Policy
@@ -306,6 +312,16 @@ func FromEnv() (Config, error) {
 	if c.MigrateLockTimeout, err = migrateLockTimeout(); err != nil {
 		return c, err
 	}
+	for _, t := range strings.Split(os.Getenv("MATURA_INTERNAL_TOKEN_PREVIOUS"), ",") {
+		if t = strings.TrimSpace(t); t != "" {
+			c.InternalTokenPrevious = append(c.InternalTokenPrevious, t)
+		}
+	}
+	lifetime := getenv("MATURA_MAX_TOKEN_LIFETIME", "10m")
+	if c.MaxTokenLifetime, err = time.ParseDuration(lifetime); err != nil || c.MaxTokenLifetime < time.Minute ||
+		c.MaxTokenLifetime > 24*time.Hour {
+		return c, fmt.Errorf("MATURA_MAX_TOKEN_LIFETIME must be a duration from 1m to 24h such as 10m, got %q", lifetime)
+	}
 	if c.DBStatementTimeout, err = databaseLimit("MATURA_DB_STATEMENT_TIMEOUT", "30s"); err != nil {
 		return c, err
 	}
@@ -460,6 +476,14 @@ func (c Config) Validate() error {
 	}
 	if c.InternalToken != "" && len(c.InternalToken) < 32 {
 		return errors.New("MATURA_INTERNAL_TOKEN must be at least 32 characters (openssl rand -hex 32)")
+	}
+	if len(c.InternalTokenPrevious) > 0 && c.InternalToken == "" {
+		return errors.New("MATURA_INTERNAL_TOKEN_PREVIOUS needs MATURA_INTERNAL_TOKEN, the token Keycloak is moving to")
+	}
+	for _, t := range c.InternalTokenPrevious {
+		if len(t) < 32 {
+			return errors.New("every token of MATURA_INTERNAL_TOKEN_PREVIOUS must be at least 32 characters")
+		}
 	}
 	if c.InternalAddr != "" && c.InternalToken == "" {
 		return errors.New("MATURA_INTERNAL_ADDR needs MATURA_INTERNAL_TOKEN: without the token the internal API is not served")

@@ -591,10 +591,10 @@ async def test_one_fastapi_handler_serves_all_three_modes(fake, tenants):
             r = await call(a, "x")
             assert (r.status_code, r.headers["retry-after"]) == (503, "5")
             assert r.headers["content-type"] == "application/problem+json"
-            assert r.json()["type"].endswith("/tenant-not-ready")
+            assert r.json()["type"] == "urn:matura:problem:tenant-not-ready"
             fake.tenants[a].update(state="ready", suspended=True)
             r = await call(a, "x")
-            assert r.status_code == 403 and r.json()["type"].endswith("/tenant-suspended")
+            assert r.status_code == 403 and r.json()["type"] == "urn:matura:problem:tenant-suspended"
             r = await client.post("/notes", params={"body": "x"},
                                   headers={"authorization": "Bearer " + issuer.token()})
             assert r.status_code == 403

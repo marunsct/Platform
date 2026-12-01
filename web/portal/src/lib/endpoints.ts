@@ -62,6 +62,34 @@ const t = (tid: string) => `/v1/tenants/${encodeURIComponent(tid)}`;
 export const query = (q: object) => new URLSearchParams(Object.entries(q).filter(([, v]) => v) as [string, string][]);
 const items = <T>(p: Promise<Items<T>>) => p.then((r) => r.items);
 
+/** The page size the portal asks for: the most a list of /v1 gives at once. */
+export const PAGE = 1000;
+
+/**
+ * Every item of a list of /v1, following `next_cursor` a page at a time (the list convention: a list answers
+ * `next_cursor` only when it left items out), so that no list the portal shows is cut without a sign. The first page's
+ * other fields come with it.
+ */
+export async function everyPage<T, P extends { items: T[]; next_cursor?: string | null } = Items<T> & { next_cursor?: string | null }>(
+  api: ApiClient,
+  path: string,
+  q: Record<string, string> = {},
+): Promise<P> {
+  let first: P | undefined;
+  const all: T[] = [];
+  let cursor = "";
+  for (let n = 0; n < 1000; n++) {
+    const p = query({ ...q, limit: String(PAGE), cursor });
+    const page = await api.get<P>(`${path}?${p}`);
+    first ??= page;
+    all.push(...(page.items ?? []));
+    if (!page.next_cursor || page.next_cursor === cursor) return { ...first, items: all, next_cursor: null };
+    cursor = page.next_cursor;
+  }
+  throw new Error(`${path} does not end`);
+}
+const every = <T>(api: ApiClient, path: string, q?: Record<string, string>) => everyPage<T>(api, path, q).then((r) => r.items);
+
 export function endpoints(api: ApiClient) {
   return {
     /** The client itself, for the operator area's calls (operator/api.ts), which load with that area. */
@@ -80,19 +108,18 @@ export function endpoints(api: ApiClient) {
     keepAccess: (tid: string) => api.post<TenantAccess>(`${t(tid)}/access:keep`),
 
     // support access, the organisation's side: every request, its owners' answers and the setting
-    supportAccess: (tid: string) => items(api.get<Items<SupportAccess>>(`${t(tid)}/support-access`)),
+    supportAccess: (tid: string) => every<SupportAccess>(api, `${t(tid)}/support-access`),
     decideSupport: (tid: string, id: string, action: SupportDecision) =>
       api.post<SupportAccess>(`${t(tid)}/support-access/${id}:${action}`),
     setSupportPolicy: (tid: string, support_access: SupportPolicy, version: number) =>
       api.patch<Tenant>(t(tid), { support_access }, version),
 
     // support access, the operator's side: what they asked of this tenant (every operator's requests), and ending it
-    operatorSupport: (tid: string) =>
-      items(api.get<Items<SupportAccess>>(`/admin/v1/tenants/${encodeURIComponent(tid)}/support-access`)),
+    operatorSupport: (tid: string) => every<SupportAccess>(api, `/admin/v1/tenants/${encodeURIComponent(tid)}/support-access`),
     endSupport: (tid: string, id: string) =>
       api.post<SupportAccess>(`/admin/v1/tenants/${encodeURIComponent(tid)}/support-access/${id}:end`),
 
-    members: (tid: string) => items(api.get<Items<Member>>(`${t(tid)}/members`)),
+    members: (tid: string) => every<Member>(api, `${t(tid)}/members`),
     setMemberRole: (tid: string, uid: string, tenant_role: TenantRole) =>
       api.patch<Member>(`${t(tid)}/members/${uid}`, { tenant_role }),
     removeMember: (tid: string, uid: string) => api.del(`${t(tid)}/members/${uid}`),
@@ -101,7 +128,7 @@ export function endpoints(api: ApiClient) {
     signOutMember: (tid: string, uid: string) => api.post<void>(`${t(tid)}/members/${uid}:sign-out`),
     resetMemberMFA: (tid: string, uid: string) => api.post<{ removed: number }>(`${t(tid)}/members/${uid}:reset-mfa`),
 
-    invitations: (tid: string) => items(api.get<Items<Invitation>>(`${t(tid)}/invitations`)),
+    invitations: (tid: string) => every<Invitation>(api, `${t(tid)}/invitations`),
     invite: (tid: string, body: { email: string; tenant_role: TenantRole; app_roles: InvitedRole[]; collections?: string[] }) =>
       api.post<Invitation>(`${t(tid)}/invitations`, { ...body, delivery: "link" }),
     resendInvitation: (tid: string, id: string) => api.post<Invitation>(`${t(tid)}/invitations/${id}:resend`),
@@ -111,7 +138,7 @@ export function endpoints(api: ApiClient) {
 
     launcher: (tid: string) => items(api.get<Items<LauncherItem>>(`${t(tid)}/launcher`)),
 
-    signupLinks: (tid: string) => api.get<SignupLinkList>(`${t(tid)}/signup-links`),
+    signupLinks: (tid: string) => everyPage<SignupLink, SignupLinkList>(api, `${t(tid)}/signup-links`),
     createSignupLink: (tid: string, body: NewSignupLink) => api.post<SignupLink>(`${t(tid)}/signup-links`, body),
     revokeSignupLink: (tid: string, id: string, removeMembers = false) =>
       api.request<{ removed: number }>("DELETE", `${t(tid)}/signup-links/${id}${removeMembers ? "?remove_members=true" : ""}`),
@@ -127,19 +154,19 @@ export function endpoints(api: ApiClient) {
     enableApp: (tid: string, app: string) => api.put<TenantApp>(`${t(tid)}/apps/${encodeURIComponent(app)}`),
     disableApp: (tid: string, app: string) => api.del(`${t(tid)}/apps/${encodeURIComponent(app)}`),
 
-    grants: (tid: string) => items(api.get<Items<Grant>>(`${t(tid)}/grants`)),
+    grants: (tid: string) => every<Grant>(api, `${t(tid)}/grants`),
     grant: (tid: string, body: { app: string; user_id: string; role: string; workspace_id?: string }) =>
       api.post<Grant>(`${t(tid)}/grants`, body),
     revokeGrant: (tid: string, id: string) => api.del(`${t(tid)}/grants/${id}`),
 
-    workspaces: (tid: string) => items(api.get<Items<Workspace>>(`${t(tid)}/workspaces`)),
+    workspaces: (tid: string) => every<Workspace>(api, `${t(tid)}/workspaces`),
     createWorkspace: (tid: string, name: string) => api.post<Workspace>(`${t(tid)}/workspaces`, { name }),
     renameWorkspace: (tid: string, wid: string, name: string) =>
       api.patch<Workspace>(`${t(tid)}/workspaces/${wid}`, { name }),
 
     roles: (app: string) => items(api.get<Items<Role>>(`/v1/apps/${encodeURIComponent(app)}/roles`)),
 
-    agents: (tid: string) => items(api.get<Items<Agent>>(`${t(tid)}/agents`)),
+    agents: (tid: string) => every<Agent>(api, `${t(tid)}/agents`),
     createAgent: (
       tid: string,
       body: { kind: "service" | "agent"; name: string; description?: string; expires_at?: string; grants?: { app: string; role: string }[] },
@@ -199,7 +226,7 @@ export function endpoints(api: ApiClient) {
       api.patch<RoleCollection>(`${t(tid)}/role-collections/${id}`, body, version),
     deleteRoleCollection: (tid: string, id: string) => api.del(`${t(tid)}/role-collections/${id}`),
     collectionAssignments: (tid: string, id: string) =>
-      items(api.get<Items<RoleCollectionAssignment>>(`${t(tid)}/role-collections/${id}/assignments`)),
+      every<RoleCollectionAssignment>(api, `${t(tid)}/role-collections/${id}/assignments`),
     assignRoleCollection: (tid: string, id: string, to: { user_id: string } | { group: string }) =>
       api.post<RoleCollectionAssignment>(`${t(tid)}/role-collections/${id}/assignments`, to),
     unassignRoleCollection: (tid: string, id: string, aid: string) => api.del(`${t(tid)}/role-collections/${id}/assignments/${aid}`),

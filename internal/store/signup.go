@@ -322,19 +322,28 @@ func getSignupLink(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID, lock 
 }
 
 // ListSignupLinks lists the organisation's sign-up links, the newest first, with their sealed codes (the API opens
-// those of usable links only).
-func (s *Store) ListSignupLinks(ctx context.Context, sc Scope, tenantID uuid.UUID) ([]SignupLink, error) {
-	var out []SignupLink
-	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
+// those of usable links only), a page at a time; next is "" on the last page.
+func (s *Store) ListSignupLinks(ctx context.Context, sc Scope, tenantID uuid.UUID, p Page) (out []SignupLink, next string, err error) {
+	after, err := p.after("signup-links", "tu")
+	if err != nil {
+		return nil, "", err
+	}
+	err = s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT `+signupLinkCols+signupLinkFrom+` WHERE l.tenant_id = $1
-			ORDER BY l.created_at DESC, l.id LIMIT 200`, tenantID)
+				AND ($2 OR (l.created_at, l.id) < ($3, $4::uuid))
+			ORDER BY l.created_at DESC, l.id DESC LIMIT $5`, tenantID, after == nil, timeOr(keyAt(after, 0)),
+			uuidOr(keyAt(after, 1)), p.Size()+1)
 		if err != nil {
 			return err
 		}
 		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (SignupLink, error) { return scanSignupLink(r) })
 		return err
 	})
-	return out, err
+	if err != nil {
+		return nil, "", err
+	}
+	out, next = cut(out, p, "signup-links", func(l SignupLink) []string { return []string{timeKey(l.CreatedAt), l.ID.String()} })
+	return out, next, nil
 }
 
 // RevokeSignupLink ends a link: it stops working at once, for everyone. With removeMembers, the people who joined with

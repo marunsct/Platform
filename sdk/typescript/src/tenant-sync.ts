@@ -20,7 +20,12 @@
 import { createHash } from "node:crypto";
 
 import { InvalidEvent, type Contract, type Executor, type MaturaEvent, type QueryResult } from "./contract.js";
-import { CursorExpired, MaturaAPIError, snapshotEvents, type MaturaAPI, type Placement, type Snapshot } from "./feed.js";
+import { PRUNE_BATCH, listedIn } from "./contract.js";
+import { withoutRetry } from "./errors.js";
+import {
+  CursorExpired, MaturaAPIError, PRUNE_BATCHES, PRUNE_EVERY_MS, snapshotEvents, type MaturaAPI, type Placement,
+  type Snapshot, type SnapshotIndex,
+} from "./feed.js";
 import type { Revocations } from "./revocations.js";
 import { LOGIN_DELAYS_MS, RoutingError, classify, refusedLogin, routeOf, sslOf, type Route } from "./tenant.js";
 
@@ -171,16 +176,19 @@ const objectOf = (v: unknown): Record<string, unknown> =>
   v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
 
 /** A tenant's snapshot holds that tenant's rows and nothing else. */
-function checkSnapshot(tenant: string, snap: Snapshot): void {
+/**
+ * A page of a tenant's snapshot holds that tenant's rows and nothing else. `members` collects the users whose
+ * memberships the pages so far held; a user who is not among them is left out (memberships come before users, so this
+ * is someone who joined while the pages were read, whom the feed brings).
+ */
+function checkPage(tenant: string, snap: Snapshot, members: Set<string>): Snapshot {
   const foreign = new RoutingError(`the snapshot of tenant ${tenant} holds another tenant's rows`);
   if (snap.tenant && uuidOf(snap.tenant["id"]) !== tenant) throw foreign;
   const rows = [...(snap.placement ? [snap.placement] : []), ...(snap.workspaces ?? []), ...(snap.memberships ?? []),
     ...(snap.grants ?? [])];
   if (rows.some((row) => uuidOf(row["tenant_id"]) !== tenant)) throw foreign;
-  const members = new Set((snap.memberships ?? []).map((m) => uuidOf(m["user_id"])));
-  if ((snap.users ?? []).some((u) => !members.has(uuidOf(u["id"])))) {
-    throw new RoutingError(`the snapshot of tenant ${tenant} holds users who are not its members`);
-  }
+  for (const m of snap.memberships ?? []) members.add(uuidOf(m["user_id"]));
+  return { ...snap, users: (snap.users ?? []).filter((u) => members.has(uuidOf(u["id"]))) };
 }
 
 /**
@@ -198,6 +206,7 @@ export class TenantSync {
   private readonly credentials = new Map<string, Route>(); // by storage key
   private readonly shared = new Map<string, Set<string>>(); // shared storage key -> tenants seen in it
   private readonly down = new Map<string, number>(); // storage key -> leave it alone until then (webhooks only)
+  private prunedAt: number | undefined; // when the storages' matura_inbox was last pruned
   private active = 0;
   private readonly queue: (() => void)[] = [];
 
@@ -401,29 +410,35 @@ export class TenantSync {
     }
   }
 
-  /** The tenant's state, checked to be its own; null when it has disabled the app. */
-  private async snapshot(tenant: string): Promise<Snapshot | null> {
-    let snap: Snapshot;
+  /** The pages of the tenant's state, each checked to be its own; none when it has turned the app off. */
+  private async *snapshotPages(tenant: string): AsyncGenerator<Snapshot> {
+    const members = new Set<string>();
     try {
-      snap = await this.o.api.snapshot(this.o.app, tenant);
+      for await (const page of this.o.api.snapshotPages(this.o.app, tenant)) {
+        if (page.app_status === "disabled") return;
+        yield checkPage(tenant, page, members);
+      }
     } catch (err) {
-      if (err instanceof MaturaAPIError && err.status === 404) return null;
+      if (err instanceof MaturaAPIError && err.status === 404) return;
       throw err;
     }
-    checkSnapshot(tenant, snap);
-    return snap;
   }
 
-  /** Write the tenant's full state into the storage and note where; returns the snapshot's place in the feed. */
+  /**
+   * Write the tenant's full state into the storage, a page per transaction, and note where with the last page;
+   * returns the snapshot's place in the feed (its first page's).
+   */
   private async copy(c: Connection, s: Storage, tenant: string, report: SyncReport): Promise<number | null> {
-    const snap = await this.snapshot(tenant);
-    if (!snap) return null;
-    await this.transaction(c, s, async () => {
-      for (const e of snapshotEvents(snap)) await this.o.contract.apply(c, e, { dedupe: false });
-      await this.o.contract.saveCursor(c, s.key, `copy:${tenant}`);
-    });
-    report.copied.push(tenant);
-    return Number(snap.cursor);
+    let at: number | null = null;
+    for await (const page of this.snapshotPages(tenant)) {
+      if (at === null) at = Number(page.cursor);
+      await this.transaction(c, s, async () => {
+        for (const e of snapshotEvents(page)) await this.o.contract.apply(c, e, { dedupe: false });
+        if (!page.next_page) await this.o.contract.saveCursor(c, s.key, `copy:${tenant}`);
+      });
+    }
+    if (at !== null) report.copied.push(tenant);
+    return at;
   }
 
   private async copyIfMissing(c: Connection, s: Storage, tenant: string, report: SyncReport): Promise<void> {
@@ -431,8 +446,12 @@ export class TenantSync {
     if (done !== s.key) await this.copy(c, s, tenant, report);
   }
 
-  /** Read the storage's place in the feed and give it the full copies it lacks. */
-  private async prepare(s: Storage, scope: Scope, report: SyncReport, expired: boolean): Promise<void> {
+  /**
+   * Read the storage's place in the feed and give it the full copies it lacks. A storage that starts afresh (no place,
+   * or one that expired) is then repaired with the index ({@link Contract.applyLeft}, {@link Contract.reconcile}):
+   * roles deleted and tenants that left or were purged while it was not kept current.
+   */
+  private async prepare(s: Storage, scope: Scope, report: SyncReport, expired: boolean, index?: SnapshotIndex): Promise<void> {
     await this.authorise(s);
     const c = await this.connect(s, scope);
     try {
@@ -459,7 +478,13 @@ export class TenantSync {
           return;
         }
         from = first;
-        await this.transaction(c, s, () => this.o.contract.saveCursor(c, String(from)));
+        await this.transaction(c, s, async () => {
+          if (index) {
+            await this.o.contract.applyLeft(c, this.o.app, index.tenants_left);
+            await this.o.contract.reconcile(c, index, listedIn(index));
+          }
+          await this.o.contract.saveCursor(c, String(from));
+        });
       } else {
         from = Number(cursor);
         if (!Number.isSafeInteger(from)) throw new Error(`the stored cursor ${cursor} is not a position of the feed`);
@@ -515,6 +540,7 @@ export class TenantSync {
   /** Work for every storage, a few at once, each within its time. */
   private async each(
     storages: Storage[], report: SyncReport, work: (s: Storage, scope: Scope) => Promise<void>, deadline?: number,
+    failed: (s: Storage, err: unknown) => void = (s, err) => this.giveUp(s, err, report),
   ): Promise<void> {
     await Promise.all(storages.map(async (s) => {
       const reached = await this.slot(async () => {
@@ -529,7 +555,7 @@ export class TenantSync {
             }),
           ]);
         } catch (err) {
-          this.giveUp(s, err, report);
+          failed(s, err);
         } finally {
           clearTimeout(timer);
           scope.end();
@@ -597,9 +623,11 @@ export class TenantSync {
   private async fillUser(c: Connection, tenant: string, user: string): Promise<void> {
     const row = (await c.query("SELECT version::text AS version FROM matura_user WHERE id = $1", [user])).rows?.[0];
     if (!row || row["version"] !== "0") return;
-    const snap = await this.snapshot(tenant);
-    const users = (snap?.users ?? []).filter((u) => uuidOf(u["id"]) === user);
-    for (const e of snapshotEvents({ cursor: "", users })) await this.o.contract.apply(c, e, { dedupe: false });
+    for await (const page of this.snapshotPages(tenant)) {
+      const users = (page.users ?? []).filter((u) => uuidOf(u["id"]) === user);
+      for (const e of snapshotEvents({ cursor: "", users })) await this.o.contract.apply(c, e, { dedupe: false });
+      if (users.length) return; // the rest of the snapshot is not needed
+    }
   }
 
   /** Events into one storage, in order. A tenant whose event fails is left out of the rest of the run. */
@@ -652,10 +680,10 @@ export class TenantSync {
   async catchUp(maxPages = 1000): Promise<SyncReport> {
     const run = newRun();
     const { report, storages } = run;
-    const index = await this.o.api.snapshot(this.o.app);
-    await this.placeAll(index.tenants ?? [], run);
+    const index = await this.o.api.index(this.o.app);
+    await this.placeAll(index.tenants, run);
     const running = (): Storage[] => [...storages.values()].filter((s) => !s.stopped);
-    await this.each(running(), report, (s, scope) => this.prepare(s, scope, report, false));
+    await this.each(running(), report, (s, scope) => this.prepare(s, scope, report, false, index));
     let reading = running();
     if (!reading.length) return tidy(report);
     let position = Math.min(...reading.map((s) => s.floor));
@@ -666,7 +694,7 @@ export class TenantSync {
       } catch (err) {
         if (!(err instanceof CursorExpired)) throw err;
         const behind = running().filter((s) => !s.lazy && s.floor <= position);
-        await this.each(behind, report, (s, scope) => this.prepare(s, scope, report, true));
+        await this.each(behind, report, (s, scope) => this.prepare(s, scope, report, true, index));
         reading = running().filter((s) => !s.lazy);
         const lowest = Math.min(...reading.map((s) => s.floor));
         if (!reading.length || lowest <= position) break;
@@ -681,7 +709,24 @@ export class TenantSync {
     }
     const unsaved = running().filter((s) => !s.lazy && s.safe > s.saved);
     await this.each(unsaved, report, async (s, scope) => this.save(await this.connect(s, scope), s));
+    await this.prune(running());
     return tidy(report);
+  }
+
+  /**
+   * Forget old event ids in each storage, at most once an hour. A storage where that fails is not reported and not left
+   * alone: it is tried again next time.
+   */
+  private async prune(storages: Storage[]): Promise<void> {
+    const now = Date.now();
+    if (this.prunedAt !== undefined && now - this.prunedAt < PRUNE_EVERY_MS) return;
+    this.prunedAt = now;
+    await this.each(storages, newRun().report, async (s, scope) => {
+      const c = await this.connect(s, scope);
+      for (let i = 0; i < PRUNE_BATCHES && !scope.over; i++) {
+        if ((await this.transaction(c, s, () => this.o.contract.pruneInbox(c))) < PRUNE_BATCH) break;
+      }
+    }, undefined, (s, err) => this.warn(`matura: pruning matura_inbox of ${[...s.members.keys()].join(", ")} failed`, err));
   }
 
   /** Route one page of the feed and write it. */
@@ -749,7 +794,12 @@ export class TenantSync {
    * change, since no storage's place in the feed moves here. Throws {@link InvalidEvent} or {@link RoutingError} for an
    * event that is malformed or whose tenant is missing or contradictory.
    */
-  async apply(event: MaturaEvent): Promise<SyncReport> {
+  apply(event: MaturaEvent): Promise<SyncReport> {
+    // no retries: the webhook has little time, and the next catch-up delivers what it could not
+    return withoutRetry(() => this.applyNow(event));
+  }
+
+  private async applyNow(event: MaturaEvent): Promise<SyncReport> {
     const r = this.route(event);
     this.seen(event);
     const run = newRun();
@@ -762,7 +812,7 @@ export class TenantSync {
       await Promise.race([
         r.kind === "tenant"
           ? this.place(r.who, run)
-          : this.o.api.snapshot(this.o.app).then((index) => this.placeAll(index.tenants ?? [], run, deadline)),
+          : this.o.api.index(this.o.app).then((index) => this.placeAll(index.tenants, run, deadline)),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new Error("maturad did not answer in time")), timeout);
         }),

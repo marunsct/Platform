@@ -87,6 +87,10 @@ spec:
     {{- else }}
     - ports: [{ port: 6002 }]
     {{- end }}
+    {{- if and ((.Values.keycloak.metrics).serviceMonitor).enabled .Values.networkPolicy.metricsFrom }}
+    - from: {{- toYaml .Values.networkPolicy.metricsFrom | nindent 8 }}
+      ports: [{ port: 9000 }]
+    {{- end }}
     - from:                                       # cache replication between Keycloak pods only
         - podSelector:
             matchLabels: {{- include "matura.selector" (dict "root" . "component" "keycloak") | nindent 14 }}

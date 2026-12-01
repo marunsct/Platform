@@ -24,9 +24,12 @@ What it does:
   home     gives the same client the account page (<maturad>/portal/account) as its home address, so that Keycloak's
            error pages offer a way back: such as after connecting a Google account that another account uses, which
            Keycloak does not answer with a return to the portal. An address set by hand is left alone.
-  events   adds the events of linking and unlinking Google and GitHub to the kinds the realm keeps, when it keeps a list
-           of kinds (an empty list keeps every kind). Nothing is taken from the list, and whether events are kept at all
-           is not changed.
+  events   adds the events of linking and unlinking Google and GitHub, and of a token refused after a sign-in
+           (CODE_TO_TOKEN_ERROR: an organisation's portal refusing a person who is not a member), to the kinds the realm
+           keeps, when it keeps a list of kinds (an empty list keeps every kind). Nothing is taken from the list, and
+           whether events are kept at all is not changed.
+  listener adds Matura's event listener "matura-events", which reports sign-ins, failed sign-ins and sign-outs to
+           maturad's audit log, to the realm's event listeners. The listeners already there are kept.
 
 The Keycloak it talks to must run Matura's image of this release (it refuses to change anything otherwise). Needs
 Python 3 only. KC_ADMIN_TOKEN (an access token of a realm administrator) can be given instead of a user and password.
@@ -53,8 +56,10 @@ STOCK_THEMES = ("", "keycloak", "keycloak.v2")
 CONSOLE = "matura-console"
 ACCEPT, CONSENT = "/invitations/accept", "/agents/consent"
 HOME = "/portal/account"
-LINK_EVENTS = ["FEDERATED_IDENTITY_LINK", "FEDERATED_IDENTITY_LINK_ERROR", "REMOVE_FEDERATED_IDENTITY",
-               "REMOVE_FEDERATED_IDENTITY_ERROR"]
+# the kinds of events this release's realm keeps that an earlier one did not
+ADDED_EVENTS = ["FEDERATED_IDENTITY_LINK", "FEDERATED_IDENTITY_LINK_ERROR", "REMOVE_FEDERATED_IDENTITY",
+                "REMOVE_FEDERATED_IDENTITY_ERROR", "CODE_TO_TOKEN_ERROR"]
+LISTENER = "matura-events"
 
 
 def q(alias):
@@ -199,10 +204,23 @@ def home_missing(client):
     return found[0] if len(found) == 1 else None
 
 
-def link_events_missing(kc):
-    """The linking events the realm's list of kept event types lacks. An empty list keeps every type: nothing lacks."""
+def events_missing(kc):
+    """The event types the realm's list of kept types lacks. An empty list keeps every type: nothing lacks."""
     kept = (kc.call("GET", "") or {}).get("enabledEventTypes") or []
-    return [e for e in LINK_EVENTS if e not in kept] if kept else []
+    return [e for e in ADDED_EVENTS if e not in kept] if kept else []
+
+
+def listener_missing(kc):
+    """Whether the realm's event listeners lack Matura's."""
+    return LISTENER not in ((kc.call("GET", "") or {}).get("eventsListeners") or [])
+
+
+def listeners_offered(kc, url):
+    """The event listeners this Keycloak offers (its server info, outside the realm's admin path)."""
+    req = urllib.request.Request(url.rstrip("/") + "/admin/serverinfo", headers={"Authorization": "Bearer " + kc.token})
+    with urllib.request.urlopen(req, timeout=30) as res:
+        info = json.load(res)
+    return set((info.get("providers", {}).get("eventsListener", {}).get("providers") or {}).keys())
 
 
 def operator_condition(kc, role):
@@ -293,10 +311,13 @@ def main():
     elif console and not console.get("baseUrl"):
         plan.note(f'"{CONSOLE}" has no home address, and its redirect URIs do not name one maturad: set the client\'s '
                   f"Home URL to <maturad>{HOME} so that Keycloak's error pages offer a way back")
-    events = link_events_missing(kc)
+    events = events_missing(kc)
     if events:
-        plan.todo(f"the kinds of events the realm keeps gain {events}, so that linking and unlinking Google and GitHub "
-                  "are recorded")
+        plan.todo(f"the kinds of events the realm keeps gain {events}, so that linking and unlinking Google and GitHub, "
+                  "and tokens refused after a sign-in, are recorded")
+    listener = listener_missing(kc)
+    if listener:
+        plan.todo(f'the realm\'s event listeners gain "{LISTENER}", which records sign-ins in maturad\'s audit log')
 
     if not plan.pending:
         print(f"The realm {args.realm} is up to date.")
@@ -310,6 +331,8 @@ def main():
     lacking = sorted(needed - available(kc))
     if theme == "stock" and THEME not in themes_offered(kc, args.url):
         lacking.append(f"the sign-in theme {THEME}")
+    if listener and LISTENER not in listeners_offered(kc, args.url):
+        lacking.append(f"the event listener {LISTENER}")
     if lacking:
         sys.exit(f"this Keycloak does not offer {lacking}: run Matura's Keycloak image of this release first; "
                  "nothing was changed")
@@ -334,8 +357,13 @@ def main():
         print(f'done: the home address of "{CONSOLE}"', flush=True)
     if events:
         kept = kc.call("GET", "").get("enabledEventTypes") or []  # read again just before writing
-        kc.call("PUT", "", {"realm": args.realm, "enabledEventTypes": kept + link_events_missing(kc)})
+        kc.call("PUT", "", {"realm": args.realm, "enabledEventTypes": kept + events_missing(kc)})
         print("done: the kinds of events the realm keeps", flush=True)
+    if listener:
+        listeners = kc.call("GET", "").get("eventsListeners") or []  # read again just before writing
+        if LISTENER not in listeners:
+            kc.call("PUT", "", {"realm": args.realm, "eventsListeners": listeners + [LISTENER]})
+        print(f'done: the event listener "{LISTENER}"', flush=True)
     print("The realm is up to date. maturad makes the social sign-in providers you configured within two minutes, "
           "or at its next start.")
     return 0

@@ -21,6 +21,8 @@ from typing import Any
 
 import httpx
 
+from .errors import problem_name
+
 MODES = ("shared", "schema", "database")
 
 
@@ -147,7 +149,7 @@ def classify(tenant: str, exc: Exception) -> tuple[TenantError | None, bool]:
             typ, detail = str(body.get("type") or ""), str(body.get("detail") or "")
         except (ValueError, AttributeError):
             typ, detail = "", ""
-        name = typ.rstrip("/").rsplit("/", 1)[-1]
+        name = problem_name(typ)
         if name.endswith("tenant-suspended"):
             return TenantSuspended(tenant, detail or "the organisation is suspended"), False
         if name.endswith("tenant-not-ready") or status in (404, 409):

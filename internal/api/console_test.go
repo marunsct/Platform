@@ -20,7 +20,7 @@ import (
 func (c client) problem(want int, typ, method, path string, body any) map[string]any {
 	c.t.Helper()
 	code, out := c.do(method, path, body)
-	if code != want || out["type"] != "https://matura.dev/problems/"+typ {
+	if code != want || out["type"] != "urn:matura:problem:"+typ {
 		c.t.Fatalf("%s %s: %d %v, want %d %s", method, path, code, out, want, typ)
 	}
 	return out

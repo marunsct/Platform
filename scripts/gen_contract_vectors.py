@@ -315,7 +315,7 @@ def bindings_section() -> dict:
         call("app_binding_credentials", {"service": "main", "purpose": "runtime"}, "POST", base + "/main/credentials",
              shared, body={"purpose": "runtime"}),
         call("binding_credentials", {**at, "purpose": "runtime"}, "POST", base + "/reports/credentials",
-             {"type": "https://matura.dev/problems/tenant-suspended", "title": "Conflict", "status": 409,
+             {"type": "urn:matura:problem:tenant-suspended", "title": "Conflict", "status": 409,
               "detail": "the tenant is suspended"}, body={"tenant": tenant, "purpose": "runtime"}, status=409),
     ]
     return {"description": "The bindings calls (technical specification §7.9). For each: make the call named by "

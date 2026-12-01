@@ -1,0 +1,251 @@
+{{- /*
+Scheduled backups (docs/guide/backup.md): a CronJob runs scripts/backup.sh (files/backup.sh) to a volume, a second one
+restores the newest backup into throwaway databases and reports the result to maturad as evidence.
+*/}}
+{{- if .Values.backup.enabled }}
+{{- $b := .Values.backup }}
+{{- $fullname := include "matura.fullname" . }}
+{{- if not $b.database.existingSecret }}
+{{- fail "backup.enabled needs backup.database.existingSecret (key url: a superuser or BYPASSRLS role's URL without a database name; optionally password)" }}
+{{- end }}
+{{- $e := $b.encryption }}
+{{- if and $e.recipient $e.recipientSecret }}
+{{- fail "set backup.encryption.recipient or backup.encryption.recipientSecret, not both" }}
+{{- end }}
+{{- $encrypted := or $e.recipient $e.recipientSecret }}
+{{- if and (not $encrypted) (not $e.allowUnencrypted) (ne .Values.env "development") }}
+{{- fail "backups hold password hashes and second-factor secrets: set backup.encryption.recipientSecret (or recipient), or backup.encryption.allowUnencrypted=true if the volume and every copy are protected otherwise" }}
+{{- end }}
+{{- if and $b.restoreTest.enabled $e.recipientSecret (not $e.identitySecret) }}
+{{- fail "backup.restoreTest cannot read encrypted backups without backup.encryption.identitySecret: set it, or backup.restoreTest.enabled=false and test restores where the identity is" }}
+{{- end }}
+{{- if and $b.restoreTest.enabled $e.recipient (not $e.identitySecret) }}
+{{- fail "backup.restoreTest cannot read encrypted backups without backup.encryption.identitySecret: set it, or backup.restoreTest.enabled=false and test restores where the identity is" }}
+{{- end }}
+{{- if and $b.signing.keySecret $b.restoreTest.enabled (not $b.signing.verifyKeySecret) }}
+{{- fail "backup.signing.keySecret signs the backups: set backup.signing.verifyKeySecret (key key.pub) too, so that restore-test checks the signature" }}
+{{- end }}
+{{- $claim := $b.persistence.existingClaim | default (printf "%s-backup" $fullname) }}
+{{- $image := include "matura.image" (list . $b.image.repository $b.image.tag) }}
+{{- $security := merge (deepCopy ($b.podSecurityContext | default dict)) .Values.podSecurityContext }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $fullname }}-backup
+  labels: {{- include "matura.labels" . | nindent 4 }}
+data:
+  backup.sh: |- {{- .Files.Get "files/backup.sh" | nindent 4 }}
+{{- if not $b.persistence.existingClaim }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $claim }}
+  labels: {{- include "matura.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep   # uninstalling the release leaves the backups
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with $b.persistence.storageClassName }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $b.persistence.size | quote }}
+{{- end }}
+{{- $jobs := list (dict "name" "backup" "schedule" $b.schedule) }}
+{{- if $b.restoreTest.enabled }}
+{{- $jobs = append $jobs (dict "name" "restore-test" "schedule" $b.restoreTest.schedule) }}
+{{- end }}
+{{- range $job := $jobs }}
+{{- $test := eq $job.name "restore-test" }}
+{{- $copy := and (not $test) $b.copy.image.repository }}
+{{- $dbSecret := $b.database.existingSecret }}
+{{- if $test }}{{- $dbSecret = $b.restoreTest.databaseSecret | default $dbSecret }}{{- end }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  # a CronJob's name may have 52 characters
+  name: {{ $fullname | trunc (int (sub 51 (len $job.name))) | trimSuffix "-" }}-{{ $job.name }}
+  labels:
+    {{- include "matura.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: backup
+spec:
+  schedule: {{ $job.schedule | quote }}
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      {{- /* a restore test that failed has said so: running it again would report it twice */}}
+      backoffLimit: {{ if $test }}0{{ else }}{{ $b.backoffLimit }}{{ end }}
+      activeDeadlineSeconds: {{ $b.activeDeadlineSeconds }}
+      template:
+        metadata:
+          labels: {{- include "matura.podLabels" (list $ "backup" $b.podLabels) | nindent 12 }}
+          {{- with $b.podAnnotations }}
+          annotations: {{- toYaml . | nindent 12 }}
+          {{- end }}
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          {{- with include "matura.podSettings" $ }}{{ trim . | nindent 10 }}{{- end }}
+          securityContext: {{- toYaml $security | nindent 12 }}
+          {{- /* with backup.copy the backup runs first, and the copy only after it succeeded */}}
+          {{- if $copy }}
+          initContainers:
+          {{- else }}
+          containers:
+          {{- end }}
+            - name: {{ $job.name }}
+              image: {{ $image | quote }}
+              imagePullPolicy: {{ $b.image.pullPolicy }}
+              command: ["bash", "-ec"]
+              args:
+                {{- if $test }}
+                - |
+                  dir=$(bash /opt/matura/backup.sh latest /backups)
+                  exec bash /opt/matura/backup.sh restore-test "$dir"{{ if $b.restoreTest.tokenSecret }} --report "$REPORT_URL"{{ end }}
+                {{- else }}
+                - |
+                  bash /opt/matura/backup.sh backup "/backups/$(date -u +%Y-%m-%dT%H%M%SZ)"
+                  {{- if gt (int $b.retentionDays) 0 }}
+                  bash /opt/matura/backup.sh prune /backups {{ int $b.retentionDays }}
+                  {{- end }}
+                {{- end }}
+              securityContext: {{- toYaml $.Values.securityContext | nindent 16 }}
+              env:
+                - { name: HOME, value: /tmp }
+                - name: MATURA_BACKUP_URL
+                  valueFrom: { secretKeyRef: { name: {{ $dbSecret }}, key: url } }
+                - name: PGPASSWORD
+                  valueFrom: { secretKeyRef: { name: {{ $dbSecret }}, key: password, optional: true } }
+                {{- with $b.databases }}
+                - { name: MATURA_BACKUP_DATABASES, value: {{ . | quote }} }
+                {{- end }}
+                {{- if $test }}
+                {{- if $e.identitySecret }}
+                - { name: MATURA_BACKUP_IDENTITY, value: /etc/matura/backup/identity/identity }
+                {{- end }}
+                {{- if $b.signing.verifyKeySecret }}
+                - { name: MATURA_BACKUP_VERIFY_KEY, value: /etc/matura/backup/verify/key.pub }
+                {{- end }}
+                {{- if gt (int $b.restoreTest.maxAgeHours) 0 }}
+                - { name: MATURA_BACKUP_MAX_AGE_HOURS, value: {{ int $b.restoreTest.maxAgeHours | quote }} }
+                {{- end }}
+                {{- with $b.restoreTest.tokenSecret }}
+                - { name: REPORT_URL, value: "http://{{ $fullname }}:{{ $.Values.service.port }}" }
+                - name: MATURA_TOKEN
+                  valueFrom: { secretKeyRef: { name: {{ . }}, key: token } }
+                {{- end }}
+                {{- else }}
+                {{- if $e.recipient }}
+                - { name: MATURA_BACKUP_RECIPIENT, value: {{ $e.recipient | quote }} }
+                {{- else if $e.recipientSecret }}
+                - { name: MATURA_BACKUP_RECIPIENT, value: /etc/matura/backup/recipient/recipient }
+                {{- end }}
+                {{- if $b.signing.keySecret }}
+                - { name: MATURA_BACKUP_SIGNING_KEY, value: /etc/matura/backup/signing/key }
+                {{- end }}
+                {{- end }}
+              volumeMounts:
+                - { name: backups, mountPath: /backups{{ if $test }}, readOnly: true{{ end }} }
+                - { name: script, mountPath: /opt/matura, readOnly: true }
+                - { name: tmp, mountPath: /tmp }
+                {{- if and $test $e.identitySecret }}
+                - { name: identity, mountPath: /etc/matura/backup/identity, readOnly: true }
+                {{- end }}
+                {{- if and $test $b.signing.verifyKeySecret }}
+                - { name: verify, mountPath: /etc/matura/backup/verify, readOnly: true }
+                {{- end }}
+                {{- if and (not $test) $e.recipientSecret }}
+                - { name: recipient, mountPath: /etc/matura/backup/recipient, readOnly: true }
+                {{- end }}
+                {{- if and (not $test) $b.signing.keySecret }}
+                - { name: signing, mountPath: /etc/matura/backup/signing, readOnly: true }
+                {{- end }}
+                {{- if $.Values.trustedCA.existingSecret }}
+                # name a file here in the URL: ?sslmode=verify-full&sslrootcert=/etc/matura/ca/<key>
+                - { name: trusted-ca, mountPath: /etc/matura/ca, readOnly: true }
+                {{- end }}
+              resources: {{- toYaml $b.resources | nindent 16 }}
+          {{- if $copy }}
+          containers:
+            - name: copy
+              image: {{ include "matura.image" (list $ $b.copy.image.repository $b.copy.image.tag) | quote }}
+              {{- with $b.copy.command }}
+              command: {{- toYaml . | nindent 16 }}
+              {{- end }}
+              {{- with $b.copy.args }}
+              args: {{- toYaml . | nindent 16 }}
+              {{- end }}
+              securityContext: {{- toYaml $.Values.securityContext | nindent 16 }}
+              env:
+                - { name: HOME, value: /tmp }
+                {{- with $b.copy.env }}{{- toYaml . | nindent 16 }}{{- end }}
+              {{- with $b.copy.envFrom }}
+              envFrom: {{- toYaml . | nindent 16 }}
+              {{- end }}
+              volumeMounts:
+                - { name: backups, mountPath: /backups, readOnly: true }
+                - { name: tmp, mountPath: /tmp }
+              resources: {{- toYaml $b.copy.resources | nindent 16 }}
+          {{- end }}
+          volumes:
+            - name: backups
+              persistentVolumeClaim: { claimName: {{ $claim }} }
+            - name: script
+              configMap: { name: {{ $fullname }}-backup }
+            - name: tmp
+              emptyDir: {}
+            {{- if and $test $e.identitySecret }}
+            - name: identity
+              secret: { secretName: {{ $e.identitySecret }}, defaultMode: 0440 }
+            {{- end }}
+            {{- if and $test $b.signing.verifyKeySecret }}
+            - name: verify
+              secret: { secretName: {{ $b.signing.verifyKeySecret }} }
+            {{- end }}
+            {{- if and (not $test) $e.recipientSecret }}
+            - name: recipient
+              secret: { secretName: {{ $e.recipientSecret }} }
+            {{- end }}
+            {{- if and (not $test) $b.signing.keySecret }}
+            - name: signing
+              secret: { secretName: {{ $b.signing.keySecret }}, defaultMode: 0440 }
+            {{- end }}
+            {{- with $.Values.trustedCA.existingSecret }}
+            - name: trusted-ca
+              secret: { secretName: {{ . | quote }} }
+            {{- end }}
+          {{- with $.Values.nodeSelector }}
+          nodeSelector: {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with $.Values.tolerations }}
+          tolerations: {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with $.Values.affinity }}
+          affinity: {{- toYaml . | nindent 12 }}
+          {{- end }}
+{{- end }}
+{{- /* the report goes to maturad's port, which networkPolicy.ingressFrom would otherwise close to these pods */}}
+{{- if and .Values.networkPolicy.enabled .Values.networkPolicy.ingressFrom $b.restoreTest.enabled $b.restoreTest.tokenSecret }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fullname }}-backup-report
+  labels: {{- include "matura.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "matura.selector" (dict "root" . "component" "maturad") | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {{- include "matura.selector" (dict "root" . "component" "backup") | nindent 14 }}
+      ports: [{ port: 6001 }]
+{{- end }}
+{{- end }}

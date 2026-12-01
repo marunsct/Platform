@@ -33,7 +33,7 @@ func TestDirectAddNeedsAVerifiedDomain(t *testing.T) {
 		if first == nil {
 			first = out
 		}
-		if out["type"] != "https://matura.dev/problems/domain-not-verified" || out["detail"] != first["detail"] {
+		if out["type"] != "urn:matura:problem:domain-not-verified" || out["detail"] != first["detail"] {
 			t.Fatalf("%v: %v", body, out)
 		}
 	}
@@ -66,7 +66,7 @@ func TestGovernanceNeedsDomainOrCreation(t *testing.T) {
 	m := base + "/members/" + victim.user.String()
 	for _, call := range [][2]string{{"GET", m + "/sessions"}, {"POST", m + ":sign-out"}, {"POST", m + ":reset-mfa"}} {
 		out := mallory.must(http.StatusForbidden, call[0], call[1], nil)
-		if out["type"] != "https://matura.dev/problems/not-governed" {
+		if out["type"] != "urn:matura:problem:not-governed" {
 			t.Fatalf("%v: %v", call, out)
 		}
 		// the victim belongs to this organisation alone: the reason given must be the true one
@@ -166,7 +166,7 @@ func TestTemporaryPasswordsNeedAVerifiedDomain(t *testing.T) {
 	for _, email := range []string{"new@victim.test", "known@victim.test"} {
 		out := mallory.must(http.StatusForbidden, "POST", base+"/invitations", map[string]any{"email": email,
 			"delivery": "temp_password", "deliver_to": "mallory@evil.test"})
-		if out["type"] != "https://matura.dev/problems/domain-not-verified" {
+		if out["type"] != "urn:matura:problem:domain-not-verified" {
 			t.Fatalf("%s: %v", email, out)
 		}
 	}
@@ -191,7 +191,7 @@ func TestUnverifiedEmailIdentifiesNobody(t *testing.T) {
 	inv := gina.must(http.StatusCreated, "POST", "/v1/tenants/"+gid+"/invitations",
 		map[string]any{"email": emailOf(squatter)})
 	accept := map[string]any{"token": tokenOf(t, inv["accept_url"].(string))}
-	if out := squatter.must(http.StatusForbidden, "POST", "/v1/invitations:accept", accept); out["type"] != "https://matura.dev/problems/email-not-verified" {
+	if out := squatter.must(http.StatusForbidden, "POST", "/v1/invitations:accept", accept); out["type"] != "urn:matura:problem:email-not-verified" {
 		t.Fatalf("accept: %v", out)
 	}
 	if mine := squatter.must(http.StatusOK, "GET", "/v1/me/export", nil); len(mine["invitations"].([]any)) != 0 {

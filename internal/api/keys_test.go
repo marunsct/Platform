@@ -242,7 +242,7 @@ func TestTenantKeysAndCryptoShredding(t *testing.T) {
 	// the tenant revokes its key: its data stops opening (after the cache), and works again when restored
 	transit.revoked.Store(true)
 	time.Sleep(200 * time.Millisecond)
-	if code, out := unwrap(notes, aid, dk["wrapped"]); code != http.StatusServiceUnavailable || out["type"] != "https://matura.dev/problems/tenant-key-unavailable" ||
+	if code, out := unwrap(notes, aid, dk["wrapped"]); code != http.StatusServiceUnavailable || out["type"] != "urn:matura:problem:tenant-key-unavailable" ||
 		strings.Contains(jsonString(out), "permission denied") {
 		t.Fatalf("after revoking the tenant's key: %d %v", code, out)
 	}

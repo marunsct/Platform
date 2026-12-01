@@ -17,8 +17,8 @@ see, and an auditor decides.
 ```sh
 go build -o matura ./cmd/matura
 export MATURA_URL=https://matura.example.com     # default http://localhost:6001
-export MATURA_TOKEN=<an operator's access token>  # a token with the operator realm role; for scripts and CI see
-                                                  # kubernetes.md, "Scripts and CI" (second factor)
+export MATURA_TOKEN=<operator token>             # an operator token with the scope readiness:read (kubernetes.md,
+                                                  # "Scripts and CI"), or an operator's own access token
 ./matura check                                    # table of controls, then each gap with its fix and docs link
 ./matura check --json                             # the report as JSON
 ./matura check --oscal > readiness.oscal.json     # OSCAL 1.1.2 assessment results
@@ -61,9 +61,12 @@ a large installation takes a while; the trust page keeps its result for five min
 | [install-tenant-keys](#install-tenant-keys) | Each tenant's secrets are sealed under its own key, destroyed when it is deleted | installation | yes | | A.8.10, A.8.24 | Art. 17, Art. 32(1)(a) | | |
 | [install-database-role](#install-database-role) | The database enforces tenant isolation on maturad's role | installation | yes | CC6.1 | A.8.3 | Art. 32(1)(b) | | |
 | [install-oidc](#install-oidc) | People sign in through OpenID Connect | installation | yes | CC6.1 | A.8.5 | | | |
+| [install-token-lifetime](#install-token-lifetime) | Access tokens are short-lived | installation | | CC6.1 | A.8.5 | | | |
 | [install-operator-sign-in](#install-operator-sign-in) | Operator access takes a person's sign-in with a second factor | installation | | | A.8.2, A.8.5 | | | |
+| [install-operator-tokens](#install-operator-tokens) | Operator API tokens are in use, scoped and short-lived | installation | | CC6.2 | A.5.18, A.8.2 | | | |
 | [install-production](#install-production) | Development mode is off | installation | yes | | A.8.31 | | | |
 | [install-tls](#install-tls) | The public address uses HTTPS | installation | yes | CC6.7 | A.8.24 | Art. 32(1)(a) | | |
+| [install-trusted-proxies](#install-trusted-proxies) | Client addresses behind a proxy are the clients' own | installation | | CC6.6 | A.8.15 | | | |
 | [install-smtp](#install-smtp) | Outgoing email is configured | installation | | | | | | |
 | [install-metrics](#install-metrics) | Metrics are exported for monitoring | installation | | CC7.2 | A.8.16 | | | |
 | [install-audit-chain](#install-audit-chain) | The installation audit log verifies | installation | yes | CC7.2 | A.8.15 | | | |
@@ -121,14 +124,31 @@ maturad refuses to start otherwise. Fix: run maturad as the runtime role (`matur
 
 Passes when `MATURA_AUTH=oidc`. `dev` trusts `X-Matura-Dev-*` headers. Fix: `MATURA_AUTH=oidc` with `MATURA_ISSUER`.
 
+### install-token-lifetime
+
+Passes when maturad verifies access tokens, accepts none that lives longer than `MATURA_MAX_TOKEN_LIFETIME` (default
+10m) and that limit is at most 10 minutes. Fails when the limit is longer (apps' SDKs forget a revocation after 15
+minutes), or when the replica answering has refused a token for living too long since it started. Not applicable with
+development sign-in, or before it has verified a token (a report asked for with an operator token only). It sees the
+tokens that reach this replica; it does not read Keycloak's settings. Fix: shorten the access token lifespan of the
+realm and of clients that override it.
+
 ### install-operator-sign-in
 
 Passes when maturad gives operator access only to a person's sign-in that had a second factor
 ([kubernetes.md](kubernetes.md#a-second-factor-for-operators)): proof of the factor is asked
 (`MATURA_OPERATOR_SECOND_FACTOR`, which is `off` on an installation upgraded from before it until you set it
 `required`) and a client's service account that holds the operator role is refused. Fix:
-`MATURA_OPERATOR_SECOND_FACTOR=required`, `MATURA_OPERATOR_SERVICE_ACCOUNTS` off, and a person's access token for
-scripts.
+`MATURA_OPERATOR_SECOND_FACTOR=required`, `MATURA_OPERATOR_SERVICE_ACCOUNTS` off, and an
+[operator token](kubernetes.md#scripts-and-ci) for scripts.
+
+### install-operator-tokens
+
+Not applicable while the installation holds no live operator token. Passes when every live one has been used in the
+last 30 days (a token made in the last 30 days counts as in use); each lives at most 90 days and reaches only the
+routes of its scopes ([scripts and CI](kubernetes.md#scripts-and-ci)). Fails naming the tokens nothing has used for
+longer: a credential nobody needs is one more to leak. Fix: revoke them (`DELETE /admin/v1/operator-tokens/{id}`), and
+give each job a token of its own with only the scopes it needs.
 
 ### install-production
 
@@ -138,6 +158,14 @@ Passes unless `MATURA_ENV=development`, which allows plain-HTTP webhooks and hea
 
 Passes when `MATURA_PUBLIC_URL` starts with `https://`. maturad does not terminate TLS itself; put it behind a proxy
 that does, and set the public URL to that address. This checks the configured address, not the proxy's TLS settings.
+
+### install-trusted-proxies
+
+Passes when `MATURA_TRUSTED_PROXIES` (chart `trustedProxies`) names at least one address range; the evidence counts the
+requests whose `X-Forwarded-For` came from elsewhere. Fails when none is named and the replica answering has had a
+request with `X-Forwarded-For`: behind a proxy, every client then has the proxy's address. Not applicable when none is
+named and no such request arrived: maturad cannot see a proxy that sends no header, and a single client that sends the
+header itself makes the control fail. Counts are one replica's, since it started. Fix: name your proxy's addresses.
 
 ### install-smtp
 

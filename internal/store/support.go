@@ -198,18 +198,31 @@ func emailOwners(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, mail Email)
 	return nil
 }
 
-func (s *Store) ListSupportAccess(ctx context.Context, sc Scope, tenantID uuid.UUID) ([]SupportAccess, error) {
-	var out []SupportAccess
-	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
+// ListSupportAccess lists the tenant's support access requests, the newest first, a page at a time; next is "" on
+// the last page.
+func (s *Store) ListSupportAccess(ctx context.Context, sc Scope, tenantID uuid.UUID, p Page) (out []SupportAccess, next string, err error) {
+	after, err := p.after("support-access", "tu")
+	if err != nil {
+		return nil, "", err
+	}
+	err = s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT `+supportCols+supportFrom+` WHERE s.tenant_id = $1
-			ORDER BY s.requested_at DESC LIMIT 200`, tenantID)
+				AND ($2 OR (s.requested_at, s.id) < ($3, $4::uuid))
+			ORDER BY s.requested_at DESC, s.id DESC LIMIT $5`, tenantID, after == nil, timeOr(keyAt(after, 0)),
+			uuidOr(keyAt(after, 1)), p.Size()+1)
 		if err != nil {
 			return err
 		}
 		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (SupportAccess, error) { return scanSupport(r) })
 		return err
 	})
-	return out, err
+	if err != nil {
+		return nil, "", err
+	}
+	out, next = cut(out, p, "support-access", func(a SupportAccess) []string {
+		return []string{timeKey(a.RequestedAt), a.ID.String()}
+	})
+	return out, next, nil
 }
 
 // DecideSupportAccess approves (the window starts now) or denies a pending request (tenant owners).

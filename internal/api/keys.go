@@ -3,6 +3,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"time"
 
@@ -221,19 +222,30 @@ func (s *Server) getKeys(w http.ResponseWriter, r *http.Request) {
 }
 
 // POST /admin/v1/keys:rewrap: operators re-seal every stored secret under the current key-encryption key, after
-// which earlier keys can be dropped from the configuration.
+// which earlier keys can be dropped from the configuration. With "Prefer: respond-async" it answers 202 with a job
+// that does the work (jobs.go).
 func (s *Server) rewrapKeys(w http.ResponseWriter, r *http.Request) {
 	if s.ring == nil {
 		problem(w, http.StatusNotImplemented, "keys-not-a-ring", "this server's keys cannot be rewrapped")
 		return
 	}
-	res, err := s.store.RewrapSecrets(r.Context(), s.ring)
-	for _, e := range res.Errors {
-		s.log.WarnContext(r.Context(), "secret not rewrapped", "err", e)
+	if respondAsync(r) {
+		s.startJob(w, r, store.JobKeysRewrap, struct{}{})
+		return
 	}
+	res, err := s.runRewrap(r.Context(), nil)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+// runRewrap re-seals every stored secret; progress, when not nil, is told how many of them are done.
+func (s *Server) runRewrap(ctx context.Context, progress func(done, total int)) (store.RewrapResult, error) {
+	res, err := s.store.RewrapSecrets(ctx, s.ring, progress)
+	for _, e := range res.Errors {
+		s.log.WarnContext(ctx, "secret not rewrapped", "err", e)
+	}
+	return res, err
 }

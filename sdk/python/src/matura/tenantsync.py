@@ -35,9 +35,9 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from .contract import Contract
+from .contract import PRUNE_BATCH, Contract, listed_in
 from .db import engine_arguments
-from .feed import CursorExpired, MaturaAPI, snapshot_events
+from .feed import PRUNE_BATCHES, PRUNE_EVERY, CursorExpired, MaturaAPI, snapshot_events
 from .logins import log_in_again
 from .placements import Credentials, RoutingError, TenantError, classify
 
@@ -125,16 +125,17 @@ def _scope(event: dict[str, Any]) -> tuple[str, str | None]:
     return ("tenant", tenant) if tenant else ("none", None)
 
 
-def _check_snapshot(tenant: str, snap: dict[str, Any]) -> None:
-    """A tenant's snapshot holds that tenant's rows and nothing else."""
+def _check_page(tenant: str, snap: dict[str, Any], members: set[str | None]) -> dict[str, Any]:
+    """A page of a tenant's snapshot holds that tenant's rows and nothing else. ``members`` collects the users whose
+    memberships the pages so far held; a user who is not among them is left out (memberships come before users, so this
+    is someone who joined while the pages were read, whom the feed brings)."""
     rows = [(snap.get("tenant"), "id"), (snap.get("placement"), "tenant_id")]
     rows += [(r, "tenant_id") for k in ("workspaces", "memberships", "grants") for r in snap.get(k) or []]
     for row, key in rows:
         if row and _canonical(row.get(key)) != tenant:
             raise RoutingError(f"the snapshot of tenant {tenant} holds another tenant's rows")
-    members = {_canonical(m.get("user_id")) for m in snap.get("memberships") or []}
-    if any(_canonical(u.get("id")) not in members for u in snap.get("users") or []):
-        raise RoutingError(f"the snapshot of tenant {tenant} holds users who are not its members")
+    members.update(_canonical(m.get("user_id")) for m in snap.get("memberships") or [])
+    return {**snap, "users": [u for u in snap.get("users") or [] if _canonical(u.get("id")) in members]}
 
 
 def _why(exc: BaseException) -> str:
@@ -185,6 +186,7 @@ class TenantSync:
         self._credentials: dict[str, Credentials] = {}  # by storage key
         self._shared: dict[str, set[str]] = {}  # shared storage key -> tenants seen in it
         self._down: dict[str, float] = {}  # storage key -> leave it alone until then (webhooks only)
+        self._pruned: float | None = None  # when the storages' matura_inbox was last pruned (monotonic)
 
     # --- finding the storages ----------------------------------------------------------------------------------------
 
@@ -326,32 +328,42 @@ class TenantSync:
                     raise RoutingError(f"the storage of tenant {only} holds another tenant's rows: nothing is written")
             yield
 
-    async def _snapshot(self, tenant: str) -> dict[str, Any] | None:
-        """The tenant's state, checked to be its own; None when it has disabled the app."""
+    async def _snapshot_pages(self, tenant: str) -> AsyncIterator[dict[str, Any]]:
+        """The pages of the tenant's state, each checked to be its own; none when it has turned the app off."""
+        members: set[str | None] = set()
         try:
-            snap = await self.api.snapshot(tenant)
+            async for page in self.api.snapshot_pages(tenant):
+                if page.get("app_status") == "disabled":
+                    return
+                yield _check_page(tenant, page, members)
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code == 404:
-                return None
+                return
             raise
-        _check_snapshot(tenant, snap)
-        return snap
 
     async def _copy(self, connection: AsyncConnection, storage: _Storage, tenant: str,
                     report: SyncReport) -> int | None:
-        """Write the tenant's full state into the storage and note where; returns the snapshot's place in the feed."""
-        snap = await self._snapshot(tenant)
-        if snap is None:
-            return None
-        async with self._transaction(connection, storage):
-            for e in snapshot_events(snap):
-                await self.contract.apply(connection, e, dedupe=False)
-            await self.contract.save_cursor(connection, storage.key, "copy:" + tenant)
-        report.copied.append(tenant)
-        return int(snap["cursor"])
+        """Write the tenant's full state into the storage, a page per transaction, and note where with the last page;
+        returns the snapshot's place in the feed (its first page's)."""
+        at: int | None = None
+        async for page in self._snapshot_pages(tenant):
+            if at is None:
+                at = int(page["cursor"])
+            async with self._transaction(connection, storage):
+                for e in snapshot_events(page):
+                    await self.contract.apply(connection, e, dedupe=False)
+                if not page.get("next_page"):
+                    await self.contract.save_cursor(connection, storage.key, "copy:" + tenant)
+        if at is not None:
+            report.copied.append(tenant)
+        return at
 
-    async def _prepare(self, storage: _Storage, report: SyncReport, *, expired: bool = False) -> None:
-        """Read the storage's place in the feed and give it the full copies it lacks."""
+    async def _prepare(self, storage: _Storage, report: SyncReport, *, expired: bool = False,
+                       index: dict[str, Any] | None = None) -> None:
+        """Read the storage's place in the feed and give it the full copies it lacks. A storage that starts afresh (no
+        place, or one that expired) is then repaired with the index (:meth:`Contract.apply_left`,
+        :meth:`Contract.reconcile`): roles deleted and tenants that left or were purged while it was not kept
+        current."""
         await self._authorise(storage)
         async with self._connect(storage) as connection:
             async with self._transaction(connection, storage):
@@ -375,6 +387,9 @@ class TenantSync:
                     storage.stopped = True
                     return
                 async with self._transaction(connection, storage):
+                    if index is not None:
+                        await self.contract.apply_left(connection, self.api.app, index.get("tenants_left") or [])
+                        await self.contract.reconcile(connection, index, listed_in(index))
                     await self.contract.save_cursor(connection, str(first))
                 storage.floor = storage.safe = storage.saved = first
             else:
@@ -425,9 +440,12 @@ class TenantSync:
         row = r.first()
         if row is None or row[0] != 0 or tenant is None:
             return
-        snap = await self._snapshot(tenant) or {}
-        for e in snapshot_events({"users": [u for u in snap.get("users") or [] if u.get("id") == str(user)]}):
-            await self.contract.apply(connection, e, dedupe=False)
+        async for page in self._snapshot_pages(tenant):
+            found = [u for u in page.get("users") or [] if u.get("id") == str(user)]
+            for e in snapshot_events({"users": found}):
+                await self.contract.apply(connection, e, dedupe=False)
+            if found:
+                return  # the rest of the snapshot is not needed
 
     async def _deliver(self, storage: _Storage, events: list[tuple[dict[str, Any], str, str | None]],
                        report: SyncReport) -> None:
@@ -471,7 +489,7 @@ class TenantSync:
         storage's place in the feed. Raises only when maturad cannot be asked for the tenants or the feed; what went
         wrong with one tenant is in the report."""
         report = SyncReport()
-        index = await self.api.snapshot()
+        index = await self.api.index()
         tenants = [t for t in (_canonical(x) for x in index.get("tenants") or []) if t]
         storages: dict[str, _Storage] = {}
         home: dict[str, _Storage | None] = {}
@@ -481,7 +499,7 @@ class TenantSync:
                 home[tenant] = await self._place(tenant, storages, report)
 
         await asyncio.gather(*(place(t) for t in tenants))
-        await asyncio.gather(*(self._bounded(s, report, lambda s=s: self._prepare(s, report), self.timeout)
+        await asyncio.gather(*(self._bounded(s, report, lambda s=s: self._prepare(s, report, index=index), self.timeout)
                                for s in list(storages.values()) if not s.stopped))
         reading = [s for s in storages.values() if not s.stopped]
         if not reading:
@@ -493,7 +511,8 @@ class TenantSync:
             except CursorExpired:
                 behind = [s for s in storages.values() if not s.stopped and not s.lazy and s.floor <= position]
                 await asyncio.gather(*(self._bounded(
-                    s, report, lambda s=s: self._prepare(s, report, expired=True), self.timeout) for s in behind))
+                    s, report, lambda s=s: self._prepare(s, report, expired=True, index=index), self.timeout)
+                    for s in behind))
                 reading = [s for s in storages.values() if not s.stopped and not s.lazy]
                 if not reading or min(s.floor for s in reading) <= position:
                     break
@@ -506,7 +525,33 @@ class TenantSync:
                 break
         await asyncio.gather(*(self._bounded(s, report, lambda s=s: self._save(s), self.timeout)
                                for s in storages.values() if not (s.stopped or s.lazy) and s.safe > s.saved))
+        await self._prune([s for s in storages.values() if not s.stopped])
         return _tidy(report)
+
+    async def _prune(self, storages: list[_Storage]) -> None:
+        """Forget old event ids in each storage, at most once an hour. A storage where that fails is not reported and
+        not left alone: it is tried again next time."""
+        now = time.monotonic()
+        if self._pruned is not None and now - self._pruned < PRUNE_EVERY:
+            return
+        self._pruned = now
+
+        async def batches(s: _Storage) -> None:
+            async with self._connect(s) as connection:
+                for _ in range(PRUNE_BATCHES):
+                    async with self._transaction(connection, s):
+                        deleted = await self.contract.prune_inbox(connection)
+                    if deleted < PRUNE_BATCH:
+                        break
+
+        async def prune(s: _Storage) -> None:
+            async with self._slots:
+                try:
+                    await asyncio.wait_for(batches(s), self.timeout)
+                except Exception as exc:  # noqa: BLE001 - housekeeping must not fail a catch-up
+                    log.warning("matura: pruning matura_inbox of %s failed: %s", ", ".join(sorted(s.members)), _why(exc))
+
+        await asyncio.gather(*(prune(s) for s in storages))
 
     async def _page(self, items: list[dict[str, Any]], position: int, following: int,
                     storages: dict[str, _Storage], home: dict[str, _Storage | None], report: SyncReport) -> None:
@@ -601,7 +646,7 @@ class TenantSync:
                 await asyncio.wait_for(self._place(who, storages, report), self.webhook_timeout)
             else:
                 async def everyone() -> None:
-                    index = await self.api.snapshot()
+                    index = await self.api.index()
 
                     async def place(tenant: str) -> None:
                         async with self._slots:

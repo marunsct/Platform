@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/mail"
+	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -240,7 +242,7 @@ func (ts *turnState) ask(in json.RawMessage) outcome {
 			if q.SourceArg != nil {
 				arg = strings.TrimSpace(*q.SourceArg)
 			}
-			opts, err := ts.sourceOptions(source, arg)
+			opts, more, err := ts.sourceOptions(source, arg)
 			if err != nil {
 				return failf("question %d: %v", i+1, err)
 			}
@@ -248,7 +250,12 @@ func (ts *turnState) ask(in json.RawMessage) outcome {
 				return failf("question %d: there is nothing to choose from (%s is empty)", i+1, source)
 			}
 			out.Options, out.Source = opts, source
-			shown = append(shown, fmt.Sprintf("%d %s to choose from (the answer gives you the chosen one's value)", len(opts), strings.ReplaceAll(source, "_", " ")))
+			note := fmt.Sprintf("%d %s to choose from (the answer gives you the chosen one's value)", len(opts), strings.ReplaceAll(source, "_", " "))
+			if more {
+				note += fmt.Sprintf("; there are more than these %d, so if the one the person means is not among them, "+
+					"ask for its name as a text question", len(opts))
+			}
+			shown = append(shown, note)
 		default:
 			seen := map[string]bool{}
 			for _, o := range q.Options {
@@ -289,30 +296,36 @@ func (ts *turnState) ask(in json.RawMessage) outcome {
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 // sourceOptions reads a source's options through the dispatcher, as the person: what they may not read fails the
-// question. The options go to the person's screen, not to the model.
-func (ts *turnState) sourceOptions(source, arg string) ([]AskOption, error) {
+// question. The options go to the person's screen, not to the model. more says that the source holds more than the
+// options given (at most maxSourceOptions), so that whoever offers them can say so.
+func (ts *turnState) sourceOptions(source, arg string) (out []AskOption, more bool, err error) {
 	if !slices.Contains(askSources, source) {
-		return nil, fmt.Errorf("there is no source %q", source)
+		return nil, false, fmt.Errorf("there is no source %q", source)
 	}
 	if source == SourceTenantRoles {
-		return ts.s.tenantRoles(), nil
+		return ts.s.tenantRoles(), false, nil
 	}
 	if levelRank(ts.level) < levelRead {
-		return nil, fmt.Errorf("on this installation you cannot read the organisation's data; ask with your own options or a text question")
+		return nil, false, fmt.Errorf("on this installation you cannot read the organisation's data; ask with your own options or a text question")
 	}
-	var out []AskOption
 	add := func(value, label, desc string) {
 		label = clip(oneLine(redact.Text(label)), 120)
-		if value == "" || label == "" || len(out) == maxSourceOptions {
+		if value == "" || label == "" {
+			return
+		}
+		if len(out) == maxSourceOptions {
+			more = true
 			return
 		}
 		out = append(out, AskOption{Value: value, Label: label, Description: clip(oneLine(redact.Text(desc)), 200)})
 	}
+	var items []map[string]any
+	var rest bool // the list itself has more than the page read
 	switch source {
 	case SourceMembers:
-		items, err := ts.list("listMembers", nil)
+		items, rest, err = ts.list("listMembers", nil)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		for _, m := range items {
 			name, email, role := field(m, "display_name"), field(m, "email"), field(m, "tenant_role")
@@ -323,20 +336,20 @@ func (ts *turnState) sourceOptions(source, arg string) ([]AskOption, error) {
 			add(field(m, "user_id"), name, desc)
 		}
 	case SourceWorkspaces:
-		items, err := ts.list("listWorkspaces", nil)
+		items, rest, err = ts.list("listWorkspaces", nil)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		for _, w := range items {
 			add(field(w, "id"), field(w, "name"), "")
 		}
 	case SourceApps:
-		items, err := ts.list("listTenantApps", nil)
+		items, rest, err = ts.list("listTenantApps", nil)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		names := map[string]string{}
-		if all, err := ts.list("listApps", nil); err == nil {
+		if all, _, err := ts.list("listApps", nil); err == nil {
 			for _, a := range all {
 				names[field(a, "slug")] = field(a, "name")
 			}
@@ -354,22 +367,22 @@ func (ts *turnState) sourceOptions(source, arg string) ([]AskOption, error) {
 		}
 	case SourceAppRoles:
 		if arg == "" {
-			return nil, fmt.Errorf("app_roles needs the app's slug in source_arg")
+			return nil, false, fmt.Errorf("app_roles needs the app's slug in source_arg")
 		}
-		items, err := ts.list("listAppRoles", []pair{{"slug", arg}})
+		items, rest, err = ts.list("listAppRoles", []pair{{"slug", arg}})
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		for _, r := range items {
 			add(field(r, "name"), field(r, "name"), field(r, "description"))
 		}
 	case SourceRoleCollections:
 		if arg != "" && arg != "linkable" {
-			return nil, fmt.Errorf("role_collections takes no source_arg, or linkable")
+			return nil, false, fmt.Errorf("role_collections takes no source_arg, or linkable")
 		}
-		items, err := ts.list("listRoleCollections", nil)
+		items, rest, err = ts.list("listRoleCollections", nil)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		for _, c := range items {
 			parts, _ := c["items"].([]any)
@@ -384,35 +397,55 @@ func (ts *turnState) sourceOptions(source, arg string) ([]AskOption, error) {
 			add(field(c, "id"), field(c, "name"), desc)
 		}
 	}
-	return out, nil
+	return out, more || rest, nil
 }
 
-// list reads a list operation as the person and returns its items; anything but 200 is an error for the model.
-func (ts *turnState) list(op string, params []pair) ([]map[string]any, error) {
+// list reads the first page of a list operation as the person (a page of maxSourceOptions and one more, for a list
+// that pages) and returns its items and whether the list has more; anything but 200 is an error for the model.
+func (ts *turnState) list(op string, params []pair) ([]map[string]any, bool, error) {
 	e, err := ts.entry(op)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	path, q, err := ts.buildCall(e, params)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
+	q = pageQuery(e, q, maxSourceOptions+1, "")
 	ts.emit(Event{EventTool, map[string]string{"name": "ask", "operation_id": e.ID, "state": "running", "label": e.Summary}})
 	resp, err := ts.d.Do(ts.ctx, Call{OperationID: e.ID, Method: http.MethodGet, Path: path, Query: q, ConversationID: ts.conv})
 	if err != nil {
-		return nil, fmt.Errorf("the list could not be read")
+		return nil, false, fmt.Errorf("the list could not be read")
 	}
 	if resp.Status != http.StatusOK {
-		return nil, fmt.Errorf("the person may not read this list (%s answered %d); do not ask about it", e.ID, resp.Status)
+		return nil, false, fmt.Errorf("the person may not read this list (%s answered %d); do not ask about it", e.ID, resp.Status)
 	}
 	var list struct {
-		Items []map[string]any `json:"items"`
+		Items      []map[string]any `json:"items"`
+		NextCursor string           `json:"next_cursor"`
 	}
 	if err := json.Unmarshal(resp.Body, &list); err != nil {
-		return nil, fmt.Errorf("the list could not be read")
+		return nil, false, fmt.Errorf("the list could not be read")
 	}
 	ts.emit(Event{EventTool, map[string]string{"name": "ask", "operation_id": e.ID, "state": "done", "label": e.Summary}})
-	return list.Items, nil
+	return list.Items, list.NextCursor != "", nil
+}
+
+// pageQuery adds the list convention's limit and cursor to the query of an operation that pages (api/openapi.yaml
+// declares limit for it); any other operation answers its whole list and gets the query as it was.
+func pageQuery(e *catalogue.Entry, q url.Values, limit int, cursor string) url.Values {
+	if !slices.ContainsFunc(e.Describe().Parameters, func(p catalogue.Parameter) bool { return p.In == "query" && p.Name == "limit" }) {
+		return q
+	}
+	out := url.Values{}
+	for k, v := range q {
+		out[k] = v
+	}
+	out.Set("limit", strconv.Itoa(limit))
+	if cursor != "" {
+		out.Set("cursor", cursor)
+	}
+	return out
 }
 
 // tenantRoles are the organisation roles an invitation can give, from the API's own schema, in Matura's words.

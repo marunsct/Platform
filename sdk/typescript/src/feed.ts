@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 /** Reading the app's change feed and snapshots from maturad (contract §7, level 2), and data placement (level 3). */
 
-import type { Contract, Executor, MaturaEvent } from "./contract.js";
+import { setTimeout as delay } from "node:timers/promises";
+
+import { PRUNE_BATCH, listedIn, type Contract, type Executor, type MaturaEvent } from "./contract.js";
+import { usageBody, type Quota, type TenantEntitlements, type Usage } from "./entitlements.js";
+import { DEFAULT_RETRIES, MaturaAPIError, retryAfterSeconds, withRetry, type Answer } from "./errors.js";
+import type { DataKey } from "./fields.js";
 import type { Revocation, Revocations } from "./revocations.js";
 
 /** The stored cursor is older than the feed keeps (30 days): take a snapshot ({@link Sync.bootstrap}). */
@@ -13,13 +18,12 @@ export class CursorExpired extends Error {
   }
 }
 
-/** maturad answered with an error status (other than 410 on the change feed). */
-export class MaturaAPIError extends Error {
-  constructor(readonly status: number, readonly body: unknown, message: string) {
-    super(message);
-    this.name = "MaturaAPIError";
-  }
-}
+export { MaturaAPIError };
+
+/** How often `Sync` and `TenantSync` prune `matura_inbox` at most, in milliseconds. */
+export const PRUNE_EVERY_MS = 3_600_000;
+/** The most batches one pruning deletes: the next one goes on. */
+export const PRUNE_BATCHES = 10;
 
 export interface ChangesPage {
   items: MaturaEvent[];
@@ -27,8 +31,18 @@ export interface ChangesPage {
   has_more: boolean;
 }
 
+/**
+ * A page of the current state, for bootstrap (contract §7). Without a tenant it is the index: `cursor`, `roles`, the
+ * `tenants` that have the app enabled and those that left (`tenants_left`); with a tenant, that tenant's state.
+ * `next_page` says that more of it follows ({@link MaturaAPI.snapshotPages} reads them all).
+ */
 export interface Snapshot {
   cursor: string;
+  /**
+   * The newest version handed out when the page began: a role or tenant the app holds with a version up to it that
+   * the whole index does not name was deleted, or left ({@link Contract.reconcile}).
+   */
+  as_of_version?: number;
   tenant?: Record<string, unknown> | null;
   workspaces?: Record<string, unknown>[];
   users?: Record<string, unknown>[];
@@ -37,26 +51,121 @@ export interface Snapshot {
   placement?: Record<string, unknown> | null;
   roles?: Record<string, unknown>[];
   tenants?: string[] | null;
+  tenants_left?: TenantLeft[];
+  /** With a tenant: its switch for the app; `disabled` answers the tenant's row only. */
+  app_status?: string;
+  next_page?: string;
   [k: string]: unknown;
 }
 
-/** A tenant's placement: mode, manager, state (requested, provisioned, ready, retiring, deleted) and more. */
-export type Placement = Record<string, unknown>;
+/** A tenant that had the app and turned it off, or is being or was deleted, as it is now. */
+export interface TenantLeft {
+  tenant: Record<string, unknown>;
+  app_status: string;
+  app_version: number;
+}
 
-/** Connection for platform-managed storage: host, port, database, user, password, search_path, expires_at. */
-export type Credentials = Record<string, unknown>;
+/** The whole index, its pages put together ({@link MaturaAPI.index}). */
+export interface SnapshotIndex {
+  /** The first page's: continue the change feed from here. */
+  cursor: string;
+  as_of_version?: number;
+  roles: Record<string, unknown>[];
+  tenants: string[];
+  tenants_left: TenantLeft[];
+}
+
+/** The page size {@link MaturaAPI.snapshotPages} asks for. */
+export const SNAPSHOT_PAGE = 1000;
+
+/** Where a tenant's data lives for the app (technical specification §7). */
+export interface Placement {
+  id: string;
+  tenant_id: string;
+  app_id: string;
+  /** `shared`, `schema` or `database`. */
+  mode: string;
+  /** `platform` or `app`. */
+  manager: string;
+  db_server_id?: string | null;
+  database_name?: string | null;
+  schema_name?: string | null;
+  location_label?: string | null;
+  /** `requested`, `provisioned`, `ready`, `moving`, `retiring` or `deleted`. */
+  state: string;
+  error?: string | null;
+  dedicated?: boolean;
+  version: number;
+  [k: string]: unknown;
+}
+
+/** Connection for platform-managed storage. Keep it in memory only and ask again after `expires_at`. */
+export interface Credentials {
+  host: string;
+  port: number;
+  sslmode: string;
+  database: string;
+  user: string;
+  password: string;
+  search_path?: string;
+  mode: string;
+  expires_at: string;
+  [k: string]: unknown;
+}
 
 /**
- * One tenant's share of one of the app's services: service, kind, mode, manager, state, the namespace and more. The
- * binding of the service `main` is the tenant's placement.
+ * One tenant's share of one of the app's services (technical specification §7.9). The binding of the service `main` is
+ * the tenant's placement.
  */
-export type Binding = Record<string, unknown>;
+export interface Binding {
+  id: string;
+  tenant_id: string;
+  app_id: string;
+  service: string;
+  /** `postgres` or `valkey`. */
+  kind: string;
+  /** `shared`, `schema`, `database` or `tenant`. */
+  mode: string;
+  manager: string;
+  instance_id?: string | null;
+  database_name?: string | null;
+  schema_name?: string | null;
+  location_label?: string | null;
+  /** valkey: what the tenant's keys and channels start with. */
+  key_prefix?: string | null;
+  /** `requested`, `provisioned`, `ready`, `retiring`, `deleted` or `failed`. */
+  state: string;
+  error?: string | null;
+  /** What Matura's last check found wrong and could not repair. */
+  drift?: string | null;
+  dedicated?: boolean;
+  version: number;
+  [k: string]: unknown;
+}
 
 /**
- * Connection of a platform-managed binding under the Service Binding key names: type, provider, host, port, username,
- * password, uri, database, sslmode, search_path, service, mode, expires_at, and for valkey key_prefix (no database).
+ * Connection of a platform-managed binding under the Service Binding key names. Keep it in memory only, and ask again
+ * after `expires_at` or when a login is refused.
  */
-export type BindingCredentials = Record<string, unknown>;
+export interface BindingCredentials {
+  type: string;
+  provider: string;
+  host: string;
+  port: number;
+  username: string;
+  password: string;
+  uri: string;
+  /** postgres only. */
+  database?: string;
+  sslmode: string;
+  search_path?: string;
+  /** valkey: what every key and channel of the tenant starts with. */
+  key_prefix?: string;
+  service: string;
+  mode: string;
+  expires_at: string;
+  [k: string]: unknown;
+}
 
 export interface StorageRegistration {
   locationLabel: string;
@@ -95,6 +204,13 @@ export interface MaturaAPIOptions {
   timeoutMs?: number;
   /** `fetch` implementation (default: the global one). */
   fetch?: typeof fetch;
+  /**
+   * How often a call that is safe to repeat is made again after 429, 502, 503, 504 or a failed connection (default 3;
+   * 0: never). See `errors.ts`.
+   */
+  maxRetries?: number;
+  /** Waits between attempts, for tests. */
+  sleep?: (ms: number) => Promise<unknown>;
 }
 
 function storageBody(storage: StorageRegistration): Record<string, string> {
@@ -104,21 +220,28 @@ function storageBody(storage: StorageRegistration): Record<string, string> {
   return body;
 }
 
-/** maturad's app endpoints, authenticated with the app's client id and secret (HTTP Basic). */
+/**
+ * maturad's app endpoints, authenticated with the app's client id and secret (HTTP Basic). An error answer throws
+ * {@link MaturaAPIError}; calls that are safe to repeat are retried (`maxRetries`).
+ */
 export class MaturaAPI {
   readonly baseUrl: string;
   private readonly auth: string;
   private readonly timeoutMs: number;
   private readonly fetchImpl: typeof fetch | undefined;
+  private readonly maxRetries: number;
+  private readonly sleep: (ms: number) => Promise<unknown>;
 
   constructor(opts: MaturaAPIOptions) {
     this.baseUrl = opts.baseUrl.replace(/\/+$/, "");
     this.auth = "Basic " + Buffer.from(`${opts.clientId}:${opts.clientSecret}`, "utf8").toString("base64");
     this.timeoutMs = opts.timeoutMs ?? 10_000;
     this.fetchImpl = opts.fetch;
+    this.maxRetries = Math.max(opts.maxRetries ?? DEFAULT_RETRIES, 0);
+    this.sleep = opts.sleep ?? ((ms) => delay(ms));
   }
 
-  private async request<T>(method: string, path: string, opts: { query?: Record<string, string>; body?: unknown; gone?: boolean; authorization?: string } = {}): Promise<T> {
+  private async request<T>(method: string, path: string, opts: { query?: Record<string, string>; body?: unknown; gone?: boolean; authorization?: string; safe?: boolean } = {}): Promise<T> {
     const url = new URL(this.baseUrl + path);
     for (const [k, v] of Object.entries(opts.query ?? {})) url.searchParams.set(k, v);
     const headers: Record<string, string> = { authorization: opts.authorization ?? this.auth, accept: "application/json" };
@@ -128,19 +251,27 @@ export class MaturaAPI {
       body = JSON.stringify(opts.body);
     }
     const f = this.fetchImpl ?? globalThis.fetch;
-    const init: RequestInit = { method, headers, signal: AbortSignal.timeout(this.timeoutMs) };
-    if (body !== undefined) init.body = body;
-    const r = await f(url, init);
-    const text = await r.text();
-    let json: unknown = undefined;
-    try {
-      json = text ? JSON.parse(text) : undefined;
-    } catch {
-      json = text;
-    }
+    const retry = { method, safe: opts.safe ?? false, retries: this.maxRetries, sleep: this.sleep };
+    const r = await withRetry(retry, async (extra): Promise<Answer> => {
+      const init: RequestInit = { method, headers: { ...headers, ...extra }, signal: AbortSignal.timeout(this.timeoutMs) };
+      if (body !== undefined) init.body = body;
+      const response = await f(url, init);
+      const text = await response.text();
+      let json: unknown = undefined;
+      try {
+        json = text ? JSON.parse(text) : undefined;
+      } catch {
+        json = text;
+      }
+      return { status: response.status, ok: response.ok, retryAfter: response.headers?.get("retry-after") ?? null, text, json };
+    });
+    const { json, text } = r;
     const detail = (json && typeof json === "object" && "detail" in json ? String((json as { detail: unknown }).detail) : "") || text;
     if (r.status === 410 && opts.gone) throw new CursorExpired(detail || "cursor expired");
-    if (!r.ok) throw new MaturaAPIError(r.status, json, `${method} ${url.pathname}: HTTP ${r.status}${detail ? `: ${detail}` : ""}`);
+    if (!r.ok) {
+      throw new MaturaAPIError(r.status, json, `${method} ${url.pathname}: HTTP ${r.status}${detail ? `: ${detail}` : ""}`,
+        retryAfterSeconds(r.retryAfter));
+    }
     return json as T;
   }
 
@@ -177,8 +308,42 @@ export class MaturaAPI {
     return this.request("GET", `/v1/apps/${MaturaAPI.seg(app)}/revocations`);
   }
 
-  snapshot(app: string, tenant?: string | null): Promise<Snapshot> {
-    return this.request("GET", `/v1/apps/${MaturaAPI.seg(app)}/snapshot`, tenant ? { query: { tenant } } : {});
+  snapshot(app: string, tenant?: string | null, opts: { limit?: number; page?: string } = {}): Promise<Snapshot> {
+    const query: Record<string, string> = {};
+    if (tenant) query["tenant"] = tenant;
+    if (opts.limit) query["limit"] = String(opts.limit);
+    if (opts.page) query["page"] = opts.page;
+    return this.request("GET", `/v1/apps/${MaturaAPI.seg(app)}/snapshot`, { query });
+  }
+
+  /**
+   * Every page of a snapshot, in order: apply each as it comes, in a transaction of its own, and continue the change
+   * feed from the first page's `cursor`. Without `limit` per page a snapshot above 5,000 rows is refused
+   * (`too-many-rows`), so this always pages.
+   */
+  async *snapshotPages(app: string, tenant?: string | null, limit = SNAPSHOT_PAGE): AsyncGenerator<Snapshot> {
+    let page: string | undefined;
+    for (;;) {
+      const snap = await this.snapshot(app, tenant, { limit, ...(page ? { page } : {}) });
+      yield snap;
+      const following = snap.next_page;
+      if (!following) return;
+      if (following === page) throw new Error(`matura: the snapshot of ${tenant ?? "the index"} does not move on from ${page}`);
+      page = following;
+    }
+  }
+
+  /** The whole index, its pages put together: the first page's cursor, version and roles, and every tenant entry. */
+  async index(app: string, limit = SNAPSHOT_PAGE): Promise<SnapshotIndex> {
+    let out: SnapshotIndex | undefined;
+    for await (const p of this.snapshotPages(app, null, limit)) {
+      out ??= { cursor: String(p.cursor), ...(p.as_of_version !== undefined ? { as_of_version: p.as_of_version } : {}),
+        roles: p.roles ?? [], tenants: [], tenants_left: [] };
+      out.tenants.push(...(p.tenants ?? []));
+      out.tenants_left.push(...(p.tenants_left ?? []));
+    }
+    if (!out) throw new Error("matura: the snapshot index has no page");
+    return out;
   }
 
   // --- data placement (technical specification §7, level 3) ---
@@ -198,7 +363,7 @@ export class MaturaAPI {
    * runtime role in shared mode). Keep it in memory only and ask again after `expires_at`.
    */
   credentials(app: string, tenantId: string, purpose: "runtime" | "migrate" = "runtime"): Promise<Credentials> {
-    return this.request("POST", this.placementPath(app, tenantId) + "/credentials", { body: { purpose } });
+    return this.request("POST", this.placementPath(app, tenantId) + "/credentials", { body: { purpose }, safe: true });
   }
 
   /** The app migrated the tenant's storage and serves it. */
@@ -252,7 +417,7 @@ export class MaturaAPI {
     // an empty tenant must not turn into a request for the app binding, which no tenant narrows
     if (!tenantId) throw new TypeError("a tenant id is required; appBindingCredentials asks for the app binding");
     return this.request("POST", this.bindingsPath(app, service) + "/credentials",
-      { body: { tenant: tenantId, purpose } });
+      { body: { tenant: tenantId, purpose }, safe: true });
   }
 
   /**
@@ -261,7 +426,47 @@ export class MaturaAPI {
    */
   appBindingCredentials(app: string, service: string,
     purpose: "runtime" | "migrate" = "runtime"): Promise<BindingCredentials> {
-    return this.request("POST", this.bindingsPath(app, service) + "/credentials", { body: { purpose } });
+    return this.request("POST", this.bindingsPath(app, service) + "/credentials", { body: { purpose }, safe: true });
+  }
+
+  // --- entitlements, usage and quotas (technical specification §22; see EntitlementCache) ---
+
+  /** The tenant's plan, features and this app's meters. */
+  entitlements(app: string, tenantId: string): Promise<TenantEntitlements> {
+    return this.request("GET", this.tenantPath(app, tenantId) + "/entitlements");
+  }
+
+  /** Report usage (at most 1000 events); answers `"recorded"` or `"duplicate"` for each event id. */
+  async recordUsage(app: string, tenantId: string, events: Usage[]): Promise<Record<string, "recorded" | "duplicate">> {
+    const r = await this.request<{ results: { id: string; status: "recorded" | "duplicate" }[] }>("POST",
+      this.tenantPath(app, tenantId) + "/usage", { body: { events: events.map(usageBody) }, safe: true });
+    return Object.fromEntries(r.results.map((x) => [x.id, x.status]));
+  }
+
+  /**
+   * Take `usage.quantity` of a meter if the tenant's plan allows it, atomically: call it before the work. A repeat with
+   * the same id consumes nothing more.
+   */
+  async consumeQuota(app: string, tenantId: string, usage: Usage): Promise<Quota> {
+    const r = await this.request<Quota>("POST", this.tenantPath(app, tenantId) + "/quota:consume",
+      { body: usageBody(usage), safe: true });
+    return { ...r, duplicate: r.duplicate ?? false };
+  }
+
+  // --- data keys for field encryption (technical specification §9.2; FieldCipher uses these) ---
+
+  /** A fresh data key of the tenant. Keep the plaintext in memory only. */
+  async newDataKey(app: string, tenantId: string): Promise<DataKey> {
+    const r = await this.request<{ plaintext: string; wrapped: string; key_version: number }>("POST",
+      this.tenantPath(app, tenantId) + "/data-keys", { safe: true });
+    return { plaintext: Buffer.from(r.plaintext, "base64"), wrapped: Buffer.from(r.wrapped, "base64"), keyVersion: r.key_version };
+  }
+
+  /** The data key sealed in `wrapped`. maturad answers 410 once the tenant's keys are destroyed. */
+  async unwrapDataKey(app: string, tenantId: string, wrapped: Uint8Array): Promise<Buffer> {
+    const r = await this.request<{ plaintext: string }>("POST", this.tenantPath(app, tenantId) + "/data-keys:unwrap",
+      { body: { wrapped: Buffer.from(wrapped).toString("base64") }, safe: true });
+    return Buffer.from(r.plaintext, "base64");
   }
 
   // --- fine-grained permissions (technical specification §18); maturad answers 501 without OpenFGA ---
@@ -273,34 +478,34 @@ export class MaturaAPI {
   /** Add and remove tuples in the tenant, all or nothing (at most 100 together). Repeating either is harmless. */
   writeRelations(app: string, tenantId: string, change: { writes?: RelationTuple[]; deletes?: RelationTuple[] }): Promise<{ written: number; deleted: number }> {
     return this.request("POST", this.tenantPath(app, tenantId) + "/relations",
-      { body: { writes: change.writes ?? [], deletes: change.deletes ?? [] } });
+      { body: { writes: change.writes ?? [], deletes: change.deletes ?? [] }, safe: true });
   }
 
   /** Whether `user` has `relation` on `object` in the tenant. */
   async check(app: string, tenantId: string, user: string, relation: string, object: string, opts?: CheckOptions): Promise<boolean> {
     const r = await this.request<{ allowed: boolean }>("POST", this.tenantPath(app, tenantId) + ":check",
-      { body: permissionQuery({ user, relation, object }, opts) });
+      { body: permissionQuery({ user, relation, object }, opts), safe: true });
     return r.allowed;
   }
 
   /** Up to 50 checks, answered in order. */
   async batchCheck(app: string, tenantId: string, checks: RelationTuple[], opts?: CheckOptions): Promise<CheckResult[]> {
     const r = await this.request<{ results: CheckResult[] }>("POST", this.tenantPath(app, tenantId) + ":batch-check",
-      { body: permissionQuery({ checks }, opts) });
+      { body: permissionQuery({ checks }, opts), safe: true });
     return r.results;
   }
 
   /** The objects (`type:id`) of `type` on which `user` has `relation` in the tenant. */
   async listObjects(app: string, tenantId: string, user: string, relation: string, type: string, opts?: CheckOptions): Promise<string[]> {
     const r = await this.request<{ objects: string[] }>("POST", this.tenantPath(app, tenantId) + ":list-objects",
-      { body: permissionQuery({ user, relation, type }, opts) });
+      { body: permissionQuery({ user, relation, type }, opts), safe: true });
     return r.objects;
   }
 
   /** Who has `relation` on `object` in the tenant: `user:<id>` (or `userType`, such as `group`), `type:*` if public. */
   async listUsers(app: string, tenantId: string, object: string, relation: string, userType = "user", opts?: CheckOptions): Promise<string[]> {
     const r = await this.request<{ users: string[] }>("POST", this.tenantPath(app, tenantId) + ":list-users",
-      { body: permissionQuery({ object, relation, user_type: userType }, opts) });
+      { body: permissionQuery({ object, relation, user_type: userType }, opts), safe: true });
     return r.users;
   }
 }
@@ -343,8 +548,8 @@ export function snapshotEvents(snap: Snapshot): MaturaEvent[] {
   const out: MaturaEvent[] = (snap.roles ?? []).map((r) => ev("app_role", "app.role.updated", r));
   if (snap.tenant) out.push(ev("tenant", "tenant.updated", snap.tenant));
   for (const w of snap.workspaces ?? []) out.push(ev("workspace", "workspace.updated", w));
-  for (const u of snap.users ?? []) out.push(ev("user", "user.updated", u));
   for (const m of snap.memberships ?? []) out.push(ev("membership", "membership.updated", m));
+  for (const u of snap.users ?? []) out.push(ev("user", "user.updated", u));
   for (const g of snap.grants ?? []) out.push(ev("grant", "grant.added", g));
   if (snap.placement) out.push(ev("placement", "placement.updated", snap.placement));
   return out;
@@ -363,8 +568,12 @@ export interface SyncOptions {
   stream?: string;
   /** Page size for the change feed (default 500). */
   limit?: number;
+  /** Page size for snapshots (default {@link SNAPSHOT_PAGE}). */
+  snapshotLimit?: number;
   /** Gets each `matura.revocation.created` event the feed carries. */
   revocations?: Revocations;
+  /** Milliseconds since the epoch, for tests. */
+  now?: () => number;
 }
 
 /**
@@ -378,7 +587,10 @@ export class Sync {
   private readonly transaction: Transaction;
   private readonly stream: string;
   private readonly limit: number;
+  private readonly snapshotLimit: number;
   private readonly revocations: Revocations | undefined;
+  private readonly now: () => number;
+  private prunedAt: number | undefined;
 
   constructor(opts: SyncOptions) {
     this.api = opts.api;
@@ -387,27 +599,68 @@ export class Sync {
     this.transaction = opts.transaction;
     this.stream = opts.stream ?? "changes";
     this.limit = opts.limit ?? 500;
+    this.snapshotLimit = opts.snapshotLimit ?? SNAPSHOT_PAGE;
     this.revocations = opts.revocations;
+    this.now = opts.now ?? Date.now;
   }
 
-  /** Snapshot every tenant that enabled the app, then store the cursor the first snapshot gave. */
+  /** Forget old event ids, at most once an hour, in transactions of their own; a failure waits for the next. */
+  private async prune(): Promise<void> {
+    const now = this.now();
+    if (this.prunedAt !== undefined && now - this.prunedAt < PRUNE_EVERY_MS) return;
+    this.prunedAt = now;
+    try {
+      for (let i = 0; i < PRUNE_BATCHES; i++) {
+        if ((await this.transaction((db) => this.contract.pruneInbox(db))) < PRUNE_BATCH) break;
+      }
+    } catch (err) {
+      console.warn("matura: pruning matura_inbox failed", err);
+    }
+  }
+
+  /**
+   * Snapshot every tenant that has the app, a page at a time, each page applied in a transaction of its own; give the
+   * tenants that left the events they missed ({@link Contract.applyLeft}); repair what a snapshot cannot carry as
+   * rows, deleted roles and purged tenants ({@link Contract.reconcile}); then store the cursor of the index's first
+   * page.
+   */
   async bootstrap(): Promise<string> {
-    const index = await this.api.snapshot(this.app);
-    const cursor = String(index.cursor);
-    await this.transaction(async (db) => {
-      for (const e of snapshotEvents(index)) await this.contract.apply(db, e, { dedupe: false });
-    });
-    for (const tid of index.tenants ?? []) {
-      const snap = await this.api.snapshot(this.app, tid);
+    let index: SnapshotIndex | undefined;
+    for await (const page of this.api.snapshotPages(this.app, null, this.snapshotLimit)) {
+      const first = index === undefined;
+      index ??= { cursor: String(page.cursor), ...(page.as_of_version !== undefined ? { as_of_version: page.as_of_version } : {}),
+        roles: page.roles ?? [], tenants: [], tenants_left: [] };
+      const left = page.tenants_left ?? [];
+      index.tenants.push(...(page.tenants ?? []));
+      index.tenants_left.push(...left.map((l) => ({ ...l, tenant: { id: l.tenant["id"] } }))); // ids suffice from here
+      // every page carries the roles: the first page's are applied
+      const events = snapshotEvents(first ? page : { ...page, roles: [] });
       await this.transaction(async (db) => {
-        for (const e of snapshotEvents(snap)) await this.contract.apply(db, e, { dedupe: false });
+        for (const e of events) await this.contract.apply(db, e, { dedupe: false });
+        await this.contract.applyLeft(db, this.app, left);
       });
     }
-    await this.transaction((db) => this.contract.saveCursor(db, cursor, this.stream));
-    return cursor;
+    if (!index) throw new Error("matura: the snapshot index has no page");
+    for (const tid of index.tenants) {
+      try {
+        for await (const page of this.api.snapshotPages(this.app, tid, this.snapshotLimit)) {
+          await this.transaction(async (db) => {
+            for (const e of snapshotEvents({ ...page, roles: [] })) await this.contract.apply(db, e, { dedupe: false });
+          });
+        }
+      } catch (err) {
+        if (!(err instanceof MaturaAPIError && err.status === 404)) throw err; // gone since the index was read
+      }
+    }
+    const done = index;
+    await this.transaction(async (db) => {
+      await this.contract.reconcile(db, done, listedIn(done));
+      await this.contract.saveCursor(db, done.cursor, this.stream);
+    });
+    return done.cursor;
   }
 
-  /** Apply every change after the stored cursor. Returns how many events were new. */
+  /** Apply every change after the stored cursor, and prune `matura_inbox` now and then. Returns how many were new. */
   async catchUp(maxPages = 1000): Promise<number> {
     let cursor = await this.transaction((db) => this.contract.cursor(db, this.stream));
     if (cursor === null) cursor = await this.bootstrap();
@@ -436,6 +689,7 @@ export class Sync {
       cursor = next;
       if (!page.has_more) break;
     }
+    await this.prune();
     return applied;
   }
 }

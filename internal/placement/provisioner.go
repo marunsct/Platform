@@ -18,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/marunsct/Platform/internal/metrics/stats"
 	"github.com/marunsct/Platform/internal/secrets"
 	"github.com/marunsct/Platform/internal/store"
 )
@@ -74,21 +75,28 @@ func (p *Provisioner) job(ctx context.Context) (context.Context, context.CancelF
 // Run loops until ctx ends, taking over when the active replica goes away.
 func (p *Provisioner) Run(ctx context.Context) {
 	p.defaults()
+	stats.Standing(stats.Provisioner)
 	for ctx.Err() == nil {
 		lctx, release, ok, err := p.Store.TryLeader(ctx, provisionerLock)
 		if err != nil && ctx.Err() == nil {
 			p.Log.Warn("provisioner: leader check failed", "err", err)
 		}
 		if ok {
+			done := stats.Leading(stats.Provisioner)
 			for lctx.Err() == nil {
-				if _, err := p.Round(lctx); err != nil && lctx.Err() == nil {
-					p.Log.Warn("provisioner round failed", "err", err)
+				_, err := p.Round(lctx)
+				if lctx.Err() == nil {
+					stats.Round(stats.Provisioner, err)
+					if err != nil {
+						p.Log.Warn("provisioner round failed", "err", err)
+					}
 				}
 				select {
 				case <-lctx.Done():
 				case <-time.After(p.Interval):
 				}
 			}
+			done()
 			release()
 		}
 		select {

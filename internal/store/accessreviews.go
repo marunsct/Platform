@@ -152,18 +152,30 @@ func (s *Store) StartAccessReview(ctx context.Context, sc Scope, tenantID uuid.U
 	return out, err
 }
 
-// ListAccessReviews lists the tenant's reviews, newest first (without items).
-func (s *Store) ListAccessReviews(ctx context.Context, sc Scope, tenantID uuid.UUID) ([]AccessReview, error) {
-	out := []AccessReview{}
-	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT `+reviewCols+` FROM access_review r WHERE r.tenant_id = $1 ORDER BY r.created_at DESC`, tenantID)
+// ListAccessReviews lists the tenant's reviews, newest first (without items), a page at a time; next is "" on the
+// last page.
+func (s *Store) ListAccessReviews(ctx context.Context, sc Scope, tenantID uuid.UUID, p Page) (out []AccessReview, next string, err error) {
+	after, err := p.after("access-reviews", "tu")
+	if err != nil {
+		return nil, "", err
+	}
+	out = []AccessReview{}
+	err = s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT `+reviewCols+` FROM access_review r WHERE r.tenant_id = $1
+				AND ($2 OR (r.created_at, r.id) < ($3, $4::uuid))
+			ORDER BY r.created_at DESC, r.id DESC LIMIT $5`, tenantID, after == nil, timeOr(keyAt(after, 0)),
+			uuidOr(keyAt(after, 1)), p.Size()+1)
 		if err != nil {
 			return err
 		}
 		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (AccessReview, error) { return scanReview(r) })
 		return err
 	})
-	return out, err
+	if err != nil {
+		return nil, "", err
+	}
+	out, next = cut(out, p, "access-reviews", func(a AccessReview) []string { return []string{timeKey(a.CreatedAt), a.ID.String()} })
+	return out, next, nil
 }
 
 // GetAccessReview returns a review with its items.

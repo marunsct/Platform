@@ -5,6 +5,7 @@ package matura
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net"
@@ -17,6 +18,8 @@ import (
 
 // Why a tenant cannot be served (test with errors.Is; errors.As with *TenantError gives the detail).
 var (
+	// ErrNoTenant: tenant-scoped work was asked for without a tenant.
+	ErrNoTenant = errors.New("matura: no tenant: choose an organisation first")
 	// ErrTenantNotReady: the tenant's placement is not ready for the app. Answer 503 with Retry-After.
 	ErrTenantNotReady = errors.New("matura: the organisation's data is not ready yet")
 	// ErrTenantSuspended: the tenant is suspended; Matura hands out no credentials for it.
@@ -51,6 +54,10 @@ func (e *TenantError) Unwrap() []error {
 	return []error{e.kind, e.cause}
 }
 
+// NotReady is the refusal (ErrTenantNotReady) of a tenant whose data cannot be served now, for a router such as
+// maturapg.TenantPool; state is the placement's state, when that is why.
+func NotReady(tenant, state, detail string) *TenantError { return notReady(tenant, state, detail, nil) }
+
 func notReady(tenant, state, detail string, cause error) *TenantError {
 	return &TenantError{TenantID: tenant, State: state, Detail: detail, RetryAfter: 5 * time.Second,
 		kind: ErrTenantNotReady, cause: cause}
@@ -75,21 +82,20 @@ func WriteTenantError(w http.ResponseWriter, err error) bool {
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]any{"type": "https://matura.dev/problems/" + typ,
+	_ = json.NewEncoder(w).Encode(map[string]any{"type": ProblemTypePrefix + typ,
 		"title": http.StatusText(status), "status": status, "detail": detail})
 	return true
 }
 
-// classify says what a failed call to maturad means: the refusal it amounts to (or nil), and whether the failure may
-// pass, so that credentials already held may still be used.
-func classify(tenant string, err error) (refusal *TenantError, passing bool) {
+// ClassifyError says what a failed call to maturad means for a tenant: the refusal it amounts to (or nil), and whether
+// the failure may pass, so that credentials already held may still be used.
+func ClassifyError(tenant string, err error) (refusal *TenantError, passing bool) {
 	var api *APIError
 	if errors.As(err, &api) {
-		var p struct {
-			Type string `json:"type"`
+		name := api.Problem
+		if name == "" { // an error made by hand, say by a PlacementSource of the app's own
+			name = newAPIError(api.Status, nil, api.Body, time.Time{}).Problem
 		}
-		_ = json.Unmarshal(api.Body, &p)
-		name := p.Type[strings.LastIndex(strings.TrimRight(p.Type, "/"), "/")+1:]
 		switch {
 		case strings.HasSuffix(name, "tenant-suspended"):
 			return &TenantError{TenantID: tenant, Detail: api.Detail, kind: ErrTenantSuspended, cause: err}, false
@@ -104,4 +110,25 @@ func classify(tenant string, err error) (refusal *TenantError, passing bool) {
 	var transport *url.Error
 	var network net.Error
 	return nil, errors.As(err, &transport) || errors.As(err, &network) || errors.Is(err, io.ErrUnexpectedEOF)
+}
+
+// CanonicalTenantID checks that a tenant id is a UUID and returns it in one spelling (lower case), as it must be when
+// it keys a cache or goes into a URL. Errors wrap ErrNoTenant.
+func CanonicalTenantID(id string) (string, error) {
+	if id == "" {
+		return "", ErrNoTenant
+	}
+	ok := len(id) == 36
+	for i := 0; ok && i < len(id); i++ {
+		switch c := id[i]; i {
+		case 8, 13, 18, 23:
+			ok = c == '-'
+		default:
+			ok = c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
+		}
+	}
+	if !ok {
+		return "", fmt.Errorf("%w: %.64q is not a tenant id", ErrNoTenant, id)
+	}
+	return strings.ToLower(id), nil
 }

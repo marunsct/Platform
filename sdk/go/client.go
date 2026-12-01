@@ -19,27 +19,16 @@ import (
 // ErrCursorExpired: the stored cursor is older than the feed keeps (30 days); take a snapshot (Sync.Bootstrap).
 var ErrCursorExpired = errors.New("matura: change-feed cursor expired")
 
-// APIError is an error status from maturad (other than 410 on the change feed).
-type APIError struct {
-	Status int
-	Detail string
-	Body   []byte
-}
-
-func (e *APIError) Error() string {
-	if e.Detail != "" {
-		return fmt.Sprintf("matura: HTTP %d: %s", e.Status, e.Detail)
-	}
-	return fmt.Sprintf("matura: HTTP %d", e.Status)
-}
-
 // Client calls maturad's app endpoints with the app's client id and secret (HTTP Basic): the change feed, snapshots
-// and data placement. MyTenants alone is called with a user's token.
+// and data placement. MyTenants alone is called with a user's token. An error answer is an *APIError; calls that are
+// safe to repeat are made again after 429, 502, 503, 504 and failed connections (MaxRetries, WithoutRetry).
 type Client struct {
 	BaseURL      string // maturad, e.g. https://id.example.com
 	ClientID     string
 	ClientSecret string
 	HTTPClient   *http.Client // default: a client with a 10s timeout
+	// MaxRetries is how often a call that is safe to repeat is made again (default 3; negative: never).
+	MaxRetries int
 }
 
 // NewClient returns a client for maturad at baseURL.
@@ -48,34 +37,97 @@ func NewClient(baseURL, clientID, clientSecret string) *Client {
 		HTTPClient: &http.Client{Timeout: 10 * time.Second}}
 }
 
+// do makes one call with the app's credentials. A POST carries an Idempotency-Key made for it.
 func (c *Client) do(ctx context.Context, method, path string, query url.Values, body, out any, gone bool) error {
-	return c.send(ctx, func(r *http.Request) { r.SetBasicAuth(c.ClientID, c.ClientSecret) }, method, path, query, body,
-		out, gone)
+	return c.send(ctx, c.basic, call{method: method, path: path, query: query, body: body, gone: gone}, out)
 }
 
-// send makes one call with the credentials authorize puts on the request.
-func (c *Client) send(ctx context.Context, authorize func(*http.Request), method, path string, query url.Values,
-	body, out any, gone bool) error {
-	u := strings.TrimRight(c.BaseURL, "/") + path
-	if len(query) > 0 {
-		u += "?" + query.Encode()
+// post makes a POST that may be repeated as it is, without an Idempotency-Key: it only reads, or repeating it is
+// harmless.
+func (c *Client) post(ctx context.Context, path string, body, out any) error {
+	return c.send(ctx, c.basic, call{method: http.MethodPost, path: path, body: body, safe: true}, out)
+}
+
+func (c *Client) basic(r *http.Request) { r.SetBasicAuth(c.ClientID, c.ClientSecret) }
+
+// call is one call to maturad.
+type call struct {
+	method, path string
+	query        url.Values
+	body         any
+	gone         bool // 410 is an expired cursor
+	safe         bool // a POST that may be repeated without an Idempotency-Key
+}
+
+// send makes a call with the credentials authorize puts on the request, again when that is safe (apierror.go).
+func (c *Client) send(ctx context.Context, authorize func(*http.Request), r call, out any) error {
+	u := strings.TrimRight(c.BaseURL, "/") + r.path
+	if len(r.query) > 0 {
+		u += "?" + r.query.Encode()
 	}
-	var rd io.Reader
-	if body != nil {
-		b, err := json.Marshal(body)
-		if err != nil {
+	var body []byte
+	if r.body != nil {
+		var err error
+		if body, err = json.Marshal(r.body); err != nil {
 			return err
 		}
-		rd = bytes.NewReader(b)
+	}
+	key := ""
+	if r.method == http.MethodPost && !r.safe {
+		key = idempotencyKey()
+	}
+	retries, waited := c.retries(ctx), time.Duration(0)
+	for made := 0; ; made++ {
+		status, header, raw, err := c.attempt(ctx, authorize, r.method, u, key, body)
+		var failure error
+		switch {
+		case err != nil:
+			if ctx.Err() != nil || !brokenConnection(err) {
+				return err
+			}
+			failure, header = err, nil
+		case status < 300:
+			if out == nil || len(raw) == 0 {
+				return nil
+			}
+			return json.Unmarshal(raw, out)
+		default:
+			api := newAPIError(status, header, raw, time.Now())
+			if status == http.StatusGone && r.gone {
+				return fmt.Errorf("%w: %s", ErrCursorExpired, api.Detail)
+			}
+			if !retryable(api, key != "") {
+				return api
+			}
+			failure = api
+		}
+		d := pause(header, made)
+		if made >= retries || d > maxRetryWait-waited || !wait(ctx, d) {
+			return failure
+		}
+		waited += d
+	}
+}
+
+// attempt makes one request and reads its answer.
+func (c *Client) attempt(ctx context.Context, authorize func(*http.Request), method, u, key string,
+	body []byte) (int, http.Header, []byte, error) {
+	var rd io.Reader
+	if body != nil {
+		rd = bytes.NewReader(body)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, u, rd)
 	if err != nil {
-		return err
+		return 0, nil, nil, err
 	}
 	authorize(req)
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", userAgent)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	if key != "" {
+		req.Header.Set("Idempotency-Key", key)
 	}
 	hc := c.HTTPClient
 	if hc == nil {
@@ -83,28 +135,27 @@ func (c *Client) send(ctx context.Context, authorize func(*http.Request), method
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return err
+		return 0, nil, nil, err
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	// one byte more than the most, so that an answer that does not fit is an error, not a cut one
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBytes+1))
 	if err != nil {
-		return err
+		return 0, nil, nil, err
 	}
-	if resp.StatusCode >= 300 {
-		var p struct {
-			Detail string `json:"detail"`
-		}
-		_ = json.Unmarshal(raw, &p)
-		if resp.StatusCode == http.StatusGone && gone {
-			return fmt.Errorf("%w: %s", ErrCursorExpired, p.Detail)
-		}
-		return &APIError{Status: resp.StatusCode, Detail: p.Detail, Body: raw}
+	if len(raw) > MaxResponseBytes {
+		return 0, nil, nil, fmt.Errorf("%w: %s %s answered more than %d bytes", ErrResponseTooLarge, method, req.URL.Path,
+			MaxResponseBytes)
 	}
-	if out == nil || len(raw) == 0 {
-		return nil
-	}
-	return json.Unmarshal(raw, out)
+	return resp.StatusCode, resp.Header, raw, nil
 }
+
+// MaxResponseBytes is the largest answer the client reads.
+const MaxResponseBytes = 64 << 20
+
+// ErrResponseTooLarge: an answer was larger than MaxResponseBytes. A snapshot read a page at a time
+// (Client.SnapshotPages) never is.
+var ErrResponseTooLarge = errors.New("matura: the answer is too large")
 
 func seg(s string) string { return url.PathEscape(s) }
 
@@ -150,10 +201,14 @@ func (c *Cursor) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-// Snapshot is the current state for bootstrap. Without a tenant it is the index: Cursor, Roles and the Tenants that
-// enabled the app; with a tenant, that tenant's directory and placement.
+// Snapshot is a page of the current state, for bootstrap (contract §7). Without a tenant it is the index: Cursor,
+// Roles, the Tenants that have the app enabled and those that left (TenantsLeft); with a tenant, that tenant's
+// directory and placement. NextPage says that more of it follows (Client.SnapshotPages reads them all).
 type Snapshot struct {
-	Cursor      Cursor            `json:"cursor"`
+	Cursor Cursor `json:"cursor"`
+	// AsOfVersion is the newest version handed out when the page began: a role or tenant the app holds with a version
+	// up to it that the whole index does not name was deleted, or left (Contract.Reconcile in maturapg).
+	AsOfVersion int64             `json:"as_of_version"`
 	Tenant      json.RawMessage   `json:"tenant,omitempty"`
 	Workspaces  []json.RawMessage `json:"workspaces,omitempty"`
 	Users       []json.RawMessage `json:"users,omitempty"`
@@ -162,19 +217,99 @@ type Snapshot struct {
 	Placement   json.RawMessage   `json:"placement,omitempty"`
 	Roles       []json.RawMessage `json:"roles,omitempty"`
 	Tenants     []string          `json:"tenants,omitempty"`
+	TenantsLeft []TenantLeft      `json:"tenants_left,omitempty"`
+	// AppStatus is, with a tenant, the tenant's switch for the app: "disabled" answers the tenant's row only.
+	AppStatus string `json:"app_status,omitempty"`
+	NextPage  string `json:"next_page,omitempty"`
 }
 
-// Snapshot returns the index (tenant "") or one tenant's state.
+// TenantLeft is a tenant that had the app and turned it off, or is being or was deleted: its row as it is now, and the
+// app's switch for it with that switch's version.
+type TenantLeft struct {
+	Tenant     json.RawMessage `json:"tenant"`
+	AppStatus  string          `json:"app_status"`
+	AppVersion int64           `json:"app_version"`
+}
+
+// DefaultSnapshotPage is the page size SnapshotPages asks for when given none.
+const DefaultSnapshotPage = 1000
+
+// Snapshot returns the index (tenant "") or one tenant's state in one answer. Above 5,000 rows maturad refuses that
+// with an *APIError whose Problem is "too-many-rows": read it with SnapshotPages.
 func (c *Client) Snapshot(ctx context.Context, app, tenant string) (*Snapshot, error) {
-	var q url.Values
+	return c.SnapshotPage(ctx, app, tenant, "", 0)
+}
+
+// SnapshotPage returns one page of a snapshot: at most limit rows (0: the whole snapshot in one answer) after page,
+// the NextPage of the page before ("" for the first).
+func (c *Client) SnapshotPage(ctx context.Context, app, tenant, page string, limit int) (*Snapshot, error) {
+	q := url.Values{}
 	if tenant != "" {
-		q = url.Values{"tenant": {tenant}}
+		q.Set("tenant", tenant)
+	}
+	if limit > 0 {
+		q.Set("limit", strconv.Itoa(limit))
+	}
+	if page != "" {
+		q.Set("page", page)
 	}
 	var s Snapshot
 	if err := c.do(ctx, http.MethodGet, "/v1/apps/"+seg(app)+"/snapshot", q, nil, &s, false); err != nil {
 		return nil, err
 	}
 	return &s, nil
+}
+
+// SnapshotPages reads a snapshot to its end, limit rows a page (0: DefaultSnapshotPage), and gives each page to fn as
+// it comes: apply each in a transaction of its own. Continue the change feed from the first page's Cursor. An error
+// from fn stops the reading and is returned.
+func (c *Client) SnapshotPages(ctx context.Context, app, tenant string, limit int, fn func(*Snapshot) error) error {
+	if limit <= 0 {
+		limit = DefaultSnapshotPage
+	}
+	page := ""
+	for {
+		s, err := c.SnapshotPage(ctx, app, tenant, page, limit)
+		if err != nil {
+			return err
+		}
+		if err := fn(s); err != nil {
+			return err
+		}
+		if s.NextPage == "" {
+			return nil
+		}
+		if s.NextPage == page {
+			return fmt.Errorf("matura: the snapshot of %q does not move on from page %q", tenant, page)
+		}
+		page = s.NextPage
+	}
+}
+
+// SnapshotIndex is the whole index of a snapshot, its pages read and put together.
+type SnapshotIndex struct {
+	Cursor      Cursor // the first page's: continue the change feed from here
+	AsOfVersion int64  // the first page's
+	Roles       []json.RawMessage
+	Tenants     []string
+	TenantsLeft []TenantLeft
+}
+
+// Index reads the whole index (the snapshot without a tenant), limit rows a page (0: DefaultSnapshotPage).
+func (c *Client) Index(ctx context.Context, app string, limit int) (*SnapshotIndex, error) {
+	var out *SnapshotIndex
+	err := c.SnapshotPages(ctx, app, "", limit, func(s *Snapshot) error {
+		if out == nil {
+			out = &SnapshotIndex{Cursor: s.Cursor, AsOfVersion: s.AsOfVersion, Roles: s.Roles}
+		}
+		out.Tenants = append(out.Tenants, s.Tenants...)
+		out.TenantsLeft = append(out.TenantsLeft, s.TenantsLeft...)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // Placement is where a tenant's data lives for the app (technical specification §7).
@@ -248,8 +383,7 @@ func (c *Client) Credentials(ctx context.Context, app, tenant, purpose string) (
 		purpose = PurposeRuntime
 	}
 	var cr Credentials
-	err := c.do(ctx, http.MethodPost, placementPath(app, tenant)+"/credentials", nil,
-		map[string]string{"purpose": purpose}, &cr, false)
+	err := c.post(ctx, placementPath(app, tenant)+"/credentials", map[string]string{"purpose": purpose}, &cr)
 	if err != nil {
 		return nil, err
 	}

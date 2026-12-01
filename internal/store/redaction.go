@@ -31,6 +31,7 @@ func valueHash(s string) [32]byte {
 type erased struct {
 	pseudonym string
 	name      *[32]byte
+	values    [][32]byte // other values that name them: a directory's userName and externalId, other names
 }
 
 // redactor rewrites events and records that mention erased users. The zero value (nil maps) changes nothing.
@@ -41,7 +42,7 @@ type redactor struct {
 
 // loadRedactor knows every erased user, for a reader of whole records (the tenant export).
 func loadRedactor(ctx context.Context, tx pgx.Tx) (*redactor, error) {
-	return readRedactor(tx.Query(ctx, `SELECT user_id, pseudonym, email_hash, name_hash FROM audit_redaction`))
+	return readRedactor(tx.Query(ctx, `SELECT user_id, pseudonym, email_hash, name_hash, value_hashes FROM audit_redaction`))
 }
 
 // redactorFor knows the erased users these events mention, and reads no others: the installation may have erased any
@@ -83,8 +84,8 @@ func redactorFor(ctx context.Context, tx pgx.Tx, events []AuditEvent) (*redactor
 	for h := range emails {
 		hashes = append(hashes, h[:])
 	}
-	return readRedactor(tx.Query(ctx, `SELECT user_id, pseudonym, email_hash, name_hash FROM audit_redaction
-		WHERE user_id = ANY($1) OR email_hash = ANY($2)`, idList, hashes))
+	return readRedactor(tx.Query(ctx, `SELECT user_id, pseudonym, email_hash, name_hash, value_hashes
+		FROM audit_redaction WHERE user_id = ANY($1) OR email_hash = ANY($2)`, idList, hashes))
 }
 
 // erasedEmail says whether s is the email address of an erased user.
@@ -108,10 +109,16 @@ func readRedactor(rows pgx.Rows, err error) (*redactor, error) {
 		var id uuid.UUID
 		var p string
 		var email, name []byte
-		if err := rows.Scan(&id, &p, &email, &name); err != nil {
+		var values [][]byte
+		if err := rows.Scan(&id, &p, &email, &name, &values); err != nil {
 			return nil, err
 		}
 		e := erased{pseudonym: p}
+		for _, v := range values {
+			if len(v) == 32 {
+				e.values = append(e.values, [32]byte(v))
+			}
+		}
 		if len(name) == 32 {
 			var h [32]byte
 			copy(h[:], name)
@@ -138,8 +145,9 @@ func (r *redactor) email(s string) (string, bool) {
 	return p, ok
 }
 
-// event replaces an erased user's email anywhere in the event, and their name in events about them (they are the
-// actor, or their id appears in the target or the data). It marks the event Redacted; its Hash is the stored one.
+// event replaces an erased user's email anywhere in the event, and their name and the other values that named them (a
+// directory's userName and externalId) in events about them (they are the actor, or their id appears in the target or
+// the data). It marks the event Redacted; its Hash is the stored one.
 func (r *redactor) event(e *AuditEvent) {
 	if r.empty() {
 		return
@@ -147,8 +155,13 @@ func (r *redactor) event(e *AuditEvent) {
 	names := map[[32]byte]string{}
 	about := func(s string) {
 		if id, err := uuid.Parse(s); err == nil {
-			if u, ok := r.users[id]; ok && u.name != nil {
-				names[*u.name] = u.pseudonym
+			if u, ok := r.users[id]; ok {
+				if u.name != nil {
+					names[*u.name] = u.pseudonym
+				}
+				for _, v := range u.values {
+					names[v] = u.pseudonym
+				}
 			}
 		}
 	}
@@ -220,8 +233,9 @@ func rewriteStrings(v any, fn func(string) (string, bool)) any {
 	return v
 }
 
-// recordErasure remembers an erased user's email and name (as hashes) so readers can hide them.
-func recordErasure(ctx context.Context, tx pgx.Tx, u User) error {
+// recordErasure remembers an erased user's email and name (as hashes) so readers can hide them, and the other values
+// that name them in events about them (a directory's userName and externalId, other addresses and names).
+func recordErasure(ctx context.Context, tx pgx.Tx, u User, values []string) error {
 	var email, name []byte
 	if u.Email != nil && *u.Email != "" {
 		h := valueHash(*u.Email)
@@ -231,7 +245,20 @@ func recordErasure(ctx context.Context, tx pgx.Tx, u User) error {
 		h := valueHash(*u.DisplayName)
 		name = h[:]
 	}
-	_, err := tx.Exec(ctx, `INSERT INTO audit_redaction (user_id, pseudonym, email_hash, name_hash)
-		VALUES ($1, $2, $3, $4) ON CONFLICT (user_id) DO NOTHING`, u.ID, Pseudonym(u.ID), email, name)
+	seen := map[[32]byte]bool{}
+	others := [][]byte{}
+	for _, v := range values {
+		if strings.TrimSpace(v) == "" {
+			continue
+		}
+		if h := valueHash(v); !seen[h] {
+			seen[h] = true
+			others = append(others, h[:])
+		}
+	}
+	_, err := tx.Exec(ctx, `INSERT INTO audit_redaction (user_id, pseudonym, email_hash, name_hash, value_hashes)
+		VALUES ($1, $2, $3, $4, $5) ON CONFLICT (user_id) DO UPDATE
+		SET value_hashes = ARRAY(SELECT DISTINCT unnest(audit_redaction.value_hashes || excluded.value_hashes))`,
+		u.ID, Pseudonym(u.ID), email, name, others)
 	return err
 }

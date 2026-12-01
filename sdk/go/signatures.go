@@ -33,8 +33,9 @@ func Sign(secret []byte, at time.Time, body []byte) string {
 	return "t=" + t + ",v1=" + hex.EncodeToString(mac(secret, t, body))
 }
 
-// VerifySignature checks a Matura-Signature header (contract §10.2) at now within SignatureTolerance. Matura signs
-// with the endpoint's one secret and sends one v1 value (a secret cannot be rotated yet); a header with several is
+// VerifySignature checks a Matura-Signature header (contract §10.2) at now within SignatureTolerance. Matura sends one
+// v1 value for each secret it signs with: after an operator rotates the endpoint's secret (:rotate-secret), the new
+// secret's first and the replaced one's until it expires, so a receiver holding either accepts the event. A header is
 // accepted when any one matches. Errors wrap ErrBadSignature.
 func VerifySignature(secret []byte, header string, body []byte, now time.Time) error {
 	return verifySignature(secret, header, body, now, SignatureTolerance)

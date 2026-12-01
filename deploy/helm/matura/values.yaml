@@ -50,6 +50,9 @@ maturad:
   # Operator access is a person's: a client's service account holding the operator role is refused (its secret alone
   # signs it in). true allows it (MATURA_OPERATOR_SERVICE_ACCOUNTS).
   operatorServiceAccounts: false
+  # The longest an access token may live (MATURA_MAX_TOKEN_LIFETIME), 1m to 24h. Empty: maturad's default, 10m. Longer
+  # tokens are refused; apps' SDKs keep revocations for 15 minutes, so above 10m a revoked token works in them again.
+  maxTokenLifetime: ""
   eventSource: ""                       # default: matura://installation/<release>
   extraEnv: []
   podLabels: {}                         # e.g. { azure.workload.identity/use: "true" }
@@ -125,6 +128,11 @@ secrets:
   kek: ""
   internalToken: ""
   keycloakClientSecret: ""
+  # For changing internalToken without a sign-in outage: more tokens maturad accepts from Keycloak
+  # (MATURA_INTERNAL_TOKEN_PREVIOUS), comma separated, at least 32 characters each. Only maturad's pods see them.
+  # With existingSecret, its optional key internalTokenPrevious. Empty again once the change is done
+  # (docs/guide/key-rotation.md, "The internal token").
+  internalTokenPrevious: ""
 
 # Where the key-encryption key lives (technical specification §9.1) and per-tenant keys (§9.2).
 keys:
@@ -166,10 +174,11 @@ smtp:
   from: no-reply@matura.local           # an address your mail server accepts
   existingSecret: ""                    # Secret with keys user and password, when the server asks for a login. For
                                         # Keycloak neither may hold " \ ${ or a line break (mind a trailing one).
-  security: starttls                    # starttls (required: nothing is sent without it by Keycloak), tls (TLS from
-                                        # the first byte, usually port 465) or none (no login outside development)
-  maturadAddr: ""                       # maturad speaks STARTTLS only: with security tls, the server's STARTTLS
-                                        # address (usually port 587) for maturad. Otherwise empty: addr
+  security: starttls                    # for maturad and Keycloak: starttls (required: nothing is sent without
+                                        # it), tls (TLS from the first byte, usually port 465) or none (TLS not
+                                        # required; outside development only for a server on a loopback address)
+  maturadAddr: ""                       # another address for maturad; empty: addr. With security tls, an address
+                                        # given here is the server's STARTTLS address (usually port 587)
 
 keycloak:
   enabled: true                         # false: point issuer at your own Keycloak with the Matura extension (drop-in mode)
@@ -189,6 +198,13 @@ keycloak:
   podLabels: {}
   podAnnotations: {}
   affinity: {}
+  # Keycloak's own metrics, on its management port 9000 (docs/guide/alerts.md, "Keycloak"). true: a headless Service
+  # <release>-matura-keycloak-metrics and a ServiceMonitor (Prometheus Operator), the port opened to
+  # networkPolicy.metricsFrom, and with metrics.prometheusRule.enabled the alerts for sign-in.
+  metrics:
+    serviceMonitor:
+      enabled: false
+      interval: 30s
   database:
     existingSecret: ""                  # keys: url (jdbc:postgresql://...), username, password
   adminSecret: ""                       # keys: username, password (bootstrap admin)
@@ -304,6 +320,7 @@ metrics:
     enabled: false
     labels: {}                          # what your Prometheus selects rules by, e.g. { release: kube-prometheus }
     selector: ""                        # label matchers for maturad's series; default namespace="<ns>",job="<fullname>"
+    keycloakSelector: ""                # likewise for Keycloak's; default namespace="<ns>",job="<fullname>-keycloak"
     runbookURL: https://github.com/marunsct/Platform/blob/main/docs/guide/alerts.md   # empty: no runbook_url
     thresholds:                         # starting points, not measured: tune them to your installation
       errorRatio: 0.05                  # share of requests answered 5xx
@@ -312,11 +329,81 @@ metrics:
       unsequencedEvents: 100
       webhookLagEvents: 100
       emailAgeSeconds: 1800
+      poolSaturationRatio: 0.9          # connections in use of a database pool's maximum
+      dependencyErrorRatio: 0.2         # share of calls to Keycloak or OpenFGA that fail (no answer or 5xx)
+      dependencyMinRequestRate: 0.02    # calls per second below which that share is ignored
+      keyServiceErrors: 5               # failed key-service calls in 15 minutes
+      bindingRequestedSeconds: 1800     # a binding waiting to be provisioned
+      auditSinkLagEvents: 1000
+      tenantDeletingSeconds: 604800     # a tenant waiting for its apps to delete data (7 days)
+      directoryDeletionAgeSeconds: 3600 # an erased person's sign-in account still in Keycloak
+      permissionSyncLagSeconds: 300     # a change not yet mirrored into OpenFGA
+      billingExportAgeSeconds: 3600     # usage not yet sent to the billing provider
+      keycloakSignInErrorRatio: 0.5     # share of sign-ins and token requests Keycloak ends in an error
+      keycloakSignInMinRequestRate: 0.05 # of them per second below which that share is ignored
   # The Grafana dashboard (files/grafana-dashboard.json) as a ConfigMap for Grafana's dashboard sidecar.
   grafanaDashboard:
     enabled: false
     labels: { grafana_dashboard: "1" }
     annotations: {}
+
+# Scheduled backups of the databases to a volume (docs/guide/backup.md, "Kubernetes"): CronJobs that run
+# scripts/backup.sh. Off by default. Daily dumps lose up to a day of changes; for less, use point-in-time recovery.
+backup:
+  enabled: false
+  schedule: "15 1 * * *"                # when the backup runs (UTC unless your cluster says otherwise)
+  # A PostgreSQL image: its pg_dump must be at least as new as your server, and for a restore test the same major
+  # version is safest. The official Debian images encrypt with GPG; for age, name an image of your own that has it.
+  image:
+    repository: docker.io/library/postgres
+    tag: 16@sha256:07abc3f43c9395b0bdbbab36bc25ddb0e8d83cd4fcafb5fb7d6abe14ff156dd8
+    pullPolicy: IfNotPresent
+  database:
+    existingSecret: ""                  # required. Keys: url (a superuser or BYPASSRLS role, without a database
+                                        # name: postgres://matura_backup@db:5432) and, optionally, password
+  databases: ""                         # dumped in this order; empty: "matura keycloak openfga" (openfga only if
+                                        # the server has it). One server per release: back up others separately
+  encryption:
+    recipient: ""                       # an age recipient (age1…, ssh-…; needs an image with age), or
+    recipientSecret: ""                 # a Secret with key recipient: an armored GPG public key or age recipients
+    identitySecret: ""                  # for the restore test: Secret with key identity (the GPG secret key without a
+                                        # passphrase, or the age identity). Whoever reads it can read the backups
+    allowUnencrypted: false             # outside env=development, true is needed to write backups unencrypted
+  signing:                              # optional: detects a backup that was altered
+    keySecret: ""                       # Secret with key: key (RSA or EC private key, PEM)
+    verifyKeySecret: ""                 # Secret with key: key.pub (its public key), for the restore test
+  retentionDays: 35                     # older backups are removed after each successful one; 0: never
+  persistence:
+    existingClaim: ""                   # or a PersistentVolumeClaim of your own
+    size: 20Gi                          # holds retentionDays of backups; kept when the release is uninstalled
+    storageClassName: ""
+  # Optional: copies the volume (mounted read-only at /backups) to object storage after each successful backup, with an
+  # image of your choice, e.g. rclone. The chart ships no uploader: a volume in the same cluster is not an off-site copy.
+  copy:
+    image: { repository: "", tag: "" }
+    command: []
+    args: []                            # e.g. [copy, /backups, "remote:matura-backups"]
+    env: []
+    envFrom: []
+    resources: {}
+  restoreTest:
+    enabled: true                       # restores the newest backup into throwaway databases and compares row counts
+    schedule: "30 3 * * 0"
+    databaseSecret: ""                  # like database.existingSecret, for another server to restore into (the role
+                                        # needs CREATEDB); empty: the same
+    tokenSecret: ""                     # Secret with key: token (an operator token with the scope evidence:write; it
+                                        # lives at most 90 days): the result is reported to maturad as evidence
+    maxAgeHours: 48                     # fails when the newest backup is older; 0: no limit
+  backoffLimit: 1                       # retries of a failed backup
+  activeDeadlineSeconds: 14400
+  # The user the pods run as, besides podSecurityContext: 999 is postgres in the Debian images (70 in the alpine ones).
+  # On OpenShift set the three to null.
+  podSecurityContext: { runAsUser: 999, runAsGroup: 999, fsGroup: 999 }
+  podLabels: {}
+  podAnnotations: {}
+  resources:
+    requests: { cpu: 100m, memory: 128Mi }
+    limits: { memory: 512Mi }
 
 podSecurityContext:
   runAsNonRoot: true

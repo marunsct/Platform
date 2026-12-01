@@ -25,9 +25,11 @@ spec:
   template:
     metadata:
       labels: {{- include "matura.podLabels" (list . "openfga" .Values.openfga.podLabels) | nindent 8 }}
-      {{- with .Values.openfga.podAnnotations }}
-      annotations: {{- toYaml . | nindent 8 }}
-      {{- end }}
+      annotations:
+        checksum/refs: {{ include "matura.refsChecksum" (list . (list ((.Values.openfga.datastore).existingSecret) .Values.openfga.presharedKeySecret .Values.trustedCA.existingSecret)) }}
+        {{- with omit (.Values.openfga.podAnnotations | default dict) "checksum/refs" }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
     spec:
       automountServiceAccountToken: false
       {{- with include "matura.podSettings" . }}{{ trim . | nindent 6 }}{{- end }}

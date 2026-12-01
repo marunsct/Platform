@@ -165,7 +165,7 @@ func (s *Server) appRevocations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]any{"items": nonNil(list), "window_seconds": int(store.RevocationWindow.Seconds())})
+	writeJSON(w, http.StatusOK, map[string]any{"items": nonNil(list), "window_seconds": int(s.store.RevocationRetention().Seconds())})
 }
 
 // POST /v1/tenants/{tid}/members/{uid}:revoke-tokens: owners and admins make every token of a member for this

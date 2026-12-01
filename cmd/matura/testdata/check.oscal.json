@@ -613,6 +613,48 @@
           },
           {
             "collected": "2026-10-17T09:30:00Z",
+            "description": "access tokens are not verified on this installation",
+            "links": [
+              {
+                "href": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#install-token-lifetime",
+                "rel": "reference"
+              }
+            ],
+            "methods": [
+              "TEST"
+            ],
+            "props": [
+              {
+                "name": "matura-status",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "not-applicable"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "SOC 2 CC6.1"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "ISO/IEC 27001:2022 A.8.5"
+              }
+            ],
+            "subjects": [
+              {
+                "subject-uuid": "169313e3-1e15-5a04-a747-ef1d7e5a5c55",
+                "title": "Acme Cloud",
+                "type": "component"
+              }
+            ],
+            "title": "Access tokens are short-lived",
+            "types": [
+              "control-objective"
+            ],
+            "uuid": "d277036e-8375-550a-a1c5-e42f94c0d115"
+          },
+          {
+            "collected": "2026-10-17T09:30:00Z",
             "description": "operator access takes a person's own sign-in that had a second factor; a client's service account is refused",
             "links": [
               {
@@ -652,6 +694,53 @@
               "control-objective"
             ],
             "uuid": "67528e19-3a41-5192-9207-015712d440c5"
+          },
+          {
+            "collected": "2026-10-17T09:30:00Z",
+            "description": "no live operator tokens",
+            "links": [
+              {
+                "href": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#install-operator-tokens",
+                "rel": "reference"
+              }
+            ],
+            "methods": [
+              "TEST"
+            ],
+            "props": [
+              {
+                "name": "matura-status",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "not-applicable"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "SOC 2 CC6.2"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "ISO/IEC 27001:2022 A.5.18"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "ISO/IEC 27001:2022 A.8.2"
+              }
+            ],
+            "subjects": [
+              {
+                "subject-uuid": "169313e3-1e15-5a04-a747-ef1d7e5a5c55",
+                "title": "Acme Cloud",
+                "type": "component"
+              }
+            ],
+            "title": "Operator API tokens are in use, scoped and short-lived",
+            "types": [
+              "control-objective"
+            ],
+            "uuid": "8ccea53c-77f9-5dca-80dd-a3eb8033f608"
           },
           {
             "collected": "2026-10-17T09:30:00Z",
@@ -736,6 +825,48 @@
               "control-objective"
             ],
             "uuid": "6cafd7ce-724c-5ec0-bca5-1bcdf8071988"
+          },
+          {
+            "collected": "2026-10-17T09:30:00Z",
+            "description": "MATURA_TRUSTED_PROXIES is not set, and this replica has had no request with X-Forwarded-For: nothing shows a proxy in front of it",
+            "links": [
+              {
+                "href": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#install-trusted-proxies",
+                "rel": "reference"
+              }
+            ],
+            "methods": [
+              "TEST"
+            ],
+            "props": [
+              {
+                "name": "matura-status",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "not-applicable"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "SOC 2 CC6.6"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "ISO/IEC 27001:2022 A.8.15"
+              }
+            ],
+            "subjects": [
+              {
+                "subject-uuid": "169313e3-1e15-5a04-a747-ef1d7e5a5c55",
+                "title": "Acme Cloud",
+                "type": "component"
+              }
+            ],
+            "title": "Client addresses behind a proxy are the clients' own",
+            "types": [
+              "control-objective"
+            ],
+            "uuid": "325e2a43-c0c5-5937-9c13-318752c27b15"
           },
           {
             "collected": "2026-10-17T09:30:00Z",

@@ -106,8 +106,7 @@ func (c *Client) bindingLogin(ctx context.Context, app, service string,
 		body["purpose"] = PurposeRuntime
 	}
 	var cr BindingCredentials
-	if err := c.do(ctx, http.MethodPost, bindingsPath(app)+"/"+seg(service)+"/credentials", nil, body, &cr,
-		false); err != nil {
+	if err := c.post(ctx, bindingsPath(app)+"/"+seg(service)+"/credentials", body, &cr); err != nil {
 		return nil, err
 	}
 	return &cr, nil

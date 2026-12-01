@@ -102,7 +102,10 @@ func TestAgentsAgainstKeycloak(t *testing.T) {
 	acme := olga.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "acme-" + hexOf(3), "name": "Acme"})
 	tb := "/v1/tenants/" + acme["id"].(string)
 	olga.must(http.StatusOK, "PUT", tb+"/apps/itcanvas", nil)
-	olga.asOperator().must(http.StatusCreated, "POST", tb+"/members", map[string]any{"user_id": anaID}) // viewer: workflow.read
+	olga.asOperator().must(http.StatusCreated, "POST", tb+"/members", map[string]any{"user_id": anaID})
+	// a new member holds no role until given one; viewer: workflow.read
+	olga.must(http.StatusCreated, "POST", tb+"/grants", map[string]any{"app": "itcanvas", "user_id": anaID,
+		"role": "viewer"})
 
 	ag := olga.must(http.StatusCreated, "POST", tb+"/agents", map[string]any{"kind": "agent", "name": "Report bot",
 		"grants": []map[string]any{{"app": "itcanvas", "role": "runner"}}}) // workflow.read, run.start

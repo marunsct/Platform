@@ -34,6 +34,13 @@ type Install struct {
 	// OperatorServiceAccounts: clients' service accounts holding the operator role may use it
 	OperatorServiceAccounts bool
 	OperatorSecondFactor    bool // maturad asks an operator for proof of a second factor
+	TrustedProxies          int  // address ranges of MATURA_TRUSTED_PROXIES
+	// MaxTokenLifetime is the longest access token maturad accepts (MATURA_MAX_TOKEN_LIFETIME); zero: tokens are not
+	// checked (development sign-in).
+	MaxTokenLifetime time.Duration
+	// TokenLifetimes says what this replica has seen of verified tokens: the longest lifetime and how many it refused
+	// for living too long; nil: nothing is recorded.
+	TokenLifetimes func() (longest time.Duration, refused int64)
 }
 
 // Chain is the result of verifying one audit hash chain.
@@ -77,6 +84,14 @@ type Webhooks struct {
 	Disabled int
 }
 
+// OperatorToken is a live operator API token (POST /admin/v1/operator-tokens), for install-operator-tokens.
+type OperatorToken struct {
+	Name       string
+	CreatedAt  time.Time
+	LastUsedAt *time.Time
+	ExpiresAt  time.Time
+}
+
 // Evidence is one recorded piece of evidence (POST /admin/v1/evidence), kept in the installation audit chain.
 type Evidence struct {
 	ID         int64           `json:"id"`
@@ -114,7 +129,12 @@ type Facts struct {
 	Installation Chain // the installation audit chain
 	Tenants      []Tenant
 	Webhooks     Webhooks
-	StoredKeys   *StoredKeys // nil: not checked
+	// OperatorTokens are the live operator API tokens
+	OperatorTokens []OperatorToken
+	// UntrustedForwarded counts the requests this replica got, since it started, with X-Forwarded-For from an address
+	// that is not a trusted proxy.
+	UntrustedForwarded int64
+	StoredKeys         *StoredKeys // nil: not checked
 	// DatabaseRole says why row-level security does not bind maturad's database role; empty when it does.
 	DatabaseRole string
 	Latest       map[string]*Evidence // newest evidence of each kind

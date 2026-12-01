@@ -640,3 +640,71 @@ func (s *Store) DeleteSCIMUser(ctx context.Context, tenantID, userID uuid.UUID, 
 	})
 	return cur, s.scimLastOwner(ctx, tenantID, userID, err)
 }
+
+// eraseDirectoryRecords deletes, in DeleteUser's transaction, what organisations' directories provisioned about an
+// erased person: their SCIM records in every tenant, with their group memberships (apps are told they left each group,
+// as when a directory deprovisions them) and the marks of the grants SCIM manages (DeleteUser revokes the grants). It
+// returns the values those records held that events may carry about them (userName, externalId, addresses, names), for
+// audit_redaction. Re-provisioning the person later makes a new account (the erased one is refused: ensureAccount).
+func eraseDirectoryRecords(ctx context.Context, tx pgx.Tx, userID uuid.UUID) ([]string, error) {
+	type record struct {
+		tenant                             uuid.UUID
+		userName, email                    string
+		externalID, given, family, display *string
+		emails                             []map[string]any
+	}
+	rows, err := tx.Query(ctx, `SELECT tenant_id, user_name, external_id, email, emails, given_name, family_name,
+		display_name FROM scim_user WHERE user_id = $1 ORDER BY tenant_id FOR UPDATE`, userID)
+	if err != nil {
+		return nil, err
+	}
+	records, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (record, error) {
+		var rec record
+		var emails []byte
+		err := r.Scan(&rec.tenant, &rec.userName, &rec.externalID, &rec.email, &emails, &rec.given, &rec.family,
+			&rec.display)
+		_ = json.Unmarshal(emails, &rec.emails) // what cannot be read holds nothing to hide
+		return rec, err
+	})
+	if err != nil || len(records) == 0 {
+		return nil, err
+	}
+	var values []string
+	for _, rec := range records {
+		values = append(values, rec.userName, rec.email)
+		for _, v := range []*string{rec.externalID, rec.given, rec.family, rec.display} {
+			if v != nil {
+				values = append(values, *v)
+			}
+		}
+		for _, e := range rec.emails {
+			if v, ok := e["value"].(string); ok {
+				values = append(values, v)
+			}
+		}
+		groups, err := tx.Query(ctx, `SELECT group_id FROM scim_group_member WHERE tenant_id = $1 AND user_id = $2
+			ORDER BY group_id`, rec.tenant, userID)
+		if err != nil {
+			return nil, err
+		}
+		ids, err := pgx.CollectRows(groups, pgx.RowTo[uuid.UUID])
+		if err != nil {
+			return nil, err
+		}
+		for _, g := range ids {
+			if err := emitGroupMembers(ctx, tx, rec.tenant, g, []uuid.UUID{userID}, false); err != nil {
+				return nil, err
+			}
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM scim_managed_grant WHERE tenant_id = $1 AND user_id = $2`, rec.tenant,
+			userID); err != nil {
+			return nil, err
+		}
+		// its group memberships go with it (ON DELETE CASCADE)
+		if _, err := tx.Exec(ctx, `DELETE FROM scim_user WHERE tenant_id = $1 AND user_id = $2`, rec.tenant,
+			userID); err != nil {
+			return nil, err
+		}
+	}
+	return values, nil
+}

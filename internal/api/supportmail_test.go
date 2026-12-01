@@ -94,8 +94,10 @@ func TestSupportAccessEmailsOwners(t *testing.T) {
 		}
 	}
 
-	// without approval the owners learn that it has started; a name cannot add header lines
-	alice.must(http.StatusOK, "PATCH", base, map[string]any{"support_access": "allowed", "name": "Acme\r\nBcc: x@evil.test"})
+	// without approval the owners learn that it has started; a name cannot add header lines. The API takes no line breaks
+	// in a name, but an earlier version did, so one may be stored.
+	alice.must(http.StatusOK, "PATCH", base, map[string]any{"support_access": "allowed"})
+	sqlAsOperator(t, pool, `UPDATE tenant SET name = $2 WHERE id = $1`, aid, "Acme\r\nBcc: x@evil.test")
 	op.must(http.StatusCreated, "POST", requests, map[string]any{"reason": "outage", "duration_minutes": 15})
 	mails = supportMails(t, pool, aid)[2:]
 	if got := recipients(mails); !slices.Equal(got, owners) {

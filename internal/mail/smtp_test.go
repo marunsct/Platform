@@ -81,7 +81,7 @@ func scriptedSMTP(t *testing.T, ext []string, refuse map[string]string) (string,
 
 func TestSMTPAuthenticatesAndIgnoresQuit(t *testing.T) {
 	addr, got := scriptedSMTP(t, []string{"AUTH PLAIN"}, nil)
-	s := SMTP{Addr: addr, From: "no-reply@matura.test", User: "mailer", Password: "pw"}
+	s := SMTP{Addr: addr, From: "no-reply@matura.test", User: "mailer", Password: "pw", Security: SecurityNone}
 	if err := s.Send(context.Background(), "bob@x.test", "Grüße", "hi"); err != nil {
 		t.Fatalf("an accepted message must not be reported as failed (it would be sent twice): %v", err)
 	}
@@ -113,7 +113,7 @@ func TestSMTPReportsRefusals(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			addr, got := scriptedSMTP(t, c.ext, c.refuse)
-			err := SMTP{Addr: addr, From: "no-reply@matura.test", User: c.user, Password: "pw"}.
+			err := SMTP{Addr: addr, From: "no-reply@matura.test", User: c.user, Password: "pw", Security: SecurityNone}.
 				Send(context.Background(), "bob@x.test", "hi", "x")
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("got %v, want %q", err, c.want)

@@ -96,7 +96,7 @@ func TestIdempotencyKeepsNoSecrets(t *testing.T) {
 			t.Errorf("%s: %d idempotency rows, %d holding the secret", c.name, rows, holding)
 		}
 		again, replay := c.by.keyed(c.path, key, c.contentType, c.body)
-		if again.StatusCode != http.StatusConflict || !strings.Contains(replay, "problems/idempotency-not-replayable") ||
+		if again.StatusCode != http.StatusConflict || !strings.Contains(replay, "urn:matura:problem:idempotency-not-replayable") ||
 			strings.Contains(replay, secret) {
 			t.Errorf("%s: retry got %d %s", c.name, again.StatusCode, replay)
 		}
@@ -189,7 +189,7 @@ func TestAbandonedIdempotencyKey(t *testing.T) {
 		t.Helper()
 		cut(key, age)
 		res, out := alice.keyed(path, key, contentType, body)
-		if res.StatusCode != http.StatusConflict || !strings.Contains(out, `problems/`+want+`"`) ||
+		if res.StatusCode != http.StatusConflict || !strings.Contains(out, `urn:matura:problem:`+want+`"`) ||
 			res.Header.Get("Retry-After") != retryAfter {
 			t.Fatalf("%s at %v: %d Retry-After %q %s", path, age, res.StatusCode, res.Header.Get("Retry-After"), out)
 		}

@@ -8,6 +8,7 @@
 import { createHash } from "node:crypto";
 
 import type { MaturaEvent } from "./contract.js";
+import { PROBLEM_TYPE_PREFIX, problemName, withoutRetry } from "./errors.js";
 import { MaturaAPIError, type Credentials, type Placement } from "./feed.js";
 import type { Principal } from "./principal.js";
 
@@ -60,7 +61,7 @@ export function tenantProblem(err: unknown): { status: number; headers: Record<s
   if (!(err instanceof TenantError)) return null;
   const headers: Record<string, string> = { "content-type": "application/problem+json" };
   if (err.retryAfter !== undefined) headers["retry-after"] = String(err.retryAfter);
-  const body = { type: "https://matura.dev/problems/" + err.problem, status: err.status, detail: err.message };
+  const body = { type: PROBLEM_TYPE_PREFIX + err.problem, status: err.status, detail: err.message };
   return { status: err.status, headers, body: JSON.stringify(body) };
 }
 
@@ -218,7 +219,7 @@ export function sslOf(sslmode: string): false | Record<string, unknown> {
 export function classify(tenant: string, err: unknown): { refusal: TenantError | null; passing: boolean } {
   if (err instanceof MaturaAPIError) {
     const body = (err.body && typeof err.body === "object" ? err.body : {}) as { type?: unknown; detail?: unknown };
-    const name = String(body.type ?? "").replace(/\/+$/, "").split("/").pop() ?? "";
+    const name = problemName(body.type);
     const detail = typeof body.detail === "string" ? body.detail : "";
     if (name.endsWith("tenant-suspended")) {
       return { refusal: new TenantSuspended(tenant, detail || "the organisation is suspended", { cause: err }), passing: false };
@@ -475,7 +476,8 @@ export class TenantClients {
   }
 
   private async fetch(tenant: string): Promise<Route> {
-    const p = await this.o.api.placement(this.o.app, tenant);
+    // no retries: credentials already held serve instead, and a request is waiting
+    const p = await withoutRetry(() => this.o.api.placement(this.o.app, tenant));
     if (String(p["tenant_id"] ?? "").toLowerCase() !== tenant) {
       throw new RoutingError(`maturad answered with another tenant's placement when asked for ${tenant}`);
     }
@@ -486,7 +488,7 @@ export class TenantClients {
     if (p["manager"] !== "platform") {
       throw new RoutingError(`the app manages tenant ${tenant}'s storage itself: connect to it with your own code`);
     }
-    return routeOf(tenant, await this.o.api.credentials(this.o.app, tenant, "runtime"));
+    return routeOf(tenant, await withoutRetry(() => this.o.api.credentials(this.o.app, tenant, "runtime")));
   }
 
   private failed(tenant: string, err: unknown): Route {

@@ -102,7 +102,7 @@ describe("links into an organisation", () => {
   it("accepts the address name and replaces it with the id", async () => {
     const { calls } = renderPortal("/t/globex/members", mine(two), session("s1"));
     await heading("Members");
-    await waitFor(() => expect(calls).toContain("GET /v1/tenants/t2/members"));
+    await waitFor(() => expect(calls).toContain("GET /v1/tenants/t2/members?limit=1000"));
     expect(calls.filter((c) => c.includes("/v1/tenants/globex"))).toEqual([]);
     expect(screen.getByRole("link", { name: "Members" }).getAttribute("href")).toBe("/portal/t/t2/members");
     expect(localStorage.getItem("matura.portal.session")).toBe("s1"); // not asked after a deep link

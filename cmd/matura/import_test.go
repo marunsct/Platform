@@ -467,3 +467,73 @@ func TestImportStateKeepsProblems(t *testing.T) {
 		t.Fatalf("exit %d\n%s%s", code, out, errs)
 	}
 }
+
+// TestImportFollowsAJob: a maturad that runs imports as jobs answers 202; the command asks for the job until it ended,
+// renewing the token on a 401 while it waits, and reports the job's result as it would the answer's.
+func TestImportFollowsAJob(t *testing.T) {
+	defer func(d time.Duration) { jobPoll = d }(jobPoll)
+	jobPoll = time.Millisecond
+	var mu sync.Mutex
+	polls, preferred := 0, ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		token := r.Header.Get("Authorization")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/admin/v1/users:import":
+			preferred = r.Header.Get("Prefer")
+			w.Header().Set("Location", "/admin/v1/jobs/j1")
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"id":"j1","kind":"users.import","state":"queued"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/admin/v1/jobs/j1":
+			polls++
+			if polls == 2 && token != "Bearer fresh" { // the token expired while the job ran
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			if polls < 4 {
+				_, _ = w.Write([]byte(`{"id":"j1","state":"running","progress":{"done":1,"total":6},"result":null}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"id":"j1","state":"succeeded","result":{"created":2,"existing":1,"failed":0,` +
+				`"results":[{"email":"cy@globex.test","status":"existing","issues":["globex: not made owner"]}]}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("MATURA_URL", srv.URL)
+	t.Setenv("MATURA_TOKEN", "op-token")
+	dir := t.TempDir()
+	script := filepath.Join(dir, "token.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho fresh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MATURA_TOKEN_COMMAND", script)
+	var out, errb bytes.Buffer
+	code := run([]string{"import", "auth0", "--users", "testdata/import/auth0.ndjson", "--tenant", "globex", "--owners",
+		"cy@globex.test"}, &out, &errb)
+	if code != 1 || preferred != "respond-async" || polls != 4 ||
+		!strings.Contains(out.String(), "issue    cy@globex.test: globex: not made owner") ||
+		!strings.Contains(out.String(), "imported 3 people: 2 created, 1 already there, 0 failed") {
+		t.Fatalf("exit %d, Prefer %q, %d polls: %s %s", code, preferred, polls, out.String(), errb.String())
+	}
+
+	// a job that failed stops the run
+	failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"id":"j2"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"j2","state":"failed","error":"keycloak went away"}`))
+	}))
+	defer failing.Close()
+	t.Setenv("MATURA_URL", failing.URL)
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"import", "auth0", "--users", "testdata/import/auth0.ndjson", "--tenant", "globex",
+		"--owners", "cy@globex.test"}, &out, &errb); code != 2 || !strings.Contains(errb.String(), "keycloak went away") {
+		t.Fatalf("failed job: exit %d: %s", code, errb.String())
+	}
+}

@@ -662,7 +662,7 @@ func TestFeedStartAfterEverythingWasPruned(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	snap, err := e.st.AppSnapshot(ctx, e.app, uuid.Nil)
+	snap, err := e.st.AppSnapshot(ctx, e.app, store.SnapshotQuery{})
 	if err != nil {
 		t.Fatal(err)
 	}

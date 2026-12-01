@@ -74,7 +74,7 @@ func TestRequestsEndAtTheirDeadline(t *testing.T) {
 	start := time.Now()
 	h.ServeHTTP(rec, r)
 	if took := time.Since(start); rec.Code != http.StatusServiceUnavailable || took > 10*time.Second ||
-		rec.Header().Get("Retry-After") == "" || !strings.Contains(rec.Body.String(), `problems/timeout"`) {
+		rec.Header().Get("Retry-After") == "" || !strings.Contains(rec.Body.String(), `urn:matura:problem:timeout"`) {
 		t.Fatalf("after %v: %d %s", took, rec.Code, rec.Body)
 	}
 	for end := time.Now().Add(5 * time.Second); pool.Stat().AcquiredConns() != 1; time.Sleep(10 * time.Millisecond) {

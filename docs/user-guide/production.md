@@ -12,6 +12,7 @@ keys are public.
 - [How to create the first operator](#how-to-create-the-first-operator)
 - [How to secure and check it](#how-to-secure-and-check-it)
 - [How to change a setting](#how-to-change-a-setting)
+- [How to limit organisations people create themselves](#how-to-limit-organisations-people-create-themselves)
 - [How to back up](#how-to-back-up)
 - [How to restore](#how-to-restore)
 - [How to upgrade](#how-to-upgrade)
@@ -115,8 +116,8 @@ come from your own certificate authority, see [private certificate authority](..
    | Your mail server | Set |
    |---|---|
    | Asks for no login | Leave out `existingSecret` |
-   | Uses port 465 (TLS from the start) | `security: tls`, and `maturadAddr` with its port 587 address |
-   | Has no TLS | `security: none`, without a login |
+   | Uses port 465 (TLS from the start) | `security: tls`, with the port 465 address in `addr` |
+   | Has no TLS | Use a relay that does: outside `env: development`, `security: none` works only for a server on a loopback address |
 
    The password must not contain `"`, `\` or `${`. Without a mail server, new people cannot finish registering
    ([outgoing email](../guide/kubernetes.md#outgoing-email)).
@@ -220,6 +221,37 @@ in needs. So run its command-line tool inside the cluster
 Keycloak reads its starting setup only once. If you later change `publicURL`, secrets for Keycloak or mail settings,
 change them in Keycloak too. For mail, [run one command](../guide/kubernetes.md#mail-settings-of-an-existing-realm).
 
+## How to limit organisations people create themselves
+
+Do this before you open a public installation. By default anyone with an account can create organisations (up to 10
+each), and an organisation without a plan has no limits: no cap on members, workspaces, apps or agents.
+
+1. Choose one:
+
+   - **Only operators create organisations.** Set `MATURA_TENANT_SIGNUP` to `operators`. Skip the next two steps.
+   - **People create their own, with limits.** Continue.
+
+2. [Create a plan](operators.md#how-to-create-a-plan) for them, for example with the id `free`. Set its limits and apps.
+3. Add to `my-values.yaml`, then run `helm upgrade matura deploy/helm/matura -f my-values.yaml`:
+
+   ```yaml
+   maturad:
+     extraEnv:
+       - { name: MATURA_DEFAULT_PLAN, value: free }
+       - { name: MATURA_MAX_TENANTS_PER_USER, value: "3" }
+   ```
+
+   | Setting | Meaning |
+   |---|---|
+   | `MATURA_DEFAULT_PLAN` | The plan of an organisation that someone who is not an operator creates. The plan must exist first, or maturad does not start. Organisations that already exist keep their plan, or none. |
+   | `MATURA_MAX_TENANTS_PER_USER` | How many organisations one account may own, `10` unless set; `0` for any number. Every organisation the account is an active owner of counts, including one waiting to be deleted for good. Operators have no limit. |
+
+4. If only invited people should have accounts, also turn off **User registration** in the Keycloak realm (Realm
+   settings, **Login**).
+
+**You should see** a new organisation of a person's own show the plan on its page, and the request over the limit
+refused with a message that names the limit.
+
 ## How to back up
 
 Back up three databases (`matura`, `keycloak` and, if used, `openfga`), your values file and the `kek`. Also back up,
@@ -242,17 +274,40 @@ scripts/backup.sh restore-test /backups/$(date +%F)
 ```
 
 **You should see** `restored, row counts match` for each database. Run the backup daily, the test weekly, and copy the
-files to separate storage. The script deletes nothing: remove old backups yourself.
+files to separate storage.
 
-**On a test machine** (Compose), the database port is not open, so run the script inside the database container:
+> **Tested in part.** `scripts/backup.sh` passed its automated test on throwaway databases. The chart's backup jobs
+> have not run on a cluster. Try a backup, a restore test and a full restore on a copy of your data before you rely
+> on them.
+
+- The databases are dumped one after another (`matura`, `keycloak`, then `openfga`), so they are not of one instant.
+- The dumps hold password hashes and second-factor secrets. Encrypt them (`MATURA_BACKUP_RECIPIENT`) and, to detect
+  changes, sign them (`MATURA_BACKUP_SIGNING_KEY`). Keep the key that decrypts apart from the backups: without it
+  they cannot be restored ([encryption](../guide/backup.md#encryption-and-signatures)).
+- `backup` removes no older backups. For directories named by date, `scripts/backup.sh prune /backups 35` does.
+- To record the restore test in Matura, add `--report https://id.example.com` with `MATURA_TOKEN` set to an
+  [operator token](../guide/kubernetes.md#scripts-and-ci) with the scope `evidence:write`.
+- On Kubernetes the chart can run the backup and the restore test as CronJobs (`backup.enabled`; off by default,
+  [how](../guide/backup.md#the-charts-jobs)).
+
+**On a test machine** (Compose), the database port is not open, so run the script in a container of its own beside the
+stack, from the repository's folder:
 
 ```sh
-C="docker compose -f deploy/compose/compose.yaml"
-$C cp scripts/backup.sh postgres:/tmp/backup.sh
-$C exec -T -e MATURA_BACKUP_URL=postgres://postgres:postgres-dev@localhost:5432 postgres \
-  bash /tmp/backup.sh backup /tmp/matura-backup
-$C cp postgres:/tmp/matura-backup ./matura-backup
+backup() {
+  docker run --rm --network matura_default --user "$(id -u):$(id -g)" \
+    -v "$PWD/scripts:/scripts:ro" -v "$PWD/matura-backup:/backup" \
+    -e MATURA_BACKUP_URL="${URL:-postgres://postgres:postgres-dev@postgres:5432}" \
+    postgres:16 bash /scripts/backup.sh "$@"
+}
+mkdir -p matura-backup
+backup backup /backup/$(date +%F)
+backup restore-test /backup/$(date +%F)
 ```
+
+**You should see** `restored, row counts match` for each database, and the backup in `./matura-backup`. Do not run the
+script inside the database container: with encryption it would restart the database
+([why](../guide/backup.md#compose-and-vm-installs)).
 
 On Kubernetes with CloudNativePG, you can use its scheduled backups instead; that route is untested with Matura
 ([backup guide](../guide/backup.md)).
@@ -284,10 +339,19 @@ Everything written after the backup is lost. Practise this before you need it.
 
    For OpenFGA, do the same with its database and owner.
 
-4. Start again with the **same `kek`**: `helm upgrade matura deploy/helm/matura -f my-values.yaml`. This also runs
+4. [Reconcile](../guide/backup.md#reconcile-after-a-restore) the restored databases with Keycloak, **before** Matura
+   starts, with Keycloak running. Without this, a permission given after the `matura` dump and before the `openfga`
+   dump can stay in force. Migrate first: that gives Matura its database rights back.
+
+   ```sh
+   maturad migrate                                 # with MATURA_MIGRATE_DATABASE_URL, the owner's URL
+   maturad reconcile --after-restore --repair      # with maturad's own settings
+   ```
+
+5. Start again with the **same `kek`**: `helm upgrade matura deploy/helm/matura -f my-values.yaml`. This also runs
    the migration, which gives Matura its database rights back and closes what a restored database leaves open. Check `kubectl get deploy`: if one still shows no pods,
    scale it up again with `kubectl scale ... --replicas=2`.
-5. Check: `/healthz/ready` answers 204, people can sign in, and **Verify chain** passes on the audit logs.
+6. Check: `/healthz/ready` answers 204, people can sign in, and **Verify chain** passes on the audit logs.
 
 If Matura changed an app's database password after the backup was taken (it does every 30 days), that app may be
 refused until the next change. Test your apps.
@@ -332,7 +396,9 @@ your [sign-in choice](getting-started.md#how-to-start-matura); if you made it wi
 
 Database changes only go forward. To return to an older version safely, restore the backup from before the upgrade
 and start the old versions. `helm rollback` alone is right only when the newer release's changelog says so.
-More: [roll back](../guide/upgrade.md#roll-back).
+Restore as [above](#how-to-restore), the permission step included. More: [roll back](../guide/upgrade.md#roll-back);
+what a particular upgrade changes when you go back is in its section of the [upgrade guide](../guide/upgrade.md), the
+latest being [migrations 0093 to 0096](../guide/upgrade.md#operator-tokens-webhooks-sign-in-events-mail-and-backups-migrations-0093-to-0096).
 
 Logs, alerts and capacity: [monitoring](../guide/alerts.md), [sizing](../guide/sizing.md).
 Something wrong? [Common problems](troubleshooting.md#production).

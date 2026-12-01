@@ -98,6 +98,10 @@ The developer writes it ([example](developers.md#how-to-register-your-app)).
    now, then confirm you copied it.
 3. **Webhook** (Matura tells the app about changes): click **Add webhook**, type an HTTPS address. Copy the signing key
    shown once. Click **Test** to check the address answers.
+4. **A new signing key for a webhook** (it leaked, or it is time to change it): there is no button yet; send
+   `POST /admin/v1/apps/<app>/webhooks/<id>:rotate-secret` with `{"overlap_seconds": 86400}`. The new key is shown once.
+   For that day Matura signs with both keys, so the app keeps accepting events while you give it the new one; with
+   `0` the old key stops at once. Details: [key rotation](../guide/key-rotation.md#webhook-and-audit-stream-secrets).
 
 ## How to create a plan
 
@@ -107,7 +111,9 @@ A **plan** sets limits for organisations.
 2. Type a **Plan id** (cannot change later) and a name. Set the limits (empty means no limit) and the apps.
 3. Click **Create plan**.
 
-An organisation without a plan has no limits. To give one a plan, open the organisation and click **Change plan**.
+An organisation without a plan has no limits. To give one a plan, open the organisation and click **Change plan**. To
+give a plan to every organisation people create themselves, see
+[production](production.md#how-to-limit-organisations-people-create-themselves).
 
 ## How to create an organisation for a customer
 
@@ -121,8 +127,9 @@ An organisation without a plan has no limits. To give one a plan, open the organ
 **You should see** the organisation marked **Waiting for its owner**. The owner gets an email. You do not become a
 member. Use **Resend** or **Change address** if the email does not arrive.
 
-By default, anyone who signs in can also create organisations. To allow only operators, set
-`MATURA_TENANT_SIGNUP=operators` (see [production](production.md#how-to-change-a-setting)).
+By default, anyone who signs in can also create organisations, up to 10 each. To allow only operators, set
+`MATURA_TENANT_SIGNUP=operators` (see
+[production](production.md#how-to-limit-organisations-people-create-themselves)).
 
 ## How to suspend, delete or restore an organisation
 
@@ -296,8 +303,9 @@ message box, beside **What is sent?**.
 
 The sign-in server reads Matura's starting setup (the realm) only once, so an installation made by an earlier version
 lacks what later versions added: Google and GitHub sign-in, the operator rule for company sign-in, Matura's sign-in
-look, the agent consent page's address, the portal's account page as the home address of its sign-in client, and
-keeping the events of connecting and disconnecting Google or GitHub. A script adds them:
+look, the agent consent page's address, the portal's account page as the home address of its sign-in client,
+keeping the events of connecting and disconnecting Google or GitHub and of refused sign-ins, and sending sign-ins to
+Matura's audit log. A script adds them:
 
 ```sh
 KC_ADMIN_USER=<admin> KC_ADMIN_PASSWORD=<password> python3 keycloak/update_realm.py --url <sign-in server admin address>
@@ -321,7 +329,8 @@ and anything changed by hand alone, and it is safe to run again. On a test machi
    ./matura check
    ```
 
-   How to get a token for scripts: [Scripts and CI](../guide/kubernetes.md#scripts-and-ci).
+   How to get a token for scripts: [Scripts and CI](../guide/kubernetes.md#scripts-and-ci). An operator token there
+   lasts up to 90 days and can only do what its scopes say (`readiness:read` is enough for this check).
    On a [developer-mode](getting-started.md#the-quick-developer-mode) test machine, set `MATURA_DEV_USER` to any
    user id (a UUID) instead of a token.
 

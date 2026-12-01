@@ -4,6 +4,7 @@ package events
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/marunsct/Platform/internal/metrics/stats"
 	"github.com/marunsct/Platform/internal/secrets"
 	"github.com/marunsct/Platform/internal/store"
 )
@@ -38,11 +40,16 @@ type Relay struct {
 	// Budget is how long one turn may go on starting deliveries to an endpoint before it gives up its worker;
 	// default 10 s.
 	Budget time.Duration
+	// KeyTTL is how long an opened signing secret is kept, so that the key service is not asked for every delivery;
+	// default DefaultKeyTTL, negative: not kept.
+	KeyTTL time.Duration
+
+	cache *KeyCache
 }
 
 func (r *Relay) defaults() {
 	if r.Client == nil {
-		r.Client = &http.Client{Timeout: 10 * time.Second,
+		r.Client = &http.Client{Timeout: 10 * time.Second, Transport: stats.Transport(stats.Webhook, nil),
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}
 	if r.Interval == 0 {
@@ -66,18 +73,32 @@ func (r *Relay) defaults() {
 	if r.Log == nil {
 		r.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
+	if r.cache == nil && r.KeyTTL >= 0 {
+		r.cache = NewKeyCache(cmp.Or(r.KeyTTL, DefaultKeyTTL))
+	}
+}
+
+// keys is the key manager deliveries open signing secrets with: Keys, through the cache.
+func (r *Relay) keys() secrets.KeyManager {
+	if r.cache == nil {
+		return r.Keys
+	}
+	return r.cache.Wrap(r.Keys)
 }
 
 // Run loops until ctx ends, taking over when the active replica goes away.
 func (r *Relay) Run(ctx context.Context) {
 	r.defaults()
+	stats.Standing(stats.Relay)
 	for ctx.Err() == nil {
 		lctx, release, ok, err := r.Store.TryLeader(ctx, relayLock)
 		if err != nil && ctx.Err() == nil {
 			r.Log.Warn("relay: leader check failed", "err", err)
 		}
 		if ok {
+			done := stats.Leading(stats.Relay)
 			r.lead(lctx)
+			done()
 			release()
 		}
 		select {
@@ -103,8 +124,12 @@ func (r *Relay) lead(ctx context.Context) {
 	tick := time.NewTicker(r.Interval)
 	defer tick.Stop()
 	for {
-		if err := r.dispatch(ctx, pool, pool.TryGo); err != nil && ctx.Err() == nil {
-			r.Log.Warn("relay round failed", "err", err)
+		err := r.dispatch(ctx, pool, pool.TryGo)
+		if ctx.Err() == nil {
+			stats.Round(stats.Relay, err)
+			if err != nil {
+				r.Log.Warn("relay round failed", "err", err)
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -125,6 +150,9 @@ func (r *Relay) pruneHourly(ctx context.Context) {
 		}
 		if err != nil && ctx.Err() == nil {
 			r.Log.Warn("outbox prune failed", "err", err)
+		}
+		if _, err := r.Store.ForgetReplacedWebhookSecrets(ctx); err != nil && ctx.Err() == nil {
+			r.Log.Warn("clearing replaced webhook secrets failed", "err", err)
 		}
 		if n, err := r.Store.PruneRevocations(ctx); err != nil {
 			if ctx.Err() == nil {
@@ -183,18 +211,25 @@ func (r *Relay) dispatch(ctx context.Context, pool *Pool, start func(receiver, g
 	return nil
 }
 
-// deliver sends an endpoint its next events, one at a time and in order.
+// deliver sends an endpoint its next events, one at a time and in order. The signing secrets are opened only when
+// there is something to sign (or to find out whether they open again).
 func (r *Relay) deliver(ctx context.Context, h store.DueWebhook) error {
-	key, err := r.Store.DueWebhookKey(ctx, r.Keys, h, r.Keep)
-	if err != nil {
-		return err
-	}
 	changes, next, err := r.Store.Changes(ctx, h.AppRef, h.Cursor, 100)
 	if err != nil {
 		return err
 	}
 	// what the receiver answered is recorded even when the relay is stopping
 	keep := context.WithoutCancel(ctx)
+	if len(changes) == 0 && !h.SignsWithKeyUnavailable() {
+		if next == h.Cursor {
+			return nil // nothing new; looked at again when the feed moves
+		}
+		return r.Store.WebhookDelivered(keep, h.ID, next, 0, time.Now()) // past other apps' events
+	}
+	keys, err := r.Store.DueWebhookKeys(ctx, r.keys(), h, r.Keep)
+	if err != nil {
+		return err
+	}
 	began := time.Now()
 	done := 0
 	for _, c := range changes {
@@ -202,7 +237,7 @@ func (r *Relay) deliver(ctx context.Context, h store.DueWebhook) error {
 			next = changes[done-1].Seq // the rest in a later turn
 			break
 		}
-		status, err := r.post(ctx, h.URL, key, FromChange(r.Source, c))
+		status, err := r.post(ctx, h.URL, keys, FromChange(r.Source, c))
 		if err != nil {
 			if done > 0 {
 				if err := r.Store.WebhookDelivered(keep, h.ID, changes[done-1].Seq, done, time.Now()); err != nil {
@@ -224,16 +259,21 @@ func (r *Relay) deliver(ctx context.Context, h store.DueWebhook) error {
 }
 
 // post sends one event. Any 2xx is success; redirects are not followed.
-func (r *Relay) post(ctx context.Context, url string, key []byte, e Envelope) (int, error) {
+func (r *Relay) post(ctx context.Context, url string, keys [][]byte, e Envelope) (int, error) {
 	body, err := json.Marshal(e)
 	if err != nil {
 		return 0, err
 	}
-	return Post(ctx, r.Client, url, key, e.ID, body)
+	return PostAll(ctx, r.Client, url, keys, e.ID, body)
 }
 
-// Post delivers a signed body to a webhook URL.
+// Post delivers a body signed with key to a webhook URL.
 func Post(ctx context.Context, c *http.Client, url string, key []byte, eventID string, body []byte) (int, error) {
+	return PostAll(ctx, c, url, [][]byte{key}, eventID, body)
+}
+
+// PostAll delivers a body signed with each of keys (SignAll) to a webhook URL.
+func PostAll(ctx context.Context, c *http.Client, url string, keys [][]byte, eventID string, body []byte) (int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return 0, err
@@ -241,7 +281,7 @@ func Post(ctx context.Context, c *http.Client, url string, key []byte, eventID s
 	req.Header.Set("Content-Type", "application/cloudevents+json")
 	req.Header.Set("User-Agent", "matura-webhooks/1")
 	req.Header.Set("Matura-Event-Id", eventID)
-	req.Header.Set("Matura-Signature", Sign(key, time.Now(), body))
+	req.Header.Set("Matura-Signature", SignAll(keys, time.Now(), body))
 	res, err := c.Do(req)
 	if err != nil {
 		return 0, err

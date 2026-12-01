@@ -30,7 +30,8 @@ type Field struct {
 
 // structured are string formats whose values nobody can use to write instructions.
 var structured = map[string]bool{"uuid": true, "date-time": true, "date": true, "byte": true, "int64": true,
-	"int32": true, "binary": true, "duration": true, "ipv4": true, "ipv6": true}
+	"int32": true, "binary": true, "duration": true, "ipv4": true, "ipv6": true,
+	"cursor": true} // a list's next_cursor (api/openapi.yaml #/components/schemas/Cursor): Matura's, no one typed it
 
 // shapes builds Shapes from the spec's schemas, sharing one Shape per component so that recursive schemas end.
 type shapes struct {

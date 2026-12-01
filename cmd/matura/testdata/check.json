@@ -5,7 +5,7 @@
   "score": 63.6,
   "passed": 14,
   "failed": 8,
-  "not_applicable": 5,
+  "not_applicable": 8,
   "controls": [
     {
       "id": "install-kek",
@@ -120,6 +120,27 @@
       ]
     },
     {
+      "id": "install-token-lifetime",
+      "title": "Access tokens are short-lived",
+      "scope": "installation",
+      "status": "not-applicable",
+      "evidence": "access tokens are not verified on this installation",
+      "fix": "Set the access token lifespan of the realm, and of any client that overrides it, to at most MATURA_MAX_TOKEN_LIFETIME, and leave that at 10 minutes or less.",
+      "docs": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#install-token-lifetime",
+      "public": false,
+      "optional": false,
+      "refs": [
+        {
+          "framework": "SOC 2",
+          "id": "CC6.1"
+        },
+        {
+          "framework": "ISO/IEC 27001:2022",
+          "id": "A.8.5"
+        }
+      ]
+    },
+    {
       "id": "install-operator-sign-in",
       "title": "Operator access takes a person's sign-in with a second factor",
       "scope": "installation",
@@ -137,6 +158,31 @@
         {
           "framework": "ISO/IEC 27001:2022",
           "id": "A.8.5"
+        }
+      ]
+    },
+    {
+      "id": "install-operator-tokens",
+      "title": "Operator API tokens are in use, scoped and short-lived",
+      "scope": "installation",
+      "status": "not-applicable",
+      "evidence": "no live operator tokens",
+      "fix": "Revoke the operator tokens nothing has used for 30 days (DELETE /admin/v1/operator-tokens/{id}), and give each job a token of its own with only the scopes it needs.",
+      "docs": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#install-operator-tokens",
+      "public": false,
+      "optional": false,
+      "refs": [
+        {
+          "framework": "SOC 2",
+          "id": "CC6.2"
+        },
+        {
+          "framework": "ISO/IEC 27001:2022",
+          "id": "A.5.18"
+        },
+        {
+          "framework": "ISO/IEC 27001:2022",
+          "id": "A.8.2"
         }
       ]
     },
@@ -179,6 +225,27 @@
         {
           "framework": "GDPR",
           "id": "Art. 32(1)(a)"
+        }
+      ]
+    },
+    {
+      "id": "install-trusted-proxies",
+      "title": "Client addresses behind a proxy are the clients' own",
+      "scope": "installation",
+      "status": "not-applicable",
+      "evidence": "MATURA_TRUSTED_PROXIES is not set, and this replica has had no request with X-Forwarded-For: nothing shows a proxy in front of it",
+      "fix": "Set MATURA_TRUSTED_PROXIES (the chart's trustedProxies) to the addresses or CIDR ranges your reverse proxy or ingress controller connects from.",
+      "docs": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#install-trusted-proxies",
+      "public": false,
+      "optional": false,
+      "refs": [
+        {
+          "framework": "SOC 2",
+          "id": "CC6.6"
+        },
+        {
+          "framework": "ISO/IEC 27001:2022",
+          "id": "A.8.15"
         }
       ]
     },

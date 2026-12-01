@@ -472,6 +472,36 @@ has "E15 unless the ingress passes client addresses through" 'kind: Ingress' "${
   --set ingress.directClientAddresses=true
 has "E15 development may leave it empty" 'kind: Ingress' "${noproxy[@]}" --set env=development
 
+# E8: scheduled backups, when asked for
+bk=(--set backup.enabled=true --set backup.database.existingSecret=backup-db
+  --set backup.encryption.recipientSecret=backup-pub --set backup.encryption.identitySecret=backup-key
+  --set backup.restoreTest.tokenSecret=backup-token)
+lacks "E8 no backup jobs unless enabled" 'kind: CronJob'
+count "E8 a backup job and a restore test" backup-cronjob.yaml 2 '^kind: CronJob$' "${bk[@]}"
+for p in 'runAsNonRoot: true' 'runAsUser: 999' 'readOnlyRootFilesystem: true' 'allowPrivilegeEscalation: false' \
+  'type: RuntimeDefault' 'automountServiceAccountToken: false'; do
+  count "E8 both with $p" backup-cronjob.yaml 2 "$p" "${bk[@]}"
+done
+count "E8 only the restore test has the identity" backup-cronjob.yaml 1 'secretName: backup-key' "${bk[@]}"
+only "E8 the result is reported to maturad" backup-cronjob.yaml has 'value: "http://matura:6001"' "${bk[@]}"
+only "E8 old backups are pruned" backup-cronjob.yaml has 'prune /backups 35$' "${bk[@]}"
+only "E8 the volume outlives the release" backup-cronjob.yaml has 'helm.sh/resource-policy: keep' "${bk[@]}"
+only "E8 closed ingress still takes the report" backup-cronjob.yaml has 'name: matura-backup-report' "${bk[@]}" \
+  --set 'networkPolicy.ingressFrom[0].namespaceSelector.matchLabels.team=edge'
+only "E8 a copy runs after the backup" backup-cronjob.yaml has '^          initContainers:' "${bk[@]}" \
+  --set backup.copy.image.repository=rclone/rclone --set backup.copy.image.tag=1
+check "E8 CronJob names fit in 52 characters" bash -c "set -o pipefail
+  helm template $(printf 'r%.0s' {1..50}) $chart ${base[*]} ${bk[*]} --show-only templates/backup-cronjob.yaml |
+    awk '/^kind: CronJob/ { c = 1 } c && /^  name: / { if (length(\$2) > 52) bad = 1; n++; c = 0 } END { exit bad || n != 2 }'"
+check "E8 the jobs run scripts/backup.sh as it is" bash -c "set -o pipefail
+  helm template matura $chart ${base[*]} ${bk[*]} --show-only templates/backup-cronjob.yaml |
+    awk '/^  backup.sh: [|]-/ { s = 1; next } /^---/ { s = 0 } s' | sed 's/^    //' | diff -B - scripts/backup.sh"
+refuses "E8 the jobs need the database's Secret" "backup.database.existingSecret" --set backup.enabled=true
+refuses "E8 unencrypted backups are asked for by name" "allowUnencrypted" --set backup.enabled=true \
+  --set backup.database.existingSecret=d
+refuses "E8 a restore test of encrypted backups needs the identity" "identitySecret" "${bk[@]}" \
+  --set backup.encryption.identitySecret=
+
 echo "# realm"
 realm=keycloak/realm/matura-realm.json
 check "S11 the realm holds no default secret" bash -c "! grep -E '\"secret\"[^,]*:[^\"]*\"[^\"]*:' $realm && ! grep -q development-secret $realm"
@@ -509,8 +539,24 @@ has "SMTP values kept from an earlier chart still render" 'MATURA_KEYCLOAK_SMTP_
   "${mail[@]}" --set smtp.security=null
 refuses "SMTP an address without a port is refused" "smtp.addr must be host:port" --set smtp.addr=smtp.example.com
 refuses "SMTP an unknown security is refused" "starttls, tls or none" --set smtp.security=ssl
-refuses "SMTP tls needs maturad's STARTTLS address" "smtp.maturadAddr" "${mail[@]}" --set smtp.security=tls
+only "SMTP maturad requires STARTTLS by default" maturad.yaml has 'MATURA_SMTP_SECURITY, value: "starttls"' "${mail[@]}"
+only "SMTP maturad speaks TLS from the first byte" maturad.yaml has 'MATURA_SMTP_SECURITY, value: "tls"' \
+  --set smtp.addr=smtp.example.com:465 --set smtp.security=tls
+only "SMTP to the server's address" maturad.yaml has 'MATURA_SMTP_ADDR, value: "smtp.example.com:465"' \
+  --set smtp.addr=smtp.example.com:465 --set smtp.security=tls
+only "SMTP maturad uses STARTTLS on its STARTTLS address" maturad.yaml has 'MATURA_SMTP_SECURITY, value: "starttls"' \
+  --set smtp.addr=smtp.example.com:465 --set smtp.security=tls --set smtp.maturadAddr=smtp.example.com:587
+only "SMTP maturad is told none in development" maturad.yaml has 'MATURA_SMTP_SECURITY, value: "none"' \
+  --set smtp.addr=relay:25 --set smtp.security=none --set env=development
+only "SMTP a relay without TLS on this machine" maturad.yaml has 'MATURA_SMTP_SECURITY, value: "none"' \
+  --set smtp.addr=127.0.0.1:25 --set smtp.security=none
+only "SMTP no mail server, no security setting" maturad.yaml lacks 'MATURA_SMTP_SECURITY'
+check "SMTP a security given in extraEnv is the only one" bash -c "set -o pipefail; helm template matura $chart ${base[*]} --set smtp.addr=relay:25 --set 'maturad.extraEnv[0].name=MATURA_SMTP_SECURITY' --set 'maturad.extraEnv[0].value=starttls' --show-only templates/maturad.yaml | { [ \$(grep -c MATURA_SMTP_SECURITY) = 1 ]; }"
 refuses "SMTP no password in the clear outside development" "unencrypted" "${mail[@]}" --set smtp.security=none
+refuses "SMTP no mail in the clear outside development" "in clear" --set smtp.addr=relay.example.com:25 --set smtp.security=none
+refuses "SMTP nor in staging" "in clear" --set smtp.addr=10.0.0.5:25 --set smtp.security=none --set env=staging
+refuses "SMTP a name that only starts like this machine" "in clear" --set smtp.addr=localhost.example.com:25 \
+  --set smtp.security=none
 refuses "SMTP a login without a server is refused" "smtp.addr is not" --set smtp.existingSecret=mail-login
 only "SMTP development may log in without TLS" keycloak.yaml has 'MATURA_KEYCLOAK_SMTP_STARTTLS, value: "false"' \
   "${mail[@]}" --set smtp.security=none --set env=development
@@ -526,6 +572,52 @@ only "S13 Keycloak is not given it" keycloak.yaml lacks 'CLIENT_SECRET.*key: cli
 only "S13 no provider, no setting" maturad.yaml lacks 'MATURA_SOCIAL_' --set keycloak.socialProviders.google.hostedDomain=acme.com
 only "S13 a hosted domain goes with its provider" maturad.yaml has 'MATURA_SOCIAL_GOOGLE_HOSTED_DOMAIN, value: "acme.com"' \
   "${google[@]}" --set keycloak.socialProviders.google.hostedDomain=acme.com
+
+# E11: changing the internal token without a sign-in outage, and restarts for changed Secrets
+only "E11 maturad takes the earlier internal tokens" maturad.yaml has \
+  'secretKeyRef: \{ name: matura-secrets, key: internalTokenPrevious, optional: true \}'
+only "E11 Keycloak does not" keycloak.yaml lacks 'internalTokenPrevious|INTERNAL_TOKEN_PREVIOUS'
+only "E11 a chart-made Secret carries them" secrets.yaml has "internalTokenPrevious: \"${long}y\"" "${own[@]}" \
+  --set secrets.internalTokenPrevious=${long}y
+only "E11 and is emptied when they are left out" secrets.yaml has 'internalTokenPrevious: ""' "${own[@]}"
+refuses "E11 a short earlier token is refused" "internalTokenPrevious must be at least 32" "${own[@]}" \
+  --set secrets.internalTokenPrevious=short
+sum() { local file=$1 key=$2; shift 2; render "$@" --show-only "templates/$file" | grep -F "$key:"; }
+changes() { local what=$1 file=$2 key=$3 want=$4 a b; shift 4
+  a=$(sum "$file" "$key" "${own[@]}"); b=$(sum "$file" "$key" "${own[@]}" "$@")
+  if [ -z "$a" ] || [ -z "$b" ]; then fail "$what: no $key"
+  elif { [ "$a" != "$b" ] && [ "$want" = changes ]; } || { [ "$a" = "$b" ] && [ "$want" = stays ]; }; then pass "$what"
+  else fail "$what"; fi; }
+prev=(--set secrets.internalTokenPrevious=${long}y)
+changes "E11 an earlier token restarts maturad" maturad.yaml checksum/secrets changes "${prev[@]}"
+changes "E11 and leaves Keycloak running" keycloak.yaml checksum/secrets stays "${prev[@]}"
+changes "E11 another database Secret restarts maturad" maturad.yaml checksum/refs changes --set database.existingSecret=other
+changes "E11 another mail Secret restarts maturad" maturad.yaml checksum/refs changes \
+  --set smtp.addr=smtp.example.com:587 --set smtp.existingSecret=mail-login
+changes "E11 another database Secret restarts Keycloak" keycloak.yaml checksum/refs changes \
+  --set keycloak.database.existingSecret=other
+changes "E11 another trusted CA restarts maturad" maturad.yaml checksum/refs changes --set trustedCA.existingSecret=my-ca
+changes "E11 a changed chart-made database URL restarts maturad" maturad.yaml checksum/refs changes \
+  --set database.existingSecret= --set database.url=postgres://app@db/matura --set database.migrateUrl=postgres://o@db/matura
+check "E11 another OpenFGA key Secret restarts OpenFGA" bash -c "! diff <(helm template matura $chart ${base[*]} --set openfga.enabled=true --set openfga.datastore.existingSecret=x --show-only templates/openfga.yaml | grep checksum/refs) <(helm template matura $chart ${base[*]} --set openfga.enabled=true --set openfga.datastore.existingSecret=x --set openfga.presharedKeySecret=y --show-only templates/openfga.yaml | grep checksum/refs)"
+only "E11 a pod annotation cannot replace the checksum" maturad.yaml lacks 'checksum/refs: mine' \
+  --set-string 'maturad.podAnnotations.checksum/refs=mine'
+only "A11 the token lifetime is maturad's default" maturad.yaml lacks 'MATURA_MAX_TOKEN_LIFETIME'
+only "A11 the token lifetime is passed on" maturad.yaml has 'MATURA_MAX_TOKEN_LIFETIME, value: "8m"' \
+  --set maturad.maxTokenLifetime=8m
+
+# E7: Keycloak's metrics
+kcm=(--set keycloak.metrics.serviceMonitor.enabled=true)
+lacks "E7 Keycloak's metrics are off by default" 'keycloak-metrics|port: 9000'
+only "E7 a headless Service for the management port" keycloak.yaml has 'name: matura-keycloak-metrics' "${kcm[@]}"
+only "E7 a ServiceMonitor for it" servicemonitor.yaml has 'port: management' "${kcm[@]}"
+only "E7 its series are called after Keycloak" keycloak.yaml has 'matura.dev/job: matura-keycloak' "${kcm[@]}"
+only "E7 the port is open to the monitoring namespace" networkpolicy.yaml has 'ports: \[\{ port: 9000 \}\]' "${kcm[@]}"
+only "E7 and to nobody when metrics are closed" networkpolicy.yaml lacks '9000' "${kcm[@]}" \
+  --set networkPolicy.metricsFrom=null
+check "E7 Keycloak's alerts come with its metrics" bash -c "set -o pipefail; helm template matura $chart ${base[*]} ${kcm[*]} --set metrics.prometheusRule.enabled=true --show-only templates/prometheusrule.yaml | grep -q MaturaKeycloakDown"
+lacks "E7 not without them" 'MaturaKeycloakDown' --set metrics.prometheusRule.enabled=true
+check "E7 the Keycloak image counts sign-ins" grep -q 'KC_EVENT_METRICS_USER_ENABLED=true' keycloak/Dockerfile
 
 echo "# compose"
 # --env-file: a developer's deploy/compose/.env changes nothing here
@@ -646,7 +738,7 @@ import json,sys; assert any(e["type"]=="CLIENT_LOGIN_ERROR" and e["clientId"]=="
   check "B6 an admin change is stored, without its representation" python3 -I -c '
 import json,sys; e=json.loads(sys.argv[1]); assert e and not any(x.get("representation") for x in e)' "$adminevents"
   check "B6 the imported realm keeps both kinds for 90 days" python3 -I -c '
-import json,sys; r=json.loads(sys.argv[1]); assert r["eventsExpiration"]==7776000 and r["attributes"]["adminEventsExpiration"]=="7776000" and r["eventsListeners"]==["jboss-logging"] and "LOGIN_ERROR" in r["enabledEventTypes"], r' "$(kcadm get realms/matura 2>/dev/null)"
+import json,sys; r=json.loads(sys.argv[1]); assert r["eventsExpiration"]==7776000 and r["attributes"]["adminEventsExpiration"]=="7776000" and sorted(r["eventsListeners"])==["jboss-logging","matura-events"] and "LOGIN_ERROR" in r["enabledEventTypes"] and "CODE_TO_TOKEN_ERROR" in r["enabledEventTypes"], r' "$(kcadm get realms/matura 2>/dev/null)"
   # B6: the command the guide gives for a realm imported earlier does what it says
   update=$(sed -n '/^### Sign-in events in an existing realm/,/^## /{/^```sh$/,/^```$/{//!p}}' docs/guide/kubernetes.md)
   kcadm update realms/dropin -s eventsEnabled=false -s adminEventsEnabled=false -s 'enabledEventTypes=[]' \
@@ -656,9 +748,10 @@ import json,sys; r=json.loads(sys.argv[1]); assert r["eventsExpiration"]==777600
   docker exec $name bash -c "$update" >/dev/null 2>&1
   check "B6 the guide's command turns events on in an existing realm" python3 -I -c '
 import json,sys; r,w=json.loads(sys.argv[1]),json.load(open(sys.argv[2]))
-for k in ("eventsEnabled","eventsExpiration","eventsListeners","adminEventsEnabled","adminEventsDetailsEnabled"):
+for k in ("eventsEnabled","eventsExpiration","adminEventsEnabled","adminEventsDetailsEnabled"):
     assert r[k]==w[k], (k,r[k])
-assert sorted(r["enabledEventTypes"])==sorted(w["enabledEventTypes"]), r["enabledEventTypes"]
+for k in ("eventsListeners","enabledEventTypes"):  # Keycloak keeps them as sets
+    assert sorted(r[k])==sorted(w[k]), (k,r[k])
 assert r["attributes"]["adminEventsExpiration"]==w["attributes"]["adminEventsExpiration"]' \
     "$(kcadm get realms/dropin 2>/dev/null)" "$realm"
   check "the token mapper is loaded" bash -c "docker logs $name 2>&1 | grep -q 'matura-token-mapper'"

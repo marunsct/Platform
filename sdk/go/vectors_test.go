@@ -3,20 +3,20 @@
 package matura_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
-	"sort"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	matura "github.com/marunsct/Platform/sdk/go"
+	"github.com/marunsct/Platform/sdk/go/maturapg"
 )
 
 // The shared vectors (docs/contract/test-vectors.json) that every Matura SDK runs.
@@ -125,11 +125,11 @@ func TestRevocationFeedVector(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"items": r.Changes, "next_cursor": "2", "has_more": false})
 	}))
 	defer srv.Close()
-	c := matura.NewContract()
+	c := maturapg.NewContract()
 	if err := c.SaveCursor(ctx, pool, "1", ""); err != nil {
 		t.Fatal(err)
 	}
-	s := &matura.Sync{Client: matura.NewClient(srv.URL, "notes", "secret"), App: "notes", Contract: c, DB: pool,
+	s := &maturapg.Sync{Client: matura.NewClient(srv.URL, "notes", "secret"), App: "notes", Contract: c, DB: pool,
 		Revocations: revs}
 	if _, err := s.CatchUp(ctx, 0); err != nil {
 		t.Fatal(err)
@@ -139,64 +139,212 @@ func TestRevocationFeedVector(t *testing.T) {
 	}
 }
 
-func TestApplyVectors(t *testing.T) {
-	v := loadVectors(t).Apply
-	pool, _ := contractDB(t)
-	ctx := context.Background()
-	c := matura.NewContract()
-	var applied []bool
-	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		for _, e := range v.Events {
-			ok, err := c.Apply(ctx, tx, e)
-			if err != nil {
-				return err
-			}
-			applied = append(applied, ok)
-		}
-		return nil
-	})
-	if err != nil {
+type fieldVectors struct {
+	App  string `json:"app"`
+	Keys []struct {
+		Plaintext []byte `json:"plaintext"`
+		Wrapped   []byte `json:"wrapped"`
+	} `json:"keys"`
+	Cases []struct {
+		Name      string `json:"name"`
+		Tenant    string `json:"tenant"`
+		AAD       string `json:"aad"`
+		Plaintext []byte `json:"plaintext"`
+		Value     string `json:"value"`
+		Valid     bool   `json:"valid"`
+	} `json:"cases"`
+}
+
+func section(t *testing.T, name string, out any) {
+	t.Helper()
+	var all map[string]json.RawMessage
+	if err := json.Unmarshal(repoFile(t, "docs/contract/test-vectors.json"), &all); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(applied, v.Applied) {
-		t.Fatalf("applied = %v, want %v", applied, v.Applied)
-	}
-	tables := make([]string, 0, len(v.Rows))
-	for table := range v.Rows {
-		tables = append(tables, table)
-	}
-	sort.Strings(tables)
-	for _, table := range tables {
-		want := v.Rows[table]
-		cols := columns(t, want)
-		got := rowsJSON(t, pool, "SELECT "+strings.Join(cols, ", ")+" FROM "+table+" ORDER BY "+strings.Join(cols[:orderBy(table)], ", "))
-		if !reflect.DeepEqual(got, want) {
-			t.Errorf("%s:\n got %v\nwant %v", table, got, want)
-		}
+	if err := json.Unmarshal(all[name], out); err != nil {
+		t.Fatalf("%s: %v", name, err)
 	}
 }
 
-// columns returns the expected rows' columns in the order the generator selected them (ids first).
-func columns(t *testing.T, rows []map[string]any) []string {
-	t.Helper()
-	order := []string{"id", "name", "tenant_id", "user_id", "slug", "email", "display_name", "workspace_id",
-		"subject_id", "kind", "tenant_role", "role", "permissions", "is_default", "status", "plan", "data_mode",
-		"version", "placement_version"}
-	var cols []string
-	for _, c := range order {
-		if _, ok := rows[0][c]; ok {
-			cols = append(cols, c)
+// Field encryption: the values every SDK writes and reads.
+func TestFieldVectors(t *testing.T) {
+	var v fieldVectors
+	section(t, "fields", &v)
+	// maturad's data-key endpoints with the vectors' keys: it issues the first and unwraps any of them
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/data-keys") {
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(v.Keys[0])
+			return
 		}
+		var in struct{ Wrapped []byte }
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		for _, k := range v.Keys {
+			if bytes.Equal(k.Wrapped, in.Wrapped) {
+				_ = json.NewEncoder(w).Encode(map[string]any{"plaintext": k.Plaintext})
+				return
+			}
+		}
+		w.WriteHeader(http.StatusUnprocessableEntity)
+	}))
+	defer srv.Close()
+	ctx := context.Background()
+	cipher := func() *matura.FieldCipher {
+		return &matura.FieldCipher{Client: matura.NewClient(srv.URL, v.App, "s"), App: v.App}
 	}
-	if len(cols) != len(rows[0]) {
-		t.Fatalf("unknown columns in %v", rows[0])
+	if len(v.Cases) == 0 {
+		t.Fatal("no cases")
 	}
-	return cols
+	for _, c := range v.Cases {
+		t.Run(c.Name, func(t *testing.T) {
+			got, err := cipher().Decrypt(ctx, c.Tenant, c.Value, []byte(c.AAD))
+			if !c.Valid {
+				if err == nil {
+					t.Fatalf("opened %q", got)
+				}
+				return
+			}
+			if err != nil || !bytes.Equal(got, c.Plaintext) {
+				t.Fatalf("%q, %v", got, err)
+			}
+			// and what this SDK writes for the same place has the same form and opens again
+			sealed, err := cipher().Encrypt(ctx, c.Tenant, c.Plaintext, []byte(c.AAD))
+			if err != nil {
+				t.Fatal(err)
+			}
+			parts := strings.Split(sealed, ":")
+			if len(parts) != 3 || parts[0] != "mfe1" ||
+				parts[1] != base64.RawURLEncoding.EncodeToString(v.Keys[0].Wrapped) ||
+				len(parts[2]) != base64.RawURLEncoding.EncodedLen(12+len(c.Plaintext)+16) {
+				t.Fatalf("sealed = %q", sealed)
+			}
+			if got, err := cipher().Decrypt(ctx, c.Tenant, sealed, []byte(c.AAD)); err != nil ||
+				!bytes.Equal(got, c.Plaintext) {
+				t.Fatalf("%q, %v", got, err)
+			}
+		})
+	}
 }
 
-func orderBy(table string) int {
-	if table == "matura_membership" {
-		return 2 // tenant_id, user_id
+// Entitlements, usage and quotas: what each call sends, and what it makes of the answer.
+func TestQuotaVectors(t *testing.T) {
+	var v struct {
+		App    string `json:"app"`
+		Tenant string `json:"tenant"`
+		Calls  []struct {
+			Name    string          `json:"name"`
+			Call    string          `json:"call"`
+			Args    json.RawMessage `json:"args"`
+			Request struct {
+				Method string `json:"method"`
+				Path   string `json:"path"`
+				Body   any    `json:"body"`
+			} `json:"request"`
+			Status   int             `json:"status"`
+			Response json.RawMessage `json:"response"`
+			Result   json.RawMessage `json:"result"`
+		} `json:"calls"`
 	}
-	return 1
+	section(t, "quota", &v)
+	ctx := context.Background()
+	// same compares two values as JSON.
+	same := func(t *testing.T, what string, got any, want []byte) {
+		t.Helper()
+		raw, _ := json.Marshal(got)
+		var a, b any
+		_ = json.Unmarshal(raw, &a)
+		if err := json.Unmarshal(want, &b); err != nil || !reflect.DeepEqual(a, b) {
+			t.Errorf("%s:\n got %s\nwant %s", what, raw, want)
+		}
+	}
+	for _, c := range v.Calls {
+		t.Run(c.Name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body any
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				if r.Method != c.Request.Method || r.URL.Path != c.Request.Path || !reflect.DeepEqual(body, c.Request.Body) {
+					t.Errorf("request %s %s %v, want %s %s %v", r.Method, r.URL.Path, body, c.Request.Method,
+						c.Request.Path, c.Request.Body)
+				}
+				w.WriteHeader(c.Status)
+				_, _ = w.Write(c.Response)
+			}))
+			defer srv.Close()
+			client := matura.NewClient(srv.URL, v.App, "s")
+			switch c.Call {
+			case "entitlements":
+				got, err := client.Entitlements(ctx, v.App, v.Tenant)
+				if err != nil || !got.Has("export") || got.Has("sso") || got.Has("unknown") {
+					t.Fatal(got, err)
+				}
+				same(t, "entitlements", got, c.Response)
+			case "record_usage":
+				var args struct{ Events []matura.Usage }
+				if err := json.Unmarshal(c.Args, &args); err != nil {
+					t.Fatal(err)
+				}
+				got, err := client.RecordUsage(ctx, v.App, v.Tenant, args.Events)
+				if err != nil {
+					t.Fatal(err)
+				}
+				same(t, "results", got, c.Result)
+			case "consume_quota":
+				var u matura.Usage
+				if err := json.Unmarshal(c.Args, &u); err != nil {
+					t.Fatal(err)
+				}
+				q, err := client.ConsumeQuota(ctx, v.App, v.Tenant, u)
+				if err != nil {
+					t.Fatal(err)
+				}
+				same(t, "quota", map[string]any{"allowed": q.Allowed, "used": q.Used, "limit": q.Limit,
+					"remaining": q.Remaining, "duplicate": q.Duplicate}, c.Result)
+			default:
+				t.Fatalf("unknown call %q", c.Call)
+			}
+		})
+	}
+}
+
+// What an error makes of an answer.
+func TestProblemVectors(t *testing.T) {
+	var v struct {
+		Cases []struct {
+			Name       string            `json:"name"`
+			Status     int               `json:"status"`
+			Headers    map[string]string `json:"headers"`
+			Body       string            `json:"body"`
+			Problem    string            `json:"problem"`
+			Detail     string            `json:"detail"`
+			RetryAfter *int              `json:"retry_after"`
+		} `json:"cases"`
+	}
+	section(t, "problems", &v)
+	for _, c := range v.Cases {
+		t.Run(c.Name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				for k, h := range c.Headers {
+					w.Header().Set(k, h)
+				}
+				w.WriteHeader(c.Status)
+				_, _ = w.Write([]byte(c.Body))
+			}))
+			defer srv.Close()
+			client := matura.NewClient(srv.URL, "notes", "s")
+			client.MaxRetries = -1
+			_, err := client.Snapshot(context.Background(), "notes", "")
+			var api *matura.APIError
+			if !errors.As(err, &api) {
+				t.Fatal(err)
+			}
+			var after time.Duration
+			if c.RetryAfter != nil {
+				after = time.Duration(*c.RetryAfter) * time.Second
+			}
+			got := []any{api.Status, api.Problem, api.Detail, api.RetryAfter}
+			if want := []any{c.Status, c.Problem, c.Detail, after}; !reflect.DeepEqual(got, want) {
+				t.Fatalf("%v, want %v", got, want)
+			}
+		})
+	}
 }

@@ -21,6 +21,8 @@ check_typescript() {
     test -f node_modules/@matura/sdk/LICENSE
     test -f node_modules/@matura/sdk/dist/index.d.ts
     test -f node_modules/@matura/sdk/dist/portal.d.ts
+    test -f node_modules/@matura/sdk/dist/cjs/index.d.ts
+    test -f node_modules/@matura/sdk/dist/cjs/portal.d.ts
     cat > main.js <<'JS'
 import assert from "node:assert/strict";
 import { FakeIssuer, InvalidToken, Verifier } from "@matura/sdk";
@@ -40,6 +42,42 @@ await assert.rejects(portal.fetchApps({ matura: "http://matura.example.com", org
 console.log("typescript: @matura/sdk/portal loads from the packed SDK");
 JS
     node main.js
+
+    # the same package from CommonJS, as on Node 20, where require() cannot load an ES module
+    cat > main.cjs <<'JS'
+const assert = require("node:assert/strict");
+const { FakeIssuer, InvalidToken, Verifier } = require("@matura/sdk");
+const portal = require("@matura/sdk/portal");
+
+(async () => {
+  assert.match(require.resolve("@matura/sdk"), /dist[\\/]cjs[\\/]index\.js$/);
+  const issuer = new FakeIssuer({ audience: "notes" });
+  const verifier = new Verifier({ issuer: issuer.issuer, audience: "notes", jwks: issuer.jwks });
+  assert.equal((await verifier.verify(issuer.token({ userId: "u1" }))).userId, "u1");
+  await assert.rejects(verifier.verify(issuer.token({ extra: { typ: "ID" } })), InvalidToken);
+  assert.equal(typeof portal.createPortal, "function");
+  console.log("typescript: require() of the packed SDK and its portal entry works");
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+JS
+    node main.cjs
+
+    # both entries have types for ES modules, for CommonJS, and for projects on the older module resolution
+    npm install --no-audit --no-fund "@types/node@$(node -p "require('$sdk/typescript/package.json').devDependencies['@types/node']")"
+    cat > use.ts <<'TS'
+import { Verifier } from "@matura/sdk";
+import { createPortal } from "@matura/sdk/portal";
+export const made: unknown[] = [Verifier, createPortal];
+TS
+    cp use.ts use.mts
+    cp use.ts use.cts
+    tsc="$sdk/typescript/node_modules/.bin/tsc"
+    strict=(--noEmit --strict --target ES2022 --types node --lib ES2023,DOM)
+    "$tsc" "${strict[@]}" --module nodenext use.mts use.cts
+    "$tsc" "${strict[@]}" --module commonjs --moduleResolution node10 use.ts
+    echo "typescript: the packed SDK's types resolve from ES modules and CommonJS"
 }
 
 check_python() {
@@ -111,6 +149,30 @@ GO
         -replace=github.com/marunsct/Platform/sdk/go=../module
     go mod tidy
     go run .
+    # pgx is only for those who import the optional package
+    if go list -deps . | grep jackc; then
+        echo "go: an app that verifies tokens builds pgx" >&2
+        exit 1
+    fi
+    mkdir pg
+    cat > pg/main.go <<'GO'
+package main
+
+import (
+	"fmt"
+
+	"github.com/marunsct/Platform/sdk/go/maturapg"
+)
+
+func main() {
+	if maturapg.NewWebhookHandler("whsec_test", maturapg.NewContract(), nil).Apply == nil {
+		panic("no receiver")
+	}
+	fmt.Println("go: the optional package for PostgreSQL builds from the copy")
+}
+GO
+    go mod tidy
+    go run ./pg
 }
 
 for target in "${@:-typescript python go}"; do

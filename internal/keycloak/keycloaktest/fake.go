@@ -10,6 +10,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -254,7 +256,7 @@ func (f *Server) serve(w http.ResponseWriter, r *http.Request) {
 				out = append(out, a)
 			}
 		}
-		writeJSON(w, http.StatusOK, out)
+		writeJSON(w, http.StatusOK, paged(r, out))
 	case "POST users":
 		var in map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&in)
@@ -463,7 +465,7 @@ func (f *Server) serve(w http.ResponseWriter, r *http.Request) {
 				out = append(out, c)
 			}
 		}
-		writeJSON(w, http.StatusOK, out)
+		writeJSON(w, http.StatusOK, paged(r, out))
 	case "PUT clients/*":
 		c, ok := f.Clients[parts[1]]
 		if !ok {
@@ -538,6 +540,22 @@ func (f *Server) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "fake keycloak does not serve " + route})
 	}
+}
+
+// paged is the part of a list that first and max ask for, in the order of the ids; without max, all of it.
+func paged(r *http.Request, list []map[string]any) []map[string]any {
+	slices.SortFunc(list, func(a, b map[string]any) int {
+		x, _ := a["id"].(string)
+		y, _ := b["id"].(string)
+		return strings.Compare(x, y)
+	})
+	max, err := strconv.Atoi(r.URL.Query().Get("max"))
+	if err != nil {
+		return list
+	}
+	first, _ := strconv.Atoi(r.URL.Query().Get("first"))
+	first = min(first, len(list))
+	return list[first:min(first+max, len(list))]
 }
 
 // pattern replaces ids in an admin path with *, keeping the fixed words.

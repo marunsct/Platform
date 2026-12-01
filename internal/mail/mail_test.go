@@ -65,7 +65,7 @@ func fakeSMTP(t *testing.T) (addr string, got <-chan string) {
 
 func TestSMTPSend(t *testing.T) {
 	addr, got := fakeSMTP(t)
-	s := SMTP{Addr: addr, From: "no-reply@matura.test"}
+	s := SMTP{Addr: addr, From: "no-reply@matura.test", Security: SecurityNone}
 	if err := s.Send(context.Background(), "bob@example.test", "Alice invited you to Acme", "Hello,\nAccept: https://x/?token=abc\n"); err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +80,7 @@ func TestSMTPSend(t *testing.T) {
 }
 
 func TestSMTPRefusesHeaderInjection(t *testing.T) {
-	s := SMTP{Addr: "127.0.0.1:1", From: "no-reply@matura.test"}
+	s := SMTP{Addr: "127.0.0.1:1", From: "no-reply@matura.test", Security: SecurityNone}
 	if err := s.Send(context.Background(), "bob@example.test\r\nBcc: eve@example.test", "hi", "x"); err == nil {
 		t.Fatal("a recipient with a line break was accepted")
 	}
@@ -143,7 +143,7 @@ func TestSMTPStalledServer(t *testing.T) {
 	}
 	for name, answers := range map[string]int{"no greeting": 0, "after the greeting": 1, "mid session": 3} {
 		t.Run(name, func(t *testing.T) {
-			s := SMTP{Addr: stalledSMTP(t, answers), From: "no-reply@matura.test"}
+			s := SMTP{Addr: stalledSMTP(t, answers), From: "no-reply@matura.test", Security: SecurityNone}
 			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 			defer cancel()
 			send(t, ctx, s)
@@ -152,6 +152,6 @@ func TestSMTPStalledServer(t *testing.T) {
 	t.Run("cancelled", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		time.AfterFunc(200*time.Millisecond, cancel)
-		send(t, ctx, SMTP{Addr: stalledSMTP(t, 0), From: "no-reply@matura.test"})
+		send(t, ctx, SMTP{Addr: stalledSMTP(t, 0), From: "no-reply@matura.test", Security: SecurityNone})
 	})
 }

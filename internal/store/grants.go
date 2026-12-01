@@ -221,9 +221,13 @@ const earlierRuleGrants = `CASE
 		THEN 'default'
 	END`
 
-func (s *Store) ListGrants(ctx context.Context, sc Scope, tenantID uuid.UUID, f GrantFilter) ([]GrantListing, error) {
-	var out []GrantListing
-	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
+// ListGrants lists the tenant's active grants by app, role and id, a page at a time; next is "" on the last page.
+func (s *Store) ListGrants(ctx context.Context, sc Scope, tenantID uuid.UUID, f GrantFilter, p Page) (out []GrantListing, next string, err error) {
+	after, err := p.after("grants", "ssu")
+	if err != nil {
+		return nil, "", err
+	}
+	err = s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
 		var user any
 		if f.UserID != uuid.Nil {
 			user = f.UserID
@@ -231,7 +235,10 @@ func (s *Store) ListGrants(ctx context.Context, sc Scope, tenantID uuid.UUID, f 
 		rows, err := tx.Query(ctx, `SELECT `+grantCols+`, g.created_at, coalesce(`+earlierRuleGrants+`, '')
 			FROM role_grant g JOIN app a ON a.id = g.app_id JOIN tenant t ON t.id = g.tenant_id
 			WHERE g.tenant_id = $1 AND g.status = 'active' AND ($2 = '' OR a.slug = $2)
-			  AND ($3::uuid IS NULL OR g.subject_id = $3) ORDER BY a.slug, g.role, g.id`, tenantID, f.App, user)
+			  AND ($3::uuid IS NULL OR g.subject_id = $3)
+			  AND ($4 OR (a.slug, g.role, g.id) > ($5, $6, $7::uuid))
+			ORDER BY a.slug, g.role, g.id LIMIT $8`, tenantID, f.App, user,
+			after == nil, keyAt(after, 0), keyAt(after, 1), uuidOr(keyAt(after, 2)), p.Size()+1)
 		if err != nil {
 			return err
 		}
@@ -245,7 +252,14 @@ func (s *Store) ListGrants(ctx context.Context, sc Scope, tenantID uuid.UUID, f 
 		if err != nil {
 			return err
 		}
-		sources, err := grantSources(ctx, tx, tenantID)
+		out, next = cut(out, p, "grants", func(l GrantListing) []string {
+			return []string{l.AppSlug, l.Role, l.ID.String()}
+		})
+		ids := make([]uuid.UUID, len(out))
+		for i := range out {
+			ids[i] = out[i].ID
+		}
+		sources, err := grantSources(ctx, tx, tenantID, ids)
 		if err != nil {
 			return err
 		}
@@ -254,7 +268,10 @@ func (s *Store) ListGrants(ctx context.Context, sc Scope, tenantID uuid.UUID, f 
 		}
 		return nil
 	})
-	return out, err
+	if err != nil {
+		return nil, "", err
+	}
+	return out, next, nil
 }
 
 // grantSourceMap is what made each of a tenant's grants that was not made by hand.
@@ -267,13 +284,15 @@ func (m grantSourceMap) of(id uuid.UUID) []GrantSource {
 	return []GrantSource{{Kind: "direct"}}
 }
 
-// grantSources reads the collections and directory groups behind the tenant's active grants.
-func grantSources(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) (grantSourceMap, error) {
+// grantSources reads the collections and directory groups behind the tenant's active grants: those of ids, or every
+// one for nil.
+func grantSources(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, ids []uuid.UUID) (grantSourceMap, error) {
 	out := grantSourceMap{}
 	rows, err := tx.Query(ctx, `SELECT r.grant_id, c.id, c.name FROM role_collection_grant r
 		JOIN role_collection c ON c.tenant_id = r.tenant_id AND c.id = r.collection_id
 		JOIN role_grant g ON g.tenant_id = r.tenant_id AND g.id = r.grant_id AND g.status = 'active'
-		WHERE r.tenant_id = $1 ORDER BY lower(c.name), c.id`, tenantID)
+		WHERE r.tenant_id = $1 AND ($2::uuid[] IS NULL OR r.grant_id = ANY($2)) ORDER BY lower(c.name), c.id`,
+		tenantID, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -294,7 +313,7 @@ func grantSources(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) (grantSour
 			WHERE gm.tenant_id = mg.tenant_id AND gm.user_id = mg.user_id), '{}')
 		FROM scim_managed_grant mg
 		JOIN role_grant rg ON rg.tenant_id = mg.tenant_id AND rg.id = mg.grant_id AND rg.status = 'active'
-		WHERE mg.tenant_id = $1`, tenantID)
+		WHERE mg.tenant_id = $1 AND ($2::uuid[] IS NULL OR mg.grant_id = ANY($2))`, tenantID, ids)
 	if err != nil {
 		return nil, err
 	}

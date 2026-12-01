@@ -460,8 +460,16 @@ func (ts *turnState) doRead(op string, params []pair) outcome {
 		ts.tainted = true
 	}
 	var body any = json.RawMessage(res.Body)
-	if res.Truncated {
+	var page struct {
+		Next string `json:"next_cursor"`
+	}
+	_ = json.Unmarshal(res.Body, &page)
+	switch {
+	case res.Truncated:
 		body = map[string]any{"result": json.RawMessage(res.Body), "note": "the list was cut to its first entries"}
+	case page.Next != "":
+		body = map[string]any{"result": json.RawMessage(res.Body), "note": "this is one page of the list: for the " +
+			"next, read " + e.ID + " with the parameter cursor set to next_cursor"}
 	}
 	ts.emit(Event{EventTool, map[string]string{"name": "read", "operation_id": e.ID, "state": "done", "label": e.Summary}})
 	return outcome{content: body, isError: resp.Status >= 400, summary: fmt.Sprintf("read %s: %d", e.ID, resp.Status)}

@@ -18,16 +18,34 @@ function client(responder: (url: string, init: RequestInit) => Response | Promis
 }
 
 const problem = (status: number, type: string, detail: string) =>
-  new Response(JSON.stringify({ type: `https://matura.dev/problems/${type}`, title: "x", status, detail }), {
+  new Response(JSON.stringify({ type: `urn:matura:problem:${type}`, title: "x", status, detail }), {
     status,
     headers: { "Content-Type": "application/problem+json" },
   });
 
 describe("api client", () => {
+  it("reads every page of a list, so none is cut without a sign", async () => {
+    const pages: Record<string, unknown> = {
+      "": { items: [{ user_id: "u1" }, { user_id: "u2" }], next_cursor: "c2" },
+      c2: { items: [{ user_id: "u3" }], next_cursor: "c3" },
+      c3: { items: [{ user_id: "u4" }] },
+    };
+    const { ep, calls } = client((url) => new Response(JSON.stringify(pages[new URL(url, "http://x").searchParams.get("cursor") ?? ""])));
+    expect((await ep.members("t1")).map((m) => m.user_id)).toEqual(["u1", "u2", "u3", "u4"]);
+    expect(calls.map((c) => c.url)).toEqual(["/v1/tenants/t1/members?limit=1000", "/v1/tenants/t1/members?limit=1000&cursor=c2",
+      "/v1/tenants/t1/members?limit=1000&cursor=c3"]);
+    // a list with fields besides its items keeps the first page's
+    const links = client((url) => new Response(JSON.stringify(new URL(url, "http://x").searchParams.get("cursor")
+      ? { allowed: false, items: [{ id: "l2" }] } : { allowed: true, max_uses: 5, items: [{ id: "l1" }], next_cursor: "n" })));
+    const got = await links.ep.signupLinks("t1");
+    expect(got.allowed).toBe(true);
+    expect(got.items.map((l) => l.id)).toEqual(["l1", "l2"]);
+  });
+
   it("sends auth headers and unwraps item lists", async () => {
     const { ep, calls } = client(() => new Response(JSON.stringify({ items: [{ user_id: "u1" }] })));
     expect(await ep.members("t1")).toEqual([{ user_id: "u1" }]);
-    expect(calls[0].url).toBe("/v1/tenants/t1/members");
+    expect(calls[0].url).toBe("/v1/tenants/t1/members?limit=1000");
     expect(calls[0].init.method).toBe("GET");
     expect((calls[0].init.headers as Record<string, string>).Authorization).toBe("Bearer t");
   });
@@ -63,6 +81,11 @@ describe("api client", () => {
     expect(err.message).toBe("you do not have permission to do this");
   });
 
+  it("reads the problem's name from a URN, and from the earlier https form", () => {
+    expect(new ApiError(409, "urn:matura:problem:tenant-suspended", "").code).toBe("tenant-suspended");
+    expect(new ApiError(409, "https://matura.dev/problems/tenant-suspended", "").code).toBe("tenant-suspended");
+  });
+
   it("keeps the status when the error body is not JSON", async () => {
     const { ep } = client(() => new Response("boom", { status: 502, statusText: "Bad Gateway" }));
     const err = await ep.me().catch((e) => e);
@@ -86,7 +109,7 @@ describe("api client", () => {
 
   it("leaves a 401 that asks for a newer sign-in to the caller", async () => {
     const { ep, auth } = client(
-      () => new Response(JSON.stringify({ type: "https://matura.dev/problems/insufficient-user-authentication", detail: "sign in again", max_age: 300, acr_values: "2" }), { status: 401 }),
+      () => new Response(JSON.stringify({ type: "urn:matura:problem:insufficient-user-authentication", detail: "sign in again", max_age: 300, acr_values: "2" }), { status: 401 }),
     );
     const err = await ep.unlinkMyIdentity("google").catch((e) => e);
     expect(err).toMatchObject({ status: 401, code: "insufficient-user-authentication", signIn: { maxAge: 300, acrValues: "2" } });

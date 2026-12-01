@@ -33,7 +33,7 @@ def own_tasks():
 
 def failure(status: int, problem: str = "") -> httpx.HTTPStatusError:
     request = httpx.Request("POST", "http://matura")
-    response = httpx.Response(status, json={"type": "https://matura.dev/problems/" + problem}, request=request)
+    response = httpx.Response(status, json={"type": "urn:matura:problem:" + problem}, request=request)
     return httpx.HTTPStatusError(problem or str(status), request=request, response=response)
 
 
@@ -64,6 +64,10 @@ class API:
 
     def snapshot(self, tenant=None):
         return {"tenants": self.tenants}
+
+    def snapshot_pages(self, tenant=None, *, limit=1000):
+        yield {"tenants": self.tenants[:1], "next_page": "2"}
+        yield {"tenants": self.tenants[1:]}
 
     def app_binding_credentials(self, service):
         if self.down:

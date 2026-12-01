@@ -12,25 +12,39 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/marunsct/Platform/internal/metrics/stats"
 	"github.com/marunsct/Platform/internal/store"
 )
 
 // EnableInternal turns on the /internal/v1 routes Keycloak's Matura extension calls (technical specification §6).
-// They take a bearer token shared with Keycloak (MATURA_INTERNAL_TOKEN); without one they are not served.
-func (s *Server) EnableInternal(token string) {
+// They take a bearer token shared with Keycloak (MATURA_INTERNAL_TOKEN); without one they are not served. previous
+// are earlier tokens accepted beside it (MATURA_INTERNAL_TOKEN_PREVIOUS), so that maturad and Keycloak can change
+// the token one after the other without a sign-in failing in between.
+func (s *Server) EnableInternal(token string, previous ...string) {
 	if token == "" {
 		return
 	}
-	want := sha256.Sum256([]byte(token))
+	want := [][sha256.Size]byte{sha256.Sum256([]byte(token))}
+	for _, p := range previous {
+		if p != "" {
+			want = append(want, sha256.Sum256([]byte(p)))
+		}
+	}
 	guard := func(h http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			got, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 			sum := sha256.Sum256([]byte(got))
-			if subtle.ConstantTimeCompare(sum[:], want[:]) != 1 {
+			// every token is compared, so that the time taken does not say which one came close
+			accepted := 0
+			for i := range want {
+				accepted |= subtle.ConstantTimeCompare(sum[:], want[i][:])
+			}
+			if accepted != 1 {
+				stats.AuthFailed("internal")
 				// Only refused tokens count, and the right one is served whatever its address has used up: a limit
 				// can never hold back Keycloak, which asks on every token it issues.
 				if ok, retry := s.limits.failures.Take("internal " + s.addressKey(r)); !ok {
-					rateLimited(w, retry)
+					rateLimited(w, "auth", retry)
 					return
 				}
 				problem(w, http.StatusUnauthorized, "unauthenticated", "internal endpoints need the internal token")
@@ -107,12 +121,15 @@ func (s *Server) tokenContext(w http.ResponseWriter, r *http.Request) {
 		SessionStarted: unixMilli(in.SessionStarted), SessionLastUse: unixMilli(in.SessionLastUse),
 		App: in.Audience, APIAudience: s.apiAudience, ACRLevel: in.ACRLevel, IDPAlias: in.IDPAlias})
 	if refusal(w, err) {
+		stats.TokenContext("refused")
 		return
 	}
 	if err != nil {
+		stats.TokenContext("error")
 		s.fail(w, r, err)
 		return
 	}
+	stats.TokenContext("issued")
 	s.seen.Delete(in.UserID)
 	writeJSON(w, http.StatusOK, out)
 }

@@ -45,7 +45,13 @@ func (s *Server) kcFail(w http.ResponseWriter, r *http.Request, err error) {
 		var kerr *keycloak.Error
 		if errors.As(err, &kerr) {
 			s.log.ErrorContext(r.Context(), "keycloak refused", "err", err)
-			problem(w, http.StatusBadGateway, "keycloak-error", "the identity service refused: "+kerr.Body)
+			// the identity service's own words are for the log and for operators: a tenant's admin gets no view into
+			// how it is set up (docs/review/2026-11-29-backend.md A12)
+			detail := "the identity service refused the change; the installation's operators find its answer in maturad's log"
+			if principalFrom(r.Context()).Operator {
+				detail = "the identity service refused: " + kerr.Body
+			}
+			problem(w, http.StatusBadGateway, "keycloak-error", detail)
 			return
 		}
 		s.fail(w, r, err)

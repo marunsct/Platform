@@ -48,7 +48,18 @@ unable to open what new replicas write.
    anything**: it counts the rows, by table and column, that no configured key could open or that could not be sealed
    (the log says why). Each row is saved on its own, so a run that is cut short keeps its progress. The call may take
    10 minutes; a proxy in front of `maturad` may give up sooner, and then the reply is lost: call again. How long it
-   takes is unmeasured.
+   takes is unmeasured. To have no reply to lose, run it as a job and follow it:
+
+   ```sh
+   curl -sX POST -H "Authorization: Bearer $OPERATOR_TOKEN" -H "Prefer: respond-async" "$MATURA/admin/v1/keys:rewrap"
+   # 202 {"id":"…","kind":"keys.rewrap","state":"queued",…}
+   curl -s -H "Authorization: Bearer $OPERATOR_TOKEN" "$MATURA/admin/v1/jobs/<id>"
+   # {"state":"running","progress":{"done":120,"total":400},…} … then
+   # {"state":"succeeded","result":{"rewrapped":5,"unchanged":1,"failed":{}},…}
+   ```
+
+   One replica runs the jobs; one whose replica restarts is started again. An operator token with the `keys:rewrap`
+   scope may do both calls; the job and its result are kept for a day after it ended.
 
 4. Check that [nothing needs the old key](#when-a-previous-key-can-be-removed), then remove it: `MATURA_KEK=<new>`,
    `MATURA_KEK_PREVIOUS` unset.
@@ -233,10 +244,26 @@ curl -sX DELETE -H "Authorization: Bearer $OPERATOR_TOKEN" "$MATURA/admin/v1/app
 
 ## Webhook and audit stream secrets
 
-A secret belongs to its endpoint and is not changed in place. Create a second endpoint with the same URL
-(`POST /admin/v1/apps/{app}/webhooks`, or `POST /v1/tenants/{tid}/audit/sinks`), let the receiver accept both
-secrets, then delete the old one (`DELETE .../{id}`). A new endpoint starts at the newest event, and while both exist
-the receiver gets each event twice, so it must ignore repeated event ids.
+An app's webhook endpoint gets a new signing secret in place, with no gap and no event sent twice:
+
+```sh
+curl -sX POST -H "Authorization: Bearer $OPERATOR_TOKEN" -H 'Content-Type: application/json' \
+     -d '{"overlap_seconds": 86400}' "$MATURA/admin/v1/apps/$APP/webhooks/$ID:rotate-secret"   # shown once
+```
+
+The answer holds the new secret (`Cache-Control: no-store`; a retry with the same `Idempotency-Key` does not show it
+again) and `previous_secret_expires_at`. Until then every delivery, and the test event, carries two `v1` signatures in
+`Matura-Signature`, the new secret's first: a receiver holding either secret accepts it, so deploy the new secret to
+the app at any time within the overlap. Afterwards only the new secret signs. `overlap_seconds` is 1 day by default,
+at most 7 days, and 0 replaces the secret at once (for a secret that leaked). A second rotation within the overlap
+ends the first one's old secret at once. It is recorded as `app.webhook.secret_rotated`, without either secret; an
+operator token needs the scope `apps:write`. The SDKs' receivers (`WebhookHandler.Secrets` and the like) accept a
+header signed with any secret they hold.
+
+An audit stream destination's secret is not changed in place. Create a second destination with the same URL
+(`POST /v1/tenants/{tid}/audit/sinks`, or `POST /admin/v1/audit/sinks` for the installation log), let the receiver
+accept both secrets, then delete the old one (`DELETE .../{id}`). A new destination starts at the newest event, and
+while both exist the receiver gets each event twice, so it must ignore repeated chain positions.
 
 ## Database server and Valkey passwords
 
@@ -249,13 +276,41 @@ curl -sX PATCH -H "Authorization: Bearer $OPERATOR_TOKEN" -H 'Content-Type: appl
 curl -sX POST -H "Authorization: Bearer $OPERATOR_TOKEN" "$MATURA/admin/v1/service-instances/$ID/test"
 ```
 
+## The internal token
+
+Keycloak sends it to maturad's [internal API](kubernetes.md#the-internal-api) on every token it issues; while maturad
+does not accept what Keycloak sends, sign-ins fail. maturad accepts the tokens of `MATURA_INTERNAL_TOKEN_PREVIOUS`
+(comma separated, at least 32 characters each) beside `MATURA_INTERNAL_TOKEN`, so the change takes three steps and no
+outage. Wait for each rollout to finish before the next step.
+
+1. Have **maturad** accept the new token as well: add it to the previous ones. `internalToken` stays the old one.
+2. Change `internalToken` to the new one and keep the **old** one among the previous ones. maturad's and Keycloak's pods
+   restart, in any order: every maturad, old or new, accepts both.
+3. When every Keycloak pod has been replaced, empty the previous ones.
+
+With the chart and `secrets.*` values:
+
+```sh
+helm upgrade matura deploy/helm/matura -f my-values.yaml --set secrets.internalTokenPrevious="$NEW"                       # 1
+helm upgrade matura deploy/helm/matura -f my-values.yaml --set secrets.internalToken="$NEW" \
+  --set secrets.internalTokenPrevious="$OLD"                                                                             # 2
+helm upgrade matura deploy/helm/matura -f my-values.yaml --set secrets.internalToken="$NEW"                              # 3
+```
+
+With `secrets.existingSecret`, set the keys `internalToken` and `internalTokenPrevious` in your Secret (the second is
+optional and Keycloak does not read it), and run `helm upgrade`, or let a reloader restart the pods
+([changed Secrets](kubernetes.md#changed-secrets)): step 1 restarts maturad only. maturad warns at every start while
+previous tokens are set. With your own Keycloak change its `MATURA_INTERNAL_TOKEN` at step 2. These steps have been
+tested in maturad and by rendering the chart, **not on a running cluster**. A token that leaked: leave it out of the
+previous ones, and accept the failed sign-ins until Keycloak has the new one.
+
 ## Other secrets
 
 All untested. Change the Secret and restart the pods that read it.
 
 | Secret | Notes |
 |---|---|
-| `MATURA_INTERNAL_TOKEN` (`internalToken`) | maturad and Keycloak must hold the same value and each accepts one. While they differ, Keycloak cannot issue tokens that need Matura (it answers `temporarily_unavailable`) and sign-in checks fail. Change the Secret and restart both together, in a maintenance window |
+| `MATURA_INTERNAL_TOKEN` (`internalToken`) | [Without an outage](#the-internal-token) |
 | `MATURA_KEYCLOAK_CLIENT_SECRET` (`keycloakClientSecret`) | Set it on the realm's `matura-admin` client first ([how](kubernetes.md#rotate-the-old-matura-admin-secret)), then in the Secret, then restart maturad. Between the two, session, MFA, SSO and agent calls fail |
 | Agent client secrets | `POST /v1/tenants/{tid}/agents/{id}:rotate-secret` or the portal. The old secret stops at once |
 | SCIM tokens | Create a new one, reconfigure the identity provider, revoke the old one (at most five live per tenant) |
@@ -267,5 +322,6 @@ All untested. Change the Secret and restart the pods that read it.
 
 Rotate it at once, even where that means an outage. For the KEK, rotation does not protect copies of the database made
 while the leaked key was in use: treat the secrets inside them as exposed and change those too (database server
-passwords, webhook secrets, SSO client secrets). Report a vulnerability in Matura as [SECURITY.md](../../SECURITY.md)
+passwords, webhook secrets with `overlap_seconds: 0`, SSO client secrets). A leaked operator token is revoked with
+`DELETE /admin/v1/operator-tokens/{id}`; it stops at once. Report a vulnerability in Matura as [SECURITY.md](../../SECURITY.md)
 describes.

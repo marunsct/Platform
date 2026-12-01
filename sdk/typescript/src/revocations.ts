@@ -3,6 +3,8 @@
 
 import { setTimeout as delay } from "node:timers/promises";
 
+import { withoutRetry } from "./errors.js";
+
 /** How long a revocation matters: the longest token lifetime plus skew, with margin (seconds). */
 export const REVOCATION_WINDOW_SECONDS = 15 * 60;
 
@@ -99,7 +101,7 @@ export class Revocations {
     const { signal, onError } = opts;
     while (!signal?.aborted) {
       try {
-        await this.load(api, app);
+        await withoutRetry(() => this.load(api, app)); // the next round is the retry
       } catch (err) {
         if (!signal?.aborted) onError?.(err);
       }

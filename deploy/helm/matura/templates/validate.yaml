@@ -27,11 +27,13 @@
 {{- if not (regexMatch "^([^:\\[\\]/ ]+|\\[[0-9a-fA-F:.]+\\]):[0-9]+$" .Values.smtp.addr) }}
 {{- fail (printf "smtp.addr must be host:port, such as smtp.example.com:587, got %q" .Values.smtp.addr) }}
 {{- end }}
-{{- if and (eq $security "tls") (not .Values.smtp.maturadAddr) }}
-{{- fail "smtp.security=tls: maturad speaks STARTTLS only, so set smtp.maturadAddr to the mail server's STARTTLS address (usually port 587); Keycloak uses smtp.addr with TLS" }}
-{{- end }}
 {{- if and (eq $security "none") .Values.smtp.existingSecret (ne .Values.env "development") }}
 {{- fail "smtp.security=none would send the mail password unencrypted: use starttls or tls outside env=development" }}
+{{- end }}
+{{- /* maturad does not start with "none" outside development unless the mail server is on its own machine */}}
+{{- $maturadAddr := .Values.smtp.maturadAddr | default .Values.smtp.addr }}
+{{- if and (eq $security "none") (ne .Values.env "development") (not (regexMatch "^((?i:localhost)\\.?|127\\.[0-9]+\\.[0-9]+\\.[0-9]+|\\[::1\\]):[0-9]+$" $maturadAddr)) }}
+{{- fail "smtp.security=none sends invitation links and temporary passwords in clear: outside env=development use starttls or tls, or a mail server on a loopback address (a sidecar)" }}
 {{- end }}
 {{- else if .Values.smtp.existingSecret }}
 {{- fail "smtp.existingSecret is set but smtp.addr is not: set the mail server's host:port" }}

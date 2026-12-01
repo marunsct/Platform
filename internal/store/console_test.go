@@ -28,10 +28,10 @@ func TestSupportAccessIsolated(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM support_access`).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("visible without a tenant: %d %v", n, err)
 	}
-	if got, err := st.ListSupportAccess(ctx, store.Scope{UserID: b}, globex.ID); err != nil || len(got) != 0 {
+	if got, _, err := st.ListSupportAccess(ctx, store.Scope{UserID: b}, globex.ID, store.Page{}); err != nil || len(got) != 0 {
 		t.Fatalf("globex sees %v %v", got, err)
 	}
-	if got, err := st.ListSupportAccess(ctx, store.Scope{UserID: a}, acme.ID); err != nil || len(got) != 1 {
+	if got, _, err := st.ListSupportAccess(ctx, store.Scope{UserID: a}, acme.ID, store.Page{}); err != nil || len(got) != 1 {
 		t.Fatalf("acme sees %v %v", got, err)
 	}
 	// globex's scope with acme's request id: not found

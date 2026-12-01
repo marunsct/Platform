@@ -151,20 +151,25 @@ type Webhook struct {
 	Delivered     int64      `json:"delivered"`
 	Dropped       int64      `json:"dropped"`
 	CreatedAt     time.Time  `json:"created_at"`
+	// PreviousSecretExpiresAt is, after a rotation, until when the secret it replaced still signs; nil when none does
+	PreviousSecretExpiresAt *time.Time `json:"previous_secret_expires_at"`
 
-	appID  uuid.UUID
-	sealed []byte
+	appID    uuid.UUID
+	sealed   []byte
+	previous []byte // the replaced secret while it still signs, sealed as sealed is
 }
 
+// webhookCols reads an endpoint. A replaced secret whose time is over is read as none.
 const webhookCols = `w.id, a.slug, w.url, w.status, w.cursor, w.attempts, w.first_failed_at, w.next_attempt_at,
 	w.last_status, w.last_error, w.failing_since, w.failed_at, w.failed_reason, w.delivered, w.dropped, w.created_at,
-	w.app_id, w.secret`
+	w.app_id, w.secret, CASE WHEN w.previous_secret_expires_at > now() THEN w.previous_secret END,
+	CASE WHEN w.previous_secret_expires_at > now() THEN w.previous_secret_expires_at END`
 
 func scanWebhook(row pgx.Row) (Webhook, error) {
 	var h Webhook
 	err := row.Scan(&h.ID, &h.App, &h.URL, &h.Status, &h.Cursor, &h.Attempts, &h.FirstFailedAt, &h.NextAttemptAt,
 		&h.LastStatus, &h.LastError, &h.FailingSince, &h.FailedAt, &h.FailedReason, &h.Delivered, &h.Dropped, &h.CreatedAt,
-		&h.appID, &h.sealed)
+		&h.appID, &h.sealed, &h.previous, &h.PreviousSecretExpiresAt)
 	return h, mapErr(err)
 }
 
@@ -313,6 +318,63 @@ func lockWebhook(ctx context.Context, tx pgx.Tx, appSlug string, id uuid.UUID) (
 	return h, h.Cursor < pruned, nil
 }
 
+// MaxWebhookSecretOverlap is the longest a replaced webhook signing secret goes on signing.
+const MaxWebhookSecretOverlap = 7 * 24 * time.Hour
+
+// RotateWebhookSecret gives an endpoint a new signing secret. The one it replaces goes on signing beside it for
+// overlap (zero: not at all), so that the receiver can change over without refusing an event; a secret replaced
+// earlier and still signing stops at once. The result holds the new secret in Secret. sc must be operator scope.
+func (s *Store) RotateWebhookSecret(ctx context.Context, sc Scope, km secrets.KeyManager, appSlug string, id uuid.UUID,
+	overlap time.Duration) (Webhook, error) {
+	if overlap < 0 || overlap > MaxWebhookSecretOverlap {
+		return Webhook{}, invalid("overlap_seconds must be from 0 to %d (7 days)", int(MaxWebhookSecretOverlap.Seconds()))
+	}
+	secret, err := randomSecret("whsec_")
+	if err != nil {
+		return Webhook{}, err
+	}
+	sealed, err := km.Seal([]byte(secret), webhookAAD(id))
+	if err != nil {
+		return Webhook{}, err
+	}
+	var out Webhook
+	err = s.tx(ctx, sc, func(tx pgx.Tx) error {
+		if _, _, err := lockWebhook(ctx, tx, appSlug, id); err != nil {
+			return err
+		}
+		// the current secret moves as it is: sealed under the same associated data, it opens as the previous one
+		if _, err := tx.Exec(ctx, `UPDATE webhook_endpoint SET
+			previous_secret = CASE WHEN $3::bigint > 0 THEN secret END,
+			previous_secret_expires_at = CASE WHEN $3::bigint > 0 THEN now() + make_interval(secs => $3::bigint) END,
+			secret = $2, updated_at = now() WHERE id = $1`, id, sealed, int64(overlap/time.Second)); err != nil {
+			return err
+		}
+		var err error
+		if out, err = scanWebhook(tx.QueryRow(ctx, `SELECT `+webhookCols+` FROM webhook_endpoint w
+			JOIN app a ON a.id = w.app_id WHERE w.id = $1`, id)); err != nil {
+			return err
+		}
+		return audit(ctx, tx, uuid.Nil, "app.webhook.secret_rotated", "apps/"+out.App+"/webhooks/"+id.String(),
+			map[string]any{"id": id, "app": out.App, "url": out.URL, "overlap_seconds": int64(overlap / time.Second),
+				"previous_secret_expires_at": out.PreviousSecretExpiresAt})
+	})
+	out.Secret = secret
+	return out, err
+}
+
+// ForgetReplacedWebhookSecrets clears the replaced signing secrets whose time is over, so that they are neither kept
+// nor counted by key rotation. Only the relay leader calls it.
+func (s *Store) ForgetReplacedWebhookSecrets(ctx context.Context) (int64, error) {
+	var n int64
+	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE webhook_endpoint SET previous_secret = NULL, previous_secret_expires_at = NULL
+			WHERE previous_secret_expires_at <= now()`)
+		n = tag.RowsAffected()
+		return err
+	})
+	return n, err
+}
+
 // WebhookSkip says how far a restart moved an endpoint past what it had not received.
 type WebhookSkip struct {
 	FromCursor int64 `json:"from_cursor"` // the last position it had passed
@@ -418,15 +480,16 @@ type DueWebhook struct {
 	AppRef App
 }
 
-// DueWebhooks returns endpoints whose next attempt is due, without those in skip (their delivery is in flight). Only
-// the relay leader calls it.
+// DueWebhooks returns endpoints whose next attempt is due, without those in skip (their delivery is in flight). An
+// endpoint that has passed the end of the feed is not due, however long ago it was last looked at: an idle endpoint
+// costs nothing (docs/review/2026-11-29-backend.md C11). Only the relay leader calls it.
 func (s *Store) DueWebhooks(ctx context.Context, skip []uuid.UUID, limit int) ([]DueWebhook, error) {
 	var hooks []Webhook
 	var apps = map[uuid.UUID]App{}
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT `+webhookCols+` FROM webhook_endpoint w JOIN app a ON a.id = w.app_id
 			WHERE w.status IN ('active','failing') AND w.next_attempt_at <= now() AND a.status = 'active'
-			AND w.id <> ALL(coalesce($2::uuid[], '{}'))
+			AND w.id <> ALL(coalesce($2::uuid[], '{}')) AND w.cursor < (`+feedHead+`)
 			ORDER BY w.next_attempt_at LIMIT $1`, limit, skip)
 		if err != nil {
 			return err
@@ -456,14 +519,38 @@ func (s *Store) DueWebhooks(ctx context.Context, skip []uuid.UUID, limit int) ([
 	return out, nil
 }
 
-// DueWebhookKey opens a due endpoint's signing secret. When it does not open, the endpoint is marked failing and
-// tried again later; no event is dropped for it. When that has gone on, with nothing delivered, for longer than
-// horizon, the endpoint is marked failed.
-func (s *Store) DueWebhookKey(ctx context.Context, km secrets.KeyManager, h DueWebhook,
-	horizon time.Duration) ([]byte, error) {
+// webhookKeys opens the secrets an endpoint signs with: its own, then the one it replaced while that still signs.
+func webhookKeys(km secrets.KeyManager, h Webhook) ([][]byte, error) {
 	key, err := km.Open(h.sealed, webhookAAD(h.ID))
+	if err != nil {
+		return nil, err
+	}
+	keys := [][]byte{key}
+	if h.previous != nil {
+		old, err := km.Open(h.previous, webhookAAD(h.ID))
+		if err != nil {
+			return nil, err
+		}
+		keys = append(keys, old)
+	}
+	return keys, nil
+}
+
+// SignsWithKeyUnavailable says whether the endpoint's last attempt stopped because its signing secret did not open.
+func (h Webhook) SignsWithKeyUnavailable() bool {
+	return h.LastError != nil && *h.LastError == webhookKeyUnavailable
+}
+
+const webhookKeyUnavailable = "signing secret unavailable"
+
+// DueWebhookKeys opens the secrets a due endpoint signs with: its own, and after a rotation the one it replaced until
+// that expires. When they do not open, the endpoint is marked failing and tried again later; no event is dropped for
+// it. When that has gone on, with nothing delivered, for longer than horizon, the endpoint is marked failed.
+func (s *Store) DueWebhookKeys(ctx context.Context, km secrets.KeyManager, h DueWebhook,
+	horizon time.Duration) ([][]byte, error) {
+	keys, err := webhookKeys(km, h.Webhook)
 	if err == nil {
-		return key, nil
+		return keys, nil
 	}
 	ctx = context.WithoutCancel(ctx)
 	rerr := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
@@ -569,7 +656,22 @@ func Backoff(n int) time.Duration {
 	return min(time.Second<<(n-1), time.Hour)
 }
 
-// WebhookKey opens an endpoint's signing secret, for the test delivery.
+// WebhookKeys opens the secrets an endpoint signs with, as DueWebhookKeys does, for the test delivery.
+func (s *Store) WebhookKeys(ctx context.Context, km secrets.KeyManager, id uuid.UUID) ([][]byte, error) {
+	var h Webhook
+	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+		var err error
+		h, err = scanWebhook(tx.QueryRow(ctx, `SELECT `+webhookCols+` FROM webhook_endpoint w
+			JOIN app a ON a.id = w.app_id WHERE w.id = $1`, id))
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return webhookKeys(km, h)
+}
+
+// WebhookKey opens an endpoint's own signing secret.
 func (s *Store) WebhookKey(ctx context.Context, km secrets.KeyManager, id uuid.UUID) ([]byte, error) {
 	var sealed []byte
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {

@@ -73,7 +73,7 @@ func TestPanicIsAProblemAndOneLogLine(t *testing.T) {
 	var p map[string]any
 	_ = json.NewDecoder(res.Body).Decode(&p)
 	if res.StatusCode != 500 || res.Header.Get("Content-Type") != "application/problem+json" ||
-		res.Header.Get("X-Request-Id") != "trace-42" || p["type"] != "https://matura.dev/problems/internal" ||
+		res.Header.Get("X-Request-Id") != "trace-42" || p["type"] != "urn:matura:problem:internal" ||
 		strings.Contains(p["detail"].(string), "boom") {
 		t.Fatalf("response: %d %v %v", res.StatusCode, res.Header, p)
 	}

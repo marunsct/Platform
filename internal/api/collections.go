@@ -151,12 +151,16 @@ func (s *Server) listCollectionAssignments(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	list, err := s.store.ListCollectionAssignments(r.Context(), sc, tid, id)
+	page, ok := pageOf(w, r)
+	if !ok {
+		return
+	}
+	list, next, err := s.store.ListCollectionAssignments(r.Context(), sc, tid, id, page)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": list})
+	writeJSON(w, http.StatusOK, listPage(list, next))
 }
 
 func (s *Server) assignRoleCollection(w http.ResponseWriter, r *http.Request) {

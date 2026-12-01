@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/marunsct/Platform/internal/fga"
+	"github.com/marunsct/Platform/internal/metrics/stats"
 	"github.com/marunsct/Platform/internal/store"
 )
 
@@ -59,13 +60,16 @@ func permanent(err error) bool {
 
 // Run loops until ctx ends, taking over when the active replica goes away.
 func (s *Syncer) Run(ctx context.Context) {
+	stats.Standing(stats.PermissionSync)
 	for ctx.Err() == nil {
 		lctx, release, ok, err := s.Service.Store.TryLeader(ctx, syncLock)
 		if err != nil && ctx.Err() == nil {
 			s.Service.log().Warn("permissions sync: leader check failed", "err", err)
 		}
 		if ok {
+			done := stats.Leading(stats.PermissionSync)
 			s.lead(lctx)
+			done()
 			release()
 		}
 		select {
@@ -83,8 +87,12 @@ func (s *Syncer) lead(ctx context.Context) {
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
 	for {
-		if err := s.Round(ctx); err != nil && ctx.Err() == nil {
-			s.Service.log().Warn("permissions sync round failed", "err", err)
+		err := s.Round(ctx)
+		if ctx.Err() == nil {
+			stats.Round(stats.PermissionSync, err)
+			if err != nil {
+				s.Service.log().Warn("permissions sync round failed", "err", err)
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -121,7 +129,7 @@ func (s *Syncer) Round(ctx context.Context) error {
 	cursor := *st.Cursor
 	defer func() {
 		if cursor != *st.Cursor {
-			if err := s.Service.Store.SetFGACursor(context.WithoutCancel(ctx), &cursor); err != nil {
+			if err := s.Service.Store.AdvanceFGACursor(context.WithoutCancel(ctx), cursor); err != nil {
 				s.Service.log().Warn("permissions sync: saving cursor failed", "err", err)
 			}
 		}

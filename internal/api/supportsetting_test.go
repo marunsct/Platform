@@ -49,7 +49,7 @@ func (c supportCase) reads() bool {
 	switch {
 	case code == http.StatusOK:
 		return true
-	case code == http.StatusForbidden && out["type"] == "https://matura.dev/problems/support-access-required":
+	case code == http.StatusForbidden && out["type"] == "urn:matura:problem:support-access-required":
 		return false
 	}
 	c.t.Fatalf("reading with support access: %d %v", code, out)

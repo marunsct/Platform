@@ -478,7 +478,10 @@ async function portalRead(config: PortalApiConfig, accessToken: string, suffix: 
   });
   if (status === 200 && body !== undefined) return body;
   const p = record(body);
-  const type = typeof p.type === "string" ? p.type.slice(p.type.lastIndexOf("/") + 1) : "";
+  // urn:matura:problem:<name>; of the earlier form, https://matura.dev/problems/<name>, the last path segment
+  const type = typeof p.type === "string"
+    ? p.type.startsWith("urn:matura:problem:") ? p.type.slice("urn:matura:problem:".length) : p.type.slice(p.type.lastIndexOf("/") + 1)
+    : "";
   const detail = typeof p.detail === "string" ? p.detail : `HTTP ${status}`;
   throw new PortalError(type || "invalid_response", `Matura refused: ${detail}`, status);
 }

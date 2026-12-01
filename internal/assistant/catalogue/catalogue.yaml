@@ -92,7 +92,7 @@ operations:
   listSignupLinks:
     class: read
     once: true
-    safe: [allowed, max_uses, unverified_allowed, items.id, items.tenant_id, items.label, items.url, items.state, items.allowed_email_domains, items.app_roles.app, items.app_roles.role, items.app_roles.workspace_id, items.collections, items.grant_defaults, items.email_verification, items.expires_at, items.max_uses, items.used, items.members, items.created_at, items.created_by, items.created_by_email, items.revoked_at, items.version]
+    safe: [allowed, max_uses, unverified_allowed, next_cursor, items.id, items.tenant_id, items.label, items.url, items.state, items.allowed_email_domains, items.app_roles.app, items.app_roles.role, items.app_roles.workspace_id, items.collections, items.grant_defaults, items.email_verification, items.expires_at, items.max_uses, items.used, items.members, items.created_at, items.created_by, items.created_by_email, items.revoked_at, items.version]
     doc: "user-guide/organisation-admins.md#how-to-let-people-sign-up-with-a-link"
     note: "a sign-up link is not a secret (section 4.5)"
   createSignupLink:
@@ -331,6 +331,8 @@ operations:
   importUsers: {class: handoff, doc: "guide/migrating.md#moving-from-auth0-clerk-or-keycloak"}
   getKeys: {class: handoff, once: true, doc: "guide/key-rotation.md#when-a-previous-key-can-be-removed", note: "key operations stay with operators' own tools"}
   rewrapKeys: {class: handoff, doc: "guide/key-rotation.md#switching-to-another-key-or-provider"}
+  listJobs: {class: never, note: "an operator's own imports and rewraps run as jobs; an import's result names people"}
+  getJob: {class: never, note: "an operator's own imports and rewraps run as jobs; an import's result names people"}
   revokeUserTokens: {class: sensitive, confirm: email, card: "Stop all tokens of {uid}, everywhere", resolve: {uid: user}, doc: "user-guide/operators.md#how-to-manage-a-user-account"}
   getUser: {class: read, doc: "user-guide/operators.md#how-to-manage-a-user-account"}
   deleteUser: {class: handoff, page: /operator/users/$userId, doc: "user-guide/operators.md#how-to-manage-a-user-account"}

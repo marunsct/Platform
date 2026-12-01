@@ -40,6 +40,7 @@ import redis.asyncio
 from redis.credentials import CredentialProvider
 from redis.exceptions import AuthenticationError
 
+from .errors import no_retry
 from .placements import (
     CredentialCache,
     Pool,
@@ -302,8 +303,9 @@ class TenantCaches(_Caches):
                     return held  # type: ignore[return-value]
                 generation = self.cache.generation(tid)
                 try:
-                    answer = CacheCredentials.from_response(
-                        tid, await self.api.binding_credentials(tid, self.service))
+                    with no_retry():  # credentials already held serve instead, and a request is waiting
+                        answer = CacheCredentials.from_response(
+                            tid, await self.api.binding_credentials(tid, self.service))
                 except Exception as exc:  # noqa: BLE001 - _failed raises what it does not cover
                     return self._failed(tid, exc)
                 if self.cache.put(tid, answer, generation):  # type: ignore[arg-type]
@@ -387,7 +389,8 @@ class SyncTenantCaches(_Caches):
                     return held  # type: ignore[return-value]
                 generation = self.cache.generation(tid)
                 try:
-                    answer = CacheCredentials.from_response(tid, self.api.binding_credentials(tid, self.service))
+                    with no_retry():  # credentials already held serve instead, and a request is waiting
+                        answer = CacheCredentials.from_response(tid, self.api.binding_credentials(tid, self.service))
                 except Exception as exc:  # noqa: BLE001 - _failed raises what it does not cover
                     return self._failed(tid, exc)
                 if self.cache.put(tid, answer, generation):  # type: ignore[arg-type]

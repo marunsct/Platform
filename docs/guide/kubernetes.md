@@ -353,9 +353,11 @@ Google and GitHub; replaces, in the sub-flow `matura sso operator`, Keycloak's r
 an organisation's identity provider too; sets the sign-in theme `matura` where the realm still has Keycloak's own;
 adds `<publicURL>/agents/consent` to the redirect URIs of `matura-console`; gives `matura-console` the account page
 `<publicURL>/portal/account` as its home address, so that Keycloak's error pages (such as after connecting a Google
-account another account uses) offer a way back; and adds `FEDERATED_IDENTITY_LINK`, `REMOVE_FEDERATED_IDENTITY` and
-their `_ERROR` forms to the event types the realm keeps, when it keeps a list. Flows that exist are not edited, a theme
-or home address chosen by hand is kept, and users and sessions are left alone. Reach the admin address as in
+account another account uses) offer a way back; adds `FEDERATED_IDENTITY_LINK`, `REMOVE_FEDERATED_IDENTITY`, their
+`_ERROR` forms and `CODE_TO_TOKEN_ERROR` to the event types the realm keeps, when it keeps a list; and adds Matura's
+event listener `matura-events` to the realm's listeners, so that sign-ins reach maturad's audit log
+([sign-in events](#sign-in-events)). Flows that exist are not edited, a theme or home address chosen by hand is kept,
+listeners you added are kept, and users and sessions are left alone. Reach the admin address as in
 [Reaching Keycloak's administration](#reaching-keycloaks-administration). The Compose stack runs it at every `up`
 (the service `keycloak-realm-update`).
 
@@ -364,6 +366,21 @@ or home address chosen by hand is kept, and users and sessions are left alone. R
 | Setting | Chart | Meaning |
 |---|---|---|
 | `MATURA_EVENT_SOURCE` | `maturad.eventSource` | the `source` of the CloudEvents maturad sends to apps; default `matura://installation/main` (the chart: `matura://installation/<release>`) |
+| `MATURA_MAX_TOKEN_LIFETIME` | `maturad.maxTokenLifetime` | the longest an access token may live (`exp` minus `iat`), 1m to 24h, default 10m; longer ones answer 401. Revocations are kept to match. Apps' SDKs keep them 15 minutes, so stay at 10m or below |
+
+### Changed Secrets
+
+The chart's pods carry checksums of the Secrets they read, so `helm upgrade` restarts them when one was renamed or its
+content changed. That takes a cluster to read from: `helm template`, Argo CD and Flux render without one, and nothing
+restarts a pod when a Secret changes between upgrades (an operator rotating a database password, for example). Use a
+reloader there. [Reloader](https://github.com/stakater/Reloader) reads the Deployments' annotations (the chart's
+`podAnnotations` go on the pods):
+
+```sh
+kubectl annotate deploy/<release>-matura deploy/<release>-matura-keycloak reloader.stakater.com/auto=true
+```
+
+The chart does not set annotations on its Deployments, and this has not been tried with Matura.
 
 ### The names on this page
 
@@ -384,8 +401,8 @@ installation.
 | `smtp.addr` | `host:port`. Empty (the default): no mail server. maturad queues emails without sending them, and the realm is imported with no mail settings, so Keycloak's emails fail |
 | `smtp.from` | The sender address; use one your server accepts |
 | `smtp.existingSecret` | A Secret with the keys `user` and `password`, for a server that asks for a login. Leave it out for a relay that takes mail by network address |
-| `smtp.security` | `starttls` (default, usually port 587), `tls` (TLS from the first byte, usually 465) or `none` (a relay without TLS; with a login only in `env=development`) |
-| `smtp.maturadAddr` | With `tls` only, required: the server's STARTTLS `host:port`, which maturad uses instead of `addr` |
+| `smtp.security` | `starttls` (default, usually port 587), `tls` (TLS from the first byte, usually 465) or `none` (TLS not required: only in `env=development`, or without a login to a server on a loopback address) |
+| `smtp.maturadAddr` | Optional: a `host:port` maturad uses instead of `addr`. With `tls`, an address given here is the server's STARTTLS address, and maturad uses STARTTLS on it |
 
 ```sh
 kubectl create secret generic matura-smtp --from-literal=user=no-reply@example.com --from-literal=password="$SMTP_PW"
@@ -398,8 +415,10 @@ realm's ConfigMap. Keycloak stores it in its database, and its admin API masks i
 
 - **Keycloak** requires what `security` says: with `starttls` it sends nothing, the password included, to a server
   that offers no TLS. It checks the server's certificate and name.
-- **maturad** upgrades to TLS when the server offers STARTTLS and never sends a password without it. It does not speak
-  TLS from the first byte, hence `maturadAddr`. With `none` it still upgrades if the server offers to.
+- **maturad** requires the same (`MATURA_SMTP_SECURITY`): with `starttls` a message to a server that offers no
+  STARTTLS is not sent and is tried again later (the log says why); with `tls` it speaks TLS from the first byte. With
+  `none` it still upgrades if the server offers STARTTLS. It checks the server's certificate and name whenever it uses
+  TLS, and never sends a password without TLS, except to a server on a loopback address.
 - **A certificate from your own authority:** `trustedCA.existingSecret` is trusted by both.
 - **Characters Keycloak cannot take:** the realm import puts the user and password into JSON as they are, so the
   Keycloak image refuses to start with `--import-realm` if either holds `"`, `\`, `${`, a line break or another control
@@ -586,9 +605,46 @@ operator who lost every factor uses a recovery code; without one, a Keycloak adm
 
 ### Scripts and CI
 
-`matura`, `scripts/backup.sh --report` and your own scripts need an operator's access token in `MATURA_TOKEN`. No
-client of the shipped realm allows the password grant, so make one for scripts, and an account of its own with the
-operator role:
+`matura`, `scripts/backup.sh --report` and your own scripts send `MATURA_TOKEN` as a bearer token. Give each job an
+**operator token** of its own: an operator makes it from their own sign-in (with the second factor), it reaches only
+the routes of the scopes it was given, lives at most 90 days (the default), and stops at once when revoked. A leaked
+CI variable is then that job's few routes until the token is revoked, not an operator.
+
+```sh
+# as an operator, with your own access token (signed in with the second factor) in $OP_ACCESS_TOKEN
+curl -fsS -X POST "$MATURA_URL/admin/v1/operator-tokens" -H "Authorization: Bearer $OP_ACCESS_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"name": "release pipeline", "scopes": ["apps:write", "readiness:read"]}' | jq -r .secret
+```
+
+The answer shows the token (`mop_` and 43 characters) once and maturad keeps only its hash: put it in your CI's
+secret store as `MATURA_TOKEN`. `expires_at` sets an earlier end. The scopes:
+
+| Scope | Reaches |
+|---|---|
+| `apps:write` | `PUT /admin/v1/apps/{slug}` (`matura app apply`), app roles, app secrets and webhooks (`:rotate-secret` included) |
+| `evidence:write` | `POST /admin/v1/evidence` (`scripts/backup.sh --report`) |
+| `readiness:read` | `GET /admin/v1/readiness` (`matura check`), `GET /admin/v1/evidence`, `GET /admin/v1/stats` |
+| `tenants:read` | the organisation list and plans, and an organisation's record, placements, bindings, entitlements, security policy, owner invitation and sign-up link counts |
+| `tenants:write` | suspending, resuming, restoring and deleting organisations; plans; an organisation's name and security policy; disconnecting its own portal |
+| `service-instances:write` | database servers and service instances, and assigning them to organisations |
+| `keys:rewrap` | `GET /admin/v1/keys` and `POST /admin/v1/keys:rewrap` |
+| `audit:read` | the installation log: `GET /admin/v1/audit`, `audit:verify`, `audit/export` and the list of its destinations |
+
+No token reaches anything else: it never makes or manages tokens, people's accounts or their import, support access,
+owner invitations, billing, the assistant's settings or the installation log's destinations, and never acts as a
+member of an organisation (its members, apps, audit log). There it answers 403 `operator-token-scope`, naming the
+scope a route needs. An unknown, expired or revoked token answers 401, and wrong guesses count against the address
+as wrong app secrets do. What a token does is recorded with the actor kind `operator-token` and the token's id; its
+making, first use and revocation are in the installation log (`operator_token.created`, `.used_first`, `.revoked`).
+`GET /admin/v1/operator-tokens` lists the tokens (never the tokens themselves), `DELETE /admin/v1/operator-tokens/{id}`
+revokes one, and readiness reports those nothing has used for 30 days (`install-operator-tokens`). An installation
+holds at most 100 live ones; make the next before one expires.
+
+**A person's sign-in instead.** A job can also sign in as an account of its own that holds the operator role, through
+a client that allows the password grant, sending the account's one-time code. Its token can do everything an operator
+can, and the password, the client secret and the authenticator key together are the account: a script holding all
+three has no second factor in any practical sense. Prefer an operator token. If you must:
 
 ```sh
 kcadm.sh config credentials --server <keycloak admin URL> --realm master --user <admin>
@@ -608,8 +664,7 @@ export MATURA_TOKEN=$(curl -fsS <keycloak URL>/realms/matura/protocol/openid-con
 ```
 
 A code works once: wait for the next 30-second step before asking for another token with it. A token lives five
-minutes. The password, the client secret and the key together are the account: a script holding all three has no
-second factor in any practical sense, so give them to as few jobs as possible and rotate them.
+minutes.
 
 **A client's service account is not an operator.** It signs in with the client secret alone, so maturad refuses it
 operator access even when it holds the role (403 `operator-service-account`): a script signs in as an account of its
@@ -740,24 +795,46 @@ The same applies to the realm's [mail settings](#mail-settings-of-an-existing-re
 
 ## Sign-in events
 
-The shipped realm keeps, for 90 days, who signed in and out, failed sign-ins (of people and of clients), registrations,
-changes of passwords and second factors, and administrators' actions (which resource, by whom, from where; not what was
-set, which could hold secrets). Read them in the admin console (realm `matura` → Events), with
+The shipped realm keeps, for 90 days, who signed in and out, failed sign-ins (of people and of clients), tokens refused
+after a sign-in (`CODE_TO_TOKEN_ERROR`: an organisation's portal refusing someone who is not a member, say),
+registrations, changes of passwords and second factors, and administrators' actions (which resource, by whom, from
+where; not what was set, which could hold secrets). Read them in the admin console (realm `matura` → Events), with
 `kcadm.sh get events -r matura` and `kcadm.sh get admin-events -r matura`, or from Keycloak's log, which also carries
-the failures. They are Keycloak's records: maturad's audit log does not hold sign-ins yet. They take space in
-Keycloak's database; change how long they stay in the realm settings.
+the failures. They take space in Keycloak's database; change how long they stay in the realm settings.
+
+Matura's event listener `matura-events` (in Matura's Keycloak image, listed in the realm's event listeners) also sends
+each sign-in, failed sign-in and sign-out to maturad, which records it in the audit log as `user.signed_in`,
+`user.sign_in_failed` (with Keycloak's error code, and `stage: token` for a refused token) or `user.signed_out`, with
+the person, the client and the address Keycloak saw:
+
+- in the log of the organisation the sign-in was for, when the person is an active member of it;
+- otherwise in the log of each organisation of theirs that has the client's app enabled, or whose own portal the client
+  is; a sign-in to the installation's portal (`matura-console`), and a sign-out that names no client, is recorded in
+  every organisation the person belongs to;
+- otherwise, and for an account maturad does not know (a mistyped address, say), in the installation log only.
+
+So organisations' owners and admins read their members' sign-ins in their own audit log and its export and stream,
+kept as long as the rest of their log. Failed sign-ins are recorded about ten a minute per account (bursts of 20), and
+for unknown accounts per address and in all, so that guessing at the sign-in page cannot fill the log; Keycloak's own
+store still has every one. The listener never makes a sign-in wait for maturad: it sends from a queue in the
+background, and what maturad does not take (it is down, or above that limit) is dropped and counted in Keycloak's log
+once a minute. It uses `MATURA_URL` and `MATURA_INTERNAL_TOKEN`, which Keycloak has already for the token mapper;
+without the token it sends nothing.
 
 ### Sign-in events in an existing realm
 
-An installation whose realm was imported by an earlier version records nothing until you run this once
-([in a Keycloak pod](#reaching-keycloaks-administration)). It replaces the realm's list of event listeners: add any of
+An installation whose realm was imported by an earlier version records nothing until you turn events on, and sends no
+sign-ins to maturad until its realm lists `matura-events`. `keycloak/update_realm.py --apply`
+([updating an existing realm](#updating-an-existing-realm)) adds the listener and the newer event types to a realm that
+keeps events. For a realm that keeps none, run this once ([in a Keycloak pod](#reaching-keycloaks-administration)),
+with Matura's Keycloak image of this release running. It replaces the realm's list of event listeners: add any of
 your own to it.
 
 ```sh
 ./kcadm.sh update realms/matura $C -s eventsEnabled=true -s eventsExpiration=7776000 \
-  -s 'eventsListeners=["jboss-logging"]' -s adminEventsEnabled=true -s adminEventsDetailsEnabled=false \
+  -s 'eventsListeners=["jboss-logging","matura-events"]' -s adminEventsEnabled=true -s adminEventsDetailsEnabled=false \
   -s 'attributes.adminEventsExpiration=7776000' \
-  -s 'enabledEventTypes=["LOGIN","LOGIN_ERROR","LOGOUT","CLIENT_LOGIN_ERROR","REGISTER","IDENTITY_PROVIDER_LOGIN","IDENTITY_PROVIDER_LOGIN_ERROR","RESET_PASSWORD","RESET_PASSWORD_ERROR","UPDATE_PASSWORD","UPDATE_TOTP","REMOVE_TOTP","UPDATE_CREDENTIAL","REMOVE_CREDENTIAL","FEDERATED_IDENTITY_LINK","FEDERATED_IDENTITY_LINK_ERROR","REMOVE_FEDERATED_IDENTITY","REMOVE_FEDERATED_IDENTITY_ERROR"]'
+  -s 'enabledEventTypes=["LOGIN","LOGIN_ERROR","LOGOUT","CODE_TO_TOKEN_ERROR","CLIENT_LOGIN_ERROR","REGISTER","IDENTITY_PROVIDER_LOGIN","IDENTITY_PROVIDER_LOGIN_ERROR","RESET_PASSWORD","RESET_PASSWORD_ERROR","UPDATE_PASSWORD","UPDATE_TOTP","REMOVE_TOTP","UPDATE_CREDENTIAL","REMOVE_CREDENTIAL","FEDERATED_IDENTITY_LINK","FEDERATED_IDENTITY_LINK_ERROR","REMOVE_FEDERATED_IDENTITY","REMOVE_FEDERATED_IDENTITY_ERROR"]'
 ```
 
 ## Upgrading Keycloak from 26.4 to 26.8
@@ -895,7 +972,9 @@ forwarded headers only from those addresses (`KC_PROXY_TRUSTED_ADDRESSES`). With
 audit log see the ingress pod, and every client shares one rate-limit budget. List only addresses that clients cannot
 connect from directly. Only if your ingress hands each client's own address to the pods (a pass-through that keeps the
 source address, with no `X-Forwarded-For` to believe), set `ingress.directClientAddresses=true` instead. Behind a
-proxy of your own that is not the chart's ingress, set `trustedProxies` too; nothing checks that one.
+proxy of your own that is not the chart's ingress, set `trustedProxies` too; the chart cannot check that one, but
+maturad counts requests it did not believe (`matura_untrusted_forwarded_requests_total`), and the readiness control
+[`install-trusted-proxies`](readiness.md#install-trusted-proxies) fails when it sees them and trusts no proxy.
 
 ## Rollouts without dropped requests
 

@@ -4,7 +4,11 @@ package store
 
 import (
 	"context"
+	"fmt"
+	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -51,22 +55,88 @@ type NewTenant struct {
 
 // SetSelfServiceTenants sets the plan of an organisation that someone who is not an operator creates
 // (MATURA_DEFAULT_PLAN; empty: none) and how many organisations one account may own (MATURA_MAX_TENANTS_PER_USER;
-// 0: any number). Call it before the store is used. Neither is applied yet.
+// 0: any number). Call it before the store is used. Neither holds for operators.
 func (s *Store) SetSelfServiceTenants(defaultPlan string, maxPerUser int) {
 	s.defaultPlan, s.maxTenantsPerUser = defaultPlan, maxPerUser
 }
 
-// CheckDefaultPlan is the start-up check of the default plan. It checks nothing yet.
-func (s *Store) CheckDefaultPlan(context.Context) error { return nil }
+// CheckDefaultPlan is the start-up check of the default plan: it must exist.
+func (s *Store) CheckDefaultPlan(ctx context.Context) error {
+	if s.defaultPlan == "" {
+		return nil
+	}
+	return s.tx(ctx, Scope{}, func(tx pgx.Tx) error {
+		if err := planExists(ctx, tx, s.defaultPlan); err != nil {
+			return fmt.Errorf("%w: unset the setting, start maturad, create the plan (PUT /admin/v1/plans/{id}), then "+
+				"set it again", err)
+		}
+		return nil
+	})
+}
 
-// CreateTenant creates the tenant, its default workspace and the owners' memberships in one transaction.
+// ownerLockClass is the first key of the advisory lock that serialises one account's creating of organisations.
+const ownerLockClass = 7351096
+
+// checkOwnedTenants refuses another organisation to an account that owns as many as one may: active owner memberships
+// in organisations that are not deleted, however they came about. It holds a lock on the account until tx ends, so that
+// requests that race are counted one after another. tx acts as that user, whose own memberships row-level security
+// shows.
+func checkOwnedTenants(ctx context.Context, tx pgx.Tx, userID uuid.UUID, max int) error {
+	if max <= 0 {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1, hashtext($2))`, ownerLockClass,
+		userID.String()); err != nil {
+		return err
+	}
+	var owned int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM membership m JOIN tenant t ON t.id = m.tenant_id
+		WHERE m.user_id = $1 AND m.tenant_role = 'owner' AND m.status = 'active' AND t.status <> 'deleted'`,
+		userID).Scan(&owned); err != nil {
+		return err
+	}
+	if owned >= max {
+		return &LimitError{Limit: "max_tenants", Max: &max, Used: owned,
+			Msg: fmt.Sprintf("one account may own %d organisations here and yours owns %d; delete one, or ask the "+
+				"installation's operators", max, owned)}
+	}
+	return nil
+}
+
+// maxNameLength is how many characters the name of an organisation or a workspace may have (migration 0096 holds the
+// database to it).
+const maxNameLength = 120
+
+// checkName checks the name of an organisation or a workspace.
+func checkName(name string) error {
+	if name == "" {
+		return invalid("name is required")
+	}
+	if utf8.RuneCountInString(name) > maxNameLength || strings.ContainsFunc(name, unicode.IsControl) {
+		return invalid("name must be at most %d characters, without line breaks or other control characters",
+			maxNameLength)
+	}
+	return nil
+}
+
+// CreateTenant creates the tenant, its default workspace and the owners' memberships in one transaction. For a scope
+// that is not an operator's, the owner may own only so many organisations, and one created without a plan gets the
+// installation's default plan (SetSelfServiceTenants).
 func (s *Store) CreateTenant(ctx context.Context, sc Scope, in NewTenant, ownerID uuid.UUID,
 	coOwners ...uuid.UUID) (Tenant, error) {
 	if err := in.check(); err != nil {
 		return Tenant{}, err
 	}
+	if !sc.Operator && in.Plan == "" {
+		in.Plan = s.defaultPlan
+	}
 	var out Tenant
 	err := s.tx(ctx, sc, func(tx pgx.Tx) error {
+		if !sc.Operator {
+			if err := checkOwnedTenants(ctx, tx, ownerID, s.maxTenantsPerUser); err != nil {
+				return err
+			}
+		}
 		var err error
 		if out, err = createTenant(ctx, tx, in, false); err != nil {
 			return err
@@ -93,8 +163,8 @@ func (in *NewTenant) check() error {
 	if !ids.ValidSlug(in.Slug) {
 		return invalid("slug %q must be 3-40 lower-case letters, digits or inner hyphens, and not reserved", in.Slug)
 	}
-	if in.Name == "" {
-		return invalid("name is required")
+	if err := checkName(in.Name); err != nil {
+		return err
 	}
 	if in.Kind == "" {
 		in.Kind = "company"
@@ -139,18 +209,38 @@ func createTenant(ctx context.Context, tx pgx.Tx, in NewTenant, awaitingOwner bo
 	return out, err
 }
 
-// ListTenants returns what row-level security lets the scope see: the user's tenants, or all for operators.
-func (s *Store) ListTenants(ctx context.Context, sc Scope) ([]Tenant, error) {
-	var out []Tenant
-	err := s.tx(ctx, sc, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT `+tenantCols+` FROM tenant WHERE status <> 'deleted' ORDER BY slug`)
+// TenantListQuery is a page of the tenants a scope sees; Only, when set, is the one tenant to list (an agent's).
+type TenantListQuery struct {
+	Page
+	Only uuid.UUID
+}
+
+// ListTenants returns what row-level security lets the scope see, by slug, a page at a time: the user's tenants, or
+// all for operators. next is "" on the last page.
+func (s *Store) ListTenants(ctx context.Context, sc Scope, q TenantListQuery) (out []Tenant, next string, err error) {
+	after, err := q.after("tenants", "s")
+	if err != nil {
+		return nil, "", err
+	}
+	var only any
+	if q.Only != uuid.Nil {
+		only = q.Only
+	}
+	err = s.tx(ctx, sc, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT `+tenantCols+` FROM tenant WHERE status <> 'deleted'
+				AND ($1::uuid IS NULL OR id = $1) AND ($2 OR slug > $3)
+			ORDER BY slug LIMIT $4`, only, after == nil, keyAt(after, 0), q.Size()+1)
 		if err != nil {
 			return err
 		}
 		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (Tenant, error) { return scanTenant(r) })
 		return err
 	})
-	return out, err
+	if err != nil {
+		return nil, "", err
+	}
+	out, next = cut(out, q.Page, "tenants", func(t Tenant) []string { return []string{t.Slug} })
+	return out, next, nil
 }
 
 func (s *Store) GetTenant(ctx context.Context, sc Scope, id uuid.UUID) (Tenant, error) {
@@ -181,8 +271,11 @@ func (s *Store) UpdateTenant(ctx context.Context, sc Scope, id uuid.UUID, p Tena
 		if ifVersion != 0 && ifVersion != cur.Version {
 			return ErrVersion
 		}
-		if p.Name != nil && *p.Name == "" {
-			return invalid("name cannot be empty")
+		// a name from before the bounds may be sent back unchanged, with the rest of a form
+		if p.Name != nil && *p.Name != cur.Name {
+			if err := checkName(*p.Name); err != nil {
+				return err
+			}
 		}
 		if p.SupportAccess != nil && !supportPolicies[*p.SupportAccess] {
 			return invalid("support_access can be approval, allowed or off")
@@ -235,8 +328,8 @@ func createWorkspace(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, name st
 }
 
 func (s *Store) CreateWorkspace(ctx context.Context, sc Scope, tenantID uuid.UUID, name string) (Workspace, error) {
-	if name == "" {
-		return Workspace{}, invalid("name is required")
+	if err := checkName(name); err != nil {
+		return Workspace{}, err
 	}
 	var out Workspace
 	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
@@ -250,23 +343,37 @@ func (s *Store) CreateWorkspace(ctx context.Context, sc Scope, tenantID uuid.UUI
 	return out, err
 }
 
-func (s *Store) ListWorkspaces(ctx context.Context, sc Scope, tenantID uuid.UUID) ([]Workspace, error) {
-	var out []Workspace
-	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
+// ListWorkspaces lists the tenant's workspaces that are not deleted, the default first and then by name, a page at a
+// time; next is "" on the last page.
+func (s *Store) ListWorkspaces(ctx context.Context, sc Scope, tenantID uuid.UUID, p Page) (out []Workspace, next string, err error) {
+	after, err := p.after("workspaces", "bsu")
+	if err != nil {
+		return nil, "", err
+	}
+	err = s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT `+workspaceCols+` FROM workspace WHERE tenant_id = $1 AND status <> 'deleted'
-			ORDER BY is_default DESC, name`, tenantID)
+				AND ($2 OR (NOT is_default, name, id) > ($3::boolean, $4, $5::uuid))
+			ORDER BY NOT is_default, name, id LIMIT $6`, tenantID, after == nil, keyAt(after, 0) == "true",
+			keyAt(after, 1), uuidOr(keyAt(after, 2)), p.Size()+1)
 		if err != nil {
 			return err
 		}
 		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (Workspace, error) { return scanWorkspace(r) })
 		return err
 	})
-	return out, err
+	if err != nil {
+		return nil, "", err
+	}
+	out, next = cut(out, p, "workspaces", func(w Workspace) []string {
+		return []string{strconv.FormatBool(!w.IsDefault), w.Name, w.ID.String()}
+	})
+	return out, next, nil
 }
 
 type WorkspacePatch struct {
-	Name   *string
-	Status *string // active or archived
+	Name      *string
+	Status    *string // active or archived
+	IfVersion int64   // when non-zero, must equal the stored version (If-Match)
 }
 
 func (s *Store) UpdateWorkspace(ctx context.Context, sc Scope, tenantID, id uuid.UUID, p WorkspacePatch) (Workspace, error) {
@@ -283,6 +390,9 @@ func (s *Store) UpdateWorkspace(ctx context.Context, sc Scope, tenantID, id uuid
 		if err != nil {
 			return err
 		}
+		if p.IfVersion != 0 && p.IfVersion != cur.Version {
+			return ErrVersion
+		}
 		typ := "workspace.updated"
 		if p.Status != nil {
 			switch {
@@ -294,8 +404,10 @@ func (s *Store) UpdateWorkspace(ctx context.Context, sc Scope, tenantID, id uuid
 				typ = "workspace.archived"
 			}
 		}
-		if p.Name != nil && *p.Name == "" {
-			return invalid("name cannot be empty")
+		if p.Name != nil && *p.Name != cur.Name {
+			if err := checkName(*p.Name); err != nil {
+				return err
+			}
 		}
 		v, err := nextVersion(ctx, tx)
 		if err != nil {

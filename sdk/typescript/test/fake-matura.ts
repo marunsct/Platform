@@ -153,7 +153,7 @@ export class FakeMatura {
     await this.before?.(what, id);
     const answer = (status: number, body: unknown): Response => new Response(JSON.stringify(body), { status });
     const problem = (status: number, type: string): Response =>
-      answer(status, { type: "https://matura.dev/problems/" + type, status, detail: type });
+      answer(status, { type: "urn:matura:problem:" + type, status, detail: type });
     const t = this.tenants.get(id);
     if (!t) return problem(404, "not-found");
     if (what === "placement") {

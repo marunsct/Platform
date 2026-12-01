@@ -19,6 +19,8 @@ from datetime import UTC, datetime
 from typing import Any
 
 CONTRACT_VERSION = "matura.contract.v1"
+#: The most rows one :meth:`Contract.prune_inbox` deletes.
+PRUNE_BATCH = 10_000
 
 _PG = """
 CREATE TABLE IF NOT EXISTS matura_tenant (
@@ -353,14 +355,124 @@ class Contract:
             "ON CONFLICT (stream) DO UPDATE SET cursor = excluded.cursor, synced_at = excluded.synced_at"),
             {"s": stream, "c": cursor, "t": self._d.ts(None)}))
 
-    async def prune_inbox(self, conn: Any, days: int = 7) -> None:
+    async def prune_inbox(self, conn: Any, days: int = 7) -> int:
+        """Forget event ids processed more than ``days`` ago (the feed and the version rule cover anything older), at
+        most :data:`PRUNE_BATCH` of them; returns how many. :meth:`matura.Sync.catch_up` and
+        :meth:`matura.tenantsync.TenantSync.catch_up` call it, at most once an hour."""
         from datetime import timedelta
 
         from sqlalchemy import text
 
         cutoff = datetime.now(UTC) - timedelta(days=days)
-        await _maybe(conn.execute(text("DELETE FROM matura_inbox WHERE received_at < :c"),
-                                  {"c": cutoff if self._d.pg else cutoff.isoformat()}))
+        old = "SELECT event_id FROM matura_inbox WHERE received_at < :c LIMIT :n"
+        r = await _maybe(conn.execute(text(f"DELETE FROM matura_inbox WHERE event_id IN ({old})"),
+                                      {"c": cutoff if self._d.pg else cutoff.isoformat(), "n": PRUNE_BATCH}))
+        return max(r.rowcount, 0)
+
+
+    # --- repairing after a snapshot (contract §7) -----------------------------------------------------------------
+    #
+    # What a snapshot cannot carry as rows: a role deleted, and a tenant that turned the app off or was deleted, while
+    # the app was not reading the feed (its cursor expired). After the whole snapshot is applied the app gives the
+    # tenants that left the events they missed (apply_left) and marks deleted every role, and every tenant, the index
+    # does not name (reconcile).
+
+    def _in(self, column: str, param: str) -> str:
+        """``column`` is one of a list of text values bound as ``param`` (:meth:`_list`): one parameter however long
+        the list, as an index can name more tenants than a statement takes parameters."""
+        if self._d.pg:
+            return f"({column}::text = ANY(CAST(:{param} AS text[])))"
+        return f"({column} IN (SELECT value FROM json_each(:{param})))"
+
+    def _list(self, values: list[str]) -> Any:
+        return list(values) if self._d.pg else json.dumps(list(values))
+
+    async def apply_left(self, conn: Any, app: str, left: list[dict[str, Any]]) -> None:
+        """Give the tenants that left (entries of the index's ``tenants_left``) the events they missed, with their
+        hooks (:func:`left_events`). A tenant the app does not hold needs nothing."""
+        from sqlalchemy import text
+
+        ids = [str((entry.get("tenant") or {}).get("id") or "").lower() for entry in left]
+        ids = [i for i in ids if i]
+        if not ids:
+            return
+        r = await _maybe(conn.execute(text(f"SELECT id, version FROM matura_tenant WHERE {self._in('id', 'ids')}"),
+                                      {"ids": self._list(ids)}))
+        held = {str(row[0]).lower(): int(row[1]) for row in r}
+        for entry in left:
+            tid = str((entry.get("tenant") or {}).get("id") or "").lower()
+            if tid in held:
+                for e in left_events(app, entry, held[tid]):
+                    await self.apply(conn, e)
+
+    async def reconcile(self, conn: Any, index: dict[str, Any], listed: list[str]) -> None:
+        """After a whole snapshot was applied: every role the index does not name is deleted and the active grants of a
+        deleted role revoked; every tenant the app holds that the index names neither as having the app nor as having
+        left (``listed`` holds both) is marked deleted and its ``matura.tenant.deleted`` hooks run. Only rows not newer
+        than the index's ``as_of_version`` are touched; an index without one changes nothing. Run it in one
+        transaction."""
+        from sqlalchemy import text
+
+        as_of = int(index.get("as_of_version") or 0)
+        if as_of <= 0:
+            return
+        names = [r["name"] for r in index.get("roles") or [] if r.get("name")]
+        now = self._d.ts(None)
+        await _maybe(conn.execute(text(
+            "UPDATE matura_app_role SET status = 'deleted', updated_at = :t WHERE status <> 'deleted' "
+            f"AND version <= :v AND NOT {self._in('name', 'names')}"), {"t": now, "v": as_of, "names": self._list(names)}))
+        await _maybe(conn.execute(text(
+            "UPDATE matura_role_grant SET status = 'revoked', updated_at = :t WHERE status = 'active' AND version <= :v "
+            "AND role IN (SELECT name FROM matura_app_role WHERE status = 'deleted')"), {"t": now, "v": as_of}))
+        r = await _maybe(conn.execute(text(
+            "SELECT id, slug, name, kind, status, plan, data_mode, version FROM matura_tenant "
+            f"WHERE status <> 'deleted' AND version <= :v AND NOT {self._in('id', 'ids')}"),
+            {"v": as_of, "ids": self._list([str(i).lower() for i in listed])}))
+        gone = [dict(row._mapping) for row in r]
+        for row in gone:
+            tid = str(row["id"]).lower()
+            await _maybe(conn.execute(text("UPDATE matura_tenant SET status = 'deleted' WHERE id = :id"),
+                                      {"id": row["id"]}))
+            payload = {**row, "id": tid, "status": "deleted"}
+            await self.apply(conn, {"id": _snapshot_event_id("tenant.deleted", tid, row["version"]),
+                                    "type": "matura.tenant.deleted", "subject": f"tenants/{tid}", "tenantid": tid,
+                                    "data": {"object": "tenant", "version": row["version"], "tenant": payload}})
+
+
+def _snapshot_event_id(what: str, tid: str, version: int) -> str:
+    return f"matura-snapshot:{what}:{tid}:{version}"
+
+
+def left_events(app: str, entry: dict[str, Any], local: int | None) -> list[dict[str, Any]]:
+    """The events a tenant that left implies, built from its row and switch as they are now, with their versions, so
+    the version rule keeps them from undoing anything newer. Their ids are made from those versions: the inbox runs
+    their hooks once even when a bootstrap is repeated. ``local`` is the version of the tenant's row the app holds
+    (``None``: it holds none, and needs nothing)."""
+    t = entry.get("tenant") or {}
+    tid = str(t.get("id") or "").lower()
+    if local is None or not tid:
+        return []
+    out = []
+    status, version = t.get("status"), int(t.get("version") or 0)
+    if status in ("deleting", "deleted") and version > local:
+        out.append({"id": _snapshot_event_id(f"tenant.{status}", tid, version), "type": f"matura.tenant.{status}",
+                    "subject": f"tenants/{tid}", "tenantid": tid,
+                    "data": {"object": "tenant", "version": version, "tenant": t}})
+    if entry.get("app_status") == "disabled":
+        v = int(entry.get("app_version") or 0)
+        out.append({"id": _snapshot_event_id("tenant_app.disabled", tid, v), "type": "matura.tenant_app.disabled",
+                    "subject": f"tenants/{tid}/apps/{app}", "tenantid": tid,
+                    "data": {"object": "tenant_app", "version": v,
+                             "tenant_app": {"tenant_id": tid, "app": app, "version": v}}})
+    return out
+
+
+def listed_in(index: dict[str, Any]) -> list[str]:
+    """Every tenant id an index names: those that have the app and those that left."""
+    out = [str(t).lower() for t in index.get("tenants") or []]
+    out += [str((e.get("tenant") or {}).get("id")).lower() for e in index.get("tenants_left") or []
+            if (e.get("tenant") or {}).get("id")]
+    return out
 
 
 async def _maybe(v: Any) -> Any:

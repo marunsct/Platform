@@ -109,6 +109,33 @@ You can adopt Matura in steps; each level works in any language (ADR 0009).
 
 Most apps want level 2: any screen that lists people ("assigned to", "created by", a members picker) needs it.
 
+### What each SDK has
+
+[Python](../../sdk/python/README.md) (3.11 or later), [TypeScript](../../sdk/typescript/README.md) (Node.js 20 or
+later, `import` and `require()`) and [Go](../../sdk/go/README.md) (1.26 or later). The Go SDK's PostgreSQL parts are
+the optional package `maturapg`, which is the only one that builds pgx.
+
+| Feature | Python | TypeScript | Go |
+|---|---|---|---|
+| Verify tokens, check permissions, revoked tokens | yes | yes | yes |
+| Require a role or tenant role | no | no | yes |
+| Web framework | FastAPI dependencies | Express and Connect middleware, Next.js route handler | `net/http` middleware |
+| The request's principal | dependency | `currentPrincipal()` (`AsyncLocalStorage`) | request context |
+| Webhook receiver | FastAPI routers | `webhookHandler` | `WebhookHandler` |
+| Contract tables, change feed, one or every tenant's storage | SQLAlchemy: PostgreSQL, SQLite | your driver: PostgreSQL, SQLite | `maturapg`: PostgreSQL |
+| Pruning of `matura_inbox` during catch-up | yes | yes | yes |
+| Transactions routed and scoped to a tenant | `matura.db` (SQLAlchemy) | `TenantClients` (`pg`) | `maturapg.TenantPool` |
+| Names and logins for a tenant's cache (Valkey) | `TenantCaches` (redis-py) | `TenantKeys` (your client) | `TenantKeys` (your client) |
+| Celery for many tenants | yes | no | no |
+| Migrations in every tenant's storage | `matura-migrate` | no | no |
+| Data placement, bindings, resource permissions, the user's organisations | yes | yes | yes |
+| Entitlements, usage, quotas, with a cache | yes | yes | yes |
+| Field encryption under tenant keys (same values in all three) | yes | yes | yes |
+| API errors typed by problem, retries that honour `Retry-After` | yes | yes | yes |
+| Synchronous API client | `SyncMaturaAPI` (not the permission calls) | no | calls block |
+| Sign-in library for [organisation portals](portals.md) | no | `@matura/sdk/portal` | no |
+| Test helpers | `matura.testing` | `FakeIssuer` | `maturatest` |
+
 ## 5. Identity: design rules
 
 1. **Use Matura's user id everywhere.** `sub` in the token is `matura_user.id`. Never key anything on email; emails
@@ -345,7 +372,7 @@ async def docs(db: AsyncSession = Depends(matura.tenant_session)):
 In Go:
 
 ```go
-tenants := matura.NewTenantPool(matura.NewClient(url, "docs", secret), "docs", nil)
+tenants := maturapg.NewTenantPool(matura.NewClient(url, "docs", secret), "docs", nil)
 err := tenants.WithPrincipalTenant(r.Context(), func(tx pgx.Tx) error { … })
 if matura.WriteTenantError(w, err) { return }
 ```
@@ -379,7 +406,7 @@ data.
    (`28P01`, `28000`; then retry the connection), and connects to the `host`, `database` and `user`
    returned. If you set `search_path` yourself in schema mode, use the returned one, followed by `public` for your
    extensions.
-3. In every mode sets `matura.tenant_id` in each transaction (Go: `matura.WithTenant`). In shared mode this and your
+3. In every mode sets `matura.tenant_id` in each transaction (Go: `maturapg.WithTenant`). In shared mode this and your
    policies are the whole boundary between tenants, and every tenant's credentials are the same two roles.
 4. Refuses a suspended tenant (`matura_tenant.status`). The credentials call answers `409 tenant-suspended`, and
    `409 conflict` for a moment after a resume. For a schema or database tenant Matura also disables its role and ends
@@ -585,8 +612,8 @@ Register it (`POST /admin/v1/service-instances` with `kind: valkey`; `sslmode` d
    ```
 
    Its webhook receiver acknowledges an event even when a tenant's storage cannot be written, so the periodic
-   `catch_up` is not optional. Log or alert on `report.failed`. In Go it is `matura.TenantSync` with
-   `NewTenantWebhookHandler`; in TypeScript `new TenantSync({..., Client: pg.Client})` with
+   `catch_up` is not optional. Log or alert on `report.failed`. In Go it is `maturapg.TenantSync` with
+   `maturapg.NewTenantWebhookHandler`; in TypeScript `new TenantSync({..., Client: pg.Client})` with
    `webhookHandler({secret, tenants})`.
 4. React to events that matter to your logic:
 

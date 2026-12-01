@@ -58,7 +58,7 @@ describe("TenantKeys", () => {
     assert.equal((await keys.forTenant(A)).login.password, "one");
     keys.expire(A, "one");
     assert.deepEqual(await keys.credentials(A)(), { username: "u", password: "two" });
-    state.error = new MaturaAPIError(409, { type: "https://matura.dev/problems/tenant-suspended" }, "suspended");
+    state.error = new MaturaAPIError(409, { type: "urn:matura:problem:tenant-suspended" }, "suspended");
     keys.handleEvent({ type: "matura.tenant.suspended", data: { object: "tenant", tenant: { id: A } } });
     await assert.rejects(keys.forTenant(A), TenantSuspended);
     await assert.rejects(keys.forTenant(""), NoTenant);

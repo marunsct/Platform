@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 import uuid
+from datetime import UTC, datetime, timedelta
 
 import httpx
 from sqlalchemy import text
@@ -59,6 +60,54 @@ async def test_bootstrap_then_pages(db):
     n = len(calls)
     assert await sync.catch_up() == 0
     assert len(calls) == n + 1 and calls[-1].endswith("cursor=13")
+
+
+async def _inbox(contract, engine, event_id, age_days):
+    t = datetime.now(UTC) - timedelta(days=age_days)
+    async with engine.begin() as c:
+        await c.execute(text("INSERT INTO matura_inbox (event_id, received_at) VALUES (:i, :t)"),
+                        {"i": event_id, "t": t if contract.dialect == "postgresql" else t.isoformat()})
+
+
+async def _inbox_ids(engine):
+    async with engine.connect() as c:
+        return {r[0] for r in await c.execute(text("SELECT event_id FROM matura_inbox"))}
+
+
+async def test_catch_up_prunes_the_inbox_once_an_hour(db):
+    engine, contract = db
+    client, _ = fake_maturad({})
+    sync = Sync(MaturaAPI("http://maturad", "agentcanvas", "agentcanvas", "s"), contract, engine.begin)
+    sync.api._client = client
+    await _inbox(contract, engine, "old", 8)
+    await _inbox(contract, engine, "fresh", 6)
+    await sync.catch_up()
+    assert await _inbox_ids(engine) == {"fresh"}
+    await _inbox(contract, engine, "old", 8)
+    await sync.catch_up()
+    assert await _inbox_ids(engine) == {"fresh", "old"}  # not again within the hour
+    sync._pruned -= 3601
+    await sync.catch_up()
+    assert await _inbox_ids(engine) == {"fresh"}
+
+
+async def test_pruning_is_bounded_and_its_failure_is_ignored(db, monkeypatch):
+    engine, contract = db
+    monkeypatch.setattr("matura.contract.PRUNE_BATCH", 2)
+    for i in range(5):
+        await _inbox(contract, engine, f"old{i}", 8)
+    async with engine.begin() as conn:
+        assert await contract.prune_inbox(conn) == 2
+    assert len(await _inbox_ids(engine)) == 3
+
+    async def broken(*_args, **_kw):
+        raise RuntimeError("no")
+
+    monkeypatch.setattr(contract, "prune_inbox", broken)
+    client, _ = fake_maturad({})
+    sync = Sync(MaturaAPI("http://maturad", "agentcanvas", "agentcanvas", "s"), contract, engine.begin)
+    sync.api._client = client
+    assert await sync.catch_up() == 0
 
 
 async def test_expired_cursor_takes_a_snapshot(db):
@@ -146,3 +195,82 @@ def test_path_segments_are_escaped_in_the_synchronous_client():
         f"{app}/placements/{ESCAPED}", f"{app}/placements/{ESCAPED}/credentials", f"{app}/placements/{ESCAPED}:ready",
         f"{app}/bindings/%2E", f"{app}/bindings/{ESCAPED}", f"{app}/bindings/queue:deleted",
     ]
+
+
+T1, T2, T3, T4 = (f"0192b7a4-6000-7000-8000-00000000000{i}" for i in range(1, 5))
+U1, U2, U3 = (f"0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d1{i}" for i in range(1, 4))
+
+
+def _tenant(tid, status, version):
+    return {"id": tid, "slug": "t-" + tid[-1], "name": "T", "kind": "company", "status": status,
+            "data_mode_default": "shared", "version": version}
+
+
+async def test_bootstrap_reads_pages_and_repairs(db):
+    """After an expired cursor the index and a tenant's snapshot come in pages (three for the tenant), each applied, and
+    what a snapshot cannot carry is repaired: a role deleted meanwhile (and its grant), a tenant that turned the app
+    off, one being deleted and one purged, each hook run once even when the bootstrap is repeated."""
+    engine, contract = db
+    hooks = []
+    for typ in ("matura.tenant_app.disabled", "matura.tenant.deleting", "matura.tenant.deleted"):
+        contract.on(typ, lambda conn, e: hooks.append((e["type"], e["tenantid"])))
+    seed = [{"id": "s1", "type": "matura.app.role.created", "data": {"object": "app_role", "version": 2,
+                                                                    "app_role": {"name": "old", "permissions": []}}},
+            {"id": "s2", "type": "matura.app.role.created", "data": {"object": "app_role", "version": 3,
+                                                                    "app_role": {"name": "editor", "permissions": []}}},
+            {"id": "g1", "type": "matura.grant.added", "data": {"object": "grant", "version": 11, "grant": {
+                "id": "0192b7a4-7000-7000-8000-0000000000a1", "tenant_id": T1, "subject_type": "user",
+                "subject_id": U1, "role": "old", "status": "active"}}}]
+    seed += [{"id": f"t{i}", "type": "matura.tenant.created",
+              "data": {"object": "tenant", "version": 10, "tenant": _tenant(tid, "active", 10)}}
+             for i, tid in enumerate((T1, T2, T3, T4))]
+    async with engine.begin() as c:
+        for e in seed:
+            await contract.apply(c, e)
+
+    editor = {"name": "editor", "permissions": ["note.read"], "version": 3}
+
+    def member(u, v):
+        return {"tenant_id": T1, "user_id": u, "tenant_role": "member", "status": "active", "version": v}
+
+    def user(u, v):
+        return {"id": u, "status": "active", "version": v}
+
+    pages = {
+        ("", ""): {"cursor": "7", "as_of_version": 50, "roles": [editor], "tenants": [T1], "next_page": "i2"},
+        ("", "i2"): {"cursor": "8", "as_of_version": 51, "roles": [editor], "tenants_left": [
+            {"tenant": _tenant(T2, "active", 10), "app_status": "disabled", "app_version": 40},
+            {"tenant": _tenant(T4, "deleting", 45), "app_status": "enabled", "app_version": 9}]},
+        (T1, ""): {"cursor": "7", "tenant": _tenant(T1, "active", 10), "roles": [editor],
+                   "memberships": [member(U1, 20), member(U2, 21)], "next_page": "p2"},
+        (T1, "p2"): {"cursor": "7", "tenant": _tenant(T1, "active", 10), "roles": [editor],
+                     "memberships": [member(U3, 22)], "users": [user(U1, 23)], "next_page": "p3"},
+        (T1, "p3"): {"cursor": "7", "tenant": _tenant(T1, "active", 10), "roles": [editor],
+                     "users": [user(U2, 24), user(U3, 25)]},
+    }
+    calls = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(str(req.url))
+        page = pages.get((req.url.params.get("tenant", ""), req.url.params.get("page", "")))
+        if page is None or req.url.params.get("limit") != "2":
+            return httpx.Response(404, json={"detail": "not found"})
+        return httpx.Response(200, json=page)
+
+    sync = Sync(MaturaAPI("http://maturad", "notes", "notes", "s"), contract, engine.begin, snapshot_limit=2)
+    sync.api._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    for _ in range(2):
+        assert await sync.bootstrap() == "7"
+    assert any("page=p3" in c for c in calls)
+    async with engine.connect() as c:
+        roles = dict((await c.execute(text("SELECT name, status FROM matura_app_role"))).all())
+        grants = dict((await c.execute(text("SELECT role, status FROM matura_role_grant"))).all())
+        tenants = {str(r[0]).lower(): r[1] for r in await c.execute(text("SELECT id, status FROM matura_tenant"))}
+        members = (await c.execute(text("SELECT count(*) FROM matura_membership"))).scalar()
+        users = (await c.execute(text("SELECT count(*) FROM matura_user WHERE version > 0"))).scalar()
+    assert roles == {"editor": "active", "old": "deleted"}
+    assert grants == {"old": "revoked"}
+    assert tenants == {T1: "active", T2: "active", T3: "deleted", T4: "deleting"}
+    assert (members, users) == (3, 3)
+    assert sorted(hooks) == sorted([("matura.tenant_app.disabled", T2), ("matura.tenant.deleting", T4),
+                                    ("matura.tenant.deleted", T3)])

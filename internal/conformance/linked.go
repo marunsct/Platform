@@ -116,7 +116,7 @@ func (c *Checker) serveBindings(l *linked) {
 	problem := func(w http.ResponseWriter, status int, name, detail string) {
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(status)
-		_ = json.NewEncoder(w).Encode(map[string]any{"type": "https://matura.dev/problems/" + name, "status": status,
+		_ = json.NewEncoder(w).Encode(map[string]any{"type": "urn:matura:problem:" + name, "status": status,
 			"detail": detail})
 	}
 	service := func(w http.ResponseWriter, r *http.Request, name string) bool {

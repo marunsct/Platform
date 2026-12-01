@@ -551,42 +551,60 @@ func (ts *turnState) lookup(kind, value string) resolution {
 	if err != nil {
 		return resolution{}
 	}
-	resp, err := ts.d.Do(ts.ctx, Call{OperationID: e.ID, Method: http.MethodGet, Path: path, Query: q, ConversationID: ts.conv})
-	if err != nil || resp.Status != http.StatusOK {
-		return resolution{}
-	}
-	var items []map[string]any
-	if spec.one {
-		var one map[string]any
-		if json.Unmarshal(resp.Body, &one) != nil {
+	// a list that pages is read page by page until the record turns up, not only its first page
+	cursor := ""
+	for range maxLookupPages {
+		resp, err := ts.d.Do(ts.ctx, Call{OperationID: e.ID, Method: http.MethodGet, Path: path,
+			Query: pageQuery(e, q, lookupPage, cursor), ConversationID: ts.conv})
+		if err != nil || resp.Status != http.StatusOK {
 			return resolution{}
 		}
-		items = []map[string]any{one}
-	} else {
-		var list struct {
-			Items []map[string]any `json:"items"`
+		var items []map[string]any
+		var next string
+		if spec.one {
+			var one map[string]any
+			if json.Unmarshal(resp.Body, &one) != nil {
+				return resolution{}
+			}
+			items = []map[string]any{one}
+		} else {
+			var list struct {
+				Items      []map[string]any `json:"items"`
+				NextCursor string           `json:"next_cursor"`
+			}
+			if json.Unmarshal(resp.Body, &list) != nil {
+				return resolution{}
+			}
+			items, next = list.Items, list.NextCursor
 		}
-		if json.Unmarshal(resp.Body, &list) != nil {
+		for _, it := range items {
+			if !slices.ContainsFunc(spec.match, func(f string) bool { return field(it, f) == value }) {
+				continue
+			}
+			label, names := spec.label(it)
+			if label == "" {
+				return resolution{}
+			}
+			r := resolution{found: true, label: redact.Text(label), names: names, role: field(it, "tenant_role"), slug: field(it, "slug")}
+			if spec.email != "" {
+				r.email = field(it, spec.email)
+			}
+			return r
+		}
+		if next == "" {
 			return resolution{}
 		}
-		items = list.Items
-	}
-	for _, it := range items {
-		if !slices.ContainsFunc(spec.match, func(f string) bool { return field(it, f) == value }) {
-			continue
-		}
-		label, names := spec.label(it)
-		if label == "" {
-			return resolution{}
-		}
-		r := resolution{found: true, label: redact.Text(label), names: names, role: field(it, "tenant_role"), slug: field(it, "slug")}
-		if spec.email != "" {
-			r.email = field(it, spec.email)
-		}
-		return r
+		cursor = next
 	}
 	return resolution{}
 }
+
+// A lookup reads a list in pages of lookupPage, at most maxLookupPages of them (50,000 records): past that the card
+// shows the raw value, as it does for one not found.
+const (
+	lookupPage     = 1000
+	maxLookupPages = 50
+)
 
 // --- shortcuts that propose ---------------------------------------------------------------------------------------
 

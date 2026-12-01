@@ -48,7 +48,7 @@ func preview(t *testing.T, srv string, code string) (int, map[string]any) {
 
 func problemType(out map[string]any) string {
 	s, _ := out["type"].(string)
-	return strings.TrimPrefix(s, "https://matura.dev/problems/")
+	return strings.TrimPrefix(s, "urn:matura:problem:")
 }
 
 func sqlAsOperator(t *testing.T, pool *pgxpool.Pool, q string, args ...any) {

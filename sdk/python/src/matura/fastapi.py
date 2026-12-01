@@ -13,6 +13,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, HTTPException,
 from fastapi.responses import JSONResponse
 
 from .contract import Contract
+from .errors import PROBLEM_TYPE_PREFIX
 from .placements import RoutingError, TenantError
 from .principal import Principal
 from .signatures import BadSignature, verify
@@ -35,9 +36,9 @@ class TenantHTTPError(HTTPException):
 
 
 async def tenant_problem(_request: Request, exc: Exception) -> JSONResponse:
-    """Exception handler: problem+json with the problem type, for example ``…/problems/tenant-not-ready``."""
+    """Exception handler: problem+json with the problem type, for example ``urn:matura:problem:tenant-not-ready``."""
     e = exc if isinstance(exc, TenantHTTPError) else TenantHTTPError(exc)  # type: ignore[arg-type]
-    return JSONResponse({"type": "https://matura.dev/problems/" + e.problem, "status": e.status_code,
+    return JSONResponse({"type": PROBLEM_TYPE_PREFIX + e.problem, "status": e.status_code,
                          "detail": e.detail}, status_code=e.status_code, headers=e.headers,
                         media_type="application/problem+json")
 

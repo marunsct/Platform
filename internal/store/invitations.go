@@ -335,18 +335,28 @@ func renameRoleInInvitations(ctx context.Context, tx pgx.Tx, appSlug, from, to s
 const invitationNames = `i.state IN ('pending', 'expired')
 	AND i.app_roles @> jsonb_build_array(jsonb_build_object('app', $1::text, 'role', $2::text))`
 
-func (s *Store) ListInvitations(ctx context.Context, sc Scope, tenantID uuid.UUID) ([]Invitation, error) {
-	var out []Invitation
-	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
+// ListInvitations lists the tenant's invitations, the newest first, a page at a time; next is "" on the last page.
+func (s *Store) ListInvitations(ctx context.Context, sc Scope, tenantID uuid.UUID, p Page) (out []Invitation, next string, err error) {
+	after, err := p.after("invitations", "tu")
+	if err != nil {
+		return nil, "", err
+	}
+	err = s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT `+invitationCols+` FROM invitation WHERE tenant_id = $1
-			ORDER BY created_at DESC LIMIT 500`, tenantID)
+				AND ($2 OR (created_at, id) < ($3, $4::uuid))
+			ORDER BY created_at DESC, id DESC LIMIT $5`, tenantID, after == nil, timeOr(keyAt(after, 0)),
+			uuidOr(keyAt(after, 1)), p.Size()+1)
 		if err != nil {
 			return err
 		}
 		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (Invitation, error) { return scanInvitation(r) })
 		return err
 	})
-	return out, err
+	if err != nil {
+		return nil, "", err
+	}
+	out, next = cut(out, p, "invitations", func(i Invitation) []string { return []string{timeKey(i.CreatedAt), i.ID.String()} })
+	return out, next, nil
 }
 
 func getInvitation(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID) (Invitation, error) {

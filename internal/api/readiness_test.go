@@ -29,7 +29,9 @@ var (
 	devInstall  = readiness.Install{Product: "Matura", Env: "development", Auth: "dev", PublicURL: "http://localhost:6001"}
 	prodInstall = readiness.Install{Product: "Acme Cloud", Env: "production", Auth: "oidc", KEKConfigured: true, TenantKeys: true,
 		SMTPConfigured: true, MetricsEnabled: true, OperatorSecondFactor: true, PublicURL: "https://id.acme.example", TrustPage: true,
-		SecurityContact: "security@acme.example"}
+		SecurityContact: "security@acme.example",
+		// the count of requests with an untrusted X-Forwarded-For is the process's, which other tests add to
+		TrustedProxies: 1}
 )
 
 // setupInstall serves the API with a given installation configuration (the authenticator stays the dev one, so

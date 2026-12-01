@@ -26,7 +26,7 @@ class Fake:
     def answer(self, tenant, service):
         self.asked.append(tenant)
         if tenant in self.suspended:
-            response = httpx.Response(409, json={"type": "https://matura.dev/problems/tenant-suspended"},
+            response = httpx.Response(409, json={"type": "urn:matura:problem:tenant-suspended"},
                                       request=httpx.Request("POST", "http://matura"))
             raise httpx.HTTPStatusError("suspended", request=response.request, response=response)
         user = "app" if self.mode == "shared" else tenant

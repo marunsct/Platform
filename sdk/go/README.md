@@ -1,13 +1,21 @@
 # Matura SDK for Go
 
 `github.com/marunsct/Platform/sdk/go` (package `matura`) verifies Matura access tokens, checks permissions, receives
-signed webhooks, and keeps the `matura_*` contract tables current in PostgreSQL (contract:
-`docs/spec/03-app-integration-contract.md`). It uses the standard library and pgx v5 only.
+signed webhooks, checks plan features and quotas, encrypts fields under tenant keys and calls maturad (contract:
+`docs/spec/03-app-integration-contract.md`). It uses the standard library only.
 
-The Python and TypeScript SDKs also verify tokens, check permissions, receive webhooks, keep the contract tables and
-route tenants, but the three are not equal. Only this one has plan entitlements, usage and quotas
-(`Client.Entitlements`, `RecordUsage`, `ConsumeQuota`, `EntitlementCache`) and field encryption under tenant keys
-(`FieldCipher`). Only the Python one has FastAPI and Celery integration and a migration runner.
+What it does in your PostgreSQL database is the optional package `…/sdk/go/maturapg`, with pgx v5: the `matura_*`
+contract tables (`Contract`, `Sync`, `TenantSync`, the webhook receivers) and transactions scoped and routed to a
+tenant (`WithTenant`, `TenantPool`). An app that does not import it does not build pgx.
+
+It needs Go 1.26 or later. [What each SDK has](../../docs/guide/designing-apps-for-matura.md#what-each-sdk-has).
+
+```go
+import (
+	matura "github.com/marunsct/Platform/sdk/go"
+	"github.com/marunsct/Platform/sdk/go/maturapg"
+)
+```
 
 No version of the module is released yet. To build against your copy of the Matura repository:
 
@@ -70,7 +78,7 @@ answers 403, so show such a person a "no access" page rather than an error
 To create the token's tenant, user and membership rows on first sight (just in time, version 0):
 
 ```go
-contract := matura.NewContract()
+contract := maturapg.NewContract()
 auth := matura.Middleware(verifier, matura.OnPrincipal(func(r *http.Request, p *matura.Principal) error {
 	return contract.ApplyPrincipal(r.Context(), ownerPool, p)
 }))
@@ -100,15 +108,15 @@ err := contract.Create(ctx, ownerPool, true) // true: shared-mode row-level secu
 ## Shared mode: scope each transaction to the tenant
 
 ```go
-err := matura.WithTenant(ctx, appPool, p.TenantID, func(tx pgx.Tx) error {
+err := maturapg.WithTenant(ctx, appPool, p.TenantID, func(tx pgx.Tx) error {
 	rows, err := tx.Query(ctx, `SELECT id, title FROM notes`) // RLS limits rows to the tenant
 	…
 })
 // or, inside a handler behind Middleware:
-err := matura.WithPrincipalTenant(r.Context(), appPool, func(tx pgx.Tx) error { … })
+err := maturapg.WithPrincipalTenant(r.Context(), appPool, func(tx pgx.Tx) error { … })
 ```
 
-Both run `set_config('matura.tenant_id', $1, true)` at the start of the transaction (`matura.SetTenant` does it in a
+Both run `set_config('matura.tenant_id', $1, true)` at the start of the transaction (`maturapg.SetTenant` does it in a
 transaction you already have). Connect `appPool` as a role that owns nothing and has no `BYPASSRLS`, and `ownerPool`
 as the owner of the tables: the contract tables' policies do not bind it, so the webhook handler and `Sync`, which
 write every tenant's rows, use it. `ApplyPrincipal` also works as the runtime role inside the principal's own
@@ -120,7 +128,7 @@ With platform-managed placements (technical specification §7), `TenantPool` rou
 storage and scopes it, in shared, schema and database mode, so the code does not depend on the mode.
 
 ```go
-tenants := matura.NewTenantPool(matura.NewClient(maturaURL, "notes", secret), "notes", nil) // one per process
+tenants := maturapg.NewTenantPool(matura.NewClient(maturaURL, "notes", secret), "notes", nil) // one per process
 defer tenants.Close()
 
 // behind Middleware: the request's tenant
@@ -176,9 +184,9 @@ When the server answers `WRONGPASS`, call `keys.Expire(tenant, password)` and co
 ## Receive webhooks
 
 ```go
-mux.Handle("POST /matura/events", matura.NewWebhookHandler(os.Getenv("MATURA_WEBHOOK_SECRET"), contract, ownerPool))
+mux.Handle("POST /matura/events", maturapg.NewWebhookHandler(os.Getenv("MATURA_WEBHOOK_SECRET"), contract, ownerPool))
 
-contract.On("matura.placement.provisioned", func(ctx context.Context, db matura.Executor, e *matura.Event) error {
+contract.On("matura.placement.provisioned", func(ctx context.Context, db maturapg.Executor, e *matura.Event) error {
 	var p matura.Placement
 	if err := e.Decode(&p); err != nil {
 		return err
@@ -187,13 +195,19 @@ contract.On("matura.placement.provisioned", func(ctx context.Context, db matura.
 })
 ```
 
-The handler checks `Matura-Signature` (5 minutes tolerance; Matura sends one `v1`, signed with the endpoint's one
-secret, which cannot be rotated yet; `WebhookHandler.Secrets` takes several, for example while an endpoint is being
-replaced by another), refuses a body over 1 MiB (`MaxBytes`), skips event ids already in `matura_inbox`, applies the
-change with the version rule and
-runs your hooks in one transaction. It answers 204, 401 (bad signature), 400 (not a Matura event) or 500 (database or
+The handler checks `Matura-Signature` (5 minutes tolerance), refuses a body over 1 MiB (`MaxBytes`), skips event ids
+already in `matura_inbox`, applies the change with the version rule and runs your hooks in one transaction. It answers 204, 401 (bad signature), 400 (not a Matura event) or 500 (database or
 hook error, so Matura retries; `OnError` sees it). Hooks are registered by object (`"membership"`), exact type or
 `"*"`.
+
+**Changing the signing secret.** An operator gives the endpoint a new one with
+`POST /admin/v1/apps/{app}/webhooks/{id}:rotate-secret`. For the overlap (a day unless asked otherwise) the header
+carries one `v1` for each secret, so a receiver holding either accepts the event: give your app the new secret before
+the overlap ends. `WebhookHandler.Secrets` also takes several, for example both of them, or while an endpoint is being
+replaced by another.
+
+Without `maturapg`, `matura.NewWebhookHandler(secret, apply)` checks and parses the same way and hands each event to
+your `apply`; `matura.EventStatements(e)` is the SQL of the version rule for another PostgreSQL driver.
 
 The version rule: a row is kept only when the incoming `version` is newer, so order and duplicates do not matter.
 Missing tenants, users and workspaces are created as version-0 stubs, a renamed role renames its grants, and a
@@ -203,24 +217,35 @@ placement sets the tenant's `data_mode` under its own version (`placement_versio
 
 ```go
 client := matura.NewClient("https://id.example.com", "notes", os.Getenv("MATURA_CLIENT_SECRET"))
-sync := &matura.Sync{Client: client, App: "notes", Contract: contract, DB: ownerPool}
+sync := &maturapg.Sync{Client: client, App: "notes", Contract: contract, DB: ownerPool}
 n, err := sync.CatchUp(ctx, 0) // at start-up and hourly; snapshots first, and again if the cursor expired (HTTP 410)
 ```
 
-`client.Changes` and `client.Snapshot` are the raw calls; `matura.SnapshotEvents` turns a snapshot into events.
+`client.Changes` and `client.SnapshotPage` are the raw calls, `client.SnapshotPages` reads a snapshot a page at a time
+(1,000 rows a page by default; `Sync.SnapshotLimit`), `client.Index` the whole index, and `matura.SnapshotEvents`
+turns a page into events. `client.Snapshot` asks for a snapshot in one answer, which maturad refuses above 5,000 rows
+(`APIError.Problem` `too-many-rows`). An answer larger than 64 MiB is an error wrapping `ErrResponseTooLarge`, never a
+cut one.
 
-A snapshot adds and updates rows and removes none. After an expired cursor, roles deleted meanwhile (and their grants)
-and tenants that disabled the app or were deleted need the app's own reconciliation
-([contract §7](../../docs/spec/03-app-integration-contract.md#7-change-feed)).
+`contract.Apply` records each event id in `matura_inbox`. `Sync.CatchUp` and `TenantSync.CatchUp` delete ids older
+than 7 days, at most once an hour per value, in transactions of their own (at most 100,000 ids a time). An app that
+runs neither calls `contract.PruneInbox` itself (10,000 ids a call; it returns how many).
+
+A snapshot adds and updates rows. After the whole snapshot, `Sync.Bootstrap` (and `TenantSync` for a storage that
+starts afresh) repairs what it cannot carry as rows: roles deleted meanwhile are marked deleted and their grants
+revoked, tenants that turned the app off or are being deleted get the events they missed with the app's hooks
+(`contract.ApplyLeft`), and tenants that were purged are marked deleted with the hooks of `matura.tenant.deleted`
+(`contract.Reconcile`; [contract §7](../../docs/spec/03-app-integration-contract.md#7-change-feed)). Hooks must be
+idempotent: a bootstrap repeated within 7 days runs none twice, a later one may.
 
 ## Contract tables in every tenant's storage
 
-`Sync` and `NewWebhookHandler` write one database. With tenants in `schema` or `database` mode the `matura_*` tables are
+`Sync` and `maturapg.NewWebhookHandler` write one database. With tenants in `schema` or `database` mode the `matura_*` tables are
 in each tenant's storage; `TenantSync` keeps them all (technical specification §7.8):
 
 ```go
-sync := &matura.TenantSync{Client: client, App: "notes", Contract: contract, OnEvent: tenants.HandleEvent}
-mux.Handle("POST /matura/events", matura.NewTenantWebhookHandler(os.Getenv("MATURA_WEBHOOK_SECRET"), sync))
+sync := &maturapg.TenantSync{Client: client, App: "notes", Contract: contract, OnEvent: tenants.HandleEvent}
+mux.Handle("POST /matura/events", maturapg.NewTenantWebhookHandler(os.Getenv("MATURA_WEBHOOK_SECRET"), sync))
 report, err := sync.CatchUp(ctx, 0) // at start-up and at least hourly
 ```
 
@@ -245,6 +270,25 @@ pl, err = client.RegisterPlacement(ctx, "notes", tenantID, matura.StorageRegistr
 pl, err = client.PlacementReady(ctx, "notes", tenantID)                        // after migrating
 pl, err = client.PlacementDeleted(ctx, "notes", tenantID)                      // after deleting a retiring tenant's data
 ```
+
+## Calls to maturad: errors and retries
+
+An error answer is an `*matura.APIError`: `Status`, `Problem` (the problem document's `type` without its
+`urn:matura:problem:` prefix: `"tenant-suspended"`, `"tenant-not-ready"`, `"rate-limited"`, …; `matura.ProblemName`
+also reads the earlier form, `https://matura.dev/problems/<name>`), `Detail`, `RetryAfter` and `Body`.
+
+```go
+var api *matura.APIError
+if errors.As(err, &api) && api.Problem == "tenant-suspended" { … }
+```
+
+Calls that are safe to repeat are made up to 3 more times after 429, 502, 503, 504 and failed connections (not after a
+timeout), waiting as `Retry-After` says or a short, growing time; a call gives up, with the last answer, rather than
+wait past its context's deadline or over 30 seconds in all. That covers every GET and PUT, the POSTs that only read or
+repeat harmlessly (credentials, data keys, permission checks and relation writes, usage and quotas), and the other
+POSTs, which carry an `Idempotency-Key` made for each call. `Client.MaxRetries` sets the number (negative: never) and
+`matura.WithoutRetry(ctx)` turns it off for one call; the tenant routers do so, as they serve held credentials
+instead. Requests are sent with `User-Agent: matura-sdk-go/<version>`.
 
 ## Entitlements and encrypted fields
 
@@ -295,5 +339,6 @@ export MATURA_TEST_DATABASE_URL='postgres://postgres@localhost:5432/postgres?ssl
 go vet ./... && go test -race ./...
 ```
 
-The tests run `docs/contract/test-vectors.json` (signatures, tokens, and the apply sequence against PostgreSQL).
+The tests run `docs/contract/test-vectors.json` (signatures, tokens, field encryption, quotas, errors, bindings, and
+the apply sequence against PostgreSQL).
 Each database test creates and drops its own database; without the variable those tests are skipped.

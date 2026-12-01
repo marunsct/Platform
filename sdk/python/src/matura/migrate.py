@@ -151,7 +151,7 @@ class Migrator:
         """Migrate every tenant that enabled the app (or ``tenants``), one after another. A tenant that fails is
         reported and the others go on. Tenants not provisioned yet, suspended or being deleted are skipped."""
         if tenants is None:
-            tenants = self.api.snapshot().get("tenants") or []
+            tenants = self.api.tenants()  # every page of the index
         report = MigrationReport()
         done: dict[Any, str | None] = {}  # storage already migrated in this run -> the error, if it failed
         for tenant in tenants:

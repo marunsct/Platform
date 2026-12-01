@@ -131,7 +131,7 @@ func (s *Server) scim(h func(http.ResponseWriter, *http.Request, uuid.UUID)) htt
 		}
 		check, retry, allowed := s.checkCredential(r, "scim", tid.String(), raw)
 		if !allowed {
-			scimRateLimited(w, retry)
+			scimRateLimited(w, "auth", retry)
 			return
 		}
 		tok, err := s.store.AuthenticateSCIMToken(r.Context(), tid, hashSCIMToken(raw))
@@ -159,7 +159,7 @@ func (s *Server) scim(h func(http.ResponseWriter, *http.Request, uuid.UUID)) htt
 		actor.Email = "scim:" + tok.Name
 		noteCaller(r, actor.Kind, actor.ID)
 		if ok, retry := s.limits.scim.Take(tok.ID.String()); !ok {
-			scimRateLimited(w, retry)
+			scimRateLimited(w, "scim", retry)
 			return
 		}
 		ctx := context.WithValue(store.WithActor(r.Context(), actor), scimTokenKey{}, tok)

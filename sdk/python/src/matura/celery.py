@@ -654,7 +654,7 @@ class MaturaCelery(Celery):
                                                   "args": ["app.tasks.digest"]}}
         """
         published = 0
-        for tid in self.matura_api.snapshot().get("tenants") or []:
+        for tid in [t for page in self.matura_api.snapshot_pages() for t in page.get("tenants") or []]:
             try:
                 context = JobContext.of(tid)
                 if not self._testing:

@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/marunsct/Platform/internal/keycloak"
+	"github.com/marunsct/Platform/internal/metrics/stats"
 )
 
 // Flow aliases the providers are bound to (keycloak/realm/matura-realm.json).
@@ -151,6 +152,13 @@ func (r *Reconciler) Run(ctx context.Context) {
 			write = true
 		}
 		states, err := r.Round(lead, write)
+		// the lock is held for one round only; a replica that only reads leaves the outcome to the one that writes
+		switch {
+		case !write:
+			stats.Idle(stats.SocialSignIn)
+		case lead.Err() == nil:
+			stats.Round(stats.SocialSignIn, err)
+		}
 		release()
 		next := r.Every
 		// soon again while something is not as configured: Keycloak failing, or a realm that is being updated

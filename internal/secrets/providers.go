@@ -26,6 +26,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/marunsct/Platform/internal/metrics/stats"
 	"github.com/marunsct/Platform/internal/outbound"
 )
 
@@ -91,12 +92,21 @@ func send(ctx context.Context, c *http.Client, provider string, req *http.Reques
 	if c == nil {
 		c = &http.Client{Timeout: 10 * time.Second}
 	}
+	start := time.Now()
 	res, err := c.Do(req.WithContext(ctx))
 	if err != nil {
+		if !errors.Is(ctx.Err(), context.Canceled) {
+			stats.Outbound(stats.KMS, "error", time.Since(start))
+			stats.KeyServiceError(provider)
+		}
 		return nil, 0, &ProviderError{Provider: provider, Body: err.Error(), unanswered: true}
 	}
 	defer res.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	stats.Outbound(stats.KMS, stats.Status(res.StatusCode), time.Since(start))
+	if res.StatusCode/100 != 2 || (err != nil && !errors.Is(ctx.Err(), context.Canceled)) {
+		stats.KeyServiceError(provider)
+	}
 	if res.StatusCode/100 != 2 {
 		return nil, res.StatusCode, &ProviderError{Provider: provider, Status: res.StatusCode,
 			Body: strings.TrimSpace(string(body))}

@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package audit streams tenants' audit logs to the destinations they configure (TS9, technical specification §13).
+// Package audit streams tenants' audit logs, and the installation's own, to the destinations they configure (TS9,
+// technical specification §13).
 package audit
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -17,6 +19,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/marunsct/Platform/internal/events"
+	"github.com/marunsct/Platform/internal/metrics/stats"
 	"github.com/marunsct/Platform/internal/outbound"
 	"github.com/marunsct/Platform/internal/secrets"
 	"github.com/marunsct/Platform/internal/store"
@@ -35,6 +38,11 @@ type Streamer struct {
 	Batch    int           // events per request; default 100
 	Workers  int           // destinations delivered to at once; default 16, two per tenant
 	Budget   time.Duration // the longest one delivery may take; default 10 s
+	// KeyTTL is how long an opened signing secret is kept, so that a tenant's key service is not asked for every
+	// batch; default events.DefaultKeyTTL, negative: not kept.
+	KeyTTL time.Duration
+
+	cache *events.KeyCache
 }
 
 func (s *Streamer) defaults() {
@@ -56,18 +64,32 @@ func (s *Streamer) defaults() {
 	if s.Log == nil {
 		s.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
+	if s.cache == nil && s.KeyTTL >= 0 {
+		s.cache = events.NewKeyCache(cmp.Or(s.KeyTTL, events.DefaultKeyTTL))
+	}
+}
+
+// keys is the key manager destinations' signing secrets are opened with: Keys, through the cache.
+func (s *Streamer) keys() secrets.KeyManager {
+	if s.cache == nil {
+		return s.Keys
+	}
+	return s.cache.Wrap(s.Keys)
 }
 
 // Run loops until ctx ends, taking over when the active replica goes away.
 func (s *Streamer) Run(ctx context.Context) {
 	s.defaults()
+	stats.Standing(stats.AuditStream)
 	for ctx.Err() == nil {
 		lctx, release, ok, err := s.Store.TryLeader(ctx, streamLock)
 		if err != nil && ctx.Err() == nil {
 			s.Log.Warn("audit stream: leader check failed", "err", err)
 		}
 		if ok {
+			done := stats.Leading(stats.AuditStream)
 			s.lead(lctx)
+			done()
 			release()
 		}
 		select {
@@ -85,8 +107,12 @@ func (s *Streamer) lead(ctx context.Context) {
 	tick := time.NewTicker(s.Interval)
 	defer tick.Stop()
 	for {
-		if err := s.dispatch(ctx, pool, pool.TryGo); err != nil && ctx.Err() == nil {
-			s.Log.Warn("audit stream round failed", "err", err)
+		err := s.dispatch(ctx, pool, pool.TryGo)
+		if ctx.Err() == nil {
+			stats.Round(stats.AuditStream, err)
+			if err != nil {
+				s.Log.Warn("audit stream round failed", "err", err)
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -127,7 +153,7 @@ func (s *Streamer) dispatch(ctx context.Context, pool *events.Pool, start func(r
 }
 
 func (s *Streamer) deliver(ctx context.Context, d store.AuditSink) error {
-	key, err := s.Store.AuditSinkKey(ctx, s.Keys, d)
+	key, err := s.Store.AuditSinkKey(ctx, s.keys(), d)
 	if err != nil {
 		return err
 	}
@@ -164,7 +190,8 @@ func (s *Streamer) deliver(ctx context.Context, d store.AuditSink) error {
 	return s.Store.AuditSinkDelivered(book, d.ID, last, len(evs))
 }
 
-// post sends one batch as NDJSON. Any 2xx acknowledges it; redirects are not followed.
+// post sends one batch as NDJSON. Any 2xx acknowledges it; redirects are not followed. A destination of the
+// installation log is sent no Matura-Audit-Tenant.
 func (s *Streamer) post(ctx context.Context, d store.AuditSink, key []byte, first, last int64, body []byte) (int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.URL, bytes.NewReader(body))
 	if err != nil {
@@ -173,7 +200,9 @@ func (s *Streamer) post(ctx context.Context, d store.AuditSink, key []byte, firs
 	req.Header.Set("Content-Type", "application/x-ndjson")
 	req.Header.Set("User-Agent", "matura-audit/1")
 	req.Header.Set("Matura-Audit-Sink", d.ID.String())
-	req.Header.Set("Matura-Audit-Tenant", d.TenantID.String())
+	if d.TenantID != uuid.Nil {
+		req.Header.Set("Matura-Audit-Tenant", d.TenantID.String())
+	}
 	req.Header.Set("Matura-Audit-Seq", strconv.FormatInt(first, 10)+"-"+strconv.FormatInt(last, 10))
 	req.Header.Set("Matura-Signature", events.Sign(key, time.Now(), body))
 	res, err := s.Client.Do(req)

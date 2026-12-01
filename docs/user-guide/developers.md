@@ -496,7 +496,7 @@ Both samples accept a token on port 8000 (stop `notes-web` first) and need the p
 4. Run `MATURA_ISSUER=http://localhost:6002/realms/matura node server.mjs`, then
    `curl -H "$AUTH" http://localhost:8000/`.
 
-**Go** (1.27):
+**Go** (1.26 or later):
 
 1. In a new folder, save `main.go`:
 

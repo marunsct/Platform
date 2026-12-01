@@ -22,14 +22,13 @@
 | [Readiness](readiness.md) | operators checking which security controls are in place (`matura check`), recording evidence, exporting OSCAL, turning on the trust page and filling the policy templates |
 | [Conformance kit](conformance.md) | anyone checking that an app, in any language, refuses bad tokens and missing permissions, keeps tenants apart and verifies signed events |
 
-SDKs (same features in each: token verification, permission checks, webhook receiver, contract tables with the
-version rule, change feed, data placement calls, test helpers):
+SDKs ([what each has](designing-apps-for-matura.md#what-each-sdk-has)):
 
 | Language | Package | Guide |
 |---|---|---|
 | Python (FastAPI) | `matura` | [sdk/python](../../sdk/python/README.md) |
 | TypeScript (Node.js 20+) | `@matura/sdk` | [sdk/typescript](../../sdk/typescript/README.md) |
-| Go (net/http, pgx v5) | `github.com/marunsct/Platform/sdk/go` | [sdk/go](../../sdk/go/README.md) |
+| Go 1.26+ (net/http; PostgreSQL parts with pgx v5, optional) | `github.com/marunsct/Platform/sdk/go` | [sdk/go](../../sdk/go/README.md) |
 
 Any other language: the contract SQL in [docs/contract/sql](../contract/sql/README.md) and the shared
 [test vectors](../contract/test-vectors.json).

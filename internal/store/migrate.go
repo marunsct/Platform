@@ -22,9 +22,18 @@ import (
 //go:embed migrations/*.sql
 var migrationFiles embed.FS
 
-// CheckSchema fails when the database lacks a migration this build needs. A database that is ahead, as during a
-// rolling upgrade, passes. It needs only SELECT on schema_migrations, which Migrate grants the runtime role.
+// CheckSchema fails when this build cannot serve the database: it lacks a migration this build needs
+// (ErrSchemaBehind), or a migration this build does not know says that older binaries cannot work beside it
+// (ErrSchemaAhead). A database that is otherwise ahead, as during a rolling upgrade, passes. It needs only SELECT on
+// schema_migrations and schema_compat, which Migrate grants the runtime role.
 func (s *Store) CheckSchema(ctx context.Context) error {
+	if err := s.CheckCompatible(ctx); err != nil {
+		var pg *pgconn.PgError
+		if errors.As(err, &pg) && pg.Code == "42501" {
+			return fmt.Errorf("%w: the runtime role cannot read schema_compat", ErrSchemaBehind)
+		}
+		return err
+	}
 	names, err := fs.Glob(migrationFiles, "migrations/*.sql")
 	if err != nil {
 		return err
@@ -59,8 +68,123 @@ func (s *Store) CheckSchema(ctx context.Context) error {
 // ErrSchemaBehind means the database needs `maturad migrate` before this build can serve.
 var ErrSchemaBehind = errors.New("the database schema is behind this version of maturad")
 
+// ErrSchemaAhead means the database was migrated by a newer maturad, with a change this build cannot work beside.
+var ErrSchemaAhead = errors.New("this version of maturad is too old for the database")
+
+// Schema compatibility (technical specification §10, docs/guide/upgrade.md). A migration that an older maturad cannot
+// work beside carries breaksOlderMarker as a comment line of its own before its first statement. Applying it records
+// its file name in schema_compat, in the same transaction, and a build serves or migrates a database only when it has
+// every file recorded there. It is the set of those names and not the newest of them: migrations are applied by what
+// schema_migrations lacks, so a later release may add a file whose number is below one already applied.
+const breaksOlderMarker = "-- matura:breaks-older-binaries"
+
+// createSchemaCompat is run by migration 0097 too, and before a marked migration is recorded: such a file may sort
+// before 0097 on a database that has neither.
+const createSchemaCompat = `CREATE TABLE IF NOT EXISTS schema_compat (
+	migration text PRIMARY KEY, recorded_at timestamptz NOT NULL DEFAULT now())`
+
+// breaksOlderBinaries says whether a migration carries the marker in the comment lines it starts with.
+func breaksOlderBinaries(sql string) bool {
+	for line := range strings.Lines(sql) {
+		switch line = strings.TrimSpace(line); {
+		case line == breaksOlderMarker:
+			return true
+		case line != "" && !strings.HasPrefix(line, "--"):
+			return false
+		}
+	}
+	return false
+}
+
+// rowsQuerier is a pool or a connection.
+type rowsQuerier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+// CheckCompatible returns ErrSchemaAhead when the database records a breaking migration that this build does not
+// have. maturad asks while it serves, too: a migration may run while an older replica is up.
+func (s *Store) CheckCompatible(ctx context.Context) error {
+	return compatible(ctx, s.pool, migrationFiles)
+}
+
+func compatible(ctx context.Context, db rowsQuerier, files fs.FS) error {
+	rows, err := db.Query(ctx, `SELECT migration FROM schema_compat ORDER BY migration`)
+	var breaking []string
+	if err == nil {
+		breaking, err = pgx.CollectRows(rows, pgx.RowTo[string])
+	}
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) && pg.Code == "42P01" { // no such table: nothing breaking was ever recorded
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("reading the schema compatibility: %w", err)
+	}
+	names, err := fs.Glob(files, "migrations/*.sql")
+	if err != nil {
+		return err
+	}
+	var unknown []string
+	for _, n := range breaking {
+		if !slices.Contains(names, "migrations/"+n) {
+			unknown = append(unknown, n)
+		}
+	}
+	if len(unknown) > 0 {
+		return fmt.Errorf("%w: it needs a version that has the migration %s", ErrSchemaAhead,
+			strings.Join(unknown, ", "))
+	}
+	return nil
+}
+
+// PendingMigration is a migration this build has and the database does not.
+type PendingMigration struct {
+	Name                string
+	BreaksOlderBinaries bool
+}
+
+// PendingMigrations says what Migrate would apply, changing nothing. fresh is a database nothing was ever migrated
+// into, which no older maturad serves. A database this build is too old for is ErrSchemaAhead.
+func PendingMigrations(ctx context.Context, conn *pgx.Conn) (pending []PendingMigration, fresh bool, err error) {
+	return pendingMigrations(ctx, conn, migrationFiles)
+}
+
+func pendingMigrations(ctx context.Context, conn *pgx.Conn, files fs.FS) ([]PendingMigration, bool, error) {
+	if err := compatible(ctx, conn, files); err != nil {
+		return nil, false, err
+	}
+	rows, err := conn.Query(ctx, `SELECT name FROM schema_migrations`)
+	var applied []string
+	if err == nil {
+		applied, err = pgx.CollectRows(rows, pgx.RowTo[string])
+	}
+	var pg *pgconn.PgError
+	if err != nil && !(errors.As(err, &pg) && pg.Code == "42P01") {
+		return nil, false, fmt.Errorf("reading the schema version: %w", err)
+	}
+	names, err := fs.Glob(files, "migrations/*.sql")
+	if err != nil {
+		return nil, false, err
+	}
+	sort.Strings(names)
+	var pending []PendingMigration
+	for _, n := range names {
+		if slices.Contains(applied, n) {
+			continue
+		}
+		sql, err := fs.ReadFile(files, n)
+		if err != nil {
+			return nil, false, err
+		}
+		pending = append(pending, PendingMigration{Name: strings.TrimPrefix(n, "migrations/"),
+			BreaksOlderBinaries: breaksOlderBinaries(string(sql))})
+	}
+	return pending, len(applied) == 0, nil
+}
+
 // Migrate applies pending migrations in file-name order, each in its own transaction, under an advisory lock so
-// several maturad replicas starting together do not race. It then grants the runtime role access to every table,
+// several maturad replicas starting together do not race. It changes nothing in a database this build is too old for
+// (ErrSchemaAhead). It then grants the runtime role access to every table,
 // so tables added by later migrations are covered too, and takes back what a restored database has open again.
 //
 // No migration waits for a lock longer than the lock timeout (LockTimeout): while one waits, every new statement on
@@ -74,6 +198,7 @@ func Migrate(ctx context.Context, conn *pgx.Conn, runtimeRole string, options ..
 type MigrateOption func(*migrateOptions)
 
 type migrateOptions struct {
+	files       fs.FS           // the embedded migrations, but for tests
 	lockTimeout time.Duration   // zero: wait for ever
 	pauses      []time.Duration // before each further attempt at a file that timed out on a lock
 }
@@ -82,7 +207,7 @@ type migrateOptions struct {
 const DefaultMigrateLockTimeout = 10 * time.Second
 
 func newMigrateOptions(options []MigrateOption) migrateOptions {
-	o := migrateOptions{lockTimeout: DefaultMigrateLockTimeout, pauses: []time.Duration{5 * time.Second,
+	o := migrateOptions{files: migrationFiles, lockTimeout: DefaultMigrateLockTimeout, pauses: []time.Duration{5 * time.Second,
 		10 * time.Second, 20 * time.Second, 30 * time.Second, 30 * time.Second}}
 	for _, option := range options {
 		option(&o)
@@ -107,7 +232,11 @@ func applyMigrations(ctx context.Context, conn *pgx.Conn, runtimeRole, before st
 		name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`); err != nil {
 		return err
 	}
-	names, err := fs.Glob(migrationFiles, "migrations/*.sql")
+	// an older build would take back less than the newer one did when it grants the runtime role its privileges again
+	if err := compatible(ctx, conn, o.files); err != nil {
+		return fmt.Errorf("refusing to migrate: %w", err)
+	}
+	names, err := fs.Glob(o.files, "migrations/*.sql")
 	if err != nil {
 		return err
 	}
@@ -124,7 +253,7 @@ func applyMigrations(ctx context.Context, conn *pgx.Conn, runtimeRole, before st
 		if done {
 			continue
 		}
-		sql, err := migrationFiles.ReadFile(name)
+		sql, err := fs.ReadFile(o.files, name)
 		if err != nil {
 			return err
 		}
@@ -150,6 +279,11 @@ func applyMigrations(ctx context.Context, conn *pgx.Conn, runtimeRole, before st
 		// read-only: maturad compares it with its own migrations before it serves
 		`REVOKE ALL ON schema_migrations FROM ` + role,
 		`GRANT SELECT ON schema_migrations TO ` + role,
+		// read-only too: what says which builds may serve (migration 0097; a migration stopped before it has none)
+		`DO $$ BEGIN IF to_regclass('schema_compat') IS NOT NULL THEN
+			REVOKE ALL ON schema_compat FROM ` + role + `;
+			GRANT SELECT ON schema_compat TO ` + role + `;
+		END IF; END $$`,
 		// the audit log is append-only (technical specification §13)
 		`REVOKE UPDATE, DELETE, TRUNCATE ON audit_event FROM ` + role,
 		// retention deletes only through this function, which decides what may go (§14.4). A dump leaves privileges
@@ -203,6 +337,15 @@ func applyFile(ctx context.Context, conn *pgx.Conn, name, sql string, o migrateO
 			}
 			if _, err := tx.Exec(ctx, sql); err != nil {
 				return err
+			}
+			if breaksOlderBinaries(sql) {
+				if _, err := tx.Exec(ctx, createSchemaCompat); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, `INSERT INTO schema_compat (migration) VALUES ($1) ON CONFLICT DO NOTHING`,
+					strings.TrimPrefix(name, "migrations/")); err != nil {
+					return err
+				}
 			}
 			_, err := tx.Exec(ctx, `INSERT INTO schema_migrations (name) VALUES ($1)`, name)
 			return err

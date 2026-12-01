@@ -301,7 +301,7 @@ func TestUnlinkMyIdentity(t *testing.T) {
 	// a sign-in older than five minutes, or none known: sign in again
 	for _, age := range []time.Duration{6 * time.Minute, 24 * time.Hour} {
 		code, h, out := l.call(alice, "DELETE", "/v1/me/identities/google", age, true)
-		if code != http.StatusUnauthorized || out["type"] != "https://matura.dev/problems/insufficient-user-authentication" ||
+		if code != http.StatusUnauthorized || out["type"] != "urn:matura:problem:insufficient-user-authentication" ||
 			out["max_age"] != 300.0 || out["acr_values"] != nil {
 			t.Fatalf("stale sign-in (%s): %d %v", age, code, out)
 		}
@@ -360,7 +360,7 @@ func TestLastSignInMethod(t *testing.T) {
 	// refused whatever the sign-in: re-authenticating would not help
 	for _, age := range []time.Duration{0, time.Hour} {
 		code, _, out := l.call(bob, "DELETE", "/v1/me/identities/google", age, true)
-		if code != http.StatusConflict || out["type"] != "https://matura.dev/problems/last-sign-in-method" {
+		if code != http.StatusConflict || out["type"] != "urn:matura:problem:last-sign-in-method" {
 			t.Fatalf("last method (signed in %s ago): %d %v", age, code, out)
 		}
 	}

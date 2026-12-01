@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/marunsct/Platform/internal/metrics/stats"
 	"github.com/marunsct/Platform/internal/store"
 )
 
@@ -38,13 +39,16 @@ func (w *CollectionsWorker) log() *slog.Logger {
 
 // Run loops until ctx ends, leading while it holds the lock.
 func (w *CollectionsWorker) Run(ctx context.Context) {
+	stats.Standing(stats.RoleCollections)
 	for ctx.Err() == nil {
 		lctx, release, ok, err := w.Store.TryLeader(ctx, collectionsLock)
 		if err != nil && ctx.Err() == nil {
 			w.log().Warn("role collections: leader check failed", "err", err)
 		}
 		if ok {
+			done := stats.Leading(stats.RoleCollections)
 			w.lead(lctx)
+			done()
 			release()
 		}
 		select {
@@ -65,8 +69,12 @@ func (w *CollectionsWorker) lead(ctx context.Context) {
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
 	for {
-		if err := w.Round(ctx); err != nil && ctx.Err() == nil {
-			w.log().Warn("role collections round failed", "err", err)
+		err := w.Round(ctx)
+		if ctx.Err() == nil {
+			stats.Round(stats.RoleCollections, err)
+			if err != nil {
+				w.log().Warn("role collections round failed", "err", err)
+			}
 		}
 		select {
 		case <-ctx.Done():

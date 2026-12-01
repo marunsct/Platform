@@ -39,8 +39,10 @@ interface until TS17).
 - Every mutable row has `version bigint` taken from one global sequence `matura_version_seq`; the change feed is
   ordered by it, and apps compare against it (contract §5).
 - Times are `timestamptz` UTC. Slugs: `^[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])$`, reserved words refused.
-- API: JSON, `application/problem+json` errors, cursor pagination (`?cursor=&limit=`), `Idempotency-Key` on POST,
-  `If-Match` with `version` on PATCH and DELETE.
+- API: JSON, `application/problem+json` errors whose `type` is `urn:matura:problem:<name>` (the names are the
+  `ProblemType` schema of `api/openapi.yaml`; contract §12), cursor pagination (`?cursor=&limit=`), `Idempotency-Key`
+  on POST, `If-Match` with `version` on the PATCH and DELETE operations that list it (tenants, workspaces, members,
+  app roles, role collections, agents, SSO, security policy, retention, portal and assistant settings).
 - Idempotency keys: a key belongs to the caller (app, SCIM token, or the combination of user, actor `act` and
   token tenant `tid`, so a delegated or tenant-bound token never reads what another of the user's tokens stored), is
   bound to the method, path and body, and lasts 24 hours. A replay is served
@@ -173,6 +175,7 @@ deadlocks with them. After 20 attempts it answers 409 and the role keeps its nam
 | App, for its user | the access token the app received for that user (`aud`: an active app's client id) | `GET /v1/me/tenants` only, about that user and that app (§6); 401 on every other route |
 | An organisation's own portal, for its member | the access token of the portal's client `matura-portal-<tenant id>` (`aud` and `azp`: that client) | `GET /v1/portal/{org}` and `GET /v1/portal/{org}/apps` only, for that client's tenant and the token's `tid`; never operator; agents' tokens refused; 401 on every other route ([Portal API](04-portal-api.md), §6) |
 | Operator | Keycloak token with realm role `matura-operator`, from a person's own sign-in with a second factor (`acr: "2"`) | `operator` scope; every operator action is logged with a reason header for destructive calls; the shipped realm requires the factor to sign in (§16.2) and maturad asks the token for it |
+| Operator automation | an operator token `mop_…` (`POST /admin/v1/operator-tokens`), made by an operator from their own sign-in | `operator` scope on the routes its scopes name only, never a member of an organisation; logged as actor kind `operator-token` (below) |
 | App backend | client-credentials token of the app's confidential client | that app only; tenant given per call and checked against `tenant_app` |
 | Keycloak SPI | client-credentials token of `matura-keycloak` | internal endpoints `/internal/v1/*` only |
 
@@ -228,6 +231,27 @@ of, support access included, and what the operator routes would allow them beyon
 organisation with an operator's settings) and is written to the audit log. `GET /v1/tenants` lists such a caller's own
 organisations. `GET /v1/me` answers `operator: false`, with `operator_second_factor_required: true` when a second
 factor is all that is missing.
+
+**Operator tokens.** Scoped, expiring credentials for operator automation (CI applying manifests, backups reporting
+evidence, monitoring reading readiness), so that no job holds a person's password and second factor. An operator makes
+one from their own sign-in (a person with the operator role and, unless `MATURA_OPERATOR_SECOND_FACTOR=off`, a second
+factor; never a service account or another token) with `POST /admin/v1/operator-tokens` (`name`, `scopes`, optional
+`expires_at`): the token, `mop_` and 32 random bytes in base 62, is in that response only (`Cache-Control: no-store`,
+so the idempotency store keeps no copy) and maturad keeps its SHA-256 in `operator_token`, a table only operator scope
+reads. It lives at most 90 days, by default exactly that; an installation holds at most 100 live ones; `GET` lists them
+(newest first, revoked and expired ones included, never the token) and `DELETE …/{id}` revokes one at once. A bearer
+value starting `mop_` is looked up by its hash before any token verification, behind the same failure limit per
+address as apps' secrets (401 when unknown, expired or revoked). A known one acts with `operator` scope, no user id
+(the audit log's actor is kind `operator-token` with the token's id, as are the request log's `principal_kind` and
+`principal_id`), and reaches only the routes its scopes name in one table (`internal/api/operatortokens.go`):
+`apps:write`, `evidence:write`, `readiness:read`, `tenants:read`, `tenants:write`, `service-instances:write`,
+`keys:rewrap`, `audit:read`. Every other route answers 403 `operator-token-scope`: making or managing tokens, people's
+accounts, support access, owner invitations, billing, the assistant's settings, changing the installation log's
+destinations, and everything a member of an organisation does. A route added under `/admin/v1` is closed to tokens
+until it is given a scope or a reason (a test enforces it). Its making, first use and revocation are recorded in the
+installation log (`operator_token.created`, `.used_first`, `.revoked`); the readiness control
+`install-operator-tokens` names live tokens nothing has used for 30 days. The same scope names are meant to back
+operator roles for people later.
 
 ## 5. API (v1)
 
@@ -311,8 +335,8 @@ The OpenAPI 3.1 document lives in `api/openapi.yaml` and is the source for gener
   authenticator is the development one.
 - **Email outbox:** `email_outbox` rows are written in the same transaction as the invitation (anyone may insert;
   only operator scope reads). The mailer (one active replica, advisory lock 7351005) sends due rows over SMTP
-  (STARTTLS when offered; credentials only over TLS or to localhost; each delivery, from dialling to acceptance, is
-  limited to 30 s and ends at shutdown) and retries with backoff (1, 2, 4 … 64 minutes)
+  (secured as `MATURA_SMTP_SECURITY` says, §11; credentials only over TLS or to localhost; each delivery, from
+  dialling to acceptance, is limited to 30 s and ends at shutdown) and retries with backoff (1, 2, 4 … 64 minutes)
   up to 8 attempts, then marks the row `failed`. A row's body, which can hold an invitation link or a temporary
   password, is cleared as soon as it is `sent` or `failed`; the purger (§5.3) deletes rows older than 30 days,
   sent or not. Without `MATURA_SMTP_ADDR` mail is queued but not sent.
@@ -349,6 +373,16 @@ rerun changes nothing it already made; a rerun that lists as owner someone who i
 Because a later request cannot add an owner to a tenant an earlier one created, `matura import` sends each tenant's
 owners in one request. `matura import auth0|clerk|keycloak` converts those systems' exports into this format
 ([migration guide](../guide/migrating.md)).
+
+With `Prefer: respond-async` (RFC 7240) the import, like `POST /admin/v1/keys:rewrap`, answers 202 with a job
+(migration 0098, table `job`, operator scope only) instead of doing the work in the request. One replica, the leader
+of the jobs loop (advisory lock 7351098), runs the queued jobs one at a time in the name of the operator or operator
+token that started them, writing a heartbeat and the progress every 15 seconds; a job whose heartbeat is two minutes
+old is started again from the beginning (both kinds may be repeated), at most three times, and one put back when its
+runner stops is started at once by the next. `GET /admin/v1/jobs/{id}` and `GET /admin/v1/jobs` show the caller's own
+jobs only: `state` (`queued`, `running`, `succeeded`, `failed`), `progress`, and once it succeeded the `result` the
+call answers without the preference. The request is cleared when the job ends and the job deleted a day later.
+`matura import` sends each batch as a job and follows it.
 
 ### 5.1.2 Adding members directly
 
@@ -488,7 +522,13 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   as `binding.data_deleted_confirmed` in the tenant's and the installation's audit logs.
 - **Who creates tenants.** With `MATURA_TENANT_SIGNUP=open` (default) any signed-in person may, and becomes its
   owner; with `operators` only operators may. The portal offers **Create organisation** (in the switcher, and to a
-  person with no organisation) only when it is `open`.
+  person with no organisation) only when it is `open`. An organisation someone creates who is not an operator gets the
+  plan `MATURA_DEFAULT_PLAN` names (unset: none, so no limits), and one account owns at most
+  `MATURA_MAX_TENANTS_PER_USER` organisations (default 10; 402 `plan-limit`, `max_tenants`, counted under a lock on the
+  account, so racing requests are counted one after another).
+- **Names.** The names of organisations and workspaces are 1 to 120 characters without control characters (422).
+  A trigger holds new and changed names to the length (migration 0096); longer names stored by earlier versions stay
+  until changed, and may be sent back unchanged.
 - **A tenant for a customer.** `POST /v1/tenants` with `owner_email` (operators; not with `owner_id`) creates the
   tenant and its default workspace with no member, marks it `awaiting_owner`, and emails an owner invitation to the
   address, all in one transaction. The operator does not join it. While it waits, operators read and send that
@@ -555,6 +595,11 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   status with `total`, apps with the number of tenants that enabled each).
 
 ## 6. Token mapper (TS5)
+
+The extension also holds the event listener `matura-events` (the realm lists it in `eventsListeners`), which reports
+sign-ins, failed sign-ins, refused code exchanges and sign-outs to `POST /internal/v1/sign-in-events` for the audit
+log (§13.1). Unlike the mapper it fails open: it sends from a bounded queue on a thread of its own and drops what
+maturad does not take.
 
 Besides `roles`, the mapper adds `perms`: the union of the permissions of the user's active roles for the calling
 app in the token's tenant and workspace, sorted, `["*"]` if any role has `*`. Above 40 entries it adds
@@ -976,7 +1021,7 @@ OpenBao's database secrets engine.
 ### 7.5 SDK routing
 
 The SDKs route platform-managed placements: Python `tenant_session(principal)` (`matura.db.TenantRouter` and
-`SyncTenantRouter`), Go `matura.TenantPool` and TypeScript `tenantClient(principal, fn)` (`TenantClients`, for `pg`).
+`SyncTenantRouter`), Go `maturapg.TenantPool` and TypeScript `tenantClient(principal, fn)` (`TenantClients`, for `pg`).
 Each takes a principal, or a tenant id for background jobs, and gives a transaction scoped to that tenant.
 
 | Mode | Pool | Every transaction starts with |
@@ -1063,7 +1108,7 @@ creates; it does not stop a database's owner from creating trusted extensions it
 ### 7.8 Contract tables in every storage
 
 In `schema` and `database` mode the contract tables are in each tenant's storage (contract §3). The Python
-`matura.tenantsync.TenantSync`, Go `matura.TenantSync` and TypeScript `TenantSync` take the app's one feed and its
+`matura.tenantsync.TenantSync`, Go `maturapg.TenantSync` and TypeScript `TenantSync` take the app's one feed and its
 webhooks to all of them. An app whose tenants are all in `shared` mode can keep using `Sync`; one that has any other
 mode uses `TenantSync` for every mode, on a shared database that `Sync` never wrote other tenants' rows into.
 
@@ -1105,10 +1150,12 @@ tenant's status arrives at once; when every tenant of it is suspended, credentia
 **Full copies.** A storage with no place in the feed, and a tenant without the note `copy:<tenant>` naming the storage
 it is in, get the tenant's snapshot: so does new storage, storage the tenant moved to (the note names the old place if
 the data came along), a tenant that enables the app again, and a storage whose place is older than the feed keeps
-(`410`). A copy runs the app's hooks with the snapshot's events (`matura.<object>.updated`, no event id), not with the
-history, so hooks for changes before a storage existed are not delivered to it.
+(`410`). A copy is read a page at a time and written a page per transaction; the note is written with the last page.
+It runs the app's hooks with the snapshot's events (`matura.<object>.updated`, no event id), not with the history, so
+hooks for changes before a storage existed are not delivered to it. A storage that starts afresh is then repaired with
+the index as contract §7 says (roles deleted, tenants that left or were purged).
 
-**Webhooks** (`tenant_webhook_router`, Go `NewTenantWebhookHandler`, TypeScript `webhookHandler({tenants})`) apply the
+**Webhooks** (`tenant_webhook_router`, Go `maturapg.NewTenantWebhookHandler`, TypeScript `webhookHandler({tenants})`) apply the
 event where it belongs, within 5 s overall, and move no storage's place. They answer `204` also when a storage cannot
 be written: Matura delivers to an endpoint in order, so refusing would hold up every tenant behind one. The next
 `catch_up` delivers it, so **`catch_up` must run at start-up and at least hourly**; without it, an acknowledged event
@@ -1502,6 +1549,18 @@ beat, remote control, revoke, events, canvas, visibility timeout, results, rotat
   cursors, the positions between them, how many of the app's events among them the feed still holds, and whether some
   were pruned. The app reads those with its feed, or takes a snapshot when pruned. Marking and restarting are audited
   in the installation chain (`app.webhook.failed`, `app.webhook.restarted`).
+- An endpoint the feed has nothing new for is not looked at: the relay takes only endpoints whose cursor is behind the
+  end of the feed, reads the feed before it opens the signing secret, and opens it only when there is something to
+  sign. The relay and the audit streamer keep an opened secret for 5 minutes, found by the SHA-256 of its sealed value
+  and associated data, so a cloud key service is asked once per endpoint every 5 minutes at most, however many events
+  go out, and a rotated secret is opened afresh.
+- `POST …/webhooks/{id}:rotate-secret {overlap_seconds}` gives an endpoint a new signing secret, returned once
+  (`Cache-Control: no-store`). The secret it replaces moves, sealed as it was, to `previous_secret` until
+  `previous_secret_expires_at` (now + `overlap_seconds`: default 86,400, at most 604,800; 0 keeps none): until then
+  every delivery and test event carries `t=…,v1=<new>,v1=<old>` (`events.SignAll`), so a receiver holding either
+  secret accepts it, and the endpoint shows `previous_secret_expires_at`. A second rotation within the overlap drops
+  the older secret at once. The relay's hourly prune clears expired previous secrets; while one lives, key rotation
+  rewraps and counts it. Audited as `app.webhook.secret_rotated` (the overlap and its end, never a secret).
 - Metrics `matura_webhooks_failing` and `matura_webhooks_failed` count both states; `matura_webhook_lag_events`
   leaves out failed and disabled endpoints. The readiness control `install-webhooks` fails while any endpoint is
   failing or failed.
@@ -1749,6 +1808,9 @@ Valkey instance announces), may be private and are not filtered; webhooks never 
 | `MATURA_ENV` | `development`, `staging`, `production` |
 | `MATURA_DATABASE_URL` | control-plane database, runtime role |
 | `MATURA_MIGRATE_DATABASE_URL` | same database, owner role: used by `maturad migrate`, and, when set while serving, to migrate at start-up. A direct connection (migrations hold a session advisory lock) |
+| `MATURA_MAX_TOKEN_LIFETIME` | the longest an access token may live, `exp` minus `iat`: a Go duration from `1m` to `24h` (default `10m`). A longer one, and one without `iat`, answers 401 (§21) |
+| `MATURA_INTERNAL_TOKEN` | the bearer token Keycloak sends to `/internal/v1`, at least 32 characters; unset: those routes are not served |
+| `MATURA_INTERNAL_TOKEN_PREVIOUS` | comma-separated further tokens accepted beside it, for changing it without an outage; needs `MATURA_INTERNAL_TOKEN`, and maturad warns while it is set |
 | `MATURA_MIGRATE_LOCK_TIMEOUT` | how long a migration waits for a lock before it gives way and tries again (§10.1): a Go duration from `1ms` to `24h` (default `10s`), or `0` to wait for ever |
 | `MATURA_RUNTIME_ROLE` | role that receives table privileges after migrations (default `matura_app`) |
 | `MATURA_DB_STATEMENT_TIMEOUT` | the longest a statement on the control-plane database may run: a Go duration from `1ms` to `24h` (default `30s`), or `0` for no limit. Long work has at least 10 minutes (§2) |
@@ -1759,7 +1821,7 @@ Valkey instance announces), may be private and are not filtered; webhooks never 
 | `MATURA_SHUTDOWN_DELAY` | how long maturad keeps serving after `SIGTERM` once readiness fails (Go duration; default `5s`, `0s` in development; §10.2) |
 | `MATURA_INTERNAL_ADDR` | a listener of its own for `/internal/v1` (§4), e.g. `:6007`; it then is not on `MATURA_HTTP_ADDR`. Unset: `MATURA_HTTP_ADDR` serves it. Needs `MATURA_INTERNAL_TOKEN`; an address that cannot be opened stops maturad. It stays open while maturad drains (§10.2) |
 | `MATURA_INTERNAL_ON_PUBLIC` | `on` serves `/internal/v1` on `MATURA_HTTP_ADDR` besides `MATURA_INTERNAL_ADDR`, for an upgrade in progress (default `off`) |
-| `MATURA_METRICS_ADDR` | default `:6006`; serves Prometheus `/metrics` (request counts and latency, queue backlogs) on its own listener; empty turns it off. An address that cannot be opened stops maturad. The `route` label is the router's pattern (`/v1/tenants/{tid}/members`), or `unmatched`; `method` is a standard method or `other` |
+| `MATURA_METRICS_ADDR` | default `:6006`; serves Prometheus `/metrics` (request counts and latency, queue backlogs and failed work, each background loop's leader and rounds, calls to other services, refused requests, database pools, the process; listed in [alerts.md](../guide/alerts.md#metrics)) on its own listener; empty turns it off. An address that cannot be opened stops maturad. The `route` label is the router's pattern (`/v1/tenants/{tid}/members`), or `unmatched`; `method` is a standard method or `other` |
 | `MATURA_ISSUER` | Keycloak realm URL. Outside development: https, and not localhost or a loopback address |
 | `MATURA_AUTH` | `oidc` (default) or `dev` |
 | `MATURA_KEK` | base64 local key-encryption key (with another provider: an earlier KEK kept to open old secrets) |
@@ -1777,7 +1839,7 @@ Valkey instance announces), may be private and are not filtered; webhooks never 
 | `MATURA_PORTAL_CLIENT_ID` | public Keycloak client the portal and the accept page sign in with (default `matura-console`) |
 | `MATURA_SMTP_ADDR` | `host:port` of the mail relay; unset: emails are queued, not sent |
 | `MATURA_SMTP_FROM`, `MATURA_SMTP_USER`, `MATURA_SMTP_PASSWORD` | sender address (default `no-reply@matura.local`) and optional login |
-| `MATURA_SMTP_SECURITY` | `starttls` (required), `tls` (TLS from the first byte) or `none` (TLS not required); default `starttls`, `none` in development. Outside development `none` needs a loopback `MATURA_SMTP_ADDR`. Read and checked at start-up; delivery does not apply it yet and still uses STARTTLS only when the server offers it |
+| `MATURA_SMTP_SECURITY` | `starttls` (required), `tls` (TLS from the first byte) or `none` (TLS not required); default `starttls`, `none` in development. With `starttls` nothing is sent to a server that does not offer it; with `none` STARTTLS is still used when the server offers it. The certificate and name are verified whenever TLS is used. Outside development `none` needs a loopback `MATURA_SMTP_ADDR` |
 | `MATURA_KEYCLOAK_CLIENT_SECRET` | secret of the realm's `matura-admin` client; unset: the session, MFA and SSO endpoints answer 503 and erasure does not delete Keycloak accounts |
 | `MATURA_KEYCLOAK_CLIENT_ID` | default `matura-admin` |
 | `MATURA_KEYCLOAK_URL` | Keycloak base URL maturad calls (default: from `MATURA_ISSUER`; the realm is always the issuer's). It needs `/realms` and `/admin`, so it must not pass through a proxy that publishes only the sign-in paths: the Helm chart sets it to its Keycloak's Service (`keycloak.adminURL`) |
@@ -1788,8 +1850,8 @@ Valkey instance announces), may be private and are not filtered; webhooks never 
 | `MATURA_OPERATOR_SECOND_FACTOR` | `required` or `off`: whether operator access takes proof of a second factor (`acr` 2); unset: `required` on an installation new at migration 0052, `off` on one upgraded to it (§4) |
 | `MATURA_OPERATOR_SERVICE_ACCOUNTS` | `off` (default) refuses operator access to a client's service account that holds the operator role (§4); `on` allows it |
 | `MATURA_TENANT_SIGNUP` | who may create tenants (`POST /v1/tenants`): `open` (any signed-in person, default) or `operators` (anyone else gets 403 `tenant-signup-closed`; `GET /v1/me` reports the setting as `tenant_signup`) |
-| `MATURA_DEFAULT_PLAN` | the plan of an organisation that someone who is not an operator creates; unset: no plan, so no limits. Read at start-up; not applied yet |
-| `MATURA_MAX_TENANTS_PER_USER` | how many organisations one account may own: a whole number (default `10`), or `0` for any number. Operators are not held to it. Read and checked at start-up; not applied yet |
+| `MATURA_DEFAULT_PLAN` | the plan of an organisation that someone who is not an operator creates; unset: no plan, so no limits. The plan must exist, or maturad does not start |
+| `MATURA_MAX_TENANTS_PER_USER` | how many organisations one account may own: a whole number (default `10`), or `0` for any number. At the limit `POST /v1/tenants` answers 402 `plan-limit` (`limit` `max_tenants`, `max`, `used`). Counted: the account's active owner memberships, however it got them, in organisations that are not deleted (one waiting to be purged counts). Operators are not held to it |
 | `MATURA_TENANT_DELETE_GRACE` | how long a deleted tenant can be restored before it is purged (Go duration, default `720h`) |
 | `MATURA_USAGE_RETENTION` | how long usage events are kept (§22.2): days such as `400d` (default), or a Go duration of whole days such as `9600h`; at least `35d`. Applied hourly by the purger |
 | `MATURA_INSTALLATION_AUDIT_RETENTION` | how long the installation's own audit events are kept (§14.4): days such as `730d` (at least `400d`), or `keep` (default) to keep them for ever. Applied hourly by the purger |
@@ -1805,13 +1867,28 @@ Valkey instance announces), may be private and are not filtered; webhooks never 
 ### 10.1 Migrations
 
 `maturad migrate` applies pending migrations as the owner in `MATURA_MIGRATE_DATABASE_URL`, grants
-`MATURA_RUNTIME_ROLE` its privileges (including `SELECT` on `schema_migrations`) and exits, with status 0 on success.
+`MATURA_RUNTIME_ROLE` its privileges (including `SELECT` on `schema_migrations` and `schema_compat`) and exits, with
+status 0 on success.
 Besides those two it reads only `MATURA_MIGRATE_LOCK_TIMEOUT` and `MATURA_LOG_LEVEL`, so a migration job holds only
 the owner credential and the serving pods only the runtime one. It needs the same certificate authorities as the serving pods to verify the
 database (the Helm chart gives it
-`trustedCA.existingSecret` too). A server started without `MATURA_MIGRATE_DATABASE_URL` does not migrate: it refuses to start while any of its
-own migrations is not applied (a database that is ahead is accepted, so old replicas keep running during a rolling
-upgrade). With the variable set it migrates at start-up, which suits single-machine and development installs.
+`trustedCA.existingSecret` too). A server started without `MATURA_MIGRATE_DATABASE_URL` does not migrate. With the
+variable set it migrates at start-up, which suits single-machine and development installs. Either way it then refuses
+to start while any of its own migrations is not applied; a database that is ahead is accepted, so old replicas keep
+running during a rolling upgrade.
+
+**Compatibility.** A migration an older build cannot work beside carries the line `-- matura:breaks-older-binaries` in
+its leading comment. Applying it records its file name in `schema_compat` in the same transaction. A build that does
+not have every file named there refuses to start and to migrate; a serving one asks every 30 s and, on finding one,
+fails readiness, ends its background loops, logs it and sets `matura_schema_compatible` to 0, for as long as it runs.
+The set of names is kept, not the newest, because migrations are applied by what `schema_migrations` lacks and a later
+release may add a file with a lower number. Every new migration is either marked or listed as additive in
+`internal/store/schemacompat_test.go`. `maturad migrate --check` applies nothing, lists what is pending and exits 0
+(older builds may keep serving, or the database is new), 2 (a pending file breaks them) or 1 (it cannot tell).
+
+**Reconcile.** `maturad reconcile [--after-restore] [--repair] [--json]` compares users, agents', apps' and portals'
+Keycloak clients, platform-managed logins on data servers and the permission mirror with the database
+([backups](../guide/backup.md#reconcile-after-a-restore)). It changes nothing without `--repair`.
 
 One migration of a database runs at a time (an advisory lock, asked for every second). Each file runs in a transaction
 with `lock_timeout` set to `MATURA_MIGRATE_LOCK_TIMEOUT`, because every new statement on a table queues behind a
@@ -1894,9 +1971,22 @@ api/openapi.yaml
   `ip-not-allowed`, `operator-only`) is recorded as `authz.denied` in its own transaction, with the route as its
   target and the method, the path (256 bytes at most) and the reason as data. Each replica records a burst of 5 per
   caller, reason and tenant, then one a minute.
-- **Actor.** `authenticate` puts a `store.Actor` in the request context: kind (`user`, `operator`, `app`), id, email,
-  request id (the caller's `X-Request-Id` when short and printable, otherwise a new one; echoed in the response), client
-  address and user agent. Work with no actor (the provisioner) is recorded as `system`.
+- **Actor.** `authenticate` puts a `store.Actor` in the request context: kind (`user`, `operator`, `app`, or
+  `operator-token` with the token's id, §4), id, email, request id (the caller's `X-Request-Id` when short and
+  printable, otherwise a new one; echoed in the response), client address and user agent. Work with no actor (the
+  provisioner) is recorded as `system`.
+- **Sign-ins.** Keycloak's event listener `matura-events` (§6) reports each sign-in, failed sign-in (at the sign-in
+  page, or a token refused after it: `CODE_TO_TOKEN_ERROR`) and sign-out to `POST /internal/v1/sign-in-events`, from a
+  bounded queue that never makes a sign-in wait (what maturad does not take is dropped and counted in Keycloak's log).
+  maturad records `user.signed_in`, `user.sign_in_failed` or `user.signed_out`, the person as actor, Keycloak's view of
+  the address, and the client, error, identity provider and named organisation as data (never what was typed as a user
+  name), in the log of the organisation the sign-in was for when the person is an active member of it; else of each
+  organisation of theirs (at most 100) that has the client's app enabled or whose own portal the client is, or every
+  one for the installation's portal client and for a sign-out that names no client; else, and for an account maturad
+  does not know, in the installation log.
+  Failures are recorded at most about ten a minute per account (bursts of 20), and for unknown accounts per address
+  and in all, so that guessing cannot fill a chain; over that the listener is answered 429. They follow the
+  organisation's audit retention, export and streaming like any other event.
 - **Size caps.** A target is cut to 512 bytes. `data` over 64 KiB encoded is replaced by an object with
   `_truncated: true`, `_bytes` and `_sha256` (of the whole), the fields of at most 1 KiB each, up to 16 KiB together,
   and `_omitted` (up to 20 names of the others) with `_omitted_count`. No part of a long value is kept.
@@ -1969,6 +2059,15 @@ api/openapi.yaml
   marked `failing` with `signing secret unavailable` and retried, and other destinations continue. Finishing a
   tenant's deletion disables its destinations. Syslog over TLS, S3, Splunk
   HEC and the other doc 07 destinations are later kinds.
+- **The installation log** (operators only): `GET /admin/v1/audit/export` exports the installation chain (events with
+  no tenant: operators' actions, apps, people's accounts, sign-ins of unknown accounts) as a tenant's export does,
+  recorded as `audit.exported` with the target `installation/audit`; `GET/POST /admin/v1/audit/sinks` and
+  `PATCH/DELETE …/{id}` manage its streaming destinations, at most 10, as a tenant's. Such a destination is an
+  `audit_sink` row with no tenant (row-level security already admits it in operator scope only, since a NULL
+  `tenant_id` matches no tenant), takes the installation chain and nothing else, is sent no `Matura-Audit-Tenant`, and
+  its changes are recorded in the installation log (`audit.sink.*`, target `installation/audit/sinks/<id>`). A
+  tenant's destinations never get installation events, and tenants' members never see these destinations. Operator
+  tokens with `audit:read` list them and export; only an operator's own sign-in creates, changes or deletes them.
 
 ### 13.4 Security policies
 
@@ -2009,15 +2108,48 @@ destroys its keys. A person's erasure inside a tenant that lives on is still a p
   An export is started at most 3 times (`store.MaxExportAttempts`, counted in `tenant_export.attempts`, migration
   0029); one still unfinished after that is failed. Success and failure are audited (`tenant_export.completed`,
   `tenant_export.failed`).
-- The bundle (`format: matura.tenant-export/v1`) holds `tenant`, `workspaces` (not deleted), `members` (not
-  removed), `invitations`, active `grants` and the app `roles` they use, `placements` (never credentials),
-  `security_policy`, `retention`, and `audit`: `{anchor_seq, anchor_hash, head_seq, head_hash, events}`, the chain
-  from its anchor, each event with `prev_hash` and `hash`, so the receiver can check it. Each section is the same
-  JSON the API returns for it (`TestTenantExport` compares them).
-- The bundle is not everything Matura holds about a tenant. **Not in it** (planned): verified domains and the SSO
-  connection, SCIM connections, users, groups and role mappings, agents and consents, access reviews and their
-  decisions, AI oversight records, the plan and entitlement overrides, usage counters, the billing link,
-  support-access history and audit destinations.
+- The bundle (`format: matura.tenant-export/v1`) is one JSON object. Its fields were added to over time without a
+  new format name, so a reader ignores the ones it does not know. A list without records is `[]`; `portal`, `sso`,
+  `billing` and `bindings` are absent when there is nothing to say.
+
+  | Field | Holds |
+  |---|---|
+  | `export_id`, `generated_at`, `tenant` | the export and the organisation's record |
+  | `workspaces`, `members`, `invitations` | workspaces not deleted; memberships not removed, agents' and service accounts' too (`kind` tells them apart; the member list shows people); invitations in every state |
+  | `grants`, `roles` | active app role grants and the app roles they use. A role held without a grant (an owner's, RL-5) is no grant |
+  | `role_collections`, `role_collection_assignments` | the collections with their roles, and who they are given to, as made (members and directory groups; not who holds one through a group) |
+  | `placements`, `bindings` | where each app keeps the organisation's data, never credentials or the installation's servers |
+  | `security_policy`, `retention` | |
+  | `portal` | the portal's settings, when changed, without the client's internal id |
+  | `signup_links` | every sign-up link, without its code or address |
+  | `domains` | claimed domains with `verified` |
+  | `sso` | the single sign-on connection with `has_client_secret` |
+  | `scim_connections` | the live SCIM tokens' records (name, prefix, dates), never the token |
+  | `scim_users`, `scim_groups` | the SCIM resources with their groups and members, without `meta.location` and `$ref` |
+  | `scim_group_mappings` | directory groups mapped to app roles and to role collections |
+  | `agents`, `agent_consents` | agents not deleted, with their grants; every consent, withdrawn ones too |
+  | `access_reviews` | every review with its items, decisions and outcomes |
+  | `oversight_records` | per record `app`, `id`, `kind`, `agent_id`, `person_id`, `action`, `occurred_at`, `recorded_at`; target and details are in the audit event |
+  | `entitlements` | the plan, overrides, effective limits and use at the time of the export (§22) |
+  | `usage_counters` | per `meter` and `period` (`period_start`), the `quantity`, as long as the counters are kept |
+  | `billing` | the link to the billing system (provider, customer and subscription ids) |
+  | `support_access` | every operator request for support access and what became of it |
+  | `audit_sinks` | where the audit log is streamed to, without signing secrets |
+  | `audit` | `{anchor_seq, anchor_hash, head_seq, head_hash, events}`: the chain from its anchor, each event with `prev_hash` and `hash`, so the receiver can check it |
+
+- A record the API also returns has the same JSON (`TestTenantExport`, `TestTenantExportSections` compare them),
+  without what the API adds for its screens: the tenant's `access`; a grant's `created_at`, `sources` and
+  `earlier_rule`; and what is made from the installation's addresses (a domain's DNS record, the connection's
+  `idp_hint`, redirect and metadata addresses, a sign-up link's `url`).
+- Erased people appear under their pseudonym (§14.3): in audit events, in invitations, and in `scim_users` and
+  `scim_groups`, where nothing else the directory sent about them is exported.
+- **Never in it:** secrets and their hashes (database credentials, invitation tokens, sign-up codes, the identity
+  provider's client secret, SCIM, agent and destination secrets) and key material. **Not in it:** members'
+  conversations with the assistant and their use of it, which only the person reads and finds in their own export
+  (§14.2); the tenant's keys and key provider settings (`GET …/keys`, §9.2); single usage events (the counters hold
+  their totals) and billing dead letters; queued email; token revocations; and what concerns the installation rather
+  than one organisation (apps, plans, operators' audit log).
+- The cap covers every section: records are counted as they are read, and reading stops once they pass it.
 - `GET …/exports/{id}` shows `state` (`queued`, `running`, `ready`, `failed`, `expired`), `size_bytes`, `sha256`
   and `expires_at`. `GET …/exports/{id}/download` serves a ready bundle with `Matura-Export-SHA256`, records
   `tenant_export.downloaded` each time, and works for `store.ExportTTL` (24 h); then the worker deletes the bundle
@@ -2037,10 +2169,15 @@ destroys its keys. A person's erasure inside a tenant that lives on is still a p
      (`grant.revoked`): contract events, so apps remove the user.
   3. Pending invitations to the address are revoked (`invitation.revoked`); every invitation row to it gets the
      pseudonym as its address and loses `deliver_to`; mail queued or sent to the address is deleted.
-  4. `audit_redaction` gets a row (§14.3).
-  5. `app_user` keeps its id (apps' foreign keys stay valid) with email, name, avatar and locale cleared and status
+  4. What organisations' directories provisioned about the user is deleted in every tenant: their SCIM records
+     (userName, externalId, addresses, names, enterprise attributes) and group memberships
+     (`scim_group.member_removed` for each group), and the marks of the grants SCIM managed. The directory may
+     provision the person again later, as a new account once the old one is gone from the identity provider (the
+     erased account itself is refused).
+  5. `audit_redaction` gets a row (§14.3), with hashes of those directory values too.
+  6. `app_user` keeps its id (apps' foreign keys stay valid) with email, name, avatar and locale cleared and status
      `deleted` (`user.deleted`). An old token never brings it back.
-  6. The account is queued in `directory_deletion` (migration 0068, operator scope only) for deletion in the
+  7. The account is queued in `directory_deletion` (migration 0068, operator scope only) for deletion in the
      identity provider.
 - Then maturad tries that deletion at once through the `api.UserDirectory` interface (`DeleteUser(ctx, id)`, the
   Keycloak admin client; an account already gone is a success), also when the caller has gone away. A failure is
@@ -2055,11 +2192,12 @@ destroys its keys. A person's erasure inside a tenant that lives on is still a p
 Audit events are hashed and append-only, so erasure cannot edit them without breaking the chain. Instead:
 
 - `audit_redaction` (installation-wide) keeps per erased user the pseudonym `deleted-user-<first 12 hex of
-  SHA-256 of the user id>` and SHA-256 hashes of the lower-cased email and name, never the values.
+  SHA-256 of the user id>` and SHA-256 hashes of the lower-cased email and name, and of the values the person's SCIM
+  records held (userName, externalId, other addresses and names; migration 0099), never the values.
 - Every reader except verification applies it: the list, the NDJSON export, streaming to destinations, the tenant
   export. The actor's email becomes the pseudonym when the actor is the user or the email is theirs; any string in
-  `data` equal to their email is replaced in every event; their name is replaced in events about them (they are the
-  actor, or their id is in the target or the data). Such an event carries `redacted: true`; its `hash` is the
+  `data` equal to their email is replaced in every event; their name and directory values are replaced in events about
+  them (they are the actor, or their id is in the target or the data). Such an event carries `redacted: true`; its `hash` is the
   stored one, so it no longer recomputes from the fields shown, but the next event's `prev_hash` still links to it.
   External verifiers check links for redacted events and hashes for the rest.
 - Searching the log by an erased user's old address finds nothing.
@@ -2127,9 +2265,14 @@ Readiness evaluates controls against the installation's real state and reports g
 the record is an event in the installation audit chain with action `evidence.<kind>`, target `evidence/<kind>` and
 data `{kind, passed, details}`, so it is hash-chained, append-only and exported with the chain. The response and
 `GET /admin/v1/evidence?kind=&limit=` give `{id, kind, passed, details, recorded_at, recorded_by, seq, hash}`.
-`scripts/backup.sh` covers the `matura`, `keycloak` and `openfga` databases (the last when the server has it).
-`scripts/backup.sh restore-test <dir> --report <url>` posts its result with `MATURA_TOKEN` (passed or not, with each
-database's outcome, the backup directory and its `created_at`).
+`scripts/backup.sh` covers the `matura`, `keycloak` and `openfga` databases (the last when the server has it), dumped
+in that order, each with its row counts from one snapshot; it writes `manifest.json` (each dump's snapshot time and
+write-ahead log position) and `SHA256SUMS` last, and can encrypt the dumps (age or GPG) and sign the sums
+([backups](../guide/backup.md)). `scripts/backup.sh restore-test <dir> --report <url>` posts its result with
+`MATURA_TOKEN`, an operator token with the scope `evidence:write` (§4): passed or not, with each database's outcome,
+the backup directory, its `created_at`, the host and, when `MATURA_BACKUP_MAX_AGE_HOURS` is exceeded, that the backup
+is too old. The chart can run both from CronJobs (`backup.enabled`). After a restore the permission mirror is written
+again in full (`UPDATE fga_state SET cursor = NULL`, §18).
 
 ### 15.3 `matura check`
 
@@ -2186,11 +2329,14 @@ Keycloak refuses paths that are not normalised. Outgoing email: the chart's `smt
 realm's first import, the realm's mail settings (`MATURA_KEYCLOAK_SMTP_HOST`, `_PORT`, `_FROM`, `_STARTTLS`, `_SSL`,
 `_AUTH`, `_USER`, `_PASSWORD`; the login only from `smtp.existingSecret`). Without `smtp.addr` the chart's realm has no
 mail settings; the shipped realm file defaults to an empty host. The Compose file sets Mailpit. Keycloak requires
-STARTTLS or TLS as configured and verifies the certificate; maturad uses STARTTLS only (`smtp.maturadAddr`). The
+STARTTLS or TLS as configured and verifies the certificate, and so does maturad (`MATURA_SMTP_SECURITY` from
+`smtp.security`; `smtp.maturadAddr`, when given beside `tls`, is the server's STARTTLS address). The chart refuses
+`none` outside development unless maturad's address is a loopback one. The
 Keycloak image refuses an import with an SMTP user or password that would break the realm's JSON. The chart refuses to render without `publicURL` and `keycloak.hostname`
 (https and not loopback outside development). The portal's redirect URIs are `${MATURA_PUBLIC_URL}/portal/*` and `…/invitations/accept`; the realm export carries no
 demo client and no social provider (the chart adds Google or GitHub when configured, Compose adds the demo client). The token is cached
-until 30 s before it expires and fetched again once on a 401. Every call has a timeout (10 s); errors are typed
+until 30 s before it expires and fetched again once on a 401. Callers that need a token share one sign-in, each waiting
+no longer than its own request; a failed sign-in is the answer for the next second without asking again. Every call has a timeout (10 s); errors are typed
 (`ErrNotFound`, `ErrConflict`, `ErrForbidden`, `ErrUnavailable`, `*Error` with status and Keycloak's message). The API
 answers 503 `keycloak-unavailable` when Keycloak does not answer and 502 `keycloak-error` when it refuses.
 
@@ -2653,7 +2799,7 @@ No operation is started more than 20 seconds after the request arrived: each one
 which does not count towards `failOnErrors`, and the client sends those again.
 
 Not built yet: sorting, `or`/`not`/`co`/`sw` filters, per-tenant rate limits, a CSV
-import, SCIM-provisioned agents (§20), and tenant export of SCIM groups.
+import, and SCIM-provisioned agents (§20).
 
 ## 20. Agent identity (TS15)
 
@@ -2686,7 +2832,9 @@ store the secret. `POST …/agents/{id}:rotate-secret` regenerates it in Keycloa
 `PATCH …/agents/{id}` changes name, description, owner, `expires_at` (null removes it) and `status`. Deactivation
 is the kill switch: maturad refuses tokens for the agent and delegated tokens naming it at once (the mapper caches
 answers for 5 s), the Keycloak client is disabled, and the user becomes `deactivated` (`user.deactivated`). Tokens
-already issued run out within their lifetime (5 minutes). `DELETE` removes the Keycloak client and its service
+already issued run out within their lifetime (5 minutes). A `PATCH` that names `name`, `description` or `status` is
+sent to Keycloak even when nothing changes, so that repeating one that failed there (503, 502) brings the client in
+step with the saved agent. `DELETE` removes the Keycloak client and its service
 user, revokes the grants, removes the membership and marks the user `deleted`; the agent row stays for the audit
 trail. Actions are audited (`agent.created`, `agent.updated`, `agent.deactivated`, `agent.reactivated`,
 `agent.secret_rotated`, `agent.deleted`).
@@ -2814,14 +2962,21 @@ event `matura.revocation.created` (`data.revocation`: `id`, `tenant_id`, `user_i
 | `POST /admin/v1/users/{uid}:revoke-tokens` (operators) | everywhere | `requested` |
 | a consent withdrawn or replaced (§20.5) | the agent acting for that person, in the tenant | `consent_withdrawn` |
 
-**maturad** checks every bearer token against the revocations of the last 15 minutes, read from the database at
+**Lifetimes and clocks.** A token covered by a revocation is one whose `iat` is at or before `not_before` plus 5 s:
+`iat` is Keycloak's clock in whole seconds and `not_before` the database's, so a token issued up to 5 s after a
+revocation is refused too. maturad accepts no access token that lives longer than `MATURA_MAX_TOKEN_LIFETIME`
+(default 10 minutes), or has no `iat`; it applies and lists revocations for that time plus 5 minutes, at least 15, and
+prunes them 45 minutes later, at the earliest an hour after `not_before`. The readiness control
+`install-token-lifetime` reports it, and `install-trusted-proxies` the proxies of §9.4.
+
+**maturad** checks every bearer token against the revocations of that time (15 minutes by default), read from the database at
 most once a second per replica and again after any write on the replica, so a revocation stops maturad access
 within a second on every replica and at once on the one that made it. A revoked token answers 401
 `token-revoked` with `WWW-Authenticate: Bearer …, error="invalid_token"`.
 
 **Apps** get `matura.revocation.created` by webhook and in the change feed, filtered like other events: a tenant's
 revocations go to apps the tenant enabled; revocations everywhere go to apps of every tenant the user belongs to.
-`GET /v1/apps/{app}/revocations` lists the recent ones (`window_seconds`: 900) for an SDK starting up or polling.
+`GET /v1/apps/{app}/revocations` lists the recent ones (`window_seconds`: 900 by default) for an SDK starting up or polling.
 The SDKs hold them in a `Revocations` set that their verifier consults (`Revocations` / `NewRevocations` in Go,
 Python and TypeScript; the webhook handler and `Sync` feed it when given it), so a revoked token fails as soon as
 the event arrives: within the webhook delivery delay (seconds), or the poll interval (default 5 s, `Poll` in Go,

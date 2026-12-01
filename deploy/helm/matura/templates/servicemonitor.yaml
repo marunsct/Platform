@@ -14,3 +14,19 @@ spec:
       path: /metrics
       interval: {{ .Values.metrics.serviceMonitor.interval }}
 {{- end }}
+{{- if and .Values.keycloak.enabled ((.Values.keycloak.metrics).serviceMonitor).enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "matura.fullname" . }}-keycloak
+  labels: {{- include "matura.labels" . | nindent 4 }}
+spec:
+  jobLabel: matura.dev/job
+  selector:
+    matchLabels: {{- include "matura.selector" (dict "root" . "component" "keycloak-metrics") | nindent 6 }}
+  endpoints:
+    - port: management
+      path: /metrics
+      interval: {{ .Values.keycloak.metrics.serviceMonitor.interval | default "30s" }}
+{{- end }}

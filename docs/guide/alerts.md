@@ -16,7 +16,7 @@ metrics:
 Prometheus must be allowed to reach port 6006: `networkPolicy.metricsFrom` (default: the `monitoring` namespace). The
 rules select `namespace="<release namespace>",job="<service name>"`, which is what a `ServiceMonitor` produces. With
 your own scrape configuration set `metrics.prometheusRule.selector`. Without the Operator, render the template and give
-Prometheus the content of `spec`.
+Prometheus the content of `spec`. Keycloak's metrics and alerts are [set apart](#keycloak).
 
 **The thresholds are starting points, not measurements.** Change them under `metrics.prometheusRule.thresholds`.
 
@@ -28,6 +28,7 @@ Prometheus the content of `spec`.
 | `matura_http_request_duration_seconds` | histogram | same labels |
 | `matura_uptime_seconds` | gauge | seconds since this replica started |
 | `matura_database_up` | gauge | 1 when this scrape's database query worked |
+| `matura_schema_compatible` | gauge | 0 when a newer migration stopped this replica's version; in process, not from the database |
 | `matura_events_unsequenced` | gauge | changes without a change-feed position |
 | `matura_webhook_lag_events` | gauge | events the furthest-behind active or failing endpoint still has to pass |
 | `matura_webhooks_failing` | gauge | endpoints in the `failing` state |
@@ -36,27 +37,88 @@ Prometheus the content of `spec`.
 | `matura_email_oldest_pending_seconds` | gauge | age of the oldest of them |
 | `matura_billing_dead_letters` | gauge | usage the billing provider refused, awaiting replay |
 
-The last seven come from the database, so every replica reports the same value (aggregate with `max`). They are missing
-from a scrape when `matura_database_up` is 0.
+### Work waiting or failed (from the database)
+
+| Metric | Type | Meaning |
+|---|---|---|
+| `matura_emails_failed_24h` | gauge | emails given up on in the last 24 hours |
+| `matura_bindings_failed` | gauge | bindings whose provisioning failed (it is retried) |
+| `matura_binding_oldest_requested_seconds` | gauge | longest a binding `maturad` provisions has waited in `requested`; one that waits for an operator to assign a dedicated server is not counted |
+| `matura_password_changes_failing` | gauge | bindings whose database password change failed and is being retried |
+| `matura_drift_findings` | gauge | bindings whose last drift check found something it could not repair |
+| `matura_drift_checks_overdue` | gauge | bindings whose hourly drift check is more than an hour late |
+| `matura_audit_sinks_failing` | gauge | audit destinations, tenants' and the installation's, in `failing` |
+| `matura_audit_sink_lag_events` | gauge | events the furthest-behind destination that is not disabled has still to receive |
+| `matura_audit_chains_broken` | gauge | audit chains whose background verification found a break |
+| `matura_exports_pending` | gauge | tenant exports queued or being built |
+| `matura_exports_failed_24h` | gauge | tenant exports that failed in the last 24 hours |
+| `matura_tenants_deleting` | gauge | tenants in `deleting`, waiting for apps to delete data |
+| `matura_tenant_oldest_deleting_seconds` | gauge | longest one of them has been there |
+| `matura_directory_deletions_pending` | gauge | sign-in accounts still to be deleted in Keycloak |
+| `matura_directory_deletion_oldest_seconds` | gauge | longest one of them has waited |
+| `matura_directory_deletion_max_attempts` | gauge | most failed attempts at one of them |
+| `matura_fga_sync_lag_seconds` | gauge | age of the oldest change not mirrored into OpenFGA, 0 when caught up. Only with `MATURA_OPENFGA_URL` |
+| `matura_fga_sync_skipped_total` | counter | changes the permission sync gave up on, since the installation began. Only with `MATURA_OPENFGA_URL` |
+| `matura_billing_export_pending_events` | gauge | usage events the billing provider has not had, counted up to 100000; 0 without `MATURA_BILLING_PROVIDER` |
+| `matura_billing_export_oldest_pending_seconds` | gauge | longest one of them has waited since it was reported |
+| `matura_billing_export_failing` | gauge | 1 when the last export ended in an error |
+
+All the metrics above except the HTTP ones and `matura_uptime_seconds` come from the database, so every replica reports
+the same value (aggregate with `max`). They are missing from a scrape when `matura_database_up` is 0.
+
+### What one replica does (in process)
+
+These start at zero when a replica starts, and a series with a label appears with its first event unless noted.
+
+| Metric | Type | Meaning |
+|---|---|---|
+| `matura_leader{loop}` | gauge | 1 on the replica that leads the loop, 0 on the others |
+| `matura_background_rounds_total{loop,result}` | counter | rounds finished, `result` is `success` or `error` |
+| `matura_background_last_round_timestamp_seconds{loop}` | gauge | when this replica last finished a round |
+| `matura_background_last_success_timestamp_seconds{loop}` | gauge | when it last finished one without an error |
+| `matura_background_consecutive_failures{loop}` | gauge | failed rounds in a row; 0 on a replica that no longer runs the loop |
+| `matura_outbound_requests_total{target,code}` | counter | calls to `keycloak`, `openfga`, `kms`, `smtp`, `webhook`, `audit_sink` and `billing`; `code` is `2xx` to `5xx`, `ok` (mail) or `error` (no answer) |
+| `matura_outbound_request_duration_seconds{target}` | histogram | time until the answer began |
+| `matura_key_service_errors_total{provider}` | counter | failed calls to a key service or for its credentials, tenants' own key services included |
+| `matura_rate_limited_total{kind}` | counter | requests refused by a rate limit: `public`, `auth`, `app`, `scim`, `user`, `signup`, `signin_events`, `assistant_test` |
+| `matura_auth_failures_total{kind}` | counter | refused credentials: `token`, `revoked_token`, `app`, `scim`, `operator_token`, `internal` |
+| `matura_token_context_total{result}` | counter | Keycloak's questions about a token's content: `issued`, `refused`, `error` |
+| `matura_denied_requests_total{reason}` | counter | requests refused for lack of permission, also those the audit log's limit left out of the log |
+| `matura_untrusted_forwarded_requests_total` | counter | requests with `X-Forwarded-For` from an address not in `MATURA_TRUSTED_PROXIES`. Behind a proxy, a rising count means the setting is wrong: every client shares the proxy's address |
+| `matura_db_pool_acquired_conns{pool}`, `…_idle_conns`, `…_max_conns` | gauge | database connections in use, free and allowed; `pool` is `main`, or `worker` with `MATURA_WORKER_DATABASE_URL` |
+| `matura_db_pool_acquire_wait_seconds_total{pool}` | counter | time callers waited because no connection was free |
+| `matura_db_pool_empty_acquire_total{pool}` | counter | times a caller found no free connection |
+| `matura_build_info{version,commit,goversion}` | gauge | always 1 |
+| `process_start_time_seconds`, `go_goroutines`, `go_memstats_heap_alloc_bytes`, `go_gc_pause_seconds_total` | | the process and the Go runtime |
+
+The loops are `relay`, `provisioner`, `purger`, `audit_stream`, `privacy`, `directory_deletions`, `permission_sync`,
+`role_collections`, `mailer`, `billing_export`, `social_sign_in` and `jobs` (operators' imports and rewraps run as
+jobs; a round ends after each job, or after two seconds without one). A loop that is switched off reports nothing.
+`billing_export` and `social_sign_in` take their lock for one round at a time, and `directory_deletions` runs under the
+`privacy` leader, so those three have no `matura_leader`.
 
 ### What these alerts do not cover
 
-There is no metric for failing audit streams, emails given up on, a billing export that is stuck, failed data
-placements, failed tenant exports, or certificate expiry. Check them with `matura check` ([readiness](readiness.md)),
-the API and the log (below). Monitor PostgreSQL, Keycloak, OpenFGA and the ingress with their own tools.
+Certificate expiry; sign-in itself (Keycloak's own metrics are not scraped by the chart); a loop that hangs inside one
+round while it keeps its lock (see the dashboard's "Time since a loop finished a round"); and single failures inside a
+round that succeeds, such as one tenant's audit retention. Check readiness with `matura check`
+([readiness](readiness.md)), and monitor PostgreSQL, Keycloak, OpenFGA and the ingress with their own tools.
 
-Log messages worth alerting on in your log system: `refusing to start`, `relay round failed`, `audit delivery failed`,
-`billing export failed`, `tenant export given up on`, `placement step failed`, `changing a database password failed`,
-`changing a placement's role failed`, `drift check failed`, `audit retention failed`,
-`a background loop lost its lock`. `audit delivery failed` is logged at level `INFO`, so a filter on `WARN` and
-`ERROR` misses it.
+Log messages worth alerting on in your log system: `refusing to start`, `audit retention failed`,
+`a background loop lost its lock`, `a change cannot be applied and is skipped`.
+
+The thresholds are under `metrics.prometheusRule.thresholds`: `errorRatio`, `errorMinRequestRate`,
+`latencyP95Seconds`, `unsequencedEvents`, `webhookLagEvents`, `emailAgeSeconds`, `poolSaturationRatio` (0.9),
+`dependencyErrorRatio` (0.2), `dependencyMinRequestRate` (0.02 a second), `keyServiceErrors` (5 in 15 minutes),
+`bindingRequestedSeconds` (1800), `auditSinkLagEvents` (1000), `tenantDeletingSeconds` (604800),
+`directoryDeletionAgeSeconds` (3600), `permissionSyncLagSeconds` (300) and `billingExportAgeSeconds` (3600).
 
 ## How these runbooks were checked
 
 Every rule is checked with `promtool` (syntax, and a unit test that makes each alert fire) by
 `deploy/helm/matura/ci/test-alerts.sh`. Runbook steps marked "exercised" were run on 2026-11-26 against one `maturad`
-with a real Prometheus and PostgreSQL. **The `kubectl` commands are untested**, and no alert has been handled on a real
-installation.
+with a real Prometheus and PostgreSQL. The runbooks from `MaturaNoLeader` on were added later and **none of their steps
+has been exercised**. **The `kubectl` commands are untested**, and no alert has been handled on a real installation.
 
 First steps for any alert:
 
@@ -233,3 +295,214 @@ curl -s -H "Authorization: Bearer $OPERATOR_TOKEN" "$MATURA/admin/v1/billing/exp
 ```
 
 Exercised against a stand-in provider, not a live one. More: [billing](billing.md#refused-usage).
+
+## MaturaSchemaIncompatible
+
+Critical. The replica in `instance` runs a version that a newer migration stopped: it fails readiness and does no
+background work ([which versions can serve a database](upgrade.md#which-versions-can-serve-a-database)).
+
+1. An upgrade is under way or its rollout stalled: `kubectl rollout status deploy/<release>-matura`. Fix what keeps the
+   new pods from starting; do not roll back.
+2. If you meant to go back to the older version, restore the databases from before the upgrade
+   ([roll back](upgrade.md#roll-back)).
+
+Not exercised on a cluster.
+
+## MaturaNoLeader
+
+Warning. No replica has led the loop named in `loop` for 10 minutes, so its work waits.
+
+1. Look for `leader check failed` and `a background loop lost its lock` in the log.
+2. Behind a transaction pooler set `MATURA_WORKER_DATABASE_URL` to a direct connection: a session lock does not survive
+   the pooler.
+3. A pool with no free connection cannot stand for election (`MaturaDatabasePoolSaturated`).
+4. A lock may be held by a connection that is gone but not yet noticed by PostgreSQL: look in `pg_locks` for advisory
+   locks ([below](#maturaeventsnotsequenced)) and end that backend with `pg_terminate_backend`.
+
+## MaturaBackgroundLoopFailing
+
+Warning. Every round of the loop has ended in an error for 15 minutes. The replica that leads it logs the error as
+`<loop> round failed` or similar (`relay round failed`, `purger round failed`, `permissions sync round failed`,
+`billing export failed`, `privacy worker: … failed`). One tenant or one domain that always fails is enough, since the
+purger reports it with its round. Fix the cause named; the loop retries by itself.
+
+## MaturaDatabasePoolSaturated
+
+Warning. A replica has used more than 90% of a pool's connections for 10 minutes; requests wait for one.
+
+1. `matura_db_pool_acquire_wait_seconds_total` says how long they wait.
+2. Look for slow or blocked statements in `pg_stat_activity`.
+3. Raise `pool_max_conns` in the database URL if the server has room ([sizing](sizing.md#database-connections)), or add
+   replicas. Count the connections the background loops keep.
+
+## MaturaDependencyErrors
+
+Critical. More than a fifth of maturad's calls to Keycloak or OpenFGA got no answer or a 5xx for 10 minutes. With
+Keycloak down, nobody signs in and sessions cannot be managed; with OpenFGA down, permission checks fail.
+
+1. Check that service's health, its database and its logs.
+2. Check the address maturad uses (`MATURA_KEYCLOAK_URL`, `MATURA_OPENFGA_URL`) and the network policy.
+
+## MaturaKeyServiceErrors
+
+Warning. Calls to a key service keep failing. `provider` names it.
+
+1. Read the log lines with the provider's answer: expired credentials, a revoked key, a network rule.
+2. `GET /admin/v1/keys` shows whether stored secrets open ([key rotation](key-rotation.md)).
+3. The count includes tenants' own key services: a single tenant's broken key raises it too.
+
+## MaturaPlacementsFailing
+
+Warning. Bindings are `failed`. They are retried with backoff.
+
+1. `GET /v1/tenants/{tid}/bindings` shows each binding's `error`; the log has `placement step failed`.
+2. Common causes: the database server's administrator password expired, the server is full or unreachable, an extension
+   is not allowed.
+3. Fix the server ([kubernetes](kubernetes.md)); the next attempt clears the state.
+
+## MaturaProvisioningStuck
+
+Warning. A binding has waited more than 30 minutes to be provisioned. Check `MaturaNoLeader` for `provisioner`, whether
+any database server is `active` and has room, and the log for `provisioner round failed`.
+
+## MaturaPasswordChangesFailing
+
+Warning. A database password change has been failing for an hour. The binding keeps working with the password it has,
+or with the new one if the server already took it. Read the log lines `changing a database password failed` and fix the
+server's administrator login or the tenant's key.
+
+## MaturaDriftFindings
+
+Warning. A drift check found something on a database server that differs from maturad's records and could not repair it.
+The binding's `drift` field and the installation audit log say what.
+
+## MaturaDriftChecksOverdue
+
+Warning. Hourly drift checks are more than an hour late: the provisioner is behind or cannot reach a server. Look for
+`drift check failed`.
+
+## MaturaAuditChainBroken
+
+Critical. An audit chain does not verify: stored events were changed or removed outside maturad. Treat it as a security
+incident.
+
+1. The log line `audit chain is broken` names the chain, the position and the reason. `matura check` and
+   `GET /admin/v1/audit:verify` (or the tenant's `audit:verify`) show it.
+2. Keep the database as it is, take a backup, and compare with the copies your audit destinations received.
+3. Find who had write access to the database. A restore from a dump that mixed two moments also breaks a chain
+   ([backups](backup.md)).
+4. The count stays until the events are as they were.
+
+## MaturaAuditSinksFailing
+
+Warning. An audit destination is refusing events. Nothing is skipped; delivery retries at most hourly.
+
+1. `GET /admin/v1/audit/sinks` (the installation's) and each tenant's `audit/sinks` show `last_status` and `last_error`.
+2. Fix the receiver; set `status` to `active` to retry at once.
+
+## MaturaAuditSinkLag
+
+Warning. A destination has more than 1000 events to receive. A new destination with `backfill` catches up and clears the
+alert by itself; otherwise treat it as a failing receiver.
+
+## MaturaExportsFailed
+
+Warning. A tenant's export failed. The log has `tenant export failed` or `tenant export given up on`; the tenant sees the
+reason on the export and can ask again.
+
+## MaturaEmailsFailed
+
+Warning. Emails were given up on after eight attempts, and their content erased. Fix the mail server (see
+`MaturaEmailBacklog`), then resend invitations from the portal or with
+`POST /v1/tenants/{tid}/invitations/{id}:resend`.
+
+## MaturaTenantDeletionStuck
+
+Warning. A tenant has been `deleting` for more than 7 days: an app has not confirmed that it deleted the tenant's data,
+so the tenant's keys are not destroyed.
+
+1. List its bindings (`GET /v1/tenants/{tid}/bindings`) and ask the owner of the app whose binding is
+   still `retiring` to confirm.
+2. If the app is gone and you know its data is deleted, an operator can confirm in its place with
+   `POST /admin/v1/tenants/{tid}/apps/{app}/bindings/{service}:data-deleted`. That is a statement that the data is gone;
+   it is audited.
+3. A platform-managed binding that stays `retiring` is a provisioning failure: see the log.
+
+## MaturaDirectoryDeletionsWaiting
+
+Warning. A sign-in account has waited more than an hour to be deleted in Keycloak: an erased person's name, address and
+credentials are still there.
+
+1. Without `MATURA_KEYCLOAK_CLIENT_SECRET` nothing deletes them and the rows wait for ever: set it, or delete the
+   accounts in Keycloak yourself and then remove their rows from `directory_deletion`.
+2. Otherwise read `deleting a sign-in account in the identity provider failed` in the log. Check Keycloak and the
+   client's permission to manage users. As the database owner, this lists them:
+
+   ```sql
+   BEGIN;
+   SELECT set_config('matura.scope', 'operator', true);
+   SELECT user_id, requested_at, attempts, last_error FROM directory_deletion ORDER BY requested_at;
+   COMMIT;
+   ```
+3. Attempts back off to one an hour and never stop.
+
+## MaturaPermissionSyncBehind
+
+Warning. A change older than 5 minutes is not in OpenFGA: permission checks may still allow what was taken away.
+
+1. Look for `permissions sync round failed` and check OpenFGA (`MaturaDependencyErrors`).
+2. Check `MaturaNoLeader` for `permission_sync`.
+3. A first full sync of a large installation can take longer than the threshold.
+
+## MaturaPermissionChangeSkipped
+
+Warning. The sync gave up on a change OpenFGA refuses, or maturad cannot read. The installation audit log
+(`fga.change_skipped`) names it. OpenFGA may now differ from maturad's records. Fix the cause, then start a full sync,
+which writes what is true and removes stale tuples, with [`maturad reconcile --repair`](backup.md#reconcile-after-a-restore)
+or by clearing the cursor as the database owner:
+
+```sql
+BEGIN;
+SELECT set_config('matura.scope', 'operator', true);
+UPDATE fga_state SET cursor = NULL;
+COMMIT;
+```
+
+The alert clears an hour after the last skip.
+
+## MaturaBillingExportStuck
+
+Warning. Usage reported more than an hour ago has not reached the billing provider.
+
+1. `GET /admin/v1/billing/exports` shows `pending` and `last_error`.
+2. Check the API key, the URL and the provider's status. Refused events become dead letters and do not block the rest.
+
+## Keycloak
+
+`keycloak.metrics.serviceMonitor.enabled: true` has Prometheus scrape Keycloak's management port (9000) through the
+headless Service `<release>-matura-keycloak-metrics`, and opens that port to `networkPolicy.metricsFrom`. That port
+also answers Keycloak's health checks. With `metrics.prometheusRule.enabled` the two alerts below are added; they
+select `namespace="<release namespace>",job="<release>-matura-keycloak"`
+(`metrics.prometheusRule.keycloakSelector`). `MaturaSignInErrors` reads `keycloak_user_events_total`, which Matura's
+Keycloak image from this release counts; with your own image build it with `--event-metrics-user-enabled=true`, or the
+alert never fires. Your own Keycloak (`keycloak.enabled: false`) is not covered. The rules are tested with `promtool`;
+**the scrape has not been run on a cluster**.
+
+## MaturaKeycloakDown
+
+Critical. No Keycloak replica has answered a scrape for 5 minutes: nobody can sign in, or Prometheus cannot reach port
+9000.
+
+1. `kubectl get pods -l app.kubernetes.io/component=keycloak` and the pods' log. A pod waiting in the init container
+   `wait-for-maturad` means no maturad answers.
+2. Sign in once yourself: if that works, look at the ServiceMonitor and the network policy.
+
+## MaturaSignInErrors
+
+Critical. More than half of sign-ins and token requests have ended in an error for 10 minutes
+(`keycloakSignInErrorRatio`, `keycloakSignInMinRequestRate`).
+
+1. `sum by (error, event) (rate(keycloak_user_events_total{error!=""}[5m]))` says which errors.
+2. Errors at `code_to_token` or `refresh_token` together with `MaturaDown` or a changed internal token: Keycloak cannot
+   ask maturad what to put in tokens ([the internal token](key-rotation.md#the-internal-token)).
+3. `invalid_user_credentials` from few addresses is someone guessing passwords: see the sign-in events in the audit log.

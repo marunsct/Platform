@@ -278,7 +278,7 @@ func TestPermissionsWithoutOpenFGA(t *testing.T) {
 	app := appClient{t: t, srv: srv, clientID: "devflow", pass: sec["secret"].(string)}
 	for _, p := range []string{"/relations", ":check", ":batch-check", ":list-objects", ":list-users"} {
 		if code, out := app.do("POST", "/v1/apps/devflow/tenants/"+ids.New().String()+p, "{}"); code != http.StatusNotImplemented ||
-			!strings.HasSuffix(out["type"].(string), "/permissions-not-configured") {
+			!strings.HasSuffix(out["type"].(string), ":permissions-not-configured") {
 			t.Fatalf("%s: %d %v", p, code, out)
 		}
 	}
@@ -293,7 +293,7 @@ func TestPermissionsWithoutOpenFGA(t *testing.T) {
 	tid := alice.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "acme", "name": "Acme"})["id"].(string)
 	alice.must(http.StatusOK, "PUT", "/v1/tenants/"+tid+"/apps/devflow", nil)
 	if code, out := app.do("POST", "/v1/apps/devflow/tenants/"+tid+":check", "{}"); code != http.StatusConflict ||
-		!strings.HasSuffix(out["type"].(string), "/no-authorization-model") {
+		!strings.HasSuffix(out["type"].(string), ":no-authorization-model") {
 		t.Fatalf("no model: %d %v", code, out)
 	}
 }

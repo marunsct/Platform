@@ -7,6 +7,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,7 +28,7 @@ func TestJWTAuthenticator(t *testing.T) {
 	sign := func(k *ecdsa.PrivateKey, mod func(jwt.MapClaims)) string {
 		c := jwt.MapClaims{
 			"iss": a.Issuer, "aud": "matura-api", "sub": sub.String(), "exp": time.Now().Add(time.Minute).Unix(),
-			"email": "ana@acme.test", "email_verified": true, "name": "Ana",
+			"iat": time.Now().Unix(), "email": "ana@acme.test", "email_verified": true, "name": "Ana",
 			"sid": "session-1", "preferred_username": "ana@acme.test",
 			"realm_access": map[string]any{"roles": []string{"matura-operator"}},
 		}
@@ -76,7 +77,8 @@ func TestJWTAuthenticator(t *testing.T) {
 	}
 	// Only access tokens (contract §2.1): the realm signs ID, refresh and logout tokens with the same keys.
 	signHeader := func(typ string, mod func(jwt.MapClaims)) string {
-		c := jwt.MapClaims{"iss": a.Issuer, "aud": "matura-api", "sub": sub.String(), "exp": time.Now().Add(time.Minute).Unix()}
+		c := jwt.MapClaims{"iss": a.Issuer, "aud": "matura-api", "sub": sub.String(), "exp": time.Now().Add(time.Minute).Unix(),
+			"iat": time.Now().Unix()}
 		if mod != nil {
 			mod(c)
 		}
@@ -119,5 +121,59 @@ func TestJWTAuthenticator(t *testing.T) {
 	p, _ = check(sign(key, func(c jwt.MapClaims) { delete(c, "realm_access") }))
 	if p.Operator {
 		t.Error("operator without the realm role")
+	}
+}
+
+// TestTokenLifetimes: a token that lives longer than the installation accepts, or does not say when it was issued, is
+// refused: a revocation would be forgotten before it ends.
+func TestTokenLifetimes(t *testing.T) {
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	seen := &TokenLifetimes{}
+	a := JWTAuthenticator{Keyfunc: func(*jwt.Token) (any, error) { return &key.PublicKey, nil },
+		Issuer: "https://id.example.test/realms/matura", Audience: "matura-api", Lifetimes: seen}
+	now := time.Now().Truncate(time.Second)
+	check := func(a JWTAuthenticator, issued *time.Time, lifetime time.Duration) error {
+		t.Helper()
+		c := jwt.MapClaims{"iss": a.Issuer, "aud": "matura-api", "sub": uuid.NewString(), "exp": now.Add(lifetime).Unix()}
+		if issued != nil {
+			c["iat"] = issued.Unix()
+		}
+		s, err := jwt.NewWithClaims(jwt.SigningMethodES256, c).SignedString(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest("GET", "/v1/me", nil)
+		r.Header.Set("Authorization", "Bearer "+s)
+		_, err = a.Authenticate(r)
+		if _, _, appErr := a.AuthenticateAppToken(r); (appErr == nil) != (err == nil) {
+			t.Errorf("an app's token is judged otherwise: %v, %v", appErr, err)
+		}
+		return err
+	}
+	for _, lifetime := range []time.Duration{5 * time.Minute, 10 * time.Minute} {
+		if err := check(a, &now, lifetime); err != nil {
+			t.Fatalf("%s by default: %v", lifetime, err)
+		}
+	}
+	for _, lifetime := range []time.Duration{10*time.Minute + time.Second, time.Hour} {
+		if err := check(a, &now, lifetime); err == nil || !strings.Contains(err.Error(), "MATURA_MAX_TOKEN_LIFETIME") {
+			t.Fatalf("%s by default: %v", lifetime, err)
+		}
+	}
+	if longest, refused := seen.Seen(); longest != time.Hour || refused != 4 { // each asked both ways
+		t.Errorf("seen %s, %d refused", longest, refused)
+	}
+	if err := check(a, nil, time.Minute); err == nil || !strings.Contains(err.Error(), "iat") {
+		t.Errorf("without iat: %v", err)
+	}
+	long := a
+	long.MaxLifetime = 2 * time.Hour
+	if err := check(long, &now, time.Hour); err != nil {
+		t.Errorf("an hour where two are accepted: %v", err)
+	}
+	short := a
+	short.MaxLifetime = time.Minute
+	if err := check(short, &now, 5*time.Minute); err == nil {
+		t.Error("five minutes where one is accepted")
 	}
 }

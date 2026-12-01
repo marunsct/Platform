@@ -351,6 +351,31 @@ check(r.status_code == 200 and r.json()["removed"] == 2, f"owner resets the memb
 creds = A.get(f"{KC}/admin/realms/matura/users/{uid}/credentials").json()
 check([c["type"] for c in creds] == ["password"], f"only the password is left: {[c['type'] for c in creds]}")
 
+# --- sign-in events in the audit log -----------------------------------------------------------------------------
+# an organisation of its own, which asks for no second factor, so that the password grant signs its member in
+signer, wrong = f"events-{RUN}@events-{RUN}.test", f"wrong-{secrets.token_hex(8)}"
+signer_id, events_tid = kc_user("matura", signer, "correct-horse-battery"), str(uuid.uuid4())
+sql(f"""INSERT INTO app_user (id, email, email_verified, status, version) VALUES ('{signer_id}', '{signer}', true, 'active', nextval('matura_version_seq'));
+INSERT INTO tenant (id, slug, name, kind, status, version, access_v2_at) VALUES ('{events_tid}', 'events-{RUN}', 'Events', 'company', 'active', nextval('matura_version_seq'), now());
+INSERT INTO membership (tenant_id, user_id, tenant_role, status, version) VALUES ('{events_tid}', '{signer_id}', 'owner', 'active', nextval('matura_version_seq'))""")
+session = direct_grant(signer)
+check("access_token" in session, f"the member signs in: {session.get('error_description', '')}")
+check("access_token" not in direct_grant(signer, wrong), "a wrong password does not")
+out = sess().post(f"{KC}/realms/matura/protocol/openid-connect/logout", data={
+    "client_id": "matura-console", "refresh_token": session.get("refresh_token", "")})
+check(out.status_code == 204, f"and signs out: {out.status_code} {out.text[:200]}")
+expected = {"user.signed_in", "user.sign_in_failed", "user.signed_out"}
+for _ in range(30):  # Keycloak reports them from a queue, beside the sign-in
+    recorded_events = set(sql(f"SELECT action FROM audit_event WHERE tenant_id = '{events_tid}' "
+                              f"AND actor_id = '{signer_id}'").split())
+    if expected <= recorded_events:
+        break
+    time.sleep(1)
+check(expected <= recorded_events,
+      f"the organisation's audit log has the sign-in, the failure and the sign-out: {sorted(recorded_events)}")
+check(sql(f"SELECT count(*) FROM audit_event WHERE tenant_id = '{events_tid}' AND data::text LIKE '%{wrong}%'") == "0",
+      "and nothing of what was typed as the password")
+
 # --- SSO ----------------------------------------------------------------------------------------------------------
 idp_realm = "wt-identity-acme-idp"
 A.delete(f"{KC}/admin/realms/{idp_realm}")
@@ -744,7 +769,7 @@ else:
               f"which offers the way back to the account page: {back}")
 
         r = mine(direct_grant(person)["access_token"], "DELETE", "/google")  # a token without a recent sign-in
-        check(r.status_code == 401 and r.json()["type"].endswith("/insufficient-user-authentication")
+        check(r.status_code == 401 and r.json()["type"] == "urn:matura:problem:insufficient-user-authentication"
               and r.json()["max_age"] == 300 and links(person) == ["google"],
               f"disconnecting wants a recent sign-in: {r.status_code} {r.text[:300]}")
         r = start(s, {"max_age": "300"})  # as the portal signs in again; this session is recent enough
@@ -772,7 +797,7 @@ else:
         check(not got["password"] and not google["can_unlink"] and google.get("reason") == "last-sign-in-method",
               f"the only way in is marked as such: {got}")
         r = mine(token, "DELETE", "/google")
-        check(r.status_code == 409 and r.json()["type"].endswith("/last-sign-in-method") and links(person) == ["google"],
+        check(r.status_code == 409 and r.json()["type"] == "urn:matura:problem:last-sign-in-method" and links(person) == ["google"],
               f"and is not disconnected: {r.status_code} {r.text[:300]}")
         r = start(s4, {"kc_action": "UPDATE_PASSWORD"})
         if page_kind(r) == "password":
@@ -957,7 +982,7 @@ def admin_refusal(t):
     b = sess()
     b.headers["Authorization"] = "Bearer " + t["access_token"]
     r = b.get(f"{MD}/admin/v1/stats")
-    return "" if r.status_code == 200 else r.json()["type"].rsplit("/", 1)[-1]
+    return "" if r.status_code == 200 else r.json()["type"].removeprefix("urn:matura:problem:")
 
 
 def jwt_claims(t):

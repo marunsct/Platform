@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/marunsct/Platform/internal/metrics/stats"
 	"github.com/marunsct/Platform/internal/store"
 )
 
@@ -68,10 +69,15 @@ func send(ctx context.Context, c *http.Client, provider string, req *http.Reques
 	if c == nil {
 		c = &http.Client{Timeout: 15 * time.Second}
 	}
+	start := time.Now()
 	res, err := c.Do(req.WithContext(ctx))
 	if err != nil {
+		if !errors.Is(ctx.Err(), context.Canceled) {
+			stats.Outbound(stats.Billing, "error", time.Since(start))
+		}
 		return fmt.Errorf("%s: %w", provider, err)
 	}
+	stats.Outbound(stats.Billing, stats.Status(res.StatusCode), time.Since(start))
 	defer res.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(res.Body, 64<<10))
 	if res.StatusCode/100 != 2 {
@@ -270,10 +276,17 @@ func (e *Exporter) Run(ctx context.Context) {
 	for {
 		lctx, release, ok, err := e.Store.TryLeader(ctx, exportLock)
 		if err == nil && ok {
-			if _, err := e.Round(lctx); err != nil && lctx.Err() == nil && e.Log != nil {
-				e.Log.Warn("billing export failed", "provider", e.Adapter.Name(), "err", err)
+			// the lock is held for one round only, so the loop has no standing leader to report
+			_, err := e.Round(lctx)
+			if lctx.Err() == nil {
+				stats.Round(stats.BillingExport, err)
+				if err != nil && e.Log != nil {
+					e.Log.Warn("billing export failed", "provider", e.Adapter.Name(), "err", err)
+				}
 			}
 			release()
+		} else if err == nil {
+			stats.Idle(stats.BillingExport)
 		}
 		select {
 		case <-ctx.Done():

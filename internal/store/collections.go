@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -826,27 +827,41 @@ func exportRoleCollections(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) (
 }
 
 // ListCollectionAssignments lists who holds a collection: members directly, directory groups, and the active members
-// who hold it through those groups (ThroughGroup).
-func (s *Store) ListCollectionAssignments(ctx context.Context, sc Scope, tenantID, id uuid.UUID) ([]RoleCollectionAssignment, error) {
-	out := []RoleCollectionAssignment{}
-	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
+// who hold it through those groups (ThroughGroup); people first, by email. A page at a time; next is "" on the last
+// page.
+func (s *Store) ListCollectionAssignments(ctx context.Context, sc Scope, tenantID, id uuid.UUID, p Page) (out []RoleCollectionAssignment, next string, err error) {
+	after, err := p.after("assignments", "bbssuu")
+	if err != nil {
+		return nil, "", err
+	}
+	out = []RoleCollectionAssignment{}
+	err = s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
 		if _, err := getCollection(ctx, tx, tenantID, id, false); err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `SELECT a.id, a.collection_id, a.subject, a.user_id, u.email, u.display_name,
-				coalesce(a.group_name, ''), a.source, false, a.created_by, a.created_at
-			FROM role_collection_assignment a LEFT JOIN app_user u ON u.id = a.user_id
-			WHERE a.tenant_id = $1 AND a.collection_id = $2
-			UNION ALL
-			SELECT mp.id, mp.collection_id, 'user', gm.user_id, u.email, u.display_name, mp.group_name, 'directory', true,
-				mp.created_by, mp.created_at
-			FROM role_collection_assignment mp
-			JOIN scim_group g ON g.tenant_id = mp.tenant_id AND `+scimGroupMatches+`
-			JOIN scim_group_member gm ON gm.tenant_id = g.tenant_id AND gm.group_id = g.id
-			JOIN membership m ON m.tenant_id = gm.tenant_id AND m.user_id = gm.user_id AND m.status = 'active'
-			JOIN app_user u ON u.id = gm.user_id
-			WHERE mp.tenant_id = $1 AND mp.collection_id = $2 AND mp.subject = 'group'
-			ORDER BY 3 DESC, 5 NULLS LAST, 7, 4`, tenantID, id)
+		rows, err := tx.Query(ctx, `WITH held AS (
+				SELECT a.id, a.collection_id, a.subject, a.user_id, u.email, u.display_name,
+					coalesce(a.group_name, '') AS group_name, a.source, false AS through_group, a.created_by, a.created_at
+				FROM role_collection_assignment a LEFT JOIN app_user u ON u.id = a.user_id
+				WHERE a.tenant_id = $1 AND a.collection_id = $2
+				UNION ALL
+				SELECT mp.id, mp.collection_id, 'user', gm.user_id, u.email, u.display_name, mp.group_name, 'directory', true,
+					mp.created_by, mp.created_at
+				FROM role_collection_assignment mp
+				JOIN scim_group g ON g.tenant_id = mp.tenant_id AND `+scimGroupMatches+`
+				JOIN scim_group_member gm ON gm.tenant_id = g.tenant_id AND gm.group_id = g.id
+				JOIN membership m ON m.tenant_id = gm.tenant_id AND m.user_id = gm.user_id AND m.status = 'active'
+				JOIN app_user u ON u.id = gm.user_id
+				WHERE mp.tenant_id = $1 AND mp.collection_id = $2 AND mp.subject = 'group')
+			SELECT id, collection_id, subject, user_id, email, display_name, group_name, source, through_group, created_by,
+				created_at
+			FROM held
+			WHERE $3 OR (subject = 'group', email IS NULL, coalesce(email, ''), group_name,
+				coalesce(user_id, '00000000-0000-0000-0000-000000000000'), id) > ($4::boolean, $5::boolean, $6, $7, $8::uuid, $9::uuid)
+			ORDER BY subject = 'group', email IS NULL, coalesce(email, ''), group_name,
+				coalesce(user_id, '00000000-0000-0000-0000-000000000000'), id
+			LIMIT $10`, tenantID, id, after == nil, keyAt(after, 0) == "true", keyAt(after, 1) == "true",
+			keyAt(after, 2), keyAt(after, 3), uuidOr(keyAt(after, 4)), uuidOr(keyAt(after, 5)), p.Size()+1)
 		if err != nil {
 			return err
 		}
@@ -858,7 +873,21 @@ func (s *Store) ListCollectionAssignments(ctx context.Context, sc Scope, tenantI
 		})
 		return err
 	})
-	return nonNilSlice(out), err
+	if err != nil {
+		return nil, "", err
+	}
+	out, next = cut(out, p, "assignments", func(a RoleCollectionAssignment) []string {
+		email, user := "", uuid.Nil
+		if a.Email != nil {
+			email = *a.Email
+		}
+		if a.UserID != nil {
+			user = *a.UserID
+		}
+		return []string{strconv.FormatBool(a.Subject == "group"), strconv.FormatBool(a.Email == nil), email, a.Group,
+			user.String(), a.ID.String()}
+	})
+	return nonNilSlice(out), next, nil
 }
 
 // --- changing ---------------------------------------------------------------------------------------------------
@@ -1521,7 +1550,7 @@ func (s *Store) GetMemberAccess(ctx context.Context, sc Scope, tenantID, userID 
 				viaGroup[h.ID] = h.Groups[0]
 			}
 		}
-		sources, err := grantSources(ctx, tx, tenantID)
+		sources, err := grantSources(ctx, tx, tenantID, nil)
 		if err != nil {
 			return err
 		}

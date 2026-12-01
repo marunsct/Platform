@@ -491,7 +491,7 @@ func TestAssistantTurnStreams(t *testing.T) {
 	// refusals come before the stream, as problems
 	code, prob := e.member.do("POST", e.base()+"/conversations/"+conv+"/turns", map[string]any{"message": "my key is " +
 		"-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----"})
-	if code != http.StatusUnprocessableEntity || !strings.HasSuffix(prob["type"].(string), "/secret-in-message") {
+	if code != http.StatusUnprocessableEntity || !strings.HasSuffix(prob["type"].(string), ":secret-in-message") {
 		t.Fatalf("a secret in the message: %d %v", code, prob)
 	}
 	code, prob = e.member.do("POST", e.base()+"/conversations/"+ids.New().String()+"/turns", map[string]any{"message": "hi"})
@@ -591,7 +591,7 @@ func TestAssistantConfirmation(t *testing.T) {
 	id = e.proposal(e.owner, conv, "remove_member", map[string]any{"user_id": e.member.user.String(), "reason": "asked"},
 		"remove", emailOf(e.member))
 	code, prob := e.owner.do("POST", e.base()+"/actions/"+id+":confirm", map[string]any{"typed": "yes"})
-	if code != http.StatusUnprocessableEntity || !strings.HasSuffix(prob["type"].(string), "/confirmation-mismatch") {
+	if code != http.StatusUnprocessableEntity || !strings.HasSuffix(prob["type"].(string), ":confirmation-mismatch") {
 		t.Fatalf("wrong word: %d %v", code, prob)
 	}
 	out = e.owner.must(http.StatusOK, "POST", e.base()+"/actions/"+id+":confirm", map[string]any{"typed": emailOf(e.member)})
@@ -777,7 +777,7 @@ func TestAssistantOrganisationSetting(t *testing.T) {
 		t.Fatalf("turned off: %v", a)
 	}
 	code, prob := e.member.do("POST", e.base()+"/conversations", nil)
-	if code != http.StatusForbidden || !strings.HasSuffix(prob["type"].(string), "/assistant-organisation") {
+	if code != http.StatusForbidden || !strings.HasSuffix(prob["type"].(string), ":assistant-organisation") {
 		t.Fatalf("a conversation while off: %d %v", code, prob)
 	}
 	audit := e.owner.must(http.StatusOK, "GET", "/v1/tenants/"+e.tid+"/audit?action=tenant.assistant", nil)["items"].([]any)
@@ -904,7 +904,7 @@ func TestAssistantAnswerAndRepeat(t *testing.T) {
 		t.Fatalf("a value outside the options: %v", out)
 	}
 	e.turnWith(e.owner, conv, map[string]any{"answer": map[string]any{"ask_id": ask.ID, "values": [][]string{{member}, {"admin"}}, "other": nil}})
-	if code, out := e.owner.do("POST", turns, map[string]any{"answer": map[string]any{"ask_id": ask.ID, "values": [][]string{{member}, {"admin"}}}}); code != http.StatusConflict || !strings.HasSuffix(fmt.Sprint(out["type"]), "/question-answered") {
+	if code, out := e.owner.do("POST", turns, map[string]any{"answer": map[string]any{"ask_id": ask.ID, "values": [][]string{{member}, {"admin"}}}}); code != http.StatusConflict || !strings.HasSuffix(fmt.Sprint(out["type"]), ":question-answered") {
 		t.Fatalf("answered twice: %d %v", code, out)
 	}
 	th := e.owner.must(http.StatusOK, "GET", e.base()+"/conversations/"+conv, nil)

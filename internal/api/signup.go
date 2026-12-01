@@ -150,7 +150,11 @@ func (s *Server) listSignupLinks(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	links, err := s.store.ListSignupLinks(r.Context(), sc, tid)
+	page, ok := pageOf(w, r)
+	if !ok {
+		return
+	}
+	links, next, err := s.store.ListSignupLinks(r.Context(), sc, tid, page)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -165,8 +169,10 @@ func (s *Server) listSignupLinks(w http.ResponseWriter, r *http.Request) {
 		items = append(items, s.signupLinkView(tid, l, m.TenantRole == "owner" || m.TenantRole == "admin"))
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]any{"allowed": s.signup().On && planAllows,
-		"unverified_allowed": s.signup().UnverifiedAllowed, "max_uses": s.signup().MaxUses, "items": items})
+	out := listPage(items, next)
+	out["allowed"], out["unverified_allowed"], out["max_uses"] = s.signup().On && planAllows,
+		s.signup().UnverifiedAllowed, s.signup().MaxUses
+	writeJSON(w, http.StatusOK, out)
 }
 
 // createSignupLink is POST /v1/tenants/{tid}/signup-links (owners and admins). The answer holds the link's address and
@@ -318,7 +324,7 @@ func (s *Server) joinBySignupLink(w http.ResponseWriter, r *http.Request) {
 	}
 	sum := sha256.Sum256([]byte(in.Code))
 	if ok, retry := s.signup().joins.Take(hex.EncodeToString(sum[:])); !ok {
-		rateLimited(w, retry)
+		rateLimited(w, "signup", retry)
 		return
 	}
 	p := principalFrom(r.Context())

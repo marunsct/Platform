@@ -186,7 +186,7 @@ func TestPlatformManagedPlacements(t *testing.T) {
 	for _, name := range []string{"sb", "sh"} {
 		op.must(http.StatusOK, "POST", "/admin/v1/tenants/"+tenants[name]+":suspend", map[string]any{"reason": "unpaid"})
 		code, p := app.do("POST", "/v1/apps/"+slug+"/placements/"+tenants[name]+"/credentials", "")
-		if code != http.StatusConflict || !strings.HasSuffix(fmt.Sprint(p["type"]), "/tenant-suspended") {
+		if code != http.StatusConflict || !strings.HasSuffix(fmt.Sprint(p["type"]), ":tenant-suspended") {
 			t.Fatalf("%s credentials while suspended: %d %v", name, code, p)
 		}
 	}

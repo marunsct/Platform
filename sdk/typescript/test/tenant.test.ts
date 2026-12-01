@@ -276,7 +276,7 @@ describe("tenantClient", { skip: adminUrl ? false : "MATURA_TEST_DATABASE_URL is
         await assert.rejects(check(c, a), (err: unknown) => {
           assert.ok(err instanceof TenantSuspended && err.cause instanceof MaturaAPIError && err.cause.status === 409);
           assert.equal(tenantProblem(err)!.status, 403);
-          assert.match(tenantProblem(err)!.body, /\/tenant-suspended/);
+          assert.match(tenantProblem(err)!.body, /"urn:matura:problem:tenant-suspended"/);
           return true;
         });
       }
@@ -300,7 +300,7 @@ describe("tenantClient", { skip: adminUrl ? false : "MATURA_TEST_DATABASE_URL is
         assert.ok(err instanceof TenantNotReady && err.state === state);
         const p = tenantProblem(err)!;
         assert.deepEqual([p.status, p.headers["retry-after"]], [503, "5"]);
-        assert.match(p.body, /\/tenant-not-ready/);
+        assert.match(p.body, /"urn:matura:problem:tenant-not-ready"/);
         return true;
       });
     }

@@ -1,6 +1,13 @@
 {{- $fullname := include "matura.fullname" . -}}
 {{- $transitTokens := include "matura.transitTokens" . | fromYamlArray -}}
 {{- $transitTokenDir := "/var/run/secrets/matura/transit" -}}
+{{- /* the Secrets maturad reads besides the control plane's own (checksum/secrets) */}}
+{{- $refs := list (include "matura.dbSecret" .) .Values.smtp.existingSecret .Values.trustedCA.existingSecret .Values.openfga.presharedKeySecret .Values.keycloak.socialProviders.google.existingSecret .Values.keycloak.socialProviders.github.existingSecret -}}
+{{- if eq .Values.keys.provider "transit" }}{{- $refs = append $refs .Values.keys.transit.tokenSecret }}{{- end }}
+{{- range .Values.keys.previous }}{{- if eq (toString .provider) "transit" }}{{- $refs = append $refs ((.transit).tokenSecret) }}{{- end }}{{- end }}
+{{- /* a chart-made database Secret changes with these values, which a lookup does not show before the upgrade */}}
+{{- $dbValues := "" }}
+{{- if not .Values.database.existingSecret }}{{- $dbValues = printf "%s %s" .Values.database.url .Values.database.workerUrl }}{{- end -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -20,11 +27,12 @@ spec:
       annotations:
         checksum/config: {{ toJson .Values.maturad | sha256sum | trunc 16 }}
         checksum/secrets: {{ include "matura.secretData" . | sha256sum | trunc 16 }}
+        checksum/refs: {{ printf "%s %s" (include "matura.refsChecksum" (list . $refs)) $dbValues | sha256sum | trunc 16 }}
         {{- with .Values.serviceAccount }}
         # a workload identity is given to a pod when it is created, so a changed ServiceAccount restarts them
         checksum/serviceaccount: {{ toJson . | sha256sum | trunc 16 }}
         {{- end }}
-        {{- with omit (.Values.maturad.podAnnotations | default dict) "checksum/config" "checksum/secrets" "checksum/serviceaccount" }}
+        {{- with omit (.Values.maturad.podAnnotations | default dict) "checksum/config" "checksum/secrets" "checksum/refs" "checksum/serviceaccount" }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
     spec:
@@ -88,6 +96,9 @@ spec:
             {{- end }}
             {{- if and .Values.keycloak.socialProviders.google.existingSecret .Values.keycloak.socialProviders.google.hostedDomain }}
             - { name: MATURA_SOCIAL_GOOGLE_HOSTED_DOMAIN, value: {{ .Values.keycloak.socialProviders.google.hostedDomain | quote }} }
+            {{- end }}
+            {{- with .Values.maturad.maxTokenLifetime }}
+            - { name: MATURA_MAX_TOKEN_LIFETIME, value: {{ . | quote }} }
             {{- end }}
             - { name: MATURA_PORTAL_CLIENT_ID, value: {{ .Values.maturad.portalClientID | quote }} }
             - { name: MATURA_PUBLIC_URL, value: {{ .Values.publicURL | quote }} }
@@ -176,6 +187,8 @@ spec:
             {{- end }}
             - name: MATURA_INTERNAL_TOKEN
               valueFrom: { secretKeyRef: { name: {{ include "matura.secrets" . }}, key: internalToken } }
+            - name: MATURA_INTERNAL_TOKEN_PREVIOUS    # set only while the token is being changed
+              valueFrom: { secretKeyRef: { name: {{ include "matura.secrets" . }}, key: internalTokenPrevious, optional: true } }
             # /internal/v1 on a port the public Service and the ingress do not reach
             - { name: MATURA_INTERNAL_ADDR, value: ":6007" }
             {{- if .Values.internalAPI.onPublicPort }}
@@ -187,6 +200,18 @@ spec:
             {{- if .addr }}
             - { name: MATURA_SMTP_ADDR, value: {{ .maturadAddr | default .addr | quote }} }
             - { name: MATURA_SMTP_FROM, value: {{ .from | quote }} }
+            {{- /* smtp.maturadAddr beside "tls" is the server's STARTTLS address, as before maturad spoke TLS from the
+                   first byte. A setting given in maturad.extraEnv replaces this one. */}}
+            {{- $smtpSecurity := .security | default "starttls" }}
+            {{- if and (eq $smtpSecurity "tls") .maturadAddr }}
+            {{- $smtpSecurity = "starttls" }}
+            {{- end }}
+            {{- range $.Values.maturad.extraEnv }}
+            {{- if eq .name "MATURA_SMTP_SECURITY" }}{{- $smtpSecurity = "" }}{{- end }}
+            {{- end }}
+            {{- with $smtpSecurity }}
+            - { name: MATURA_SMTP_SECURITY, value: {{ . | quote }} }
+            {{- end }}
             {{- if .existingSecret }}
             - name: MATURA_SMTP_USER
               valueFrom: { secretKeyRef: { name: {{ .existingSecret }}, key: user } }

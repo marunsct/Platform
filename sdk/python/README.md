@@ -70,6 +70,72 @@ orgs = await api.my_tenants(user_token)   # orgs[i]["slug"], ["name"], ["selecta
 
 It answers for the token's app and user only; the app's secret is not sent. `SyncMaturaAPI` has it too.
 
+## Calls to maturad: errors and retries
+
+An error answer raises `matura.MaturaAPIError`, which is also an `httpx.HTTPStatusError`. It has `status`, `problem`
+(the problem document's `type` without its `urn:matura:problem:` prefix: `"tenant-suspended"`, `"tenant-not-ready"`,
+`"rate-limited"`, …; `matura.problem_name` also reads the earlier form, `https://matura.dev/problems/<name>`),
+`detail` and `retry_after` (seconds, or `None`):
+
+```python
+try:
+    await api.placement(tenant_id)
+except MaturaAPIError as e:
+    if e.problem == "tenant-suspended":
+        ...
+```
+
+Calls that are safe to repeat are made up to 3 more times after 429, 502, 503, 504 and failed connections (not after a
+timeout), waiting as `Retry-After` says or a short, growing time; a call gives up rather than wait over 30 seconds in
+all, and cancelling the task ends the waiting. That covers every GET and PUT, the POSTs that only read or repeat
+harmlessly (credentials, data keys, permission checks and relation writes, usage and quotas), and the other POSTs,
+which carry an `Idempotency-Key` made for each call. `MaturaAPI(..., retries=0)` makes each request once, as does a
+`with matura.no_retry():` block; the tenant routers do so, as they serve held credentials instead. Requests are sent
+with `User-Agent: matura-sdk-python/<version>`.
+
+## Plan entitlements, usage and quotas
+
+```python
+from matura import EntitlementCache, Usage
+
+features = EntitlementCache(api)                                   # one per process
+if await features.has(p.tenant_id, "export"):
+    ...
+quota = await api.consume_quota(p.tenant_id, Usage(id=run_id, meter="runs", quantity=1))   # before the work
+if not quota.allowed:
+    ...                                                            # quota.used, quota.limit
+await api.record_usage(p.tenant_id, [Usage(id=run_id, meter="tokens", quantity=812)])      # after it
+```
+
+Use ids that name the work (a run or job id): usage with an id seen before counts nothing. `EntitlementCache` keeps a
+tenant's entitlements for 30 s (`ttl`). Older ones are returned at once and refreshed in the background, so only a
+tenant it does not hold waits for maturad; while maturad cannot be reached `get` returns the older entry
+(`last_error` says why) and asks again after 5 s at the earliest. It holds at most 10,000 tenants (`max_tenants`).
+Call `forget(tenant_id)` on `matura.tenant.updated`. Synchronous code: `SyncEntitlementCache(SyncMaturaAPI(...))`.
+
+## Encrypted fields (crypto-shredding)
+
+```python
+from matura import FieldCipher                                     # SyncFieldCipher for synchronous code
+
+cipher = FieldCipher(api)                                          # one per process
+sealed = await cipher.encrypt(p.tenant_id, email, f"users.email:{user_id}")     # a text value "mfe1:…"
+email = (await cipher.decrypt(p.tenant_id, sealed, f"users.email:{user_id}")).decode()
+```
+
+Values are encrypted here (AES-256-GCM) under a data key sealed with the tenant's key, and every Matura SDK reads
+them. The last argument binds a value to its place: decrypting needs the same. Once a tenant is deleted its values
+cannot be opened again (`TenantKeyDestroyed`); `TenantKeyUnavailable` means the tenant's own key refused (try
+later), and `FieldError` a value that was changed or belongs elsewhere. Plaintext data keys are kept in memory only: a
+tenant's key for new values for an hour (`max_age`), keys that opened values for 5 minutes, at most 10,000
+(`max_keys`). Call `cipher.forget(tenant_id)` on `matura.tenant.deleted`.
+
+## The inbox of applied events
+
+`contract.apply` records each event id in `matura_inbox`. `Sync.catch_up` and `TenantSync.catch_up` delete ids older
+than 7 days, at most once an hour per object, in transactions of their own (at most 100,000 ids a time). An app that
+runs neither calls `await contract.prune_inbox(conn)` itself (10,000 ids a call; it returns how many).
+
 ## Database sessions per tenant
 
 An app with more than one service (technical specification §7.9) uses `bindings`, `binding`, `register_binding`,
@@ -239,5 +305,6 @@ PostgreSQL, tenant routing and migrations included).
 
 - When no signing keys can be loaded, verification fails with `KeysUnavailable`: answer 503, not 401.
 - The webhook receiver refuses bodies over 1 MiB (`max_bytes`).
-- A snapshot adds and updates rows but removes none, so after missed changes an app reconciles removed roles and
-  organisations itself (contract §7, "What a snapshot does not repair").
+- Snapshots are read a page at a time (`snapshot_pages`, `index`, `tenants`, 1,000 rows a page); after the whole snapshot the bootstrap
+  repairs what it cannot carry as rows: deleted roles and their grants, tenants that turned the app off or were deleted
+  or purged, with the app's hooks (`Contract.apply_left`, `Contract.reconcile`; contract §7). Hooks must be idempotent.

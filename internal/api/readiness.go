@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/marunsct/Platform/internal/metrics/stats"
 	"github.com/marunsct/Platform/internal/readiness"
 	"github.com/marunsct/Platform/internal/store"
 )
@@ -34,7 +35,8 @@ func (s *Server) SetReadiness(in readiness.Install) {
 func (s *Server) readinessFacts(ctx context.Context) (readiness.Facts, error) {
 	op := store.Scope{Operator: true}
 	f := readiness.Facts{Now: time.Now().UTC(), Install: s.install,
-		Latest: map[string]*readiness.Evidence{}, Recent: map[string]int{}}
+		Latest: map[string]*readiness.Evidence{}, Recent: map[string]int{},
+		UntrustedForwarded: stats.UntrustedForwardedCount()}
 	chains, err := s.store.AuditVerifications(ctx, op)
 	if err != nil {
 		return f, err
@@ -69,6 +71,16 @@ func (s *Server) readinessFacts(ctx context.Context) (readiness.Facts, error) {
 	}
 	f.Webhooks = readiness.Webhooks{Active: w.Active, Failing: w.Failing, Failed: w.Failed,
 		Disabled: w.Disabled, Dropped: w.Dropped}
+	tokens, err := s.store.ListOperatorTokens(ctx, op)
+	if err != nil {
+		return f, err
+	}
+	for _, t := range tokens {
+		if t.Live(f.Now) {
+			f.OperatorTokens = append(f.OperatorTokens, readiness.OperatorToken{Name: t.Name, CreatedAt: t.CreatedAt,
+				LastUsedAt: t.LastUsedAt, ExpiresAt: t.ExpiresAt})
+		}
+	}
 	since := f.Now.Add(-90 * 24 * time.Hour)
 	for kind := range readiness.EvidenceKinds {
 		latest, err := s.store.ListEvidence(ctx, op, kind, nil, 1)

@@ -529,6 +529,7 @@ func (ts *turnState) newForm(t *Task, origin string) (FormWidget, error) {
 	f := FormWidget{Type: WidgetForm, ID: ids.New(), Task: t.ID, Title: t.Title, Description: t.Description, Origin: origin,
 		Values: map[string]any{}, Suggested: []string{}, State: FormOpen}
 	cache := map[string][]AskOption{}
+	partial := map[string]bool{} // sources with more than the options given
 	load := func(source, arg string) ([]AskOption, error) {
 		key := source + "\x00" + arg
 		if o, ok := cache[key]; ok {
@@ -542,7 +543,10 @@ func (ts *turnState) newForm(t *Task, origin string) (FormWidget, error) {
 				opts = slices.DeleteFunc(opts, func(o AskOption) bool { return o.Value == "owner" })
 			}
 		} else {
-			opts, err = ts.sourceOptions(source, arg)
+			var more bool
+			if opts, more, err = ts.sourceOptions(source, arg); more {
+				partial[key] = true
+			}
 		}
 		if err == nil {
 			cache[key] = opts
@@ -570,7 +574,7 @@ func (ts *turnState) newForm(t *Task, origin string) (FormWidget, error) {
 			switch {
 			case len(tf.Options) > 0:
 				for _, o := range tf.Options {
-					ff.Options = append(ff.Options, AskOption{Value: o.Value, Label: o.Label, Description: o.Description})
+					ff.Options = append(ff.Options, AskOption(o))
 				}
 			case tf.Depends != "":
 				ff.OptionsBy = by(tf.Source, offered[tf.Depends])
@@ -582,6 +586,11 @@ func (ts *turnState) newForm(t *Task, origin string) (FormWidget, error) {
 				}
 			case tf.Source != "":
 				ff.Options, err = load(tf.Source, tf.SourceArg)
+			}
+			if err == nil && tf.Source != "" && tf.Depends == "" && partial[tf.Source+"\x00"+tf.SourceArg] {
+				// never cut without a sign: the form says that the organisation has more than it offers
+				ff.Help = strings.TrimSpace(ff.Help + fmt.Sprintf(" Only the first %d are offered here; for another, "+
+					"use the page in the portal.", len(ff.Options)))
 			}
 			if err != nil {
 				if tf.Required {

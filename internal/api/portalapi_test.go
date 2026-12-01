@@ -368,7 +368,7 @@ func TestPortalSettings(t *testing.T) {
 	globexPortal := map[string]any{"mode": "external", "external_url": "https://www.globex.test/apps",
 		"redirect_uris": []string{"https://www.globex.test/cb"}, "client": "public"}
 	if code, out := stranger.do("PUT", "/v1/tenants/"+gid+"/portal", globexPortal); code != http.StatusForbidden ||
-		!strings.HasSuffix(out["type"].(string), "/external-portals-off") {
+		!strings.HasSuffix(out["type"].(string), ":external-portals-off") {
 		t.Errorf("connecting against the plan: %d %v", code, out)
 	}
 	if got := stranger.must(http.StatusOK, "GET", "/v1/tenants/"+gid+"/portal", nil); got["allowed"] != false {
@@ -684,7 +684,7 @@ func TestPortalAPI(t *testing.T) {
 	// a suspended organisation: its member is told, a non-member is not
 	op.must(http.StatusOK, "POST", "/admin/v1/tenants/"+tid+":suspend", map[string]any{"reason": "test"})
 	if code, out := member.do("GET", "/v1/portal/acme", nil); code != http.StatusForbidden ||
-		!strings.HasSuffix(out["type"].(string), "/tenant-suspended") {
+		!strings.HasSuffix(out["type"].(string), ":tenant-suspended") {
 		t.Errorf("suspended, member: %d %v", code, out)
 	}
 	if code, _ := stranger.do("GET", "/v1/portal/acme", nil); code != http.StatusNotFound {
@@ -705,7 +705,7 @@ func TestPortalAPI(t *testing.T) {
 
 	// disconnected: its tokens stop at once, and so do the preflights
 	owner.must(http.StatusNoContent, "DELETE", "/v1/tenants/"+tid+"/portal/external", nil)
-	later := e.token(member.user, tid, func(c jwt.MapClaims) { c["iat"] = time.Now().Add(2 * time.Second).Unix() })
+	later := e.token(member.user, tid, func(c jwt.MapClaims) { c["iat"] = time.Now().Add(10 * time.Second).Unix() })
 	if code, h, out := e.call(later, "GET", "/v1/portal/acme", origin); code != http.StatusUnauthorized ||
 		h.Get("Access-Control-Allow-Origin") != "" {
 		t.Errorf("after disconnecting: %d %v %v", code, h, out)

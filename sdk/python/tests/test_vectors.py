@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The shared token and apply vectors (docs/contract/test-vectors.json) that every Matura SDK runs."""
 
+import base64
 import json
 from datetime import UTC, datetime
 from pathlib import Path
@@ -10,7 +11,17 @@ import jwt.api_jwt
 import pytest
 from sqlalchemy import create_engine, text
 
-from matura import MaturaAPI, Revocations, Sync, Verifier
+from matura import (
+    FieldCipher,
+    FieldError,
+    MaturaAPI,
+    MaturaAPIError,
+    Revocations,
+    Sync,
+    SyncFieldCipher,
+    SyncMaturaAPI,
+    Verifier,
+)
 from matura.contract import Contract, ddl
 from matura.tokens import InvalidToken
 
@@ -97,3 +108,89 @@ async def test_apply_vectors():
                 if "is_default" in row:
                     row["is_default"] = bool(row["is_default"])
             assert got == want, table
+
+
+def _key_server(request: httpx.Request) -> httpx.Response:
+    """maturad's data-key endpoints with the vectors' keys: it issues the first and unwraps any of them."""
+    f = VECTORS["fields"]
+    if request.url.path.endswith("/data-keys"):
+        return httpx.Response(201, json={**f["keys"][0], "key_version": 1})
+    assert request.url.path.endswith("/data-keys:unwrap")
+    wrapped = json.loads(request.content)["wrapped"]
+    plain = next((k["plaintext"] for k in f["keys"] if k["wrapped"] == wrapped), None)
+    return httpx.Response(200, json={"plaintext": plain}) if plain else httpx.Response(422, json={})
+
+
+def _apis(handler):
+    app = VECTORS["fields"]["app"]
+    return (MaturaAPI("http://maturad", app, app, "s", client=httpx.AsyncClient(transport=httpx.MockTransport(handler))),
+            SyncMaturaAPI("http://maturad", app, app, "s",
+                          client=httpx.Client(transport=httpx.MockTransport(handler))))
+
+
+@pytest.mark.parametrize("case", VECTORS["fields"]["cases"], ids=lambda c: c["name"])
+async def test_field_vectors(case):
+    api, sync_api = _apis(_key_server)
+    cipher, sync_cipher = FieldCipher(api), SyncFieldCipher(sync_api)
+    args = (case["tenant"], case["value"], case["aad"])
+    if not case["valid"]:
+        with pytest.raises(FieldError):
+            await cipher.decrypt(*args)
+        with pytest.raises(FieldError):
+            sync_cipher.decrypt(*args)
+        return
+    plain = base64.b64decode(case["plaintext"])
+    assert await cipher.decrypt(*args) == plain
+    assert sync_cipher.decrypt(*args) == plain
+    # and what this SDK writes for the same place has the same form and opens again
+    for sealed in (await cipher.encrypt(case["tenant"], plain, case["aad"]),
+                   sync_cipher.encrypt(case["tenant"], plain, case["aad"])):
+        prefix, wrapped, body = sealed.split(":")
+        assert prefix == "mfe1" and "=" not in sealed
+        assert wrapped == base64.urlsafe_b64encode(
+            base64.b64decode(VECTORS["fields"]["keys"][0]["wrapped"])).decode().rstrip("=")
+        assert len(body) == len(base64.urlsafe_b64encode(bytes(12 + len(plain) + 16)).decode().rstrip("="))
+        assert await FieldCipher(api).decrypt(case["tenant"], sealed, case["aad"]) == plain
+
+
+@pytest.mark.parametrize("sync", [False, True], ids=["async", "sync"])
+@pytest.mark.parametrize("call", VECTORS["quota"]["calls"], ids=lambda c: c["name"])
+async def test_quota_vectors(call, sync):
+    def handler(request: httpx.Request) -> httpx.Response:
+        want = call["request"]
+        assert (request.method, request.url.path) == (want["method"], want["path"])
+        assert (json.loads(request.content) if request.content else None) == want["body"]
+        return httpx.Response(call["status"], json=call["response"])
+
+    api = _apis(handler)[1 if sync else 0]
+    tenant, op, args = VECTORS["quota"]["tenant"], call["call"], call["args"]
+    if op == "entitlements":
+        out = api.entitlements(tenant)
+    elif op == "record_usage":
+        out = api.record_usage(tenant, args["events"])
+    else:
+        out = api.consume_quota(tenant, args)
+    if not sync:
+        out = await out
+    if op == "entitlements":
+        want = call["response"]
+        assert (out.tenant_id, out.version, dict(out.features), out.plan) == (
+            want["tenant_id"], want["version"], want["features"], want["plan"])
+        assert out.has("export") and not out.has("sso") and not out.has("unknown")
+        assert [(m.meter, m.period, m.period_start, m.used, m.limit, m.hard) for m in out.meters] == [
+            (m["meter"], m["period"], datetime.fromisoformat(m["period_start"]), m["used"], m["limit"], m["hard"])
+            for m in want["meters"]]
+    elif op == "record_usage":
+        assert out == call["result"]
+    else:
+        assert {k: getattr(out, k) for k in call["result"]} == call["result"]
+
+
+@pytest.mark.parametrize("case", VECTORS["problems"]["cases"], ids=lambda c: c["name"])
+def test_problem_vectors(case):
+    request = httpx.Request("GET", "http://maturad/v1/apps/notes/snapshot")
+    e = MaturaAPIError(httpx.Response(case["status"], headers=case["headers"], content=case["body"].encode(),
+                                      request=request))
+    assert (e.status, e.problem, e.detail, e.retry_after) == (
+        case["status"], case["problem"], case["detail"], case["retry_after"])
+    assert isinstance(e, httpx.HTTPStatusError) and e.response.status_code == case["status"]

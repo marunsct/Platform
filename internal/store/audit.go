@@ -22,7 +22,9 @@ import (
 // Actor is who caused a change, as the audit log records it. The API puts it in the request context; work with no
 // actor in its context (the provisioner, the relay) is recorded as "system".
 type Actor struct {
-	Kind  string // user, operator, app, system, agent, service or directory (a SCIM connection)
+	// user, operator, app, system, agent, service, directory (a SCIM connection) or operator-token (an operator API
+	// token, whose id is ID)
+	Kind  string
 	ID    uuid.UUID
 	Email string
 	// OnBehalfOf is the person an agent acts for in a delegated call (token act claim): ID is then the agent.
@@ -330,9 +332,10 @@ func audit(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, action, target st
 // auditOperator repeats in the installation chain what an operator did to a tenant with operator powers, so that
 // operators' actions can be reviewed without reading any tenant's log (technical specification §13.1). data holds
 // what the operator set, never what the tenant keeps. It does nothing for anyone else. Call it after the change's
-// other records: the installation chain's head is then held for the shortest time, and taken last.
+// other records: the installation chain's head is then held for the shortest time, and taken last. An operator
+// token's work is an operator's.
 func auditOperator(ctx context.Context, tx pgx.Tx, sc Scope, tenantID uuid.UUID, action string, data map[string]any) error {
-	if !sc.Operator || ActorFrom(ctx).Kind != "operator" {
+	if kind := ActorFrom(ctx).Kind; !sc.Operator || (kind != "operator" && kind != OperatorActorKind) {
 		return nil
 	}
 	return audit(ctx, tx, uuid.Nil, "operator."+action, "tenants/"+tenantID.String(), data)

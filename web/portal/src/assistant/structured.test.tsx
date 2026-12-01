@@ -332,7 +332,7 @@ describe("a task form", () => {
   it("filled in by the assistant is tagged, shows what the server refuses at its fields, and can be cancelled", async () => {
     const filled = form({ origin: "assistant", values: { email: "ben@acme.test", tenant_role: "admin" }, suggested: ["email", "tenant_role"], steps: [form().steps[0]] });
     const view = await asking([["form", filled]], {
-      [`POST ${C1}/tasks/f1:submit`]: { status: 422, body: { type: "https://matura.dev/problems/invalid", detail: "that address is a member already", fields: { email: "That address is a member already." } } },
+      [`POST ${C1}/tasks/f1:submit`]: { status: 422, body: { type: "urn:matura:problem:invalid", detail: "that address is a member already", fields: { email: "That address is a member already." } } },
       [`POST ${C1}/tasks/f1:cancel`]: { body: { ...filled, state: "cancelled" } },
     });
     const f = await screen.findByRole("group", { name: "Form: Invite someone" });

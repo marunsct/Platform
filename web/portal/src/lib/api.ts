@@ -5,6 +5,9 @@
 // never runs twice.
 import type { Auth } from "./auth";
 
+/** Starts the type of every problem document maturad answers. */
+export const PROBLEM_TYPE_PREFIX = "urn:matura:problem:";
+
 /** The problem type of a 401 for a session that is good but too old, or too weak, for the action (RFC 9470). */
 const STEP_UP = "insufficient-user-authentication";
 
@@ -28,8 +31,12 @@ export class ApiError extends Error {
     this.name = "ApiError";
   }
 
-  /** The last segment of the problem type, e.g. "forbidden", "last-owner", "conflict". */
+  /**
+   * The name in the problem type, e.g. "forbidden", "last-owner", "conflict": what follows `urn:matura:problem:`, or the
+   * last path segment of the earlier form (https://matura.dev/problems/<name>).
+   */
   get code(): string {
+    if (this.type.startsWith(PROBLEM_TYPE_PREFIX)) return this.type.slice(PROBLEM_TYPE_PREFIX.length);
     return this.type.split("/").pop() ?? "";
   }
 

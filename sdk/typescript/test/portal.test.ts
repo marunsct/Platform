@@ -116,10 +116,10 @@ class Stub {
     if (seen.path.startsWith("/v1/portal/")) {
       if (this.apiProblem) {
         const { status, type, detail } = this.apiProblem;
-        return { status, body: { type: `https://matura.dev/problems/${type}`, status, detail } };
+        return { status, body: { type: `urn:matura:problem:${type}`, status, detail } };
       }
       if (!this.accessTokens.has(seen.authorization?.replace("Bearer ", "") ?? "")) {
-        return { status: 401, body: { type: "https://matura.dev/problems/unauthenticated", detail: "invalid access token" } };
+        return { status: 401, body: { type: "urn:matura:problem:unauthenticated", detail: "invalid access token" } };
       }
       if (seen.path.endsWith("/apps")) {
         return { status: 200, body: { items: [{ app: "notes", name: "Notes", url: "https://notes.test/", roles: ["viewer"], state: "ready" }] } };

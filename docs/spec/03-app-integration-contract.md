@@ -29,7 +29,7 @@ User information reaches an app through three channels, and lands in the same ta
 |---|---|---|---|
 | Access token | the caller: user, tenant, workspace, roles, versions | every request | authorisation without calling Matura |
 | Events (webhook, later NATS) | every change to tenants, workspaces, users, memberships, grants, placements | within seconds of the change | the app learns about people who are not signed in, and about removals |
-| Change feed | the same changes, from a cursor; or a full snapshot | start-up, hourly, after errors | brings what an event missed (a snapshot does not remove what was deleted, §7) |
+| Change feed | the same changes, from a cursor; or a full snapshot, a page at a time | start-up, hourly, after errors | brings what an event missed (what a snapshot cannot carry as rows is repaired after it, §7) |
 
 All three write through one SDK function, `apply(change)`, which keeps a row only if its `version` is newer than
 the stored one. Order and duplicates therefore do not matter.
@@ -193,7 +193,7 @@ it `MyTenants` (Go), `my_tenants` (Python) and `myTenants` (TypeScript).
 ## 3. Contract tables
 
 The tables are `matura.contract.v1`. Each SDK creates them (Python `Contract.create` / `create_sync`, which the
-migration helper calls; Go `Contract.Create`; TypeScript `ddl`), and the same SQL ships as files in `docs/contract/sql/`
+migration helper calls; Go `maturapg.Contract.Create`; TypeScript `ddl`), and the same SQL ships as files in `docs/contract/sql/`
 for other migration tools; an Alembic operation and Prisma and Goose files are **planned**. Only the SDK writes to
 them; the app reads and references them.
 
@@ -384,7 +384,7 @@ and arrives after it loses to the newer version, two renames applied out of orde
 snapshot repairs a row that kept an old name. An app applies `matura.grant.updated` like any other grant change (the
 row's `status` says whether it is active); it is not a new grant.
 
-From the token, the SDK (`apply_principal`, Go `ApplyPrincipal`, TypeScript `applyPrincipal`) inserts the user, tenant
+From the token, the SDK (`apply_principal`, Go `maturapg.Contract.ApplyPrincipal`, TypeScript `applyPrincipal`) inserts the user, tenant
 and membership rows only where they are missing, with version 0, when the app calls it. Token claims carry fewer fields
 than events; a token-created row is completed by the next event or feed read. Skipping the call while the token's `ver`
 is no newer than one already seen, so that most requests do no database write, is **planned**; until then an app that
@@ -408,12 +408,14 @@ Delivered as signed webhooks (TS7c) and, from M5, NATS subjects `matura.<tenant>
 | `matura.app.role.created`, `.updated`, `.deleted` | a role was created or edited in Matura; the app updates `matura_app_role`, and new tokens carry the new `perms` |
 | `matura.revocation.created` | tokens were revoked before they expire (technical specification §21): refuse tokens whose `sub` or `act.sub` is `user_id`, whose `tid` is `tenant_id` and `sid` is `session_id` when those are set, and whose `iat` is at or before `not_before`. Nothing to store in the contract tables; the SDKs keep these in memory for 15 minutes. `GET /v1/apps/{app}/revocations` lists the recent ones at start-up |
 
-Webhook headers: `Matura-Signature: t=<unix>,v1=<hex HMAC-SHA256 of "t.body">`, `Matura-Event-Id`. The receiver
-rejects signatures older than 5 minutes, records `id` in `matura_inbox`, applies, answers 2xx. Matura retries with
+Webhook headers: `Matura-Signature: t=<unix>,v1=<hex HMAC-SHA256 of "t.body">`, `Matura-Event-Id`. After an operator
+rotates the endpoint's secret the header carries one `v1` for each secret Matura signs with, the new secret's first and
+the replaced one's until it expires (`t=…,v1=<new>,v1=<old>`); the receiver accepts the event when any `v1` matches a
+secret it holds. The receiver rejects signatures older than 5 minutes, records `id` in `matura_inbox`, applies, answers 2xx. Matura retries with
 exponential backoff for 24 hours, then skips the event and marks the endpoint failing; the change feed covers the gap.
 An endpoint that has missed events the feed no longer keeps (30 days), or that has taken nothing for that long, is
 marked failed: nothing more is sent until an operator resumes or restarts it. A restart skips what was missed, so the
-app takes a snapshot, as it does when its feed cursor has expired. A snapshot does not repair deletions (§7).
+app takes a snapshot, as it does when its feed cursor has expired, and repairs what it cannot carry as rows (§7).
 
 Apps confirm work that Matura waits for (placement ready, tenant data deleted) by calling the API, not by the
 webhook response.
@@ -424,24 +426,35 @@ webhook response.
 order across all tenants that use the app, and `next_cursor`. `GET /v1/apps/{app}/snapshot?tenant=<id>` returns the
 current state for bootstrap. Each item carries `sequence`, its position in the feed, and cursors are such positions.
 
-**What a snapshot does not repair.** `GET /v1/apps/{app}/snapshot` without `tenant` answers the app's roles and the
-ids of the tenants that have the app enabled; with `tenant`, that tenant and its workspaces, users, memberships, grants
-and placement. Applying a snapshot adds and updates rows and removes none, and the SDKs do no more than that. So when
-changes were missed for good (an expired cursor, a restarted webhook endpoint):
+**A snapshot comes a page at a time.** `GET /v1/apps/{app}/snapshot` without `tenant` is the index: the app's roles
+(every live role, on every page), the ids of the tenants that have the app enabled (`tenants`) and the tenants that had
+it and turned it off, or are being or were deleted (`tenants_left`: each tenant's row with `app_status` and
+`app_version`, as they are now). With `tenant` it is that tenant and its workspaces, memberships, users, grants and
+placement, in that order; a tenant that turned the app off answers its row only, with `app_status: "disabled"`, and one
+that never had the app answers 404. `limit` (at most 5,000) rows come per page and `next_page` continues it, passed
+back as `page`; apply each page as it comes, in a transaction of its own, and continue the feed from the `cursor` of
+the index's first page. Without `limit` the whole snapshot comes in one answer, or `422 too-many-rows` when it holds
+more than 5,000 rows: a snapshot is never cut. Each page also carries `as_of_version`, the newest version handed out
+when it began.
 
-- a role deleted meanwhile stays in `matura_app_role`, and grants of it that the app still holds as `active` stay so:
-  Matura removes the role and its grants outright;
-- a tenant that disabled the app keeps its rows as they were: it is not listed any more, its snapshot answers 404, and
-  the hooks for `matura.tenant_app.disabled` do not run (nor for `matura.tenant.deleting` or `.deleted`, if it was
-  deleted afterwards);
-- a tenant being deleted, or deleted, that still has the app enabled gets its new `status` from its snapshot, but the
-  hooks for `matura.tenant.deleting` and `.deleted` do not run: a snapshot is applied as `tenant.updated`.
+**What a snapshot cannot carry as rows, and how it is repaired.** Applying a snapshot adds and updates rows. When
+changes were missed for good (an expired cursor, a restarted webhook endpoint), three things happened that no row
+shows: a role was deleted (Matura removes the role and its grants outright), a tenant turned the app off, and a tenant
+was deleted or purged. After the whole snapshot is applied the SDKs' `Sync` and `TenantSync` (Go `maturapg`, Python,
+TypeScript) repair them, and an app without an SDK does the same:
 
-The SDKs reconciling these is **planned**. Until then an app that takes a snapshot for such a reason does it itself:
-`roles` of the snapshot without `tenant` is the complete list, so any other role is deleted and its grants revoked; a
-tenant in `matura_tenant` that is not listed has disabled the app or been deleted; and for a tenant whose status is
-`deleting` the app deletes its data and confirms it (`…/placements/{tid}:deleted`), as it would on the event: Matura
-waits for that.
+- each `tenants_left` entry for a tenant the app holds gets the events it missed, built from the entry with its
+  versions: `matura.tenant.deleting` or `.deleted` (the row's version, when newer than the app's) and
+  `matura.tenant_app.disabled` (`app_version`), applied with the version rule and the app's hooks. Their ids are made
+  from those versions (`matura-snapshot:<what>:<tenant>:<version>`), so a repeated bootstrap runs no hook twice;
+- every role in `matura_app_role` with a version up to the index's `as_of_version` that the index does not name is
+  marked `deleted`, and the active grants of a deleted role (with a version up to it) are revoked;
+- every tenant in `matura_tenant`, not deleted, with a version up to `as_of_version`, that the index names neither in
+  `tenants` nor in `tenants_left` was purged: it is marked `deleted` and the hooks of `matura.tenant.deleted` run.
+
+For a tenant whose status is `deleting` the app deletes its data and confirms it (`…/placements/{tid}:deleted`), as it
+would on the event: Matura waits for that. A row the repair touches keeps its version, so any later change of it
+still applies.
 
 The SDKs' `Sync` and plain webhook receivers write to the one database they are given: enough when every tenant is in
 `shared` mode. In `schema` and `database` modes the contract tables live in each tenant's storage (§3), and the SDKs'
@@ -491,8 +504,9 @@ sync = TenantSync(MaturaAPI(MATURA_URL, "devflow", CLIENT_ID, CLIENT_SECRET), Co
 app.include_router(tenant_webhook_router(WEBHOOK_SECRET, sync, after_response=committed))
 ```
 
-Go (`TenantPool`) and TypeScript (`TenantClients`) route the same way; Go also has `Middleware` and webhook and
-`Sync` types, TypeScript `webhookHandler` and `Sync` (technical specification §7.5, the SDKs' READMEs).
+Go (`maturapg.TenantPool`) and TypeScript (`TenantClients`) route the same way; Go also has `Middleware`,
+`WebhookHandler` and `maturapg.Sync`, TypeScript `maturaMiddleware`, `withPrincipal`, `webhookHandler` and `Sync`
+(technical specification §7.5, the SDKs' READMEs; [what each SDK has](../guide/designing-apps-for-matura.md#what-each-sdk-has)).
 
 `Principal` (Python names): `user_id`, `tenant_id`, `tenant_slug`, `workspace_id`, `tenant_roles`, `roles`,
 `permissions`, `mfa`, `session_id`, `is_service`, `kind` (`human`, `service`, `agent`), `actor` (the agent of a
@@ -539,9 +553,9 @@ header or field their queue has.
 ready or are suspended (§8, technical specification §7.5), and the Python SDK's `python -m matura.migrate` migrates
 every tenant's storage and reports it ready (§7.6); apps in other languages do those steps with their own migration
 tool. Storage the app manages it routes itself, and it confirms deletion (`:deleted`) itself in every case. The
-credentials call (`POST /v1/apps/{app}/placements/{tid}/credentials`) answers `409` with a problem type ending
-`/tenant-suspended` for a suspended tenant, or one waiting for deletion, and `/conflict` for a placement that is not
-ready for it. In `shared` mode, and for storage the app manages, nothing but this refusal (which the SDKs notice within
+credentials call (`POST /v1/apps/{app}/placements/{tid}/credentials`) answers `409` with the problem type
+`urn:matura:problem:tenant-suspended` for a suspended tenant, or one waiting for deletion, and
+`urn:matura:problem:conflict` for a placement that is not ready for it (§12). In `shared` mode, and for storage the app manages, nothing but this refusal (which the SDKs notice within
 a minute, or at once when given the event) and the app's own check of `matura_tenant.status` keeps a suspended tenant
 out of its data.
 
@@ -577,14 +591,18 @@ The Node recipe shows the token-type check; the others need the same one (`typ` 
 
 ### 10.2 Verifying an event (level 2), any language
 
-1. Read `Matura-Signature: t=<unix>,v1=<hex>` and the raw request body.
+1. Read `Matura-Signature: t=<unix>,v1=<hex>[,v1=<hex>…]` and the raw request body.
 2. Refuse if `t` is more than 300 seconds from now.
-3. Compute `hex(HMAC-SHA256(secret, t + "." + body))` and compare with `v1` in constant time.
+3. Compute `hex(HMAC-SHA256(secret, t + "." + body))` and compare it in constant time with each `v1`: accept when any
+   one matches. There are two while the endpoint's secret is being rotated; hold the new secret (or both) by the end
+   of the overlap.
 4. Skip if `Matura-Event-Id` is already in `matura_inbox`; otherwise apply the change with the version rule (§5) and
    record the id, in one transaction.
 
 `docs/contract/test-vectors.json` (TS7e) holds signed sample events and sample tokens, so each implementation can be
-tested without a running Matura.
+tested without a running Matura. Its `fields`, `quota` and `problems` sections give values of field encryption under
+tenant keys (technical specification §9.2), the entitlement, usage and quota calls, and error answers, for a client
+that makes those calls too.
 
 ### 10.3 What ships for each language
 
@@ -656,3 +674,33 @@ never meet. Apps write tuples only on their own types. Each call accepts `"conte
 with `Retry-After`. SDK helpers: Python `MaturaAPI.check`, `batch_check`, `list_objects`, `write_relations`;
 TypeScript `MaturaAPI.check`, `batchCheck`, `listObjects`, `writeRelations`; Go `Client.Check`, `BatchCheck`,
 `ListObjects`, `WriteRelations`.
+
+## 12. Compatibility
+
+What an app, a script or an SDK may rely on, and how the API changes. Until 1.0 this contract is a proposal and
+anything may still change, each change named in the CHANGELOG and in [upgrading](../guide/upgrade.md); from 1.0 the
+rules below hold.
+
+**Frozen at 1.0.** Every operation of `api/openapi.yaml` marked `x-stability: stable`: its path and method, its
+parameters and request fields, the fields and meaning of its answers, its status codes and its problem types. Also the
+contract tables (§3), the events and their payloads (§6), the change feed (§7) and the token claims (§2). An operation
+marked `x-stability: preview` is new and may still change in a minor release; the CHANGELOG names every such change.
+
+**Problem types.** Every error is `application/problem+json` (RFC 9457) whose `type` is `urn:matura:problem:<name>`,
+for example `urn:matura:problem:tenant-suspended`. The names are listed in the `ProblemType` schema of
+`api/openapi.yaml`, and a test keeps that list equal to what maturad answers. Compare the name, never `detail` or
+`title`, which are for people and may be reworded. The SDKs give it as `problem` (Go `APIError.Problem`, Python
+`MaturaAPIError.problem`, TypeScript `MaturaAPIError.problem`). Releases before this form answered
+`https://matura.dev/problems/<name>`; the SDKs read both, and code of its own should take the name after the last `:`
+or `/`.
+
+**Changes that are not breaking**, made in any release without notice: new operations; new optional request fields
+and query parameters; new fields in answers and event payloads; new values of enums that only answers carry (a state,
+a status, a kind); new problem types; new event types; new headers. A client ignores the fields, events and headers it
+does not know, treats an unknown problem type by its status code, and an unknown enum value as "other".
+
+**Breaking changes** (removing or renaming anything frozen, changing a field's type or meaning, a new required field)
+come only in a new major version of the API under its own prefix (`/v2`), served beside the old one. Before an
+operation or field is removed it is deprecated: marked `deprecated: true` in `api/openapi.yaml`, named in the
+CHANGELOG, and answered with a `Deprecation` header (RFC 9745) and, once the date is set, a `Sunset` header (RFC 8594)
+at least six months ahead.

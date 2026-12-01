@@ -100,11 +100,16 @@ func TestRefusalsCannotFloodTheAuditLog(t *testing.T) {
 	}
 	const times, burst = 300, 5
 	long := strings.Repeat("x", 4000)
+	denied := series(t, `matura_denied_requests_total{reason="operator-only"}`)
 	for range times {
 		code, out := mallory.do("GET", "/admin/v1/"+long, nil)
-		if code != http.StatusForbidden || out["type"] != "https://matura.dev/problems/operator-only" {
+		if code != http.StatusForbidden || out["type"] != "urn:matura:problem:operator-only" {
 			t.Fatalf("%d %v", code, out)
 		}
+	}
+	// every refusal is counted, those the log's limit left out too
+	if got := series(t, `matura_denied_requests_total{reason="operator-only"}`) - denied; got != times {
+		t.Fatalf("%v refusals counted, want %d", got, times)
 	}
 	// the burst, and what a minute's allowance adds while the loop runs
 	if got := chain(nil); got.rows < 1 || got.rows > burst+1 || got.target > 512 || got.data > 512 {

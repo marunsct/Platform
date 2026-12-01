@@ -42,8 +42,11 @@ ents := &matura.EntitlementCache{Client: client, App: "devflow"}
 if ents.Has(ctx, tenantID, "pdf_export") { … }
 ```
 
-Without the Go SDK, call `POST /v1/apps/{app}/tenants/{tid}/quota:consume`, `…/usage` and
-`GET …/entitlements` with the app's client id and secret (HTTP Basic).
+The [Python](../../sdk/python/README.md#plan-entitlements-usage-and-quotas) (`consume_quota`, `record_usage`,
+`EntitlementCache`) and [TypeScript](../../sdk/typescript/README.md#plan-entitlements-usage-and-quotas)
+(`consumeQuota`, `recordUsage`, `EntitlementCache`) SDKs do the same. Without an SDK, call
+`POST /v1/apps/{app}/tenants/{tid}/quota:consume`, `…/usage` and `GET …/entitlements` with the app's client id and
+secret (HTTP Basic).
 
 ## 3. Send usage to billing
 

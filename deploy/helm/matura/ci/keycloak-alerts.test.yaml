@@ -1,0 +1,66 @@
+# promtool unit tests for the matura-keycloak group of templates/prometheusrule.yaml (run with ci/test-alerts.sh)
+rule_files: [keycloak-rules.yaml]
+evaluation_interval: 1m
+tests:
+  # a Keycloak that signs people in, some of whom mistype their password
+  - interval: 1m
+    input_series:
+      - series: 'up{namespace="test-ns",job="matura-keycloak",instance="a:9000"}'
+        values: '1+0x60'
+      - series: 'keycloak_user_events_total{namespace="test-ns",job="matura-keycloak",instance="a:9000",realm="matura",event="login",error=""}'
+        values: '0+54x60'
+      - series: 'keycloak_user_events_total{namespace="test-ns",job="matura-keycloak",instance="a:9000",realm="matura",event="login",error="invalid_user_credentials"}'
+        values: '0+6x60'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 60m
+        exp_samples: []
+  # no series at all
+  - interval: 1m
+    input_series: []
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 10m
+        exp_samples:
+          - labels: '{alertname="MaturaKeycloakDown"}'
+            value: 1
+  # every replica down, one of two is not enough to fire
+  - interval: 1m
+    input_series:
+      - series: 'up{namespace="test-ns",job="matura-keycloak",instance="a:9000"}'
+        values: '1+0x30'
+      - series: 'up{namespace="test-ns",job="matura-keycloak",instance="b:9000"}'
+        values: '0+0x30'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 20m
+        exp_samples: []
+  # most token requests fail, as while maturad cannot be asked what to put in a token
+  - interval: 1m
+    input_series:
+      - series: 'up{namespace="test-ns",job="matura-keycloak",instance="a:9000"}'
+        values: '1+0x60'
+      - series: 'keycloak_user_events_total{namespace="test-ns",job="matura-keycloak",instance="a:9000",realm="matura",event="code_to_token",error="unknown_error"}'
+        values: '0+50x60'
+      - series: 'keycloak_user_events_total{namespace="test-ns",job="matura-keycloak",instance="a:9000",realm="matura",event="login",error=""}'
+        values: '0+10x60'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 5m
+        exp_samples: []
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 20m
+        exp_samples:
+          - labels: '{alertname="MaturaSignInErrors"}'
+            value: 1
+  # a few failures with almost no traffic do not count
+  - interval: 1m
+    input_series:
+      - series: 'up{namespace="test-ns",job="matura-keycloak",instance="a:9000"}'
+        values: '1+0x60'
+      - series: 'keycloak_user_events_total{namespace="test-ns",job="matura-keycloak",instance="a:9000",realm="matura",event="login",error="invalid_user_credentials"}'
+        values: '0+1x60'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 30m
+        exp_samples: []

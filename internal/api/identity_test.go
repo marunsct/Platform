@@ -212,7 +212,7 @@ func TestMemberSessionsAndMFAReset(t *testing.T) {
 	// belonging to acme only is not enough: acme must verify the domain of bob's address
 	alice.must(http.StatusForbidden, "GET", m+bob.user.String()+"/sessions", nil)
 	code, out := alice.do("POST", m+carol.user.String()+":reset-mfa", nil)
-	if code != http.StatusForbidden || out["type"] != "https://matura.dev/problems/not-governed" {
+	if code != http.StatusForbidden || out["type"] != "urn:matura:problem:not-governed" {
 		t.Fatalf("carol: %d %v", code, out)
 	}
 	verifyDomain(t, alice, dns, aid, "example.test")

@@ -11,7 +11,9 @@ info:
       power, here and under `/v1/tenants`, is otherwise refused: 403 `operator-second-factor-required` (sign in with
       `acr_values=2`; off on installations upgraded until `MATURA_OPERATOR_SECOND_FACTOR=required`), or 403
       `operator-service-account` for a client's service account unless the installation allows it
-      (`MATURA_OPERATOR_SERVICE_ACCOUNTS`; technical specification §4). Agent tokens, their own or delegated, work only in the tenant of their `tid` (403
+      (`MATURA_OPERATOR_SERVICE_ACCOUNTS`; technical specification §4). Operator automation sends an operator token
+      (`mop_...`, `POST /admin/v1/operator-tokens`) instead: it reaches only the routes of its scopes (403
+      `operator-token-scope` elsewhere). Agent tokens, their own or delegated, work only in the tenant of their `tid` (403
       `token-tenant-mismatch` elsewhere) and not on `/v1/me/*` (except `GET /v1/me` and `/v1/me/tenants`),
       `POST /v1/tenants` or `POST /v1/invitations:accept`.
     - App backends send HTTP Basic with their client id and secret (`appBasic`) to `/v1/apps/{app}/changes`,
@@ -22,11 +24,23 @@ info:
     - Any `/v1` or `/admin/v1` request may answer 429 `rate-limited` with `Retry-After`: each signed-in principal and
       each app has a request budget (technical specification §9.4).
 
-    Errors are `application/problem+json`. Ids of other tenants, and ids that are not UUIDs, answer 404 so they
+    Errors are `application/problem+json` whose `type` is `urn:matura:problem:<name>`, a name of the `ProblemType`
+    schema. Ids of other tenants, and ids that are not UUIDs, answer 404 so they
     cannot be probed. Request bodies reject unknown fields (400). A POST under `/v1` or `/admin/v1` may carry an
     `Idempotency-Key`; a retry with the same key and body gets the stored response with `Idempotency-Replayed: true`.
     A response holding a one-time secret (`Cache-Control: no-store`) is not stored: its retry answers 409
     `idempotency-not-replayable`.
+
+    A change sent with `If-Match` (the `version` from the resource's `ETag`) is refused with 412 `version-mismatch`
+    when the resource changed since; the operations that take it list the `IfMatch` parameter (tenants, workspaces,
+    members, app roles, role collections, agents, SSO, the security policy, retention, the organisation's portal and
+    the assistant's settings). Other operations ignore the header.
+
+    Stability: each operation says `x-stability: stable` (frozen at 1.0: its parameters, fields, status codes and
+    problem types change only compatibly) or `preview` (may still change in a minor release, named in the CHANGELOG).
+    New operations, optional fields, answer fields, enum values of answers and problem types may be added in any
+    release; a removal is announced with `Deprecation` and `Sunset` headers first. The rules are in the app
+    integration contract, §12 (docs/spec/03-app-integration-contract.md).
   license:
     name: Apache-2.0
     identifier: Apache-2.0
@@ -101,6 +115,7 @@ paths:
   /healthz/live:
     get:
       operationId: live
+      x-stability: stable
       summary: Liveness probe
       tags: [health]
       security: []
@@ -110,6 +125,7 @@ paths:
   /healthz/ready:
     get:
       operationId: ready
+      x-stability: stable
       summary: Readiness probe
       description: Checks that the database answers. Answers 503 from the moment maturad starts to shut down.
       tags: [health]
@@ -122,6 +138,7 @@ paths:
   /trust:
     get:
       operationId: trustPage
+      x-stability: stable
       summary: Public trust page
       description: |
         The installation's public security posture: the readiness controls marked public, each in place, not in
@@ -149,6 +166,7 @@ paths:
   /trust.json:
     get:
       operationId: trustJSON
+      x-stability: stable
       summary: Public trust page as JSON
       description: The same content as `/trust`, machine-readable. Off unless `MATURA_TRUST_PAGE=on`.
       tags: [readiness]
@@ -165,6 +183,7 @@ paths:
   /.well-known/oauth-protected-resource:
     get:
       operationId: getProtectedResourceMetadata
+      x-stability: stable
       summary: maturad's API as an OAuth protected resource (RFC 9728)
       description: |
         Names the Keycloak realm as the authorisation server for maturad's API, so MCP clients and agents can
@@ -203,6 +222,7 @@ paths:
   /invitations/accept:
     get:
       operationId: invitationAcceptPage
+      x-stability: stable
       summary: Invitation accept page
       description: |
         Self-contained HTML page an invitation link opens. It shows the invitation (from `/invitations/preview`),
@@ -226,6 +246,7 @@ paths:
   /agents/consent:
     get:
       operationId: agentConsentPage
+      x-stability: stable
       summary: Agent consent screen
       description: |
         Self-contained HTML page an agent sends a person to (the `consent_required` refusal names it). It signs the
@@ -249,6 +270,7 @@ paths:
   /invitations/preview:
     get:
       operationId: previewInvitation
+      x-stability: stable
       summary: Preview an invitation
       description: 'Unauthenticated; the token is the credential. Responses are `Cache-Control: no-store`.'
       tags: [invitations]
@@ -273,6 +295,7 @@ paths:
   /signup/preview:
     get:
       operationId: previewSignup
+      x-stability: stable
       summary: Preview a sign-up link
       description: |
         Unauthenticated; the code is the credential (per-address limit `MATURA_RATE_LIMIT_PUBLIC`). What the portal's
@@ -325,6 +348,7 @@ paths:
   /portal/:
     get:
       operationId: portalApp
+      x-stability: stable
       summary: Customer portal
       description: |
         The customer portal, a single-page app embedded in maturad. Built files are served as they are (hashed
@@ -346,6 +370,7 @@ paths:
   /portal/config.json:
     get:
       operationId: portalConfig
+      x-stability: stable
       summary: Portal runtime configuration
       description: |
         What the portal needs to sign in: the OIDC issuer and the public client it uses (authorization code with
@@ -364,6 +389,7 @@ paths:
   /v1/me:
     get:
       operationId: getMe
+      x-stability: stable
       summary: The signed-in user
       tags: [me]
       responses:
@@ -402,6 +428,7 @@ paths:
           $ref: '#/components/responses/Forbidden'
     delete:
       operationId: deleteMe
+      x-stability: stable
       summary: Erase the signed-in user's account
       description: |
         GDPR erasure (technical specification §14.2), the same as an operator's `DELETE /admin/v1/users/{uid}`:
@@ -424,6 +451,7 @@ paths:
   /v1/me/export:
     get:
       operationId: exportMe
+      x-stability: stable
       summary: Export everything Matura holds about the signed-in user
       description: |
         GDPR access and portability (technical specification §14.2): the profile, memberships in every tenant (any
@@ -444,6 +472,7 @@ paths:
   /v1/me/tokens:revoke:
     post:
       operationId: revokeMyTokens
+      x-stability: stable
       summary: Stop all my tokens, everywhere
       description: |
         For a lost device: every access token of the caller issued until now is refused by maturad within a second
@@ -460,6 +489,7 @@ paths:
   /v1/me/consent-request:
     get:
       operationId: getConsentRequest
+      x-stability: stable
       summary: What an agent asks to do for me
       description: |
         For the consent screen (`/agents/consent?client_id=…`): the agent, its organisation, per app what it could do
@@ -488,6 +518,7 @@ paths:
   /v1/me/consents:
     get:
       operationId: listMyConsents
+      x-stability: stable
       summary: Agents I let act for me
       tags: [agents]
       responses:
@@ -509,6 +540,7 @@ paths:
           $ref: '#/components/responses/Forbidden'
     post:
       operationId: grantConsent
+      x-stability: stable
       summary: Let an agent act for me
       description: |
         People only (not agents or delegated calls). Replaces an earlier consent for the same agent; tokens got under
@@ -556,6 +588,7 @@ paths:
       - $ref: '#/components/parameters/id'
     delete:
       operationId: withdrawMyConsent
+      x-stability: stable
       summary: Withdraw my consent for an agent
       description: The agent gets no more tokens for the caller, and the ones it holds stop at once (§21).
       tags: [agents]
@@ -571,6 +604,7 @@ paths:
   /v1/me/tenants:
     get:
       operationId: listMyTenants
+      x-stability: stable
       summary: Tenants the signed-in user belongs to
       description: |
         Active memberships in tenants that are not being deleted, with the user's role; for tenant switchers and
@@ -617,9 +651,13 @@ paths:
   /v1/tenants:
     get:
       operationId: listTenants
+      x-stability: stable
       summary: List tenants
-      description: The caller's tenants; operators see all.
+      description: The caller's tenants by slug, a page at a time; operators see all.
       tags: [tenants]
+      parameters:
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListCursor'
       responses:
         '200':
           description: The tenants.
@@ -627,18 +665,24 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/TenantList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
     post:
       operationId: createTenant
+      x-stability: stable
       summary: Create a tenant
       description: |
         The caller becomes its owner. Only operators may set `plan`, `owner_id`, `owner_email` or a `kind` other than
         `company`. With `MATURA_TENANT_SIGNUP=operators` anyone else is refused (403 `tenant-signup-closed`), as is
         a person all of whose memberships came from sign-up links unless `MATURA_SIGNUP_MEMBERS_CREATE_TENANTS=on`
         (`GET /v1/me` says which as `can_create_tenant`).
+        For a caller who is not an operator, an account may own only so many organisations
+        (`MATURA_MAX_TENANTS_PER_USER`, 10 unless set; 402 `plan-limit` with `limit` `max_tenants`), and the new one
+        gets the installation's default plan, if it has one (`MATURA_DEFAULT_PLAN`).
         With `owner_email` (not together with `owner_id`) the tenant is created without any member,
         `awaiting_owner`, and an owner invitation is emailed to that address; the operator does not join it.
       tags: [tenants]
@@ -657,6 +701,8 @@ paths:
                   type: string
                 name:
                   type: string
+                  maxLength: 120
+                  description: At most 120 characters, without control characters (422 `invalid`).
                 kind:
                   type: string
                   enum: [company, shared, personal]
@@ -683,6 +729,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '402':
+          $ref: '#/components/responses/PlanLimit'
         '403':
           $ref: '#/components/responses/Forbidden'
         '409':
@@ -694,6 +742,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     get:
       operationId: getTenant
+      x-stability: stable
       summary: Get a tenant
       description: Members and operators. The `ETag` is the tenant's version, for `If-Match`.
       tags: [tenants]
@@ -715,6 +764,7 @@ paths:
           $ref: '#/components/responses/NotFound'
     patch:
       operationId: updateTenant
+      x-stability: stable
       summary: Update a tenant
       description: |
         Owners and admins may rename; only the tenant's owners set `support_access` (403 for operators who are not
@@ -734,6 +784,8 @@ paths:
               properties:
                 name:
                   type: string
+                  maxLength: 120
+                  description: At most 120 characters, without control characters (422 `invalid`).
                 plan:
                   type: string
                   description: Operators only.
@@ -778,6 +830,7 @@ paths:
           $ref: '#/components/responses/Unprocessable'
     delete:
       operationId: deleteTenant
+      x-stability: stable
       summary: Delete a tenant
       description: |
         Owners and operators. The tenant becomes `pending_deletion` with `purge_after` (default 30 days,
@@ -815,6 +868,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     post:
       operationId: restoreTenant
+      x-stability: stable
       summary: Restore a tenant pending deletion
       description: Owners and operators, until `purge_after`. The tenant returns to the status it had (a suspended tenant stays suspended).
       tags: [tenants]
@@ -840,6 +894,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     get:
       operationId: getEntitlements
+      x-stability: stable
       summary: Get the tenant's plan, limits and usage
       description: Members and operators.
       tags: [entitlements]
@@ -861,9 +916,13 @@ paths:
       - $ref: '#/components/parameters/tid'
     get:
       operationId: listTenantSupportAccess
+      x-stability: stable
       summary: List support access requests
-      description: Owners and admins see every request, decision and use (newest first, at most 200).
+      description: Owners and admins see every request, decision and use, newest first, a page at a time.
       tags: [support-access]
+      parameters:
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListCursor'
       responses:
         '200':
           description: The requests.
@@ -871,6 +930,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SupportAccessList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -883,6 +944,7 @@ paths:
       - $ref: '#/components/parameters/id'
     post:
       operationId: approveSupportAccess
+      x-stability: stable
       summary: Approve a support access request
       description: |
         Owners. The access starts now and lasts `duration_minutes`. 403 `support-access-off` while the tenant does not
@@ -911,6 +973,7 @@ paths:
       - $ref: '#/components/parameters/id'
     post:
       operationId: denySupportAccess
+      x-stability: stable
       summary: Deny a support access request
       description: Owners.
       tags: [support-access]
@@ -937,6 +1000,7 @@ paths:
       - $ref: '#/components/parameters/id'
     post:
       operationId: revokeSupportAccess
+      x-stability: stable
       summary: Revoke support access
       description: Owners. Ends a pending or active grant at once.
       tags: [support-access]
@@ -964,8 +1028,12 @@ paths:
       - $ref: '#/components/parameters/tid'
     get:
       operationId: listWorkspaces
+      x-stability: stable
       summary: List workspaces
       tags: [workspaces]
+      parameters:
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListCursor'
       responses:
         '200':
           description: The tenant's workspaces.
@@ -973,6 +1041,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/WorkspaceList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -981,6 +1051,7 @@ paths:
           $ref: '#/components/responses/NotFound'
     post:
       operationId: createWorkspace
+      x-stability: stable
       summary: Create a workspace
       description: Owners and admins.
       tags: [workspaces]
@@ -997,6 +1068,8 @@ paths:
               properties:
                 name:
                   type: string
+                  maxLength: 120
+                  description: At most 120 characters, without control characters (422 `invalid`).
       responses:
         '201':
           description: The new workspace.
@@ -1024,9 +1097,12 @@ paths:
       - $ref: '#/components/parameters/wid'
     patch:
       operationId: updateWorkspace
+      x-stability: stable
       summary: Update a workspace
       description: Owners and admins. Rename or archive.
       tags: [workspaces]
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
       requestBody:
         required: true
         content:
@@ -1037,6 +1113,8 @@ paths:
               properties:
                 name:
                   type: string
+                  maxLength: 120
+                  description: At most 120 characters, without control characters (422 `invalid`).
                 status:
                   type: string
                   enum: [active, archived, deleted]
@@ -1057,6 +1135,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
         '422':
           $ref: '#/components/responses/Unprocessable'
 
@@ -1066,8 +1146,13 @@ paths:
       - $ref: '#/components/parameters/tid'
     get:
       operationId: listMembers
+      x-stability: stable
       summary: List members
       tags: [members]
+      parameters:
+        - $ref: '#/components/parameters/MemberSearch'
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListCursor'
       responses:
         '200':
           description: The tenant's members, with email and display name.
@@ -1075,6 +1160,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/MembershipList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -1083,6 +1170,7 @@ paths:
           $ref: '#/components/responses/NotFound'
     post:
       operationId: addMember
+      x-stability: stable
       summary: Add a member
       description: |
         Owners and admins add someone who already has an account, by `user_id` or `email`, without asking them.
@@ -1136,12 +1224,15 @@ paths:
       - $ref: '#/components/parameters/uid'
     patch:
       operationId: updateMember
+      x-stability: stable
       summary: Change a member's role or status
       description: |
         Owners and admins; only owners make, change or unmake owners, active or deactivated. `status: deactivated`
         keeps the member, their role and grants, but stops their tokens for this tenant at once and refuses new ones;
         the last active owner cannot be deactivated (422).
       tags: [members]
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
       requestBody:
         required: true
         content:
@@ -1172,10 +1263,13 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
         '422':
           $ref: '#/components/responses/Unprocessable'
     delete:
       operationId: removeMember
+      x-stability: stable
       summary: Remove a member
       description: |
         Anyone may leave; removing someone else needs owner or admin, and removing an owner (active or deactivated)
@@ -1199,6 +1293,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     get:
       operationId: getLauncher
+      x-stability: stable
       summary: The apps the caller may open in the tenant
       description: |
         Any active member. Apps that are registered, active and enabled for the tenant, in which the caller holds at
@@ -1233,13 +1328,17 @@ paths:
       - $ref: '#/components/parameters/tid'
     get:
       operationId: listSignupLinks
+      x-stability: stable
       summary: List the tenant's sign-up links
       description: |
-        Owners and admins; operators with support access read it without the addresses. The newest first (at most
-        200). A link that still works has its `url` (the join page with its code), so that it can be copied again;
+        Owners and admins; operators with support access read it without the addresses. The newest first, a page at
+        a time. A link that still works has its `url` (the join page with its code), so that it can be copied again;
         one that no longer does reads `expired`, `used-up` or `revoked`, without `url`. `allowed` says whether the
         tenant may make links (`MATURA_SELF_SIGNUP` and the plan's `features.self_signup`). `Cache-Control: no-store`.
       tags: [signup]
+      parameters:
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListCursor'
       responses:
         '200':
           description: The links.
@@ -1249,6 +1348,8 @@ paths:
                 type: object
                 required: [allowed, unverified_allowed, max_uses, items]
                 properties:
+                  next_cursor:
+                    $ref: '#/components/schemas/Cursor'
                   allowed:
                     type: boolean
                   unverified_allowed:
@@ -1261,6 +1362,8 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/SignupLink'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -1269,6 +1372,7 @@ paths:
           $ref: '#/components/responses/NotFound'
     post:
       operationId: createSignupLink
+      x-stability: stable
       summary: Make a sign-up link
       description: |
         Owners and admins. Whoever holds the link and meets its rules joins the tenant as `member` (the role is
@@ -1361,6 +1465,7 @@ paths:
           format: uuid
     delete:
       operationId: revokeSignupLink
+      x-stability: stable
       summary: End a sign-up link
       description: |
         Owners and admins. The link stops working at once. People who joined with it stay members, unless
@@ -1398,6 +1503,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     get:
       operationId: adminSignupCounts
+      x-stability: stable
       summary: A tenant's sign-up links, counted
       description: |
         Operators. How many of the tenant's sign-up links work now, and how many of its members (not removed) joined
@@ -1423,6 +1529,7 @@ paths:
   /v1/signup:join:
     post:
       operationId: joinBySignupLink
+      x-stability: stable
       summary: Join a tenant with a sign-up link
       description: |
         Called by the signed-in person who opened the link (people only, not agents). Joins as `member`, with the
@@ -1487,6 +1594,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     get:
       operationId: listTenantApps
+      x-stability: stable
       summary: List the tenant's apps
       tags: [apps]
       responses:
@@ -1508,6 +1616,7 @@ paths:
       - $ref: '#/components/parameters/app'
     put:
       operationId: enableTenantApp
+      x-stability: stable
       summary: Enable an app for the tenant
       description: Owners and admins. Records where the tenant's data will live (placement `requested`).
       tags: [apps]
@@ -1532,6 +1641,7 @@ paths:
           $ref: '#/components/responses/Unprocessable'
     delete:
       operationId: disableTenantApp
+      x-stability: stable
       summary: Disable an app for the tenant
       description: Owners and admins.
       tags: [apps]
@@ -1553,6 +1663,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     get:
       operationId: listGrants
+      x-stability: stable
       summary: List role grants
       tags: [grants]
       parameters:
@@ -1567,6 +1678,8 @@ paths:
           schema:
             type: string
             format: uuid
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListCursor'
       responses:
         '200':
           description: The grants, each with its sources.
@@ -1576,6 +1689,8 @@ paths:
                 type: object
                 required: [items]
                 properties:
+                  next_cursor:
+                    $ref: '#/components/schemas/Cursor'
                   items:
                     type: array
                     items:
@@ -1590,6 +1705,7 @@ paths:
           $ref: '#/components/responses/NotFound'
     post:
       operationId: createGrant
+      x-stability: stable
       summary: Grant an app role
       description: Owners and admins. `workspace_id` scopes the grant to one workspace of a workspace-scoped app.
       tags: [grants]
@@ -1640,6 +1756,7 @@ paths:
       - $ref: '#/components/parameters/id'
     delete:
       operationId: revokeGrant
+      x-stability: stable
       summary: Revoke a grant
       description: |
         Owners and admins. A grant a role collection made is refused (409, naming the collection): it goes when no
@@ -1663,9 +1780,13 @@ paths:
       - $ref: '#/components/parameters/tid'
     get:
       operationId: listAgents
+      x-stability: stable
       summary: List the tenant's service accounts and agents
       description: Owners and admins. Deleted agents are not listed.
       tags: [agents]
+      parameters:
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListCursor'
       responses:
         '200':
           description: The agents, by name, with their grants.
@@ -1673,6 +1794,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AgentList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -1681,6 +1804,7 @@ paths:
           $ref: '#/components/responses/NotFound'
     post:
       operationId: createAgent
+      x-stability: stable
       summary: Create a service account or AI agent
       description: |
         Owners and admins. Creates a Keycloak confidential client (client credentials and standard token exchange,
@@ -1753,6 +1877,7 @@ paths:
       - $ref: '#/components/parameters/id'
     get:
       operationId: getAgent
+      x-stability: stable
       summary: One service account or agent
       tags: [agents]
       responses:
@@ -1770,6 +1895,7 @@ paths:
           $ref: '#/components/responses/NotFound'
     patch:
       operationId: patchAgent
+      x-stability: stable
       summary: Change, deactivate or reactivate an agent
       description: |
         Owners and admins. `status: deactivated` is the kill switch: maturad refuses every token for the agent and
@@ -1831,6 +1957,7 @@ paths:
           $ref: '#/components/responses/IdentityUnavailable'
     delete:
       operationId: deleteAgent
+      x-stability: stable
       summary: Delete an agent
       description: |
         Owners and admins. Deletes the Keycloak client (and its service-account user), revokes the agent's grants,
@@ -1855,6 +1982,7 @@ paths:
       - $ref: '#/components/parameters/id'
     get:
       operationId: listAgentConsents
+      x-stability: stable
       summary: Who approved an agent
       description: Owners and admins. Active, unexpired consents (§20.5).
       tags: [agents]
@@ -1889,6 +2017,7 @@ paths:
           format: uuid
     delete:
       operationId: withdrawAgentConsent
+      x-stability: stable
       summary: Withdraw a person's consent for an agent
       description: Owners and admins. The agent's tokens for that person stop at once (§21). Audited as `agent.consent_withdrawn`.
       tags: [agents]
@@ -1907,6 +2036,7 @@ paths:
       - $ref: '#/components/parameters/id'
     post:
       operationId: rotateAgentSecret
+      x-stability: stable
       summary: Rotate an agent's client secret
       description: Owners and admins. The old secret stops working at once. Audited as `agent.secret_rotated`.
       tags: [agents]
@@ -1932,6 +2062,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     get:
       operationId: listTenantPlacements
+      x-stability: stable
       summary: Where the tenant's app data lives
       description: >-
         `error` and `db_server_id` name the installation's servers: only operators get them; others see `db_server_id`
@@ -1956,6 +2087,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     get:
       operationId: listTenantBindings
+      x-stability: stable
       summary: What each app was given for this organisation
       description: |
         Members, and operators. One binding per enabled app and service (technical specification §7.9), without
@@ -1981,9 +2113,13 @@ paths:
       - $ref: '#/components/parameters/tid'
     get:
       operationId: listInvitations
+      x-stability: stable
       summary: List invitations
       description: Owners and admins. A pending invitation past `expires_at` lists as `expired`.
       tags: [invitations]
+      parameters:
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListCursor'
       responses:
         '200':
           description: The invitations.
@@ -1991,6 +2127,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/InvitationList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -1999,6 +2137,7 @@ paths:
           $ref: '#/components/responses/NotFound'
     post:
       operationId: createInvitation
+      x-stability: stable
       summary: Invite someone
       description: |
         Owners and admins; only owners invite owners. Emails a link valid for 7 days. App roles are checked up front.
@@ -2083,6 +2222,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     post:
       operationId: bulkInvitations
+      x-stability: stable
       summary: Invite people from a CSV
       description: |
         Owners and admins. A header row naming `email` and optionally `tenant_role`, `app_roles` (`app:role`
@@ -2143,6 +2283,7 @@ paths:
       - $ref: '#/components/parameters/id'
     post:
       operationId: resendInvitation
+      x-stability: stable
       summary: Resend an invitation
       description: |
         Owners and admins. Issues a new token and expiry (the old link stops working); works on pending and expired
@@ -2171,6 +2312,7 @@ paths:
       - $ref: '#/components/parameters/id'
     delete:
       operationId: revokeInvitation
+      x-stability: stable
       summary: Revoke an invitation
       description: |
         Owners and admins; ends a pending invitation. An invitation to be an owner is revoked, or replaced by a new
@@ -2193,6 +2335,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     get:
       operationId: listAudit
+      x-stability: stable
       summary: Read the tenant's audit log
       description: |
         Owners and admins (and operators). Newest first; pass `next_cursor` back as `cursor` for the next page
@@ -2226,6 +2369,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     get:
       operationId: exportAudit
+      x-stability: stable
       summary: Export the tenant's audit log
       description: |
         Owners and admins. Streams the chain oldest first as NDJSON, one `AuditEvent` per line with its hashes, so
@@ -2256,6 +2400,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     get:
       operationId: verifyAudit
+      x-stability: stable
       summary: Verify the tenant's audit chain
       description: |
         Owners and admins. A check recomputes every hash, checks each event links to the one before and that the
@@ -2292,6 +2437,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     get:
       operationId: listAuditSinks
+      x-stability: stable
       summary: List audit streaming destinations
       description: Owners and admins. Includes delivery state.
       tags: [audit]
@@ -2310,6 +2456,7 @@ paths:
           $ref: '#/components/responses/NotFound'
     post:
       operationId: createAuditSink
+      x-stability: stable
       summary: Add an audit streaming destination
       description: |
         Owners and admins; at most 10. maturad POSTs new events in chain order as NDJSON batches signed with
@@ -2362,6 +2509,7 @@ paths:
       - $ref: '#/components/parameters/id'
     patch:
       operationId: updateAuditSink
+      x-stability: stable
       summary: Change an audit streaming destination
       description: Owners and admins. Change the URL, or disable and re-enable delivery.
       tags: [audit]
@@ -2398,6 +2546,7 @@ paths:
           $ref: '#/components/responses/Unprocessable'
     delete:
       operationId: deleteAuditSink
+      x-stability: stable
       summary: Delete an audit streaming destination
       description: Owners and admins.
       tags: [audit]
@@ -2415,6 +2564,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     get:
       operationId: getSecurityPolicy
+      x-stability: stable
       summary: Read the tenant's security policy
       description: Owners and admins. A tenant that never set one gets the default (nothing enforced, version 0).
       tags: [security]
@@ -2436,6 +2586,7 @@ paths:
           $ref: '#/components/responses/NotFound'
     put:
       operationId: putSecurityPolicy
+      x-stability: stable
       summary: Replace the tenant's security policy
       description: |
         Owners and admins. maturad enforces `allowed_email_domains` on new invitations (422 otherwise) and
@@ -2501,6 +2652,7 @@ paths:
   /v1/invitations:accept:
     post:
       operationId: acceptInvitation
+      x-stability: stable
       summary: Accept an invitation
       description: |
         Called by the signed-in invitee. 410 when the invitation is accepted, revoked or expired, the tenant is not
@@ -2550,9 +2702,13 @@ paths:
       - $ref: '#/components/parameters/tid'
     get:
       operationId: listExports
+      x-stability: stable
       summary: List the tenant's data exports
-      description: Owners and operators. The 50 newest, newest first.
+      description: Owners and operators. Newest first, a page at a time.
       tags: [privacy]
+      parameters:
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListCursor'
       responses:
         '200':
           description: The exports.
@@ -2560,6 +2716,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/TenantExportList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -2568,6 +2726,7 @@ paths:
           $ref: '#/components/responses/NotFound'
     post:
       operationId: createExport
+      x-stability: stable
       summary: Export the tenant's data
       description: |
         Owners and operators (technical specification §14.1). Queues a job; the privacy worker builds a JSON bundle
@@ -2602,6 +2761,7 @@ paths:
       - $ref: '#/components/parameters/id'
     get:
       operationId: getExport
+      x-stability: stable
       summary: Read an export's state
       description: Owners and operators.
       tags: [privacy]
@@ -2624,6 +2784,7 @@ paths:
       - $ref: '#/components/parameters/id'
     get:
       operationId: downloadExport
+      x-stability: stable
       summary: Download a ready export
       description: |
         Owners and operators, for 24 hours after the export is ready; then the bundle is deleted (410). Each
@@ -2655,6 +2816,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     get:
       operationId: getRetention
+      x-stability: stable
       summary: Read the tenant's audit retention and legal hold
       description: Owners and admins. A tenant that never set one gets the default (400 days, no hold, version 0).
       tags: [privacy]
@@ -2676,6 +2838,7 @@ paths:
           $ref: '#/components/responses/NotFound'
     put:
       operationId: putRetention
+      x-stability: stable
       summary: Set the tenant's audit retention and legal hold
       description: |
         Owners and operators. The privacy worker deletes audit events older than `retention_days` (hourly) by
@@ -2729,6 +2892,7 @@ paths:
   /v1/apps:
     get:
       operationId: listApps
+      x-stability: stable
       summary: List apps
       description: Apps registered in this installation.
       tags: [apps]
@@ -2748,6 +2912,7 @@ paths:
       - $ref: '#/components/parameters/slug'
     get:
       operationId: listAppRoles
+      x-stability: stable
       summary: List an app's roles
       tags: [apps]
       responses:
@@ -2768,6 +2933,7 @@ paths:
       - $ref: '#/components/parameters/slug'
     put:
       operationId: applyAppManifest
+      x-stability: stable
       summary: Register or update an app from its manifest
       description: >-
         Operators. The manifest's `slug` must match the URL (or be left out). Applying the same manifest again
@@ -2814,6 +2980,7 @@ paths:
       - $ref: '#/components/parameters/slug'
     post:
       operationId: createAppRole
+      x-stability: stable
       summary: Create an app role
       description: Operators. Permissions must be in the app's catalogue.
       tags: [operator, apps]
@@ -2867,9 +3034,12 @@ paths:
           type: string
     patch:
       operationId: updateAppRole
+      x-stability: stable
       summary: Change an app role
       description: Operators. Marks the role edited, so later manifests leave it alone.
       tags: [operator, apps]
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
       requestBody:
         required: true
         content:
@@ -2905,10 +3075,13 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
         '422':
           $ref: '#/components/responses/Unprocessable'
     delete:
       operationId: deleteAppRole
+      x-stability: stable
       summary: Delete an app role
       description: Operators.
       tags: [operator, apps]
@@ -2932,6 +3105,7 @@ paths:
       - $ref: '#/components/parameters/slug'
     get:
       operationId: listAppSecrets
+      x-stability: stable
       summary: List an app's client secrets
       description: Operators. Secret values are never listed.
       tags: [operator, apps]
@@ -2950,6 +3124,7 @@ paths:
           $ref: '#/components/responses/NotFound'
     post:
       operationId: createAppSecret
+      x-stability: stable
       summary: Create a client secret
       description: 'Operators. The response carries the secret once (`Cache-Control: no-store`).'
       tags: [operator, apps]
@@ -2988,6 +3163,7 @@ paths:
       - $ref: '#/components/parameters/id'
     delete:
       operationId: revokeAppSecret
+      x-stability: stable
       summary: Revoke a client secret
       description: Operators.
       tags: [operator, apps]
@@ -3007,6 +3183,7 @@ paths:
       - $ref: '#/components/parameters/slug'
     get:
       operationId: listWebhooks
+      x-stability: stable
       summary: List an app's webhook endpoints
       description: Operators. Includes delivery state.
       tags: [operator, apps]
@@ -3025,6 +3202,7 @@ paths:
           $ref: '#/components/responses/NotFound'
     post:
       operationId: createWebhook
+      x-stability: stable
       summary: Add a webhook endpoint
       description: 'Operators. The response carries the signing secret once (`Cache-Control: no-store`).'
       tags: [operator, apps]
@@ -3067,6 +3245,7 @@ paths:
       - $ref: '#/components/parameters/id'
     patch:
       operationId: updateWebhook
+      x-stability: stable
       summary: Change a webhook endpoint
       description: |
         Operators. Change the URL, or disable and re-enable delivery. Setting `active` retries at once, where the
@@ -3108,6 +3287,7 @@ paths:
           $ref: '#/components/responses/Unprocessable'
     delete:
       operationId: deleteWebhook
+      x-stability: stable
       summary: Delete a webhook endpoint
       description: Operators.
       tags: [operator, apps]
@@ -3126,6 +3306,7 @@ paths:
       - $ref: '#/components/parameters/id'
     post:
       operationId: restartWebhook
+      x-stability: stable
       summary: Restart a failed endpoint, skipping what it missed
       description: |
         Operators (§8). A `failed` endpoint (or one the change feed has pruned past) becomes `active` at the current
@@ -3171,6 +3352,7 @@ paths:
       - $ref: '#/components/parameters/id'
     post:
       operationId: rotateWebhookSecret
+      x-stability: stable
       summary: Replace a webhook endpoint's signing secret
       description: |
         Operators. Makes a new signing secret. Until the old one expires, every delivery carries two `v1` signatures in
@@ -3190,8 +3372,11 @@ paths:
                 overlap_seconds:
                   type: integer
                   minimum: 0
+                  maximum: 604800
                   default: 86400
-                  description: How long the old secret still signs; 0 ends it at once.
+                  description: |
+                    How long the old secret still signs; 0 ends it at once. A secret replaced by an earlier rotation
+                    stops signing when this one is made.
       responses:
         '200':
           description: The endpoint, with its new signing secret.
@@ -3215,6 +3400,7 @@ paths:
       - $ref: '#/components/parameters/id'
     post:
       operationId: testWebhook
+      x-stability: stable
       summary: Send a test event
       description: Operators. Sends a signed `matura.ping` event now and reports what the receiver answered.
       tags: [operator, apps]
@@ -3238,6 +3424,7 @@ paths:
   /admin/v1/plans:
     get:
       operationId: listPlans
+      x-stability: stable
       summary: List plans
       description: Operators.
       tags: [operator]
@@ -3262,6 +3449,7 @@ paths:
           type: string
     put:
       operationId: putPlan
+      x-stability: stable
       summary: Create or replace a plan
       description: Operators.
       tags: [operator]
@@ -3317,6 +3505,7 @@ paths:
       - $ref: '#/components/parameters/app'
     put:
       operationId: assignDBServer
+      x-stability: stable
       summary: Assign the database server of a placement
       description: |
         Operators. Says which server a platform-managed placement is created on, while it is `requested` or `failed`;
@@ -3362,6 +3551,7 @@ paths:
       - $ref: '#/components/parameters/service'
     put:
       operationId: assignBindingInstance
+      x-stability: stable
       summary: Assign the instance of a binding
       description: |
         Operators. As `assignDBServer`, for any of the app's services (that call is this one for `main`): says which
@@ -3406,6 +3596,7 @@ paths:
       - $ref: '#/components/parameters/service'
     post:
       operationId: adminMarkBindingDataDeleted
+      x-stability: stable
       summary: Confirm for an app that a binding's data is deleted
       description: |
         Operators, with a second factor, for an app that is gone and cannot confirm (a disabled app too). Only while
@@ -3434,6 +3625,7 @@ paths:
   /admin/v1/service-instances:
     get:
       operationId: listServiceInstances
+      x-stability: stable
       summary: List service instances
       description: |
         Operators. The engines registered for bindings (technical specification §7.9), of every kind or of one. Admin
@@ -3459,6 +3651,7 @@ paths:
           $ref: '#/components/responses/Forbidden'
     post:
       operationId: createServiceInstance
+      x-stability: stable
       summary: Register a service instance
       description: |
         Operators. The admin password is stored encrypted. The address may be private: it is not filtered, as database
@@ -3525,6 +3718,7 @@ paths:
       - $ref: '#/components/parameters/id'
     patch:
       operationId: updateServiceInstance
+      x-stability: stable
       summary: Change a service instance
       description: Operators. Drain or disable it, move it, or rotate the admin password.
       tags: [operator, bindings]
@@ -3570,6 +3764,7 @@ paths:
           $ref: '#/components/responses/Unprocessable'
     delete:
       operationId: deleteServiceInstance
+      x-stability: stable
       summary: Remove a service instance
       description: Operators. Refused (422) while bindings use it; drain it first.
       tags: [operator, bindings]
@@ -3591,6 +3786,7 @@ paths:
       - $ref: '#/components/parameters/id'
     post:
       operationId: testServiceInstance
+      x-stability: stable
       summary: Test a service instance
       description: |
         Operators. Connects with the stored admin credentials, to every server of a cluster or primary with replicas,
@@ -3614,6 +3810,7 @@ paths:
   /admin/v1/db-servers:
     get:
       operationId: listDBServers
+      x-stability: stable
       summary: List database servers
       description: Operators. Admin passwords are never returned.
       tags: [operator, placements]
@@ -3630,6 +3827,7 @@ paths:
           $ref: '#/components/responses/Forbidden'
     post:
       operationId: createDBServer
+      x-stability: stable
       summary: Register a database server
       description: Operators. The admin password is stored encrypted.
       tags: [operator, placements]
@@ -3687,6 +3885,7 @@ paths:
       - $ref: '#/components/parameters/id'
     patch:
       operationId: updateDBServer
+      x-stability: stable
       summary: Change a database server
       description: Operators. Drain or disable it, move it, or rotate the admin password.
       tags: [operator, placements]
@@ -3732,6 +3931,7 @@ paths:
           $ref: '#/components/responses/Unprocessable'
     delete:
       operationId: deleteDBServer
+      x-stability: stable
       summary: Remove a database server
       description: Operators. Refused (422) while placements use it; drain it first.
       tags: [operator, placements]
@@ -3753,6 +3953,7 @@ paths:
       - $ref: '#/components/parameters/id'
     post:
       operationId: testDBServer
+      x-stability: stable
       summary: Test a database server
       description: Operators. Connects with the stored admin credentials and reports whether provisioning can use it.
       tags: [operator, placements]
@@ -3774,6 +3975,7 @@ paths:
   /admin/v1/audit:
     get:
       operationId: adminListAudit
+      x-stability: stable
       summary: Read the audit log across the installation
       description: |
         Operators. Every chain, or one with `tenant` (a tenant id, or `installation` for events with no tenant:
@@ -3804,6 +4006,7 @@ paths:
   /admin/v1/audit:verify:
     get:
       operationId: adminVerifyAudit
+      x-stability: stable
       summary: Verify one audit chain
       description: >-
         Operators. The chain of `tenant`, or the installation chain without it. The answer is the result the
@@ -3836,6 +4039,7 @@ paths:
   /admin/v1/audit/export:
     get:
       operationId: adminExportAudit
+      x-stability: stable
       summary: Export the installation's audit log
       description: |
         Operators. Streams the installation chain (events with no tenant) oldest first as NDJSON, one `AuditEvent` per
@@ -3862,6 +4066,7 @@ paths:
   /admin/v1/audit/sinks:
     get:
       operationId: listInstallationAuditSinks
+      x-stability: stable
       summary: List the installation log's streaming destinations
       description: Operators. Includes delivery state. A tenant's destinations are not among them.
       tags: [operator, audit]
@@ -3878,6 +4083,7 @@ paths:
           $ref: '#/components/responses/Forbidden'
     post:
       operationId: createInstallationAuditSink
+      x-stability: stable
       summary: Stream the installation log to a destination
       description: |
         Operators; at most 10. As `POST /v1/tenants/{tid}/audit/sinks`, for the installation chain: tenants' events
@@ -3926,6 +4132,7 @@ paths:
       - $ref: '#/components/parameters/id'
     patch:
       operationId: updateInstallationAuditSink
+      x-stability: stable
       summary: Change a destination of the installation log
       description: Operators. Change the URL, or disable and re-enable delivery.
       tags: [operator, audit]
@@ -3962,6 +4169,7 @@ paths:
           $ref: '#/components/responses/Unprocessable'
     delete:
       operationId: deleteInstallationAuditSink
+      x-stability: stable
       summary: Delete a destination of the installation log
       description: Operators.
       tags: [operator, audit]
@@ -3977,6 +4185,7 @@ paths:
   /admin/v1/operator-tokens:
     get:
       operationId: listOperatorTokens
+      x-stability: stable
       summary: List operator API tokens
       description: |
         Operators, from a person's own sign-in with a second factor; an operator token is refused here (403). Newest
@@ -3995,6 +4204,7 @@ paths:
           $ref: '#/components/responses/Forbidden'
     post:
       operationId: createOperatorToken
+      x-stability: stable
       summary: Make an operator API token
       description: |
         Operators, from a person's own sign-in with a second factor; an operator token cannot make one (403). The
@@ -4045,6 +4255,7 @@ paths:
       - $ref: '#/components/parameters/id'
     delete:
       operationId: revokeOperatorToken
+      x-stability: stable
       summary: Revoke an operator API token
       description: >-
         Operators, from a person's own sign-in with a second factor; an operator token is refused here (403). The token
@@ -4062,6 +4273,7 @@ paths:
   /admin/v1/tenants:
     get:
       operationId: adminListTenants
+      x-stability: stable
       summary: List tenants
       description: Operators. Every tenant with its active member count, by slug, a page at a time.
       tags: [operator]
@@ -4113,6 +4325,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     delete:
       operationId: adminDeleteTenant
+      x-stability: stable
       summary: Delete a tenant (operators)
       description: As `DELETE /v1/tenants/{tid}`; `grace_days=0` lets the purger delete it on its next round.
       tags: [operator]
@@ -4144,6 +4357,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     post:
       operationId: suspendTenantAdmin
+      x-stability: stable
       summary: Suspend a tenant
       description: Operators. Sign-in into the tenant is refused (`tenant_suspended`) and its API answers 403 `tenant-suspended` to members; apps get `tenant.suspended`. Repeating it updates the reason.
       tags: [operator]
@@ -4191,6 +4405,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     post:
       operationId: resumeTenantAdmin
+      x-stability: stable
       summary: Resume a suspended tenant
       description: Operators. Apps get `tenant.reactivated`.
       tags: [operator]
@@ -4226,6 +4441,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     post:
       operationId: restoreTenantAdmin
+      x-stability: stable
       summary: Restore a tenant pending deletion (operators)
       description: Operators. As `POST /v1/tenants/{tid}:restore`.
       tags: [operator]
@@ -4261,6 +4477,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     put:
       operationId: putTenantPlan
+      x-stability: stable
       summary: Set a tenant's plan and overrides
       description: |
         Operators. `plan` null or "" removes the plan (no limits). `overrides` (same shape as a plan's limits)
@@ -4303,6 +4520,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     get:
       operationId: getOwnerInvitation
+      x-stability: stable
       summary: The owner invitation of a tenant waiting for its owner
       description: |
         Operators. The newest owner invitation of a tenant that is `awaiting_owner`. 404 for any other tenant: its
@@ -4323,6 +4541,7 @@ paths:
           $ref: '#/components/responses/NotFound'
     post:
       operationId: sendOwnerInvitation
+      x-stability: stable
       summary: Send the owner invitation again, or to another address
       description: |
         Operators. A new link goes to `email`, or without one to the address invited last, and earlier links stop
@@ -4366,8 +4585,12 @@ paths:
       - $ref: '#/components/parameters/tid'
     get:
       operationId: adminListSupportAccess
+      x-stability: stable
       summary: List a tenant's support access requests (operators)
       tags: [operator, support-access]
+      parameters:
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListCursor'
       responses:
         '200':
           description: The requests.
@@ -4375,12 +4598,15 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SupportAccessList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
     post:
       operationId: requestSupportAccess
+      x-stability: stable
       summary: Request support access
       description: |
         Operators. Asks for read-only access to the tenant's admin views (its GET routes) for up to 8 hours. With
@@ -4432,6 +4658,7 @@ paths:
       - $ref: '#/components/parameters/id'
     post:
       operationId: endSupportAccess
+      x-stability: stable
       summary: End your support access early
       description: The operator who asked ends a pending or active grant.
       tags: [operator, support-access]
@@ -4455,6 +4682,7 @@ paths:
   /admin/v1/stats:
     get:
       operationId: adminStats
+      x-stability: stable
       summary: Installation counts
       description: Operators. Tenants and users by status (with `total`), and each app with the number of tenants that enabled it.
       tags: [operator]
@@ -4473,6 +4701,7 @@ paths:
   /v1/assistant:
     get:
       operationId: getAssistant
+      x-stability: preview
       summary: Whether the assistant is available
       description: |
         Always served, also when the installation has no assistant (`MATURA_ASSISTANT=off`): then it answers
@@ -4505,6 +4734,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     get:
       operationId: listAssistantConversations
+      x-stability: preview
       summary: List your conversations with the assistant
       description: |
         The caller's own conversations in this organisation, newest first (at most 50). Nobody else's: conversations
@@ -4532,6 +4762,7 @@ paths:
           $ref: '#/components/responses/NotFound'
     post:
       operationId: startAssistantConversation
+      x-stability: preview
       summary: Start a conversation with the assistant
       description: An empty conversation; its title comes from the first message.
       tags: [assistant]
@@ -4557,6 +4788,7 @@ paths:
           $ref: '#/components/responses/NotFound'
     delete:
       operationId: deleteAssistantConversations
+      x-stability: preview
       summary: Delete all your conversations
       description: Every conversation of the caller's in this organisation, with its messages and proposals; also while the assistant is turned off.
       tags: [assistant]
@@ -4583,6 +4815,7 @@ paths:
       - $ref: '#/components/parameters/id'
     get:
       operationId: getAssistantConversation
+      x-stability: preview
       summary: Read one of your conversations
       description: |
         Its messages and its proposals. Messages are `user` and `assistant`, the notes `tool` and `outcome` (for the
@@ -4604,6 +4837,7 @@ paths:
           $ref: '#/components/responses/NotFound'
     delete:
       operationId: deleteAssistantConversation
+      x-stability: preview
       summary: Delete one of your conversations
       description: With its messages and proposals; also while the assistant is turned off.
       tags: [assistant]
@@ -4622,6 +4856,7 @@ paths:
       - $ref: '#/components/parameters/id'
     post:
       operationId: sendAssistantMessage
+      x-stability: preview
       summary: Send a message to the assistant
       description: |
         The body is one of `message` (what the person typed), `answer` (their answer to the conversation's latest
@@ -4737,6 +4972,7 @@ paths:
       - $ref: '#/components/parameters/id'
     post:
       operationId: startAssistantTask
+      x-stability: preview
       summary: Start a task's form
       description: |
         The panel's task cards and next steps (docs/review/2026-11-30-assistant-ux.md §5.3, §12.3): the server writes
@@ -4790,6 +5026,7 @@ paths:
           format: uuid
     post:
       operationId: submitAssistantTask
+      x-stability: preview
       summary: Submit a task's form
       description: |
         Checks every value against the form the server stored (a choice must be one of its options), builds the
@@ -4856,6 +5093,7 @@ paths:
           format: uuid
     post:
       operationId: cancelAssistantTask
+      x-stability: preview
       summary: Cancel a task's form
       description: |
         Closes the form; its proposal still waiting is cancelled too, and the assistant is told that nothing was
@@ -4882,6 +5120,7 @@ paths:
       - $ref: '#/components/parameters/id'
     post:
       operationId: confirmAssistantAction
+      x-stability: preview
       summary: Confirm a proposal
       description: |
         Makes exactly the call the proposal stored, as the caller, with every check the API makes, once. A sensitive
@@ -4925,6 +5164,7 @@ paths:
       - $ref: '#/components/parameters/id'
     post:
       operationId: cancelAssistantAction
+      x-stability: preview
       summary: Cancel a proposal
       description: Nothing is done; the assistant is told.
       tags: [assistant]
@@ -4950,6 +5190,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     post:
       operationId: confirmAssistantActions
+      x-stability: preview
       summary: Confirm several proposals together
       description: |
         Up to ten `change` proposals of one answer, with one press (sensitive ones are confirmed one by one: 400
@@ -5000,6 +5241,7 @@ paths:
   /admin/v1/assistant:
     get:
       operationId: getAssistantSettings
+      x-stability: preview
       summary: Read the assistant's model configuration
       description: |
         Operators. The stored configuration without the API key (`api_key_set`, `key_fingerprint` and `key_set_at`
@@ -5025,6 +5267,7 @@ paths:
           $ref: '#/components/responses/NotFound'
     patch:
       operationId: updateAssistantSettings
+      x-stability: preview
       summary: Change the assistant's model configuration
       description: |
         Operators. Fields left out stay as they are. `api_key` is write-only: it is sealed with the installation's
@@ -5065,6 +5308,7 @@ paths:
   /admin/v1/assistant:test:
     post:
       operationId: testAssistantSettings
+      x-stability: preview
       summary: Test the connection to the model
       description: |
         Operators, at most 6 a minute. Sends one small request with one tool to the model of the stored configuration,
@@ -5100,6 +5344,7 @@ paths:
   /admin/v1/readiness:
     get:
       operationId: getReadiness
+      x-stability: stable
       summary: Readiness report
       description: |
         Operators. Evaluates every control against the installation's configuration and live state (tenant
@@ -5121,6 +5366,7 @@ paths:
   /admin/v1/evidence:
     get:
       operationId: listEvidence
+      x-stability: stable
       summary: List recorded evidence
       description: Operators. Newest first.
       tags: [operator, readiness]
@@ -5155,6 +5401,7 @@ paths:
           $ref: '#/components/responses/Forbidden'
     post:
       operationId: recordEvidence
+      x-stability: stable
       summary: Record evidence
       description: |
         Operators and scripts with an operator token (`scripts/backup.sh restore-test --report`). The evidence is
@@ -5195,6 +5442,7 @@ paths:
   /admin/v1/users:
     get:
       operationId: listUsers
+      x-stability: stable
       summary: List users
       description: Operators. Keyset pagination by user id.
       tags: [operator]
@@ -5235,6 +5483,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     get:
       operationId: getBillingCustomer
+      x-stability: stable
       summary: The tenant's billing customer
       tags: [operator]
       responses:
@@ -5252,6 +5501,7 @@ paths:
           $ref: '#/components/responses/NotFound'
     put:
       operationId: putBillingCustomer
+      x-stability: stable
       summary: Link a tenant to its billing customer
       description: Usage of the tenant is exported to that provider from now on (§22.3). Audited as `billing.customer_linked`.
       tags: [operator]
@@ -5289,6 +5539,7 @@ paths:
   /admin/v1/billing/exports:
     get:
       operationId: listBillingExports
+      x-stability: stable
       summary: How far usage reached each billing provider
       tags: [operator]
       responses:
@@ -5329,6 +5580,7 @@ paths:
   /admin/v1/billing/dead-letters:
     get:
       operationId: listBillingDeadLetters
+      x-stability: stable
       summary: Usage the billing provider refused
       description: |
         Oldest first (§22.3). The export passed these events over; replay them once the cause is fixed.
@@ -5398,6 +5650,7 @@ paths:
   /admin/v1/billing/dead-letters:replay:
     post:
       operationId: replayBillingDeadLetters
+      x-stability: stable
       summary: Send all refused usage again
       description: Puts every dead letter back in the export queue. Audited as `billing.usage_replayed`.
       tags: [operator]
@@ -5427,6 +5680,7 @@ paths:
           type: integer
     post:
       operationId: replayBillingDeadLetter
+      x-stability: stable
       summary: Send one refused usage event again
       description: Puts the event back in the export queue. Audited as `billing.usage_replayed`.
       tags: [operator]
@@ -5452,6 +5706,7 @@ paths:
   /admin/v1/users:import:
     post:
       operationId: importUsers
+      x-stability: stable
       summary: Import people with their organisations and roles
       description: |
         Operators (§5.1.1). Accounts are found by email or created at Keycloak (with `UPDATE_PASSWORD`), tenants are
@@ -5461,7 +5716,14 @@ paths:
         audited as `tenant.owner_recovered`. The operator's own account joins only tenants it owns ("not added"
         otherwise). Send a new tenant's owners in one request. A rerun changes nothing it
         made. `matura import` converts Auth0, Clerk and Keycloak exports to this format.
+
+        With `Prefer: respond-async` the import runs as a job: the answer is 202 with the job, and
+        `GET /admin/v1/jobs/{id}` reports its progress and then, as its `result`, what the 200 answer would hold. A
+        job survives a cut connection and a restarted replica; without the preference the import runs in the request,
+        for at most 10 minutes.
       tags: [operator]
+      parameters:
+        - $ref: '#/components/parameters/PreferAsync'
       requestBody:
         required: true
         content:
@@ -5560,6 +5822,8 @@ paths:
                           type: array
                           items:
                             type: string
+        '202':
+          $ref: '#/components/responses/JobAccepted'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -5571,6 +5835,7 @@ paths:
   /admin/v1/keys:
     get:
       operationId: getKeys
+      x-stability: stable
       summary: Which key-encryption keys the stored secrets need
       description: |
         Operators. Counts the stored secrets and installation-sealed tenant keys by the key that sealed them, and tries
@@ -5628,6 +5893,7 @@ paths:
   /admin/v1/keys:rewrap:
     post:
       operationId: rewrapKeys
+      x-stability: stable
       summary: Re-seal stored secrets under the current key-encryption key
       description: |
         Operators, after rotating or switching the key-encryption key (the old one configured as
@@ -5635,7 +5901,12 @@ paths:
         key is sealed under the current key, so the old one can be removed once `GET /admin/v1/keys` says so. Secrets
         under tenant keys stay as they are. Each row is saved on its own, so a run that is cut short keeps its progress
         and can be repeated. Audited as `keys.rewrapped`.
+
+        With `Prefer: respond-async` the rewrap runs as a job (202), which `GET /admin/v1/jobs/{id}` reports; an
+        operator token with the `keys:rewrap` scope may start and follow it.
       tags: [operator]
+      parameters:
+        - $ref: '#/components/parameters/PreferAsync'
       responses:
         '200':
           description: What changed.
@@ -5653,15 +5924,79 @@ paths:
                     type: object
                     additionalProperties:
                       type: integer
+        '202':
+          $ref: '#/components/responses/JobAccepted'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+  /admin/v1/jobs:
+    get:
+      operationId: listJobs
+      x-stability: preview
+      summary: List the jobs you started
+      description: |
+        Operators. The imports and rewraps the caller started as jobs (`Prefer: respond-async`), newest first, a page at
+        a time; an operator token sees the jobs it started. A job is deleted a day after it ended.
+      tags: [operator]
+      parameters:
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListCursor'
+      responses:
+        '200':
+          description: The jobs.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /admin/v1/jobs/{id}:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    get:
+      operationId: getJob
+      x-stability: preview
+      summary: Follow a job
+      description: |
+        Operators: a job the caller started. `state` goes from `queued` to `running` to `succeeded`, with `result`
+        holding what the call answers without the preference, or `failed`, with `error`. Ask again every few seconds
+        while it is `queued` or `running`; `progress` counts what is done. A job whose replica stopped is started
+        again from the beginning (`attempts`), at most three times. Another's job answers 404.
+      tags: [operator]
+      responses:
+        '200':
+          description: The job.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Job'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /admin/v1/users/{uid}:revoke-tokens:
     parameters:
       - $ref: '#/components/parameters/uid'
     post:
       operationId: revokeUserTokens
+      x-stability: stable
       summary: Stop all of a user's tokens, everywhere
       description: Operators. As `POST /v1/me/tokens:revoke`, for any user; deactivating or deleting a user does it too.
       tags: [operator]
@@ -5679,6 +6014,7 @@ paths:
       - $ref: '#/components/parameters/uid'
     get:
       operationId: getUser
+      x-stability: stable
       summary: Get a user
       description: |
         Operators. With the organisations the user is a member of (also deactivated there; not removed ones, nor
@@ -5718,6 +6054,7 @@ paths:
           $ref: '#/components/responses/NotFound'
     patch:
       operationId: updateUser
+      x-stability: stable
       summary: Deactivate or reactivate a user
       description: Operators. A deactivated user's requests answer 403 within a minute.
       tags: [operator]
@@ -5754,6 +6091,7 @@ paths:
           $ref: '#/components/responses/Unprocessable'
     delete:
       operationId: deleteUser
+      x-stability: stable
       summary: Erase a user
       description: Operators. The same erasure as `DELETE /v1/me` (technical specification §14.2).
       tags: [operator]
@@ -5775,6 +6113,7 @@ paths:
       - $ref: '#/components/parameters/app'
     get:
       operationId: getAppChanges
+      x-stability: stable
       summary: Read the app's change feed
       description: |
         CloudEvents for tenants that enabled the app, in sequence order. Pass `next_cursor` back as `cursor`.
@@ -5828,6 +6167,7 @@ paths:
       - $ref: '#/components/parameters/app'
     get:
       operationId: getAppRevocations
+      x-stability: stable
       summary: Recent token revocations
       description: |
         The revocations of the last `window_seconds` (900) that concern the app: in tenants that enabled it, and
@@ -5868,6 +6208,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     post:
       operationId: newDataKey
+      x-stability: stable
       summary: A data key for field encryption
       description: |
         A fresh 256-bit key (`plaintext`, base64) for encrypting a tenant's fields in the app, and the same key sealed
@@ -5905,6 +6246,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     post:
       operationId: unwrapDataKey
+      x-stability: stable
       summary: Open a sealed data key
       description: |
         410 `tenant-key-destroyed` once the tenant is deleted; 503 `tenant-key-unavailable` when the tenant's own key
@@ -5955,6 +6297,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     post:
       operationId: recordUsage
+      x-stability: stable
       summary: Report usage
       description: |
         Up to 1000 events. `meter` is the app's own name (`runs`; stored as `<app>.runs`), `id` makes a retry count
@@ -6012,6 +6355,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     post:
       operationId: consumeQuota
+      x-stability: stable
       summary: Consume quota before doing the work
       description: |
         Records the usage only if the tenant's limit allows it, atomically: concurrent consumers never take a hard
@@ -6064,6 +6408,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     get:
       operationId: getAppEntitlements
+      x-stability: stable
       summary: A tenant's features and this app's meters
       description: For SDK caches; `ETag` is the tenant's version, which changes with its plan or overrides.
       tags: [app-backend]
@@ -6113,6 +6458,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     post:
       operationId: recordOversight
+      x-stability: stable
       summary: Record a person's oversight of an agent action
       description: |
         Technical specification §20.6. Audited as `agent.oversight.<kind>` with the person as actor and the EU AI
@@ -6179,10 +6525,19 @@ paths:
       - $ref: '#/components/parameters/app'
     get:
       operationId: getAppSnapshot
+      x-stability: stable
       summary: Read a snapshot
       description: |
-        With `tenant`: that tenant's state as the app sees it. Without: the app's roles and the ids of tenants that
-        enabled it. Continue with the change feed from `cursor`.
+        With `tenant`: that tenant's state as the app sees it. Without: the index, the app's roles, the ids of the
+        tenants that have it enabled (`tenants`) and those that turned it off or are being or were deleted
+        (`tenants_left`). A tenant that turned the app off answers its row only (`app_status` `disabled`), so that an
+        app can see how it left; one that never had the app answers 404.
+
+        A snapshot comes a page at a time: `limit` rows at most (parts in the order workspaces, memberships, users,
+        grants; for the index tenants, then tenants_left), then `next_page`, which is passed back as `page`. Apply
+        each page as it comes. Without `limit` the whole snapshot comes in one answer, or 422 `too-many-rows` when it
+        holds more than 5,000 rows: never a cut one. Continue with the change feed from the `cursor` of the first
+        page of the index. Contract §7.
       tags: [app-backend]
       security:
         - appBasic: []
@@ -6192,24 +6547,42 @@ paths:
           schema:
             type: string
             format: uuid
+        - name: limit
+          in: query
+          description: The most rows of the page (at most 5,000). Leave it out for the whole snapshot in one answer.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 5000
+        - name: page
+          in: query
+          description: The `next_page` of the previous page, for the same `tenant`.
+          schema:
+            type: string
+            format: cursor
       responses:
         '429':
           $ref: '#/components/responses/RateLimited'
         '200':
-          description: The snapshot.
+          description: A page of the snapshot.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Snapshot'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
   /v1/apps/{app}/bindings:
     parameters:
       - $ref: '#/components/parameters/app'
     get:
       operationId: listAppBindings
+      x-stability: stable
       summary: List a tenant's bindings for this app
       description: |
         One binding per service the app declares, `main` first (technical specification §7.9).
@@ -6244,6 +6617,7 @@ paths:
       - $ref: '#/components/parameters/service'
     get:
       operationId: getAppBinding
+      x-stability: stable
       summary: Get a tenant's binding of one service
       tags: [app-backend, bindings]
       security:
@@ -6272,6 +6646,7 @@ paths:
           $ref: '#/components/responses/Unprocessable'
     put:
       operationId: registerAppBinding
+      x-stability: stable
       summary: Register app-managed storage of a service
       description: |
         For bindings with manager `app`; as `registerAppPlacement`.
@@ -6309,6 +6684,7 @@ paths:
       - $ref: '#/components/parameters/service'
     post:
       operationId: markAppBindingReady
+      x-stability: stable
       summary: Confirm migrations ran for a binding
       description: |
         The binding becomes `ready`.
@@ -6348,6 +6724,7 @@ paths:
       - $ref: '#/components/parameters/service'
     post:
       operationId: markAppBindingDeleted
+      x-stability: stable
       summary: Confirm a binding's data is deleted
       description: |
         For a `retiring` binding; Matura then drops platform-managed storage. A tenant's deletion finishes when every binding is confirmed.
@@ -6387,6 +6764,7 @@ paths:
       - $ref: '#/components/parameters/service'
     post:
       operationId: getAppBindingCredentials
+      x-stability: stable
       summary: Get the credentials of a binding
       description: |
         The login of a platform-managed binding under the Service Binding Specification's key names
@@ -6430,6 +6808,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     get:
       operationId: getAppPlacement
+      x-stability: stable
       summary: Get the tenant's placement for this app
       tags: [app-backend, placements]
       security:
@@ -6449,6 +6828,7 @@ paths:
           $ref: '#/components/responses/NotFound'
     put:
       operationId: registerAppPlacement
+      x-stability: stable
       summary: Register app-managed storage
       description: For placements with manager `app`. Records where the app keeps the tenant's data and marks it provisioned.
       tags: [app-backend, placements]
@@ -6485,6 +6865,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     post:
       operationId: markAppPlacementReady
+      x-stability: stable
       summary: Confirm migrations ran
       description: The app has migrated the tenant's storage; the placement becomes `ready`.
       tags: [app-backend, placements]
@@ -6513,6 +6894,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     post:
       operationId: markAppPlacementDeleted
+      x-stability: stable
       summary: Confirm the tenant's data is deleted
       description: The app has removed the tenant's data from storage it manages.
       tags: [app-backend, placements]
@@ -6541,6 +6923,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     post:
       operationId: getAppPlacementCredentials
+      x-stability: stable
       summary: Get database credentials
       description: |
         Connection details for a platform-managed placement (`Cache-Control: no-store`). Matura replaces the password
@@ -6592,6 +6975,7 @@ paths:
   /v1/me/sessions:
     get:
       operationId: listMySessions
+      x-stability: stable
       summary: List my sessions
       description: |
         The caller's Keycloak sessions (browsers and devices), most recently used first. `current` marks the
@@ -6616,6 +7000,7 @@ paths:
           $ref: '#/components/responses/IdentityUnavailable'
     delete:
       operationId: signOutEverywhere
+      x-stability: stable
       summary: Sign out everywhere
       description: |
         Ends every session of the caller (refresh tokens stop working; access tokens run out within their
@@ -6640,6 +7025,7 @@ paths:
       - $ref: '#/components/parameters/sessionId'
     delete:
       operationId: deleteMySession
+      x-stability: stable
       summary: End one of my sessions
       tags: [sessions]
       responses:
@@ -6654,6 +7040,7 @@ paths:
   /v1/me/mfa:
     get:
       operationId: getMyMFA
+      x-stability: stable
       summary: My second factors
       description: |
         The caller's second factors (TOTP, security keys, passkeys, recovery codes; never their secrets) and
@@ -6703,6 +7090,7 @@ paths:
       - $ref: '#/components/parameters/uid'
     get:
       operationId: listMemberSessions
+      x-stability: stable
       summary: List a member's sessions
       description: |
         Owners and admins (admins not for owners), for members the tenant governs: it verified the domain of the
@@ -6737,6 +7125,7 @@ paths:
       - $ref: '#/components/parameters/uid'
     post:
       operationId: signOutMember
+      x-stability: stable
       summary: Sign a member out everywhere
       description: Same rule as listing a member's sessions. Audited as `member.signed_out`.
       tags: [sessions]
@@ -6756,9 +7145,13 @@ paths:
       - $ref: '#/components/parameters/tid'
     get:
       operationId: listAccessReviews
+      x-stability: stable
       summary: The tenant's access reviews
       description: Owners and admins. Newest first, without items.
       tags: [members]
+      parameters:
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListCursor'
       responses:
         '200':
           description: The reviews.
@@ -6768,16 +7161,21 @@ paths:
                 type: object
                 required: [items]
                 properties:
+                  next_cursor:
+                    $ref: '#/components/schemas/Cursor'
                   items:
                     type: array
                     items:
                       $ref: '#/components/schemas/AccessReview'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
     post:
       operationId: startAccessReview
+      x-stability: stable
       summary: Start an access review
       description: |
         Owners and admins (§18.4). Snapshots active app role grants (of `apps`, else all) and, unless
@@ -6831,6 +7229,7 @@ paths:
       - $ref: '#/components/parameters/id'
     get:
       operationId: getAccessReview
+      x-stability: stable
       summary: An access review with its items
       tags: [members]
       responses:
@@ -6852,6 +7251,7 @@ paths:
       - $ref: '#/components/parameters/id'
     post:
       operationId: completeAccessReview
+      x-stability: stable
       summary: Apply an access review
       description: |
         Revokes items marked revoke, and undecided items unless the review keeps them. An owner is lowered only when
@@ -6879,6 +7279,7 @@ paths:
       - $ref: '#/components/parameters/id'
     post:
       operationId: cancelAccessReview
+      x-stability: stable
       summary: Close an access review without changes
       tags: [members]
       responses:
@@ -6902,6 +7303,7 @@ paths:
           format: uuid
     patch:
       operationId: decideAccessReviewItem
+      x-stability: stable
       summary: Keep or revoke one item
       description: |
         Not on your own access (422). Items that are an owner's tenant role are decided by owners only (403).
@@ -6941,6 +7343,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     get:
       operationId: getTenantKeys
+      x-stability: stable
       summary: The tenant's keys
       description: Owners. Key versions (no key material) and the tenant's own key-encryption key, if set (§9.2).
       tags: [keys]
@@ -6964,6 +7367,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     post:
       operationId: rotateTenantKey
+      x-stability: stable
       summary: Start a new tenant key version
       description: Owners. New secrets and data keys use it; earlier versions are retired and still open what they sealed.
       tags: [keys]
@@ -6991,6 +7395,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     put:
       operationId: putTenantKeyProvider
+      x-stability: stable
       summary: Bring your own key (preview)
       description: |
         Preview, off unless the installation enables a provider. Owners. The tenant's own key-encryption key seals its tenant keys from now on: maturad checks it wraps and
@@ -7036,6 +7441,7 @@ paths:
           $ref: '#/components/responses/Unprocessable'
     delete:
       operationId: deleteTenantKeyProvider
+      x-stability: stable
       summary: Go back to the installation's key
       description: Owners. Every key version is wrapped under the installation's key again; the tenant's own key must still work.
       tags: [keys]
@@ -7058,6 +7464,7 @@ paths:
       - $ref: '#/components/parameters/uid'
     post:
       operationId: revokeMemberTokens
+      x-stability: stable
       summary: Stop a member's tokens for this tenant at once
       description: |
         Owners and admins. Every access token of the member for this tenant (its `tid`) issued until now is refused
@@ -7081,6 +7488,7 @@ paths:
       - $ref: '#/components/parameters/uid'
     post:
       operationId: resetMemberMFA
+      x-stability: stable
       summary: Reset a member's second factors
       description: |
         Removes the member's TOTP, WebAuthn, passkey and recovery-code credentials and signs them out; if a tenant of
@@ -7115,6 +7523,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     get:
       operationId: listDomains
+      x-stability: stable
       summary: List the tenant's email domains
       tags: [sso]
       responses:
@@ -7146,6 +7555,7 @@ paths:
           $ref: '#/components/responses/NotFound'
     post:
       operationId: addDomain
+      x-stability: stable
       summary: Claim an email domain
       description: Owners and admins. Returns the DNS TXT record to publish (`record_name`, `record_value`).
       tags: [sso]
@@ -7188,6 +7598,7 @@ paths:
       - $ref: '#/components/parameters/domain'
     post:
       operationId: verifyDomain
+      x-stability: stable
       summary: Verify a domain over DNS
       description: |
         Looks up TXT records at `_matura-challenge.<domain>`; one must equal the domain's `record_value`.
@@ -7217,6 +7628,7 @@ paths:
       - $ref: '#/components/parameters/domain'
     delete:
       operationId: deleteDomain
+      x-stability: stable
       summary: Remove a domain
       description: |
         Owners and admins remove a domain that is not verified. A verified domain is removed by owners only (403):
@@ -7239,6 +7651,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     get:
       operationId: getSSO
+      x-stability: stable
       summary: The tenant's SSO connection
       tags: [sso]
       responses:
@@ -7256,6 +7669,7 @@ paths:
           $ref: '#/components/responses/NotFound'
     post:
       operationId: createSSO
+      x-stability: stable
       summary: Connect an identity provider
       description: |
         Owners of a company tenant with at least one verified domain. Keycloak reads the OIDC discovery
@@ -7296,6 +7710,7 @@ paths:
           $ref: '#/components/responses/IdentityUnavailable'
     put:
       operationId: replaceSSO
+      x-stability: stable
       summary: Change the identity provider's settings
       description: |
         Owners. The same body as `POST`, with the connection's protocol unchanged (422 otherwise). Keycloak reads the
@@ -7336,6 +7751,7 @@ paths:
           $ref: '#/components/responses/IdentityUnavailable'
     patch:
       operationId: updateSSO
+      x-stability: stable
       summary: Require single sign-on, or turn joining at sign-in on or off
       description: |
         Owners. Send `sso_only`, `jit_provisioning` or both. With `jit_provisioning` off, signing in through the
@@ -7387,6 +7803,7 @@ paths:
           $ref: '#/components/responses/IdentityUnavailable'
     delete:
       operationId: deleteSSO
+      x-stability: stable
       summary: Disconnect the identity provider
       description: Owners. Removes the Keycloak identity provider (and its account links) and the connection.
       tags: [sso]
@@ -7406,6 +7823,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     post:
       operationId: refreshSSO
+      x-stability: stable
       summary: Read the identity provider's metadata again
       description: |
         Owners and admins. Imports the stored discovery or metadata URL again and updates the identity provider in
@@ -7436,6 +7854,7 @@ paths:
   /v1/sso/discover:
     get:
       operationId: discoverSSO
+      x-stability: stable
       summary: Home-realm discovery
       description: |
         Public. For an address in a domain verified by an active tenant with an SSO connection, the
@@ -7474,6 +7893,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     post:
       operationId: writeAppRelations
+      x-stability: stable
       summary: Write and delete resource relationships
       description: |
         Adds and removes relationship tuples on the app's own resource types in one tenant, all or nothing (1 to 100
@@ -7537,6 +7957,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     post:
       operationId: checkAppPermission
+      x-stability: stable
       summary: Check one permission
       description: Whether `user` has `relation` on `object` in this tenant, under the app's authorization model.
       tags: [app-backend, permissions]
@@ -7585,6 +8006,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     post:
       operationId: batchCheckAppPermissions
+      x-stability: stable
       summary: Check several permissions
       description: |
         Up to 50 checks in one call. `results` follows the order of `checks`; an entry that could not be evaluated
@@ -7651,6 +8073,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     post:
       operationId: listAppObjects
+      x-stability: stable
       summary: List the objects a user can reach
       description: |
         The ids of objects of `type` on which `user` has `relation`, in this tenant only (OpenFGA caps the answer,
@@ -7713,6 +8136,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     post:
       operationId: listAppUsers
+      x-stability: stable
       summary: List who has access to an object
       description: |
         Who has `relation` on `object`: the users (or `user_type`, such as group) of this tenant only, as `type:id`,
@@ -7772,6 +8196,7 @@ paths:
   /internal/v1/tenant-choices:
     post:
       operationId: getTenantChoices
+      x-stability: stable
       summary: Organisations a sign-in may choose between, for Keycloak's chooser
       description: |
         The list of `GET /v1/me/tenants?app=` for a user and a client, with how many can be chosen and which to
@@ -7831,6 +8256,7 @@ paths:
   /internal/v1/token-context:
     post:
       operationId: getTokenContext
+      x-stability: stable
       summary: Token claims for Keycloak's mapper
       description: |
         The tenant, workspace, roles and permissions to put in an access token. Records the user's profile.
@@ -7915,6 +8341,7 @@ paths:
   /internal/v1/mfa-policy:
     post:
       operationId: getMFAPolicy
+      x-stability: stable
       summary: Whether a user must use a second factor
       description: |
         Asked by the extension's `matura-mfa-policy` authenticator at sign-in. Required when an active tenant
@@ -7958,6 +8385,7 @@ paths:
   /internal/v1/sign-in-policy:
     post:
       operationId: checkSignInPolicy
+      x-stability: stable
       summary: Check a sign-in that does not go through a tenant's identity provider
       description: |
         Asked by the extension's `matura-sign-in-policy` authenticator and `matura-sso-registration` form step.
@@ -8022,6 +8450,7 @@ paths:
   /internal/v1/sso-login:
     post:
       operationId: checkSSOLogin
+      x-stability: stable
       summary: Check a sign-in through a tenant's identity provider
       description: |
         Asked by the extension's `matura-sso` authenticator. Refused (403 `domain_not_verified`) unless the
@@ -8079,11 +8508,11 @@ paths:
   /internal/v1/social-login:
     post:
       operationId: checkSocialLogin
+      x-stability: stable
       summary: Check a first sign-in with a social account
       description: |
         Asked by the extension's `matura-social` step of the flow `matura social first login` before a first Google or
-        GitHub sign-in makes or links an account (access features §2.3). Not built yet: 501, so the step fails
-        closed.
+        GitHub sign-in makes or links an account (access features §2.3). Anything but 200 fails the step closed.
       tags: [internal]
       security:
         - internalToken: []
@@ -8123,15 +8552,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/TokenRefusal'
-        '501':
-          description: Not built in this version.
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
+        '400':
+          $ref: '#/components/responses/BadRequest'
   /internal/v1/operator-second-factor:
     post:
       operationId: getOperatorSecondFactor
+      x-stability: stable
       summary: Whether operators need a second factor
       description: |
         Asked by the extension's condition `matura-operator-second-factor`, which gates the second factor an operator
@@ -8166,12 +8592,16 @@ paths:
   /internal/v1/sign-in-events:
     post:
       operationId: recordSignInEvent
+      x-stability: stable
       summary: Record a sign-in, a failed sign-in or a sign-out
       description: |
         Sent by the extension's event listener `matura-events`, which does not make a sign-in wait for the answer.
-        Recorded as `user.signed_in`, `user.sign_in_failed` or `user.signed_out` in the audit log of the organisation
-        the token is for; else of each organisation the person is an active member of that has the client's app enabled;
-        else, and for unknown users, in the installation log. Failures are rate limited per user.
+        Recorded as `user.signed_in`, `user.sign_in_failed` (also for `CODE_TO_TOKEN_ERROR`, a token refused after
+        the sign-in, with `stage: token`) or `user.signed_out` in the audit log of the organisation the sign-in was for
+        when the person is an active member of it; else of each organisation the person is an active member of that has
+        the client's app enabled or whose own portal the client is (every one of theirs for the installation's portal
+        client); else, and for unknown users, in the installation log. Failures are rate limited per user, and for
+        unknown users per address and in all (429).
       tags: [internal]
       security:
         - internalToken: []
@@ -8186,7 +8616,7 @@ paths:
               properties:
                 type:
                   type: string
-                  enum: [LOGIN, LOGIN_ERROR, LOGOUT]
+                  enum: [LOGIN, LOGIN_ERROR, CODE_TO_TOKEN_ERROR, LOGOUT]
                 time:
                   type: string
                   format: date-time
@@ -8221,6 +8651,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     get:
       operationId: listSCIMTokens
+      x-stability: stable
       summary: The tenant's SCIM tokens
       description: Owners only. Live tokens (not revoked, not expired), without the token itself, and the SCIM base URL.
       tags: [scim-setup]
@@ -8248,6 +8679,7 @@ paths:
           $ref: '#/components/responses/NotFound'
     post:
       operationId: createSCIMToken
+      x-stability: stable
       summary: Create a SCIM token
       description: |
         Owners of a company tenant. The token (`scim_…`) is shown once; only its SHA-256 is stored. At most five live
@@ -8309,6 +8741,7 @@ paths:
           format: uuid
     delete:
       operationId: revokeSCIMToken
+      x-stability: stable
       summary: Revoke a SCIM token
       description: Owners only. The token stops working at once. Audited (`scim.token_revoked`).
       tags: [scim-setup]
@@ -8326,6 +8759,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     get:
       operationId: listSCIMGroupMappings
+      x-stability: stable
       summary: Group-to-role mappings
       description: Owners and admins.
       tags: [scim-setup]
@@ -8350,6 +8784,7 @@ paths:
           $ref: '#/components/responses/NotFound'
     post:
       operationId: createSCIMGroupMapping
+      x-stability: stable
       summary: Map a SCIM group to an app role or a role collection
       description: |
         Owners and admins. `group` names SCIM groups by displayName (ignoring case), by externalId (as sent) or by
@@ -8422,6 +8857,7 @@ paths:
           format: uuid
     delete:
       operationId: deleteSCIMGroupMapping
+      x-stability: stable
       summary: Remove a group-to-role mapping
       description: |
         Owners and admins. The grants the mapping made are revoked. For a mapping to a role collection, the
@@ -8444,6 +8880,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     get:
       operationId: scimServiceProviderConfig
+      x-stability: stable
       summary: SCIM service provider configuration
       description: RFC 7644 §4. PATCH, filter (eq and `and`, at most 200 results) and ETags are supported; bulk, sort and password changes are not.
       tags: [scim]
@@ -8465,6 +8902,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     get:
       operationId: scimResourceTypes
+      x-stability: stable
       summary: SCIM resource types
       description: User (with the enterprise extension) and Group.
       tags: [scim]
@@ -8492,6 +8930,7 @@ paths:
           type: string
     get:
       operationId: scimGetResourceType
+      x-stability: stable
       summary: One SCIM resource type
       description: RFC 7644 §4. Where a resource type's `meta.location` points.
       tags: [scim]
@@ -8515,6 +8954,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     get:
       operationId: scimSchemas
+      x-stability: stable
       summary: SCIM schemas
       description: The User, EnterpriseUser and Group schemas with the attributes Matura supports.
       tags: [scim]
@@ -8542,6 +8982,7 @@ paths:
           type: string
     get:
       operationId: scimGetSchema
+      x-stability: stable
       summary: One SCIM schema
       description: RFC 7644 §4. Where a schema's `meta.location` points.
       tags: [scim]
@@ -8565,6 +9006,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     get:
       operationId: scimListUsers
+      x-stability: stable
       summary: List or find provisioned users
       description: |
         Filters: `userName eq`, `externalId eq`, `id eq`, `active eq`, `emails[type eq "work"].value eq`,
@@ -8595,6 +9037,7 @@ paths:
           $ref: '#/components/responses/SCIMError'
     post:
       operationId: scimCreateUser
+      x-stability: stable
       summary: Provision a user
       description: |
         The account email (primary, else work, else first email, else a userName that is an address) must be in one
@@ -8650,6 +9093,7 @@ paths:
       - $ref: '#/components/parameters/scimId'
     get:
       operationId: scimGetUser
+      x-stability: stable
       summary: Read a provisioned user
       description: '`If-None-Match` with the current ETag answers 304.'
       tags: [scim]
@@ -8675,6 +9119,7 @@ paths:
           $ref: '#/components/responses/SCIMError'
     put:
       operationId: scimReplaceUser
+      x-stability: stable
       summary: Replace a provisioned user
       description: |
         Replaces the user. A replacement that changes nothing keeps the version. `active: false` deactivates the
@@ -8717,6 +9162,7 @@ paths:
           $ref: '#/components/responses/SCIMError'
     patch:
       operationId: scimPatchUser
+      x-stability: stable
       summary: Change a provisioned user
       description: |
         RFC 7644 PATCH (add, replace, remove; paths with sub-attributes, value filters and the enterprise extension
@@ -8758,6 +9204,7 @@ paths:
           $ref: '#/components/responses/SCIMError'
     delete:
       operationId: scimDeleteUser
+      x-stability: stable
       summary: Deprovision a user
       description: |
         Removes the membership (grants revoked, contract events) and SCIM group memberships, and signs the person out.
@@ -8790,6 +9237,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     post:
       operationId: scimBulk
+      x-stability: stable
       summary: Run several SCIM operations in one request
       description: |
         RFC 7644 §3.7. Up to 100 operations and 1 MB. Each runs as the single request would, in the order sent, with
@@ -8832,6 +9280,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     get:
       operationId: scimListGroups
+      x-stability: stable
       summary: List or find groups
       description: |
         Filters: `displayName eq`, `externalId eq`, `id eq`, `members[value eq "…"]`, `members.value eq`, joined with
@@ -8860,6 +9309,7 @@ paths:
           $ref: '#/components/responses/SCIMError'
     post:
       operationId: scimCreateGroup
+      x-stability: stable
       summary: Create a group
       description: Members must be users provisioned in this tenant (400 otherwise). Mapped roles are granted to them.
       tags: [scim]
@@ -8897,6 +9347,7 @@ paths:
       - $ref: '#/components/parameters/scimId'
     get:
       operationId: scimGetGroup
+      x-stability: stable
       summary: Read a group
       tags: [scim]
       security:
@@ -8921,6 +9372,7 @@ paths:
           $ref: '#/components/responses/SCIMError'
     put:
       operationId: scimReplaceGroup
+      x-stability: stable
       summary: Replace a group
       description: Sets name, externalId and the full member list; mapped roles follow.
       tags: [scim]
@@ -8956,6 +9408,7 @@ paths:
           $ref: '#/components/responses/SCIMError'
     patch:
       operationId: scimPatchGroup
+      x-stability: stable
       summary: Change a group
       description: |
         Rename, add members, remove members (`members[value eq "…"]`, or Entra ID's value list). Answers 204 (with
@@ -8995,6 +9448,7 @@ paths:
           $ref: '#/components/responses/SCIMError'
     delete:
       operationId: scimDeleteGroup
+      x-stability: stable
       summary: Delete a group
       description: Its members lose the roles it gave them.
       tags: [scim]
@@ -9022,6 +9476,7 @@ paths:
           type: string
     get:
       operationId: organisationPortal
+      x-stability: stable
       summary: A short address of an organisation's portal
       description: |
         Public. Answers 302 to the organisation's built-in portal (`/portal/o/{slug}`), whatever the name: nothing
@@ -9042,6 +9497,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     get:
       operationId: getPortalSettings
+      x-stability: stable
       summary: The organisation's portal settings
       description: |
         Any active member reads the address and the branding; owners and admins also read the organisation's own
@@ -9065,6 +9521,7 @@ paths:
           $ref: '#/components/responses/NotFound'
     put:
       operationId: putPortalSettings
+      x-stability: stable
       summary: Change the organisation's portal
       description: |
         Owners and admins change the branding (`logo`, `accent`, `welcome`, `support_url`); only owners connect,
@@ -9129,6 +9586,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     post:
       operationId: rotatePortalSecret
+      x-stability: stable
       summary: Give the organisation's own portal a new client secret
       description: |
         Owners, for a portal that signs in on its server (`client: confidential`). The old secret stops at once. The
@@ -9156,6 +9614,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     delete:
       operationId: disconnectExternalPortal
+      x-stability: stable
       summary: Disconnect the organisation's own portal
       description: |
         Owners. Its client is disabled, its tokens stop working, and members land on Matura's portal again. The
@@ -9175,6 +9634,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     delete:
       operationId: adminDisconnectExternalPortal
+      x-stability: stable
       summary: Turn off an organisation's own portal
       description: Operators. As the owners' disconnect, recorded in the organisation's audit log and the installation's.
       tags: [operator]
@@ -9192,6 +9652,7 @@ paths:
       - $ref: '#/components/parameters/org'
     get:
       operationId: getPortal
+      x-stability: stable
       summary: An organisation's portal, for a member
       description: |
         The Portal API (docs/spec/04-portal-api.md, version 1): the organisation, its branding, who is asking and
@@ -9218,6 +9679,7 @@ paths:
           $ref: '#/components/responses/NotFound'
     options:
       operationId: preflightPortal
+      x-stability: stable
       summary: CORS preflight of the Portal API
       description: |
         No token. Answered for an `Origin` that is a registered origin of an organisation's own portal that is
@@ -9233,6 +9695,7 @@ paths:
       - $ref: '#/components/parameters/org'
     get:
       operationId: listPortalApps
+      x-stability: stable
       summary: The apps a member may open, for a portal
       description: |
         The Portal API: the launcher's items that can be opened, for the caller, with the same tokens as
@@ -9253,6 +9716,7 @@ paths:
           $ref: '#/components/responses/NotFound'
     options:
       operationId: preflightPortalApps
+      x-stability: stable
       summary: CORS preflight of the Portal API's apps
       description: As the organisation's preflight.
       tags: [portal]
@@ -9267,6 +9731,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     get:
       operationId: listRoleCollections
+      x-stability: stable
       summary: List the organisation's role collections
       description: Owners and admins; operators with support access. By name.
       tags: [grants]
@@ -9291,6 +9756,7 @@ paths:
           $ref: '#/components/responses/NotFound'
     post:
       operationId: createRoleCollection
+      x-stability: stable
       summary: Make a role collection
       description: |
         Owners and admins. A name unique in the organisation (ignoring case); roles of enabled apps, each for the
@@ -9349,6 +9815,7 @@ paths:
       - $ref: '#/components/parameters/id'
     get:
       operationId: getRoleCollection
+      x-stability: stable
       summary: A role collection
       description: Owners and admins; operators with support access.
       tags: [grants]
@@ -9370,6 +9837,7 @@ paths:
           $ref: '#/components/responses/NotFound'
     patch:
       operationId: updateRoleCollection
+      x-stability: stable
       summary: Change a role collection
       description: |
         Owners and admins. `items` replaces the roles: everyone who holds the collection gets the roles added and
@@ -9431,6 +9899,7 @@ paths:
           $ref: '#/components/responses/Unprocessable'
     delete:
       operationId: deleteRoleCollection
+      x-stability: stable
       summary: Delete a role collection
       description: |
         Owners and admins. Everyone who held it loses the roles it gave that nothing else gives them. Refused (409)
@@ -9455,11 +9924,15 @@ paths:
       - $ref: '#/components/parameters/id'
     get:
       operationId: listRoleCollectionAssignments
+      x-stability: stable
       summary: Who holds a role collection
       description: |
         Owners and admins; operators with support access. People who hold it directly, then directory groups, then
         each active member who holds it through one of those groups (`through_group`).
       tags: [grants]
+      parameters:
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListCursor'
       responses:
         '200':
           description: The assignments.
@@ -9469,10 +9942,14 @@ paths:
                 type: object
                 required: [items]
                 properties:
+                  next_cursor:
+                    $ref: '#/components/schemas/Cursor'
                   items:
                     type: array
                     items:
                       $ref: '#/components/schemas/RoleCollectionAssignment'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -9481,6 +9958,7 @@ paths:
           $ref: '#/components/responses/NotFound'
     post:
       operationId: assignRoleCollection
+      x-stability: stable
       summary: Give a role collection to a member or a directory group
       description: |
         Owners and admins. `user_id` (an active member) or `group` (a directory group, named as group mappings name
@@ -9542,6 +10020,7 @@ paths:
           format: uuid
     delete:
       operationId: unassignRoleCollection
+      x-stability: stable
       summary: Take a role collection back
       description: |
         Owners and admins. The member, or the group's members, lose the roles it gave that nothing else gives them.
@@ -9564,6 +10043,7 @@ paths:
       - $ref: '#/components/parameters/uid'
     get:
       operationId: getMemberAccess
+      x-stability: stable
       summary: A member's access to apps, and where it comes from
       description: |
         Owners and admins, and a member for themselves. The collections the member holds, and per app each role in
@@ -9588,6 +10068,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     post:
       operationId: revokeGrants
+      x-stability: stable
       summary: Revoke several role grants
       description: |
         Owners and admins, for the review of the grants the earlier rules made (up to 500 at once). Each grant is
@@ -9655,6 +10136,7 @@ paths:
       - $ref: '#/components/parameters/tid'
     post:
       operationId: keepTenantAccess
+      x-stability: stable
       summary: Keep every grant the earlier rules made
       description: |
         Owners and admins: "Keep all" on the review after the organisation moved to access only through roles. The
@@ -9684,6 +10166,7 @@ paths:
   /v1/me/identities:
     get:
       operationId: listMyIdentities
+      x-stability: stable
       summary: My sign-in methods
       description: |
         People only. Whether a password is set, how many passkeys, and each social sign-in provider that is on
@@ -9708,6 +10191,7 @@ paths:
   /v1/me/identities:sync:
     post:
       operationId: syncMyIdentities
+      x-stability: stable
       summary: Record what changed in my sign-in methods
       description: |
         People only. The portal calls it on its return from connecting a provider at Keycloak
@@ -9737,6 +10221,7 @@ paths:
           type: string
     delete:
       operationId: unlinkMyIdentity
+      x-stability: stable
       summary: Disconnect Google or GitHub from my account
       description: |
         People only, from a sign-in at most five minutes old (otherwise 401 with `WWW-Authenticate` error
@@ -9768,7 +10253,9 @@ components:
         OIDC access token from Keycloak. Endpoints under `/admin/v1` need the operator realm role (403 otherwise),
         held by a person who gave a second factor (403 `operator-second-factor-required` or
         `operator-service-account`; the same answer such a caller under `/v1/tenants` when a request needs operator
-        access). A deactivated account answers 403.
+        access). A deactivated account answers 403. An operator API token (`mop_...`, `POST /admin/v1/operator-tokens`)
+        is sent the same way: it reaches only the routes its scopes name and answers 403 `operator-token-scope` (with
+        the scope needed, or null where no token may call) elsewhere; an unknown, expired or revoked one answers 401.
     appBasic:
       type: http
       scheme: basic
@@ -9783,6 +10270,38 @@ components:
       description: A tenant's SCIM token (`POST /v1/tenants/{tid}/scim/tokens`); valid only under that tenant's path.
 
   parameters:
+    ListLimit:
+      name: limit
+      in: query
+      description: |
+        How many items a page holds at most (the list convention of `/v1`). Default 100; a larger number than 1,000
+        is taken as 1,000.
+      schema:
+        type: integer
+        minimum: 1
+        default: 100
+    PreferAsync:
+      name: Prefer
+      in: header
+      description: |
+        `respond-async` (RFC 7240) runs the work as a job: the answer is 202 with the job (`Location` names it,
+        `Preference-Applied: respond-async`). Without it the work is done in the request.
+      schema:
+        type: string
+        examples: [respond-async]
+    ListCursor:
+      name: cursor
+      in: query
+      description: The `next_cursor` of the previous page; leave it out for the first page.
+      schema:
+        $ref: '#/components/schemas/Cursor'
+    MemberSearch:
+      name: q
+      in: query
+      description: Only members whose email or display name holds this text (any case; at most 200 characters).
+      schema:
+        type: string
+        maxLength: 200
     service:
       name: service
       in: path
@@ -9998,6 +10517,20 @@ components:
         type: string
 
   responses:
+    JobAccepted:
+      description: The work was queued as a job; follow it at `Location` (`GET /admin/v1/jobs/{id}`).
+      headers:
+        Location:
+          schema:
+            type: string
+        Preference-Applied:
+          schema:
+            type: string
+            const: respond-async
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Job'
     RateLimited:
       description: Too many requests (`rate-limited`, technical specification §9.4).
       headers:
@@ -10138,7 +10671,8 @@ components:
     PlanLimit:
       description: |
         The tenant's plan does not allow it (`plan-limit`): `limit` names it (`max_members`, `max_workspaces`,
-        `max_agents` or `apps`), with `max` and `used` for counted limits.
+        `max_agents` or `apps`; `max_tenants` when the caller owns as many organisations as one account may), with
+        `max` and `used` for counted limits.
       content:
         application/problem+json:
           schema:
@@ -10149,7 +10683,7 @@ components:
                 properties:
                   limit:
                     type: string
-                    enum: [max_members, max_workspaces, max_agents, apps]
+                    enum: [max_members, max_workspaces, max_agents, apps, max_tenants]
                   max:
                     type: integer
                   used:
@@ -10168,6 +10702,73 @@ components:
             $ref: '#/components/schemas/Problem'
 
   schemas:
+    Job:
+      type: object
+      description: 'Operators'' long work, run in the background: an import or a rewrap sent with `Prefer: respond-async`.'
+      required: [id, kind, state, progress, result, error, attempts, created_at, started_at, finished_at, expires_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        kind:
+          type: string
+          enum: [users.import, keys.rewrap]
+        state:
+          type: string
+          enum: [queued, running, succeeded, failed]
+        progress:
+          type: object
+          required: [done, total]
+          description: |
+            How much is done: of an import, 2 for each person (their account, then their memberships); of a rewrap,
+            the stored secrets.
+          properties:
+            done:
+              type: integer
+            total:
+              type: integer
+        result:
+          description: |
+            Once `succeeded`, what the call answers without the preference (`importUsers` or `rewrapKeys`, 200);
+            null before.
+          type: [object, 'null']
+        error:
+          type: [string, 'null']
+          description: Why the job failed.
+        attempts:
+          type: integer
+          description: How many times it was started; a job whose replica stopped is started again.
+        created_at:
+          type: string
+          format: date-time
+        started_at:
+          type: [string, 'null']
+          format: date-time
+        finished_at:
+          type: [string, 'null']
+          format: date-time
+        expires_at:
+          type: [string, 'null']
+          format: date-time
+          description: When the job, with its result, is deleted (a day after it ended).
+    JobList:
+      type: object
+      required: [items]
+      properties:
+        next_cursor:
+          $ref: '#/components/schemas/Cursor'
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Job'
+    Cursor:
+      type: string
+      format: cursor
+      description: |
+        Where a list goes on (the list convention of `/v1`): pass it back as `cursor` for the next page. A list
+        answers `next_cursor` only when it left items out, so a page without it is the last. Opaque, and good for its
+        own list only. Pages are read after the last item's place in the list's order, so an item added or removed
+        between two pages neither repeats another nor hides one.
     # --- the in-product assistant ------------------------------------------------------------------------------------
     AssistantAvailability:
       type: object
@@ -10984,19 +11585,113 @@ components:
           description: '`higher` skips OpenFGA''s cache, to read a tuple written just before.'
     Problem:
       type: object
-      description: RFC 9457 problem details.
+      description: |
+        RFC 9457 problem details. `type` is `urn:matura:problem:` followed by one of the names of `ProblemType`; compare
+        that name, not `title` or `detail`, which are for people. Earlier releases answered
+        `https://matura.dev/problems/<name>`; the SDKs read both (contract §12).
       required: [type, title, status, detail]
       properties:
         type:
           type: string
           format: uri
-          examples: ['https://matura.dev/problems/not-found']
+          pattern: '^urn:matura:problem:[a-z0-9-]+$'
+          examples: ['urn:matura:problem:not-found']
         title:
           type: string
         status:
           type: integer
         detail:
           type: string
+    ProblemType:
+      type: string
+      description: |
+        The name of every problem type maturad answers with, in `urn:matura:problem:<name>`. New names may be added in
+        any release (contract §12): a client treats a name it does not know by the answer's status code.
+        `TestOpenAPIProblemTypes` keeps this list equal to the types in maturad's code.
+      enum:
+        - account-exists
+        - action-decided
+        - action-expired
+        - action-tampered
+        - action-waiting
+        - assistant-budget
+        - assistant-busy
+        - assistant-off
+        - assistant-organisation
+        - assistant-unavailable
+        - bad-request
+        - confirmation-mismatch
+        - conflict
+        - conversation-too-long
+        - cursor-expired
+        - domain-not-verified
+        - email-in-use
+        - email-not-verified
+        - export-expired
+        - external-portals-off
+        - forbidden
+        - form-closed
+        - idempotency-in-flight
+        - idempotency-not-replayable
+        - idempotency-unknown
+        - insufficient-user-authentication
+        - internal
+        - invalid
+        - invalid-configuration
+        - invitation-gone
+        - ip-not-allowed
+        - keycloak-error
+        - keycloak-not-configured
+        - keycloak-unavailable
+        - keys-not-a-ring
+        - last-owner
+        - last-sign-in-method
+        - method-not-allowed
+        - no-authorization-model
+        - not-batchable
+        - not-found
+        - not-governed
+        - not-ready
+        - operator-only
+        - operator-person-only
+        - operator-second-factor-required
+        - operator-service-account
+        - operator-token-scope
+        - permissions-not-configured
+        - permissions-unavailable
+        - plan-limit
+        - question-answered
+        - rate-limited
+        - realm-outdated
+        - refused
+        - secret-in-message
+        - self-signup-off
+        - shutting-down
+        - signup-closed
+        - signup-domain
+        - signup-removed
+        - signup-unverified-off
+        - support-access-off
+        - support-access-read-only
+        - support-access-required
+        - task-not-offered
+        - task-unavailable
+        - tenant-key-destroyed
+        - tenant-key-unavailable
+        - tenant-keys-off
+        - tenant-pending-deletion
+        - tenant-signup-closed
+        - tenant-suspended
+        - timeout
+        - token-revoked
+        - token-tenant-mismatch
+        - too-large
+        - too-many-forms
+        - too-many-rows
+        - unauthenticated
+        - user-inactive
+        - version-mismatch
+        - wrong-invitee
 
     DataMode:
       type: string
@@ -11100,6 +11795,8 @@ components:
       type: object
       required: [items]
       properties:
+        next_cursor:
+          $ref: '#/components/schemas/Cursor'
         items:
           type: array
           items:
@@ -11181,6 +11878,8 @@ components:
       type: object
       required: [items]
       properties:
+        next_cursor:
+          $ref: '#/components/schemas/Cursor'
         items:
           type: array
           items:
@@ -11436,6 +12135,8 @@ components:
       type: object
       required: [items]
       properties:
+        next_cursor:
+          $ref: '#/components/schemas/Cursor'
         items:
           type: array
           items:
@@ -11479,6 +12180,8 @@ components:
       type: object
       required: [items]
       properties:
+        next_cursor:
+          $ref: '#/components/schemas/Cursor'
         items:
           type: array
           items:
@@ -12298,6 +13001,8 @@ components:
       type: object
       required: [items]
       properties:
+        next_cursor:
+          $ref: '#/components/schemas/Cursor'
         items:
           type: array
           items:
@@ -12905,6 +13610,8 @@ components:
       type: object
       required: [items]
       properties:
+        next_cursor:
+          $ref: '#/components/schemas/Cursor'
         items:
           type: array
           items:
@@ -13252,7 +13959,7 @@ components:
 
     Snapshot:
       type: object
-      required: [cursor, workspaces, users, memberships, grants, roles]
+      required: [cursor, as_of_version, workspaces, users, memberships, grants, roles]
       properties:
         cursor:
           type: string
@@ -13287,10 +13994,46 @@ components:
             $ref: '#/components/schemas/AppRole'
         tenants:
           type: [array, 'null']
-          description: Without `tenant`, the ids of tenants that enabled the app.
+          description: Without `tenant`, the ids of tenants that have the app enabled.
           items:
             type: string
             format: uuid
+        tenants_left:
+          type: array
+          description: |
+            Without `tenant`: each tenant that had the app and turned it off, or is being or was deleted, with its row
+            and the app's switch for it as they are now. An app that missed their events (an expired cursor) takes
+            them from here: `matura.tenant_app.disabled` with `app_version`, `matura.tenant.deleting` or `.deleted`
+            with the row's version.
+          items:
+            $ref: '#/components/schemas/TenantLeft'
+        as_of_version:
+          type: integer
+          format: int64
+          description: |
+            The newest version handed out when this page began. A role, or a tenant, that the app holds with a
+            version up to this and that the whole index does not name was deleted, or left, while the app was not
+            looking.
+        app_status:
+          type: string
+          enum: [enabled, disabled]
+          description: With `tenant`, the tenant's switch for the app; `disabled` answers the tenant's row only.
+        next_page:
+          type: string
+          format: cursor
+          description: There is more of this snapshot; pass it back as `page`. Absent on the last page.
+    TenantLeft:
+      type: object
+      required: [tenant, app_status, app_version]
+      properties:
+        tenant:
+          $ref: '#/components/schemas/Tenant'
+        app_status:
+          type: string
+          enum: [enabled, disabled]
+        app_version:
+          type: integer
+          format: int64
 
     TokenContext:
       type: object
@@ -13816,6 +14559,8 @@ components:
       type: object
       required: [items]
       properties:
+        next_cursor:
+          $ref: '#/components/schemas/Cursor'
         items:
           type: array
           items:

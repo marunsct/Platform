@@ -372,7 +372,9 @@ These are sign-ins for programs, not people.
 
 ## How to read and export the audit log
 
-The **audit log** records who changed what.
+The **audit log** records who changed what, and who signed in: your members' sign-ins, failed sign-ins and sign-outs
+appear as `user.signed_in`, `user.sign_in_failed` and `user.signed_out`, with the address they came from (filter by
+action `user.sign`).
 
 1. Open **Audit log**. Filter by person, action or date. Click an action to see details.
 2. Click **Verify chain** to check nobody altered the log. **You should see** **Audit chain verified**.

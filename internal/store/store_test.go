@@ -84,20 +84,20 @@ func TestTenantsAreIsolated(t *testing.T) {
 	acme := tenant(t, st, a, "acme")
 	globex := tenant(t, st, b, "globex")
 
-	got, err := st.ListTenants(ctx, store.Scope{UserID: b})
+	got, _, err := st.ListTenants(ctx, store.Scope{UserID: b}, store.TenantListQuery{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(got) != 1 || got[0].ID != globex.ID {
 		t.Fatalf("b sees %v, want only globex", got)
 	}
-	ops, err := st.ListTenants(ctx, store.Scope{Operator: true})
+	ops, _, err := st.ListTenants(ctx, store.Scope{Operator: true}, store.TenantListQuery{})
 	if err != nil || len(ops) != 2 {
 		t.Fatalf("operator sees %d tenants (%v), want 2", len(ops), err)
 	}
 
 	// acting in globex, acme's workspace cannot be reached even with its id
-	acmeWS, err := st.ListWorkspaces(ctx, store.Scope{UserID: a}, acme.ID)
+	acmeWS, _, err := st.ListWorkspaces(ctx, store.Scope{UserID: a}, acme.ID, store.Page{})
 	if err != nil || len(acmeWS) != 1 || !acmeWS[0].IsDefault {
 		t.Fatalf("acme workspaces: %v %v", acmeWS, err)
 	}
@@ -202,7 +202,7 @@ func TestAppsGrantsAndPlacement(t *testing.T) {
 	if err := st.RemoveMember(ctx, sc, acme.ID, b); err != nil {
 		t.Fatal(err)
 	}
-	gs, err := st.ListGrants(ctx, sc, acme.ID, store.GrantFilter{})
+	gs, _, err := st.ListGrants(ctx, sc, acme.ID, store.GrantFilter{}, store.Page{})
 	if err != nil || len(gs) != 0 {
 		t.Fatalf("grants after removal: %v %v", gs, err)
 	}
@@ -289,7 +289,8 @@ func TestRevocationRevokes(t *testing.T) {
 	sr := store.Revocation{UserID: user, SessionID: &sid, NotBefore: at}
 	ar := store.Revocation{UserID: agent, NotBefore: at}
 	cr := store.Revocation{UserID: user, ActorID: &agent, NotBefore: at}
-	before, same, after := at.Add(-time.Minute), at.Truncate(time.Second), at.Add(time.Second)
+	// after is past the few seconds that Keycloak's clock may be ahead of the database's
+	before, same, after := at.Add(-time.Minute), at.Truncate(time.Second), at.Add(10*time.Second)
 	cases := []struct {
 		name          string
 		r             store.Revocation
@@ -301,6 +302,8 @@ func TestRevocationRevokes(t *testing.T) {
 		{"older token", r, user, uuid.Nil, other, "", before, true},
 		{"issued in the same second (iat is whole seconds)", r, user, uuid.Nil, other, "", same, true},
 		{"newer token", r, user, uuid.Nil, other, "", after, false},
+		{"issued 2 s after, by a clock that may be ahead", r, user, uuid.Nil, other, "", at.Add(2 * time.Second), true},
+		{"issued exactly the skew after", r, user, uuid.Nil, other, "", at.Add(store.RevocationSkew), true},
 		{"another user", r, other, uuid.Nil, tenant, "", before, false},
 		{"tenant: same tenant", tr, user, uuid.Nil, tenant, "", before, true},
 		{"tenant: another tenant", tr, user, uuid.Nil, other, "", before, false},
