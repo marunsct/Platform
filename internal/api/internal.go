@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package api
 
 import (
@@ -10,24 +12,45 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/marunsct/Platform/internal/metrics/stats"
 	"github.com/marunsct/Platform/internal/store"
 )
 
 // EnableInternal turns on the /internal/v1 routes Keycloak's Matura extension calls (technical specification §6).
-// They take a bearer token shared with Keycloak (MATURA_INTERNAL_TOKEN); without one they are not served.
-func (s *Server) EnableInternal(token string) {
+// They take a bearer token shared with Keycloak (MATURA_INTERNAL_TOKEN); without one they are not served. previous
+// are earlier tokens accepted beside it (MATURA_INTERNAL_TOKEN_PREVIOUS), so that maturad and Keycloak can change
+// the token one after the other without a sign-in failing in between.
+func (s *Server) EnableInternal(token string, previous ...string) {
 	if token == "" {
 		return
 	}
-	want := sha256.Sum256([]byte(token))
+	want := [][sha256.Size]byte{sha256.Sum256([]byte(token))}
+	for _, p := range previous {
+		if p != "" {
+			want = append(want, sha256.Sum256([]byte(p)))
+		}
+	}
 	guard := func(h http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			got, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 			sum := sha256.Sum256([]byte(got))
-			if subtle.ConstantTimeCompare(sum[:], want[:]) != 1 {
+			// every token is compared, so that the time taken does not say which one came close
+			accepted := 0
+			for i := range want {
+				accepted |= subtle.ConstantTimeCompare(sum[:], want[i][:])
+			}
+			if accepted != 1 {
+				stats.AuthFailed("internal")
+				// Only refused tokens count, and the right one is served whatever its address has used up: a limit
+				// can never hold back Keycloak, which asks on every token it issues.
+				if ok, retry := s.limits.failures.Take("internal " + s.addressKey(r)); !ok {
+					rateLimited(w, "auth", retry)
+					return
+				}
 				problem(w, http.StatusUnauthorized, "unauthenticated", "internal endpoints need the internal token")
 				return
 			}
+			noteCaller(r, "internal", uuid.Nil)
 			h(w, r)
 		}
 	}
@@ -36,12 +59,30 @@ func (s *Server) EnableInternal(token string) {
 	}
 }
 
+// InternalHandler serves the /internal/v1 routes and nothing else, for a listener of their own
+// (MATURA_INTERNAL_ADDR) that no ingress reaches. alsoOnPublic keeps Handler serving them too, while Keycloak pods
+// that still call the public address are replaced; otherwise Handler does not have them, so that no way of writing a
+// path reaches them there. Call it after EnableInternal and before Handler.
+func (s *Server) InternalHandler(alsoOnPublic bool) http.Handler {
+	s.internalApart = !alsoOnPublic
+	mux := http.NewServeMux()
+	for _, rt := range s.internalRoutes {
+		register(mux, rt.pattern, rt.handler)
+	}
+	return s.served(mux)
+}
+
 // internalHandlers lists the /internal/v1 routes, unguarded; EnableInternal serves them behind the token.
 func (s *Server) internalHandlers() []route {
 	return []route{
 		{"POST /internal/v1/token-context", s.tokenContext},
+		{"POST /internal/v1/tenant-choices", s.tenantChoices},
 		{"POST /internal/v1/mfa-policy", s.mfaPolicy},
+		{"POST /internal/v1/sign-in-policy", s.signInPolicy},
 		{"POST /internal/v1/sso-login", s.ssoLogin},
+		{"POST /internal/v1/social-login", s.socialLogin},                          // social.go
+		{"POST /internal/v1/operator-second-factor", s.operatorSecondFactorAnswer}, // secondfactor.go
+		{"POST /internal/v1/sign-in-events", s.signInEvents},                       // signinevents.go
 	}
 }
 
@@ -62,6 +103,9 @@ func (s *Server) tokenContext(w http.ResponseWriter, r *http.Request) {
 		SessionLastUse int64 `json:"session_last_use"`
 		// what an agent's client asked a token for (audience, resource or matura_app parameter)
 		Audience string `json:"audience"`
+		// the session's level of authentication (absent: the realm has no step-up) and identity provider
+		ACRLevel *int   `json:"acr_level"`
+		IDPAlias string `json:"idp_alias"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -75,15 +119,41 @@ func (s *Server) tokenContext(w http.ResponseWriter, r *http.Request) {
 			Locale: in.Locale},
 		ClientID: in.ClientID, Tenant: in.Tenant, Workspace: in.Workspace,
 		SessionStarted: unixMilli(in.SessionStarted), SessionLastUse: unixMilli(in.SessionLastUse),
-		App: in.Audience, APIAudience: s.apiAudience})
+		App: in.Audience, APIAudience: s.apiAudience, ACRLevel: in.ACRLevel, IDPAlias: in.IDPAlias})
 	if refusal(w, err) {
+		stats.TokenContext("refused")
 		return
 	}
+	if err != nil {
+		stats.TokenContext("error")
+		s.fail(w, r, err)
+		return
+	}
+	stats.TokenContext("issued")
+	s.seen.Delete(in.UserID)
+	writeJSON(w, http.StatusOK, out)
+}
+
+// tenantChoices answers the extension's organisation chooser: which organisations the user may choose between when
+// signing in to this client, and which to preselect. It grants nothing: token-context decides at every token.
+func (s *Server) tenantChoices(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		UserID   uuid.UUID `json:"user_id"`
+		ClientID string    `json:"client_id"`
+		IDPAlias string    `json:"idp_alias"` // the identity provider just signed in through, if any
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if in.UserID == uuid.Nil || in.ClientID == "" {
+		problem(w, http.StatusBadRequest, "bad-request", "user_id and client_id are required")
+		return
+	}
+	out, err := s.store.SignInChoices(r.Context(), in.UserID, in.ClientID, in.IDPAlias)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	s.seen.Delete(in.UserID)
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -125,6 +195,45 @@ func (s *Server) mfaPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"required": len(tenants) > 0, "tenants": tenants})
+}
+
+// signInPolicy answers the extension before a sign-in with Keycloak's own credentials or a social account completes:
+// refused (403 access_denied, sso_required) when the address must use its organisation's identity provider, else
+// whether a second factor is required (TS12, TS13).
+func (s *Server) signInPolicy(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		UserID uuid.UUID `json:"user_id"`
+		Email  string    `json:"email"`
+		Method string    `json:"method"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	switch in.Method {
+	case store.SignInPassword, store.SignInSocial, store.SignInReset, store.SignInDirectGrant:
+		if in.UserID == uuid.Nil {
+			problem(w, http.StatusBadRequest, "bad-request", "user_id is required")
+			return
+		}
+	case store.SignInRegistration:
+		if in.Email == "" || in.UserID != uuid.Nil {
+			problem(w, http.StatusBadRequest, "bad-request", "registration takes an email and no user_id")
+			return
+		}
+	default:
+		problem(w, http.StatusBadRequest, "bad-request",
+			"method must be password, social, reset, registration or direct_grant")
+		return
+	}
+	out, err := s.store.SignInPolicy(r.Context(), in.UserID, in.Email, in.Method)
+	if refusal(w, err) {
+		return
+	}
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.signInPolicyAnswer(out))
 }
 
 // ssoLogin answers the extension's SSO authenticator for a sign-in through a tenant's identity provider: refused

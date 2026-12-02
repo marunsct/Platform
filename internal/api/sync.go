@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package api
 
 import (
@@ -5,24 +7,84 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
 	"github.com/marunsct/Platform/internal/events"
+	"github.com/marunsct/Platform/internal/metrics/stats"
 	"github.com/marunsct/Platform/internal/store"
 )
 
 // --- profile ------------------------------------------------------------------------------------------------------
 
 func (s *Server) myTenants(w http.ResponseWriter, r *http.Request) {
-	out, err := s.store.ListMyTenants(r.Context(), principalFrom(r.Context()).UserID)
+	p := principalFrom(r.Context())
+	appID := uuid.Nil
+	name := r.URL.Query().Get("app")
+	if app, ok := tokenAppFrom(r.Context()); ok { // an app's own token asks about that app
+		if name != "" && name != app.ClientID && name != app.Slug {
+			problem(w, http.StatusForbidden, "forbidden", "an app's token asks about its own app only")
+			return
+		}
+		appID, name = app.ID, ""
+	}
+	if name != "" {
+		app, err := s.store.FindApp(r.Context(), name)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		appID = app.ID
+	}
+	q := r.URL.Query().Get("q")
+	if !utf8.ValidString(q) || strings.ContainsRune(q, 0) {
+		problem(w, http.StatusBadRequest, "bad-request", "q is not text")
+		return
+	}
+	out, err := s.store.TenantChoices(r.Context(), p.UserID, appID, q)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": nonNil(out)})
+	if !p.isPerson() { // an agent learns of its token's organisation only
+		out = slices.DeleteFunc(out, func(t store.TenantChoice) bool { return t.ID != p.TokenTenant })
+	}
+	if _, ok := tokenAppFrom(r.Context()); ok {
+		writeJSON(w, http.StatusOK, map[string]any{"items": forApp(out)})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": s.choicesWithPortals(r.Context(), out)}) // portalapi.go
+}
+
+// appTenantChoice is all an app learns of its user's organisations: enough to offer a choice. The rest of a tenant's
+// record (plan, support access, data placement default, …) is none of an app's business, least of all for an
+// organisation that does not use it.
+type appTenantChoice struct {
+	ID          uuid.UUID `json:"id"`
+	Slug        string    `json:"slug"`
+	Name        string    `json:"name"`
+	Status      string    `json:"status"`
+	TenantRole  string    `json:"tenant_role"`
+	LastUsed    bool      `json:"last_used"`
+	AppEnabled  bool      `json:"app_enabled"`
+	Selectable  bool      `json:"selectable"`
+	Reason      string    `json:"reason,omitempty"`
+	RequiresMFA bool      `json:"requires_mfa"`
+}
+
+func forApp(in []store.TenantChoice) []appTenantChoice {
+	out := make([]appTenantChoice, len(in))
+	for i, c := range in {
+		out[i] = appTenantChoice{ID: c.ID, Slug: c.Slug, Name: c.Name, Status: c.Status, TenantRole: c.TenantRole,
+			LastUsed: c.LastUsed, AppEnabled: c.AppEnabled != nil && *c.AppEnabled, Selectable: c.Selectable,
+			Reason: c.Reason, RequiresMFA: c.RequiresMFA}
+	}
+	return out
 }
 
 // --- operator: users ----------------------------------------------------------------------------------------------
@@ -56,7 +118,15 @@ func (s *Server) getUser(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, u)
+	tenants, err := s.store.TenantsOfUser(r.Context(), operatorScope(r), id)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		store.User
+		Tenants []store.UserTenant `json:"tenants"`
+	}{u, nonNil(tenants)})
 }
 
 func (s *Server) patchUser(w http.ResponseWriter, r *http.Request) {
@@ -176,6 +246,43 @@ func (s *Server) deleteWebhook(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// webhookAction serves POST …/webhooks/{id}:restart: a failed endpoint starts again at the current end of the feed.
+// The body must say that what it missed is skipped.
+func (s *Server) webhookAction(w http.ResponseWriter, r *http.Request) {
+	if raw, ok := strings.CutSuffix(r.PathValue("id"), ":rotate-secret"); ok {
+		id, err := uuid.Parse(raw)
+		if err != nil {
+			problem(w, http.StatusNotFound, "not-found", "not found")
+			return
+		}
+		s.rotateWebhookSecret(w, r, id) // webhooksecret.go
+		return
+	}
+	raw, found := strings.CutSuffix(r.PathValue("id"), ":restart")
+	id, err := uuid.Parse(raw)
+	if !found || err != nil {
+		problem(w, http.StatusNotFound, "not-found", "not found")
+		return
+	}
+	var in struct {
+		SkipMissedEvents bool `json:"skip_missed_events"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if !in.SkipMissedEvents {
+		problem(w, http.StatusUnprocessableEntity, "invalid", "a restart never sends the events the endpoint "+
+			"missed; confirm with skip_missed_events: true")
+		return
+	}
+	hook, skipped, err := s.store.RestartWebhook(r.Context(), operatorScope(r), r.PathValue("slug"), id)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"webhook": hook, "skipped": skipped})
+}
+
 // testWebhook sends a signed matura.ping event to the endpoint now and reports what the receiver answered.
 func (s *Server) testWebhook(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathUUID(w, r, "id")
@@ -197,7 +304,7 @@ func (s *Server) testWebhook(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, store.ErrNotFound)
 		return
 	}
-	key, err := s.store.WebhookKey(r.Context(), s.keys, id)
+	keys, err := s.store.WebhookKeys(r.Context(), s.keys, id) // signed as deliveries are, during a rotation too
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -209,7 +316,7 @@ func (s *Server) testWebhook(w http.ResponseWriter, r *http.Request) {
 	body, _ := json.Marshal(e)
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	status, err := events.Post(ctx, webhookClient, hook.URL, key, e.ID, body)
+	status, err := events.PostAll(ctx, webhookClient, hook.URL, keys, e.ID, body)
 	res := map[string]any{"ok": err == nil, "status": status}
 	if err != nil {
 		res["error"] = err.Error()
@@ -217,7 +324,7 @@ func (s *Server) testWebhook(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
-var webhookClient = &http.Client{Timeout: 10 * time.Second,
+var webhookClient = &http.Client{Timeout: 10 * time.Second, Transport: stats.Transport(stats.Webhook, nil),
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 // --- app backends: change feed and snapshot (contract §7) ----------------------------------------------------------
@@ -264,26 +371,48 @@ func (s *Server) appChanges(w http.ResponseWriter, r *http.Request) {
 		"has_more": len(changes) == store.FeedLimit(limit)})
 }
 
+// appSnapshot is GET /v1/apps/{app}/snapshot: the index (no tenant) or one tenant's state, a page at a time with
+// ?limit= (at most store.SnapshotCap) and ?page= (the previous page's next_page). Without a limit the whole snapshot
+// comes in one answer, or 422 too-many-rows when it holds more than store.SnapshotCap rows.
 func (s *Server) appSnapshot(w http.ResponseWriter, r *http.Request) {
 	app, ok := ownApp(w, r)
 	if !ok {
 		return
 	}
-	var tid uuid.UUID
-	if v := r.URL.Query().Get("tenant"); v != "" {
+	query := r.URL.Query()
+	q := store.SnapshotQuery{Page: query.Get("page")}
+	if v := query.Get("tenant"); v != "" {
 		var err error
-		if tid, err = uuid.Parse(v); err != nil {
+		if q.Tenant, err = uuid.Parse(v); err != nil {
 			problem(w, http.StatusNotFound, "not-found", "not found")
 			return
 		}
 	}
-	snap, err := s.store.AppSnapshot(r.Context(), app, tid)
+	if l := query.Get("limit"); l != "" {
+		n, err := strconv.Atoi(l)
+		if err != nil || n < 1 {
+			problem(w, http.StatusBadRequest, "bad-request", "limit must be a whole number from 1 to "+
+				strconv.Itoa(store.SnapshotCap))
+			return
+		}
+		q.Limit = n
+	}
+	snap, err := s.store.AppSnapshot(r.Context(), app, q)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"cursor": strconv.FormatInt(snap.Cursor, 10), "tenant": snap.Tenant,
-		"workspaces": nonNil(snap.Workspaces), "users": nonNil(snap.Users), "memberships": nonNil(snap.Members),
-		"grants": nonNil(snap.Grants), "placement": snap.Placement, "roles": nonNil(snap.Roles),
-		"tenants": snap.Tenants})
+	out := map[string]any{"cursor": strconv.FormatInt(snap.Cursor, 10), "as_of_version": snap.AsOfVersion,
+		"tenant": snap.Tenant, "workspaces": nonNil(snap.Workspaces), "users": nonNil(snap.Users),
+		"memberships": nonNil(snap.Members), "grants": nonNil(snap.Grants), "placement": snap.Placement,
+		"roles": nonNil(snap.Roles)}
+	if q.Tenant == uuid.Nil {
+		out["tenants"], out["tenants_left"] = nonNil(snap.Tenants), nonNil(snap.TenantsLeft)
+	} else {
+		out["app_status"] = snap.AppStatus
+	}
+	if snap.NextPage != "" {
+		out["next_page"] = snap.NextPage
+	}
+	writeJSON(w, http.StatusOK, out)
 }

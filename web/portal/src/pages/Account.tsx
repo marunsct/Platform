@@ -1,9 +1,107 @@
+// SPDX-License-Identifier: Apache-2.0
 import { Link } from "@tanstack/react-router";
-import { Building2, ExternalLink } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { ExternalLink } from "lucide-react";
 import { useApp } from "../app/context";
+import { useRailCollapsed, useThemeChoice } from "../app/preferences";
 import { useMe, useTenants } from "../app/queries";
-import { Avatar, Card, PageHeader, QueryView } from "../app/states";
-import { Badge, EmptyState, Table, Td, Th, THead, Tr } from "../ui";
+import { PageHeader, QueryView } from "../app/states";
+import { setSingleKeys, useSingleKeys } from "../app/shortcuts";
+import { SignInMethods } from "../app/SignInMethods";
+import type { MyTenant } from "../lib/types";
+import { Avatar, Badge, Card, DataTable, DescriptionList, EmptyState, RadioCards, Seal, Section, Switch, type Column } from "../ui";
+
+const textLink = "inline-flex items-center gap-1 rounded-sm text-body text-accent-text hover:underline";
+const keycloak = (issuer: string) => issuer.replace(/\/$/, "") + "/account";
+
+/**
+ * The account's security: whether the person has a second factor, and where to manage or remove it (Keycloak's account
+ * page). Shown only where maturad can tell (it asks Keycloak); nothing when it cannot.
+ */
+export function SecurityRows() {
+  const { ep, config } = useApp();
+  const mfa = useQuery({ queryKey: ["me", "mfa"], queryFn: ep.myMFA, enabled: config.auth === "oidc", retry: false });
+  if (!mfa.data) return null;
+  const { configured, required, required_by } = mfa.data;
+  const manage = config.issuer ? keycloak(config.issuer) + "/account-security/signing-in" : "";
+  return (
+    <Section title="Security">
+      <Card className="p-4 text-body" role="region" aria-label="Second factor">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <span className="flex items-center gap-2 text-fg">
+            Second factor: <Badge tone={configured ? "success" : "neutral"}>{configured ? "on" : "off"}</Badge>
+          </span>
+          {manage ? (
+            <a href={manage} className={textLink}>
+              {configured ? "Manage or remove" : "Set one up"} <ExternalLink className="size-3.5" aria-hidden />
+            </a>
+          ) : null}
+        </div>
+        {required && configured ? (
+          <p className="mt-2 text-small text-fg-muted">
+            An organisation of yours requires a second factor{required_by.length ? ` (${required_by.join(", ")})` : ""}: removing yours only leads to setting one up again at
+            your next sign-in.
+          </p>
+        ) : null}
+      </Card>
+    </Section>
+  );
+}
+
+/** The choices about this browser, which the user menu offers too. */
+function Appearance() {
+  const [theme, pick] = useThemeChoice();
+  const single = useSingleKeys();
+  const [collapsed, fold] = useRailCollapsed();
+  return (
+    <Section title="Appearance" description="Kept in this browser.">
+      <Card className="flex flex-col gap-5 p-4">
+        <RadioCards
+          label="Theme"
+          value={theme}
+          onChange={pick}
+          options={[
+            { value: "light", label: "Light" },
+            { value: "dark", label: "Dark" },
+            { value: "system", label: "System" },
+          ]}
+        />
+        <Switch label="Single-key shortcuts" description="Go to pages and open search by pressing letters." checked={single} onChange={setSingleKeys} />
+        <Switch label="Collapsed sidebar" description="Show the navigation as icons on a wide screen." checked={collapsed} onChange={fold} />
+      </Card>
+    </Section>
+  );
+}
+
+const columns: Column<MyTenant>[] = [
+  {
+    id: "organisation",
+    header: "Organisation",
+    priority: 1,
+    cell: (t) => (
+      <div className="flex min-w-0 items-center gap-3 py-1">
+        <Seal name={t.name} id={t.id} />
+        <div className="min-w-0">
+          <div className="font-medium break-words text-fg">{t.name}</div>
+          <div className="font-mono text-small break-all text-fg-muted">{t.slug}</div>
+        </div>
+      </div>
+    ),
+  },
+  { id: "role", header: "Your role", cell: (t) => <Badge tone={t.tenant_role === "member" ? "neutral" : "accent"}>{t.tenant_role}</Badge> },
+  {
+    id: "open",
+    header: <span className="sr-only">Open</span>,
+    label: "",
+    align: "right",
+    className: "w-24",
+    cell: (t) => (
+      <Link to="/t/$tid" params={{ tid: t.id }} className={textLink}>
+        Open
+      </Link>
+    ),
+  },
+];
 
 export function AccountPage() {
   const { config } = useApp();
@@ -12,84 +110,67 @@ export function AccountPage() {
   return (
     <>
       <PageHeader title="My account" description="Your profile as Matura knows it, and the organisations you belong to." />
-      <QueryView query={me} rows={2}>
-        {({ user, operator }) => {
-          const name = user.display_name || user.email || "You";
-          return (
-            <Card>
-              <div className="flex items-center gap-3 border-b border-border p-4">
-                <Avatar name={name} />
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2 font-medium text-fg">
-                    {name} {operator ? <Badge tone="accent">operator</Badge> : null}
+      <div className="flex flex-col gap-8">
+        <QueryView query={me} rows={2}>
+          {({ user, operator }) => {
+            const name = user.display_name || user.email || "You";
+            return (
+              <Card>
+                <div className="flex flex-wrap items-center gap-3 border-b border-border p-4">
+                  <Avatar name={name} id={user.id} size="lg" />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2 font-medium text-fg">
+                      {name} {operator ? <Badge tone="accent">operator</Badge> : null}
+                    </div>
+                    <div className="text-small break-all text-fg-muted">{user.email ?? "no email"}</div>
                   </div>
-                  <div className="text-xs text-fg-muted">{user.email ?? "no email"}</div>
+                  {config.auth === "oidc" && config.issuer ? (
+                    <a href={keycloak(config.issuer)} className={textLink}>
+                      Edit profile and security <ExternalLink className="size-3.5" aria-hidden />
+                    </a>
+                  ) : null}
                 </div>
-                {config.auth === "oidc" && config.issuer ? (
-                  <a href={config.issuer.replace(/\/$/, "") + "/account"} className="inline-flex items-center gap-1 text-[13px] text-accent hover:underline">
-                    Edit profile and security <ExternalLink className="size-3.5" aria-hidden />
-                  </a>
-                ) : null}
-              </div>
-              <dl className="divide-y divide-border">
-                {(
-                  [
-                    ["Email", <span className="flex items-center gap-2">{user.email ?? "—"} {user.email ? <Badge tone={user.email_verified ? "success" : "warning"}>{user.email_verified ? "verified" : "not verified"}</Badge> : null}</span>],
-                    ["Display name", user.display_name ?? "—"],
-                    ["Language", user.locale ?? "browser default"],
-                    ["Status", <Badge tone={user.status === "active" ? "success" : "warning"}>{user.status}</Badge>],
-                    ["User id", <span className="font-mono text-xs select-all">{user.id}</span>],
-                  ] as const
-                ).map(([k, v]) => (
-                  <div key={k} className="flex items-center justify-between gap-4 px-4 py-3">
-                    <dt className="text-fg-muted">{k}</dt>
-                    <dd className="text-right text-fg">{v}</dd>
-                  </div>
-                ))}
-              </dl>
-            </Card>
-          );
-        }}
-      </QueryView>
-      <h2 className="mt-8 mb-3 text-sm font-semibold text-fg">My organisations</h2>
-      <QueryView query={tenants} rows={2}>
-        {(list) => {
-          const mine = list.filter((t) => t.tenant_role !== "operator");
-          return mine.length === 0 ? (
-            <EmptyState icon={<Building2 />} title="You are not in any organisation yet">
-              Ask an admin to invite you, or open an invitation link from your email.
-            </EmptyState>
-          ) : (
-            <Table>
-              <THead>
-                <tr>
-                  <Th>Organisation</Th>
-                  <Th>Your role</Th>
-                  <Th className="w-24" aria-label="Open" />
-                </tr>
-              </THead>
-              <tbody>
-                {mine.map((t) => (
-                  <Tr key={t.id}>
-                    <Td>
-                      <div className="font-medium text-fg">{t.name}</div>
-                      <div className="font-mono text-xs text-fg-muted">{t.slug}</div>
-                    </Td>
-                    <Td>
-                      <Badge tone={t.tenant_role === "member" ? "neutral" : "accent"}>{t.tenant_role}</Badge>
-                    </Td>
-                    <Td className="text-right">
-                      <Link to="/t/$tid" params={{ tid: t.id }} className="text-[13px] text-accent hover:underline">
-                        Open
-                      </Link>
-                    </Td>
-                  </Tr>
-                ))}
-              </tbody>
-            </Table>
-          );
-        }}
-      </QueryView>
+                <DescriptionList
+                  items={[
+                    {
+                      label: "Email",
+                      value: (
+                        <span className="flex flex-wrap items-center justify-end gap-2 break-all">
+                          {user.email ?? "—"} {user.email ? <Badge tone={user.email_verified ? "success" : "warning"}>{user.email_verified ? "verified" : "not verified"}</Badge> : null}
+                        </span>
+                      ),
+                    },
+                    { label: "Display name", value: user.display_name ?? "—" },
+                    { label: "Language", value: user.locale ?? "browser default" },
+                    { label: "Status", value: <Badge tone={user.status === "active" ? "success" : "warning"}>{user.status}</Badge> },
+                    { label: "User id", value: user.id, copy: user.id, mono: true },
+                  ]}
+                />
+              </Card>
+            );
+          }}
+        </QueryView>
+        <SignInMethods />
+        <SecurityRows />
+        <Section title="My organisations">
+          <QueryView query={tenants} rows={2}>
+            {(mine) => (
+              <DataTable
+                label="My organisations"
+                columns={columns}
+                rows={mine}
+                rowKey={(t) => t.id}
+                empty={
+                  <EmptyState illustration="people" title="You are not in any organisation yet">
+                    Ask an admin to invite you, or open an invitation link from your email.
+                  </EmptyState>
+                }
+              />
+            )}
+          </QueryView>
+        </Section>
+        <Appearance />
+      </div>
     </>
   );
 }

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package api_test
 
 import (
@@ -10,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -119,7 +122,7 @@ func runPermissions(t *testing.T, fgaURL string, fake *fgatest.Server) {
 	tc := bob.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "gamma", "name": "Gamma"})["id"].(string)
 	alice.must(http.StatusOK, "PUT", "/v1/tenants/"+ta+"/apps/notes", nil)
 	bob.must(http.StatusOK, "PUT", "/v1/tenants/"+tb+"/apps/notes", nil)
-	alice.must(http.StatusCreated, "POST", "/v1/tenants/"+ta+"/members", map[string]any{"user_id": carol.user, "tenant_role": "member"})
+	alice.asOperator().must(http.StatusCreated, "POST", "/v1/tenants/"+ta+"/members", map[string]any{"user_id": carol.user, "tenant_role": "member"})
 	round()
 	tidA := uuid.MustParse(ta)
 	if fake != nil && !fake.Has(fga.UserSubject(tidA, carol.user), "member", fga.TenantObject(tidA)) {
@@ -189,6 +192,16 @@ func runPermissions(t *testing.T, fgaURL string, fake *fgatest.Server) {
 		"relation": "viewer", "type": "document", "consistency": "higher"}))
 	if objs, _ := out["objects"].([]any); code != http.StatusOK || len(objs) != 1 || objs[0] != "document:d1" {
 		t.Fatalf("list-objects: %d %v", code, out)
+	}
+	// list users: who has access to an object, only this tenant's people
+	code, out = app.do("POST", base+ta+":list-users", mustJSON(map[string]any{"object": "document:d1",
+		"relation": "viewer", "consistency": "higher"}))
+	if users, _ := out["users"].([]any); code != http.StatusOK || !slices.Contains(users, any("user:"+alice.user.String())) {
+		t.Fatalf("list-users: %d %v", code, out)
+	}
+	if code, _ := app.do("POST", base+ta+":list-users", mustJSON(map[string]any{"object": "document:d1",
+		"relation": "Bad"})); code != http.StatusUnprocessableEntity {
+		t.Fatalf("list-users with a bad relation: %d", code)
 	}
 
 	// isolation and validation
@@ -263,9 +276,9 @@ func TestPermissionsWithoutOpenFGA(t *testing.T) {
 	op.must(http.StatusOK, "PUT", "/admin/v1/apps/devflow", manifest)
 	sec := op.must(http.StatusCreated, "POST", "/admin/v1/apps/devflow/secrets", map[string]any{"label": "t"})
 	app := appClient{t: t, srv: srv, clientID: "devflow", pass: sec["secret"].(string)}
-	for _, p := range []string{"/relations", ":check", ":batch-check", ":list-objects"} {
+	for _, p := range []string{"/relations", ":check", ":batch-check", ":list-objects", ":list-users"} {
 		if code, out := app.do("POST", "/v1/apps/devflow/tenants/"+ids.New().String()+p, "{}"); code != http.StatusNotImplemented ||
-			!strings.HasSuffix(out["type"].(string), "/permissions-not-configured") {
+			!strings.HasSuffix(out["type"].(string), ":permissions-not-configured") {
 			t.Fatalf("%s: %d %v", p, code, out)
 		}
 	}
@@ -280,7 +293,7 @@ func TestPermissionsWithoutOpenFGA(t *testing.T) {
 	tid := alice.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "acme", "name": "Acme"})["id"].(string)
 	alice.must(http.StatusOK, "PUT", "/v1/tenants/"+tid+"/apps/devflow", nil)
 	if code, out := app.do("POST", "/v1/apps/devflow/tenants/"+tid+":check", "{}"); code != http.StatusConflict ||
-		!strings.HasSuffix(out["type"].(string), "/no-authorization-model") {
+		!strings.HasSuffix(out["type"].(string), ":no-authorization-model") {
 		t.Fatalf("no model: %d %v", code, out)
 	}
 }

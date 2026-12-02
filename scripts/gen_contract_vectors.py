@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Regenerate the token and apply sections of docs/contract/test-vectors.json (contract §10.2, TS7e).
 
 Run from sdk/python:  uv run python ../../scripts/gen_contract_vectors.py
@@ -29,6 +30,9 @@ T3 = "0192b7a4-6000-7000-8000-000000000003"
 U1 = "0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11"
 W1 = "0192b7a4-7000-7000-8000-0000000000a1"
 G1 = "0192b7a4-8000-7000-8000-0000000000b1"
+G2 = "0192b7a4-8000-7000-8000-0000000000b2"
+G3 = "0192b7a4-8000-7000-8000-0000000000b3"
+G4 = "0192b7a4-8000-7000-8000-0000000000b4"
 A1 = "0192b7a4-9000-7000-8000-0000000000c1"  # an AI agent (TS15)
 
 
@@ -37,13 +41,17 @@ def tokens() -> dict:
     other = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     pub = json.loads(RSAAlgorithm.to_jwk(key.public_key()))
     pub.update({"kid": "test-key-1", "use": "sig", "alg": "RS256"})
-    base = {"iss": ISSUER, "aud": AUDIENCE, "sub": U1, "iat": NOW - 60, "exp": NOW + 240, "azp": AUDIENCE,
+    # "typ" is the claim Keycloak sets: "Bearer" on access tokens, "ID", "Refresh" or "Logout" on the others
+    base = {"typ": "Bearer", "iss": ISSUER, "aud": AUDIENCE, "sub": U1, "iat": NOW - 60, "exp": NOW + 240, "azp": AUDIENCE,
             "email": "ada@example.test", "email_verified": True, "name": "Ada Lovelace", "tid": T1, "tenant": "acme",
             "wid": W1, "troles": ["admin"], "roles": ["editor"], "perms": ["note.read", "note.write"],
             "ver": {"u": 12, "m": 15, "t": 10}, "pmode": "shared", "sid": "sess-1"}
 
-    def sign(claims: dict, k=key, kid="test-key-1", alg="RS256") -> str:
-        return jwt.encode(claims, k, algorithm=alg, headers={"kid": kid})
+    def sign(claims: dict, k=key, kid="test-key-1", alg="RS256", **header: str) -> str:
+        return jwt.encode(claims, k, algorithm=alg, headers={"kid": kid, **header})
+
+    def without(claims: dict, *names: str) -> dict:
+        return {k: v for k, v in claims.items() if k not in names}
 
     good = sign(base)
     h, p, s = good.split(".")
@@ -56,7 +64,7 @@ def tokens() -> dict:
                  "placement_mode": "shared", "kind": "human", "actor": None,
                  "has": {"note.read": True, "note.write": True, "note.delete": False}}
     # an agent's own token (client credentials) and a person's token exchanged by the agent (RFC 8693)
-    agent = {"iss": ISSUER, "aud": AUDIENCE, "sub": A1, "iat": NOW - 60, "exp": NOW + 240, "azp": "agent-3f9c2a1b7d4e",
+    agent = {"typ": "Bearer", "iss": ISSUER, "aud": AUDIENCE, "sub": A1, "iat": NOW - 60, "exp": NOW + 240, "azp": "agent-3f9c2a1b7d4e",
              "client_id": "agent-3f9c2a1b7d4e", "kind": "agent", "tid": T1, "tenant": "acme", "wid": W1,
              "troles": ["member"], "roles": ["writer"], "perms": ["note.read", "note.write"],
              "ver": {"u": 3, "m": 4, "t": 10}, "pmode": "shared"}
@@ -81,6 +89,27 @@ def tokens() -> dict:
          "principal": {**principal, "tenant_roles": [], "permissions": ["note.read"],
                        "actor": {"sub": A1, "kind": "agent", "client_id": "agent-3f9c2a1b7d4e"},
                        "has": {"note.read": True, "note.write": False, "note.delete": False}}},
+        {"name": "no typ claim (an issuer that does not set one)", "token": sign(without(base, "typ")), "valid": True,
+         "principal": principal},
+        {"name": "at+jwt header type (RFC 9068)", "token": sign(base, typ="at+jwt"), "valid": True,
+         "principal": principal},
+        # an ID token is signed by the same key and names the app as its audience
+        {"name": "ID token", "valid": False,
+         "token": sign({**base, "typ": "ID", "nonce": "n-1", "at_hash": "x4Xf0v9AqEwM1c3bRr2k5A"})},
+        {"name": "ID token with nothing but its typ", "token": sign({**base, "typ": "ID"}), "valid": False},
+        {"name": "ID token without a typ claim (nonce)", "token": sign({**without(base, "typ"), "nonce": "n-1"}),
+         "valid": False},
+        {"name": "ID token without a typ claim (at_hash)", "valid": False,
+         "token": sign({**without(base, "typ"), "at_hash": "x4Xf0v9AqEwM1c3bRr2k5A"})},
+        {"name": "ID token with an at+jwt header", "token": sign({**base, "typ": "ID"}, typ="at+jwt"), "valid": False},
+        {"name": "refresh token", "token": sign({**base, "typ": "Refresh"}), "valid": False},
+        {"name": "DPoP-bound token sent as a bearer token", "token": sign({**base, "typ": "DPoP"}), "valid": False},
+        {"name": "logout token", "valid": False,
+         "token": sign({**base, "typ": "Logout"}, typ="logout+jwt")},
+        {"name": "logout+jwt header type", "token": sign(base, typ="logout+jwt"), "valid": False},
+        {"name": "logout token without a typ claim (events)", "valid": False,
+         "token": sign({**without(base, "typ"),
+                        "events": {"http://schemas.openid.net/event/backchannel-logout": {}}})},
         {"name": "expired", "token": sign({**base, "iat": NOW - 900, "exp": NOW - 300}), "valid": False},
         {"name": "other audience", "token": sign({**base, "aud": "billing", "azp": "billing"}), "valid": False},
         {"name": "other issuer", "token": sign({**base, "iss": "https://evil.test/realms/matura"}), "valid": False},
@@ -90,6 +119,7 @@ def tokens() -> dict:
         {"name": "missing sub", "token": sign({k: v for k, v in base.items() if k != "sub"}), "valid": False},
     ]
     return {"description": "Access tokens to verify with 'now', 'issuer', 'audience' and 'jwks' (contract §2). Accept "
+                           "only access tokens (§2.1: refuse ID, refresh and logout tokens). Accept "
                            "exactly the 'valid' ones (allow at most 30 s clock leeway); for those, the principal must "
                            "match and 'has' lists permission checks. 'kind' is the subject's kind (human when the "
                            "token has no kind claim); 'actor' is the act claim of a delegated token, else null.",
@@ -155,6 +185,30 @@ def apply_section() -> dict:
            tenant=T3),
         ev(18, "placement.requested", "placement", 51, {"tenant_id": T3, "app_id": "x", "mode": "database",
                                                         "state": "requested"}, tenant=T3),
+        # a rename delivered late, after the old name was given to a new role: only grants older than the rename
+        # follow it
+        ev(19, "grant.added", "grant", 61, {"id": G3, "tenant_id": T1, "workspace_id": W1, "subject_type": "user",
+                                            "subject_id": U1, "role": "viewer", "status": "active",
+                                            "updated_at": ts}),
+        ev(20, "app.role.created", "app_role", 64, {"name": "viewer", "description": "A new role",
+                                                    "permissions": ["note.read"], "is_default": False}, tenant=None),
+        ev(21, "grant.added", "grant", 65, {"id": G2, "tenant_id": T1, "workspace_id": W1, "subject_type": "user",
+                                            "subject_id": U1, "role": "viewer", "status": "active",
+                                            "updated_at": ts}),
+        ev(22, "app.role.updated", "app_role", 62, {"role": {"name": "reader", "description": "Reads notes",
+                                                             "permissions": ["note.read"], "is_default": False},
+                                                    "previous_name": "viewer"}, tenant=None),
+        # after a rename Matura sends every grant of the role again with a newer version (grant.updated), so an older
+        # grant event that arrives afterwards cannot bring the old name back
+        ev(23, "grant.updated", "grant", 63, {"id": G3, "tenant_id": T1, "workspace_id": W1, "subject_type": "user",
+                                              "subject_id": U1, "role": "reader", "status": "active",
+                                              "updated_at": ts}),
+        ev(24, "grant.updated", "grant", 63, {"id": G4, "tenant_id": T1, "workspace_id": None, "subject_type": "user",
+                                              "subject_id": U1, "role": "reader", "status": "revoked",
+                                              "updated_at": ts}),
+        ev(25, "grant.added", "grant", 55, {"id": G4, "tenant_id": T1, "workspace_id": None, "subject_type": "user",
+                                            "subject_id": U1, "role": "viewer", "status": "active",
+                                            "updated_at": ts}),
     ]
     queries = {
         "matura_tenant": ("SELECT id, slug, name, kind, status, plan, data_mode, version, placement_version "
@@ -197,12 +251,79 @@ def apply_section() -> dict:
     result = asyncio.run(run())
     return {"description": "Apply these events in this order (contract §5): skip an event id already applied, keep a "
                            "row only when its version is newer, create missing tenant/user/workspace rows as stubs "
-                           "with version 0, rename grants with an app role (a rename follows the grant events "
-                           "before it, as webhooks and the feed deliver them in commit order), and set a tenant's data_mode from "
+                           "with version 0, rename grants with an app role (only grants with a version older than the "
+                           "rename: a late rename must not move the grants of a new role that reuses the name), and set a tenant's data_mode from "
                            "a placement only when the placement's version is newer than placement_version (tenant "
                            "changes then keep it). 'applied' says which events are new; "
                            "'rows' is the final state of the listed columns (stub names are the id).",
             "events": events, "applied": result["applied"], "rows": result["rows"]}
+
+
+def revocation_section() -> dict:
+    nb = "2026-10-17T09:26:00Z"  # NOW
+    event = ev(90, "revocation.created", "revocation", 60,
+               {"id": "0192b7a4-a000-7000-8000-0000000000d1", "tenant_id": T1, "user_id": U1, "actor_id": None,
+                "session_id": None, "not_before": nb, "reason": "membership_removed", "created_at": nb})
+    return {"description": "A revocation that arrives only in the change feed (contract §6, §7). With the clocks of the "
+                           "verifier and the revocation set at tokens.now: the token case named 'token' verifies; then a "
+                           "Sync that has the revocation set catches up from a stored cursor and reads 'changes'; then "
+                           "the same token is refused.",
+            "token": "valid", "changes": [event]}
+
+
+def bindings_section() -> dict:
+    tenant, app = T1, AUDIENCE
+    base = f"/v1/apps/{app}/bindings"
+    binding = {"id": "0192b7a4-b000-7000-8000-0000000000e1", "tenant_id": tenant,
+               "app_id": "0192b7a4-b000-7000-8000-0000000000e2", "service": "reports", "kind": "postgres",
+               "mode": "schema", "manager": "platform", "instance_id": "0192b7a4-b000-7000-8000-0000000000e3",
+               "database_name": "notes$reports_bridge", "schema_name": "t_acme",
+               "location_label": "notes$reports_bridge/t_acme", "state": "provisioned", "version": 41}
+    own = {**binding, "id": "0192b7a4-b000-7000-8000-0000000000e4", "service": "main", "mode": "database",
+           "manager": "app", "instance_id": None, "database_name": "notes_acme", "schema_name": None,
+           "location_label": "eu-1 / prod", "state": "ready"}
+    credentials = {"type": "postgresql", "provider": "postgresql", "host": "db.internal", "port": 5432,
+                   "username": "notes$reports_t_4b1e2a9c0d11", "password": "s3cret/+=",
+                   "uri": "postgresql://notes$reports_t_4b1e2a9c0d11:s3cret%2F+=@db.internal:5432/"
+                          "notes$reports_bridge?sslmode=require",
+                   "database": "notes$reports_bridge", "sslmode": "require", "search_path": "t_acme",
+                   "service": "reports", "mode": "schema", "expires_at": "2027-01-01T00:00:00Z"}
+    shared = {k: v for k, v in credentials.items() if k != "search_path"}
+    shared.update({"service": "main", "mode": "shared", "username": "notes_app", "database": "notes_shared",
+                   "uri": "postgresql://notes_app:s3cret%2F+=@db.internal:5432/notes_shared?sslmode=require"})
+
+    def call(operation: str, args: dict, method: str, path: str, response: dict, *, query: dict | None = None,
+             body: dict | None = None, status: int = 200) -> dict:
+        return {"operation": operation, "args": args, "request": {"method": method, "path": path,
+                "query": query or {}, "body": body}, "status": status, "response": response}
+
+    at = {"tenant": tenant, "service": "reports"}
+    calls = [
+        call("bindings", {"tenant": tenant}, "GET", base, {"items": [own, binding]}, query={"tenant": tenant}),
+        call("binding", at, "GET", base + "/reports", binding, query={"tenant": tenant}),
+        call("register_binding", {"tenant": tenant, "service": "main", "location_label": "eu-1 / prod",
+             "database_name": "notes_acme"}, "PUT", base + "/main", own,
+             body={"tenant": tenant, "location_label": "eu-1 / prod", "database_name": "notes_acme"}),
+        call("binding_ready", at, "POST", base + "/reports:ready", {**binding, "state": "ready"},
+             body={"tenant": tenant}),
+        call("binding_deleted", at, "POST", base + "/reports:deleted", {**binding, "state": "retiring"},
+             body={"tenant": tenant}),
+        call("binding_credentials", {**at, "purpose": "runtime"}, "POST", base + "/reports/credentials", credentials,
+             body={"tenant": tenant, "purpose": "runtime"}),
+        call("binding_credentials", {**at, "purpose": "migrate"}, "POST", base + "/reports/credentials", credentials,
+             body={"tenant": tenant, "purpose": "migrate"}),
+        call("app_binding_credentials", {"service": "main", "purpose": "runtime"}, "POST", base + "/main/credentials",
+             shared, body={"purpose": "runtime"}),
+        call("binding_credentials", {**at, "purpose": "runtime"}, "POST", base + "/reports/credentials",
+             {"type": "urn:matura:problem:tenant-suspended", "title": "Conflict", "status": 409,
+              "detail": "the tenant is suspended"}, body={"tenant": tenant, "purpose": "runtime"}, status=409),
+    ]
+    return {"description": "The bindings calls (technical specification §7.9). For each: make the call named by "
+                           "'operation' with 'args' against a server that checks 'request' (method, path, query, JSON "
+                           "body) and answers 'status' and 'response'; the result must hold the response's values, and "
+                           "a status of 400 or more must fail with it. A client must refuse binding_credentials "
+                           "without a tenant rather than ask for the app binding's login.",
+            "app": app, "calls": calls}
 
 
 def main() -> None:
@@ -211,6 +332,8 @@ def main() -> None:
                               "tokens and applying events to the contract tables. Every SDK runs them.")
     vectors["tokens"] = tokens()
     vectors["apply"] = apply_section()
+    vectors["revocation"] = revocation_section()
+    vectors["bindings"] = bindings_section()
     FILE.write_text(json.dumps(vectors, indent=2) + "\n")
 
 

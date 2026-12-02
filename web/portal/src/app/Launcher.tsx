@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: Apache-2.0
+// The launcher (access features §3): the apps of an organisation the person may open, as the first section of the
+// organisation's home and as the "Apps" menu. Data (useLauncher, launchHref) is kept apart from the markup so that the
+// redesign restyles the markup alone.
+import { Link } from "@tanstack/react-router";
+import { useQuery } from "@tanstack/react-query";
+import { AppWindow, ExternalLink, LayoutGrid } from "lucide-react";
+import { useApp } from "./context";
+import { keys, useCurrentTenant } from "./queries";
+import { ErrorState } from "./states";
+import type { LauncherItem } from "../lib/types";
+import { Badge, Button, Card, EmptyState, Menu, Seal, Skeleton } from "../ui";
+
+export const launcherKey = (tid: string) => ["tenant", tid, "launcher"] as const;
+
+/** The organisation's launcher; it follows role changes, so it is read again whenever the page is. */
+export function useLauncher(tid: string, enabled = true) {
+  const { ep } = useApp();
+  return useQuery({ queryKey: launcherKey(tid), queryFn: () => ep.launcher(tid), enabled: enabled && !!tid, staleTime: 0 });
+}
+
+/** The address a tile opens: only an http(s) address of a launchable app that is ready, else none. */
+export function launchHref(it: LauncherItem): string | undefined {
+  if (!it.launchable || it.state === "setting-up" || !it.url) return undefined;
+  return /^https?:\/\//i.test(it.url) ? it.url : undefined;
+}
+
+/** An app's mark: its data: image when it has one, else the first letter of its name in the app's identity colour. */
+export function AppIcon({ item, size = "md" }: { item: Pick<LauncherItem, "icon" | "name">; size?: "sm" | "md" }) {
+  if (item.icon && /^data:image\/(png|svg\+xml|webp);base64,/i.test(item.icon)) {
+    return <img src={item.icon} alt="" className={`${size === "sm" ? "size-5" : "size-10"} shrink-0 rounded-sm object-contain`} />;
+  }
+  return <Seal name={item.name} size={size === "sm" ? "sm" : "lg"} />;
+}
+
+const grid = "grid gap-3 sm:grid-cols-2 lg:grid-cols-3";
+// one height for a card and its skeleton, so that nothing moves when the apps arrive
+const card = "flex h-full min-h-40 flex-col items-start gap-2 rounded-md border border-border bg-bg-elevated p-4 text-body shadow-soft";
+
+function Tile({ item, tid, manager }: { item: LauncherItem; tid: string; manager: boolean }) {
+  const href = launchHref(item);
+  const body = (
+    <>
+      <span className="flex w-full items-center gap-3">
+        <AppIcon item={item} />
+        <span className="min-w-0 flex-1 truncate font-medium text-fg">{item.name}</span>
+        {item.state === "setting-up" ? <Badge tone="warning">being set up</Badge> : null}
+      </span>
+      {item.description ? <span className="block w-full truncate text-small text-fg-muted">{item.description}</span> : null}
+      {item.roles.length ? <span className="block w-full truncate text-caption text-fg-muted">{item.roles.join(", ")}</span> : null}
+      {!item.launchable ? (
+        <span className="block text-small text-fg-muted">
+          This app has no launch address; the installation's operators set it in the app's manifest.{" "}
+          {manager ? (
+            <Link to="/t/$tid/apps" params={{ tid }} className="text-accent-text underline">
+              Manage app access
+            </Link>
+          ) : null}
+        </span>
+      ) : null}
+    </>
+  );
+  return href ? (
+    <li>
+      <a href={href} rel="noopener noreferrer" className={`${card} transition-colors hover:border-border-strong`} aria-label={`Open ${item.name}`}>
+        {body}
+        {/* the whole card is the link: this only shows that it opens */}
+        <span aria-hidden className="mt-auto inline-flex h-(--control-h-sm) items-center gap-1.5 rounded-sm border border-border px-2.5 text-small font-medium text-fg">
+          Open <ExternalLink className="size-3" />
+        </span>
+      </a>
+    </li>
+  ) : (
+    <li aria-disabled="true" className={`${card} bg-bg-subtle`}>
+      {body}
+    </li>
+  );
+}
+
+function LauncherSkeleton() {
+  return (
+    <div role="group" aria-busy="true" aria-label="Loading" className={grid}>
+      {[0, 1, 2].map((i) => (
+        <div key={i} className={card}>
+          <Skeleton className="size-10" />
+          <Skeleton className="h-3.5 w-2/3" />
+          <Skeleton className="h-3.5 w-1/3" />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** "Your apps": the first section of the organisation's home. */
+export function LauncherSection({ tid }: { tid: string }) {
+  const { canManage, entry } = useCurrentTenant();
+  const launcher = useLauncher(tid);
+  const org = entry?.name ?? "this organisation";
+  return (
+    <section aria-labelledby="launcher-title" className="mb-8">
+      <h2 id="launcher-title" className="mb-3 text-heading text-fg">
+        Your apps
+      </h2>
+      {launcher.isPending ? (
+        <LauncherSkeleton />
+      ) : launcher.isError ? (
+        <ErrorState error={launcher.error} onRetry={() => void launcher.refetch()} />
+      ) : launcher.data.length === 0 ? (
+        <LauncherEmpty tid={tid} manager={canManage} org={org} />
+      ) : (
+        <ul aria-label="Apps" className={grid}>
+          {launcher.data.map((it) => (
+            <Tile key={it.app} item={it} tid={tid} manager={canManage} />
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function LauncherEmpty({ tid, manager, org }: { tid: string; manager: boolean; org: string }) {
+  const { ep } = useApp();
+  // whether any app is enabled tells "no apps yet" from "no role in any"
+  const apps = useQuery({ queryKey: keys.tenantApps(tid), queryFn: () => ep.tenantApps(tid) });
+  const enabled = apps.data?.some((a) => a.status === "enabled");
+  if (apps.isPending) return <LauncherSkeleton />;
+  return enabled ? (
+    <Card className="p-4 text-body text-fg-muted">You have no role in any app here. Ask an admin of {org}.</Card>
+  ) : (
+    <EmptyState
+      icon={<AppWindow />}
+      title="No apps yet"
+      ask="empty"
+      action={
+        manager ? (
+          <Link to="/t/$tid/apps" params={{ tid }} className="rounded-sm text-body text-accent-text hover:underline">
+            Enable an app
+          </Link>
+        ) : undefined
+      }
+    >
+      {manager ? "Enable an app for this organisation, and its members can open it here." : `When ${org} enables apps for you, they appear here.`}
+    </EmptyState>
+  );
+}
+
+/** The "Apps" menu of the top bar: the same apps, from any page of an organisation. Nothing is asked until it is opened. */
+export function AppsMenu({ tid }: { tid: string }) {
+  if (!tid) return null;
+  return (
+    <Menu
+      label="Apps"
+      align="end"
+      trigger={({ open, toggle }) => (
+        <Button variant="ghost" onClick={toggle} aria-expanded={open} aria-haspopup="menu" icon={<LayoutGrid className="size-4" aria-hidden />}>
+          <span className="max-sm:sr-only">Apps</span>
+        </Button>
+      )}
+    >
+      {(close) => <AppsMenuItems tid={tid} close={close} />}
+    </Menu>
+  );
+}
+
+function AppsMenuItems({ tid, close }: { tid: string; close: () => void }) {
+  const launcher = useLauncher(tid);
+  const items = (launcher.data ?? []).filter((it) => it.launchable);
+  if (items.length === 0) return <p className="px-2 py-1.5 text-[13px] text-fg-muted">{launcher.isPending ? "Loading…" : "No apps to open here."}</p>;
+  return (
+    <>
+      {items.map((it) => {
+        const href = launchHref(it);
+        return href ? (
+          <a key={it.app} role="menuitem" href={href} rel="noopener noreferrer" onClick={close} className="flex h-8 items-center gap-2 rounded px-2 text-[13px] text-fg-muted hover:bg-bg-muted hover:text-fg">
+            <AppIcon item={it} size="sm" /> <span className="flex-1 truncate">{it.name}</span> <ExternalLink className="size-3 text-fg-subtle" aria-hidden />
+          </a>
+        ) : (
+          <span key={it.app} role="menuitem" aria-disabled="true" className="flex h-8 items-center gap-2 px-2 text-[13px] text-fg-subtle">
+            <AppIcon item={it} size="sm" /> {it.name} (being set up)
+          </span>
+        );
+      })}
+    </>
+  );
+}

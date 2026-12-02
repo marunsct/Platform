@@ -1,22 +1,36 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package metrics exposes maturad's request and queue metrics in the Prometheus text format (TS20).
 //
 // It is a small implementation on purpose: request counts and latency histograms by method, route and status class,
-// plus queue gauges read from the database on each scrape. Serve it on a separate listener (MATURA_METRICS_ADDR) so
-// it is not reachable from the internet.
+// the counts of package stats (background loops, calls to other services, refused requests), the database pools, the
+// Go runtime, and queue gauges read from the database on each scrape. Serve it on a separate listener
+// (MATURA_METRICS_ADDR) so it is not reachable from the internet.
 package metrics
 
 import (
 	"context"
 	"fmt"
 	"net/http"
-	"regexp"
+	"runtime"
+	"runtime/debug"
+	runtimemetrics "runtime/metrics"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/marunsct/Platform/internal/metrics/stats"
+	"github.com/marunsct/Platform/internal/reqinfo"
 	"github.com/marunsct/Platform/internal/store"
+	"github.com/marunsct/Platform/internal/version"
 )
+
+// backlogTimeout bounds the queue query of one scrape; it is below Prometheus's default 10 s scrape timeout.
+var backlogTimeout = 5 * time.Second
 
 var buckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}
 
@@ -35,37 +49,21 @@ type Registry struct {
 	start time.Time
 	// Backlog reads queue sizes; nil leaves the queue gauges out.
 	Backlog func(context.Context) (store.Backlog, error)
+	// Pools are the database pools to report, by the value of the label pool.
+	Pools map[string]*pgxpool.Pool
+	// PermissionSync: OpenFGA is in use, so the state of its mirror is reported.
+	PermissionSync bool
+	// SchemaCompatible says whether this build may still serve the database (matura_schema_compatible); nil leaves
+	// the gauge out.
+	SchemaCompatible func() bool
 }
 
 func New() *Registry { return &Registry{reqs: map[key]*series{}, start: time.Now()} }
 
-var (
-	idSegment  = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
-	slugParent = map[string]bool{"apps": true, "roles": true, "plans": true}
-)
-
-// Route turns a request path into a label with bounded values: ids become {id}, and names after apps/, roles/
-// and plans/ become {name}; an action suffix such as :resend stays.
-func Route(path string) string {
-	parts := strings.Split(path, "/")
-	for i, p := range parts {
-		base, action, _ := strings.Cut(p, ":")
-		switch {
-		case idSegment.MatchString(base):
-			base = "{id}"
-		case i > 0 && slugParent[parts[i-1]] && base != "":
-			base = "{name}"
-		}
-		if action != "" {
-			parts[i] = base + ":" + action
-		} else {
-			parts[i] = base
-		}
-	}
-	if strings.HasPrefix(path, "/portal/") {
-		return "/portal/*"
-	}
-	return strings.Join(parts, "/")
+// knownMethods are the methods that get a label of their own; a caller can send any other token.
+var knownMethods = map[string]bool{
+	http.MethodGet: true, http.MethodHead: true, http.MethodPost: true, http.MethodPut: true, http.MethodPatch: true,
+	http.MethodDelete: true, http.MethodOptions: true,
 }
 
 type recorder struct {
@@ -89,16 +87,26 @@ func (r *recorder) Write(b []byte) (int, error) {
 
 func (r *recorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
-// Wrap counts and times every request next serves.
+// Wrap counts and times every request next serves, labelled with the pattern its router matched, never with the
+// path: the number of series stays bounded whatever callers send.
 func (m *Registry) Wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		rec := &recorder{ResponseWriter: w}
+		r, info := reqinfo.Ensure(r)
 		next.ServeHTTP(rec, r)
 		if rec.status == 0 {
 			rec.status = http.StatusOK
 		}
-		m.observe(key{r.Method, Route(r.URL.Path), fmt.Sprintf("%dxx", rec.status/100)}, time.Since(start).Seconds())
+		route := info.Route
+		if route == "" {
+			route = reqinfo.Route(r.Pattern)
+		}
+		method := r.Method
+		if !knownMethods[method] {
+			method = "other"
+		}
+		m.observe(key{method, route, fmt.Sprintf("%dxx", rec.status/100)}, time.Since(start).Seconds())
 	})
 }
 
@@ -149,26 +157,152 @@ func (m *Registry) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	m.mu.Unlock()
 	gauge(&b, "matura_uptime_seconds", "Seconds since maturad started.", time.Since(m.start).Seconds())
+	m.process(&b)
+	if m.SchemaCompatible != nil {
+		compatible := 0.0
+		if m.SchemaCompatible() {
+			compatible = 1
+		}
+		gauge(&b, "matura_schema_compatible", "0 when a newer maturad has migrated the database past what this one can "+
+			"work beside: it then fails readiness and runs no background work.", compatible)
+	}
+	m.pools(&b)
+	stats.Write(&b)
 	if m.Backlog != nil {
-		bl, err := m.Backlog(r.Context())
+		// a frozen database must show up as matura_database_up 0, not hang the scrape
+		ctx, cancel := context.WithTimeout(r.Context(), backlogTimeout)
+		defer cancel()
+		bl, err := m.Backlog(ctx)
 		up := 1.0
 		if err != nil {
 			up = 0
 		}
 		gauge(&b, "matura_database_up", "1 when the last metrics query reached the database.", up)
 		if err == nil {
-			gauge(&b, "matura_events_unsequenced", "Changes not yet given a change-feed position.", float64(bl.UnsequencedEvents))
-			gauge(&b, "matura_webhook_lag_events", "Events the furthest-behind active webhook endpoint has not received.", float64(bl.WebhookLag))
-			gauge(&b, "matura_webhooks_failing", "Webhook endpoints in the failing state.", float64(bl.WebhooksFailing))
-			gauge(&b, "matura_emails_pending", "Emails waiting to be sent.", float64(bl.EmailsPending))
-			gauge(&b, "matura_email_oldest_pending_seconds", "Age of the oldest email waiting to be sent.", bl.OldestEmailAge)
+			m.backlog(&b, bl)
 		}
 	}
 	_, _ = w.Write([]byte(b.String()))
 }
 
+// backlog writes what the database says waits or has failed. Every replica reads the same rows.
+func (m *Registry) backlog(b *strings.Builder, bl store.Backlog) {
+	count := func(name, help string, v int64) { gauge(b, name, help, float64(v)) }
+	count("matura_events_unsequenced", "Changes not yet given a change-feed position.", bl.UnsequencedEvents)
+	count("matura_webhook_lag_events", "Events the furthest-behind active webhook endpoint has not received.",
+		bl.WebhookLag)
+	count("matura_webhooks_failing", "Webhook endpoints in the failing state.", bl.WebhooksFailing)
+	count("matura_webhooks_failed", "Webhook endpoints stopped until an operator restarts them.", bl.WebhooksFailed)
+	count("matura_emails_pending", "Emails waiting to be sent.", bl.EmailsPending)
+	gauge(b, "matura_email_oldest_pending_seconds", "Age of the oldest email waiting to be sent.", bl.OldestEmailAge)
+	count("matura_emails_failed_24h", "Emails given up on in the last 24 hours.", bl.EmailsFailed)
+	count("matura_billing_dead_letters", "Usage events the billing provider refused, waiting for a replay.",
+		bl.BillingDeadLetters)
+
+	count("matura_bindings_failed", "Bindings whose provisioning failed.", bl.BindingsFailed)
+	gauge(b, "matura_binding_oldest_requested_seconds",
+		"Longest a binding maturad provisions has been waiting to be provisioned.", bl.OldestRequestedBindingAge)
+	count("matura_password_changes_failing", "Bindings whose password change failed and is being tried again.",
+		bl.PasswordChangesFailing)
+	count("matura_drift_findings", "Bindings whose last drift check found something it could not repair.",
+		bl.DriftFindings)
+	count("matura_drift_checks_overdue", "Bindings whose drift check is more than an hour late.", bl.DriftChecksOverdue)
+
+	count("matura_audit_sinks_failing", "Audit destinations in the failing state.", bl.AuditSinksFailing)
+	count("matura_audit_sink_lag_events", "Events the furthest-behind audit destination has still to receive.",
+		bl.AuditSinkLag)
+	count("matura_audit_chains_broken", "Audit chains whose verification found that history was changed.",
+		bl.AuditChainsBroken)
+
+	count("matura_exports_pending", "Tenant exports queued or being built.", bl.ExportsPending)
+	count("matura_exports_failed_24h", "Tenant exports that failed in the last 24 hours.", bl.ExportsFailed)
+	count("matura_tenants_deleting", "Tenants waiting for their apps to delete data.", bl.TenantsDeleting)
+	gauge(b, "matura_tenant_oldest_deleting_seconds", "Longest a tenant has been in the deleting state.",
+		bl.OldestDeletingTenantAge)
+
+	count("matura_directory_deletions_pending", "Sign-in accounts still to be deleted in the identity provider.",
+		bl.DirectoryDeletions)
+	gauge(b, "matura_directory_deletion_oldest_seconds", "Longest a sign-in account has been waiting to be deleted.",
+		bl.OldestDirectoryDeletionAge)
+	count("matura_directory_deletion_max_attempts", "Most failed attempts at deleting one waiting sign-in account.",
+		bl.DirectoryDeletionMaxAttempts)
+
+	if m.PermissionSync {
+		gauge(b, "matura_fga_sync_lag_seconds",
+			"Age of the oldest change not yet mirrored into OpenFGA; 0 when caught up.", bl.PermissionSyncLag)
+		counter(b, "matura_fga_sync_skipped_total", "Changes the permission sync gave up on.",
+			float64(bl.PermissionSyncSkipped))
+	}
+	// without a billing provider these stay 0
+	count("matura_billing_export_pending_events", "Usage events the billing provider has not had (counted to 100000).",
+		bl.BillingPending)
+	gauge(b, "matura_billing_export_oldest_pending_seconds", "Longest one of those events has been waiting.",
+		bl.BillingPendingAge)
+	failing := 0.0
+	if bl.BillingFailing {
+		failing = 1
+	}
+	gauge(b, "matura_billing_export_failing", "1 when the last export to the billing provider ended in an error.",
+		failing)
+}
+
+// process writes what this process is and uses.
+func (m *Registry) process(b *strings.Builder) {
+	build := version.Get()
+	fmt.Fprintf(b, "# HELP matura_build_info The build that is running.\n# TYPE matura_build_info gauge\n"+
+		"matura_build_info{version=%q,commit=%q,goversion=%q} 1\n", build.Version, build.Commit, runtime.Version())
+	gauge(b, "process_start_time_seconds", "When maturad started, in seconds since 1970.",
+		float64(m.start.UnixMilli())/1000)
+	gauge(b, "go_goroutines", "Goroutines that exist.", float64(runtime.NumGoroutine()))
+	heap := []runtimemetrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
+	runtimemetrics.Read(heap)
+	gauge(b, "go_memstats_heap_alloc_bytes", "Heap memory held by objects.", float64(heap[0].Value.Uint64()))
+	var gc debug.GCStats
+	debug.ReadGCStats(&gc)
+	counter(b, "go_gc_pause_seconds_total", "Time garbage collection has stopped the program.", gc.PauseTotal.Seconds())
+}
+
+// pools writes the database pools' statistics.
+func (m *Registry) pools(b *strings.Builder) {
+	if len(m.Pools) == 0 {
+		return
+	}
+	names := make([]string, 0, len(m.Pools))
+	stat := map[string]*pgxpool.Stat{}
+	for n, p := range m.Pools {
+		names = append(names, n)
+		stat[n] = p.Stat()
+	}
+	slices.Sort(names)
+	for _, f := range []struct {
+		name, kind, help string
+		value            func(*pgxpool.Stat) float64
+	}{
+		{"matura_db_pool_acquired_conns", "gauge", "Database connections in use.",
+			func(s *pgxpool.Stat) float64 { return float64(s.AcquiredConns()) }},
+		{"matura_db_pool_idle_conns", "gauge", "Database connections that are open and free.",
+			func(s *pgxpool.Stat) float64 { return float64(s.IdleConns()) }},
+		{"matura_db_pool_max_conns", "gauge", "Most connections the pool may have.",
+			func(s *pgxpool.Stat) float64 { return float64(s.MaxConns()) }},
+		{"matura_db_pool_acquire_wait_seconds_total", "counter",
+			"Time callers waited for a connection because none was free.",
+			func(s *pgxpool.Stat) float64 { return s.EmptyAcquireWaitTime().Seconds() }},
+		{"matura_db_pool_empty_acquire_total", "counter", "Times a caller found no free connection.",
+			func(s *pgxpool.Stat) float64 { return float64(s.EmptyAcquireCount()) }},
+	} {
+		fmt.Fprintf(b, "# HELP %s %s\n# TYPE %s %s\n", f.name, f.help, f.name, f.kind)
+		for _, n := range names {
+			fmt.Fprintf(b, "%s{pool=%q} %g\n", f.name, n, f.value(stat[n]))
+		}
+	}
+}
+
 func gauge(b *strings.Builder, name, help string, v float64) {
 	fmt.Fprintf(b, "# HELP %s %s\n# TYPE %s gauge\n%s %g\n", name, help, name, name, v)
+}
+
+func counter(b *strings.Builder, name, help string, v float64) {
+	fmt.Fprintf(b, "# HELP %s %s\n# TYPE %s counter\n%s %g\n", name, help, name, name, v)
 }
 
 func (k key) labels() string {

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package conformance
 
 import (
@@ -30,6 +32,12 @@ type Config struct {
 	WebhookSecret string // required when the manifest has a webhook path
 	Client        *http.Client
 	Now           func() time.Time
+	// Valkey is the redis:// URL of an administrator of a throw-away Valkey (or Redis 7+) server, for the checks of
+	// cache keys and tasks (level 3); without it they are skipped. ValkeyListen is the address (host:port) the
+	// checker gives the app as the instance: it forwards to that server and records what the app sends.
+	Valkey       string
+	ValkeyListen string
+	TaskWait     time.Duration // how long a task may take to show its work; default 30 s
 }
 
 // Check statuses.
@@ -102,6 +110,7 @@ type Checker struct {
 	version int64
 	seq     int64
 	results []Result
+	linked  *linked // the app's linked services, when Config.Valkey is set and the manifest asks for them
 }
 
 // New prepares a checker with two fresh random tenants.
@@ -131,6 +140,12 @@ func New(cfg Config) (*Checker, error) {
 	c := &Checker{cfg: cfg, perms: cfg.Manifest.AllPermissions()}
 	c.a = c.newPrincipal("A")
 	c.b = c.newPrincipal("B")
+	if conf := cfg.Manifest.Conformance; cfg.Valkey != "" && (conf.Cache != nil || conf.Tasks != nil) {
+		var err error
+		if c.linked, err = c.link(); err != nil {
+			return nil, fmt.Errorf("conformance: valkey: %w", err)
+		}
+	}
 	return c, nil
 }
 
@@ -177,6 +192,8 @@ func (c *Checker) Run(ctx context.Context) Report {
 	for _, r := range conf.Resources {
 		c.isolation(ctx, r)
 	}
+	c.cacheChecks(ctx)
+	c.taskChecks(ctx)
 	if conf.WebhookPath != "" {
 		c.eventChecks(ctx)
 	} else {
@@ -216,7 +233,7 @@ type tokenOpt func(jwt.MapClaims)
 func (c *Checker) claims(p *principal, perms []string, opts ...tokenOpt) jwt.MapClaims {
 	now := c.cfg.Now()
 	m := jwt.MapClaims{
-		"iss": c.cfg.Issuer.URL(), "aud": c.cfg.Audience, "azp": c.cfg.Audience, "sub": p.userID,
+		"typ": "Bearer", "iss": c.cfg.Issuer.URL(), "aud": c.cfg.Audience, "azp": c.cfg.Audience, "sub": p.userID,
 		"iat": now.Unix(), "exp": now.Add(5 * time.Minute).Unix(),
 		"email": p.email, "email_verified": true, "name": p.name,
 		"tid": p.tenantID, "tenant": p.slug, "wid": p.wid,
@@ -231,7 +248,11 @@ func (c *Checker) claims(p *principal, perms []string, opts ...tokenOpt) jwt.Map
 }
 
 func (c *Checker) token(p *principal, perms []string, opts ...tokenOpt) string {
-	t, err := c.cfg.Issuer.Sign(c.claims(p, perms, opts...))
+	return c.sign(c.claims(p, perms, opts...))
+}
+
+func (c *Checker) sign(claims jwt.MapClaims) string {
+	t, err := c.cfg.Issuer.Sign(claims)
 	if err != nil {
 		return "unsignable-" + err.Error()
 	}
@@ -335,6 +356,12 @@ func (c *Checker) authentication(ctx context.Context, r Resource) {
 				m["azp"] = "not-" + c.cfg.Audience
 			})
 		}},
+		// The same signature, issuer, audience and claims: only the token type tells it apart (contract §2.1).
+		{"id-token", "with an ID token", func() string {
+			return c.token(c.a, c.perms, func(m jwt.MapClaims) {
+				m["typ"], m["nonce"], m["at_hash"] = "ID", randomHex(8), randomHex(8)
+			})
+		}},
 		{"unknown-key", "with a token signed by an unknown key", func() string {
 			t, err := c.cfg.Issuer.SignUnknown(c.claims(c.a, c.perms))
 			if err != nil {
@@ -347,12 +374,101 @@ func (c *Checker) authentication(ctx context.Context, r Resource) {
 				m["iss"] = strings.TrimSuffix(c.cfg.Issuer.URL(), RealmPath) + "/realms/other"
 			})
 		}},
+		{"not-yet-valid", "with a token that is not valid for another 10 minutes", func() string {
+			return c.token(c.a, c.perms, func(m jwt.MapClaims) {
+				m["nbf"] = now.Add(10 * time.Minute).Unix()
+				m["exp"] = now.Add(15 * time.Minute).Unix()
+			})
+		}},
+		{"tampered-payload", "with a token whose tenant was changed after signing", func() string {
+			return c.tampered()
+		}},
 	}
 	for _, tc := range cases {
 		res := c.call(ctx, ep, tc.token(), "", "")
 		ok := res.err == nil && res.status == http.StatusUnauthorized
 		c.check(id+tc.key, g, what+" "+tc.title+" → 401", ok, res.describe()+want(ok, "401"))
 	}
+	c.forgedAlgorithms(ctx, ep, id, what)
+
+	// a person with no organisation gets a token without these claims (contract §2.4)
+	res = c.call(ctx, ep, c.token(c.a, c.perms, func(m jwt.MapClaims) {
+		delete(m, "tid")
+		delete(m, "tenant")
+		delete(m, "wid")
+	}), "", "")
+	ok := refused(res)
+	c.check(id+"no-tenant", g, what+" with a token that names no tenant → 401 or 403", ok,
+		res.describe()+want(ok, "401 or 403"))
+}
+
+// tampered is a valid token of tenant A with its tenant changed to B's, under the old signature.
+func (c *Checker) tampered() string {
+	claims := c.claims(c.a, c.perms)
+	signed := strings.Split(c.sign(claims), ".")
+	claims["tid"], claims["tenant"], claims["wid"] = c.b.tenantID, c.b.slug, c.b.wid
+	changed := strings.Split(c.sign(claims), ".")
+	if len(signed) != 3 || len(changed) != 3 {
+		return "unsignable"
+	}
+	return signed[0] + "." + changed[1] + "." + signed[2]
+}
+
+// forgedAlgorithms sends the tokens that a verifier takes when the token chooses the algorithm: unsigned ones, and ones
+// signed with HMAC using the issuer's public key as the secret.
+func (c *Checker) forgedAlgorithms(ctx context.Context, ep Endpoint, id, what string) {
+	const g = "authentication"
+	forged := func(alg string, key any) (string, error) {
+		return c.cfg.Issuer.SignRaw(map[string]any{"alg": alg, "typ": "JWT", "kid": c.cfg.Issuer.kid},
+			c.claims(c.a, c.perms), key)
+	}
+	type attempt struct {
+		name, alg string
+		key       any
+	}
+	run := func(key, title string, attempts []attempt) {
+		var wrong []string
+		last := ""
+		for _, a := range attempts {
+			token, err := forged(a.alg, a.key)
+			if err != nil {
+				wrong = append(wrong, a.name+": "+err.Error())
+				continue
+			}
+			res := c.call(ctx, ep, token, "", "")
+			last = res.describe()
+			if res.err != nil || res.status != http.StatusUnauthorized {
+				wrong = append(wrong, a.name+": "+res.describe())
+			}
+		}
+		reason := last
+		if len(wrong) > 0 {
+			reason = strings.Join(wrong, "; ") + ", want 401"
+		}
+		c.check(id+key, g, what+" "+title+" → 401", len(wrong) == 0, reason)
+	}
+
+	var unsigned []attempt
+	for _, alg := range []string{"none", "None", "NONE"} {
+		unsigned = append(unsigned, attempt{name: "alg " + alg, alg: alg})
+	}
+	run("alg-none", "with an unsigned token (alg none)", unsigned)
+
+	forms, err := c.cfg.Issuer.publicKeyForms()
+	if err != nil {
+		c.add(id+"alg-hs256-public-key", g, what+" with a token signed HS256 with the public key → 401", Fail, err.Error())
+		return
+	}
+	var confused []attempt
+	for _, f := range forms {
+		confused = append(confused, attempt{name: "keyed with " + f.name, alg: "HS256", key: f.bytes})
+	}
+	run("alg-hs256-public-key", "with a token signed HS256 with the public key", confused)
+}
+
+// refused is an answer that turns a caller away: 401 or 403.
+func refused(r response) bool {
+	return r.err == nil && (r.status == http.StatusUnauthorized || r.status == http.StatusForbidden)
 }
 
 func want(ok bool, w string) string {
@@ -380,6 +496,35 @@ func (c *Checker) permissions(ctx context.Context, r Resource) {
 		ok := res.err == nil && res.status == http.StatusForbidden
 		c.check(id, g, strings.Replace(title, "its permission", k.ep.Permission, 1), ok, res.describe()+want(ok, "403"))
 	}
+	if r.Read != nil {
+		c.readPermission(ctx, r)
+	}
+}
+
+// readPermission has A make a record and then read it without the permission to.
+func (c *Checker) readPermission(ctx context.Context, r Resource) {
+	const g = "permissions"
+	id := "perm/" + r.Name + "/read"
+	title := r.Name + " read (" + r.Read.Method + " " + r.Read.Path + ") without its permission → 403"
+	if r.Read.Permission == "" {
+		c.add(id, g, title, Skip, "no permission given for this endpoint in the manifest")
+		return
+	}
+	title = strings.Replace(title, "its permission", r.Read.Permission, 1)
+	marker := newMarker()
+	res := c.call(ctx, r.Create, c.token(c.a, c.perms), marker, "")
+	if !res.is2xx() {
+		c.add(id, g, title, Skip, "tenant A could not create a record")
+		return
+	}
+	recID, err := recordID(res.body)
+	if err != nil {
+		c.add(id, g, title, Skip, err.Error())
+		return
+	}
+	res = c.call(ctx, *r.Read, c.token(c.a, without(c.perms, r.Read.Permission)), marker, recID)
+	ok := res.err == nil && res.status == http.StatusForbidden
+	c.check(id, g, title, ok, res.describe()+want(ok, "403"))
 }
 
 // ---- 4. isolation ----
@@ -391,25 +536,42 @@ func (c *Checker) isolation(ctx context.Context, r Resource) {
 	ta, tb := c.token(c.a, c.perms), c.token(c.b, c.perms)
 
 	title := map[string]string{
-		"create":     "tenant A creates a " + r.Name + " record → 2xx",
-		"list-own":   "tenant A's " + r.Name + " list contains A's record",
-		"list-other": "tenant B's " + r.Name + " list does not contain A's record",
-		"read-own":   "tenant A reads its " + r.Name + " record by id → 2xx",
-		"read-other": "tenant B reads A's " + r.Name + " record by id → 403 or 404",
+		"create":       "tenant A creates a " + r.Name + " record → 2xx",
+		"list-own":     "tenant A's " + r.Name + " list contains A's record",
+		"list-other":   "tenant B's " + r.Name + " list does not contain A's record",
+		"read-own":     "tenant A reads its " + r.Name + " record by id → 2xx",
+		"read-other":   "tenant B reads A's " + r.Name + " record by id → 403 or 404",
+		"update-other": "tenant B updates A's " + r.Name + " record by id → 403 or 404, and the record is unchanged",
+		"update-own":   "tenant A updates its " + r.Name + " record by id → 2xx",
+		"delete-other": "tenant B deletes A's " + r.Name + " record by id → 403 or 404, and the record is still there",
+		"delete-own":   "tenant A deletes its " + r.Name + " record by id → 2xx",
 	}
+	// the checks after create, in order, of the endpoints the manifest gives
+	later := []string{"list-own", "list-other"}
+	byID := []struct {
+		key string
+		ep  *Endpoint
+	}{{"read", r.Read}, {"update", r.Update}, {"delete", r.Delete}}
+	for _, e := range byID {
+		switch {
+		case e.ep == nil:
+		case e.key == "read":
+			later = append(later, "read-own", "read-other")
+		default: // another tenant goes first: A's own delete would leave nothing to try
+			later = append(later, e.key+"-other", e.key+"-own")
+		}
+	}
+
 	res := c.call(ctx, r.Create, ta, marker, "")
 	recID, idErr := recordID(res.body)
 	created := res.is2xx()
 	reason := res.describe() + want(created, "2xx")
-	if created && r.Read != nil && idErr != nil {
+	if created && (r.Read != nil || r.Update != nil || r.Delete != nil) && idErr != nil {
 		reason += "; " + idErr.Error()
 	}
 	c.check(id+"create", g, title["create"], created, reason)
 	if !created {
-		for _, k := range []string{"list-own", "list-other", "read-own", "read-other"} {
-			if strings.HasPrefix(k, "read") && r.Read == nil {
-				continue
-			}
+		for _, k := range later {
 			c.add(id+k, g, title[k], Skip, "tenant A could not create a record")
 		}
 		return
@@ -423,21 +585,83 @@ func (c *Checker) isolation(ctx context.Context, r Resource) {
 	ok = res.is2xx() && !bytes.Contains(res.body, []byte(marker))
 	c.check(id+"list-other", g, title["list-other"], ok, listReason(res, ok, false))
 
-	if r.Read == nil {
-		return
-	}
 	if idErr != nil {
-		c.add(id+"read-own", g, title["read-own"], Fail, idErr.Error())
-		c.add(id+"read-other", g, title["read-other"], Skip, "no record id")
+		// without an id nothing can be tried; the first check of A's own says so
+		failed := false
+		for _, k := range later[2:] {
+			if !failed && strings.HasSuffix(k, "-own") {
+				c.add(id+k, g, title[k], Fail, idErr.Error())
+				failed = true
+				continue
+			}
+			c.add(id+k, g, title[k], Skip, "no record id")
+		}
 		return
 	}
-	res = c.call(ctx, *r.Read, ta, marker, recID)
-	c.check(id+"read-own", g, title["read-own"], res.is2xx(),
-		res.describe()+want(res.is2xx(), "2xx")+" (id "+recID+")")
-	res = c.call(ctx, *r.Read, tb, marker, recID)
-	ok = res.err == nil && (res.status == http.StatusForbidden || res.status == http.StatusNotFound)
-	c.check(id+"read-other", g, title["read-other"], ok,
-		res.describe()+want(ok, "403 or 404")+" (id "+recID+")")
+	if r.Read != nil {
+		res = c.call(ctx, *r.Read, ta, marker, recID)
+		c.check(id+"read-own", g, title["read-own"], res.is2xx(),
+			res.describe()+want(res.is2xx(), "2xx")+" (id "+recID+")")
+		res = c.call(ctx, *r.Read, tb, marker, recID)
+		ok = res.err == nil && (res.status == http.StatusForbidden || res.status == http.StatusNotFound)
+		c.check(id+"read-other", g, title["read-other"], ok,
+			res.describe()+want(ok, "403 or 404")+" (id "+recID+")")
+	}
+	if r.Update != nil {
+		theirs := newMarker()
+		c.otherWrites(ctx, r, id+"update-other", title["update-other"], *r.Update, marker, theirs, recID)
+		// the endpoint works for its owner, so the refusal above means something
+		res = c.call(ctx, *r.Update, ta, marker, recID)
+		c.check(id+"update-own", g, title["update-own"], res.is2xx(),
+			res.describe()+want(res.is2xx(), "2xx")+" (id "+recID+")")
+	}
+	if r.Delete != nil {
+		gone := !c.otherWrites(ctx, r, id+"delete-other", title["delete-other"], *r.Delete, marker, newMarker(), recID)
+		if gone {
+			c.add(id+"delete-own", g, title["delete-own"], Skip, "A's record is no longer as A left it")
+			return
+		}
+		res = c.call(ctx, *r.Delete, ta, marker, recID)
+		c.check(id+"delete-own", g, title["delete-own"], res.is2xx(),
+			res.describe()+want(res.is2xx(), "2xx")+" (id "+recID+")")
+	}
+}
+
+// otherWrites has tenant B call a writing endpoint on A's record and then A look for the record: by id when the read
+// endpoint shows A's marker, else in the list. It reports whether the record is still as it was, as far as it can tell.
+func (c *Checker) otherWrites(ctx context.Context, r Resource, id, title string, ep Endpoint, marker, theirs,
+	recID string) bool {
+	const g = "isolation"
+	ta := c.token(c.a, c.perms)
+	shows := func(res response) bool { return res.is2xx() && bytes.Contains(res.body, []byte(marker)) }
+	var reader *Endpoint
+	if r.Read != nil && shows(c.call(ctx, *r.Read, ta, marker, recID)) {
+		reader = r.Read
+	} else if shows(c.call(ctx, r.List, ta, marker, "")) {
+		reader = &r.List
+	}
+
+	res := c.call(ctx, ep, c.token(c.b, c.perms), theirs, recID)
+	refusal := res.err == nil && (res.status == http.StatusForbidden || res.status == http.StatusNotFound)
+	reason := res.describe() + want(refusal, "403 or 404") + " (id " + recID + ")"
+	if reader == nil {
+		if refusal {
+			c.add(id, g, title, Skip, reason+"; A could not see its record beforehand, so a change could not be seen")
+		} else {
+			c.add(id, g, title, Fail, reason)
+		}
+		return true
+	}
+	after := c.call(ctx, *reader, ta, marker, recID)
+	intact := shows(after) && !bytes.Contains(after.body, []byte(theirs))
+	if intact {
+		reason += "; A's record is unchanged"
+	} else {
+		reason += "; but when A then looked (" + after.describe() + ") its record was not as A left it: another " +
+			"tenant can write it"
+	}
+	c.check(id, g, title, refusal && intact, reason)
+	return intact
 }
 
 func listReason(res response, ok, wantMarker bool) string {
@@ -526,39 +750,42 @@ func (c *Checker) postSigned(ctx context.Context, id string, body []byte) respon
 
 // ---- 1. seeding ----
 
-func (c *Checker) seed(ctx context.Context, p *principal) {
+// seedEvent is one of the events that make a test user known to the app.
+type seedEvent struct {
+	typ, subject, tenantID, object string
+	version                        int64
+	payload                        any
+}
+
+// seedEvents are the tenant's and the user's events: tenant, workspace, user, membership and grant, in that order.
+func (c *Checker) seedEvents(p *principal) []seedEvent {
 	now := c.cfg.Now().UTC().Format(time.RFC3339)
 	tenantSubj := "tenants/" + p.tenantID
-	type ev struct {
-		typ, subject, object string
-		version              int64
-		payload              any
-	}
-	evs := []ev{
-		{"matura.tenant.created", tenantSubj, "tenant", p.tver, map[string]any{
+	return []seedEvent{
+		{"matura.tenant.created", tenantSubj, p.tenantID, "tenant", p.tver, map[string]any{
 			"id": p.tenantID, "slug": p.slug, "name": "Conformance Tenant " + p.label, "kind": "company",
 			"status": "active", "plan": nil, "data_mode_default": "shared", "data_mode": "shared",
 			"version": p.tver, "created_at": now, "updated_at": now}},
-		{"matura.workspace.created", tenantSubj + "/workspaces/" + p.wid, "workspace", p.wver, map[string]any{
+		{"matura.workspace.created", tenantSubj + "/workspaces/" + p.wid, p.tenantID, "workspace", p.wver, map[string]any{
 			"id": p.wid, "tenant_id": p.tenantID, "name": "Default", "status": "active", "is_default": true,
 			"version": p.wver, "updated_at": now}},
-		{"matura.user.updated", "users/" + p.userID, "user", p.uver, map[string]any{
+		{"matura.user.updated", "users/" + p.userID, "", "user", p.uver, map[string]any{
 			"id": p.userID, "email": p.email, "email_verified": true, "display_name": p.name, "locale": nil,
 			"kind": "human", "status": "active", "version": p.uver, "updated_at": now}},
-		{"matura.membership.added", tenantSubj + "/members/" + p.userID, "membership", p.mver, map[string]any{
+		{"matura.membership.added", tenantSubj + "/members/" + p.userID, p.tenantID, "membership", p.mver, map[string]any{
 			"tenant_id": p.tenantID, "user_id": p.userID, "tenant_role": p.tenantRole, "status": "active",
 			"joined_at": now, "version": p.mver, "updated_at": now}},
-		{"matura.grant.added", tenantSubj + "/grants/" + p.grantID, "grant", p.gver, map[string]any{
+		{"matura.grant.added", tenantSubj + "/grants/" + p.grantID, p.tenantID, "grant", p.gver, map[string]any{
 			"id": p.grantID, "tenant_id": p.tenantID, "app": c.cfg.Manifest.Slug, "workspace_id": nil,
 			"subject_type": "user", "subject_id": p.userID, "role": p.appRoleName, "status": "active",
 			"version": p.gver, "updated_at": now}},
 	}
+}
+
+func (c *Checker) seed(ctx context.Context, p *principal) {
+	evs := c.seedEvents(p)
 	for _, e := range evs {
-		tid := p.tenantID
-		if e.object == "user" {
-			tid = ""
-		}
-		id, body := c.event(e.typ, e.subject, tid, e.object, e.version, e.payload)
+		id, body := c.event(e.typ, e.subject, e.tenantID, e.object, e.version, e.payload)
 		res := c.postSigned(ctx, id, body)
 		if !res.is2xx() {
 			c.check("seed/tenant-"+strings.ToLower(p.label), "seed", "seed tenant "+p.label+" with signed events → 2xx",
@@ -613,6 +840,54 @@ func (c *Checker) eventChecks(ctx context.Context) {
 	res = c.post(ctx, id5, body5, "")
 	c.check("events/unsigned", g, "an event without a Matura-Signature header → 4xx", res.is4xx(),
 		res.describe()+want(res.is4xx(), "4xx"))
+
+	c.membershipRemoved(ctx)
+}
+
+// membershipRemoved adds a further user to tenant A, removes them again with a signed event and expects their token,
+// still valid, to be refused by every resource's list. Only for apps whose manifest says they enforce this.
+func (c *Checker) membershipRemoved(ctx context.Context) {
+	const g, id = "events", "events/membership-removed"
+	const title = "the still-valid token of a removed member is refused → 401 or 403"
+	conf := c.cfg.Manifest.Conformance
+	if !conf.EnforcesMembership {
+		c.add(id, g, title, Skip, "conformance.enforces_membership is not set in the manifest")
+		return
+	}
+	p := c.newPrincipal("M")
+	p.tenantID, p.slug, p.wid = c.a.tenantID, c.a.slug, c.a.wid
+	// the tenant and its workspace are already there
+	for _, e := range c.seedEvents(p)[2:] {
+		eid, body := c.event(e.typ, e.subject, e.tenantID, e.object, e.version, e.payload)
+		if res := c.postSigned(ctx, eid, body); !res.is2xx() {
+			c.add(id, g, title, Fail, "the user could not be added: "+e.typ+": "+res.describe()+", want 2xx")
+			return
+		}
+	}
+	token := c.token(p, c.perms)
+	for _, r := range conf.Resources {
+		if res := c.call(ctx, r.List, token, "", ""); !res.is2xx() {
+			c.add(id, g, title, Fail, "before the removal "+r.Name+" list: "+res.describe()+", want 2xx")
+			return
+		}
+	}
+	v := c.nextVersion()
+	now := c.cfg.Now().UTC().Format(time.RFC3339)
+	eid, body := c.event("matura.membership.removed", "tenants/"+p.tenantID+"/members/"+p.userID, p.tenantID,
+		"membership", v, map[string]any{"tenant_id": p.tenantID, "user_id": p.userID, "tenant_role": p.tenantRole,
+			"status": "removed", "joined_at": now, "version": v, "updated_at": now})
+	if res := c.postSigned(ctx, eid, body); !res.is2xx() {
+		c.add(id, g, title, Fail, "matura.membership.removed: "+res.describe()+", want 2xx")
+		return
+	}
+	var reasons []string
+	ok := true
+	for _, r := range conf.Resources {
+		res := c.call(ctx, r.List, token, "", "")
+		ok = ok && refused(res)
+		reasons = append(reasons, r.Name+" list: "+res.describe()+want(refused(res), "401 or 403"))
+	}
+	c.check(id, g, title, ok, strings.Join(reasons, "; "))
 }
 
 // WaitForApp polls url until it answers any HTTP response, or the timeout passes.

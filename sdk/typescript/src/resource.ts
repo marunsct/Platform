@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 /**
  * OAuth 2.0 Protected Resource Metadata (RFC 9728) for an app's API or MCP server (TS15).
  *

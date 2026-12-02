@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package store
 
 import (
@@ -20,6 +22,10 @@ type UserData struct {
 	Grants      []Grant          `json:"grants"`
 	Invitations []Invitation     `json:"invitations"`
 	Audit       UserAudit        `json:"audit"`
+	// Assistant holds the person's conversations with the in-product assistant, in every organisation.
+	Assistant []AssistantExport `json:"assistant_conversations"`
+	// Identities are the Google and GitHub accounts linked to theirs, as Matura last saw them (identities.go).
+	Identities []UserIdentity `json:"identities"`
 }
 
 // UserMembership is a membership with its tenant's name, in any state.
@@ -70,7 +76,7 @@ func (s *Store) ExportUserData(ctx context.Context, userID uuid.UUID) (UserData,
 			return err
 		}
 		email := ""
-		if out.Profile.Email != nil {
+		if out.Profile.Email != nil && out.Profile.EmailVerified { // an unproved address may be someone else's
 			email = *out.Profile.Email
 		}
 		rows, err = tx.Query(ctx, `SELECT `+invitationCols+` FROM invitation
@@ -92,10 +98,21 @@ func (s *Store) ExportUserData(ctx context.Context, userID uuid.UUID) (UserData,
 		if len(out.Audit.Events) > MaxUserExportEvents {
 			out.Audit.Events, out.Audit.Truncated = out.Audit.Events[1:], true
 		}
+		if out.Assistant, err = exportUserAssistant(ctx, tx, userID); err != nil {
+			return err
+		}
+		if out.Identities, err = exportUserIdentities(ctx, tx, userID); err != nil {
+			return err
+		}
 		return audit(ctx, tx, uuid.Nil, "user.exported", "users/"+userID.String(), map[string]any{
 			"memberships": len(out.Memberships), "grants": len(out.Grants), "invitations": len(out.Invitations),
-			"audit_events": len(out.Audit.Events), "truncated": out.Audit.Truncated})
+			"audit_events": len(out.Audit.Events), "truncated": out.Audit.Truncated,
+			"assistant_conversations": len(out.Assistant), "identities": len(out.Identities)})
 	})
+	if err == nil {
+		err = s.openUserAssistant(out.Assistant) // outside the transaction: a tenant's key service may be slow
+	}
+	out.Assistant, out.Identities = nonNilSlice(out.Assistant), nonNilSlice(out.Identities)
 	out.Memberships, out.Grants = nonNilSlice(out.Memberships), nonNilSlice(out.Grants)
 	out.Invitations, out.Audit.Events = nonNilSlice(out.Invitations), nonNilSlice(out.Audit.Events)
 	return out, err

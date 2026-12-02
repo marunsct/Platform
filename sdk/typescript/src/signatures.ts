@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 /** Webhook signatures (contract §6, §10.2): `Matura-Signature: t=<unix>,v1=<hex HMAC-SHA256 of "t.body">`. */
 
 import { createHmac, timingSafeEqual } from "node:crypto";
@@ -38,7 +39,9 @@ export interface VerifyOptions {
 
 /**
  * Throw {@link BadSignature} unless `header` signs `body` with `secret` within the tolerance.
- * During a secret rotation Matura sends several `v1=` values; any one matching is enough.
+ * Matura sends one `v1=` value for each secret it signs with: after an operator rotates the endpoint's secret
+ * (`:rotate-secret`), the new secret's first and the replaced one's until it expires, so a receiver holding either
+ * accepts the event. A header is accepted when any one matches.
  */
 export function verify(secret: Secret, body: Body, header: string | null | undefined, opts: VerifyOptions = {}): void {
   if (!header) throw new BadSignature("missing Matura-Signature");

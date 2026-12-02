@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { describe, it } from "node:test";
@@ -63,7 +64,7 @@ describe("Contract", () => {
     const pg = ddl("postgresql");
     assert.equal(pg.length, 12);
     assert.ok(pg.every((s) => !s.includes("--")));
-    assert.equal(ddl("postgresql", { rls: true }).length, 12 + 20);
+    assert.equal(ddl("postgresql", { rls: true }).length, 12 + 22);
     assert.ok(ddl("postgresql", { rls: true }).at(-1)!.startsWith("CREATE POLICY tenant_isolation ON matura_user"));
     assert.equal(ddl("sqlite").length, 11);
     assert.throws(() => ddl("mysql" as "sqlite"), /docs\/contract\/sql/);
@@ -92,8 +93,8 @@ describe("Contract", () => {
     const lite = new Contract("sqlite").statements(e).at(-1)!;
     assert.ok(lite.sql.includes("VALUES (?, ?, ?, ?, ?, ?, ?)"));
     const rename = new Contract("postgresql").statements(history()[8]!);
-    assert.equal(rename[0]!.sql, "UPDATE matura_role_grant SET role = $1 WHERE role = $2");
-    assert.deepEqual(rename[0]!.params, ["author", "editor"]);
+    assert.equal(rename[0]!.sql, "UPDATE matura_role_grant SET role = $1 WHERE role = $2 AND version < $3");
+    assert.deepEqual(rename[0]!.params, ["author", "editor", 9]);
     assert.deepEqual(rename[2]!.params[2], ["workflow.write"], "PostgreSQL gets a text[] array");
     assert.equal(new Contract("sqlite").statements(history()[8]!)[2]!.params[2], '["workflow.write"]');
   });

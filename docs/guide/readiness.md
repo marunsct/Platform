@@ -16,12 +16,13 @@ see, and an auditor decides.
 
 ```sh
 go build -o matura ./cmd/matura
-export MATURA_URL=https://matura.example.com     # default http://localhost:8080
-export MATURA_TOKEN=<an operator's access token>  # a token with the operator realm role
-matura check                                      # table of controls, then each gap with its fix and docs link
-matura check --json                               # the report as JSON
-matura check --oscal > readiness.oscal.json       # OSCAL 1.1.2 assessment results
-matura check --min-score 80                       # exit 1 when the score is below 80 %
+export MATURA_URL=https://matura.example.com     # default http://localhost:6001
+export MATURA_TOKEN=<operator token>             # an operator token with the scope readiness:read (kubernetes.md,
+                                                  # "Scripts and CI"), or an operator's own access token
+./matura check                                    # table of controls, then each gap with its fix and docs link
+./matura check --json                             # the report as JSON
+./matura check --oscal > readiness.oscal.json     # OSCAL 1.1.2 assessment results
+./matura check --min-score 80                     # exit 1 when the score is below 80 %
 ```
 
 On a development install (`MATURA_AUTH=dev`) set `MATURA_DEV_USER` to any UUID instead of a token.
@@ -45,33 +46,46 @@ MATURA_URL=$STAGING_URL MATURA_TOKEN=$OPERATOR_TOKEN matura check --min-score 90
 ### What maturad looks at
 
 Each report re-reads: maturad's configuration (`MATURA_ENV`, `MATURA_AUTH`, `MATURA_KEK`, `MATURA_SMTP_ADDR`,
-`MATURA_METRICS_ADDR`, `MATURA_PUBLIC_URL`); every active tenant's security policy and audit destinations; every
+`MATURA_METRICS_ADDR`, `MATURA_PUBLIC_URL`, `MATURA_KEK_PROVIDER`, `MATURA_TENANT_KEYS`,
+`MATURA_OPERATOR_SECOND_FACTOR`, `MATURA_OPERATOR_SERVICE_ACCOUNTS`); every active tenant's security policy and audit destinations; every
 audit hash chain, recomputed from the first event (the installation chain and one per active tenant); the app
-webhook endpoints; and the newest evidence of each kind. Verifying chains reads the whole audit log, so a report on
+webhook endpoints; which keys the stored secrets need; and the newest evidence of each kind. Verifying chains reads the whole audit log, so a report on
 a large installation takes a while; the trust page keeps its result for five minutes.
 
 ## Controls
 
-| Id | Control | Scope | Public | SOC 2 | ISO/IEC 27001:2022 | GDPR |
-|---|---|---|---|---|---|---|
-| [install-kek](#install-kek) | Stored secrets are encrypted under an operator-held key | installation | yes | CC6.1 | A.8.24 | Art. 32(1)(a) |
-| [install-oidc](#install-oidc) | People sign in through OpenID Connect | installation | yes | CC6.1 | A.8.5 | |
-| [install-production](#install-production) | Development mode is off | installation | yes | | A.8.31 | |
-| [install-tls](#install-tls) | The public address uses HTTPS | installation | yes | CC6.7 | A.8.24 | Art. 32(1)(a) |
-| [install-smtp](#install-smtp) | Outgoing email is configured | installation | | | | |
-| [install-metrics](#install-metrics) | Metrics are exported for monitoring | installation | | CC7.2 | A.8.16 | |
-| [install-audit-chain](#install-audit-chain) | The installation audit log verifies | installation | yes | CC7.2 | A.8.15 | |
-| [install-webhooks](#install-webhooks) | Webhook deliveries to apps are healthy | installation | | | | |
-| [install-restore-test](#install-restore-test) | Backups are restored and checked regularly | installation | yes | A1.3 | A.8.13 | Art. 32(1)(c), 32(1)(d) |
-| [install-access-review](#install-access-review) | Access is reviewed at least quarterly | installation | yes | CC6.2, CC6.3 | A.5.18 | |
-| [install-vulnerability-scan](#install-vulnerability-scan) | Images and dependencies are scanned for vulnerabilities | installation | yes | CC7.1 | A.8.8 | |
-| [tenant-audit-chain](#tenant-audit-chain) | Every tenant's audit log verifies | tenant | yes | CC7.2 | A.8.15 | |
-| [tenant-security-policy](#tenant-security-policy) | Each organisation has a security policy | tenant | | CC6.1 | | |
-| [tenant-mfa](#tenant-mfa) | Organisations require multi-factor authentication | tenant | yes | CC6.1 | A.8.5 | |
-| [tenant-session-limits](#tenant-session-limits) | Organisations limit session length and idle time | tenant | | CC6.1 | A.8.5 | |
-| [tenant-invite-domains](#tenant-invite-domains) | Company invitations are limited to the company's domains | tenant | | CC6.2 | A.5.16 | |
-| [tenant-audit-streaming](#tenant-audit-streaming) | Company audit logs stream to the company's own systems | tenant | | CC7.2 | A.8.15 | |
-| [tenant-ip-allowlist](#tenant-ip-allowlist) | Organisations restrict API access by network (optional) | tenant | | CC6.6 | A.8.20 | |
+| Id | Control | Scope | Public | SOC 2 | ISO/IEC 27001:2022 | GDPR | EU AI Act | ISO/IEC 42001 |
+|---|---|---|---|---|---|---|---|---|
+| [install-kek](#install-kek) | Stored secrets are encrypted under an operator-held key | installation | yes | CC6.1 | A.8.24 | Art. 32(1)(a) | | |
+| [install-stored-keys](#install-stored-keys) | Every stored secret opens with a configured key | installation | | | | | | |
+| [install-tenant-keys](#install-tenant-keys) | Each tenant's secrets are sealed under its own key, destroyed when it is deleted | installation | yes | | A.8.10, A.8.24 | Art. 17, Art. 32(1)(a) | | |
+| [install-database-role](#install-database-role) | The database enforces tenant isolation on maturad's role | installation | yes | CC6.1 | A.8.3 | Art. 32(1)(b) | | |
+| [install-oidc](#install-oidc) | People sign in through OpenID Connect | installation | yes | CC6.1 | A.8.5 | | | |
+| [install-token-lifetime](#install-token-lifetime) | Access tokens are short-lived | installation | | CC6.1 | A.8.5 | | | |
+| [install-operator-sign-in](#install-operator-sign-in) | Operator access takes a person's sign-in with a second factor | installation | | | A.8.2, A.8.5 | | | |
+| [install-operator-tokens](#install-operator-tokens) | Operator API tokens are in use, scoped and short-lived | installation | | CC6.2 | A.5.18, A.8.2 | | | |
+| [install-production](#install-production) | Development mode is off | installation | yes | | A.8.31 | | | |
+| [install-tls](#install-tls) | The public address uses HTTPS | installation | yes | CC6.7 | A.8.24 | Art. 32(1)(a) | | |
+| [install-trusted-proxies](#install-trusted-proxies) | Client addresses behind a proxy are the clients' own | installation | | CC6.6 | A.8.15 | | | |
+| [install-smtp](#install-smtp) | Outgoing email is configured | installation | | | | | | |
+| [install-metrics](#install-metrics) | Metrics are exported for monitoring | installation | | CC7.2 | A.8.16 | | | |
+| [install-audit-chain](#install-audit-chain) | The installation audit log verifies | installation | yes | CC7.2 | A.8.15 | | | |
+| [install-webhooks](#install-webhooks) | Webhook deliveries to apps are healthy | installation | | | | | | |
+| [install-restore-test](#install-restore-test) | Backups are restored and checked regularly | installation | yes | A1.3 | A.8.13 | Art. 32(1)(c), 32(1)(d) | | |
+| [install-access-review](#install-access-review) | Access is reviewed at least quarterly | installation | yes | CC6.2, CC6.3 | A.5.18 | | | |
+| [install-vulnerability-scan](#install-vulnerability-scan) | Images and dependencies are scanned for vulnerabilities | installation | yes | CC7.1 | A.8.8 | | | |
+| [tenant-audit-chain](#tenant-audit-chain) | Every tenant's audit log verifies | tenant | yes | CC7.2 | A.8.15 | | | |
+| [tenant-access-review](#tenant-access-review) | Organisations review who has access at least quarterly | tenant | | CC6.2, CC6.3 | A.5.18 | | | |
+| [tenant-agent-accountability](#tenant-agent-accountability) | Every AI agent has a person accountable for it | tenant | yes | | | | Art. 26(2) | A.3.2 |
+| [tenant-agent-oversight](#tenant-agent-oversight) | People oversee what AI agents do, and it is recorded | tenant | yes | | | | Art. 14, Art. 26(5) | A.9.2 |
+| [tenant-agent-logs](#tenant-agent-logs) | AI agent activity is logged and kept at least six months | tenant | yes | | | | Art. 12, Art. 26(6) | A.6.2.8 |
+| [tenant-security-policy](#tenant-security-policy) | Each organisation has a security policy | tenant | | CC6.1 | | | | |
+| [tenant-mfa](#tenant-mfa) | Organisations require multi-factor authentication | tenant | yes | CC6.1 | A.8.5 | | | |
+| [tenant-session-limits](#tenant-session-limits) | Organisations limit session length and idle time | tenant | | CC6.1 | A.8.5 | | | |
+| [tenant-invite-domains](#tenant-invite-domains) | Company invitations are limited to the company's domains | tenant | | CC6.2 | A.5.16 | | | |
+| [tenant-audit-streaming](#tenant-audit-streaming) | Company audit logs stream to the company's own systems | tenant | | CC7.2 | A.8.15 | | | |
+| [tenant-sso-identity-provider](#tenant-sso-identity-provider) | Single sign-on keeps working: certificate and domains current | tenant | | CC6.1 | A.8.5 | | | |
+| [tenant-ip-allowlist](#tenant-ip-allowlist) | Organisations restrict API access by network (optional) | tenant | | CC6.6 | A.8.20 | | | |
 
 Tenant controls are evaluated for every **active** tenant they apply to and pass only when all of them pass; the
 report lists each tenant's result, and the evidence names up to five failing tenants. The catalogue is
@@ -79,12 +93,62 @@ report lists each tenant's result, and the evidence names up to five failing ten
 
 ### install-kek
 
-Passes when `MATURA_KEK` is set. Without it (development only) maturad seals secrets with a random key for the run.
-Fix: `openssl rand -base64 32` into `MATURA_KEK`, and back the key up apart from the database backups.
+Passes when `MATURA_KEK` is set, or when the key-encryption key is held by OpenBao/Vault transit or a cloud KMS
+(`MATURA_KEK_PROVIDER`, technical specification §9.1). Without either (development only) maturad seals secrets with a
+random key for the run. Fix: `openssl rand -base64 32` into `MATURA_KEK`, and back the key up apart from the
+database backups, or move the key to a KMS.
+
+### install-stored-keys
+
+Passes when every stored secret names a configured key-encryption key and one item of each column opens under each of
+those keys; the evidence says which previous keys are still needed or can be removed. It calls the key services, for
+15 s at most, and is not on the trust page. Fix: configure the missing key as a previous key, check that maturad may
+decrypt with it, then rewrap ([key rotation](key-rotation.md#when-a-previous-key-can-be-removed)).
+
+### install-tenant-keys
+
+Passes when tenant keys are on (`MATURA_TENANT_KEYS`, on by default): each tenant's secrets and the data keys its
+apps encrypt fields with are sealed under a key of its own, which is destroyed when the tenant is deleted, so its
+sealed data cannot be read from the live installation again. Backups taken earlier can still open it until they
+expire, unless the tenant brought its own key and destroyed it ([backup guide](backup.md#deleted-tenants-and-backups),
+technical specification §9.2). Fix: remove `MATURA_TENANT_KEYS=off`.
+
+### install-database-role
+
+Passes when row-level security binds the role in `MATURA_DATABASE_URL`: it is not a superuser, has no `BYPASSRLS`,
+is not a member of such a role and does not own (or belong to the owner of) the protected tables. Outside development
+maturad refuses to start otherwise. Fix: run maturad as the runtime role (`matura_app` in
+`deploy/compose/init-db.sql`); only `MATURA_MIGRATE_DATABASE_URL` uses the owner.
 
 ### install-oidc
 
 Passes when `MATURA_AUTH=oidc`. `dev` trusts `X-Matura-Dev-*` headers. Fix: `MATURA_AUTH=oidc` with `MATURA_ISSUER`.
+
+### install-token-lifetime
+
+Passes when maturad verifies access tokens, accepts none that lives longer than `MATURA_MAX_TOKEN_LIFETIME` (default
+10m) and that limit is at most 10 minutes. Fails when the limit is longer (apps' SDKs forget a revocation after 15
+minutes), or when the replica answering has refused a token for living too long since it started. Not applicable with
+development sign-in, or before it has verified a token (a report asked for with an operator token only). It sees the
+tokens that reach this replica; it does not read Keycloak's settings. Fix: shorten the access token lifespan of the
+realm and of clients that override it.
+
+### install-operator-sign-in
+
+Passes when maturad gives operator access only to a person's sign-in that had a second factor
+([kubernetes.md](kubernetes.md#a-second-factor-for-operators)): proof of the factor is asked
+(`MATURA_OPERATOR_SECOND_FACTOR`, which is `off` on an installation upgraded from before it until you set it
+`required`) and a client's service account that holds the operator role is refused. Fix:
+`MATURA_OPERATOR_SECOND_FACTOR=required`, `MATURA_OPERATOR_SERVICE_ACCOUNTS` off, and an
+[operator token](kubernetes.md#scripts-and-ci) for scripts.
+
+### install-operator-tokens
+
+Not applicable while the installation holds no live operator token. Passes when every live one has been used in the
+last 30 days (a token made in the last 30 days counts as in use); each lives at most 90 days and reaches only the
+routes of its scopes ([scripts and CI](kubernetes.md#scripts-and-ci)). Fails naming the tokens nothing has used for
+longer: a credential nobody needs is one more to leak. Fix: revoke them (`DELETE /admin/v1/operator-tokens/{id}`), and
+give each job a token of its own with only the scopes it needs.
 
 ### install-production
 
@@ -94,6 +158,14 @@ Passes unless `MATURA_ENV=development`, which allows plain-HTTP webhooks and hea
 
 Passes when `MATURA_PUBLIC_URL` starts with `https://`. maturad does not terminate TLS itself; put it behind a proxy
 that does, and set the public URL to that address. This checks the configured address, not the proxy's TLS settings.
+
+### install-trusted-proxies
+
+Passes when `MATURA_TRUSTED_PROXIES` (chart `trustedProxies`) names at least one address range; the evidence counts the
+requests whose `X-Forwarded-For` came from elsewhere. Fails when none is named and the replica answering has had a
+request with `X-Forwarded-For`: behind a proxy, every client then has the proxy's address. Not applicable when none is
+named and no such request arrived: maturad cannot see a proxy that sends no header, and a single client that sends the
+header itself makes the control fail. Counts are one replica's, since it started. Fix: name your proxy's addresses.
 
 ### install-smtp
 
@@ -112,7 +184,8 @@ maturad, which only a database superuser or the owner role can do.
 
 ### install-webhooks
 
-Passes when no app webhook endpoint is in the `failing` state; not applicable without endpoints. The evidence also
+Passes when no app webhook endpoint is in the `failing` or `failed` state; not applicable without endpoints
+([runbooks](alerts.md#maturawebhooksfailed)). The evidence also
 counts events dropped after 24 hours (apps catch up from the change feed). Not mapped: it is operational.
 
 ### install-restore-test
@@ -143,6 +216,31 @@ severity in `details`). "Passed" is your judgement against your own remediation 
 
 The same verification for each active tenant's chain.
 
+### tenant-access-review
+
+Passes when the organisation completed an access review (technical specification §18.4) in the last 92 days.
+Owners and admins start one (`POST /v1/tenants/{tid}/access-reviews`), mark each grant and admin role keep or
+revoke, and complete it. At the deadline, anything nobody decided is revoked, unless the review was started with
+`on_pending: keep`. Only owners decide whether an owner stays one, and an owner nobody decided about is always kept. Personal tenants are not applicable.
+
+### tenant-agent-accountability
+
+Not applicable without agents. Passes when every active agent and service account has an owner who is an active
+person in the organisation. Fix: set `owner_id` on the agent.
+
+### tenant-agent-oversight
+
+Not applicable without agents. Passes when the organisation's apps recorded at least one human oversight decision
+in the last 90 days (`POST /v1/apps/{app}/tenants/{tid}/oversight`, technical specification §20.6): an approval,
+rejection, override, intervention or stop. Requiring consent for delegated agents (§20.5) and the kill switch
+(deactivation) are the other oversight measures Matura gives.
+
+### tenant-agent-logs
+
+Not applicable without agents. Passes while agents are active: their own and delegated actions are in the
+tamper-evident audit log, and a tenant with agents keeps it at least 183 days whatever its retention setting (Art.
+26(6) of the EU AI Act asks deployers to keep logs at least six months).
+
 ### tenant-security-policy
 
 Passes when a company or shared tenant has saved a security policy (personal tenants are not applicable).
@@ -150,9 +248,9 @@ Passes when a company or shared tenant has saved a security policy (personal ten
 ### tenant-mfa
 
 Passes when the tenant's policy has `require_mfa: true`. Keycloak enforces it at sign-in (TS12): Matura's realm
-flows run the extension's `matura-mfa-policy` authenticator, which challenges members who have a second factor and
-makes members without one enrol TOTP before the sign-in finishes (password and social sign-ins; with the tenant's own
-SSO, MFA is the customer IdP's job). The control checks the setting, not how many members have enrolled, and it
+flows challenge members who have a second factor and make members without one enrol TOTP before the sign-in
+finishes (password, social and forgotten-password sign-ins; with the tenant's own
+SSO, MFA is the customer IdP's job), and no app token goes to a session that had none (technical specification §6). The control checks the setting, not how many members have enrolled, and it
 assumes Keycloak runs Matura's realm flows and extension.
 
 ### tenant-session-limits
@@ -168,6 +266,15 @@ Company tenants only: passes when `allowed_email_domains` is not empty, which ma
 ### tenant-audit-streaming
 
 Company tenants only: passes when at least one audit destination is delivering and none is failing.
+
+### tenant-sso-identity-provider
+
+Fails when the signing certificate of the organisation's SAML identity provider expires within 30 days (or has
+expired), or when a verified domain's TXT record was not found at its last check. maturad reads the certificate's
+expiry whenever it imports the provider's metadata (connecting it, `PUT …/sso`, `POST …/sso:refresh`), mails the
+owners 30 days before, and looks up every verified domain's record again every 30 days; a domain whose record is gone
+stays verified. Not applicable to an organisation with neither a SAML certificate nor a failing domain check. See the
+[single sign-on guide](sso.md#7-change-the-connection).
 
 ### tenant-ip-allowlist
 
@@ -212,12 +319,13 @@ your own site, or put a CDN in front of it.
 
 ## Policy templates
 
-[`docs/templates`](../templates/README.md) holds three templates: access control, incident response and backup.
-They are marked as templates; adopting one means reviewing, changing and approving it. `matura check` fills the
+[`docs/templates`](../templates/README.md) holds five templates: access control, incident response and backup
+policies, a security whitepaper for customers, and a questionnaire answer bank grouped by CSA CAIQ v4 domain and SIG
+Lite topic (answers only; the questionnaires are not reproduced). They are marked as templates; adopting one means reviewing, changing and approving it. `matura check` fills the
 placeholders it can from the report and leaves the rest:
 
 ```sh
-matura check --policies docs/templates --out policies \
+./matura check --policies docs/templates --out policies \
   --set organisation="Acme Ltd" --set policy_owner="Head of Engineering" --set backup_frequency=daily
 ```
 
@@ -234,10 +342,10 @@ It writes each filled template to `--out` (default `./policies`) and lists the p
 | `last_restore_test`, `last_restore_test_result`, `restore_tests_90d` | restore-test evidence |
 | `last_access_review`, `last_vulnerability_scan` | evidence |
 | `control_<id>` (dashes as underscores, e.g. `control_tenant_mfa`) | each control's status |
-| `organisation`, `policy_owner`, `approver`, `effective_date`, `review_cycle`, `leaver_sla`, `access_review_cycle`, `incident_contact`, `incident_lead`, `communications_lead`, `sev1_response`, `sev2_response`, `review_window`, `record_retention`, `backup_frequency`, `backup_retention`, `backup_location`, `rpo`, `rto`, `restore_test_frequency`, `backup_admins` | `--set` only: organisational choices |
+| `organisation`, `policy_owner`, `approver`, `effective_date`, `review_cycle`, `leaver_sla`, `access_review_cycle`, `incident_contact`, `incident_lead`, `communications_lead`, `sev1_response`, `sev2_response`, `review_window`, `record_retention`, `backup_frequency`, `backup_retention`, `backup_location`, `rpo`, `rto`, `restore_test_frequency`, `backup_admins`, `security_contact`, `hosting_provider`, `hosting_region`, `kek_location`, `storage_encryption`, `data_location`, `subprocessors`, `patch_sla`, `pen_test`, `customer_notification_window`, `independent_audits`, `change_process`, `policy_set`, `hr_controls`, `network_controls`, `endpoint_controls`, `vendor_review` | `--set` only: organisational choices |
 
 ## Not built yet
 
-Control packs for ISO/IEC 42001 and the EU AI Act, opening fix pull requests, MFA coverage measured from Keycloak
-(rather than the policy setting), SSO and SCIM status, the SIG Lite and CAIQ answer banks, the generated security
-whitepaper, and readiness views in the consoles (doc 13 TS24, TS25).
+Fuller control packs for ISO/IEC 42001 and the EU AI Act (risk classification, conformity documentation and
+other organisational controls), opening fix pull requests, MFA coverage measured from Keycloak
+(rather than the policy setting), SSO and SCIM status, and readiness views in the consoles (doc 13 TS24, TS25).

@@ -1,45 +1,124 @@
 # Matura
 
-**Make any open-source app enterprise-ready.** Add one SDK and a set of self-hosted services, and your app gets the
-multi-tenancy, SSO, access control, audit, backups, privacy and compliance controls business buyers demand, plus
-the evidence to prove them. Matura never runs your app and never phones home: everything is open source and stays
-on your infrastructure.
+**Make any open-source app enterprise-ready.** Add one SDK, run Matura beside your app, and get the multi-tenancy,
+SSO, access control, audit, privacy and readiness features business buyers ask for. Matura never runs your app and
+never phones home: everything is open source and stays on your infrastructure.
 
-> **Status: early development.** The control plane (`maturad`) has tenants, workspaces, members, apps, roles and
-> data placements with row-level security; sign-in, invitations, the SDK and provisioning come next. Start with the
-> [product definition](docs/plan/16-product-definition.md), the [delivery plan](docs/plan/20-end-to-end-delivery-plan.md),
-> the [specifications](docs/spec/README.md) and the decisions in [`docs/adr/`](docs/adr/README.md). The first apps on
-> Matura will be [DevFlow](https://github.com/marunsct/DevFlow) and [AgentCanvas](https://github.com/marunsct/AgentCanvas).
-
-## Run it
-
-```bash
-make test        # starts a throwaway local Postgres and runs every test
-make up          # Docker Compose: Postgres, Keycloak (realm "matura"), Mailpit and maturad on :8080
-curl -X POST localhost:8080/v1/tenants -H 'X-Matura-Dev-User: 0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11' \
-     -H 'X-Matura-Dev-Email: ana@acme.test' -d '{"slug":"acme","name":"Acme"}'
-```
-> Contributors and agents: read [HANDOVER.md](HANDOVER.md) first.
+> **Status: 1.0 is not released yet.** The software below is built and tested in this repository. No images, chart or
+> SDK packages are published, so you build them from source. It has not been load tested, installed on a production
+> Kubernetes cluster as part of release testing, or penetration tested. Open work:
+> [launch-readiness plan](docs/plan/22-launch-readiness-plan.md). Changes: [CHANGELOG.md](CHANGELOG.md).
 
 ## What it gives an app
 
-| You get | Built on |
+| You get | How |
 |---|---|
-| Sign-up, sign-in, Google, GitHub and other social logins, passkeys, MFA, password policy, lockout, sessions | Keycloak (Apache-2.0), extended by Matura |
-| Tenants, workspaces, invitations, onboarding by email, per-app roles | Matura control plane |
-| Fine-grained permissions ("can edit this document") | OpenFGA (Apache-2.0, CNCF) |
-| Enterprise SSO per tenant (SAML, OIDC), SCIM directory sync, domain verification | Keycloak identity brokering + Ory Polis (Apache-2.0) |
-| Tenant admin console, platform (product) admin console, user account portal | Matura console (React) |
-| Tamper-evident audit log, SIEM export | Matura audit service, OpenSearch (Apache-2.0) |
-| Secrets and per-tenant encryption keys (BYOK) | OpenBao (MPL-2.0) |
-| Usage metering, plans, quotas, entitlements | Matura entitlements + OpenMeter or Kill Bill (Apache-2.0) |
-| Backups of your app's data with automatic restore tests | pgBackRest, CloudNativePG, Velero (MIT / Apache-2.0) |
-| Agent identity: MCP authorisation, on-behalf-of tokens, agents as revocable tenant members, human-approval logs | Matura on Keycloak + OpenFGA |
-| Readiness: SOC 2 / ISO 27001 / ISO 42001 / GDPR / EU AI Act control packs, readiness score in CI, continuous evidence exported to your GRC tool, policies, trust page | Matura |
-| HA install of Matura itself on Compose or Kubernetes | Kubernetes, CloudNativePG, KEDA, Cilium (Apache-2.0) |
-| SDKs for Python, TypeScript/React and Go; CLI; OpenTofu provider | Matura |
+| Sign-up, sign-in, social sign-in, passkeys, MFA, password policy, sessions | Keycloak 26.8 with Matura's extension |
+| Tenants, workspaces, invitations, bulk and imported users, per-app roles | `maturad`, the control plane (Go, PostgreSQL with row-level security) |
+| Enterprise SSO per tenant (OIDC, SAML) with domain verification, and SCIM 2.0 | [SSO](docs/guide/sso.md), [SCIM](docs/guide/scim.md) |
+| Fine-grained permissions ("can edit this document") | OpenFGA, optional |
+| Customer portal, operator API, access reviews | [portal](docs/guide/portal.md) at `/portal/` |
+| Tamper-evident audit log, streaming to a SIEM | hash chain per tenant |
+| Per-tenant encryption keys, key-encryption key in a KMS (adapters not yet verified against live accounts) | [key rotation](docs/guide/key-rotation.md) |
+| Metering, quotas, entitlements, export to Stripe, Lago or OpenMeter | [billing](docs/guide/billing.md) |
+| Agent identity: delegated tokens, consent, oversight records | [agents](docs/guide/agents.md) |
+| Readiness controls, evidence, trust page, policy templates | [readiness](docs/guide/readiness.md). Matura adds controls and evidence; auditors decide compliance |
+| Data placement per tenant: shared tables, schema or database | [designing apps](docs/guide/designing-apps-for-matura.md) |
+| SDKs for Python, TypeScript and Go; contract SQL and a conformance kit for any other language | [guides](docs/guide/README.md) |
+| Helm chart, backups with restore tests, metrics, alerts and a dashboard | [Kubernetes](docs/guide/kubernetes.md), [backups](docs/guide/backup.md), [monitoring](docs/guide/alerts.md) |
+
+## Try it on your machine
+
+Needs Git and Docker with Compose. **For development only**: sign-in is simulated and every password and key is public.
+Ports 6001 to 6004 are published on 127.0.0.1.
+
+```sh
+git clone https://github.com/marunsct/Platform matura && cd matura
+docker compose -f deploy/compose/compose.yaml up --build          # or: make up
+```
+
+This starts in development mode: maturad asks for no password. For real sign-in through Keycloak, set
+`MATURA_COMPOSE_AUTH=oidc` in `deploy/compose/.env` (or the environment). A stack started that way does not start
+maturad again unless the choice is given.
+
+| Address | Service |
+|---|---|
+| http://localhost:6001 | maturad; the portal is at `/portal/` |
+| http://localhost:6002 | Keycloak (admin / admin, realm `matura`) |
+| http://localhost:6003 | Mailpit: every email Matura sends |
+| http://localhost:6004 | OpenFGA |
+
+In a second terminal, register an app, create an organisation and enable the app for it. With `MATURA_AUTH=dev` the
+headers say who you are.
+
+```sh
+M=http://localhost:6001
+ME=(-H 'X-Matura-Dev-User: 0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11' -H 'X-Matura-Dev-Email: ana@acme.test'
+    -H 'Content-Type: application/json')
+
+# as an operator: register an app from its manifest
+curl -sX PUT $M/admin/v1/apps/notes "${ME[@]}" -H 'X-Matura-Dev-Operator: true' -d '{
+  "slug": "notes", "name": "Notes",
+  "auth": {"redirect_uris": ["http://localhost:8000/callback"], "public_client": true},
+  "roles": [{"name": "admin", "permissions": ["*"]}, {"name": "reader", "permissions": ["note.read"]}],
+  "default_role": "reader",
+  "tenancy": {"modes": ["shared"], "managers": ["app"]}}'
+
+# as a person: create an organisation (the answer holds its id) and enable the app
+curl -sX POST $M/v1/tenants "${ME[@]}" -d '{"slug": "acme", "name": "Acme"}'
+curl -sX PUT $M/v1/tenants/<id>/apps/notes "${ME[@]}"
+```
+
+From a script or pipeline, [`matura app apply notes.yaml`](docs/guide/designing-apps-for-matura.md#registering-the-app)
+registers the same app from a file.
+
+`docker compose -f deploy/compose/compose.yaml down` stops it; add `-v` to delete the data.
+
+## Install it for real
+
+On Kubernetes, with your own PostgreSQL 16, a mail relay, an ingress with TLS and two host names (for example
+`id.example.com` and `login.example.com`). You need `kubectl`, Helm, Docker and a container registry.
+
+```sh
+# 1. build and push the two images
+docker build -t "$REGISTRY/maturad:dev" .
+docker build -t "$REGISTRY/matura-keycloak:dev" -f keycloak/Dockerfile .
+docker push "$REGISTRY/maturad:dev" && docker push "$REGISTRY/matura-keycloak:dev"
+
+# 2. create the databases, roles and Secrets: docs/guide/kubernetes.md, "Before you install"
+
+# 3. install
+helm install matura deploy/helm/matura \
+  --set image.repository="$REGISTRY/maturad" --set image.tag=dev \
+  --set keycloak.image.repository="$REGISTRY/matura-keycloak" --set keycloak.image.tag=dev \
+  --set publicURL=https://id.example.com --set keycloak.hostname=https://login.example.com \
+  --set database.existingSecret=matura-db --set secrets.existingSecret=matura-secrets \
+  --set keycloak.database.existingSecret=keycloak-db --set keycloak.adminSecret=keycloak-admin \
+  --set ingress.enabled=true --set ingress.className=traefik \
+  --set ingress.maturad.host=id.example.com --set ingress.keycloak.host=login.example.com \
+  --set 'ingress.tls[0].secretName=matura-tls' --set 'ingress.tls[0].hosts={id.example.com,login.example.com}' \
+  --set smtp.addr=smtp.example.com:587 --set smtp.from=no-reply@example.com --set smtp.existingSecret=matura-smtp
+```
+
+4. Follow [After installing](docs/guide/kubernetes.md#after-installing): make yourself an operator, check the
+   installation, set up backups and monitoring.
+
+The [Kubernetes guide](docs/guide/kubernetes.md) explains every setting, how to use your own Keycloak and how to turn
+on OpenFGA. Keep the key-encryption key somewhere safe: without it stored secrets cannot be read, from the database or
+from a backup.
+
+## Documentation
+
+| For | Start at |
+|---|---|
+| App developers | [Designing an app for Matura](docs/guide/designing-apps-for-matura.md), [integration contract](docs/spec/03-app-integration-contract.md), SDKs: [Python](sdk/python/README.md), [TypeScript](sdk/typescript/README.md), [Go](sdk/go/README.md) |
+| Operators | [All guides](docs/guide/README.md), [upgrading](docs/guide/upgrade.md) |
+| API | [OpenAPI document](api/openapi.yaml) |
+| Design | [Specifications](docs/spec/README.md), [decisions](docs/adr/README.md), [product definition](docs/plan/16-product-definition.md) |
+| Contributors | [CONTRIBUTING.md](CONTRIBUTING.md), then [HANDOVER.md](HANDOVER.md) |
+| Security reports | [SECURITY.md](SECURITY.md) |
 
 ## Licence
 
-Apache License 2.0. See [LICENSE](LICENSE). Every bundled component must use an OSI-approved licence; see
-[ADR 0002](docs/adr/0002-licence-policy.md).
+Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). Bundled components must use an OSI-approved licence;
+see [ADR 0002](docs/adr/0002-licence-policy.md).

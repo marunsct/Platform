@@ -1,0 +1,82 @@
+{{- /* Settings that must be right before anything is installed. Renders nothing. */}}
+{{- if not (has .Values.env (list "development" "staging" "production")) }}
+{{- fail "env must be development, staging or production" }}
+{{- end }}
+{{- if not .Values.publicURL }}
+{{- fail "set publicURL, the https URL where people reach maturad (e.g. https://id.example.com)" }}
+{{- end }}
+{{- if and .Values.keycloak.enabled (not .Values.keycloak.hostname) }}
+{{- fail "set keycloak.hostname, the https URL where people reach Keycloak (e.g. https://login.example.com)" }}
+{{- end }}
+{{- if and (not .Values.keycloak.enabled) (not .Values.keycloak.issuer) }}
+{{- fail "keycloak.enabled=false needs your realm's address: set keycloak.issuer (https://<keycloak>/realms/<realm>)" }}
+{{- end }}
+{{- if ne .Values.env "development" }}
+{{- include "matura.requirePublicURL" (list "publicURL" .Values.publicURL) }}
+{{- if .Values.keycloak.enabled }}
+{{- include "matura.requirePublicURL" (list "keycloak.hostname" .Values.keycloak.hostname) }}
+{{- end }}
+{{- include "matura.requirePublicURL" (list "the issuer" (include "matura.issuer" .)) }}
+{{- end }}
+{{- /* outgoing email */}}
+{{- $security := .Values.smtp.security | default "starttls" }}
+{{- if not (has $security (list "starttls" "tls" "none")) }}
+{{- fail "smtp.security must be starttls, tls or none" }}
+{{- end }}
+{{- if .Values.smtp.addr }}
+{{- if not (regexMatch "^([^:\\[\\]/ ]+|\\[[0-9a-fA-F:.]+\\]):[0-9]+$" .Values.smtp.addr) }}
+{{- fail (printf "smtp.addr must be host:port, such as smtp.example.com:587, got %q" .Values.smtp.addr) }}
+{{- end }}
+{{- if and (eq $security "none") .Values.smtp.existingSecret (ne .Values.env "development") }}
+{{- fail "smtp.security=none would send the mail password unencrypted: use starttls or tls outside env=development" }}
+{{- end }}
+{{- /* maturad does not start with "none" outside development unless the mail server is on its own machine */}}
+{{- $maturadAddr := .Values.smtp.maturadAddr | default .Values.smtp.addr }}
+{{- if and (eq $security "none") (ne .Values.env "development") (not (regexMatch "^((?i:localhost)\\.?|127\\.[0-9]+\\.[0-9]+\\.[0-9]+|\\[::1\\]):[0-9]+$" $maturadAddr)) }}
+{{- fail "smtp.security=none sends invitation links and temporary passwords in clear: outside env=development use starttls or tls, or a mail server on a loopback address (a sidecar)" }}
+{{- end }}
+{{- else if .Values.smtp.existingSecret }}
+{{- fail "smtp.existingSecret is set but smtp.addr is not: set the mail server's host:port" }}
+{{- end }}
+{{- /* rollouts: preStop wait, then maturad's shutdown delay, then up to 20 s for requests in progress */}}
+{{- if not (regexMatch "^[0-9]+s$" (toString .Values.maturad.shutdownDelay)) }}
+{{- fail "maturad.shutdownDelay is a duration in whole seconds, such as 5s or 0s" }}
+{{- end }}
+{{- $busy := add (int .Values.maturad.preStopSeconds) (int (trimSuffix "s" .Values.maturad.shutdownDelay)) 20 }}
+{{- if le (int .Values.maturad.terminationGracePeriodSeconds) (int $busy) }}
+{{- fail (printf "maturad.terminationGracePeriodSeconds must be more than %d: preStopSeconds + shutdownDelay + 20 s" $busy) }}
+{{- end }}
+{{- if and (gt (int .Values.maturad.preStopSeconds) 0) (semverCompare "<1.30.0-0" .Capabilities.KubeVersion.Version) }}
+{{- fail "the preStop sleep needs Kubernetes 1.30 or newer: set maturad.preStopSeconds=0 and raise maturad.shutdownDelay" }}
+{{- end }}
+{{- /* behind an ingress, every client has the ingress's address unless its X-Forwarded-For is believed */}}
+{{- if and .Values.ingress.enabled (ne .Values.env "development") (not .Values.trustedProxies) (not .Values.ingress.directClientAddresses) }}
+{{- fail "set trustedProxies to the addresses or CIDR ranges your ingress controller connects from, or every client behind it shares one address (IP allow-lists, the audit log, rate limits); ingress.directClientAddresses=true only if the ingress passes each client's own address through to the pods" }}
+{{- end }}
+{{- /* what the ingress publishes of Keycloak */}}
+{{- if and .Values.ingress.enabled .Values.keycloak.enabled }}
+{{- if eq (include "matura.realmName" .) "master" }}
+{{- fail "keycloak.issuer names the realm master, Keycloak's administrator realm: people sign in to a realm of their own" }}
+{{- end }}
+{{- range .Values.ingress.keycloak.extraPaths }}
+{{- if not (and (kindIs "string" .) (hasPrefix "/" (toString .))) }}
+{{- fail "ingress.keycloak.extraPaths is a list of paths that start with /, such as /realms/other/" }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- /* in production every ingress host is served over TLS */}}
+{{- if and .Values.ingress.enabled (ne .Values.env "development") }}
+{{- $hosts := list .Values.ingress.maturad.host }}
+{{- if .Values.keycloak.enabled }}
+{{- $hosts = append $hosts .Values.ingress.keycloak.host }}
+{{- end }}
+{{- $tls := list }}
+{{- range .Values.ingress.tls }}
+{{- $tls = concat $tls (.hosts | default list) }}
+{{- end }}
+{{- range $host := $hosts }}
+{{- if not (or (has $host $tls) (has (regexReplaceAll "^[^.]+" $host "*") $tls)) }}
+{{- fail (printf "ingress.tls must list %s: outside env=development every ingress host is served over TLS" $host) }}
+{{- end }}
+{{- end }}
+{{- end }}

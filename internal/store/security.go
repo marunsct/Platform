@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package store
 
 import (
@@ -121,7 +123,14 @@ func (s *Store) SecurityPolicy(ctx context.Context, sc Scope, tenantID uuid.UUID
 	return out, err
 }
 
-// PutSecurityPolicy replaces the tenant's policy. ifVersion 0 skips the version check.
+// sameRanges says whether two normalised allow-lists hold the same ranges, in whatever order.
+func sameRanges(a, b []netip.Prefix) bool {
+	return len(a) == len(b) && !slices.ContainsFunc(a, func(p netip.Prefix) bool { return !slices.Contains(b, p) })
+}
+
+// PutSecurityPolicy replaces the tenant's policy. ifVersion 0 skips the version check. The IP allow-list binds the
+// owners as well, so only they (and operators) change it: others send it back as it is. Only they turn the
+// second-factor rule off, too; admins may turn it on.
 func (s *Store) PutSecurityPolicy(ctx context.Context, sc Scope, tenantID uuid.UUID, p SecurityPolicy, ifVersion int64) (SecurityPolicy, error) {
 	if err := p.Normalize(); err != nil {
 		return SecurityPolicy{}, err
@@ -138,6 +147,17 @@ func (s *Store) PutSecurityPolicy(ctx context.Context, sc Scope, tenantID uuid.U
 		if ifVersion != 0 && ifVersion != cur.Version {
 			return ErrVersion
 		}
+		if !sameRanges(cur.IPAllowlist, p.IPAllowlist) {
+			if err := requireOwner(ctx, tx, sc, tenantID, "change the IP allow-list"); err != nil {
+				return err
+			}
+		}
+		// turning a security control off is the owners' decision; turning it on stays open to admins (decision D1)
+		if cur.RequireMFA && !p.RequireMFA {
+			if err := requireOwner(ctx, tx, sc, tenantID, "turn the second-factor rule off"); err != nil {
+				return err
+			}
+		}
 		v, err := nextVersion(ctx, tx)
 		if err != nil {
 			return err
@@ -152,8 +172,14 @@ func (s *Store) PutSecurityPolicy(ctx context.Context, sc Scope, tenantID uuid.U
 			p.IPAllowlist, v), tenantID); err != nil {
 			return err
 		}
-		return audit(ctx, tx, tenantID, "security_policy.updated", "tenants/"+tenantID.String()+"/security-policy",
-			map[string]any{"before": cur, "after": out})
+		if err := audit(ctx, tx, tenantID, "security_policy.updated", "tenants/"+tenantID.String()+"/security-policy",
+			map[string]any{"before": cur, "after": out}); err != nil {
+			return err
+		}
+		// the domains and addresses are the tenant's: the installation's record says only how many
+		return auditOperator(ctx, tx, sc, tenantID, "security_policy.updated", map[string]any{
+			"require_mfa":          out.RequireMFA,
+			"ip_allowlist_entries": map[string]int{"before": len(cur.IPAllowlist), "after": len(out.IPAllowlist)}})
 	})
 	return out, err
 }

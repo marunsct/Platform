@@ -1,6 +1,6 @@
 # Handover
 
-*Last updated 2026-10-16. Read this first when starting work on Matura in a new project or session. Update it at the
+*Last updated 2026-12-01. Read this first when starting work on Matura in a new project or session. Update it at the
 end of every sprint.*
 
 ## 1. What Matura is
@@ -17,6 +17,70 @@ Owner's vision: building prototypes is easy, selling them to businesses is not. 
 self-hosted, open standards, nothing phones home).
 
 ## 2. Status
+
+### Now (2026-12-01): the backend review is built
+
+Every item of the [backend review](docs/review/2026-11-29-backend.md) (waves 1 to 3) is built on `launch-readiness`.
+Rounds two and three were committed on 2026-12-01. What changed for operators and app developers is in
+[CHANGELOG.md](CHANGELOG.md) and [upgrading](docs/guide/upgrade.md) (migrations up to 0099). The third round:
+
+- Lists of `/v1` and snapshots come in pages; a snapshot over 5,000 rows needs `limit`. Update apps' SDKs before
+  maturad.
+- Problem types are `urn:matura:problem:<name>`; contract §12 says what is frozen at 1.0.
+- `maturad migrate --check`, the `schema_compat` table (0097) and `maturad reconcile`.
+- Access tokens over 10 minutes or without `iat` are refused; revocations allow 5 s of clock difference; the internal
+  token can be changed without an outage.
+- Imports and key rewraps as jobs (0098); `matura import` follows them.
+- `If-Match` on workspaces, members and app roles; `PATCH` of a tenant changes `status` or `assistant` alone.
+- Tenant exports hold more sections; erasure removes SCIM records too (0099).
+- Matura's Keycloak image must be rebuilt (event listener, sign-in metrics).
+
+Open:
+
+- `deploy/test-backup.sh` passed on 2026-12-01 (the owner allowed it). It found that GPG run inside a container whose
+  process 1 is Postgres restarts the database; the script now refuses that and the guides run it from a container of
+  its own. The documented Compose commands themselves and a full restore of an installation are untested.
+- The internal-token rotation, `maturad reconcile` against a restored installation, the chart's backup CronJobs and
+  an upgrade on a cluster are untested; the documents say so where they describe them.
+
+### Earlier (2026-11-30): portals, role collections, linking, assistant forms
+
+Built on `launch-readiness` (uncommitted when this was written), from the plans
+[portals, role collections and linking](docs/review/2026-11-30-portals-roles-linking.md) and
+[assistant UX](docs/review/2026-11-30-assistant-ux.md) §12:
+
+- **A portal per organisation** for members at `/portal/o/<name>` with branding (Settings › Portal), where members
+  land; an organisation's **own portal** as a Keycloak client `matura-portal-<id>` on the read-only
+  [Portal API](docs/spec/04-portal-api.md) with CORS, `@matura/sdk/portal` and `sdk/portal-starter`;
+  `MATURA_EXTERNAL_PORTALS`. Guide: [docs/guide/portals.md](docs/guide/portals.md).
+- **Access only through roles and role collections** (migrations 0073, 0075): only owners hold an app's owner role
+  implicitly; nothing is granted by default; a new organisation follows this from creation; for each existing one a
+  one-time change, run by the leader after migration, turns admins' implicit roles into grants and revokes nothing;
+  owners review on `/t/<id>/apps?review=defaults`.
+  [Upgrade notes](docs/guide/upgrade.md#portals-role-collections-and-linking-migrations-0072-to-0075-0091-and-0092).
+- **Sign-in methods** on My account: connect Google or GitHub (`idp_link`), disconnect through maturad (migration
+  0074); the realm update adds the link events and the console's home address.
+- **Assistant task forms** (migrations 0091, 0092): five server-written forms; submitting makes a card, nothing runs
+  until it is confirmed. Recipes and evaluation cases: `docs/assistant/`.
+- Open: there is no operator button to turn off one organisation's portal (the admin route exists). The owner's own
+  website as `demo`'s portal and the AgentCanvas `matura_tenant` fix (plan §1.4, §1.7) belong to their own
+  repositories and are not tracked here. Linking was not tried with real Google or GitHub clients from this
+  repository's documents.
+
+### Earlier (2026-11-26)
+
+- An end-to-end review ([doc 22](docs/plan/22-launch-readiness-plan.md)) found that Matura was not ready to launch and
+  listed the work to 1.0. It is being done on the branch `launch-readiness`, which also merges the work of 2026-10-18
+  and the move to ports 6001 to 6006. `main` does not yet hold it.
+- The security and reliability items are built and merged there; release engineering, documents and proof follow.
+  Doc 22 §10 has the status and what is left for the owner. What changed for operators and app developers is in
+  [CHANGELOG.md](CHANGELOG.md) (1.0, unreleased).
+- Operator documents: [upgrading](docs/guide/upgrade.md), [backups](docs/guide/backup.md),
+  [key rotation](docs/guide/key-rotation.md), [monitoring and alerts](docs/guide/alerts.md),
+  [sizing](docs/guide/sizing.md). Each says what was executed and what is untested.
+- Building and testing without a local Go is described in doc 22 §2.4 (use the Go version in `go.mod`).
+
+### History (to 2026-10-18)
 
 - The plan is draft PR [#1](https://github.com/marunsct/Platform/pull/1) (branch `claude/project-thread-wirnvh`):
   `docs/plan/` 00–19, `docs/adr/` 0001–0005, `docs/research/`.
@@ -58,7 +122,7 @@ self-hosted, open standards, nothing phones home).
   reach each other's schema or database.
 - **Invitations and email (TS6), 2026-10-17:** invitation API and accept page (`internal/api/invitations.go`,
   `accept.html`), default roles on joining (RL-4), email outbox and SMTP mailer (`internal/mail`), migration 0007;
-  `TestInvitations`. Temporary-password delivery and bulk CSV are not built yet (doc 13 TS6 extras).
+  `TestInvitations`. Temporary-password delivery and bulk CSV were added on 2026-10-18 (§5.1).
 - **End to end, 2026-10-17:** `scripts/e2e_invite_signup.mjs` (Playwright) passed against Keycloak 26.4 with the
   extension, maturad (OIDC) and Mailpit: owner invites, invitee signs up on the accept page, verifies email, joins
   with the invited AgentCanvas role, and the AgentCanvas token carries `tid`, `roles`, `perms`.
@@ -74,10 +138,22 @@ self-hosted, open standards, nothing phones home).
   RLS, portal links, audit sink, v0.28.0) merged into AgentCanvas `main`. Full status and gaps: doc 21 §5.
 - **End to end, 2026-10-18:** onboarding, identity (sessions, MFA, SSO) and AgentCanvas conformance all pass against a
   real Keycloak. The run found pool starvation (fixed in `store.Open`) and the realm's hard-coded SMTP host (now env).
-- **Next:** the gaps in doc 21 §5; DevFlow (TS7d) only when the owner asks.
-- **Was next:** doc 21 §3: any-language kit
-  (TS7e: OpenAPI, TypeScript SDK, conformance CLI, contract SQL for other databases).
-- `main` holds LICENSE, SECURITY.md, CONTRIBUTING.md.
+- **Built 2026-10-18 on `portal-agents-scim-audit` (migrations 0016–0023):** portal pages for agents, directory sync,
+  audit log and SSO (source only); SCIM Bulk and per-connection audit; instant token revocation (§21) in API and
+  all SDKs; agent consent (§20.5); KEK providers (Vault Transit, AWS KMS, GCP KMS, Azure Key Vault), per-tenant keys,
+  BYOK and crypto-shredding (§9); metering, quotas and billing export to Stripe/Lago/OpenMeter (§22); access reviews
+  (§18.4); AI oversight records and EU AI Act / ISO 42001 readiness mapping (§20.6); temporary-password and bulk
+  invitations (§5.1); `matura import` from Auth0/Clerk/Keycloak (§5.1.1); `:list-users` (who has access);
+  `matura-mockidp`; sealed export bundles; whitepaper and questionnaire templates. Full Go suite passes with
+  `-race` against PostgreSQL 16; TS SDK 75/75. Doc 21 §5 lists what is left.
+- **Left for the owner (cannot be done in the cloud workspace, npm and most networks blocked):** build the portal
+  (`cd web/portal && npm ci && npm run typecheck && npm test && npm run build`, commit `internal/portal/dist`); run
+  the Python SDK suite (`uv run pytest`); build the Keycloak extension and rerun the e2e scripts against a real
+  Keycloak (SSO-only enforcement with break-glass and step-up `acr` need Java work in `keycloak/extensions`); real
+  cloud KMS and billing-provider accounts; a Kubernetes install, load tests at doc 17 scale, a DR game day, an
+  external pen test, and the 1.0 release. DevFlow (TS7d) only when the owner asks.
+- **2026-10-18, account move:** the owner is continuing from another account. What is pending (AgentCanvas#36,
+  Dependabot PRs, DevFlow branches), the merge order and next steps: [docs/handover/2026-10-18-account-move.md](docs/handover/2026-10-18-account-move.md).
 
 ## 3. Where to read
 
@@ -111,8 +187,10 @@ self-hosted, open standards, nothing phones home).
 ## 6. Relationship to AgentCanvas
 
 AgentCanvas ([marunsct/AgentCanvas](https://github.com/marunsct/AgentCanvas)) is Matura's first app and lives in its own
-project. Its side of the plan is `docs/agent-canvas-spec/18-identity-and-tenancy-plan.md` and
-`docs/adr/0019-identity-and-tenancy-platform.md` (draft PR marunsct/AgentCanvas#36). AgentCanvas keeps one track of its
+project. Its side of the plan is in the AgentCanvas repository, not this one: the files
+`agent-canvas-spec/18-identity-and-tenancy-plan.md` and `adr/0019-identity-and-tenancy-platform.md` under its `docs`
+directory, added by [marunsct/AgentCanvas#36](https://github.com/marunsct/AgentCanvas/pull/36) (a draft on
+2026-10-18). AgentCanvas keeps one track of its
 own (T5: workspace columns and RLS on its tables); everything else becomes Matura sprint TS26.
 
 ## 7. Suggested project instructions for the new Claude project

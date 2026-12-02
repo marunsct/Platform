@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package store
 
 import (
@@ -26,6 +28,7 @@ type Agent struct {
 	ClientID        string     `json:"client_id"`
 	ClientUUID      string     `json:"-"`
 	Status          string     `json:"status"`
+	Consent         string     `json:"consent"` // implicit, or required: people approve it before it acts for them
 	ExpiresAt       *time.Time `json:"expires_at"`
 	SecretRotatedAt time.Time  `json:"secret_rotated_at"`
 	Version         int64      `json:"version"`
@@ -35,13 +38,13 @@ type Agent struct {
 	Grants          []Grant    `json:"grants"`
 }
 
-const agentCols = `id, tenant_id, kind, name, description, owner_id, client_id, client_uuid, status, expires_at,
+const agentCols = `id, tenant_id, kind, name, description, owner_id, client_id, client_uuid, status, consent, expires_at,
 	secret_rotated_at, version, created_by, created_at, updated_at`
 
 func scanAgent(row pgx.Row) (Agent, error) {
 	var a Agent
 	err := row.Scan(&a.ID, &a.TenantID, &a.Kind, &a.Name, &a.Description, &a.OwnerID, &a.ClientID, &a.ClientUUID,
-		&a.Status, &a.ExpiresAt, &a.SecretRotatedAt, &a.Version, &a.CreatedBy, &a.CreatedAt, &a.UpdatedAt)
+		&a.Status, &a.Consent, &a.ExpiresAt, &a.SecretRotatedAt, &a.Version, &a.CreatedBy, &a.CreatedAt, &a.UpdatedAt)
 	a.Grants = []Grant{}
 	return a, mapErr(err)
 }
@@ -63,6 +66,7 @@ type NewAgent struct {
 	Description string
 	OwnerID     uuid.UUID // empty: the creator
 	ExpiresAt   *time.Time
+	Consent     string // implicit (default) or required
 	Grants      []NewGrant
 }
 
@@ -78,6 +82,12 @@ func (in *NewAgent) Check(now time.Time) error {
 		return invalid("description is at most 1000 characters")
 	case in.ExpiresAt != nil && !in.ExpiresAt.After(now):
 		return invalid("expires_at must be in the future")
+	}
+	if in.Consent == "" {
+		in.Consent = "implicit"
+	}
+	if in.Consent != "implicit" && in.Consent != "required" {
+		return invalid("consent must be implicit or required")
 	}
 	return nil
 }
@@ -134,10 +144,10 @@ func (s *Store) CreateAgent(ctx context.Context, sc Scope, tenantID uuid.UUID, i
 		}
 		creator := ActorFrom(ctx).ID
 		out, err = scanAgent(tx.QueryRow(ctx, `INSERT INTO agent (id, tenant_id, kind, name, description, owner_id,
-			client_id, client_uuid, status, expires_at, version, created_by)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'active', $9, $10, $11) RETURNING `+agentCols,
+			client_id, client_uuid, status, consent, expires_at, version, created_by)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'active', $9, $10, $11, $12) RETURNING `+agentCols,
 			userID, tenantID, in.Kind, in.Name, nullable(in.Description), in.OwnerID, clientID, clientUUID,
-			in.ExpiresAt, v, nilIfZero(creator)))
+			in.Consent, in.ExpiresAt, v, nilIfZero(creator)))
 		if err != nil {
 			return err
 		}
@@ -196,12 +206,19 @@ func (s *Store) GetAgent(ctx context.Context, sc Scope, tenantID, id uuid.UUID) 
 	return out, err
 }
 
-// ListAgents returns the tenant's agents that are not deleted, by name, with their grants.
-func (s *Store) ListAgents(ctx context.Context, sc Scope, tenantID uuid.UUID) ([]Agent, error) {
-	out := []Agent{}
-	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
+// ListAgents returns the tenant's agents that are not deleted, by name, with their grants, a page at a time; next is
+// "" on the last page.
+func (s *Store) ListAgents(ctx context.Context, sc Scope, tenantID uuid.UUID, p Page) (out []Agent, next string, err error) {
+	after, err := p.after("agents", "su")
+	if err != nil {
+		return nil, "", err
+	}
+	out = []Agent{}
+	err = s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
+		// the cursor keeps the name as it is; PostgreSQL lowers it as it lowers the rows
 		rows, err := tx.Query(ctx, `SELECT `+agentCols+` FROM agent WHERE tenant_id = $1 AND status <> 'deleted'
-			ORDER BY lower(name), id`, tenantID)
+				AND ($2 OR (lower(name), id) > (lower($3), $4::uuid))
+			ORDER BY lower(name), id LIMIT $5`, tenantID, after == nil, keyAt(after, 0), uuidOr(keyAt(after, 1)), p.Size()+1)
 		if err != nil {
 			return err
 		}
@@ -209,10 +226,14 @@ func (s *Store) ListAgents(ctx context.Context, sc Scope, tenantID uuid.UUID) ([
 		if err != nil {
 			return err
 		}
+		list, next = cut(list, p, "agents", func(a Agent) []string { return []string{a.Name, a.ID.String()} })
+		ids := make([]uuid.UUID, len(list))
+		for i, a := range list {
+			ids[i] = a.ID
+		}
 		grants, err := tx.Query(ctx, `SELECT `+grantCols+` FROM role_grant g JOIN app a ON a.id = g.app_id
-			JOIN agent ag ON ag.id = g.subject_id AND ag.tenant_id = g.tenant_id
-			WHERE g.tenant_id = $1 AND g.subject_type = 'user' AND g.status = 'active' ORDER BY a.slug, g.role, g.id`,
-			tenantID)
+			WHERE g.tenant_id = $1 AND g.subject_type = 'user' AND g.status = 'active' AND g.subject_id = ANY($2)
+			ORDER BY a.slug, g.role, g.id`, tenantID, ids)
 		if err != nil {
 			return err
 		}
@@ -232,7 +253,10 @@ func (s *Store) ListAgents(ctx context.Context, sc Scope, tenantID uuid.UUID) ([
 		}
 		return nil
 	})
-	return out, err
+	if err != nil {
+		return nil, "", err
+	}
+	return out, next, nil
 }
 
 // AgentPatch changes an agent. ClearExpiry removes expires_at; Status is active or deactivated.
@@ -243,6 +267,7 @@ type AgentPatch struct {
 	ExpiresAt   *time.Time
 	ClearExpiry bool
 	Status      *string
+	Consent     *string
 }
 
 // UpdateAgent applies p after the API changed the Keycloak client. A new name renames the user (user.updated);
@@ -284,6 +309,12 @@ func (s *Store) UpdateAgent(ctx context.Context, sc Scope, tenantID, id uuid.UUI
 			}
 			next.ExpiresAt = p.ExpiresAt
 		}
+		if p.Consent != nil {
+			if *p.Consent != "implicit" && *p.Consent != "required" {
+				return invalid("consent must be implicit or required")
+			}
+			next.Consent = *p.Consent
+		}
 		if p.Status != nil {
 			if *p.Status != "active" && *p.Status != "deactivated" {
 				return invalid("status can be active or deactivated; use DELETE to delete an agent")
@@ -295,9 +326,9 @@ func (s *Store) UpdateAgent(ctx context.Context, sc Scope, tenantID, id uuid.UUI
 			return err
 		}
 		if out, err = scanAgent(tx.QueryRow(ctx, `UPDATE agent SET name = $3, description = $4, owner_id = $5,
-			expires_at = $6, status = $7, version = $8, updated_at = now() WHERE tenant_id = $1 AND id = $2
+			expires_at = $6, status = $7, consent = $9, version = $8, updated_at = now() WHERE tenant_id = $1 AND id = $2
 			RETURNING `+agentCols, tenantID, id, next.Name, next.Description, next.OwnerID, next.ExpiresAt,
-			next.Status, v)); err != nil {
+			next.Status, v, next.Consent)); err != nil {
 			return err
 		}
 		action := "agent.updated"
@@ -386,7 +417,8 @@ func (s *Store) DeleteAgent(ctx context.Context, sc Scope, tenantID, id uuid.UUI
 	})
 }
 
-// AgentSecretRotated records that the API rotated the agent's Keycloak client secret.
+// AgentSecretRotated records that the API rotated the agent's Keycloak client secret and revokes the agent's tokens
+// (its own and delegated ones), since a secret is rotated when it may have leaked.
 func (s *Store) AgentSecretRotated(ctx context.Context, sc Scope, tenantID, id uuid.UUID) (Agent, error) {
 	var out Agent
 	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
@@ -404,7 +436,12 @@ func (s *Store) AgentSecretRotated(ctx context.Context, sc Scope, tenantID, id u
 		if out, err = getAgent(ctx, tx, tenantID, id, false); err != nil {
 			return err
 		}
-		return audit(ctx, tx, tenantID, "agent.secret_rotated", agentSubject(out), auditAgent(out))
+		if err := audit(ctx, tx, tenantID, "agent.secret_rotated", agentSubject(out), auditAgent(out)); err != nil {
+			return err
+		}
+		// a secret is rotated when it may have leaked: tokens got with the old one stop too (§21)
+		_, err = revokeTokens(ctx, tx, tenantID, id, "", RevokeAgentSecret)
+		return err
 	})
 	return out, err
 }

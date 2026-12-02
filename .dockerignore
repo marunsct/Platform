@@ -1,1 +1,5 @@
 **/node_modules
+# scripts/e2e.sh: browsers, caches and results are not part of any image
+e2e/.*
+e2e/test-results
+e2e/playwright-report

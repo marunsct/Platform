@@ -1,0 +1,185 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# Pack each SDK as it would be published, install it into an empty project, and verify a test token with it.
+#
+#   sdk/check-packages.sh [typescript] [python] [go]     (default: all three)
+#
+# Needs node and npm, uv, and go for the SDKs checked.
+set -euo pipefail
+
+sdk="$(cd "$(dirname "$0")" && pwd)"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+check_typescript() {
+    mkdir -p "$tmp/ts/app"
+    (cd "$sdk/typescript" && rm -rf dist && npm ci --ignore-scripts --no-audit --no-fund &&
+        npm pack --pack-destination "$tmp/ts") # pack runs "prepare", which builds dist/
+    cd "$tmp/ts/app"
+    echo '{"name": "empty", "private": true, "type": "module"}' > package.json
+    npm install --no-audit --no-fund "$tmp"/ts/*.tgz
+    test -f node_modules/@matura/sdk/LICENSE
+    test -f node_modules/@matura/sdk/dist/index.d.ts
+    test -f node_modules/@matura/sdk/dist/portal.d.ts
+    test -f node_modules/@matura/sdk/dist/cjs/index.d.ts
+    test -f node_modules/@matura/sdk/dist/cjs/portal.d.ts
+    cat > main.js <<'JS'
+import assert from "node:assert/strict";
+import { FakeIssuer, InvalidToken, Verifier } from "@matura/sdk";
+
+const issuer = new FakeIssuer({ audience: "notes" });
+const verifier = new Verifier({ issuer: issuer.issuer, audience: "notes", jwks: issuer.jwks });
+assert.equal((await verifier.verify(issuer.token({ userId: "u1" }))).userId, "u1");
+await assert.rejects(verifier.verify(issuer.token({ extra: { typ: "ID" } })), InvalidToken);
+console.log("typescript: the packed SDK verifies a test token");
+
+// the second entry, for organisations' own portals: it loads alone and refuses an address before any request
+const portal = await import("@matura/sdk/portal");
+for (const name of ["createPortal", "authorizationUrl", "exchangeCode", "refresh", "verifyIdToken", "fetchOrganisation", "fetchApps"]) {
+  assert.equal(typeof portal[name], "function", name);
+}
+await assert.rejects(portal.fetchApps({ matura: "http://matura.example.com", organisation: "demo" }, "token"));
+console.log("typescript: @matura/sdk/portal loads from the packed SDK");
+JS
+    node main.js
+
+    # the same package from CommonJS, as on Node 20, where require() cannot load an ES module
+    cat > main.cjs <<'JS'
+const assert = require("node:assert/strict");
+const { FakeIssuer, InvalidToken, Verifier } = require("@matura/sdk");
+const portal = require("@matura/sdk/portal");
+
+(async () => {
+  assert.match(require.resolve("@matura/sdk"), /dist[\\/]cjs[\\/]index\.js$/);
+  const issuer = new FakeIssuer({ audience: "notes" });
+  const verifier = new Verifier({ issuer: issuer.issuer, audience: "notes", jwks: issuer.jwks });
+  assert.equal((await verifier.verify(issuer.token({ userId: "u1" }))).userId, "u1");
+  await assert.rejects(verifier.verify(issuer.token({ extra: { typ: "ID" } })), InvalidToken);
+  assert.equal(typeof portal.createPortal, "function");
+  console.log("typescript: require() of the packed SDK and its portal entry works");
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+JS
+    node main.cjs
+
+    # both entries have types for ES modules, for CommonJS, and for projects on the older module resolution
+    npm install --no-audit --no-fund "@types/node@$(node -p "require('$sdk/typescript/package.json').devDependencies['@types/node']")"
+    cat > use.ts <<'TS'
+import { Verifier } from "@matura/sdk";
+import { createPortal } from "@matura/sdk/portal";
+export const made: unknown[] = [Verifier, createPortal];
+TS
+    cp use.ts use.mts
+    cp use.ts use.cts
+    tsc="$sdk/typescript/node_modules/.bin/tsc"
+    strict=(--noEmit --strict --target ES2022 --types node --lib ES2023,DOM)
+    "$tsc" "${strict[@]}" --module nodenext use.mts use.cts
+    "$tsc" "${strict[@]}" --module commonjs --moduleResolution node10 use.ts
+    echo "typescript: the packed SDK's types resolve from ES modules and CommonJS"
+}
+
+check_python() {
+    uv build --out-dir "$tmp/py/dist" "$sdk/python" # the wheel is built from the sdist
+    uv venv "$tmp/py/venv"
+    uv pip install --python "$tmp/py/venv/bin/python" "$tmp"/py/dist/*.whl
+    cd "$tmp/py"
+    cat > main.py <<'PY'
+from importlib.metadata import files
+from importlib.resources import files as resources
+
+from matura import InvalidToken, Verifier
+from matura.testing import FakeIssuer
+
+assert resources("matura").joinpath("py.typed").is_file(), "py.typed is missing"
+assert any(f.name == "LICENSE" for f in files("matura")), "the licence is missing"
+issuer = FakeIssuer(audience="notes")
+verifier = Verifier(issuer.issuer, "notes", jwks=issuer.jwks)
+assert verifier.verify(issuer.token("u1")).user_id == "u1"
+try:
+    verifier.verify(issuer.token(typ="ID"))
+except InvalidToken:
+    print("python: the packed SDK verifies a test token")
+else:
+    raise SystemExit("an ID token was accepted")
+PY
+    "$tmp/py/venv/bin/python" -I main.py
+}
+
+check_go() {
+    # a copy of the module's directory alone, as the module proxy serves it: nothing outside it can be relied on
+    mkdir -p "$tmp/go/app"
+    cp -R "$sdk/go" "$tmp/go/module"
+    test -f "$tmp/go/module/LICENSE"
+    cd "$tmp/go/app"
+    cat > main.go <<'GO'
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+
+	matura "github.com/marunsct/Platform/sdk/go"
+	"github.com/marunsct/Platform/sdk/go/maturatest"
+)
+
+func main() {
+	iss, err := maturatest.NewIssuer("", "notes")
+	if err != nil {
+		log.Fatal(err)
+	}
+	good, _ := iss.Token(maturatest.TokenOptions{UserID: "u1"})
+	p, err := iss.Verifier().Verify(context.Background(), good)
+	if err != nil || p.UserID != "u1" {
+		log.Fatal("the test token was refused: ", err)
+	}
+	id, _ := iss.Token(maturatest.TokenOptions{Extra: map[string]any{"typ": "ID"}})
+	if _, err := iss.Verifier().Verify(context.Background(), id); !errors.Is(err, matura.ErrInvalidToken) {
+		log.Fatal("an ID token was accepted: ", err)
+	}
+	fmt.Println("go: a copy of the module verifies a test token")
+}
+GO
+    export GOWORK=off GOFLAGS=-mod=mod
+    go mod init example.test/empty
+    go mod edit -require=github.com/marunsct/Platform/sdk/go@v0.0.0 \
+        -replace=github.com/marunsct/Platform/sdk/go=../module
+    go mod tidy
+    go run .
+    # pgx is only for those who import the optional package
+    if go list -deps . | grep jackc; then
+        echo "go: an app that verifies tokens builds pgx" >&2
+        exit 1
+    fi
+    mkdir pg
+    cat > pg/main.go <<'GO'
+package main
+
+import (
+	"fmt"
+
+	"github.com/marunsct/Platform/sdk/go/maturapg"
+)
+
+func main() {
+	if maturapg.NewWebhookHandler("whsec_test", maturapg.NewContract(), nil).Apply == nil {
+		panic("no receiver")
+	}
+	fmt.Println("go: the optional package for PostgreSQL builds from the copy")
+}
+GO
+    go mod tidy
+    go run ./pg
+}
+
+for target in "${@:-typescript python go}"; do
+    for t in $target; do
+        case "$t" in
+        typescript | python | go) (check_"$t") ;;
+        *) echo "unknown SDK: $t (typescript, python or go)" >&2 && exit 2 ;;
+        esac
+    done
+done

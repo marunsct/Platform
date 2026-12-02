@@ -4,30 +4,58 @@
   "description": "Matura SDK for TypeScript: verify Matura tokens, check permissions, keep the matura_* contract tables in sync",
   "license": "Apache-2.0",
   "type": "module",
-  "main": "./dist/index.js",
+  "main": "./dist/cjs/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/index.d.ts",
+        "default": "./dist/cjs/index.js"
+      }
+    },
+    "./portal": {
+      "import": {
+        "types": "./dist/portal.d.ts",
+        "default": "./dist/portal.js"
+      },
+      "require": {
+        "types": "./dist/cjs/portal.d.ts",
+        "default": "./dist/cjs/portal.js"
+      }
+    }
+  },
+  "typesVersions": {
+    "*": {
+      "portal": [
+        "./dist/cjs/portal.d.ts"
+      ]
     }
   },
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "engines": {
     "node": ">=20"
   },
   "sideEffects": false,
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && tsc -p tsconfig.cjs.json && node scripts/mark-commonjs.mjs",
+    "prepare": "npm run build",
+    "prepublishOnly": "npm test",
     "typecheck": "tsc -p tsconfig.test.json --noEmit",
     "pretest": "tsc -p tsconfig.test.json",
     "test": "node --test --test-reporter=spec \"build-test/test/*.test.js\""
   },
   "devDependencies": {
     "@types/node": "22.20.5",
+    "@types/pg": "8.23.1",
+    "pg": "8.23.1",
     "typescript": "5.9.3"
   }
 }

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package main
 
 import (
@@ -32,7 +34,7 @@ func (s setFlags) Set(v string) error {
 func check(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("matura check", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	base := fs.String("url", envOr("MATURA_URL", "http://localhost:8080"), "maturad's address")
+	base := fs.String("url", envOr("MATURA_URL", "http://localhost:6001"), "maturad's address")
 	asJSON := fs.Bool("json", false, "print the report as JSON")
 	asOSCAL := fs.Bool("oscal", false, "print the report as OSCAL assessment results (JSON)")
 	minScore := fs.Float64("min-score", 0, "exit with status 1 when the score (percent) is below this")
@@ -95,13 +97,7 @@ func fetchReport(ctx context.Context, base, token string) (readiness.Report, err
 		return rep, err
 	}
 	req.Header.Set("Accept", "application/json")
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	} else if u := os.Getenv("MATURA_DEV_USER"); u != "" {
-		// development installs (MATURA_AUTH=dev) only
-		req.Header.Set("X-Matura-Dev-User", u)
-		req.Header.Set("X-Matura-Dev-Operator", "true")
-	}
+	authorize(req, token)
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return rep, err
@@ -122,6 +118,17 @@ func fetchReport(ctx context.Context, base, token string) (readiness.Report, err
 		return rep, fmt.Errorf("reading the report: %w", err)
 	}
 	return rep, nil
+}
+
+// authorize signs req as the operator: with MATURA_TOKEN, or on a development install as MATURA_DEV_USER.
+func authorize(req *http.Request, token string) {
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	} else if u := os.Getenv("MATURA_DEV_USER"); u != "" {
+		// development installs (MATURA_AUTH=dev) only
+		req.Header.Set("X-Matura-Dev-User", u)
+		req.Header.Set("X-Matura-Dev-Operator", "true")
+	}
 }
 
 func writeIndented(w io.Writer, v any) {
@@ -159,6 +166,12 @@ func printTable(w io.Writer, rep readiness.Report) {
 			}
 			fmt.Fprintf(w, "   maps to: %s\n", strings.Join(r, "; "))
 		}
+	}
+	if rep.AccessChangesPending > 0 {
+		fmt.Fprintf(w, "\nAccess only through roles: %d %s not had the one-time change yet. maturad's role "+
+			"collections worker runs it within seconds of an upgrade; if this stays, check that maturad is running and "+
+			"its log (\"access only through roles\"). Until then their admins hold every app's owner role implicitly.\n",
+			rep.AccessChangesPending, map[bool]string{true: "organisation has", false: "organisations have"}[rep.AccessChangesPending == 1])
 	}
 	fmt.Fprintf(w, "\n%s\n", readiness.Notice)
 }

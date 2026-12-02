@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { describe, it } from "node:test";
@@ -39,7 +40,7 @@ async function fakeMaturad(pages: Record<string, unknown>, expireFirst = false) 
     const cursor = url.searchParams.get("cursor") ?? "0";
     changeCalls++;
     if (expireFirst && cursor === "10" && changeCalls === 1) {
-      return [410, { type: "https://matura.dev/problems/cursor-expired", status: 410, detail: "too old" }];
+      return [410, { type: "urn:matura:problem:cursor-expired", status: 410, detail: "too old" }];
     }
     return [200, pages[cursor] ?? { items: [], next_cursor: cursor, has_more: false }];
   });
@@ -82,6 +83,47 @@ describe("Sync", () => {
       await sync.catchUp();
       const index = srv.seen.filter((s) => s.url.includes("/snapshot") && !s.url.includes("tenant="));
       assert.equal(index.length, 2);
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it("prunes the inbox, at most once an hour, and ignores its failure", async () => {
+    const srv = await fakeMaturad({});
+    try {
+      const { db, contract } = await contractDb();
+      const add = (id: string, days: number): void => void db.raw
+        .prepare("INSERT INTO matura_inbox (event_id, received_at) VALUES (?, ?)")
+        .run(id, new Date(Date.now() - days * 86_400_000).toISOString());
+      const ids = () => db.all("SELECT event_id FROM matura_inbox ORDER BY event_id").map((r) => r["event_id"]);
+      let now = Date.now();
+      const sync = new Sync({ api: api(srv.url), app: "agentcanvas", contract, transaction: db.transaction, now: () => now });
+      add("old", 8);
+      add("fresh", 6);
+      await sync.catchUp();
+      assert.deepEqual(ids(), ["fresh"]);
+      add("old", 8);
+      now += 3_599_000;
+      await sync.catchUp();
+      assert.deepEqual(ids(), ["fresh", "old"]);
+      now += 1_000;
+      await sync.catchUp();
+      assert.deepEqual(ids(), ["fresh"]);
+
+      assert.equal(await contract.pruneInbox(db.executor), 0);
+      add("old", 8);
+      assert.equal(await contract.pruneInbox(db.executor), 1);
+      contract.pruneInbox = async () => {
+        throw new Error("no");
+      };
+      const warn = console.warn;
+      console.warn = () => {};
+      try {
+        now += 3_600_000;
+        assert.equal(await sync.catchUp(), 0);
+      } finally {
+        console.warn = warn;
+      }
     } finally {
       await srv.close();
     }
@@ -148,6 +190,68 @@ describe("MaturaAPI", () => {
         "/v1/apps/notes/changes?limit=500", "/v1/apps/notes/changes?limit=50&cursor=4", "/v1/apps/notes/snapshot",
         `/v1/apps/notes/snapshot?tenant=${T}`, "/v1/apps/notes/changes?limit=500&cursor=old",
       ]);
+    } finally {
+      await srv.close();
+    }
+  });
+});
+
+describe("Sync bootstrap", () => {
+  const [T1, T2, T3, T4] = [1, 2, 3, 4].map((i) => `0192b7a4-6000-7000-8000-00000000000${i}`);
+  const [U1, U2, U3] = [1, 2, 3].map((i) => `0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d1${i}`);
+  const tenant = (id: string, status: string, version: number) =>
+    ({ id, slug: `t-${id.slice(-1)}`, name: "T", kind: "company", status, data_mode_default: "shared", version });
+
+  it("reads pages and repairs what a snapshot cannot carry", async () => {
+    const { db, contract } = await contractDb();
+    const hooks: string[] = [];
+    for (const typ of ["matura.tenant_app.disabled", "matura.tenant.deleting", "matura.tenant.deleted"]) {
+      contract.on(typ, (_db, e) => {
+        hooks.push(`${String(e.type)} ${String(e["tenantid"])}`);
+      });
+    }
+    const seed = [
+      { id: "s1", type: "matura.app.role.created", data: { object: "app_role", version: 2, app_role: { name: "old", permissions: [] } } },
+      { id: "s2", type: "matura.app.role.created", data: { object: "app_role", version: 3, app_role: { name: "editor", permissions: [] } } },
+      ...[T1, T2, T3, T4].map((id, i) => ({ id: `t${i}`, type: "matura.tenant.created",
+        data: { object: "tenant", version: 10, tenant: tenant(id!, "active", 10) } })),
+      { id: "g1", type: "matura.grant.added", data: { object: "grant", version: 11, grant: { id: "0192b7a4-7000-7000-8000-0000000000a1",
+        tenant_id: T1, subject_type: "user", subject_id: U1, role: "old", status: "active" } } },
+    ];
+    await db.transaction(async (x) => {
+      for (const e of seed) await contract.apply(x, e);
+    });
+    const editor = { name: "editor", permissions: ["note.read"], version: 3 };
+    const member = (u: string, version: number) => ({ tenant_id: T1, user_id: u, tenant_role: "member", status: "active", version });
+    const user = (u: string, version: number) => ({ id: u, status: "active", version });
+    const pages: Record<string, unknown> = {
+      ":": { cursor: "7", as_of_version: 50, roles: [editor], tenants: [T1], next_page: "i2" },
+      ":i2": { cursor: "8", as_of_version: 51, roles: [editor], tenants_left: [
+        { tenant: tenant(T2!, "active", 10), app_status: "disabled", app_version: 40 },
+        { tenant: tenant(T4!, "deleting", 45), app_status: "enabled", app_version: 9 }] },
+      [`${T1}:`]: { cursor: "7", tenant: tenant(T1!, "active", 10), roles: [editor], memberships: [member(U1!, 20), member(U2!, 21)], next_page: "p2" },
+      [`${T1}:p2`]: { cursor: "7", tenant: tenant(T1!, "active", 10), roles: [editor], memberships: [member(U3!, 22)], users: [user(U1!, 23)], next_page: "p3" },
+      [`${T1}:p3`]: { cursor: "7", tenant: tenant(T1!, "active", 10), roles: [editor], users: [user(U2!, 24), user(U3!, 25)] },
+    };
+    const srv = await stubServer((req: Seen): [number, unknown] => {
+      const url = new URL(req.url, "http://x");
+      const page = pages[`${url.searchParams.get("tenant") ?? ""}:${url.searchParams.get("page") ?? ""}`];
+      return page && url.searchParams.get("limit") === "2" ? [200, page] : [404, { detail: "not found" }];
+    });
+    try {
+      const sync = new Sync({ api: new MaturaAPI({ baseUrl: srv.url, clientId: "notes", clientSecret: "s" }), app: "notes",
+        contract, transaction: db.transaction, snapshotLimit: 2 });
+      for (let i = 0; i < 2; i++) assert.equal(await sync.bootstrap(), "7"); // a second bootstrap repeats no hook
+      assert.ok(srv.seen.some((s) => s.url.includes("page=p3")));
+      assert.deepEqual(db.all("SELECT name, status FROM matura_app_role ORDER BY name"),
+        [{ name: "editor", status: "active" }, { name: "old", status: "deleted" }]);
+      assert.deepEqual(db.all("SELECT role, status FROM matura_role_grant"), [{ role: "old", status: "revoked" }]);
+      assert.deepEqual(db.all("SELECT id, status FROM matura_tenant ORDER BY id"), [
+        { id: T1, status: "active" }, { id: T2, status: "active" }, { id: T3, status: "deleted" }, { id: T4, status: "deleting" }]);
+      assert.deepEqual(db.all("SELECT count(*) AS n FROM matura_membership"), [{ n: 3 }]);
+      assert.deepEqual(db.all("SELECT count(*) AS n FROM matura_user WHERE version > 0"), [{ n: 3 }]);
+      assert.deepEqual(hooks.sort(), [`matura.tenant.deleted ${T3}`, `matura.tenant.deleting ${T4}`,
+        `matura.tenant_app.disabled ${T2}`]);
     } finally {
       await srv.close();
     }

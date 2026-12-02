@@ -1,0 +1,4 @@
+data: {"id":"chatcmpl-5","object":"chat.completion.chunk","created":1764489600,"model":"llama3.1:8b","choices":[{"index":0,"delta":{"role":"assistant","content":"Open "},"finish_reason":null}]}
+
+data: {"error":{"message":"the model server is overloaded","type":"server_error","code":null}}
+

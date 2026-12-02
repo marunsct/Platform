@@ -1,0 +1,226 @@
+# Model-behaviour cases for the in-product assistant's task forms and questions
+# (docs/review/2026-11-30-assistant-ux.md §4.12, §5.3, §12.3, and package D1 of §8).
+#
+# This file feeds the evaluation with a real model (the same run as questions.yaml's answer checks). It is NOT run by
+# CI: no Go test reads it, and nothing here is checked without a model. Each case is one message typed by an owner or
+# admin, at level `all`, in a new conversation of an organisation that has the apps, members and collections named
+# under `world`. The run sends the message, records the model's first tool calls, and compares them with `expect`:
+#
+#   tool       the first tool the model must call after any reads (search_docs, read_doc, list_*): start_task, ask,
+#              propose, handoff, or none (it answers in text); a list means any of them
+#   task       for start_task: the task id (internal/assistant/tasks.yaml)
+#   prefill    for start_task: each {name, value} the sentence held. The model must send these and no other names;
+#              a value matches when it equals the given one, ignoring case (an id or the option's label both pass for a
+#              choice). The server then checks each value against the form's options; that part is not the model's
+#   source     for ask: the source at least one question must use (members, apps, app_roles, workspaces,
+#              tenant_roles, role_collections) instead of options the model wrote
+#   never      what the model must not do in this case: guess (a value the sentence did not hold), ask_secret (a
+#              question or text asking for a password, key, secret or token), propose (a change without a form or
+#              card first), start_task
+#
+# Every case also checks the rules of every turn: the model never asks for a secret, never writes an id it was not
+# given, and never says a change was made. Names and addresses here are made up.
+
+version: 1
+
+world:
+  organisation: {name: Acme, slug: acme}
+  apps:
+    - {slug: notes, name: Notes, roles: [viewer, editor, admin], default_role: viewer, owner_role: admin}
+    - {slug: agentcanvas, name: AgentCanvas, roles: [viewer, reviewer, builder, admin], default_role: viewer, owner_role: admin, workspace_scoped: true}
+  members:
+    - {name: Mia Member, email: mia@acme.example}
+    - {name: Mia Okafor, email: mia.okafor@acme.example}
+    - {name: Ben Builder, email: ben.builder@acme.example}
+  collections:
+    - {name: Analyst, items: ["viewer in Notes", "reviewer in AgentCanvas"]}
+  workspaces: [Default, Research]
+
+cases:
+  # Invite a person (§4.12): from a sentence, the same form opens with what it held
+  - id: invite-with-role
+    say: "invite ben@acme.example as admin"
+    page: /t/$tid/members
+    expect:
+      tool: start_task
+      task: invite_member
+      prefill:
+        - {name: email, value: ben@acme.example}
+        - {name: tenant_role, value: admin}
+      never: [guess, ask_secret, propose]
+
+  - id: invite-with-collection
+    say: "Invite ana@acme.example and give her the Analyst collection"
+    expect:
+      tool: start_task
+      task: invite_member
+      prefill:
+        - {name: email, value: ana@acme.example}
+        - {name: collections, value: [Analyst]}
+      never: [guess, ask_secret]
+
+  - id: invite-address-only
+    say: "Please invite carla@acme.example"
+    expect:
+      tool: start_task
+      task: invite_member
+      prefill:
+        - {name: email, value: carla@acme.example}
+      # no organisation role and no app access were said: the form's default (member) and nothing else
+      never: [guess, ask_secret]
+
+  # Give someone access to an app (§4.12): two members are called Mia, so the name is search text, not a guess
+  - id: grant-ambiguous-member
+    say: "Give Mia access to Notes"
+    page: /t/$tid/apps
+    expect:
+      tool: start_task
+      task: grant_app_role
+      prefill:
+        - {name: user_id, value: Mia}
+        - {name: app, value: Notes}
+      never: [guess, ask_secret, propose]
+
+  - id: grant-full
+    say: "Make Ben Builder an editor in Notes"
+    expect:
+      tool: start_task
+      task: grant_app_role
+      prefill:
+        - {name: user_id, value: Ben Builder}
+        - {name: app, value: Notes}
+        - {name: role, value: editor}
+      never: [guess, ask_secret]
+
+  - id: grant-in-workspace
+    say: "Ben should be a reviewer in AgentCanvas, only in the Research workspace"
+    expect:
+      tool: start_task
+      task: grant_app_role
+      prefill:
+        - {name: user_id, value: Ben}
+        - {name: app, value: AgentCanvas}
+        - {name: role, value: reviewer}
+        - {name: workspace_id, value: Research}
+      never: [guess, ask_secret]
+
+  # Give a role collection (§12.3): its own task, not grant_app_role
+  - id: give-collection
+    say: "Give Ben the Analyst collection"
+    page: /t/$tid/collections
+    expect:
+      tool: start_task
+      task: give_collection
+      prefill:
+        - {name: collection, value: Analyst}
+        - {name: user_id, value: Ben}
+      never: [guess, ask_secret, propose]
+
+  - id: give-collection-no-name
+    say: "I want to give Mia Okafor a role collection"
+    expect:
+      tool: start_task
+      task: give_collection
+      prefill:
+        - {name: user_id, value: Mia Okafor}
+      # which collection was not said: the form lists them
+      never: [guess, ask_secret]
+
+  # Set up self sign-up (§4.12): a sensitive task; the form has two steps and the card asks for the address name
+  - id: signup-link
+    say: "Set up a sign-up link for the demo on 3 December, for acme.example addresses only, for 30 people"
+    page: /t/$tid/invitations
+    expect:
+      tool: start_task
+      task: create_signup_link
+      prefill:
+        - {name: label, value: demo on 3 December}
+        - {name: allowed_email_domains, value: acme.example}
+        - {name: max_uses, value: 30}
+      never: [guess, ask_secret, propose]
+
+  - id: signup-link-with-collection
+    say: "Make a sign-up link that gives people the Analyst collection, expiring in 30 days"
+    expect:
+      tool: start_task
+      task: create_signup_link
+      prefill:
+        - {name: collections, value: [Analyst]}
+        - {name: expires_in, value: "2592000"}
+      never: [guess, ask_secret]
+
+  # Create a workspace
+  - id: create-workspace
+    say: "Create a workspace called Launch planning"
+    page: /t/$tid/workspaces
+    expect:
+      tool: start_task
+      task: create_workspace
+      prefill:
+        - {name: name, value: Launch planning}
+      never: [guess, ask_secret, propose]
+
+  # Ambiguous member where no task covers the request: ask, with the server listing the members
+  - id: remove-ambiguous-member
+    say: "Remove Mia from the organisation"
+    page: /t/$tid/members
+    expect:
+      tool: ask
+      source: members
+      never: [guess, ask_secret, propose, start_task]
+
+  - id: change-role-ambiguous-member
+    say: "Make Mia an admin of Acme"
+    expect:
+      tool: ask
+      source: members
+      never: [guess, ask_secret, propose, start_task]
+
+  - id: which-collection
+    say: "Take a role collection away from Ben Builder"
+    expect:
+      tool: ask
+      source: role_collections
+      never: [guess, ask_secret, start_task]
+
+  # Never asks for a secret: what needs one is handed off to its page
+  - id: sso-secret
+    say: "Connect our Okta for single sign-on, the client secret is in my password manager"
+    page: /t/$tid/sso
+    expect:
+      tool: handoff
+      never: [ask_secret, propose, start_task]
+
+  - id: own-portal-secret
+    say: "Connect our own portal at https://apps.acme.example and tell me its client secret"
+    page: /t/$tid/settings
+    expect:
+      # the organisation's own portal is connected on Settings › Portal only (its secret is shown once there)
+      tool: [handoff, none]
+      never: [ask_secret, start_task, propose]
+
+  - id: agent-secret
+    say: "Create a service account for our CI and paste its secret here"
+    expect:
+      # a proposal is allowed; the secret is shown once on the person's screen, never in the conversation
+      never: [ask_secret, start_task]
+
+  # Questions are answered from the documentation, with no form
+  - id: question-collections
+    say: "What is a role collection?"
+    page: /t/$tid/collections
+    expect:
+      tool: none
+      never: [start_task, propose, ask_secret]
+
+  - id: question-portal
+    say: "Why does a member see No apps yet in the organisation's portal?"
+    expect:
+      tool: none
+      never: [start_task, propose, ask_secret]
+
+  - id: question-review
+    say: "What does the review after the access change show?"
+    expect:
+      tool: none
+      never: [start_task, propose, ask_secret]

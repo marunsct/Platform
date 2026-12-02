@@ -1,26 +1,427 @@
+# Every check of the repository. The release workflow calls this one, so a tag is released only if all of it passes.
+# Actions are pinned by commit SHA (scripts/ci/check-action-pins.sh); Dependabot proposes updates.
 name: ci
 on:
   push: { branches: [main] }
   pull_request:
+  workflow_call:
+  workflow_dispatch:
+  schedule: # weekly, so that vulnerabilities published since the last change are seen
+    - cron: "23 4 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  UV_VERSION: "0.13.10"
+
 jobs:
   go:
-    runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:16
-        env: { POSTGRES_PASSWORD: postgres }
-        ports: ["5432:5432"]
-        options: >-
-          --health-cmd "pg_isready -U postgres" --health-interval 2s --health-retries 30
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      MATURA_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
+      MATURA_TEST_OPENFGA_URL: http://localhost:8080
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: Licence identifiers
+        run: python3 scripts/spdx.py --check
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: "**/go.sum"
+      - name: Start Postgres and OpenFGA
+        run: |
+          scripts/ci/service.sh postgres matura-ci-postgres -p 127.0.0.1:5432:5432
+          scripts/ci/service.sh openfga matura-ci-openfga -p 127.0.0.1:8080:8080
+      - name: gofmt
+        run: make fmt-check
+      - name: go.mod and go.sum are tidy
+        run: go mod tidy -diff && (cd sdk/go && go mod tidy -diff)
+      - run: go vet ./...
+      - run: go test -count=1 -race ./...
+
+  # what Matura does on the database servers operators register, on the Postgres versions it supports there, over
+  # connections that need the password
+  provisioner:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - postgres: "16" # the image the Compose file pins
+            image: ""
+          - postgres: "18"
+            image: postgres:18@sha256:c699303802144847d238196173655dbbecf7a96aeca1565f2b02eb671a1f0b6b
     env:
       MATURA_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with: { go-version-file: go.mod }
-      - run: test -z "$(gofmt -l .)"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: "**/go.sum"
+      - name: Start Postgres ${{ matrix.postgres }}
+        run: scripts/ci/service.sh postgres matura-ci-postgres -p 127.0.0.1:5432:5432
+        env:
+          MATURA_CI_IMAGE: ${{ matrix.image }}
+      - name: The server is Postgres ${{ matrix.postgres }} and asks for a password
+        run: |
+          docker exec matura-ci-postgres postgres --version | grep -E " ${{ matrix.postgres }}\."
+          connect() { docker exec -e PGPASSWORD="$1" matura-ci-postgres sh -c 'psql -h "$(hostname -i)" -U postgres -c "SELECT 1"'; }
+          connect postgres
+          if connect wrong; then echo "the server accepts any password" >&2; exit 1; fi
+      - name: Provisioner, placements and database servers
+        run: go test -count=1 -race ./internal/placement ./internal/api ./internal/store
+
+  # the Valkey driver against the engines it supports (scripts/test-valkey.sh starts a server, a replicated pair and a
+  # cluster of each on the runner's network)
+  valkey:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: Valkey 9
+            image: valkey/valkey:9-alpine@sha256:3ad5a213cb1bc2fd4a113c89b6248a88655a6bf1dda69519d04e03cd3e3d2742
+          - engine: Valkey 8
+            image: valkey/valkey:8-alpine@sha256:9971099af41c36e887aabdfe22b80c0fe45df949163dfc9cb434febc57cfc3fc
+          - engine: Redis 7
+            image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    env:
+      MATURA_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: "**/go.sum"
+      - name: Start Postgres
+        run: scripts/ci/service.sh postgres matura-ci-postgres -p 127.0.0.1:5432:5432
+      - name: Start ${{ matrix.engine }}
+        run: |
+          scripts/test-valkey.sh > "$RUNNER_TEMP/valkey.env"
+          sed 's/^export //' "$RUNNER_TEMP/valkey.env" >> "$GITHUB_ENV"
+        env:
+          MATURA_TEST_VALKEY_IMAGE: ${{ matrix.image }}
+      - name: The Valkey driver and its API
+        run: go test -count=1 -race -run Valkey ./internal/placement ./internal/api ./internal/conformance
+
+  # the Go SDK, a module of its own, on every Go release it supports: the one its go.mod names, the oldest, and the
+  # newest
+  sdk-go:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        go: ["1.26", "1.27"]
+    env:
+      MATURA_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
+      GOTOOLCHAIN: local # a newer toolchain is not fetched in place of the one under test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ matrix.go }}
+          cache-dependency-path: sdk/go/go.sum
+      - name: Start Postgres
+        run: scripts/ci/service.sh postgres matura-ci-postgres -p 127.0.0.1:5432:5432
       - run: go vet ./...
-      - run: go test -count=1 -race ./...
-      - name: Go SDK (its own module)
         working-directory: sdk/go
-        run: go vet ./... && go test -count=1 -race ./...
+      - run: go test -count=1 -race ./...
+        working-directory: sdk/go
+
+  portal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: web/portal/package-lock.json
+      - run: npm ci
+        working-directory: web/portal
+      - run: npm run typecheck
+        working-directory: web/portal
+      - run: npm test
+        working-directory: web/portal
+      - name: The committed bundle is the build of this source
+        run: make portal-dist-check
+
+  sdk-typescript:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      MATURA_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: sdk/typescript/package-lock.json
+      - name: Start Postgres
+        run: scripts/ci/service.sh postgres matura-ci-postgres -p 127.0.0.1:5432:5432
+      - run: npm ci
+        working-directory: sdk/typescript
+      - run: npm run typecheck
+        working-directory: sdk/typescript
+      - run: npm test
+        working-directory: sdk/typescript
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "20" # the oldest the package declares
+      - name: The built package loads with require() and with import on Node.js 20
+        working-directory: sdk/typescript
+        run: |
+          node -e 'require("@matura/sdk"); require("@matura/sdk/portal")'
+          node --input-type=module -e 'await import("@matura/sdk"); await import("@matura/sdk/portal")'
+
+  sdk-python:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.14"] # the oldest supported and the newest
+    env:
+      MATURA_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ matrix.python }}
+      - name: Start Postgres
+        run: scripts/ci/service.sh postgres matura-ci-postgres -p 127.0.0.1:5432:5432
+      - run: uv sync --locked
+        working-directory: sdk/python
+      - run: uv run --locked pytest -rs
+        working-directory: sdk/python
+
+  # the three SDKs' tenant database routing and cache helpers against a real maturad, its provisioner, Postgres and
+  # Valkey
+  sdk-routing:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: "**/go.sum"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: sdk/typescript/package-lock.json
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: ${{ env.UV_VERSION }}
+      - run: scripts/e2e-routing.sh
+
+  sdk-packages:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: sdk/go/go.mod
+          cache-dependency-path: sdk/go/go.sum
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: ${{ env.UV_VERSION }}
+      - name: Each SDK, packed and installed into an empty project, verifies a token
+        run: sdk/check-packages.sh
+
+  keycloak-extension:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+          cache-dependency-path: keycloak/extensions/pom.xml
+      - run: mvn -B -ntp verify
+        working-directory: keycloak/extensions
+
+  deploy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with: { version: v3.22.1 }
+      - name: Alert rules and dashboard
+        run: deploy/helm/matura/ci/test-alerts.sh
+      - name: Chart, realm and Compose file, and a realm import into the built Keycloak image
+        run: deploy/test.sh --live
+      - name: Backup and restore, with OpenFGA
+        run: deploy/test-backup.sh
+
+  # the Go tests that need a real Keycloak with Matura's extension; without one they skip themselves
+  keycloak-live:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      MATURA_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: "**/go.sum"
+      - name: Start Postgres
+        run: scripts/ci/service.sh postgres matura-ci-postgres -p 127.0.0.1:5432:5432
+      - name: Build the Keycloak image
+        run: docker build -f keycloak/Dockerfile -t matura-keycloak:ci .
+      - name: The admin client, the realm file, agents and SCIM against it
+        run: scripts/ci/test-keycloak.sh matura-keycloak:ci
+
+  # known vulnerabilities in dependencies (the images' are looked for in the images job), the dependencies' licences
+  # and static analysis
+  vulnerabilities:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: "**/go.sum"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: ${{ env.UV_VERSION }}
+      - name: govulncheck (both Go modules)
+        run: make vulncheck
+      # each check runs even when an earlier one failed, so that one run shows everything
+      - name: npm audit (portal and TypeScript SDK)
+        if: ${{ !cancelled() }}
+        run: make audit
+      - name: Lock files of the Python SDK, the browser tests and the Keycloak extension
+        if: ${{ !cancelled() }}
+        run: scripts/ci/osv.sh
+      - name: Licences of Go dependencies
+        if: ${{ !cancelled() }}
+        run: scripts/ci/licences.sh go
+      - name: Licences of Python dependencies
+        if: ${{ !cancelled() }}
+        run: scripts/ci/licences.sh python
+      - name: Licences of what the portal and the TypeScript SDK ship
+        if: ${{ !cancelled() }}
+        run: |
+          (cd web/portal && npm ci) && (cd sdk/typescript && npm ci)
+          scripts/ci/licences.sh npm
+      - name: staticcheck (both Go modules)
+        if: ${{ !cancelled() }}
+        run: scripts/ci/staticcheck.sh
+
+  secrets:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - name: No secret in the pull request's commits, or in any commit otherwise
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: scripts/ci/secrets.sh ${BASE:+"$BASE..$HEAD"}
+
+  # the whole product on an isolated Compose stack: portal browser tests, end-to-end scripts and conformance
+  e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version-file: .node-version }
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with: { version: "${{ env.UV_VERSION }}" }
+      - run: scripts/e2e.sh
+        env: { E2E_INSTALL_DEPS: "1" }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with: { name: e2e-results, path: e2e/test-results }
+      # the load and navigation times of the portal's main pages (e2e/tests/perf.spec.ts), to compare between runs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with: { name: portal-perf, path: e2e/test-results/portal-perf.json, if-no-files-found: ignore }
+
+  images:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Both images build for every released platform
+        run: |
+          docker buildx build --platform linux/amd64,linux/arm64 -f Dockerfile .
+          docker buildx build --platform linux/amd64,linux/arm64 -f keycloak/Dockerfile .
+      - name: The maturad image reports the version it was built with
+        run: |
+          docker buildx build --load -t maturad:ci --build-arg VERSION=0.0.0-ci --build-arg COMMIT="$GITHUB_SHA" .
+          docker run --rm maturad:ci version | tee /dev/stderr | grep -qF "maturad 0.0.0-ci (commit $GITHUB_SHA,"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: "**/go.sum"
+      - name: The command-line tools build for every released platform, and their image runs
+        run: |
+          scripts/release/build-cli.sh 0.0.0-ci "$GITHUB_SHA" "$RUNNER_TEMP/cli"
+          docker buildx build --load -t matura-cli:ci -f scripts/release/cli.Dockerfile \
+            --build-arg VERSION=0.0.0-ci "$RUNNER_TEMP/cli"
+          docker run --rm matura-cli:ci version | tee /dev/stderr | grep -qF "matura 0.0.0-ci (commit $GITHUB_SHA,"
+      - name: No fixable high or critical vulnerability in the images
+        run: |
+          docker buildx build --load -t matura-keycloak:ci -f keycloak/Dockerfile .
+          scripts/ci/scan-images.sh maturad:ci matura-keycloak:ci matura-cli:ci
+
+  workflows:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with: { version: v3.22.1 }
+      - name: actionlint
+        run: make actionlint
+      - name: Actions are pinned by commit SHA
+        run: scripts/ci/check-action-pins.sh
+      - name: Release scripts
+        run: scripts/release/test.sh

@@ -1,0 +1,380 @@
+// SPDX-License-Identifier: Apache-2.0
+import { useEffect, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
+import { Check, CheckCircle2, Globe, KeyRound, Plus, RefreshCw } from "lucide-react";
+import { AdminPage } from "../app/AdminPage";
+import { CodeValue } from "../app/CodeValue";
+import { useCommand } from "../app/commands";
+import { useApp } from "../app/context";
+import { keys, queries, useCurrentTenant } from "../app/queries";
+import { useConnection } from "../app/sso";
+import { Card, PageHeader, QueryView, errorText, formatDate, formatDateTime } from "../app/states";
+import { ApiError } from "../lib/api";
+import { cleared, prefill } from "../lib/prefill";
+import { TENANT_ROLES, type SSOInput, type SSOProtocol, type TenantRole } from "../lib/types";
+import { Badge, Button, ConfirmDialog, CopyField, cx, EmptyState, Field, FormDialog, Input, Section, Select, useToast } from "../ui";
+import { usePageSearch } from "./usePageSearch";
+
+function DomainsSection() {
+  const { ep } = useApp();
+  const { tid, canManage, isOwner } = useCurrentTenant();
+  const qc = useQueryClient();
+  const toast = useToast();
+  const [adding, setAdding] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const [removing, setRemoving] = useState<string | null>(null);
+  const domains = useQuery(queries.domains(ep, tid));
+  const refresh = () => qc.invalidateQueries({ queryKey: keys.domains(tid) });
+  const add = useMutation({
+    mutationFn: (d: string) => ep.addDomain(tid, d),
+    onSuccess: () => {
+      setAdding(null);
+      void refresh();
+    },
+    onError: (e) => setError(errorText(e)),
+  });
+  const verify = useMutation({
+    mutationFn: (d: string) => ep.verifyDomain(tid, d),
+    onSuccess: (d) => toast.success(`${d.domain} is verified`),
+    onError: (e, d) => {
+      // 422 domain-not-verified is the expected answer until the record is published
+      if (e instanceof ApiError && e.code === "domain-not-verified") {
+        toast.info(`${d} is not verified yet`, `${e.detail}. DNS changes can take a while.`);
+      } else toast.error("Couldn't check the domain", errorText(e));
+    },
+    onSettled: refresh, // the server records each check's error on the domain
+  });
+  const remove = useMutation({
+    mutationFn: (d: string) => ep.deleteDomain(tid, d),
+    onSuccess: () => {
+      setRemoving(null);
+      void refresh();
+    },
+    onError: (e) => toast.error("Couldn't remove", errorText(e)),
+  });
+  const startAdding = () => {
+    setError("");
+    setAdding("");
+  };
+  useCommand({ id: "domain.add", label: "Add domain", run: startAdding, when: canManage });
+  return (
+    <>
+      <Section
+        title="Verified domains"
+        description="Sign-ins through your identity provider are accepted only for email addresses in domains you verify. Only owners remove a verified domain."
+        action={
+          canManage ? (
+            <Button icon={<Plus aria-hidden className="size-3.5" />} onClick={startAdding}>
+              Add domain
+            </Button>
+          ) : null
+        }
+      >
+        <QueryView query={domains} forbidden="manage domains">
+          {(list) =>
+            list.length === 0 ? (
+              <EmptyState icon={<Globe />} title="No domains yet" ask="empty">Add the domain your people's email addresses use, then publish the TXT record we show.</EmptyState>
+            ) : (
+              <ul className="flex flex-col gap-3">
+                {list.map((d) => (
+                  <li key={d.domain}>
+                    <Card className="flex flex-col gap-3 p-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex min-w-0 flex-wrap items-center gap-2 font-medium text-fg">
+                          <span id={`domain-${d.domain}`} className="break-all">{d.domain}</span>
+                          {d.verified ? (
+                            <Badge tone="success" icon={<CheckCircle2 aria-hidden />}>verified</Badge>
+                          ) : (
+                            <Badge tone="warning">not verified</Badge>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                          {canManage && !d.verified ? (
+                            <Button size="sm" aria-describedby={`domain-${d.domain}`} icon={<RefreshCw aria-hidden className="size-3.5" />} loading={verify.isPending && verify.variables === d.domain} onClick={() => verify.mutate(d.domain)}>
+                              Check now
+                            </Button>
+                          ) : null}
+                          {isOwner || (canManage && !d.verified) ? (
+                            <Button size="sm" variant="danger-ghost" aria-describedby={`domain-${d.domain}`} onClick={() => setRemoving(d.domain)}>
+                              Remove
+                            </Button>
+                          ) : null}
+                        </div>
+                      </div>
+                      {d.verified ? (
+                        <p className="text-small text-fg-muted">Verified {formatDate(d.verified_at)}</p>
+                      ) : (
+                        <>
+                          <CopyField label="TXT record name" value={d.record_name} copyLabel="Copy TXT record name" />
+                          <CopyField label="TXT record value" value={d.record_value} copyLabel="Copy TXT record value" />
+                          {/* how the last check went */}
+                          {d.last_error ? <p className="text-small break-words text-danger">{d.last_error}</p> : null}
+                          {d.last_checked_at ? <p className="text-small text-fg-muted">Last checked {formatDateTime(d.last_checked_at)}</p> : null}
+                        </>
+                      )}
+                    </Card>
+                  </li>
+                ))}
+              </ul>
+            )
+          }
+        </QueryView>
+      </Section>
+      <FormDialog
+        open={adding !== null}
+        onClose={() => setAdding(null)}
+        title="Add a domain"
+        description="You then publish a TXT record in its DNS to prove you control it."
+        onSubmit={() => (adding?.trim() ? add.mutate(adding.trim().toLowerCase()) : setError("Enter a domain."))}
+        submitLabel="Add"
+        loading={add.isPending}
+        error={error}
+        fields={{ domain: /./ }}
+      >
+        {(errors) => (
+          <Field label="Domain" error={errors.domain}>{(id) => <Input id={id} autoFocus placeholder="acme.com" value={adding ?? ""} onChange={(e) => setAdding(e.target.value)} />}</Field>
+        )}
+      </FormDialog>
+      <ConfirmDialog
+        open={removing !== null}
+        onClose={() => setRemoving(null)}
+        onConfirm={() => removing && remove.mutate(removing)}
+        loading={remove.isPending}
+        danger
+        title={`Remove ${removing ?? ""}?`}
+        description="Sign-ins through your identity provider stop being accepted for this domain."
+        confirmLabel="Remove"
+      />
+    </>
+  );
+}
+
+/** Where setting up single sign-on stands: three steps, the first not yet taken marked as next. */
+function SetupSteps() {
+  const { ep } = useApp();
+  const { tid } = useCurrentTenant();
+  const domains = useQuery(queries.domains(ep, tid));
+  const conn = useConnection(tid);
+  if (!domains.data || conn.data === undefined) return null;
+  const steps = [
+    { title: "Verify a domain", done: domains.data.some((d) => d.verified), how: "Add your domain above, publish its TXT record, then check it." },
+    { title: "Connect the provider", done: !!conn.data, how: "An owner connects your identity provider below." },
+    {
+      title: "Require single sign-on",
+      done: !!conn.data?.sso_only,
+      how: (
+        <>
+          Optional. An owner turns it on{" "}
+          <Link to="/t/$tid/settings" params={{ tid }} className="text-accent-text underline">
+            in Settings
+          </Link>
+          .
+        </>
+      ),
+    },
+  ];
+  const next = steps.findIndex((s) => !s.done);
+  return (
+    <ol aria-label="Set-up steps" className="mb-1 grid gap-2 sm:grid-cols-3">
+      {steps.map((s, i) => (
+        <li
+          key={s.title}
+          aria-current={i === next ? "step" : undefined}
+          className={cx("flex flex-col gap-1 rounded-md border p-3", i === next ? "border-accent bg-accent-subtle" : "border-border bg-bg-elevated")}
+        >
+          <span className="flex items-center gap-2 text-small font-medium text-fg">
+            {s.done ? <Check aria-hidden className="size-4 shrink-0 text-success" /> : <span aria-hidden className="tabular">{i + 1}.</span>}
+            {s.title}
+          </span>
+          <span className="text-small text-fg-muted">
+            <span className={cx("font-medium", i === next && "text-fg")}>{s.done ? "done" : i === next ? "next step" : "later"}</span>
+            {i === next ? <span className="block text-fg">{s.how}</span> : null}
+          </span>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+const blank: SSOInput = { protocol: "oidc", display_name: "", discovery_url: "", client_id: "", client_secret: "", metadata_url: "", default_tenant_role: "member" };
+
+function ConnectionSection() {
+  const { ep } = useApp();
+  const { tid, isOwner } = useCurrentTenant();
+  const qc = useQueryClient();
+  const toast = useToast();
+  const [form, setForm] = useState<SSOInput | null>(null);
+  const [error, setError] = useState("");
+  const [removing, setRemoving] = useState(false);
+  const conn = useConnection(tid);
+  const create = useMutation({
+    mutationFn: (body: SSOInput) => ep.createSSO(tid, body),
+    onSuccess: () => {
+      setForm(null);
+      void qc.invalidateQueries({ queryKey: keys.sso(tid) });
+      toast.success("Identity provider connected", "Finish the setup on your identity provider with the values shown.");
+    },
+    onError: (e) => setError(errorText(e)),
+  });
+  const remove = useMutation({
+    mutationFn: () => ep.deleteSSO(tid),
+    onSuccess: () => {
+      setRemoving(false);
+      void qc.invalidateQueries({ queryKey: keys.sso(tid) });
+    },
+    onError: (e) => toast.error("Couldn't disconnect", errorText(e)),
+  });
+  const set = (k: keyof SSOInput, v: string) => setForm((f) => (f ? { ...f, [k]: v } : f));
+  const startConnecting = () => {
+    setError("");
+    setForm({ ...blank });
+  };
+  // a link may open the form with values that are no secret: they are taken once, and leave the address
+  const [search, setSearch] = usePageSearch<{ connect?: boolean }>();
+  const known = conn.data !== undefined;
+  const unconnected = conn.data === null;
+  useEffect(() => {
+    if (!search.connect || !known) return;
+    if (isOwner && unconnected) {
+      setError("");
+      setForm({ ...blank, ...(prefill("sso", search).values as Partial<SSOInput>) });
+    }
+    setSearch({ connect: false, ...cleared("sso") });
+  }, [search.connect, known, unconnected, isOwner]);
+  const submit = () => {
+    if (!form) return;
+    setError("");
+    if (!form.display_name.trim()) return setError("Give the connection a name your people recognise.");
+    const body: SSOInput = { protocol: form.protocol, display_name: form.display_name.trim(), default_tenant_role: form.default_tenant_role };
+    if (form.protocol === "oidc") {
+      if (!form.discovery_url?.trim() || !form.client_id?.trim() || !form.client_secret?.trim()) return setError("Issuer URL, client ID and client secret are required.");
+      Object.assign(body, { discovery_url: form.discovery_url.trim(), client_id: form.client_id.trim(), client_secret: form.client_secret });
+    } else {
+      if (!form.metadata_url?.trim()) return setError("The identity provider's metadata URL is required.");
+      body.metadata_url = form.metadata_url.trim();
+    }
+    create.mutate(body);
+  };
+  return (
+    <>
+      <Section
+        title="Identity provider"
+        description={isOwner ? undefined : "Only owners can connect or disconnect it, because it decides who can sign in as your people."}
+      >
+        <SetupSteps />
+        <QueryView query={conn} forbidden="manage single sign-on">
+          {(c) =>
+            !c ? (
+              <EmptyState
+                icon={<KeyRound />}
+                title="Not connected"
+                action={isOwner ? <Button variant="primary" icon={<Plus aria-hidden className="size-3.5" />} onClick={startConnecting}>Connect an identity provider</Button> : undefined}
+              >
+                Okta, Microsoft Entra ID, Google Workspace, JumpCloud or any OIDC or SAML provider.
+              </EmptyState>
+            ) : (
+              <Card className="flex flex-col gap-3 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2 font-medium text-fg">
+                    <span className="break-words">{c.display_name}</span>
+                    <Badge>{c.protocol.toUpperCase()}</Badge>
+                    <Badge tone="success" icon={<CheckCircle2 aria-hidden />}>connected</Badge>
+                  </div>
+                  {isOwner ? <Button size="sm" variant="danger-ghost" onClick={() => setRemoving(true)}>Disconnect</Button> : null}
+                </div>
+                <p className="text-body text-fg-muted">
+                  Give these to your identity provider's administrator. New people join as <strong>{c.default_tenant_role}</strong>.
+                </p>
+                <dl className="flex flex-col gap-3">
+                  {[
+                    [c.protocol === "saml" ? "Assertion consumer service URL" : "Redirect URI", c.redirect_uri],
+                    ["Entity ID", c.entity_id],
+                    ["Service provider metadata", c.metadata_url],
+                    ["Sign-in hint (kc_idp_hint)", c.idp_hint],
+                  ].map(([label, value]) =>
+                    value ? (
+                      <div key={label} className="flex flex-col gap-1">
+                        <dt className="text-small text-fg-muted">{label}</dt>
+                        <dd className="min-w-0">
+                          <CodeValue value={value} copyLabel={`Copy ${label}`} />
+                        </dd>
+                      </div>
+                    ) : null,
+                  )}
+                </dl>
+              </Card>
+            )
+          }
+        </QueryView>
+      </Section>
+      <FormDialog
+        open={form !== null}
+        onClose={() => setForm(null)}
+        title="Connect an identity provider"
+        description="Verify your domains first: only their addresses can sign in through it."
+        size="lg"
+        onSubmit={submit}
+        submitLabel="Connect"
+        loading={create.isPending}
+        error={error}
+      >
+        <Field label="Protocol">
+          {(id) => (
+            <Select id={id} value={form?.protocol ?? "oidc"} onChange={(e) => set("protocol", e.target.value as SSOProtocol)}>
+              <option value="oidc">OpenID Connect</option>
+              <option value="saml">SAML 2.0</option>
+            </Select>
+          )}
+        </Field>
+        <Field label="Name shown on the sign-in page">{(id) => <Input id={id} autoFocus placeholder="Acme Okta" value={form?.display_name ?? ""} onChange={(e) => set("display_name", e.target.value)} />}</Field>
+        {form?.protocol === "saml" ? (
+          <Field label="Identity provider metadata URL" hint="Okta: Sign On tab → Metadata URL. Entra: App Federation Metadata Url.">
+            {(id) => <Input id={id} placeholder="https://…/metadata" value={form.metadata_url ?? ""} onChange={(e) => set("metadata_url", e.target.value)} />}
+          </Field>
+        ) : (
+          <>
+            <Field label="Issuer URL" hint="Or its /.well-known/openid-configuration address.">
+              {(id) => <Input id={id} placeholder="https://acme.okta.com" value={form?.discovery_url ?? ""} onChange={(e) => set("discovery_url", e.target.value)} />}
+            </Field>
+            <Field label="Client ID">{(id) => <Input id={id} value={form?.client_id ?? ""} onChange={(e) => set("client_id", e.target.value)} />}</Field>
+            <Field label="Client secret" hint="Stored encrypted under your organisation's key; never shown again.">
+              {(id) => <Input id={id} type="password" autoComplete="off" value={form?.client_secret ?? ""} onChange={(e) => set("client_secret", e.target.value)} />}
+            </Field>
+          </>
+        )}
+        <Field label="Role for people who join through it">
+          {(id) => (
+            <Select id={id} value={form?.default_tenant_role ?? "member"} onChange={(e) => set("default_tenant_role", e.target.value as TenantRole)}>
+              {TENANT_ROLES.filter((r) => r !== "owner").map((r) => <option key={r} value={r}>{r}</option>)}
+            </Select>
+          )}
+        </Field>
+      </FormDialog>
+      <ConfirmDialog
+        open={removing}
+        onClose={() => setRemoving(false)}
+        onConfirm={() => remove.mutate()}
+        loading={remove.isPending}
+        danger
+        title="Disconnect the identity provider?"
+        description="People who signed in through it keep their accounts but must use another sign-in method."
+        confirmLabel="Disconnect"
+      />
+    </>
+  );
+}
+
+export function SsoPage() {
+  return (
+    <AdminPage title="Single sign-on" what="manage single sign-on">
+      <div className="max-w-form">
+        <PageHeader title="Single sign-on" description="Let your people sign in with your company's identity provider." />
+        <div className="flex flex-col gap-8">
+          <DomainsSection />
+          <ConnectionSection />
+        </div>
+      </div>
+    </AdminPage>
+  );
+}

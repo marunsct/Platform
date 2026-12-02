@@ -1,173 +1,168 @@
-import { useState } from "react";
-import { useNavigate, useSearch } from "@tanstack/react-router";
-import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Copy, Mail, Send, UserPlus } from "lucide-react";
+// SPDX-License-Identifier: Apache-2.0
+import { lazy, Suspense, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Search, UserPlus } from "lucide-react";
+import { AdminPage } from "../app/AdminPage";
+import { useCollections } from "../app/collections";
+import { useCommand } from "../app/commands";
 import { useApp } from "../app/context";
-import { keys, useCurrentTenant } from "../app/queries";
-import { NeedAdmin, PageHeader, QueryView, errorText, formatDate, relative } from "../app/states";
-import { TENANT_ROLES, type Invitation, type InvitationState, type InvitedRole, type TenantRole } from "../lib/types";
-import { Badge, Button, ConfirmDialog, Dialog, EmptyState, Field, Input, Select, Table, Td, Th, THead, Tr, useToast, type Tone } from "../ui";
+import { JoinPolicy } from "../app/JoinPolicy";
+import { optimisticList } from "../app/optimistic";
+import { keys, queries, useCurrentTenant } from "../app/queries";
+import { PageHeader, QueryView, errorText, formatDate, formatDateTime, relative } from "../app/states";
+import { needsInvitation } from "../lib/errors";
+import { cleared, prefill } from "../lib/prefill";
+import type { Invitation, InvitationState } from "../lib/types";
+import { Badge, Button, ConfirmDialog, cx, DataTable, EmptyState, FilterBar, StatusBadge, Tooltip, useToast, type Column, type RowAction } from "../ui";
+import { InviteDialog, LinkDialog } from "./InviteDialog";
+import { usePageSearch } from "./usePageSearch";
 
-const stateTone: Record<InvitationState, Tone> = { pending: "accent", accepted: "success", revoked: "neutral", expired: "warning" };
+export { LinkDialog };
+
+// self sign-up loads with the section, apart from the entry bundle
+const SignupLinks = lazy(() => import("../app/SignupLinks").then((m) => ({ default: m.SignupLinks })));
 
 export function StateBadge({ state }: { state: InvitationState }) {
-  return <Badge tone={stateTone[state] ?? "neutral"}>{state}</Badge>;
+  return <StatusBadge kind="invitation" status={state} />;
 }
 
-function useEnabledAppRoles(tid: string, enabled: boolean) {
-  const { ep } = useApp();
-  const tenantApps = useQuery({ queryKey: keys.tenantApps(tid), queryFn: () => ep.tenantApps(tid), enabled });
-  const apps = useQuery({ queryKey: keys.apps, queryFn: ep.apps, enabled, staleTime: 300_000 });
-  const slugs = (tenantApps.data ?? []).filter((a) => a.status === "enabled").map((a) => a.app);
-  const roles = useQueries({ queries: slugs.map((s) => ({ queryKey: keys.roles(s), queryFn: () => ep.roles(s), staleTime: 60_000 })) });
-  return slugs.map((slug, i) => ({
-    slug,
-    name: apps.data?.find((a) => a.slug === slug)?.name ?? slug,
-    roles: roles[i]?.data ?? [],
-  }));
-}
+const STATES: InvitationState[] = ["pending", "accepted", "expired", "revoked"];
+const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
-function InviteDialog({ open, onClose, onSent }: { open: boolean; onClose: () => void; onSent: (inv: Invitation) => void }) {
-  const { ep } = useApp();
-  const { tid, isOwner } = useCurrentTenant();
-  const qc = useQueryClient();
-  const [email, setEmail] = useState("");
-  const [role, setRole] = useState<TenantRole>("member");
-  const [appRoles, setAppRoles] = useState<Record<string, string>>({});
-  const [error, setError] = useState("");
-  const apps = useEnabledAppRoles(tid, open);
-  const invite = useMutation({
-    mutationFn: () => {
-      const app_roles: InvitedRole[] = Object.entries(appRoles)
-        .filter(([, r]) => r)
-        .map(([app, r]) => ({ app, role: r }));
-      return ep.invite(tid, { email: email.trim(), tenant_role: role, app_roles });
-    },
-    onSuccess: (inv) => {
-      void qc.invalidateQueries({ queryKey: keys.invitations(tid) });
-      setEmail("");
-      setAppRoles({});
-      setRole("member");
-      onSent(inv);
-    },
-    onError: (e) => setError(errorText(e)),
-  });
+/** One button per state, each with how many invitations are in it; the pressed one is shown. */
+function StateChips({ list, value, onChange }: { list: Invitation[]; value: string; onChange: (state: string) => void }) {
   return (
-    <Dialog
-      open={open}
-      onClose={onClose}
-      title="Invite someone"
-      description="They get an email with a link to join. They sign in, or create an account, with this address."
-      onSubmit={() => {
-        setError("");
-        if (!/^[^\s@]+@[^\s@]+$/.test(email.trim())) return setError("Enter an email address.");
-        invite.mutate();
-      }}
-      footer={
-        <>
-          <Button onClick={onClose}>Cancel</Button>
-          <Button type="submit" variant="primary" loading={invite.isPending} icon={<Send className="size-3.5" />}>
-            Send invitation
-          </Button>
-        </>
-      }
-    >
-      <Field label="Email" error={error || undefined}>
-        {(id) => <Input id={id} type="email" autoComplete="off" autoFocus placeholder="name@company.com" value={email} onChange={(e) => setEmail(e.target.value)} aria-invalid={!!error || undefined} />}
-      </Field>
-      <Field label="Organisation role" hint="Owners and admins manage members, invitations and apps.">
-        {(id) => (
-          <Select id={id} value={role} onChange={(e) => setRole(e.target.value as TenantRole)}>
-            {TENANT_ROLES.map((r) => (
-              <option key={r} value={r} disabled={r === "owner" && !isOwner}>
-                {r}
-              </option>
-            ))}
-          </Select>
-        )}
-      </Field>
-      {apps.length > 0 ? (
-        <fieldset className="flex flex-col gap-3">
-          <legend className="mb-2 text-xs font-medium text-fg">App roles</legend>
-          {apps.map((a) => (
-            <div key={a.slug} className="grid grid-cols-[1fr_1.3fr] items-center gap-3">
-              <span className="truncate text-[13px] text-fg-muted">{a.name}</span>
-              <Select aria-label={`Role in ${a.name}`} value={appRoles[a.slug] ?? ""} onChange={(e) => setAppRoles({ ...appRoles, [a.slug]: e.target.value })}>
-                <option value="">Default role{a.roles.find((r) => r.is_default) ? ` (${a.roles.find((r) => r.is_default)!.name})` : ""}</option>
-                {a.roles.map((r) => (
-                  <option key={r.name} value={r.name}>
-                    {r.name}
-                  </option>
-                ))}
-              </Select>
-            </div>
-          ))}
-        </fieldset>
-      ) : null}
-    </Dialog>
-  );
-}
-
-function LinkDialog({ inv, onClose }: { inv: Invitation | null; onClose: () => void }) {
-  const toast = useToast();
-  return (
-    <Dialog
-      open={inv !== null}
-      onClose={onClose}
-      title="Invitation sent"
-      description={inv ? `We emailed ${inv.deliver_to ?? inv.email}. If email is not set up on this server, send them this link yourself; it is shown only now.` : undefined}
-      footer={<Button variant="primary" onClick={onClose}>Done</Button>}
-    >
-      {inv?.accept_url ? (
-        <div className="flex gap-2">
-          <Input readOnly value={inv.accept_url} aria-label="Invitation link" onFocus={(e) => e.currentTarget.select()} className="font-mono text-xs" />
-          <Button
-            icon={<Copy className="size-3.5" />}
-            onClick={() =>
-              navigator.clipboard.writeText(inv.accept_url!).then(
-                () => toast.success("Link copied"),
-                () => toast.error("Couldn't copy", "Select the link and copy it."),
-              )
-            }
-          >
-            Copy
-          </Button>
-        </div>
-      ) : null}
-    </Dialog>
+    <div role="group" aria-label="State" className="mb-3 flex flex-wrap gap-2">
+      {["", ...STATES].map((s) => (
+        <button
+          key={s}
+          type="button"
+          aria-pressed={value === s}
+          onClick={() => onChange(s)}
+          className={cx(
+            "press inline-flex h-(--control-h-sm) items-center gap-1.5 rounded-full border px-3 text-small font-medium",
+            value === s ? "border-accent bg-accent-subtle text-accent-text" : "border-border-strong bg-bg-elevated text-fg-muted hover:text-fg",
+          )}
+        >
+          {s ? capital(s) : "All"}
+          <span className="tabular">({s ? list.filter((i) => i.state === s).length : list.length})</span>
+        </button>
+      ))}
+    </div>
   );
 }
 
 export function InvitationsPage() {
+  return (
+    <AdminPage title="Invitations" what="see and send invitations">
+      <InvitationsContent />
+    </AdminPage>
+  );
+}
+
+function InvitationsContent() {
   const { ep } = useApp();
-  const { tid, canManage } = useCurrentTenant();
+  const { tid, canManage, isOwner } = useCurrentTenant();
   const qc = useQueryClient();
   const toast = useToast();
-  const navigate = useNavigate();
-  const search = useSearch({ strict: false }) as { invite?: boolean };
+  const [search, setSearch] = usePageSearch<{ invite?: boolean; signup?: boolean; q?: string; state?: string }>();
   const [sent, setSent] = useState<Invitation | null>(null);
   const [revoking, setRevoking] = useState<Invitation | null>(null);
-  const inviting = !!search.invite;
-  const setInviting = (v: boolean) => void navigate({ to: "/t/$tid/invitations", params: { tid }, search: v ? { invite: true } : {}, replace: true });
-  const invitations = useQuery({ queryKey: keys.invitations(tid), queryFn: () => ep.invitations(tid), enabled: canManage });
+  // closing the dialog takes what its link carried out of the address
+  const setInviting = (invite: boolean) => setSearch({ invite, ...(invite ? {} : cleared("invite")) });
+  const invitations = useQuery(queries.invitations(ep, tid));
+  useCommand({ id: "invitation.invite", label: "Invite people", run: () => setInviting(true), when: canManage });
+  // the names of the collections invitations give, asked for only when one names any
+  const collections = useCollections(tid, !!invitations.data?.some((i) => i.collections?.length));
+
+  const change = (id: string, to: (x: Invitation) => Invitation) =>
+    optimisticList<Invitation>(qc, keys.invitations(tid), { update: (x) => (x.id === id ? to(x) : x) });
+  const settled = () => void qc.invalidateQueries({ queryKey: keys.invitations(tid) });
 
   const resend = useMutation({
     mutationFn: (inv: Invitation) => ep.resendInvitation(tid, inv.id),
-    onSuccess: (inv) => {
-      void qc.invalidateQueries({ queryKey: keys.invitations(tid) });
-      setSent(inv);
+    // the count and the state show at once; the new link comes with the reply
+    onMutate: (inv) => change(inv.id, (x) => ({ ...x, sent_count: x.sent_count + 1, state: "pending" })),
+    onSuccess: setSent,
+    onError: (e, _inv, rollback) => {
+      rollback?.();
+      toast.error("Couldn't resend", errorText(e) + (needsInvitation(e) ? " Use Invite people to send them a normal invitation instead." : ""));
     },
-    onError: (e) => toast.error("Couldn't resend", errorText(e)),
+    onSettled: settled,
   });
   const revoke = useMutation({
     mutationFn: (inv: Invitation) => ep.revokeInvitation(tid, inv.id),
-    onSuccess: (_r, inv) => {
+    onMutate: (inv) => {
       setRevoking(null);
-      qc.setQueryData<Invitation[]>(keys.invitations(tid), (xs) => xs?.map((x) => (x.id === inv.id ? { ...x, state: "revoked" } : x)));
-      toast.success(`Invitation for ${inv.email} revoked`);
+      return change(inv.id, (x) => ({ ...x, state: "revoked" }));
     },
-    onError: (e) => toast.error("Couldn't revoke", errorText(e)),
+    onSuccess: (_r, inv) => toast.success(`Invitation for ${inv.email} revoked`),
+    onError: (e, _inv, rollback) => {
+      rollback?.();
+      toast.error("Couldn't revoke", errorText(e));
+    },
+    onSettled: settled,
   });
+
+  const columns: Column<Invitation>[] = [
+    {
+      id: "email",
+      header: "Email",
+      priority: 1,
+      cell: (inv) => (
+        <div className="min-w-0 py-1">
+          <div className="font-medium break-all text-fg">{inv.email}</div>
+          <div className="text-small text-fg-muted">
+            sent {inv.sent_count}× · {formatDate(inv.created_at)}
+            {inv.deliver_to ? ` · to ${inv.deliver_to}` : ""}
+          </div>
+        </div>
+      ),
+    },
+    {
+      id: "roles",
+      header: "Roles",
+      cell: (inv) => (
+        <div className="flex flex-wrap gap-1 max-sm:justify-end">
+          <Badge tone={inv.tenant_role === "member" ? "neutral" : "accent"}>{inv.tenant_role}</Badge>
+          {inv.collections?.map((id) => (
+            <Badge key={id}>collection: {collections.data?.find((c) => c.id === id)?.name ?? "…"}</Badge>
+          ))}
+          {inv.app_roles?.map((r) => (
+            <Badge key={r.app + r.role}>
+              {r.app}: {r.role}
+            </Badge>
+          ))}
+        </div>
+      ),
+    },
+    { id: "state", header: "State", cell: (inv) => <StateBadge state={inv.state} /> },
+    {
+      id: "expires",
+      header: "Expires",
+      className: "text-fg-muted sm:whitespace-nowrap",
+      cell: (inv) =>
+        inv.state === "pending" ? (
+          <Tooltip label={formatDateTime(inv.expires_at)}>
+            <span tabIndex={0} className="rounded-sm">
+              {relative(inv.expires_at)}
+            </span>
+          </Tooltip>
+        ) : (
+          "—"
+        ),
+    },
+  ];
+
+  const actions = (inv: Invitation): RowAction[] => {
+    if (!isOwner && inv.tenant_role === "owner") return [];
+    const busy = resend.isPending && resend.variables?.id === inv.id;
+    return [
+      // a row being sent keeps its button, whatever state it shows meanwhile
+      ...(inv.state === "pending" || inv.state === "expired" ? [{ label: "Resend", loading: busy, onSelect: () => resend.mutate(inv) }] : []),
+      ...(inv.state === "pending" ? [{ label: "Revoke", danger: true, disabled: busy, onSelect: () => setRevoking(inv) }] : []),
+    ];
+  };
 
   return (
     <>
@@ -176,79 +171,67 @@ export function InvitationsPage() {
         description="Invite people by email with their organisation role and app roles. Links expire after 7 days."
         actions={
           canManage ? (
-            <Button variant="primary" icon={<UserPlus className="size-3.5" />} onClick={() => setInviting(true)}>
+            <Button variant="primary" icon={<UserPlus aria-hidden className="size-4" />} onClick={() => setInviting(true)}>
               Invite people
             </Button>
           ) : undefined
         }
       />
-      {!canManage ? (
-        <NeedAdmin what="see and send invitations" />
-      ) : (
-        <QueryView query={invitations} forbidden="see and send invitations">
-          {(list) =>
-            list.length === 0 ? (
-              <EmptyState icon={<Mail />} title="No invitations yet" action={<Button variant="primary" onClick={() => setInviting(true)}>Invite people</Button>}>
+      {canManage ? <JoinPolicy /> : null}
+      {canManage ? (
+        <Suspense fallback={null}>
+          <SignupLinks tid={tid} prefill={search.signup ? prefill("signup", search).values : undefined} onClosed={() => setSearch({ signup: false, ...cleared("signup") })} />
+        </Suspense>
+      ) : null}
+      <QueryView query={invitations} forbidden="see and send invitations">
+        {(list) => {
+          if (list.length === 0) {
+            return (
+              <EmptyState
+                illustration="people"
+                title="No invitations yet"
+                ask="empty"
+                action={
+                  canManage ? (
+                    <Button variant="primary" onClick={() => setInviting(true)}>
+                      Invite people
+                    </Button>
+                  ) : undefined
+                }
+              >
                 Invited people show here until they join, and afterwards as accepted.
               </EmptyState>
-            ) : (
-              <Table>
-                <THead>
-                  <tr>
-                    <Th>Email</Th>
-                    <Th>Roles</Th>
-                    <Th>State</Th>
-                    <Th className="hidden md:table-cell">Expires</Th>
-                    <Th className="w-40" aria-label="Actions" />
-                  </tr>
-                </THead>
-                <tbody>
-                  {list.map((inv) => (
-                    <Tr key={inv.id}>
-                      <Td>
-                        <div className="font-medium text-fg">{inv.email}</div>
-                        <div className="text-xs text-fg-muted">
-                          sent {inv.sent_count}× · {formatDate(inv.created_at)}
-                          {inv.deliver_to ? ` · to ${inv.deliver_to}` : ""}
-                        </div>
-                      </Td>
-                      <Td>
-                        <div className="flex flex-wrap gap-1">
-                          <Badge tone={inv.tenant_role === "member" ? "neutral" : "accent"}>{inv.tenant_role}</Badge>
-                          {inv.app_roles.map((r) => (
-                            <Badge key={r.app + r.role}>
-                              {r.app}: {r.role}
-                            </Badge>
-                          ))}
-                        </div>
-                      </Td>
-                      <Td>
-                        <StateBadge state={inv.state} />
-                      </Td>
-                      <Td className="hidden text-fg-muted md:table-cell">{inv.state === "pending" ? relative(inv.expires_at) : "—"}</Td>
-                      <Td className="text-right whitespace-nowrap">
-                        {inv.state === "pending" || inv.state === "expired" ? (
-                          <Button size="sm" variant="ghost" loading={resend.isPending && resend.variables?.id === inv.id} onClick={() => resend.mutate(inv)}>
-                            Resend
-                          </Button>
-                        ) : null}
-                        {inv.state === "pending" ? (
-                          <Button size="sm" variant="ghost" onClick={() => setRevoking(inv)}>
-                            Revoke
-                          </Button>
-                        ) : null}
-                      </Td>
-                    </Tr>
-                  ))}
-                </tbody>
-              </Table>
-            )
+            );
           }
-        </QueryView>
-      )}
+          const needle = (search.q ?? "").trim().toLowerCase();
+          const found = list.filter((i) => !needle || i.email.toLowerCase().includes(needle));
+          const shown = found.filter((i) => !search.state || i.state === search.state);
+          return (
+            <>
+              <FilterBar fields={[{ type: "search", name: "q", label: "Search invitations", placeholder: "Search by email" }]} values={{ q: search.q }} onChange={(v) => setSearch({ q: v.q })} />
+              <StateChips list={found} value={search.state ?? ""} onChange={(state) => setSearch({ state })} />
+              <DataTable
+                label="Invitations"
+                columns={columns}
+                rows={shown}
+                rowKey={(i) => i.id}
+                rowName={(i) => i.email}
+                actions={actions}
+                inlineActions={2}
+                empty={
+                  <EmptyState icon={<Search />} title="No invitations match">
+                    Try another address or state.
+                  </EmptyState>
+                }
+              />
+            </>
+          );
+        }}
+      </QueryView>
       {canManage ? (
         <InviteDialog
-          open={inviting}
+          open={!!search.invite}
+          initial={prefill("invite", search).values}
           onClose={() => setInviting(false)}
           onSent={(inv) => {
             setInviting(false);
@@ -261,7 +244,6 @@ export function InvitationsPage() {
         open={revoking !== null}
         onClose={() => setRevoking(null)}
         onConfirm={() => revoking && revoke.mutate(revoking)}
-        loading={revoke.isPending}
         danger
         title="Revoke this invitation?"
         description={`The link sent to ${revoking?.email ?? ""} stops working. You can invite them again later.`}

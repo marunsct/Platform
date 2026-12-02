@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package store
 
 import (
@@ -76,7 +78,7 @@ func (s *Store) ChangeTenantStatus(ctx context.Context, sc Scope, id uuid.UUID, 
 				return conflict("active or suspended")
 			}
 			// apps see pending_deletion as suspended: the same event as a suspension
-			set = fmt.Sprintf(`status = 'pending_deletion', restore_status = status,
+			set = fmt.Sprintf(`status = 'pending_deletion', restore_status = status, restore_reason = status_reason,
 				status_reason = coalesce($3, status_reason), purge_after = now() + make_interval(secs => %d)`,
 				int64(a.Grace/time.Second))
 			event = "tenant.suspended"
@@ -88,7 +90,8 @@ func (s *Store) ChangeTenantStatus(ctx context.Context, sc Scope, id uuid.UUID, 
 				return conflict("pending deletion")
 			}
 			set = `status = coalesce(restore_status, 'active'), restore_status = NULL, purge_after = NULL,
-				status_reason = CASE WHEN restore_status = 'suspended' THEN status_reason END`
+				status_reason = CASE WHEN restore_status = 'suspended' THEN coalesce(restore_reason, status_reason) END,
+				restore_reason = NULL`
 			event = "tenant.updated"
 		default:
 			return invalid("unknown action %q", a.Do)
@@ -109,19 +112,29 @@ func (s *Store) ChangeTenantStatus(ctx context.Context, sc Scope, id uuid.UUID, 
 		if a.Do == "restore" && out.Status == "active" {
 			event = "tenant.reactivated"
 		}
+		// the provisioner closes or reopens the tenant's database roles at once
+		if err := placementsDue(ctx, tx, id); err != nil {
+			return err
+		}
 		if err := emit(ctx, tx, v, id, event, "tenants/"+id.String(), out.Contract()); err != nil {
 			return err
 		}
 		// the event shows what apps see; the audit log also keeps the action, the real status and the reason
-		return audit(ctx, tx, id, "tenant.status.changed", "tenants/"+id.String(), map[string]any{"action": a.Do,
-			"from": cur.Status, "status": out.Status, "reason": out.StatusReason, "purge_after": out.PurgeAfter})
+		if err := audit(ctx, tx, id, "tenant.status.changed", "tenants/"+id.String(), map[string]any{"action": a.Do,
+			"from": cur.Status, "status": out.Status, "reason": out.StatusReason, "purge_after": out.PurgeAfter}); err != nil {
+			return err
+		}
+		// the reason given with this action only: the stored one may be the tenant's own, for its deletion
+		return auditOperator(ctx, tx, sc, id, "tenant.status.changed", map[string]any{"action": a.Do, "from": cur.Status,
+			"status": out.Status, "reason": reason, "purge_after": out.PurgeAfter})
 	})
 	return out, err
 }
 
 // PurgeDueTenants moves tenants whose grace period is over to deleting: each app is told to delete their data
 // (tenant.deleting) and their placements retire, pending invitations are revoked and support access ends.
-// It returns how many tenants it purged.
+// Each tenant has its own transaction: one that fails is skipped and reported in the joined error, and the others
+// go on. It returns how many tenants it purged.
 func (s *Store) PurgeDueTenants(ctx context.Context) (int, error) {
 	var due []uuid.UUID
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
@@ -137,6 +150,7 @@ func (s *Store) PurgeDueTenants(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	n := 0
+	var errs []error
 	for _, id := range due {
 		err := s.tx(ctx, Scope{Operator: true, TenantID: id}, func(tx pgx.Tx) error {
 			v, err := nextVersion(ctx, tx)
@@ -144,7 +158,7 @@ func (s *Store) PurgeDueTenants(ctx context.Context) (int, error) {
 				return err
 			}
 			t, err := scanTenant(tx.QueryRow(ctx, `UPDATE tenant SET status = 'deleting', restore_status = NULL,
-				version = $2, updated_at = now() WHERE id = $1 AND status = 'pending_deletion' AND purge_after <= now()
+				restore_reason = NULL, version = $2, updated_at = now() WHERE id = $1 AND status = 'pending_deletion' AND purge_after <= now()
 				RETURNING `+tenantCols, id, v))
 			if err != nil {
 				return err
@@ -160,33 +174,61 @@ func (s *Store) PurgeDueTenants(ctx context.Context) (int, error) {
 				WHERE tenant_id = $1 AND state IN ('pending', 'approved')`, id); err != nil {
 				return err
 			}
-			return retirePlacements(ctx, tx, id)
+			if err := purgeTenantAssistant(ctx, tx, id); err != nil {
+				return err
+			}
+			return retireBindings(ctx, tx, id)
 		})
-		if errors.Is(err, ErrNotFound) { // restored meanwhile
-			continue
+		switch {
+		case errors.Is(err, ErrNotFound): // restored meanwhile
+		case err != nil:
+			errs = append(errs, fmt.Errorf("purging tenant %s: %w", id, err))
+		default:
+			n++
 		}
-		if err != nil {
-			return n, err
-		}
-		n++
 	}
-	return n, nil
+	return n, errors.Join(errs...)
 }
 
-// FinishDeletedTenants marks deleting tenants deleted once none of their placements holds data any more.
+// FinishDeletedTenants marks deleting tenants deleted once none of their placements holds data any more, and removes
+// what identifies the tenant's people or claims a shared name (purgeTenantData). Each tenant has its own
+// transaction: one that fails is skipped and reported in the joined error, and the others go on.
 func (s *Store) FinishDeletedTenants(ctx context.Context) (int, error) {
 	n := 0
+	var finished []uuid.UUID
+	defer func() {
+		if s.tenantKeys != nil {
+			for _, id := range finished {
+				s.tenantKeys.forget(id)
+			}
+		}
+	}()
+	var due []uuid.UUID
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT id FROM tenant t WHERE status = 'deleting' AND NOT EXISTS
-			(SELECT 1 FROM placement p WHERE p.tenant_id = t.id AND p.state <> 'deleted') LIMIT 100 FOR UPDATE`)
+			(SELECT 1 FROM binding p WHERE p.tenant_id = t.id AND p.state <> 'deleted') ORDER BY updated_at LIMIT 100`)
 		if err != nil {
 			return err
 		}
-		done, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
-		if err != nil {
-			return err
-		}
-		for _, id := range done {
+		due, err = pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	var errs []error
+	for _, id := range due {
+		err := s.tx(ctx, Scope{Operator: true, TenantID: id}, func(tx pgx.Tx) error {
+			// again under the tenant's lock: a binding may have come back or the tenant changed since the list
+			var ready bool
+			if err := tx.QueryRow(ctx, `SELECT status = 'deleting' AND NOT EXISTS (SELECT 1 FROM binding p
+				WHERE p.tenant_id = t.id AND p.state <> 'deleted') FROM tenant t WHERE id = $1 FOR UPDATE`, id).
+				Scan(&ready); err != nil {
+				return mapErr(err)
+			}
+			if !ready {
+				return ErrNotFound
+			}
 			v, err := nextVersion(ctx, tx)
 			if err != nil {
 				return err
@@ -199,11 +241,208 @@ func (s *Store) FinishDeletedTenants(ctx context.Context) (int, error) {
 			if err := emit(ctx, tx, v, id, "tenant.deleted", "tenants/"+id.String(), t.Contract()); err != nil {
 				return err
 			}
+			if err := purgeTenantData(ctx, tx, id); err != nil {
+				return err
+			}
+			if err := destroyTenantKeys(ctx, tx, id); err != nil { // crypto-shred (§9.2)
+				return err
+			}
+			return disableAuditSinks(ctx, tx, id)
+		})
+		switch {
+		case errors.Is(err, ErrNotFound):
+		case err != nil:
+			errs = append(errs, fmt.Errorf("finishing the deletion of tenant %s: %w", id, err))
+		default:
+			finished = append(finished, id)
 			n++
 		}
-		return nil
+	}
+	return n, errors.Join(errs...)
+}
+
+// tenantDataTables are what purgeTenantData deletes of a deleted tenant, in this order (members of groups and
+// review items before what they belong to).
+var tenantDataTables = []string{"tenant_domain", "scim_token", "scim_group_member", "scim_group_mapping",
+	"scim_managed_grant", "scim_group", "scim_user",
+	// role collections (collections.go): the links to grants first, the collections last
+	"role_collection_grant", "role_collection_assignment", "role_collection_item", "role_collection",
+	"invitation", "access_review_item", "access_review",
+	"support_access", "agent_consent", "security_policy", "billing_customer", "tenant_export"}
+
+// purgeTenantData removes, in the caller's transaction, what of a deleted tenant identifies its people or claims a
+// name others may want (its verified domains): the rows of tenantDataTables. Memberships become removed and grants
+// revoked, without events (apps had tenant.deleting and tenant.deleted). The SSO connection is marked for the purger,
+// which removes the identity provider from Keycloak first. The tenant row (slugs are never used again), bindings,
+// the audit log (its own retention) and usage (billing; MATURA_USAGE_RETENTION) stay. It records tenant.data_purged
+// with the counts.
+func purgeTenantData(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) error {
+	counts := map[string]int64{}
+	for _, table := range tenantDataTables {
+		tag, err := tx.Exec(ctx, `DELETE FROM `+table+` WHERE tenant_id = $1`, tenantID)
+		if err != nil {
+			return fmt.Errorf("%s: %w", table, err)
+		}
+		counts[table] = tag.RowsAffected()
+	}
+	for _, u := range []struct{ name, sql string }{
+		{"membership", `UPDATE membership SET status = 'removed', updated_at = now() WHERE tenant_id = $1
+			AND status <> 'removed'`},
+		{"role_grant", `UPDATE role_grant SET status = 'revoked', updated_at = now() WHERE tenant_id = $1
+			AND status = 'active'`},
+		{"tenant_sso", `UPDATE tenant_sso SET remove_idp_at = coalesce(remove_idp_at, now()), sso_only = false
+			WHERE tenant_id = $1`},
+	} {
+		tag, err := tx.Exec(ctx, u.sql, tenantID)
+		if err != nil {
+			return fmt.Errorf("%s: %w", u.name, err)
+		}
+		counts[u.name] = tag.RowsAffected()
+	}
+	return audit(ctx, tx, tenantID, "tenant.data_purged", "tenants/"+tenantID.String(), counts)
+}
+
+// PurgeDeletedTenantData purges the data of tenants that were deleted before purgeTenantData existed, which a
+// migration cannot do because the identity provider has to go from Keycloak: deleted tenants that still hold a
+// domain or an SSO connection not marked for removal, up to 100 a call. It returns how many it purged.
+func (s *Store) PurgeDeletedTenantData(ctx context.Context) (int, error) {
+	var due []uuid.UUID
+	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT t.id FROM tenant t WHERE t.status = 'deleted' AND t.id IN (
+				SELECT tenant_id FROM tenant_domain UNION SELECT tenant_id FROM tenant_sso WHERE remove_idp_at IS NULL)
+			ORDER BY t.id LIMIT 100`)
+		if err != nil {
+			return err
+		}
+		due, err = pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+		return err
 	})
-	return n, err
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	var errs []error
+	for _, id := range due {
+		err := s.tx(ctx, Scope{Operator: true, TenantID: id}, func(tx pgx.Tx) error {
+			var status string
+			if err := tx.QueryRow(ctx, `SELECT status FROM tenant WHERE id = $1 FOR UPDATE`, id).Scan(&status); err != nil {
+				return mapErr(err)
+			}
+			if status != "deleted" {
+				return ErrNotFound
+			}
+			return purgeTenantData(ctx, tx, id)
+		})
+		switch {
+		case errors.Is(err, ErrNotFound):
+		case err != nil:
+			errs = append(errs, fmt.Errorf("purging the data of deleted tenant %s: %w", id, err))
+		default:
+			n++
+		}
+	}
+	return n, errors.Join(errs...)
+}
+
+// IdentityProviderRemoval is the SSO connection of a deleted tenant whose identity provider is to be removed.
+type IdentityProviderRemoval struct {
+	TenantID uuid.UUID
+	Alias    string
+}
+
+// IdentityProvidersToRemove lists the connections purgeTenantData marked, oldest first, up to 100.
+func (s *Store) IdentityProvidersToRemove(ctx context.Context) ([]IdentityProviderRemoval, error) {
+	var out []IdentityProviderRemoval
+	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT tenant_id, alias FROM tenant_sso WHERE remove_idp_at IS NOT NULL
+			ORDER BY remove_idp_at LIMIT 100`)
+		if err != nil {
+			return err
+		}
+		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (IdentityProviderRemoval, error) {
+			var x IdentityProviderRemoval
+			return x, r.Scan(&x.TenantID, &x.Alias)
+		})
+		return err
+	})
+	return out, err
+}
+
+// IdentityProviderRemoved deletes a marked connection once its identity provider is gone from Keycloak, and records
+// sso.deleted in the tenant's audit log.
+func (s *Store) IdentityProviderRemoved(ctx context.Context, tenantID uuid.UUID) error {
+	return s.tx(ctx, Scope{Operator: true, TenantID: tenantID}, func(tx pgx.Tx) error {
+		var alias string
+		err := tx.QueryRow(ctx, `DELETE FROM tenant_sso WHERE tenant_id = $1 AND remove_idp_at IS NOT NULL
+			RETURNING alias`, tenantID).Scan(&alias)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return audit(ctx, tx, tenantID, "sso.deleted", ssoTarget(tenantID), map[string]any{"alias": alias,
+			"reason": "the tenant was deleted"})
+	})
+}
+
+// ConfirmBindingDataDeleted is an operator's word that an app deleted a deleting tenant's data in one service, for
+// an app that cannot say so itself (it is gone): as the app's own :deleted, platform-managed storage is then
+// dropped by the provisioner, and app-managed storage counts as deleted. Only while the tenant is deleting
+// (ErrConflict otherwise). Recorded in the tenant's and the installation's audit logs.
+func (s *Store) ConfirmBindingDataDeleted(ctx context.Context, sc Scope, tenantID uuid.UUID, appSlug,
+	service string) (Binding, error) {
+	var out Binding
+	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
+		var status string
+		if err := tx.QueryRow(ctx, `SELECT status FROM tenant WHERE id = $1 FOR UPDATE`, tenantID).Scan(&status); err != nil {
+			return mapErr(err)
+		}
+		if status != "deleting" {
+			return conflictf("the tenant is %s; an operator confirms an app's deletion only while the tenant is deleting",
+				status)
+		}
+		var appID uuid.UUID
+		// a disabled app too: it is the app that is gone that needs this
+		if err := tx.QueryRow(ctx, `SELECT id FROM app WHERE slug = $1`, appSlug).Scan(&appID); err != nil {
+			return mapErr(err)
+		}
+		b, err := serviceBinding(ctx, tx, tenantID, appID, service, "FOR UPDATE")
+		if err != nil {
+			return err
+		}
+		out = b
+		switch {
+		case b.State == "deleted":
+			return nil
+		case b.State != "retiring":
+			return stateErr(b.State, "retiring (the tenant is being deleted)")
+		case b.Manager == "app":
+			v, err := nextVersion(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if out, err = scanBinding(tx.QueryRow(ctx, `UPDATE binding SET state = 'deleted', error = NULL,
+				version = $2, updated_at = now() WHERE id = $1 RETURNING `+bindingCols, b.ID, v)); err != nil {
+				return err
+			}
+			if err := emitBinding(ctx, tx, "deleted", appSlug, out); err != nil {
+				return err
+			}
+		default:
+			if out, err = scanBinding(tx.QueryRow(ctx, `UPDATE binding SET data_deleted_at = coalesce(data_deleted_at, now()),
+				next_attempt_at = now() WHERE id = $1 RETURNING `+bindingCols, b.ID)); err != nil {
+				return err
+			}
+		}
+		data := map[string]any{"app": appSlug, "service": service, "manager": b.Manager}
+		if err := audit(ctx, tx, tenantID, "binding.data_deleted_confirmed", bindingSubject(tenantID, appSlug, service),
+			data); err != nil {
+			return err
+		}
+		return auditOperator(ctx, tx, sc, tenantID, "binding.data_deleted_confirmed", data)
+	})
+	return out, err
 }
 
 // TenantAccessOf returns the user's active membership in a tenant and the tenant's status, in one transaction.
@@ -236,6 +475,7 @@ type TenantSummary struct {
 type TenantQuery struct {
 	Q        string   // matches slug or name
 	Statuses []string // empty: every status but deleted
+	App      string   // an app's slug: only the tenants that have it enabled
 	Cursor   string   // from the previous page
 	Limit    int
 }
@@ -272,7 +512,9 @@ func (s *Store) ListTenantsAdmin(ctx context.Context, sc Scope, q TenantQuery) (
 			WHERE ($1 = '' OR t.slug ILIKE '%' || $1 || '%' OR t.name ILIKE '%' || $1 || '%')
 				AND (CASE WHEN cardinality($2::text[]) = 0 THEN t.status <> 'deleted' ELSE t.status = ANY($2) END)
 				AND t.slug > $3
-			ORDER BY t.slug LIMIT $4`, q.Q, q.Statuses, after, q.Limit+1)
+				AND ($5 = '' OR EXISTS (SELECT 1 FROM tenant_app ta JOIN app a ON a.id = ta.app_id
+					WHERE ta.tenant_id = t.id AND ta.status = 'enabled' AND a.slug = $5))
+			ORDER BY t.slug LIMIT $4`, q.Q, q.Statuses, after, q.Limit+1, q.App)
 		if err != nil {
 			return err
 		}

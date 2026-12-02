@@ -23,14 +23,26 @@ spec:
             pathType: Prefix
             backend: { service: { name: {{ $fullname }}, port: { name: http } } }
     {{- if .Values.keycloak.enabled }}
+    {{- $realm := include "matura.realmName" . }}
+    # Only what signing in needs: the sign-in realm and the pages' files. Not the administrator realm (master) and not
+    # /admin. The trailing slashes keep controllers that compare paths as text from also matching a neighbouring name;
+    # Keycloak itself refuses paths with "..", ";" or "//", which could otherwise lead out of a published path.
     - host: {{ .Values.ingress.keycloak.host | quote }}
       http:
         paths:
-          - path: /realms
+          - path: /realms/{{ $realm }}
+            pathType: Exact
+            backend: { service: { name: {{ $fullname }}-keycloak, port: { name: http } } }
+          - path: /realms/{{ $realm }}/
             pathType: Prefix
             backend: { service: { name: {{ $fullname }}-keycloak, port: { name: http } } }
-          - path: /resources
+          - path: /resources/
             pathType: Prefix
             backend: { service: { name: {{ $fullname }}-keycloak, port: { name: http } } }
+          {{- range .Values.ingress.keycloak.extraPaths }}
+          - path: {{ . | quote }}
+            pathType: Prefix
+            backend: { service: { name: {{ $fullname }}-keycloak, port: { name: http } } }
+          {{- end }}
     {{- end }}
 {{- end }}

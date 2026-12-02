@@ -4,34 +4,137 @@ The Matura SDK for TypeScript and Node.js 20+. It verifies Matura access tokens,
 webhooks, and keeps the `matura_*` contract tables current (contract: `docs/spec/03-app-integration-contract.md`).
 It has no runtime dependencies: it uses `node:crypto` and the global `fetch`.
 
+The package is not published yet. Build it in your copy of the Matura repository, then install it from there:
+
 ```sh
-npm install @matura/sdk
+cd /path/to/matura/sdk/typescript && npm ci          # builds dist/
+cd /path/to/your/app && npm install /path/to/matura/sdk/typescript
 ```
 
-## Verify a token (Express)
+Once published it will be `npm install @matura/sdk`.
+
+Both module systems work: `import` gets the ES modules, `require()` the CommonJS build (`dist/cjs`), on every Node.js
+from 20, and so does the `@matura/sdk/portal` entry. Use one of the two in a process: they are two copies of the
+SDK, so `instanceof` and `currentPrincipal()` do not reach across them.
+
+## Verify tokens (Express, Next.js)
 
 ```ts
 import express from "express";
-import { Verifier, authenticate, requirePermission, InvalidToken, Forbidden } from "@matura/sdk";
+import { Verifier, currentPrincipal, maturaMiddleware } from "@matura/sdk";
 
 const verifier = new Verifier({ issuer: "https://id.example.com/realms/matura", audience: "notes" });
 const app = express();
 
-app.post("/notes", async (req, res, next) => {
-  try {
-    const p = requirePermission(await authenticate(verifier, req.headers), "note.write");
-    res.json({ tenant: p.tenantId, user: p.userId });
-  } catch (err) {
-    if (err instanceof InvalidToken || err instanceof Forbidden) return res.status(err.status).json({ detail: err.message });
-    next(err);
-  }
+app.post("/notes", maturaMiddleware(verifier, { permissions: ["note.write"], tenant: true }), async (req, res) => {
+  const p = currentPrincipal()!;           // also req.principal, and anywhere below this handler
+  res.json({ tenant: p.tenantId, user: p.userId });
 });
 ```
 
+`maturaMiddleware` (Express and Connect) answers a missing or bad token 401 and a missing permission 403, as
+problem+json, answers 503 with `Retry-After` while no signing key can be loaded, and hands other errors to `next`. It
+runs the rest of the request in an `AsyncLocalStorage` context, so `currentPrincipal()` is the request's principal in
+everything it calls; put body parsers that read the request stream before it. `onPrincipal` runs after the token is
+verified, for example `contract.applyPrincipal`.
+
+A Next.js route handler (`app/notes/route.ts`, Node.js runtime), or any handler of fetch's `Request` and `Response`:
+
+```ts
+import { withPrincipal } from "@matura/sdk";
+
+export const POST = withPrincipal(verifier, async (request, principal) => Response.json(await add(principal)),
+  { permissions: ["note.write"] });
+```
+
+Without either: `await authenticate(verifier, req.headers)`, `requirePermission(p, "note.write")`,
+`errorAnswer(err)` for the answer to a refusal, and `runWithPrincipal(p, fn)` to set the context yourself.
+
 Keys come from `${issuer}/protocol/openid-connect/certs` and are cached for 5 minutes; a token signed with a new key
-fetches them again. RS256/384/512, PS256 and ES256/384 are accepted; `none` and `HS*` never are. Check permissions
+fetches them again. RS256/384/512, PS256 and ES256/384 are accepted; `none` and `HS*` never are. A fetch times out after 10 seconds, the
+endpoint is asked at most every 10 seconds, and while it is down the known keys keep working. Only access tokens pass:
+ID, refresh and logout tokens are refused ([contract §2.1](../../docs/spec/03-app-integration-contract.md)). Check permissions
 (`p.has("note.write")`, `*` grants all), not role names. When a token carries `perms_ref` instead of `perms`, call
 `p.expand(rolePermissions)` with the permissions per role from `matura_app_role`.
+
+Access to an app is only through roles. Your manifest's `owner_role` is the role an organisation's **owners** hold
+without a grant; `default_role` is only the role Matura suggests when an admin gives one, never granted by itself. A
+member who was given nothing gets a valid token with empty `roles` and `perms`: answer them with a "no access" page,
+not an error ([contract §2](../../docs/spec/03-app-integration-contract.md#2-the-access-token)).
+
+## Revoked tokens
+
+To refuse revoked tokens before they expire, give the verifier a set and keep it current in every process (the set is
+per process and fail-open: contract §2.2):
+
+```ts
+import { MaturaAPI, Revocations } from "@matura/sdk";
+
+const revocations = new Revocations();           // new Verifier({ …, revocations })
+const api = new MaturaAPI({ baseUrl: MATURA_URL, clientId: "notes", clientSecret: SECRET });
+const stop = new AbortController();
+void revocations.poll(api, "notes", { signal: stop.signal, onError: console.warn }); // now, then every 5 s
+```
+
+## The user's organisations
+
+An app that draws its own switcher lists them from its backend with the user's access token (contract §2.4):
+
+```ts
+const orgs = await api.myTenants(userToken); // orgs[i].slug, .name, .selectable, .reason
+```
+
+It answers for the token's app and user only; the app's secret is not sent.
+
+## Calls to maturad: errors and retries
+
+An error answer throws `MaturaAPIError`: `status`, `problem` (the problem document's `type` without its
+`urn:matura:problem:` prefix: `"tenant-suspended"`, `"tenant-not-ready"`, `"rate-limited"`, …; `problemName` also
+reads the earlier form, `https://matura.dev/problems/<name>`), `detail`, `retryAfterSeconds` and `body`. A
+connection that fails throws what `fetch` throws.
+
+Calls that are safe to repeat are made up to 3 more times after 429, 502, 503, 504 and failed connections (not after a
+timeout), waiting as `Retry-After` says or a short, growing time; a call gives up rather than wait over 30 seconds in
+all. That covers every GET and PUT, the POSTs that only read or repeat harmlessly (credentials, data keys, permission
+checks and relation writes, usage and quotas), and the other POSTs, which carry an `Idempotency-Key` made for each
+call. `new MaturaAPI({ …, maxRetries: 0 })` makes each request once, as does `withoutRetry(() => api.placement(…))`;
+the tenant routers do so, as they serve held credentials instead. Requests are sent with
+`User-Agent: matura-sdk-typescript/<version>`.
+
+## Plan entitlements, usage and quotas
+
+```ts
+import { EntitlementCache } from "@matura/sdk";
+
+const features = new EntitlementCache({ api, app: "notes" });          // one per process
+if (await features.has(tenantId, "export")) { /* … */ }
+const quota = await api.consumeQuota("notes", tenantId, { id: runId, meter: "runs", quantity: 1 }); // before the work
+if (!quota.allowed) { /* quota.used, quota.limit */ }
+await api.recordUsage("notes", tenantId, [{ id: runId, meter: "tokens", quantity: 812 }]);          // after it
+```
+
+Use ids that name the work (a run or job id): usage with an id seen before counts nothing. `EntitlementCache` keeps a
+tenant's entitlements for 30 s (`ttlMs`). Older ones are returned at once and refreshed in the background, so only a
+tenant it does not hold waits for maturad; while maturad cannot be reached `get` returns the older entry
+(`lastError` says why) and asks again after 5 s at the earliest. It holds at most 10,000 tenants (`maxTenants`). Call
+`forget(tenantId)` on `matura.tenant.updated`.
+
+## Encrypted fields (crypto-shredding)
+
+```ts
+import { FieldCipher } from "@matura/sdk";
+
+const cipher = new FieldCipher({ api, app: "notes" });                  // one per process
+const sealed = await cipher.encrypt(tenantId, email, `users.email:${userId}`);       // a text value "mfe1:…"
+const opened = (await cipher.decrypt(tenantId, sealed, `users.email:${userId}`)).toString();
+```
+
+Values are encrypted here (AES-256-GCM) under a data key sealed with the tenant's key, and every Matura SDK reads
+them. The last argument binds a value to its place: decrypting needs the same. Once a tenant is deleted its values
+cannot be opened again (`TenantKeyDestroyed`); `TenantKeyUnavailable` means the tenant's own key refused (try
+later), and `FieldError` a value that was changed or belongs elsewhere. Plaintext data keys are kept in memory only: a
+tenant's key for new values for an hour (`maxAgeMs`), keys that opened values for 5 minutes, at most 10,000
+(`maxKeys`). Call `cipher.forget(tenantId)` on `matura.tenant.deleted`.
 
 ## Create the contract tables
 
@@ -45,6 +148,10 @@ for (const sql of ddl("postgresql", { rls: true })) await pool.query(sql); // rl
 The SQL is the same as `docs/contract/sql/` (MySQL and SQL Server files live there too). The SDK talks to the
 database through an executor: `{ query(sql, params) => Promise<{ rowCount, rows? }> }` with `$1, $2…` placeholders
 for PostgreSQL and `?` for SQLite. A node-postgres `PoolClient` fits as is. You own the transaction.
+
+In shared mode, connect the webhook handler and `Sync` as the role that owns the tables: they write every tenant's
+rows, and the contract tables' policies do not bind the owner. Requests use the runtime role, which sees one tenant per
+transaction; `applyPrincipal` works there, inside the principal's own tenant transaction (`tenantClient`).
 
 ## Receive webhooks
 
@@ -79,7 +186,7 @@ app.post("/matura/events", express.raw({ type: "*/*" }), async (req, res) => {
 contract.on("matura.placement.provisioned", async (db, event) => { /* run migrations for the tenant */ });
 ```
 
-The handler checks `Matura-Signature` (5 minutes tolerance, any `v1` during a secret rotation), skips event ids
+The handler checks `Matura-Signature` (5 minutes tolerance), skips event ids
 already in `matura_inbox`, applies the change with the version rule and runs your hooks in the same transaction. It
 answers 204, 401 (bad signature) or 400 (not a Matura event); database errors are thrown so Matura retries.
 
@@ -93,7 +200,37 @@ const sync = new Sync({ api, app: "notes", contract, transaction });
 await sync.catchUp(); // at start-up and hourly; takes a snapshot first, and again if the cursor expired (HTTP 410)
 ```
 
+`contract.apply` records each event id in `matura_inbox`. `Sync.catchUp` and `TenantSync.catchUp` delete ids older
+than 7 days, at most once an hour per object, in transactions of their own (at most 100,000 ids a time). An app that
+runs neither calls `contract.pruneInbox(db)` itself (10,000 ids a call; it resolves to how many).
+
+## Contract tables in every tenant's storage
+
+`Sync` and `webhookHandler({contract})` write one database. With tenants in `schema` or `database` mode the `matura_*`
+tables are in each tenant's storage; `TenantSync` keeps them all (technical specification §7.8):
+
+```ts
+const sync = new TenantSync({ api, app: "notes", contract: new Contract("postgresql"), Client: pg.Client,
+  onEvent: (e) => tenants.handleEvent(e) });                       // one per process
+const receive = webhookHandler({ secret, tenants: sync });          // POST /matura/events
+const report = await sync.catchUp();                                // at start-up and at least hourly
+```
+
+It writes as the owner of each storage, after your migrations created the tables. Each storage keeps its own place in
+the feed: one that is unreachable, suspended, not migrated or whose hook fails is in `report.waiting` or
+`report.failed`, holds nobody back, and gets the same changes later; new and moved storage gets a full copy. The handler
+answers 204 although a storage could not be written, so **run `catchUp` periodically** or that event is lost.
+`report.retiring` lists tenants being deleted. `appManaged` gives the URL of storage the app created itself.
+
+`placement`, `credentials`, `binding` and `bindingCredentials` answer with the typed `Placement`, `Credentials`,
+`Binding` and `BindingCredentials` (the field names are the API's).
+
 ## Data placement
+
+An app with more than one service (technical specification §7.9) uses `bindings`, `binding`, `registerBinding`,
+`bindingReady`, `bindingDeleted` and `bindingCredentials(app, tenantId, service, purpose)`; the placement calls are
+those of the service `main`. `appBindingCredentials` returns the login the app's shared tenants use, which no tenant
+narrows.
 
 ```ts
 const placement = await api.placement("notes", tenantId);              // mode, manager, state
@@ -102,6 +239,67 @@ await api.registerPlacement("notes", tenantId, { locationLabel: "eu-1", database
 await api.placementReady("notes", tenantId);                           // after migrating
 await api.placementDeleted("notes", tenantId);                         // after deleting a retiring tenant's data
 ```
+
+## Database transactions per tenant
+
+With platform-managed placements (technical specification §7), `TenantClients` gives a `pg` transaction routed to the
+tenant's storage and scoped to it, in shared, schema and database mode. The SDK does not depend on `pg`: pass `pg.Pool`.
+
+```ts
+import pg from "pg";
+import { TenantClients, tenantProblem } from "@matura/sdk";
+
+const tenants = new TenantClients({ api, app: "notes", Pool: pg.Pool }); // one per process
+
+app.get("/notes", async (req, res, next) => {
+  try {
+    res.json(await tenants.tenantClient(req.principal, async (db) =>
+      (await db.query("SELECT id, title FROM note")).rows));   // this tenant's rows only
+  } catch (err) {
+    const p = tenantProblem(err);                              // 503 tenant-not-ready, 403 tenant-suspended
+    if (p) res.status(p.status).set(p.headers).send(p.body);
+    else next(err);
+  }
+});
+await tenants.tenantClient(job.tenantId, run, { signal: AbortSignal.timeout(30_000) }); // a background job
+```
+
+- The transaction commits when the function resolves and rolls back when it rejects; `db` refuses queries afterwards.
+  It starts with `matura.tenant_id`, `matura.workspace_id`, `matura.user_id`, `application_name` (`<app>:<tenant>`)
+  and, in schema mode, `search_path` (the tenant's schema, then `public`, for extensions). Await every query inside the function.
+- An aborted `signal` closes the connection. If the commit was already under way, whether it happened is unknown.
+- Shared mode relies on your row-level security policies; write them with
+  `nullif(current_setting('matura.tenant_id', true), '')::uuid`. A shared connection is reset (settings, temporary
+  tables, cursors, listens, advisory locks) before it is used again.
+- Schema tenants share a database (as shared tenants do): `NOTIFY` and advisory locks cross tenants, and table names
+  and sizes can be read. Put the tenant in channel names and lock keys, and use database mode where a tenant needs
+  that separation ([guide](../../docs/guide/designing-apps-for-matura.md#73-storage-modes)).
+- Credentials are kept in memory and asked for again after `maxAgeMs` (60 s). Pass every event you receive to
+  `tenants.handleEvent` and a change takes effect at once in that process. While maturad cannot be reached, a tenant
+  already served is served until its credentials expire, at most an hour.
+- Matura replaces database passwords in place (`expires_at`). A refused login is not passed on: the password is asked
+  for again and the connection retried before your code runs, so a rotation fails no request.
+- `maxPools` (200, one in use is never closed), `idleMs` (10 minutes), `max` (5 per schema or database tenant),
+  `sharedMax` (10); `poolConfig` passes settings to `pg` (timeouts, your CA as `ssl`). The server's `sslmode` is
+  followed; `prefer` and `allow` are treated as `require`. App-managed storage is not routed (`RoutingError`).
+
+## A cache per tenant (Valkey or Redis 7+)
+
+For a service of kind `valkey` in the manifest, `TenantKeys` gives each tenant's names and login; bring your own
+client library.
+
+```ts
+const keys = new TenantKeys({ api, app: "notes", service: "cache" }); // one per process
+const space = await keys.forTenant(principal);
+// log the client in with space.login (or its credentials callback: keys.credentials(space.tenantId))
+await redis.set(space.key("greeting"), "hello", { EX: 60 });
+await redis.publish(space.channel("events"), "changed");
+```
+
+Start **every** key and channel with `key()` and `channel()`. In the `shared` mode all shared tenants log in as one
+user and this prefix is the only thing that keeps them apart; in the `tenant` mode the server refuses anything outside
+it. When the server answers `WRONGPASS`, call `keys.expire(tenant, password)` and connect again. Pass your events to
+`keys.handleEvent`.
 
 ## Resource permissions (OpenFGA)
 
@@ -113,6 +311,48 @@ const ok = await api.check("notes", tenantId, `user:${p.userId}`, "editor", `doc
 const results = await api.batchCheck("notes", tenantId, checks, { fresh: true });  // up to 50, in order
 const docs = await api.listObjects("notes", tenantId, `user:${p.userId}`, "viewer", "document");
 ```
+
+## A portal of your own: `@matura/sdk/portal`
+
+A second entry of this package, with no dependency (not even on Node.js), for a portal an organisation builds itself:
+it signs the organisation's members in through Matura and lists the apps each may open from the
+[Portal API](../../docs/spec/04-portal-api.md). Guide, with a whole server example and the Content Security Policy:
+[organisation portals](../../docs/guide/portals.md); a portal without a build step: [sdk/portal-starter](../portal-starter/README.md).
+
+In the browser (a portal registered as signing in from **the browser**: a public client, PKCE, tokens in memory):
+
+```ts
+import { createPortal, PortalError } from "@matura/sdk/portal";
+
+const portal = createPortal({
+  matura: "https://matura.example.com",
+  issuer: "https://id.example.com/realms/matura",
+  clientId: "matura-portal-<organisation id>",
+  organisation: "acme",
+  postLogoutRedirectUri: "https://apps.acme.example/", // optional; redirectUri defaults to the page without its query
+});
+if (!(await portal.handleCallback()) && !portal.signedIn()) await portal.signIn();
+const { organisation, me, links } = await portal.organisation(); // name, logo, accent, welcome, support_url
+const apps = await portal.apps();                              // [{app, name, description, icon, url, roles, state}]
+// portal.user(), portal.signOut(); after PortalError "mfa_required": portal.signIn({ acrValues: "2" })
+```
+
+On a server (a portal registered as signing in from **its server**: a confidential client):
+
+| Function | Does |
+|---|---|
+| `authorizationUrl(client, { redirectUri, acrValues?, prompt? })` | the sign-in address with PKCE, `state` and `nonce`; keep `state`, `nonce` and `codeVerifier` for the callback |
+| `exchangeCode(client, { callbackUrl, redirectUri, state, nonce, codeVerifier })` | checks the callback and exchanges the code; the ID token is verified (signature, issuer, audience, expiry, nonce) |
+| `refresh(client, tokens)` | new tokens; a refresh token works once |
+| `verifyIdToken(client, idToken, { nonce? })` | checks an ID token completely |
+| `fetchOrganisation(api, accessToken)`, `fetchApps(api, accessToken)` | `GET /v1/portal/{org}` and `/v1/portal/{org}/apps` |
+
+`client` is `{ issuer, clientId, clientSecret }` and `api` is `{ matura, organisation }`; both take
+`allowInsecureHttp: true` for `http` on a private network. Failures are `PortalError` with a stable `code`: the
+identity provider's (`not_a_member`, `mfa_required`, `session_expired`, `portal_disconnected`, …), the API's
+(`unauthenticated`, `not-found`, …) or the library's (`sign_in_required`, `state_mismatch`, `invalid_id_token`,
+`invalid_response`, `network`). A client secret is refused where there is a `document`. The portal's access token
+works on those two routes only, and only for its own organisation.
 
 ## Testing with FakeIssuer
 
@@ -130,9 +370,18 @@ const { body, headers } = signedEvent("whsec_test", { id: "evt_1", type: "matura
 
 ```sh
 npm install
-npm run build      # tsc → dist/ with declarations
+npm run build      # tsc → dist/ (ES modules) and dist/cjs/ (CommonJS), with declarations
 npm test           # compiles src and test to build-test/, runs node:test (includes docs/contract/test-vectors.json)
 npm run typecheck
 ```
 
-The tests use `node:sqlite` (Node 22.5+), which prints an experimental warning.
+The tests use `node:sqlite` (Node 22.5+), which prints an experimental warning; set `MATURA_TEST_DATABASE_URL` (a
+PostgreSQL superuser) to also run the tenant routing tests.
+
+## Limits to know about
+
+- When no signing keys can be loaded, verification fails with `KeysUnavailable`: answer 503, not 401.
+- The webhook receiver refuses bodies over 1 MiB (`maxBytes`). Set your framework's own body limit too.
+- Snapshots are read a page at a time (`snapshotPages`, `index`, 1,000 rows a page); after the whole snapshot the bootstrap
+  repairs what it cannot carry as rows: deleted roles and their grants, tenants that turned the app off or were deleted
+  or purged, with the app's hooks (`Contract.applyLeft`, `Contract.reconcile`; contract §7). Hooks must be idempotent.

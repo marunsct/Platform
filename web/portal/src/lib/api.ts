@@ -1,19 +1,42 @@
+// SPDX-License-Identifier: Apache-2.0
 // HTTP client for maturad's API on the same origin. Errors come back as problem+json (RFC 9457) and surface as
-// ApiError; a 401 starts signing in again; every POST carries an Idempotency-Key so a retry never runs twice.
+// ApiError; a 401 starts signing in again (once: see Auth.reauthenticate), unless the server asks for a newer or
+// stronger sign-in for one action, which the page that asked does; every POST carries an Idempotency-Key so a retry
+// never runs twice.
 import type { Auth } from "./auth";
+
+/** Starts the type of every problem document maturad answers. */
+export const PROBLEM_TYPE_PREFIX = "urn:matura:problem:";
+
+/** The problem type of a 401 for a session that is good but too old, or too weak, for the action (RFC 9470). */
+const STEP_UP = "insufficient-user-authentication";
 
 export class ApiError extends Error {
   constructor(
     readonly status: number,
     readonly type: string,
     readonly detail: string,
+    /** Seconds to wait, from Retry-After. */
+    readonly retryAfter?: number,
+    /** The organisations a "last-owner" refusal names. */
+    readonly tenants?: string[],
+    /** The setting an "invalid-configuration" refusal names. */
+    readonly field?: string,
+    /** What an "insufficient-user-authentication" refusal asks the next sign-in for. */
+    readonly signIn?: { maxAge?: number; acrValues?: string },
+    /** What a refusal says about each field of a form, by name. */
+    readonly fields?: Record<string, string>,
   ) {
     super(detail || `request failed (${status})`);
     this.name = "ApiError";
   }
 
-  /** The last segment of the problem type, e.g. "forbidden", "last-owner", "conflict". */
+  /**
+   * The name in the problem type, e.g. "forbidden", "last-owner", "conflict": what follows `urn:matura:problem:`, or the
+   * last path segment of the earlier form (https://matura.dev/problems/<name>).
+   */
   get code(): string {
+    if (this.type.startsWith(PROBLEM_TYPE_PREFIX)) return this.type.slice(PROBLEM_TYPE_PREFIX.length);
     return this.type.split("/").pop() ?? "";
   }
 
@@ -29,6 +52,8 @@ export class ApiError extends Error {
 export interface RequestOptions {
   body?: unknown;
   version?: number; // sent as If-Match for optimistic concurrency
+  file?: boolean; // the reply is a file: resolve to its Blob
+  stream?: boolean; // the reply is read as it arrives: resolve to the Response; no Idempotency-Key
   signal?: AbortSignal;
 }
 
@@ -39,6 +64,8 @@ export interface ApiClient {
   put<T>(path: string, body?: unknown): Promise<T>;
   patch<T>(path: string, body: unknown, version?: number): Promise<T>;
   del(path: string): Promise<void>;
+  /** A file the server sends. A reply cut off part-way is an error, never a shorter file. */
+  download(path: string): Promise<Blob>;
 }
 
 export interface ApiClientOptions {
@@ -60,7 +87,7 @@ export function createApiClient(o: ApiClientOptions): ApiClient {
       headers["Content-Type"] = "application/json";
       body = JSON.stringify(opts.body);
     }
-    if (method === "POST") headers["Idempotency-Key"] = newKey();
+    if (method === "POST" && !opts.stream) headers["Idempotency-Key"] = newKey();
     if (opts.version !== undefined) headers["If-Match"] = `"${opts.version}"`;
 
     let res: Response;
@@ -71,11 +98,26 @@ export function createApiClient(o: ApiClientOptions): ApiClient {
       throw new ApiError(0, "network", "Could not reach the server. Check your connection and try again.");
     }
     if (res.status === 401) {
-      o.auth.reauthenticate();
-      throw new ApiError(401, "unauthenticated", "Your session ended. Signing you in again…");
+      const refused = await toError(res);
+      if (refused.code === STEP_UP) throw refused; // signing in again here would only meet the same refusal
+      if (o.auth.reauthenticate()) throw new ApiError(401, "unauthenticated", "Your session ended. Signing you in again…");
+      const { detail } = refused;
+      throw new ApiError(
+        401,
+        "session-rejected",
+        `The server still refuses your sign-in after signing in again (${detail}). Sign out and try again, or ask your administrator.`,
+      );
     }
     if (!res.ok) throw await toError(res);
+    if (opts.stream) return res as T;
     if (res.status === 204) return undefined as T;
+    if (opts.file) {
+      try {
+        return (await res.blob()) as T;
+      } catch {
+        throw new ApiError(0, "network", "The download was cut off. Try again.");
+      }
+    }
     const text = await res.text();
     return (text ? JSON.parse(text) : undefined) as T;
   }
@@ -87,18 +129,36 @@ export function createApiClient(o: ApiClientOptions): ApiClient {
     put: (path, body) => request("PUT", path, { body }),
     patch: (path, body, version) => request("PATCH", path, { body, version }),
     del: (path) => request<void>("DELETE", path),
+    download: (path) => request<Blob>("GET", path, { file: true }),
   };
 }
 
 async function toError(res: Response): Promise<ApiError> {
   let type = "about:blank";
   let detail = "";
+  let tenants: string[] | undefined;
+  let field: string | undefined;
+  let signIn: ApiError["signIn"];
+  let fields: Record<string, string> | undefined;
   try {
-    const p = (await res.json()) as { type?: string; detail?: string; title?: string };
+    const p = (await res.json()) as { type?: string; detail?: string; title?: string; tenants?: string[]; field?: string; max_age?: number; acr_values?: string; fields?: Record<string, string> };
+    fields = p.fields;
     type = p.type ?? type;
     detail = p.detail ?? p.title ?? "";
+    tenants = p.tenants;
+    field = p.field;
+    if (p.max_age !== undefined || p.acr_values !== undefined) signIn = { maxAge: p.max_age, acrValues: p.acr_values };
   } catch {
     // not problem+json: keep the status
   }
-  return new ApiError(res.status, type, detail || res.statusText || `request failed (${res.status})`);
+  const retryAfter = parseRetryAfter(res.headers.get("Retry-After"));
+  return new ApiError(res.status, type, detail || res.statusText || `request failed (${res.status})`, retryAfter, tenants, field, signIn, fields);
+}
+
+/** Retry-After in seconds: a number of seconds or an HTTP date. */
+export function parseRetryAfter(v: string | null, now = Date.now()): number | undefined {
+  if (!v) return undefined;
+  if (/^\s*\d+\s*$/.test(v)) return Number(v);
+  const at = Date.parse(v);
+  return Number.isNaN(at) ? undefined : Math.max(0, Math.ceil((at - now) / 1000));
 }

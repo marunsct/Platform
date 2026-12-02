@@ -1,0 +1,130 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# The assistant's task registry (docs/review/2026-11-30-assistant-ux.md §5.3, §12.3): the forms the server writes for
+# the tasks the assistant knows how to do end to end. The model, a task card or a next step only starts a form and
+# may fill in what is already known; every label, help text, option and default here is the server's. Submitting a
+# form makes a proposal exactly as the propose tool does (catalogue class, OpenAPI validation, card, taint, limits);
+# nothing runs until the person confirms the card.
+#
+# Checked when maturad starts and by tasks_test.go (LoadTasks): an operation that is change or sensitive in the
+# catalogue; field names and labels that do not look like secrets (there is no kind for a secret); `to` paths that
+# exist in the operation's OpenAPI schema; every required body field covered.
+#
+# A field:
+#   name, label, help   what the form shows; name is what values and prefill use
+#   kind                text, email, number, date, switch, one, many, pairs
+#   to                  body.<field> or path.<parameter> of the operation
+#   required            the form cannot be submitted without it
+#   outward             its value takes the change out of the organisation (an address, a domain): never prefilled in
+#                       a tainted conversation
+#   always              sent even when empty (an empty list), as the portal's own dialog sends it
+#   source, source_arg  options read from the organisation as the person: members, apps, app_roles, workspaces,
+#                       tenant_roles, role_collections (source_arg linkable: only collections a sign-up link may give)
+#   options             fixed options ({value, label, description}), for a choice without a source
+#   depends             a one field whose options are those of the chosen value of an earlier field (an app's roles)
+#   then, then_label    pairs: the source of the second choice, per first value, and its label
+#   keys                pairs: the names of the two values in the request ([app, role])
+#   default             the value the form starts with
+#   max_length, min, max
+#
+# No task assumes default roles: no role is preselected, and with neither a collection nor an app role a person who
+# joins has no access to any app.
+version: 1
+tasks:
+  - id: invite_member
+    title: "Invite someone"
+    description: "Send an invitation by email, with an organisation role and access to apps."
+    icon: user-plus
+    operation: createInvitation
+    roles: [owner, admin]
+    steps:
+      - title: "Who"
+        fields:
+          - {name: email, label: "Email address", kind: email, to: body.email, required: true, outward: true,
+             help: "They get an email with a link to join, and sign in or create an account with this address."}
+          - {name: tenant_role, label: "Organisation role", kind: one, source: tenant_roles, to: body.tenant_role,
+             required: true, default: member, help: "Owners and admins manage members, invitations and apps."}
+      - title: "Access"
+        fields:
+          - {name: collections, label: "Role collections", kind: many, source: role_collections, to: body.collections,
+             help: "Each collection's roles are given when they accept."}
+          - {name: app_roles, label: "App roles", kind: pairs, source: apps, then: app_roles, then_label: "Role",
+             keys: [app, role], to: body.app_roles, always: true,
+             help: "With no collection and no app role they join with no access to any app, unless a collection is given to everyone who joins."}
+    next: [invite_member]
+
+  - id: grant_app_role
+    title: "Give access to an app"
+    description: "Give a member a role in an app."
+    icon: key-round
+    operation: createGrant
+    roles: [owner, admin]
+    steps:
+      - title: "Access"
+        fields:
+          - {name: user_id, label: "Member", kind: one, source: members, to: body.user_id, required: true}
+          - {name: app, label: "App", kind: one, source: apps, to: body.app, required: true}
+          - {name: role, label: "Role", kind: one, source: app_roles, depends: app, to: body.role, required: true}
+          - {name: workspace_id, label: "Workspace", kind: one, source: workspaces, to: body.workspace_id,
+             help: "Only for an app whose roles are given per workspace; leave it empty otherwise."}
+    next: [grant_app_role, give_collection]
+
+  - id: give_collection
+    title: "Give a role collection"
+    description: "Give a member a role collection: all of its roles at once."
+    icon: layers
+    operation: assignRoleCollection
+    roles: [owner, admin]
+    steps:
+      - title: "Collection"
+        fields:
+          - {name: collection, label: "Role collection", kind: one, source: role_collections, to: path.id, required: true}
+          - {name: user_id, label: "Member", kind: one, source: members, to: body.user_id, required: true}
+    next: [give_collection, grant_app_role]
+
+  - id: create_signup_link
+    title: "Set up self sign-up"
+    description: "Make a sign-up link that lets people join as members without an invitation."
+    icon: link
+    operation: createSignupLink
+    roles: [owner, admin]
+    steps:
+      - title: "Who may join"
+        fields:
+          - {name: label, label: "Label", kind: text, to: body.label, required: true, max_length: 100,
+             help: "Only you and other admins see it, such as “Demo, 3 December”."}
+          - {name: allowed_email_domains, label: "Only addresses at these domains", kind: text, to: body.allowed_email_domains,
+             outward: true, always: true, max_length: 1000,
+             help: "Separated by spaces or commas, at most 20; empty lets anyone with the link join."}
+          - name: expires_in
+            label: "Expires"
+            kind: one
+            to: body.expires_in
+            required: true
+            default: "604800"
+            options:
+              - {value: "86400", label: "In 1 day"}
+              - {value: "604800", label: "In 7 days"}
+              - {value: "2592000", label: "In 30 days"}
+          - {name: max_uses, label: "How many people", kind: number, to: body.max_uses, required: true, default: 25, min: 1,
+             help: "At most this many people can join with it."}
+      - title: "What they get"
+        fields:
+          - {name: collections, label: "Role collections", kind: many, source: role_collections, source_arg: linkable,
+             to: body.collections, help: "Collections that give full access to an app cannot be given by a link."}
+          - {name: app_roles, label: "App roles", kind: pairs, source: apps, then: app_roles, then_label: "Role",
+             keys: [app, role], to: body.app_roles, always: true,
+             help: "One role per app. A link gives only what it names: with nothing chosen, people join with no access to any app."}
+    fixed: {grant_defaults: false, email_verification: required}
+
+  - id: create_workspace
+    title: "Create a workspace"
+    description: "Create a workspace in the organisation."
+    icon: folder-plus
+    operation: createWorkspace
+    roles: [owner, admin]
+    steps:
+      - title: "Workspace"
+        fields:
+          - {name: name, label: "Name", kind: text, to: body.name, required: true, max_length: 100}
+    next: [grant_app_role]

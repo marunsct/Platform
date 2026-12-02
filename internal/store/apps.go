@@ -1,9 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package store
 
 import (
 	"context"
 	"encoding/json"
-	"slices"
+	"errors"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -25,25 +27,45 @@ func scanApp(row pgx.Row) (App, error) {
 // ApplyApp registers an app or updates it from its manifest (RL-1). Applying the same manifest twice changes
 // nothing; roles created or edited in Matura are never overwritten (RL-10, see syncManifestRoles).
 func (s *Store) ApplyApp(ctx context.Context, sc Scope, m Manifest) (App, bool, error) {
+	res, err := s.ApplyManifest(ctx, sc, m, false)
+	return res.App, res.Changed, err
+}
+
+// errDryRun rolls back an apply that was only asked what it would do.
+var errDryRun = errors.New("dry run")
+
+// ApplyManifest is ApplyApp, saying what changed. A dry run does everything an apply does, every check included,
+// in a transaction it then rolls back: the result is what an apply would answer now, and nothing is stored.
+func (s *Store) ApplyManifest(ctx context.Context, sc Scope, m Manifest, dryRun bool) (ApplyResult, error) {
 	if err := m.Normalize(); err != nil {
-		return App{}, false, err
+		return ApplyResult{}, err
 	}
-	var out App
-	changed := false
+	var out ApplyResult
 	err := s.tx(ctx, sc, func(tx pgx.Tx) error {
+		out = ApplyResult{DryRun: dryRun, Changes: []ManifestChange{}, Roles: []RoleChange{}}
 		cur, err := scanApp(tx.QueryRow(ctx, `SELECT `+appCols+` FROM app WHERE slug = $1 FOR UPDATE`, m.Slug))
 		if err != nil && err != ErrNotFound {
 			return err
 		}
-		if err == nil {
-			a, _ := json.Marshal(cur.Manifest)
-			b, _ := json.Marshal(m)
-			if string(a) == string(b) {
-				out = cur
+		out.Created = err == ErrNotFound
+		var before []Role
+		if !out.Created {
+			if sameManifest(cur.Manifest, m) {
+				out.App = cur
 				return nil
 			}
+			if before, err = listRoles(ctx, tx, cur.ID); err != nil {
+				return err
+			}
 		}
-		changed = true
+		out.Changed = true
+		var old *Manifest
+		if !out.Created {
+			old = &cur.Manifest
+		}
+		if out.Changes, err = manifestChanges(old, m); err != nil {
+			return err
+		}
 		v, err := nextVersion(ctx, tx)
 		if err != nil {
 			return err
@@ -53,7 +75,7 @@ func (s *Store) ApplyApp(ctx context.Context, sc Scope, m Manifest) (App, bool, 
 		if id == uuid.Nil {
 			id = ids.New()
 		}
-		out, err = scanApp(tx.QueryRow(ctx, `INSERT INTO app (id, slug, name, client_id, manifest, status, version)
+		out.App, err = scanApp(tx.QueryRow(ctx, `INSERT INTO app (id, slug, name, client_id, manifest, status, version)
 			VALUES ($1, $2, $3, $4, $5, 'active', $6)
 			ON CONFLICT (slug) DO UPDATE SET name = EXCLUDED.name, client_id = EXCLUDED.client_id,
 				manifest = EXCLUDED.manifest, version = EXCLUDED.version, updated_at = now()
@@ -61,12 +83,34 @@ func (s *Store) ApplyApp(ctx context.Context, sc Scope, m Manifest) (App, bool, 
 		if err != nil {
 			return err
 		}
-		if err := syncManifestRoles(ctx, tx, out, m, v); err != nil {
+		if err := syncManifestRoles(ctx, tx, out.App, m, v); err != nil {
 			return err
 		}
-		return emit(ctx, tx, v, uuid.Nil, "app.manifest.updated", "apps/"+m.Slug, out)
+		if len(m.Services) > 0 {
+			if err := checkBindingPlans(ctx, tx, out.App); err != nil {
+				return err
+			}
+		}
+		after, err := listRoles(ctx, tx, out.App.ID)
+		if err != nil {
+			return err
+		}
+		out.Roles = roleChanges(before, after, m.Roles)
+		if err := emit(ctx, tx, v, uuid.Nil, "app.manifest.updated", "apps/"+m.Slug, out.App); err != nil {
+			return err
+		}
+		if dryRun {
+			return errDryRun
+		}
+		return nil
 	})
-	return out, changed, err
+	if errors.Is(err, errDryRun) {
+		err = nil
+	}
+	if err != nil {
+		return ApplyResult{}, err
+	}
+	return out, nil
 }
 
 func (s *Store) ListApps(ctx context.Context) ([]App, error) {
@@ -96,42 +140,19 @@ func (s *Store) GetApp(ctx context.Context, slug string) (App, error) {
 	return out, err
 }
 
-const placementCols = `id, tenant_id, app_id, mode, manager, db_server_id, database_name, schema_name,
-	location_label, state, error, version`
+// placementCols reads a binding as a placement; the placement API is about the service "main" (§7.9).
+const placementCols = `id, tenant_id, app_id, mode, manager, instance_id, database_name, schema_name,
+	location_label, state, error, version, dedicated`
 
 func scanPlacement(row pgx.Row) (Placement, error) {
 	var p Placement
 	err := row.Scan(&p.ID, &p.TenantID, &p.AppID, &p.Mode, &p.Manager, &p.DBServerID, &p.DatabaseName, &p.SchemaName,
-		&p.LocationLabel, &p.State, &p.Error, &p.Version)
+		&p.LocationLabel, &p.State, &p.Error, &p.Version, &p.Dedicated)
 	return p, mapErr(err)
 }
 
-// choosePlacement picks the data mode for a tenant enabling an app (DP-3): the plan's required mode, else the
-// tenant's default if the app supports it, else the app's default.
-func choosePlacement(ctx context.Context, tx pgx.Tx, t Tenant, m Manifest) (mode, manager string, err error) {
-	manager = m.Tenancy.Default.Manager
-	if t.Plan != nil {
-		var required *string
-		err := tx.QueryRow(ctx, `SELECT data_mode_required FROM plan WHERE id = $1`, *t.Plan).Scan(&required)
-		if err != nil && mapErr(err) != ErrNotFound {
-			return "", "", err
-		}
-		if required != nil {
-			if !slices.Contains(m.Tenancy.Modes, *required) {
-				return "", "", invalid("the tenant's plan requires %s data placement, which %s does not support",
-					*required, m.Slug)
-			}
-			return *required, manager, nil
-		}
-	}
-	if slices.Contains(m.Tenancy.Modes, t.DataModeDefault) {
-		return t.DataModeDefault, manager, nil
-	}
-	return m.Tenancy.Default.Mode, manager, nil
-}
-
-// EnableApp turns an app on for a tenant and records where the tenant's data will live (placement "requested";
-// provisioning is TS7b).
+// EnableApp turns an app on for a tenant and requests a binding for each of its services, which records where the
+// tenant's data will live (state "requested"; the provisioner creates what Matura manages).
 func (s *Store) EnableApp(ctx context.Context, sc Scope, tenantID uuid.UUID, appSlug string) (TenantApp, error) {
 	var out TenantApp
 	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
@@ -145,6 +166,19 @@ func (s *Store) EnableApp(ctx context.Context, sc Scope, tenantID uuid.UUID, app
 		}
 		if err := checkAppAllowed(ctx, tx, tenantID, app.Slug); err != nil {
 			return err
+		}
+		// SCIM groups mapped to the app's roles, and the holders of role collections that name them (collections.go),
+		// get them now, under the lock membership changes take (taken first, as they do)
+		var mapped, collected bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM scim_group_mapping WHERE tenant_id = $1
+			AND app_id = $2), EXISTS (SELECT 1 FROM role_collection_item WHERE tenant_id = $1 AND app_id = $2)`,
+			tenantID, app.ID).Scan(&mapped, &collected); err != nil {
+			return err
+		}
+		if mapped || collected {
+			if err := lockTenant(ctx, tx, tenantID); err != nil {
+				return err
+			}
 		}
 		v, err := nextVersion(ctx, tx)
 		if err != nil {
@@ -163,34 +197,23 @@ func (s *Store) EnableApp(ctx context.Context, sc Scope, tenantID uuid.UUID, app
 		if err := emit(ctx, tx, v, tenantID, "tenant_app.enabled", subject, out); err != nil {
 			return err
 		}
-		p, err := scanPlacement(tx.QueryRow(ctx, `SELECT `+placementCols+` FROM placement
-			WHERE tenant_id = $1 AND app_id = $2`, tenantID, app.ID))
-		switch {
-		case err == nil && p.State != "deleted":
+		main, _, err := ensureBindings(ctx, tx, t, app, true)
+		if err != nil {
+			return err
+		}
+		if main != nil {
+			p := main.Placement()
 			out.Placement = &p
-			return nil
-		case err != nil && err != ErrNotFound:
-			return err
 		}
-		mode, manager, err := choosePlacement(ctx, tx, t, app.Manifest)
-		if err != nil {
-			return err
+		if mapped {
+			if err := reconcileEnabledApp(ctx, tx, tenantID, app.ID); err != nil {
+				return err
+			}
 		}
-		pv, err := nextVersion(ctx, tx)
-		if err != nil {
-			return err
+		if collected {
+			return reconcileCollectionsOfApp(ctx, tx, tenantID, app.ID)
 		}
-		p, err = scanPlacement(tx.QueryRow(ctx, `INSERT INTO placement (id, tenant_id, app_id, mode, manager, state, version)
-			VALUES ($1, $2, $3, $4, $5, 'requested', $6)
-			ON CONFLICT (tenant_id, app_id) DO UPDATE SET mode = EXCLUDED.mode, manager = EXCLUDED.manager,
-				state = 'requested', db_server_id = NULL, database_name = NULL, schema_name = NULL, role_name = NULL,
-				role_secret = NULL, location_label = NULL, error = NULL, version = EXCLUDED.version, updated_at = now()
-			RETURNING `+placementCols, ids.New(), tenantID, app.ID, mode, manager, pv))
-		if err != nil {
-			return err
-		}
-		out.Placement = &p
-		return emit(ctx, tx, pv, tenantID, "placement.requested", subject+"/placement", p)
+		return nil
 	})
 	return out, err
 }
@@ -223,9 +246,9 @@ func (s *Store) ListTenantApps(ctx context.Context, sc Scope, tenantID uuid.UUID
 	var out []TenantApp
 	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT ta.tenant_id, ta.app_id, a.slug, ta.status, ta.version,
-				p.id, p.tenant_id, p.app_id, p.mode, p.manager, p.location_label, p.state, p.version
+				p.id, p.tenant_id, p.app_id, p.mode, p.manager, p.location_label, p.state, p.version, p.dedicated
 			FROM tenant_app ta JOIN app a ON a.id = ta.app_id
-			LEFT JOIN placement p ON p.tenant_id = ta.tenant_id AND p.app_id = ta.app_id
+			LEFT JOIN binding p ON p.tenant_id = ta.tenant_id AND p.app_id = ta.app_id AND p.service = 'main'
 			WHERE ta.tenant_id = $1 ORDER BY a.slug`, tenantID)
 		if err != nil {
 			return err
@@ -237,14 +260,15 @@ func (s *Store) ListTenantApps(ctx context.Context, sc Scope, tenantID uuid.UUID
 				Mode, Manager, State *string
 				Label                *string
 				Version              *int64
+				Dedicated            *bool
 			}
 			if err := r.Scan(&ta.TenantID, &ta.AppID, &ta.AppSlug, &ta.Status, &ta.Version,
-				&p.ID, &p.TenantID, &p.AppID, &p.Mode, &p.Manager, &p.Label, &p.State, &p.Version); err != nil {
+				&p.ID, &p.TenantID, &p.AppID, &p.Mode, &p.Manager, &p.Label, &p.State, &p.Version, &p.Dedicated); err != nil {
 				return ta, err
 			}
 			if p.ID != nil {
 				ta.Placement = &Placement{ID: *p.ID, TenantID: *p.TenantID, AppID: *p.AppID, Mode: *p.Mode,
-					Manager: *p.Manager, LocationLabel: p.Label, State: *p.State, Version: *p.Version}
+					Manager: *p.Manager, LocationLabel: p.Label, State: *p.State, Version: *p.Version, Dedicated: *p.Dedicated}
 			}
 			return ta, nil
 		})

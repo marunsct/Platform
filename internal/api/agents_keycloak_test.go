@@ -27,7 +27,7 @@ import (
 	"github.com/marunsct/Platform/internal/testdb"
 )
 
-// TestAgentsAgainstKeycloak runs agent identity end to end against a real Keycloak 26.4 that has this repository's
+// TestAgentsAgainstKeycloak runs agent identity end to end against a real Keycloak 26.8 that has this repository's
 // extension deployed (MATURA_TEST_KEYCLOAK_URL; master admin admin/admin or MATURA_TEST_KEYCLOAK_ADMIN/_PASSWORD).
 // Keycloak's MATURA_URL must point at MATURA_TEST_KEYCLOAK_MATURA_ADDR, where this test serves maturad, and its
 // MATURA_INTERNAL_TOKEN must be MATURA_TEST_KEYCLOAK_INTERNAL_TOKEN. It works in a throwaway realm: maturad creates
@@ -53,7 +53,7 @@ func TestAgentsAgainstKeycloak(t *testing.T) {
 	mapper := map[string]any{"name": "matura", "protocol": "openid-connect", "protocolMapper": keycloak.MapperID,
 		"config": map[string]string{}}
 	adm.call(t, "POST", "/admin/realms", map[string]any{
-		"realm": realm, "enabled": true,
+		"realm": realm, "enabled": true, "attributes": export["attributes"], // lets maturad add its token mapper
 		"clients": []any{adminClient, map[string]any{"clientId": "itcanvas", "enabled": true, "publicClient": true,
 			"directAccessGrantsEnabled": true, "standardFlowEnabled": false, "protocolMappers": []any{mapper}}},
 		"users": append(export["users"].([]any), map[string]any{"username": "ana@acme.test", "email": "ana@acme.test",
@@ -102,7 +102,10 @@ func TestAgentsAgainstKeycloak(t *testing.T) {
 	acme := olga.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "acme-" + hexOf(3), "name": "Acme"})
 	tb := "/v1/tenants/" + acme["id"].(string)
 	olga.must(http.StatusOK, "PUT", tb+"/apps/itcanvas", nil)
-	olga.must(http.StatusCreated, "POST", tb+"/members", map[string]any{"user_id": anaID}) // viewer: workflow.read
+	olga.asOperator().must(http.StatusCreated, "POST", tb+"/members", map[string]any{"user_id": anaID})
+	// a new member holds no role until given one; viewer: workflow.read
+	olga.must(http.StatusCreated, "POST", tb+"/grants", map[string]any{"app": "itcanvas", "user_id": anaID,
+		"role": "viewer"})
 
 	ag := olga.must(http.StatusCreated, "POST", tb+"/agents", map[string]any{"kind": "agent", "name": "Report bot",
 		"grants": []map[string]any{{"app": "itcanvas", "role": "runner"}}}) // workflow.read, run.start

@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: Apache-2.0
 -- Provisioning data placements (technical specification §7, TS7b).
 -- owner_role: the role an app migrates with in platform-managed shared mode (in schema and database mode the
 -- tenant's role owns its schema or database, so role_name is used for both).

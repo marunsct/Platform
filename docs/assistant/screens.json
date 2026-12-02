@@ -1,0 +1,362 @@
+{
+  "about": "Every page of the customer portal, for the in-product assistant (docs/review/2026-11-29-assistant.md section 4.1). A test in web/portal and one in internal/assistant/knowledge keep it in step with web/portal/src/app/router.tsx and the guides. path is the route's full path without a trailing slash; who says who may open the page; can lists what can be done there and by whom; doc names the guide section that explains it.",
+  "version": 1,
+  "screens": [
+    {
+      "path": "/",
+      "title": "Organisations (home)",
+      "area": "account",
+      "who": ["anyone signed in"],
+      "can": [
+        "see all your organisations with your role, suspended and pending-deletion ones marked",
+        "operators see Installation first",
+        "a person with no organisation can create one, when the installation allows it"
+      ],
+      "doc": "guide/portal.md#using-it",
+      "suggestions": ["Which organisations am I in?", "How do I create an organisation?"]
+    },
+    {
+      "path": "/organisations",
+      "title": "All organisations",
+      "area": "account",
+      "who": ["anyone signed in"],
+      "can": ["list every organisation you belong to and open one", "create an organisation that you own, when the installation allows it"],
+      "doc": "user-guide/members.md#how-to-choose-or-switch-organisation",
+      "suggestions": ["How do I switch organisation?", "How do I leave an organisation?"]
+    },
+    {
+      "path": "/account",
+      "title": "My account",
+      "area": "account",
+      "who": ["anyone signed in"],
+      "can": [
+        "see your profile as Matura knows it and open the identity provider to edit it (password, second factor, passkeys)",
+        "see the organisations you belong to and open one"
+      ],
+      "doc": "user-guide/members.md#how-to-look-after-your-account",
+      "suggestions": ["How do I set up a second factor?", "How do I sign out everywhere?", "What does Matura keep about me?"]
+    },
+    {
+      "path": "/join",
+      "title": "Join with a sign-up link",
+      "area": "account",
+      "who": ["anyone with an organisation's sign-up link"],
+      "can": ["join the organisation the link is for, when its owners turned self sign-up on, within the link's rules and limits"],
+      "doc": "user-guide/members.md#how-to-join-with-a-sign-up-link",
+      "suggestions": ["What is a sign-up link?", "Why was my sign-up refused?"]
+    },
+    {
+      "path": "/o/$slug",
+      "title": "Your apps (the organisation's portal)",
+      "area": "organisation",
+      "who": ["member", "admin", "owner"],
+      "can": [
+        "open the apps you have a role in, with the organisation's logo, colour and welcome line",
+        "switch to another organisation's portal, open My account, sign out; owners and admins open the admin pages from the menu"
+      ],
+      "doc": "guide/portal.md#using-it",
+      "suggestions": ["Why don't I see an app?", "How do I get access to an app?"]
+    },
+    {
+      "path": "/o/$slug/account",
+      "title": "My account (in the organisation's portal)",
+      "area": "account",
+      "who": ["anyone signed in"],
+      "can": ["see your profile, your sign-in methods and your organisations, inside the organisation's portal"],
+      "doc": "user-guide/members.md#how-to-look-after-your-account",
+      "suggestions": ["How do I connect Google to my account?", "How do I set up a second factor?"]
+    },
+    {
+      "path": "/t/$tid",
+      "title": "Overview",
+      "area": "organisation",
+      "who": ["member", "admin", "owner"],
+      "can": [
+        "see the organisation's name, plan and status",
+        "see counts of members, apps and workspaces; owners and admins also see pending invitations",
+        "owners and admins rename the organisation"
+      ],
+      "doc": "guide/portal.md#using-it",
+      "suggestions": ["What can a member do?", "Who are the owners?", "What is on our plan?"]
+    },
+    {
+      "path": "/t/$tid/members",
+      "title": "Members",
+      "area": "organisation",
+      "who": ["member", "admin", "owner"],
+      "can": [
+        "everyone searches the members",
+        "owners and admins change a member's organisation role (owner, admin, member) and remove members",
+        "only owners make, change or remove owners; the last owner cannot be demoted, deactivated or leave",
+        "owners and admins manage a member: deactivate and reactivate, list sessions, sign them out everywhere, reset their second factors",
+        "anyone can leave the organisation"
+      ],
+      "doc": "user-guide/organisation-admins.md#how-to-change-roles-or-remove-someone",
+      "suggestions": ["Invite someone", "Who are the owners?", "Why can someone not sign in?"]
+    },
+    {
+      "path": "/t/$tid/invitations",
+      "title": "Invitations",
+      "area": "organisation",
+      "who": ["admin", "owner"],
+      "can": [
+        "invite by email with an organisation role and a role in each enabled app",
+        "resend an invitation, which makes a new link; revoke an invitation",
+        "see each invitation's state: pending, accepted, revoked, expired",
+        "only owners invite an owner or change an owner's invitation"
+      ],
+      "doc": "user-guide/organisation-admins.md#how-to-invite-people",
+      "suggestions": ["Invite someone", "Set up self sign-up", "How do I resend an invitation?", "Why was an invitation refused?"]
+    },
+    {
+      "path": "/t/$tid/apps",
+      "title": "App access",
+      "area": "organisation",
+      "who": ["member", "admin", "owner"],
+      "can": [
+        "everyone sees which apps are enabled",
+        "owners and admins enable or disable apps",
+        "owners and admins grant a member an app role for the whole organisation or one workspace, and revoke it",
+        "owners and admins see each app's services (database, cache, queue) with their state, mode and place"
+      ],
+      "doc": "user-guide/organisation-admins.md#how-to-give-people-access-to-apps",
+      "suggestions": ["Give access to an app", "Why can't I see an app?", "Which apps are enabled?"]
+    },
+    {
+      "path": "/t/$tid/workspaces",
+      "title": "Workspaces",
+      "area": "organisation",
+      "who": ["member", "admin", "owner"],
+      "can": ["everyone lists the workspaces", "owners and admins create and rename workspaces"],
+      "doc": "user-guide/organisation-admins.md#how-to-create-a-workspace",
+      "suggestions": ["Create a workspace", "What is a workspace?"]
+    },
+    {
+      "path": "/t/$tid/roles",
+      "title": "Roles",
+      "area": "organisation",
+      "who": ["member", "admin", "owner"],
+      "can": [
+        "see each app's roles, the permissions they grant and which one is the default",
+        "read-only: roles apply in every organisation and operators change them"
+      ],
+      "doc": "guide/portal.md#using-it",
+      "suggestions": ["What can the default role do?", "Who changes app roles?"]
+    },
+    {
+      "path": "/t/$tid/collections",
+      "title": "Role collections",
+      "area": "organisation",
+      "who": ["admin", "owner"],
+      "can": [
+        "see the organisation's role collections: bundles of roles from one or more apps",
+        "owners and admins make a collection and give it to people instead of giving roles one by one"
+      ],
+      "doc": "user-guide/organisation-admins.md#how-to-give-people-access-to-apps",
+      "suggestions": ["Give a role collection", "What is a role collection?", "How do I give a collection to everyone who joins?"]
+    },
+    {
+      "path": "/t/$tid/collections/$id",
+      "title": "Role collection",
+      "area": "organisation",
+      "who": ["admin", "owner"],
+      "can": [
+        "change a collection's roles (each app's roles, the whole organisation or one workspace)",
+        "give it to people or directory groups, take it back, and see the invitations and sign-up links that use it"
+      ],
+      "doc": "user-guide/organisation-admins.md#how-to-give-people-access-to-apps",
+      "suggestions": ["Give a role collection", "Who holds this collection?", "What happens when I remove a role from it?"]
+    },
+    {
+      "path": "/t/$tid/agents",
+      "title": "Agents",
+      "area": "organisation",
+      "who": ["admin", "owner"],
+      "can": [
+        "create service accounts and AI agents; the client secret is shown once",
+        "rotate an agent's secret",
+        "deactivate (kill switch) or reactivate an agent",
+        "delete an agent"
+      ],
+      "doc": "user-guide/organisation-admins.md#how-to-create-a-service-account-or-ai-agent",
+      "suggestions": ["What is a service account?", "How does an agent act for a person?"]
+    },
+    {
+      "path": "/t/$tid/audit",
+      "title": "Audit log",
+      "area": "organisation",
+      "who": ["admin", "owner"],
+      "can": [
+        "filter events by actor, action and dates, and open one for its details and hashes",
+        "verify the hash chain",
+        "export the chosen dates",
+        "add, pause, resume, retry and delete streaming destinations; the signing secret is shown once"
+      ],
+      "doc": "user-guide/organisation-admins.md#how-to-read-and-export-the-audit-log",
+      "suggestions": ["What changed recently?", "How do I export the audit log?", "How do I stream audit events to our SIEM?"]
+    },
+    {
+      "path": "/t/$tid/scim",
+      "title": "Directory sync",
+      "area": "organisation",
+      "who": ["admin", "owner"],
+      "can": [
+        "see the SCIM base URL",
+        "owners create SCIM tokens (shown once) and revoke them",
+        "owners and admins map identity-provider groups to app roles and remove mappings"
+      ],
+      "doc": "user-guide/organisation-admins.md#how-to-sync-people-from-your-directory",
+      "suggestions": ["How do I connect Okta?", "How do I map a group to an app role?"]
+    },
+    {
+      "path": "/t/$tid/sso",
+      "title": "Single sign-on",
+      "area": "organisation",
+      "who": ["admin", "owner"],
+      "can": [
+        "owners and admins add and verify email domains (a TXT record to copy)",
+        "only owners remove a verified domain",
+        "only owners connect an OIDC or SAML identity provider and disconnect it; admins see the connection",
+        "copy the redirect URI, entity ID and metadata for the identity provider's administrator"
+      ],
+      "doc": "user-guide/organisation-admins.md#how-to-set-up-single-sign-on",
+      "suggestions": ["How do I set up single sign-on?", "Why is my domain not verified?"]
+    },
+    {
+      "path": "/t/$tid/settings",
+      "title": "Settings",
+      "area": "organisation",
+      "who": ["admin", "owner"],
+      "can": [
+        "owners and admins change the security policy: require a second factor, longest sign-in and idle time, email domains that may be invited",
+        "only owners change the IP allow-list and require single sign-on",
+        "see the plan and usage against its limits",
+        "owners delete the organisation by typing its name, and restore it while it is pending deletion",
+        "owners choose whether operators need approval for support access, and approve, deny or revoke requests; admins see them"
+      ],
+      "doc": "user-guide/organisation-admins.md#how-to-set-security-rules",
+      "suggestions": ["How do I require a second factor?", "How do I answer a support request?", "What does our plan allow?"]
+    },
+    {
+      "path": "/operator",
+      "title": "Installation: Dashboard",
+      "area": "installation",
+      "who": ["operator"],
+      "can": ["see how many tenants and users there are, by status, and each app with the number of tenants using it"],
+      "doc": "guide/portal.md#the-operator-area",
+      "suggestions": ["Is the installation healthy?", "How many organisations are there?"]
+    },
+    {
+      "path": "/operator/tenants",
+      "title": "Installation: Tenants",
+      "area": "installation",
+      "who": ["operator"],
+      "can": [
+        "list every organisation with status, plan, members and creation date; search and filter",
+        "create a tenant for a customer with an owner invitation"
+      ],
+      "doc": "user-guide/operators.md#how-to-create-an-organisation-for-a-customer",
+      "suggestions": ["Create an organisation for a customer", "Find a suspended organisation"]
+    },
+    {
+      "path": "/operator/tenants/$tenantId",
+      "title": "Installation: a tenant",
+      "area": "installation",
+      "who": ["operator"],
+      "can": [
+        "see the tenant's record, usage against its limits, and change its plan",
+        "see each app's bindings and assign an instance to a dedicated one that waits",
+        "lift the IP allow-list for an organisation that locked itself out",
+        "rename, suspend (with a reason) and resume, delete and restore",
+        "request, use and end support access; resend or redirect the owner invitation"
+      ],
+      "doc": "user-guide/operators.md#how-to-suspend-delete-or-restore-an-organisation",
+      "suggestions": ["How do I get support access?", "Change this tenant's plan"]
+    },
+    {
+      "path": "/operator/plans",
+      "title": "Installation: Plans",
+      "area": "installation",
+      "who": ["operator"],
+      "can": ["list plans with their limits, apps and data placement", "create and edit plans"],
+      "doc": "user-guide/operators.md#how-to-create-a-plan",
+      "suggestions": ["Create a plan", "What happens when a limit is lowered?"]
+    },
+    {
+      "path": "/operator/services",
+      "title": "Installation: Services",
+      "area": "installation",
+      "who": ["operator"],
+      "can": ["register Postgres servers and Valkey instances for app bindings", "test, drain, activate and remove them"],
+      "doc": "user-guide/operators.md#how-to-register-a-database-or-cache-server",
+      "suggestions": ["Register a database server", "Why can't I remove an instance?"]
+    },
+    {
+      "path": "/operator/apps",
+      "title": "Installation: Apps",
+      "area": "installation",
+      "who": ["operator"],
+      "can": ["list registered apps with the number of organisations using each", "register an app from its manifest"],
+      "doc": "user-guide/operators.md#how-to-register-an-app",
+      "suggestions": ["Register an app", "What is a manifest?"]
+    },
+    {
+      "path": "/operator/apps/$slug",
+      "title": "Installation: an app",
+      "area": "installation",
+      "who": ["operator"],
+      "can": [
+        "update the app from its manifest, with a preview of the changes",
+        "see the organisations using it",
+        "create, edit and delete its roles",
+        "create and revoke its client secrets, add, test, pause, resume, restart and delete its webhooks"
+      ],
+      "doc": "user-guide/operators.md#how-to-give-an-app-a-secret-or-a-webhook",
+      "suggestions": ["Give this app a secret", "Why is a webhook failing?"]
+    },
+    {
+      "path": "/operator/users",
+      "title": "Installation: Users",
+      "area": "installation",
+      "who": ["operator"],
+      "can": ["search every account by name or email"],
+      "doc": "user-guide/operators.md#how-to-manage-a-user-account",
+      "suggestions": ["Find a user", "How do I free an email address?"]
+    },
+    {
+      "path": "/operator/users/$userId",
+      "title": "Installation: a user",
+      "area": "installation",
+      "who": ["operator"],
+      "can": [
+        "see the profile and the organisations the user belongs to",
+        "deactivate and reactivate the account, revoke its tokens, delete it"
+      ],
+      "doc": "user-guide/operators.md#how-to-manage-a-user-account",
+      "suggestions": ["Deactivate this user", "What does deleting a user do?"]
+    },
+    {
+      "path": "/operator/assistant",
+      "title": "Installation: Assistant",
+      "area": "installation",
+      "who": ["operator"],
+      "can": [
+        "see whether the assistant is off, on or cannot use its configuration, and today's use",
+        "choose Anthropic, OpenAI or a local OpenAI-compatible model, with its address, model name and a write-only API key",
+        "test the connection, save, and turn the assistant on or off",
+        "set the sentence saying where answers come from, what the assistant may do and whether organisations start with it on"
+      ],
+      "doc": "guide/assistant.md#turning-it-on",
+      "suggestions": ["How do I connect a local model?", "How do I turn the assistant off?"]
+    },
+    {
+      "path": "/operator/audit",
+      "title": "Installation: Audit log",
+      "area": "installation",
+      "who": ["operator"],
+      "can": ["read the installation's own audit chain, filtered by action, actor and dates", "verify the chain"],
+      "doc": "guide/portal.md#the-operator-area",
+      "suggestions": ["What did operators change today?", "Verify the installation's chain"]
+    }
+  ]
+}

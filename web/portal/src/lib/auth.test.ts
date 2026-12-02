@@ -1,5 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it, vi } from "vitest";
-import { DevAuth, OidcAuth, RedirectingError, decodeJwt, safeReturnPath, type KeyValueStore } from "./auth";
+import { DevAuth, OidcAuth, RedirectingError, decodeJwt, safeReturnPath, type KeyValueStore, loadConfig } from "./auth";
 import { base64url, challengeFor, createPkce } from "./pkce";
 
 class MemoryStore implements KeyValueStore {
@@ -49,7 +50,7 @@ function setup(tokenResponses: Array<Response | (() => Response)> = []) {
   });
   const auth = new OidcAuth(
     { auth: "oidc", issuer, client_id: "matura-console" },
-    { fetch: fetch as typeof globalThis.fetch, storage, navigate, origin: "http://localhost:8080", basePath: "/portal", now: () => clock },
+    { fetch: fetch as typeof globalThis.fetch, storage, navigate, origin: "http://localhost:6001", basePath: "/portal", now: () => clock },
   );
   return { auth, storage, navigate, fetch, tokenBodies, tick: (ms: number) => (clock += ms) };
 }
@@ -84,7 +85,7 @@ describe("OidcAuth", () => {
     expect(url.origin + url.pathname).toBe(discovery.authorization_endpoint);
     expect(url.searchParams.get("response_type")).toBe("code");
     expect(url.searchParams.get("client_id")).toBe("matura-console");
-    expect(url.searchParams.get("redirect_uri")).toBe("http://localhost:8080/portal/callback");
+    expect(url.searchParams.get("redirect_uri")).toBe("http://localhost:6001/portal/callback");
     expect(url.searchParams.get("code_challenge_method")).toBe("S256");
     const saved = JSON.parse(s.storage.getItem("matura.portal.oidc")!);
     expect(url.searchParams.get("state")).toBe(saved.state);
@@ -96,9 +97,34 @@ describe("OidcAuth", () => {
     expect(await signIn(s)).toBe("/portal/members");
     expect(s.tokenBodies[0].get("grant_type")).toBe("authorization_code");
     expect(s.tokenBodies[0].get("code_verifier")).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    expect(s.storage.m.size).toBe(0);
+    // nothing of the sign-in stays but the provider's addresses
+    expect([...s.storage.m.keys()]).toEqual(["matura.portal.discovery"]);
+    expect([...s.storage.m.values()].join()).not.toMatch(/at1|rt1|eyJ/);
     expect(await s.auth.headers()).toEqual({ Authorization: "Bearer at1" });
     expect(s.auth.identity()).toMatchObject({ sub: "u1", email: "a@x.io" });
+  });
+
+  it("asks for the provider's addresses once per tab, and again for another issuer", async () => {
+    const s = setup();
+    await signIn(s).catch(() => {}); // no token reply: only the discovery matters here
+    const asked = () => s.fetch.mock.calls.filter(([u]) => String(u).endsWith("openid-configuration")).length;
+    expect(asked()).toBe(1);
+    const again = (issuer: string) =>
+      new OidcAuth({ auth: "oidc", issuer, client_id: "matura-console" }, { fetch: s.fetch as typeof globalThis.fetch, storage: s.storage, navigate: s.navigate, origin: "http://localhost:6001", basePath: "/portal" });
+    await expect(again(issuer).login("/portal/")).rejects.toBeInstanceOf(RedirectingError);
+    expect(asked()).toBe(1);
+    await expect(again(issuer + "-other").login("/portal/")).rejects.toBeInstanceOf(RedirectingError);
+    expect(asked()).toBe(2);
+  });
+
+  it("reads the configuration written into the page, else config.json", async () => {
+    const written = { auth: "oidc", issuer, client_id: "matura-console", product: 'A "<B>"' };
+    const doc = (content: string | null) => ({ querySelector: () => (content === null ? null : { getAttribute: () => content }) }) as unknown as Document;
+    const doFetch = vi.fn(async () => json({ auth: "dev", issuer: "", client_id: "" }));
+    expect(await loadConfig(doc(JSON.stringify(written)), doFetch as typeof fetch, "/portal")).toEqual(written);
+    expect(doFetch).not.toHaveBeenCalled();
+    for (const content of [null, "", "not json", "{}"]) expect((await loadConfig(doc(content), doFetch as typeof fetch, "/portal")).auth).toBe("dev");
+    expect(doFetch).toHaveBeenCalledWith("/portal/config.json", { cache: "no-store" });
   });
 
   it("refuses a callback whose state does not match", async () => {
@@ -143,7 +169,7 @@ describe("OidcAuth", () => {
     await vi.waitFor(() => expect(s.navigate).toHaveBeenCalledTimes(2));
     const url = new URL(s.navigate.mock.calls[1][0]);
     expect(url.searchParams.get("id_token_hint")).toBe("idt");
-    expect(url.searchParams.get("post_logout_redirect_uri")).toBe("http://localhost:8080/portal/");
+    expect(url.searchParams.get("post_logout_redirect_uri")).toBe("http://localhost:6001/portal/");
   });
 });
 
@@ -164,6 +190,23 @@ describe("decodeJwt", () => {
   });
 });
 
+describe("stepping up", () => {
+  it("asks for a second factor and remembers having asked until sign-out", async () => {
+    const s = setup([json({ access_token: jwt({ sub: "u" }), expires_in: 300 })]);
+    await signIn(s);
+    s.navigate.mockClear();
+    expect(s.auth.steppedUp()).toBe(false);
+    s.auth.stepUp();
+    await vi.waitFor(() => expect(s.navigate).toHaveBeenCalledOnce());
+    const url = new URL(s.navigate.mock.calls[0]![0]);
+    expect(url.searchParams.get("acr_values")).toBe("2");
+    expect(url.searchParams.get("prompt")).toBeNull();
+    expect(s.auth.steppedUp()).toBe(true);
+    s.auth.signOut();
+    expect(s.auth.steppedUp()).toBe(false);
+  });
+});
+
 describe("DevAuth", () => {
   it("sends the X-Matura-Dev headers of the chosen identity", async () => {
     const storage = new MemoryStore();
@@ -175,5 +218,87 @@ describe("DevAuth", () => {
       "X-Matura-Dev-Email": "o@x.io",
       "X-Matura-Dev-Operator": "true",
     });
+  });
+});
+
+describe("signing in again after a 401", () => {
+  const ok = () => json({ access_token: jwt({ sub: "u" }), expires_in: 300 });
+  const state = (s: ReturnType<typeof setup>) => new URL(s.navigate.mock.calls.at(-1)![0]).searchParams.get("state");
+
+  /** The same browser tab after the redirect: new memory, same session storage. */
+  function reload(s: ReturnType<typeof setup>) {
+    const next = setup([ok()]);
+    next.storage.m = s.storage.m;
+    return next;
+  }
+
+  it("redirects once, also when several requests fail together", async () => {
+    const s = setup([ok()]);
+    await signIn(s);
+    s.navigate.mockClear();
+    expect(s.auth.reauthenticate()).toBe(true);
+    expect(s.auth.reauthenticate()).toBe(true);
+    await vi.waitFor(() => expect(s.navigate).toHaveBeenCalledOnce());
+  });
+
+  it("does not redirect again when the new token is refused too", async () => {
+    const first = setup([ok()]);
+    await signIn(first);
+    first.auth.reauthenticate();
+    await vi.waitFor(() => expect(first.navigate).toHaveBeenCalledTimes(2));
+
+    const second = reload(first);
+    second.tick(5 * 60_000); // the user took their time at the identity provider
+    await second.auth.handleCallback(`?code=abc&state=${state(first)}`);
+    second.tick(1_000);
+    expect(second.auth.reauthenticate()).toBe(false);
+    expect(second.navigate).not.toHaveBeenCalled();
+    expect(await second.auth.headers()).toHaveProperty("Authorization");
+  });
+
+  it("tries again later, and after signing out", async () => {
+    const s = setup([ok()]);
+    await signIn(s);
+    s.auth.reauthenticate();
+    await vi.waitFor(() => expect(s.navigate).toHaveBeenCalledTimes(2));
+    const later = reload(s);
+    later.tick(61_000);
+    expect(later.auth.reauthenticate()).toBe(true);
+
+    const out = reload(s);
+    out.auth.signOut();
+    expect(out.auth.reauthenticate()).toBe(true);
+  });
+});
+
+describe("coming back from an action at the identity provider", () => {
+  const good = () => json({ access_token: jwt({ sub: "u1" }), expires_in: 300 });
+
+  async function goAndReturn(extra: Record<string, string>, answer: string, resume?: { unlink: string; sub: string }) {
+    const s = setup([good()]);
+    await expect(s.auth.login("/portal/account", extra, resume)).rejects.toBeInstanceOf(RedirectingError);
+    const url = new URL(s.navigate.mock.calls.at(-1)![0]);
+    const next = await s.auth.handleCallback(`?code=abc&state=${url.searchParams.get("state")}${answer}`);
+    return { ...s, url, next };
+  }
+
+  it("asks for the action and tells how it ended, once, on an address without Keycloak's parameters", async () => {
+    const s = await goAndReturn({ kc_action: "idp_link:google", max_age: "300" }, "&kc_action=idp_link&kc_action_status=cancelled");
+    expect(s.url.searchParams.get("kc_action")).toBe("idp_link:google");
+    expect(s.url.searchParams.get("max_age")).toBe("300");
+    expect(s.next).toBe("/portal/account");
+    expect(s.auth.returned()).toEqual({ action: "idp_link:google", status: "cancelled", resume: undefined });
+    s.auth.returnHandled();
+    expect(s.auth.returned()).toBeNull();
+  });
+
+  it("keeps what was to be done", async () => {
+    const s = await goAndReturn({ max_age: "300" }, "", { unlink: "google", sub: "u1" });
+    expect(s.auth.returned()).toEqual({ action: undefined, status: undefined, resume: { unlink: "google", sub: "u1" } });
+  });
+
+  it("believes no status it did not ask for, nor one it does not know", async () => {
+    expect((await goAndReturn({}, "&kc_action_status=success")).auth.returned()).toBeNull();
+    expect((await goAndReturn({ kc_action: "UPDATE_PASSWORD" }, "&kc_action_status=odd")).auth.returned()?.status).toBeUndefined();
   });
 });

@@ -1,7 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package store
 
 import (
 	"context"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -18,13 +21,15 @@ type FGAState struct {
 	BaseHash    string
 	Cursor      *int64 // nil: write every current fact again
 	SyncedAt    *time.Time
+	Skipped     int64 // changes the sync gave up on (SkipFGAChange)
 }
 
 func (s *Store) FGAState(ctx context.Context) (FGAState, error) {
 	var out FGAState
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `SELECT coalesce(store_id, ''), coalesce(base_model_id, ''), coalesce(base_hash, ''),
-			cursor, synced_at FROM fga_state`).Scan(&out.StoreID, &out.BaseModelID, &out.BaseHash, &out.Cursor, &out.SyncedAt)
+			cursor, synced_at, skipped FROM fga_state`).Scan(&out.StoreID, &out.BaseModelID, &out.BaseHash, &out.Cursor,
+			&out.SyncedAt, &out.Skipped)
 	})
 	return out, err
 }
@@ -74,6 +79,33 @@ func (s *Store) SetFGACursor(ctx context.Context, cursor *int64) error {
 	})
 }
 
+// AdvanceFGACursor moves the cursor after changes were applied. A cursor cleared meanwhile stays cleared, so that a
+// full sync asked for while a round ran (`maturad reconcile`) is not lost.
+func (s *Store) AdvanceFGACursor(ctx context.Context, cursor int64) error {
+	return s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE fga_state SET cursor = $1, synced_at = now() WHERE cursor IS NOT NULL`, cursor)
+		return err
+	})
+}
+
+// SkipFGAChange moves the sync's cursor past a change it cannot apply, counts it and records it in the installation's
+// audit log. Nothing applies the change afterwards; a full sync (a cleared cursor) mirrors what is then true.
+func (s *Store) SkipFGAChange(ctx context.Context, c Change, cause error) error {
+	reason := storable(cause.Error(), 500)
+	return s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE fga_state SET cursor = $1, synced_at = now(), skipped = skipped + 1
+			WHERE cursor < $1`, c.Seq)
+		if err != nil || tag.RowsAffected() == 0 { // passed already
+			return err
+		}
+		detail := map[string]any{"seq": c.Seq, "change": c.ID, "type": c.Type, "subject": c.Subject, "error": reason}
+		if c.TenantID != nil {
+			detail["tenant_id"] = *c.TenantID
+		}
+		return audit(ctx, tx, uuid.Nil, "fga.change_skipped", "fga/changes/"+strconv.FormatInt(c.Seq, 10), detail)
+	})
+}
+
 // FGAAppModel returns the OpenFGA model id written for the app's model with this hash ("" when none).
 func (s *Store) FGAAppModel(ctx context.Context, appID uuid.UUID, hash string) (string, error) {
 	var id string
@@ -116,13 +148,6 @@ func (s *Store) OutboxAfter(ctx context.Context, after int64, limit int) ([]Chan
 	}
 	var out []Change
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
-		var pruned int64
-		if err := tx.QueryRow(ctx, `SELECT pruned_through FROM outbox_horizon`).Scan(&pruned); err != nil {
-			return err
-		}
-		if after < pruned {
-			return ErrGone
-		}
 		rows, err := tx.Query(ctx, `SELECT o.seq, o.id, o.type, o.subject, o.tenant_id, o.version, o.created_at, o.payload
 			FROM outbox o WHERE o.seq > $1 ORDER BY o.seq LIMIT $2`, after, limit)
 		if err != nil {
@@ -133,9 +158,15 @@ func (s *Store) OutboxAfter(ctx context.Context, after int64, limit int) ([]Chan
 			err := r.Scan(&c.Seq, &c.ID, &c.Type, &c.Subject, &c.TenantID, &c.Version, &c.Time, &c.Payload)
 			return c, err
 		})
-		return err
+		if err != nil {
+			return err
+		}
+		return checkHorizon(ctx, tx, after)
 	})
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // AccessFacts is everything maturad mirrors into OpenFGA, and the outbox position it was read at.
@@ -155,7 +186,7 @@ func (s *Store) FGAFacts(ctx context.Context) (AccessFacts, error) {
 	}
 	var out AccessFacts
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, `SELECT coalesce(max(seq), 0) FROM outbox`).Scan(&out.Cursor); err != nil {
+		if err := tx.QueryRow(ctx, feedHead).Scan(&out.Cursor); err != nil {
 			return err
 		}
 		rows, err := tx.Query(ctx, `SELECT `+memberCols+` FROM membership m JOIN app_user u ON u.id = m.user_id

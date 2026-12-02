@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package secrets encrypts the secrets maturad must keep (database server admin passwords, placement role
 // passwords, webhook secrets) with envelope encryption (technical specification §9).
 //

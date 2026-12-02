@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package access connects maturad to OpenFGA (TS11, ADR 0005, technical specification §18): it keeps the
 // installation's store and models, mirrors Matura's own facts into it (Syncer), and serves apps' checks.
 package access

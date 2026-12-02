@@ -1,8 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package api
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -42,7 +45,13 @@ func (s *Server) kcFail(w http.ResponseWriter, r *http.Request, err error) {
 		var kerr *keycloak.Error
 		if errors.As(err, &kerr) {
 			s.log.ErrorContext(r.Context(), "keycloak refused", "err", err)
-			problem(w, http.StatusBadGateway, "keycloak-error", "the identity service refused: "+kerr.Body)
+			// the identity service's own words are for the log and for operators: a tenant's admin gets no view into
+			// how it is set up (docs/review/2026-11-29-backend.md A12)
+			detail := "the identity service refused the change; the installation's operators find its answer in maturad's log"
+			if principalFrom(r.Context()).Operator {
+				detail = "the identity service refused: " + kerr.Body
+			}
+			problem(w, http.StatusBadGateway, "keycloak-error", detail)
 			return
 		}
 		s.fail(w, r, err)
@@ -118,6 +127,10 @@ func (s *Server) deleteMySession(w http.ResponseWriter, r *http.Request) {
 		s.kcFail(w, r, err)
 		return
 	}
+	if err := s.revokeTokens(r.Context(), store.Scope{Operator: true}, uuid.Nil, p.UserID, id, store.RevokeSessionEnded); err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	s.auditKeycloak(r, uuid.Nil, "session.revoked", "users/"+p.UserID.String()+"/sessions/"+id, nil)
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -148,11 +161,21 @@ func (s *Server) signOutEverywhere(w http.ResponseWriter, r *http.Request) {
 				s.kcFail(w, r, err)
 				return
 			}
+			if err := s.revokeTokens(r.Context(), store.Scope{Operator: true}, uuid.Nil, p.UserID, x.ID, store.RevokeSessionEnded); err != nil {
+				s.fail(w, r, err)
+				return
+			}
 			n++
 		}
-	} else if err := s.kc.LogoutUser(r.Context(), p.UserID.String()); err != nil {
-		s.kcFail(w, r, err)
-		return
+	} else {
+		if err := s.kc.LogoutUser(r.Context(), p.UserID.String()); err != nil {
+			s.kcFail(w, r, err)
+			return
+		}
+		if err := s.revokeTokens(r.Context(), store.Scope{Operator: true}, uuid.Nil, p.UserID, "", store.RevokeSignedOut); err != nil {
+			s.fail(w, r, err)
+			return
+		}
 	}
 	s.auditKeycloak(r, uuid.Nil, "session.revoked_all", "users/"+p.UserID.String()+"/sessions",
 		map[string]any{"kept_current": keep})
@@ -192,11 +215,51 @@ func (s *Server) myMFA(w http.ResponseWriter, r *http.Request) {
 		"required": len(tenants) > 0, "required_by": tenants})
 }
 
-var errNotGoverned = errors.New("this person also belongs to other organisations and their email domain is not " +
-	"verified by yours, so only they (or the installation's operators) can change their sign-in")
+// errNotGoverned states the rule, not a guess at which part of it failed: the person may well belong to this
+// organisation only.
+var errNotGoverned = errors.New("your organisation does not govern this account, so only its holder (or the " +
+	"installation's operators) can see or change its sign-in. A company organisation governs an active member whose " +
+	"account it created, or whose verified email address is in a domain it has verified")
+
+// errInstallationAccount refuses a tenant action on an account that runs the installation.
+var errInstallationAccount = errors.New(errNotGoverned.Error() + ". Accounts that run this installation are " +
+	"managed by its operators")
+
+// defaultOperatorRole is the operator role where the authenticator names none (development sign-in).
+const defaultOperatorRole = "matura-operator"
+
+// operatorRole is the realm role that makes an account an operator's; empty when no account is.
+func (s *Server) operatorRole() string {
+	switch a := s.auth.(type) {
+	case JWTAuthenticator:
+		return a.OperatorRole
+	case *JWTAuthenticator:
+		return a.OperatorRole
+	}
+	return defaultOperatorRole
+}
+
+// installationAccount says whether the account holds the operator role. Such an account is outside tenant
+// governance (§16.3): verifying its address's domain, or having once created it, gives a tenant no say over it. When
+// Keycloak cannot say, the error is keycloak.ErrUnavailable (503), so a failure never reads as "no".
+func (s *Server) installationAccount(ctx context.Context, uid uuid.UUID) (bool, error) {
+	role := s.operatorRole()
+	if s.kc == nil || role == "" {
+		return false, nil
+	}
+	has, err := s.kc.HasRealmRole(ctx, uid.String(), role)
+	switch {
+	case errors.Is(err, keycloak.ErrNotFound): // no sign-in account to protect
+		return false, nil
+	case err != nil: // %v: whatever Keycloak answered, the caller is to try again
+		return false, fmt.Errorf("%w: reading the realm roles of account %s: %v", keycloak.ErrUnavailable, uid, err)
+	}
+	return has, nil
+}
 
 // governedMember checks a tenant owner or admin may act on a member's Keycloak account: the target is a member,
-// admins do not act on owners, and the tenant governs the person (store.GovernsUser). Operators (with approved support access) skip the governance rule.
+// admins do not act on owners, and the tenant governs the person (store.GovernsUser). Operators (with approved
+// support access) skip the governance rule. An operator's account is for operators only (installationAccount).
 func (s *Server) governedMember(w http.ResponseWriter, r *http.Request) (uuid.UUID, uuid.UUID, store.Scope, bool) {
 	tid, ok := pathUUID(w, r, "tid")
 	if !ok {
@@ -239,6 +302,18 @@ func (s *Server) governedMember(w http.ResponseWriter, r *http.Request) (uuid.UU
 			return tid, uid, sc, false
 		}
 	}
+	// after the governance rule, so that only a tenant that would otherwise act learns whose account it is
+	if !principalFrom(r.Context()).Operator {
+		operators, err := s.installationAccount(r.Context(), uid)
+		if err != nil {
+			s.kcFail(w, r, err)
+			return tid, uid, sc, false
+		}
+		if operators {
+			problem(w, http.StatusForbidden, "not-governed", errInstallationAccount.Error())
+			return tid, uid, sc, false
+		}
+	}
 	return tid, uid, sc, true
 }
 
@@ -264,6 +339,16 @@ func (s *Server) memberAction(w http.ResponseWriter, r *http.Request) {
 		action = "sign-out"
 	case strings.HasSuffix(raw, ":reset-mfa"):
 		action = "reset-mfa"
+	case strings.HasSuffix(raw, ":revoke-tokens"):
+		// this tenant's tokens only: needs no Keycloak and no governance (§21)
+		tid, err := uuid.Parse(r.PathValue("tid"))
+		uid, err2 := uuid.Parse(strings.TrimSuffix(raw, ":revoke-tokens"))
+		if err != nil || err2 != nil {
+			problem(w, http.StatusNotFound, "not-found", "not found")
+			return
+		}
+		s.revokeMemberTokens(w, r, tid, uid)
+		return
 	default:
 		problem(w, http.StatusNotFound, "not-found", "not found")
 		return
@@ -279,6 +364,10 @@ func (s *Server) memberAction(w http.ResponseWriter, r *http.Request) {
 			s.kcFail(w, r, err)
 			return
 		}
+		if err := s.revokeTokens(r.Context(), store.Scope{Operator: true}, uuid.Nil, uid, "", store.RevokeSignedOut); err != nil {
+			s.fail(w, r, err)
+			return
+		}
 		s.auditKeycloak(r, tid, "member.signed_out", target, nil)
 		w.WriteHeader(http.StatusNoContent)
 	case "reset-mfa":
@@ -290,6 +379,10 @@ func (s *Server) memberAction(w http.ResponseWriter, r *http.Request) {
 		n, err := s.kc.ResetSecondFactors(r.Context(), uid.String())
 		if err != nil {
 			s.kcFail(w, r, err)
+			return
+		}
+		if err := s.revokeTokens(r.Context(), store.Scope{Operator: true}, uuid.Nil, uid, "", store.RevokeMFAReset); err != nil {
+			s.fail(w, r, err)
 			return
 		}
 		s.auditKeycloak(r, tid, "member.mfa_reset", target, map[string]any{"removed": n})

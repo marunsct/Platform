@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package api
 
 import (
@@ -17,7 +19,7 @@ func (s *Server) listPlacements(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	sc, _, err := s.tenantAccess(r, tid, false)
+	sc, member, err := s.tenantAccess(r, tid, false)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -26,6 +28,42 @@ func (s *Server) listPlacements(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.fail(w, r, err)
 		return
+	}
+	if !seesInstallation(r, member) {
+		for i := range out {
+			out[i].HideInstallation()
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": nonNil(out)})
+}
+
+// seesInstallation says whether a caller sees, beside a tenant's storage, what names the installation's servers and
+// their users: the text of a failure or a drift finding, and the instance. Only operators do.
+func seesInstallation(r *http.Request, m store.Membership) bool {
+	return m.TenantRole == "operator" || principalFrom(r.Context()).Operator
+}
+
+// listTenantBindings is what Matura made for the tenant: one binding per app and service (§7.9). The text of a failure
+// and of a drift finding names servers and their users, which only the installation's operators see.
+func (s *Server) listTenantBindings(w http.ResponseWriter, r *http.Request) {
+	tid, ok := pathUUID(w, r, "tid")
+	if !ok {
+		return
+	}
+	sc, member, err := s.tenantAccess(r, tid, false)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	out, err := s.store.ListTenantBindings(r.Context(), sc, tid)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if !seesInstallation(r, member) {
+		for i := range out {
+			out[i].HideInstallation()
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": nonNil(out)})
 }

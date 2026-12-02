@@ -1,8 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package api
 
 import (
 	"encoding/json"
 	"net/http"
+
+	"github.com/google/uuid"
 
 	"github.com/marunsct/Platform/internal/store"
 )
@@ -23,13 +27,15 @@ func (s *Server) putPlan(w http.ResponseWriter, r *http.Request) {
 		Name             string          `json:"name"`
 		DataModeRequired *string         `json:"data_mode_required"`
 		DataModeDefault  string          `json:"data_mode_default"`
+		Dedicated        bool            `json:"dedicated"`
 		Limits           json.RawMessage `json:"limits"`
 	}
 	if !decode(w, r, &in) {
 		return
 	}
 	out, err := s.store.PutPlan(r.Context(), operatorScope(r), store.Plan{ID: r.PathValue("id"), Name: in.Name,
-		DataModeRequired: in.DataModeRequired, DataModeDefault: in.DataModeDefault, Limits: in.Limits})
+		DataModeRequired: in.DataModeRequired, DataModeDefault: in.DataModeDefault, Dedicated: in.Dedicated,
+		Limits: in.Limits})
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -105,6 +111,55 @@ func (s *Server) deleteDBServer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// assignDBServer says which database server a tenant's placement for an app is created on.
+func (s *Server) assignDBServer(w http.ResponseWriter, r *http.Request) {
+	tid, ok := pathUUID(w, r, "tid")
+	if !ok {
+		return
+	}
+	var in struct {
+		DBServerID uuid.UUID `json:"db_server_id"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if in.DBServerID == uuid.Nil {
+		problem(w, http.StatusUnprocessableEntity, "invalid", "db_server_id is required")
+		return
+	}
+	out, err := s.store.AssignDBServer(r.Context(), operatorScope(r), tid, r.PathValue("app"), in.DBServerID)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// assignInstance says which instance a tenant's binding of one of an app's services is created on.
+func (s *Server) assignInstance(w http.ResponseWriter, r *http.Request) {
+	tid, ok := pathUUID(w, r, "tid")
+	if !ok {
+		return
+	}
+	var in struct {
+		InstanceID uuid.UUID `json:"instance_id"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if in.InstanceID == uuid.Nil {
+		problem(w, http.StatusUnprocessableEntity, "invalid", "instance_id is required")
+		return
+	}
+	out, err := s.store.AssignInstance(r.Context(), operatorScope(r), tid, r.PathValue("app"), r.PathValue("service"),
+		in.InstanceID)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // testDBServer connects with the stored admin credentials and reports whether provisioning can use the server.

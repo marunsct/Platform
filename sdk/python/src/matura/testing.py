@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """A fake Matura issuer for tests: mint tokens for any tenant, roles and permissions without Keycloak."""
 
 from __future__ import annotations
@@ -45,7 +46,7 @@ class FakeIssuer:
         now = int(time.time())
         sub = user_id or str(uuid.uuid4())
         claims: dict[str, Any] = {
-            "iss": self.issuer, "aud": audience or self.audience, "sub": sub, "iat": now, "exp": now + ttl,
+            "typ": "Bearer", "iss": self.issuer, "aud": audience or self.audience, "sub": sub, "iat": now, "exp": now + ttl,
             "email": email or f"{sub[:8]}@example.test", "email_verified": True, "name": name or "Test User",
             "troles": tenant_roles or ["member"], "roles": roles or [], "perms": perms or [],
             "ver": {"u": 1, "m": 1, "t": 1}, "azp": audience or self.audience,

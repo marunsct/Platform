@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: Apache-2.0
 -- SCIM 2.0 provisioning (TS14, technical specification §19): bearer tokens per tenant, provisioned users, groups,
 -- group-to-role mappings and the grants those mappings created.
 

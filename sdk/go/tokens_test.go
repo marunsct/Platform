@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package matura_test
 
 import (
@@ -14,6 +16,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -231,11 +234,157 @@ func TestJWKSFetchCacheAndRotation(t *testing.T) {
 	if _, err := v.Verify(ctx, tok2); err != nil {
 		t.Fatalf("with the endpoint down: %v", err)
 	}
+	// the refresh runs beside the caller
+	eventually(t, "the refresh of the expired cache", func() bool { return fetches.Load() == 3 })
+	time.Sleep(50 * time.Millisecond) // let it end, so that the next call is within the pause rather than joining it
 	if _, err := v.Verify(ctx, tok2); err != nil {
 		t.Fatal(err)
 	}
+	time.Sleep(50 * time.Millisecond)
 	if n := fetches.Load(); n != 3 {
 		t.Fatalf("fetches = %d, want 3 (one failed attempt, then a pause)", n)
+	}
+}
+
+func eventually(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for " + what)
+		}
+	}
+}
+
+// certs is a JWKS endpoint that serves keys, or hangs until released.
+type certs struct {
+	*httptest.Server
+	fetches atomic.Int32
+	hang    atomic.Bool
+	release chan struct{}
+}
+
+func newCerts(t *testing.T, keys *matura.JWKS) *certs {
+	t.Helper()
+	c := &certs{release: make(chan struct{})}
+	c.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c.fetches.Add(1)
+		if c.hang.Load() {
+			select {
+			case <-c.release:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		_ = json.NewEncoder(w).Encode(keys)
+	}))
+	t.Cleanup(func() {
+		c.CloseClientConnections()
+		c.Close()
+	})
+	return c
+}
+
+func TestAHungJWKSEndpointHoldsNobodyWithAKnownKey(t *testing.T) {
+	iss, stranger := newIssuer(t), newIssuer(t)
+	stranger.Issuer = iss.Issuer
+	set := iss.JWKS()
+	srv := newCerts(t, set)
+	var clock atomic.Int64
+	clock.Store(time.Now().UnixNano())
+	v, err := matura.NewVerifier(matura.VerifierOptions{Issuer: iss.Issuer, Audience: "notes", JWKSURL: srv.URL,
+		UnknownKeyWait: 300 * time.Millisecond, Now: func() time.Time { return time.Unix(0, clock.Load()) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	tok := mustToken(t, iss, maturatest.TokenOptions{TTL: time.Hour})
+	if _, err := v.Verify(ctx, tok); err != nil {
+		t.Fatal(err)
+	}
+	srv.hang.Store(true)
+	clock.Add(int64(6 * time.Minute)) // the cache expired
+	for range 5 {
+		start := time.Now()
+		if _, err := v.Verify(ctx, tok); err != nil {
+			t.Fatal(err)
+		}
+		if took := time.Since(start); took > 100*time.Millisecond {
+			t.Fatalf("a known key waited %s for the fetch", took)
+		}
+	}
+	eventually(t, "the background fetch", func() bool { return srv.fetches.Load() == 2 })
+	// an unknown kid waits for the fetch in flight, but not for long, and is then refused
+	start := time.Now()
+	_, err = v.Verify(ctx, mustToken(t, stranger, maturatest.TokenOptions{}))
+	if took := time.Since(start); !errors.Is(err, matura.ErrInvalidToken) || errors.Is(err, matura.ErrKeysUnavailable) ||
+		took < 250*time.Millisecond || took > 2*time.Second {
+		t.Fatalf("an unknown kid: %v after %s", err, took)
+	}
+	if n := srv.fetches.Load(); n != 2 {
+		t.Fatalf("fetches = %d, want 2 (one at a time)", n)
+	}
+}
+
+func TestACancelledCallerDoesNotFailTheFetch(t *testing.T) {
+	iss := newIssuer(t)
+	set := iss.JWKS()
+	srv := newCerts(t, set)
+	srv.hang.Store(true)
+	v, err := matura.NewVerifier(matura.VerifierOptions{Issuer: iss.Issuer, Audience: "notes", JWKSURL: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok := mustToken(t, iss, maturatest.TokenOptions{})
+	gone, cancel := context.WithCancel(context.Background())
+	first := make(chan error, 1)
+	go func() {
+		_, err := v.Verify(gone, tok)
+		first <- err
+	}()
+	eventually(t, "the first fetch", func() bool { return srv.fetches.Load() == 1 })
+	cancel() // the first request's client disconnects
+	if err := <-first; !errors.Is(err, matura.ErrKeysUnavailable) || errors.Is(err, matura.ErrInvalidToken) {
+		t.Fatalf("the caller that left: %v", err)
+	}
+	close(srv.release)
+	if _, err := v.Verify(context.Background(), tok); err != nil {
+		t.Fatalf("the next caller: %v", err)
+	}
+	if n := srv.fetches.Load(); n != 1 {
+		t.Fatalf("fetches = %d, want 1", n)
+	}
+}
+
+func TestNoKeysAtAllIsUnavailableNotUnauthorized(t *testing.T) {
+	iss := newIssuer(t)
+	var fetches atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fetches.Add(1)
+		http.Error(w, "down", http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	v, err := matura.NewVerifier(matura.VerifierOptions{Issuer: iss.Issuer, Audience: "notes", JWKSURL: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok := mustToken(t, iss, maturatest.TokenOptions{})
+	for range 3 { // the first attempt, and calls within the pause after it
+		if _, err := v.Verify(context.Background(), tok); !errors.Is(err, matura.ErrKeysUnavailable) ||
+			errors.Is(err, matura.ErrInvalidToken) {
+			t.Fatalf("err = %v", err)
+		}
+	}
+	if n := fetches.Load(); n != 1 {
+		t.Fatalf("fetches = %d, want 1", n)
+	}
+	h := matura.Middleware(v)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("served") }))
+	r := httptest.NewRequest("GET", "/", nil)
+	r.Header.Set("Authorization", "Bearer "+tok)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "10" ||
+		w.Header().Get("WWW-Authenticate") != "" || strings.Contains(w.Body.String(), srv.URL) {
+		t.Fatalf("%d %v %s", w.Code, w.Header(), w.Body)
 	}
 }
 

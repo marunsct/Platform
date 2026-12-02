@@ -1,6 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
 """End-to-end check of the Python SDK against a running maturad in development mode (MATURA_AUTH=dev).
 
-    uv run --project sdk/python python scripts/e2e_python_sdk.py http://127.0.0.1:8080
+    uv run --project sdk/python python scripts/e2e_python_sdk.py http://127.0.0.1:6001
 
 Registers an app, creates a secret, two tenants and members through the API, then lets the SDK bootstrap and
 follow the change feed into SQLite contract tables, and checks the result. Exits non-zero on any mismatch.
@@ -17,7 +18,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from matura import Contract, MaturaAPI, Sync
 
-BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8080"
+BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:6001"
 SLUG = "e2e" + uuid.uuid4().hex[:6]
 
 
@@ -56,9 +57,11 @@ async def main() -> None:
         await sync.catch_up()
 
         # changes after the bootstrap arrive through the feed
-        await call("POST", f"/v1/tenants/{t1['id']}/members", as_user(alice), {"user_id": str(bob)}, 201)
+        # adding without an invitation takes the operator role (or a verified email domain)
+        await call("POST", f"/v1/tenants/{t1['id']}/members", as_user(alice, True), {"user_id": str(bob)}, 201)
+        # joining gives no role; one is granted by hand
         await call("POST", f"/v1/tenants/{t1['id']}/grants", as_user(alice),
-                   {"app": SLUG, "user_id": str(bob), "role": "viewer"}, 201)
+                   {"app": SLUG, "user_id": str(bob), "role": "admin"}, 201)
         await call("PATCH", f"/v1/tenants/{t1['id']}", as_user(alice), {"name": "A Corp"}, 200)
         await sync.catch_up()
 
@@ -71,7 +74,8 @@ async def main() -> None:
         checks = {
             "only the tenant that enabled the app": [tuple(t) for t in tenants] == [(t1["id"], "A Corp")],
             "both members": sorted(m[1] for m in members) == ["member", "owner"],
-            "bob's grant": [tuple(g) for g in grants] == [(str(bob), "viewer", "active")],
+            "bob's grants": sorted(tuple(g) for g in grants)
+            == [(str(bob), "admin", "active")],
             "roles": roles == ["admin", "viewer"],
             "tenant B absent": t2["id"] not in [t[0] for t in tenants],
         }

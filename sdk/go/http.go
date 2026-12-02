@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package matura
 
 import (
@@ -5,10 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
+	"strconv"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 )
 
 type principalKey struct{}
@@ -36,7 +38,8 @@ func unauthorized(w http.ResponseWriter, err error) {
 	problem(w, http.StatusUnauthorized, err.Error())
 }
 
-// Authenticate verifies the request's "Authorization: Bearer …" token. Errors wrap ErrInvalidToken.
+// Authenticate verifies the request's "Authorization: Bearer …" token. Errors wrap ErrInvalidToken, or
+// ErrKeysUnavailable (answer 503) when no signing key could be loaded.
 func Authenticate(ctx context.Context, v *Verifier, r *http.Request) (*Principal, error) {
 	tok, err := Bearer(r.Header.Get("Authorization"))
 	if err != nil {
@@ -59,7 +62,8 @@ func OnPrincipal(fn func(r *http.Request, p *Principal) error) MiddlewareOption 
 }
 
 // Middleware verifies the bearer token of every request and puts the principal in the request's context
-// (PrincipalFrom). Requests without a valid token get 401 problem+json.
+// (PrincipalFrom). Requests without a valid token get 401 problem+json; while no signing key can be loaded
+// (ErrKeysUnavailable) they get 503 with Retry-After instead, so that an outage signs nobody out.
 func Middleware(v *Verifier, opts ...MiddlewareOption) func(http.Handler) http.Handler {
 	var m middleware
 	for _, o := range opts {
@@ -68,6 +72,13 @@ func Middleware(v *Verifier, opts ...MiddlewareOption) func(http.Handler) http.H
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			p, err := Authenticate(r.Context(), v, r)
+			if errors.Is(err, ErrKeysUnavailable) {
+				// the next fetch attempt is at most RefetchMin away
+				w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(v.refetch.Seconds()))))
+				// the detail does not say why: that names the endpoint and the network error
+				problem(w, http.StatusServiceUnavailable, "sign-in cannot be checked at the moment; try again")
+				return
+			}
 			if err != nil {
 				unauthorized(w, err)
 				return
@@ -121,21 +132,31 @@ func RequireTenant() func(http.Handler) http.Handler {
 }
 
 // WebhookHandler receives Matura's signed events (POST /matura/events): it verifies the signature, parses the
-// CloudEvent and applies it in one transaction (contract §10.2). It answers 204 (applied, or already applied), 401
-// (bad signature), 400 (not a Matura event) or 500 (database error, so Matura retries).
+// CloudEvent and hands it to Apply (contract §10.2). It answers 204 (Apply returned nil), 401 (bad signature), 400
+// (not a Matura event: also when Apply's error wraps ErrInvalidEvent or ErrNotRouted) or 500 (any other error, so
+// Matura retries).
+//
+// For the contract tables, maturapg.NewWebhookHandler and maturapg.NewTenantWebhookHandler make one.
 type WebhookHandler struct {
-	Secrets   [][]byte   // the endpoint's signing secret (whsec_…); several during a rotation
-	Contract  *Contract  // applies the event and runs its hooks
-	DB        TxBeginner // each event is applied in one transaction
+	// Secrets are the signing secrets (whsec_…) a request may be signed with: normally the endpoint's one. After an
+	// operator rotates it (:rotate-secret) Matura signs with the new and the replaced secret until the overlap ends,
+	// so either one is accepted; give the new one before then. Give two also while an endpoint is being replaced by
+	// another, which gets a secret of its own.
+	Secrets [][]byte
+	// Apply writes the event down, once: an event may arrive again, and out of order.
+	Apply     func(ctx context.Context, e *Event) error
 	Tolerance time.Duration
 	Now       func() time.Time
 	MaxBytes  int64                            // largest body accepted (default 1 MiB)
-	OnError   func(r *http.Request, err error) // database and hook errors, for logging
+	OnError   func(r *http.Request, err error) // Apply's errors, for logging
+	// Revocations, when set, get each matura.revocation.created event (the Verifier using them then refuses the
+	// revoked tokens at once).
+	Revocations *Revocations
 }
 
 // NewWebhookHandler returns a handler for one signing secret.
-func NewWebhookHandler(secret string, contract *Contract, db TxBeginner) *WebhookHandler {
-	return &WebhookHandler{Secrets: [][]byte{[]byte(secret)}, Contract: contract, DB: db}
+func NewWebhookHandler(secret string, apply func(ctx context.Context, e *Event) error) *WebhookHandler {
+	return &WebhookHandler{Secrets: [][]byte{[]byte(secret)}, Apply: apply}
 }
 
 func (h *WebhookHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -175,12 +196,16 @@ func (h *WebhookHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusBadRequest, "the body is not a CloudEvent")
 		return
 	}
-	err = pgx.BeginFunc(r.Context(), h.DB, func(tx pgx.Tx) error {
-		_, err := h.Contract.Apply(r.Context(), tx, &e)
-		return err
-	})
+	if h.Revocations != nil {
+		h.Revocations.Apply(&e)
+	}
+	if h.Apply == nil {
+		err = errors.New("matura: the webhook handler has no Apply")
+	} else {
+		err = h.Apply(r.Context(), &e)
+	}
 	switch {
-	case errors.Is(err, ErrInvalidEvent):
+	case errors.Is(err, ErrInvalidEvent), errors.Is(err, ErrNotRouted):
 		problem(w, http.StatusBadRequest, err.Error())
 	case err != nil:
 		if h.OnError != nil {

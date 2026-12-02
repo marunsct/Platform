@@ -1,0 +1,20 @@
+{
+  "replies": [
+    {"text": "I need two details.", "tool_calls": [{"name": "ask", "input": {"questions": [
+      {"header": "Email", "question": "What is their email address?", "kind": "text", "options": null, "source": null, "source_arg": null, "format": "email"},
+      {"header": "Role", "question": "Which organisation role should they have?", "kind": "one", "options": null, "source": "tenant_roles", "source_arg": null, "format": null}
+    ]}}]},
+    {"text": "Answer the questions above and I will prepare the invitation."},
+    {"tool_calls": [{"name": "invite_member", "input": {"email": "new.person@example.test", "tenant_role": "member", "app_roles": [], "reason": "You asked to invite someone."}}]},
+    {"text": "Check the card and send the invitation when it is right."},
+    {"tool_calls": [{"name": "ask", "input": {"questions": [
+      {"header": "Member", "question": "Who should get access?", "kind": "one", "options": null, "source": "members", "source_arg": null, "format": null},
+      {"header": "App", "question": "To which app?", "kind": "one", "options": null, "source": "apps", "source_arg": null, "format": null}
+    ]}}]},
+    {"text": "Choose the person and the app above."},
+    {"tool_calls": [{"name": "read_doc", "input": {"section_id": "user-guide/organisation-admins.md#how-to-invite-people"}}]},
+    {"text": "Invitations are sent by email and expire after a while; you can resend one from the Invitations page."},
+    {"tool_calls": [{"name": "handoff", "input": {"page": "/t/$tid/sso", "operation_id": null, "fields": [{"name": "name", "value": "Company sign-in"}]}}]},
+    {"text": "Single sign-on needs a client secret, so it is set up on its page."}
+  ]
+}

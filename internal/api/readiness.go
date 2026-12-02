@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package api
 
 import (
@@ -11,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/marunsct/Platform/internal/metrics/stats"
 	"github.com/marunsct/Platform/internal/readiness"
 	"github.com/marunsct/Platform/internal/store"
 )
@@ -26,17 +29,25 @@ func (s *Server) SetReadiness(in readiness.Install) {
 	s.trust.reset()
 }
 
-// readinessFacts gathers the installation's real state: tenant policies and audit destinations, every audit chain
-// recomputed, webhook health and the newest evidence of each kind.
+// readinessFacts gathers the installation's real state: tenant policies and audit destinations, what the background
+// verification found of every audit chain, webhook health and the newest evidence of each kind. It walks no audit
+// chain: recomputing them takes far longer than a request may (the privacy worker does it).
 func (s *Server) readinessFacts(ctx context.Context) (readiness.Facts, error) {
 	op := store.Scope{Operator: true}
 	f := readiness.Facts{Now: time.Now().UTC(), Install: s.install,
-		Latest: map[string]*readiness.Evidence{}, Recent: map[string]int{}}
-	v, err := s.store.VerifyAudit(ctx, op, uuid.Nil)
+		Latest: map[string]*readiness.Evidence{}, Recent: map[string]int{},
+		UntrustedForwarded: stats.UntrustedForwardedCount()}
+	chains, err := s.store.AuditVerifications(ctx, op)
 	if err != nil {
 		return f, err
 	}
-	f.Installation = chain(v)
+	f.Installation = chain(chains[uuid.Nil], f.Now)
+	if f.AccessChangesPending, err = s.store.AccessChangesPending(ctx); err != nil {
+		return f, err
+	}
+	if f.DatabaseRole, err = s.store.RuntimeRoleProblem(ctx); err != nil {
+		return f, err
+	}
 	postures, err := s.store.TenantPostures(ctx)
 	if err != nil {
 		return f, err
@@ -45,13 +56,12 @@ func (s *Server) readinessFacts(ctx context.Context) (readiness.Facts, error) {
 		t := readiness.Tenant{ID: p.Tenant.ID, Slug: p.Tenant.Slug, Kind: p.Tenant.Kind, Status: p.Tenant.Status,
 			PolicySet: p.Policy.Version > 0, RequireMFA: p.Policy.RequireMFA, SessionMaxAge: p.Policy.SessionMaxAge,
 			IdleTimeout: p.Policy.IdleTimeout, AllowedEmailDomains: len(p.Policy.AllowedEmailDomains),
-			IPAllowlist: len(p.Policy.IPAllowlist), SinksActive: p.SinksActive, SinksFailing: p.SinksFailing}
+			IPAllowlist: len(p.Policy.IPAllowlist), SinksActive: p.SinksActive, SinksFailing: p.SinksFailing,
+			LastAccessReview: p.LastAccessReview, Agents: p.Agents, AgentsWithoutOwner: p.AgentsWithoutOwner,
+			Oversight90d: p.Oversight90d, RetentionDays: p.RetentionDays,
+			SSOCertificateExpiresAt: p.SSOCertificateExpiresAt, DomainsFailingCheck: p.DomainsFailingCheck}
 		if t.Status == "active" {
-			v, err := s.store.VerifyAudit(ctx, op, t.ID)
-			if err != nil {
-				return f, err
-			}
-			t.Audit = chain(v)
+			t.Audit = chain(chains[t.ID], f.Now)
 		}
 		f.Tenants = append(f.Tenants, t)
 	}
@@ -59,7 +69,18 @@ func (s *Server) readinessFacts(ctx context.Context) (readiness.Facts, error) {
 	if err != nil {
 		return f, err
 	}
-	f.Webhooks = readiness.Webhooks{Active: w.Active, Failing: w.Failing, Disabled: w.Disabled, Dropped: w.Dropped}
+	f.Webhooks = readiness.Webhooks{Active: w.Active, Failing: w.Failing, Failed: w.Failed,
+		Disabled: w.Disabled, Dropped: w.Dropped}
+	tokens, err := s.store.ListOperatorTokens(ctx, op)
+	if err != nil {
+		return f, err
+	}
+	for _, t := range tokens {
+		if t.Live(f.Now) {
+			f.OperatorTokens = append(f.OperatorTokens, readiness.OperatorToken{Name: t.Name, CreatedAt: t.CreatedAt,
+				LastUsedAt: t.LastUsedAt, ExpiresAt: t.ExpiresAt})
+		}
+	}
 	since := f.Now.Add(-90 * 24 * time.Hour)
 	for kind := range readiness.EvidenceKinds {
 		latest, err := s.store.ListEvidence(ctx, op, kind, nil, 1)
@@ -80,10 +101,20 @@ func (s *Server) readinessFacts(ctx context.Context) (readiness.Facts, error) {
 	return f, nil
 }
 
-func chain(v store.AuditVerification) readiness.Chain {
-	c := readiness.Chain{OK: v.OK, Events: v.Events}
-	if v.FirstBreak != nil {
+// auditCheckAge is how old a chain's verification may be and still count.
+const auditCheckAge = 24 * time.Hour
+
+// chain is a chain's control state from its stored verification (the zero value: none). A known break stays one
+// however old it is; otherwise a chain counts only when it was checked to its head lately.
+func chain(v store.ChainVerification, now time.Time) readiness.Chain {
+	c := readiness.Chain{Events: v.Events}
+	switch {
+	case v.FirstBreak != nil:
 		c.Reason = "seq " + strconv.FormatInt(v.FirstBreak.Seq, 10) + ": " + v.FirstBreak.Reason
+	case v.CheckedAt == nil || now.Sub(*v.CheckedAt) > auditCheckAge:
+		c.Reason = "not yet verified: no check has reached the end of this chain in the last 24 hours"
+	default:
+		c.OK = v.OK
 	}
 	return c
 }
@@ -101,12 +132,47 @@ func (s *Server) report(ctx context.Context) (readiness.Report, error) {
 	return readiness.Evaluate(f), nil
 }
 
+// keyCheckTimeout bounds the check of stored secrets in a report, which calls the key services.
+const keyCheckTimeout = 15 * time.Second
+
+// storedKeys checks the stored secrets against the configured keys (nil without a key ring).
+func (s *Server) storedKeys(ctx context.Context) *readiness.StoredKeys {
+	if s.ring == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, keyCheckTimeout)
+	defer cancel()
+	st, err := s.store.KeyStatus(ctx, s.ring)
+	if err != nil {
+		s.log.WarnContext(ctx, "stored secrets not checked", "err", err)
+		return &readiness.StoredKeys{CheckFailed: true}
+	}
+	out := &readiness.StoredKeys{PreviousKeyItems: st.PreviousKeyItems, UnopenableItems: st.UnopenableItems}
+	for _, k := range st.Keys {
+		switch {
+		case k.Role == store.KeyNotConfigured:
+			out.NotConfigured = append(out.NotConfigured, k.KeyID)
+		case k.Error != "":
+			out.Failing = append(out.Failing, k.KeyID)
+		case k.Removable:
+			out.Removable = append(out.Removable, k.KeyID)
+		}
+		if k.Role == store.KeyPrevious && k.Items > 0 {
+			out.Needed = append(out.Needed, k.KeyID)
+		}
+	}
+	return out
+}
+
+// GET /admin/v1/readiness. Only this report, not the public trust page, calls the key services.
 func (s *Server) getReadiness(w http.ResponseWriter, r *http.Request) {
-	rep, err := s.report(r.Context())
+	f, err := s.readinessFacts(r.Context())
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
+	f.StoredKeys = s.storedKeys(r.Context())
+	rep := readiness.Evaluate(f)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, rep)
 }

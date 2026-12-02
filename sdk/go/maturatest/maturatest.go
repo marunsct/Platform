@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package maturatest is a fake Matura issuer for tests: mint tokens for any tenant, roles and permissions without
 // Keycloak, and sign events as Matura's webhooks do.
 package maturatest
@@ -122,7 +124,7 @@ func (i *Issuer) Token(o TokenOptions) (string, error) {
 		troles = []string{"member"}
 	}
 	claims := map[string]any{
-		"iss": i.Issuer, "aud": aud, "sub": sub, "iat": now.Unix(), "exp": now.Add(ttl).Unix(), "email": email,
+		"typ": "Bearer", "iss": i.Issuer, "aud": aud, "sub": sub, "iat": now.Unix(), "exp": now.Add(ttl).Unix(), "email": email,
 		"email_verified": true, "name": name, "troles": troles, "roles": nonNil(o.Roles), "perms": nonNil(o.Perms),
 		"ver": map[string]int{"u": 1, "m": 1, "t": 1}, "azp": aud,
 	}

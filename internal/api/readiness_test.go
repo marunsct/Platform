@@ -1,7 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package api_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"io"
@@ -11,9 +14,11 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/marunsct/Platform/internal/api"
 	"github.com/marunsct/Platform/internal/ids"
+	"github.com/marunsct/Platform/internal/privacy"
 	"github.com/marunsct/Platform/internal/readiness"
 	"github.com/marunsct/Platform/internal/secrets"
 	"github.com/marunsct/Platform/internal/store"
@@ -21,25 +26,34 @@ import (
 )
 
 var (
-	devInstall  = readiness.Install{Product: "Matura", Env: "development", Auth: "dev", PublicURL: "http://localhost:8080"}
-	prodInstall = readiness.Install{Product: "Acme Cloud", Env: "production", Auth: "oidc", KEKConfigured: true,
-		SMTPConfigured: true, MetricsEnabled: true, PublicURL: "https://id.acme.example", TrustPage: true,
-		SecurityContact: "security@acme.example"}
+	devInstall  = readiness.Install{Product: "Matura", Env: "development", Auth: "dev", PublicURL: "http://localhost:6001"}
+	prodInstall = readiness.Install{Product: "Acme Cloud", Env: "production", Auth: "oidc", KEKConfigured: true, TenantKeys: true,
+		SMTPConfigured: true, MetricsEnabled: true, OperatorSecondFactor: true, PublicURL: "https://id.acme.example", TrustPage: true,
+		SecurityContact: "security@acme.example",
+		// the count of requests with an untrusted X-Forwarded-For is the process's, which other tests add to
+		TrustedProxies: 1}
 )
 
 // setupInstall serves the API with a given installation configuration (the authenticator stays the dev one, so
 // the tests can act as anyone).
 func setupInstall(t *testing.T, in readiness.Install) *httptest.Server {
+	srv, _ := setupInstallStore(t, in)
+	return srv
+}
+
+// setupInstallStore also returns the store, for tests that run the background verification.
+func setupInstallStore(t *testing.T, in readiness.Install) (*httptest.Server, *store.Store) {
 	pool := testdb.New(t)
 	keys, err := secrets.NewLocal(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := api.New(store.New(pool), api.DevAuthenticator{}, keys, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	st := store.New(pool)
+	server := api.New(st, api.DevAuthenticator{}, keys, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	server.SetReadiness(in)
 	srv := httptest.NewServer(server.Handler())
 	t.Cleanup(srv.Close)
-	return srv
+	return srv, st
 }
 
 func statuses(t *testing.T, rep map[string]any) map[string]string {
@@ -68,13 +82,17 @@ func TestReadinessDevVersusProduction(t *testing.T) {
 			"install-production": "pass", "install-tls": "pass", "install-smtp": "pass", "install-metrics": "pass"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			srv := setupInstall(t, tc.in)
+			srv, st := setupInstallStore(t, tc.in)
 			op := client{t: t, srv: srv, user: ids.New(), op: true}
 			owner := client{t: t, srv: srv, user: ids.New()}
 			owner.must(http.StatusForbidden, "GET", "/admin/v1/readiness", nil)
 
 			acme := owner.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "acme", "name": "Acme"})
 			aid := acme["id"].(string)
+			// the audit chains count once the background verification has been through them
+			if err := (&privacy.Worker{Store: st}).Verify(context.Background()); err != nil {
+				t.Fatal(err)
+			}
 			rep := op.must(http.StatusOK, "GET", "/admin/v1/readiness", nil)
 			got := statuses(t, rep)
 			for id, want := range tc.install {
@@ -96,6 +114,9 @@ func TestReadinessDevVersusProduction(t *testing.T) {
 				"require_mfa": true, "session_max_age": 28800, "idle_timeout": 1800,
 				"allowed_email_domains": []string{"acme.example"}})
 			owner.must(http.StatusCreated, "POST", "/v1/tenants/"+aid+"/audit/sinks", map[string]any{"url": "http://siem.test/in"})
+			review := owner.must(http.StatusCreated, "POST", "/v1/tenants/"+aid+"/access-reviews", map[string]any{
+				"name": "Q4", "due_at": time.Now().Add(48 * time.Hour), "on_pending": "keep"})
+			owner.must(http.StatusOK, "POST", "/v1/tenants/"+aid+"/access-reviews/"+review["id"].(string)+":complete", nil)
 			for _, kind := range []string{"restore-test", "access-review", "vulnerability-scan"} {
 				op.must(http.StatusCreated, "POST", "/admin/v1/evidence", map[string]any{"kind": kind, "passed": true,
 					"details": map[string]any{"by": "test"}})
@@ -103,7 +124,7 @@ func TestReadinessDevVersusProduction(t *testing.T) {
 			rep = op.must(http.StatusOK, "GET", "/admin/v1/readiness", nil)
 			got = statuses(t, rep)
 			for _, id := range []string{"tenant-mfa", "tenant-security-policy", "tenant-session-limits",
-				"tenant-invite-domains", "tenant-audit-streaming", "install-restore-test", "install-access-review",
+				"tenant-invite-domains", "tenant-audit-streaming", "install-restore-test", "install-access-review", "tenant-access-review",
 				"install-vulnerability-scan", "install-audit-chain", "tenant-audit-chain"} {
 				if got[id] != "pass" {
 					t.Errorf("after fixes %s: %s", id, got[id])

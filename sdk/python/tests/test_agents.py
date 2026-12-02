@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Agent identity in the Python SDK (TS15): principal kind and actor, protected-resource metadata."""
 
 import pytest

@@ -1,0 +1,17 @@
+{
+  "name": "@matura/e2e",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Browser and end-to-end tests against the Compose stack (scripts/e2e.sh)",
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.0",
+    "@playwright/test": "1.64.0",
+    "axe-core": "4.14.0",
+    "oidc-client-ts": "3.5.0"
+  }
+}

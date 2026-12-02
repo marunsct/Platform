@@ -1,0 +1,476 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Matura's sign-in pages (portal redesign §7.5): Keycloak's keycloak.v2 pages, which are PatternFly, drawn like the
+   family of served pages: a bright canvas, the product mark above one centred card of 420 px, pine green for the
+   primary action, light and dark following the system. Keycloak's pages allow fonts from Keycloak itself. */
+
+@font-face {
+  font-family: "Instrument Sans Variable";
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url("../fonts/instrument-sans-latin-wght-normal.woff2") format("woff2-variations");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Instrument Sans Variable";
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url("../fonts/instrument-sans-latin-ext-wght-normal.woff2") format("woff2-variations");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329,
+    U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+/* Tokens: the values of web/portal/src/styles.css. Then the PatternFly variables that Keycloak's pages draw with. */
+html.login-pf {
+  color-scheme: light dark;
+
+  --bg: light-dark(oklch(0.975 0.004 200), oklch(0.16 0.008 210));
+  --bg-elevated: light-dark(oklch(1 0 0), oklch(0.2 0.009 210));
+  --bg-subtle: light-dark(oklch(0.96 0.005 200), oklch(0.14 0.008 210));
+  --bg-muted: light-dark(oklch(0.945 0.007 200), oklch(0.25 0.01 210));
+  --fg: light-dark(oklch(0.21 0.015 220), oklch(0.95 0.005 200));
+  --fg-muted: light-dark(oklch(0.45 0.015 220), oklch(0.74 0.01 200));
+  --border: light-dark(oklch(0.9 0.006 210), oklch(0.28 0.01 210));
+  --border-strong: light-dark(oklch(0.63 0.01 210), oklch(0.5 0.012 210));
+  --accent: light-dark(oklch(0.47 0.1 172), oklch(0.76 0.12 172));
+  --accent-hover: light-dark(oklch(0.42 0.1 172), oklch(0.82 0.11 172));
+  --accent-fg: light-dark(oklch(0.99 0 0), oklch(0.17 0.02 190));
+  --accent-subtle: light-dark(oklch(0.95 0.03 172), oklch(0.3 0.05 172));
+  --accent-text: light-dark(oklch(0.42 0.1 172), oklch(0.8 0.11 172));
+  --danger: light-dark(oklch(0.53 0.19 27), oklch(0.68 0.17 27));
+  --danger-subtle: light-dark(oklch(0.96 0.03 27), oklch(0.3 0.07 27));
+  --success: light-dark(oklch(0.5 0.12 150), oklch(0.74 0.13 150));
+  --success-subtle: light-dark(oklch(0.96 0.04 150), oklch(0.29 0.05 150));
+  --warning: light-dark(oklch(0.5 0.11 70), oklch(0.8 0.12 85));
+  --warning-subtle: light-dark(oklch(0.96 0.05 85), oklch(0.31 0.05 85));
+  --shadow-edge: light-dark(var(--border), oklch(0.37 0.012 210));
+  --shadow-3: 0 0 0 1px var(--shadow-edge), 0 24px 60px -16px light-dark(oklch(0.2 0.02 220 / 0.3), transparent),
+    0 24px 60px -12px light-dark(transparent, oklch(0 0 0 / 0.7));
+  --font-sans: "Instrument Sans Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --pf-v5-global--FontFamily--text: var(--font-sans);
+  --pf-v5-global--FontFamily--heading: var(--font-sans);
+  --pf-v5-global--FontFamily--sans-serif: var(--font-sans);
+  --pf-v5-global--FontFamily--monospace: var(--font-mono);
+  --pf-v5-global--FontSize--md: 0.875rem;
+  --pf-v5-global--BorderRadius--sm: 6px;
+  --pf-v5-global--Color--100: var(--fg);
+  --pf-v5-global--Color--200: var(--fg-muted);
+  --pf-v5-global--BackgroundColor--100: var(--bg-elevated);
+  --pf-v5-global--BorderColor--100: var(--border);
+  --pf-v5-global--BorderColor--200: var(--border-strong);
+  --pf-v5-global--primary-color--100: var(--accent);
+  --pf-v5-global--primary-color--200: var(--accent-hover);
+  --pf-v5-global--active-color--100: var(--accent);
+  --pf-v5-global--link--Color: var(--accent-text);
+  --pf-v5-global--link--Color--hover: var(--accent-text);
+  --pf-v5-global--link--Color--visited: var(--accent-text);
+  --pf-v5-global--danger-color--100: var(--danger);
+  --pf-v5-global--warning-color--100: var(--warning);
+  --pf-v5-global--success-color--100: var(--success);
+}
+
+/* The page: the canvas, the mark and name, the card. */
+.login-pf body,
+html.login-pf {
+  background: var(--bg);
+}
+.login-pf body {
+  min-height: 100vh;
+  color: var(--fg);
+  font-family: var(--font-sans);
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  -webkit-font-smoothing: antialiased;
+}
+.login-pf .pf-v5-c-login {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+  padding: 2rem 1rem;
+}
+.login-pf .pf-v5-c-login__container {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+  width: 100%;
+  max-width: 420px;
+  margin: 0;
+  padding: 0;
+}
+.login-pf .pf-v5-c-login__header {
+  margin: 0;
+  padding: 0;
+}
+.login-pf .pf-v5-c-login__header .pf-v5-c-brand {
+  margin: 0;
+}
+.login-pf #kc-header-wrapper {
+  color: var(--fg) !important; /* Keycloak's stylesheet makes it white with !important */
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.5rem;
+  letter-spacing: normal;
+  text-transform: capitalize;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.login-pf #kc-header-wrapper::before {
+  content: "";
+  display: block;
+  width: 2rem;
+  height: 2rem;
+  margin: 0 auto 0.5rem;
+  border-radius: 6px;
+  background: radial-gradient(circle, var(--bg) 0 4px, var(--fg) 4.5px);
+}
+.login-pf .pf-v5-c-login__main {
+  align-self: stretch; /* PatternFly puts it at the start of its grid */
+  margin: 0;
+  background: var(--bg-elevated);
+  border-radius: 14px;
+  box-shadow: var(--shadow-3);
+}
+.login-pf .pf-v5-c-login__main-header {
+  border-top: 0;
+  padding: 2rem 2rem 0.75rem;
+}
+.login-pf .pf-v5-c-login__main-header #kc-page-title {
+  font-size: 1.625rem;
+  font-weight: 600;
+  line-height: 2rem;
+  letter-spacing: -0.015em;
+  overflow-wrap: anywhere;
+}
+.login-pf .pf-v5-c-login__main-body {
+  padding: 0 2rem;
+}
+.login-pf .pf-v5-c-login__main > .pf-v5-c-login__main-body {
+  padding-bottom: 2rem;
+}
+.login-pf .pf-v5-c-login__main-footer {
+  margin: 0;
+  padding: 0;
+}
+.login-pf .pf-v5-c-login__main-footer .pf-v5-c-login__main-body {
+  padding: 0;
+}
+.login-pf .pf-v5-c-login__main-footer-band {
+  margin: 1.25rem 0 0;
+  padding: 1rem 0 0;
+  border-top: 1px solid var(--border);
+  background: none;
+  color: var(--fg-muted);
+  text-align: center;
+}
+.login-pf .pf-v5-c-login__main-footer-band-item {
+  padding: 0;
+}
+@media (max-width: 30rem) {
+  .login-pf .pf-v5-c-login {
+    justify-content: flex-start;
+  }
+  .login-pf .pf-v5-c-login__main-header {
+    padding: 1.5rem 1.25rem 0.75rem;
+  }
+  .login-pf .pf-v5-c-login__main-body {
+    padding: 0 1.25rem;
+  }
+  .login-pf .pf-v5-c-login__main > .pf-v5-c-login__main-body {
+    padding-bottom: 1.5rem;
+  }
+}
+
+.login-pf :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.login-pf a {
+  color: var(--accent-text);
+}
+.login-pf #kc-info a,
+.login-pf p a {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.login-pf .instruction,
+.login-pf #kc-info-message p,
+.login-pf #kc-error-message p {
+  margin-bottom: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+/* Fields. PatternFly draws a field's outline on the wrapper's pseudo-elements; here the wrapper has the border. */
+.login-pf .pf-v5-c-form {
+  --pf-v5-c-form--GridGap: 1rem;
+}
+.login-pf .pf-v5-c-form__label-text {
+  font-weight: 500;
+}
+.login-pf .pf-v5-c-form-control {
+  min-height: 2.5rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  color: var(--fg);
+}
+.login-pf .pf-v5-c-form-control::before,
+.login-pf .pf-v5-c-form-control::after {
+  display: none;
+}
+.login-pf .pf-v5-c-form-control > :is(input, select, textarea) {
+  color: var(--fg);
+  background-color: transparent;
+}
+.login-pf .pf-v5-c-form-control > select option {
+  background: var(--bg-elevated);
+}
+.login-pf .pf-v5-c-form-control:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.login-pf .pf-v5-c-form-control > :focus-visible {
+  outline: none; /* the wrapper shows it */
+}
+.login-pf .pf-v5-c-form-control.pf-m-error {
+  border-color: var(--danger);
+}
+.login-pf .pf-v5-c-form-control.pf-m-readonly {
+  background: var(--bg-subtle);
+}
+.login-pf .pf-v5-c-input-group {
+  gap: 0.5rem;
+  background: none;
+}
+.login-pf .kc-feedback-text,
+.login-pf .pf-v5-c-helper-text__item.pf-m-error .pf-v5-c-helper-text__item-text {
+  color: var(--danger);
+}
+.login-pf .pf-v5-c-alert .kc-feedback-text {
+  color: var(--fg);
+}
+.login-pf .pf-v5-c-form__label-required,
+.login-pf .pf-v5-c-check__label-required {
+  color: var(--danger);
+}
+.login-pf input:is([type="checkbox"], [type="radio"]) {
+  accent-color: var(--accent);
+}
+
+/* Buttons: the primary action in pine green, every other one outlined. */
+html.login-pf .pf-v5-c-button {
+  --pf-v5-c-button--BorderRadius: 6px;
+  --pf-v5-c-button--after--BorderRadius: 6px;
+  min-height: 2.5rem;
+  border-radius: 6px;
+  font-weight: 500;
+}
+/* a link drawn as a button has its text in the middle, like a button */
+html.login-pf .pf-v5-c-button:not([hidden]) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+}
+html.login-pf .pf-v5-c-button.pf-m-block:not([hidden]) {
+  display: flex;
+}
+/* Keycloak's space above a second button (passkey, another way) is for wide screens only */
+.login-pf .pf-v5-u-mt-md-on-md {
+  margin-top: 0.75rem;
+}
+/* the account that is signing in, above the form that asks for more */
+.login-pf .pf-v5-c-login__main-body > .pf-v5-c-form:not(form) {
+  margin-bottom: 1rem;
+}
+/* Keycloak puts this hint beside its button, which on a phone is off the page: below it instead */
+.login-pf .kc-login-tooltip .kc-tooltip-text {
+  top: calc(100% + 0.25rem);
+  right: 0;
+  left: auto;
+}
+.login-pf .kc-login-tooltip .kc-tooltip-text::after {
+  display: none;
+}
+html.login-pf .pf-v5-c-button.pf-m-primary:not(:disabled) {
+  background-color: var(--accent);
+  color: var(--accent-fg);
+}
+html.login-pf .pf-v5-c-button.pf-m-primary:not(:disabled):is(:hover, :active) {
+  background-color: var(--accent-hover);
+  color: var(--accent-fg);
+}
+html.login-pf .pf-v5-c-button:is(.pf-m-secondary, .pf-m-tertiary, .pf-m-control):not(:disabled) {
+  background-color: var(--bg-elevated);
+  color: var(--fg);
+  text-decoration: none;
+}
+html.login-pf .pf-v5-c-button:is(.pf-m-secondary, .pf-m-tertiary, .pf-m-control):not(:disabled):hover {
+  background-color: var(--bg-muted);
+}
+html.login-pf .pf-v5-c-button:is(.pf-m-secondary, .pf-m-tertiary, .pf-m-control)::after {
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+}
+html.login-pf .pf-v5-c-button.pf-m-link:not(:disabled) {
+  color: var(--accent-text);
+}
+html.login-pf .pf-v5-c-button:disabled {
+  background-color: var(--bg-muted);
+  color: var(--fg-muted);
+  cursor: not-allowed;
+}
+
+/* Google, GitHub and the other providers, above the form, then "or". */
+.login-pf #kc-social-providers ul {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0 !important; /* over Keycloak's spacing utilities, which are !important themselves */
+  list-style: none;
+}
+.login-pf #kc-social-providers li {
+  padding: 0 !important;
+}
+html.login-pf #kc-social-providers .pf-v5-c-button {
+  justify-content: center !important; /* Keycloak spreads mark and name apart with an !important utility */
+  gap: 0.625rem;
+}
+.login-pf #kc-social-providers :is(img, picture) {
+  width: 1.125rem;
+  height: 1.125rem;
+}
+.login-pf #kc-social-providers span {
+  margin: 0 !important; /* the name stays beside the mark, both in the middle */
+}
+.login-pf .kc-login-divider {
+  margin: 1rem 0;
+}
+.login-pf .kc-login-divider::before,
+.login-pf .kc-login-divider::after {
+  border-bottom-color: var(--border);
+}
+
+/* Messages */
+.login-pf .pf-v5-c-alert {
+  border: 0;
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  box-shadow: none;
+  color: var(--fg);
+}
+.login-pf .pf-v5-c-alert.pf-m-danger {
+  background: var(--danger-subtle);
+}
+.login-pf .pf-v5-c-alert.pf-m-warning {
+  background: var(--warning-subtle);
+}
+.login-pf .pf-v5-c-alert.pf-m-success {
+  background: var(--success-subtle);
+}
+.login-pf .pf-v5-c-alert.pf-m-info {
+  background: var(--accent-subtle);
+}
+.login-pf .pf-v5-c-alert__title,
+.login-pf .pf-v5-c-alert__description {
+  color: var(--fg);
+}
+
+/* Choosing how to give the second factor */
+.login-pf .select-auth-container {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.login-pf .select-auth-container > li {
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-elevated);
+}
+.login-pf .select-auth-container .select-auth-box-parent:hover {
+  background: var(--bg-muted);
+}
+.login-pf .select-auth-container .select-auth-box-parent:focus-visible {
+  outline-offset: -2px;
+}
+.login-pf .select-auth-box-headline {
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+.login-pf .pf-v5-c-tile {
+  border-radius: 10px;
+  background: var(--bg-elevated);
+}
+
+/* Setting up a one-time code and saving recovery codes */
+.login-pf #kc-totp-secret-key {
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+.login-pf .kc-qr-code img {
+  background: #fff; /* a code is read dark on light, in both themes */
+  box-shadow: none;
+}
+.login-pf .pf-v5-c-panel {
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  box-shadow: none;
+}
+.login-pf #kc-recovery-codes-list {
+  columns: 12rem 2; /* one column where two do not fit */
+  font-family: var(--font-mono);
+}
+.login-pf #kcRecoveryCodesConfirmationCheck + label {
+  margin-left: 0.375rem;
+}
+.login-pf #kc-recovery-codes-settings-form {
+  margin-top: 0.5rem;
+}
+.login-pf #kc-recovery-codes-settings-form input[type="submit"] {
+  margin-top: 1rem;
+}
+
+/* The organisation chooser (theme-resources/templates/matura-select-organisation.ftl) */
+.login-pf #matura-signed-in {
+  margin-bottom: 1rem;
+  color: var(--fg-muted);
+  overflow-wrap: anywhere;
+}
+.login-pf #matura-q {
+  min-height: 2.5rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  color: var(--fg);
+  font: inherit;
+}
+.login-pf #matura-matches {
+  margin-top: 0.5rem;
+  color: var(--fg-muted);
+  font-size: 0.8125rem;
+}
+.login-pf #matura-search > p:not(#matura-matches) {
+  color: var(--fg-muted);
+  font-size: 0.8125rem;
+}
+.login-pf #matura-organisations li > p {
+  color: var(--fg-muted);
+  font-size: 0.8125rem;
+}
+.login-pf #matura-organisations .pf-v5-c-button {
+  overflow-wrap: anywhere;
+}
+.login-pf #matura-organisations .pf-v5-c-button > span:first-child {
+  font-weight: 600;
+}

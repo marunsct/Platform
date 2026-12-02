@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 /**
  * The `matura_*` contract tables and the version rule that keeps them current (contract §3, §5).
  *
@@ -9,10 +10,14 @@
  * together.
  */
 
+import type { SnapshotIndex, TenantLeft } from "./feed.js";
 import type { Principal } from "./principal.js";
 import { POSTGRES_SHARED_RLS_SQL, POSTGRES_SQL, SQLITE_SQL } from "./sql.js";
 
 export const CONTRACT_VERSION = "matura.contract.v1";
+
+/** The most rows one {@link Contract.pruneInbox} deletes. */
+export const PRUNE_BATCH = 10_000;
 
 export type Dialect = "postgresql" | "sqlite";
 
@@ -58,6 +63,10 @@ function stripComments(sql: string): string {
     .filter((l) => !l.trimStart().startsWith("--"))
     .join("\n");
 }
+
+// matura_user's primary key is its only unique one. Naming it as the conflict target would make PostgreSQL ask that the
+// new row be visible, which in shared mode a user is not before the membership that follows (see the RLS policies).
+const NO_TARGET = "";
 
 /** The contract DDL as separate statements. `rls` adds the shared-mode policies (PostgreSQL only). */
 export function ddl(dialect: Dialect, opts: { rls?: boolean } = {}): string[] {
@@ -165,7 +174,7 @@ export class Contract {
     const names = Object.keys(cols);
     return this.q(
       `INSERT INTO ${table} (${names.join(", ")}) VALUES (${names.map((c) => ":" + c).join(", ")}) ` +
-        `ON CONFLICT (${key}) DO NOTHING`,
+        `ON CONFLICT ${key ? `(${key}) ` : ""}DO NOTHING`,
       cols,
     );
   }
@@ -183,7 +192,7 @@ export class Contract {
     return this.placeholder("matura_user", {
       id: d.id(uid), email: null, email_verified: d.bool(false), display_name: null, locale: null, kind: "human",
       status: "active", version: 0, updated_at: d.ts(null),
-    }, "id");
+    }, NO_TARGET);
   }
 
   /** The SQL that applies one event (CloudEvents envelope as Matura sends it). Throws {@link InvalidEvent}. */
@@ -244,7 +253,9 @@ export class Contract {
         const prev = p["previous_name"];
         if (prev) {
           // renamed in Matura: grants follow, as they do there
-          out.push(this.q("UPDATE matura_role_grant SET role = :new WHERE role = :old", { new: name, old: prev }));
+          // only grants older than the rename: a late rename leaves a new role that reuses the name alone
+          out.push(this.q("UPDATE matura_role_grant SET role = :new WHERE role = :old AND version < :version",
+            { new: name, old: prev, version }));
           // the old name is gone as of this version, even if its creation arrives later
           out.push(this.upsert("matura_app_role", ["name"], {
             name: prev, description: null, permissions: d.arr([]), is_default: d.bool(false), status: "deleted",
@@ -287,7 +298,7 @@ export class Contract {
         id: d.id(principal.userId), email: principal.email || null, email_verified: d.bool(principal.emailVerified),
         display_name: principal.name, locale: null, kind: principal.kind, status: "active",
         version: 0, updated_at: now,
-      }, "id"),
+      }, NO_TARGET),
       this.placeholder("matura_membership", {
         tenant_id: d.id(tid), user_id: d.id(principal.userId), tenant_role: principal.tenantRoles[0] ?? "member",
         status: "active", joined_at: now, version: 0, updated_at: now,
@@ -346,10 +357,118 @@ export class Contract {
     await db.query(s.sql, s.params);
   }
 
-  /** Forget processed event ids older than `days` (the feed and the version rule cover anything older). */
-  async pruneInbox(db: Executor, days = 7): Promise<void> {
+  /**
+   * Forget event ids processed more than `days` ago (the feed and the version rule cover anything older), at most
+   * {@link PRUNE_BATCH} of them; returns how many. `Sync.catchUp` and `TenantSync.catchUp` call it, at most once an
+   * hour.
+   */
+  async pruneInbox(db: Executor, days = 7): Promise<number> {
     const cutoff = new Date(Date.now() - days * 86_400_000).toISOString();
-    const s = this.q("DELETE FROM matura_inbox WHERE received_at < :c", { c: cutoff });
-    await db.query(s.sql, s.params);
+    const s = this.q("DELETE FROM matura_inbox WHERE event_id IN "
+      + "(SELECT event_id FROM matura_inbox WHERE received_at < :c LIMIT :n)", { c: cutoff, n: PRUNE_BATCH });
+    return (await db.query(s.sql, s.params)).rowCount ?? 0;
   }
+
+  // --- repairing after a snapshot (contract §7) ---------------------------------------------------------------------
+  //
+  // What a snapshot cannot carry as rows: a role deleted, and a tenant that turned the app off or was deleted, while
+  // the app was not reading the feed (its cursor expired). After the whole snapshot is applied the app gives the
+  // tenants that left the events they missed (applyLeft) and marks deleted every role, and every tenant, the index
+  // does not name (reconcile).
+
+  /** `column` is one of a list of text values bound as one parameter, however long the list ({@link listParam}). */
+  private inList(column: string, param: string): string {
+    return this.d.pg ? `(${column}::text = ANY(CAST(:${param} AS text[])))` : `(${column} IN (SELECT value FROM json_each(:${param})))`;
+  }
+
+  private listParam(values: string[]): unknown {
+    return this.d.pg ? values : JSON.stringify(values);
+  }
+
+  /**
+   * Give the tenants that left (entries of the index's `tenants_left`) the events they missed, with their hooks
+   * ({@link leftEvents}). A tenant the app does not hold needs nothing. Needs `rows` from the executor.
+   */
+  async applyLeft(db: Executor, app: string, left: TenantLeft[]): Promise<void> {
+    const ids = left.map((l) => String(l.tenant?.["id"] ?? "").toLowerCase()).filter(Boolean);
+    if (!ids.length) return;
+    const s = this.q(`SELECT id, version FROM matura_tenant WHERE ${this.inList("id", "ids")}`, { ids: this.listParam(ids) });
+    const held = new Map<string, number>();
+    for (const row of (await db.query(s.sql, s.params)).rows ?? []) held.set(String(row["id"]).toLowerCase(), Number(row["version"]));
+    for (const l of left) {
+      const local = held.get(String(l.tenant?.["id"] ?? "").toLowerCase());
+      if (local === undefined) continue;
+      for (const e of leftEvents(app, l, local)) await this.apply(db, e);
+    }
+  }
+
+  /**
+   * After a whole snapshot was applied: every role the index does not name is deleted and the active grants of a
+   * deleted role revoked; every tenant the app holds that the index names neither as having the app nor as having
+   * left (`listed` holds both) is marked deleted and its `matura.tenant.deleted` hooks run. Only rows not newer than
+   * the index's `as_of_version` are touched; an index without one changes nothing. Run it in one transaction.
+   */
+  async reconcile(db: Executor, index: SnapshotIndex, listed: string[]): Promise<void> {
+    const asOf = Number(index.as_of_version ?? 0);
+    if (!(asOf > 0)) return;
+    const names = index.roles.map((r) => r["name"]).filter((n): n is string => typeof n === "string" && n !== "");
+    const now = this.d.ts(null);
+    for (const s of [
+      this.q(`UPDATE matura_app_role SET status = 'deleted', updated_at = :t WHERE status <> 'deleted' AND version <= :v `
+        + `AND NOT ${this.inList("name", "names")}`, { t: now, v: asOf, names: this.listParam(names) }),
+      this.q("UPDATE matura_role_grant SET status = 'revoked', updated_at = :t WHERE status = 'active' AND version <= :v "
+        + "AND role IN (SELECT name FROM matura_app_role WHERE status = 'deleted')", { t: now, v: asOf }),
+    ]) await db.query(s.sql, s.params);
+    const stale = this.q("SELECT id, slug, name, kind, status, plan, data_mode, version FROM matura_tenant "
+      + `WHERE status <> 'deleted' AND version <= :v AND NOT ${this.inList("id", "ids")}`,
+    { v: asOf, ids: this.listParam(listed.map((i) => i.toLowerCase())) });
+    const gone = (await db.query(stale.sql, stale.params)).rows ?? [];
+    for (const row of gone) {
+      const id = String(row["id"]).toLowerCase();
+      const version = Number(row["version"]);
+      const mark = this.q("UPDATE matura_tenant SET status = 'deleted' WHERE id = :id", { id: row["id"] });
+      await db.query(mark.sql, mark.params);
+      await this.apply(db, {
+        id: snapshotEventId("tenant.deleted", id, version), type: "matura.tenant.deleted", subject: `tenants/${id}`,
+        tenantid: id, data: { object: "tenant", version, tenant: { ...row, id, version, status: "deleted" } },
+      });
+    }
+  }
+}
+
+function snapshotEventId(what: string, id: string, version: number): string {
+  return `matura-snapshot:${what}:${id}:${version}`;
+}
+
+/**
+ * The events a tenant that left implies, built from its row and switch as they are now, with their versions, so the
+ * version rule keeps them from undoing anything newer. Their ids are made from those versions: the inbox runs their
+ * hooks once even when a bootstrap is repeated. `local` is the version of the tenant's row the app holds (undefined:
+ * it holds none, and needs nothing).
+ */
+export function leftEvents(app: string, left: TenantLeft, local: number | undefined): MaturaEvent[] {
+  const t = left.tenant ?? {};
+  const id = String(t["id"] ?? "").toLowerCase();
+  if (local === undefined || !id) return [];
+  const out: MaturaEvent[] = [];
+  const status = String(t["status"] ?? "");
+  const version = Number(t["version"] ?? 0);
+  if ((status === "deleting" || status === "deleted") && version > local) {
+    out.push({ id: snapshotEventId(`tenant.${status}`, id, version), type: `matura.tenant.${status}`, subject: `tenants/${id}`,
+      tenantid: id, data: { object: "tenant", version, tenant: t } });
+  }
+  if (left.app_status === "disabled") {
+    const v = Number(left.app_version ?? 0);
+    out.push({ id: snapshotEventId("tenant_app.disabled", id, v), type: "matura.tenant_app.disabled",
+      subject: `tenants/${id}/apps/${app}`, tenantid: id,
+      data: { object: "tenant_app", version: v, tenant_app: { tenant_id: id, app, version: v } } });
+  }
+  return out;
+}
+
+/** Every tenant id an index names: those that have the app and those that left. */
+export function listedIn(index: { tenants?: string[] | null; tenants_left?: TenantLeft[] }): string[] {
+  const out = (index.tenants ?? []).map((t) => String(t).toLowerCase());
+  for (const l of index.tenants_left ?? []) if (l.tenant?.["id"]) out.push(String(l.tenant["id"]).toLowerCase());
+  return out;
 }

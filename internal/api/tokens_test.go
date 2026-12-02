@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package api_test
 
 import (
@@ -9,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/marunsct/Platform/internal/ids"
+	"github.com/marunsct/Platform/internal/testdb"
 )
 
 func tokenContext(t *testing.T, base, token string, body map[string]any) (int, map[string]any) {
@@ -37,7 +40,7 @@ func strs(v any) []string {
 // TestTokenContext: the claims Keycloak puts in a token follow memberships, grants, workspaces and the owner role,
 // and are refused for non-members, disabled apps and deactivated users (technical specification §6, RL-2, RL-5).
 func TestTokenContext(t *testing.T) {
-	srv := setup(t)
+	srv, _, _, pool := setupPool(t)
 	op := client{t: t, srv: srv, user: ids.New(), op: true}
 	canvas := map[string]any{
 		"slug": "agentcanvas", "name": "AgentCanvas",
@@ -59,9 +62,10 @@ func TestTokenContext(t *testing.T) {
 	bob.must(http.StatusOK, "GET", "/v1/me", nil)
 	acme := alice.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "acme", "name": "Acme"})
 	aid := acme["id"].(string)
+	testdb.BeforeAccessChange(t, pool, uuid.MustParse(aid)) // joining gives default roles
 	alice.must(http.StatusOK, "PUT", "/v1/tenants/"+aid+"/apps/agentcanvas", nil)
 	// bob gets agentcanvas's default role, viewer, on joining (RL-4)
-	alice.must(http.StatusCreated, "POST", "/v1/tenants/"+aid+"/members", map[string]any{"user_id": bob.user})
+	alice.asOperator().must(http.StatusCreated, "POST", "/v1/tenants/"+aid+"/members", map[string]any{"user_id": bob.user})
 	ws := alice.must(http.StatusCreated, "POST", "/v1/tenants/"+aid+"/workspaces", map[string]any{"name": "Lab"})
 	alice.must(http.StatusCreated, "POST", "/v1/tenants/"+aid+"/grants",
 		map[string]any{"app": "agentcanvas", "user_id": bob.user, "role": "editor", "workspace_id": ws["id"]})
@@ -109,6 +113,15 @@ func TestTokenContext(t *testing.T) {
 	ask(alice.user, "agentcanvas", "acme", "")
 	if _, c := ask(alice.user, "agentcanvas", "", ""); c["tenant"] != "acme" {
 		t.Fatalf("last used: %v", c)
+	}
+	// "@last" and "@choose" name no organisation (they speak to Keycloak's chooser)
+	for _, none := range []string{"@last", "@choose"} {
+		if code, c := ask(alice.user, "agentcanvas", none, ""); code != 200 || c["tenant"] != "acme" {
+			t.Errorf("%s: %d %v", none, code, c)
+		}
+	}
+	if code, c := ask(alice.user, "agentcanvas", "@other", ""); code != http.StatusForbidden || c["error_description"] != "not_a_member" {
+		t.Errorf("@other: %d %v", code, c)
 	}
 	// a brand-new user with no tenant gets a token without tid, for onboarding
 	if code, c := ask(ids.New(), "agentcanvas", "", ""); code != 200 || c["tid"] != nil || len(c["roles"].([]any)) != 0 {

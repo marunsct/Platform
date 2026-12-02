@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package store
 
 import (
@@ -29,6 +31,7 @@ func valueHash(s string) [32]byte {
 type erased struct {
 	pseudonym string
 	name      *[32]byte
+	values    [][32]byte // other values that name them: a directory's userName and externalId, other names
 }
 
 // redactor rewrites events and records that mention erased users. The zero value (nil maps) changes nothing.
@@ -37,8 +40,66 @@ type redactor struct {
 	emails map[[32]byte]string
 }
 
+// loadRedactor knows every erased user, for a reader of whole records (the tenant export).
 func loadRedactor(ctx context.Context, tx pgx.Tx) (*redactor, error) {
-	rows, err := tx.Query(ctx, `SELECT user_id, pseudonym, email_hash, name_hash FROM audit_redaction`)
+	return readRedactor(tx.Query(ctx, `SELECT user_id, pseudonym, email_hash, name_hash, value_hashes FROM audit_redaction`))
+}
+
+// redactorFor knows the erased users these events mention, and reads no others: the installation may have erased any
+// number, and every page of every audit read and delivery asks. They are the ones a user id in the events names (the
+// actor, or a part of the target or of the data) and the ones whose email address is a value in them, which is all
+// that redactor.event can replace.
+func redactorFor(ctx context.Context, tx pgx.Tx, events []AuditEvent) (*redactor, error) {
+	ids := map[uuid.UUID]bool{}
+	emails := map[[32]byte]bool{}
+	note := func(s string) {
+		if id, err := uuid.Parse(s); err == nil {
+			ids[id] = true
+		}
+		if strings.Contains(s, "@") {
+			emails[valueHash(s)] = true
+		}
+	}
+	for _, e := range events {
+		if e.Actor.ID != nil {
+			ids[*e.Actor.ID] = true
+		}
+		note(e.Actor.Email)
+		for _, seg := range strings.Split(e.Target, "/") {
+			note(seg)
+		}
+		var data any
+		if len(e.Data) > 0 && json.Unmarshal(e.Data, &data) == nil {
+			walkStrings(data, func(s string) (string, bool) { note(s); return "", false })
+		}
+	}
+	if len(ids) == 0 && len(emails) == 0 {
+		return &redactor{}, nil
+	}
+	idList := make([]uuid.UUID, 0, len(ids))
+	for id := range ids {
+		idList = append(idList, id)
+	}
+	hashes := make([][]byte, 0, len(emails))
+	for h := range emails {
+		hashes = append(hashes, h[:])
+	}
+	return readRedactor(tx.Query(ctx, `SELECT user_id, pseudonym, email_hash, name_hash, value_hashes
+		FROM audit_redaction WHERE user_id = ANY($1) OR email_hash = ANY($2)`, idList, hashes))
+}
+
+// erasedEmail says whether s is the email address of an erased user.
+func erasedEmail(ctx context.Context, tx pgx.Tx, s string) (bool, error) {
+	if !strings.Contains(s, "@") {
+		return false, nil
+	}
+	h := valueHash(s)
+	var found bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM audit_redaction WHERE email_hash = $1)`, h[:]).Scan(&found)
+	return found, err
+}
+
+func readRedactor(rows pgx.Rows, err error) (*redactor, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -48,10 +109,16 @@ func loadRedactor(ctx context.Context, tx pgx.Tx) (*redactor, error) {
 		var id uuid.UUID
 		var p string
 		var email, name []byte
-		if err := rows.Scan(&id, &p, &email, &name); err != nil {
+		var values [][]byte
+		if err := rows.Scan(&id, &p, &email, &name, &values); err != nil {
 			return nil, err
 		}
 		e := erased{pseudonym: p}
+		for _, v := range values {
+			if len(v) == 32 {
+				e.values = append(e.values, [32]byte(v))
+			}
+		}
 		if len(name) == 32 {
 			var h [32]byte
 			copy(h[:], name)
@@ -78,8 +145,9 @@ func (r *redactor) email(s string) (string, bool) {
 	return p, ok
 }
 
-// event replaces an erased user's email anywhere in the event, and their name in events about them (they are the
-// actor, or their id appears in the target or the data). It marks the event Redacted; its Hash is the stored one.
+// event replaces an erased user's email anywhere in the event, and their name and the other values that named them (a
+// directory's userName and externalId) in events about them (they are the actor, or their id appears in the target or
+// the data). It marks the event Redacted; its Hash is the stored one.
 func (r *redactor) event(e *AuditEvent) {
 	if r.empty() {
 		return
@@ -87,8 +155,13 @@ func (r *redactor) event(e *AuditEvent) {
 	names := map[[32]byte]string{}
 	about := func(s string) {
 		if id, err := uuid.Parse(s); err == nil {
-			if u, ok := r.users[id]; ok && u.name != nil {
-				names[*u.name] = u.pseudonym
+			if u, ok := r.users[id]; ok {
+				if u.name != nil {
+					names[*u.name] = u.pseudonym
+				}
+				for _, v := range u.values {
+					names[v] = u.pseudonym
+				}
 			}
 		}
 	}
@@ -160,8 +233,9 @@ func rewriteStrings(v any, fn func(string) (string, bool)) any {
 	return v
 }
 
-// recordErasure remembers an erased user's email and name (as hashes) so readers can hide them.
-func recordErasure(ctx context.Context, tx pgx.Tx, u User) error {
+// recordErasure remembers an erased user's email and name (as hashes) so readers can hide them, and the other values
+// that name them in events about them (a directory's userName and externalId, other addresses and names).
+func recordErasure(ctx context.Context, tx pgx.Tx, u User, values []string) error {
 	var email, name []byte
 	if u.Email != nil && *u.Email != "" {
 		h := valueHash(*u.Email)
@@ -171,7 +245,20 @@ func recordErasure(ctx context.Context, tx pgx.Tx, u User) error {
 		h := valueHash(*u.DisplayName)
 		name = h[:]
 	}
-	_, err := tx.Exec(ctx, `INSERT INTO audit_redaction (user_id, pseudonym, email_hash, name_hash)
-		VALUES ($1, $2, $3, $4) ON CONFLICT (user_id) DO NOTHING`, u.ID, Pseudonym(u.ID), email, name)
+	seen := map[[32]byte]bool{}
+	others := [][]byte{}
+	for _, v := range values {
+		if strings.TrimSpace(v) == "" {
+			continue
+		}
+		if h := valueHash(v); !seen[h] {
+			seen[h] = true
+			others = append(others, h[:])
+		}
+	}
+	_, err := tx.Exec(ctx, `INSERT INTO audit_redaction (user_id, pseudonym, email_hash, name_hash, value_hashes)
+		VALUES ($1, $2, $3, $4, $5) ON CONFLICT (user_id) DO UPDATE
+		SET value_hashes = ARRAY(SELECT DISTINCT unnest(audit_redaction.value_hashes || excluded.value_hashes))`,
+		u.ID, Pseudonym(u.ID), email, name, others)
 	return err
 }

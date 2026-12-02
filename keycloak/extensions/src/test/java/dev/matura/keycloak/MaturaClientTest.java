@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 package dev.matura.keycloak;
 
 import com.sun.net.httpserver.HttpServer;
@@ -11,9 +12,13 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -60,7 +65,54 @@ class MaturaClientTest {
             ex.getResponseBody().write(b);
             ex.close();
         });
+        server.createContext("/internal/v1/operator-second-factor", ex -> {
+            lastBody.set(new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            byte[] b = operatorAnswer.getBytes(StandardCharsets.UTF_8);
+            ex.sendResponseHeaders(operatorStatus, b.length);
+            ex.getResponseBody().write(b);
+            ex.close();
+        });
+        server.createContext("/internal/v1/social-login", ex -> {
+            lastBody.set(new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            byte[] b = socialAnswer.getBytes(StandardCharsets.UTF_8);
+            ex.sendResponseHeaders(socialStatus, b.length);
+            ex.getResponseBody().write(b);
+            ex.close();
+        });
         server.start();
+    }
+
+    volatile int operatorStatus = 200;
+    volatile String operatorAnswer = "{\"operator_second_factor\":\"required\"}";
+    volatile int socialStatus = 200;
+    volatile String socialAnswer = "{}";
+
+    @Test
+    void asksWhetherOperatorsNeedASecondFactor() throws Exception {
+        assertTrue(client().operatorSecondFactorRequired());
+        assertEquals("{}", lastBody.get());
+        operatorAnswer = "{\"operator_second_factor\":\"off\"}";
+        assertFalse(client().operatorSecondFactorRequired());
+        operatorAnswer = "{}";
+        assertTrue(client().operatorSecondFactorRequired(), "no field: required");
+        operatorStatus = 500;
+        assertThrows(IOException.class, () -> client().operatorSecondFactorRequired());
+    }
+
+    @Test
+    void asksAboutAFirstSocialSignIn() throws Exception {
+        MaturaClient.Answer a = client().socialLogin("github", "ann@acme.test", true, false, true, "code-1");
+        assertFalse(a.refused());
+        assertTrue(lastBody.get().contains("\"provider\":\"github\""));
+        assertTrue(lastBody.get().contains("\"account_exists\":true"));
+        assertTrue(lastBody.get().contains("\"account_email_verified\":false"));
+        assertTrue(lastBody.get().contains("\"signup\":\"code-1\""));
+        socialStatus = 403;
+        socialAnswer = "{\"error\":\"access_denied\",\"error_description\":\"account_unconfirmed\",\"detail\":\"x\"}";
+        a = client().socialLogin("google", "ann@acme.test", true, false, true, null);
+        assertTrue(a.refused());
+        assertEquals("account_unconfirmed", a.refusal());
+        assertFalse(lastBody.get().contains("signup"));
     }
 
     @AfterEach
@@ -98,6 +150,41 @@ class MaturaClientTest {
         assertEquals(1, calls.get(), "second request within the TTL is cached");
         c.tokenContext(req("globex"));
         assertEquals(2, calls.get(), "another tenant is another key");
+    }
+
+    @Test
+    void theSessionsLevelIsSentAndSteppingUpIsAnotherKey() throws Exception {
+        MaturaClient c = client();
+        c.tokenContext(req("acme"));
+        assertFalse(lastBody.get().contains("acr_level"), "unknown: not sent");
+        assertFalse(lastBody.get().contains("idp_alias"));
+        for (int level : new int[]{1, 2}) {
+            c.tokenContext(new MaturaClient.Request("u1", "ana@acme.test", true, "Ana", null, "agentcanvas", "acme",
+                    null, 0, 0, null, level, "t-acme"));
+            assertTrue(lastBody.get().contains("\"acr_level\":" + level), lastBody.get());
+            assertTrue(lastBody.get().contains("\"idp_alias\":\"t-acme\""), lastBody.get());
+        }
+        assertEquals(3, calls.get());
+    }
+
+    /** A large cache is swept of expired answers, but at most once a second (not on every call). */
+    @Test
+    void sweepsExpiredAnswersAtMostOnceASecond() throws Exception {
+        AtomicLong now = new AtomicLong(1_000_000);
+        Clock clock = new Clock() {
+            @Override public ZoneId getZone() { return ZoneOffset.UTC; }
+            @Override public Clock withZone(ZoneId zone) { return this; }
+            @Override public Instant instant() { return Instant.ofEpochMilli(now.get()); }
+        };
+        MaturaClient c = new MaturaClient("http://127.0.0.1:" + server.getAddress().getPort(), "secret-token",
+                Duration.ofMillis(100), clock, 0);
+        c.tokenContext(req("one"));         // sweeps; nothing has expired
+        now.addAndGet(500);
+        c.tokenContext(req("two"));         // "one" has expired, but the last sweep was half a second ago
+        assertEquals(2, c.cached());
+        now.addAndGet(500);
+        c.tokenContext(req("three"));       // a second after the last sweep: "one" and "two" go
+        assertEquals(1, c.cached());
     }
 
     @Test

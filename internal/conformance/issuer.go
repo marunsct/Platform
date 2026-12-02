@@ -1,14 +1,21 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package conformance
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -27,6 +34,7 @@ type Issuer struct {
 	url      string
 	ln       net.Listener
 	srv      *http.Server
+	mux      *http.ServeMux
 }
 
 // StartIssuer listens on addr (host:port; port 0 picks one) and serves the issuer until Close.
@@ -45,7 +53,8 @@ func StartIssuer(addr string) (*Issuer, error) {
 	}
 	i := &Issuer{key: key, stranger: stranger, kid: "conformance-" + uuid.NewString()[:8], ln: ln,
 		url: "http://" + ln.Addr().String() + RealmPath}
-	i.srv = &http.Server{Handler: i.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	i.mux = i.routes()
+	i.srv = &http.Server{Handler: i.mux, ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = i.srv.Serve(ln) }()
 	return i, nil
 }
@@ -65,8 +74,13 @@ func (i *Issuer) Close() error {
 	return err
 }
 
+// Base is the issuer's address without the realm's path: where the checker answers as maturad (MATURA_URL).
+func (i *Issuer) Base() string { return strings.TrimSuffix(i.url, RealmPath) }
+
 // Handler serves /realms/conformance/.well-known/openid-configuration and …/protocol/openid-connect/certs.
-func (i *Issuer) Handler() http.Handler {
+func (i *Issuer) Handler() http.Handler { return i.routes() }
+
+func (i *Issuer) routes() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+RealmPath+"/.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{
@@ -105,6 +119,58 @@ func (i *Issuer) sign(key *rsa.PrivateKey, claims jwt.MapClaims) (string, error)
 	t := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
 	t.Header["kid"] = i.kid
 	return t.SignedString(key)
+}
+
+// SignRaw makes a token with exactly this header and these claims, for the tokens an app must refuse. key chooses the
+// signature: nil leaves it empty, a []byte signs with HMAC-SHA256, an *rsa.PrivateKey with RS256. The header's alg is
+// not looked at.
+func (i *Issuer) SignRaw(header map[string]any, claims jwt.MapClaims, key any) (string, error) {
+	h, err := json.Marshal(header)
+	if err != nil {
+		return "", err
+	}
+	c, err := json.Marshal(claims)
+	if err != nil {
+		return "", err
+	}
+	signed := b64(h) + "." + b64(c)
+	var signature []byte
+	switch k := key.(type) {
+	case nil:
+	case []byte:
+		signature, err = jwt.SigningMethodHS256.Sign(signed, k)
+	case *rsa.PrivateKey:
+		signature, err = jwt.SigningMethodRS256.Sign(signed, k)
+	default:
+		err = fmt.Errorf("conformance: cannot sign with a %T", key)
+	}
+	if err != nil {
+		return "", err
+	}
+	return signed + "." + b64(signature), nil
+}
+
+// publicKeyForms are the bytes an app may hand its JWT library as "the key": what a verifier without an algorithm
+// allow-list would use as an HMAC secret.
+func (i *Issuer) publicKeyForms() ([]keyForm, error) {
+	pkix, err := x509.MarshalPKIXPublicKey(&i.key.PublicKey)
+	if err != nil {
+		return nil, err
+	}
+	armour := func(kind string, der []byte) []byte { return pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: der}) }
+	spki := armour("PUBLIC KEY", pkix)
+	pkcs1 := armour("RSA PUBLIC KEY", x509.MarshalPKCS1PublicKey(&i.key.PublicKey))
+	return []keyForm{
+		{"the PEM", spki},
+		{"the PEM without its last newline", bytes.TrimSuffix(spki, []byte("\n"))},
+		{"the PKCS #1 PEM", pkcs1},
+		{"the raw modulus", i.key.PublicKey.N.Bytes()},
+	}, nil
+}
+
+type keyForm struct {
+	name  string
+	bytes []byte
 }
 
 func b64(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }

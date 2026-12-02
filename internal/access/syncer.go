@@ -1,15 +1,19 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package access
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/marunsct/Platform/internal/fga"
+	"github.com/marunsct/Platform/internal/metrics/stats"
 	"github.com/marunsct/Platform/internal/store"
 )
 
@@ -17,23 +21,55 @@ const syncLock = 7351009
 
 // Syncer mirrors Matura's facts into OpenFGA: tenant roles from memberships, workspaces' tenants, and app role
 // grants. It reads the outbox from its own cursor and applies each change before moving the cursor, so a crash
-// repeats changes (writes ignore duplicates and missing tuples) and never skips one. Every maturad replica runs
-// one; an advisory lock makes exactly one of them active.
+// repeats changes (writes ignore duplicates and missing tuples) and loses none. A change that can never be applied,
+// because OpenFGA refuses what it says or maturad cannot read it, is skipped after SkipAfter attempts in a row,
+// counted and audited; one that fails for any other reason is tried until it succeeds. Every maturad replica runs one;
+// an advisory lock makes exactly one of them active.
 type Syncer struct {
 	Service  *Service
 	Interval time.Duration // between rounds; default 1 s
 	Batch    int           // outbox rows per round; default 500
+	// SkipAfter is how many attempts in a row a change that is refused or unreadable gets before it is skipped;
+	// default 20.
+	SkipAfter int
+
+	// refused counts the attempts at the change refusedSeq that failed for good. Only the loop's goroutine uses them.
+	refusedSeq int64
+	refused    int
+}
+
+// payloadError is a change whose payload cannot be read.
+type payloadError struct{ err error }
+
+func (e *payloadError) Error() string { return "unreadable change payload: " + e.err.Error() }
+func (e *payloadError) Unwrap() error { return e.err }
+
+func decode(payload []byte, out any) error {
+	if err := json.Unmarshal(payload, out); err != nil {
+		return &payloadError{err}
+	}
+	return nil
+}
+
+// permanent says whether applying the same change again can only fail the same way.
+func permanent(err error) bool {
+	var fe *fga.Error
+	var pe *payloadError
+	return errors.As(err, &pe) || (errors.As(err, &fe) && fe.Invalid())
 }
 
 // Run loops until ctx ends, taking over when the active replica goes away.
 func (s *Syncer) Run(ctx context.Context) {
+	stats.Standing(stats.PermissionSync)
 	for ctx.Err() == nil {
-		release, ok, err := s.Service.Store.TryLeader(ctx, syncLock)
+		lctx, release, ok, err := s.Service.Store.TryLeader(ctx, syncLock)
 		if err != nil && ctx.Err() == nil {
 			s.Service.log().Warn("permissions sync: leader check failed", "err", err)
 		}
 		if ok {
-			s.lead(ctx)
+			done := stats.Leading(stats.PermissionSync)
+			s.lead(lctx)
+			done()
 			release()
 		}
 		select {
@@ -51,8 +87,12 @@ func (s *Syncer) lead(ctx context.Context) {
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
 	for {
-		if err := s.Round(ctx); err != nil && ctx.Err() == nil {
-			s.Service.log().Warn("permissions sync round failed", "err", err)
+		err := s.Round(ctx)
+		if ctx.Err() == nil {
+			stats.Round(stats.PermissionSync, err)
+			if err != nil {
+				s.Service.log().Warn("permissions sync round failed", "err", err)
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -89,22 +129,47 @@ func (s *Syncer) Round(ctx context.Context) error {
 	cursor := *st.Cursor
 	defer func() {
 		if cursor != *st.Cursor {
-			if err := s.Service.Store.SetFGACursor(context.WithoutCancel(ctx), &cursor); err != nil {
+			if err := s.Service.Store.AdvanceFGACursor(context.WithoutCancel(ctx), cursor); err != nil {
 				s.Service.log().Warn("permissions sync: saving cursor failed", "err", err)
 			}
 		}
 	}()
 	for _, c := range changes {
 		if err := s.apply(ctx, c); err != nil {
-			return s.Service.Checked(ctx, err)
+			if !s.giveUp(c, err) {
+				return s.Service.Checked(ctx, err)
+			}
+			if serr := s.Service.Store.SkipFGAChange(ctx, c, err); serr != nil {
+				return serr
+			}
+			s.Service.log().Error("permissions sync: a change cannot be applied and is skipped; OpenFGA may now differ "+
+				"from Matura's records", "change", c.ID, "seq", c.Seq, "type", c.Type, "subject", c.Subject, "err", err)
 		}
+		s.refused = 0
 		cursor = c.Seq
 	}
 	return nil
 }
 
-// resync writes every current fact, then continues from the outbox position they were read at. Tuples of facts
-// that ended while no cursor was kept stay until their next change (doc: technical specification §18).
+// giveUp counts a failed attempt at a change and says whether it was the last it gets.
+func (s *Syncer) giveUp(c store.Change, err error) bool {
+	if !permanent(err) {
+		s.refused = 0
+		return false
+	}
+	if s.refusedSeq != c.Seq {
+		s.refusedSeq, s.refused = c.Seq, 0
+	}
+	s.refused++
+	limit := s.SkipAfter
+	if limit <= 0 {
+		limit = 20
+	}
+	return s.refused >= limit
+}
+
+// resync writes every current fact, deletes the tuples of facts that have ended, then continues from the outbox
+// position the facts were read at: changes made since are applied again.
 func (s *Syncer) resync(ctx context.Context) error {
 	storeID, base, err := s.Service.Ready(ctx)
 	if err != nil {
@@ -127,12 +192,20 @@ func (s *Syncer) resync(ctx context.Context) error {
 	for _, g := range facts.Groups {
 		writes = append(writes, groupTuple(g))
 	}
+	current := make(map[fga.TupleKey]bool, len(writes))
+	for _, k := range writes {
+		current[k] = true
+	}
 	for len(writes) > 0 {
 		n := min(len(writes), fga.MaxWrite)
 		if err := s.Service.Client.Write(ctx, storeID, base, writes[:n], nil); err != nil {
 			return s.Service.Checked(ctx, err)
 		}
 		writes = writes[n:]
+	}
+	removed, err := s.deleteWhere(ctx, storeID, base, func(k fga.TupleKey) bool { return maturas(k) && !current[k] })
+	if err != nil {
+		return s.Service.Checked(ctx, err)
 	}
 	apps, err := s.Service.Store.ListApps(ctx)
 	if err != nil {
@@ -142,8 +215,56 @@ func (s *Syncer) resync(ctx context.Context) error {
 		s.writeModel(ctx, a)
 	}
 	s.Service.log().Info("permissions synced in full", "members", len(facts.Members),
-		"workspaces", len(facts.Workspaces), "grants", len(facts.Grants))
+		"workspaces", len(facts.Workspaces), "grants", len(facts.Grants), "stale_removed", removed)
 	return s.Service.Store.SetFGACursor(ctx, &facts.Cursor)
+}
+
+// maturas says whether a tuple is one the sync keeps from Matura's own records: apps cannot write these, and every
+// tuple on an app's own types is the app's.
+func maturas(k fga.TupleKey) bool {
+	typ, _, _ := strings.Cut(k.Object, ":")
+	switch typ {
+	case "tenant":
+		return slices.Contains(fga.TenantRoles, k.Relation)
+	case "workspace":
+		return k.Relation == "tenant"
+	case "group":
+		return k.Relation == "member"
+	case "role":
+		return k.Relation == "assignee"
+	}
+	return false
+}
+
+// deleteWhere deletes the store's tuples that match and says how many. OpenFGA cannot read by type or id prefix alone,
+// so this reads the whole store once, and deletes after reading so that the pages do not shift meanwhile.
+func (s *Syncer) deleteWhere(ctx context.Context, storeID, base string, match func(fga.TupleKey) bool) (int, error) {
+	var matched []fga.TupleKey
+	token := ""
+	for {
+		page, next, err := s.Service.Client.Read(ctx, storeID, nil, token)
+		if err != nil {
+			return 0, err
+		}
+		for _, k := range page {
+			if match(k) {
+				matched = append(matched, k)
+			}
+		}
+		if next == "" {
+			break
+		}
+		token = next
+	}
+	for rest := matched; len(rest) > 0; {
+		n := min(len(rest), fga.MaxWrite)
+		// deletes are not checked against a model's types, so the base model serves for apps' tuples too
+		if err := s.Service.Client.Write(ctx, storeID, base, nil, rest[:n]); err != nil {
+			return 0, err
+		}
+		rest = rest[n:]
+	}
+	return len(matched), nil
 }
 
 func (s *Syncer) writeModel(ctx context.Context, a store.App) {
@@ -191,7 +312,7 @@ func (s *Syncer) apply(ctx context.Context, c store.Change) error {
 	switch {
 	case strings.HasPrefix(c.Type, "matura.membership."):
 		var m store.Membership
-		if err := json.Unmarshal(c.Payload, &m); err != nil {
+		if err := decode(c.Payload, &m); err != nil {
 			return err
 		}
 		for _, r := range fga.TenantRoles {
@@ -205,7 +326,7 @@ func (s *Syncer) apply(ctx context.Context, c store.Change) error {
 		}
 	case strings.HasPrefix(c.Type, "matura.workspace."):
 		var w store.Workspace
-		if err := json.Unmarshal(c.Payload, &w); err != nil {
+		if err := decode(c.Payload, &w); err != nil {
 			return err
 		}
 		if w.Status == "deleted" {
@@ -215,7 +336,7 @@ func (s *Syncer) apply(ctx context.Context, c store.Change) error {
 		}
 	case c.Type == "matura.grant.added" || c.Type == "matura.grant.revoked":
 		var g store.Grant
-		if err := json.Unmarshal(c.Payload, &g); err != nil {
+		if err := decode(c.Payload, &g); err != nil {
 			return err
 		}
 		if g.Status == "active" {
@@ -223,9 +344,23 @@ func (s *Syncer) apply(ctx context.Context, c store.Change) error {
 		} else {
 			deletes = append(deletes, grantTuple(g, g.Role))
 		}
+	case c.Type == "matura.grant.updated": // the role was renamed
+		var g store.RenamedGrant
+		if err := decode(c.Payload, &g); err != nil {
+			return err
+		}
+		// The rename's own change (renameRole) knows only the current names, so after a second rename it no longer
+		// finds this grant: take the tuple under the name it had away here. A later revocation of the grant removes
+		// the tuple under the new name, which another grant may share, so a revoked grant deletes nothing else.
+		if g.PreviousRole != "" {
+			deletes = append(deletes, grantTuple(g.Grant, g.PreviousRole))
+		}
+		if g.Status == "active" {
+			writes = append(writes, grantTuple(g.Grant, g.Role))
+		}
 	case c.Type == "matura.scim_group.member_added" || c.Type == "matura.scim_group.member_removed":
 		var g store.SCIMGroupMember
-		if err := json.Unmarshal(c.Payload, &g); err != nil {
+		if err := decode(c.Payload, &g); err != nil {
 			return err
 		}
 		if c.Type == "matura.scim_group.member_added" {
@@ -237,7 +372,7 @@ func (s *Syncer) apply(ctx context.Context, c store.Change) error {
 		return s.renameRole(ctx, storeID, base, c)
 	case c.Type == "matura.app.manifest.updated":
 		var a store.App
-		if err := json.Unmarshal(c.Payload, &a); err != nil {
+		if err := decode(c.Payload, &a); err != nil {
 			return err
 		}
 		s.writeModel(ctx, a)
@@ -258,7 +393,7 @@ func (s *Syncer) renameRole(ctx context.Context, storeID, base string, c store.C
 			Name string `json:"name"`
 		} `json:"role"`
 	}
-	if err := json.Unmarshal(c.Payload, &p); err != nil {
+	if err := decode(c.Payload, &p); err != nil {
 		return err
 	}
 	slug, _, _ := strings.Cut(strings.TrimPrefix(c.Subject, "apps/"), "/")
@@ -297,33 +432,11 @@ func (s *Syncer) renameRole(ctx context.Context, storeID, base string, c store.C
 	return flush()
 }
 
-// purgeTenant deletes every tuple of a deleted tenant: its own facts and whatever its apps wrote. OpenFGA cannot
-// read by id prefix, so this reads the whole store once.
+// purgeTenant deletes every tuple of a deleted tenant: its own facts and whatever its apps wrote.
 func (s *Syncer) purgeTenant(ctx context.Context, storeID, base string, tid uuid.UUID) error {
-	var mine []fga.TupleKey
-	token := ""
-	for {
-		page, next, err := s.Service.Client.Read(ctx, storeID, nil, token)
-		if err != nil {
-			return err
-		}
-		for _, k := range page {
-			if fga.InTenant(k.Object, tid) {
-				mine = append(mine, k)
-			}
-		}
-		if next == "" {
-			break
-		}
-		token = next
-	}
-	for len(mine) > 0 {
-		n := min(len(mine), fga.MaxWrite)
-		// deletes are not checked against a model's types, so the base model serves for apps' tuples too
-		if err := s.Service.Client.Write(ctx, storeID, base, nil, mine[:n]); err != nil {
-			return err
-		}
-		mine = mine[n:]
+	if _, err := s.deleteWhere(ctx, storeID, base,
+		func(k fga.TupleKey) bool { return fga.InTenant(k.Object, tid) }); err != nil {
+		return err
 	}
 	s.Service.log().Info("permissions of a deleted tenant removed", "tenant", tid)
 	return nil

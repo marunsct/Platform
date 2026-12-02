@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 export type ThemeChoice = "light" | "dark" | "system";
 const KEY = "matura.portal.theme";
 
@@ -36,5 +37,45 @@ export function rememberTenant(tid: string): void {
     localStorage.setItem(LAST_TENANT, tid);
   } catch {
     // ignore
+  }
+}
+
+// the sign-in session in which the person has already opened or been offered their organisations
+const CHOSEN_IN = "matura.portal.session";
+
+export function chosenInSession(): string | null {
+  try {
+    return localStorage.getItem(CHOSEN_IN);
+  } catch {
+    return null;
+  }
+}
+
+export function rememberSession(sid: string | undefined): void {
+  if (!sid) return;
+  try {
+    localStorage.setItem(CHOSEN_IN, sid);
+  } catch {
+    // private window: the person is asked again after a reload
+  }
+}
+
+const RAIL = "matura.portal.rail";
+
+/** Whether the navigation rail is folded to its icons. */
+export function readRail(): boolean {
+  try {
+    return localStorage.getItem(RAIL) === "collapsed";
+  } catch {
+    return false;
+  }
+}
+
+export function rememberRail(collapsed: boolean): void {
+  try {
+    if (collapsed) localStorage.setItem(RAIL, "collapsed");
+    else localStorage.removeItem(RAIL);
+  } catch {
+    // private window: the choice lasts for this page only
   }
 }

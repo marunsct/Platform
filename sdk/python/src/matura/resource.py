@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """OAuth 2.0 Protected Resource Metadata (RFC 9728) for an app's API or MCP server (TS15).
 
 An app that exposes an MCP server, or any API agents call, serves this document at

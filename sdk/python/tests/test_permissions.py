@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 import json
 
 import httpx
@@ -17,7 +18,7 @@ def fake_permissions():
         seen.append(body)
         path = req.url.path
         if not path.startswith("/v1/apps/notes/tenants/t1"):
-            return httpx.Response(501, json={"type": "https://matura.dev/problems/permissions-not-configured"})
+            return httpx.Response(501, json={"type": "urn:matura:problem:permissions-not-configured"})
         key = lambda t: (t["user"], t["relation"], t["object"])
         if path.endswith("/relations"):
             tuples.update(key(t) for t in body["writes"])

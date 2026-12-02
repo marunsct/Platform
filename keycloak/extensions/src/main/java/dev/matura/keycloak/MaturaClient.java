@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 package dev.matura.keycloak;
 
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -11,13 +12,16 @@ import java.net.http.HttpResponse;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Calls maturad's internal API (technical specification §6): {@code POST /internal/v1/token-context}, whose answers
  * are cached for a few seconds so a burst of token requests for the same user, app and tenant costs one call, and the
- * sign-in checks {@code /internal/v1/mfa-policy} and {@code /internal/v1/sso-login}, which are not cached.
+ * sign-in checks {@code /internal/v1/sign-in-policy}, {@code /internal/v1/mfa-policy},
+ * {@code /internal/v1/sso-login} and {@code /internal/v1/tenant-choices}, which are not cached.
  */
 public final class MaturaClient {
 
@@ -27,12 +31,31 @@ public final class MaturaClient {
     }
 
     /**
+     * The organisations a sign-in may choose between ({@code /internal/v1/tenant-choices}): how many can be chosen
+     * ({@code fixed}, {@code none}, {@code one}, {@code several}), each with the fields the chooser's page shows, and
+     * the one to preselect.
+     */
+    public record Choices(String mode, List<Map<String, Object>> items, String preselected) {
+        public boolean selectable(String tenantId) {
+            return items.stream().anyMatch(i -> tenantId.equals(i.get("id")) && Boolean.TRUE.equals(i.get("selectable")));
+        }
+    }
+
+    /**
      * What the mapper knows about the token being issued. {@code audience} is what an agent's client asked a token
      * for (the {@code matura_app}, {@code audience} or {@code resource} parameter); maturad ignores it for apps.
+     * {@code acrLevel} is the session's level of authentication (null: the realm has no step-up) and {@code idpAlias}
+     * the identity provider it was signed in through, if any.
      */
     public record Request(String userId, String email, boolean emailVerified, String name, String locale,
                           String clientId, String tenant, String workspace, long sessionStarted, long sessionLastUse,
-                          String audience) {
+                          String audience, Integer acrLevel, String idpAlias) {
+        public Request(String userId, String email, boolean emailVerified, String name, String locale,
+                       String clientId, String tenant, String workspace, long sessionStarted, long sessionLastUse,
+                       String audience) {
+            this(userId, email, emailVerified, name, locale, clientId, tenant, workspace, sessionStarted, sessionLastUse,
+                    audience, null, null);
+        }
         public Request(String userId, String email, boolean emailVerified, String name, String locale,
                        String clientId, String tenant, String workspace, long sessionStarted, long sessionLastUse) {
             this(userId, email, emailVerified, name, locale, clientId, tenant, workspace, sessionStarted, sessionLastUse,
@@ -43,7 +66,8 @@ public final class MaturaClient {
             this(userId, email, emailVerified, name, locale, clientId, tenant, workspace, 0, 0, null);
         }
         String key() {
-            return userId + "|" + clientId + "|" + tenant + "|" + workspace + "|" + sessionStarted + "|" + audience;
+            return userId + "|" + clientId + "|" + tenant + "|" + workspace + "|" + sessionStarted + "|" + audience
+                    + "|" + acrLevel + "|" + idpAlias;
         }
     }
 
@@ -58,8 +82,15 @@ public final class MaturaClient {
     private final Duration ttl;
     private final Clock clock;
     private final Map<String, Cached> cache = new ConcurrentHashMap<>();
+    private final int sweepAbove;                   // expired answers are removed once the cache holds more than this
+    private final AtomicLong nextSweep = new AtomicLong(Long.MIN_VALUE);
 
     public MaturaClient(String baseUrl, String token, Duration ttl, Clock clock) {
+        this(baseUrl, token, ttl, clock, 10_000);
+    }
+
+    MaturaClient(String baseUrl, String token, Duration ttl, Clock clock, int sweepAbove) {
+        this.sweepAbove = sweepAbove;
         this.base = baseUrl.replaceAll("/+$", "");
         this.endpoint = URI.create(base + "/internal/v1/token-context");
         this.token = token;
@@ -70,7 +101,7 @@ public final class MaturaClient {
 
     /** From MATURA_URL and MATURA_INTERNAL_TOKEN, with a 5-second cache. */
     public static MaturaClient fromEnv() {
-        String url = System.getenv().getOrDefault("MATURA_URL", "http://maturad:8080");
+        String url = System.getenv().getOrDefault("MATURA_URL", "http://maturad:6001");
         String token = System.getenv("MATURA_INTERNAL_TOKEN");
         if (token == null || token.isBlank()) {
             throw new IllegalStateException("MATURA_INTERNAL_TOKEN is not set for Keycloak");
@@ -98,12 +129,54 @@ public final class MaturaClient {
         if (req.audience() != null && !req.audience().isBlank()) {
             body.put("audience", req.audience());
         }
+        if (req.acrLevel() != null) {
+            body.put("acr_level", req.acrLevel());
+        }
+        if (req.idpAlias() != null && !req.idpAlias().isBlank()) {
+            body.put("idp_alias", req.idpAlias());
+        }
         Answer answer = post(endpoint, body);
         cache.put(req.key(), new Cached(answer, now + ttl.toMillis()));
-        if (cache.size() > 10_000) {
+        sweep(now);
+        return answer;
+    }
+
+    /**
+     * Removes expired answers from a large cache, at most once a second: a sweep reads every entry, and with more live
+     * ones than {@code sweepAbove} it would otherwise run on every call.
+     */
+    private void sweep(long now) {
+        if (cache.size() <= sweepAbove) {
+            return;
+        }
+        long due = nextSweep.get();
+        if (now >= due && nextSweep.compareAndSet(due, now + 1_000)) {
             cache.entrySet().removeIf(e -> e.getValue().expiresAt() <= now);
         }
-        return answer;
+    }
+
+    int cached() { return cache.size(); }
+
+    /**
+     * The organisations the user may choose between when signing in to the client, not cached. {@code idpAlias} is
+     * the identity provider just signed in through, or null.
+     */
+    public Choices tenantChoices(String userId, String clientId, String idpAlias)
+            throws IOException, InterruptedException {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("user_id", userId);
+        body.put("client_id", clientId);
+        if (idpAlias != null) {
+            body.put("idp_alias", idpAlias);
+        }
+        Answer a = post(URI.create(base + "/internal/v1/tenant-choices"), body);
+        if (a.refused() || !(a.claims().get("mode") instanceof String mode)) {
+            throw new IOException("maturad gave no organisation choices");
+        }
+        List<Map<String, Object>> items = JSON.convertValue(a.claims().getOrDefault("items", List.of()),
+                new TypeReference<List<Map<String, Object>>>() {});
+        Object preselected = a.claims().get("preselected");
+        return new Choices(mode, items, preselected == null ? null : preselected.toString());
     }
 
     /** Whether the user must sign in with a second factor (a tenant of theirs requires MFA). */
@@ -130,6 +203,55 @@ public final class MaturaClient {
         }
         body.put("name", name == null ? "" : name);
         return post(URI.create(base + "/internal/v1/sso-login"), body);
+    }
+
+    /**
+     * Whether a sign-in with credentials Keycloak holds, or a social account, may go ahead for this address, and
+     * whether it needs a second factor ({@code mfa_required}). A refusal (the organisation requires single sign-on)
+     * comes back as a refused Answer. {@code userId} is null at registration.
+     */
+    public Answer signInPolicy(String userId, String email, String method) throws IOException, InterruptedException {
+        Map<String, Object> body = new LinkedHashMap<>();
+        if (userId != null) {
+            body.put("user_id", userId);
+        }
+        body.put("email", email == null ? "" : email);
+        body.put("method", method);
+        return post(URI.create(base + "/internal/v1/sign-in-policy"), body);
+    }
+
+    /**
+     * Whether the installation's operators need a second factor ({@code /internal/v1/operator-second-factor}): true
+     * unless maturad says {@code off}. A failure to ask is thrown; callers count it as required.
+     */
+    public boolean operatorSecondFactorRequired() throws IOException, InterruptedException {
+        Answer a = post(URI.create(base + "/internal/v1/operator-second-factor"), Map.of());
+        return a.refused() || !"off".equals(a.claims().get("operator_second_factor"));
+    }
+
+    /**
+     * Whether a first sign-in with a social account may make or link an account ({@code /internal/v1/social-login},
+     * access features §2.3). A refusal (no address, single sign-on only, an unconfirmed account with that address,
+     * registration closed) comes back as a refused Answer with the code and the text for the page.
+     *
+     * @param provider             the provider's alias: google or github
+     * @param accountExists        whether an account already has the address
+     * @param accountEmailVerified whether that account confirmed it
+     * @param registrationAllowed  whether the realm takes new accounts
+     * @param signup               the request's {@code matura_signup} code, or null
+     */
+    public Answer socialLogin(String provider, String email, boolean accountExists, boolean accountEmailVerified,
+                              boolean registrationAllowed, String signup) throws IOException, InterruptedException {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("provider", provider);
+        body.put("email", email == null ? "" : email);
+        body.put("account_exists", accountExists);
+        body.put("account_email_verified", accountEmailVerified);
+        body.put("registration_allowed", registrationAllowed);
+        if (signup != null && !signup.isBlank()) {
+            body.put("signup", signup);
+        }
+        return post(URI.create(base + "/internal/v1/social-login"), body);
     }
 
     private Answer post(URI uri, Map<String, Object> body) throws IOException, InterruptedException {

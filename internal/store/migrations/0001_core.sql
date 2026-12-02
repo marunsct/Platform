@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: Apache-2.0
 -- Matura control plane, core schema (technical specification §3).
 -- Runs as the owner role. maturad itself connects as matura_app, which has no BYPASSRLS, so the policies below
 -- apply to every query it makes. A missing matura.tenant_id setting matches no rows (fail closed).

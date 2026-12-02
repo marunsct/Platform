@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package matura_test
 
 import (
@@ -5,6 +7,8 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	mrand "math/rand/v2"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -14,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	matura "github.com/marunsct/Platform/sdk/go"
+	"github.com/marunsct/Platform/sdk/go/maturapg"
 )
 
 func repoFile(t *testing.T, path string) []byte {
@@ -68,6 +73,10 @@ type vectors struct {
 		Applied []bool                      `json:"applied"`
 		Rows    map[string][]map[string]any `json:"rows"`
 	} `json:"apply"`
+	Revocation struct {
+		Token   string          `json:"token"` // name of a token case
+		Changes []*matura.Event `json:"changes"`
+	} `json:"revocation"`
 }
 
 func loadVectors(t *testing.T) *vectors {
@@ -125,22 +134,19 @@ func testDB(t *testing.T) (*pgxpool.Pool, string) {
 func contractDB(t *testing.T) (*pgxpool.Pool, string) {
 	t.Helper()
 	pool, u := testDB(t)
-	if err := matura.NewContract().Create(context.Background(), pool, true); err != nil {
+	if err := maturapg.NewContract().Create(context.Background(), pool, true); err != nil {
 		t.Fatal(err)
 	}
 	return pool, u
 }
 
-// rowsJSON returns the rows of a query as JSON values, for comparing with expected rows.
-func rowsJSON(t *testing.T, db matura.Executor, sql string) []map[string]any {
-	t.Helper()
-	var raw []byte
-	if err := db.QueryRow(context.Background(), `SELECT coalesce(json_agg(r), '[]') FROM (`+sql+`) r`).Scan(&raw); err != nil {
-		t.Fatalf("%s: %v", sql, err)
-	}
-	var out []map[string]any
-	if err := json.Unmarshal(raw, &out); err != nil {
-		t.Fatal(err)
-	}
-	return out
+const (
+	T1 = "0192b7a4-6000-7000-8000-000000000001"
+	T2 = "0192b7a4-6000-7000-8000-000000000002"
+	U1 = "0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11"
+)
+
+func newUUID() string {
+	return fmt.Sprintf("%08x-%04x-4%03x-8%03x-%012x", mrand.Uint32(), mrand.Uint32()&0xffff, mrand.Uint32()&0xfff,
+		mrand.Uint32()&0xfff, mrand.Uint64()&0xffffffffffff)
 }

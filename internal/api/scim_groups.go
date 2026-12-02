@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package api
 
 import (
@@ -11,7 +13,7 @@ import (
 )
 
 // SCIM Groups: the tenant's directory groups. Membership changes grant and revoke the app roles the tenant mapped
-// to the group's name (POST /v1/tenants/{tid}/scim/group-mappings).
+// to the group, by its name, externalId or id (POST /v1/tenants/{tid}/scim/group-mappings).
 
 func parseSCIMGroup(res map[string]any) (store.SCIMGroup, error) {
 	var g store.SCIMGroup
@@ -182,7 +184,8 @@ func (s *Server) scimReplaceGroup(w http.ResponseWriter, r *http.Request, tid uu
 }
 
 // scimPatchGroup applies the operations (rename, add and remove members) and answers 204, as Okta and Entra ID
-// expect; the response would otherwise carry every member.
+// expect; the response would otherwise carry every member. The result is saved at the version read; when the group
+// changed in between, a request without If-Match is applied again (retryConcurrent).
 func (s *Server) scimPatchGroup(w http.ResponseWriter, r *http.Request, tid uuid.UUID) {
 	id, ok := scimUserID(w, r)
 	if !ok {
@@ -193,36 +196,42 @@ func (s *Server) scimPatchGroup(w http.ResponseWriter, r *http.Request, tid uuid
 		s.scimFail(w, r, err)
 		return
 	}
-	var req scimPatchRequest
-	if err := readSCIMBody(w, r, &req); err != nil {
-		s.scimFail(w, r, err)
-		return
-	}
-	cur, err := s.store.GetSCIMGroup(r.Context(), tid, id, true)
+	raw, err := readSCIMPatch(w, r)
 	if err != nil {
 		s.scimFail(w, r, err)
 		return
 	}
-	if ifv != 0 && ifv != cur.Version {
-		s.scimFail(w, r, store.ErrVersion)
-		return
-	}
-	res, err := asJSONMap(s.scimGroupResource(s.scimBase(r, tid), cur))
-	if err != nil {
-		s.scimFail(w, r, err)
-		return
-	}
-	if err := applySCIMPatch(res, req.Operations); err != nil {
-		s.scimFail(w, r, err)
-		return
-	}
-	in, err := parseSCIMGroup(res)
-	if err != nil {
-		s.scimFail(w, r, err)
-		return
-	}
-	in.TenantID, in.ID = tid, id
-	g, err := s.store.ReplaceSCIMGroup(r.Context(), in, cur.Version)
+	var g store.SCIMGroup
+	err = retryConcurrent(ifv, func() error {
+		req, err := scimPatchOps(raw)
+		if err != nil {
+			return err
+		}
+		cur, err := s.store.GetSCIMGroup(r.Context(), tid, id, true)
+		if err != nil {
+			return err
+		}
+		if ifv != 0 && ifv != cur.Version {
+			return store.ErrVersion
+		}
+		res, err := asJSONMap(s.scimGroupResource(s.scimBase(r, tid), cur))
+		if err != nil {
+			return err
+		}
+		if err := applySCIMPatch(res, req.Operations); err != nil {
+			return err
+		}
+		in, err := parseSCIMGroup(res)
+		if err != nil {
+			return err
+		}
+		in.TenantID, in.ID = tid, id
+		if scimReadHook != nil {
+			scimReadHook()
+		}
+		g, err = s.store.ReplaceSCIMGroup(r.Context(), in, cur.Version)
+		return err
+	})
 	if err != nil {
 		s.scimFail(w, r, err)
 		return

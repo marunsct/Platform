@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package matura
 
 import (
@@ -18,9 +20,13 @@ import (
 	"time"
 )
 
-// ErrInvalidToken: the token is missing, malformed, expired, for another audience or signed by an unknown key
-// (answer 401). Errors from Verify wrap it.
+// ErrInvalidToken: the token is missing, malformed, expired, for another audience, signed by an unknown key or not
+// an access token (answer 401). Errors from Verify wrap it.
 var ErrInvalidToken = errors.New("invalid token")
+
+// ErrKeysUnavailable: no signing key has been loaded because the JWKS endpoint failed or has not answered, so no
+// token can be judged (answer 503 and let the caller retry: it is not signed out). It does not wrap ErrInvalidToken.
+var ErrKeysUnavailable = errors.New("matura: the token signing keys are unavailable")
 
 // ErrForbidden: the caller lacks a permission, role or tenant (answer 403).
 var ErrForbidden = errors.New("forbidden")
@@ -46,27 +52,39 @@ type VerifierOptions struct {
 	JWKS       *JWKS
 	Leeway     time.Duration // clock skew allowed on exp and nbf (default 30s)
 	CacheTTL   time.Duration // how long fetched keys are reused (default 5m)
-	RefetchMin time.Duration // minimum time between refetches caused by an unknown kid (default 10s)
+	RefetchMin time.Duration // minimum time between fetch attempts after an unknown kid or a failure (default 10s)
+	// UnknownKeyWait is how long a token with an unknown kid waits for the fetch in flight before it is refused,
+	// when other keys are already held (default 2s). With no keys yet, callers wait for the fetch itself.
+	UnknownKeyWait time.Duration
+	// Now is the clock, for tests. Fetches run beside the callers, so it must be safe for concurrent use.
 	Now        func() time.Time
-	HTTPClient *http.Client // default: a client with a 10s timeout
+	HTTPClient *http.Client // default: a client with a 10s timeout; a fetch never takes longer than 10s
+	// Revocations, when set, are checked after the signature and claims: a revoked token fails like an invalid one.
+	Revocations *Revocations
 }
 
-// Verifier verifies Matura access tokens: signature (JWKS, cached), issuer, audience (the app's client id), expiry.
+// Verifier verifies Matura access tokens: signature (JWKS, cached), issuer, audience (the app's client id), expiry,
+// and that it is an access token: ID, refresh and logout tokens are refused (contract §2.1).
 //
 // Keys come from the realm's JWKS endpoint, cached for CacheTTL; a token with an unknown kid triggers one refetch (at
-// most every RefetchMin), so key rotation works without a restart. It is safe for concurrent use.
+// most every RefetchMin), so key rotation works without a restart. A token signed with a key already held never waits
+// for a fetch: an expired cache is refreshed beside it, and while the endpoint is down or hangs the known keys keep
+// working. It is safe for concurrent use.
 type Verifier struct {
 	issuer, audience, jwksURL string
 	leeway, cacheTTL, refetch time.Duration
+	unknownWait               time.Duration
 	now                       func() time.Time
 	client                    *http.Client
 	static                    bool
+	revocations               *Revocations
 
-	mu        sync.Mutex // guards keys, fetchedAt and triedAt
+	mu        sync.Mutex // guards the fields below
 	keys      []JWK
-	fetchedAt time.Time  // last successful fetch
-	triedAt   time.Time  // last attempt
-	fetchMu   sync.Mutex // one fetch at a time
+	fetchedAt time.Time     // last successful fetch
+	triedAt   time.Time     // last finished attempt
+	fetchErr  error         // why the last attempt failed; nil after a success
+	inflight  chan struct{} // closed when the fetch in flight ends; nil: none (one fetch at a time)
 }
 
 // NewVerifier returns a verifier for the issuer and audience.
@@ -77,6 +95,7 @@ func NewVerifier(o VerifierOptions) (*Verifier, error) {
 	v := &Verifier{
 		issuer: strings.TrimRight(o.Issuer, "/"), audience: o.Audience, jwksURL: o.JWKSURL,
 		leeway: o.Leeway, cacheTTL: o.CacheTTL, refetch: o.RefetchMin, now: o.Now, client: o.HTTPClient,
+		revocations: o.Revocations, unknownWait: o.UnknownKeyWait,
 	}
 	if v.jwksURL == "" {
 		v.jwksURL = v.issuer + "/protocol/openid-connect/certs"
@@ -89,6 +108,9 @@ func NewVerifier(o VerifierOptions) (*Verifier, error) {
 	}
 	if v.refetch == 0 {
 		v.refetch = 10 * time.Second
+	}
+	if v.unknownWait == 0 {
+		v.unknownWait = 2 * time.Second
 	}
 	if v.now == nil {
 		v.now = time.Now
@@ -120,16 +142,20 @@ func b64JSON(part string) (map[string]any, error) {
 	return m, nil
 }
 
-// Verify checks a token and returns its principal. Errors wrap ErrInvalidToken.
+// Verify checks a token and returns its principal. Errors wrap ErrInvalidToken, or ErrKeysUnavailable when no
+// signing key could be loaded.
 func (v *Verifier) Verify(ctx context.Context, token string) (*Principal, error) {
 	c, err := v.VerifyClaims(ctx, token)
 	if err != nil {
 		return nil, err
 	}
+	if v.revocations != nil && v.revocations.Revoked(c) {
+		return nil, invalid("token revoked")
+	}
 	return PrincipalFromClaims(c), nil
 }
 
-// VerifyClaims checks a token and returns its claims. Errors wrap ErrInvalidToken.
+// VerifyClaims checks a token and returns its claims. Errors are those of Verify.
 func (v *Verifier) VerifyClaims(ctx context.Context, token string) (*Claims, error) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 || parts[2] == "" {
@@ -160,6 +186,9 @@ func (v *Verifier) VerifyClaims(ctx context.Context, token string) (*Claims, err
 		return nil, invalid("signature verification failed")
 	}
 	if err := v.checkClaims(claims); err != nil {
+		return nil, err
+	}
+	if err := checkAccessToken(header, claims); err != nil {
 		return nil, err
 	}
 	return claimsFrom(claims), nil
@@ -242,9 +271,39 @@ func (v *Verifier) checkClaims(c map[string]any) error {
 	return nil
 }
 
+// checkAccessToken refuses the other tokens an issuer signs with the same keys (contract §2.1): an ID token names the
+// app as its audience too. Keycloak sets the typ claim ("Bearer", "ID", "Refresh", "Logout"); without it, a claim
+// only ID or logout tokens carry gives them away.
+func checkAccessToken(header, c map[string]any) error {
+	if h, present := header["typ"]; present {
+		s, _ := h.(string)
+		switch strings.ToLower(s) {
+		case "jwt", "at+jwt", "application/at+jwt":
+		default:
+			return invalid("not an access token (header typ %v)", h)
+		}
+	}
+	if typ, present := c["typ"]; present {
+		if typ != "Bearer" {
+			return invalid("not an access token (typ %v)", typ)
+		}
+		return nil
+	}
+	for _, name := range []string{"nonce", "at_hash", "c_hash", "events"} {
+		if _, present := c[name]; present {
+			return invalid("not an access token (it has the %q claim)", name)
+		}
+	}
+	return nil
+}
+
 func (v *Verifier) find(kid, alg string) *JWK {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	return v.findLocked(kid, alg)
+}
+
+func (v *Verifier) findLocked(kid, alg string) *JWK {
 	for i := range v.keys {
 		k := &v.keys[i]
 		if (kid == "" || k.Kid == kid) && k.fits(alg) {
@@ -255,36 +314,90 @@ func (v *Verifier) find(kid, alg string) *JWK {
 	return nil
 }
 
-// since is the time since t, or forever for a zero t.
-func (v *Verifier) since(t *time.Time) time.Duration {
+// fetchTimeout bounds one fetch of the keys, whatever the HTTP client allows.
+const fetchTimeout = 10 * time.Second
+
+// mayFetch says whether the last attempt, successful or not, is long enough ago to ask again. v.mu is held.
+func (v *Verifier) mayFetch() bool {
+	return v.triedAt.IsZero() || v.now().Sub(v.triedAt) >= v.refetch
+}
+
+// startFetch returns a channel closed when the fetch in flight ends, starting one when none is and one may be made;
+// nil when there is neither. The fetch has a context of its own: a caller that gives up cannot fail it for the others.
+// v.mu is held.
+func (v *Verifier) startFetch(ctx context.Context) <-chan struct{} {
+	if v.inflight != nil {
+		return v.inflight
+	}
+	if !v.mayFetch() {
+		return nil
+	}
+	done := make(chan struct{})
+	v.inflight = done
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fetchTimeout)
+	go func() {
+		defer cancel()
+		keys, err := v.fetch(ctx)
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		v.triedAt, v.fetchErr = v.now(), err
+		if err == nil { // else the keys already known stay
+			v.keys, v.fetchedAt = keys, v.triedAt
+		}
+		v.inflight = nil
+		close(done)
+	}()
+	return done
+}
+
+// signingKey returns the key for kid, fetching the keys when that is due.
+func (v *Verifier) signingKey(ctx context.Context, kid, alg string) (*JWK, error) {
+	if v.static {
+		return v.find(kid, alg), nil
+	}
+	v.mu.Lock()
+	jwk := v.findLocked(kid, alg)
+	if jwk != nil {
+		if v.fetchedAt.IsZero() || v.now().Sub(v.fetchedAt) > v.cacheTTL {
+			v.startFetch(ctx) // nobody holding a known key waits for it
+		}
+		v.mu.Unlock()
+		return jwk, nil
+	}
+	// an unknown kid usually means the realm rotated its keys: refetch once, but not more than every few seconds
+	done := v.startFetch(ctx)
+	held := len(v.keys) > 0
+	v.mu.Unlock()
+	if done != nil {
+		var giveUp <-chan time.Time
+		if held { // with no keys there is nothing to serve meanwhile: wait for the fetch itself
+			t := time.NewTimer(v.unknownWait)
+			defer t.Stop()
+			giveUp = t.C
+		}
+		select {
+		case <-done:
+		case <-giveUp:
+		case <-ctx.Done():
+		}
+	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if t.IsZero() {
-		return time.Duration(1<<63 - 1)
+	if jwk = v.findLocked(kid, alg); jwk == nil && len(v.keys) == 0 {
+		switch {
+		case v.fetchErr != nil:
+			return nil, fmt.Errorf("%w: cannot find the token's signing key: %v", ErrKeysUnavailable, v.fetchErr)
+		case v.fetchedAt.IsZero(): // the caller gave up before the first fetch ended
+			return nil, fmt.Errorf("%w: they are still being fetched", ErrKeysUnavailable)
+		}
 	}
-	return v.now().Sub(*t)
+	return jwk, nil
 }
 
 func (v *Verifier) key(ctx context.Context, kid, alg string) (crypto.PublicKey, error) {
-	var jwk *JWK
-	if v.static {
-		jwk = v.find(kid, alg)
-	} else {
-		stale := func() bool { return v.since(&v.fetchedAt) > v.cacheTTL && v.since(&v.triedAt) >= v.refetch }
-		if stale() {
-			if err := v.refreshKeepingOld(ctx, stale); err != nil {
-				return nil, err
-			}
-		}
-		jwk = v.find(kid, alg)
-		// an unknown kid usually means the realm rotated its keys: refetch once, but not more than every few seconds
-		unknown := func() bool { return v.find(kid, alg) == nil && v.since(&v.triedAt) >= v.refetch }
-		if jwk == nil && unknown() {
-			if err := v.refreshKeepingOld(ctx, unknown); err != nil {
-				return nil, err
-			}
-			jwk = v.find(kid, alg)
-		}
+	jwk, err := v.signingKey(ctx, kid, alg)
+	if err != nil {
+		return nil, err
 	}
 	if jwk == nil {
 		return nil, invalid("token signed with an unknown key")
@@ -294,28 +407,6 @@ func (v *Verifier) key(ctx context.Context, kid, alg string) (crypto.PublicKey, 
 		return nil, invalid("token signed with an unusable key: %v", err)
 	}
 	return pub, nil
-}
-
-// refreshKeepingOld refetches the keys while still needed (another goroutine may have just done it); when that fails
-// it keeps the keys already known and fails only when there are none.
-func (v *Verifier) refreshKeepingOld(ctx context.Context, needed func() bool) error {
-	v.fetchMu.Lock()
-	defer v.fetchMu.Unlock()
-	if !needed() {
-		return nil
-	}
-	keys, err := v.fetch(ctx)
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	v.triedAt = v.now()
-	if err != nil {
-		if len(v.keys) == 0 {
-			return invalid("cannot find the token's signing key: %v", err)
-		}
-		return nil
-	}
-	v.keys, v.fetchedAt = keys, v.triedAt
-	return nil
 }
 
 func (v *Verifier) fetch(ctx context.Context) ([]JWK, error) {

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package api
 
 import (
@@ -18,7 +20,7 @@ import (
 // (comma-separated; default every status but deleted), ?cursor= continues from next_cursor.
 func (s *Server) adminListTenants(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	tq := store.TenantQuery{Q: q.Get("q"), Cursor: q.Get("cursor")}
+	tq := store.TenantQuery{Q: q.Get("q"), App: q.Get("app"), Cursor: q.Get("cursor")}
 	if st := q.Get("status"); st != "" {
 		tq.Statuses = strings.Split(st, ",")
 	}
@@ -48,7 +50,13 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, out)
+	writeJSON(w, http.StatusOK, struct {
+		store.Stats
+		// MATURA_OPERATOR_SECOND_FACTOR as it applies: the dashboard says so when operators sign in without one
+		OperatorSecondFactor string `json:"operator_second_factor"`
+		// each social sign-in provider: on, off, realm-outdated or error
+		Social map[string]string `json:"social"`
+	}{out, s.operatorSecondFactor(), s.socialStates()})
 }
 
 // adminTenantAction serves POST /admin/v1/tenants/{tid}:suspend {reason}, :resume and :restore.
@@ -168,7 +176,8 @@ func (s *Server) requestSupportAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := principalFrom(r.Context())
-	out, err := s.store.RequestSupportAccess(r.Context(), operatorScope(r), tid, p.UserID, in.Reason, in.DurationMinutes)
+	out, err := s.store.RequestSupportAccess(r.Context(), operatorScope(r), tid, p.UserID, in.Reason, in.DurationMinutes,
+		s.composeSupport)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -181,12 +190,16 @@ func (s *Server) adminListSupportAccess(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	out, err := s.store.ListSupportAccess(r.Context(), operatorScope(r), tid)
+	page, ok := pageOf(w, r)
+	if !ok {
+		return
+	}
+	out, next, err := s.store.ListSupportAccess(r.Context(), operatorScope(r), tid, page)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": nonNil(out)})
+	writeJSON(w, http.StatusOK, listPage(out, next))
 }
 
 // endSupportAccess serves POST /admin/v1/tenants/{tid}/support-access/{id}:end, for the operator who asked.
@@ -221,12 +234,16 @@ func (s *Server) listSupportAccess(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	out, err := s.store.ListSupportAccess(r.Context(), sc, tid)
+	page, ok := pageOf(w, r)
+	if !ok {
+		return
+	}
+	out, next, err := s.store.ListSupportAccess(r.Context(), sc, tid, page)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": nonNil(out)})
+	writeJSON(w, http.StatusOK, listPage(out, next))
 }
 
 // supportAccessDecision serves POST /v1/tenants/{tid}/support-access/{id}:approve, :deny and :revoke (owners).

@@ -1,10 +1,15 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package store
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
+	"strconv"
 	"strings"
 	"time"
 
@@ -30,10 +35,12 @@ type SCIMUser struct {
 	Enterprise     map[string]any // urn:ietf:params:scim:schemas:extension:enterprise:2.0:User
 	Extra          map[string]any // other core attributes kept as sent (title, phoneNumbers, locale…)
 	CreatedAccount bool
-	Version        int64
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
-	Groups         []SCIMRef // the SCIM groups the user is in
+	// Account, for ProvisionSCIMUser only, is recorded when Matura has no record of the account yet.
+	Account   *UserProfile
+	Version   int64
+	CreatedAt time.Time
+	UpdatedAt time.Time
+	Groups    []SCIMRef // the SCIM groups the user is in
 }
 
 // SCIMRef points at a SCIM resource, with its display name.
@@ -287,10 +294,65 @@ func memberStatus(active bool) string {
 	return "deactivated"
 }
 
-// ProvisionSCIMUser records a provisioned user whose account exists (app_user row included). A person already in
-// the tenant (say, who joined through SSO just in time) is adopted; anyone else joins with the SSO connection's
-// default tenant role (else member) and each enabled app's default role, within the plan's member limit.
+// ErrSCIMLastOwner refuses to deactivate or remove, through SCIM, the tenant's only active owner (UM-4).
+var ErrSCIMLastOwner = errors.New("this person is the organisation's only active owner, who cannot be deactivated " +
+	"or removed: make someone else owner in Matura first, and the directory's next attempt succeeds")
+
+// errAccountErased refuses to provision the account of an erased user.
+var errAccountErased = conflictf("the account was erased")
+
+// scimLastOwner turns the last-owner refusal of a SCIM change into ErrSCIMLastOwner and audits it, once for the
+// membership as it is: identity providers repeat the request for as long as it fails.
+func (s *Store) scimLastOwner(ctx context.Context, tenantID, userID uuid.UUID, err error) error {
+	if !errors.Is(err, errLastOwner) {
+		return err
+	}
+	const action = "scim.last_owner_refused"
+	target := memberSubject(tenantID, userID)
+	if aerr := s.tx(ctx, Scope{TenantID: tenantID}, func(tx pgx.Tx) error {
+		if err := lockTenant(ctx, tx, tenantID); err != nil {
+			return err
+		}
+		m, err := getMember(ctx, tx, tenantID, userID, false)
+		if err != nil {
+			return err
+		}
+		var told bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM audit_event WHERE tenant_id = $1 AND action = $2
+			AND target = $3 AND data->>'membership_version' = $4)`, tenantID, action, target,
+			strconv.FormatInt(m.Version, 10)).Scan(&told); err != nil || told {
+			return err
+		}
+		return audit(ctx, tx, tenantID, action, target, map[string]any{"user_id": userID,
+			"membership_version": m.Version, "detail": ErrSCIMLastOwner.Error()})
+	}); aerr != nil {
+		slog.ErrorContext(ctx, "recording a refused SCIM change", "tenant", tenantID, "user", userID, "err", aerr)
+	}
+	return ErrSCIMLastOwner
+}
+
+// ProvisionSCIMUser records a provisioned user whose account exists in the identity provider; in.Account is recorded
+// with it when Matura does not know the account yet. A person already in the tenant (say, who joined through SSO just
+// in time) is adopted; anyone else joins with the SSO connection's default tenant role (else member), within the plan's
+// member limit, and gets the role collections given to everyone who joins (grantOnJoin).
 func (s *Store) ProvisionSCIMUser(ctx context.Context, in SCIMUser) (SCIMUser, error) {
+	out, err := s.provisionSCIMUser(ctx, in, false)
+	if errors.Is(err, ErrConflict) && in.Account != nil {
+		// the person's first sign-in may have recorded the account meanwhile; a lasting conflict fails again
+		out, err = s.provisionSCIMUser(ctx, in, false)
+	}
+	return out, s.scimLastOwner(ctx, in.TenantID, in.UserID, err)
+}
+
+// CheckSCIMProvision answers what ProvisionSCIMUser would refuse now, and changes nothing, so that the account is
+// not changed for a user who is then refused.
+func (s *Store) CheckSCIMProvision(ctx context.Context, in SCIMUser) error {
+	_, err := s.provisionSCIMUser(ctx, in, true)
+	return s.scimLastOwner(ctx, in.TenantID, in.UserID, err)
+}
+
+// provisionSCIMUser is ProvisionSCIMUser; a dry run is rolled back.
+func (s *Store) provisionSCIMUser(ctx context.Context, in SCIMUser, dryRun bool) (SCIMUser, error) {
 	emails, err := jsonOr(in.Emails, "[]")
 	if err != nil {
 		return SCIMUser{}, err
@@ -309,6 +371,11 @@ func (s *Store) ProvisionSCIMUser(ctx context.Context, in SCIMUser) (SCIMUser, e
 		if err := lockTenant(ctx, tx, tid); err != nil {
 			return err
 		}
+		if in.Account != nil {
+			if err := ensureAccount(ctx, tx, *in.Account); err != nil {
+				return err
+			}
+		}
 		adopted := false
 		cur, err := getMember(ctx, tx, tid, uid, true)
 		switch {
@@ -325,7 +392,8 @@ func (s *Store) ProvisionSCIMUser(ctx context.Context, in SCIMUser) (SCIMUser, e
 			if _, err := addMember(ctx, tx, tid, uid, role, true); err != nil {
 				return err
 			}
-			if err := grantDefaults(ctx, tx, tid, uid, nil); err != nil {
+			// the collections given to everyone who joins and the directory groups' roles; nobody chose roles here
+			if err := grantOnJoin(ctx, tx, tid, uid, Join{Source: "directory"}); err != nil {
 				return err
 			}
 		}
@@ -346,11 +414,34 @@ func (s *Store) ProvisionSCIMUser(ctx context.Context, in SCIMUser) (SCIMUser, e
 		if out, err = getSCIMUser(ctx, tx, tid, uid, false); err != nil {
 			return err
 		}
-		return audit(ctx, tx, tid, "scim.user_provisioned", scimUserTarget(tid, uid), map[string]any{
+		if err := audit(ctx, tx, tid, "scim.user_provisioned", scimUserTarget(tid, uid), map[string]any{
 			"user_name": out.UserName, "external_id": out.ExternalID, "active": out.Active, "adopted": adopted,
-			"created_account": out.CreatedAccount})
+			"created_account": out.CreatedAccount}); err != nil {
+			return err
+		}
+		if dryRun {
+			return errDryRun
+		}
+		return nil
 	})
+	if errors.Is(err, errDryRun) {
+		err = nil
+	}
 	return out, err
+}
+
+// ensureAccount records the account in tx unless Matura knows it already. An erased user is never brought back.
+func ensureAccount(ctx context.Context, tx pgx.Tx, p UserProfile) error {
+	var status string
+	err := tx.QueryRow(ctx, `SELECT status FROM app_user WHERE id = $1`, p.ID).Scan(&status)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		_, err = insertUser(ctx, tx, p)
+		return mapErr(err)
+	case err == nil && status == "deleted":
+		return errAccountErased
+	}
+	return err
 }
 
 // sameSCIMUser compares what a replacement may change.
@@ -380,8 +471,21 @@ func orNil[T any](v T, n int) *T {
 // ReplaceSCIMUser stores a user's new state (PUT, or PATCH after it is applied). ifVersion, when not 0, must be the
 // current version. A replacement that changes nothing keeps the version, so retries are harmless. Deactivating
 // deactivates the membership (never the last owner's) and revokes group-made grants; reactivating restores them.
-// The person's name and email in Matura follow.
-func (s *Store) ReplaceSCIMUser(ctx context.Context, in SCIMUser, ifVersion int64) (SCIMUser, SCIMUser, error) {
+// The person's name and email in Matura follow when updateAccount is set (the tenant controls the account).
+func (s *Store) ReplaceSCIMUser(ctx context.Context, in SCIMUser, ifVersion int64, updateAccount bool) (SCIMUser, SCIMUser, error) {
+	before, out, err := s.replaceSCIMUser(ctx, in, ifVersion, updateAccount, false)
+	return before, out, s.scimLastOwner(ctx, in.TenantID, in.UserID, err)
+}
+
+// CheckSCIMReplacement answers what ReplaceSCIMUser would refuse now (the version, a userName, externalId or email
+// that is taken, the last owner) and changes nothing, so that the account is changed only for a change Matura takes.
+func (s *Store) CheckSCIMReplacement(ctx context.Context, in SCIMUser, ifVersion int64, updateAccount bool) error {
+	_, _, err := s.replaceSCIMUser(ctx, in, ifVersion, updateAccount, true)
+	return s.scimLastOwner(ctx, in.TenantID, in.UserID, err)
+}
+
+// replaceSCIMUser is ReplaceSCIMUser; a dry run is rolled back.
+func (s *Store) replaceSCIMUser(ctx context.Context, in SCIMUser, ifVersion int64, updateAccount, dryRun bool) (SCIMUser, SCIMUser, error) {
 	tid, uid := in.TenantID, in.UserID
 	var before, out SCIMUser
 	err := s.tx(ctx, Scope{TenantID: tid}, func(tx pgx.Tx) error {
@@ -422,7 +526,7 @@ func (s *Store) ReplaceSCIMUser(ctx context.Context, in SCIMUser, ifVersion int6
 			v); err != nil {
 			return mapErr(err)
 		}
-		if !strings.EqualFold(before.Email, in.Email) || !eqPtr(before.DisplayName, in.DisplayName) {
+		if updateAccount && (!strings.EqualFold(before.Email, in.Email) || !eqPtr(before.DisplayName, in.DisplayName)) {
 			if err := updateUserProfile(ctx, tx, uid, in.Email, in.DisplayName); err != nil {
 				return err
 			}
@@ -438,9 +542,18 @@ func (s *Store) ReplaceSCIMUser(ctx context.Context, in SCIMUser, ifVersion int6
 		if out, err = getSCIMUser(ctx, tx, tid, uid, false); err != nil {
 			return err
 		}
-		return audit(ctx, tx, tid, "scim.user_updated", scimUserTarget(tid, uid), map[string]any{
-			"user_name": out.UserName, "external_id": out.ExternalID, "active": out.Active})
+		if err := audit(ctx, tx, tid, "scim.user_updated", scimUserTarget(tid, uid), map[string]any{
+			"user_name": out.UserName, "external_id": out.ExternalID, "active": out.Active}); err != nil {
+			return err
+		}
+		if dryRun {
+			return errDryRun
+		}
+		return nil
 	})
+	if errors.Is(err, errDryRun) {
+		err = nil
+	}
 	return before, out, err
 }
 
@@ -514,9 +627,8 @@ func (s *Store) DeleteSCIMUser(ctx context.Context, tenantID, userID uuid.UUID, 
 			if err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, `UPDATE membership SET status = 'removed', version = $3, updated_at = now()
-				WHERE tenant_id = $1 AND user_id = $2`, tenantID, userID, v); err != nil {
-				return mapErr(err)
+			if m.UpdatedAt, err = markRemoved(ctx, tx, tenantID, userID, v); err != nil {
+				return err
 			}
 			m.Status, m.Version = "removed", v
 			if err := emit(ctx, tx, v, tenantID, "membership.removed", memberSubject(tenantID, userID), m); err != nil {
@@ -526,5 +638,73 @@ func (s *Store) DeleteSCIMUser(ctx context.Context, tenantID, userID uuid.UUID, 
 		return audit(ctx, tx, tenantID, "scim.user_deprovisioned", scimUserTarget(tenantID, userID), map[string]any{
 			"user_name": cur.UserName, "external_id": cur.ExternalID})
 	})
-	return cur, err
+	return cur, s.scimLastOwner(ctx, tenantID, userID, err)
+}
+
+// eraseDirectoryRecords deletes, in DeleteUser's transaction, what organisations' directories provisioned about an
+// erased person: their SCIM records in every tenant, with their group memberships (apps are told they left each group,
+// as when a directory deprovisions them) and the marks of the grants SCIM manages (DeleteUser revokes the grants). It
+// returns the values those records held that events may carry about them (userName, externalId, addresses, names), for
+// audit_redaction. Re-provisioning the person later makes a new account (the erased one is refused: ensureAccount).
+func eraseDirectoryRecords(ctx context.Context, tx pgx.Tx, userID uuid.UUID) ([]string, error) {
+	type record struct {
+		tenant                             uuid.UUID
+		userName, email                    string
+		externalID, given, family, display *string
+		emails                             []map[string]any
+	}
+	rows, err := tx.Query(ctx, `SELECT tenant_id, user_name, external_id, email, emails, given_name, family_name,
+		display_name FROM scim_user WHERE user_id = $1 ORDER BY tenant_id FOR UPDATE`, userID)
+	if err != nil {
+		return nil, err
+	}
+	records, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (record, error) {
+		var rec record
+		var emails []byte
+		err := r.Scan(&rec.tenant, &rec.userName, &rec.externalID, &rec.email, &emails, &rec.given, &rec.family,
+			&rec.display)
+		_ = json.Unmarshal(emails, &rec.emails) // what cannot be read holds nothing to hide
+		return rec, err
+	})
+	if err != nil || len(records) == 0 {
+		return nil, err
+	}
+	var values []string
+	for _, rec := range records {
+		values = append(values, rec.userName, rec.email)
+		for _, v := range []*string{rec.externalID, rec.given, rec.family, rec.display} {
+			if v != nil {
+				values = append(values, *v)
+			}
+		}
+		for _, e := range rec.emails {
+			if v, ok := e["value"].(string); ok {
+				values = append(values, v)
+			}
+		}
+		groups, err := tx.Query(ctx, `SELECT group_id FROM scim_group_member WHERE tenant_id = $1 AND user_id = $2
+			ORDER BY group_id`, rec.tenant, userID)
+		if err != nil {
+			return nil, err
+		}
+		ids, err := pgx.CollectRows(groups, pgx.RowTo[uuid.UUID])
+		if err != nil {
+			return nil, err
+		}
+		for _, g := range ids {
+			if err := emitGroupMembers(ctx, tx, rec.tenant, g, []uuid.UUID{userID}, false); err != nil {
+				return nil, err
+			}
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM scim_managed_grant WHERE tenant_id = $1 AND user_id = $2`, rec.tenant,
+			userID); err != nil {
+			return nil, err
+		}
+		// its group memberships go with it (ON DELETE CASCADE)
+		if _, err := tx.Exec(ctx, `DELETE FROM scim_user WHERE tenant_id = $1 AND user_id = $2`, rec.tenant,
+			userID); err != nil {
+			return nil, err
+		}
+	}
+	return values, nil
 }

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package matura_test
 
 import (
@@ -58,7 +60,7 @@ func TestPermissions(t *testing.T) {
 		default:
 			w.Header().Set("Content-Type", "application/problem+json")
 			w.WriteHeader(http.StatusNotImplemented)
-			_, _ = w.Write([]byte(`{"type":"https://matura.dev/problems/permissions-not-configured","status":501,"detail":"no OpenFGA"}`))
+			_, _ = w.Write([]byte(`{"type":"urn:matura:problem:permissions-not-configured","status":501,"detail":"no OpenFGA"}`))
 		}
 	}))
 	defer srv.Close()

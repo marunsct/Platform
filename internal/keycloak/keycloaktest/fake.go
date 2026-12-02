@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package keycloaktest is an in-memory stand-in for the parts of Keycloak's admin REST API that maturad uses, for
 // tests that should not need a running Keycloak.
 package keycloaktest
@@ -8,6 +10,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -44,28 +48,44 @@ type Server struct {
 	*httptest.Server
 	sync.Mutex
 
-	Sessions    map[string][]Session    // by user id
-	Credentials map[string][]Credential // by user id
-	IdPs        map[string]map[string]any
-	Mappers     map[string][]map[string]any
-	Imports     map[string]map[string]string // import-config answers by fromUrl
-	TokenCalls  int
-	Logouts     []string                  // user ids signed out everywhere
-	Deleted     []string                  // user ids whose accounts were deleted
-	Accounts    map[string]map[string]any // user representations by id
-	Down        bool                      // answer 503 to every admin call, as if Keycloak were failing
-	Clients     map[string]map[string]any // client representations by internal id
-	Secrets     map[string]string         // client secrets by internal id
-	ServiceUser map[string]string         // service-account user id by client internal id
-	tokens      map[string]bool
+	Sessions     map[string][]Session    // by user id
+	Credentials  map[string][]Credential // by user id
+	RealmRoles   map[string][]string     // realm role names by user id
+	RolesDown    bool                    // answer 503 to role-mapping reads only
+	IdPs         map[string]map[string]any
+	Mappers      map[string][]map[string]any
+	Imports      map[string]map[string]string // import-config answers by fromUrl
+	TokenCalls   int
+	Logouts      []string                       // user ids signed out everywhere
+	Deleted      []string                       // user ids whose accounts were deleted
+	ActionEmails []string                       // "<user id>:<actions>" of execute-actions emails sent
+	Accounts     map[string]map[string]any      // user representations by id
+	Federated    map[string][]FederatedIdentity // links to identity providers by user id (federated.go)
+	// FederatedDown answers 503 to federated-identity calls only
+	FederatedDown bool
+	Down          bool                      // answer 503 to every admin call, as if Keycloak were failing
+	Clients       map[string]map[string]any // client representations by internal id
+	Secrets       map[string]string         // client secrets by internal id
+	ServiceUser   map[string]string         // service-account user id by client internal id
+	Flows         []string                  // aliases of the realm's authentication flows
+	MaskSecrets   bool                      // read identity providers back as Keycloak does: clientSecret masked
+	IdPWrites     int                       // identity providers created or updated
+	tokens        map[string]bool
+
+	RefuseUpdates string          // when set, account updates answer 400 with this message
+	DeletesFail   bool            // answer 503 to account deletions only
+	OnUpdate      func(id string) // runs after an account update, with the server locked
 }
 
 // New starts a fake Keycloak for the realm Realm, closed when the test ends.
 func New(t testing.TB) *Server {
 	f := &Server{Sessions: map[string][]Session{}, Credentials: map[string][]Credential{},
-		IdPs: map[string]map[string]any{}, Mappers: map[string][]map[string]any{},
+		RealmRoles: map[string][]string{},
+		IdPs:       map[string]map[string]any{}, Mappers: map[string][]map[string]any{},
 		Imports: map[string]map[string]string{}, Clients: map[string]map[string]any{}, Secrets: map[string]string{},
-		ServiceUser: map[string]string{}, Accounts: map[string]map[string]any{}, tokens: map[string]bool{}}
+		ServiceUser: map[string]string{}, Accounts: map[string]map[string]any{}, tokens: map[string]bool{},
+		Federated: map[string][]FederatedIdentity{},
+		Flows:     []string{"matura browser", "matura reset credentials"}}
 	f.Server = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.Close)
 	return f
@@ -119,6 +139,13 @@ func (f *Server) AddAccount(email, first, last string) string {
 	return id
 }
 
+// GrantRealmRole gives the user the realm role.
+func (f *Server) GrantRealmRole(userID, role string) {
+	f.Lock()
+	defer f.Unlock()
+	f.RealmRoles[userID] = append(f.RealmRoles[userID], role)
+}
+
 // Account returns a copy of the account's representation, or nil.
 func (f *Server) Account(id string) map[string]any {
 	f.Lock()
@@ -144,6 +171,28 @@ func randomID() string {
 	b := make([]byte, 16)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
+}
+
+// secretMask is what Keycloak shows instead of a secret.
+const secretMask = "**********"
+
+// maskSecret is a copy of an identity provider with its client secret masked.
+func maskSecret(idp map[string]any) map[string]any {
+	out := map[string]any{}
+	for k, v := range idp {
+		out[k] = v
+	}
+	if cfg, ok := idp["config"].(map[string]any); ok {
+		c := map[string]any{}
+		for k, v := range cfg {
+			c[k] = v
+		}
+		if _, ok := c["clientSecret"]; ok {
+			c["clientSecret"] = secretMask
+		}
+		out["config"] = c
+	}
+	return out
 }
 
 // uuidLike returns a random version-4 UUID string, like the ids Keycloak assigns.
@@ -193,6 +242,12 @@ func (f *Server) serve(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, prefix), "/")
 	route := r.Method + " " + strings.Join(pattern(parts), "/")
 	switch route {
+	case "GET authentication/flows":
+		out := []map[string]any{}
+		for _, a := range f.Flows {
+			out = append(out, map[string]any{"alias": a})
+		}
+		writeJSON(w, http.StatusOK, out)
 	case "GET users":
 		email := strings.ToLower(r.URL.Query().Get("email"))
 		out := []map[string]any{}
@@ -201,7 +256,7 @@ func (f *Server) serve(w http.ResponseWriter, r *http.Request) {
 				out = append(out, a)
 			}
 		}
-		writeJSON(w, http.StatusOK, out)
+		writeJSON(w, http.StatusOK, paged(r, out))
 	case "POST users":
 		var in map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&in)
@@ -227,16 +282,46 @@ func (f *Server) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusOK, a)
+	case "PUT users/*/execute-actions-email":
+		if _, ok := f.Accounts[parts[1]]; !ok {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "User not found"})
+			return
+		}
+		var actions []string
+		_ = json.NewDecoder(r.Body).Decode(&actions)
+		f.ActionEmails = append(f.ActionEmails, parts[1]+":"+strings.Join(actions, ","))
+		w.WriteHeader(http.StatusNoContent)
 	case "PUT users/*":
 		if _, ok := f.Accounts[parts[1]]; !ok {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "User not found"})
+			return
+		}
+		if f.RefuseUpdates != "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"errorMessage": f.RefuseUpdates})
 			return
 		}
 		var in map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&in)
 		in["id"] = parts[1]
 		f.Accounts[parts[1]] = in
+		if f.OnUpdate != nil {
+			f.OnUpdate(parts[1])
+		}
 		w.WriteHeader(http.StatusNoContent)
+	case "GET users/*/role-mappings/realm/composite":
+		if f.RolesDown {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "unavailable"})
+			return
+		}
+		if _, ok := f.Accounts[parts[1]]; !ok && f.RealmRoles[parts[1]] == nil {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "User not found"})
+			return
+		}
+		out := []map[string]any{}
+		for _, name := range f.RealmRoles[parts[1]] {
+			out = append(out, map[string]any{"id": name, "name": name})
+		}
+		writeJSON(w, http.StatusOK, out)
 	case "GET users/*/sessions":
 		writeJSON(w, http.StatusOK, orEmpty(f.Sessions[parts[1]]))
 	case "POST users/*/logout":
@@ -255,10 +340,15 @@ func (f *Server) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Sesssion not found"})
 	case "DELETE users/*":
+		if f.DeletesFail {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "unavailable"})
+			return
+		}
 		f.Deleted = append(f.Deleted, parts[1])
 		delete(f.Accounts, parts[1])
 		delete(f.Sessions, parts[1])
 		delete(f.Credentials, parts[1])
+		delete(f.Federated, parts[1])
 		w.WriteHeader(http.StatusNoContent)
 	case "GET users/*/credentials":
 		writeJSON(w, http.StatusOK, orEmpty(f.Credentials[parts[1]]))
@@ -290,12 +380,16 @@ func (f *Server) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.IdPs[alias] = in
+		f.IdPWrites++
 		w.WriteHeader(http.StatusCreated)
 	case "GET identity-provider/instances/*":
 		idp, ok := f.IdPs[parts[2]]
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)
 			return
+		}
+		if f.MaskSecrets {
+			idp = maskSecret(idp)
 		}
 		writeJSON(w, http.StatusOK, idp)
 	case "PUT identity-provider/instances/*":
@@ -305,7 +399,12 @@ func (f *Server) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		var in map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&in)
+		if cfg, _ := in["config"].(map[string]any); cfg != nil && cfg["clientSecret"] == secretMask {
+			old, _ := f.IdPs[parts[2]]["config"].(map[string]any)
+			cfg["clientSecret"] = old["clientSecret"] // as Keycloak: the mask keeps the secret it holds
+		}
 		f.IdPs[parts[2]] = in
+		f.IdPWrites++
 		w.WriteHeader(http.StatusNoContent)
 	case "DELETE identity-provider/instances/*":
 		if _, ok := f.IdPs[parts[2]]; !ok {
@@ -340,6 +439,13 @@ func (f *Server) serve(w http.ResponseWriter, r *http.Request) {
 	case "POST clients":
 		var in map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&in)
+		mappers, _ := in["protocolMappers"].([]any)
+		for _, m := range mappers {
+			if !allowedMapper(m) {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "HTTP 403 Forbidden"})
+				return
+			}
+		}
 		for _, c := range f.Clients {
 			if c["clientId"] == in["clientId"] {
 				writeJSON(w, http.StatusConflict, map[string]string{"errorMessage": "Client already exists"})
@@ -359,7 +465,7 @@ func (f *Server) serve(w http.ResponseWriter, r *http.Request) {
 				out = append(out, c)
 			}
 		}
-		writeJSON(w, http.StatusOK, out)
+		writeJSON(w, http.StatusOK, paged(r, out))
 	case "PUT clients/*":
 		c, ok := f.Clients[parts[1]]
 		if !ok {
@@ -369,9 +475,40 @@ func (f *Server) serve(w http.ResponseWriter, r *http.Request) {
 		var in map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&in)
 		for k, v := range in {
+			// like Keycloak, attributes are merged into the client's, and an empty one is removed
+			if attrs, ok := v.(map[string]any); ok && k == "attributes" {
+				merged, _ := c[k].(map[string]any)
+				if merged == nil {
+					merged = map[string]any{}
+				}
+				for name, value := range attrs {
+					if value == "" {
+						delete(merged, name)
+					} else {
+						merged[name] = value
+					}
+				}
+				v = merged
+			}
 			c[k] = v
 		}
 		w.WriteHeader(http.StatusNoContent)
+	case "POST clients/*/protocol-mappers/models":
+		c, ok := f.Clients[parts[1]]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		var in map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		if !allowedMapper(in) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "HTTP 403 Forbidden"})
+			return
+		}
+		in["id"] = randomID()
+		list, _ := c["protocolMappers"].([]any)
+		c["protocolMappers"] = append(list, in)
+		w.WriteHeader(http.StatusCreated)
 	case "DELETE clients/*":
 		if _, ok := f.Clients[parts[1]]; !ok {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "Could not find client"})
@@ -398,15 +535,36 @@ func (f *Server) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"type": "secret", "value": f.Secrets[parts[1]]})
 	default:
+		if f.serveFederated(w, r, route, parts) {
+			return
+		}
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "fake keycloak does not serve " + route})
 	}
+}
+
+// paged is the part of a list that first and max ask for, in the order of the ids; without max, all of it.
+func paged(r *http.Request, list []map[string]any) []map[string]any {
+	slices.SortFunc(list, func(a, b map[string]any) int {
+		x, _ := a["id"].(string)
+		y, _ := b["id"].(string)
+		return strings.Compare(x, y)
+	})
+	max, err := strconv.Atoi(r.URL.Query().Get("max"))
+	if err != nil {
+		return list
+	}
+	first, _ := strconv.Atoi(r.URL.Query().Get("first"))
+	first = min(first, len(list))
+	return list[first:min(first+max, len(list))]
 }
 
 // pattern replaces ids in an admin path with *, keeping the fixed words.
 func pattern(parts []string) []string {
 	fixed := map[string]bool{"users": true, "sessions": true, "logout": true, "credentials": true,
 		"identity-provider": true, "instances": true, "mappers": true, "import-config": true, "clients": true,
-		"service-account-user": true, "client-secret": true}
+		"service-account-user": true, "client-secret": true, "protocol-mappers": true, "models": true, "execute-actions-email": true,
+		"authentication": true, "flows": true, "role-mappings": true, "realm": true, "composite": true,
+		"federated-identity": true}
 	out := make([]string, len(parts))
 	for i, p := range parts {
 		if fixed[p] {
@@ -423,4 +581,11 @@ func orEmpty[T any](list []T) []T {
 		return []T{}
 	}
 	return list
+}
+
+// allowedMapper says whether maturad's service account may give a client this protocol mapper: under the shipped
+// realm's allowedProtocolMapperTypesForClientAdministrators, Matura's token mapper only (as Keycloak 26.8 answers).
+func allowedMapper(m any) bool {
+	rep, _ := m.(map[string]any)
+	return rep["protocolMapper"] == "matura-token-mapper"
 }

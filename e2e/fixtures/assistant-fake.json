@@ -1,0 +1,6 @@
+{
+  "replies": [
+    {"tool_calls": [{"name": "create_workspace", "input": {"name": "Launch planning", "reason": "You asked for a workspace called Launch planning."}}]},
+    {"text": "I have proposed creating the workspace **Launch planning**. Nothing changes until you confirm the card."}
+  ]
+}

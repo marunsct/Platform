@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package keycloak
 
 import (
@@ -19,6 +21,16 @@ type Account struct {
 	LastName      string              `json:"lastName,omitempty"`
 	Enabled       bool                `json:"enabled"`
 	Attributes    map[string][]string `json:"attributes,omitempty"`
+	// only when creating: a password credential, and actions the person must take at first sign-in
+	Credentials     []PasswordCredential `json:"credentials,omitempty"`
+	RequiredActions []string             `json:"requiredActions,omitempty"`
+}
+
+// PasswordCredential is a password set on a new account; Temporary makes Keycloak ask for a new one at sign-in.
+type PasswordCredential struct {
+	Type      string `json:"type"` // password
+	Value     string `json:"value"`
+	Temporary bool   `json:"temporary"`
 }
 
 // Attribute returns the first value of a user attribute.
@@ -67,10 +79,12 @@ func (c *Client) CreateAccount(ctx context.Context, a Account) (string, error) {
 
 // AccountChange is a partial update of an account; nil fields stay as they are. An attribute set to "" is removed.
 type AccountChange struct {
-	Email      *string
-	FirstName  *string
-	LastName   *string
-	Attributes map[string]string
+	Email *string
+	// EmailVerified says whether the new Email counts as verified; nil with an Email means it does.
+	EmailVerified *bool
+	FirstName     *string
+	LastName      *string
+	Attributes    map[string]string
 }
 
 // UpdateAccount reads the account, applies the change and writes it back, so fields maturad does not know about
@@ -82,7 +96,7 @@ func (c *Client) UpdateAccount(ctx context.Context, id string, ch AccountChange)
 	}
 	if ch.Email != nil {
 		rep["email"] = *ch.Email
-		rep["emailVerified"] = true
+		rep["emailVerified"] = ch.EmailVerified == nil || *ch.EmailVerified
 	}
 	if ch.FirstName != nil {
 		rep["firstName"] = *ch.FirstName
@@ -105,4 +119,9 @@ func (c *Client) UpdateAccount(ctx context.Context, id string, ch AccountChange)
 		rep["attributes"] = attrs
 	}
 	return c.do(ctx, http.MethodPut, "users/"+url.PathEscape(id), rep, nil)
+}
+
+// ExecuteActionsEmail emails the person a link to do the actions (UPDATE_PASSWORD, VERIFY_EMAIL…) at Keycloak.
+func (c *Client) ExecuteActionsEmail(ctx context.Context, id string, actions []string) error {
+	return c.do(ctx, http.MethodPut, "users/"+url.PathEscape(id)+"/execute-actions-email", actions, nil)
 }

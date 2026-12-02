@@ -1,9 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package store
 
 import (
 	"context"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -17,19 +20,32 @@ const MaxPermsInToken = 40
 type TokenRequest struct {
 	User      UserProfile
 	ClientID  string
-	Tenant    string // slug or id; empty means the tenant used last, else the first one
+	Tenant    string // slug or id; empty, TenantLast or TenantChoose: the tenant used last, else the first one
 	Workspace string // id; empty means the tenant's default workspace
 	// The Keycloak session the token is issued from: when it started and when the mapper last issued a token in
 	// it. Zero values skip the tenant's session limits.
 	SessionStarted time.Time
 	SessionLastUse time.Time
 	Now            time.Time // default time.Now()
+	// ACRLevel is the Keycloak session's level of authentication (2: a second factor was given in it); nil when the
+	// realm cannot say, having no step-up flows, and then a tenant's second-factor rule is not asked of the token.
+	ACRLevel *int
+	// IDPAlias is the identity provider the session was signed in through, if any: a tenant's own provider is
+	// responsible for the second factor of the sessions it opens (technical specification §16.2).
+	IDPAlias string
 	// App is the audience an agent's client asked for (audience, resource or matura_app parameter): an app's client
 	// id or one of its manifest's auth resources. Empty: the one app the agent has grants for.
 	App string
 	// APIAudience is maturad's own API audience (MATURA_AUDIENCE): an agent may ask for a token for it.
 	APIAudience string
 }
+
+// The values of matura_tenant that name no organisation. "@" cannot occur in a slug. TenantChoose asks Keycloak's
+// chooser to show its page and TenantLast not to; to a token they both mean none named.
+const (
+	TenantLast   = "@last"
+	TenantChoose = "@choose"
+)
 
 // TokenContext is the Matura part of an access token (contract §2).
 type TokenContext struct {
@@ -44,7 +60,9 @@ type TokenContext struct {
 	PlaceMode   string           `json:"pmode,omitempty"`
 	Kind        string           `json:"kind"`          // of the subject: human, service or agent (TS15)
 	Act         *TokenActor      `json:"act,omitempty"` // delegated tokens: the agent acting for sub (RFC 8693)
-	Audience    string           `json:"aud,omitempty"` // agent tokens: the app the token is for
+	// Audience is the app a token is for, to be added to its aud: of an agent's token, and of a token for a client
+	// maturad made.
+	Audience string `json:"aud,omitempty"`
 }
 
 // TokenActor is the act claim of a delegated token (RFC 8693 §4.1).
@@ -64,94 +82,152 @@ func refuse(code, msg string) error { return &TokenRefusal{Code: code, Msg: msg}
 // TokenContextFor works out the claims for a token, recording the user on first sight and remembering the tenant
 // they chose. It refuses inactive users, tenants the user does not belong to, inactive tenants and tenants that
 // have not enabled the app (RL-2). Suspended tenants and tenants pending deletion refuse everyone, owners too (TN-3).
+//
+// It is called for every token and refresh, so a person's token for an app takes one transaction when there is
+// nothing to write first: the account is recorded as the token describes it and no invitation waits for it
+// (signedInUser). Only then are the account written and invitations accepted, in transactions of their own.
 func (s *Store) TokenContextFor(ctx context.Context, req TokenRequest) (TokenContext, error) {
-	var ag Agent
+	var out TokenContext
+	var agent *Agent
+	issued := false
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
-		var err error
-		ag, err = agentByClient(ctx, tx, req.ClientID)
+		ag, err := agentByClient(ctx, tx, req.ClientID)
+		switch {
+		case err == nil:
+			agent = &ag
+			return nil
+		case err != ErrNotFound:
+			return err
+		case strings.HasPrefix(req.ClientID, PortalClientPrefix):
+			return nil // portalTokenContext reads what it needs
+		}
+		u, ready, err := signedInUser(ctx, tx, req.User)
+		if err != nil || !ready {
+			return err
+		}
+		issued = true
+		// operator scope was for the agent and the invitations: the claims are read as the user
+		if err := s.setScope(ctx, tx, Scope{UserID: u.ID}); err != nil {
+			return err
+		}
+		out, err = appTokenContext(ctx, tx, u, req)
 		return err
 	})
 	switch {
-	case err == nil:
-		return s.agentTokenContext(ctx, ag, req)
-	case err != ErrNotFound:
-		return TokenContext{}, err
+	case err != nil || issued:
+		return out, err
+	case agent != nil:
+		return s.agentTokenContext(ctx, *agent, req)
+	}
+	// an organisation's own portal (portaltokens.go): the organisation is the client's
+	if out, ok, err := s.portalTokenContext(ctx, req); ok || err != nil {
+		return out, err
 	}
 	u, err := s.UpsertUser(ctx, req.User)
 	if err != nil {
 		return TokenContext{}, err
 	}
 	if u.Status != "active" {
-		return TokenContext{}, refuse("user_inactive", "this account is deactivated")
+		return TokenContext{}, refuseInactive()
+	}
+	// an account made for a temporary-password invitation joins its tenant at its first sign-in (TS6)
+	if err := s.AcceptTempPasswordInvitations(ctx, u.ID); err != nil {
+		return TokenContext{}, err
+	}
+	err = s.tx(ctx, Scope{UserID: u.ID}, func(tx pgx.Tx) (err error) {
+		out, err = appTokenContext(ctx, tx, u, req)
+		return err
+	})
+	return out, err
+}
+
+func refuseInactive() error { return refuse("user_inactive", "this account is deactivated") }
+
+// appTokenContext works out the claims of a person's token for an app's client. tx is in the user's scope; it sets
+// the tenant once one is chosen.
+func appTokenContext(ctx context.Context, tx pgx.Tx, u User, req TokenRequest) (TokenContext, error) {
+	if u.Status != "active" {
+		return TokenContext{}, refuseInactive()
 	}
 	out := TokenContext{TenantRoles: []string{}, Roles: []string{}, Versions: map[string]int64{"u": u.Version},
 		Kind: u.Kind}
-	err = s.tx(ctx, Scope{UserID: u.ID}, func(tx pgx.Tx) error {
-		app, err := scanApp(tx.QueryRow(ctx, `SELECT `+appCols+` FROM app WHERE client_id = $1`, req.ClientID))
-		if err == ErrNotFound || (err == nil && app.Status != "active") {
-			return refuse("unknown_client", "no active app uses this client id")
-		}
-		if err != nil {
-			return err
-		}
-		t, m, err := chooseTenant(ctx, tx, u.ID, req.Tenant)
-		if err != nil || t == nil {
-			return err // no tenant yet: a token without tid, for onboarding
-		}
-		if err := setTenant(ctx, tx, t.ID); err != nil {
-			return err
-		}
-		if err := tenantRefusal(*t); err != nil {
-			return err
-		}
-		if err := checkSessionLimits(ctx, tx, t.ID, req); err != nil {
-			return err
-		}
-		var enabled bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM tenant_app WHERE tenant_id = $1 AND app_id = $2
-			AND status = 'enabled')`, t.ID, app.ID).Scan(&enabled); err != nil {
-			return err
-		}
-		if !enabled {
-			return refuse("app_not_enabled", "this organisation has not enabled "+app.Name)
-		}
-		wid, err := chooseWorkspace(ctx, tx, t.ID, req.Workspace)
-		if err != nil {
-			return err
-		}
-		roles, err := rolesFor(ctx, tx, app, t.ID, u.ID, m.TenantRole, wid)
-		if err != nil {
-			return err
-		}
-		perms, err := permsOf(ctx, tx, app.ID, roles)
-		if err != nil {
-			return err
-		}
-		var mode *string
-		if err := tx.QueryRow(ctx, `SELECT mode FROM placement WHERE tenant_id = $1 AND app_id = $2`, t.ID, app.ID).
-			Scan(&mode); err != nil && mapErr(err) != ErrNotFound {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `UPDATE app_user SET last_tenant_id = $2 WHERE id = $1
-			AND last_tenant_id IS DISTINCT FROM $2`, u.ID, t.ID); err != nil {
-			return err
-		}
-		out.TenantID, out.TenantSlug, out.TenantRoles, out.Roles = &t.ID, t.Slug, []string{m.TenantRole}, roles
-		if wid != uuid.Nil {
-			out.WorkspaceID = &wid
-		}
-		if len(perms) > MaxPermsInToken {
-			out.PermsRef = "matura_app_role"
-		} else {
-			out.Perms = perms
-		}
-		out.Versions["m"], out.Versions["t"] = m.Version, t.Version
-		if mode != nil {
-			out.PlaceMode = *mode
-		}
-		return nil
-	})
-	return out, err
+	app, err := scanApp(tx.QueryRow(ctx, `SELECT `+appCols+` FROM app WHERE client_id = $1`, req.ClientID))
+	if err == ErrNotFound || (err == nil && app.Status != "active") {
+		return out, refuse("unknown_client", "no active app uses this client id")
+	}
+	if err != nil {
+		return out, err
+	}
+	// a client maturad made has no audience mapper (its service account may add only Matura's): the app is named
+	// as audience here (§6.2). Never maturad's own audience, whatever an app calls its client.
+	own, err := ownsClient(ctx, tx, app.ID, req.ClientID)
+	if err != nil {
+		return out, err
+	}
+	if own && !strings.EqualFold(req.ClientID, req.APIAudience) {
+		out.Audience = app.ClientID
+	}
+	t, m, err := chooseTenant(ctx, tx, u.ID, req.Tenant)
+	if err != nil || t == nil {
+		return out, err // no tenant yet: a token without tid, for onboarding
+	}
+	if err := setTenant(ctx, tx, t.ID); err != nil {
+		return out, err
+	}
+	if err := tenantRefusal(*t); err != nil {
+		return out, err
+	}
+	if err := checkSessionLimits(ctx, tx, t.ID, req); err != nil {
+		return out, err
+	}
+	var enabled bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM tenant_app WHERE tenant_id = $1 AND app_id = $2
+		AND status = 'enabled')`, t.ID, app.ID).Scan(&enabled); err != nil {
+		return out, err
+	}
+	if !enabled {
+		return out, refuse("app_not_enabled", "this organisation has not enabled "+app.Name)
+	}
+	// after the checks a second factor would not change, so nobody is sent to give one for nothing
+	if err := checkSecondFactor(ctx, tx, t.ID, req); err != nil {
+		return out, err
+	}
+	wid, err := chooseWorkspace(ctx, tx, t.ID, req.Workspace)
+	if err != nil {
+		return out, err
+	}
+	roles, err := rolesFor(ctx, tx, app, t.ID, u.ID, m.TenantRole, wid)
+	if err != nil {
+		return out, err
+	}
+	perms, err := permsOf(ctx, tx, app.ID, roles)
+	if err != nil {
+		return out, err
+	}
+	var mode *string
+	if err := tx.QueryRow(ctx, `SELECT mode FROM binding WHERE tenant_id = $1 AND app_id = $2
+		AND service = 'main'`, t.ID, app.ID).
+		Scan(&mode); err != nil && mapErr(err) != ErrNotFound {
+		return out, err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE app_user SET last_tenant_id = $2 WHERE id = $1
+		AND last_tenant_id IS DISTINCT FROM $2`, u.ID, t.ID); err != nil {
+		return out, err
+	}
+	out.TenantID, out.TenantSlug, out.TenantRoles, out.Roles = &t.ID, t.Slug, []string{m.TenantRole}, roles
+	if wid != uuid.Nil {
+		out.WorkspaceID = &wid
+	}
+	if len(perms) > MaxPermsInToken {
+		out.PermsRef = "matura_app_role"
+	} else {
+		out.Perms = perms
+	}
+	out.Versions["m"], out.Versions["t"] = m.Version, t.Version
+	if mode != nil {
+		out.PlaceMode = *mode
+	}
+	return out, nil
 }
 
 // checkSessionLimits refuses a token from a Keycloak session older than the tenant's session_max_age, or idle (no
@@ -178,6 +254,31 @@ func checkSessionLimits(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, req 
 	return nil
 }
 
+// SecondFactorLevel is the level of authentication at which a second factor was given (contract §2, `acr`).
+const SecondFactorLevel = 2
+
+// checkSecondFactor refuses a token for a tenant that requires a second factor from a session that had none, however
+// the person came to the tenant: signing in, switching, joining during the session, or the rule being turned on
+// (security policy, TS12). A session signed in through the tenant's own identity provider is that provider's to
+// secure.
+func checkSecondFactor(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, req TokenRequest) error {
+	if req.ACRLevel == nil || *req.ACRLevel >= SecondFactorLevel {
+		return nil
+	}
+	p, err := getPolicy(ctx, tx, tenantID)
+	if err != nil || !p.RequireMFA {
+		return err
+	}
+	if req.IDPAlias != "" {
+		var own bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM tenant_sso WHERE tenant_id = $1 AND alias = $2)`,
+			tenantID, req.IDPAlias).Scan(&own); err != nil || own {
+			return err
+		}
+	}
+	return refuse("mfa_required", "this organisation requires a second factor; sign in again with acr_values=2")
+}
+
 // chooseTenant picks the tenant named in the request, else an active one (the last used first, then by name), so a
 // suspended tenant is only chosen, and refused, when the user has no active one or names it. A tenant the user is
 // not an active member of is refused when named, and skipped otherwise.
@@ -186,6 +287,9 @@ func chooseTenant(ctx context.Context, tx pgx.Tx, userID uuid.UUID, want string)
 		FROM membership m JOIN tenant t ON t.id = m.tenant_id
 		WHERE m.user_id = $1 AND m.status = 'active' AND t.status <> 'deleted'`
 	var args = []any{userID}
+	if want == TenantLast || want == TenantChoose {
+		want = ""
+	}
 	switch {
 	case want != "":
 		if id, err := uuid.Parse(want); err == nil {
@@ -237,7 +341,7 @@ func chooseWorkspace(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, want st
 }
 
 // rolesFor returns the user's roles for the app in the tenant: active grants for the whole tenant or the chosen
-// workspace, plus the manifest's owner role for tenant owners and admins (RL-5).
+// workspace, plus the manifest's owner role for those who hold it without a grant (implicitRole).
 func rolesFor(ctx context.Context, tx pgx.Tx, app App, tenantID, userID uuid.UUID, tenantRole string, wid uuid.UUID) ([]string, error) {
 	rows, err := tx.Query(ctx, `SELECT DISTINCT role FROM role_grant WHERE tenant_id = $1 AND app_id = $2
 		AND subject_type = 'user' AND subject_id = $3 AND status = 'active'
@@ -249,12 +353,33 @@ func rolesFor(ctx context.Context, tx pgx.Tx, app App, tenantID, userID uuid.UUI
 	if err != nil {
 		return nil, err
 	}
-	if app.Manifest.OwnerRole != "" && (tenantRole == "owner" || tenantRole == "admin") &&
-		!slices.Contains(roles, app.Manifest.OwnerRole) {
-		roles = append(roles, app.Manifest.OwnerRole)
+	if app.Manifest.OwnerRole != "" && !slices.Contains(roles, app.Manifest.OwnerRole) {
+		implicit, err := implicitRole(ctx, tx, tenantID, tenantRole)
+		if err != nil {
+			return nil, err
+		}
+		if implicit {
+			roles = append(roles, app.Manifest.OwnerRole)
+		}
 	}
 	sort.Strings(roles)
 	return roles, nil
+}
+
+// implicitRole says whether a member whose tenant role is tenantRole holds each app's owner role without a grant
+// (RL-5, docs/review/2026-11-30-portals-roles-linking.md §2.2): owners always; admins only until the organisation's
+// one-time change to access only through roles has run (tenant.access_v2_at, accessupgrade.go), which first gives them
+// those roles as grants, so that there is no moment in which they have lost access; nobody else.
+func implicitRole(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, tenantRole string) (bool, error) {
+	switch tenantRole {
+	case "owner":
+		return true, nil
+	case "admin":
+		var before bool
+		err := tx.QueryRow(ctx, `SELECT access_v2_at IS NULL FROM tenant WHERE id = $1`, tenantID).Scan(&before)
+		return before, mapErr(err)
+	}
+	return false, nil
 }
 
 // permsOf expands roles into the sorted union of their permissions; any "*" makes it ["*"] (technical spec §6).

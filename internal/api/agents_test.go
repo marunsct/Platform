@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package api_test
 
 import (
@@ -10,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -82,7 +85,9 @@ func TestAgents(t *testing.T) {
 	aid := acme["id"].(string)
 	base := "/v1/tenants/" + aid
 	alice.must(http.StatusOK, "PUT", base+"/apps/agentcanvas", nil)
-	alice.must(http.StatusCreated, "POST", base+"/members", map[string]any{"user_id": bob.user}) // viewer
+	alice.asOperator().must(http.StatusCreated, "POST", base+"/members", map[string]any{"user_id": bob.user})
+	alice.must(http.StatusCreated, "POST", base+"/grants", map[string]any{"app": "agentcanvas", "user_id": bob.user,
+		"role": "viewer"})
 
 	newAgent := map[string]any{"kind": "agent", "name": "Report bot", "description": "Writes weekly reports",
 		"grants": []map[string]any{{"app": "agentcanvas", "role": "runner"}}}
@@ -95,7 +100,7 @@ func TestAgents(t *testing.T) {
 	// a grant that cannot be saved leaves no Keycloak client behind
 	alice.must(http.StatusUnprocessableEntity, "POST", base+"/agents", map[string]any{"kind": "agent", "name": "x",
 		"grants": []map[string]any{{"app": "agentcanvas", "role": "nope"}}})
-	if fake.Lock(); len(fake.Clients) != 0 {
+	if fake.Lock(); len(fake.Clients) != 1 { // the app's own, which applying its manifest made
 		fake.Unlock()
 		t.Fatal("a Keycloak client was left behind after a failed save")
 	}
@@ -113,6 +118,11 @@ func TestAgents(t *testing.T) {
 		kc["attributes"].(map[string]any)["standard.token.exchange.enabled"] != "true" ||
 		kc["protocolMappers"].([]any)[0].(map[string]any)["protocolMapper"] != "matura-token-mapper" {
 		t.Fatalf("keycloak client: %v", kc)
+	}
+	// an agent's organisation is its own: Keycloak's chooser has nothing to ask (TestTenantChoices)
+	if code, o := internalPost(t, srv.URL, "/internal/v1/tenant-choices", map[string]any{"user_id": alice.user,
+		"client_id": clientID}); code != http.StatusOK || o["mode"] != "fixed" || len(o["items"].([]any)) != 0 {
+		t.Errorf("agent client: %d %v", code, o)
 	}
 	fake.Lock()
 	if fake.ServiceUser[kc["id"].(string)] != agentID || fake.Secrets[kc["id"].(string)] != secret {
@@ -184,6 +194,25 @@ func TestAgents(t *testing.T) {
 	if code, c := ask(carol.user, ""); code != 403 || c["error_description"] != "not_a_member" {
 		t.Fatalf("delegated for an outsider: %d %v", code, c)
 	}
+	// the organisation's second-factor rule holds for a token issued for a person, and not for the agent's own
+	alice.must(http.StatusOK, "PUT", base+"/security-policy", map[string]any{"require_mfa": true})
+	atLevel := func(user uuid.UUID, level int) (int, map[string]any) {
+		body := map[string]any{"user_id": user, "client_id": clientID, "acr_level": level}
+		if user != uuid.MustParse(agentID) {
+			body["email"] = user.String()[24:] + "@example.test"
+		}
+		return tokenContext(t, srv.URL, internalToken, body)
+	}
+	if code, c := atLevel(bob.user, 1); code != 403 || c["error_description"] != "mfa_required" {
+		t.Errorf("delegated without a second factor: %d %v", code, c)
+	}
+	if code, c := atLevel(bob.user, 2); code != 200 {
+		t.Errorf("delegated with a second factor: %d %v", code, c)
+	}
+	if code, c := atLevel(agentUUID, -1); code != 200 {
+		t.Errorf("the agent's own token: %d %v", code, c)
+	}
+	alice.must(http.StatusOK, "PUT", base+"/security-policy", map[string]any{"require_mfa": false})
 	alice.must(http.StatusNoContent, "DELETE", base+"/grants/"+g["id"].(string), nil)
 
 	// a delegated call to maturad's own API is audited with the agent as actor, and never manages
@@ -196,6 +225,7 @@ func TestAgents(t *testing.T) {
 		req, _ := http.NewRequest(method, srv.URL+path, r)
 		req.Header.Set("X-Matura-Dev-User", user.String())
 		req.Header.Set("X-Matura-Dev-Act", agentID)
+		req.Header.Set("X-Matura-Dev-Tenant", aid)
 		res, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -246,6 +276,30 @@ func TestAgents(t *testing.T) {
 	}
 	if code, out := viaAgent(alice.user, "GET", base+"/workspaces", nil); code != 403 {
 		t.Fatalf("delegated call after deactivation: %d %v", code, out)
+	}
+	// tokens issued before the kill switch are revoked too (§21): the agent's own and those it holds for people
+	for _, act := range []string{"", agentID} {
+		sub := agentID
+		if act != "" {
+			sub = alice.user.String()
+		}
+		req, _ := http.NewRequest("GET", srv.URL+base+"/workspaces", nil)
+		req.Header.Set("X-Matura-Dev-User", sub)
+		req.Header.Set("X-Matura-Dev-Tenant", aid)
+		req.Header.Set("X-Matura-Dev-Issued-At", strconv.FormatInt(time.Now().Add(-time.Minute).Unix(), 10))
+		if act != "" {
+			req.Header.Set("X-Matura-Dev-Act", act)
+		} else {
+			req.Header.Set("X-Matura-Dev-Kind", "agent")
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("old token (act %q) after the kill switch: %d", act, res.StatusCode)
+		}
 	}
 	if u := op.must(http.StatusOK, "GET", "/admin/v1/users/"+agentID, nil); u["status"] != "deactivated" ||
 		u["display_name"] != "Old bot" {

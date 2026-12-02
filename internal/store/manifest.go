@@ -1,10 +1,17 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package store
 
 import (
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"regexp"
 	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/marunsct/Platform/internal/fga"
 	"github.com/marunsct/Platform/internal/ids"
@@ -18,13 +25,163 @@ type Manifest struct {
 	Auth        ManifestAuth    `json:"auth"`
 	Permissions []PermissionDef `json:"permissions,omitempty"` // the catalogue; derived from roles when empty
 	Roles       []RoleDef       `json:"roles,omitempty"`       // starter roles, editable in Matura (ADR 0008)
-	DefaultRole string          `json:"default_role"`
-	OwnerRole   string          `json:"owner_role,omitempty"` // role tenant owners and admins get implicitly
-	Tenancy     Tenancy         `json:"tenancy"`
+	// DefaultRole is the role Matura suggests for a new member; it is not granted by itself (access only through
+	// roles, docs/review/2026-11-30-portals-roles-linking.md §2.2)
+	DefaultRole string `json:"default_role"`
+	// OwnerRole is the role an organisation's owners hold without a grant (and its admins, until the organisation's
+	// change to access only through roles: implicitRole)
+	OwnerRole string  `json:"owner_role,omitempty"`
+	Tenancy   Tenancy `json:"tenancy"`
+	// Services are what the app needs, by name (ADR 0010, §7.9.2). The one named "main" is what tenancy describes.
+	Services []Service `json:"services,omitempty"`
 	// Conformance is read by matura-conformance (docs/guide/conformance.md); maturad keeps it but does not use it.
 	Conformance json.RawMessage `json:"conformance,omitempty"`
 	// Authorization is the app's resource permission model for OpenFGA (TS11, technical specification §18).
 	Authorization *Authorization `json:"authorization,omitempty"`
+	// Launch says how the portal's launcher opens the app (access features §3); an app without its url is not
+	// launchable.
+	Launch *Launch `json:"launch,omitempty"`
+}
+
+// Launch is where the launcher sends a member to open the app in an organisation: the app starts a sign-in there
+// with matura_tenant set to the organisation the address names (contract §2).
+type Launch struct {
+	// URL is absolute, on the origin of one of the app's redirect URIs, and may hold the placeholders {tenant} (the
+	// organisation's address name), {tenant_id} and {workspace_id} (its default workspace; empty when none).
+	URL string `json:"url,omitempty"`
+	// Description is plain text, at most 140 characters.
+	Description string `json:"description,omitempty"`
+	// Icon is a data: URI of a PNG, SVG or WebP image in base64, at most 32 KB decoded. The portal shows it only in an
+	// <img>, where an SVG runs no script.
+	Icon string `json:"icon,omitempty"`
+}
+
+// Launch limits (access features §3.2).
+const (
+	maxLaunchURL         = 2000
+	maxLaunchDescription = 140
+	maxLaunchIcon        = 32 << 10
+)
+
+// launchPlaceholders are what a launch URL may hold in braces.
+var launchPlaceholders = []string{"{tenant}", "{tenant_id}", "{workspace_id}"}
+
+// iconTypes are the image types a launch icon may have.
+var iconTypes = []string{"image/png", "image/svg+xml", "image/webp"}
+
+// normalize checks the launch block against the app's redirect URIs.
+func (l *Launch) normalize(redirectURIs []string) error {
+	l.URL, l.Description, l.Icon = strings.TrimSpace(l.URL), strings.TrimSpace(l.Description), strings.TrimSpace(l.Icon)
+	if l.URL != "" {
+		if err := checkLaunchURL(l.URL, redirectURIs); err != nil {
+			return err
+		}
+	}
+	if utf8.RuneCountInString(l.Description) > maxLaunchDescription {
+		return invalid("launch description must be at most %d characters", maxLaunchDescription)
+	}
+	if strings.ContainsFunc(l.Description, unicode.IsControl) {
+		return invalid("launch description must be plain text on one line")
+	}
+	if l.Icon != "" {
+		if err := checkLaunchIcon(l.Icon); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkLaunchURL(raw string, redirectURIs []string) error {
+	if len(raw) > maxLaunchURL {
+		return invalid("launch url must be at most %d characters", maxLaunchURL)
+	}
+	rest := raw
+	for _, p := range launchPlaceholders {
+		rest = strings.ReplaceAll(rest, p, "x")
+	}
+	if strings.ContainsAny(rest, "{}") {
+		return invalid("launch url may hold only the placeholders {tenant}, {tenant_id} and {workspace_id}")
+	}
+	u, err := url.Parse(rest)
+	if err != nil || !u.IsAbs() || u.Host == "" || u.Opaque != "" {
+		return invalid("launch url %q must be an absolute https URL", raw)
+	}
+	if u.User != nil {
+		return invalid("launch url must not hold a user name or password")
+	}
+	if u.Fragment != "" || strings.Contains(rest, "#") {
+		return invalid("launch url must not have a fragment (#…)")
+	}
+	switch {
+	case u.Scheme == "https":
+	case u.Scheme == "http" && loopbackHost(u.Hostname()):
+	default:
+		return invalid("launch url %q must use https (http only for localhost)", raw)
+	}
+	if authority := raw[strings.Index(raw, "://")+3:]; strings.Contains(authority[:strings.IndexAny(authority+"/",
+		"/?")], "{") {
+		return invalid("launch url must not have a placeholder in its host: the origin is checked as it is")
+	}
+	origin := u.Scheme + "://" + strings.ToLower(u.Host)
+	for _, r := range redirectURIs {
+		ru, err := url.Parse(strings.TrimSuffix(r, "*"))
+		if err == nil && ru.Host != "" && ru.Scheme+"://"+strings.ToLower(ru.Host) == origin {
+			return nil
+		}
+	}
+	return invalid("launch url must be on the origin of one of the app's redirect URIs (%s is not)", origin)
+}
+
+// loopbackHost says whether a host is this machine: the only hosts a launch url may reach over plain http.
+func loopbackHost(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(host, "."))
+	return h == "localhost" || h == "127.0.0.1" || h == "::1" || strings.HasSuffix(h, ".localhost")
+}
+
+func checkLaunchIcon(icon string) error {
+	rest, ok := strings.CutPrefix(icon, "data:")
+	meta, data, found := strings.Cut(rest, ",")
+	typ, isBase64 := strings.CutSuffix(meta, ";base64")
+	if !ok || !found || !isBase64 || !slices.Contains(iconTypes, strings.ToLower(typ)) {
+		return invalid("launch icon must be a data: URI of type image/png, image/svg+xml or image/webp, in base64")
+	}
+	if base64.StdEncoding.DecodedLen(len(data)) > maxLaunchIcon+3 {
+		return invalid("launch icon must be at most %d KB", maxLaunchIcon>>10)
+	}
+	raw, err := base64.StdEncoding.DecodeString(data)
+	if err != nil {
+		return invalid("launch icon is not valid base64")
+	}
+	if len(raw) == 0 || len(raw) > maxLaunchIcon {
+		return invalid("launch icon must be at most %d KB", maxLaunchIcon>>10)
+	}
+	return nil
+}
+
+// Expand is the launch URL for an organisation, its placeholders replaced, each value percent-encoded; empty when the
+// app has no launch URL.
+func (l *Launch) Expand(tenantSlug, tenantID, workspaceID string) string {
+	if l == nil || l.URL == "" {
+		return ""
+	}
+	return strings.NewReplacer("{tenant_id}", escapeLaunchValue(tenantID), "{workspace_id}",
+		escapeLaunchValue(workspaceID), "{tenant}", escapeLaunchValue(tenantSlug)).Replace(l.URL)
+}
+
+// escapeLaunchValue percent-encodes everything but the characters unreserved in URIs (RFC 3986 §2.3), so that a value
+// is the same in a path and in a query.
+func escapeLaunchValue(v string) string {
+	var b strings.Builder
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		if 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '-' || c == '.' || c == '_' ||
+			c == '~' {
+			b.WriteByte(c)
+		} else {
+			fmt.Fprintf(&b, "%%%02X", c)
+		}
+	}
+	return b.String()
 }
 
 // Authorization holds the app's OpenFGA model: the DSL as a string or the JSON form. Normalize stores the JSON form
@@ -49,6 +206,9 @@ type ManifestAuth struct {
 	RedirectURIs           []string `json:"redirect_uris"`
 	PostLogoutRedirectURIs []string `json:"post_logout_redirect_uris,omitempty"`
 	PublicClient           bool     `json:"public_client"`
+	// WebOrigins are the origins whose pages may call Keycloak for this app (CORS). Unset: the origins of the redirect
+	// URIs for a public client, none for a confidential one.
+	WebOrigins []string `json:"web_origins,omitempty"`
 	// Resources are the app's protected-resource identifiers (RFC 9728), e.g. its MCP server's URL: an agent that
 	// asks Keycloak for a token with resource=<one of them> gets a token for this app (TS15).
 	Resources []string `json:"resources,omitempty"`
@@ -67,9 +227,60 @@ type RoleDef struct {
 
 type Tenancy struct {
 	WorkspaceScoped bool             `json:"workspace_scoped"`
-	Modes           []string         `json:"modes"`
-	Managers        []string         `json:"managers"`
-	Default         PlacementDefault `json:"default"`
+	Modes           []string         `json:"modes,omitempty"` // empty only for an app without the service "main"
+	Managers        []string         `json:"managers,omitempty"`
+	Default         PlacementDefault `json:"default,omitzero"`
+	// Extensions are Postgres extensions Matura creates in the storage it provisions; each must be on the operator's
+	// allow-list.
+	Extensions []string `json:"extensions,omitempty"`
+}
+
+// MainService is the name of the Postgres service that tenancy describes, whose binding is the tenant's placement.
+const MainService = "main"
+
+// Service is one thing an app needs: for each tenant that enables the app Matura makes a binding of it.
+type Service struct {
+	Name    string   `json:"name"`
+	Kind    string   `json:"kind"`
+	Modes   []string `json:"modes,omitempty"`
+	Default string   `json:"default,omitempty"` // a mode
+	Manager string   `json:"manager,omitempty"` // platform or app
+	// Extensions are the Postgres extensions of the service, as tenancy.extensions are of "main".
+	Extensions []string `json:"extensions,omitempty"`
+	// Broker, Results and Database name the services a celery recipe uses (§7.9.8). A celery service is no storage of
+	// its own: it has no modes or manager, and no bindings.
+	Broker   string `json:"broker,omitempty"`
+	Results  string `json:"results,omitempty"`
+	Database string `json:"database,omitempty"`
+}
+
+// celeryKind is the kind of a service that names other services for Celery to use.
+const celeryKind = "celery"
+
+// StorageServices are the services a tenant gets a binding of: "main" first, when the app has it (tenancy), and then
+// the others the manifest lists.
+func (m Manifest) StorageServices() []Service {
+	var out []Service
+	if t := m.Tenancy; len(t.Modes) > 0 {
+		out = append(out, Service{Name: MainService, Kind: "postgres", Modes: t.Modes, Default: t.Default.Mode,
+			Manager: t.Default.Manager, Extensions: t.Extensions})
+	}
+	for _, s := range m.Services {
+		if s.Name != MainService && s.Kind != celeryKind {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// service returns the storage service of a name, or a zero Service.
+func (m Manifest) service(name string) Service {
+	for _, s := range m.StorageServices() {
+		if s.Name == name {
+			return s
+		}
+	}
+	return Service{}
 }
 
 type PlacementDefault struct {
@@ -78,6 +289,7 @@ type PlacementDefault struct {
 }
 
 var (
+	serviceRE    = regexp.MustCompile(`^[a-z][a-z0-9-]{0,30}$`)
 	roleNameRE   = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,39}$`)
 	permissionRE = regexp.MustCompile(`^(\*|[a-z][a-z0-9_-]*(\.[a-z0-9_*-]+)*)$`)
 	allModes     = []string{"shared", "schema", "database"}
@@ -152,10 +364,25 @@ func (m *Manifest) Normalize() error {
 	if len(m.Roles) > 0 && m.OwnerRole != "" && !seen[m.OwnerRole] {
 		return invalid("owner_role %q is not one of the app's roles", m.OwnerRole)
 	}
+	for _, o := range m.Auth.WebOrigins {
+		u, err := url.Parse(o)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || strings.Contains(o, "*") ||
+			o != u.Scheme+"://"+u.Host {
+			return invalid("auth web origin %q must be an origin such as https://app.example.com, without a path", o)
+		}
+	}
 	for _, r := range m.Auth.Resources {
 		u, err := url.Parse(r)
 		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.Fragment != "" {
 			return invalid("auth resource %q must be an absolute http(s) URL without a fragment", r)
+		}
+	}
+	if m.Launch != nil {
+		if err := m.Launch.normalize(m.Auth.RedirectURIs); err != nil {
+			return err
+		}
+		if *m.Launch == (Launch{}) {
+			m.Launch = nil
 		}
 	}
 	if a := m.Authorization; a != nil {
@@ -168,7 +395,128 @@ func (m *Manifest) Normalize() error {
 		}
 		a.Model, _ = json.Marshal(own)
 	}
+	return m.normalizeStorage()
+}
+
+// normalizeStorage fills defaults and validates tenancy and services. A manifest that lists no services has "main",
+// from tenancy. One that lists services has "main" when it lists it, from which tenancy is then filled (older replicas
+// and the contract tables read tenancy), or when tenancy says how data is placed; it may not say both, except for
+// tenancy saying again exactly what the service says, as in a stored manifest applied again.
+func (m *Manifest) normalizeStorage() error {
 	t := &m.Tenancy
+	declared := len(t.Modes) > 0 || len(t.Managers) > 0 || t.Default != (PlacementDefault{}) || len(t.Extensions) > 0
+	if len(m.Services) == 0 {
+		m.Services = nil
+		return t.normalize()
+	}
+	var main *Service
+	for i := range m.Services {
+		s := &m.Services[i]
+		if !serviceRE.MatchString(s.Name) {
+			return invalid("service name %q must be a lower-case letter followed by at most 30 letters, digits or "+
+				"hyphens", s.Name)
+		}
+		if slices.ContainsFunc(m.Services[:i], func(o Service) bool { return o.Name == s.Name }) {
+			return invalid("service %q is listed twice", s.Name)
+		}
+		modes := allModes
+		switch s.Kind {
+		case "postgres":
+		case "valkey":
+			modes = ValkeyModes
+			if s.Name == MainService {
+				return invalid("service %q is the app's Postgres storage (what tenancy describes): give a %s service "+
+					"another name", s.Name, s.Kind)
+			}
+			if len(s.Extensions) > 0 {
+				return invalid("service %q: extensions belong to a postgres service", s.Name)
+			}
+		case celeryKind:
+			if s.Name == MainService {
+				return invalid("service %q is the app's Postgres storage (what tenancy describes): give a %s service "+
+					"another name", s.Name, s.Kind)
+			}
+			if len(s.Modes) > 0 || s.Default != "" || s.Manager != "" || len(s.Extensions) > 0 {
+				return invalid("service %q: a celery service has a broker, results and a database; modes, default, "+
+					"manager and extensions belong to the services it names", s.Name)
+			}
+			continue
+		default:
+			return invalid("service %q: kind %q is not a kind of service (postgres, valkey, celery)", s.Name, s.Kind)
+		}
+		if s.Broker != "" || s.Results != "" || s.Database != "" {
+			return invalid("service %q: broker, results and database belong to a celery service", s.Name)
+		}
+		as := Tenancy{Modes: s.Modes, Default: PlacementDefault{Mode: s.Default, Manager: s.Manager},
+			Extensions: s.Extensions}
+		if s.Manager != "" {
+			as.Managers = []string{s.Manager}
+		}
+		if err := as.normalizeModes(modes); err != nil {
+			return invalid("service %q: %s", s.Name, strings.TrimPrefix(err.Error(), "tenancy "))
+		}
+		s.Modes, s.Default, s.Manager = as.Modes, as.Default.Mode, as.Default.Manager
+		if s.Name == MainService {
+			main = s
+		}
+	}
+	switch {
+	case main != nil:
+		want := Tenancy{WorkspaceScoped: t.WorkspaceScoped, Modes: main.Modes, Managers: []string{main.Manager},
+			Default: PlacementDefault{Mode: main.Default, Manager: main.Manager}, Extensions: main.Extensions}
+		if declared {
+			if !slices.Equal(t.Modes, want.Modes) || !slices.Equal(t.Managers, want.Managers) ||
+				t.Default != want.Default || !slices.Equal(t.Extensions, want.Extensions) {
+				return invalid("tenancy and the service \"main\" describe the same storage: give one of them")
+			}
+		}
+		*t = want
+	case declared:
+		if err := t.normalize(); err != nil {
+			return err
+		}
+	}
+	return m.checkRecipes()
+}
+
+// checkRecipes checks what each celery service names, once every other service is complete. The SDK takes the
+// broker's and the results' login from their app binding, which exists only for a platform-managed service in the
+// shared mode.
+func (m Manifest) checkRecipes() error {
+	for _, s := range m.Services {
+		if s.Kind != celeryKind {
+			continue
+		}
+		if s.Broker == "" {
+			return invalid("service %q: a celery service names its broker, a valkey service", s.Name)
+		}
+		for _, use := range []struct{ field, name string }{{"broker", s.Broker}, {"results", s.Results}} {
+			if use.name == "" {
+				continue
+			}
+			named := m.service(use.name)
+			switch {
+			case named.Kind != "valkey":
+				return invalid("service %q: %s %q is not a valkey service of the app", s.Name, use.field, use.name)
+			case !slices.Contains(named.Modes, "shared"):
+				return invalid("service %q: the %s %q needs the mode shared: Celery logs in with the app binding, "+
+					"which only shared storage has", s.Name, use.field, use.name)
+			case named.Manager != "platform":
+				return invalid("service %q: the %s %q needs the manager platform: Matura holds no login of storage the "+
+					"app manages", s.Name, use.field, use.name)
+			}
+		}
+		if s.Database != "" && m.service(s.Database).Kind != "postgres" {
+			return invalid("service %q: database %q is not a postgres service of the app", s.Name, s.Database)
+		}
+	}
+	return nil
+}
+
+func (t *Tenancy) normalize() error { return t.normalizeModes(allModes) }
+
+// normalizeModes is normalize for a service whose kind has the modes allowed.
+func (t *Tenancy) normalizeModes(allowed []string) error {
 	if len(t.Modes) == 0 {
 		t.Modes = []string{"shared"}
 	}
@@ -176,13 +524,21 @@ func (m *Manifest) Normalize() error {
 		t.Managers = []string{"app"}
 	}
 	for _, mode := range t.Modes {
-		if !slices.Contains(allModes, mode) {
-			return invalid("tenancy mode %q must be one of shared, schema, database", mode)
+		if !slices.Contains(allowed, mode) {
+			return invalid("tenancy mode %q must be one of %s", mode, strings.Join(allowed, ", "))
 		}
 	}
 	for _, mg := range t.Managers {
 		if !slices.Contains(allManagers, mg) {
 			return invalid("tenancy manager %q must be app or platform", mg)
+		}
+	}
+	for i, name := range t.Extensions {
+		if !ValidExtensionName(name) {
+			return invalid("tenancy extension %q is not a Postgres extension name", name)
+		}
+		if slices.Contains(t.Extensions[:i], name) {
+			return invalid("tenancy extension %q is listed twice", name)
 		}
 	}
 	if t.Default.Mode == "" {

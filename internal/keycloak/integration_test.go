@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -19,8 +20,8 @@ import (
 	"github.com/marunsct/Platform/internal/keycloak"
 )
 
-// TestAgainstKeycloak runs the admin client against a real Keycloak 26.4 (MATURA_TEST_KEYCLOAK_URL, e.g.
-// http://localhost:8180, with the master admin from MATURA_TEST_KEYCLOAK_ADMIN / _PASSWORD, default admin/admin).
+// TestAgainstKeycloak runs the admin client against a real Keycloak 26.8 that has Matura's extension (MATURA_TEST_KEYCLOAK_URL, e.g.
+// http://localhost:6002, with the master admin from MATURA_TEST_KEYCLOAK_ADMIN / _PASSWORD, default admin/admin).
 // It works in a throwaway realm that gets the repository's matura-admin client and service account, so the
 // realm-management roles listed there are proven sufficient, and deletes the realm at the end.
 func TestAgainstKeycloak(t *testing.T) {
@@ -46,7 +47,7 @@ func TestAgainstKeycloak(t *testing.T) {
 	}
 	adminClient["secret"] = secret
 	rep := map[string]any{
-		"realm": realm, "enabled": true,
+		"realm": realm, "enabled": true, "attributes": export["attributes"], // lets maturad add its token mapper
 		"clients": []any{adminClient, map[string]any{"clientId": "it-cli", "enabled": true, "publicClient": true,
 			"directAccessGrantsEnabled": true, "standardFlowEnabled": false}},
 		"users": append(export["users"].([]any), map[string]any{"username": "ana@acme.test", "email": "ana@acme.test",
@@ -213,9 +214,21 @@ func TestRealmExportImports(t *testing.T) {
 	realm := "matura-it-" + randomHex(4)
 	export["realm"] = realm
 	raw, _ := json.Marshal(export)
-	// the admin API does not resolve ${env.X:default} placeholders the startup import does
+	// the admin API does not resolve the ${NAME} and ${NAME:default} placeholders the startup import does
+	filled := envPlaceholder.ReplaceAllStringFunc(string(raw), func(p string) string {
+		m := envPlaceholder.FindStringSubmatch(p)
+		switch {
+		case m[2] != "":
+			return m[3]
+		case m[1] == "MATURA_PUBLIC_URL":
+			return "http://localhost:6001"
+		}
+		return "integration-test-value-0123456789abcdef"
+	})
 	var rep map[string]any
-	_ = json.Unmarshal([]byte(strings.ReplaceAll(string(raw), "${env.", "$env-")), &rep)
+	if err := json.Unmarshal([]byte(filled), &rep); err != nil {
+		t.Fatal(err)
+	}
 	adm.call(t, "POST", "/admin/realms", rep, nil, http.StatusCreated)
 	t.Cleanup(func() { adm.call(t, "DELETE", "/admin/realms/"+realm, nil, nil, http.StatusNoContent) })
 	var got map[string]any
@@ -233,6 +246,9 @@ func TestRealmExportImports(t *testing.T) {
 		t.Fatalf("sso first-login flow: %+v", execs)
 	}
 }
+
+// envPlaceholder matches the realm file's settings from the environment, with an optional default.
+var envPlaceholder = regexp.MustCompile(`\$\{(MATURA_[A-Z0-9_]+)(:([^}]*))?\}`)
 
 type adminAPI struct {
 	base, token string

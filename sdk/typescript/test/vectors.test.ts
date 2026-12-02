@@ -1,10 +1,14 @@
+// SPDX-License-Identifier: Apache-2.0
 /** The shared vectors (docs/contract/test-vectors.json) that every Matura SDK runs. */
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { BadSignature, InvalidToken, Verifier, verifySignature } from "../src/index.js";
-import { contractDb, VECTORS } from "./helpers.js";
+import {
+  BadSignature, FieldCipher, FieldError, InvalidToken, MaturaAPI, MaturaAPIError, Revocations, Sync, Verifier,
+  hasFeature, verifySignature,
+} from "../src/index.js";
+import { contractDb, stubServer, VECTORS } from "./helpers.js";
 
 describe("signature vectors", () => {
   for (const s of VECTORS.signatures) {
@@ -49,6 +53,27 @@ describe("token vectors", () => {
   }
 });
 
+describe("revocation vector", () => {
+  it("a revocation read from the change feed stops the token", async () => {
+    const t = VECTORS.tokens;
+    const r = VECTORS.revocation;
+    const token = t.cases.find((c: { name: string }) => c.name === r.token).token;
+    const revocations = new Revocations({ now: () => t.now });
+    const verifier = new Verifier({ issuer: t.issuer, audience: t.audience, jwks: t.jwks, now: () => t.now, revocations });
+    await verifier.verify(token);
+    const srv = await stubServer(() => [200, { items: r.changes, next_cursor: "2", has_more: false }]);
+    try {
+      const { db, contract } = await contractDb();
+      await db.transaction((x) => contract.saveCursor(x, "1"));
+      const api = new MaturaAPI({ baseUrl: srv.url, clientId: "notes", clientSecret: "secret" });
+      await new Sync({ api, app: "notes", contract, transaction: db.transaction, revocations }).catchUp();
+      await assert.rejects(verifier.verify(token), /revoked/);
+    } finally {
+      await srv.close();
+    }
+  });
+});
+
 describe("apply vectors", () => {
   it("applies the events with the version rule (node:sqlite)", async () => {
     const a = VECTORS.apply;
@@ -68,4 +93,90 @@ describe("apply vectors", () => {
       assert.deepEqual(got, want, table);
     }
   });
+});
+
+/** maturad's data-key endpoints with the vectors' keys: it issues the first and unwraps any of them. */
+function keyServer() {
+  const f = VECTORS.fields;
+  return new MaturaAPI({
+    baseUrl: "http://maturad", clientId: f.app, clientSecret: "s",
+    fetch: async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith("/data-keys")) return Response.json({ ...f.keys[0], key_version: 1 }, { status: 201 });
+      assert.ok(path.endsWith("/data-keys:unwrap"));
+      const { wrapped } = JSON.parse(String(init!.body));
+      const key = f.keys.find((k: { wrapped: string }) => k.wrapped === wrapped);
+      return key ? Response.json({ plaintext: key.plaintext }) : Response.json({}, { status: 422 });
+    },
+  });
+}
+
+describe("field encryption vectors", () => {
+  const f = VECTORS.fields;
+  for (const c of f.cases) {
+    it(c.name, async () => {
+      const cipher = new FieldCipher({ api: keyServer(), app: f.app });
+      if (!c.valid) {
+        await assert.rejects(cipher.decrypt(c.tenant, c.value, c.aad), FieldError);
+        return;
+      }
+      const plain = Buffer.from(c.plaintext, "base64");
+      assert.deepEqual(await cipher.decrypt(c.tenant, c.value, c.aad), plain);
+      // and what this SDK writes for the same place has the same form and opens again
+      const sealed = await cipher.encrypt(c.tenant, plain, c.aad);
+      const [prefix, wrapped, body] = sealed.split(":");
+      assert.equal(prefix, "mfe1");
+      assert.equal(wrapped, Buffer.from(f.keys[0].wrapped, "base64").toString("base64url"));
+      assert.equal(body!.length, Buffer.alloc(12 + plain.length + 16).toString("base64url").length);
+      assert.ok(!sealed.includes("="));
+      assert.deepEqual(await new FieldCipher({ api: keyServer(), app: f.app }).decrypt(c.tenant, sealed, c.aad), plain);
+    });
+  }
+});
+
+describe("quota vectors", () => {
+  const q = VECTORS.quota;
+  for (const c of q.calls) {
+    it(c.name, async () => {
+      const api = new MaturaAPI({
+        baseUrl: "http://maturad", clientId: q.app, clientSecret: "s",
+        fetch: async (input, init) => {
+          assert.equal(init!.method, c.request.method);
+          assert.equal(new URL(String(input)).pathname, c.request.path);
+          assert.deepEqual(init!.body ? JSON.parse(String(init!.body)) : null, c.request.body);
+          return Response.json(c.response, { status: c.status });
+        },
+      });
+      if (c.call === "entitlements") {
+        const e = await api.entitlements(q.app, q.tenant);
+        assert.deepEqual(e, c.response);
+        assert.deepEqual([hasFeature(e, "export"), hasFeature(e, "sso"), hasFeature(e, "toString")], [true, false, false]);
+      } else if (c.call === "record_usage") {
+        assert.deepEqual(await api.recordUsage(q.app, q.tenant, c.args.events), c.result);
+      } else {
+        // a time given as a Date is sent as RFC 3339
+        const quota = await api.consumeQuota(q.app, q.tenant, c.args);
+        assert.deepEqual(
+          { allowed: quota.allowed, used: quota.used, limit: quota.limit, remaining: quota.remaining, duplicate: quota.duplicate },
+          c.result);
+      }
+    });
+  }
+});
+
+describe("problem vectors", () => {
+  for (const c of VECTORS.problems.cases) {
+    it(c.name, async () => {
+      const api = new MaturaAPI({
+        baseUrl: "http://maturad", clientId: "notes", clientSecret: "s", maxRetries: 0,
+        fetch: async () => new Response(c.body, { status: c.status, headers: c.headers }),
+      });
+      await assert.rejects(api.snapshot("notes"), (err: unknown) => {
+        assert.ok(err instanceof MaturaAPIError);
+        assert.deepEqual([err.status, err.problem, err.detail, err.retryAfterSeconds ?? null],
+          [c.status, c.problem, c.detail, c.retry_after]);
+        return true;
+      });
+    });
+  }
 });

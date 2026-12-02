@@ -1,0 +1,51 @@
+# Dependency updates (https://docs.github.com/code-security/dependabot). Minor and patch updates of one ecosystem come
+# as one pull request; a major update comes alone.
+#
+# Move these together, in one pull request: the Keycloak image (keycloak/Dockerfile) and keycloak.version in
+# keycloak/extensions/pom.xml; the images in deploy/compose/compose.yaml and the same ones in the chart's values.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directories: ["/", "/sdk/go"]
+    schedule: { interval: weekly }
+    groups:
+      minor-and-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
+  - package-ecosystem: npm
+    directories: ["/web/portal", "/sdk/typescript", "/e2e"]
+    schedule: { interval: weekly }
+    groups:
+      minor-and-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
+  - package-ecosystem: uv
+    directory: /sdk/python
+    schedule: { interval: weekly }
+    groups:
+      minor-and-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
+  - package-ecosystem: maven
+    directory: /keycloak/extensions
+    schedule: { interval: weekly }
+    groups:
+      minor-and-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
+  - package-ecosystem: docker # the FROM lines
+    directories: ["/", "/keycloak"]
+    schedule: { interval: weekly }
+  - package-ecosystem: docker-compose
+    directory: /deploy/compose
+    schedule: { interval: weekly }
+  - package-ecosystem: helm # image tags in the chart's values
+    directory: /deploy/helm/matura
+    schedule: { interval: weekly }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+    groups:
+      minor-and-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]

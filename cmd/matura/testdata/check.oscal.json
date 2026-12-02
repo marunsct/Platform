@@ -12,7 +12,7 @@
     },
     "results": [
       {
-        "description": "11 of 18 applicable controls pass (61.1%). Readiness shows which controls are in place on this installation and the evidence for them. It is not an audit and does not certify compliance with any framework; mappings are indicative and an auditor decides.",
+        "description": "14 of 22 applicable controls pass (63.6%). Readiness shows which controls are in place on this installation and the evidence for them. It is not an audit and does not certify compliance with any framework; mappings are indicative and an auditor decides.",
         "end": "2026-10-17T09:30:00Z",
         "findings": [
           {
@@ -33,6 +33,40 @@
             "uuid": "d1d42efb-d315-52c6-bf1f-322535ada442"
           },
           {
+            "description": "tenant keys are on: deleting a tenant destroys its keys, so its sealed data cannot be read from the live installation again; backups can open it until they expire, unless the tenant brought its own key and destroyed it. Fix: Leave MATURA_TENANT_KEYS on (the default): tenant secrets and app data keys are sealed under per-tenant keys, which are erased when a tenant is deleted.",
+            "related-observations": [
+              {
+                "observation-uuid": "e5457d9b-2416-57fb-8513-22af7af3f2d0"
+              }
+            ],
+            "target": {
+              "status": {
+                "state": "satisfied"
+              },
+              "target-id": "install-tenant-keys",
+              "type": "objective-id"
+            },
+            "title": "Each tenant's secrets are sealed under its own key, destroyed when it is deleted",
+            "uuid": "0edff757-6e96-5449-9abc-306ddb20fe63"
+          },
+          {
+            "description": "row-level security binds maturad's database role. Fix: Point MATURA_DATABASE_URL at a role with LOGIN NOSUPERUSER NOBYPASSRLS that owns no tables, not at the owner that runs migrations.",
+            "related-observations": [
+              {
+                "observation-uuid": "b1e06644-1a9a-568a-a184-5a97f9debe42"
+              }
+            ],
+            "target": {
+              "status": {
+                "state": "satisfied"
+              },
+              "target-id": "install-database-role",
+              "type": "objective-id"
+            },
+            "title": "The database enforces tenant isolation on maturad's role",
+            "uuid": "2c16eab0-ea6b-5b1d-a455-c7444831a6b7"
+          },
+          {
             "description": "MATURA_AUTH=oidc: bearer tokens are verified against the issuer's keys. Fix: Set MATURA_AUTH=oidc and MATURA_ISSUER to the Keycloak realm URL.",
             "related-observations": [
               {
@@ -48,6 +82,23 @@
             },
             "title": "People sign in through OpenID Connect",
             "uuid": "0804a541-55ff-52a2-a359-824f606cd5c2"
+          },
+          {
+            "description": "operator access takes a person's own sign-in that had a second factor; a client's service account is refused. Fix: Set MATURA_OPERATOR_SECOND_FACTOR=required, leave MATURA_OPERATOR_SERVICE_ACCOUNTS off and give scripts a person's access token.",
+            "related-observations": [
+              {
+                "observation-uuid": "67528e19-3a41-5192-9207-015712d440c5"
+              }
+            ],
+            "target": {
+              "status": {
+                "state": "satisfied"
+              },
+              "target-id": "install-operator-sign-in",
+              "type": "objective-id"
+            },
+            "title": "Operator access takes a person's sign-in with a second factor",
+            "uuid": "84fcec2a-ee76-5f2f-86ac-495d52ad7537"
           },
           {
             "description": "MATURA_ENV=production. Fix: Set MATURA_ENV=production (or staging for a test installation).",
@@ -101,7 +152,7 @@
             "uuid": "5129602f-cc7a-556a-8995-cbc187fe8642"
           },
           {
-            "description": "MATURA_METRICS_ADDR is set: /metrics is served on its own listener. Fix: Set MATURA_METRICS_ADDR (default :9090) and scrape /metrics with Prometheus; alert on webhook and email backlogs.",
+            "description": "MATURA_METRICS_ADDR is set: /metrics is served on its own listener. Fix: Set MATURA_METRICS_ADDR (default :6006) and scrape /metrics with Prometheus; alert on webhook and email backlogs.",
             "related-observations": [
               {
                 "observation-uuid": "3a1a52c7-0030-53c9-82a7-60d2c80e790e"
@@ -135,7 +186,7 @@
             "uuid": "def2cdb5-fb0e-5fb9-b90b-04db89488326"
           },
           {
-            "description": "2 active endpoints, 1 failing, 3 events dropped after 24 h in total. Fix: Check the failing endpoints (GET /admin/v1/apps/{slug}/webhooks): fix the receiver or its URL, then send a test event.",
+            "description": "2 active endpoints, 1 failing, 0 failed and stopped, 3 events dropped after 24 h in total. Fix: Check the failing and failed endpoints (GET /admin/v1/apps/{slug}/webhooks): fix the receiver or its URL, then send a test event. A failed endpoint also needs resuming or restarting.",
             "related-observations": [
               {
                 "observation-uuid": "97cc078c-fe01-5381-89c0-2ca30452e14e"
@@ -220,7 +271,24 @@
             "uuid": "7521e49f-a703-5dea-9785-6d2c8b57ed16"
           },
           {
-            "description": "1 of 2 tenants fail: globex. Fix: Owners or admins set one in the portal (Security) or with PUT /v1/tenants/{tid}/security-policy.",
+            "description": "1 of 2 tenants fail: globex. Fix: Owners or admins start one with POST /v1/tenants/{tid}/access-reviews and complete it; un-reviewed access is revoked at its deadline.",
+            "related-observations": [
+              {
+                "observation-uuid": "19378b40-463b-5853-8707-b28323f13176"
+              }
+            ],
+            "target": {
+              "status": {
+                "state": "not-satisfied"
+              },
+              "target-id": "tenant-access-review",
+              "type": "objective-id"
+            },
+            "title": "Organisations review who has access at least quarterly",
+            "uuid": "fba5957d-0923-5f1b-b423-a05725cf0b73"
+          },
+          {
+            "description": "1 of 2 tenants fail: globex. Fix: Owners or admins save one on the portal's Settings page (Security policy) or with PUT /v1/tenants/{tid}/security-policy.",
             "related-observations": [
               {
                 "observation-uuid": "601a489f-f61f-51d1-9ab8-5ee456fee57e"
@@ -288,7 +356,7 @@
             "uuid": "29767605-9c9f-5094-8c2d-9a5c3445e2bf"
           },
           {
-            "description": "1 of 2 tenants fail: acme. Fix: Add an audit destination in the portal (Audit) or with POST /v1/tenants/{tid}/audit/sinks, and keep it delivering.",
+            "description": "1 of 2 tenants fail: acme. Fix: Add an audit destination on the portal's Audit log page (Streaming destinations) or with POST /v1/tenants/{tid}/audit/sinks, and keep it delivering.",
             "related-observations": [
               {
                 "observation-uuid": "81d94849-ec7e-5dd5-85b2-e46417d257d7"
@@ -372,6 +440,137 @@
           },
           {
             "collected": "2026-10-17T09:30:00Z",
+            "description": "stored secrets were not checked",
+            "links": [
+              {
+                "href": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#install-stored-keys",
+                "rel": "reference"
+              }
+            ],
+            "methods": [
+              "TEST"
+            ],
+            "props": [
+              {
+                "name": "matura-status",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "not-applicable"
+              }
+            ],
+            "subjects": [
+              {
+                "subject-uuid": "169313e3-1e15-5a04-a747-ef1d7e5a5c55",
+                "title": "Acme Cloud",
+                "type": "component"
+              }
+            ],
+            "title": "Every stored secret opens with a configured key",
+            "types": [
+              "control-objective"
+            ],
+            "uuid": "e0896734-2028-58b6-a2e0-9e7ee47e26bc"
+          },
+          {
+            "collected": "2026-10-17T09:30:00Z",
+            "description": "tenant keys are on: deleting a tenant destroys its keys, so its sealed data cannot be read from the live installation again; backups can open it until they expire, unless the tenant brought its own key and destroyed it",
+            "links": [
+              {
+                "href": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#install-tenant-keys",
+                "rel": "reference"
+              }
+            ],
+            "methods": [
+              "TEST"
+            ],
+            "props": [
+              {
+                "name": "matura-status",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "pass"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "ISO/IEC 27001:2022 A.8.10"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "ISO/IEC 27001:2022 A.8.24"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "GDPR Art. 17"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "GDPR Art. 32(1)(a)"
+              }
+            ],
+            "subjects": [
+              {
+                "subject-uuid": "169313e3-1e15-5a04-a747-ef1d7e5a5c55",
+                "title": "Acme Cloud",
+                "type": "component"
+              }
+            ],
+            "title": "Each tenant's secrets are sealed under its own key, destroyed when it is deleted",
+            "types": [
+              "control-objective"
+            ],
+            "uuid": "e5457d9b-2416-57fb-8513-22af7af3f2d0"
+          },
+          {
+            "collected": "2026-10-17T09:30:00Z",
+            "description": "row-level security binds maturad's database role",
+            "links": [
+              {
+                "href": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#install-database-role",
+                "rel": "reference"
+              }
+            ],
+            "methods": [
+              "TEST"
+            ],
+            "props": [
+              {
+                "name": "matura-status",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "pass"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "SOC 2 CC6.1"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "ISO/IEC 27001:2022 A.8.3"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "GDPR Art. 32(1)(b)"
+              }
+            ],
+            "subjects": [
+              {
+                "subject-uuid": "169313e3-1e15-5a04-a747-ef1d7e5a5c55",
+                "title": "Acme Cloud",
+                "type": "component"
+              }
+            ],
+            "title": "The database enforces tenant isolation on maturad's role",
+            "types": [
+              "control-objective"
+            ],
+            "uuid": "b1e06644-1a9a-568a-a184-5a97f9debe42"
+          },
+          {
+            "collected": "2026-10-17T09:30:00Z",
             "description": "MATURA_AUTH=oidc: bearer tokens are verified against the issuer's keys",
             "links": [
               {
@@ -411,6 +610,137 @@
               "control-objective"
             ],
             "uuid": "70f01c43-c6ea-5727-97ae-5587ccc0326e"
+          },
+          {
+            "collected": "2026-10-17T09:30:00Z",
+            "description": "access tokens are not verified on this installation",
+            "links": [
+              {
+                "href": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#install-token-lifetime",
+                "rel": "reference"
+              }
+            ],
+            "methods": [
+              "TEST"
+            ],
+            "props": [
+              {
+                "name": "matura-status",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "not-applicable"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "SOC 2 CC6.1"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "ISO/IEC 27001:2022 A.8.5"
+              }
+            ],
+            "subjects": [
+              {
+                "subject-uuid": "169313e3-1e15-5a04-a747-ef1d7e5a5c55",
+                "title": "Acme Cloud",
+                "type": "component"
+              }
+            ],
+            "title": "Access tokens are short-lived",
+            "types": [
+              "control-objective"
+            ],
+            "uuid": "d277036e-8375-550a-a1c5-e42f94c0d115"
+          },
+          {
+            "collected": "2026-10-17T09:30:00Z",
+            "description": "operator access takes a person's own sign-in that had a second factor; a client's service account is refused",
+            "links": [
+              {
+                "href": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#install-operator-sign-in",
+                "rel": "reference"
+              }
+            ],
+            "methods": [
+              "TEST"
+            ],
+            "props": [
+              {
+                "name": "matura-status",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "pass"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "ISO/IEC 27001:2022 A.8.2"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "ISO/IEC 27001:2022 A.8.5"
+              }
+            ],
+            "subjects": [
+              {
+                "subject-uuid": "169313e3-1e15-5a04-a747-ef1d7e5a5c55",
+                "title": "Acme Cloud",
+                "type": "component"
+              }
+            ],
+            "title": "Operator access takes a person's sign-in with a second factor",
+            "types": [
+              "control-objective"
+            ],
+            "uuid": "67528e19-3a41-5192-9207-015712d440c5"
+          },
+          {
+            "collected": "2026-10-17T09:30:00Z",
+            "description": "no live operator tokens",
+            "links": [
+              {
+                "href": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#install-operator-tokens",
+                "rel": "reference"
+              }
+            ],
+            "methods": [
+              "TEST"
+            ],
+            "props": [
+              {
+                "name": "matura-status",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "not-applicable"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "SOC 2 CC6.2"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "ISO/IEC 27001:2022 A.5.18"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "ISO/IEC 27001:2022 A.8.2"
+              }
+            ],
+            "subjects": [
+              {
+                "subject-uuid": "169313e3-1e15-5a04-a747-ef1d7e5a5c55",
+                "title": "Acme Cloud",
+                "type": "component"
+              }
+            ],
+            "title": "Operator API tokens are in use, scoped and short-lived",
+            "types": [
+              "control-objective"
+            ],
+            "uuid": "8ccea53c-77f9-5dca-80dd-a3eb8033f608"
           },
           {
             "collected": "2026-10-17T09:30:00Z",
@@ -495,6 +825,48 @@
               "control-objective"
             ],
             "uuid": "6cafd7ce-724c-5ec0-bca5-1bcdf8071988"
+          },
+          {
+            "collected": "2026-10-17T09:30:00Z",
+            "description": "MATURA_TRUSTED_PROXIES is not set, and this replica has had no request with X-Forwarded-For: nothing shows a proxy in front of it",
+            "links": [
+              {
+                "href": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#install-trusted-proxies",
+                "rel": "reference"
+              }
+            ],
+            "methods": [
+              "TEST"
+            ],
+            "props": [
+              {
+                "name": "matura-status",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "not-applicable"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "SOC 2 CC6.6"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "ISO/IEC 27001:2022 A.8.15"
+              }
+            ],
+            "subjects": [
+              {
+                "subject-uuid": "169313e3-1e15-5a04-a747-ef1d7e5a5c55",
+                "title": "Acme Cloud",
+                "type": "component"
+              }
+            ],
+            "title": "Client addresses behind a proxy are the clients' own",
+            "types": [
+              "control-objective"
+            ],
+            "uuid": "325e2a43-c0c5-5937-9c13-318752c27b15"
           },
           {
             "collected": "2026-10-17T09:30:00Z",
@@ -614,7 +986,7 @@
           },
           {
             "collected": "2026-10-17T09:30:00Z",
-            "description": "2 active endpoints, 1 failing, 3 events dropped after 24 h in total",
+            "description": "2 active endpoints, 1 failing, 0 failed and stopped, 3 events dropped after 24 h in total",
             "links": [
               {
                 "href": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#install-webhooks",
@@ -832,6 +1204,189 @@
             "description": "1 of 2 tenants fail: globex",
             "links": [
               {
+                "href": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#tenant-access-review",
+                "rel": "reference"
+              }
+            ],
+            "methods": [
+              "TEST"
+            ],
+            "props": [
+              {
+                "name": "matura-status",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "fail"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "SOC 2 CC6.2"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "SOC 2 CC6.3"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "ISO/IEC 27001:2022 A.5.18"
+              }
+            ],
+            "subjects": [
+              {
+                "subject-uuid": "169313e3-1e15-5a04-a747-ef1d7e5a5c55",
+                "title": "Acme Cloud",
+                "type": "component"
+              }
+            ],
+            "title": "Organisations review who has access at least quarterly",
+            "types": [
+              "control-objective"
+            ],
+            "uuid": "19378b40-463b-5853-8707-b28323f13176"
+          },
+          {
+            "collected": "2026-10-17T09:30:00Z",
+            "description": "no active tenant this control applies to",
+            "links": [
+              {
+                "href": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#tenant-agent-accountability",
+                "rel": "reference"
+              }
+            ],
+            "methods": [
+              "TEST"
+            ],
+            "props": [
+              {
+                "name": "matura-status",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "not-applicable"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "EU AI Act Art. 26(2)"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "ISO/IEC 42001:2023 A.3.2"
+              }
+            ],
+            "subjects": [
+              {
+                "subject-uuid": "169313e3-1e15-5a04-a747-ef1d7e5a5c55",
+                "title": "Acme Cloud",
+                "type": "component"
+              }
+            ],
+            "title": "Every AI agent has a person accountable for it",
+            "types": [
+              "control-objective"
+            ],
+            "uuid": "33ec0a05-4e9f-5402-a1c3-f90ab444317b"
+          },
+          {
+            "collected": "2026-10-17T09:30:00Z",
+            "description": "no active tenant this control applies to",
+            "links": [
+              {
+                "href": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#tenant-agent-oversight",
+                "rel": "reference"
+              }
+            ],
+            "methods": [
+              "TEST"
+            ],
+            "props": [
+              {
+                "name": "matura-status",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "not-applicable"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "EU AI Act Art. 14"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "EU AI Act Art. 26(5)"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "ISO/IEC 42001:2023 A.9.2"
+              }
+            ],
+            "subjects": [
+              {
+                "subject-uuid": "169313e3-1e15-5a04-a747-ef1d7e5a5c55",
+                "title": "Acme Cloud",
+                "type": "component"
+              }
+            ],
+            "title": "People oversee what AI agents do, and it is recorded",
+            "types": [
+              "control-objective"
+            ],
+            "uuid": "b4468419-3b63-5a66-8138-fbf56f84f4b8"
+          },
+          {
+            "collected": "2026-10-17T09:30:00Z",
+            "description": "no active tenant this control applies to",
+            "links": [
+              {
+                "href": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#tenant-agent-logs",
+                "rel": "reference"
+              }
+            ],
+            "methods": [
+              "TEST"
+            ],
+            "props": [
+              {
+                "name": "matura-status",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "not-applicable"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "EU AI Act Art. 12"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "EU AI Act Art. 26(6)"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "ISO/IEC 42001:2023 A.6.2.8"
+              }
+            ],
+            "subjects": [
+              {
+                "subject-uuid": "169313e3-1e15-5a04-a747-ef1d7e5a5c55",
+                "title": "Acme Cloud",
+                "type": "component"
+              }
+            ],
+            "title": "AI agent activity is logged and kept at least six months",
+            "types": [
+              "control-objective"
+            ],
+            "uuid": "f9dbbbbf-76cc-54dd-9d57-9705a0d2dc78"
+          },
+          {
+            "collected": "2026-10-17T09:30:00Z",
+            "description": "1 of 2 tenants fail: globex",
+            "links": [
+              {
                 "href": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#tenant-security-policy",
                 "rel": "reference"
               }
@@ -1031,6 +1586,48 @@
               "control-objective"
             ],
             "uuid": "81d94849-ec7e-5dd5-85b2-e46417d257d7"
+          },
+          {
+            "collected": "2026-10-17T09:30:00Z",
+            "description": "no active tenant this control applies to",
+            "links": [
+              {
+                "href": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#tenant-sso-identity-provider",
+                "rel": "reference"
+              }
+            ],
+            "methods": [
+              "TEST"
+            ],
+            "props": [
+              {
+                "name": "matura-status",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "not-applicable"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "SOC 2 CC6.1"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "ISO/IEC 27001:2022 A.8.5"
+              }
+            ],
+            "subjects": [
+              {
+                "subject-uuid": "169313e3-1e15-5a04-a747-ef1d7e5a5c55",
+                "title": "Acme Cloud",
+                "type": "component"
+              }
+            ],
+            "title": "Single sign-on keeps working: certificate and domains current",
+            "types": [
+              "control-objective"
+            ],
+            "uuid": "1a40dbf9-c3c7-5790-a119-0190640f08cf"
           },
           {
             "collected": "2026-10-17T09:30:00Z",

@@ -1,0 +1,31 @@
+{
+  "slug": "linked",
+  "name": "Linked services (conformance sample)",
+  "auth": {"redirect_uris": ["http://localhost:7778/*"], "public_client": true},
+  "permissions": [{"name": "note.read"}, {"name": "note.write"}],
+  "roles": [{"name": "editor", "permissions": ["note.read", "note.write"]}],
+  "default_role": "editor",
+  "owner_role": "editor",
+  "services": [
+    {"name": "cache", "kind": "valkey", "manager": "platform"},
+    {"name": "queue", "kind": "valkey", "manager": "platform"},
+    {"name": "jobs", "kind": "celery", "broker": "queue"}
+  ],
+  "conformance": {
+    "resources": [{
+      "name": "notes",
+      "create": {"method": "POST", "path": "/api/notes", "body": {"title": "conformance {{marker}}"}, "permission": "note.write"},
+      "list": {"method": "GET", "path": "/api/notes", "permission": "note.read"}
+    }],
+    "cache": {
+      "service": "cache",
+      "write": {"method": "PUT", "path": "/api/greeting", "body": {"text": "{{marker}}"}, "permission": "note.write"},
+      "read": {"method": "GET", "path": "/api/greeting", "permission": "note.read"}
+    },
+    "tasks": {
+      "service": "queue",
+      "start": {"method": "POST", "path": "/api/records", "body": {"title": "{{marker}}"}, "permission": "note.write"},
+      "list": {"method": "GET", "path": "/api/records", "permission": "note.read"}
+    }
+  }
+}

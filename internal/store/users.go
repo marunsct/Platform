@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package store
 
 import (
@@ -34,37 +36,64 @@ func nullable(s string) *string {
 	return &s
 }
 
+// EmailTakenError refuses to record a sign-in account whose email address another account holds, usually one that was
+// deleted in the identity provider and made again under a new id. It is an ErrConflict.
+type EmailTakenError struct {
+	Holder uuid.UUID // the account that holds the address
+}
+
+func (e *EmailTakenError) Error() string {
+	return "conflict: the email address belongs to another account"
+}
+
+// Is makes errors.Is(err, ErrConflict) true.
+func (e *EmailTakenError) Is(target error) bool { return target == ErrConflict }
+
 // UpsertUser records the token's subject on first sight and refreshes the profile when it changed. The version
 // moves, and user.updated is emitted, only on a real change, so calling this on every request is cheap.
 func (s *Store) UpsertUser(ctx context.Context, p UserProfile) (User, error) {
+	out, err := s.upsertUser(ctx, p)
+	if errors.Is(err, ErrConflict) {
+		// A new subject's first requests arrive together: all find no account, and the ones that lose the race to
+		// insert it hit a unique index once the winner commits. A second look finds it. A lasting conflict (the
+		// address is another account's) fails again.
+		out, err = s.upsertUser(ctx, p)
+	}
+	if errors.Is(err, ErrConflict) && p.Email != "" {
+		if holder, herr := s.emailHolder(ctx, p.Email, p.ID); herr == nil {
+			return out, &EmailTakenError{Holder: holder}
+		}
+	}
+	return out, err
+}
+
+// emailHolder finds the account other than except that has exactly this address, proven or not.
+func (s *Store) emailHolder(ctx context.Context, email string, except uuid.UUID) (uuid.UUID, error) {
+	var id uuid.UUID
+	err := s.tx(ctx, Scope{}, func(tx pgx.Tx) error {
+		return mapErr(tx.QueryRow(ctx, `SELECT id FROM app_user WHERE email = $1 AND id <> $2`, email, except).Scan(&id))
+	})
+	return id, err
+}
+
+func (s *Store) upsertUser(ctx context.Context, p UserProfile) (User, error) {
 	var out User
 	err := s.tx(ctx, Scope{UserID: p.ID}, func(tx pgx.Tx) error {
-		cur, err := scanUser(tx.QueryRow(ctx, `SELECT `+userCols+` FROM app_user WHERE id = $1 FOR UPDATE`, p.ID))
+		// Nearly every call changes nothing, so the row is read without a lock; only a profile that differs locks it,
+		// and is compared again with what the row says then.
+		const read = `SELECT ` + userCols + ` FROM app_user WHERE id = $1`
+		cur, err := scanUser(tx.QueryRow(ctx, read, p.ID))
+		if err == nil && !profileCurrent(cur, p) {
+			cur, err = scanUser(tx.QueryRow(ctx, read+` FOR UPDATE`, p.ID))
+		}
 		switch {
 		case err == ErrNotFound:
-			v, err := nextVersion(ctx, tx)
-			if err != nil {
-				return err
-			}
-			out, err = scanUser(tx.QueryRow(ctx, `INSERT INTO app_user
-				(id, email, email_verified, display_name, locale, status, version)
-				VALUES ($1, $2, $3, $4, $5, 'active', $6) RETURNING `+userCols,
-				p.ID, nullable(p.Email), p.EmailVerified, nullable(p.DisplayName), nullable(p.Locale), v))
-			if err != nil {
-				return err
-			}
-			return emit(ctx, tx, v, uuid.Nil, "user.created", "users/"+p.ID.String(), out)
+			out, err = insertUser(ctx, tx, p)
+			return err
 		case err != nil:
 			return err
 		}
-		// a deleted account is never brought back by an old token; agents' profiles are managed in Matura (their
-		// Keycloak service-account users have no name or email)
-		if cur.Status == "deleted" || cur.Kind != "human" {
-			out = cur
-			return nil
-		}
-		if eq(cur.Email, p.Email) && cur.EmailVerified == p.EmailVerified && eq(cur.DisplayName, p.DisplayName) &&
-			eq(cur.Locale, p.Locale) {
+		if profileCurrent(cur, p) {
 			out = cur
 			return nil
 		}
@@ -81,6 +110,53 @@ func (s *Store) UpsertUser(ctx context.Context, p UserProfile) (User, error) {
 		return emit(ctx, tx, v, uuid.Nil, "user.updated", "users/"+p.ID.String(), out)
 	})
 	return out, err
+}
+
+// profileCurrent says whether the record needs no change for a token with profile p: it says the same, or it is not
+// a token's to change. A deleted account is never brought back by an old token; agents' profiles are managed in
+// Matura (their Keycloak service-account users have no name or email).
+func profileCurrent(cur User, p UserProfile) bool {
+	return cur.Status == "deleted" || cur.Kind != "human" ||
+		eq(cur.Email, p.Email) && cur.EmailVerified == p.EmailVerified && eq(cur.DisplayName, p.DisplayName) &&
+			eq(cur.Locale, p.Locale)
+}
+
+// signedInUser reads, without a lock and in tx, the account a token is being issued to. ready is true when there is
+// nothing to write before the token is made: the account is recorded, its profile is current, and no invitation with
+// a temporary password waits for this sign-in. tx must be in operator scope, which sees every tenant's invitations.
+func signedInUser(ctx context.Context, tx pgx.Tx, p UserProfile) (u User, ready bool, err error) {
+	var invited bool
+	u, err = scanUser(rowAnd{tx.QueryRow(ctx, `SELECT `+userCols+`, EXISTS (SELECT 1 FROM invitation i
+		WHERE i.account_id = app_user.id AND i.state = 'pending' AND i.delivery = 'temp_password')
+		FROM app_user WHERE id = $1`, p.ID), []any{&invited}})
+	if err == ErrNotFound {
+		return u, false, nil
+	}
+	return u, err == nil && profileCurrent(u, p) && !(invited && u.Status == "active"), err
+}
+
+// rowAnd is a row with more columns after those its reader scans.
+type rowAnd struct {
+	row  pgx.Row
+	more []any
+}
+
+func (r rowAnd) Scan(dest ...any) error { return r.row.Scan(append(dest, r.more...)...) }
+
+// insertUser records an account Matura has not seen yet, in tx.
+func insertUser(ctx context.Context, tx pgx.Tx, p UserProfile) (User, error) {
+	v, err := nextVersion(ctx, tx)
+	if err != nil {
+		return User{}, err
+	}
+	out, err := scanUser(tx.QueryRow(ctx, `INSERT INTO app_user
+		(id, email, email_verified, display_name, locale, status, version)
+		VALUES ($1, $2, $3, $4, $5, 'active', $6) RETURNING `+userCols,
+		p.ID, nullable(p.Email), p.EmailVerified, nullable(p.DisplayName), nullable(p.Locale), v))
+	if err != nil {
+		return out, err
+	}
+	return out, emit(ctx, tx, v, uuid.Nil, "user.created", "users/"+p.ID.String(), out)
 }
 
 func eq(p *string, s string) bool {
@@ -109,11 +185,12 @@ func (s *Store) UserActive(ctx context.Context, id uuid.UUID) (bool, error) {
 	return err == nil && u.Status == "active", err
 }
 
+// FindUserByEmail finds the account that proved it holds the address: an unverified one is not identified by it.
 func (s *Store) FindUserByEmail(ctx context.Context, email string) (User, error) {
 	var out User
 	err := s.tx(ctx, Scope{}, func(tx pgx.Tx) error {
 		var err error
-		out, err = scanUser(tx.QueryRow(ctx, `SELECT `+userCols+` FROM app_user WHERE lower(email) = lower($1)`, email))
+		out, err = scanUser(tx.QueryRow(ctx, `SELECT `+userCols+` FROM app_user WHERE lower(email) = lower($1) AND email_verified`, email))
 		return err
 	})
 	return out, err
@@ -127,23 +204,27 @@ type MyTenant struct {
 	TenantRole string `json:"tenant_role"`
 }
 
-// ListMyTenants returns the tenants the user is an active member of, for tenant switchers.
-func (s *Store) ListMyTenants(ctx context.Context, userID uuid.UUID) ([]MyTenant, error) {
-	var out []MyTenant
-	err := s.tx(ctx, Scope{UserID: userID}, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT `+tenantColsOf("t")+`, m.tenant_role
-			FROM membership m JOIN tenant t ON t.id = m.tenant_id
-			WHERE m.user_id = $1 AND m.status = 'active' AND t.status NOT IN ('deleting','deleted')
-			ORDER BY t.name`, userID)
+// UserTenant is an organisation an operator is told a user belongs to: the tenant record's own fields, nothing of
+// what the user is in it.
+type UserTenant struct {
+	ID     uuid.UUID `json:"id"`
+	Slug   string    `json:"slug"`
+	Name   string    `json:"name"`
+	Status string    `json:"status"`
+}
+
+// TenantsOfUser lists, for operators, the organisations a user is a member of (also deactivated there), by slug,
+// without those already purged.
+func (s *Store) TenantsOfUser(ctx context.Context, sc Scope, userID uuid.UUID) ([]UserTenant, error) {
+	var out []UserTenant
+	err := s.tx(ctx, sc, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT t.id, t.slug, t.name, t.status FROM membership m
+			JOIN tenant t ON t.id = m.tenant_id
+			WHERE m.user_id = $1 AND m.status <> 'removed' AND t.status <> 'deleted' ORDER BY t.slug`, userID)
 		if err != nil {
 			return err
 		}
-		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (MyTenant, error) {
-			var m MyTenant
-			err := r.Scan(append(tenantDest(&m.Tenant), &m.TenantRole)...)
-			m.StatusReason = nil
-			return m, err
-		})
+		out, err = pgx.CollectRows(rows, pgx.RowToStructByPos[UserTenant])
 		return err
 	})
 	return out, err
@@ -215,11 +296,15 @@ func (e *LastOwnerError) Error() string {
 }
 
 // DeleteUser erases a person (operators, or the user themselves; GDPR Art. 17): memberships end and grants are
-// revoked (contract events, so apps delete or anonymise the user), pending invitations to their address are
+// revoked (contract events, so apps delete or anonymise the user), their sign-in account is queued for deletion in
+// the identity provider (directorydeletion.go), pending invitations to their address are
 // revoked, invitations to their address carry the pseudonym instead and mail queued or sent to it is deleted, their email and name are pseudonymised in the audit log as it is read (audit_redaction), and the row
-// stays with email and name cleared so apps' foreign keys remain valid (contract §3). Nothing changes when the user
-// is the only owner of a tenant. sc must be operator scope: the erasure spans tenants.
-func (s *Store) DeleteUser(ctx context.Context, sc Scope, id uuid.UUID) error {
+// stays with email and name cleared so apps' foreign keys remain valid (contract §3). What organisations' directories
+// provisioned about them (SCIM records and group memberships) is deleted, its userName, externalId, addresses and
+// names pseudonymised in the audit log like the email; known are values of such records the database no longer
+// holds (a record SCIM deleted just before), to be pseudonymised the same way. Nothing changes when the user is the
+// only owner of a tenant. sc must be operator scope: the erasure spans tenants.
+func (s *Store) DeleteUser(ctx context.Context, sc Scope, id uuid.UUID, known ...string) error {
 	return s.tx(ctx, sc, func(tx pgx.Tx) error {
 		cur, err := scanUser(tx.QueryRow(ctx, `SELECT `+userCols+` FROM app_user WHERE id = $1 FOR UPDATE`, id))
 		if err != nil {
@@ -263,11 +348,10 @@ func (s *Store) DeleteUser(ctx context.Context, sc Scope, id uuid.UUID) error {
 			if err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, `UPDATE membership SET status = 'removed', version = $3, updated_at = now()
-				WHERE tenant_id = $1 AND user_id = $2`, tid, id, v); err != nil {
-				return mapErr(err)
-			}
 			m := members[i]
+			if m.UpdatedAt, err = markRemoved(ctx, tx, tid, id, v); err != nil {
+				return err
+			}
 			m.Status, m.Version, m.Email, m.DisplayName = "removed", v, nil, nil
 			if err := emit(ctx, tx, v, tid, "membership.removed", memberSubject(tid, id), m); err != nil {
 				return err
@@ -286,7 +370,17 @@ func (s *Store) DeleteUser(ctx context.Context, sc Scope, id uuid.UUID) error {
 				return err
 			}
 		}
-		if err := recordErasure(ctx, tx, cur); err != nil {
+		directory, err := eraseDirectoryRecords(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if err := recordErasure(ctx, tx, cur, append(directory, known...)); err != nil {
+			return err
+		}
+		if err := eraseUserAssistant(ctx, tx, id); err != nil { // their conversations with the assistant
+			return err
+		}
+		if err := eraseUserIdentities(ctx, tx, id); err != nil { // the Google and GitHub accounts linked to theirs
 			return err
 		}
 		v, err := nextVersion(ctx, tx)
@@ -296,6 +390,10 @@ func (s *Store) DeleteUser(ctx context.Context, sc Scope, id uuid.UUID) error {
 		out, err := scanUser(tx.QueryRow(ctx, `UPDATE app_user SET email = NULL, display_name = NULL, avatar_url = NULL,
 			locale = NULL, status = 'deleted', version = $2, updated_at = now() WHERE id = $1 RETURNING `+userCols, id, v))
 		if err != nil {
+			return err
+		}
+		// with the erasure, so that the sign-in account is deleted even if the caller or the identity provider fails now
+		if err := queueDirectoryDeletion(ctx, tx, id); err != nil {
 			return err
 		}
 		return emit(ctx, tx, v, uuid.Nil, "user.deleted", "users/"+id.String(), out)

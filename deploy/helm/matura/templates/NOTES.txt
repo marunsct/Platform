@@ -1,11 +1,47 @@
-Matura is starting. maturad runs its database migrations on start-up.
+Matura is starting. The database was migrated by the Job that runs before each install and upgrade.
 
   maturad:  {{ .Values.publicURL }}
   portal:   {{ .Values.publicURL }}/portal/
   issuer:   {{ include "matura.issuer" . }}
 
-Make yourself an operator: give your Keycloak user the realm role "{{ .Values.maturad.operatorRole }}".
-Register an app:  PUT {{ .Values.publicURL }}/admin/v1/apps/<slug> with its manifest (docs/guide).
+{{- if and .Values.ingress.enabled (not .Values.trustedProxies) (not .Values.ingress.directClientAddresses) }}
+
+WARNING: trustedProxies is empty. Behind the ingress, set it to the ingress controller's addresses, or client addresses
+in IP allow-lists, the audit log and rate limits are the ingress's.
+{{- end }}
+{{- if not .Values.smtp.addr }}
+
+WARNING: smtp.addr is empty, so there is no mail server. maturad queues invitation emails without sending them{{ if .Values.keycloak.enabled }}, and
+Keycloak cannot send address verification (people who register cannot finish) or password reset emails{{ end }}.
+{{- end }}
+{{- if and .Values.smtp.addr .Values.keycloak.enabled .Release.IsUpgrade }}
+
+Keycloak read the mail settings when it first imported the realm. An existing realm keeps its own: see
+docs/guide/kubernetes.md, "Outgoing email".
+{{- end }}
+{{- if and .Values.ingress.enabled .Values.keycloak.enabled }}
+
+The ingress publishes the sign-in realm "{{ include "matura.realmName" . }}" and /resources of Keycloak, not its administrator realm or
+console (docs/guide/kubernetes.md, "Reaching Keycloak's administration").
+{{- with .Values.ingress.keycloak.extraPaths }}
+It also publishes, as you asked: {{ join ", " . }}. Check that none of these reaches /realms/master or /admin
+unless you mean it to.
+{{- end }}
+{{- end }}
+{{- if .Values.internalAPI.onPublicPort }}
+
+WARNING: internalAPI.onPublicPort is on: /internal/v1 is also served on the public port, which the ingress reaches.
+Once every Keycloak calls http://{{ include "matura.internalService" . }}:6007 (or your route to it), upgrade without it.
+{{- end }}
+{{- if not .Values.keycloak.enabled }}
+
+Your Keycloak calls maturad's internal API at the Service {{ include "matura.internalService" . }}, port 6007, never at
+the public URL (docs/guide/kubernetes.md, "Drop-in mode").
+{{- end }}
+
+Make yourself an operator: give your Keycloak user the realm role "{{ .Values.maturad.operatorRole }}", and sign in
+at once to set up its second factor (a realm imported by an earlier version: docs/guide/kubernetes.md).
+Register an app:  matura app apply <manifest>.yaml (MATURA_URL={{ .Values.publicURL }}), or the portal: Installation > Apps.
 {{- if or .Values.openfga.enabled .Values.openfga.url }}
 Fine-grained permissions: on (OpenFGA {{ .Values.openfga.url | default "deployed with this release" }}).
 {{- else }}

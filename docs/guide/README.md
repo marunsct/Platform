@@ -4,22 +4,31 @@
 |---|---|
 | [Designing an app for Matura](designing-apps-for-matura.md) | developers building a new app on Matura or moving an existing one: what lives where, permissions, tenant-safe data models, storage modes, sync, UI, testing and a ship checklist |
 | [Kubernetes](kubernetes.md) | operators installing Matura with the Helm chart, including drop-in mode with an existing Keycloak |
-| [Backups](backup.md) | operators backing up and test-restoring Matura's databases |
+| [Releases](releasing.md) | maintainers publishing a release; operators checking the signatures of what they deploy |
+| [Upgrading and rolling back](upgrade.md) | operators changing versions |
+| [Backups](backup.md) | operators backing up, test-restoring and restoring Matura's databases |
+| [Key rotation](key-rotation.md) | operators rotating the key-encryption key, tenant keys and other secrets |
+| [Monitoring and alert runbooks](alerts.md) | operators collecting metrics and answering each alert |
+| [Sizing](sizing.md) | operators planning resources: defaults, built-in limits and what is unmeasured |
 | [Enterprise SSO](sso.md) | tenant admins connecting an OIDC or SAML identity provider (domain verification, setup, sign-in rules) and developers adding home-realm discovery; sessions and MFA reset |
 | [SCIM provisioning](scim.md) | tenant admins letting Okta, Microsoft Entra ID or another SCIM client create, update, deactivate and remove people and groups, and mapping groups to app roles |
 | [Agents and service accounts](agents.md) | tenant admins creating service accounts and AI agents; developers getting agent and delegated (on-behalf-of) tokens, checking them in an app, and exposing an MCP server with Keycloak as its authorisation server |
+| [Metering, quotas and billing](billing.md) | operators putting meters in plans and sending usage to Stripe, Lago or OpenMeter; developers consuming quota and reporting usage |
+| [Moving from Auth0, Clerk or Keycloak](migrating.md) | operators importing people, organisations and roles with `matura import` |
+| [The in-product assistant](assistant.md) | operators choosing the assistant's model (Anthropic, OpenAI or a local one such as Ollama), what it sends where, its limits, turning it off, and its fake model for tests |
 | [Customer portal](portal.md) | anyone running, using or developing the customer admin portal served at `/portal/` |
+| [Organisation portals](portals.md) | owners and admins branding the portal where their members open apps (`/portal/o/<name>`); developers building an organisation's own portal on the [Portal API](../spec/04-portal-api.md) with `@matura/sdk/portal` or the starter |
+| [End-to-end tests](end-to-end-tests.md) | contributors running the whole product (portal browser tests, scripts, conformance) with one command |
 | [Readiness](readiness.md) | operators checking which security controls are in place (`matura check`), recording evidence, exporting OSCAL, turning on the trust page and filling the policy templates |
 | [Conformance kit](conformance.md) | anyone checking that an app, in any language, refuses bad tokens and missing permissions, keeps tenants apart and verifies signed events |
 
-SDKs (same features in each: token verification, permission checks, webhook receiver, contract tables with the
-version rule, change feed, data placement calls, test helpers):
+SDKs ([what each has](designing-apps-for-matura.md#what-each-sdk-has)):
 
 | Language | Package | Guide |
 |---|---|---|
 | Python (FastAPI) | `matura` | [sdk/python](../../sdk/python/README.md) |
 | TypeScript (Node.js 20+) | `@matura/sdk` | [sdk/typescript](../../sdk/typescript/README.md) |
-| Go (net/http, pgx v5) | `github.com/marunsct/Platform/sdk/go` | [sdk/go](../../sdk/go/README.md) |
+| Go 1.26+ (net/http; PostgreSQL parts with pgx v5, optional) | `github.com/marunsct/Platform/sdk/go` | [sdk/go](../../sdk/go/README.md) |
 
 Any other language: the contract SQL in [docs/contract/sql](../contract/sql/README.md) and the shared
 [test vectors](../contract/test-vectors.json).

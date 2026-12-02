@@ -1,7 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package api
 
 import (
+	"errors"
+	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -18,19 +24,45 @@ func (s *Server) getMe(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"user": u, "operator": p.Operator})
-}
-
-// --- tenants ------------------------------------------------------------------------------------------------------
-
-func (s *Server) listTenants(w http.ResponseWriter, r *http.Request) {
-	p := principalFrom(r.Context())
-	ts, err := s.store.ListTenants(r.Context(), store.Scope{UserID: p.UserID, Operator: p.Operator})
+	create, err := s.canCreateTenant(r.Context(), p)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": nonNil(ts)})
+	out := map[string]any{"user": u, "operator": p.Operator, "tenant_signup": s.tenantSignup(),
+		"can_create_tenant": create && p.isPerson()}
+	if p.refused == errOperatorSecondFactor { // the portal leads them to give one
+		out["operator_second_factor_required"] = true
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+var errSignupMemberTenant = &apiProblem{http.StatusForbidden, "tenant-signup-closed", "people who joined through a " +
+	"sign-up link do not create organisations here; ask the installation's operators"}
+
+// --- tenants ------------------------------------------------------------------------------------------------------
+
+// listTenants is GET /v1/tenants: the caller's organisations (an operator's: every one), by slug, a page at a time.
+func (s *Server) listTenants(w http.ResponseWriter, r *http.Request) {
+	page, ok := pageOf(w, r)
+	if !ok {
+		return
+	}
+	p := principalFrom(r.Context())
+	q := store.TenantListQuery{Page: page}
+	if !p.isPerson() { // an agent learns of its token's organisation only
+		q.Only = p.TokenTenant
+		if q.Only == uuid.Nil {
+			writeJSON(w, http.StatusOK, listPage([]store.Tenant{}, ""))
+			return
+		}
+	}
+	ts, next, err := s.store.ListTenants(r.Context(), store.Scope{UserID: p.UserID, Operator: p.Operator}, q)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, listPage(s.tenantsWithPortals(r.Context(), ts), next)) // portalapi.go
 }
 
 func (s *Server) createTenant(w http.ResponseWriter, r *http.Request) {
@@ -40,14 +72,44 @@ func (s *Server) createTenant(w http.ResponseWriter, r *http.Request) {
 		Kind    string     `json:"kind"`
 		Plan    string     `json:"plan"`
 		OwnerID *uuid.UUID `json:"owner_id"` // operators only: create on someone's behalf
+		// operators only: create it without a member and invite this address to be its owner
+		OwnerEmail *string `json:"owner_email"`
 	}
 	if !decode(w, r, &in) {
 		return
 	}
 	p := principalFrom(r.Context())
+	extras := in.Plan != "" || in.OwnerID != nil || in.OwnerEmail != nil || (in.Kind != "" && in.Kind != "company")
+	if p.refused != nil && (s.operatorSignup || extras) {
+		s.fail(w, r, p.refused)
+		return
+	}
+	if s.operatorSignup && !p.Operator {
+		s.auditDenied(r, "tenant-signup-closed")
+		problem(w, http.StatusForbidden, "tenant-signup-closed",
+			"only the installation's operators create organisations here; ask one of them")
+		return
+	}
 	owner := p.UserID
-	if !p.Operator && (in.Plan != "" || in.OwnerID != nil || (in.Kind != "" && in.Kind != "company")) {
+	if !p.Operator && extras {
 		s.fail(w, r, errForbidden)
+		return
+	}
+	if create, err := s.canCreateTenant(r.Context(), p); err != nil {
+		s.fail(w, r, err)
+		return
+	} else if !create {
+		s.auditDenied(r, "tenant-signup-closed")
+		s.fail(w, r, errSignupMemberTenant)
+		return
+	}
+	if in.OwnerEmail != nil {
+		if in.OwnerID != nil {
+			problem(w, http.StatusUnprocessableEntity, "invalid", "give owner_id or owner_email, not both")
+			return
+		}
+		s.createTenantAwaitingOwner(w, r, store.NewTenant{Slug: in.Slug, Name: in.Name, Kind: in.Kind, Plan: in.Plan},
+			*in.OwnerEmail)
 		return
 	}
 	if in.OwnerID != nil {
@@ -67,7 +129,7 @@ func (s *Server) getTenant(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	sc, _, err := s.tenantAccess(r, tid, false)
+	sc, m, err := s.tenantAccess(r, tid, false)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -77,8 +139,24 @@ func (s *Server) getTenant(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	out := tenantOut{Tenant: tenantFor(sc, t)}
+	switch m.TenantRole {
+	case "owner", "admin", "support": // how access to apps works here, for those who manage it (and support reads)
+		a, err := s.store.GetTenantAccess(r.Context(), sc, tid)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		out.Access = &a
+	}
 	w.Header().Set("ETag", etag(t.Version))
-	writeJSON(w, http.StatusOK, tenantFor(sc, t))
+	writeJSON(w, http.StatusOK, out)
+}
+
+// tenantOut is a tenant as GET /v1/tenants/{tid} shows it: with Access for owners, admins and support access.
+type tenantOut struct {
+	store.Tenant
+	Access *store.TenantAccess `json:"access,omitempty"`
 }
 
 func etag(v int64) string { return `"` + strconv.FormatInt(v, 10) + `"` }
@@ -94,19 +172,61 @@ func (s *Server) patchTenant(w http.ResponseWriter, r *http.Request) {
 		Status        *string `json:"status"`
 		Reason        string  `json:"reason"`
 		SupportAccess *string `json:"support_access"`
+		// Assistant is the organisation's own setting for the in-product assistant: on, off, or default
+		Assistant *string `json:"assistant"`
 	}
 	if !decode(w, r, &in) {
 		return
+	}
+	// each of these is its own change, made in one transaction: a request that named one of them with other fields
+	// could commit half of what it asked (docs/review/2026-11-29-backend.md A12 item 3)
+	fields := 0
+	for _, set := range []bool{in.Name != nil, in.Plan != nil, in.SupportAccess != nil, in.Status != nil,
+		in.Assistant != nil} {
+		if set {
+			fields++
+		}
+	}
+	if fields > 1 && (in.Status != nil || in.Assistant != nil) {
+		problem(w, http.StatusUnprocessableEntity, "invalid", "status and assistant are each changed on their own, "+
+			"not with other fields (or use POST /admin/v1/tenants/{tid}:suspend and :resume)")
+		return
+	}
+	var assistantOn *bool
+	if in.Assistant != nil {
+		switch *in.Assistant {
+		case "on", "off":
+			on := *in.Assistant == "on"
+			assistantOn = &on
+		case "default":
+		default:
+			problem(w, http.StatusUnprocessableEntity, "invalid", "assistant must be on, off or default")
+			return
+		}
 	}
 	sc, m, err := s.tenantAccess(r, tid, true)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	if (in.Plan != nil || in.Status != nil) && !sc.Operator ||
-		in.SupportAccess != nil && !sc.Operator && m.TenantRole != "owner" {
+	if (in.Plan != nil || in.Status != nil) && !sc.Operator {
 		s.fail(w, r, errForbidden)
 		return
+	}
+	if in.SupportAccess != nil || in.Assistant != nil {
+		// the tenant's owners decide about support access (§5.3) and the assistant (assistant design §8.2): operator scope does not, so an operator needs to be
+		// an owner here, not merely to hold the operator role
+		if sc.Operator {
+			m, err = s.store.MembershipOf(r.Context(), tid, principalFrom(r.Context()).UserID)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				s.fail(w, r, err)
+				return
+			}
+		}
+		if m.TenantRole != "owner" {
+			s.fail(w, r, errForbidden)
+			return
+		}
 	}
 	ver, err := ifMatch(r)
 	if err != nil {
@@ -114,16 +234,14 @@ func (s *Server) patchTenant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var t store.Tenant
-	if in.Name != nil || in.Plan != nil || in.SupportAccess != nil || in.Status == nil {
-		t, err = s.store.UpdateTenant(r.Context(), sc, tid, store.TenantPatch{Name: in.Name, Plan: in.Plan,
-			SupportAccess: in.SupportAccess}, ver)
+	switch {
+	case in.Assistant != nil:
+		t, err = s.store.SetTenantAssistant(r.Context(), sc, tid, assistantOn, ver)
 		if err != nil {
 			s.fail(w, r, err)
 			return
 		}
-		ver = 0
-	}
-	if in.Status != nil { // the same as :suspend and :resume
+	case in.Status != nil: // the same as :suspend and :resume
 		act := map[string]string{"suspended": "suspend", "active": "resume"}[*in.Status]
 		if act == "" {
 			problem(w, http.StatusUnprocessableEntity, "invalid",
@@ -132,6 +250,13 @@ func (s *Server) patchTenant(w http.ResponseWriter, r *http.Request) {
 		}
 		t, err = s.store.ChangeTenantStatus(r.Context(), sc, tid, store.TenantAction{Do: act, Reason: in.Reason,
 			IfVersion: ver})
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+	default:
+		t, err = s.store.UpdateTenant(r.Context(), sc, tid, store.TenantPatch{Name: in.Name, Plan: in.Plan,
+			SupportAccess: in.SupportAccess}, ver)
 		if err != nil {
 			s.fail(w, r, err)
 			return
@@ -239,12 +364,16 @@ func (s *Server) listWorkspaces(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	ws, err := s.store.ListWorkspaces(r.Context(), sc, tid)
+	page, ok := pageOf(w, r)
+	if !ok {
+		return
+	}
+	ws, next, err := s.store.ListWorkspaces(r.Context(), sc, tid, page)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": nonNil(ws)})
+	writeJSON(w, http.StatusOK, listPage(ws, next))
 }
 
 func (s *Server) createWorkspace(w http.ResponseWriter, r *http.Request) {
@@ -287,16 +416,23 @@ func (s *Server) patchWorkspace(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
+	ver, err := ifMatch(r)
+	if err != nil {
+		problem(w, http.StatusBadRequest, "bad-request", err.Error())
+		return
+	}
 	sc, _, err := s.tenantAccess(r, tid, true)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	ws, err := s.store.UpdateWorkspace(r.Context(), sc, tid, wid, store.WorkspacePatch{Name: in.Name, Status: in.Status})
+	ws, err := s.store.UpdateWorkspace(r.Context(), sc, tid, wid, store.WorkspacePatch{Name: in.Name, Status: in.Status,
+		IfVersion: ver})
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
+	w.Header().Set("ETag", etag(ws.Version))
 	writeJSON(w, http.StatusOK, ws)
 }
 
@@ -312,15 +448,28 @@ func (s *Server) listMembers(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	ms, err := s.store.ListMembers(r.Context(), sc, tid)
+	page, ok := pageOf(w, r)
+	if !ok {
+		return
+	}
+	q, ok := searchOf(w, r)
+	if !ok {
+		return
+	}
+	ms, next, err := s.store.ListMembers(r.Context(), sc, tid, store.MemberQuery{Page: page, Q: q})
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": nonNil(ms)})
+	writeJSON(w, http.StatusOK, listPage(ms, next))
 }
 
-// addMember adds someone who already has an account. People without one are invited instead (TS6).
+var errDirectAdd = &apiProblem{http.StatusForbidden, "domain-not-verified", "only people whose email is in a " +
+	"domain your organisation has verified can be added directly; invite everyone else"}
+
+// addMember adds someone who already has an account, without asking them: operators may add anyone, others only
+// accounts whose verified email is in a domain the tenant verified (§5.1.2). Everyone else is invited and accepts.
+// Refusals do not depend on whether an account exists.
 func (s *Server) addMember(w http.ResponseWriter, r *http.Request) {
 	tid, ok := pathUUID(w, r, "tid")
 	if !ok {
@@ -346,20 +495,9 @@ func (s *Server) addMember(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, errForbidden)
 		return
 	}
-	var uid uuid.UUID
-	switch {
-	case in.UserID != nil:
-		uid = *in.UserID
-	case in.Email != "":
-		u, err := s.store.FindUserByEmail(r.Context(), in.Email)
-		if err != nil {
-			problem(w, http.StatusUnprocessableEntity, "invalid",
-				"no account uses this email yet; invite the person instead")
-			return
-		}
-		uid = u.ID
-	default:
-		problem(w, http.StatusUnprocessableEntity, "invalid", "give user_id or email")
+	uid, err := s.userToAdd(r, tid, in.UserID, in.Email)
+	if err != nil {
+		s.fail(w, r, err)
 		return
 	}
 	out, err := s.store.AddMember(r.Context(), sc, tid, uid, in.TenantRole)
@@ -368,6 +506,47 @@ func (s *Server) addMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, out)
+}
+
+// userToAdd finds the account addMember names and checks the caller may add it without its consent.
+func (s *Server) userToAdd(r *http.Request, tid uuid.UUID, id *uuid.UUID, email string) (uuid.UUID, error) {
+	ctx, operator := r.Context(), principalFrom(r.Context()).Operator
+	if id == nil && email == "" {
+		return uuid.Nil, &apiProblem{http.StatusUnprocessableEntity, "invalid", "give user_id or email"}
+	}
+	verified := func(email string) error {
+		ok, err := s.store.IsVerifiedDomain(ctx, tid, email)
+		if err == nil && !ok {
+			err = errDirectAdd
+		}
+		return err
+	}
+	if id == nil {
+		if !operator { // before the lookup, so the answer says nothing about the address
+			if err := verified(email); err != nil {
+				return uuid.Nil, err
+			}
+		}
+		u, err := s.store.FindUserByEmail(ctx, email)
+		if errors.Is(err, store.ErrNotFound) {
+			err = &apiProblem{http.StatusUnprocessableEntity, "invalid",
+				"no account uses this email yet; invite the person instead"}
+		}
+		return u.ID, err
+	}
+	if operator {
+		return *id, nil
+	}
+	u, err := s.store.GetUser(ctx, *id)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return uuid.Nil, errDirectAdd
+	case err != nil:
+		return uuid.Nil, err
+	case u.Email == nil || !u.EmailVerified:
+		return uuid.Nil, errDirectAdd
+	}
+	return u.ID, verified(*u.Email)
 }
 
 func (s *Server) patchMember(w http.ResponseWriter, r *http.Request) {
@@ -386,24 +565,24 @@ func (s *Server) patchMember(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	sc, m, err := s.tenantAccess(r, tid, true)
+	ver, err := ifMatch(r)
+	if err != nil {
+		problem(w, http.StatusBadRequest, "bad-request", err.Error())
+		return
+	}
+	sc, _, err := s.tenantAccess(r, tid, true)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	if !sc.Operator && m.TenantRole != "owner" {
-		// only owners make or unmake owners
-		target, err := s.store.MembershipOf(r.Context(), tid, uid)
-		if err == nil && target.TenantRole == "owner" || in.TenantRole != nil && *in.TenantRole == "owner" {
-			s.fail(w, r, errForbidden)
-			return
-		}
-	}
-	out, err := s.store.UpdateMember(r.Context(), sc, tid, uid, store.MemberPatch{TenantRole: in.TenantRole, Status: in.Status})
+	// the store refuses anyone but an owner a change to or from owner
+	out, err := s.store.UpdateMember(r.Context(), sc, tid, uid, store.MemberPatch{TenantRole: in.TenantRole,
+		Status: in.Status, IfVersion: ver})
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
+	w.Header().Set("ETag", etag(out.Version))
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -417,17 +596,15 @@ func (s *Server) removeMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := principalFrom(r.Context())
+	if uid == p.UserID && !p.isPerson() { // leaving an organisation is the person's own decision
+		person(w, r)
+		return
+	}
 	// anyone may leave a tenant; removing others needs owner or admin
-	sc, m, err := s.tenantAccess(r, tid, uid != p.UserID)
+	sc, _, err := s.tenantAccess(r, tid, uid != p.UserID)
 	if err != nil {
 		s.fail(w, r, err)
 		return
-	}
-	if !sc.Operator && m.TenantRole != "owner" && uid != p.UserID {
-		if target, err := s.store.MembershipOf(r.Context(), tid, uid); err == nil && target.TenantRole == "owner" {
-			s.fail(w, r, errForbidden)
-			return
-		}
 	}
 	if err := s.store.RemoveMember(r.Context(), sc, tid, uid); err != nil {
 		s.fail(w, r, err)
@@ -447,7 +624,17 @@ func (s *Server) listApps(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": nonNil(apps)})
 }
 
+// applyApp registers or updates an app from its manifest. ?dry_run=true answers what that would do and stores
+// nothing; any other value is refused, so that a mistyped one never applies.
 func (s *Server) applyApp(w http.ResponseWriter, r *http.Request) {
+	var dryRun bool
+	if v, asked := r.URL.Query()["dry_run"]; asked {
+		if len(v) != 1 || (v[0] != "true" && v[0] != "false") {
+			problem(w, http.StatusBadRequest, "bad-request", "dry_run is true or false")
+			return
+		}
+		dryRun = v[0] == "true"
+	}
 	var m store.Manifest
 	if !decode(w, r, &m) {
 		return
@@ -459,13 +646,31 @@ func (s *Server) applyApp(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusUnprocessableEntity, "invalid", "manifest slug and URL differ")
 		return
 	}
+	listed := map[string][]string{"tenancy extension": m.Tenancy.Extensions}
+	for _, svc := range m.Services {
+		listed[fmt.Sprintf("service %q: extension", svc.Name)] = svc.Extensions
+	}
+	for _, what := range slices.Sorted(maps.Keys(listed)) {
+		for _, name := range listed[what] {
+			if !slices.Contains(s.postgresExtensions, name) {
+				problem(w, http.StatusUnprocessableEntity, "invalid", fmt.Sprintf(
+					"%s %q is not on this installation's allow-list (MATURA_POSTGRES_EXTENSIONS)", what, name))
+				return
+			}
+		}
+	}
 	p := principalFrom(r.Context())
-	app, changed, err := s.store.ApplyApp(r.Context(), store.Scope{UserID: p.UserID, Operator: true}, m)
+	sc := store.Scope{UserID: p.UserID, Operator: true}
+	res, err := s.store.ApplyManifest(r.Context(), sc, m, dryRun)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"app": app, "changed": changed})
+	client := s.applyClient(r.Context(), sc, res, dryRun)
+	if client.Secret != "" {
+		w.Header().Set("Cache-Control", "no-store")
+	}
+	writeJSON(w, http.StatusOK, appliedManifest{res, client})
 }
 
 func (s *Server) listTenantApps(w http.ResponseWriter, r *http.Request) {
@@ -491,7 +696,7 @@ func (s *Server) enableApp(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	sc, _, err := s.tenantAccess(r, tid, true)
+	sc, member, err := s.tenantAccess(r, tid, true)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -500,6 +705,9 @@ func (s *Server) enableApp(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.fail(w, r, err)
 		return
+	}
+	if out.Placement != nil && !seesInstallation(r, member) {
+		out.Placement.HideInstallation()
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -540,12 +748,16 @@ func (s *Server) listGrants(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	out, err := s.store.ListGrants(r.Context(), sc, tid, f)
+	page, ok := pageOf(w, r)
+	if !ok {
+		return
+	}
+	out, next, err := s.store.ListGrants(r.Context(), sc, tid, f, page)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": nonNil(out)})
+	writeJSON(w, http.StatusOK, listPage(out, next))
 }
 
 func (s *Server) createGrant(w http.ResponseWriter, r *http.Request) {
@@ -640,12 +852,19 @@ func (s *Server) patchRole(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
+	ver, err := ifMatch(r)
+	if err != nil {
+		problem(w, http.StatusBadRequest, "bad-request", err.Error())
+		return
+	}
 	out, err := s.store.UpdateRole(r.Context(), operatorScope(r), r.PathValue("slug"), r.PathValue("name"),
-		store.RolePatch{Name: in.Name, Description: in.Description, Permissions: in.Permissions, IsDefault: in.IsDefault})
+		store.RolePatch{Name: in.Name, Description: in.Description, Permissions: in.Permissions, IsDefault: in.IsDefault,
+			IfVersion: ver})
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
+	w.Header().Set("ETag", etag(out.Version))
 	writeJSON(w, http.StatusOK, out)
 }
 

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package api
 
 import (
@@ -69,12 +71,16 @@ func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	out, err := s.store.ListAgents(r.Context(), sc, tid)
+	page, ok := pageOf(w, r)
+	if !ok {
+		return
+	}
+	out, next, err := s.store.ListAgents(r.Context(), sc, tid, page)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+	writeJSON(w, http.StatusOK, listPage(out, next))
 }
 
 func (s *Server) getAgent(w http.ResponseWriter, r *http.Request) {
@@ -111,6 +117,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		Description string         `json:"description"`
 		OwnerID     uuid.UUID      `json:"owner_id"`
 		ExpiresAt   *time.Time     `json:"expires_at"`
+		Consent     string         `json:"consent"`
 		Grants      []agentGrantIn `json:"grants"`
 	}
 	if !decode(w, r, &in) {
@@ -125,7 +132,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		in.OwnerID = principalFrom(r.Context()).UserID
 	}
 	na := store.NewAgent{Kind: in.Kind, Name: in.Name, Description: in.Description, OwnerID: in.OwnerID,
-		ExpiresAt: in.ExpiresAt}
+		ExpiresAt: in.ExpiresAt, Consent: in.Consent}
 	for _, g := range in.Grants {
 		na.Grants = append(na.Grants, store.NewGrant{App: g.App, Role: g.Role, WorkspaceID: g.WorkspaceID})
 	}
@@ -189,6 +196,7 @@ func (s *Server) patchAgent(w http.ResponseWriter, r *http.Request) {
 		OwnerID     *uuid.UUID      `json:"owner_id"`
 		ExpiresAt   json.RawMessage `json:"expires_at"` // null clears it
 		Status      *string         `json:"status"`
+		Consent     *string         `json:"consent"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -198,7 +206,8 @@ func (s *Server) patchAgent(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusBadRequest, "bad-request", err.Error())
 		return
 	}
-	p := store.AgentPatch{Name: in.Name, Description: in.Description, OwnerID: in.OwnerID, Status: in.Status}
+	p := store.AgentPatch{Name: in.Name, Description: in.Description, OwnerID: in.OwnerID, Status: in.Status,
+		Consent: in.Consent}
 	switch raw := bytes.TrimSpace(in.ExpiresAt); {
 	case len(raw) == 0:
 	case string(raw) == "null":
@@ -231,8 +240,9 @@ func (s *Server) patchAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Keycloak follows the saved state, so a deactivation is never lost to a failed Keycloak call: maturad already
-	// refuses the agent's tokens, and repeating the PATCH retries the client update.
-	if s.kc != nil && (a.Name != cur.Name || !strEq(a.Description, cur.Description) || a.Status != cur.Status) {
+	// refuses the agent's tokens, and repeating the PATCH retries the client update. So it is made whenever the request
+	// names something the client holds, changed or not: on the repeat the saved agent has it already.
+	if s.kc != nil && (in.Name != nil || in.Description != nil || in.Status != nil) {
 		if err := s.kc.UpdateAgentClient(r.Context(), a.ClientUUID, agentClient(a), a.Status == "active"); err != nil {
 			s.kcFail(w, r, err)
 			return

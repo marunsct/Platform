@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 // Package readiness evaluates an installation's controls against its real state and reports the gaps
 // (TS24, technical specification §15). It never claims compliance: a passing control is evidence that a setting is
 // in place, not an audit opinion.
@@ -21,12 +23,24 @@ type Install struct {
 	Product         string
 	Env             string // development, staging, production
 	Auth            string // oidc or dev
-	KEKConfigured   bool   // MATURA_KEK set (not a random key for the run)
+	KEKConfigured   bool   // a key-encryption key is configured (not a random key for the run)
+	KEKProvider     string // local, transit, awskms, gcpkms or azurekv ("" counts as local)
+	TenantKeys      bool   // tenant secrets are sealed under per-tenant keys, destroyed on deletion
 	SMTPConfigured  bool
 	MetricsEnabled  bool
 	PublicURL       string
 	TrustPage       bool
 	SecurityContact string
+	// OperatorServiceAccounts: clients' service accounts holding the operator role may use it
+	OperatorServiceAccounts bool
+	OperatorSecondFactor    bool // maturad asks an operator for proof of a second factor
+	TrustedProxies          int  // address ranges of MATURA_TRUSTED_PROXIES
+	// MaxTokenLifetime is the longest access token maturad accepts (MATURA_MAX_TOKEN_LIFETIME); zero: tokens are not
+	// checked (development sign-in).
+	MaxTokenLifetime time.Duration
+	// TokenLifetimes says what this replica has seen of verified tokens: the longest lifetime and how many it refused
+	// for living too long; nil: nothing is recorded.
+	TokenLifetimes func() (longest time.Duration, refused int64)
 }
 
 // Chain is the result of verifying one audit hash chain.
@@ -51,14 +65,31 @@ type Tenant struct {
 	SinksActive         int // audit destinations delivering
 	SinksFailing        int
 	Audit               Chain
+	LastAccessReview    *time.Time // newest completed access review
+	Agents              int        // active agents and service accounts
+	AgentsWithoutOwner  int
+	Oversight90d        int // human oversight records in the last 90 days
+	RetentionDays       int // audit retention (0: unknown)
+	// SSOCertificateExpiresAt is when the SAML identity provider's signing certificate expires; nil: none known
+	SSOCertificateExpiresAt *time.Time
+	DomainsFailingCheck     []string // verified domains whose TXT record was not found at the last check
 }
 
 // Webhooks sums up the app webhook endpoints.
 type Webhooks struct {
 	Active   int   // not disabled
 	Failing  int   // in the failing state
+	Failed   int   // stopped until an operator restarts them
 	Dropped  int64 // events given up on after 24 hours, over all endpoints
 	Disabled int
+}
+
+// OperatorToken is a live operator API token (POST /admin/v1/operator-tokens), for install-operator-tokens.
+type OperatorToken struct {
+	Name       string
+	CreatedAt  time.Time
+	LastUsedAt *time.Time
+	ExpiresAt  time.Time
 }
 
 // Evidence is one recorded piece of evidence (POST /admin/v1/evidence), kept in the installation audit chain.
@@ -80,6 +111,17 @@ var EvidenceKinds = map[string]time.Duration{
 	"access-review":      92 * 24 * time.Hour,
 }
 
+// StoredKeys says whether the stored secrets open with the configured key-encryption keys. Key ids only.
+type StoredKeys struct {
+	CheckFailed      bool     // the check did not finish
+	UnopenableItems  int      // stored items naming a key that is not configured
+	NotConfigured    []string // those keys
+	Failing          []string // configured keys that did not open a stored item
+	PreviousKeyItems int      // stored items that still need a previous key
+	Needed           []string // the previous keys they need
+	Removable        []string // previous keys no stored item needs
+}
+
 // Facts is everything the controls are evaluated against.
 type Facts struct {
 	Now          time.Time
@@ -87,8 +129,19 @@ type Facts struct {
 	Installation Chain // the installation audit chain
 	Tenants      []Tenant
 	Webhooks     Webhooks
+	// OperatorTokens are the live operator API tokens
+	OperatorTokens []OperatorToken
+	// UntrustedForwarded counts the requests this replica got, since it started, with X-Forwarded-For from an address
+	// that is not a trusted proxy.
+	UntrustedForwarded int64
+	StoredKeys         *StoredKeys // nil: not checked
+	// DatabaseRole says why row-level security does not bind maturad's database role; empty when it does.
+	DatabaseRole string
 	Latest       map[string]*Evidence // newest evidence of each kind
 	Recent       map[string]int       // evidence of each kind in the last 90 days
+	// AccessChangesPending counts organisations whose one-time change to access only through roles has not run yet
+	// (docs/review/2026-11-30-portals-roles-linking.md §2.5); not a control, reported beside them
+	AccessChangesPending int
 }
 
 type Status string
@@ -159,6 +212,10 @@ type Report struct {
 	NotApplicable int       `json:"not_applicable"`
 	Controls      []Result  `json:"controls"`
 	Summary       Summary   `json:"summary"`
+	// AccessChangesPending counts organisations whose change to access only through roles has not run yet: the
+	// worker that holds the leader lock runs it within seconds of the upgrade, so more than 0 for long means it is not
+	// running (matura check says so)
+	AccessChangesPending int `json:"access_changes_pending"`
 }
 
 // Evaluate runs every control in the catalogue against the facts.
@@ -178,6 +235,7 @@ func Evaluate(f Facts) Report {
 	}
 	r.Score = Score(r.Passed, r.Passed+r.Failed)
 	r.Summary = summarise(f)
+	r.AccessChangesPending = f.AccessChangesPending
 	return r
 }
 

@@ -29,5 +29,9 @@
 | 20 | [End-to-end delivery plan](20-end-to-end-delivery-plan.md) | Milestones M0–M6; identity and tenancy pulled forward so DevFlow and AgentCanvas sign in early; data placement and the app contract |
 
 | 21 | [Build plan to finish the product](21-build-plan.md) | What "finished" means (1.0), the M1 build sequence slice by slice, and what follows |
+| 22 | [Launch-readiness review and improvement plan](22-launch-readiness-plan.md) | The 2026-11-26 end-to-end review: 62 work items in order (security, reliability, SDKs, portal, release), what is sound, and the owner's decisions |
+| 23 | [Admin console](23-admin-console.md) | The operator area and the missing tenant administration pages: what exists, build plan, decisions |
+| 24 | [Data service tenancy](24-data-service-tenancy.md) | Apps link to PostgreSQL, Valkey and Celery through Matura with shared or dedicated tenancy: build plan, decisions |
+| 25 | [Choosing an organisation](25-organisation-selection.md) | People in several organisations pick one after sign-in, in the portal and in apps: build plan, decisions |
 
 Specifications: [`../spec/`](../spec/README.md). Decisions: [`../adr/`](../adr/README.md). Guides for app developers: [`../guide/`](../guide/README.md). Research with sources: [`../research/`](../research/README.md).

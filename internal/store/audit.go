@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package store
 
 import (
@@ -20,15 +22,30 @@ import (
 // Actor is who caused a change, as the audit log records it. The API puts it in the request context; work with no
 // actor in its context (the provisioner, the relay) is recorded as "system".
 type Actor struct {
-	Kind  string // user, operator, app, system, agent or service
+	// user, operator, app, system, agent, service, directory (a SCIM connection) or operator-token (an operator API
+	// token, whose id is ID)
+	Kind  string
 	ID    uuid.UUID
 	Email string
 	// OnBehalfOf is the person an agent acts for in a delegated call (token act claim): ID is then the agent.
 	OnBehalfOf uuid.UUID
-	RequestID  string
-	IP         string
-	UserAgent  string
+	// Via says the change was made through the in-product assistant (docs/review/2026-11-29-assistant.md §9). Only
+	// package api sets it, from a context value the assistant's dispatcher puts on its own requests.
+	Via       *Via
+	RequestID string
+	IP        string
+	UserAgent string
 }
+
+// Via is how a change was made when not directly: through the assistant, in a conversation, confirming an action.
+type Via struct {
+	Kind         string `json:"kind"` // "assistant"
+	Conversation string `json:"conversation,omitempty"`
+	Action       string `json:"action,omitempty"`
+}
+
+// ViaAssistant is Via.Kind for changes made through the in-product assistant.
+const ViaAssistant = "assistant"
 
 type actorKey struct{}
 
@@ -70,6 +87,7 @@ type AuditActor struct {
 	ID         *uuid.UUID `json:"id"`
 	Email      string     `json:"email"`
 	OnBehalfOf *uuid.UUID `json:"on_behalf_of,omitempty"` // delegated agent calls (TS15)
+	Via        *Via       `json:"via,omitempty"`          // made through the assistant (§9)
 }
 
 var genesis = make([]byte, sha256.Size)
@@ -96,6 +114,16 @@ func (e AuditEvent) Canonical() ([]byte, error) {
 	actor := map[string]any{"kind": e.Actor.Kind, "id": str(e.Actor.ID), "email": e.Actor.Email}
 	if e.Actor.OnBehalfOf != nil { // only delegated events carry it, so older events hash as before
 		actor["on_behalf_of"] = str(e.Actor.OnBehalfOf)
+	}
+	if v := e.Actor.Via; v != nil { // likewise only events made through the assistant
+		via := map[string]any{"kind": v.Kind}
+		if v.Conversation != "" {
+			via["conversation"] = v.Conversation
+		}
+		if v.Action != "" {
+			via["action"] = v.Action
+		}
+		actor["via"] = via
 	}
 	rec := map[string]any{
 		"tenant_id":  str(e.TenantID),
@@ -188,6 +216,49 @@ func writeCanonical(b *bytes.Buffer, v any) error {
 	return nil
 }
 
+// What one event may hold. Callers choose targets and data, and the installation chain is never pruned, so no event
+// can be made to store megabytes, whoever writes it.
+const (
+	maxAuditTarget = 512      // bytes
+	maxAuditData   = 64 << 10 // bytes of the encoded data
+	// what is kept of data over the cap: its short fields, up to this much
+	maxAuditKeptField = 1 << 10
+	maxAuditKept      = 16 << 10
+)
+
+// capAuditData returns data as it is stored. Data over the cap is replaced by an object that keeps its short fields,
+// names the others and gives the size and SHA-256 of what was cut, so that it can be matched with a copy held
+// elsewhere. No part of a long value is kept: readers hide an erased user's email only where it is a whole value
+// (§14.3), which a cut one would no longer be.
+func capAuditData(raw []byte) ([]byte, error) {
+	if len(raw) <= maxAuditData {
+		return raw, nil
+	}
+	sum := sha256.Sum256(raw)
+	out := map[string]any{"_truncated": true, "_bytes": len(raw), "_sha256": hex.EncodeToString(sum[:])}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) == nil {
+		names := make([]string, 0, len(fields))
+		for name := range fields {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		kept, dropped := 0, 0
+		var omitted []string
+		for _, name := range names {
+			if n := len(name) + len(fields[name]); n <= maxAuditKeptField && kept+n <= maxAuditKept {
+				out[name], kept = fields[name], kept+n
+				continue
+			}
+			if dropped++; len(omitted) < 20 {
+				omitted = append(omitted, truncate(name, 64))
+			}
+		}
+		out["_omitted"], out["_omitted_count"] = omitted, dropped
+	}
+	return json.Marshal(out)
+}
+
 // audit appends an event to the tenant's chain (uuid.Nil: the installation chain) in the caller's transaction, so
 // the record commits or rolls back with the change. Locking the chain's head row orders writers.
 func audit(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, action, target string, data any) error {
@@ -198,6 +269,10 @@ func audit(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, action, target st
 	if string(raw) == "null" {
 		raw = []byte("{}")
 	}
+	if raw, err = capAuditData(raw); err != nil {
+		return err
+	}
+	target = truncate(target, maxAuditTarget)
 	a := ActorFrom(ctx)
 	var prevSeq int64
 	var prev []byte
@@ -218,6 +293,14 @@ func audit(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, action, target st
 	if a.OnBehalfOf != uuid.Nil {
 		e.Actor.OnBehalfOf = &a.OnBehalfOf
 	}
+	var via []byte
+	if a.Via != nil && a.Via.Kind != "" {
+		v := *a.Via
+		e.Actor.Via = &v
+		if via, err = json.Marshal(v); err != nil {
+			return err
+		}
+	}
 	canon, err := e.Canonical()
 	if err != nil {
 		return err
@@ -235,15 +318,27 @@ func audit(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, action, target st
 		return err
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO audit_event (tenant_id, seq, time, actor_kind, actor_id, actor_email,
-		action, target, request_id, ip, user_agent, data, prev_hash, hash, actor_on_behalf_of)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+		action, target, request_id, ip, user_agent, data, prev_hash, hash, actor_on_behalf_of, via)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
 		e.TenantID, e.Seq, e.Time, e.Actor.Kind, e.Actor.ID, nullable(e.Actor.Email), action, target,
 		nullable(e.RequestID), nullable(e.IP), nullable(e.UserAgent), dataCanon.Bytes(), prev, sum[:],
-		e.Actor.OnBehalfOf); err != nil {
+		e.Actor.OnBehalfOf, via); err != nil {
 		return err
 	}
 	_, err = tx.Exec(ctx, `UPDATE audit_chain SET seq = $2, hash = $3 WHERE chain = $1`, tenantID, e.Seq, sum[:])
 	return err
+}
+
+// auditOperator repeats in the installation chain what an operator did to a tenant with operator powers, so that
+// operators' actions can be reviewed without reading any tenant's log (technical specification §13.1). data holds
+// what the operator set, never what the tenant keeps. It does nothing for anyone else. Call it after the change's
+// other records: the installation chain's head is then held for the shortest time, and taken last. An operator
+// token's work is an operator's.
+func auditOperator(ctx context.Context, tx pgx.Tx, sc Scope, tenantID uuid.UUID, action string, data map[string]any) error {
+	if kind := ActorFrom(ctx).Kind; !sc.Operator || (kind != "operator" && kind != OperatorActorKind) {
+		return nil
+	}
+	return audit(ctx, tx, uuid.Nil, "operator."+action, "tenants/"+tenantID.String(), data)
 }
 
 func truncate(s string, n int) string {
@@ -263,13 +358,19 @@ func (s *Store) RecordAudit(ctx context.Context, sc Scope, tenantID uuid.UUID, a
 }
 
 const auditCols = `id, tenant_id, seq, time, actor_kind, actor_id, coalesce(actor_email, ''), action, target,
-	coalesce(request_id, ''), coalesce(ip, ''), coalesce(user_agent, ''), data, prev_hash, hash, actor_on_behalf_of`
+	coalesce(request_id, ''), coalesce(ip, ''), coalesce(user_agent, ''), data, prev_hash, hash, actor_on_behalf_of, via`
 
 func scanAudit(row pgx.Row) (AuditEvent, error) {
 	var e AuditEvent
-	var prev, hash []byte
+	var prev, hash, via []byte
 	err := row.Scan(&e.ID, &e.TenantID, &e.Seq, &e.Time, &e.Actor.Kind, &e.Actor.ID, &e.Actor.Email, &e.Action,
-		&e.Target, &e.RequestID, &e.IP, &e.UserAgent, &e.Data, &prev, &hash, &e.Actor.OnBehalfOf)
+		&e.Target, &e.RequestID, &e.IP, &e.UserAgent, &e.Data, &prev, &hash, &e.Actor.OnBehalfOf, &via)
+	if err == nil && len(via) > 0 && string(via) != "null" {
+		var v Via
+		if err = json.Unmarshal(via, &v); err == nil {
+			e.Actor.Via = &v
+		}
+	}
 	e.Time = e.Time.UTC()
 	e.PrevHash, e.Hash = hex.EncodeToString(prev), hex.EncodeToString(hash)
 	return e, mapErr(err)
@@ -281,6 +382,7 @@ type AuditQuery struct {
 	Installation bool   // only installation events (tenant_id NULL); operators only
 	Actor        string // user or app id, or an email address
 	Action       string // prefix, e.g. "membership." or "invitation.created"
+	Via          string // only events made this way, e.g. ViaAssistant
 	From, To     *time.Time
 	Before       int64 // cursor: events with a smaller id
 	Limit        int
@@ -300,12 +402,8 @@ func (s *Store) ListAudit(ctx context.Context, sc Scope, q AuditQuery) ([]AuditE
 	args = append(args, AuditLimit(q.Limit))
 	var out []AuditEvent
 	err := s.tx(ctx, sc, func(tx pgx.Tx) error {
-		red, err := loadRedactor(ctx, tx)
-		if err != nil {
-			return err
-		}
-		if _, ok := red.email(q.Actor); ok { // an erased user cannot be found by their old address
-			return nil
+		if erased, err := erasedEmail(ctx, tx, q.Actor); err != nil || erased {
+			return err // an erased user cannot be found by their old address
 		}
 		rows, err := tx.Query(ctx, `SELECT `+auditCols+` FROM audit_event WHERE `+where+
 			` ORDER BY id DESC LIMIT $`+strconv.Itoa(len(args)), args...)
@@ -313,10 +411,10 @@ func (s *Store) ListAudit(ctx context.Context, sc Scope, q AuditQuery) ([]AuditE
 			return err
 		}
 		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (AuditEvent, error) { return scanAudit(r) })
-		for i := range out {
-			red.event(&out[i])
+		if err != nil {
+			return err
 		}
-		return err
+		return redactEvents(ctx, tx, out)
 	})
 	return out, err
 }
@@ -339,6 +437,9 @@ func (q AuditQuery) where() (string, []any) {
 		} else {
 			add("lower(actor_email) = lower($?)", q.Actor)
 		}
+	}
+	if q.Via != "" {
+		add("via ->> 'kind' = $?", q.Via)
 	}
 	if q.Action != "" {
 		esc := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q.Action)
@@ -372,13 +473,21 @@ func (s *Store) auditChain(ctx context.Context, sc Scope, tenantID uuid.UUID, af
 		if err != nil || !redact {
 			return err
 		}
-		red, err := loadRedactor(ctx, tx)
-		for i := range out {
-			red.event(&out[i])
-		}
-		return err
+		return redactEvents(ctx, tx, out)
 	})
 	return out, err
+}
+
+// redactEvents pseudonymises the erased users the events mention.
+func redactEvents(ctx context.Context, tx pgx.Tx, events []AuditEvent) error {
+	red, err := redactorFor(ctx, tx, events)
+	if err != nil {
+		return err
+	}
+	for i := range events {
+		red.event(&events[i])
+	}
+	return nil
 }
 
 func chainPage(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, after int64, limit int, from, to *time.Time) ([]AuditEvent, error) {
@@ -394,13 +503,20 @@ func chainPage(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, after int64, 
 
 // AuditVerification is the result of recomputing a chain.
 type AuditVerification struct {
-	OK         bool        `json:"ok"`
-	Events     int64       `json:"events"`
+	OK         bool        `json:"ok"`         // everything up to HeadSeq was checked, or was at CheckedAt, and holds
+	Events     int64       `json:"events"`     // events from the anchor to VerifiedSeq
 	AnchorSeq  int64       `json:"anchor_seq"` // events up to here were purged by retention; checking starts after
 	AnchorHash string      `json:"anchor_hash"`
 	HeadSeq    int64       `json:"head_seq"`
 	HeadHash   string      `json:"head_hash"`
 	FirstBreak *AuditBreak `json:"first_break"`
+	// Complete: the check reached the chain's head or a break. When it is false OK is false too, though no break is
+	// known: the check ran out of time at VerifiedSeq.
+	Complete     bool   `json:"complete"`
+	VerifiedSeq  int64  `json:"verified_seq"`
+	VerifiedHash string `json:"-"`
+	// CheckedAt is when the stored result was made; nil in the answer of a check that ran for this call.
+	CheckedAt *time.Time `json:"checked_at"`
 }
 
 type AuditBreak struct {
@@ -409,19 +525,21 @@ type AuditBreak struct {
 	Reason string `json:"reason"`
 }
 
-// VerifyAudit recomputes every hash in the chain from its anchor (the genesis, or the last event retention purged),
-// checks each event links to the one before, that no position is missing, and that the chain ends at the recorded
-// head. It reports the first break. It reads the stored events, never the pseudonymised ones.
-func (s *Store) VerifyAudit(ctx context.Context, sc Scope, tenantID uuid.UUID) (AuditVerification, error) {
-	var out AuditVerification
+// auditHead is what a chain records about itself.
+type auditHead struct {
+	headSeq, anchorSeq   int64
+	headHash, anchorHash string
+}
+
+func (s *Store) auditHead(ctx context.Context, sc Scope, tenantID uuid.UUID) (auditHead, error) {
+	var out auditHead
 	var head, anchor []byte
-	hsc := sc
 	if tenantID != uuid.Nil {
-		hsc = sc.InTenant(tenantID)
+		sc = sc.InTenant(tenantID)
 	}
-	err := s.tx(ctx, hsc, func(tx pgx.Tx) error {
+	err := s.tx(ctx, sc, func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, `SELECT seq, hash, anchor_seq, anchor_hash FROM audit_chain WHERE chain = $1`, tenantID).
-			Scan(&out.HeadSeq, &head, &out.AnchorSeq, &anchor)
+			Scan(&out.headSeq, &head, &out.anchorSeq, &anchor)
 		if errors.Is(err, pgx.ErrNoRows) {
 			head = genesis
 			return nil
@@ -431,23 +549,61 @@ func (s *Store) VerifyAudit(ctx context.Context, sc Scope, tenantID uuid.UUID) (
 	if err != nil {
 		return out, err
 	}
-	if out.AnchorSeq == 0 || len(anchor) == 0 {
-		out.AnchorSeq, anchor = 0, genesis
+	if out.anchorSeq == 0 || len(anchor) == 0 {
+		out.anchorSeq, anchor = 0, genesis
 	}
-	out.HeadHash, out.AnchorHash = hex.EncodeToString(head), hex.EncodeToString(anchor)
-	prev, last := out.AnchorHash, out.AnchorSeq
+	out.headHash, out.anchorHash = hex.EncodeToString(head), hex.EncodeToString(anchor)
+	return out, nil
+}
+
+// VerifyAudit recomputes every hash in the chain from its anchor (the genesis, or the last event retention purged),
+// checks each event links to the one before, that no position is missing, and that the chain ends at the recorded
+// head. It reports the first break. It reads the stored events, never the pseudonymised ones. It takes as long as the
+// chain is long: a request uses VerifyAuditFrom.
+func (s *Store) VerifyAudit(ctx context.Context, sc Scope, tenantID uuid.UUID) (AuditVerification, error) {
+	return s.VerifyAuditFrom(ctx, sc, tenantID, 0, "", 0)
+}
+
+// auditVerifyPage is how many events are read at a time.
+const auditVerifyPage = 1000
+
+// VerifyAuditFrom is VerifyAudit going on after the event at fromSeq, whose hash is fromHash; with fromHash empty, or
+// a position retention has purged since, it starts at the anchor. With a budget it stops after the page during which
+// the budget ran out (so every call checks at least one page) or when ctx reaches its deadline, and answers
+// Complete false with the position reached.
+func (s *Store) VerifyAuditFrom(ctx context.Context, sc Scope, tenantID uuid.UUID, fromSeq int64, fromHash string,
+	budget time.Duration) (AuditVerification, error) {
+	start := time.Now()
+	var out AuditVerification
+	h, err := s.auditHead(ctx, sc, tenantID)
+	if err != nil {
+		return out, err
+	}
+	out.HeadSeq, out.HeadHash, out.AnchorSeq, out.AnchorHash = h.headSeq, h.headHash, h.anchorSeq, h.anchorHash
+	prev, last := fromHash, fromSeq
+	if fromHash == "" || fromSeq < out.AnchorSeq {
+		prev, last = out.AnchorHash, out.AnchorSeq
+	}
 	brk := func(seq, id int64, reason string) {
 		out.FirstBreak = &AuditBreak{Seq: seq, ID: id, Reason: reason}
 	}
+	finish := func(complete bool) AuditVerification {
+		out.Complete, out.OK = complete, complete && out.FirstBreak == nil
+		out.VerifiedSeq, out.VerifiedHash, out.Events = last, prev, last-out.AnchorSeq
+		return out
+	}
+	if last > out.HeadSeq {
+		brk(out.HeadSeq+1, 0, "events verified earlier are missing: the chain head is behind them")
+	}
 	for out.FirstBreak == nil && last < out.HeadSeq {
-		page, err := s.auditChain(ctx, sc, tenantID, last, 1000, nil, nil, false)
+		page, err := s.auditChain(ctx, sc, tenantID, last, auditVerifyPage, nil, nil, false)
 		if err != nil {
-			return out, err
+			if budget > 0 && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return finish(false), nil
+			}
+			return finish(false), err
 		}
-		if len(page) == 0 {
-			brk(last+1, 0, "events up to the chain head are missing")
-			break
-		}
+		before := last
 		for _, e := range page {
 			if e.Seq > out.HeadSeq {
 				break
@@ -463,13 +619,260 @@ func (s *Store) VerifyAudit(ctx context.Context, sc Scope, tenantID uuid.UUID) (
 			if out.FirstBreak != nil {
 				break
 			}
-			out.Events++
 			prev, last = e.Hash, e.Seq
+		}
+		if out.FirstBreak == nil && last == before {
+			brk(last+1, 0, "events up to the chain head are missing")
+		}
+		if budget > 0 && out.FirstBreak == nil && last < out.HeadSeq && time.Since(start) >= budget {
+			return finish(false), nil
 		}
 	}
 	if out.FirstBreak == nil && prev != out.HeadHash {
 		brk(last, 0, "the last event does not match the chain head")
 	}
-	out.OK = out.FirstBreak == nil
-	return out, nil
+	return finish(true), nil
+}
+
+// --- stored verification results ------------------------------------------------------------------------------------
+
+// ChainVerification is what the background check has stored about one chain.
+type ChainVerification struct {
+	Chain      uuid.UUID // the nil uuid: the installation chain
+	OK         bool      // no break is known
+	Events     int64     // events from the anchor to VerifiedSeq
+	FirstBreak *AuditBreak
+	CheckedAt  *time.Time // when the check last reached the head or a break; nil: it never has
+}
+
+// AuditVerifications is the stored result of every chain the scope sees, by chain, in one query.
+func (s *Store) AuditVerifications(ctx context.Context, sc Scope) (map[uuid.UUID]ChainVerification, error) {
+	out := map[uuid.UUID]ChainVerification{}
+	err := s.tx(ctx, sc, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT chain, coalesce(verified_ok, true),
+			greatest(coalesce(verified_seq, 0) - anchor_seq, 0), verified_break, verified_at FROM audit_chain`)
+		if err != nil {
+			return err
+		}
+		all, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (ChainVerification, error) {
+			var c ChainVerification
+			var brk []byte
+			if err := r.Scan(&c.Chain, &c.OK, &c.Events, &brk, &c.CheckedAt); err != nil {
+				return c, err
+			}
+			if len(brk) > 0 {
+				return c, json.Unmarshal(brk, &c.FirstBreak)
+			}
+			return c, nil
+		})
+		for _, c := range all {
+			out[c.Chain] = c
+		}
+		return err
+	})
+	return out, err
+}
+
+// StoredAuditVerification is the stored result for one chain as audit:verify answers it: HeadSeq and HeadHash are the
+// chain's head now, and VerifiedSeq how far it was checked. found is false when nothing usable is stored: the chain
+// was never taken by the worker, or retention has since purged past the position it reached.
+func (s *Store) StoredAuditVerification(ctx context.Context, sc Scope, tenantID uuid.UUID) (out AuditVerification,
+	found bool, err error) {
+	if tenantID != uuid.Nil {
+		sc = sc.InTenant(tenantID)
+	}
+	err = s.tx(ctx, sc, func(tx pgx.Tx) error {
+		var head, anchor, brk []byte
+		var seq *int64
+		var hash *string
+		var ok *bool
+		err := tx.QueryRow(ctx, `SELECT seq, hash, anchor_seq, anchor_hash, verified_seq, verified_hash, verified_ok,
+			verified_break, verified_at FROM audit_chain WHERE chain = $1`, tenantID).
+			Scan(&out.HeadSeq, &head, &out.AnchorSeq, &anchor, &seq, &hash, &ok, &brk, &out.CheckedAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil || seq == nil || hash == nil || *seq < out.AnchorSeq {
+			return err
+		}
+		if out.AnchorSeq == 0 || len(anchor) == 0 {
+			out.AnchorSeq, anchor = 0, genesis
+		}
+		out.HeadHash, out.AnchorHash = hex.EncodeToString(head), hex.EncodeToString(anchor)
+		out.VerifiedSeq, out.VerifiedHash, out.Events = *seq, *hash, *seq-out.AnchorSeq
+		if len(brk) > 0 {
+			if err := json.Unmarshal(brk, &out.FirstBreak); err != nil {
+				return err
+			}
+		}
+		out.Complete = out.CheckedAt != nil
+		out.OK = out.Complete && out.FirstBreak == nil && (ok == nil || *ok)
+		found = true
+		return nil
+	})
+	return out, found, err
+}
+
+// RecordAuditBreak stores a break that a check found, so that the readiness report shows it at once. The background
+// check goes on from the event before it and finds it again for as long as it is there. It records nothing, and says
+// so, when retention moved the anchor while the check ran: the events it missed were purged.
+func (s *Store) RecordAuditBreak(ctx context.Context, tenantID uuid.UUID, v AuditVerification) (bool, error) {
+	if v.FirstBreak == nil {
+		return false, nil
+	}
+	brk, err := json.Marshal(v.FirstBreak)
+	if err != nil {
+		return false, err
+	}
+	recorded := false
+	err = s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE audit_chain SET verified_seq = $2, verified_hash = $3, verified_ok = false,
+			verified_break = $4, verified_at = now(), full_seq = NULL, full_hash = NULL
+			WHERE chain = $1 AND anchor_seq = $5`, tenantID, v.VerifiedSeq, v.VerifiedHash, brk, v.AnchorSeq)
+		recorded = tag.RowsAffected() == 1
+		return err
+	})
+	return recorded, err
+}
+
+// AuditCheck says how much one round of the background verification does.
+type AuditCheck struct {
+	Budget time.Duration // how long a round may take; each chain it takes gets at least one page
+	Every  time.Duration // how long a chain checked up to its head is left alone
+	Full   time.Duration // how often a chain is checked again from its anchor
+}
+
+// VerifyAuditChains goes on with the verification of the audit chains, the one waiting longest first, until none is
+// due or the budget is used, and returns the broken ones it came across. A chain that was not checked to its end stays
+// due, and takes its turn with the others.
+func (s *Store) VerifyAuditChains(ctx context.Context, c AuditCheck) ([]ChainVerification, error) {
+	start := time.Now()
+	var began time.Time // by the database's clock, which the rows are stamped with
+	if err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&began)
+	}); err != nil {
+		return nil, err
+	}
+	var broken []ChainVerification
+	taken := map[uuid.UUID]bool{}
+	for {
+		left := c.Budget - time.Since(start)
+		if left <= 0 && len(taken) > 0 {
+			return broken, ctx.Err()
+		}
+		w, ok, err := s.takeAuditChain(ctx, began.Add(-c.Every))
+		if err != nil || !ok || taken[w.chain] { // each chain once a round
+			return broken, err
+		}
+		taken[w.chain] = true
+		found, err := s.verifyAuditChain(ctx, w, c, max(left, time.Nanosecond))
+		if err != nil {
+			return broken, fmt.Errorf("audit chain %s: %w", w.chain, err)
+		}
+		if found != nil {
+			broken = append(broken, *found)
+		}
+	}
+}
+
+// chainWork is where the verification of a chain stands.
+type chainWork struct {
+	chain              uuid.UUID
+	seq, fullSeq       *int64
+	hash, fullHash     *string
+	ok                 *bool
+	checked, fullCheck *time.Time
+	now                time.Time
+}
+
+// takeAuditChain stamps the chain that has waited longest among those due, before anything is read of it: one that
+// cannot be checked goes to the back of the queue like any other.
+func (s *Store) takeAuditChain(ctx context.Context, before time.Time) (chainWork, bool, error) {
+	var w chainWork
+	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `UPDATE audit_chain SET verify_attempted_at = clock_timestamp() WHERE chain = (
+				SELECT chain FROM audit_chain WHERE verify_attempted_at IS NULL OR verify_attempted_at < $1
+					OR verified_at IS NULL OR full_seq IS NOT NULL
+				ORDER BY verify_attempted_at NULLS FIRST, chain LIMIT 1 FOR UPDATE SKIP LOCKED)
+			RETURNING chain, verified_seq, verified_hash, verified_ok, verified_at, full_verified_at, full_seq, full_hash,
+				clock_timestamp()`, before).
+			Scan(&w.chain, &w.seq, &w.hash, &w.ok, &w.checked, &w.fullCheck, &w.fullSeq, &w.fullHash, &w.now)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return w, false, nil
+	}
+	return w, err == nil, err
+}
+
+// verifyAuditChain checks what is new in the chain since the stored position and then, when one is due, goes on with
+// the pass from the anchor, which finds a later change to events already checked.
+func (s *Store) verifyAuditChain(ctx context.Context, w chainWork, c AuditCheck, budget time.Duration) (*ChainVerification, error) {
+	start := time.Now()
+	op := Scope{Operator: true}
+	var seq int64
+	var hash string
+	if w.seq != nil && w.hash != nil {
+		seq, hash = *w.seq, *w.hash
+	}
+	v, err := s.VerifyAuditFrom(ctx, op, w.chain, seq, hash, budget)
+	if err != nil {
+		return nil, err
+	}
+	broken := func(v AuditVerification) *ChainVerification {
+		return &ChainVerification{Chain: w.chain, Events: v.Events, FirstBreak: v.FirstBreak, CheckedAt: &w.now}
+	}
+	if v.FirstBreak != nil {
+		if recorded, err := s.RecordAuditBreak(ctx, w.chain, v); !recorded {
+			return nil, err
+		}
+		return broken(v), nil
+	}
+	// reaching the head for the first time is a pass from the anchor
+	first := v.Complete && w.checked == nil
+	if err := s.tx(ctx, op, func(tx pgx.Tx) error {
+		// an unfinished check says nothing about a break found before; a finished one from before it clears it
+		_, err := tx.Exec(ctx, `UPDATE audit_chain SET verified_seq = $2, verified_hash = $3,
+			verified_ok = CASE WHEN $4 THEN true ELSE coalesce(verified_ok, true) END,
+			verified_break = CASE WHEN $4 THEN NULL ELSE verified_break END,
+			verified_at = CASE WHEN $4 THEN now() ELSE verified_at END,
+			full_verified_at = CASE WHEN $5 THEN now() ELSE full_verified_at END
+			WHERE chain = $1`, w.chain, v.VerifiedSeq, v.VerifiedHash, v.Complete, first)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	due := w.fullSeq != nil || w.fullCheck == nil || w.now.Sub(*w.fullCheck) >= c.Full
+	if !v.Complete || first || !due {
+		return nil, nil
+	}
+	// at least a page, however little of the budget is left: otherwise the pass could wait for ever
+	left := max(budget-time.Since(start), time.Nanosecond)
+	var fullSeq int64
+	var fullHash string
+	if w.fullSeq != nil && w.fullHash != nil {
+		fullSeq, fullHash = *w.fullSeq, *w.fullHash
+	}
+	full, err := s.VerifyAuditFrom(ctx, op, w.chain, fullSeq, fullHash, left)
+	if err != nil {
+		return nil, err
+	}
+	if full.FirstBreak != nil {
+		if recorded, err := s.RecordAuditBreak(ctx, w.chain, full); !recorded {
+			return nil, err
+		}
+		return broken(full), s.tx(ctx, op, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `UPDATE audit_chain SET full_verified_at = now() WHERE chain = $1`, w.chain)
+			return err
+		})
+	}
+	return nil, s.tx(ctx, op, func(tx pgx.Tx) error {
+		if full.Complete {
+			_, err := tx.Exec(ctx, `UPDATE audit_chain SET full_verified_at = now(), full_seq = NULL, full_hash = NULL
+				WHERE chain = $1`, w.chain)
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE audit_chain SET full_seq = $2, full_hash = $3 WHERE chain = $1`,
+			w.chain, full.VerifiedSeq, full.VerifiedHash)
+		return err
+	})
 }

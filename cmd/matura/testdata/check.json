@@ -2,10 +2,10 @@
   "generated_at": "2026-10-17T09:30:00Z",
   "product": "Acme Cloud",
   "notice": "Readiness shows which controls are in place on this installation and the evidence for them. It is not an audit and does not certify compliance with any framework; mappings are indicative and an auditor decides.",
-  "score": 61.1,
-  "passed": 11,
-  "failed": 7,
-  "not_applicable": 0,
+  "score": 63.6,
+  "passed": 14,
+  "failed": 8,
+  "not_applicable": 8,
   "controls": [
     {
       "id": "install-kek",
@@ -33,6 +33,72 @@
       ]
     },
     {
+      "id": "install-stored-keys",
+      "title": "Every stored secret opens with a configured key",
+      "scope": "installation",
+      "status": "not-applicable",
+      "evidence": "stored secrets were not checked",
+      "fix": "Configure the key that sealed them as an earlier key (MATURA_KEK_PREVIOUS or MATURA_KEK_PREVIOUS_<n>_*), check maturad may use it, then POST /admin/v1/keys:rewrap. GET /admin/v1/keys shows what each key still seals.",
+      "docs": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#install-stored-keys",
+      "public": false,
+      "optional": false,
+      "refs": []
+    },
+    {
+      "id": "install-tenant-keys",
+      "title": "Each tenant's secrets are sealed under its own key, destroyed when it is deleted",
+      "scope": "installation",
+      "status": "pass",
+      "evidence": "tenant keys are on: deleting a tenant destroys its keys, so its sealed data cannot be read from the live installation again; backups can open it until they expire, unless the tenant brought its own key and destroyed it",
+      "fix": "Leave MATURA_TENANT_KEYS on (the default): tenant secrets and app data keys are sealed under per-tenant keys, which are erased when a tenant is deleted.",
+      "docs": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#install-tenant-keys",
+      "public": true,
+      "optional": false,
+      "refs": [
+        {
+          "framework": "ISO/IEC 27001:2022",
+          "id": "A.8.10"
+        },
+        {
+          "framework": "ISO/IEC 27001:2022",
+          "id": "A.8.24"
+        },
+        {
+          "framework": "GDPR",
+          "id": "Art. 17"
+        },
+        {
+          "framework": "GDPR",
+          "id": "Art. 32(1)(a)"
+        }
+      ]
+    },
+    {
+      "id": "install-database-role",
+      "title": "The database enforces tenant isolation on maturad's role",
+      "scope": "installation",
+      "status": "pass",
+      "evidence": "row-level security binds maturad's database role",
+      "fix": "Point MATURA_DATABASE_URL at a role with LOGIN NOSUPERUSER NOBYPASSRLS that owns no tables, not at the owner that runs migrations.",
+      "docs": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#install-database-role",
+      "public": true,
+      "optional": false,
+      "refs": [
+        {
+          "framework": "SOC 2",
+          "id": "CC6.1"
+        },
+        {
+          "framework": "ISO/IEC 27001:2022",
+          "id": "A.8.3"
+        },
+        {
+          "framework": "GDPR",
+          "id": "Art. 32(1)(b)"
+        }
+      ]
+    },
+    {
       "id": "install-oidc",
       "title": "People sign in through OpenID Connect",
       "scope": "installation",
@@ -50,6 +116,73 @@
         {
           "framework": "ISO/IEC 27001:2022",
           "id": "A.8.5"
+        }
+      ]
+    },
+    {
+      "id": "install-token-lifetime",
+      "title": "Access tokens are short-lived",
+      "scope": "installation",
+      "status": "not-applicable",
+      "evidence": "access tokens are not verified on this installation",
+      "fix": "Set the access token lifespan of the realm, and of any client that overrides it, to at most MATURA_MAX_TOKEN_LIFETIME, and leave that at 10 minutes or less.",
+      "docs": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#install-token-lifetime",
+      "public": false,
+      "optional": false,
+      "refs": [
+        {
+          "framework": "SOC 2",
+          "id": "CC6.1"
+        },
+        {
+          "framework": "ISO/IEC 27001:2022",
+          "id": "A.8.5"
+        }
+      ]
+    },
+    {
+      "id": "install-operator-sign-in",
+      "title": "Operator access takes a person's sign-in with a second factor",
+      "scope": "installation",
+      "status": "pass",
+      "evidence": "operator access takes a person's own sign-in that had a second factor; a client's service account is refused",
+      "fix": "Set MATURA_OPERATOR_SECOND_FACTOR=required, leave MATURA_OPERATOR_SERVICE_ACCOUNTS off and give scripts a person's access token.",
+      "docs": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#install-operator-sign-in",
+      "public": false,
+      "optional": false,
+      "refs": [
+        {
+          "framework": "ISO/IEC 27001:2022",
+          "id": "A.8.2"
+        },
+        {
+          "framework": "ISO/IEC 27001:2022",
+          "id": "A.8.5"
+        }
+      ]
+    },
+    {
+      "id": "install-operator-tokens",
+      "title": "Operator API tokens are in use, scoped and short-lived",
+      "scope": "installation",
+      "status": "not-applicable",
+      "evidence": "no live operator tokens",
+      "fix": "Revoke the operator tokens nothing has used for 30 days (DELETE /admin/v1/operator-tokens/{id}), and give each job a token of its own with only the scopes it needs.",
+      "docs": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#install-operator-tokens",
+      "public": false,
+      "optional": false,
+      "refs": [
+        {
+          "framework": "SOC 2",
+          "id": "CC6.2"
+        },
+        {
+          "framework": "ISO/IEC 27001:2022",
+          "id": "A.5.18"
+        },
+        {
+          "framework": "ISO/IEC 27001:2022",
+          "id": "A.8.2"
         }
       ]
     },
@@ -96,6 +229,27 @@
       ]
     },
     {
+      "id": "install-trusted-proxies",
+      "title": "Client addresses behind a proxy are the clients' own",
+      "scope": "installation",
+      "status": "not-applicable",
+      "evidence": "MATURA_TRUSTED_PROXIES is not set, and this replica has had no request with X-Forwarded-For: nothing shows a proxy in front of it",
+      "fix": "Set MATURA_TRUSTED_PROXIES (the chart's trustedProxies) to the addresses or CIDR ranges your reverse proxy or ingress controller connects from.",
+      "docs": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#install-trusted-proxies",
+      "public": false,
+      "optional": false,
+      "refs": [
+        {
+          "framework": "SOC 2",
+          "id": "CC6.6"
+        },
+        {
+          "framework": "ISO/IEC 27001:2022",
+          "id": "A.8.15"
+        }
+      ]
+    },
+    {
       "id": "install-smtp",
       "title": "Outgoing email is configured",
       "scope": "installation",
@@ -113,7 +267,7 @@
       "scope": "installation",
       "status": "pass",
       "evidence": "MATURA_METRICS_ADDR is set: /metrics is served on its own listener",
-      "fix": "Set MATURA_METRICS_ADDR (default :9090) and scrape /metrics with Prometheus; alert on webhook and email backlogs.",
+      "fix": "Set MATURA_METRICS_ADDR (default :6006) and scrape /metrics with Prometheus; alert on webhook and email backlogs.",
       "docs": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#install-metrics",
       "public": false,
       "optional": false,
@@ -154,8 +308,8 @@
       "title": "Webhook deliveries to apps are healthy",
       "scope": "installation",
       "status": "fail",
-      "evidence": "2 active endpoints, 1 failing, 3 events dropped after 24 h in total",
-      "fix": "Check the failing endpoints (GET /admin/v1/apps/{slug}/webhooks): fix the receiver or its URL, then send a test event.",
+      "evidence": "2 active endpoints, 1 failing, 0 failed and stopped, 3 events dropped after 24 h in total",
+      "fix": "Check the failing and failed endpoints (GET /admin/v1/apps/{slug}/webhooks): fix the receiver or its URL, then send a test event. A failed endpoint also needs resuming or restarting.",
       "docs": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#install-webhooks",
       "public": false,
       "optional": false,
@@ -272,12 +426,164 @@
       ]
     },
     {
+      "id": "tenant-access-review",
+      "title": "Organisations review who has access at least quarterly",
+      "scope": "tenant",
+      "status": "fail",
+      "evidence": "1 of 2 tenants fail: globex",
+      "fix": "Owners or admins start one with POST /v1/tenants/{tid}/access-reviews and complete it; un-reviewed access is revoked at its deadline.",
+      "docs": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#tenant-access-review",
+      "public": false,
+      "optional": false,
+      "refs": [
+        {
+          "framework": "SOC 2",
+          "id": "CC6.2"
+        },
+        {
+          "framework": "SOC 2",
+          "id": "CC6.3"
+        },
+        {
+          "framework": "ISO/IEC 27001:2022",
+          "id": "A.5.18"
+        }
+      ],
+      "tenants": [
+        {
+          "tenant_id": "0192a000-0000-7000-8000-000000000001",
+          "slug": "acme",
+          "status": "pass",
+          "evidence": "access review completed 2026-09-17"
+        },
+        {
+          "tenant_id": "0192a000-0000-7000-8000-000000000002",
+          "slug": "globex",
+          "status": "fail",
+          "evidence": "no access review completed"
+        }
+      ]
+    },
+    {
+      "id": "tenant-agent-accountability",
+      "title": "Every AI agent has a person accountable for it",
+      "scope": "tenant",
+      "status": "not-applicable",
+      "evidence": "no active tenant this control applies to",
+      "fix": "Give each agent an owner who is an active member: PATCH /v1/tenants/{tid}/agents/{id} {\"owner_id\": …}.",
+      "docs": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#tenant-agent-accountability",
+      "public": true,
+      "optional": false,
+      "refs": [
+        {
+          "framework": "EU AI Act",
+          "id": "Art. 26(2)"
+        },
+        {
+          "framework": "ISO/IEC 42001:2023",
+          "id": "A.3.2"
+        }
+      ],
+      "tenants": [
+        {
+          "tenant_id": "0192a000-0000-7000-8000-000000000001",
+          "slug": "acme",
+          "status": "not-applicable",
+          "evidence": "no agents"
+        },
+        {
+          "tenant_id": "0192a000-0000-7000-8000-000000000002",
+          "slug": "globex",
+          "status": "not-applicable",
+          "evidence": "no agents"
+        }
+      ]
+    },
+    {
+      "id": "tenant-agent-oversight",
+      "title": "People oversee what AI agents do, and it is recorded",
+      "scope": "tenant",
+      "status": "not-applicable",
+      "evidence": "no active tenant this control applies to",
+      "fix": "Have the app record approvals, rejections, overrides and stops with POST /v1/apps/{app}/tenants/{tid}/oversight, and require consent for delegated agents.",
+      "docs": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#tenant-agent-oversight",
+      "public": true,
+      "optional": false,
+      "refs": [
+        {
+          "framework": "EU AI Act",
+          "id": "Art. 14"
+        },
+        {
+          "framework": "EU AI Act",
+          "id": "Art. 26(5)"
+        },
+        {
+          "framework": "ISO/IEC 42001:2023",
+          "id": "A.9.2"
+        }
+      ],
+      "tenants": [
+        {
+          "tenant_id": "0192a000-0000-7000-8000-000000000001",
+          "slug": "acme",
+          "status": "not-applicable",
+          "evidence": "no agents"
+        },
+        {
+          "tenant_id": "0192a000-0000-7000-8000-000000000002",
+          "slug": "globex",
+          "status": "not-applicable",
+          "evidence": "no agents"
+        }
+      ]
+    },
+    {
+      "id": "tenant-agent-logs",
+      "title": "AI agent activity is logged and kept at least six months",
+      "scope": "tenant",
+      "status": "not-applicable",
+      "evidence": "no active tenant this control applies to",
+      "fix": "Keep audit_retention at 183 days or more (maturad does not purge earlier for tenants with agents).",
+      "docs": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#tenant-agent-logs",
+      "public": true,
+      "optional": false,
+      "refs": [
+        {
+          "framework": "EU AI Act",
+          "id": "Art. 12"
+        },
+        {
+          "framework": "EU AI Act",
+          "id": "Art. 26(6)"
+        },
+        {
+          "framework": "ISO/IEC 42001:2023",
+          "id": "A.6.2.8"
+        }
+      ],
+      "tenants": [
+        {
+          "tenant_id": "0192a000-0000-7000-8000-000000000001",
+          "slug": "acme",
+          "status": "not-applicable",
+          "evidence": "no agents"
+        },
+        {
+          "tenant_id": "0192a000-0000-7000-8000-000000000002",
+          "slug": "globex",
+          "status": "not-applicable",
+          "evidence": "no agents"
+        }
+      ]
+    },
+    {
       "id": "tenant-security-policy",
       "title": "Each organisation has a security policy",
       "scope": "tenant",
       "status": "fail",
       "evidence": "1 of 2 tenants fail: globex",
-      "fix": "Owners or admins set one in the portal (Security) or with PUT /v1/tenants/{tid}/security-policy.",
+      "fix": "Owners or admins save one on the portal's Settings page (Security policy) or with PUT /v1/tenants/{tid}/security-policy.",
       "docs": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#tenant-security-policy",
       "public": false,
       "optional": false,
@@ -327,7 +633,7 @@
           "tenant_id": "0192a000-0000-7000-8000-000000000001",
           "slug": "acme",
           "status": "pass",
-          "evidence": "require_mfa is set; Keycloak's matura-mfa-policy step enforces it at sign-in"
+          "evidence": "require_mfa is set; Keycloak's Matura sign-in flows enforce it"
         },
         {
           "tenant_id": "0192a000-0000-7000-8000-000000000002",
@@ -413,7 +719,7 @@
       "scope": "tenant",
       "status": "fail",
       "evidence": "1 of 2 tenants fail: acme",
-      "fix": "Add an audit destination in the portal (Audit) or with POST /v1/tenants/{tid}/audit/sinks, and keep it delivering.",
+      "fix": "Add an audit destination on the portal's Audit log page (Streaming destinations) or with POST /v1/tenants/{tid}/audit/sinks, and keep it delivering.",
       "docs": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#tenant-audit-streaming",
       "public": false,
       "optional": false,
@@ -439,6 +745,41 @@
           "slug": "globex",
           "status": "pass",
           "evidence": "1 destinations delivering"
+        }
+      ]
+    },
+    {
+      "id": "tenant-sso-identity-provider",
+      "title": "Single sign-on keeps working: certificate and domains current",
+      "scope": "tenant",
+      "status": "not-applicable",
+      "evidence": "no active tenant this control applies to",
+      "fix": "Before the SAML signing certificate expires, have the identity provider publish the new one and read it again: POST /v1/tenants/{tid}/sso:refresh. Publish the TXT record of each listed domain again, then POST /v1/tenants/{tid}/domains/{domain}:verify.",
+      "docs": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#tenant-sso-identity-provider",
+      "public": false,
+      "optional": false,
+      "refs": [
+        {
+          "framework": "SOC 2",
+          "id": "CC6.1"
+        },
+        {
+          "framework": "ISO/IEC 27001:2022",
+          "id": "A.8.5"
+        }
+      ],
+      "tenants": [
+        {
+          "tenant_id": "0192a000-0000-7000-8000-000000000001",
+          "slug": "acme",
+          "status": "not-applicable",
+          "evidence": "no SAML signing certificate and no failing domain check"
+        },
+        {
+          "tenant_id": "0192a000-0000-7000-8000-000000000002",
+          "slug": "globex",
+          "status": "not-applicable",
+          "evidence": "no SAML signing certificate and no failing domain check"
         }
       ]
     },
@@ -496,5 +837,6 @@
     "restore_tests_90d": 2,
     "last_access_review": null,
     "last_vulnerability_scan": "2026-10-15T09:30:00Z"
-  }
+  },
+  "access_changes_pending": 0
 }

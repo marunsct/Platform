@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // Sign-in for the portal. OIDC: authorization code with PKCE as the public client from /portal/config.json; tokens
 // live in memory only, are refreshed before they expire, and when that fails the browser goes back through the
 // identity provider, which signs the user straight in again while its session lasts ("silent re-login").
@@ -9,6 +10,27 @@ export interface PortalConfig {
   issuer: string;
   client_id: string;
   product?: string;
+  /** The social sign-in providers that are on, as maturad serves them. */
+  social?: ("google" | "github")[];
+}
+
+/**
+ * The configuration maturad writes into index.html (a meta element is not script, so the Content-Security-Policy holds),
+ * else config.json, which the development server and the tests use.
+ */
+export async function loadConfig(doc: Pick<Document, "querySelector">, doFetch: typeof fetch, basePath: string): Promise<PortalConfig> {
+  const written = doc.querySelector('meta[name="matura-portal-config"]')?.getAttribute("content");
+  if (written) {
+    try {
+      const c = JSON.parse(written) as PortalConfig;
+      if (c.auth === "oidc" || c.auth === "dev") return c;
+    } catch {
+      // not what was expected: ask for it
+    }
+  }
+  const res = await doFetch(basePath + "/config.json", { cache: "no-store" });
+  if (!res.ok) throw new Error(`could not load the portal configuration (${res.status})`);
+  return (await res.json()) as PortalConfig;
 }
 
 export interface KeyValueStore {
@@ -28,16 +50,48 @@ export interface AuthEnv {
 
 export interface Identity {
   sub: string;
+  /** The sign-in session (the token's sid): it stays the same across reloads and silent sign-ins. */
+  sid?: string;
   email?: string;
   name?: string;
+}
+
+/** What a page load came back from: a login() that asked Keycloak for an action, or left something to do on return. */
+export interface SignInReturn {
+  /** The kc_action that was asked for, such as "idp_link:google" or "UPDATE_PASSWORD". */
+  action?: string;
+  /** Keycloak's kc_action_status; absent when no action was asked for. */
+  status?: "success" | "cancelled" | "error";
+  resume?: Resume;
+}
+
+/** Disconnecting a provider, to be done after signing in again, and only for the account that asked. */
+export interface Resume {
+  unlink: string;
+  sub: string;
 }
 
 export interface Auth {
   readonly kind: "oidc" | "dev";
   /** Headers that authenticate an API request; may refresh tokens first. */
   headers(): Promise<Record<string, string>>;
-  /** Called when the API answered 401: start signing in again. */
-  reauthenticate(): void;
+  /**
+   * Called when the API answered 401: starts signing in again. False means that was just tried and the API still
+   * refuses, so the caller shows the error instead of going round again.
+   */
+  reauthenticate(): boolean;
+  /**
+   * Signs in at the identity provider with these extra parameters (kc_action, max_age, acr_values) and comes back to
+   * returnTo, where returned() then tells what came of it.
+   */
+  login(returnTo: string, extra?: Record<string, string>, resume?: Resume): Promise<never>;
+  /** What this page load came back from; the same until returnHandled(). */
+  returned(): SignInReturn | null;
+  returnHandled(): void;
+  /** Signs in again asking for a second factor (acr_values=2) and comes back to this page. */
+  stepUp(): void;
+  /** Whether this tab has already come back from stepUp, so that a server still asking means it did not help. */
+  steppedUp(): boolean;
   identity(): Identity | null;
   signOut(): void;
 }
@@ -50,6 +104,10 @@ export class RedirectingError extends Error {
 }
 
 const FLOW_KEY = "matura.portal.oidc";
+const DISCOVERY_KEY = "matura.portal.discovery"; // the identity provider's addresses, for this tab; no token
+const REAUTH_KEY = "matura.portal.reauth"; // when the last sign-in after a 401 happened
+const STEP_UP_KEY = "matura.portal.stepup"; // this tab went to give a second factor
+const REAUTH_WINDOW_MS = 60_000;
 const SKEW_MS = 30_000;
 
 interface Endpoints {
@@ -89,6 +147,8 @@ export class OidcAuth implements Auth {
   private tokens: Tokens | null = null;
   private endpoints: Promise<Endpoints> | null = null;
   private refreshing: Promise<Tokens> | null = null;
+  private leaving = false; // a sign-in after a 401 is under way
+  private back: SignInReturn | null = null;
   private readonly now: () => number;
 
   constructor(
@@ -106,26 +166,49 @@ export class OidcAuth implements Auth {
     return this.tokens !== null;
   }
 
+  /** The identity provider's addresses: asked for once per tab, since a sign-in leaves and loads the portal anew. */
   private discover(): Promise<Endpoints> {
-    this.endpoints ??= this.env
-      .fetch(this.cfg.issuer.replace(/\/$/, "") + "/.well-known/openid-configuration")
-      .then(async (res) => {
-        if (!res.ok) throw new Error(`identity provider discovery failed (${res.status})`);
-        return (await res.json()) as Endpoints;
-      })
-      .catch((err) => {
-        this.endpoints = null;
-        throw err;
-      });
+    if (this.endpoints) return this.endpoints;
+    const kept = this.keptDiscovery();
+    this.endpoints = kept
+      ? Promise.resolve(kept)
+      : this.env
+          .fetch(this.cfg.issuer.replace(/\/$/, "") + "/.well-known/openid-configuration")
+          .then(async (res) => {
+            if (!res.ok) throw new Error(`identity provider discovery failed (${res.status})`);
+            const { authorization_endpoint, token_endpoint, end_session_endpoint } = (await res.json()) as Endpoints;
+            const found: Endpoints = { authorization_endpoint, token_endpoint, end_session_endpoint };
+            if (authorization_endpoint && token_endpoint) this.env.storage.setItem(DISCOVERY_KEY, JSON.stringify({ issuer: this.cfg.issuer, ...found }));
+            return found;
+          })
+          .catch((err) => {
+            this.endpoints = null;
+            throw err;
+          });
     return this.endpoints;
   }
 
+  private keptDiscovery(): Endpoints | null {
+    try {
+      const k = JSON.parse(this.env.storage.getItem(DISCOVERY_KEY) ?? "null") as (Endpoints & { issuer: string }) | null;
+      return k && k.issuer === this.cfg.issuer && k.authorization_endpoint && k.token_endpoint ? k : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private forgetDiscovery(): void {
+    this.env.storage.removeItem(DISCOVERY_KEY);
+    this.endpoints = null;
+  }
+
   /** Sends the browser to the identity provider; returnTo is the portal path to come back to. */
-  async login(returnTo: string, extra: Record<string, string> = {}): Promise<never> {
+  async login(returnTo: string, extra: Record<string, string> = {}, resume?: Resume): Promise<never> {
     const ep = await this.discover();
     const { verifier, challenge } = await createPkce();
     const state = randomString(16);
-    this.env.storage.setItem(FLOW_KEY, JSON.stringify({ verifier, state, returnTo }));
+    // what was asked for is kept with the state, so that only the sign-in that asked is believed about it
+    this.env.storage.setItem(FLOW_KEY, JSON.stringify({ verifier, state, returnTo, action: extra.kc_action, resume }));
     const q = new URLSearchParams({
       response_type: "code",
       client_id: this.cfg.client_id,
@@ -140,12 +223,23 @@ export class OidcAuth implements Auth {
     throw new RedirectingError();
   }
 
-  /** Completes the redirect back from the identity provider and returns the path to continue at. */
+  returned(): SignInReturn | null {
+    return this.back;
+  }
+
+  returnHandled(): void {
+    this.back = null;
+  }
+
+  /**
+   * Completes the redirect back from the identity provider and returns the path to continue at. Keycloak's
+   * kc_action and kc_action_status stay behind on the callback's address, which that path replaces.
+   */
   async handleCallback(search: string): Promise<string> {
     const params = new URLSearchParams(search);
     const raw = this.env.storage.getItem(FLOW_KEY);
     this.env.storage.removeItem(FLOW_KEY); // a code and verifier are good for one try only
-    const saved = raw ? (JSON.parse(raw) as { verifier: string; state: string; returnTo: string }) : null;
+    const saved = raw ? (JSON.parse(raw) as { verifier: string; state: string; returnTo: string; action?: string; resume?: Resume }) : null;
     if (params.get("error")) {
       throw new Error(params.get("error_description") || params.get("error") || "sign-in failed");
     }
@@ -161,6 +255,16 @@ export class OidcAuth implements Auth {
       redirect_uri: this.redirectUri,
       code_verifier: saved.verifier,
     });
+    // back from signing in after a 401: the window for refusing another round starts now, however long it took
+    if (this.env.storage.getItem(REAUTH_KEY)) this.env.storage.setItem(REAUTH_KEY, String(this.now()));
+    if (saved.action || saved.resume) {
+      const status = saved.action ? params.get("kc_action_status") : null;
+      this.back = {
+        action: saved.action,
+        status: status === "success" || status === "cancelled" || status === "error" ? status : undefined,
+        resume: saved.resume,
+      };
+    }
     return safeReturnPath(saved.returnTo, this.env.basePath);
   }
 
@@ -170,7 +274,10 @@ export class OidcAuth implements Auth {
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams(body).toString(),
     });
-    if (!res.ok) throw new Error(`token request failed (${res.status})`);
+    if (!res.ok) {
+      if (res.status === 404) this.forgetDiscovery(); // the provider moved: look again next time
+      throw new Error(`token request failed (${res.status})`);
+    }
     const t = (await res.json()) as TokenResponse;
     return {
       accessToken: t.access_token,
@@ -214,20 +321,41 @@ export class OidcAuth implements Auth {
     return { Authorization: "Bearer " + (await this.accessToken()) };
   }
 
-  reauthenticate(): void {
+  reauthenticate(): boolean {
+    if (this.leaving) return true; // other requests failing at the same time
+    const last = Number(this.env.storage.getItem(REAUTH_KEY));
+    if (last && this.now() - last < REAUTH_WINDOW_MS) return false;
+    this.env.storage.setItem(REAUTH_KEY, String(this.now()));
+    this.leaving = true;
     this.tokens = null;
-    void this.login(this.currentPath()).catch(() => {});
+    void this.login(this.currentPath()).catch((err) => {
+      if (!(err instanceof RedirectingError)) this.leaving = false;
+    });
+    return true;
+  }
+
+  stepUp(): void {
+    this.env.storage.setItem(STEP_UP_KEY, "1");
+    void this.login(this.currentPath(), { acr_values: "2" }).catch((err) => {
+      if (!(err instanceof RedirectingError)) this.env.storage.removeItem(STEP_UP_KEY);
+    });
+  }
+
+  steppedUp(): boolean {
+    return this.env.storage.getItem(STEP_UP_KEY) !== null;
   }
 
   identity(): Identity | null {
     const c = this.tokens && decodeJwt(this.tokens.idToken ?? this.tokens.accessToken);
     if (!c) return null;
-    return { sub: String(c.sub ?? ""), email: c.email as string | undefined, name: c.name as string | undefined };
+    return { sub: String(c.sub ?? ""), sid: c.sid as string | undefined, email: c.email as string | undefined, name: c.name as string | undefined };
   }
 
   signOut(): void {
     const idToken = this.tokens?.idToken;
     this.tokens = null;
+    this.env.storage.removeItem(REAUTH_KEY);
+    this.env.storage.removeItem(STEP_UP_KEY);
     void this.discover().then((ep) => {
       if (!ep.end_session_endpoint) return this.env.navigate(this.env.basePath + "/");
       const q = new URLSearchParams({
@@ -283,13 +411,32 @@ export class DevAuth implements Auth {
     return h;
   }
 
-  reauthenticate(): void {
+  reauthenticate(): boolean {
     this.signOut();
+    return true;
+  }
+
+  // development sign-in has no identity provider to go to
+  login(): Promise<never> {
+    return Promise.reject(new Error("development sign-in has no identity provider"));
+  }
+
+  returned(): SignInReturn | null {
+    return null;
+  }
+
+  returnHandled(): void {}
+
+  // development sign-in has no second factor to ask for: maturad takes it as given
+  stepUp(): void {}
+
+  steppedUp(): boolean {
+    return false;
   }
 
   identity(): Identity | null {
     const id = this.current();
-    return id ? { sub: id.userId, email: id.email, name: id.name } : null;
+    return id ? { sub: id.userId, sid: id.userId, email: id.email, name: id.name } : null; // no sessions in development
   }
 
   signOut(): void {

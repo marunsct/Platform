@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package matura
 
 import (
@@ -31,8 +33,10 @@ func Sign(secret []byte, at time.Time, body []byte) string {
 	return "t=" + t + ",v1=" + hex.EncodeToString(mac(secret, t, body))
 }
 
-// VerifySignature checks a Matura-Signature header (contract §10.2) at now within SignatureTolerance. During a
-// secret rotation Matura sends several v1 values; any one matching is enough. Errors wrap ErrBadSignature.
+// VerifySignature checks a Matura-Signature header (contract §10.2) at now within SignatureTolerance. Matura sends one
+// v1 value for each secret it signs with: after an operator rotates the endpoint's secret (:rotate-secret), the new
+// secret's first and the replaced one's until it expires, so a receiver holding either accepts the event. A header is
+// accepted when any one matches. Errors wrap ErrBadSignature.
 func VerifySignature(secret []byte, header string, body []byte, now time.Time) error {
 	return verifySignature(secret, header, body, now, SignatureTolerance)
 }

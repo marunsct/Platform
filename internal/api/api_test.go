@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package api_test
 
 import (
@@ -28,6 +30,12 @@ type client struct {
 	user uuid.UUID
 	op   bool
 	name string // X-Matura-Dev-Name, when set
+	// email, when set, replaces the address made from the user's id
+	email string
+	// unverified: the token says the email is not verified
+	unverified bool
+	// from, when set, is the client address a trusted proxy reports (X-Forwarded-For)
+	from string
 }
 
 func (c client) do(method, path string, body any) (int, map[string]any) {
@@ -40,13 +48,23 @@ func (c client) do(method, path string, body any) (int, map[string]any) {
 	req, _ := http.NewRequest(method, c.srv.URL+path, r)
 	if c.user != uuid.Nil {
 		req.Header.Set("X-Matura-Dev-User", c.user.String())
-		req.Header.Set("X-Matura-Dev-Email", c.user.String()[24:]+"@example.test")
+		email := c.email
+		if email == "" {
+			email = c.user.String()[24:] + "@example.test"
+		}
+		req.Header.Set("X-Matura-Dev-Email", email)
 		if c.name != "" {
 			req.Header.Set("X-Matura-Dev-Name", c.name)
 		}
 	}
+	if c.unverified {
+		req.Header.Set("X-Matura-Dev-Email-Verified", "false")
+	}
 	if c.op {
 		req.Header.Set("X-Matura-Dev-Operator", "true")
+	}
+	if c.from != "" {
+		req.Header.Set("X-Forwarded-For", c.from)
 	}
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -56,6 +74,13 @@ func (c client) do(method, path string, body any) (int, map[string]any) {
 	var out map[string]any
 	_ = json.NewDecoder(res.Body).Decode(&out)
 	return res.StatusCode, out
+}
+
+// asOperator is the same person holding the operator role: in a tenant they belong to they act as that member, and
+// may add anyone directly (D1).
+func (c client) asOperator() client {
+	c.op = true
+	return c
 }
 
 func (c client) must(want int, method, path string, body any) map[string]any {
@@ -81,21 +106,27 @@ func setupFull(t *testing.T) (*httptest.Server, *store.Store, secrets.KeyManager
 }
 
 // setupPool also returns the runtime role's pool, for tests that change rows directly (say, to expire them).
-func setupPool(t *testing.T) (*httptest.Server, *store.Store, secrets.KeyManager, *pgxpool.Pool) {
+func setupPool(t *testing.T, opts ...func(*api.Server)) (*httptest.Server, *store.Store, secrets.KeyManager,
+	*pgxpool.Pool) {
 	pool := testdb.New(t)
-	keys, err := secrets.NewLocal(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)))
+	local, err := secrets.NewLocal(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)))
 	if err != nil {
 		t.Fatal(err)
 	}
+	keys := secrets.NewRing(local)
 	st := store.New(pool)
 	var logs io.Writer = io.Discard
 	if os.Getenv("MATURA_TEST_LOG") != "" {
 		logs = os.Stderr
 	}
 	server := api.New(st, api.DevAuthenticator{}, keys, slog.New(slog.NewTextHandler(logs, nil)))
+	server.EnableTenantKeys(keys, nil) // as maturad runs by default: tenant secrets sealed under tenant keys
 	server.EnableInternal(internalToken)
 	server.SetInvitations(api.Invitations{PublicURL: "http://matura.test", Issuer: "http://keycloak.test/realms/matura",
 		ClientID: "matura-console"})
+	for _, o := range opts {
+		o(server)
+	}
 	srv := httptest.NewServer(server.Handler())
 	t.Cleanup(srv.Close)
 	return srv, st, keys, pool
@@ -223,8 +254,8 @@ func TestRolesInsideATenant(t *testing.T) {
 	// people need an account before they can be added (invitations come in TS6)
 	admin.must(http.StatusOK, "GET", "/v1/me", nil)
 	member.must(http.StatusOK, "GET", "/v1/me", nil)
-	owner.must(http.StatusCreated, "POST", "/v1/tenants/"+tid+"/members", map[string]any{"user_id": admin.user, "tenant_role": "admin"})
-	owner.must(http.StatusCreated, "POST", "/v1/tenants/"+tid+"/members", map[string]any{"user_id": member.user})
+	owner.asOperator().must(http.StatusCreated, "POST", "/v1/tenants/"+tid+"/members", map[string]any{"user_id": admin.user, "tenant_role": "admin"})
+	owner.asOperator().must(http.StatusCreated, "POST", "/v1/tenants/"+tid+"/members", map[string]any{"user_id": member.user})
 
 	// members read but do not manage
 	member.must(http.StatusOK, "GET", "/v1/tenants/"+tid+"/members", nil)

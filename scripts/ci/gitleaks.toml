@@ -1,0 +1,8 @@
+# The secret scan's settings (scripts/ci/secrets.sh): gitleaks' own rules, with one exception.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "the SDKs' shared test vectors: tokens signed with keys made for them (scripts/gen_contract_vectors.py)"
+targetRules = ["jwt"]
+paths = ['''^docs/contract/test-vectors\.json$''']

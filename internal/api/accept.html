@@ -5,31 +5,82 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Accept invitation · {{.Product}}</title>
 <style>
-  :root { color-scheme: light dark; --fg: #1d1d1f; --muted: #6e6e73; --bg: #f5f5f7; --card: #fff; --accent: #2f5bea; }
-  @media (prefers-color-scheme: dark) { :root { --fg: #f5f5f7; --muted: #a1a1a6; --bg: #111113; --card: #1c1c1f; --accent: #7c9cff; } }
-  body { margin: 0; font: 16px/1.5 system-ui, sans-serif; color: var(--fg); background: var(--bg); }
-  main { max-width: 28rem; margin: 12vh auto; padding: 2rem; background: var(--card); border-radius: 12px; }
-  h1 { font-size: 1.4rem; margin: 0 0 .75rem; }
-  p { margin: .5rem 0; } .muted { color: var(--muted); font-size: .9rem; }
-  .actions { display: flex; gap: .75rem; margin-top: 1.25rem; flex-wrap: wrap; }
-  button { font: inherit; padding: .55rem 1rem; border-radius: 8px; border: 1px solid var(--accent); cursor: pointer;
-           background: var(--accent); color: #fff; } button.secondary { background: none; color: var(--accent); }
-  [hidden] { display: none; }
+  /* the portal's token values (web/portal/src/styles.css; portal redesign §4.1, §7.5), copied: this page's
+     Content-Security-Policy takes no stylesheet, font or image from anywhere, so it also uses the system's fonts */
+  :root { color-scheme: light dark;
+    --bg: light-dark(oklch(0.975 0.004 200), oklch(0.16 0.008 210));
+    --bg-elevated: light-dark(oklch(1 0 0), oklch(0.2 0.009 210));
+    --bg-muted: light-dark(oklch(0.945 0.007 200), oklch(0.25 0.01 210));
+    --fg: light-dark(oklch(0.21 0.015 220), oklch(0.95 0.005 200));
+    --fg-muted: light-dark(oklch(0.45 0.015 220), oklch(0.74 0.01 200));
+    --border: light-dark(oklch(0.9 0.006 210), oklch(0.28 0.01 210));
+    --border-strong: light-dark(oklch(0.63 0.01 210), oklch(0.5 0.012 210));
+    --accent: light-dark(oklch(0.47 0.1 172), oklch(0.76 0.12 172));
+    --accent-hover: light-dark(oklch(0.42 0.1 172), oklch(0.82 0.11 172));
+    --accent-fg: light-dark(oklch(0.99 0 0), oklch(0.17 0.02 190));
+    --danger: light-dark(oklch(0.53 0.19 27), oklch(0.68 0.17 27));
+    --danger-subtle: light-dark(oklch(0.96 0.03 27), oklch(0.3 0.07 27));
+    --shadow-edge: light-dark(var(--border), oklch(0.37 0.012 210));
+    --shadow-3: 0 0 0 1px var(--shadow-edge), 0 24px 60px -16px light-dark(oklch(0.2 0.02 220 / 0.3), transparent),
+      0 24px 60px -12px light-dark(transparent, oklch(0 0 0 / 0.7)); }
+  *, *::before, *::after { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: flex; flex-direction: column; align-items: center;
+         justify-content: center; gap: 1.5rem; padding: 2rem 1rem; background: var(--bg); color: var(--fg);
+         font: 0.875rem/1.25rem ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         -webkit-font-smoothing: antialiased; }
+  header { display: flex; align-items: center; gap: .625rem; font-weight: 600; font-size: 1rem; }
+  header .mark { display: grid; place-items: center; width: 2rem; height: 2rem; border-radius: 6px;
+                 background: var(--fg); color: var(--bg); text-transform: uppercase; }
+  main { width: 100%; max-width: 420px; padding: 2rem; background: var(--bg-elevated); border-radius: 14px;
+         box-shadow: var(--shadow-3); overflow-wrap: anywhere; }
+  @media (max-width: 30rem) { body { justify-content: flex-start; } main { padding: 1.5rem 1.25rem; } }
+  h1 { font-size: 1.625rem; line-height: 2rem; letter-spacing: -0.015em; font-weight: 600; margin: 0 0 .75rem; }
+  p { margin: .5rem 0; } p:empty { margin: 0; } .muted { color: var(--fg-muted); font-size: .8125rem; line-height: 1.125rem; }
+  .actions { display: flex; flex-direction: column; gap: .5rem; margin-top: 1.25rem; }
+  button, .actions a { display: flex; align-items: center; justify-content: center; width: 100%; min-height: 2.5rem;
+           padding: .5rem 1rem; font: inherit; font-weight: 500; text-align: center; text-decoration: none;
+           border-radius: 6px; border: 1px solid var(--accent); cursor: pointer; background: var(--accent);
+           color: var(--accent-fg); }
+  button:hover, .actions a:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+  button.secondary { background: var(--bg-elevated); border-color: var(--border-strong); color: var(--fg); }
+  button.secondary:hover { background: var(--bg-muted); border-color: var(--border-strong); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  /* Google and GitHub come first, then "or", then the ways with an address (portal redesign §7.5) */
+  #social::after { content: "or"; margin-top: .25rem; text-align: center; color: var(--fg-muted); font-size: .8125rem;
+                   background: linear-gradient(var(--border), var(--border)) left center / calc(50% - 1.5rem) 1px no-repeat,
+                     linear-gradient(var(--border), var(--border)) right center / calc(50% - 1.5rem) 1px no-repeat; }
+  #social:not([hidden]) + #actions { margin-top: .75rem; }
+  label { display: block; margin-top: 1.25rem; margin-bottom: .375rem; font-weight: 500; }
+  input { width: 100%; min-height: 2.5rem; padding: .5rem .75rem; font: .8125rem ui-monospace, SFMono-Regular, Menlo,
+          Consolas, monospace; border-radius: 6px; border: 1px solid var(--border-strong); background: var(--bg-elevated);
+          color: inherit; }
+  #devproblem { color: var(--danger); }
+  [hidden] { display: none !important; }
 </style>
 </head>
 <body>
+<header><span class="mark" aria-hidden="true">{{printf "%.1s" .Product}}</span><span>{{.Product}}</span></header>
 <main>
   <h1 id="title">Checking your invitation…</h1>
   <p id="message"></p>
   <p id="note" class="muted"></p>
+  <div class="actions" id="social" hidden></div>
   <div class="actions" id="actions" hidden>
     <button id="signin">Sign in and accept</button>
     <button id="signup" class="secondary">Create an account</button>
   </div>
+  <form id="devform" hidden novalidate>
+    <label for="userid">User id</label>
+    <input id="userid" autocomplete="off" spellcheck="false">
+    <p id="devproblem" role="alert"></p>
+    <div class="actions"><button>Accept as this test user</button></div>
+  </form>
+  <div class="actions" id="done" hidden><a id="open"></a></div>
 </main>
 <script nonce="{{.Nonce}}">
 const cfg = {{.Config}};
 const KEY = "matura.invitation";
+const DEV_KEY = "matura.portal.dev"; // the portal's test user in development mode (web/portal/src/lib/auth.ts)
 const $ = (id) => document.getElementById(id);
 const redirectUri = location.origin + location.pathname;
 
@@ -55,6 +106,7 @@ async function signIn(token, email, tenant, extra) {
 }
 
 function gone() {
+  $("devform").hidden = true;
   show("This invitation is no longer valid", "Ask your admin for a new invitation.",
     "Invitations stop working once accepted, revoked or after their expiry date.");
 }
@@ -66,6 +118,7 @@ async function preview(token) {
   const inv = await res.json();
   if (inv.state !== "pending") return gone();
   history.replaceState(null, "", redirectUri); // keep the token out of the address bar and history
+  if (cfg.dev) return asTestUser(token, inv);
   show("Join " + inv.tenant_name, "You were invited as " + inv.email + ".",
     "Sign in with that address, or create an account for it. The invitation works until " +
     new Date(inv.expires_at).toLocaleString() + ".");
@@ -76,6 +129,74 @@ async function preview(token) {
   $("actions").hidden = false;
   $("signin").onclick = () => signIn(token, inv.email, inv.tenant_name, {});
   $("signup").onclick = () => signIn(token, inv.email, inv.tenant_name, { prompt: "create" });
+  socialButtons(token, inv.email, inv.tenant_name);
+}
+
+// "Continue with Google / GitHub" for each social sign-in provider that is on: Keycloak goes straight to it
+// (kc_idp_hint), and acceptance still needs the invited address, confirmed
+const SOCIAL = { google: "Google", github: "GitHub" };
+function socialButtons(token, email, tenant) {
+  const box = $("social");
+  box.replaceChildren();
+  for (const alias of cfg.social || []) {
+    if (!SOCIAL[alias]) continue;
+    const b = document.createElement("button");
+    b.className = "secondary";
+    b.dataset.provider = alias;
+    b.textContent = "Continue with " + SOCIAL[alias];
+    b.onclick = () => signIn(token, email, tenant, { kc_idp_hint: alias });
+    box.append(b);
+  }
+  box.hidden = box.childElementCount === 0;
+}
+
+// Development mode (MATURA_AUTH=dev): maturad takes no Keycloak token, so signing in would only end in a refusal. It
+// trusts the X-Matura-Dev headers, as it does for the portal's test users; maturad shows this form only then.
+function asTestUser(token, inv) {
+  const before = JSON.parse(sessionStorage.getItem(DEV_KEY) || "null");
+  const me = before && String(before.email).toLowerCase() === inv.email.toLowerCase() ? before : null;
+  show("Join " + inv.tenant_name, "You were invited as " + inv.email + ".",
+    "This server runs in development mode (MATURA_AUTH=dev): there is no sign-in or password, and it believes whoever " +
+    "you say you are. You accept as that address. If you already use it as a test user, enter the same user id.");
+  $("userid").value = me ? me.userId : crypto.randomUUID();
+  $("devform").hidden = false;
+  $("devform").onsubmit = async (event) => {
+    event.preventDefault();
+    const userId = $("userid").value.trim();
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(userId)) {
+      $("devproblem").textContent = "The user id must be a UUID.";
+      return;
+    }
+    $("devproblem").textContent = "";
+    try {
+      const res = await fetch("/v1/invitations:accept", {
+        method: "POST", body: JSON.stringify({ token }),
+        headers: { "Content-Type": "application/json", "X-Matura-Dev-User": userId, "X-Matura-Dev-Email": inv.email },
+      });
+      if (res.status === 410) return gone();
+      const out = await res.json();
+      if (!res.ok) {
+        $("devproblem").textContent = "Not accepted: " + (res.status === 409
+          ? "that address already belongs to another test user. Enter that user's id." : (out.detail || res.status) + ".");
+        return;
+      }
+      // the portal, opened from here, signs in as the same test user
+      sessionStorage.setItem(DEV_KEY, JSON.stringify({ userId, email: inv.email, name: me?.name ?? "",
+        operator: me?.operator ?? false }));
+      $("devform").hidden = true;
+      joined(inv.tenant_name, out.membership);
+    } catch {
+      $("devproblem").textContent = "Not accepted: no answer from the server. Try again.";
+    }
+  };
+}
+
+function joined(tenant, membership) {
+  show("You're in", "You joined " + tenant + " with the roles your admin chose.",
+    "Your apps open it at your next sign-in, or ask which organisation you want.");
+  $("open").href = "/portal/t/" + encodeURIComponent(membership.tenant_id);
+  $("open").textContent = "Open " + tenant;
+  $("done").hidden = false;
 }
 
 async function finish(params) {
@@ -97,17 +218,27 @@ async function finish(params) {
     body: JSON.stringify({ token: saved.token }),
   });
   if (res.status === 410) { sessionStorage.removeItem(KEY); return gone(); }
+  if (res.status === 403 && (await res.clone().json().catch(() => ({}))).type?.endsWith("/email-not-verified")) {
+    return show("Verify your email first", "Confirm " + saved.email + " with the email you were sent, then open the invitation link again.");
+  }
   if (res.status === 403) {
     show("Wrong account", "This invitation is for " + saved.email + ". Sign in with that address.");
     $("actions").hidden = false;
     $("signin").onclick = () => signIn(saved.token, saved.email, saved.tenant, { prompt: "login" });
     $("signup").onclick = () => signIn(saved.token, saved.email, saved.tenant, { prompt: "create" });
+    socialButtons(saved.token, saved.email, saved.tenant);
     return;
+  }
+  if (res.status === 402) {
+    // the plan's limit: say which, in the server's words
+    const detail = (await res.json().catch(() => ({}))).detail || "the plan's limit is reached";
+    return show("You cannot join " + saved.tenant + " yet", detail[0].toUpperCase() + detail.slice(1) + ".",
+      "Ask your admin to make room, then open the invitation link again.");
   }
   if (!res.ok) return show("Something went wrong", "Open the invitation link from your email again.");
   sessionStorage.removeItem(KEY);
-  show("You're in", "You joined " + saved.tenant + " with the roles your admin chose.",
-    "You can close this page and open your apps; they will show the new organisation.");
+  const { membership } = await res.json();
+  joined(saved.tenant, membership);
 }
 
 const params = new URLSearchParams(location.search);

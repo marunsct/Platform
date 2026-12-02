@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package api_test
 
 import (
@@ -16,24 +18,43 @@ import (
 // openAPIAliases maps operations the document lists as their own paths to the router pattern that serves them:
 // colon actions inside a path segment are dispatched by one handler on the wildcard.
 var openAPIAliases = map[string]string{
-	"POST /v1/apps/{app}/placements/{tid}:ready":           "POST /v1/apps/{app}/placements/{tid}",
-	"POST /v1/apps/{app}/placements/{tid}:deleted":         "POST /v1/apps/{app}/placements/{tid}",
-	"POST /v1/tenants/{tid}/invitations/{id}:resend":       "POST /v1/tenants/{tid}/invitations/{id}",
-	"POST /v1/tenants/{tid}/agents/{id}:rotate-secret":     "POST /v1/tenants/{tid}/agents/{id}",
-	"POST /v1/tenants/{tid}:restore":                       "POST /v1/tenants/{tid}",
-	"POST /v1/tenants/{tid}/support-access/{id}:approve":   "POST /v1/tenants/{tid}/support-access/{id}",
-	"POST /v1/tenants/{tid}/support-access/{id}:deny":      "POST /v1/tenants/{tid}/support-access/{id}",
-	"POST /v1/tenants/{tid}/support-access/{id}:revoke":    "POST /v1/tenants/{tid}/support-access/{id}",
-	"POST /admin/v1/tenants/{tid}:suspend":                 "POST /admin/v1/tenants/{tid}",
-	"POST /admin/v1/tenants/{tid}:resume":                  "POST /admin/v1/tenants/{tid}",
-	"POST /admin/v1/tenants/{tid}:restore":                 "POST /admin/v1/tenants/{tid}",
-	"POST /admin/v1/tenants/{tid}/support-access/{id}:end": "POST /admin/v1/tenants/{tid}/support-access/{id}",
-	"POST /v1/apps/{app}/tenants/{tid}:check":              "POST /v1/apps/{app}/tenants/{tid}",
-	"POST /v1/apps/{app}/tenants/{tid}:batch-check":        "POST /v1/apps/{app}/tenants/{tid}",
-	"POST /v1/apps/{app}/tenants/{tid}:list-objects":       "POST /v1/apps/{app}/tenants/{tid}",
-	"POST /v1/tenants/{tid}/members/{uid}:sign-out":        "POST /v1/tenants/{tid}/members/{uid}",
-	"POST /v1/tenants/{tid}/members/{uid}:reset-mfa":       "POST /v1/tenants/{tid}/members/{uid}",
-	"POST /v1/tenants/{tid}/domains/{domain}:verify":       "POST /v1/tenants/{tid}/domains/{domain}",
+	"POST /v1/apps/{app}/placements/{tid}:ready":                              "POST /v1/apps/{app}/placements/{tid}",
+	"POST /v1/apps/{app}/placements/{tid}:deleted":                            "POST /v1/apps/{app}/placements/{tid}",
+	"POST /v1/apps/{app}/bindings/{service}:ready":                            "POST /v1/apps/{app}/bindings/{service}",
+	"POST /v1/apps/{app}/bindings/{service}:deleted":                          "POST /v1/apps/{app}/bindings/{service}",
+	"POST /v1/tenants/{tid}/invitations/{id}:resend":                          "POST /v1/tenants/{tid}/invitations/{id}",
+	"POST /v1/tenants/{tid}/agents/{id}:rotate-secret":                        "POST /v1/tenants/{tid}/agents/{id}",
+	"POST /v1/tenants/{tid}:restore":                                          "POST /v1/tenants/{tid}",
+	"POST /v1/tenants/{tid}/support-access/{id}:approve":                      "POST /v1/tenants/{tid}/support-access/{id}",
+	"POST /v1/tenants/{tid}/support-access/{id}:deny":                         "POST /v1/tenants/{tid}/support-access/{id}",
+	"POST /v1/tenants/{tid}/support-access/{id}:revoke":                       "POST /v1/tenants/{tid}/support-access/{id}",
+	"POST /admin/v1/tenants/{tid}:suspend":                                    "POST /admin/v1/tenants/{tid}",
+	"POST /admin/v1/tenants/{tid}:resume":                                     "POST /admin/v1/tenants/{tid}",
+	"POST /admin/v1/tenants/{tid}:restore":                                    "POST /admin/v1/tenants/{tid}",
+	"POST /admin/v1/tenants/{tid}/support-access/{id}:end":                    "POST /admin/v1/tenants/{tid}/support-access/{id}",
+	"POST /v1/apps/{app}/tenants/{tid}:check":                                 "POST /v1/apps/{app}/tenants/{tid}",
+	"POST /v1/apps/{app}/tenants/{tid}:batch-check":                           "POST /v1/apps/{app}/tenants/{tid}",
+	"POST /v1/apps/{app}/tenants/{tid}:list-objects":                          "POST /v1/apps/{app}/tenants/{tid}",
+	"POST /v1/apps/{app}/tenants/{tid}:list-users":                            "POST /v1/apps/{app}/tenants/{tid}",
+	"POST /v1/tenants/{tid}/members/{uid}:sign-out":                           "POST /v1/tenants/{tid}/members/{uid}",
+	"POST /v1/tenants/{tid}/members/{uid}:reset-mfa":                          "POST /v1/tenants/{tid}/members/{uid}",
+	"POST /v1/tenants/{tid}/members/{uid}:revoke-tokens":                      "POST /v1/tenants/{tid}/members/{uid}",
+	"POST /admin/v1/users/{uid}:revoke-tokens":                                "POST /admin/v1/users/{uid}",
+	"POST /v1/tenants/{tid}/access-reviews/{id}:complete":                     "POST /v1/tenants/{tid}/access-reviews/{id}",
+	"POST /v1/tenants/{tid}/access-reviews/{id}:cancel":                       "POST /v1/tenants/{tid}/access-reviews/{id}",
+	"POST /v1/tenants/{tid}/domains/{domain}:verify":                          "POST /v1/tenants/{tid}/domains/{domain}",
+	"POST /admin/v1/billing/dead-letters/{id}:replay":                         "POST /admin/v1/billing/dead-letters/{id}",
+	"POST /admin/v1/apps/{slug}/webhooks/{id}:restart":                        "POST /admin/v1/apps/{slug}/webhooks/{id}",
+	"POST /admin/v1/apps/{slug}/webhooks/{id}:rotate-secret":                  "POST /admin/v1/apps/{slug}/webhooks/{id}",
+	"POST /admin/v1/tenants/{tid}/apps/{app}/bindings/{service}:data-deleted": "POST /admin/v1/tenants/{tid}/apps/{app}/bindings/{service}",
+	"POST /v1/tenants/{tid}/assistant/actions/{id}:confirm":                   "POST /v1/tenants/{tid}/assistant/actions/{id}",
+	"POST /v1/tenants/{tid}/assistant/actions/{id}:cancel":                    "POST /v1/tenants/{tid}/assistant/actions/{id}",
+	// a task form's submit and cancel
+	"POST /v1/tenants/{tid}/assistant/conversations/{id}/tasks/{form_id}:submit": "POST /v1/tenants/{tid}/assistant/conversations/{id}/tasks/{form_id}",
+	"POST /v1/tenants/{tid}/assistant/conversations/{id}/tasks/{form_id}:cancel": "POST /v1/tenants/{tid}/assistant/conversations/{id}/tasks/{form_id}",
+	// the Portal API's CORS preflight is one route for every path under it, outside authentication (cors.go)
+	"OPTIONS /v1/portal/{org}":      "OPTIONS /v1/portal/",
+	"OPTIONS /v1/portal/{org}/apps": "OPTIONS /v1/portal/",
 }
 
 var openAPIMethods = []string{"get", "put", "post", "delete", "patch", "head", "options", "trace"}

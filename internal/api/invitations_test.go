@@ -1,18 +1,24 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package api_test
 
 import (
 	"context"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/marunsct/Platform/internal/api"
 	"github.com/marunsct/Platform/internal/ids"
 	"github.com/marunsct/Platform/internal/mail"
+	"github.com/marunsct/Platform/internal/testdb"
 )
 
 // fakeSender keeps what the mailer sends.
@@ -62,7 +68,8 @@ func rolesOf(c client, tid, uid string) map[string]string {
 }
 
 // TestInvitations covers UM-1, UM-2 and RL-4: an invited user accepts and lands in the tenant with the invitation's
-// tenant role and app roles, plus the default role of every other enabled app; spent, revoked, expired and
+// tenant role and app roles (plus, in an organisation not yet changed to access only through roles, the default role of
+// every other enabled app); spent, revoked, expired and
 // misdirected links are refused.
 func TestInvitations(t *testing.T) {
 	srv, st, _, pool := setupPool(t)
@@ -75,6 +82,7 @@ func TestInvitations(t *testing.T) {
 	carol := client{t: t, srv: srv, user: ids.New()}
 	acme := owner.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "acme", "name": "Acme"})
 	tid := acme["id"].(string)
+	testdb.BeforeAccessChange(t, pool, uuid.MustParse(tid)) // joining gives default roles
 	owner.must(http.StatusOK, "PUT", "/v1/tenants/"+tid+"/apps/devflow", nil)
 	owner.must(http.StatusOK, "PUT", "/v1/tenants/"+tid+"/apps/agentcanvas", nil)
 	base := "/v1/tenants/" + tid + "/invitations"
@@ -84,8 +92,10 @@ func TestInvitations(t *testing.T) {
 		"app_roles": []map[string]any{{"app": "devflow", "role": "wizard"}}})
 	owner.must(http.StatusUnprocessableEntity, "POST", base, map[string]any{"email": emailOf(bob),
 		"app_roles": []map[string]any{{"app": "nope", "role": "admin"}}})
-	owner.must(http.StatusUnprocessableEntity, "POST", base, map[string]any{"email": emailOf(bob),
+	// temporary passwords need Keycloak's admin API (TestTemporaryPasswordOnboarding has it)
+	owner.must(http.StatusServiceUnavailable, "POST", base, map[string]any{"email": emailOf(bob),
 		"delivery": "temp_password"})
+	owner.must(http.StatusUnprocessableEntity, "POST", base, map[string]any{"email": emailOf(bob), "delivery": "pigeon"})
 	owner.must(http.StatusUnprocessableEntity, "POST", base, map[string]any{"email": "not-an-address"})
 
 	inv := owner.must(http.StatusCreated, "POST", base, map[string]any{"email": strings.ToUpper(emailOf(bob)),
@@ -153,7 +163,7 @@ func TestInvitations(t *testing.T) {
 	// members added directly get default roles too (RL-4)
 	dave := client{t: t, srv: srv, user: ids.New()}
 	dave.must(http.StatusOK, "GET", "/v1/me", nil)
-	owner.must(http.StatusCreated, "POST", "/v1/tenants/"+tid+"/members", map[string]any{"user_id": dave.user})
+	owner.asOperator().must(http.StatusCreated, "POST", "/v1/tenants/"+tid+"/members", map[string]any{"user_id": dave.user})
 	if roles := rolesOf(owner, tid, dave.user.String()); roles["devflow"] != "operator" || roles["agentcanvas"] != "viewer" {
 		t.Fatalf("dave's roles: %v", roles)
 	}
@@ -217,4 +227,37 @@ func expire(t *testing.T, pool interface {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// TestAcceptPageKnowsHowPeopleSignIn: the accept page offers to accept as a test user only where the API believes the
+// X-Matura-Dev headers, and there that is enough to accept; elsewhere it signs the invitee in.
+func TestAcceptPageKnowsHowPeopleSignIn(t *testing.T) {
+	srv, st, keys := setupFull(t)
+	page := func(url string) string {
+		t.Helper()
+		res, err := http.Get(url + "/invitations/accept?token=x")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		body, _ := io.ReadAll(res.Body)
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("accept page: %d", res.StatusCode)
+		}
+		return string(body)
+	}
+	if !strings.Contains(page(srv.URL), `"dev":true`) {
+		t.Error("with development authentication the page does not know it")
+	}
+	oidc := api.New(st, api.JWTAuthenticator{}, keys, nil)
+	oidc.SetInvitations(api.Invitations{PublicURL: "http://matura.test", Issuer: "http://keycloak.test/realms/matura",
+		ClientID: "matura-console"})
+	real := httptest.NewServer(oidc.Handler())
+	t.Cleanup(real.Close)
+	if !strings.Contains(page(real.URL), `"dev":false`) {
+		t.Error("with sign-in the page does not say development authentication is off")
+	}
+	// the headers the page sends in development mean nothing there
+	anon := client{t: t, srv: real, user: ids.New()}
+	anon.must(http.StatusUnauthorized, "POST", "/v1/invitations:accept", map[string]any{"token": "x"})
 }

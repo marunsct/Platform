@@ -1,6 +1,25 @@
 {{- if .Values.networkPolicy.enabled }}
 {{- $fullname := include "matura.fullname" . -}}
-# Only the HTTP ports are reachable; Keycloak's cache port is open to other Keycloak pods only.
+{{- $maturadPods := dict "podSelector" (dict "matchLabels" (include "matura.selector" (dict "root" . "component" "maturad") | fromYaml)) }}
+{{- $keycloakPods := dict "podSelector" (dict "matchLabels" (include "matura.selector" (dict "root" . "component" "keycloak") | fromYaml)) }}
+{{- $openfgaPods := dict "podSelector" (dict "matchLabels" (include "matura.selector" (dict "root" . "component" "openfga") | fromYaml)) }}
+{{- /* who may reach the HTTP ports; empty: everyone. Keycloak and maturad always reach what they need of each other. */}}
+{{- $ingressFrom := .Values.networkPolicy.ingressFrom | default list }}
+{{- $egress := .Values.networkPolicy.egress | default dict }}
+{{- /* public addresses: everything but the private, shared and link-local ranges and the ones named besides */}}
+{{- $v4 := list }}
+{{- $v6 := list }}
+{{- range $cidr := $egress.privateCIDRs | default list }}
+{{- if contains ":" $cidr }}{{- $v6 = append $v6 $cidr }}{{- else }}{{- $v4 = append $v4 $cidr }}{{- end }}
+{{- end }}
+{{- $public4 := dict "cidr" "0.0.0.0/0" }}
+{{- with $v4 }}{{- $_ := set $public4 "except" . }}{{- end }}
+{{- $public6 := dict "cidr" "::/0" }}
+{{- with $v6 }}{{- $_ := set $public6 "except" . }}{{- end }}
+{{- $public := list (dict "ipBlock" $public4) (dict "ipBlock" $public6) }}
+# Only the HTTP ports are reachable (maturad's metrics port from the monitoring namespace only, its internal API from
+# Keycloak only); Keycloak's cache port is open to other Keycloak pods only. With networkPolicy.egress.enabled, what
+# maturad and Keycloak may connect to is limited too.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -9,9 +28,47 @@ metadata:
 spec:
   podSelector:
     matchLabels: {{- include "matura.selector" (dict "root" . "component" "maturad") | nindent 6 }}
-  policyTypes: [Ingress]
+  policyTypes: [Ingress{{ if $egress.enabled }}, Egress{{ end }}]
   ingress:
-    - ports: [{ port: 8080 }, { port: 9090 }]
+    {{- if $ingressFrom }}
+    {{- $from := $ingressFrom }}
+    {{- if .Values.keycloak.enabled }}{{- $from = append $from $keycloakPods }}{{- end }}
+    - from: {{- toYaml $from | nindent 8 }}
+      ports: [{ port: 6001 }]
+    {{- else }}
+    - ports: [{ port: 6001 }]
+    {{- end }}
+    {{- with .Values.networkPolicy.metricsFrom }}
+    - from: {{- toYaml . | nindent 8 }}
+      ports: [{ port: 6006 }]
+    {{- end }}
+    {{- /* the internal API: the chart's Keycloak, and whoever internalAPI.allowFrom names */}}
+    {{- $callers := list }}
+    {{- if .Values.keycloak.enabled }}
+    {{- $pods := include "matura.selector" (dict "root" . "component" "keycloak") | fromYaml }}
+    {{- $callers = append $callers (dict "podSelector" (dict "matchLabels" $pods)) }}
+    {{- end }}
+    {{- $callers = concat $callers (.Values.internalAPI.allowFrom | default list) }}
+    {{- with $callers }}
+    - from: {{- toYaml . | nindent 8 }}
+      ports: [{ port: 6007 }]
+    {{- end }}
+  {{- if $egress.enabled }}
+  egress:
+    - ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]       # DNS
+    {{- if .Values.keycloak.enabled }}
+    - to: {{- toYaml (list $keycloakPods) | nindent 8 }}
+      ports: [{ port: 6002 }]
+    {{- end }}
+    {{- if .Values.openfga.enabled }}
+    - to: {{- toYaml (list $openfgaPods) | nindent 8 }}
+      ports: [{ port: 6004 }]
+    {{- end }}
+    {{- with $egress.maturadTo }}
+    - to: {{- toYaml . | nindent 8 }}        # databases, the mail server and whatever else is inside your network
+    {{- end }}
+    - to: {{- toYaml $public | nindent 8 }}        # public addresses, for the URLs tenants and operators give
+  {{- end }}
 {{- if .Values.keycloak.enabled }}
 ---
 apiVersion: networking.k8s.io/v1
@@ -22,13 +79,34 @@ metadata:
 spec:
   podSelector:
     matchLabels: {{- include "matura.selector" (dict "root" . "component" "keycloak") | nindent 6 }}
-  policyTypes: [Ingress]
+  policyTypes: [Ingress{{ if $egress.enabled }}, Egress{{ end }}]
   ingress:
-    - ports: [{ port: 8080 }]
+    {{- if $ingressFrom }}
+    - from: {{- toYaml (concat $ingressFrom (list $maturadPods $keycloakPods)) | nindent 8 }}
+      ports: [{ port: 6002 }]
+    {{- else }}
+    - ports: [{ port: 6002 }]
+    {{- end }}
+    {{- if and ((.Values.keycloak.metrics).serviceMonitor).enabled .Values.networkPolicy.metricsFrom }}
+    - from: {{- toYaml .Values.networkPolicy.metricsFrom | nindent 8 }}
+      ports: [{ port: 9000 }]
+    {{- end }}
     - from:                                       # cache replication between Keycloak pods only
         - podSelector:
             matchLabels: {{- include "matura.selector" (dict "root" . "component" "keycloak") | nindent 14 }}
       ports: [{ port: 7800 }, { port: 57800 }]
+  {{- if $egress.enabled }}
+  egress:
+    - ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]       # DNS
+    - to: {{- toYaml (list $maturadPods) | nindent 8 }}
+      ports: [{ port: 6007 }{{ if .Values.internalAPI.onPublicPort }}, { port: 6001 }{{ end }}]
+    - to: {{- toYaml (list $keycloakPods) | nindent 8 }}
+      ports: [{ port: 6002 }, { port: 7800 }, { port: 57800 }]
+    {{- with $egress.keycloakTo }}
+    - to: {{- toYaml . | nindent 8 }}        # its database, the mail server and identity providers inside your network
+    {{- end }}
+    - to: {{- toYaml $public | nindent 8 }}        # public addresses: the mail server and identity providers
+  {{- end }}
 {{- end }}
 {{- if .Values.openfga.enabled }}
 ---
@@ -45,6 +123,6 @@ spec:
     - from:                                       # only maturad talks to OpenFGA; apps go through maturad
         - podSelector:
             matchLabels: {{- include "matura.selector" (dict "root" . "component" "maturad") | nindent 14 }}
-      ports: [{ port: 8080 }]
+      ports: [{ port: 6004 }]
 {{- end }}
 {{- end }}

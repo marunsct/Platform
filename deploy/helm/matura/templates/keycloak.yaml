@@ -11,7 +11,7 @@ metadata:
   labels: {{- include "matura.labels" . | nindent 4 }}
 data:
   matura-realm.json: |-
-{{ .Files.Get "files/matura-realm.json" | indent 4 }}
+{{ include "matura.realm" . | indent 4 }}
 ---
 {{- end }}
 apiVersion: apps/v1
@@ -27,30 +27,55 @@ spec:
     matchLabels: {{- include "matura.selector" (dict "root" . "component" "keycloak") | nindent 6 }}
   template:
     metadata:
-      labels: {{- include "matura.selector" (dict "root" . "component" "keycloak") | nindent 8 }}
+      labels: {{- include "matura.podLabels" (list . "keycloak" .Values.keycloak.podLabels) | nindent 8 }}
+      annotations:
+        {{- /* without maturad's earlier internal tokens: adding or removing them restarts maturad only */}}
+        checksum/secrets: {{ omit (include "matura.secretData" . | fromYaml) "internalTokenPrevious" | toYaml | sha256sum | trunc 16 }}
+        checksum/refs: {{ include "matura.refsChecksum" (list . (list .Values.keycloak.database.existingSecret .Values.smtp.existingSecret .Values.trustedCA.existingSecret)) }}
+        {{- with omit (.Values.keycloak.podAnnotations | default dict) "checksum/secrets" "checksum/refs" }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
     spec:
       automountServiceAccountToken: false
+      {{- with include "matura.podSettings" . }}{{ trim . | nindent 6 }}{{- end }}
       securityContext: {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      topologySpreadConstraints: {{- include "matura.spread" (list . "keycloak") | nindent 8 }}
+      initContainers:
+        # Sign-ins need maturad's internal API. A new pod takes none before some maturad serves it, so a rolling
+        # upgrade keeps the old Keycloak pods until then.
+        - name: wait-for-maturad
+          image: {{ include "matura.image" (list . .Values.keycloak.image.repository (.Values.keycloak.image.tag | default .Chart.AppVersion)) | quote }}
+          command: ["/bin/bash", "-c"]
+          args:
+            - >-
+              until timeout 3 bash -c 'exec 3<>/dev/tcp/{{ include "matura.internalService" . }}/6007' 2>/dev/null;
+              do echo "waiting for maturad at {{ include "matura.internalService" . }}:6007"; sleep 2; done
+          securityContext: {{- toYaml .Values.securityContext | nindent 12 }}
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 128Mi }
       containers:
         - name: keycloak
-          image: "{{ .Values.keycloak.image.repository }}:{{ .Values.keycloak.image.tag | default .Chart.AppVersion }}"
-          args: ["start", "--optimized"{{ if .Values.keycloak.importRealm }}, "--import-realm"{{ end }}]
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities: { drop: [ALL] }
+          image: {{ include "matura.image" (list . .Values.keycloak.image.repository (.Values.keycloak.image.tag | default .Chart.AppVersion)) | quote }}
+          {{- $args := list "start" "--optimized" }}
+          {{- if .Values.keycloak.importRealm }}{{- $args = append $args "--import-realm" }}{{- end }}
+          args: {{ concat $args (.Values.keycloak.extraArgs | default list) | toJson }}
+          securityContext: {{- toYaml .Values.securityContext | nindent 12 }}
           ports:
-            - { name: http, containerPort: 8080 }
+            - { name: http, containerPort: 6002 }
             - { name: management, containerPort: 9000 }
           env:
             - { name: KC_HOSTNAME, value: {{ .Values.keycloak.hostname | quote }} }
+            - { name: KC_HTTP_PORT, value: "6002" }
             - { name: KC_HTTP_ENABLED, value: "true" }          # TLS ends at the ingress
             - { name: KC_PROXY_HEADERS, value: xforwarded }
-            - { name: KC_HEALTH_ENABLED, value: "true" }
-            - { name: KC_METRICS_ENABLED, value: "true" }
-            - { name: KC_CACHE, value: ispn }
-            - { name: KC_CACHE_STACK, value: kubernetes }
-            - { name: JAVA_OPTS_APPEND, value: "-Djgroups.dns.query={{ $fullname }}-keycloak-headless" }
-            - { name: KC_DB, value: postgres }
+            {{- with .Values.trustedProxies }}
+            - { name: KC_PROXY_TRUSTED_ADDRESSES, value: {{ join "," . | quote }} }
+            {{- end }}
+            # health, metrics and the database type are fixed in the image (keycloak/Dockerfile). Replicas find each
+            # other through the database (the default jdbc-ping cache stack).
+            - name: KC_CACHE_EMBEDDED_NODE_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
             - name: KC_DB_URL
               valueFrom: { secretKeyRef: { name: {{ .Values.keycloak.database.existingSecret }}, key: url } }
             - name: KC_DB_USERNAME
@@ -61,33 +86,78 @@ spec:
               valueFrom: { secretKeyRef: { name: {{ .Values.keycloak.adminSecret }}, key: username } }
             - name: KC_BOOTSTRAP_ADMIN_PASSWORD
               valueFrom: { secretKeyRef: { name: {{ .Values.keycloak.adminSecret }}, key: password } }
-            - { name: MATURA_URL, value: "http://{{ $fullname }}:{{ .Values.service.port }}" }
+            - { name: MATURA_PUBLIC_URL, value: {{ trimSuffix "/" .Values.publicURL | quote }} }   # realm redirect URIs
+            - { name: MATURA_URL, value: "http://{{ include "matura.internalService" . }}:6007" }
             - name: MATURA_INTERNAL_TOKEN
               valueFrom: { secretKeyRef: { name: {{ include "matura.secrets" . }}, key: internalToken } }
             - name: MATURA_KEYCLOAK_CLIENT_SECRET
-              valueFrom: { secretKeyRef: { name: {{ include "matura.secrets" . }}, key: keycloakClientSecret, optional: true } }
+              valueFrom: { secretKeyRef: { name: {{ include "matura.secrets" . }}, key: keycloakClientSecret } }
             {{- with .Values.smtp }}
             {{- if .addr }}
-            - { name: MATURA_KEYCLOAK_SMTP_HOST, value: {{ splitList ":" .addr | first | quote }} }
-            - { name: MATURA_KEYCLOAK_SMTP_PORT, value: {{ splitList ":" .addr | last | quote }} }
-            {{- end }}
+            # read by the realm import only; the login comes from its Secret, never from the realm's ConfigMap
+            - { name: MATURA_KEYCLOAK_SMTP_HOST, value: {{ regexReplaceAll ":[0-9]+$" .addr "" | trimPrefix "[" | trimSuffix "]" | quote }} }
+            - { name: MATURA_KEYCLOAK_SMTP_PORT, value: {{ regexFind "[0-9]+$" .addr | quote }} }
             - { name: MATURA_KEYCLOAK_SMTP_FROM, value: {{ .from | quote }} }
+            - { name: MATURA_KEYCLOAK_SMTP_STARTTLS, value: {{ eq (.security | default "starttls") "starttls" | quote }} }
+            - { name: MATURA_KEYCLOAK_SMTP_SSL, value: {{ eq (.security | default "starttls") "tls" | quote }} }
+            - { name: MATURA_KEYCLOAK_SMTP_AUTH, value: {{ not (empty .existingSecret) | quote }} }
+            {{- if .existingSecret }}
+            - name: MATURA_KEYCLOAK_SMTP_USER
+              valueFrom: { secretKeyRef: { name: {{ .existingSecret }}, key: user } }
+            - name: MATURA_KEYCLOAK_SMTP_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ .existingSecret }}, key: password } }
+            {{- end }}
+            {{- end }}
+            {{- end }}
+            {{- if .Values.trustedCA.existingSecret }}
+            # trusted besides the public authorities, for the mail server and identity providers
+            - { name: KC_TRUSTSTORE_PATHS, value: /etc/matura/ca }
+            {{- end }}
+            {{- with .Values.keycloak.extraEnv }}
+            {{- toYaml . | nindent 12 }}
             {{- end }}
           readinessProbe:
             httpGet: { path: /health/ready, port: management }
-          startupProbe:
+          livenessProbe:
+            httpGet: { path: /health/live, port: management }
+            periodSeconds: 10
+            timeoutSeconds: 5
+          startupProbe:                         # the first start after an upgrade migrates Keycloak's database
             httpGet: { path: /health/started, port: management }
-            failureThreshold: 90
+            failureThreshold: 300
             periodSeconds: 2
           resources: {{- toYaml .Values.keycloak.resources | nindent 12 }}
-          {{- if .Values.keycloak.importRealm }}
-          volumeMounts:
+          volumeMounts:                         # the root filesystem is read-only
+            - { name: tmp, mountPath: /tmp }
+            - { name: data, mountPath: /opt/keycloak/data }
+            {{- if .Values.keycloak.importRealm }}
             - { name: realm, mountPath: /opt/keycloak/data/import, readOnly: true }
-          {{- end }}
-      {{- if .Values.keycloak.importRealm }}
+            {{- end }}
+            {{- if .Values.trustedCA.existingSecret }}
+            # for the database's certificate, name the file in the JDBC URL (sslrootcert=/etc/matura/ca/<key>)
+            - { name: trusted-ca, mountPath: /etc/matura/ca, readOnly: true }
+            {{- end }}
       volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: data
+          emptyDir: {}
+        {{- if .Values.keycloak.importRealm }}
         - name: realm
           configMap: { name: {{ $fullname }}-realm }
+        {{- end }}
+        {{- with .Values.trustedCA.existingSecret }}
+        - name: trusted-ca
+          secret: { secretName: {{ . | quote }} }
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.keycloak.affinity }}
+      affinity: {{- toYaml . | nindent 8 }}
       {{- end }}
 ---
 apiVersion: v1
@@ -98,17 +168,27 @@ metadata:
 spec:
   selector: {{- include "matura.selector" (dict "root" . "component" "keycloak") | nindent 4 }}
   ports:
-    - { name: http, port: 8080, targetPort: http }
+    - { name: http, port: 6002, targetPort: http }
+{{- if ((.Values.keycloak.metrics).serviceMonitor).enabled }}
 ---
+# Keycloak's metrics (its management port, which also answers health checks), for Prometheus only.
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ $fullname }}-keycloak-headless       # cluster discovery for the Infinispan cache
-  labels: {{- include "matura.labels" . | nindent 4 }}
+  name: {{ include "matura.keycloakMetricsService" . }}
+  labels:
+    {{- include "matura.labels" . | nindent 4 }}
+    app.kubernetes.io/component: keycloak-metrics
+    matura.dev/job: {{ $fullname }}-keycloak        # the "job" Prometheus gives the series
 spec:
+  type: ClusterIP
   clusterIP: None
-  publishNotReadyAddresses: true
   selector: {{- include "matura.selector" (dict "root" . "component" "keycloak") | nindent 4 }}
   ports:
-    - { name: jgroups, port: 7800 }
+    - { name: management, port: 9000, targetPort: management }
+{{- end }}
+{{- if .Values.podDisruptionBudget.enabled }}
+---
+{{ include "matura.pdb" (list . "keycloak") }}
+{{- end }}
 {{- end }}

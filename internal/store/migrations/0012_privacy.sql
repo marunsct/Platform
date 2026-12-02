@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: Apache-2.0
 -- Tenant data export, user erasure in the audit log, and audit retention with legal hold (TS17, technical
 -- specification §14).
 

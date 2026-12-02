@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package api_test
 
 import (
@@ -97,7 +99,7 @@ func TestTenantExport(t *testing.T) {
 	aid, gid := acme["id"].(string), globex["id"].(string)
 	base := "/v1/tenants/" + aid
 	bob.must(http.StatusOK, "GET", "/v1/me", nil)
-	alice.must(http.StatusCreated, "POST", base+"/members", map[string]any{"user_id": bob.user, "tenant_role": "admin"})
+	alice.asOperator().must(http.StatusCreated, "POST", base+"/members", map[string]any{"user_id": bob.user, "tenant_role": "admin"})
 	alice.must(http.StatusOK, "PUT", base+"/apps/devflow", nil)
 	alice.must(http.StatusCreated, "POST", base+"/workspaces", map[string]any{"name": "Research"})
 	alice.must(http.StatusCreated, "POST", base+"/grants", map[string]any{"app": "devflow", "user_id": bob.user, "role": "admin"})
@@ -147,6 +149,12 @@ func TestTenantExport(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	var stored []byte // at rest the bundle is sealed under the tenant's key (technical specification §9.2)
+	asOperator(t, pool, `SELECT bundle FROM tenant_export WHERE id = $1`, []any{eid}, &stored)
+	if owner, _, sealed := store.TenantOf(stored); !sealed || owner.String() != aid {
+		t.Fatalf("the stored bundle is not sealed under acme's key")
+	}
+
 	status, h, body := alice.raw("GET", base+"/exports/"+eid+"/download", nil)
 	if status != http.StatusOK || h.Get("Matura-Export-SHA256") != got["sha256"] {
 		t.Fatalf("download: %d %v %s", status, h, body)
@@ -158,16 +166,28 @@ func TestTenantExport(t *testing.T) {
 	if bundle.Format != store.ExportFormat || bundle.ExportID.String() != eid {
 		t.Fatalf("bundle header: %s %s", bundle.Format, bundle.ExportID)
 	}
-	// round trip: the bundle says what the API says
+	// round trip: the bundle says what the API says, but for what the API adds for its screens: the tenant's access
+	// state (owners and admins), and a grant's created_at, sources and earlier_rule (the review after the change to
+	// access only through roles)
+	without := func(v map[string]any, keys ...string) map[string]any {
+		for _, k := range keys {
+			delete(v, k)
+		}
+		return v
+	}
+	grants := alice.must(http.StatusOK, "GET", base+"/grants", nil)["items"].([]any)
+	for _, g := range grants {
+		without(g.(map[string]any), "created_at", "sources", "earlier_rule")
+	}
 	for _, c := range []struct {
 		name string
 		api  any
 		got  any
 	}{
-		{"tenant", alice.must(http.StatusOK, "GET", base, nil), bundle.Tenant},
+		{"tenant", without(alice.must(http.StatusOK, "GET", base, nil), "access"), bundle.Tenant},
 		{"workspaces", alice.must(http.StatusOK, "GET", base+"/workspaces", nil)["items"], bundle.Workspaces},
 		{"members", alice.must(http.StatusOK, "GET", base+"/members", nil)["items"], bundle.Members},
-		{"grants", alice.must(http.StatusOK, "GET", base+"/grants", nil)["items"], bundle.Grants},
+		{"grants", grants, bundle.Grants},
 		{"invitations", alice.must(http.StatusOK, "GET", base+"/invitations", nil)["items"], bundle.Invitations},
 		{"placements", alice.must(http.StatusOK, "GET", base+"/placements", nil)["items"], bundle.Placements},
 		{"security policy", alice.must(http.StatusOK, "GET", base+"/security-policy", nil), bundle.SecurityPolicy},
@@ -280,7 +300,7 @@ func TestUserDataRights(t *testing.T) {
 	globex := carol.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "globex", "name": "Globex"})
 	aid, gid := acme["id"].(string), globex["id"].(string)
 	bob.must(http.StatusOK, "GET", "/v1/me", nil)
-	alice.must(http.StatusCreated, "POST", "/v1/tenants/"+aid+"/members", map[string]any{"user_id": bob.user, "tenant_role": "admin"})
+	alice.asOperator().must(http.StatusCreated, "POST", "/v1/tenants/"+aid+"/members", map[string]any{"user_id": bob.user, "tenant_role": "admin"})
 	alice.must(http.StatusOK, "PUT", "/v1/tenants/"+aid+"/apps/devflow", nil)
 	alice.must(http.StatusCreated, "POST", "/v1/tenants/"+aid+"/grants", map[string]any{"app": "devflow", "user_id": bob.user, "role": "admin"})
 	bob.must(http.StatusCreated, "POST", "/v1/tenants/"+aid+"/workspaces", map[string]any{"name": "Bob's corner"})
@@ -322,13 +342,13 @@ func TestUserDataRights(t *testing.T) {
 
 	// the only owner of a tenant cannot be erased, and is told which
 	_, out := bob.do("DELETE", "/v1/me", nil)
-	if out["status"] != float64(http.StatusConflict) || !strings.HasSuffix(out["type"].(string), "/last-owner") ||
+	if out["status"] != float64(http.StatusConflict) || !strings.HasSuffix(out["type"].(string), ":last-owner") ||
 		!reflect.DeepEqual(out["tenants"], []any{bid}) {
 		t.Fatalf("last owner: %v", out)
 	}
 	op.must(http.StatusConflict, "DELETE", "/admin/v1/users/"+bob.user.String(), nil)
 	bob.must(http.StatusOK, "GET", "/v1/me", nil) // nothing changed
-	bob.must(http.StatusCreated, "POST", "/v1/tenants/"+bid+"/members", map[string]any{"user_id": alice.user, "tenant_role": "owner"})
+	bob.asOperator().must(http.StatusCreated, "POST", "/v1/tenants/"+bid+"/members", map[string]any{"user_id": alice.user, "tenant_role": "owner"})
 
 	bob.must(http.StatusNoContent, "DELETE", "/v1/me", nil)
 	if !reflect.DeepEqual(dir.deleted, []uuid.UUID{bob.user}) {
@@ -441,7 +461,7 @@ func TestAuditRetention(t *testing.T) {
 	aid, gid := acme["id"].(string), globex["id"].(string)
 	base := "/v1/tenants/" + aid
 	bob.must(http.StatusOK, "GET", "/v1/me", nil)
-	alice.must(http.StatusCreated, "POST", base+"/members", map[string]any{"user_id": bob.user, "tenant_role": "admin"})
+	alice.asOperator().must(http.StatusCreated, "POST", base+"/members", map[string]any{"user_id": bob.user, "tenant_role": "admin"})
 	alice.must(http.StatusCreated, "POST", base+"/workspaces", map[string]any{"name": "One"})
 
 	r := alice.must(http.StatusOK, "GET", base+"/retention", nil)

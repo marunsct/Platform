@@ -1,8 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package store
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -202,6 +206,9 @@ func (s *Store) CreateSCIMGroup(ctx context.Context, in SCIMGroup) (SCIMGroup, e
 	tid := in.TenantID
 	var out SCIMGroup
 	err := s.tx(ctx, Scope{TenantID: tid}, func(tx pgx.Tx) error {
+		if err := lockForCollections(ctx, tx, tid); err != nil { // the reconciler's lock, before any row
+			return err
+		}
 		members := memberIDs(in.Members)
 		if err := checkSCIMMembers(ctx, tx, tid, members); err != nil {
 			return err
@@ -243,6 +250,9 @@ func (s *Store) ReplaceSCIMGroup(ctx context.Context, in SCIMGroup, ifVersion in
 	tid := in.TenantID
 	var out SCIMGroup
 	err := s.tx(ctx, Scope{TenantID: tid}, func(tx pgx.Tx) error {
+		if err := lockForCollections(ctx, tx, tid); err != nil { // the reconciler's lock, before the group's row
+			return err
+		}
 		cur, err := getSCIMGroup(ctx, tx, tid, in.ID, true, true)
 		if err != nil {
 			return err
@@ -272,7 +282,8 @@ func (s *Store) ReplaceSCIMGroup(ctx context.Context, in SCIMGroup, ifVersion in
 			}
 		}
 		renamed := cur.DisplayName != in.DisplayName
-		if !renamed && eqPtr(cur.ExternalID, in.ExternalID) && len(added) == 0 && len(removed) == 0 {
+		rekeyed := !eqPtr(cur.ExternalID, in.ExternalID)
+		if !renamed && !rekeyed && len(added) == 0 && len(removed) == 0 {
 			out = cur
 			return nil
 		}
@@ -299,7 +310,7 @@ func (s *Store) ReplaceSCIMGroup(ctx context.Context, in SCIMGroup, ifVersion in
 			return err
 		}
 		affected := append(append([]uuid.UUID{}, added...), removed...)
-		if renamed { // mappings go by name
+		if renamed || rekeyed { // a mapping may name either
 			affected = append(affected, want...)
 		}
 		if err := reconcileGroupGrants(ctx, tx, tid, affected); err != nil {
@@ -317,6 +328,9 @@ func (s *Store) ReplaceSCIMGroup(ctx context.Context, in SCIMGroup, ifVersion in
 // DeleteSCIMGroup removes a group; its members lose the roles it gave them.
 func (s *Store) DeleteSCIMGroup(ctx context.Context, tenantID, id uuid.UUID, ifVersion int64) error {
 	return s.tx(ctx, Scope{TenantID: tenantID}, func(tx pgx.Tx) error {
+		if err := lockForCollections(ctx, tx, tenantID); err != nil { // the reconciler's lock, before the group's row
+			return err
+		}
 		cur, err := getSCIMGroup(ctx, tx, tenantID, id, true, true)
 		if err != nil {
 			return err
@@ -340,15 +354,23 @@ func (s *Store) DeleteSCIMGroup(ctx context.Context, tenantID, id uuid.UUID, ifV
 
 // --- group-to-role mappings ---------------------------------------------------------------------------------------
 
-// SCIMGroupMapping gives members of the SCIM group named Group the app role Role for the whole tenant.
+// SCIMGroupMapping gives members of a SCIM group the app role Role for the whole tenant. Group names it by display
+// name (ignoring case), or by its externalId or id, which stay when the identity provider renames the group
+// (scimGroupMatches).
+//
+// A group may be mapped to a role collection instead (CollectionID, Collection: its name; App and Role empty): that is
+// the collection's assignment to the group (role_collection_assignment, subject group, source directory), whose id is
+// the mapping's, made and removed through these routes or the collection's.
 type SCIMGroupMapping struct {
-	ID        uuid.UUID `json:"id"`
-	TenantID  uuid.UUID `json:"tenant_id"`
-	Group     string    `json:"group"`
-	App       string    `json:"app"`
-	Role      string    `json:"role"`
-	Version   int64     `json:"version"`
-	CreatedAt time.Time `json:"created_at"`
+	ID           uuid.UUID  `json:"id"`
+	TenantID     uuid.UUID  `json:"tenant_id"`
+	Group        string     `json:"group"`
+	App          string     `json:"app,omitempty"`
+	Role         string     `json:"role,omitempty"`
+	CollectionID *uuid.UUID `json:"collection_id,omitempty"`
+	Collection   string     `json:"collection,omitempty"`
+	Version      int64      `json:"version"`
+	CreatedAt    time.Time  `json:"created_at"`
 }
 
 const scimMappingCols = `mp.id, mp.tenant_id, mp.group_name, a.slug, mp.role, mp.version, mp.created_at`
@@ -363,39 +385,90 @@ func scimMappingTarget(m SCIMGroupMapping) string {
 	return "tenants/" + m.TenantID.String() + "/scim/group-mappings/" + m.ID.String()
 }
 
-// ListSCIMGroupMappings lists the tenant's mappings by group name.
+// ListSCIMGroupMappings lists the tenant's mappings by group name: to app roles, then to role collections.
 func (s *Store) ListSCIMGroupMappings(ctx context.Context, sc Scope, tenantID uuid.UUID) ([]SCIMGroupMapping, error) {
 	var out []SCIMGroupMapping
 	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT `+scimMappingCols+` FROM scim_group_mapping mp JOIN app a ON a.id = mp.app_id
-			WHERE mp.tenant_id = $1 ORDER BY lower(mp.group_name), a.slug, mp.role`, tenantID)
+		rows, err := tx.Query(ctx, `SELECT `+scimMappingCols+`, NULL::uuid, '' FROM scim_group_mapping mp
+				JOIN app a ON a.id = mp.app_id WHERE mp.tenant_id = $1
+			UNION ALL
+			SELECT x.id, x.tenant_id, x.group_name, '', '', 0, x.created_at, c.id, c.name
+			FROM role_collection_assignment x
+			JOIN role_collection c ON c.tenant_id = x.tenant_id AND c.id = x.collection_id
+			WHERE x.tenant_id = $1 AND x.subject = 'group'
+			ORDER BY 4, 5, 9, 1`, tenantID)
 		if err != nil {
 			return err
 		}
-		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (SCIMGroupMapping, error) { return scanSCIMMapping(r) })
+		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (SCIMGroupMapping, error) {
+			var m SCIMGroupMapping
+			err := r.Scan(&m.ID, &m.TenantID, &m.Group, &m.App, &m.Role, &m.Version, &m.CreatedAt, &m.CollectionID,
+				&m.Collection)
+			return m, err
+		})
 		return err
+	})
+	slices.SortStableFunc(out, func(a, b SCIMGroupMapping) int {
+		if c := strings.Compare(strings.ToLower(a.Group), strings.ToLower(b.Group)); c != 0 {
+			return c
+		}
+		return cmp.Compare(boolInt(a.CollectionID != nil), boolInt(b.CollectionID != nil))
 	})
 	return out, err
 }
 
-// membersOfGroupsNamed lists the provisioned users in groups with this name.
-func membersOfGroupsNamed(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, name string) ([]uuid.UUID, error) {
-	rows, err := tx.Query(ctx, `SELECT DISTINCT m.user_id FROM scim_group g JOIN scim_group_member m
-		ON m.tenant_id = g.tenant_id AND m.group_id = g.id WHERE g.tenant_id = $1 AND lower(g.display_name) = lower($2)`,
-		tenantID, name)
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// SCIMMappingOfCollection is a group's role collection as a mapping, for the answer of the route that made it.
+func SCIMMappingOfCollection(a RoleCollectionAssignment, tenantID uuid.UUID, name string) SCIMGroupMapping {
+	id := a.CollectionID
+	return SCIMGroupMapping{ID: a.ID, TenantID: tenantID, Group: a.Group, CollectionID: &id, Collection: name,
+		CreatedAt: a.CreatedAt}
+}
+
+// GroupCollectionOf finds the role collection whose assignment to a directory group has the id given, for removing
+// a mapping to a collection; ErrNotFound when there is none.
+func (s *Store) GroupCollectionOf(ctx context.Context, sc Scope, tenantID, assignmentID uuid.UUID) (uuid.UUID, error) {
+	var id uuid.UUID
+	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
+		return mapErr(tx.QueryRow(ctx, `SELECT collection_id FROM role_collection_assignment WHERE tenant_id = $1
+			AND id = $2 AND subject = 'group'`, tenantID, assignmentID).Scan(&id))
+	})
+	return id, err
+}
+
+// scimGroupMatches is the condition that the mapping mp names the group g: its display name (ignoring case), its
+// externalId (as sent) or its id.
+const scimGroupMatches = `(lower(mp.group_name) = lower(g.display_name) OR mp.group_name = g.external_id
+	OR lower(mp.group_name) = g.id::text)`
+
+// membersOfMappedGroups lists the provisioned users in the groups a mapping's group value names.
+func membersOfMappedGroups(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, group string) ([]uuid.UUID, error) {
+	rows, err := tx.Query(ctx, `SELECT DISTINCT m.user_id FROM (SELECT $2::text AS group_name) mp
+		JOIN scim_group g ON g.tenant_id = $1 AND `+scimGroupMatches+`
+		JOIN scim_group_member m ON m.tenant_id = g.tenant_id AND m.group_id = g.id`, tenantID, group)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
 }
 
-// CreateSCIMGroupMapping maps a group name to an app role and grants it to the group's current members.
+// CreateSCIMGroupMapping maps a group (its name, externalId or id) to an app role and grants it to the group's
+// current members.
 func (s *Store) CreateSCIMGroupMapping(ctx context.Context, sc Scope, tenantID uuid.UUID, group, app, role string) (SCIMGroupMapping, error) {
 	if err := checkGroupName(group); err != nil {
 		return SCIMGroupMapping{}, invalid("group is required (at most 256 characters)")
 	}
 	var out SCIMGroupMapping
 	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
+		if err := lockForCollections(ctx, tx, tenantID); err != nil { // the reconciler's lock, before any row
+			return err
+		}
 		a, err := getAppBySlug(ctx, tx, app)
 		if err == ErrNotFound {
 			return invalid("app %q does not exist", app)
@@ -403,9 +476,8 @@ func (s *Store) CreateSCIMGroupMapping(ctx context.Context, sc Scope, tenantID u
 		if err != nil {
 			return err
 		}
-		var known bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM app_role WHERE app_id = $1 AND name = $2)`,
-			a.ID, role).Scan(&known); err != nil {
+		known, err := holdRole(ctx, tx, a.ID, role)
+		if err != nil {
 			return err
 		}
 		if !known {
@@ -425,7 +497,7 @@ func (s *Store) CreateSCIMGroupMapping(ctx context.Context, sc Scope, tenantID u
 			JOIN app a ON a.id = mp.app_id WHERE mp.tenant_id = $1 AND mp.id = $2`, tenantID, id)); err != nil {
 			return err
 		}
-		users, err := membersOfGroupsNamed(ctx, tx, tenantID, group)
+		users, err := membersOfMappedGroups(ctx, tx, tenantID, group)
 		if err != nil {
 			return err
 		}
@@ -440,6 +512,9 @@ func (s *Store) CreateSCIMGroupMapping(ctx context.Context, sc Scope, tenantID u
 // DeleteSCIMGroupMapping removes a mapping; the grants it made are revoked.
 func (s *Store) DeleteSCIMGroupMapping(ctx context.Context, sc Scope, tenantID, id uuid.UUID) error {
 	return s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
+		if err := lockForCollections(ctx, tx, tenantID); err != nil { // the reconciler's lock, before any row
+			return err
+		}
 		m, err := scanSCIMMapping(tx.QueryRow(ctx, `SELECT `+scimMappingCols+` FROM scim_group_mapping mp
 			JOIN app a ON a.id = mp.app_id WHERE mp.tenant_id = $1 AND mp.id = $2`, tenantID, id))
 		if err != nil {
@@ -448,7 +523,7 @@ func (s *Store) DeleteSCIMGroupMapping(ctx context.Context, sc Scope, tenantID, 
 		if _, err := tx.Exec(ctx, `DELETE FROM scim_group_mapping WHERE tenant_id = $1 AND id = $2`, tenantID, id); err != nil {
 			return err
 		}
-		users, err := membersOfGroupsNamed(ctx, tx, tenantID, m.Group)
+		users, err := membersOfMappedGroups(ctx, tx, tenantID, m.Group)
 		if err != nil {
 			return err
 		}
@@ -457,6 +532,37 @@ func (s *Store) DeleteSCIMGroupMapping(ctx context.Context, sc Scope, tenantID, 
 		}
 		return audit(ctx, tx, tenantID, "scim.mapping_deleted", scimMappingTarget(m), m)
 	})
+}
+
+// renameRoleInSCIMMappings moves mappings to a role's new name, as its grants move: a mapping left behind would make
+// the next reconciliation revoke the grants it made. A mapping of the same group that already has the new name is one
+// a deleted role of that name left behind; it is removed, so that the two do not collide.
+func renameRoleInSCIMMappings(ctx context.Context, tx pgx.Tx, appID uuid.UUID, from, to string, v int64) error {
+	change := func(action, query string, args ...any) error {
+		rows, err := tx.Query(ctx, `WITH changed AS (`+query+` RETURNING mp.*)
+			SELECT `+scimMappingCols+` FROM changed mp JOIN app a ON a.id = mp.app_id
+			ORDER BY mp.tenant_id, mp.id`, args...)
+		if err != nil {
+			return err
+		}
+		mappings, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (SCIMGroupMapping, error) { return scanSCIMMapping(r) })
+		if err != nil {
+			return err
+		}
+		for _, m := range mappings {
+			if err := audit(ctx, tx, m.TenantID, action, scimMappingTarget(m), m); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := change("scim.mapping_deleted", `DELETE FROM scim_group_mapping mp WHERE mp.app_id = $1 AND mp.role = $3
+		AND EXISTS (SELECT 1 FROM scim_group_mapping o WHERE o.tenant_id = mp.tenant_id AND o.app_id = mp.app_id
+			AND lower(o.group_name) = lower(mp.group_name) AND o.role = $2)`, appID, from, to); err != nil {
+		return err
+	}
+	return change("scim.mapping_updated", `UPDATE scim_group_mapping mp SET role = $3, version = $4
+		WHERE mp.app_id = $1 AND mp.role = $2 AND `+liveTenant("mp"), appID, from, to, v)
 }
 
 // reconcileGroupGrants makes each user's group-made grants match the mappings of the groups they are in: a missing
@@ -473,7 +579,7 @@ func reconcileGroupGrants(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, us
 		done[uid] = true
 		rows, err := tx.Query(ctx, `SELECT DISTINCT a.slug, mp.role FROM scim_group_member gm
 			JOIN scim_group g ON g.tenant_id = gm.tenant_id AND g.id = gm.group_id
-			JOIN scim_group_mapping mp ON mp.tenant_id = g.tenant_id AND lower(mp.group_name) = lower(g.display_name)
+			JOIN scim_group_mapping mp ON mp.tenant_id = g.tenant_id AND `+scimGroupMatches+`
 			JOIN app a ON a.id = mp.app_id AND a.status = 'active'
 			JOIN tenant_app ta ON ta.tenant_id = mp.tenant_id AND ta.app_id = a.id AND ta.status = 'enabled'
 			JOIN app_role r ON r.app_id = a.id AND r.name = mp.role
@@ -544,5 +650,45 @@ func reconcileGroupGrants(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, us
 			}
 		}
 	}
-	return nil
+	// the same people's role collections, which their groups may hold, and which may want a role a group no longer
+	// gives (collections.go)
+	return reconcileCollections(ctx, tx, tenantID, users)
+}
+
+// reconcileRejoined gives a person who has just joined, or become active again, the roles their SCIM groups are
+// mapped to and those of their role collections (collections.go). It costs one query for anyone in no group, or in a
+// tenant without mappings, besides the collections'.
+func reconcileRejoined(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID) error {
+	var grouped bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM scim_group_mapping WHERE tenant_id = $1)
+		AND EXISTS (SELECT 1 FROM scim_group_member WHERE tenant_id = $1 AND user_id = $2)`, tenantID, userID).
+		Scan(&grouped); err != nil {
+		return err
+	}
+	if !grouped {
+		return reconcileCollections(ctx, tx, tenantID, []uuid.UUID{userID})
+	}
+	return reconcileGroupGrants(ctx, tx, tenantID, []uuid.UUID{userID}) // which reconciles the collections too
+}
+
+// reconcileEnabledApp grants an app's mapped roles to the group members who lack them, once the app is enabled.
+// Only those are reconciled, so enabling an app again costs one query.
+func reconcileEnabledApp(ctx context.Context, tx pgx.Tx, tenantID, appID uuid.UUID) error {
+	rows, err := tx.Query(ctx, `SELECT DISTINCT gm.user_id FROM scim_group_mapping mp
+		JOIN scim_group g ON g.tenant_id = mp.tenant_id AND `+scimGroupMatches+`
+		JOIN scim_group_member gm ON gm.tenant_id = g.tenant_id AND gm.group_id = g.id
+		JOIN app_role r ON r.app_id = mp.app_id AND r.name = mp.role
+		JOIN membership m ON m.tenant_id = gm.tenant_id AND m.user_id = gm.user_id AND m.status = 'active'
+		WHERE mp.tenant_id = $1 AND mp.app_id = $2 AND NOT EXISTS (SELECT 1 FROM role_grant x
+			WHERE x.tenant_id = mp.tenant_id AND x.subject_type = 'user' AND x.subject_id = gm.user_id
+			AND x.app_id = mp.app_id AND x.role = mp.role AND x.workspace_id IS NULL AND x.status = 'active')
+		ORDER BY gm.user_id`, tenantID, appID)
+	if err != nil {
+		return err
+	}
+	users, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return err
+	}
+	return reconcileGroupGrants(ctx, tx, tenantID, users)
 }

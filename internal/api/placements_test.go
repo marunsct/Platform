@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package api_test
 
 import (
@@ -13,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/marunsct/Platform/internal/api"
 	"github.com/marunsct/Platform/internal/ids"
 	"github.com/marunsct/Platform/internal/lifecycle"
 	"github.com/marunsct/Platform/internal/placement"
@@ -58,9 +61,13 @@ func TestPlatformManagedPlacements(t *testing.T) {
 
 	u, _ := url.Parse(os.Getenv("MATURA_TEST_DATABASE_URL"))
 	port, _ := strconv.Atoi(u.Port())
+	password, ok := u.User.Password()
+	if !ok {
+		password = "unused-in-trust-auth"
+	}
 	op.must(http.StatusCreated, "POST", "/admin/v1/db-servers", map[string]any{
 		"name": "pg-" + sfx, "host": u.Hostname(), "port": port, "admin_user": u.User.Username(),
-		"admin_password": "unused-in-trust-auth", "sslmode": "disable"})
+		"admin_password": password, "sslmode": "disable"})
 	op.must(http.StatusOK, "PUT", "/admin/v1/apps/"+slug, map[string]any{
 		"slug": slug, "name": "Placement test",
 		"auth":  map[string]any{"redirect_uris": []string{"http://localhost:9000/cb"}, "public_client": true},
@@ -175,6 +182,50 @@ func TestPlatformManagedPlacements(t *testing.T) {
 	}
 	cr.Close(ctx)
 
+	// a suspended tenant gets no credentials, in any mode, and a type the SDKs know
+	for _, name := range []string{"sb", "sh"} {
+		op.must(http.StatusOK, "POST", "/admin/v1/tenants/"+tenants[name]+":suspend", map[string]any{"reason": "unpaid"})
+		code, p := app.do("POST", "/v1/apps/"+slug+"/placements/"+tenants[name]+"/credentials", "")
+		if code != http.StatusConflict || !strings.HasSuffix(fmt.Sprint(p["type"]), ":tenant-suspended") {
+			t.Fatalf("%s credentials while suspended: %d %v", name, code, p)
+		}
+	}
+	if n, err := prov.Round(ctx); err != nil || n != 1 { // sb's own role; the shared roles are left alone
+		t.Fatalf("suspend round: %d %v", n, err)
+	}
+	if c, err := connectAs(t, creds["sb"]); err == nil {
+		c.Close(ctx)
+		t.Fatal("a suspended tenant's role connected")
+	}
+	for _, name := range []string{"sb", "sh"} {
+		op.must(http.StatusOK, "POST", "/admin/v1/tenants/"+tenants[name]+":resume", nil)
+	}
+	if n, err := prov.Round(ctx); err != nil || n != 1 {
+		t.Fatalf("resume round: %d %v", n, err)
+	}
+	if code, c := app.do("POST", "/v1/apps/"+slug+"/placements/"+tenants["sb"]+"/credentials", ""); code != http.StatusOK {
+		t.Fatalf("credentials after resume: %d %v", code, c)
+	} else if conn, err := connectAs(t, c); err != nil {
+		t.Fatalf("connect after resume: %v", err)
+	} else {
+		conn.Close(ctx)
+	}
+
+	// credentials are not to be stored, and only the two purposes exist
+	req, _ := http.NewRequest("POST", srv.URL+"/v1/apps/"+slug+"/placements/"+tenants["sa"]+"/credentials", nil)
+	req.SetBasicAuth(app.clientID, app.pass)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK || res.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("credentials: %d, Cache-Control %q", res.StatusCode, res.Header.Get("Cache-Control"))
+	}
+	if code, _ := app.do("POST", "/v1/apps/"+slug+"/placements/"+tenants["sa"]+"/credentials", `{"purpose":"root"}`); code != http.StatusUnprocessableEntity {
+		t.Fatalf("an unknown purpose: %d", code)
+	}
+
 	// ready, then the tenant is deleted: retiring until the app confirms, then dropped
 	if code, p := app.do("POST", "/v1/apps/"+slug+"/placements/"+tenants["da"]+":ready", ""); code != http.StatusOK || p["state"] != "ready" {
 		t.Fatalf("ready: %d %v", code, p)
@@ -226,6 +277,81 @@ func TestPlatformManagedPlacements(t *testing.T) {
 		t.Fatalf("tenant placements: %v", list)
 	}
 	t.Cleanup(func() { dropPlacementStorage(t, slug) })
+}
+
+// TestDedicatedPlacementOverTheAPI: operators set the plan's dedicated flag and assign the server; nobody else can.
+func TestDedicatedPlacementOverTheAPI(t *testing.T) {
+	srv := setup(t)
+	op := client{t: t, srv: srv, user: ids.New(), op: true}
+	alice := client{t: t, srv: srv, user: ids.New()}
+	alice.must(http.StatusOK, "GET", "/v1/me", nil)
+	op.must(http.StatusOK, "PUT", "/admin/v1/apps/silo", map[string]any{
+		"slug": "silo", "name": "Silo",
+		"auth":  map[string]any{"redirect_uris": []string{"http://localhost:9000/cb"}, "public_client": true},
+		"roles": []map[string]any{{"name": "user", "permissions": []string{"thing.read"}}}, "default_role": "user",
+		"tenancy": map[string]any{"modes": []string{"shared", "database"}, "managers": []string{"platform"}},
+	})
+	op.must(http.StatusUnprocessableEntity, "PUT", "/admin/v1/plans/silo", map[string]any{"name": "s", "dedicated": true})
+	plan := op.must(http.StatusOK, "PUT", "/admin/v1/plans/silo", map[string]any{"name": "s", "dedicated": true,
+		"data_mode_required": "database"})
+	if plan["dedicated"] != true {
+		t.Fatalf("plan: %v", plan)
+	}
+	server := func(name string, dedicated bool) string {
+		return op.must(http.StatusCreated, "POST", "/admin/v1/db-servers", map[string]any{"name": name, "host": "db.invalid",
+			"admin_user": "admin", "admin_password": "unused", "dedicated": dedicated})["id"].(string)
+	}
+	shared, own := server("shared", false), server("own", true)
+	tid := alice.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "silo-co", "name": "Silo"})["id"].(string)
+	op.must(http.StatusOK, "PUT", "/admin/v1/tenants/"+tid+"/plan", map[string]any{"plan": "silo"})
+	en := alice.must(http.StatusOK, "PUT", "/v1/tenants/"+tid+"/apps/silo", nil)["placement"].(map[string]any)
+	if en["dedicated"] != true || en["state"] != "requested" || en["error"] != nil {
+		t.Fatalf("enabled: %v", en)
+	}
+	path := "/admin/v1/tenants/" + tid + "/apps/silo/db-server"
+	alice.must(http.StatusForbidden, "PUT", path, map[string]any{"db_server_id": own})
+	op.must(http.StatusUnprocessableEntity, "PUT", path, map[string]any{})
+	op.must(http.StatusUnprocessableEntity, "PUT", path, map[string]any{"db_server_id": shared})
+	op.must(http.StatusNotFound, "PUT", "/admin/v1/tenants/"+tid+"/apps/nothing/db-server",
+		map[string]any{"db_server_id": own})
+	got := op.must(http.StatusOK, "PUT", path, map[string]any{"db_server_id": own})
+	if got["db_server_id"] != own || got["error"] != nil {
+		t.Fatalf("assigned: %v", got)
+	}
+	list := op.must(http.StatusOK, "GET", "/v1/tenants/"+tid+"/placements", nil)["items"].([]any)
+	if list[0].(map[string]any)["db_server_id"] != own {
+		t.Fatalf("placements: %v", list)
+	}
+	list = alice.must(http.StatusOK, "GET", "/v1/tenants/"+tid+"/placements", nil)["items"].([]any)
+	if list[0].(map[string]any)["db_server_id"] != nil {
+		t.Fatalf("a member is told the server: %v", list)
+	}
+	log := alice.must(http.StatusOK, "GET", "/v1/tenants/"+tid+"/audit", nil)
+	if text := fmt.Sprint(log); !strings.Contains(text, "placement.server.assigned") || strings.Contains(text, own) {
+		t.Fatalf("the tenant's audit log: %v", log)
+	}
+}
+
+// TestManifestExtensionsNeedTheAllowList: an app may list only the extensions the operator allows.
+func TestManifestExtensionsNeedTheAllowList(t *testing.T) {
+	srv := setup(t) // allows none
+	op := client{t: t, srv: srv, user: ids.New(), op: true}
+	m := map[string]any{"slug": "vectors", "name": "Vectors",
+		"auth":  map[string]any{"redirect_uris": []string{"http://localhost:9000/cb"}, "public_client": true},
+		"roles": []map[string]any{{"name": "user", "permissions": []string{"thing.read"}}}, "default_role": "user",
+		"tenancy": map[string]any{"modes": []string{"database"}, "managers": []string{"platform"},
+			"extensions": []string{"vector"}}}
+	p := op.must(http.StatusUnprocessableEntity, "PUT", "/admin/v1/apps/vectors", m)
+	if !strings.Contains(fmt.Sprint(p["detail"]), "MATURA_POSTGRES_EXTENSIONS") {
+		t.Fatalf("problem: %v", p)
+	}
+	allowing, _, _, _ := setupPool(t, func(s *api.Server) { s.SetPostgresExtensions([]string{"vector"}) })
+	op.srv = allowing
+	got := op.must(http.StatusOK, "PUT", "/admin/v1/apps/vectors", m)
+	if tenancy := got["app"].(map[string]any)["manifest"].(map[string]any)["tenancy"]; !strings.Contains(
+		fmt.Sprint(tenancy), "vector") {
+		t.Fatalf("manifest: %v", tenancy)
+	}
 }
 
 // TestAppManagedPlacement: an app that keeps its own storage registers it, confirms it ready, and gets no

@@ -36,10 +36,38 @@
       "header": "t=1792140300,v1=f32c6ad98caf7790a8f7717abdcbd61ae68290742d8913cdf5531ca4dc084fb5,v1=0000000000000000000000000000000000000000000000000000000000000000",
       "now": 1792140300,
       "valid": true
+    },
+    {
+      "name": "signature with non-ASCII characters",
+      "body": "{\"specversion\":\"1.0\",\"id\":\"evt_42\",\"source\":\"matura://installation/main\",\"type\":\"matura.membership.added\",\"time\":\"2026-10-16T09:12:03Z\",\"subject\":\"tenants/0192b7a4-6000-7000-8000-000000000001/members/0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11\",\"tenantid\":\"0192b7a4-6000-7000-8000-000000000001\",\"sequence\":\"9\",\"datacontenttype\":\"application/json\",\"data\":{\"object\":\"membership\",\"version\":41,\"membership\":{\"tenant_id\":\"0192b7a4-6000-7000-8000-000000000001\",\"user_id\":\"0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11\",\"tenant_role\":\"admin\",\"status\":\"active\",\"joined_at\":\"2026-10-16T09:12:03Z\",\"version\":41,\"updated_at\":\"2026-10-16T09:12:03Z\"}}}",
+      "header": "t=1792140300,v1=\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9",
+      "now": 1792140360,
+      "valid": false
+    },
+    {
+      "name": "timestamp in non-ASCII digits, signed as sent",
+      "body": "{\"specversion\":\"1.0\",\"id\":\"evt_42\",\"source\":\"matura://installation/main\",\"type\":\"matura.membership.added\",\"time\":\"2026-10-16T09:12:03Z\",\"subject\":\"tenants/0192b7a4-6000-7000-8000-000000000001/members/0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11\",\"tenantid\":\"0192b7a4-6000-7000-8000-000000000001\",\"sequence\":\"9\",\"datacontenttype\":\"application/json\",\"data\":{\"object\":\"membership\",\"version\":41,\"membership\":{\"tenant_id\":\"0192b7a4-6000-7000-8000-000000000001\",\"user_id\":\"0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11\",\"tenant_role\":\"admin\",\"status\":\"active\",\"joined_at\":\"2026-10-16T09:12:03Z\",\"version\":41,\"updated_at\":\"2026-10-16T09:12:03Z\"}}}",
+      "header": "t=\u0661\u0667\u0669\u0662\u0661\u0664\u0660\u0663\u0660\u0660,v1=4329cff06ed3588860b62739754af4d501ae5d4c062556f3d41168c6ce139051",
+      "now": 1792140360,
+      "valid": false
+    },
+    {
+      "name": "timestamp with a superscript digit",
+      "body": "{\"specversion\":\"1.0\",\"id\":\"evt_42\",\"source\":\"matura://installation/main\",\"type\":\"matura.membership.added\",\"time\":\"2026-10-16T09:12:03Z\",\"subject\":\"tenants/0192b7a4-6000-7000-8000-000000000001/members/0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11\",\"tenantid\":\"0192b7a4-6000-7000-8000-000000000001\",\"sequence\":\"9\",\"datacontenttype\":\"application/json\",\"data\":{\"object\":\"membership\",\"version\":41,\"membership\":{\"tenant_id\":\"0192b7a4-6000-7000-8000-000000000001\",\"user_id\":\"0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11\",\"tenant_role\":\"admin\",\"status\":\"active\",\"joined_at\":\"2026-10-16T09:12:03Z\",\"version\":41,\"updated_at\":\"2026-10-16T09:12:03Z\"}}}",
+      "header": "t=179214030\u00b2,v1=f32c6ad98caf7790a8f7717abdcbd61ae68290742d8913cdf5531ca4dc084fb5",
+      "now": 1792140360,
+      "valid": false
+    },
+    {
+      "name": "timestamp too large for a number",
+      "body": "{\"specversion\":\"1.0\",\"id\":\"evt_42\",\"source\":\"matura://installation/main\",\"type\":\"matura.membership.added\",\"time\":\"2026-10-16T09:12:03Z\",\"subject\":\"tenants/0192b7a4-6000-7000-8000-000000000001/members/0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11\",\"tenantid\":\"0192b7a4-6000-7000-8000-000000000001\",\"sequence\":\"9\",\"datacontenttype\":\"application/json\",\"data\":{\"object\":\"membership\",\"version\":41,\"membership\":{\"tenant_id\":\"0192b7a4-6000-7000-8000-000000000001\",\"user_id\":\"0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11\",\"tenant_role\":\"admin\",\"status\":\"active\",\"joined_at\":\"2026-10-16T09:12:03Z\",\"version\":41,\"updated_at\":\"2026-10-16T09:12:03Z\"}}}",
+      "header": "t=9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999,v1=f32c6ad98caf7790a8f7717abdcbd61ae68290742d8913cdf5531ca4dc084fb5",
+      "now": 1792140360,
+      "valid": false
     }
   ],
   "tokens": {
-    "description": "Access tokens to verify with 'now', 'issuer', 'audience' and 'jwks' (contract \u00a72). Accept exactly the 'valid' ones (allow at most 30 s clock leeway); for those, the principal must match and 'has' lists permission checks. 'kind' is the subject's kind (human when the token has no kind claim); 'actor' is the act claim of a delegated token, else null.",
+    "description": "Access tokens to verify with 'now', 'issuer', 'audience' and 'jwks' (contract \u00a72). Accept only access tokens (\u00a72.1: refuse ID, refresh and logout tokens). Accept exactly the 'valid' ones (allow at most 30 s clock leeway); for those, the principal must match and 'has' lists permission checks. 'kind' is the subject's kind (human when the token has no kind claim); 'actor' is the act claim of a delegated token, else null.",
     "issuer": "https://matura.test/realms/matura",
     "audience": "notes",
     "now": 1792140360,
@@ -50,7 +78,7 @@
           "key_ops": [
             "verify"
           ],
-          "n": "xh4h-ck8cTUszuxJICmMKRsi338nkxphL3-4VONc3h-GUTFrs0OLbZ_Sb9FWg3GeE0a7pIk0KdzKTKPmd8TxJ-SeLTXRwWjAgJGz60691Gnu6Pj-NCFKPivGWU0vzVoSjTmaiMoOdNB80_6uXnlSbWu1mXiZcspzL8F67VH6qwW4ndaFbE_YumKxcjjTkF0NQws-i2fTWoM0vRrjWjoR9jwDbbgC02cNhpbNe1d_DLrO3DwmDH7wIRy6BHwA3IkpfjoSzrOZf0MgVP9NaYL_pP3fRaP_ztTM7WjCM8F_HJbvH0tuCB-2tULyfCmTNSTX3uZa7nJTw3FKigrCWnf3Tw",
+          "n": "qgICn73gf_pzcHbHq6e5RFU4MwFiF-kYtGhnWgxQd59ILzDTQlEK9vY9J2SSoqjXLyOmZEmSHaPfkzRh-WzxW5bzObn1lou9RGGMt-4DXWHZb692dkYyE4gInYvb1Lb69aCT9b9BtG4IC4hzI-M5cGHdEVCqeij_U4S5XYjmnbNPxE-zZ_GWmdDIw5N5VisxIp9j8CshyOyed2bVZHhHzC5SB3Ac7uaagjZBTfmJdvMw9CgLHojLL7IgfChdtGFBv4h2uYGuk6WQx5Ne-FpB4W774naOWy_cDVpoeLjLeTFw3i2giJSbd1aPXWHQlIgD931zR-YG8vyDJ2FtkRkoFw",
           "e": "AQAB",
           "kid": "test-key-1",
           "use": "sig",
@@ -61,7 +89,7 @@
     "cases": [
       {
         "name": "valid",
-        "token": "eyJhbGciOiJSUzI1NiIsImtpZCI6InRlc3Qta2V5LTEiLCJ0eXAiOiJKV1QifQ.eyJpc3MiOiJodHRwczovL21hdHVyYS50ZXN0L3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsInN1YiI6IjAxOTJiN2E0LTVjMWUtN2QyYS05ZjAwLTRiMWUyYTljMGQxMSIsImlhdCI6MTc5MjE0MDMwMCwiZXhwIjoxNzkyMTQwNjAwLCJhenAiOiJub3RlcyIsImVtYWlsIjoiYWRhQGV4YW1wbGUudGVzdCIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJuYW1lIjoiQWRhIExvdmVsYWNlIiwidGlkIjoiMDE5MmI3YTQtNjAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwidGVuYW50IjoiYWNtZSIsIndpZCI6IjAxOTJiN2E0LTcwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBhMSIsInRyb2xlcyI6WyJhZG1pbiJdLCJyb2xlcyI6WyJlZGl0b3IiXSwicGVybXMiOlsibm90ZS5yZWFkIiwibm90ZS53cml0ZSJdLCJ2ZXIiOnsidSI6MTIsIm0iOjE1LCJ0IjoxMH0sInBtb2RlIjoic2hhcmVkIiwic2lkIjoic2Vzcy0xIn0.Kg4xfslPlluYe5BkWcelA7P-AGUU7DKDptfoiWL3GLmZZu9VXOds1goLGwkUrQG5eyjREbRc8EkRzG-4imT6bam8Eyn7hgysnT_Li2Rb5kUbSrwgEWS9XIjQLtPdjXFileBrzaNknshcVhXfM8DaqCpJJ5YVW0KihDSagqnR6aV5DpMEXNqGqP-B5iShdw8VOXTBFMf3fUHISRY9AHXLmk4G0rPbvEvWxgrMZm1ilkHTNjcAmieFNPLkuIoevcCTRddNrl3n5hAkIGs19LTCDi1H7KyeYcEsTareHPc12b9WWeUlbpq142s4W3pwgmSEVjEH0NoGdHHpGikSjDychw",
+        "token": "eyJhbGciOiJSUzI1NiIsImtpZCI6InRlc3Qta2V5LTEiLCJ0eXAiOiJKV1QifQ.eyJ0eXAiOiJCZWFyZXIiLCJpc3MiOiJodHRwczovL21hdHVyYS50ZXN0L3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsInN1YiI6IjAxOTJiN2E0LTVjMWUtN2QyYS05ZjAwLTRiMWUyYTljMGQxMSIsImlhdCI6MTc5MjE0MDMwMCwiZXhwIjoxNzkyMTQwNjAwLCJhenAiOiJub3RlcyIsImVtYWlsIjoiYWRhQGV4YW1wbGUudGVzdCIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJuYW1lIjoiQWRhIExvdmVsYWNlIiwidGlkIjoiMDE5MmI3YTQtNjAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwidGVuYW50IjoiYWNtZSIsIndpZCI6IjAxOTJiN2E0LTcwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBhMSIsInRyb2xlcyI6WyJhZG1pbiJdLCJyb2xlcyI6WyJlZGl0b3IiXSwicGVybXMiOlsibm90ZS5yZWFkIiwibm90ZS53cml0ZSJdLCJ2ZXIiOnsidSI6MTIsIm0iOjE1LCJ0IjoxMH0sInBtb2RlIjoic2hhcmVkIiwic2lkIjoic2Vzcy0xIn0.lZTI7vJve75vjc4o98-AloC_zGAWnMlKB8fkIny_hY5X5_PH7nH9eaqREqn_ynmEugruNpG8os_EwRwxpYeF76z4ZBU_vz8tkFdsLxIvkbpP3jGg1a1N4Nh6urTHGEbxXL5xqONr_P5LHVuIlAiHQXSjNnLPBsdoOzNpQeio9z7TM4X4OBwIHoFCEgVU-CQ-3KEYZgmWgv1mO3SPvi51C-BPZVE4rYG_p78CI28rpbCWbdKaN38G8xLJYRTxioqEd0DHj3-cLk7WHyiK1_RN6y0BZOj3ldLnGQ8eadiB2e2vEiSjOylaxYDTF64lER5Hc6yl0yziRGSa8MFqBgpzaQ",
         "valid": true,
         "principal": {
           "user_id": "0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11",
@@ -91,7 +119,7 @@
       },
       {
         "name": "wildcard permission",
-        "token": "eyJhbGciOiJSUzI1NiIsImtpZCI6InRlc3Qta2V5LTEiLCJ0eXAiOiJKV1QifQ.eyJpc3MiOiJodHRwczovL21hdHVyYS50ZXN0L3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsInN1YiI6IjAxOTJiN2E0LTVjMWUtN2QyYS05ZjAwLTRiMWUyYTljMGQxMSIsImlhdCI6MTc5MjE0MDMwMCwiZXhwIjoxNzkyMTQwNjAwLCJhenAiOiJub3RlcyIsImVtYWlsIjoiYWRhQGV4YW1wbGUudGVzdCIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJuYW1lIjoiQWRhIExvdmVsYWNlIiwidGlkIjoiMDE5MmI3YTQtNjAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwidGVuYW50IjoiYWNtZSIsIndpZCI6IjAxOTJiN2E0LTcwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBhMSIsInRyb2xlcyI6WyJhZG1pbiJdLCJyb2xlcyI6WyJhZG1pbiJdLCJwZXJtcyI6WyIqIl0sInZlciI6eyJ1IjoxMiwibSI6MTUsInQiOjEwfSwicG1vZGUiOiJzaGFyZWQiLCJzaWQiOiJzZXNzLTEifQ.PE_pPNgwa_-7nc5hmYb2s1fPhyBA5oPb19zSKzeYWXJlIA8exwWa4rliT2npEgg9q8bpKrRRuERZDICCd6gLAB03rYzLqTvobFVIzRIrwr1w4FiVs2i90W7JO5WUyg_0Z1HHN7YBAolnBpwKGeafPxLPPGxg9Kt3S6KuNQihJ124oLr1FnWII2rZqVUdxphE_92t0FqWFAFDINO6bShuBQvF-ZWtRzbCM8Wvd0k2kq7pG8z5W01FmuxebYTjKlv0ny-Pzj1zt9Fa7T6zOjJGlSD6yBU3ocyHgST0t9e3LNHpyWf5eXOFqkX9Hg3xrzzhKkmmgs-_bYBtb17cuBJgNA",
+        "token": "eyJhbGciOiJSUzI1NiIsImtpZCI6InRlc3Qta2V5LTEiLCJ0eXAiOiJKV1QifQ.eyJ0eXAiOiJCZWFyZXIiLCJpc3MiOiJodHRwczovL21hdHVyYS50ZXN0L3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsInN1YiI6IjAxOTJiN2E0LTVjMWUtN2QyYS05ZjAwLTRiMWUyYTljMGQxMSIsImlhdCI6MTc5MjE0MDMwMCwiZXhwIjoxNzkyMTQwNjAwLCJhenAiOiJub3RlcyIsImVtYWlsIjoiYWRhQGV4YW1wbGUudGVzdCIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJuYW1lIjoiQWRhIExvdmVsYWNlIiwidGlkIjoiMDE5MmI3YTQtNjAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwidGVuYW50IjoiYWNtZSIsIndpZCI6IjAxOTJiN2E0LTcwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBhMSIsInRyb2xlcyI6WyJhZG1pbiJdLCJyb2xlcyI6WyJhZG1pbiJdLCJwZXJtcyI6WyIqIl0sInZlciI6eyJ1IjoxMiwibSI6MTUsInQiOjEwfSwicG1vZGUiOiJzaGFyZWQiLCJzaWQiOiJzZXNzLTEifQ.IAU7Fk6B9KZAq1uppgBjQhanPCxBv0KufDap7UhSnUoZLO2CDocmPpv94oJFmL1FQrE3ow1UbICAY1L-YNvpJBrLOC1tcdd95-DmkqO96JgkNK77xFUKPAKy7yIaO6tCU-0zTOyxjz66f5ovdr8Wa3T7mWywM8ooPBOu6MFmdbNGALMi2JeYR8ATQ5X2ObmNS0UDUBYt7buUC7HpHcg1r1Et39Mp1cquko_fX673munnnlVn6qduXU1lrTBtMpf1VxWxHUxEssGCclhnnc2c2c_TTMrPA3RFZ1QAZvBPvqvNuzJpf6bxIBCekB0iU6TZPV9ItVobLRIkp-ecTxFGqw",
         "valid": true,
         "principal": {
           "user_id": "0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11",
@@ -121,7 +149,7 @@
       {
         "name": "no tenant (signed in, no tenant chosen)",
         "valid": true,
-        "token": "eyJhbGciOiJSUzI1NiIsImtpZCI6InRlc3Qta2V5LTEiLCJ0eXAiOiJKV1QifQ.eyJpc3MiOiJodHRwczovL21hdHVyYS50ZXN0L3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsInN1YiI6IjAxOTJiN2E0LTVjMWUtN2QyYS05ZjAwLTRiMWUyYTljMGQxMSIsImlhdCI6MTc5MjE0MDMwMCwiZXhwIjoxNzkyMTQwNjAwLCJhenAiOiJub3RlcyIsImVtYWlsIjoiYWRhQGV4YW1wbGUudGVzdCIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJuYW1lIjoiQWRhIExvdmVsYWNlIiwidHJvbGVzIjpbImFkbWluIl0sInJvbGVzIjpbImVkaXRvciJdLCJwZXJtcyI6W10sInZlciI6eyJ1IjoxMiwibSI6MTUsInQiOjEwfSwic2lkIjoic2Vzcy0xIn0.pxVCCtnbbKHCzqu2kqWuLfkbw2eSZRLxmlZy5brfjI-xBGM6SXluhRktq3M5zIijOguyAus7-zhwRPZY8jhUj6-lz3nNP6vRHBhIaLWEo2EeGechBtniwJif3fJOLEu87Mb9wWLPVACn38A82J0OOayd3DhUIsgl_UfMUWh6aRgtLEk_FWB14Xh5xRqoWg2-U2djiVZ7FEfb_w9NuEDgk40rZPuPf8naBZPEqN8WNiMjpe83_HmwIolMjmVv-zGS2PygPrsqpQotLBijrLbbBcmcl8z-C4VuB_c5HHe8yYYq8lzCYUWIGKobPa-dxv7K-kM-zPlOTuT4iwMkagYVQA",
+        "token": "eyJhbGciOiJSUzI1NiIsImtpZCI6InRlc3Qta2V5LTEiLCJ0eXAiOiJKV1QifQ.eyJ0eXAiOiJCZWFyZXIiLCJpc3MiOiJodHRwczovL21hdHVyYS50ZXN0L3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsInN1YiI6IjAxOTJiN2E0LTVjMWUtN2QyYS05ZjAwLTRiMWUyYTljMGQxMSIsImlhdCI6MTc5MjE0MDMwMCwiZXhwIjoxNzkyMTQwNjAwLCJhenAiOiJub3RlcyIsImVtYWlsIjoiYWRhQGV4YW1wbGUudGVzdCIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJuYW1lIjoiQWRhIExvdmVsYWNlIiwidHJvbGVzIjpbImFkbWluIl0sInJvbGVzIjpbImVkaXRvciJdLCJwZXJtcyI6W10sInZlciI6eyJ1IjoxMiwibSI6MTUsInQiOjEwfSwic2lkIjoic2Vzcy0xIn0.ohG6vWJk_pTfVXlBlUhBA26KK6FJ5THa-QGzqStWAZ1FPVInHw7p6sAXUKjpi1I3CFWJsMWFsVfNDTqCHJBV8Tz2QSeiKu8l6p9sOY3RANAxA9j1pYPoeb6754I-9VCkWcnCS_UsEqpU-oc4PIFj7ZW24ZwDXHYKbkh-ItbRwUX6BHpFkR6H-Y-m5YTmswcEXwZZIlX_Wg5ZrrqseFBUlcSHZxpzObNfAmOchBxctniUCXzKPzbpzQ26WcOWs6IzUFGxpO1p1rCc6zo5NFFSdJsEHEQaZyZeQquW4NqzjbsfnbAy5F-1qCSOoQxJzCFllefZzbT3Qrb0xXLlFUTiCA",
         "principal": {
           "user_id": "0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11",
           "tenant_id": null,
@@ -147,7 +175,7 @@
       },
       {
         "name": "agent (client credentials)",
-        "token": "eyJhbGciOiJSUzI1NiIsImtpZCI6InRlc3Qta2V5LTEiLCJ0eXAiOiJKV1QifQ.eyJpc3MiOiJodHRwczovL21hdHVyYS50ZXN0L3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsInN1YiI6IjAxOTJiN2E0LTkwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBjMSIsImlhdCI6MTc5MjE0MDMwMCwiZXhwIjoxNzkyMTQwNjAwLCJhenAiOiJhZ2VudC0zZjljMmExYjdkNGUiLCJjbGllbnRfaWQiOiJhZ2VudC0zZjljMmExYjdkNGUiLCJraW5kIjoiYWdlbnQiLCJ0aWQiOiIwMTkyYjdhNC02MDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJ0ZW5hbnQiOiJhY21lIiwid2lkIjoiMDE5MmI3YTQtNzAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMGExIiwidHJvbGVzIjpbIm1lbWJlciJdLCJyb2xlcyI6WyJ3cml0ZXIiXSwicGVybXMiOlsibm90ZS5yZWFkIiwibm90ZS53cml0ZSJdLCJ2ZXIiOnsidSI6MywibSI6NCwidCI6MTB9LCJwbW9kZSI6InNoYXJlZCJ9.CZXrjIspwBmP0M8dazp_67iUYlOLYQEtgG6d4_nHg66piInf4XY9B0YE7Hbh_9NgIeas6sQg_Oilej6peJygHIWEgh6hkntHm_Wz61ChN-eTMoqIaz_cg_V8HvVxzo8t5rqRMkW5yTwJgzUuMbeDeFnrsRdk4Sm93Cm4AQh1cMSWNgZxLsOB9L77Fa_LZ-fiQ1uBoeeMPsN49PJdZOHM31pMNR8GOllIvfsyF1rrJh7mNl39HkOAOVYmgzbZXsGR5s-8VLyOuelTs-Kmf3YuXT19qfixO-pfPq0wshkyYlsRgVQPf2XVb_4Cpy83ppVjuROwqrJ7MSyBO4YPx6hVFg",
+        "token": "eyJhbGciOiJSUzI1NiIsImtpZCI6InRlc3Qta2V5LTEiLCJ0eXAiOiJKV1QifQ.eyJ0eXAiOiJCZWFyZXIiLCJpc3MiOiJodHRwczovL21hdHVyYS50ZXN0L3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsInN1YiI6IjAxOTJiN2E0LTkwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBjMSIsImlhdCI6MTc5MjE0MDMwMCwiZXhwIjoxNzkyMTQwNjAwLCJhenAiOiJhZ2VudC0zZjljMmExYjdkNGUiLCJjbGllbnRfaWQiOiJhZ2VudC0zZjljMmExYjdkNGUiLCJraW5kIjoiYWdlbnQiLCJ0aWQiOiIwMTkyYjdhNC02MDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJ0ZW5hbnQiOiJhY21lIiwid2lkIjoiMDE5MmI3YTQtNzAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMGExIiwidHJvbGVzIjpbIm1lbWJlciJdLCJyb2xlcyI6WyJ3cml0ZXIiXSwicGVybXMiOlsibm90ZS5yZWFkIiwibm90ZS53cml0ZSJdLCJ2ZXIiOnsidSI6MywibSI6NCwidCI6MTB9LCJwbW9kZSI6InNoYXJlZCJ9.IZUNJgceeno9v4SkFhb-wpeKv1_KbOINR5d2lUGIwc50L41TI5At0j4TVllsqx16rfhNV9ZnqxU5Lv-e9NkdmHvkO9byUsMHXJMw2SUEYxhx3O4hXZrEDufvt8ClrhRzWIeBJ113Ukll8PYuL75FryIdfaXIy_6DZrHj9oedfNCyHetfRluxSU_kAeUDgrlpOhMPYwiDt1c1coiemurv6Iqk2zzJsJ4XbEzfVEtjwd_oBdYOYn7201cKxKCO7Hw52rsSoSyW_kLutfbGgp_pXb_yiqSQqacS49JHjbbGr3-CCfZlPd78KVmEXFWivwSpxhb-WuobAUyZ9FCtui2k5g",
         "valid": true,
         "principal": {
           "user_id": "0192b7a4-9000-7000-8000-0000000000c1",
@@ -177,7 +205,7 @@
       },
       {
         "name": "delegated (an agent acting for a person)",
-        "token": "eyJhbGciOiJSUzI1NiIsImtpZCI6InRlc3Qta2V5LTEiLCJ0eXAiOiJKV1QifQ.eyJpc3MiOiJodHRwczovL21hdHVyYS50ZXN0L3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsInN1YiI6IjAxOTJiN2E0LTVjMWUtN2QyYS05ZjAwLTRiMWUyYTljMGQxMSIsImlhdCI6MTc5MjE0MDMwMCwiZXhwIjoxNzkyMTQwNjAwLCJhenAiOiJhZ2VudC0zZjljMmExYjdkNGUiLCJlbWFpbCI6ImFkYUBleGFtcGxlLnRlc3QiLCJlbWFpbF92ZXJpZmllZCI6dHJ1ZSwibmFtZSI6IkFkYSBMb3ZlbGFjZSIsInRpZCI6IjAxOTJiN2E0LTYwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsInRlbmFudCI6ImFjbWUiLCJ3aWQiOiIwMTkyYjdhNC03MDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwYTEiLCJ0cm9sZXMiOltdLCJyb2xlcyI6WyJlZGl0b3IiXSwicGVybXMiOlsibm90ZS5yZWFkIl0sInZlciI6eyJ1IjoxMiwibSI6MTUsInQiOjEwfSwicG1vZGUiOiJzaGFyZWQiLCJraW5kIjoiaHVtYW4iLCJhY3QiOnsic3ViIjoiMDE5MmI3YTQtOTAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMGMxIiwia2luZCI6ImFnZW50IiwiY2xpZW50X2lkIjoiYWdlbnQtM2Y5YzJhMWI3ZDRlIn19.Mx9ZcaWWYHIVA5Y5x0hNizu8S4Qmtxl4hwFPkShAJsk2Aj7F4haQKZSTG8v0El6axoBwEcE-XXNZFnK85ajL8fKIJxHkQLnXjrkzHTfWPkKMr5qsAsvkRrOuftNq6LbpvG1AMhSCPsjwJbfw0aVEX9pmJLsxvL61uojjX5Cenrm968yMD-f1NTBfTvYI7PZo8FYJcEIQckIHeMXnU4DCe9Q4OxS9CIlk2Wba6bq3LGoyuygWm1bs9rRSlDIQfEny9bv0QcSZlGUyopiMEnTDp_UgXP68EZc9WPpZ32tE2ctWu6-F4_ByMTPIljol7YIV8chvCQ78_RwSGcVHGwPVPA",
+        "token": "eyJhbGciOiJSUzI1NiIsImtpZCI6InRlc3Qta2V5LTEiLCJ0eXAiOiJKV1QifQ.eyJ0eXAiOiJCZWFyZXIiLCJpc3MiOiJodHRwczovL21hdHVyYS50ZXN0L3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsInN1YiI6IjAxOTJiN2E0LTVjMWUtN2QyYS05ZjAwLTRiMWUyYTljMGQxMSIsImlhdCI6MTc5MjE0MDMwMCwiZXhwIjoxNzkyMTQwNjAwLCJhenAiOiJhZ2VudC0zZjljMmExYjdkNGUiLCJlbWFpbCI6ImFkYUBleGFtcGxlLnRlc3QiLCJlbWFpbF92ZXJpZmllZCI6dHJ1ZSwibmFtZSI6IkFkYSBMb3ZlbGFjZSIsInRpZCI6IjAxOTJiN2E0LTYwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsInRlbmFudCI6ImFjbWUiLCJ3aWQiOiIwMTkyYjdhNC03MDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwYTEiLCJ0cm9sZXMiOltdLCJyb2xlcyI6WyJlZGl0b3IiXSwicGVybXMiOlsibm90ZS5yZWFkIl0sInZlciI6eyJ1IjoxMiwibSI6MTUsInQiOjEwfSwicG1vZGUiOiJzaGFyZWQiLCJraW5kIjoiaHVtYW4iLCJhY3QiOnsic3ViIjoiMDE5MmI3YTQtOTAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMGMxIiwia2luZCI6ImFnZW50IiwiY2xpZW50X2lkIjoiYWdlbnQtM2Y5YzJhMWI3ZDRlIn19.KZg8EKosjcu15jnq8kSqmSr3Y6HFFuMNoJ1hNdCPW87qmWsm1XBqCK1l3zJn-G3VOxJYBAZVwzYohMiy48MER-KC5cEOnbrVOlCAZ1xL1SESDNaH1GqnPALF0k60TcQyNrsVvCYofP6z_aDsHe5E2ZG7oKmLdQMP9u6yC35y0xlUjqHJzcfzMFjmtbE5Pv5JGud0CGKWbWNZutOJGn6Oy30xtuDzVQs-MrLSqcllKAKpj8f5cBLHnQJ1VvsRlfKcHsCnpPGzLV2LXOSglkEDNZRTLbKKRJNdg0NNX2HKnVuNYowkyqLWLQak9G42TdrJmsMVxg8XuV9wqnY52MkUnw",
         "valid": true,
         "principal": {
           "user_id": "0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11",
@@ -207,44 +235,154 @@
         }
       },
       {
+        "name": "no typ claim (an issuer that does not set one)",
+        "token": "eyJhbGciOiJSUzI1NiIsImtpZCI6InRlc3Qta2V5LTEiLCJ0eXAiOiJKV1QifQ.eyJpc3MiOiJodHRwczovL21hdHVyYS50ZXN0L3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsInN1YiI6IjAxOTJiN2E0LTVjMWUtN2QyYS05ZjAwLTRiMWUyYTljMGQxMSIsImlhdCI6MTc5MjE0MDMwMCwiZXhwIjoxNzkyMTQwNjAwLCJhenAiOiJub3RlcyIsImVtYWlsIjoiYWRhQGV4YW1wbGUudGVzdCIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJuYW1lIjoiQWRhIExvdmVsYWNlIiwidGlkIjoiMDE5MmI3YTQtNjAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwidGVuYW50IjoiYWNtZSIsIndpZCI6IjAxOTJiN2E0LTcwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBhMSIsInRyb2xlcyI6WyJhZG1pbiJdLCJyb2xlcyI6WyJlZGl0b3IiXSwicGVybXMiOlsibm90ZS5yZWFkIiwibm90ZS53cml0ZSJdLCJ2ZXIiOnsidSI6MTIsIm0iOjE1LCJ0IjoxMH0sInBtb2RlIjoic2hhcmVkIiwic2lkIjoic2Vzcy0xIn0.VlaSas6G99EoJ122mJvRtleHTgkV63LSaDcBmEtH27aYWp2lQiuw0R7F3H68_V7pQ5XtwiodlLtOWAZ8EpL6ONpB6yaJbemzb0NghFiQ2Yerti9q7ouXDxnBFkpoLoGG0uQdduOndixwKRB2npP-aVyAVvrJHzUs68a-ERRSjDZrV_ZmGTeESyV9eW7MYZyzKB1dDyOG1LGJ5GPdekLRWTHWMRYSzvcL0nIJS4DGJKSCm6xksxRvGOGoKHnoyqNTQxERgT_6xx-_dELIIjxckmDIBwEF7fNIJLIBanO6CqbU_0Unj37wZpSL8fkOoVqBDenjRlXDogYIG63ar0cVHg",
+        "valid": true,
+        "principal": {
+          "user_id": "0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11",
+          "tenant_id": "0192b7a4-6000-7000-8000-000000000001",
+          "tenant_slug": "acme",
+          "workspace_id": "0192b7a4-7000-7000-8000-0000000000a1",
+          "tenant_roles": [
+            "admin"
+          ],
+          "roles": [
+            "editor"
+          ],
+          "permissions": [
+            "note.read",
+            "note.write"
+          ],
+          "email": "ada@example.test",
+          "placement_mode": "shared",
+          "kind": "human",
+          "actor": null,
+          "has": {
+            "note.read": true,
+            "note.write": true,
+            "note.delete": false
+          }
+        }
+      },
+      {
+        "name": "at+jwt header type (RFC 9068)",
+        "token": "eyJhbGciOiJSUzI1NiIsImtpZCI6InRlc3Qta2V5LTEiLCJ0eXAiOiJhdCtqd3QifQ.eyJ0eXAiOiJCZWFyZXIiLCJpc3MiOiJodHRwczovL21hdHVyYS50ZXN0L3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsInN1YiI6IjAxOTJiN2E0LTVjMWUtN2QyYS05ZjAwLTRiMWUyYTljMGQxMSIsImlhdCI6MTc5MjE0MDMwMCwiZXhwIjoxNzkyMTQwNjAwLCJhenAiOiJub3RlcyIsImVtYWlsIjoiYWRhQGV4YW1wbGUudGVzdCIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJuYW1lIjoiQWRhIExvdmVsYWNlIiwidGlkIjoiMDE5MmI3YTQtNjAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwidGVuYW50IjoiYWNtZSIsIndpZCI6IjAxOTJiN2E0LTcwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBhMSIsInRyb2xlcyI6WyJhZG1pbiJdLCJyb2xlcyI6WyJlZGl0b3IiXSwicGVybXMiOlsibm90ZS5yZWFkIiwibm90ZS53cml0ZSJdLCJ2ZXIiOnsidSI6MTIsIm0iOjE1LCJ0IjoxMH0sInBtb2RlIjoic2hhcmVkIiwic2lkIjoic2Vzcy0xIn0.SENnsttHqwvpY4KtVRoD9Bk-tafcRJ0PvRY1kmSn0K-5024WkTGm7x982VTTRBVymTGGEPR9o_vGauD5qZD4Pk_wg9ZOP3Jj7SMt0Imya8JblZuA1X-nWD_WHAcMqctv3z_WD3Ivfbr3EtWO2uIxDGUWpl43jxEO8qrvds9Yw0-dxr6wadtfThbMNSs6di8KxiQ8Rcf8osWbNQhAKcoZ6J4fKv3vKpJtbAy7IIo4N_x07n8ZyjxE0wSk7PAkcmiWqkcmbK52TdHGInuUvpM3jLYKchwLqovoY-gdZ3_P-t7JQvDZB2map62lS9oXbeYdkAaaCIJyKOfM8wez1d5tHg",
+        "valid": true,
+        "principal": {
+          "user_id": "0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11",
+          "tenant_id": "0192b7a4-6000-7000-8000-000000000001",
+          "tenant_slug": "acme",
+          "workspace_id": "0192b7a4-7000-7000-8000-0000000000a1",
+          "tenant_roles": [
+            "admin"
+          ],
+          "roles": [
+            "editor"
+          ],
+          "permissions": [
+            "note.read",
+            "note.write"
+          ],
+          "email": "ada@example.test",
+          "placement_mode": "shared",
+          "kind": "human",
+          "actor": null,
+          "has": {
+            "note.read": true,
+            "note.write": true,
+            "note.delete": false
+          }
+        }
+      },
+      {
+        "name": "ID token",
+        "valid": false,
+        "token": "eyJhbGciOiJSUzI1NiIsImtpZCI6InRlc3Qta2V5LTEiLCJ0eXAiOiJKV1QifQ.eyJ0eXAiOiJJRCIsImlzcyI6Imh0dHBzOi8vbWF0dXJhLnRlc3QvcmVhbG1zL21hdHVyYSIsImF1ZCI6Im5vdGVzIiwic3ViIjoiMDE5MmI3YTQtNWMxZS03ZDJhLTlmMDAtNGIxZTJhOWMwZDExIiwiaWF0IjoxNzkyMTQwMzAwLCJleHAiOjE3OTIxNDA2MDAsImF6cCI6Im5vdGVzIiwiZW1haWwiOiJhZGFAZXhhbXBsZS50ZXN0IiwiZW1haWxfdmVyaWZpZWQiOnRydWUsIm5hbWUiOiJBZGEgTG92ZWxhY2UiLCJ0aWQiOiIwMTkyYjdhNC02MDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJ0ZW5hbnQiOiJhY21lIiwid2lkIjoiMDE5MmI3YTQtNzAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMGExIiwidHJvbGVzIjpbImFkbWluIl0sInJvbGVzIjpbImVkaXRvciJdLCJwZXJtcyI6WyJub3RlLnJlYWQiLCJub3RlLndyaXRlIl0sInZlciI6eyJ1IjoxMiwibSI6MTUsInQiOjEwfSwicG1vZGUiOiJzaGFyZWQiLCJzaWQiOiJzZXNzLTEiLCJub25jZSI6Im4tMSIsImF0X2hhc2giOiJ4NFhmMHY5QXFFd00xYzNiUnIyazVBIn0.Tm5lEM8ZGr58wuPxN69_OjKJ7vZZTVNKB8RUNCi-_-8lvXTPjZuClzk21r-bnHR98F_wMuXYk6HcBPh5Jkc3nLvXJFcyuZjyM9zyuCOMWasd7HiutQ-SK11NXgPPUumf5PwjWK9x0lY6uDAI4IAsfEymf5k7KJLGMvrGwm5ShtCeyQRVRHmEP4e1lK6G0Jkr7in4z2NBwTfEiroVnMQa3LS7JEF__Y9TvA6tKdoXnE_AqhWpCq4MqjihDo9tGZblWTqHdqhXmFsOYltDyCeLLRxyOwGA9rs2bda88JnMM7O4M6gnLhJbyeyeEeJhWUd8fys3MxWboK8HWkoTfs5YtQ"
+      },
+      {
+        "name": "ID token with nothing but its typ",
+        "token": "eyJhbGciOiJSUzI1NiIsImtpZCI6InRlc3Qta2V5LTEiLCJ0eXAiOiJKV1QifQ.eyJ0eXAiOiJJRCIsImlzcyI6Imh0dHBzOi8vbWF0dXJhLnRlc3QvcmVhbG1zL21hdHVyYSIsImF1ZCI6Im5vdGVzIiwic3ViIjoiMDE5MmI3YTQtNWMxZS03ZDJhLTlmMDAtNGIxZTJhOWMwZDExIiwiaWF0IjoxNzkyMTQwMzAwLCJleHAiOjE3OTIxNDA2MDAsImF6cCI6Im5vdGVzIiwiZW1haWwiOiJhZGFAZXhhbXBsZS50ZXN0IiwiZW1haWxfdmVyaWZpZWQiOnRydWUsIm5hbWUiOiJBZGEgTG92ZWxhY2UiLCJ0aWQiOiIwMTkyYjdhNC02MDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJ0ZW5hbnQiOiJhY21lIiwid2lkIjoiMDE5MmI3YTQtNzAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMGExIiwidHJvbGVzIjpbImFkbWluIl0sInJvbGVzIjpbImVkaXRvciJdLCJwZXJtcyI6WyJub3RlLnJlYWQiLCJub3RlLndyaXRlIl0sInZlciI6eyJ1IjoxMiwibSI6MTUsInQiOjEwfSwicG1vZGUiOiJzaGFyZWQiLCJzaWQiOiJzZXNzLTEifQ.Yz442ZvIyikqgruhwW15vu8NuXkQTfil-oPVDnWbwKFP2hrpHlVLghI_OKQPU2cm3GqSc5Oq8irGO2hKLRcC0zapw9Y81RpF_m89EDb1q51rOlkGCFFi3_9cQxQ69WwLylZ0HlIpNDqo4fzCt9RljKIg1kHO0PU_TdC2cHPBsFJC6hog6C8XJ45vUHX-vBUZOwxTEf-aOuRX5O-t9QMaCLHr0fouCvGTv8wMNfIrIE8d07SfWk2keaJISP-WAr2UO125qZ6yrmla6KS76nzrZDAXeQN1dgDALqBKNVmqlaIb1MD-irJPZMSOAOCIZvT_In2qqItCpBoj-7sUqska_w",
+        "valid": false
+      },
+      {
+        "name": "ID token without a typ claim (nonce)",
+        "token": "eyJhbGciOiJSUzI1NiIsImtpZCI6InRlc3Qta2V5LTEiLCJ0eXAiOiJKV1QifQ.eyJpc3MiOiJodHRwczovL21hdHVyYS50ZXN0L3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsInN1YiI6IjAxOTJiN2E0LTVjMWUtN2QyYS05ZjAwLTRiMWUyYTljMGQxMSIsImlhdCI6MTc5MjE0MDMwMCwiZXhwIjoxNzkyMTQwNjAwLCJhenAiOiJub3RlcyIsImVtYWlsIjoiYWRhQGV4YW1wbGUudGVzdCIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJuYW1lIjoiQWRhIExvdmVsYWNlIiwidGlkIjoiMDE5MmI3YTQtNjAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwidGVuYW50IjoiYWNtZSIsIndpZCI6IjAxOTJiN2E0LTcwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBhMSIsInRyb2xlcyI6WyJhZG1pbiJdLCJyb2xlcyI6WyJlZGl0b3IiXSwicGVybXMiOlsibm90ZS5yZWFkIiwibm90ZS53cml0ZSJdLCJ2ZXIiOnsidSI6MTIsIm0iOjE1LCJ0IjoxMH0sInBtb2RlIjoic2hhcmVkIiwic2lkIjoic2Vzcy0xIiwibm9uY2UiOiJuLTEifQ.pLGxh-kOYiLy9TWFoyt8smX43xrQP2wGX5DesmXFguzVqpQvumoR9qEUetqpbmiXzMpwsI9r2-1tSV6J6QrDZaDNWQez5c6X6BG26kBJWf5F1EG7PWk8B_Xx2LRMTI1q72N7-jHvGmoKPxmh8DX7rYlRWBOAtvXp9kKz8ViZEiWcLVXkewNP0ZvpGb1Pf4ydjzhvZ3SsJyARZEqHVV_06tL_i5-mVLXTHjtq239WwFwrpaZXgTTAtWaUREr9m158OU9oaK1XKLMRwWRXtWGEpvC081KK61qffjkYdcCXs9h2jzzAGVSLJG-Abwl364a6l82pXBQpJYlVYfe38gUKLw",
+        "valid": false
+      },
+      {
+        "name": "ID token without a typ claim (at_hash)",
+        "valid": false,
+        "token": "eyJhbGciOiJSUzI1NiIsImtpZCI6InRlc3Qta2V5LTEiLCJ0eXAiOiJKV1QifQ.eyJpc3MiOiJodHRwczovL21hdHVyYS50ZXN0L3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsInN1YiI6IjAxOTJiN2E0LTVjMWUtN2QyYS05ZjAwLTRiMWUyYTljMGQxMSIsImlhdCI6MTc5MjE0MDMwMCwiZXhwIjoxNzkyMTQwNjAwLCJhenAiOiJub3RlcyIsImVtYWlsIjoiYWRhQGV4YW1wbGUudGVzdCIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJuYW1lIjoiQWRhIExvdmVsYWNlIiwidGlkIjoiMDE5MmI3YTQtNjAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwidGVuYW50IjoiYWNtZSIsIndpZCI6IjAxOTJiN2E0LTcwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBhMSIsInRyb2xlcyI6WyJhZG1pbiJdLCJyb2xlcyI6WyJlZGl0b3IiXSwicGVybXMiOlsibm90ZS5yZWFkIiwibm90ZS53cml0ZSJdLCJ2ZXIiOnsidSI6MTIsIm0iOjE1LCJ0IjoxMH0sInBtb2RlIjoic2hhcmVkIiwic2lkIjoic2Vzcy0xIiwiYXRfaGFzaCI6Ing0WGYwdjlBcUV3TTFjM2JScjJrNUEifQ.bz8SnsiQ6tECRjF27psPRF_IGPfD8nWmFCmZCC2O05Jznuo4yaC4wBcd2dp4mDZIGkmAQdO7OohL53Fsun3htjlf2gEJrO6dT9gh8X4Ndu1xq-jO0qIhNXd3kZeI6A9DPYHz5paSXxQN321T8pdbKyhE6dDTphw6_1u8YqtZKEXJYRkvPaNv_HAg_yfcYH_qaE0VPi0d96GUO1jK6e4nP5aU1_4SRWBrFIYwmQIDPnMRe3cv0g1kjEnDOvyMmqoHabmTT1oAmQloTKahoL4jgw0RK5B5DPpagNN3mIQpwmUerPo-n9VfTKRGCFLFd5nBsy8F_sNw5oemR7RituynlQ"
+      },
+      {
+        "name": "ID token with an at+jwt header",
+        "token": "eyJhbGciOiJSUzI1NiIsImtpZCI6InRlc3Qta2V5LTEiLCJ0eXAiOiJhdCtqd3QifQ.eyJ0eXAiOiJJRCIsImlzcyI6Imh0dHBzOi8vbWF0dXJhLnRlc3QvcmVhbG1zL21hdHVyYSIsImF1ZCI6Im5vdGVzIiwic3ViIjoiMDE5MmI3YTQtNWMxZS03ZDJhLTlmMDAtNGIxZTJhOWMwZDExIiwiaWF0IjoxNzkyMTQwMzAwLCJleHAiOjE3OTIxNDA2MDAsImF6cCI6Im5vdGVzIiwiZW1haWwiOiJhZGFAZXhhbXBsZS50ZXN0IiwiZW1haWxfdmVyaWZpZWQiOnRydWUsIm5hbWUiOiJBZGEgTG92ZWxhY2UiLCJ0aWQiOiIwMTkyYjdhNC02MDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJ0ZW5hbnQiOiJhY21lIiwid2lkIjoiMDE5MmI3YTQtNzAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMGExIiwidHJvbGVzIjpbImFkbWluIl0sInJvbGVzIjpbImVkaXRvciJdLCJwZXJtcyI6WyJub3RlLnJlYWQiLCJub3RlLndyaXRlIl0sInZlciI6eyJ1IjoxMiwibSI6MTUsInQiOjEwfSwicG1vZGUiOiJzaGFyZWQiLCJzaWQiOiJzZXNzLTEifQ.LUYh81JgpQxI3OWf8kiNCQNfquJzbAmxpdL0PPfefuipCI4XCz-VahI4iiSPUe89luqKtsFDTh331w4XHMGxQH9JbDwKAwo1jzYKgOf9ERK_BKKtLsN5PAGyx0NCgHTZ9tmEn1RB_eXAlUwKR3qQzlOmF8f4wSwckWzAZYjYQgcC-0m-cGuw1udzLz3QvU3-uUwplsAP0RUSTpNwrMExvaL61DKvllf3rSuLdjI5qY63rWKBVe2x6MPs6RuV5myDSLX2FbQdLGPt62UNtwydzFdl-Uyb_wMzD4Zoh-3nfTPtys4f4m7cz6JLbQ7vmPwRobPy8p_PbtS7GZ8M2hj_wQ",
+        "valid": false
+      },
+      {
+        "name": "refresh token",
+        "token": "eyJhbGciOiJSUzI1NiIsImtpZCI6InRlc3Qta2V5LTEiLCJ0eXAiOiJKV1QifQ.eyJ0eXAiOiJSZWZyZXNoIiwiaXNzIjoiaHR0cHM6Ly9tYXR1cmEudGVzdC9yZWFsbXMvbWF0dXJhIiwiYXVkIjoibm90ZXMiLCJzdWIiOiIwMTkyYjdhNC01YzFlLTdkMmEtOWYwMC00YjFlMmE5YzBkMTEiLCJpYXQiOjE3OTIxNDAzMDAsImV4cCI6MTc5MjE0MDYwMCwiYXpwIjoibm90ZXMiLCJlbWFpbCI6ImFkYUBleGFtcGxlLnRlc3QiLCJlbWFpbF92ZXJpZmllZCI6dHJ1ZSwibmFtZSI6IkFkYSBMb3ZlbGFjZSIsInRpZCI6IjAxOTJiN2E0LTYwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsInRlbmFudCI6ImFjbWUiLCJ3aWQiOiIwMTkyYjdhNC03MDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwYTEiLCJ0cm9sZXMiOlsiYWRtaW4iXSwicm9sZXMiOlsiZWRpdG9yIl0sInBlcm1zIjpbIm5vdGUucmVhZCIsIm5vdGUud3JpdGUiXSwidmVyIjp7InUiOjEyLCJtIjoxNSwidCI6MTB9LCJwbW9kZSI6InNoYXJlZCIsInNpZCI6InNlc3MtMSJ9.Aa0SVnK3gQfKk01q1Sq-6GHTwfzy0gEbC7BDfwS5WBoJoikv1JjreyqE-gldZCZ8tISP2rmoBJe1UVqNiM2a4YvxubqxkgzVnkNJ5hRtKLT2WwMSv6XjZAyp8MXNCdBGpvPuVcaVVpTheP24sPSTrQYao8W0KB1A7jzyiU-0r8irLaRgZ3K-bw684IykqmLYakJwCvTcrMpWjlMTvyNW9ipeoGsxqAs2jA4Dc3LQbJkaCkviQ75xZPsQWBWXqtMC2eGEuOolXaLOr5cql8Xc9BL_4wRD8tzjxeQ9xDzC6peeerShc3khTbj1Ms_XFkPF2D4SXfy8jpE-0gj4cZSvRA",
+        "valid": false
+      },
+      {
+        "name": "DPoP-bound token sent as a bearer token",
+        "token": "eyJhbGciOiJSUzI1NiIsImtpZCI6InRlc3Qta2V5LTEiLCJ0eXAiOiJKV1QifQ.eyJ0eXAiOiJEUG9QIiwiaXNzIjoiaHR0cHM6Ly9tYXR1cmEudGVzdC9yZWFsbXMvbWF0dXJhIiwiYXVkIjoibm90ZXMiLCJzdWIiOiIwMTkyYjdhNC01YzFlLTdkMmEtOWYwMC00YjFlMmE5YzBkMTEiLCJpYXQiOjE3OTIxNDAzMDAsImV4cCI6MTc5MjE0MDYwMCwiYXpwIjoibm90ZXMiLCJlbWFpbCI6ImFkYUBleGFtcGxlLnRlc3QiLCJlbWFpbF92ZXJpZmllZCI6dHJ1ZSwibmFtZSI6IkFkYSBMb3ZlbGFjZSIsInRpZCI6IjAxOTJiN2E0LTYwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsInRlbmFudCI6ImFjbWUiLCJ3aWQiOiIwMTkyYjdhNC03MDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwYTEiLCJ0cm9sZXMiOlsiYWRtaW4iXSwicm9sZXMiOlsiZWRpdG9yIl0sInBlcm1zIjpbIm5vdGUucmVhZCIsIm5vdGUud3JpdGUiXSwidmVyIjp7InUiOjEyLCJtIjoxNSwidCI6MTB9LCJwbW9kZSI6InNoYXJlZCIsInNpZCI6InNlc3MtMSJ9.K9FNZUzRJHkfuclI9pV8HZl2cMo8Mc39XFQ9Py-48B47eSZFb2H_buf-YjjTeP6idN2RSpzcEM4EMaZeFkQUG4SPe0UAQTf-j14qPzwblBkKer6vI0HoQkXX-PATni_0bJ4VLMM5htUzV5GOYuLz9nvkpxnQZ89OPuf8soxKOc8a-Gog8LXCO1dYkST3yQ02j3D5wrIG0GYpaSp8AbzttxetDPGp8S1IBVF3alIyt0oQbaUGkIfUK__UdBXEvbOmD4K2kYeNGaWcP95v-EV4tmMxrRcd5rnlspFBv7PmJb5mXhf-6oM7ELAbRKI3EZM08q-_WTszJp-iiMdvcBeliA",
+        "valid": false
+      },
+      {
+        "name": "logout token",
+        "valid": false,
+        "token": "eyJhbGciOiJSUzI1NiIsImtpZCI6InRlc3Qta2V5LTEiLCJ0eXAiOiJsb2dvdXQrand0In0.eyJ0eXAiOiJMb2dvdXQiLCJpc3MiOiJodHRwczovL21hdHVyYS50ZXN0L3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsInN1YiI6IjAxOTJiN2E0LTVjMWUtN2QyYS05ZjAwLTRiMWUyYTljMGQxMSIsImlhdCI6MTc5MjE0MDMwMCwiZXhwIjoxNzkyMTQwNjAwLCJhenAiOiJub3RlcyIsImVtYWlsIjoiYWRhQGV4YW1wbGUudGVzdCIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJuYW1lIjoiQWRhIExvdmVsYWNlIiwidGlkIjoiMDE5MmI3YTQtNjAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwidGVuYW50IjoiYWNtZSIsIndpZCI6IjAxOTJiN2E0LTcwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBhMSIsInRyb2xlcyI6WyJhZG1pbiJdLCJyb2xlcyI6WyJlZGl0b3IiXSwicGVybXMiOlsibm90ZS5yZWFkIiwibm90ZS53cml0ZSJdLCJ2ZXIiOnsidSI6MTIsIm0iOjE1LCJ0IjoxMH0sInBtb2RlIjoic2hhcmVkIiwic2lkIjoic2Vzcy0xIn0.Hjmuvr5V2LoEl-wy7UNlgH6QwuMX2jmy2W8gtuaRSDkL3DA6TnQmNtCY6vMu_ZgvFXIOW7U3854b7MDPZz1G_wKS3YdC0enKptTgGBF5hv2NIUehempE3oB9HiLoNZ89glz9tCAhaO74Xo1d5P_I2Z_8ryrdMV4N5yPQ-63L6aSl-2PXNFQmpbwmiA3AyJS2AYbem0C76eRaCpbXkj-aJfq8JIcZKIsjHrsHEDY4wgO418G5dxuuZRWcFTNpH3SiEueUi_npCmp8CgxlfQGqvx7WkNm7ECK67Y9zOyzBeKkbhpPwlS6veICqqXUrgvSsoJsgjmF-HC6KB-_3-uQ9RQ"
+      },
+      {
+        "name": "logout+jwt header type",
+        "token": "eyJhbGciOiJSUzI1NiIsImtpZCI6InRlc3Qta2V5LTEiLCJ0eXAiOiJsb2dvdXQrand0In0.eyJ0eXAiOiJCZWFyZXIiLCJpc3MiOiJodHRwczovL21hdHVyYS50ZXN0L3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsInN1YiI6IjAxOTJiN2E0LTVjMWUtN2QyYS05ZjAwLTRiMWUyYTljMGQxMSIsImlhdCI6MTc5MjE0MDMwMCwiZXhwIjoxNzkyMTQwNjAwLCJhenAiOiJub3RlcyIsImVtYWlsIjoiYWRhQGV4YW1wbGUudGVzdCIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJuYW1lIjoiQWRhIExvdmVsYWNlIiwidGlkIjoiMDE5MmI3YTQtNjAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwidGVuYW50IjoiYWNtZSIsIndpZCI6IjAxOTJiN2E0LTcwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBhMSIsInRyb2xlcyI6WyJhZG1pbiJdLCJyb2xlcyI6WyJlZGl0b3IiXSwicGVybXMiOlsibm90ZS5yZWFkIiwibm90ZS53cml0ZSJdLCJ2ZXIiOnsidSI6MTIsIm0iOjE1LCJ0IjoxMH0sInBtb2RlIjoic2hhcmVkIiwic2lkIjoic2Vzcy0xIn0.UXKeDyxcq78dVHKHB1gIfbvk65b5UpLriqntIyZ7URUBQuUJQae9z3mxBxsJnLoAcERMf2BeXnFLHWmIS1sXjvaV25g7MEFTEvhSQd595S50fINZAVjZ6WwQDmlLP7FMfTrlu-BqP0w230s-Je9uVIZ7uy1KitCrHJFsXKEZNuReAUeSkrWrOy0ute3vn8ymxErMVOdilsnYo4ZmFFIw308HXGQinMaoGEimg23JkQaLvdkZw6ieTgV1ZCBZjxxN6tT82-am63BEzbeun2Roqz9YN38ipAMOwjy4jmFlNgwfROGWZUUxOw7p0KvMBp86lbIlz5HJD-tOc_DdQOfyBg",
+        "valid": false
+      },
+      {
+        "name": "logout token without a typ claim (events)",
+        "valid": false,
+        "token": "eyJhbGciOiJSUzI1NiIsImtpZCI6InRlc3Qta2V5LTEiLCJ0eXAiOiJKV1QifQ.eyJpc3MiOiJodHRwczovL21hdHVyYS50ZXN0L3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsInN1YiI6IjAxOTJiN2E0LTVjMWUtN2QyYS05ZjAwLTRiMWUyYTljMGQxMSIsImlhdCI6MTc5MjE0MDMwMCwiZXhwIjoxNzkyMTQwNjAwLCJhenAiOiJub3RlcyIsImVtYWlsIjoiYWRhQGV4YW1wbGUudGVzdCIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJuYW1lIjoiQWRhIExvdmVsYWNlIiwidGlkIjoiMDE5MmI3YTQtNjAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwidGVuYW50IjoiYWNtZSIsIndpZCI6IjAxOTJiN2E0LTcwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBhMSIsInRyb2xlcyI6WyJhZG1pbiJdLCJyb2xlcyI6WyJlZGl0b3IiXSwicGVybXMiOlsibm90ZS5yZWFkIiwibm90ZS53cml0ZSJdLCJ2ZXIiOnsidSI6MTIsIm0iOjE1LCJ0IjoxMH0sInBtb2RlIjoic2hhcmVkIiwic2lkIjoic2Vzcy0xIiwiZXZlbnRzIjp7Imh0dHA6Ly9zY2hlbWFzLm9wZW5pZC5uZXQvZXZlbnQvYmFja2NoYW5uZWwtbG9nb3V0Ijp7fX19.fTqGawSejETLsxN6kH3xLOfRryd99KJq9brJ51OWfCCxNloUIGw6V3wfC5f6JBWg5rI4ApBQcXJzgFXgmoSGcGNrP898Cs_nOWSxo-orSyMfPMedQxMDOQo4yy6__JXhSNGK-MCyf4FxW-U3emZDm8ih_ZIhMYfdEIoKX2iLo8Yx-F60KGjdLKdr8D7gxgyq60qHTMuhT8ySMiPkYImtYI7ufGQMVcWhycK0t0vtlwIV6ep9yX9kwOaSZhKlpfogvey7s5wLdDq1aTuT-4ozNb5zxTvfKQIl4v63FkV_kTQ2lnz3Hi5eEU4ZuJInp171ZzTJzWxyL1fUc4pcnnI7aA"
+      },
+      {
         "name": "expired",
-        "token": "eyJhbGciOiJSUzI1NiIsImtpZCI6InRlc3Qta2V5LTEiLCJ0eXAiOiJKV1QifQ.eyJpc3MiOiJodHRwczovL21hdHVyYS50ZXN0L3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsInN1YiI6IjAxOTJiN2E0LTVjMWUtN2QyYS05ZjAwLTRiMWUyYTljMGQxMSIsImlhdCI6MTc5MjEzOTQ2MCwiZXhwIjoxNzkyMTQwMDYwLCJhenAiOiJub3RlcyIsImVtYWlsIjoiYWRhQGV4YW1wbGUudGVzdCIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJuYW1lIjoiQWRhIExvdmVsYWNlIiwidGlkIjoiMDE5MmI3YTQtNjAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwidGVuYW50IjoiYWNtZSIsIndpZCI6IjAxOTJiN2E0LTcwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBhMSIsInRyb2xlcyI6WyJhZG1pbiJdLCJyb2xlcyI6WyJlZGl0b3IiXSwicGVybXMiOlsibm90ZS5yZWFkIiwibm90ZS53cml0ZSJdLCJ2ZXIiOnsidSI6MTIsIm0iOjE1LCJ0IjoxMH0sInBtb2RlIjoic2hhcmVkIiwic2lkIjoic2Vzcy0xIn0.wGvQZOvKnZ23SXHI8QthZxHUYeorymtCBLatLJLpVWKJc0Kc3PRGAVmvCRm94EkpTgdtvP1pHqxQu6KX3QPoui-B8qyG56XWrc90tigtmsxwgF_RX--DOCmdtUUxF1-YEAa034xSG2Rb9vB16ZPiA2NhGWBDUQmCEHNvu5Wvg6KuKM3TMzGswlDAfpijtwJwxPRMADp-5P19UWWRxUveNYbF2-s29eGlXHylXn7KzhA7WqeRp0beL7X941MCOXPGxgHi2d6zzmuUOQ230ruXVtXOAQbaKVYKqwQZXdadM41LcJFLs9GHtLeJggdTmPbOp0vpXzMjlup7VbY2mR1BYg",
+        "token": "eyJhbGciOiJSUzI1NiIsImtpZCI6InRlc3Qta2V5LTEiLCJ0eXAiOiJKV1QifQ.eyJ0eXAiOiJCZWFyZXIiLCJpc3MiOiJodHRwczovL21hdHVyYS50ZXN0L3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsInN1YiI6IjAxOTJiN2E0LTVjMWUtN2QyYS05ZjAwLTRiMWUyYTljMGQxMSIsImlhdCI6MTc5MjEzOTQ2MCwiZXhwIjoxNzkyMTQwMDYwLCJhenAiOiJub3RlcyIsImVtYWlsIjoiYWRhQGV4YW1wbGUudGVzdCIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJuYW1lIjoiQWRhIExvdmVsYWNlIiwidGlkIjoiMDE5MmI3YTQtNjAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwidGVuYW50IjoiYWNtZSIsIndpZCI6IjAxOTJiN2E0LTcwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBhMSIsInRyb2xlcyI6WyJhZG1pbiJdLCJyb2xlcyI6WyJlZGl0b3IiXSwicGVybXMiOlsibm90ZS5yZWFkIiwibm90ZS53cml0ZSJdLCJ2ZXIiOnsidSI6MTIsIm0iOjE1LCJ0IjoxMH0sInBtb2RlIjoic2hhcmVkIiwic2lkIjoic2Vzcy0xIn0.Tq_c58vfh6wX8tR3SnO8z_pyZDRJ-1BH32WGUPZM0y4AJKfm1rQuyGR0yJLfVvf9hc-UHVeHrfo-IXC2Q_tIVl6bLdi--frqBdI3Zmj526TvjfuBTnEyppfJfGDVMtps_l7JOzOoFbTwjW8sevZ7H93ye3EubcvTnczU_nIDdDeqyZgFlQwOOwiAFg35arjGClSVs2yjsMhaaJPBF0tqLYbdoQ8a5lUjC1F_rC-hBM2y3MZNDW-utiPC1KIIliPFO4vPJytZU6Wkeyk3v1-sI4FSEyYD7hGIKMpaCV0YZKu4qSOVZ6EQLWHbPxGPLUwM-c3pY7l463J7bXexolWUNA",
         "valid": false
       },
       {
         "name": "other audience",
-        "token": "eyJhbGciOiJSUzI1NiIsImtpZCI6InRlc3Qta2V5LTEiLCJ0eXAiOiJKV1QifQ.eyJpc3MiOiJodHRwczovL21hdHVyYS50ZXN0L3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJiaWxsaW5nIiwic3ViIjoiMDE5MmI3YTQtNWMxZS03ZDJhLTlmMDAtNGIxZTJhOWMwZDExIiwiaWF0IjoxNzkyMTQwMzAwLCJleHAiOjE3OTIxNDA2MDAsImF6cCI6ImJpbGxpbmciLCJlbWFpbCI6ImFkYUBleGFtcGxlLnRlc3QiLCJlbWFpbF92ZXJpZmllZCI6dHJ1ZSwibmFtZSI6IkFkYSBMb3ZlbGFjZSIsInRpZCI6IjAxOTJiN2E0LTYwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsInRlbmFudCI6ImFjbWUiLCJ3aWQiOiIwMTkyYjdhNC03MDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwYTEiLCJ0cm9sZXMiOlsiYWRtaW4iXSwicm9sZXMiOlsiZWRpdG9yIl0sInBlcm1zIjpbIm5vdGUucmVhZCIsIm5vdGUud3JpdGUiXSwidmVyIjp7InUiOjEyLCJtIjoxNSwidCI6MTB9LCJwbW9kZSI6InNoYXJlZCIsInNpZCI6InNlc3MtMSJ9.LuWReOqzmPf_V7Y0cnpE3o8LMByUxIGG_RWx6o3SQaV2gaPBO6KRm0dfr7KGB5NsGjux3XdeM4XWBxuPk80GihDhk1Bu7AroribonUvtMKX66b-1DhDKSE73fA1kYNeHrvNgNlf9DNnqAN_E5-PnqbERm2zhPrtupRxNGZ3ui-7jihmE0au1sTDU9deV_49-h2J6wZJKkz7B-sJUHTsaoQQscii70qKpTmsro2iNk0siagwqmNb-jtYR6zsafHEk0VOoO2niFxh9CXIa8HhQ0GX28Yq2sjzVyjfSo-chAKNwulzzIack-BNToim_p0YTcpmcIIkolZACAj4BN9xRgg",
+        "token": "eyJhbGciOiJSUzI1NiIsImtpZCI6InRlc3Qta2V5LTEiLCJ0eXAiOiJKV1QifQ.eyJ0eXAiOiJCZWFyZXIiLCJpc3MiOiJodHRwczovL21hdHVyYS50ZXN0L3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJiaWxsaW5nIiwic3ViIjoiMDE5MmI3YTQtNWMxZS03ZDJhLTlmMDAtNGIxZTJhOWMwZDExIiwiaWF0IjoxNzkyMTQwMzAwLCJleHAiOjE3OTIxNDA2MDAsImF6cCI6ImJpbGxpbmciLCJlbWFpbCI6ImFkYUBleGFtcGxlLnRlc3QiLCJlbWFpbF92ZXJpZmllZCI6dHJ1ZSwibmFtZSI6IkFkYSBMb3ZlbGFjZSIsInRpZCI6IjAxOTJiN2E0LTYwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsInRlbmFudCI6ImFjbWUiLCJ3aWQiOiIwMTkyYjdhNC03MDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwYTEiLCJ0cm9sZXMiOlsiYWRtaW4iXSwicm9sZXMiOlsiZWRpdG9yIl0sInBlcm1zIjpbIm5vdGUucmVhZCIsIm5vdGUud3JpdGUiXSwidmVyIjp7InUiOjEyLCJtIjoxNSwidCI6MTB9LCJwbW9kZSI6InNoYXJlZCIsInNpZCI6InNlc3MtMSJ9.YTJTWmbezAfbPzLwnJu2uzA7gq6OZI1wuoveCgbwFybsyPJHPrSS5Q7JB-wZb5wEQItfHxbuW4pRY9XczhhjvJs766CiKSecC7ZznHNOtnbaf8uUwMBwBF8aTrvrtozDZit3zqCcF_Yy9jFaiNCHvulCTLnD4csOvJX4yjBtVfD2g79LEKDCyeTo_dUv3mnR3c6bre5aYWYCECAdJumWcPPJmXCbI3DaXnz5aRNDQ83J0zXOhGRs4biUq3GaDf4_gY-58FpX1nhJ9sgamgnW_C2cjyz-HSTr31dzTc-6ahRTvU-Ws6W6qvNMAISaxMfbPx_k0d5o0P7Q2bFBqUWz1g",
         "valid": false
       },
       {
         "name": "other issuer",
-        "token": "eyJhbGciOiJSUzI1NiIsImtpZCI6InRlc3Qta2V5LTEiLCJ0eXAiOiJKV1QifQ.eyJpc3MiOiJodHRwczovL2V2aWwudGVzdC9yZWFsbXMvbWF0dXJhIiwiYXVkIjoibm90ZXMiLCJzdWIiOiIwMTkyYjdhNC01YzFlLTdkMmEtOWYwMC00YjFlMmE5YzBkMTEiLCJpYXQiOjE3OTIxNDAzMDAsImV4cCI6MTc5MjE0MDYwMCwiYXpwIjoibm90ZXMiLCJlbWFpbCI6ImFkYUBleGFtcGxlLnRlc3QiLCJlbWFpbF92ZXJpZmllZCI6dHJ1ZSwibmFtZSI6IkFkYSBMb3ZlbGFjZSIsInRpZCI6IjAxOTJiN2E0LTYwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsInRlbmFudCI6ImFjbWUiLCJ3aWQiOiIwMTkyYjdhNC03MDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwYTEiLCJ0cm9sZXMiOlsiYWRtaW4iXSwicm9sZXMiOlsiZWRpdG9yIl0sInBlcm1zIjpbIm5vdGUucmVhZCIsIm5vdGUud3JpdGUiXSwidmVyIjp7InUiOjEyLCJtIjoxNSwidCI6MTB9LCJwbW9kZSI6InNoYXJlZCIsInNpZCI6InNlc3MtMSJ9.Gu0i-d6KKu90yDr8M26Ww3xUKJgS76q-EiV1fNPLvwjT5XQAh8OV2Tlq2tF6A4HNAWFTdKCLCxWIIiUJdzLLed1YW7hKWG69ZclwGF5bArCIBzAw9H7WYPgQX5GE-d7k_cZLiR-wzXnn9Uzzc7Memt-WYg6_JpP0CoBfKNjzn1UJrFhPWrATQjnX_54vV-J6cVm5Qe5f7dCqKKXHH8MBtu8WK-PH4wYYWX9Ku8rMZDNt2IgD0wr4s-g04PsF6fARfZthxLpBMnorv2j_ZL5jkhvRGl-tgGBISwCdkLJ6E0lOnyzJDK45fv_1vwfp8xFn3U9yzYeL7Tczen4LAQXueg",
+        "token": "eyJhbGciOiJSUzI1NiIsImtpZCI6InRlc3Qta2V5LTEiLCJ0eXAiOiJKV1QifQ.eyJ0eXAiOiJCZWFyZXIiLCJpc3MiOiJodHRwczovL2V2aWwudGVzdC9yZWFsbXMvbWF0dXJhIiwiYXVkIjoibm90ZXMiLCJzdWIiOiIwMTkyYjdhNC01YzFlLTdkMmEtOWYwMC00YjFlMmE5YzBkMTEiLCJpYXQiOjE3OTIxNDAzMDAsImV4cCI6MTc5MjE0MDYwMCwiYXpwIjoibm90ZXMiLCJlbWFpbCI6ImFkYUBleGFtcGxlLnRlc3QiLCJlbWFpbF92ZXJpZmllZCI6dHJ1ZSwibmFtZSI6IkFkYSBMb3ZlbGFjZSIsInRpZCI6IjAxOTJiN2E0LTYwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsInRlbmFudCI6ImFjbWUiLCJ3aWQiOiIwMTkyYjdhNC03MDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwYTEiLCJ0cm9sZXMiOlsiYWRtaW4iXSwicm9sZXMiOlsiZWRpdG9yIl0sInBlcm1zIjpbIm5vdGUucmVhZCIsIm5vdGUud3JpdGUiXSwidmVyIjp7InUiOjEyLCJtIjoxNSwidCI6MTB9LCJwbW9kZSI6InNoYXJlZCIsInNpZCI6InNlc3MtMSJ9.JXRWhHZvhVP2dyJfvV5R6llktNnZgumBahUG09lMajSJebtv2agEZ9D2_7asWZZDrfAdF7aA1rXx3y41tnmzhD4M_UeWReP6n1WHSIvew9YXgKge8WwBKBFch6cU0A5ESyImPyh8Qekh7lFzWApmPsIIWA_Tuu14DS_akdbO9-myhPOdM1fbuwwODNUNttkw7LdSya-k4rCg6q2bcim8OaiIqMS3_v-M4spoUhhVPfJNu0HcwGMQqFYXqpuESOp-zERbYU_0qHg9cSM67KyHtD-CD53k8Il5HHlu8vuV0hfS6htrxMWPjzOywvTNUpmYzOnbyZjw7qVRfzLwMU7ILQ",
         "valid": false
       },
       {
         "name": "payload changed after signing",
-        "token": "eyJhbGciOiJSUzI1NiIsImtpZCI6InRlc3Qta2V5LTEiLCJ0eXAiOiJKV1QifQ.eyJpc3MiOiAiaHR0cHM6Ly9tYXR1cmEudGVzdC9yZWFsbXMvbWF0dXJhIiwgImF1ZCI6ICJub3RlcyIsICJzdWIiOiAiMDE5MmI3YTQtNWMxZS03ZDJhLTlmMDAtNGIxZTJhOWMwZDExIiwgImlhdCI6IDE3OTIxNDAzMDAsICJleHAiOiAxNzkyMTQwNjAwLCAiYXpwIjogIm5vdGVzIiwgImVtYWlsIjogImFkYUBleGFtcGxlLnRlc3QiLCAiZW1haWxfdmVyaWZpZWQiOiB0cnVlLCAibmFtZSI6ICJBZGEgTG92ZWxhY2UiLCAidGlkIjogIjAxOTJiN2E0LTYwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDAwMSIsICJ0ZW5hbnQiOiAiYWNtZSIsICJ3aWQiOiAiMDE5MmI3YTQtNzAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMGExIiwgInRyb2xlcyI6IFsiYWRtaW4iXSwgInJvbGVzIjogWyJlZGl0b3IiXSwgInBlcm1zIjogWyIqIl0sICJ2ZXIiOiB7InUiOiAxMiwgIm0iOiAxNSwgInQiOiAxMH0sICJwbW9kZSI6ICJzaGFyZWQiLCAic2lkIjogInNlc3MtMSJ9.Kg4xfslPlluYe5BkWcelA7P-AGUU7DKDptfoiWL3GLmZZu9VXOds1goLGwkUrQG5eyjREbRc8EkRzG-4imT6bam8Eyn7hgysnT_Li2Rb5kUbSrwgEWS9XIjQLtPdjXFileBrzaNknshcVhXfM8DaqCpJJ5YVW0KihDSagqnR6aV5DpMEXNqGqP-B5iShdw8VOXTBFMf3fUHISRY9AHXLmk4G0rPbvEvWxgrMZm1ilkHTNjcAmieFNPLkuIoevcCTRddNrl3n5hAkIGs19LTCDi1H7KyeYcEsTareHPc12b9WWeUlbpq142s4W3pwgmSEVjEH0NoGdHHpGikSjDychw",
+        "token": "eyJhbGciOiJSUzI1NiIsImtpZCI6InRlc3Qta2V5LTEiLCJ0eXAiOiJKV1QifQ.eyJ0eXAiOiAiQmVhcmVyIiwgImlzcyI6ICJodHRwczovL21hdHVyYS50ZXN0L3JlYWxtcy9tYXR1cmEiLCAiYXVkIjogIm5vdGVzIiwgInN1YiI6ICIwMTkyYjdhNC01YzFlLTdkMmEtOWYwMC00YjFlMmE5YzBkMTEiLCAiaWF0IjogMTc5MjE0MDMwMCwgImV4cCI6IDE3OTIxNDA2MDAsICJhenAiOiAibm90ZXMiLCAiZW1haWwiOiAiYWRhQGV4YW1wbGUudGVzdCIsICJlbWFpbF92ZXJpZmllZCI6IHRydWUsICJuYW1lIjogIkFkYSBMb3ZlbGFjZSIsICJ0aWQiOiAiMDE5MmI3YTQtNjAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwgInRlbmFudCI6ICJhY21lIiwgIndpZCI6ICIwMTkyYjdhNC03MDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwYTEiLCAidHJvbGVzIjogWyJhZG1pbiJdLCAicm9sZXMiOiBbImVkaXRvciJdLCAicGVybXMiOiBbIioiXSwgInZlciI6IHsidSI6IDEyLCAibSI6IDE1LCAidCI6IDEwfSwgInBtb2RlIjogInNoYXJlZCIsICJzaWQiOiAic2Vzcy0xIn0.lZTI7vJve75vjc4o98-AloC_zGAWnMlKB8fkIny_hY5X5_PH7nH9eaqREqn_ynmEugruNpG8os_EwRwxpYeF76z4ZBU_vz8tkFdsLxIvkbpP3jGg1a1N4Nh6urTHGEbxXL5xqONr_P5LHVuIlAiHQXSjNnLPBsdoOzNpQeio9z7TM4X4OBwIHoFCEgVU-CQ-3KEYZgmWgv1mO3SPvi51C-BPZVE4rYG_p78CI28rpbCWbdKaN38G8xLJYRTxioqEd0DHj3-cLk7WHyiK1_RN6y0BZOj3ldLnGQ8eadiB2e2vEiSjOylaxYDTF64lER5Hc6yl0yziRGSa8MFqBgpzaQ",
         "valid": false
       },
       {
         "name": "signed by an unknown key",
-        "token": "eyJhbGciOiJSUzI1NiIsImtpZCI6InRlc3Qta2V5LTEiLCJ0eXAiOiJKV1QifQ.eyJpc3MiOiJodHRwczovL21hdHVyYS50ZXN0L3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsInN1YiI6IjAxOTJiN2E0LTVjMWUtN2QyYS05ZjAwLTRiMWUyYTljMGQxMSIsImlhdCI6MTc5MjE0MDMwMCwiZXhwIjoxNzkyMTQwNjAwLCJhenAiOiJub3RlcyIsImVtYWlsIjoiYWRhQGV4YW1wbGUudGVzdCIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJuYW1lIjoiQWRhIExvdmVsYWNlIiwidGlkIjoiMDE5MmI3YTQtNjAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwidGVuYW50IjoiYWNtZSIsIndpZCI6IjAxOTJiN2E0LTcwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBhMSIsInRyb2xlcyI6WyJhZG1pbiJdLCJyb2xlcyI6WyJlZGl0b3IiXSwicGVybXMiOlsibm90ZS5yZWFkIiwibm90ZS53cml0ZSJdLCJ2ZXIiOnsidSI6MTIsIm0iOjE1LCJ0IjoxMH0sInBtb2RlIjoic2hhcmVkIiwic2lkIjoic2Vzcy0xIn0.ig0QzYJvUjNtxc7fR8W6cM3hSqmxVj9pO34eNdORkKC_EpzQ-jElJb4GNcekqfQA1JmCSblR4G8XUXj00GNQp0xMjKtbZ5axo1xQqbkDEOWv_6393fYgk_6aMON21dl3FdXh8YcIlQ0QiSHYkSP_qUgM-JSKRTNJTPRutaZ1amWsXD3Cr4qaEGiCV8K_DkUdFwG1GdMrGMhjDAmAdxYy1hIzZ4MJkDNjwil9qM2PTrkNxLX50rIzm2rGlOx0D27cbbLRtLSrV_lFPiNfbEc9tx8CJ75o3aiHxZbkSrwCGk7UgpOmRkVjjisMvO6tlo6XzjoNQDbfHu85YkxVrp-2zQ",
+        "token": "eyJhbGciOiJSUzI1NiIsImtpZCI6InRlc3Qta2V5LTEiLCJ0eXAiOiJKV1QifQ.eyJ0eXAiOiJCZWFyZXIiLCJpc3MiOiJodHRwczovL21hdHVyYS50ZXN0L3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsInN1YiI6IjAxOTJiN2E0LTVjMWUtN2QyYS05ZjAwLTRiMWUyYTljMGQxMSIsImlhdCI6MTc5MjE0MDMwMCwiZXhwIjoxNzkyMTQwNjAwLCJhenAiOiJub3RlcyIsImVtYWlsIjoiYWRhQGV4YW1wbGUudGVzdCIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJuYW1lIjoiQWRhIExvdmVsYWNlIiwidGlkIjoiMDE5MmI3YTQtNjAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwidGVuYW50IjoiYWNtZSIsIndpZCI6IjAxOTJiN2E0LTcwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBhMSIsInRyb2xlcyI6WyJhZG1pbiJdLCJyb2xlcyI6WyJlZGl0b3IiXSwicGVybXMiOlsibm90ZS5yZWFkIiwibm90ZS53cml0ZSJdLCJ2ZXIiOnsidSI6MTIsIm0iOjE1LCJ0IjoxMH0sInBtb2RlIjoic2hhcmVkIiwic2lkIjoic2Vzcy0xIn0.p4BkNDaXlcfZFQvrCJ1ZgLMiIUEgswhb8mkT1c9Lv99nUkQM4V9WuNON5uWuKBP3pHeCWAUAHOX1Z1v8Lqx18miMdfLLno6tceTpFwNxBaGCiUyLdeazdxP2gAuTebDQyXxj3mmtUN7CuI7pIDi1sTrz64FRjxLlg1wQWZ3gm8qzv-2jnVreEMIH6CftzRo6hurMGmHjC2RNYJaIpaS3dDudUN9_7TfBAkCBjEL7KtBosoBf7IV9f5t7qLij3Nr9-4S7i4leb-heZyxrCu0AnNlGtg1TG7OqvoqOmJxP6pY99e6LKYp8jI-xv9YAG7G5d21MbtsxTzh2Jtz7QAwQhg",
         "valid": false
       },
       {
         "name": "alg none",
-        "token": "eyJhbGciOiJub25lIiwidHlwIjoiSldUIiwia2lkIjoidGVzdC1rZXktMSJ9.eyJpc3MiOiJodHRwczovL21hdHVyYS50ZXN0L3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsInN1YiI6IjAxOTJiN2E0LTVjMWUtN2QyYS05ZjAwLTRiMWUyYTljMGQxMSIsImlhdCI6MTc5MjE0MDMwMCwiZXhwIjoxNzkyMTQwNjAwLCJhenAiOiJub3RlcyIsImVtYWlsIjoiYWRhQGV4YW1wbGUudGVzdCIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJuYW1lIjoiQWRhIExvdmVsYWNlIiwidGlkIjoiMDE5MmI3YTQtNjAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwidGVuYW50IjoiYWNtZSIsIndpZCI6IjAxOTJiN2E0LTcwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBhMSIsInRyb2xlcyI6WyJhZG1pbiJdLCJyb2xlcyI6WyJlZGl0b3IiXSwicGVybXMiOlsibm90ZS5yZWFkIiwibm90ZS53cml0ZSJdLCJ2ZXIiOnsidSI6MTIsIm0iOjE1LCJ0IjoxMH0sInBtb2RlIjoic2hhcmVkIiwic2lkIjoic2Vzcy0xIn0.",
+        "token": "eyJhbGciOiJub25lIiwidHlwIjoiSldUIiwia2lkIjoidGVzdC1rZXktMSJ9.eyJ0eXAiOiJCZWFyZXIiLCJpc3MiOiJodHRwczovL21hdHVyYS50ZXN0L3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsInN1YiI6IjAxOTJiN2E0LTVjMWUtN2QyYS05ZjAwLTRiMWUyYTljMGQxMSIsImlhdCI6MTc5MjE0MDMwMCwiZXhwIjoxNzkyMTQwNjAwLCJhenAiOiJub3RlcyIsImVtYWlsIjoiYWRhQGV4YW1wbGUudGVzdCIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJuYW1lIjoiQWRhIExvdmVsYWNlIiwidGlkIjoiMDE5MmI3YTQtNjAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwidGVuYW50IjoiYWNtZSIsIndpZCI6IjAxOTJiN2E0LTcwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBhMSIsInRyb2xlcyI6WyJhZG1pbiJdLCJyb2xlcyI6WyJlZGl0b3IiXSwicGVybXMiOlsibm90ZS5yZWFkIiwibm90ZS53cml0ZSJdLCJ2ZXIiOnsidSI6MTIsIm0iOjE1LCJ0IjoxMH0sInBtb2RlIjoic2hhcmVkIiwic2lkIjoic2Vzcy0xIn0.",
         "valid": false
       },
       {
         "name": "missing sub",
-        "token": "eyJhbGciOiJSUzI1NiIsImtpZCI6InRlc3Qta2V5LTEiLCJ0eXAiOiJKV1QifQ.eyJpc3MiOiJodHRwczovL21hdHVyYS50ZXN0L3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsImlhdCI6MTc5MjE0MDMwMCwiZXhwIjoxNzkyMTQwNjAwLCJhenAiOiJub3RlcyIsImVtYWlsIjoiYWRhQGV4YW1wbGUudGVzdCIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJuYW1lIjoiQWRhIExvdmVsYWNlIiwidGlkIjoiMDE5MmI3YTQtNjAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwidGVuYW50IjoiYWNtZSIsIndpZCI6IjAxOTJiN2E0LTcwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBhMSIsInRyb2xlcyI6WyJhZG1pbiJdLCJyb2xlcyI6WyJlZGl0b3IiXSwicGVybXMiOlsibm90ZS5yZWFkIiwibm90ZS53cml0ZSJdLCJ2ZXIiOnsidSI6MTIsIm0iOjE1LCJ0IjoxMH0sInBtb2RlIjoic2hhcmVkIiwic2lkIjoic2Vzcy0xIn0.w1QqFvSFC1zZJ3xfcilbs7oKByktRRNUjini3dxjpxWwzX0SvXZcJ8g5-ItxxjuitlEeDegu_NKJlUZh2y3BzJNZqxilehfpaRAzuLKsG21eMCv4eWkOjCdG5nze04S1_cD23jxa2oNacCq4IfYTDkDgKbY7v2RJA-iP_eWGNGT4yQKKUIoVTKXoBrPWGm2v0kNDeIOrfn5dUAivudbqdBmGBEl3tdaSjTmw2l6952nEAyEO5w2KcdhRkQ3ZjLES5Q7pniFXMJwBEC7z9SQyQCCBljVs3vF1vs6i-SHgsqz2fu1brYg4dmpCQ4NuokV7OjG61rEeRr-DsGPnZJfmTg",
+        "token": "eyJhbGciOiJSUzI1NiIsImtpZCI6InRlc3Qta2V5LTEiLCJ0eXAiOiJKV1QifQ.eyJ0eXAiOiJCZWFyZXIiLCJpc3MiOiJodHRwczovL21hdHVyYS50ZXN0L3JlYWxtcy9tYXR1cmEiLCJhdWQiOiJub3RlcyIsImlhdCI6MTc5MjE0MDMwMCwiZXhwIjoxNzkyMTQwNjAwLCJhenAiOiJub3RlcyIsImVtYWlsIjoiYWRhQGV4YW1wbGUudGVzdCIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJuYW1lIjoiQWRhIExvdmVsYWNlIiwidGlkIjoiMDE5MmI3YTQtNjAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwidGVuYW50IjoiYWNtZSIsIndpZCI6IjAxOTJiN2E0LTcwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBhMSIsInRyb2xlcyI6WyJhZG1pbiJdLCJyb2xlcyI6WyJlZGl0b3IiXSwicGVybXMiOlsibm90ZS5yZWFkIiwibm90ZS53cml0ZSJdLCJ2ZXIiOnsidSI6MTIsIm0iOjE1LCJ0IjoxMH0sInBtb2RlIjoic2hhcmVkIiwic2lkIjoic2Vzcy0xIn0.i5eKdf5LcpWn3yqhUCvX0NG8ZuINmr_xR_W6-9Qyzz7g0Eh4Sm-A8XL4b8bQ2u8541XxfKqwMwFSccfBUSmr9DcOvnV1zUgkspsNnpl4ZMeHxuhNitQ2qIoBviwjJG6LTezixBm0nOSj9_hnV-GcaTe2doz5cXYIYbd2nSSouNXDopraRdhEcBU68Wup8qNSnF83xuBaJ6-n6xcOrT-ga6kpV3dEhOgz9Oouj4xggbF6vk5BWQfu1chm0FVWWDr3h5vuxgao8LU120BJZhEanQ2-ip-xWkkpQpt335Z00ECS5FMz91pqFh9AIj95cfiOvQ5OWKXWgkSYmF2qcQGliQ",
         "valid": false
       }
     ]
   },
   "apply": {
-    "description": "Apply these events in this order (contract \u00a75): skip an event id already applied, keep a row only when its version is newer, create missing tenant/user/workspace rows as stubs with version 0, rename grants with an app role (a rename follows the grant events before it, as webhooks and the feed deliver them in commit order), and set a tenant's data_mode from a placement only when the placement's version is newer than placement_version (tenant changes then keep it). 'applied' says which events are new; 'rows' is the final state of the listed columns (stub names are the id).",
+    "description": "Apply these events in this order (contract \u00a75): skip an event id already applied, keep a row only when its version is newer, create missing tenant/user/workspace rows as stubs with version 0, rename grants with an app role (only grants with a version older than the rename: a late rename must not move the grants of a new role that reuses the name), and set a tenant's data_mode from a placement only when the placement's version is newer than placement_version (tenant changes then keep it). 'applied' says which events are new; 'rows' is the final state of the listed columns (stub names are the id).",
     "events": [
       {
         "specversion": "1.0",
@@ -691,6 +829,178 @@
           }
         },
         "tenantid": "0192b7a4-6000-7000-8000-000000000003"
+      },
+      {
+        "specversion": "1.0",
+        "id": "evt_19",
+        "source": "matura://installation/main",
+        "type": "matura.grant.added",
+        "time": "2026-10-17T09:00:00Z",
+        "subject": "test/19",
+        "sequence": "19",
+        "datacontenttype": "application/json",
+        "data": {
+          "object": "grant",
+          "version": 61,
+          "grant": {
+            "id": "0192b7a4-8000-7000-8000-0000000000b3",
+            "tenant_id": "0192b7a4-6000-7000-8000-000000000001",
+            "workspace_id": "0192b7a4-7000-7000-8000-0000000000a1",
+            "subject_type": "user",
+            "subject_id": "0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11",
+            "role": "viewer",
+            "status": "active",
+            "updated_at": "2026-10-17T09:00:00Z"
+          }
+        },
+        "tenantid": "0192b7a4-6000-7000-8000-000000000001"
+      },
+      {
+        "specversion": "1.0",
+        "id": "evt_20",
+        "source": "matura://installation/main",
+        "type": "matura.app.role.created",
+        "time": "2026-10-17T09:00:00Z",
+        "subject": "test/20",
+        "sequence": "20",
+        "datacontenttype": "application/json",
+        "data": {
+          "object": "app_role",
+          "version": 64,
+          "app_role": {
+            "name": "viewer",
+            "description": "A new role",
+            "permissions": [
+              "note.read"
+            ],
+            "is_default": false
+          }
+        }
+      },
+      {
+        "specversion": "1.0",
+        "id": "evt_21",
+        "source": "matura://installation/main",
+        "type": "matura.grant.added",
+        "time": "2026-10-17T09:00:00Z",
+        "subject": "test/21",
+        "sequence": "21",
+        "datacontenttype": "application/json",
+        "data": {
+          "object": "grant",
+          "version": 65,
+          "grant": {
+            "id": "0192b7a4-8000-7000-8000-0000000000b2",
+            "tenant_id": "0192b7a4-6000-7000-8000-000000000001",
+            "workspace_id": "0192b7a4-7000-7000-8000-0000000000a1",
+            "subject_type": "user",
+            "subject_id": "0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11",
+            "role": "viewer",
+            "status": "active",
+            "updated_at": "2026-10-17T09:00:00Z"
+          }
+        },
+        "tenantid": "0192b7a4-6000-7000-8000-000000000001"
+      },
+      {
+        "specversion": "1.0",
+        "id": "evt_22",
+        "source": "matura://installation/main",
+        "type": "matura.app.role.updated",
+        "time": "2026-10-17T09:00:00Z",
+        "subject": "test/22",
+        "sequence": "22",
+        "datacontenttype": "application/json",
+        "data": {
+          "object": "app_role",
+          "version": 62,
+          "app_role": {
+            "role": {
+              "name": "reader",
+              "description": "Reads notes",
+              "permissions": [
+                "note.read"
+              ],
+              "is_default": false
+            },
+            "previous_name": "viewer"
+          }
+        }
+      },
+      {
+        "specversion": "1.0",
+        "id": "evt_23",
+        "source": "matura://installation/main",
+        "type": "matura.grant.updated",
+        "time": "2026-10-17T09:00:00Z",
+        "subject": "test/23",
+        "sequence": "23",
+        "datacontenttype": "application/json",
+        "data": {
+          "object": "grant",
+          "version": 63,
+          "grant": {
+            "id": "0192b7a4-8000-7000-8000-0000000000b3",
+            "tenant_id": "0192b7a4-6000-7000-8000-000000000001",
+            "workspace_id": "0192b7a4-7000-7000-8000-0000000000a1",
+            "subject_type": "user",
+            "subject_id": "0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11",
+            "role": "reader",
+            "status": "active",
+            "updated_at": "2026-10-17T09:00:00Z"
+          }
+        },
+        "tenantid": "0192b7a4-6000-7000-8000-000000000001"
+      },
+      {
+        "specversion": "1.0",
+        "id": "evt_24",
+        "source": "matura://installation/main",
+        "type": "matura.grant.updated",
+        "time": "2026-10-17T09:00:00Z",
+        "subject": "test/24",
+        "sequence": "24",
+        "datacontenttype": "application/json",
+        "data": {
+          "object": "grant",
+          "version": 63,
+          "grant": {
+            "id": "0192b7a4-8000-7000-8000-0000000000b4",
+            "tenant_id": "0192b7a4-6000-7000-8000-000000000001",
+            "workspace_id": null,
+            "subject_type": "user",
+            "subject_id": "0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11",
+            "role": "reader",
+            "status": "revoked",
+            "updated_at": "2026-10-17T09:00:00Z"
+          }
+        },
+        "tenantid": "0192b7a4-6000-7000-8000-000000000001"
+      },
+      {
+        "specversion": "1.0",
+        "id": "evt_25",
+        "source": "matura://installation/main",
+        "type": "matura.grant.added",
+        "time": "2026-10-17T09:00:00Z",
+        "subject": "test/25",
+        "sequence": "25",
+        "datacontenttype": "application/json",
+        "data": {
+          "object": "grant",
+          "version": 55,
+          "grant": {
+            "id": "0192b7a4-8000-7000-8000-0000000000b4",
+            "tenant_id": "0192b7a4-6000-7000-8000-000000000001",
+            "workspace_id": null,
+            "subject_type": "user",
+            "subject_id": "0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11",
+            "role": "viewer",
+            "status": "active",
+            "updated_at": "2026-10-17T09:00:00Z"
+          }
+        },
+        "tenantid": "0192b7a4-6000-7000-8000-000000000001"
       }
     ],
     "applied": [
@@ -699,6 +1009,13 @@
       true,
       true,
       false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
       true,
       true,
       true,
@@ -793,6 +1110,33 @@
           "role": "author",
           "status": "revoked",
           "version": 18
+        },
+        {
+          "id": "0192b7a4-8000-7000-8000-0000000000b2",
+          "tenant_id": "0192b7a4-6000-7000-8000-000000000001",
+          "workspace_id": "0192b7a4-7000-7000-8000-0000000000a1",
+          "subject_id": "0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11",
+          "role": "viewer",
+          "status": "active",
+          "version": 65
+        },
+        {
+          "id": "0192b7a4-8000-7000-8000-0000000000b3",
+          "tenant_id": "0192b7a4-6000-7000-8000-000000000001",
+          "workspace_id": "0192b7a4-7000-7000-8000-0000000000a1",
+          "subject_id": "0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11",
+          "role": "reader",
+          "status": "active",
+          "version": 63
+        },
+        {
+          "id": "0192b7a4-8000-7000-8000-0000000000b4",
+          "tenant_id": "0192b7a4-6000-7000-8000-000000000001",
+          "workspace_id": null,
+          "subject_id": "0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11",
+          "role": "reader",
+          "status": "revoked",
+          "version": 63
         }
       ],
       "matura_app_role": [
@@ -812,8 +1156,927 @@
           "is_default": false,
           "status": "deleted",
           "version": 20
+        },
+        {
+          "name": "reader",
+          "permissions": [
+            "note.read"
+          ],
+          "is_default": false,
+          "status": "active",
+          "version": 62
+        },
+        {
+          "name": "viewer",
+          "permissions": [
+            "note.read"
+          ],
+          "is_default": false,
+          "status": "active",
+          "version": 64
         }
       ]
     }
+  },
+  "revocation": {
+    "description": "A revocation that arrives only in the change feed (contract \u00a76, \u00a77). With the clocks of the verifier and the revocation set at tokens.now: the token case named 'token' verifies; then a Sync that has the revocation set catches up from a stored cursor and reads 'changes'; then the same token is refused.",
+    "token": "valid",
+    "changes": [
+      {
+        "specversion": "1.0",
+        "id": "evt_90",
+        "source": "matura://installation/main",
+        "type": "matura.revocation.created",
+        "time": "2026-10-17T09:00:00Z",
+        "subject": "test/90",
+        "sequence": "90",
+        "datacontenttype": "application/json",
+        "data": {
+          "object": "revocation",
+          "version": 60,
+          "revocation": {
+            "id": "0192b7a4-a000-7000-8000-0000000000d1",
+            "tenant_id": "0192b7a4-6000-7000-8000-000000000001",
+            "user_id": "0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11",
+            "actor_id": null,
+            "session_id": null,
+            "not_before": "2026-10-17T09:26:00Z",
+            "reason": "membership_removed",
+            "created_at": "2026-10-17T09:26:00Z"
+          }
+        },
+        "tenantid": "0192b7a4-6000-7000-8000-000000000001"
+      }
+    ]
+  },
+  "bindings": {
+    "description": "The bindings calls (technical specification \u00a77.9). For each: make the call named by 'operation' with 'args' against a server that checks 'request' (method, path, query, JSON body) and answers 'status' and 'response'; the result must hold the response's values, and a status of 400 or more must fail with it. A client must refuse binding_credentials without a tenant rather than ask for the app binding's login.",
+    "app": "notes",
+    "calls": [
+      {
+        "operation": "bindings",
+        "args": {
+          "tenant": "0192b7a4-6000-7000-8000-000000000001"
+        },
+        "request": {
+          "method": "GET",
+          "path": "/v1/apps/notes/bindings",
+          "query": {
+            "tenant": "0192b7a4-6000-7000-8000-000000000001"
+          },
+          "body": null
+        },
+        "status": 200,
+        "response": {
+          "items": [
+            {
+              "id": "0192b7a4-b000-7000-8000-0000000000e4",
+              "tenant_id": "0192b7a4-6000-7000-8000-000000000001",
+              "app_id": "0192b7a4-b000-7000-8000-0000000000e2",
+              "service": "main",
+              "kind": "postgres",
+              "mode": "database",
+              "manager": "app",
+              "instance_id": null,
+              "database_name": "notes_acme",
+              "schema_name": null,
+              "location_label": "eu-1 / prod",
+              "state": "ready",
+              "version": 41
+            },
+            {
+              "id": "0192b7a4-b000-7000-8000-0000000000e1",
+              "tenant_id": "0192b7a4-6000-7000-8000-000000000001",
+              "app_id": "0192b7a4-b000-7000-8000-0000000000e2",
+              "service": "reports",
+              "kind": "postgres",
+              "mode": "schema",
+              "manager": "platform",
+              "instance_id": "0192b7a4-b000-7000-8000-0000000000e3",
+              "database_name": "notes$reports_bridge",
+              "schema_name": "t_acme",
+              "location_label": "notes$reports_bridge/t_acme",
+              "state": "provisioned",
+              "version": 41
+            }
+          ]
+        }
+      },
+      {
+        "operation": "binding",
+        "args": {
+          "tenant": "0192b7a4-6000-7000-8000-000000000001",
+          "service": "reports"
+        },
+        "request": {
+          "method": "GET",
+          "path": "/v1/apps/notes/bindings/reports",
+          "query": {
+            "tenant": "0192b7a4-6000-7000-8000-000000000001"
+          },
+          "body": null
+        },
+        "status": 200,
+        "response": {
+          "id": "0192b7a4-b000-7000-8000-0000000000e1",
+          "tenant_id": "0192b7a4-6000-7000-8000-000000000001",
+          "app_id": "0192b7a4-b000-7000-8000-0000000000e2",
+          "service": "reports",
+          "kind": "postgres",
+          "mode": "schema",
+          "manager": "platform",
+          "instance_id": "0192b7a4-b000-7000-8000-0000000000e3",
+          "database_name": "notes$reports_bridge",
+          "schema_name": "t_acme",
+          "location_label": "notes$reports_bridge/t_acme",
+          "state": "provisioned",
+          "version": 41
+        }
+      },
+      {
+        "operation": "register_binding",
+        "args": {
+          "tenant": "0192b7a4-6000-7000-8000-000000000001",
+          "service": "main",
+          "location_label": "eu-1 / prod",
+          "database_name": "notes_acme"
+        },
+        "request": {
+          "method": "PUT",
+          "path": "/v1/apps/notes/bindings/main",
+          "query": {},
+          "body": {
+            "tenant": "0192b7a4-6000-7000-8000-000000000001",
+            "location_label": "eu-1 / prod",
+            "database_name": "notes_acme"
+          }
+        },
+        "status": 200,
+        "response": {
+          "id": "0192b7a4-b000-7000-8000-0000000000e4",
+          "tenant_id": "0192b7a4-6000-7000-8000-000000000001",
+          "app_id": "0192b7a4-b000-7000-8000-0000000000e2",
+          "service": "main",
+          "kind": "postgres",
+          "mode": "database",
+          "manager": "app",
+          "instance_id": null,
+          "database_name": "notes_acme",
+          "schema_name": null,
+          "location_label": "eu-1 / prod",
+          "state": "ready",
+          "version": 41
+        }
+      },
+      {
+        "operation": "binding_ready",
+        "args": {
+          "tenant": "0192b7a4-6000-7000-8000-000000000001",
+          "service": "reports"
+        },
+        "request": {
+          "method": "POST",
+          "path": "/v1/apps/notes/bindings/reports:ready",
+          "query": {},
+          "body": {
+            "tenant": "0192b7a4-6000-7000-8000-000000000001"
+          }
+        },
+        "status": 200,
+        "response": {
+          "id": "0192b7a4-b000-7000-8000-0000000000e1",
+          "tenant_id": "0192b7a4-6000-7000-8000-000000000001",
+          "app_id": "0192b7a4-b000-7000-8000-0000000000e2",
+          "service": "reports",
+          "kind": "postgres",
+          "mode": "schema",
+          "manager": "platform",
+          "instance_id": "0192b7a4-b000-7000-8000-0000000000e3",
+          "database_name": "notes$reports_bridge",
+          "schema_name": "t_acme",
+          "location_label": "notes$reports_bridge/t_acme",
+          "state": "ready",
+          "version": 41
+        }
+      },
+      {
+        "operation": "binding_deleted",
+        "args": {
+          "tenant": "0192b7a4-6000-7000-8000-000000000001",
+          "service": "reports"
+        },
+        "request": {
+          "method": "POST",
+          "path": "/v1/apps/notes/bindings/reports:deleted",
+          "query": {},
+          "body": {
+            "tenant": "0192b7a4-6000-7000-8000-000000000001"
+          }
+        },
+        "status": 200,
+        "response": {
+          "id": "0192b7a4-b000-7000-8000-0000000000e1",
+          "tenant_id": "0192b7a4-6000-7000-8000-000000000001",
+          "app_id": "0192b7a4-b000-7000-8000-0000000000e2",
+          "service": "reports",
+          "kind": "postgres",
+          "mode": "schema",
+          "manager": "platform",
+          "instance_id": "0192b7a4-b000-7000-8000-0000000000e3",
+          "database_name": "notes$reports_bridge",
+          "schema_name": "t_acme",
+          "location_label": "notes$reports_bridge/t_acme",
+          "state": "retiring",
+          "version": 41
+        }
+      },
+      {
+        "operation": "binding_credentials",
+        "args": {
+          "tenant": "0192b7a4-6000-7000-8000-000000000001",
+          "service": "reports",
+          "purpose": "runtime"
+        },
+        "request": {
+          "method": "POST",
+          "path": "/v1/apps/notes/bindings/reports/credentials",
+          "query": {},
+          "body": {
+            "tenant": "0192b7a4-6000-7000-8000-000000000001",
+            "purpose": "runtime"
+          }
+        },
+        "status": 200,
+        "response": {
+          "type": "postgresql",
+          "provider": "postgresql",
+          "host": "db.internal",
+          "port": 5432,
+          "username": "notes$reports_t_4b1e2a9c0d11",
+          "password": "s3cret/+=",
+          "uri": "postgresql://notes$reports_t_4b1e2a9c0d11:s3cret%2F+=@db.internal:5432/notes$reports_bridge?sslmode=require",
+          "database": "notes$reports_bridge",
+          "sslmode": "require",
+          "search_path": "t_acme",
+          "service": "reports",
+          "mode": "schema",
+          "expires_at": "2027-01-01T00:00:00Z"
+        }
+      },
+      {
+        "operation": "binding_credentials",
+        "args": {
+          "tenant": "0192b7a4-6000-7000-8000-000000000001",
+          "service": "reports",
+          "purpose": "migrate"
+        },
+        "request": {
+          "method": "POST",
+          "path": "/v1/apps/notes/bindings/reports/credentials",
+          "query": {},
+          "body": {
+            "tenant": "0192b7a4-6000-7000-8000-000000000001",
+            "purpose": "migrate"
+          }
+        },
+        "status": 200,
+        "response": {
+          "type": "postgresql",
+          "provider": "postgresql",
+          "host": "db.internal",
+          "port": 5432,
+          "username": "notes$reports_t_4b1e2a9c0d11",
+          "password": "s3cret/+=",
+          "uri": "postgresql://notes$reports_t_4b1e2a9c0d11:s3cret%2F+=@db.internal:5432/notes$reports_bridge?sslmode=require",
+          "database": "notes$reports_bridge",
+          "sslmode": "require",
+          "search_path": "t_acme",
+          "service": "reports",
+          "mode": "schema",
+          "expires_at": "2027-01-01T00:00:00Z"
+        }
+      },
+      {
+        "operation": "app_binding_credentials",
+        "args": {
+          "service": "main",
+          "purpose": "runtime"
+        },
+        "request": {
+          "method": "POST",
+          "path": "/v1/apps/notes/bindings/main/credentials",
+          "query": {},
+          "body": {
+            "purpose": "runtime"
+          }
+        },
+        "status": 200,
+        "response": {
+          "type": "postgresql",
+          "provider": "postgresql",
+          "host": "db.internal",
+          "port": 5432,
+          "username": "notes_app",
+          "password": "s3cret/+=",
+          "uri": "postgresql://notes_app:s3cret%2F+=@db.internal:5432/notes_shared?sslmode=require",
+          "database": "notes_shared",
+          "sslmode": "require",
+          "service": "main",
+          "mode": "shared",
+          "expires_at": "2027-01-01T00:00:00Z"
+        }
+      },
+      {
+        "operation": "binding_credentials",
+        "args": {
+          "tenant": "0192b7a4-6000-7000-8000-000000000001",
+          "service": "reports",
+          "purpose": "runtime"
+        },
+        "request": {
+          "method": "POST",
+          "path": "/v1/apps/notes/bindings/reports/credentials",
+          "query": {},
+          "body": {
+            "tenant": "0192b7a4-6000-7000-8000-000000000001",
+            "purpose": "runtime"
+          }
+        },
+        "status": 409,
+        "response": {
+          "type": "urn:matura:problem:tenant-suspended",
+          "title": "Conflict",
+          "status": 409,
+          "detail": "the tenant is suspended"
+        }
+      },
+      {
+        "operation": "binding_credentials",
+        "args": {
+          "tenant": "0192b7a4-6000-7000-8000-000000000001",
+          "service": "cache",
+          "purpose": "runtime"
+        },
+        "request": {
+          "method": "POST",
+          "path": "/v1/apps/notes/bindings/cache/credentials",
+          "query": {},
+          "body": {
+            "tenant": "0192b7a4-6000-7000-8000-000000000001",
+            "purpose": "runtime"
+          }
+        },
+        "status": 200,
+        "response": {
+          "type": "redis",
+          "provider": "valkey",
+          "host": "valkey.internal",
+          "port": 6379,
+          "username": "notes.cache.app",
+          "password": "s3cret/+=",
+          "uri": "rediss://notes.cache.app:s3cret%2F+=@valkey.internal:6379",
+          "sslmode": "verify-full",
+          "key_prefix": "notes:cache:0192b7a4-6000-7000-8000-000000000001:",
+          "service": "cache",
+          "mode": "shared",
+          "expires_at": "2027-01-01T00:00:00Z"
+        }
+      }
+    ]
+  },
+  "fields": {
+    "description": "Field encryption under tenant keys (technical specification \u00a79.2): 'mfe1:' + base64url(wrapped data key) + ':' + base64url(12-byte nonce || AES-256-GCM ciphertext and tag), both without padding. The additional data is 'tenant:' + tenant + '|' + aad, in UTF-8. 'keys' are the data keys as the data-keys endpoints send them (standard base64); a decrypter asks to unwrap the wrapped bytes of the value and gets that plaintext. Every valid value opens to 'plaintext' (standard base64) with its tenant and aad; every other value is refused. The 'written by' cases were written by each SDK.",
+    "app": "notes",
+    "keys": [
+      {
+        "plaintext": "lWPRBZ+Pjs9PWAwF6d6xoPkwKbOyBWMVTPkut0QkY24=",
+        "wrapped": "SfdKfgTq8gXwo4e16HApc3zLSiRw7lrHwz6VVCzYC8dZs6ur6noyUqbwI2ey4jb3sY/sAbePo3DDG8FIwA=="
+      },
+      {
+        "plaintext": "8vMNt2yBQzKx5VVi0me3EWp3w0GGY1laGObow4PbCUg=",
+        "wrapped": "1wPbFhB3G1z7zKX1HGyL6TwkEw8t645u5fvnKlsE+jq1d+xZYMTGRB1Jl+INx1H6QTTfRPjxRLt9L6ZnRA=="
+      }
+    ],
+    "cases": [
+      {
+        "name": "a text field",
+        "tenant": "0192b7a4-6000-7000-8000-000000000001",
+        "aad": "users.email:1",
+        "plaintext": "YW5hQGFjbWUuZXhhbXBsZQ==",
+        "value": "mfe1:SfdKfgTq8gXwo4e16HApc3zLSiRw7lrHwz6VVCzYC8dZs6ur6noyUqbwI2ey4jb3sY_sAbePo3DDG8FIwA:CtKldtkcipUFVbLpGUwoXOZ4xh_r2-GreE-wfo0RiqeTX8HDiKxsw665Gag",
+        "valid": true
+      },
+      {
+        "name": "an empty plaintext",
+        "tenant": "0192b7a4-6000-7000-8000-000000000001",
+        "aad": "users.note:1",
+        "plaintext": "",
+        "value": "mfe1:SfdKfgTq8gXwo4e16HApc3zLSiRw7lrHwz6VVCzYC8dZs6ur6noyUqbwI2ey4jb3sY_sAbePo3DDG8FIwA:18spZItForkjJdzHdpEat07Nd9Ys7qH1xglBVA",
+        "valid": true
+      },
+      {
+        "name": "binary plaintext",
+        "tenant": "0192b7a4-6000-7000-8000-000000000001",
+        "aad": "files.blob:7",
+        "plaintext": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+/w==",
+        "value": "mfe1:SfdKfgTq8gXwo4e16HApc3zLSiRw7lrHwz6VVCzYC8dZs6ur6noyUqbwI2ey4jb3sY_sAbePo3DDG8FIwA:u4g9v0WVNYKwZx8MzAAQyrGY8Xp6Xr6Tq7XfYBVbScKZut2iAQOHDyZ54hb8DP3oZ1NA5JYcv55TwMwQSKs-d3-7-6rHjYcs-lq4wO-mIoPfixJV-tRNUbbPbMv-Mrcw7sAPVqMYsp6Vx3DMQFDGPp4jxPss0WaLofyigDglhiu0buvWIogHEA4010F8eCNVId92j9dvWf0VfJ-Y5qmELtjohPMPU--j5B_p17PzNxuuWLKKfwOA5MxRoACh7hVdiVquRvCwWYnx9BrX8vUzazMOKQZjyPtnL-rNQuOHEHlXjzMjtqL9N6_Zhosy1bSID53xuo7CDITBl7jHVtgRmXETDBm-hDHbqztLeNNnD-7TiOk8MSXZjtoj7Zw",
+        "valid": true
+      },
+      {
+        "name": "non-ASCII place and text",
+        "tenant": "0192b7a4-6000-7000-8000-000000000001",
+        "aad": "kunden.stra\u00dfe:\u00e9",
+        "plaintext": "WsO8cmljaCDigJMg5p2x5Lqs",
+        "value": "mfe1:SfdKfgTq8gXwo4e16HApc3zLSiRw7lrHwz6VVCzYC8dZs6ur6noyUqbwI2ey4jb3sY_sAbePo3DDG8FIwA:eAYlNqJ3v1GuY2XnG8YACqn-qd8OiEbGF165FcwJ3_SCjtig0eu1BgdH8KSK-w",
+        "valid": true
+      },
+      {
+        "name": "no additional data",
+        "tenant": "0192b7a4-6000-7000-8000-000000000001",
+        "aad": "",
+        "plaintext": "eA==",
+        "value": "mfe1:SfdKfgTq8gXwo4e16HApc3zLSiRw7lrHwz6VVCzYC8dZs6ur6noyUqbwI2ey4jb3sY_sAbePo3DDG8FIwA:RCV5UB2OFkHT3GGNGniv4an0PQxgXkBR1zrCIY8",
+        "valid": true
+      },
+      {
+        "name": "the additional data holds the separator",
+        "tenant": "0192b7a4-6000-7000-8000-000000000001",
+        "aad": "a|b:c",
+        "plaintext": "cGlwZXM=",
+        "value": "mfe1:SfdKfgTq8gXwo4e16HApc3zLSiRw7lrHwz6VVCzYC8dZs6ur6noyUqbwI2ey4jb3sY_sAbePo3DDG8FIwA:AmMNI5mJoY4ITq0Pkc2FVcIM3MNDhfmmLj4cUNgUkcSF",
+        "valid": true
+      },
+      {
+        "name": "a second data key",
+        "tenant": "0192b7a4-6000-7000-8000-000000000002",
+        "aad": "users.email:2",
+        "plaintext": "Ym9AYWNtZS5leGFtcGxl",
+        "value": "mfe1:1wPbFhB3G1z7zKX1HGyL6TwkEw8t645u5fvnKlsE-jq1d-xZYMTGRB1Jl-INx1H6QTTfRPjxRLt9L6ZnRA:bC9T7roTxTbWiZ2IP6-G42GM4crnqSHwGISuqV6T4tR4PBWqRbN81VfS4Q",
+        "valid": true
+      },
+      {
+        "name": "written by the Python SDK",
+        "tenant": "0192b7a4-6000-7000-8000-000000000001",
+        "aad": "users.email:interop",
+        "plaintext": "d3JpdHRlbiBieSBQeXRob24=",
+        "value": "mfe1:SfdKfgTq8gXwo4e16HApc3zLSiRw7lrHwz6VVCzYC8dZs6ur6noyUqbwI2ey4jb3sY_sAbePo3DDG8FIwA:8r9JPoxwN7wdH9HsL4WLOx4uXzRQLm3D4M9vYnEcw6evFJYGV-5mpa5c6fjp",
+        "valid": true
+      },
+      {
+        "name": "written by the TypeScript SDK",
+        "tenant": "0192b7a4-6000-7000-8000-000000000001",
+        "aad": "users.email:interop",
+        "plaintext": "d3JpdHRlbiBieSBUeXBlU2NyaXB0",
+        "value": "mfe1:SfdKfgTq8gXwo4e16HApc3zLSiRw7lrHwz6VVCzYC8dZs6ur6noyUqbwI2ey4jb3sY_sAbePo3DDG8FIwA:Bwp0ISB01kIWDfAU1U0pAU8tIXIRh1RtCfhLlB3aFbPQw5_HCUAGFjPgNXPZlO5oEw",
+        "valid": true
+      },
+      {
+        "name": "written by the Go SDK",
+        "tenant": "0192b7a4-6000-7000-8000-000000000001",
+        "aad": "users.email:interop",
+        "plaintext": "d3JpdHRlbiBieSBHbw==",
+        "value": "mfe1:SfdKfgTq8gXwo4e16HApc3zLSiRw7lrHwz6VVCzYC8dZs6ur6noyUqbwI2ey4jb3sY_sAbePo3DDG8FIwA:vFBM5MfIZXwQfjkcmxZKfm2AnnlykkpcivLqzB-wp61l78k5ku9NjOU",
+        "valid": true
+      },
+      {
+        "name": "another tenant",
+        "tenant": "0192b7a4-6000-7000-8000-000000000002",
+        "aad": "users.email:1",
+        "value": "mfe1:SfdKfgTq8gXwo4e16HApc3zLSiRw7lrHwz6VVCzYC8dZs6ur6noyUqbwI2ey4jb3sY_sAbePo3DDG8FIwA:CtKldtkcipUFVbLpGUwoXOZ4xh_r2-GreE-wfo0RiqeTX8HDiKxsw665Gag",
+        "valid": false
+      },
+      {
+        "name": "another place",
+        "tenant": "0192b7a4-6000-7000-8000-000000000001",
+        "aad": "users.email:2",
+        "value": "mfe1:SfdKfgTq8gXwo4e16HApc3zLSiRw7lrHwz6VVCzYC8dZs6ur6noyUqbwI2ey4jb3sY_sAbePo3DDG8FIwA:CtKldtkcipUFVbLpGUwoXOZ4xh_r2-GreE-wfo0RiqeTX8HDiKxsw665Gag",
+        "valid": false
+      },
+      {
+        "name": "changed ciphertext",
+        "tenant": "0192b7a4-6000-7000-8000-000000000001",
+        "aad": "users.email:1",
+        "value": "mfe1:SfdKfgTq8gXwo4e16HApc3zLSiRw7lrHwz6VVCzYC8dZs6ur6noyUqbwI2ey4jb3sY_sAbePo3DDG8FIwA:CtKldtkcipUFVbLpGEwoXOZ4xh_r2-GreE-wfo0RiqeTX8HDiKxsw665Gag",
+        "valid": false
+      },
+      {
+        "name": "changed tag",
+        "tenant": "0192b7a4-6000-7000-8000-000000000001",
+        "aad": "users.email:1",
+        "value": "mfe1:SfdKfgTq8gXwo4e16HApc3zLSiRw7lrHwz6VVCzYC8dZs6ur6noyUqbwI2ey4jb3sY_sAbePo3DDG8FIwA:CtKldtkcipUFVbLpGUwoXOZ4xh_r2-GreE-wfo0RiqeTX8HDiKxsw665Gak",
+        "valid": false
+      },
+      {
+        "name": "changed nonce",
+        "tenant": "0192b7a4-6000-7000-8000-000000000001",
+        "aad": "users.email:1",
+        "value": "mfe1:SfdKfgTq8gXwo4e16HApc3zLSiRw7lrHwz6VVCzYC8dZs6ur6noyUqbwI2ey4jb3sY_sAbePo3DDG8FIwA:C9KldtkcipUFVbLpGUwoXOZ4xh_r2-GreE-wfo0RiqeTX8HDiKxsw665Gag",
+        "valid": false
+      },
+      {
+        "name": "shorter than a nonce",
+        "tenant": "0192b7a4-6000-7000-8000-000000000001",
+        "aad": "users.email:1",
+        "value": "mfe1:SfdKfgTq8gXwo4e16HApc3zLSiRw7lrHwz6VVCzYC8dZs6ur6noyUqbwI2ey4jb3sY_sAbePo3DDG8FIwA:c2hvcnQ",
+        "valid": false
+      },
+      {
+        "name": "a nonce and no tag",
+        "tenant": "0192b7a4-6000-7000-8000-000000000001",
+        "aad": "users.email:1",
+        "value": "mfe1:SfdKfgTq8gXwo4e16HApc3zLSiRw7lrHwz6VVCzYC8dZs6ur6noyUqbwI2ey4jb3sY_sAbePo3DDG8FIwA:AAAAAAAAAAAAAAAA",
+        "valid": false
+      },
+      {
+        "name": "another format version",
+        "tenant": "0192b7a4-6000-7000-8000-000000000001",
+        "aad": "users.email:1",
+        "value": "mfe2:SfdKfgTq8gXwo4e16HApc3zLSiRw7lrHwz6VVCzYC8dZs6ur6noyUqbwI2ey4jb3sY_sAbePo3DDG8FIwA:CtKldtkcipUFVbLpGUwoXOZ4xh_r2-GreE-wfo0RiqeTX8HDiKxsw665Gag",
+        "valid": false
+      },
+      {
+        "name": "not an encrypted field",
+        "tenant": "0192b7a4-6000-7000-8000-000000000001",
+        "aad": "users.email:1",
+        "value": "ana@acme.example",
+        "valid": false
+      },
+      {
+        "name": "no body",
+        "tenant": "0192b7a4-6000-7000-8000-000000000001",
+        "aad": "users.email:1",
+        "value": "mfe1:SfdKfgTq8gXwo4e16HApc3zLSiRw7lrHwz6VVCzYC8dZs6ur6noyUqbwI2ey4jb3sY_sAbePo3DDG8FIwA",
+        "valid": false
+      },
+      {
+        "name": "a part too many",
+        "tenant": "0192b7a4-6000-7000-8000-000000000001",
+        "aad": "users.email:1",
+        "value": "mfe1:SfdKfgTq8gXwo4e16HApc3zLSiRw7lrHwz6VVCzYC8dZs6ur6noyUqbwI2ey4jb3sY_sAbePo3DDG8FIwA:CtKldtkcipUFVbLpGUwoXOZ4xh_r2-GreE-wfo0RiqeTX8HDiKxsw665Gag:x",
+        "valid": false
+      },
+      {
+        "name": "padded base64",
+        "tenant": "0192b7a4-6000-7000-8000-000000000001",
+        "aad": "users.email:1",
+        "value": "mfe1:SfdKfgTq8gXwo4e16HApc3zLSiRw7lrHwz6VVCzYC8dZs6ur6noyUqbwI2ey4jb3sY_sAbePo3DDG8FIwA:CtKldtkcipUFVbLpGUwoXOZ4xh_r2-GreE-wfo0RiqeTX8HDiKxsw665Gag=",
+        "valid": false
+      },
+      {
+        "name": "a character outside the URL alphabet",
+        "tenant": "0192b7a4-6000-7000-8000-000000000001",
+        "aad": "users.email:1",
+        "value": "mfe1:SfdKfgTq8gXwo4e16HApc3zLSiRw7lrHwz6VVCzYC8dZs6ur6noyUqbwI2ey4jb3sY_sAbePo3DDG8FIwA:+tKldtkcipUFVbLpGUwoXOZ4xh_r2-GreE-wfo0RiqeTX8HDiKxsw665Gag",
+        "valid": false
+      }
+    ]
+  },
+  "quota": {
+    "description": "Entitlements, usage and quotas (technical specification \u00a722): what each call sends and what it makes of the answer. 'args' are the call's values; times are RFC 3339.",
+    "app": "notes",
+    "tenant": "0192b7a4-6000-7000-8000-000000000001",
+    "calls": [
+      {
+        "name": "entitlements",
+        "call": "entitlements",
+        "args": {},
+        "request": {
+          "method": "GET",
+          "path": "/v1/apps/notes/tenants/0192b7a4-6000-7000-8000-000000000001/entitlements",
+          "body": null
+        },
+        "status": 200,
+        "response": {
+          "tenant_id": "0192b7a4-6000-7000-8000-000000000001",
+          "plan": {
+            "id": "0192b7a4-6000-7000-8000-0000000000aa",
+            "name": "team"
+          },
+          "features": {
+            "export": true,
+            "sso": false
+          },
+          "meters": [
+            {
+              "meter": "notes.runs",
+              "period": "month",
+              "period_start": "2026-11-01T00:00:00Z",
+              "used": 42,
+              "limit": 1000,
+              "hard": true
+            },
+            {
+              "meter": "notes.tokens",
+              "period": "total",
+              "period_start": "1970-01-01T00:00:00Z",
+              "used": 9007199254,
+              "limit": null,
+              "hard": false
+            }
+          ],
+          "version": 41
+        }
+      },
+      {
+        "name": "usage reported, one event again",
+        "call": "record_usage",
+        "args": {
+          "events": [
+            {
+              "id": "run-1",
+              "meter": "runs",
+              "quantity": 3
+            },
+            {
+              "id": "run-2",
+              "meter": "runs",
+              "quantity": 1,
+              "time": "2026-11-20T10:00:00Z"
+            }
+          ]
+        },
+        "request": {
+          "method": "POST",
+          "path": "/v1/apps/notes/tenants/0192b7a4-6000-7000-8000-000000000001/usage",
+          "body": {
+            "events": [
+              {
+                "id": "run-1",
+                "meter": "runs",
+                "quantity": 3
+              },
+              {
+                "id": "run-2",
+                "meter": "runs",
+                "quantity": 1,
+                "time": "2026-11-20T10:00:00Z"
+              }
+            ]
+          }
+        },
+        "status": 200,
+        "response": {
+          "results": [
+            {
+              "id": "run-1",
+              "status": "recorded"
+            },
+            {
+              "id": "run-2",
+              "status": "duplicate"
+            }
+          ]
+        },
+        "result": {
+          "run-1": "recorded",
+          "run-2": "duplicate"
+        }
+      },
+      {
+        "name": "quota allowed",
+        "call": "consume_quota",
+        "args": {
+          "id": "job-1",
+          "meter": "runs",
+          "quantity": 1
+        },
+        "request": {
+          "method": "POST",
+          "path": "/v1/apps/notes/tenants/0192b7a4-6000-7000-8000-000000000001/quota:consume",
+          "body": {
+            "id": "job-1",
+            "meter": "runs",
+            "quantity": 1
+          }
+        },
+        "status": 200,
+        "response": {
+          "allowed": true,
+          "meter": "notes.runs",
+          "used": 43,
+          "limit": 1000,
+          "remaining": 957,
+          "period": "month"
+        },
+        "result": {
+          "allowed": true,
+          "used": 43,
+          "limit": 1000,
+          "remaining": 957,
+          "duplicate": false
+        }
+      },
+      {
+        "name": "quota refused at the limit",
+        "call": "consume_quota",
+        "args": {
+          "id": "job-2",
+          "meter": "runs",
+          "quantity": 5000
+        },
+        "request": {
+          "method": "POST",
+          "path": "/v1/apps/notes/tenants/0192b7a4-6000-7000-8000-000000000001/quota:consume",
+          "body": {
+            "id": "job-2",
+            "meter": "runs",
+            "quantity": 5000
+          }
+        },
+        "status": 200,
+        "response": {
+          "allowed": false,
+          "meter": "notes.runs",
+          "used": 43,
+          "limit": 1000,
+          "remaining": 957,
+          "period": "month"
+        },
+        "result": {
+          "allowed": false,
+          "used": 43,
+          "limit": 1000,
+          "remaining": 957,
+          "duplicate": false
+        }
+      },
+      {
+        "name": "quota consumed before",
+        "call": "consume_quota",
+        "args": {
+          "id": "job-1",
+          "meter": "runs",
+          "quantity": 1
+        },
+        "request": {
+          "method": "POST",
+          "path": "/v1/apps/notes/tenants/0192b7a4-6000-7000-8000-000000000001/quota:consume",
+          "body": {
+            "id": "job-1",
+            "meter": "runs",
+            "quantity": 1
+          }
+        },
+        "status": 200,
+        "response": {
+          "allowed": true,
+          "meter": "notes.runs",
+          "used": 43,
+          "limit": 1000,
+          "remaining": 957,
+          "period": "month",
+          "duplicate": true
+        },
+        "result": {
+          "allowed": true,
+          "used": 43,
+          "limit": 1000,
+          "remaining": 957,
+          "duplicate": true
+        }
+      },
+      {
+        "name": "quota without a limit",
+        "call": "consume_quota",
+        "args": {
+          "id": "job-3",
+          "meter": "runs",
+          "quantity": 2,
+          "time": "2026-11-20T10:00:00Z"
+        },
+        "request": {
+          "method": "POST",
+          "path": "/v1/apps/notes/tenants/0192b7a4-6000-7000-8000-000000000001/quota:consume",
+          "body": {
+            "id": "job-3",
+            "meter": "runs",
+            "quantity": 2,
+            "time": "2026-11-20T10:00:00Z"
+          }
+        },
+        "status": 200,
+        "response": {
+          "allowed": true,
+          "meter": "notes.runs",
+          "used": 45,
+          "limit": null,
+          "remaining": null,
+          "period": "month"
+        },
+        "result": {
+          "allowed": true,
+          "used": 45,
+          "limit": null,
+          "remaining": null,
+          "duplicate": false
+        }
+      }
+    ]
+  },
+  "problems": {
+    "description": "What an SDK's error makes of an answer: 'problem' is the problem's type without its 'urn:matura:problem:' prefix ('' without one; of a type in the earlier form, an https URI, its last path segment), 'detail' its detail, 'retry_after' the Retry-After header in seconds (null without one).",
+    "cases": [
+      {
+        "name": "rate limited",
+        "status": 429,
+        "headers": {
+          "Content-Type": "application/problem+json",
+          "Retry-After": "1"
+        },
+        "body": "{\"type\":\"urn:matura:problem:rate-limited\",\"status\":429,\"detail\":\"slow down\"}",
+        "problem": "rate-limited",
+        "detail": "slow down",
+        "retry_after": 1
+      },
+      {
+        "name": "tenant suspended",
+        "status": 409,
+        "headers": {
+          "Content-Type": "application/problem+json"
+        },
+        "body": "{\"type\":\"urn:matura:problem:tenant-suspended\",\"status\":409,\"detail\":\"the organisation is suspended\"}",
+        "problem": "tenant-suspended",
+        "detail": "the organisation is suspended",
+        "retry_after": null
+      },
+      {
+        "name": "tenant not ready",
+        "status": 409,
+        "headers": {
+          "Content-Type": "application/problem+json"
+        },
+        "body": "{\"type\":\"urn:matura:problem:tenant-not-ready\",\"status\":409,\"detail\":\"not ready\"}",
+        "problem": "tenant-not-ready",
+        "detail": "not ready",
+        "retry_after": null
+      },
+      {
+        "name": "timeout",
+        "status": 503,
+        "headers": {
+          "Content-Type": "application/problem+json",
+          "Retry-After": "5"
+        },
+        "body": "{\"type\":\"urn:matura:problem:timeout\",\"status\":503,\"detail\":\"stopped\"}",
+        "problem": "timeout",
+        "detail": "stopped",
+        "retry_after": 5
+      },
+      {
+        "name": "the earlier form of type, an https URI",
+        "status": 409,
+        "headers": {
+          "Content-Type": "application/problem+json"
+        },
+        "body": "{\"type\":\"https://matura.dev/problems/tenant-suspended\",\"status\":409,\"detail\":\"suspended\"}",
+        "problem": "tenant-suspended",
+        "detail": "suspended",
+        "retry_after": null
+      },
+      {
+        "name": "the earlier form of type, with a trailing slash",
+        "status": 422,
+        "headers": {
+          "Content-Type": "application/problem+json"
+        },
+        "body": "{\"type\":\"https://matura.dev/problems/invalid/\",\"detail\":\"no\"}",
+        "problem": "invalid",
+        "detail": "no",
+        "retry_after": null
+      },
+      {
+        "name": "about:blank",
+        "status": 400,
+        "headers": {
+          "Content-Type": "application/problem+json"
+        },
+        "body": "{\"type\":\"about:blank\",\"detail\":\"bad\"}",
+        "problem": "",
+        "detail": "bad",
+        "retry_after": null
+      },
+      {
+        "name": "not a problem document",
+        "status": 502,
+        "headers": {
+          "Content-Type": "text/html"
+        },
+        "body": "<html>Bad Gateway</html>",
+        "problem": "",
+        "detail": "",
+        "retry_after": null
+      },
+      {
+        "name": "an unreadable Retry-After",
+        "status": 429,
+        "headers": {
+          "Retry-After": "soon"
+        },
+        "body": "{}",
+        "problem": "",
+        "detail": "",
+        "retry_after": null
+      }
+    ]
   }
 }

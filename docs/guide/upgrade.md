@@ -1,0 +1,799 @@
+# Upgrading and rolling back
+
+For operators. What changed in a release, and what you must do for it, is in the [changelog](../../CHANGELOG.md).
+
+## How far this has been tested
+
+Dates are those of the runs. "main" is the last state of `main` before 1.0 (migrations up to 0015).
+
+| Step | State |
+|---|---|
+| Schema upgrade with `maturad migrate`, main to 0053, on data made through main's API (three apps, two tenants, six placements in shared, schema and database mode, webhooks, audit sinks, SCIM tokens, invitations, exports, idempotency keys): secrets opened, audit chains verified | Executed on 2026-11-27 against PostgreSQL 16, `MATURA_ENV=development` |
+| Starting main's build on a database upgraded to 0053: it starts, reads, and creates a tenant and a shared-mode placement | Executed on 2026-11-27, PostgreSQL 16.16, one tenant of data |
+| Rolling back by restoring the backup | Executed on 2026-11-26 for an upgrade up to 0029; backup, restore-test, full restore and migrate on a database at 0053 on 2026-11-27 |
+| How long the migrations take: main to 0053 on a 7 GB database (5 million audit events, 2 million idempotency keys, 500,000 sent emails, 3 million change-feed rows, 90,000 placements) | 36 s in all, of which 28 s in 0026 and 4 s in 0027; under 2 s for 0046 and for each constraint validation. One machine, 2026-11-27: measure on a copy of yours |
+| `helm install` with the migration hook, a rolling `helm upgrade` under load between builds of 1.0, and a failing migration Job (the old pods keep serving) | Executed on 2026-11-27 on a kind cluster (Kubernetes 1.35), without an ingress |
+| A fresh `helm install` behind Traefik 3.8.0 as ingress, over HTTPS with a self-signed certificate: operator sign-in with a second factor, sessions, app registration, temporary-password invitation and agent creation worked; `/internal` answered 404 on the public address, in disguised forms too; the [operator allow-list](kubernetes.md#keeping-the-operator-api-to-your-own-network) refused a client outside it | Executed on 2026-11-27 on a kind cluster (Kubernetes 1.35) |
+| `helm rollback` apart from the one below, and `helm upgrade` from a pre-1.0 chart | **Untested**. main's chart could not run on Kubernetes (`runAsNonRoot` with an image that names its user), so there is no such Helm upgrade to make |
+| Keycloak 26.4.7 to 26.8.2 on a realm main imported, with the [realm steps](kubernetes.md#upgrading-keycloak-from-264-to-268) | Executed on 2026-11-27 |
+| [Moving the internal API](#the-internal-api-moves-to-its-own-port) under sign-in load, two maturad and two Keycloak replicas: both upgrades of the two-step path refused none of 180 password grants; one plain `helm upgrade` refused 22 of 121, and `helm rollback` to the old chart 27 of 89 | Executed on 2026-11-27 on a kind cluster (Kubernetes 1.35), without an ingress |
+| The OpenFGA database upgrade | **Untested** |
+| Migrations 0061 to 0064, 0068 and 0090 on a large database, and building 0061's indexes beforehand | **Untested** and not timed; they ran on the test databases of 2026-11-30 only |
+| Migrations 0072 to 0075, 0091 and 0092, the one-time change to access only through roles, and rolling back from it | **Untested** on a large database and not timed; the change ran in the store's tests on databases made by the previous build |
+| The Compose stack in development mode, from the previous build (commit 1321867, migrations to 0092) to this one with migrations 0093 to 0099, a second start, rolling back to the previous build (with `matura-events` removed from the realm's event listeners first) and upgrading again, on one organisation with members, an invitation, a role collection, directory-provisioned people and an erased person: access, tokens and records were unchanged except what the sections below say changes, and the rollback behaved as they say for what was tried (operator tokens, names over 120 characters, problem types, erased people's values in the audit log) | Executed on 2026-12-01, PostgreSQL 16 |
+| Migrations 0093 to 0099 on a large database, and a rolling upgrade beside an earlier build | **Untested** and not timed |
+| `deploy/test-backup.sh` with this release's `scripts/backup.sh`: backup, restore test and restore, with OpenFGA, plain and encrypted and signed, in throwaway containers | Executed on 2026-12-01, PostgreSQL 16 |
+| A full restore of an installation with this release's script, and the chart's backup CronJobs on a cluster | **Untested** |
+
+No version of Matura has been released yet, so no upgrade between two released versions has been done.
+
+## How migrations work
+
+- The chart runs `maturad migrate` in a Job before `helm install` and `helm upgrade`. It connects as the owner role
+  (`MATURA_MIGRATE_DATABASE_URL`). If the Job fails, the upgrade stops and the old pods keep running.
+- Each migration file is one transaction. A failed file leaves the files before it applied. Fix the cause and run the
+  upgrade again.
+- `maturad` refuses to start while one of its migrations is missing. A database that is ahead of it is accepted, so
+  old replicas keep running during a rolling upgrade, **unless** one of the newer migrations says that older versions
+  cannot work beside it ([below](#which-versions-can-serve-a-database)).
+- Migrations only go forward. There are no down migrations.
+- The old pods serve while a migration runs, so no migration waits more than 10 s for a lock
+  (`MATURA_MIGRATE_LOCK_TIMEOUT`; chart `database.migrate.lockTimeout`; `0` waits for ever). It then pauses and tries
+  the file again, six times in all, and fails naming the sessions that held the lock. Keep the tries within
+  `database.migrate.activeDeadlineSeconds`.
+- Compose and single-machine installs that give the serving process `MATURA_MIGRATE_DATABASE_URL` migrate at start-up.
+
+## Which versions can serve a database
+
+A migration that an older `maturad` cannot work beside is marked in the file. Applying it records its name in the table
+`schema_compat`. From the release with migration 0097 on:
+
+- A `maturad` that does not have every migration recorded there **refuses to start**, and `maturad migrate` of that
+  version changes nothing.
+- A replica that is already serving asks every 30 seconds. When it finds one it does not know, it fails readiness
+  (`/healthz/ready` answers 503), stops its background work and logs it once, until it is replaced. The metric
+  `matura_schema_compatible` is then 0 and the alert `MaturaSchemaIncompatible` fires. In an upgrade to such a release
+  the old pods therefore stop taking requests within 30 seconds of the migration, whether the new ones are ready or not:
+  **plan an outage**.
+- Versions from before 0097 do not look, whatever is recorded.
+
+Ask before you upgrade, with the **new** version's image and the owner's URL. It changes nothing:
+
+```sh
+MATURA_MIGRATE_DATABASE_URL=postgres://matura_owner@db:5432/matura maturad migrate --check
+```
+
+| Exit status | Meaning |
+|---|---|
+| 0 | Nothing pending breaks the version that is serving: a rolling upgrade may keep it up. Also a new, empty database |
+| 2 | A pending migration breaks older versions: stop every `maturad`, back up, then upgrade |
+| 1 | It could not tell: no connection, or the database is already too new for this version |
+
+It lists the pending files and marks the breaking ones. A migration that is not marked may still ask something of you:
+read the changelog too.
+
+## Before every upgrade
+
+1. Read the changelog from your version to the new one.
+2. Take a backup and restore-test it ([backups](backup.md)). A rollback may need it.
+
+   ```sh
+   export MATURA_BACKUP_URL=postgres://matura_backup@db:5432
+   scripts/backup.sh backup /backups/pre-upgrade
+   scripts/backup.sh restore-test /backups/pre-upgrade
+   ```
+
+3. Keep a copy of the key-encryption key and of your values file. The dumps contain neither.
+4. Note the revision to return to: `helm history <release>`.
+5. Wait until no database dump (the backup of step 2 included), long export or long transaction is running: a
+   migration that cannot get its locks fails the upgrade.
+
+## Upgrade
+
+```sh
+helm upgrade <release> deploy/helm/matura -f my-values.yaml
+kubectl rollout status deploy/<release>-matura
+kubectl rollout status deploy/<release>-matura-keycloak
+```
+
+Pass your whole values file. `--reuse-values` leaves out values that a newer chart added, and rendering can fail.
+
+If the migration Job fails: `kubectl logs job/<release>-matura-migrate`. The names on this page are those of a release
+whose name does not contain `matura`; otherwise leave `-matura` out (release `matura`: `deploy/matura`,
+`deploy/matura-keycloak`, `job/matura-migrate`).
+
+Upgrading does not change an existing Keycloak realm. To require a second factor of operators there, as a new
+realm does, follow [An existing realm](kubernetes.md#an-existing-realm) after the upgrade: it names who would be asked
+before anything changes, and scripts that use an operator's password grant must send a one-time code from then on.
+
+**App clients.** From this release, applying a manifest creates the app's Keycloak client if there is none and keeps
+the ones it created ([technical specification §6.2](../spec/02-technical-specification.md#62-the-apps-keycloak-client-rl-1)).
+Clients you made by hand are not touched. It needs the `matura-admin` roles and realm settings the realm file already
+has; a realm imported earlier without `view-clients` and `manage-clients`, or without the token mapper among
+`allowedProtocolMapperTypesForClientAdministrators`, reports the client as `failed`
+([kubernetes.md](kubernetes.md#upgrading-keycloak-from-264-to-268)).
+
+**Operator access** changes in two ways with migration 0052:
+
+- A client's **service account** that holds the operator role is refused at once (403 `operator-service-account`).
+  Move such jobs to an account of their own first, or set `MATURA_OPERATOR_SERVICE_ACCOUNTS=on` before upgrading
+  ([kubernetes.md](kubernetes.md#scripts-and-ci)).
+- maturad can require **proof of a second factor** from operators. An installation anybody had signed in to keeps it
+  **off**; turn it on with `MATURA_OPERATOR_SECOND_FACTOR=required` once Keycloak runs this release's image and the
+  realm's flows are current, as step 5 of [An existing realm](kubernetes.md#an-existing-realm) says. New installations
+  require it.
+
+## Changes that ask something of you
+
+For an upgrade from an earlier build of 1.0 as much as from `main`. Check the first four before you run the upgrade.
+
+| Change | What to do |
+|---|---|
+| With `ingress.enabled` outside `env=development`, the chart refuses to render without `trustedProxies` | [Set it](kubernetes.md#client-addresses-behind-the-ingress) to your ingress controller's addresses, or `ingress.directClientAddresses=true` only if client addresses reach the pods unchanged |
+| maturad runs as a ServiceAccount of its own, no longer the namespace's default one | Move any cloud or OpenBao role binding to it ([cloud identities](kubernetes.md#cloud-identities-for-key-services)), or set `serviceAccount.create=false` and `serviceAccount.name` |
+| Metrics (port 6006) are on the Service `<release>-matura-metrics`, not on the public one | Point scrape settings of your own there. The chart's ServiceMonitor follows by itself |
+| Outside development maturad refuses to start when it cannot wrap and unwrap a value with the current key | Check that the identity or token may encrypt **and** decrypt, and that the key service is reachable ([key rotation](key-rotation.md#how-maturad-logs-in-to-a-key-service)) |
+| The disruption budget of maturad is `maxUnavailable: 1` | Nothing. A values file that sets `podDisruptionBudget.minAvailable` keeps it, and with one replica that blocks node drains |
+| Tenant owners and admins can no longer act on operator accounts | Upgrade the Keycloak image too (after maturad): the check at single sign-on is in the extension ([SSO](sso.md#1-prove-you-own-your-email-domain)) |
+| A removed member does not rejoin through SSO while the tenant has a live SCIM token | Tell tenants: the directory, an owner or an admin adds the person again ([SCIM](scim.md#6-what-happens-to-people)) |
+| An existing realm records no sign-in events | Run [the command](kubernetes.md#sign-in-events-in-an-existing-realm) once. It replaces the realm's list of event listeners |
+| `audit:verify` answers what the background check stored | Scripts that need a check made now add `?full=true` |
+| The audit chain controls of `matura check` and the trust page fail until the background check has reached the end of each chain | Wait, longer with long chains; `/healthz/ready` is not affected |
+| The SDKs answer 503, not 401, while no signing key can be loaded, and refuse webhook bodies over 1 MiB | An app that verifies tokens itself outside the SDK's middleware should answer 503 too |
+| The conformance kit is stricter | Run it before you update the kit in a pipeline that blocks releases ([what it checks](conformance.md#what-it-checks)) |
+| `matura import --timeout` limits each batch, its wait included (default 30 minutes), not the run | Limit the whole run from outside if a job relied on it. See [long imports](migrating.md#long-imports) |
+| An existing realm lacks the flows of Google and GitHub sign-in, Matura's operator condition, the sign-in theme and the agent consent page's redirect URI | Run `keycloak/update_realm.py --apply` once after the upgrade ([migrations 0059 and 0060](#sign-in-features-the-redesigned-portal-and-the-assistant-migrations-0059-and-0060)) |
+| The chart's `keycloak.socialProviders.*` feed maturad, which makes the providers, instead of the realm import | Nothing beyond the realm update; providers made by the old import are adopted |
+| Only owners turn an organisation's second-factor rule off | Tell tenants' admins |
+| Migration 0061 builds three indexes on `audit_event`; nothing that is audited can change until it commits | On a large audit log, [create them beforehand](#before-the-upgrade-the-audit-indexes-of-0061) |
+| Every transaction has `statement_timeout` 30 s and `lock_timeout` 5 s, replacing limits set on the server, role or URL | Nothing, unless you need longer: `MATURA_DB_STATEMENT_TIMEOUT`, `MATURA_DB_LOCK_TIMEOUT` ([sizing](sizing.md#database-time-limits)) |
+| Tenants deleted before the upgrade lose their domains, SCIM directory, invitations and the rest within the first hour, and their identity providers in Keycloak | Take the backup first if you may need any of it |
+| Usage events older than 400 days are deleted hourly | Export them first, or set `MATURA_USAGE_RETENTION` longer |
+| Long calls may take 10 minutes | Raise your proxy's or load balancer's timeout for them ([sizing](sizing.md)) |
+| maturad looks up verified domains' TXT records every 30 days | Let it reach DNS. A record that is gone does not unverify the domain |
+| Access to apps is only through roles: admins no longer hold apps' owner roles implicitly, and new members get no default roles. Nothing is revoked at the upgrade | Tell organisations' owners to [review](#portals-role-collections-and-linking-migrations-0072-to-0075-0091-and-0092) what the earlier rules gave (they are mailed too); `matura check` reports organisations whose one-time change has not run |
+| Apps that assumed every member holds at least their default role | Make them handle a token with empty `roles` and `perms` ([design rules](designing-apps-for-matura.md#6-authorisation-design-rules)). Organisations can give everyone who joins a role collection instead |
+| An existing realm does not keep the events of connecting and disconnecting Google or GitHub, and `matura-console` has no home address | Run `keycloak/update_realm.py --apply` once after the upgrade ([below](#portals-role-collections-and-linking-migrations-0072-to-0075-0091-and-0092)) |
+| maturad requires TLS for mail outside development (`MATURA_SMTP_SECURITY`, default `starttls`; chart `smtp.security`) | Check that your mail server offers STARTTLS, or set `tls` for port 465, before upgrading. `none` needs a server on a loopback address |
+| An account may own 10 organisations, and `MATURA_DEFAULT_PLAN` must name a plan that exists | Raise `MATURA_MAX_TENANTS_PER_USER`, or set `0`, if accounts of yours own more and must create others. Create the plan before setting the variable ([how](../user-guide/production.md#how-to-limit-organisations-people-create-themselves)) |
+| Names of organisations and workspaces have at most 120 characters and no control characters | Shorten longer ones in scripts and import files |
+| A webhook delivery carries two `v1` signatures while an endpoint's secret is being rotated | A receiver of your own must accept any one of them, before anybody rotates a secret ([contract](../spec/03-app-integration-contract.md)) |
+| The Go SDK's PostgreSQL parts are in `maturapg`, and all SDKs repeat safe calls themselves | Change imports before you take the new Go module; review retries of your own |
+| The backup script and its order of dumps changed | Update jobs that run it, give `--report` an operator token with the scope `evidence:write`, run it outside the database container, and try a restore on a copy of your data ([backups](backup.md)) |
+| Organisations' owners may connect a portal of their own (`MATURA_EXTERNAL_PORTALS`, on by default) | Set it `off` (chart `maturad.externalPortals: false`) before upgrading if you do not want that |
+
+## Mail settings and the public Keycloak paths
+
+**Mail (Helm chart).** Keycloak now gets `smtp.existingSecret` and a TLS setting (`smtp.security`, default `starttls`),
+but only when it imports a realm. An existing realm keeps what it was imported with, often `mailpit:1025`, which does
+not exist in a cluster: after the upgrade,
+[move it to your server](kubernetes.md#mail-settings-of-an-existing-realm). Before the upgrade:
+
+- With `smtp.security: tls` (a server on port 465), maturad speaks TLS from the first byte to `smtp.addr` as well.
+  `smtp.maturadAddr` is optional; one set beside `tls` is taken as the server's STARTTLS address (usually port 587).
+- maturad requires what `smtp.security` says ([below](#operator-tokens-webhooks-sign-in-events-mail-and-backups-migrations-0093-to-0096)).
+- With `smtp.existingSecret` and no TLS outside development, the chart refuses `smtp.security: none`.
+- If the SMTP user or password holds `"`, `\`, `${`, a line break or another control character, the Keycloak image
+  refuses to start while `keycloak.importRealm` is on: set it to `false` (your realm exists), and enter the login in
+  the admin console.
+
+**Public Keycloak paths (Helm chart).** The ingress published all of `/realms`; now only the sign-in realm (the
+issuer's) and `/resources` ([what is published](kubernetes.md#what-the-ingress-publishes-of-keycloak)). After the
+upgrade the realm `master`, and any second realm of your own, answers 404 from outside:
+
+- Administer through the pod or a forwarded port
+  ([how](kubernetes.md#reaching-keycloaks-administration)). Scripts that signed in to `master` through the public host
+  need that address instead.
+- A route of your own to the admin console that relied on the chart for `/realms/master` must now publish it too,
+  restricted the same way.
+- Other realms that people sign in to: add them to `ingress.keycloak.extraPaths` before you upgrade.
+
+## The internal API moves to its own port
+
+For an upgrade of a release made by a chart without port 6007 (a build of 1.0 from before this change). An upgrade from
+a pre-1.0 build [stops Keycloak](#from-a-pre-10-build-to-10), so none of this applies to it.
+
+While old and new pods run side by side, old Keycloak pods still call the public port, where a new maturad does not
+serve `/internal/v1` by default. A plain `helm upgrade` therefore **refuses sign-ins and token requests** that reach an
+old Keycloak pod and a new maturad pod, until every Keycloak pod is replaced. To avoid that, upgrade twice:
+
+1. Upgrade with `--set internalAPI.onPublicPort=true` and wait for both rollouts. New maturad pods serve the internal
+   API on both ports; new Keycloak pods call port 6007, and start only once a new maturad answers there.
+2. Upgrade again without it (`false`, the default). Only maturad restarts, and no Keycloak calls the public port.
+
+```sh
+helm upgrade <release> deploy/helm/matura -f my-values.yaml --set internalAPI.onPublicPort=true
+kubectl rollout status deploy/<release>-matura
+kubectl rollout status deploy/<release>-matura-keycloak
+helm upgrade <release> deploy/helm/matura -f my-values.yaml
+```
+
+Until step 2 the internal API is reachable through the ingress, as before the upgrade: do not leave it there.
+
+**Your own Keycloak** (drop-in mode): do step 1, then change its `MATURA_URL` to
+[a route to port 6007](kubernetes.md#drop-in-mode-your-own-keycloak), name it in `internalAPI.allowFrom`, restart it,
+check a sign-in, and only then do step 2.
+
+`helm rollback` to a revision of the old chart removes the internal Service while new Keycloak pods still call it, so
+sign-ins that reach them are refused until they are replaced. Rolling back from step 2 to step 1 refuses nothing.
+
+## Check the result
+
+```sh
+curl -s -o /dev/null -w '%{http_code}\n' "$MATURA/healthz/ready"                      # 204
+curl -s -H "Authorization: Bearer $OPERATOR_TOKEN" "$MATURA/admin/v1/audit:verify?full=true"   # "ok": true
+MATURA_URL="$MATURA" MATURA_TOKEN="$OPERATOR_TOKEN" matura check
+```
+
+`audit:verify` covers one chain: add `&tenant=<id>` for a tenant's. A check made now runs for about 20 s at most; a
+longer chain answers 202 with `"complete": false`, which means no break was found up to `verified_seq`, not that the
+chain is broken. Just after the upgrade, `matura check` fails the audit chain controls as "not yet verified" until the
+background check has been through them.
+
+Then sign in to the portal, have an app request a token, and send a test event to each webhook endpoint
+(`POST /admin/v1/apps/{app}/webhooks/{id}/test`). Watch the [alerts](alerts.md).
+
+Upgrade maturad before a Keycloak extension that is newer than it, never the other way round: maturad refuses fields
+it does not know, so a newer extension gets no tokens from an older maturad (from the release that added `acr_level`
+to `token-context`: until every maturad pod runs it, new Keycloak pods are refused). An older extension works with a
+newer maturad.
+
+## Migrations 0016 to 0058
+
+What an upgrade from `main` runs, in order. Numbers 0024, 0025, 0030, 0040, 0041, 0043 to 0045, 0049 and 0054 are unused. The runs in the table above were made up
+to 0053, before 0055 to 0058 existed.
+
+| Migrations | What you may notice, or have to do |
+|---|---|
+| 0016 (two files), 0034, 0047, 0051 | Check existing rows against a new constraint. Writes carry on; 0016 reads the whole audit log |
+| 0017 to 0021, 0023, 0028, 0029, 0032, 0035, 0038, 0039, 0053 | New tables and columns. Nothing to do |
+| 0022 | A tenant that has agents keeps its audit log for at least six months, whatever its retention setting says |
+| 0026 | Drops every stored idempotent response: a retry of an earlier request answers 409. Adds row-level security to `idempotency_key` and `webhook_endpoint`. The slowest on a large installation |
+| 0027 | Erases the bodies of emails already sent or failed |
+| 0031 | Tighter row-level security on `membership` and `tenant`. Nothing to do |
+| 0033 | Webhook endpoints that cannot catch up become `failed` after the upgrade: resume or restart them |
+| 0036, 0037 | Shortly after the upgrade maturad changes tenants' own database roles (schema and database mode): logins of tenants that are suspended or waiting for deletion are disabled, and a plan's `limits.postgres` is applied |
+| 0042 | Passwords of platform-managed database roles are replaced on a schedule, every 30 days by default. Upgrade the apps' SDKs first, or set `MATURA_POSTGRES_PASSWORD_ROTATION=off` ([details](kubernetes.md#before-you-install)) |
+| 0046 to 0048 | [Linked services](#linked-services-migrations-0046-to-0048): tables renamed, views left, an hourly drift check |
+| 0050 | [Valkey bindings](#valkey-bindings-migrations-0050-and-0051) |
+| 0052 | [Operator access](#upgrade): an installation anybody had signed in to does not ask operators for a second factor until you say so |
+| 0055 | [Names on data servers](#names-on-data-servers-migration-0055) |
+| 0056 | [Password changes and the role check](#password-changes-and-the-role-check-migration-0056) |
+| 0057 | New columns for the result of the background audit check. Nothing to do |
+| 0058 | Builds five indexes on `binding` (writes to the table wait for them) and adds a column to `fga_state`. Not timed on a large installation |
+
+## Sign-in features, the redesigned portal and the assistant: migrations 0059 and 0060
+
+This round adds turning the second factor off, Google and GitHub sign-in, the app launcher, sign-up links, the
+redesigned portal and the in-product assistant.
+
+1. Back up as before. Nothing here deletes or rewrites data.
+2. Upgrade maturad and **Matura's Keycloak image** (it carries the new sign-in steps, Matura's condition for operators
+   and the sign-in theme `matura`). The migrations run at start, or in the chart's Job:
+   - `0059` adds the table `signup_link` and two columns to `membership` (`source`, read as `other` for every existing
+     member, and `signup_link_id`). Both columns have a constant default or none, so the table is not rewritten.
+   - `0060` adds the assistant's tables (the model configuration, conversations, messages, actions, usage), a nullable
+     `via` column on `audit_event` and a nullable `assistant` column on `tenant`. Audit chains written before it verify
+     unchanged.
+
+   Either order of maturad and Keycloak works: a new maturad with an old Keycloak leaves social sign-in off
+   (`realm-outdated`); an old maturad with a new Keycloak counts as "second factor required" for operators.
+3. Bring the realm up to date ([the realm update](kubernetes.md#updating-an-existing-realm)):
+
+   ```sh
+   python3 keycloak/update_realm.py --url <keycloak admin URL>            # lists what is missing
+   python3 keycloak/update_realm.py --url <keycloak admin URL> --apply    # makes it
+   ```
+
+   It adds the flow `matura social first login` (Google and GitHub sign-in), swaps the operator condition in
+   `matura sso operator` for Matura's own (so that `MATURA_OPERATOR_SECOND_FACTOR=off` also holds for operators who
+   sign in through an organisation's identity provider), sets the sign-in theme `matura` unless one was chosen by hand,
+   and adds `<publicURL>/agents/consent` to the redirect URIs of `matura-console`, which fixes "Invalid parameter:
+   redirect_uri" when signing in on the agent consent page. The Compose stack runs it at every `up` (service
+   `keycloak-realm-update`); production runs it by hand, once.
+4. If you want Google or GitHub sign-in, set
+   [the social settings](kubernetes.md#sign-in-with-google-or-github) and restart maturad; it makes the providers.
+   With the chart, `keycloak.socialProviders.*` now feeds maturad instead of the realm import. A realm that has
+   `google` or `github` providers from that import keeps them working until step 3; afterwards maturad adopts them and
+   binds the new flow, and people's links are kept.
+5. Check: `GET /admin/v1/stats` shows `social` as `on` for each provider you set, and a sign-in with each works.
+
+**What starts off.** The assistant starts turned off: no model is called until an operator configures one on
+Installation › Assistant ([assistant guide](assistant.md)); `MATURA_ASSISTANT=off` (chart `assistant.enabled: false`)
+removes it altogether. Organisations have no sign-up link until an owner or admin makes one; `MATURA_SELF_SIGNUP=off`
+forbids them. Nothing about operators' second factor changes unless you set `MATURA_OPERATOR_SECOND_FACTOR`.
+
+**Changed behaviour.** Only owners may turn an organisation's **Require a second factor** off (admins may still turn
+it on). Someone with recovery codes left and no factor is no longer made to set an authenticator up again. People
+whose only memberships came from sign-up links cannot create organisations (`MATURA_SIGNUP_MEMBERS_CREATE_TENANTS=on`
+allows it). `GET /v1/tenants/{tid}/domains` also answers `sso: {connected, sso_only}`.
+
+**Building from source.** maturad has a new Go dependency, Anthropic's Go SDK
+(`github.com/anthropics/anthropic-sdk-go/v2`), for the Anthropic provider: a build without internet access needs it
+in the module cache or a proxy.
+
+**Rolling back** to the build before this round: the previous maturad ignores the new tables and columns and keeps
+working on them, so a restore is not needed for the schema. Two things first:
+
+- Providers bound to `matura social first login` need the new Keycloak image. Before going back to the old image,
+  unset the social settings and restart maturad so that it disables them; otherwise social sign-in fails at its first
+  step.
+- Sign-up links stop working with the old maturad (it has no route for them) and work again after upgrading; people
+  who joined stay members. The assistant disappears; its tables are left as they are.
+
+## Database limits, lifecycle, SSO and SCIM: migrations 0061 to 0064, 0068 and 0090
+
+This round adds the database time limits, the cleanup of deleted tenants, usage and installation audit retention,
+changing an SSO connection, SCIM fixes, retried erasure in Keycloak, and the assistant's record of what was typed. The
+numbers 0065 to 0067 and 0069 to 0089 are kept for work already planned.
+
+| Migration | What it does | Lock it takes |
+|---|---|---|
+| 0061 | Three indexes on `audit_event` for searches by actor and by time | Writes to `audit_event`, so every audited change, wait for the whole build. Reads the whole log |
+| 0062 | `tenant_sso.remove_idp_at` and an index on `usage_event (occurred_at)` | Usage reports wait for the index build |
+| 0063 | The function that applies `MATURA_INSTALLATION_AUDIT_RETENTION`; the owner's delete policy on `audit_event` covers the installation chain | Short |
+| 0064 | `tenant_sso.jit`, the SAML certificate columns and two small indexes | Short |
+| 0068 | The table `directory_deletion` (accounts still to be deleted in Keycloak) | None on existing tables |
+| 0090 | `assistant_message.origin` and `choices_sealed` | Short |
+
+Everything else is nullable or has a constant default, so no table is rewritten, and an earlier build of 1.0 keeps
+working beside the new schema during a rolling upgrade.
+
+### Before the upgrade: the audit indexes of 0061
+
+Building 0061's indexes reads all of `audit_event`, and until the migration commits nothing that is audited can
+change: requests that write wait, and fail at their deadline. On a large log, create the indexes beforehand, without
+blocking writes, as the owner role (`MATURA_MIGRATE_DATABASE_URL`) and outside a transaction, one statement at a time:
+
+```sql
+CREATE INDEX CONCURRENTLY IF NOT EXISTS audit_event_actor ON audit_event (tenant_id, actor_id, id);
+CREATE INDEX CONCURRENTLY IF NOT EXISTS audit_event_on_behalf_of ON audit_event (tenant_id, actor_on_behalf_of, id)
+    WHERE actor_on_behalf_of IS NOT NULL;
+CREATE INDEX CONCURRENTLY IF NOT EXISTS audit_event_time ON audit_event (tenant_id, time);
+```
+
+The names and columns must be these: 0061 then finds the indexes and does nothing. A concurrent build that fails or is
+cancelled leaves an invalid index, which 0061 would also take as present. Check before upgrading that this lists
+none of the three, and drop any it lists with `DROP INDEX CONCURRENTLY <name>` before building it again:
+
+```sql
+SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid;
+```
+
+0062's index on `usage_event` cannot be built beforehand: run the upgrade when apps report little usage. How long
+either takes on a large installation has not been measured.
+
+### After the upgrade
+
+- **Deleted tenants.** Within the first hour the purger finishes tenants deleted before this version: their domains,
+  SCIM directory, invitations, access reviews, support access, agent consents, security policy, billing customer and
+  exports are deleted, memberships become `removed`, grants `revoked`, and their identity providers are removed from
+  Keycloak ([backups](backup.md) still hold them). The log says `data of tenants deleted before this version purged`.
+- **Retention.** Usage events older than `MATURA_USAGE_RETENTION` (default `400d`) are deleted hourly, except those
+  the billing provider has not had yet. The installation's own audit events are kept for ever unless
+  `MATURA_INSTALLATION_AUDIT_RETENTION` is set (at least `400d`).
+- **Database limits.** Watch for 503 `timeout` answers and `request timed out` in the log. Find the session that holds
+  the lock before raising a limit ([sizing](sizing.md#database-time-limits)).
+- **SSO and domains.** Owners of SAML connections are mailed 30 days before the IdP's signing certificate expires,
+  once the certificate has been read: at the next `PUT …/sso` or `POST …/sso:refresh`, which owners and admins can
+  run now. Verified domains are looked up again over the following 30 days.
+- **The assistant.** A user message stored before 0090 has no origin and does not count as typed, so in an existing
+  conversation a sensitive proposal after reading organisation text may be refused until the person names the target
+  again.
+
+**Rolling back** to an earlier build of 1.0: it ignores the new columns and the table and keeps working, so the schema
+needs no restore. What it lacks: it does not retry deletions in Keycloak (queued rows wait), applies no retention,
+re-checks no domain and does not remove deleted tenants' identity providers; its requests have no database limits.
+Data the new build deleted (deleted tenants' rows, old usage) comes back only from the backup.
+
+## Portals, role collections and linking: migrations 0072 to 0075, 0091 and 0092
+
+This round adds a portal per organisation for its members (and an organisation's own portal, on the
+[Portal API](../spec/04-portal-api.md)), role collections, access to apps only through roles, connecting Google and
+GitHub on **My account**, and the assistant's task forms.
+
+### The migrations
+
+They are numbered below 0090, which an earlier build of 1.0 may already have applied: the numbers were kept for this
+work. `maturad migrate` applies every file that `schema_migrations` does not list, in name order, so a database at
+0090 applies 0072 to 0075 and then 0091 and 0092; a new one applies them in plain order.
+
+| Migration | What it does | Lock it takes |
+|---|---|---|
+| 0072 | The table `tenant_portal`: each organisation's branding and its own portal (addresses, origins, the Keycloak client maturad made), with row-level security. No row means Matura's portal without branding | Short. Creating its key to `tenant` makes writes to `tenant` wait until the file commits |
+| 0073 | The tables of role collections (`role_collection`, `_item`, `_assignment`, `_grant`) with row-level security; `invitation.collections` and `signup_link.collections` (`jsonb`, default `[]`); `tenant.access_v2_at` (null until the organisation's one-time change) | Short, but in one transaction: requests that read or write `invitation`, `signup_link` or `tenant` (almost every request) wait until it commits, since it adds columns to them, and writes to the tables the new keys point at (`app_user`, `app_role`, `workspace`, `membership`, `role_grant`) wait too. The new columns have constant defaults or none, so nothing is rewritten |
+| 0074 | The table `user_identity` (the Google and GitHub links maturad last saw), a person's own under row-level security | Short |
+| 0075 | `tenant.access_reviewed_at`, nullable | Short: requests that read or write `tenant` wait for the moment it takes |
+| 0091 | The assistant's turn protocol: a message role `widget`, the origin `quoted`, a column `steps`; the checks it replaces are added `NOT VALID` | `assistant_message` is locked while it runs: the assistant waits, nothing else. The new column's own rule may read the table once; it is not rewritten |
+| 0092 | Validates 0091's two checks in a file of its own | Reads `assistant_message`; writes go on |
+
+Nothing existing is changed or rewritten, and the previous build never names the new tables and columns, so it keeps
+working beside this schema during a rolling upgrade. Do not upgrade during a long transaction: a migration gives up
+on a lock after `MATURA_MIGRATE_LOCK_TIMEOUT` and tries again, as [above](#how-migrations-work).
+
+### Access to apps only through roles
+
+From this build:
+
+1. Only an organisation's **owners** hold an app's `owner_role` without a grant. Admins no longer do.
+2. **Nothing is granted by default.** A manifest's `default_role` is only the role suggested where an admin picks one.
+   A person who joins gets what their invitation, sign-up link, role collections (including those marked "everyone
+   who joins") and directory groups name, and otherwise nothing.
+3. Everything else is a grant, made by hand or by a role collection. Collections make ordinary grants, so tokens,
+   events, the change feed and the SDKs do not change.
+
+**The one-time change per organisation.** It is for organisations that exist already. An organisation created by this
+build follows the three rules from the moment it exists, with no change, audit record, mail or review. (One that a
+replica of the previous build creates during a rolling upgrade is changed like the others.) After the migrations, the
+replica that holds the leader lock of the role collections worker changes the organisations, up to 50 every five
+seconds, oldest first, each in one transaction under the organisation's lock. Until an organisation's change has run, its admins still hold the owner roles
+implicitly, so at no moment has anyone lost access. The change:
+
+- gives every admin, as an ordinary grant, the owner role of each enabled app they do not hold yet (apps hear of it
+  as `grant.added`);
+- writes into each pending invitation the default role of every enabled app it does not name (and, for an admin's
+  invitation, each app's owner role): what it promised when it was sent;
+- for an organisation with single sign-on or a working SCIM token, makes a collection **New members (as before …)**,
+  named with the date of the change, holding each enabled app's default role, given to everyone who joins, since its people arrive with nobody
+  choosing roles;
+- leaves sign-up links as they are: a link made with `grant_defaults` keeps giving default roles; new links have it
+  off;
+- **revokes nothing**: every existing grant stays, including those the earlier default rule made;
+- sets `tenant.access_v2_at`, writes `tenant.access.changed` to the organisation's audit log with the numbers, and,
+  when anything changed for it, mails its owners **How access to apps works in … has changed** with the three rules
+  and a link to the review (through the mail outbox: it needs working mail).
+
+An organisation being deleted is only marked. Running the change again does nothing. maturad logs
+`access only through roles: changing organisations` with the number pending, then
+`access only through roles: organisations changed`.
+
+**What owners review.** The organisation's **Overview** shows **How access to apps works has changed** to owners and
+admins while something is left to review. It leads to **Review access**
+(`/portal/t/<organisation id>/apps?review=defaults`): the grants the earlier rule probably made (an app's default role,
+for the whole organisation, made within five seconds of the person joining, before the change, and not by a collection
+or a directory group; the screen says it is a guess) and the admins' new grants. **Revoke selected** revokes; **Keep
+all** keeps them and clears the notice (`tenant.access.reviewed`). Steps for owners:
+[review access after the upgrade](../user-guide/organisation-admins.md#how-to-review-access-after-the-upgrade).
+
+**`matura check`** reports organisations whose change has not run yet (`access_changes_pending` in its JSON):
+"Access only through roles: N organisations have not had the one-time change yet". It should be gone within seconds
+of the upgrade; if it stays, check that maturad runs and read its log.
+
+**Apps.** Tokens of admins now carry exactly their grants; after the change those include the owner roles they held
+before. A member who joins later and is given nothing gets a token with no roles and no permissions: apps that assumed
+every member could at least read must handle that ([design rules](designing-apps-for-matura.md#6-authorisation-design-rules)).
+
+### The realm, and the rest
+
+1. Upgrade maturad and **Matura's Keycloak image** together, maturad first as always.
+2. Bring the realm up to date once ([the realm update](kubernetes.md#updating-an-existing-realm)):
+
+   ```sh
+   python3 keycloak/update_realm.py --url <keycloak admin URL>            # lists what is missing
+   python3 keycloak/update_realm.py --url <keycloak admin URL> --apply    # makes it
+   ```
+
+   It now also adds `FEDERATED_IDENTITY_LINK`, `REMOVE_FEDERATED_IDENTITY` and their `_ERROR` forms to the event types
+   the realm keeps (when it keeps a list), and gives `matura-console` the account page `<publicURL>/portal/account` as
+   its home address unless one was set by hand. Compose runs it at every `up` (service `keycloak-realm-update`).
+3. **Connecting Google or GitHub** needs nothing more: people use **My account** › **Sign-in methods**, through
+   Keycloak's `idp_link` action and the providers you already configured. maturad's service account needs no new role.
+4. **Organisations' own portals** are allowed by default (`MATURA_EXTERNAL_PORTALS=on`; chart
+   `maturad.externalPortals`; a plan's `features.external_portal`). maturad makes a Keycloak client
+   `matura-portal-<organisation id>` for each one an owner connects, with the rights it already has for apps' clients.
+   Set `off` before upgrading if you do not want them.
+5. Members now land on their organisation's portal (`/portal/o/<address name>`) instead of its Overview; `/o/<address
+   name>` redirects there. Nothing needs configuring: it is part of the portal maturad serves.
+
+### Rolling back
+
+To the previous build of 1.0: it keeps working on the new schema, so no restore is needed for it. What changes:
+
+- **Admins hold every app's owner role implicitly again**, whatever an owner revoked on the review screen, and every
+  new member gets each enabled app's default role again. The grants the change and the collections made stay as
+  ordinary grants.
+- Role collections do nothing: nothing reconciles them, the collections an invitation or a sign-up link names are not
+  given, and a grant a collection made can be revoked by hand.
+- The members' portal, `/o/…`, the Portal API and its CORS answers are gone; members land on the Overview again.
+  Organisations' own portals cannot list apps. Branding and portal settings stay in `tenant_portal`.
+- **Sign-in methods** disappears from **My account**. Links stay in Keycloak and can still be managed on Keycloak's
+  own account page; changes made meanwhile are recorded when the new build next reads them.
+- The assistant's task forms are gone; conversations stay.
+
+Upgrading again does not repeat the one-time change (`access_v2_at` is set): grants the previous build made in the
+meantime are not listed on the review screen. An organisation the previous build created in the meantime has not had
+the change, so it gets it then.
+
+## Operator tokens, webhooks, sign-in events, mail and backups: migrations 0093 to 0096
+
+This round adds operator tokens, destinations for the installation's own audit log, rotation of webhook signing
+secrets, sign-ins in the audit log, limits on self-service organisations, more metrics and alerts, and rewrites the
+backup script.
+
+| Migration | What it does | Lock it takes |
+|---|---|---|
+| 0093 (two files) | The table `operator_token`; the audit log accepts the actor kind `operator-token` | A short exclusive lock on `audit_event` to replace the check; the second file then reads the whole log while writes go on |
+| 0094 | `audit_sink.tenant_id` may be empty (the installation's destinations) | Short |
+| 0095 | `webhook_endpoint.previous_secret` and `previous_secret_expires_at` | Short |
+| 0096 | Triggers that hold new and changed names of organisations and workspaces to 120 characters | Short; nothing is read or rewritten |
+
+An earlier build of 1.0 keeps working beside the new schema during a rolling upgrade, except that it is refused when it
+writes a name longer than 120 characters.
+
+1. Before the upgrade, check the mail server. maturad now applies `MATURA_SMTP_SECURITY` (chart `smtp.security`):
+   outside development the default `starttls` sends nothing to a server that offers no STARTTLS, `tls` speaks TLS from
+   the first byte, and `none` needs a server on a loopback address. The certificate and name are checked whenever TLS
+   is used.
+2. Upgrade maturad, then Matura's Keycloak image (it carries the event listener `matura-events`).
+3. Bring the realm up to date, once. It adds the listener and the event `CODE_TO_TOKEN_ERROR`:
+
+   ```sh
+   python3 keycloak/update_realm.py --url <keycloak admin URL> --apply
+   ```
+
+   A realm that keeps no events needs [this command](kubernetes.md#sign-in-events-in-an-existing-realm) instead.
+4. If you alert on maturad, review the [new alerts and thresholds](alerts.md).
+5. If you take backups with `scripts/backup.sh`, read [backups](backup.md) again, and run `backup`, `restore-test`
+   and a restore on a copy of your data. With the Compose stack, run it from a container of its own, not inside the
+   database container.
+
+**Rolling back** to an earlier build of 1.0 needs no restore. What changes: operator tokens are refused (give jobs
+another sign-in first); the installation's audit destinations receive nothing; a webhook endpoint whose secret is being
+rotated is signed with the new secret only, so its receiver must have it already; sign-ins are not recorded; and the
+120-character rule stays in the database. Before you go back to the earlier Keycloak image, take `matura-events` out of
+the realm's event listeners.
+
+## Schema compatibility, reconcile and token lifetimes: migration 0097
+
+| Migration | What it does | Lock it takes |
+|---|---|---|
+| 0097 | The table `schema_compat` ([above](#which-versions-can-serve-a-database)) | None on existing tables |
+
+It breaks no earlier build of 1.0. What changes for you:
+
+- **Access tokens that live longer than 10 minutes are refused** (401, naming the setting). The shipped realm issues
+  5-minute tokens. Before upgrading, look at the realm's access token lifespan and at clients that override it
+  (Keycloak: Realm settings, Tokens; a client's Advanced tab). Shorten them, or set `MATURA_MAX_TOKEN_LIFETIME`
+  (chart `maturad.maxTokenLifetime`, at most 24h). Above 10 minutes apps are exposed: their SDKs forget a revocation
+  after 15 minutes. A token without an `iat` claim is refused too (Keycloak always sets it).
+- **A token issued within 5 seconds after a revocation is refused**, as one issued before it, to allow for Keycloak's
+  clock being ahead of the database's. A person who signs in again in those seconds is asked once more.
+- A start with `MATURA_MIGRATE_DATABASE_URL` set now checks the schema after migrating, as a start without it does.
+- **New command** `maturad reconcile`, for [after a restore](backup.md#reconcile-after-a-restore).
+- The internal token can be changed [without an outage](key-rotation.md#the-internal-token)
+  (`MATURA_INTERNAL_TOKEN_PREVIOUS`). The Secret the chart makes gains an empty key `internalTokenPrevious`.
+- The chart's pods get an annotation `checksum/refs`, so this upgrade restarts them once.
+- Matura's Keycloak image counts sign-ins in its metrics. Upgrade it before you turn on
+  `keycloak.metrics.serviceMonitor.enabled` ([alerts](alerts.md#keycloak)).
+- Two new readiness controls, `install-token-lifetime` and `install-trusted-proxies`.
+
+**Rolling back** to an earlier build of 1.0 needs no restore.
+
+## Lists in pages, problem types, jobs and erasure: migrations 0098 and 0099
+
+| Migration | What it does | Lock it takes |
+|---|---|---|
+| 0098 | The table `job`: imports and rewraps run in the background | None on existing tables |
+| 0099 | `audit_redaction.value_hashes`; an index on `scim_user (user_id)`; deletes the SCIM records of people erased before it, keeping hashes of their userName, externalId, addresses and names | Builds the index, which holds writes to `scim_user` until it commits; on a very large directory create it beforehand with `CREATE INDEX CONCURRENTLY scim_user_user ON scim_user (user_id)` |
+
+Neither breaks an earlier build of 1.0, which keeps working beside them during a rolling upgrade. **Update the SDKs of
+your apps first, then maturad**: two of the changes below are read differently by SDKs from before them.
+
+- **Lists of `/v1` come a page at a time.** `GET /v1/tenants`, `…/members`, `…/grants`, `…/invitations`,
+  `…/workspaces`, `…/agents`, `…/signup-links`, `…/support-access`, `…/access-reviews`,
+  `…/role-collections/{id}/assignments` and now `…/exports` answer 100 items unless asked for more (`limit`, at most
+  1,000) and `next_cursor` when they left items out; pass it back as `cursor` for the next page. `…/exports` stopped
+  at the 50 newest without a sign before. A script that reads one of them must follow `next_cursor`.
+- **Snapshots in pages.** An app's `GET /v1/apps/{app}/snapshot` without `limit` answers 422 `too-many-rows` above
+  5,000 rows instead of one very large answer. The SDKs of this release read snapshots in pages; an app on an earlier
+  SDK fails its catch-up once a tenant or the index grows past 5,000 rows. Update the SDKs before that.
+- **Problem types are URNs.** Every error's `type` is now `urn:matura:problem:<name>` (it was
+  `https://matura.dev/problems/<name>`, on a domain Matura does not hold); the names are unchanged and listed in the
+  `ProblemType` schema of `api/openapi.yaml`. The SDKs of this release, and the portal, read both forms. An app on an
+  earlier SDK still sees the status code, but its error's `problem` becomes the whole URN, so a test such as
+  `problem == "tenant-suspended"` no longer matches, and the SDKs' tenant routers then treat a suspended
+  organisation like an unreachable one. Code of your own that takes the last `/` segment of `type` must take the text
+  after the last `:` as well. The problem documents your app's own SDK middleware writes for a refused tenant use the
+  URN too.
+- **`If-Match` on workspaces, members and app roles.** `PATCH` of `…/workspaces/{wid}`, `…/members/{uid}` and
+  `/admin/v1/apps/{slug}/roles/{name}` now honours `If-Match` (412 `version-mismatch` when the version changed) and
+  answers an `ETag`. Before, the header was ignored there: a client that sends a stale version now gets 412.
+- **`PATCH /v1/tenants/{tid}` changes `status` or `assistant` alone.** Sent together with other fields they answer
+  422 `invalid`; before, the request could commit the fields and then fail on the status. Send them as separate
+  requests (or use `:suspend` and `:resume`).
+- **Keycloak's refusals reach operators only.** A 502 `keycloak-error` shows a tenant's admins that the identity
+  service refused, without its message; operators and maturad's log still have the message.
+- **Imports and rewraps as jobs.** `POST /admin/v1/users:import` and `POST /admin/v1/keys:rewrap` sent with
+  `Prefer: respond-async` answer 202 with a job, which one replica runs (`GET /admin/v1/jobs/{id}`; kept a day after
+  it ends). Without the header both answer as before. `matura import` of this release asks for jobs and follows them,
+  and still works against an earlier maturad; `--timeout` now bounds each batch, its wait included (default 30
+  minutes). A new background loop `jobs` reports in the [metrics](alerts.md).
+- **Erasure removes what directories provisioned.** Erasing a person now deletes their SCIM records (userName,
+  externalId, addresses, names, enterprise attributes) and group memberships in every organisation, and the audit log
+  shows their pseudonym for those values too. 0099 does the same for people erased before it. The directory may
+  provision the person again afterwards, as a new account once the old one is deleted in Keycloak. A person an
+  earlier replica erases during the rolling upgrade keeps their records; once every replica runs this build, run
+  these statements once (as the database owner):
+
+  ```sql
+  BEGIN;
+  SELECT set_config('matura.scope', 'operator', true);
+  DELETE FROM scim_managed_grant m USING app_user u WHERE u.id = m.user_id AND u.status = 'deleted';
+  DELETE FROM scim_user s USING app_user u WHERE u.id = s.user_id AND u.status = 'deleted';
+  COMMIT;
+  ```
+
+**Rolling back** to an earlier build of 1.0 needs no restore. It answers imports and rewraps in the request and never
+runs a job still queued (start it again without `Prefer`); it answers the earlier problem types, which the SDKs of this
+release still read; and its audit log shows erased people's userName and externalId again, as before (their records
+stay deleted).
+
+## Names on data servers: migration 0055
+
+`0055` adds an index to `binding` (about a second per million rows, writes to the table wait for it). No action is
+needed for storage that exists: it keeps its names and keeps working. From this release the provisioner takes over a
+database, schema or role that is already on a server only when it can tell that it is the app's ([technical
+specification §7.1](../spec/02-technical-specification.md#71-modes-and-managers)). What an operator can see:
+
+| A placement or the drift check says | Meaning | What to do |
+|---|---|---|
+| `database "x_bridge" holds the storage of a database-mode binding of app "y"` (placement `failed`) | a tenant of another app has a database of the name this app's schema tenants would share | assign the placement another database server (`PUT /admin/v1/tenants/{tid}/apps/{app}/db-server`), which each further schema tenant of the app on that server needs too; or drain the server for this app |
+| `database "x_bridge" already exists … Matura did not make it for this app`, or the same of a role or Valkey user | something else uses the name: your own database or login, or another installation's | rename or remove one of the two. Only if it really is this app's (for example left by a failed attempt of an earlier release), run the `COMMENT ON …` statement the error gives; retries follow by themselves |
+| drift: `database "x" holds the storage of more than one binding` and, on schema tenants, `database "x", the app's bridge database, belongs to role …` | an earlier release put an app's schemas into another app's tenant database. That tenant's role owns the database and could drop or change it | move the schemas to a database of their own at a time you choose. Deleting the tenant is safe: its own objects and role are removed, the database and the other schemas stay (`binding.database.kept`) |
+| drift: `database "x", the app's bridge database, belongs to role …, not to the admin` and nothing else | the server's registered admin user was changed after the bridge database was made | `ALTER DATABASE x OWNER TO <admin>` |
+
+To find affected installations before they report it, in the control-plane database as a role that sees every row:
+
+```sql
+SELECT set_config('matura.scope', 'operator', false);
+SELECT s.host, s.port, b.database_name, count(DISTINCT (b.app_id, b.service, b.mode)) AS holders
+  FROM binding b JOIN service_instance s ON s.id = b.instance_id
+ WHERE b.state <> 'deleted' AND b.database_name IS NOT NULL
+ GROUP BY 1, 2, 3 HAVING count(DISTINCT (b.app_id, b.service, b.mode)) > 1;
+```
+
+## Shared databases whose `public` was open
+
+Where a data server's template let `PUBLIC` create in schema `public` (the default up to PostgreSQL 14, and kept by
+databases upgraded with that grant), an app's shared runtime role could create objects there. The next shared tenant's
+provisioning, or the drift check within an hour of the upgrade, revokes it (`binding.drift.repaired` in the
+installation's audit log). What was already created is not removed: the check reports it
+(`binding.drift.found`: "the runtime role … owns … objects") until you have looked at it and dropped it. Treat a
+function or operator you cannot account for as planted: it may have run as the owner role, which row-level security
+does not bind. If your app relied on its runtime role creating tables there, move that to its migrations, which run
+as the owner.
+
+## What organisations see of your servers
+
+`GET /v1/tenants/{tid}/placements`, the answer to enabling an app and the tenant export no longer give an
+organisation's own people the failure text or the server (`error`, `db_server_id`; bindings also `drift`), and new
+entries in a tenant's audit log about drift, server assignment and placements name no server. A script that read these
+with a tenant owner's token needs an operator's. Entries written by earlier builds stay as they are: the audit log is
+a hash chain and is not rewritten.
+
+## Registered servers older than PostgreSQL 15
+
+Nothing new is provisioned on them: a placement that lands there is `failed` with `PostgreSQL 15 or newer is required`.
+Tenants already provisioned there go on being served, rotated, suspended and deleted. A new shared tenant of an app
+whose shared database is on such a server fails too. Upgrade the server (its address staying the same, retries follow
+by themselves), or set it to `draining` and assign the failed placement another; an app's further shared tenants then
+get a shared database on the new one.
+
+## Password changes and the role check: migration 0056
+
+`0056` writes every platform-managed binding once and adds an index and triggers on `binding`, `tenant` and `plan`;
+writes to `binding` wait while it runs (a few seconds at 100,000 bindings). The triggers flag the logins the
+provisioner has to look at, instead of it reading every binding every two seconds; replicas of the earlier build keep
+working. A change of a plan's `limits.postgres` now writes the bindings of all its tenants in the same transaction.
+
+Migration 0042 gave every existing platform-managed password the same age, so all would have fallen due in the same
+second 30 days later. `0056` makes each older by its own part of 30 days: after the upgrade they are changed evenly
+over the following 30 days (a fraction soon after it), with shared mode's pairs moving as one. `expires_at` follows, so
+SDKs ask again accordingly; passwords held outside the SDKs (a pooler's user list) must be refreshed from then on, not
+only after 30 days. With a longer `MATURA_POSTGRES_PASSWORD_ROTATION` the first changes come that much earlier; with a
+shorter one the older ones are due at once and are worked off beside provisioning.
+
+## Valkey bindings: migrations 0050 and 0051
+
+`0050` adds two empty columns to `binding` and lets its mode be `tenant`; `0051` checks the existing rows. No action is
+needed. Apply manifests with `valkey` services, register Valkey instances and set `limits.services.valkey` only once
+every replica runs the new build: an older one refuses such a manifest and has no driver for the bindings, which wait.
+
+## Linked services: migrations 0046 to 0048
+
+For an upgrade from a build that already has migration 0042. `db_server` becomes `service_instance` and `placement`
+becomes `binding`, keeping every row, id and sealed secret; views with the old names stay for older replicas. No
+re-sealing and no action is needed. The control-plane database must be PostgreSQL 15 or newer.
+
+- `maturad migrate` locks the two tables while `0046` runs: it renames them, writes one column of every placement row
+  and builds two indexes on them. Requests that read placements (token issue among them) wait for it: under 2 s with
+  90,000 placements on one test machine ([above](#how-far-this-has-been-tested)). Should it end in a deadlock with a
+  running replica, run it again.
+- `0048` adds two columns and an index to `binding` for the hourly drift check. An hour after the upgrade the new
+  replicas start checking every platform-managed database, schema and role, close what is open to `PUBLIC`, and set a
+  tenant role's login back to what the tenant's status says. If you changed these by hand on purpose, expect them to be
+  reverted; `placement.drift.*` and `binding.drift.*` in the audit log say what was done. Registered servers older
+  than PostgreSQL 15 now fail the connection test.
+- A rolling upgrade works: replicas of the earlier build read and write through the views, statements they had prepared
+  included. Their placement and database-server tests pass against the new schema.
+- Apply manifests that list `services`, and plans with `limits.services`, only once every replica runs the new
+  build: an older one drops `services` from a manifest it applies, retires only the service `main` of a tenant it
+  purges (the newer loop retires the rest), and ignores the new plan keys.
+- While an older replica holds the provisioner's lock, bindings of other services wait. Do not remove an earlier
+  key-encryption key while replicas of both builds run: an older one counts and rewraps `main`'s secrets only.
+- Roles maturad did not grant (a reporting role with `SELECT` on `placement`) get the same grant on the view; grants
+  on single columns are not copied.
+
+Tested by `TestUpgradeToBindingsKeepsData` on a database with placements in every mode, with a few rows.
+
+## From a pre-1.0 build to 1.0
+
+This upgrade needs a short outage. Do **not** do it as a rolling upgrade: secrets that 1.0 writes cannot be opened by a
+pre-1.0 `maturad`, and Keycloak 26.8 cannot run beside 26.4.
+
+1. Prepare what the new chart requires (each is in the changelog):
+   - `publicURL` and `keycloak.hostname` as https URLs that are not localhost;
+   - `kek`, `internalToken` and `keycloakClientSecret` in your Secret or values;
+   - `ingress.tls` for both hosts when the ingress is on;
+   - `networkPolicy.metricsFrom` if Prometheus is not in the `monitoring` namespace;
+   - the new ports (maturad 6001, Keycloak 6002, OpenFGA 6004, metrics 6006) in anything outside the chart that
+     points at the old ones;
+   - a runtime database role that is not a superuser, has no `BYPASSRLS` and does not own the tables;
+   - a control-plane database on PostgreSQL 15 or newer;
+   - Kubernetes 1.30 or newer, or `maturad.preStopSeconds=0` with a longer `maturad.shutdownDelay`;
+   - operator jobs moved off client service accounts, or `MATURA_OPERATOR_SERVICE_ACCOUNTS=on`
+     ([above](#upgrade));
+   - apps on SDKs that ask again for a refused password (rotation starts by default), or
+     `MATURA_POSTGRES_PASSWORD_ROTATION=off`;
+   - with your own Keycloak, a [route to the internal API](kubernetes.md#drop-in-mode-your-own-keycloak) for its
+     `MATURA_URL` (port 6007, no longer the public URL).
+2. Back up all three databases.
+3. Stop maturad and Keycloak: `kubectl scale deploy/<release>-matura deploy/<release>-matura-keycloak --replicas=0`.
+   Delete a `HorizontalPodAutoscaler` first if autoscaling is on.
+4. `helm upgrade` as above. Check the replica counts afterwards.
+5. Apply the by-hand realm changes: [rotate the old `matura-admin` secret](kubernetes.md#rotate-the-old-matura-admin-secret),
+   the [Keycloak 26.8 steps](kubernetes.md#upgrading-keycloak-from-264-to-268), delete the demo client and unused
+   providers ([Kubernetes guide](kubernetes.md#install)), and update the `matura-console` redirect URIs if your
+   addresses or ports changed, and register the
+   [organisation chooser](kubernetes.md#adding-the-organisation-chooser-to-an-existing-realm).
+6. Check the result.
+
+Expected after this upgrade: a retry that reuses an `Idempotency-Key` from before the upgrade on a request that had
+answered answers 409 (`idempotency-not-replayable`), because migration 0026 drops every stored response.
+
+## Roll back
+
+Decide by what you are returning to.
+
+### To a release that can use the newer schema
+
+Allowed when no migration applied since that release is marked as breaking older versions. A version with migration
+0097 or later enforces this itself: after the rollback it refuses to start (`this version of maturad is too old for
+the database`) when `schema_compat` names a file it does not have. A version from before 0097 does not look: go back to
+it only when the sections on this page for the migrations since say that it keeps working.
+
+```sh
+helm rollback <release> <revision>
+```
+
+`helm rollback` runs no migration Job and leaves the schema as it is. It also restores what the chart itself made for
+that revision, **including a Secret built from `secrets.*` values**. If you changed a key or secret after that
+revision, the rollback brings the old value back: see [key rotation](key-rotation.md) first.
+
+### To a pre-1.0 build: restore the backup
+
+A pre-1.0 `maturad` starts on a 1.0 database and answers simple requests, which looks like success. It cannot open
+secrets that 1.0 wrote: in the rehearsal of 2026-11-26 (schema at 0029) the webhook relay logged `relay round failed` with
+`not a secret sealed by this version of maturad` and delivered nothing, and a webhook test answered 500. Restore
+instead. Everything written since the backup is lost.
+
+1. Stop maturad, Keycloak and OpenFGA.
+2. Recreate the databases and restore each from the pre-upgrade backup ([backups](backup.md#restore), the full
+   permission sync of step 5 included when the old version uses OpenFGA). A pre-1.0
+   `maturad migrate` leaves the audit log's purge function open to every database role after a restore: run
+   `REVOKE ALL ON FUNCTION matura_audit_purge(uuid) FROM PUBLIC;` on the `matura` database as its owner.
+3. Start the old versions of all three. Their database schemas must match what they run.
+4. Verify as above. Tell app owners: their apps may hold changes that Matura no longer has. They should rebuild their
+   contract tables from a snapshot.
+
+A Keycloak that has upgraded its database cannot be downgraded without restoring that database.

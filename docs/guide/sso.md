@@ -1,6 +1,6 @@
 # Enterprise single sign-on
 
-This guide is for tenant administrators connecting their company's identity provider (IdP), and for app developers
+This guide is for tenant owners and administrators connecting their company's identity provider (IdP), and for app developers
 who want "Sign in with your company account" to work. Reference: [technical specification §16–17](../spec/02-technical-specification.md#17-enterprise-sso-ts13).
 
 ## 1. Prove you own your email domain
@@ -22,13 +22,42 @@ curl -X POST "$MATURA/v1/tenants/$TID/domains/acme.com:verify" -H "Authorization
 ```
 
 A 422 `domain-not-verified` says what was found; try again later. A domain can be verified by one organisation only.
+Keep the record published: Matura looks it up again every 30 days. A domain whose record is gone stays verified, but
+`last_error` says what the check found (`last_checked_at` when), your audit log shows `domain.check_failed`, and the
+installation's readiness report lists it until the record is back (`domain.check_passed`; `…:verify` checks at once).
+When an organisation is deleted, its domains are released at the end of the deletion, so another organisation can
+verify them.
+Only owners remove a verified domain, and while SSO only is on (below) the last one cannot be removed: turn the rule
+off first, or verify another domain.
 Verifying a domain also lets your owners and admins manage the sessions and second factors of people with addresses
-in it, even when they belong to other organisations too (otherwise only people who belong to your organisation
-alone).
+in it, even when they belong to other organisations too. Without it, you manage only accounts your organisation
+created (through SCIM or a temporary-password invitation); belonging to no other organisation is not enough.
+
+**The installation's operator accounts are the exception.** An account that holds the operator role
+(`matura-operator`, or the role `MATURA_OPERATOR_ROLE` names, held directly, through a composite role or through a
+group) is managed by operators only, whatever domain its address is in and whoever created it:
+
+- Your owners and admins can still add it as a member and remove it, but listing its sessions, signing it out and
+  resetting its second factors answer 403 `not-governed`.
+- SCIM does not link it (409). If you provision it already, SCIM changes your organisation's record and membership
+  only: the account's email, name and sign-in stay as they are, and it is never signed out or erased.
+- Your identity provider cannot sign it in for the first time while it has no second factor. Its holder signs in
+  without your identity provider and sets one up first. One that has a second factor is linked, and asked for it.
+
+maturad asks Keycloak for the account's roles each time. While Keycloak does not answer, these requests answer 503
+and leave the account alone; try again.
+
+Operators: give operator accounts addresses in a domain that no organisation verifies, and keep them apart from
+people's everyday accounts.
 
 ## 2. Connect the identity provider
 
-You need an owner or admin account and a verified domain. Create an application in your IdP first, using the
+You need an owner account and a verified domain. Admins can see the connection but not change it.
+
+**Who controls the identity provider controls the accounts.** It can sign in as anyone whose address is in your
+verified domains, your owners included, without asking for a second factor they set up in Matura. Give access to its
+administration only to people you would trust as owners. If an earlier version let an admin create your connection,
+an owner should check that it points where you expect (`sso.created` in the audit log shows who made it). Create an application in your IdP first, using the
 values Matura shows after you connect (you can delete and re-create the connection while you set it up).
 
 ### OIDC (Okta, Microsoft Entra ID, Google Workspace, Auth0, Keycloak…)
@@ -42,7 +71,9 @@ curl -X POST "$MATURA/v1/tenants/$TID/sso" -H "Authorization: Bearer $TOKEN" -H 
 }'
 ```
 
-`discovery_url` is the issuer or its `/.well-known/openid-configuration`. In the IdP, register the returned
+`discovery_url` is the issuer or its `/.well-known/openid-configuration`. The identity provider's URLs, and the endpoints its discovery document or metadata names, must be public
+addresses; for one on a private network, ask the operator to allow it (`MATURA_OUTBOUND_ALLOW`).
+In the IdP, register the returned
 `redirect_uri` (`https://<keycloak>/realms/matura/broker/t-<slug>/endpoint`) and grant the `openid email profile`
 scopes. The client secret is stored encrypted and never shown again.
 
@@ -66,15 +97,39 @@ first-name and last-name attributes under the names you gave (defaults `email`, 
 
 - The IdP must assert an email in one of your verified domains, or the sign-in is refused.
 - A person signing in for the first time gets an account, or is linked to the existing account with that email.
-- They join your organisation with `default_tenant_role` (member unless you chose admin or billing) and each enabled
-  app's default role. Someone whose membership you deactivated is refused.
+- An existing account that never verified its address is **not** linked if anyone could be using it: it has a
+  password, a passkey or another credential, a social or other identity-provider link, a user directory behind it, or
+  a sign-up waiting for the address to be verified. Whoever made it has not shown that they hold the address. The
+  sign-in is refused; the operator deletes that account (Keycloak's admin console, and **Installation, then Users** if
+  Matura lists it), and the person signs in again. Nobody should verify an account they did not create. An unverified
+  account with none of these, as a [user import](migrating.md) leaves one, is linked.
+- They join your organisation with `default_tenant_role` (member unless you chose admin or billing), the
+  [role collections given to everyone who joins](../user-guide/organisation-admins.md#how-to-use-role-collections)
+  and what their directory groups give; no app's default role, and nothing else. Organisations that had single
+  sign-on when access became only through roles got a collection **New members (as before …)** that gives each
+  enabled app's default role to everyone who joins, as before
+  ([the upgrade](../user-guide/organisation-admins.md#how-to-review-access-after-the-upgrade)); change it or turn it
+  off. Someone whose membership you deactivated is refused.
+- To stop people joining at sign-in, owners set `jit_provisioning` to `off`
+  (`PATCH /v1/tenants/$TID/sso` with `{"jit_provisioning": "off"}`; `on` is the default). Only people who are already
+  active members then get in; everyone else is refused ("your organisation has not given you access: ask its admin to
+  add you", `not_provisioned`), before an account is made for them. Add people by invitation, import or
+  [SCIM](scim.md).
+- Someone who was removed from your organisation joins again at their next sign-in, unless you have a live
+  [SCIM](scim.md) token: your directory decides who belongs then, and the sign-in is refused ("your organisation's
+  directory has not assigned you", `not_provisioned`) until it provisions them again. This covers a removal by hand
+  too. It cannot recognise someone whose account was erased, as SCIM `DELETE` does to an account it created that
+  belongs to no other organisation: your identity provider must also stop letting them sign in.
 - Multi-factor authentication is your IdP's job for these sign-ins; Matura's `require_mfa` applies to password and
-  social sign-ins.
+  social sign-ins. A session your IdP opened gets app tokens for your organisation without a second factor from
+  Matura, but not for another organisation of that person that requires one (`mfa_required`, until a step-up), and a
+  session opened any other way (another organisation's IdP included) gets none for yours until it gives one.
 
 ## 4. Send people to their IdP (home-realm discovery)
 
-Apps and sign-in pages ask Matura where an address signs in, then add `kc_idp_hint` to the authorisation request so
-Keycloak goes straight to the IdP:
+Apps ask Matura where an address signs in, then add `kc_idp_hint` to the authorisation request so Keycloak goes
+straight to the IdP. Ask from your backend (or through a proxy on your own origin): the endpoint sends no CORS headers,
+so a page on another origin cannot read the answer.
 
 ```js
 const r = await fetch(`${MATURA}/v1/sso/discover?email=${encodeURIComponent(email)}`).then(r => r.json());
@@ -86,6 +141,10 @@ auth.search = new URLSearchParams({ client_id, redirect_uri, response_type: "cod
 location.assign(auth);
 ```
 
+Pass both: `kc_idp_hint` alone signs the person in at their IdP but names no organisation, so someone in several is
+shown the organisation chooser with yours preselected (technical specification §6) instead of going straight in, and
+with `matura_tenant=@last` or `prompt=none` may get a token for another organisation.
+
 The endpoint is public and needs no token. Without `kc_idp_hint` people see Keycloak's normal sign-in page (tenant
 IdPs are hidden there).
 
@@ -94,15 +153,126 @@ IdPs are hidden there).
 | Who | Can |
 |---|---|
 | Everyone | `GET /v1/me/sessions`, end one (`DELETE /v1/me/sessions/{id}`), all (`DELETE /v1/me/sessions`) or all others (`?keep_current=true`); `GET /v1/me/mfa` |
-| Owners, admins | for members they govern (sole organisation, or verified domain): list sessions, `POST …/members/{uid}:sign-out`, `POST …/members/{uid}:reset-mfa`; admins not for owners |
+| Owners, admins | for members they govern (email in a verified domain, or an account the organisation created): list sessions, `POST …/members/{uid}:sign-out`, `POST …/members/{uid}:reset-mfa`; admins not for owners |
 
-Set `require_mfa` in the [security policy](../spec/02-technical-specification.md#134-security-policies): members
+A sign-in that needs a second factor fails, with a message that asks for an administrator, when the realm cannot
+provide one (the enrolment action disabled, or the second-factor steps switched off): see
+[passkeys instead of an authenticator app](kubernetes.md#a-second-factor-for-operators).
+
+Set `require_mfa` (**Require a second factor** on the portal's **Settings** page) in the [security policy](../spec/02-technical-specification.md#134-security-policies): members
 without a second factor are asked to set up an authenticator app at their next password sign-in, and everyone with
-one is asked for it. `session_max_age` and `idle_timeout` end sign-ins that are too old or idle when an app asks for
-a new token.
+one is asked for it. Anyone who has or sets up a second factor is also asked to save recovery codes, which stand in
+for a lost device. A forgotten password needs the second factor as well as the emailed link. The rule also holds
+whenever an app asks for a token: someone who joined your organisation during a sign-in without a second factor, or
+was signed in when you turned the rule on, gets `access_denied` `mfa_required` until the app sends them back with
+`acr_values=2`. `session_max_age` and
+`idle_timeout` end sign-ins that are too old or idle when an app asks for a new token.
 
-## 6. Not built yet
+## 6. Require single sign-on
 
-SSO-only enforcement (no passwords for the domain, with a break-glass owner), group-to-role mapping from groups
-asserted at sign-in (groups provisioned by SCIM can be mapped: see [SCIM provisioning](scim.md)), certificate
-expiry warnings, a test-connection trace, the guided setup in the customer portal and a mock IdP for CI.
+Owners only: **Require single sign-on** on the portal's **Settings** page, or
+
+```sh
+curl -X PATCH "$MATURA/v1/tenants/$TID/sso" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+     -d '{"sso_only": true}'
+```
+
+From then on, people with an address in your verified domains sign in only through your IdP. Their passwords,
+passkeys, social sign-ins, sign-ups and forgotten-password links are refused with "your organisation requires single
+sign-on". Test a sign-in through the IdP first. People already signed in stay so until their session ends; sign them
+out to apply it at once. Addresses outside your domains are not affected.
+
+**Break-glass.** Your organisation's owners keep password (or passkey) sign-in in the browser and the
+forgotten-password link, so you can still get in when the IdP is down or misconfigured. A second factor is always
+required of them there: an owner without one enrols it at that sign-in, so have at least one owner set it up (and
+store the recovery codes) before you need it. An owner who joined through the IdP has no password until they use
+"Forgot password". Each use appears in your audit log as `sso.break_glass`. Keep the number of owners small.
+
+The rule goes by the account's current address. Remove people who leave (or provision with
+[SCIM](scim.md)): do not rely on SSO-only to remove their membership. Turn it off with `{"sso_only": false}`.
+
+### Updating a realm imported earlier
+
+Keycloak imports the realm file only when the realm does not exist. A realm made by an earlier version keeps its old
+flows: `require_mfa` still works at sign-in (but is not checked again when apps ask for tokens), step-up does not, and turning SSO-only on answers `realm-outdated`. Upgrade maturad
+and the Keycloak image first, then, in the admin console, recreate from `keycloak/realm/matura-realm.json` every flow
+whose alias starts with `matura` (each execution with its requirement, order and settings), and bind
+`matura browser`, `matura registration`, `matura reset credentials` and `matura direct grant` as the realm's flows.
+Check that the required action "Recovery Authentication Codes" is enabled, and register the
+[organisation chooser](kubernetes.md#adding-the-organisation-chooser-to-an-existing-realm). Social providers keep using
+`matura post broker login` and tenant providers `matura sso post login`, so those two are changed in place. Bind the
+new flows only when all are complete, and test a sign-in with an administrator session left open. The current flows
+also ask [operators for a second factor](kubernetes.md#a-second-factor-for-operators); a realm whose flows are current
+but older than that rule gets it from `keycloak/require_operator_second_factor.py`.
+
+## 7. Change the connection
+
+When your identity provider's settings change (an expired or rotated OIDC client secret, a new discovery URL, a new
+SAML metadata address), owners send the new settings with `PUT`; the protocol stays the same:
+
+```sh
+curl -X PUT "$MATURA/v1/tenants/$TID/sso" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+     -H 'If-Match: "<version>"' -d '{
+  "protocol": "oidc",
+  "discovery_url": "https://login.microsoftonline.com/<tenant-id>/v2.0",
+  "client_id": "…", "client_secret": "<the new secret>"
+}'
+```
+
+Keycloak reads the discovery document or metadata again and its identity provider is updated in place: the links
+between accounts and your IdP stay, and so do `sso_only` and `jit_provisioning`. Leave out `client_secret` to keep the
+stored one; a `display_name`, `default_tenant_role` or SAML attribute name you leave out keeps its current value.
+`If-Match` is optional (412 when the connection changed meanwhile). It is recorded as `sso.updated`.
+
+When only the IdP's own metadata changed, for example after it rolled its SAML signing certificate, owners and admins
+read it again without retyping anything:
+
+```sh
+curl -X POST "$MATURA/v1/tenants/$TID/sso:refresh" -H "Authorization: Bearer $TOKEN"
+```
+
+That is recorded as `sso.refreshed`. For SAML, the connection shows `certificate_expires_at`: when the last of the
+IdP's signing certificates expires and sign-ins stop. Matura mails your owners 30 days before
+(`sso.certificate_expiring` in the audit log), and the installation's readiness report flags it. Publish the new
+certificate at the IdP before then, and refresh.
+
+## 8. Not built yet
+
+Group-to-role mapping from groups asserted at sign-in (groups provisioned by SCIM can be mapped: see [SCIM provisioning](scim.md)),
+a test-connection trace, and the guided setup in the customer portal. OIDC client secrets have no expiry Matura can
+read: note yours, and change it with `PUT` before it runs out.
+
+## Testing sign-in in CI: the mock identity provider
+
+`cmd/matura-mockidp` is a small OpenID Connect provider for tests and CI, so you can connect a tenant's SSO, or
+have an app sign in, without a real Okta or Entra. It signs RS256 tokens with a key made at start, supports the
+authorization code flow (with PKCE, S256) and client credentials, and asks nothing: the authorization endpoint signs
+in the person named by `login_hint`, or the first person, at once. With `-choose` it shows a pick list instead.
+
+```sh
+go run ./cmd/matura-mockidp -issuer http://localhost:9400 \
+  -user 'ana@acme.test:Ana Example:engineering,admins' -user 'bo@acme.test:Bo' \
+  -client 'matura:matura-secret'
+```
+
+Then connect it as the tenant's OIDC connection: the discovery URL is
+`http://localhost:9400/.well-known/openid-configuration`, and the client is `matura` with secret `matura-secret`.
+(The mock sends a person's groups in the claim `groups`; Matura does not read them at sign-in.) It keeps everything in memory and has no sign-in security at all: never run it where real
+people sign in.
+
+The same command is a SAML 2.0 identity provider, with metadata at `/saml/metadata` and single sign-on at
+`/saml/sso` (redirect and POST bindings). It signs the response and the assertion (RSA-SHA256, with a certificate
+made at start, so connect the tenant again after restarting it), sends the email address as the NameID and the
+attributes `email`, `firstName`, `lastName` and, for people with groups, `groups`. Connect it as a SAML connection:
+
+```sh
+go run ./cmd/matura-mockidp -issuer http://localhost:9400 -choose -user 'ana@acme.test:Ana Example'
+curl -X POST "$MATURA/v1/tenants/$TID/sso" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+     -d '{"protocol": "saml", "metadata_url": "http://localhost:9400/saml/metadata"}'
+```
+
+Keycloak fetches the metadata URL itself, so it must resolve from Keycloak (in containers, use the mock's service
+name there and keep `-issuer` at the address the browser uses); a development maturad needs
+`MATURA_OUTBOUND_ALLOW` for it. A plain-HTTP metadata URL is accepted in development only. `-choose` shows a pick
+list; without it the first person signs in unless the request names another. The mock answers any service provider
+and does not check signatures on requests; it has no IdP-initiated sign-in, single logout or encrypted assertions.

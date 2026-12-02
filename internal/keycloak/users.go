@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 package keycloak
 
 import (
@@ -104,6 +106,24 @@ func (c *Client) Credentials(ctx context.Context, userID string) ([]Credential, 
 			Created: time.UnixMilli(r.CreatedDate).UTC()})
 	}
 	return out, nil
+}
+
+// HasRealmRole says whether the account holds the realm role: assigned to it, through a composite role or through a
+// group. ErrNotFound when there is no such account.
+func (c *Client) HasRealmRole(ctx context.Context, userID, role string) (bool, error) {
+	var roles []struct {
+		Name string `json:"name"`
+	}
+	if err := c.do(ctx, http.MethodGet, "users/"+url.PathEscape(userID)+"/role-mappings/realm/composite", nil,
+		&roles); err != nil {
+		return false, err
+	}
+	for _, r := range roles {
+		if r.Name == role {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // DeleteCredential removes one credential of the user.

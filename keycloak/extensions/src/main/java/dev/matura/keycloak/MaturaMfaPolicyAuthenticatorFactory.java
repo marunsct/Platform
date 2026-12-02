@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 package dev.matura.keycloak;
 
 import org.keycloak.Config;
@@ -6,7 +7,6 @@ import org.keycloak.authentication.AuthenticatorFactory;
 import org.keycloak.models.AuthenticationExecutionModel;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.KeycloakSessionFactory;
-import org.keycloak.models.UserModel;
 import org.keycloak.provider.ProviderConfigProperty;
 
 import java.util.List;
@@ -15,7 +15,7 @@ import java.util.List;
 public class MaturaMfaPolicyAuthenticatorFactory implements AuthenticatorFactory {
 
     public static final String ID = "matura-mfa-policy";
-    private String enrolAction = UserModel.RequiredAction.CONFIGURE_TOTP.name();
+    private String enrolAction;
 
     @Override public String getId() { return ID; }
     @Override public String getDisplayType() { return "Matura MFA policy"; }
@@ -34,12 +34,9 @@ public class MaturaMfaPolicyAuthenticatorFactory implements AuthenticatorFactory
     @Override public Authenticator create(KeycloakSession session) { return new MaturaMfaPolicyAuthenticator(enrolAction); }
 
     /** SPI option {@code --spi-authenticator--matura-mfa-policy--enrol-action}: e.g. webauthn-register. */
-    @Override public void init(Config.Scope config) {
-        String v = config.get("enrolAction");
-        if (v != null && !v.isBlank()) {
-            enrolAction = v;
-        }
+    @Override public void init(Config.Scope config) { enrolAction = EnrolOption.read(config); }
+    @Override public void postInit(KeycloakSessionFactory factory) {
+        SecondFactors.warnAtStartup(factory, ID, enrolAction);
     }
-    @Override public void postInit(KeycloakSessionFactory factory) {}
     @Override public void close() {}
 }
