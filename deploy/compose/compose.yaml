@@ -106,7 +106,7 @@ services:
     ports: ["127.0.0.1:${MATURA_COMPOSE_MAILPIT_PORT:-6003}:6003"]
 
   openfga-migrate:                # creates or upgrades OpenFGA's tables, then exits
-    image: openfga/openfga:v1.22.0@sha256:9cf9a20af32a40434cd3a788c429879439ee9ea9abf65c9c200ee17cd43f769e
+    image: openfga/openfga:v1.23.0@sha256:2a1b4ef95f2f27e6d420f11cf14390b4f537e699de8d18b6a07d8b355e11cf02
     command: ["migrate"]
     environment: &openfga-db
       OPENFGA_DATASTORE_ENGINE: postgres
@@ -115,7 +115,7 @@ services:
       postgres: { condition: service_healthy }
 
   openfga:                        # fine-grained permissions (TS11); remove it and MATURA_OPENFGA_URL to run without
-    image: openfga/openfga:v1.22.0@sha256:9cf9a20af32a40434cd3a788c429879439ee9ea9abf65c9c200ee17cd43f769e
+    image: openfga/openfga:v1.23.0@sha256:2a1b4ef95f2f27e6d420f11cf14390b4f537e699de8d18b6a07d8b355e11cf02
     command: ["run"]
     environment:
       <<: *openfga-db
