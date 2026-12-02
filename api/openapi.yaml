@@ -3589,6 +3589,581 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+  /admin/v1/apps/{slug}/data:
+    parameters:
+      - $ref: '#/components/parameters/slug'
+    get:
+      operationId: getAppData
+      x-stability: preview
+      summary: What an app says it holds, and what operators did about it
+      description: |
+        Operators (token scope `data:read`). Per service of the app's manifest `data` block (ADR 0012): the normalised
+        map, its hash, who deletes (`delete_by`), the approval (`approved` is true only when it is for the map as it is
+        now) and the registered logins with their status. A login shows its address as the operator entered it, its
+        secret's fingerprint and what the last test found; the password is never returned.
+      tags: [operator, apps]
+      responses:
+        '200':
+          description: The app's data maps.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppDataOverview'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /admin/v1/apps/{slug}/data/{service}/grants:
+    parameters:
+      - $ref: '#/components/parameters/slug'
+      - $ref: '#/components/parameters/service'
+    get:
+      operationId: getAppDataGrants
+      x-stability: preview
+      summary: The statements that make a least-privilege login for a map
+      description: |
+        Operators (token scope `data:read`). Plain text: `CREATE ROLE` and `GRANT` statements built from the map, for an
+        operator or the app's developer to run as the owner of the tables. Matura never runs them. A `check` login reads
+        the key columns of the mapped tables and nothing else.
+      tags: [operator, apps]
+      parameters:
+        - name: purpose
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [check, delete]
+            default: check
+        - name: role
+          in: query
+          required: true
+          description: The name of the role to make.
+          schema:
+            type: string
+            pattern: '^[A-Za-z_][A-Za-z0-9_]{0,62}$'
+      responses:
+        '200':
+          description: The statements.
+          content:
+            text/plain:
+              schema:
+                type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /admin/v1/apps/{slug}/data/{service}:
+    parameters:
+      - $ref: '#/components/parameters/slug'
+      - $ref: '#/components/parameters/service'
+    post:
+      operationId: approveAppDataMap
+      x-stability: preview
+      summary: Approve a data map ({service}:approve)
+      description: |
+        Operators from their own sign-in; never an operator token: approving what a deletion removes is a person's own
+        decision. The path ends in `:approve` after the service's name. `map_hash` is the hash the person saw; 409 when it
+        is not the current one. A manifest update that changes the map removes the approval. Recorded in the
+        installation's audit log.
+      tags: [operator, apps]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [map_hash]
+              properties:
+                map_hash:
+                  type: string
+                  example: sha256:9c1e0a5d
+      responses:
+        '200':
+          description: The approval.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataApproval'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /admin/v1/apps/{slug}/data/{service}/logins/check:
+    parameters:
+      - $ref: '#/components/parameters/slug'
+      - $ref: '#/components/parameters/service'
+    put:
+      operationId: putAppDataCheckLogin
+      x-stability: preview
+      summary: Register the check login of a service
+      description: |
+        Operators (token scope `data-logins:write`). The read-only login Matura counts an organisation's rows with
+        when the app says it deleted them (ADR 0012). One per app and service; registering again replaces it, untested.
+        The password is sealed and never returned. The address is an operator's entry and may be private; link-local
+        and metadata addresses are refused. Matura uses it only once its test has passed.
+      tags: [operator, apps]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DataLoginInput'
+      responses:
+        '200':
+          description: The login, untested.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataLogin'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+    delete:
+      operationId: deleteAppDataCheckLogin
+      x-stability: preview
+      summary: Remove the check login of a service
+      description: |
+        Operators (token scope `data-logins:write`). Matura stops counting this service for deletions that begin from
+        now on. While organisations that use the app are pending deletion, or being deleted with this check in force
+        (ADR 0012 §18), their deletions depend on the login: only an operator's own sign-in removes it then, with a
+        `reason` of 10 to 500 characters (in the body or the query), written with `held: true` to the installation's
+        log and to each such organisation's (`binding.data_check_removed`); those deletions stay held until an operator
+        overrides. Otherwise 409 `data-held` with `deletions`.
+      tags: [operator, apps]
+      parameters:
+        - name: reason
+          in: query
+          required: false
+          schema:
+            type: string
+            minLength: 10
+            maxLength: 500
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                reason:
+                  type: string
+                  minLength: 10
+                  maxLength: 500
+      responses:
+        '204':
+          description: Removed.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /admin/v1/apps/{slug}/data/{service}/logins/check/test:
+    parameters:
+      - $ref: '#/components/parameters/slug'
+      - $ref: '#/components/parameters/service'
+    post:
+      operationId: testAppDataCheckLogin
+      x-stability: preview
+      summary: Test the check login of a service
+      description: |
+        Operators (token scope `data-logins:write`). Connects with the stored login and says, by codes, whether
+        Matura may use it: it is not a superuser and does not bypass row-level security, owns no mapped table and cannot
+        truncate, insert, create or (a check login) write; the map fits the database; and, where row-level security
+        applies to it, whether a row of one of at most 20 live organisations of the app is seen. A login is used only
+        once this test passed; each check shows again, table by table, that the login sees the rows. At most once every
+        30 seconds per login (429). The answer holds codes and counts, never a server's own text.
+      tags: [operator, apps]
+      responses:
+        '200':
+          description: What the test found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataLoginTest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /admin/v1/apps/{slug}/data/{service}/logins/delete:
+    parameters:
+      - $ref: '#/components/parameters/slug'
+      - $ref: '#/components/parameters/service'
+    put:
+      operationId: putAppDataDeleteLogin
+      x-stability: preview
+      summary: Register the delete login of a service
+      description: |
+        Operators from their own sign-in; never an operator token: a login that can delete in an app's database is a
+        person's own decision. As the check login, with `DELETE` on the mapped tables. Nothing in this version deletes
+        with it.
+      tags: [operator, apps]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DataLoginInput'
+      responses:
+        '200':
+          description: The login, untested.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataLogin'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+    delete:
+      operationId: deleteAppDataDeleteLogin
+      x-stability: preview
+      summary: Remove the delete login of a service
+      description: Operators from their own sign-in; never an operator token.
+      tags: [operator, apps]
+      responses:
+        '204':
+          description: Removed.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /admin/v1/apps/{slug}/data/{service}/logins/delete/test:
+    parameters:
+      - $ref: '#/components/parameters/slug'
+      - $ref: '#/components/parameters/service'
+    post:
+      operationId: testAppDataDeleteLogin
+      x-stability: preview
+      summary: Test the delete login of a service
+      description: Operators from their own sign-in; never an operator token. As the check login's test.
+      tags: [operator, apps]
+      responses:
+        '200':
+          description: What the test found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataLoginTest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /admin/v1/apps/{slug}/data/{service}/isolation-runs:
+    parameters:
+      - $ref: '#/components/parameters/slug'
+      - $ref: '#/components/parameters/service'
+    post:
+      operationId: queueIsolationRun
+      x-stability: preview
+      summary: Check that an app's database keeps organisations apart
+      description: |
+        Operators (token scope `data:write`). Queues the isolation check of ADR 0012 section 8 for the service: with the
+        registered check login, read only, it compares the database with the data map (tables the map lacks, row-level
+        security enabled and forced, the runtime role not a superuser, not bypassing and not an owner) and asks the
+        database, per sampled organisation, to show only that organisation's rows. 202 with the run (`kind:
+        isolation`, no organisation), which the provisioner makes within seconds; one already waiting or running is
+        returned instead of a second. The report holds names from the map, counts and codes, never a row's content.
+        409 when the service has no data map or no registered check login. Matura also runs it by itself, once a period
+        (`MATURA_ISOLATION_CHECK_EVERY`, a day by default) and again when the map changes.
+      tags: [operator, apps]
+      responses:
+        '202':
+          description: The run.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataRun'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /admin/v1/apps/{slug}/isolation:
+    parameters:
+      - $ref: '#/components/parameters/slug'
+    get:
+      operationId: getAppIsolation
+      x-stability: preview
+      summary: The latest isolation check of each of an app's services
+      description: |
+        Operators (token scope `data:read`). Per service of the manifest's `data` block: the latest finished isolation
+        run with its report (`result` is `passed`, `findings`, `unproven` or `failed`; `report.isolation` holds a
+        result per finding code, each table's protection and the findings), the run that waits or runs, when a run last
+        passed, whether the latest used the map as it is now (`current`), whether it is at most 30 days old (`fresh`),
+        and `database_enforced`: the latest passed, with the current map and fresh, and the map says the database
+        protects the service. `passed` is a statement about the database as the check login sees it; whether the
+        app sets the organisation on each request is shown by the conformance kit, not by this check. `exceptions`
+        are the tables the map says the app's code protects, which this check does not look into.
+
+        `level` is the isolation level the evidence supports (docs/guide/isolation-levels.md): `not_declared`,
+        `door_only`, `verified_by_probes`, `database_enforced` or `separate_storage`, with the three kinds of
+        evidence behind it (`probes`, `database`, `separate_storage`: each held or not, with its date and, when not
+        held, why), what the level does not cover, and notes on what fell back. A conformance kit run counts when it is
+        at most 30 days old, names this manifest (`manifest_hash` here is Matura's own hash of it; the kit sends
+        `registered_hash` in the same form), passed, and tested a kind of record across organisations.
+      tags: [operator, apps]
+      responses:
+        '200':
+          description: The evidence.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppIsolation'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /admin/v1/tenants/{tid}/apps/{app}/bindings/{service}/data-runs:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+      - $ref: '#/components/parameters/app'
+      - $ref: '#/components/parameters/service'
+    post:
+      operationId: queueDataRun
+      x-stability: preview
+      summary: Count an organisation's rows in an app's database
+      description: |
+        Operators (token scope `data:write`). Queues a `plan` (the counts, as a dry run) or a `check` (the counts and the
+        verdict of ADR 0012 §4.5) for the binding; 202 with the run, which the provisioner makes within seconds. A run
+        already waiting is returned instead of a second. 409 when the service has no data map or no registered check
+        login. Only the provisioner deletes: `delete` is not offered.
+      tags: [operator, bindings]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [kind]
+              properties:
+                kind:
+                  type: string
+                  enum: [plan, check]
+      responses:
+        '202':
+          description: The run.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataRun'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+    get:
+      operationId: listBindingDataRuns
+      x-stability: preview
+      summary: A binding's runs
+      description: Operators (token scope `data:read`). Newest first; reports are left out of lists.
+      tags: [operator, bindings]
+      parameters:
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListCursor'
+        - name: kind
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [plan, check, claim, vouch]
+        - name: state
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [queued, running, succeeded, failed]
+      responses:
+        '200':
+          description: The runs.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataRunList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /admin/v1/data-runs:
+    get:
+      operationId: listDataRuns
+      x-stability: preview
+      summary: Runs of every binding
+      description: |
+        Operators (token scope `data:read`). Newest first, without reports. `held=true` lists the latest check of each
+        binding whose deletion is held: the app said its data is gone and Matura's count disagrees or could not be made.
+      tags: [operator, bindings]
+      parameters:
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListCursor'
+        - name: held
+          in: query
+          required: false
+          schema:
+            type: boolean
+        - name: app
+          in: query
+          required: false
+          description: An app's slug.
+          schema:
+            type: string
+        - name: kind
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [plan, check, claim, vouch, isolation]
+        - name: state
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [queued, running, succeeded, failed]
+      responses:
+        '200':
+          description: The runs.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataRunList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /admin/v1/data-runs/{id}:
+    parameters:
+      - $ref: '#/components/parameters/id'
+    get:
+      operationId: getDataRun
+      x-stability: preview
+      summary: One run, with its report
+      description: Operators (token scope `data:read`). With `operator_detail`, which names what the installation's servers said.
+      tags: [operator, bindings]
+      responses:
+        '200':
+          description: The run.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataRun'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/tenants/{tid}/apps/{app}/data:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+      - $ref: '#/components/parameters/app'
+    get:
+      operationId: getTenantAppData
+      x-stability: preview
+      summary: What an app holds of this organisation's data, and who deletes it
+      description: |
+        Owners and admins. Built from the app's declared data map, the registered check login's existence and the latest
+        count (ADR 0012 §9): who deletes, whether Matura counts afterwards, what is kept and what stays outside. No host,
+        no login and no error text. 404 for an app the organisation never used.
+      tags: [bindings]
+      responses:
+        '200':
+          description: The lines.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TenantAppData'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/tenants/{tid}/apps/{app}/data/runs/{id}:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+      - $ref: '#/components/parameters/app'
+      - $ref: '#/components/parameters/id'
+    get:
+      operationId: getTenantDataRun
+      x-stability: preview
+      summary: One report of this organisation's own
+      description: |
+        Owners and admins. A report made for this organisation: names from the app's map, counts, times and codes; no
+        row value, no host, no error text and no operator's name.
+      tags: [bindings]
+      responses:
+        '200':
+          description: The run.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataRun'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /admin/v1/tenants/{tid}/apps/{app}/bindings/{service}:data-deleted:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -3604,9 +4179,33 @@ paths:
         otherwise: Matura then drops platform-managed
         storage, and the tenant's deletion finishes when every binding is confirmed. Recorded in the tenant's and the
         installation's audit logs.
+
+        Where the app declared a data map and a check login is registered (ADR 0012 §5.2), the word is weighed against
+        Matura's own count. With no check in the last hour, 202 queues one (`run`) and changes nothing: call again when
+        it has finished. With a verified one, the binding is finished. With any other result, 409 `data-held` (with
+        `run_id`, `result`, `totals` and `tables_with_rows`) unless the body is `{"override_hold": true, "reason": "…"}`;
+        then the binding is finished, and the audit entries and the report say that rows were still counted. Only a
+        check made with the map as it is now counts. An override is a person's decision: an operator token gets 403
+        `operator-person-only`. When the check was in force at the start of the deletion and its login or map was
+        removed since, it is 409 `data-held` with `result: no-check` unless overridden.
       tags: [operator, bindings]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                override_hold:
+                  type: boolean
+                reason:
+                  type: string
+                  minLength: 10
+                  maxLength: 500
+                  description: Required with `override_hold`; recorded in the audit logs, not shown to the organisation.
       responses:
         '200':
           description: The binding.
@@ -3614,6 +4213,20 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Binding'
+        '202':
+          description: Matura had no recent count and is making one; nothing changed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [run, binding]
+                properties:
+                  run:
+                    $ref: '#/components/schemas/DataRun'
+                  binding:
+                    $ref: '#/components/schemas/Binding'
+                  detail:
+                    type: string
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -3622,6 +4235,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
   /admin/v1/service-instances:
     get:
       operationId: listServiceInstances
@@ -5406,7 +6021,12 @@ paths:
       description: |
         Operators and scripts with an operator token (`scripts/backup.sh restore-test --report`). The evidence is
         appended to the installation audit chain as action `evidence.<kind>`, so it is tamper-evident; it cannot be
-        changed or deleted. A restore test and a vulnerability scan stay current for 35 days, an access review for 92.
+        changed or deleted. A restore test and a vulnerability scan stay current for 35 days, an access review for 92, and a
+        run of the conformance kit (`app-conformance`) for 30. The details of an `app-conformance` record are checked
+        (`AppConformanceDetails`, up to 128 KiB; no free text). A token records one only with the scope
+        `app-conformance:<app slug>` of that app (`evidence:write` records the other kinds); the app must exist (422),
+        `registered_hash` must be Matura's hash of its manifest (409), and Matura adds its own hash and who recorded it.
+        The details of the other kinds are free-form, up to 16 KiB.
       tags: [operator, readiness]
       requestBody:
         required: true
@@ -5423,7 +6043,8 @@ paths:
                   type: boolean
                 details:
                   type: object
-                  description: Free-form, at most 16 KiB.
+                  description: |
+                    Free-form, at most 16 KiB; for kind `app-conformance` the `AppConformanceDetails`, at most 128 KiB.
       responses:
         '201':
           description: Recorded.
@@ -5437,6 +6058,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
   /admin/v1/users:
@@ -6611,6 +7234,52 @@ paths:
           $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/Unprocessable'
+  /v1/apps/{app}/data:
+    parameters:
+      - $ref: '#/components/parameters/app'
+    get:
+      operationId: getAppOwnData
+      x-stability: preview
+      summary: The app's own data maps, with their hashes and approvals
+      description: |
+        The app's own credentials. Each service's stored map, its hash, who deletes (`delete_by`) and whether an
+        operator approved the map as it is: what an agent beside the app runs (ADR 0012).
+      tags: [app-backend, bindings]
+      security:
+        - appBasic: []
+      responses:
+        '200':
+          description: The maps.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [services]
+                properties:
+                  services:
+                    type: array
+                    items:
+                      type: object
+                      required: [service, hash, delete_by, approved, map]
+                      properties:
+                        service:
+                          type: string
+                        hash:
+                          type: string
+                        delete_by:
+                          type: string
+                          enum: [app, matura, agent]
+                        approved:
+                          type: boolean
+                        map:
+                          type: object
+                          additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /v1/apps/{app}/bindings/{service}:
     parameters:
       - $ref: '#/components/parameters/app'
@@ -6728,6 +7397,13 @@ paths:
       summary: Confirm a binding's data is deleted
       description: |
         For a `retiring` binding; Matura then drops platform-managed storage. A tenant's deletion finishes when every binding is confirmed.
+
+        Where the app declared a data map for the service and an operator registered a check login (ADR 0012), the
+        claim is recorded and the binding stays `retiring` while Matura counts the organisation's rows in the app's own
+        database: zero finishes it; rows left, a database that cannot be reached or a login that is not proven hold it
+        (`matura.binding.data_held` is sent once; the check is repeated, after a minute and then at up to an hour's
+        distance, so that an app that finishes later leaves the hold by itself). Without a map or a login the claim
+        finishes the binding as before. `report` is the app's own account of what it deleted and is shown as such.
       tags: [app-backend, bindings]
       security:
         - appBasic: []
@@ -6738,7 +7414,12 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/BindingTenant'
+              allOf:
+                - $ref: '#/components/schemas/BindingTenant'
+                - type: object
+                  properties:
+                    report:
+                      $ref: '#/components/schemas/AppDeletionReport'
       responses:
         '429':
           $ref: '#/components/responses/RateLimited'
@@ -11624,6 +12305,7 @@ components:
         - conflict
         - conversation-too-long
         - cursor-expired
+        - data-held
         - domain-not-verified
         - email-in-use
         - email-not-verified
@@ -12323,6 +13005,13 @@ components:
                 description: The value stored (absent for an addition).
               after:
                 description: The value sent (absent for a removal).
+              effect:
+                type: string
+                enum: [deletion]
+                description: |
+                  `deletion` on the one change `data.services.<name>` per service whose data map changes: it changes
+                  what Matura deletes or checks. `before` and `after` hold the map's `hash` and `delete_by`; `after`
+                  also `tables_added` and `tables_removed`.
         roles:
           type: array
           description: >-
@@ -12492,6 +13181,14 @@ components:
                 operator's allow-list (`MATURA_POSTGRES_EXTENSIONS`), or applying the manifest answers 422.
               items:
                 type: string
+            ready:
+              type: string
+              enum: [auto, app]
+              description: |
+                Who confirms that an organisation's storage is ready: `auto` (Matura, when it makes the binding) or
+                `app` (the app, with `:ready`). `auto` is allowed only when the only mode is `shared` and the only
+                manager is `app` (else 422), and is the default for exactly that combination, also with no `tenancy`
+                section; the default is `app` otherwise.
         services:
           type: array
           description: |
@@ -12512,6 +13209,246 @@ components:
               oneOf:
                 - type: string
                 - type: object
+        data:
+          $ref: '#/components/schemas/AppData'
+
+    AppData:
+      type: object
+      additionalProperties: false
+      description: |
+        The app data map (ADR 0012 §3, docs/guide/data-map.md): per Postgres service in the `shared` mode, the tables
+        that hold an organisation's rows and how each row is tied to it. Names and closed lists only, never SQL.
+        Stored normalised (table names as `schema.table`, defaults filled, `tables` and `shared` sorted by name). A
+        rule broken, or an unknown field anywhere inside, answers 422 naming the service and the table. In this
+        version maturad stores and shows it; deleting and checking by it come later.
+      required: [version, services]
+      properties:
+        version:
+          type: integer
+          enum: [1]
+        services:
+          type: object
+          minProperties: 1
+          maxProperties: 8
+          description: |
+            Keyed by the name of a `postgres` service of the app that lists the mode `shared` (`main` for an app
+            with `tenancy`); another key answers 422.
+          additionalProperties:
+            $ref: '#/components/schemas/AppDataMap'
+        outside:
+          type: array
+          maxItems: 32
+          items:
+            type: object
+            additionalProperties: false
+            required: [what, who]
+            properties:
+              what:
+                type: string
+                minLength: 1
+                maxLength: 200
+                description: Plain text on one line, shown as written.
+              who:
+                type: string
+                enum: [app, customer, operator]
+                description: Who can delete it.
+    AppDataMap:
+      type: object
+      additionalProperties: false
+      description: |
+        One service's map. Its hash, `sha256:` and the SHA-256 of the normalised map as JSON, names it in reports.
+        Identifiers (tables, schemas, columns, roles) are 1 to 63 bytes, without a double quote, a dot, a control
+        character or a space at either end, compared exactly and always quoted; a table name is `table` or
+        `schema.table`, never in `pg_*` or `information_schema`. The whole `data` block is at most 256 KB.
+      required: [tables]
+      properties:
+        delete:
+          type: object
+          additionalProperties: false
+          properties:
+            by:
+              type: string
+              enum: [app, matura, agent]
+              default: app
+            batch:
+              type: integer
+              minimum: 100
+              maximum: 10000
+              default: 1000
+        tenant:
+          type: object
+          additionalProperties: false
+          properties:
+            type:
+              type: string
+              enum: [uuid, text]
+              default: uuid
+        schema:
+          type: string
+          default: public
+        session:
+          type: object
+          maxProperties: 8
+          description: |
+            Settings applied in every transaction. Keys: custom settings `^[a-z_][a-z0-9_]{0,30}\.[a-z_][a-z0-9_]{0,30}$`,
+            not `pg.*` or `pg_*.*`. Values: `{tenant_id}`, or `^[A-Za-z0-9_.:-]{0,64}$`.
+          additionalProperties:
+            type: string
+        runtime_role:
+          type: string
+        protection:
+          type: string
+          enum: [rls, app]
+          default: app
+        tables:
+          type: array
+          minItems: 1
+          maxItems: 500
+          items:
+            $ref: '#/components/schemas/AppDataTable'
+        shared:
+          type: array
+          maxItems: 100
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, reason]
+            properties:
+              name:
+                type: string
+              reason:
+                type: string
+                minLength: 1
+                maxLength: 200
+              column:
+                type: string
+                description: When given, the organisation's row here is counted and reported as kept (a tombstone).
+              person:
+                $ref: '#/components/schemas/AppDataPerson'
+        files:
+          type: array
+          maxItems: 16
+          items:
+            type: object
+            additionalProperties: false
+            required: [root, layout]
+            properties:
+              root:
+                type: string
+                pattern: '^[a-z][a-z0-9-]{0,30}$'
+              layout:
+                type: string
+                enum: [folder-per-row, file-per-row, folder-per-tenant]
+              table:
+                type: string
+                description: '`…-per-row` only: an entry of `tables`.'
+              column:
+                type: string
+        objects:
+          type: array
+          maxItems: 16
+          items:
+            $ref: '#/components/schemas/AppDataHolding'
+        keys:
+          type: array
+          maxItems: 16
+          items:
+            $ref: '#/components/schemas/AppDataHolding'
+    AppDataTable:
+      type: object
+      additionalProperties: false
+      description: |
+        A table whose rows each belong to one organisation: direct (`column` holds the id), through a parent
+        (`parent`, an entry of `tables`; chains up to 8 links), or by a prefix (`starts_with`). Not both `parent`
+        and `starts_with`. Not a `matura_*` contract table.
+      required: [name, column]
+      properties:
+        name:
+          type: string
+        column:
+          type: string
+        parent:
+          type: string
+        parent_column:
+          type: string
+          default: id
+        link:
+          type: string
+          enum: [fk, soft]
+          default: fk
+        starts_with:
+          type: object
+          additionalProperties: false
+          required: [separator]
+          properties:
+            before:
+              type: string
+              pattern: '^[A-Za-z0-9_:./-]{0,32}$'
+            separator:
+              type: string
+              enum: ['.', ':', '/', '|', '#']
+        keep:
+          type: object
+          additionalProperties: false
+          required: [column, in]
+          properties:
+            column:
+              type: string
+            in:
+              type: array
+              minItems: 1
+              maxItems: 8
+              items:
+                type: string
+                minLength: 1
+                maxLength: 64
+        protection:
+          type: string
+          enum: [rls, app]
+          description: Overrides the service's; `app` under a service that says `rls` needs `reason`.
+        reason:
+          type: string
+          maxLength: 200
+        person:
+          $ref: '#/components/schemas/AppDataPerson'
+        export:
+          type: boolean
+          default: true
+        secret:
+          type: array
+          maxItems: 32
+          description: Columns never exported nor granted to Matura's logins; not a column the engine reads.
+          items:
+            type: string
+    AppDataPerson:
+      type: object
+      additionalProperties: false
+      required: [column, erase]
+      properties:
+        column:
+          type: string
+        erase:
+          type: string
+          enum: [delete, clear]
+        clear:
+          type: array
+          minItems: 1
+          maxItems: 16
+          description: Required with `erase` `clear`, refused with `delete`.
+          items:
+            type: string
+    AppDataHolding:
+      type: object
+      additionalProperties: false
+      required: [store, prefix]
+      properties:
+        store:
+          type: string
+          pattern: '^[a-z][a-z0-9-]{0,30}$'
+        prefix:
+          type: string
+          maxLength: 200
+          description: 'Letters, digits and `_ . / : -`, with exactly one `{tenant_id}`.'
 
     Service:
       type: object
@@ -12545,6 +13482,12 @@ components:
           items:
             type: string
           description: As `tenancy.extensions` (Postgres only).
+        ready:
+          type: string
+          enum: [auto, app]
+          description: |
+            As `tenancy.ready`: `auto` only for a `postgres` service whose only mode is `shared` and whose manager is
+            `app`, which is also the default there. 422 for a `valkey` service.
         broker:
           type: string
           description: '`celery` only, required: a `valkey` service with the mode `shared` and the manager `platform`.'
@@ -12602,10 +13545,556 @@ components:
         dedicated:
           type: boolean
           description: Present and true when the tenant's plan asks for an instance of its own.
+        waiting_for:
+          type: string
+          enum: [app, operator, matura]
+          description: |
+            Who must act for the binding to move on, in lists and in the app's own reads (not in events): `app` (to
+            confirm its storage, or in a deleted organisation, that its data is deleted), `operator` (to assign a
+            dedicated server) or `matura` (it is being removed). Absent when it waits for nobody. A `requested` binding of
+            shared storage that an app registered before the manifest setting `ready` existed keeps says, in `waiting`,
+            when Matura will assume it ready (`MATURA_APP_READY_GRACE`); `location_label` is then "assumed ready: no
+            confirmation from the app after 1h".
+        waiting:
+          type: string
+          description: What it waits for, in plain words. Present with `waiting_for`.
+        waiting_since:
+          type: string
+          format: date-time
+          description: When the binding last changed state. Present with `waiting_for`.
+        data_check:
+          $ref: '#/components/schemas/DataCheck'
         version:
           type: integer
           format: int64
 
+    DataCheck:
+      type: object
+      description: |
+        The latest count of an organisation's rows in the app's own database for a binding (ADR 0012), in the lists that
+        ask for it. Present where the app declared a data map and an operator registered a check login.
+      required: [run_id, kind, result, runner, finished_at, counted, kept, remaining, tables_with_rows]
+      properties:
+        run_id:
+          type: string
+          format: uuid
+        kind:
+          type: string
+          enum: [plan, check, vouch]
+        result:
+          type: string
+          description: '`counted` (a plan), `verified`, `rows_remain`, `incomplete`, `unproven`, `unapproved` (nothing left, against a map no person approved), `failed` or `vouched`.'
+        runner:
+          type: string
+        finished_at:
+          type: [string, 'null']
+          format: date-time
+        counted:
+          type: integer
+          format: int64
+        kept:
+          type: integer
+          format: int64
+        remaining:
+          type: integer
+          format: int64
+        tables_with_rows:
+          type: integer
+        map_hash:
+          type: [string, 'null']
+        overridden:
+          type: boolean
+          description: An operator confirmed the deletion while rows were still counted.
+    IsolationMark:
+      type: object
+      description: One kind of evidence behind an isolation level.
+      required: [held, status, at]
+      properties:
+        held:
+          type: boolean
+        status:
+          type: string
+          enum: [current, out_of_date, failed, other_version, incomplete, none, app_protected, not_applicable, unchecked,
+            leak]
+          description: |
+            `unchecked`: a kit run recorded before Matura checked the manifest and who recorded it. `leak`: the kit run
+            found one organisation reaching another's records; the level is Door only while it is the latest run for
+            this manifest.
+        at:
+          type: [string, 'null']
+          format: date-time
+          description: When the evidence was made (when Matura recorded the kit's run; the database check's end).
+        reason:
+          type: string
+          description: Why the mark is not held, in plain words.
+        kinds:
+          type: integer
+          description: Probes. How many kinds of record the kit tested across organisations.
+        kit_version:
+          type: string
+        build:
+          type: string
+          description: The build the operator named when the kit's result was recorded. It is the operator's statement.
+        manifest_hash:
+          type: string
+          description: The hash the kit named for the file it was given.
+        recorded_by:
+          type: string
+          description: |
+            Probes. Who recorded the kit's run, as Matura saw it: `operator token "<name>"` or an operator's own sign-in.
+        database_tables:
+          type: integer
+          description: Database. Of the tables of the data maps, how many the database protects.
+        map_tables:
+          type: integer
+    IsolationLevel:
+      type: object
+      description: |
+        How an app keeps organisations apart, as far as dated evidence shows (isolation audit section 5.4;
+        docs/guide/isolation-levels.md). Computed on each read, never stored. Evidence older than 30 days, naming another
+        manifest or data map, or with a failed check does not count: the level falls back.
+      required: [level, label, line, short, checked_at, probes, database, separate_storage, not_covered, notes, manifest_hash]
+      properties:
+        level:
+          type: string
+          enum: [not_declared, door_only, verified_by_probes, database_enforced, separate_storage]
+        label:
+          type: string
+        line:
+          type: string
+          description: The sentence a customer reads.
+        short:
+          type: string
+          description: A line short enough for a tile.
+        checked_at:
+          type: [string, 'null']
+          format: date-time
+        probes:
+          $ref: '#/components/schemas/IsolationMark'
+        database:
+          $ref: '#/components/schemas/IsolationMark'
+        separate_storage:
+          $ref: '#/components/schemas/IsolationMark'
+        not_covered:
+          type: array
+          items:
+            type: string
+        notes:
+          type: array
+          items:
+            type: string
+        manifest_hash:
+          type: string
+          description: Matura's hash of the manifest it holds (sha256 of its canonical JSON).
+    PublicIsolationLevel:
+      type: object
+      description: The isolation level as an organisation is shown it, with no build, kit version or hash.
+      required: [level, label, line, short, checked_at, probes, database, not_covered, notes]
+      properties:
+        level:
+          type: string
+          enum: [not_declared, door_only, verified_by_probes, database_enforced, separate_storage]
+        label:
+          type: string
+        line:
+          type: string
+        short:
+          type: string
+        checked_at:
+          type: [string, 'null']
+          format: date-time
+        probes:
+          type: boolean
+          description: A test from outside counts.
+        database:
+          type: boolean
+          description: The database check counts.
+        not_covered:
+          type: array
+          items:
+            type: string
+        notes:
+          type: array
+          items:
+            type: string
+    AppIsolation:
+      type: object
+      required: [app, declared, services]
+      properties:
+        app:
+          type: string
+        level:
+          $ref: '#/components/schemas/IsolationLevel'
+        declared:
+          type: boolean
+          description: The manifest has a `data` block.
+        services:
+          type: array
+          items:
+            type: object
+            required: [service, map_hash, protection, has_login, latest, running, last_passed_at, current, fresh,
+              database_enforced, exceptions]
+            properties:
+              service:
+                type: string
+              map_hash:
+                type: string
+              protection:
+                type: string
+                enum: [rls, app]
+              runtime_role:
+                type: string
+              has_login:
+                type: boolean
+              latest:
+                oneOf:
+                  - $ref: '#/components/schemas/DataRun'
+                  - type: 'null'
+              running:
+                oneOf:
+                  - $ref: '#/components/schemas/DataRun'
+                  - type: 'null'
+              last_passed_at:
+                type: [string, 'null']
+                format: date-time
+              current:
+                type: boolean
+              fresh:
+                type: boolean
+              database_enforced:
+                type: boolean
+              exceptions:
+                type: array
+                items:
+                  type: object
+                  required: [table]
+                  properties:
+                    table:
+                      type: string
+                    reason:
+                      type: string
+    DataRun:
+      type: object
+      description: |
+        One plan, check, isolation check, claim or operator's vouch. `report` (the report of ADR 0012 §6.1, `format:
+        matura.data.report/v1`) holds names from the map, counts, times and codes and never a row value, a column's
+        content or a host name; lists leave it out. `operator_detail` and `actor` are for operators.
+      required: [id, tenant_id, app, service, binding_id, kind, state, result, runner, map_hash, tables, counted, deleted,
+        kept, remaining, final, attempts, created_at, started_at, finished_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: [string, 'null']
+          format: uuid
+        app:
+          type: string
+        service:
+          type: string
+        binding_id:
+          type: [string, 'null']
+          format: uuid
+        kind:
+          type: string
+          enum: [plan, check, delete, claim, vouch, isolation, export, erase]
+        state:
+          type: string
+          enum: [queued, running, succeeded, failed]
+        result:
+          type: [string, 'null']
+        runner:
+          type: string
+          enum: [matura, agent, app, operator, cli]
+        actor:
+          type: object
+          additionalProperties: true
+        map_hash:
+          type: [string, 'null']
+        engine_version:
+          type: [string, 'null']
+        tables:
+          type: integer
+        counted:
+          type: integer
+          format: int64
+        deleted:
+          type: integer
+          format: int64
+        kept:
+          type: integer
+          format: int64
+        remaining:
+          type: integer
+          format: int64
+        report:
+          type: object
+          additionalProperties: true
+        operator_detail:
+          type: object
+          additionalProperties: true
+        final:
+          type: boolean
+          description: The run that ended a binding's deletion; kept with the binding.
+        attempts:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+        started_at:
+          type: [string, 'null']
+          format: date-time
+        finished_at:
+          type: [string, 'null']
+          format: date-time
+    DataRunList:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/DataRun'
+        next_cursor:
+          type: string
+          description: Empty on the last page.
+    DataLoginInput:
+      type: object
+      additionalProperties: false
+      required: [host, database, username, password]
+      properties:
+        host:
+          type: string
+          description: A host name or IP address. Private addresses are allowed; link-local and metadata addresses are refused.
+        port:
+          type: integer
+          default: 5432
+        database:
+          type: string
+          maxLength: 63
+        username:
+          type: string
+          maxLength: 63
+        password:
+          type: string
+          maxLength: 256
+          writeOnly: true
+        sslmode:
+          type: string
+          enum: [disable, allow, prefer, require, verify-ca, verify-full]
+          default: require
+    DataLogin:
+      type: object
+      description: A registered login as shown, never with its password.
+      required: [id, service, purpose, host, port, database, username, secret_fingerprint, sslmode, status, tested_at,
+        test_result, proven_at, proven_hash, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        service:
+          type: string
+        purpose:
+          type: string
+          enum: [check, delete]
+        host:
+          type: string
+        port:
+          type: integer
+        database:
+          type: string
+        username:
+          type: string
+        secret_fingerprint:
+          type: string
+        sslmode:
+          type: string
+        status:
+          type: string
+          enum: [untested, ok, failing]
+        tested_at:
+          type: [string, 'null']
+          format: date-time
+        test_result:
+          oneOf:
+            - $ref: '#/components/schemas/DataLoginTest'
+            - type: 'null'
+        proven_at:
+          type: [string, 'null']
+          format: date-time
+          description: When a run with this login last counted a row where row-level security applies to it.
+        proven_hash:
+          type: [string, 'null']
+          description: The hash of the map it was proven for.
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    DataLoginTest:
+      type: object
+      description: What the connection test of a login found, by codes.
+      required: [ok, connected, codes, proof_needed, proven, organisations_sampled, findings, tables, map_hash]
+      properties:
+        ok:
+          type: boolean
+        connected:
+          type: boolean
+        codes:
+          type: array
+          description: |
+            `unreachable`, `login-refused`, `superuser`, `bypassrls`, `owns-table`, `can-truncate`, `can-insert`,
+            `can-create`, `can-write`, `plan` (the map does not fit the database: see `findings`), or `not-proven` (a
+            note: no live organisation holds a row the login can see yet).
+          items:
+            type: string
+        proof_needed:
+          type: boolean
+        proven:
+          type: boolean
+        organisations_sampled:
+          type: integer
+        findings:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        tables:
+          type: integer
+        map_hash:
+          type: string
+    DataApproval:
+      type: object
+      required: [service, map_hash, approved_by, approved_at]
+      properties:
+        service:
+          type: string
+        map_hash:
+          type: string
+        approved_by:
+          type: string
+          format: uuid
+        approved_at:
+          type: string
+          format: date-time
+    AppDataOverview:
+      type: object
+      required: [app, declared, services, outside]
+      properties:
+        app:
+          type: string
+        declared:
+          type: boolean
+        services:
+          type: array
+          items:
+            type: object
+            required: [service, hash, delete_by, tables, map, approval, approved, logins]
+            properties:
+              service:
+                type: string
+              hash:
+                type: string
+              delete_by:
+                type: string
+                enum: [app, matura, agent]
+              tables:
+                type: integer
+              map:
+                type: object
+                additionalProperties: true
+              approval:
+                oneOf:
+                  - $ref: '#/components/schemas/DataApproval'
+                  - type: 'null'
+              approved:
+                type: boolean
+              logins:
+                type: array
+                items:
+                  $ref: '#/components/schemas/DataLogin'
+        outside:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+    TenantAppData:
+      type: object
+      description: The lines an organisation's admins are shown (ADR 0012 §9).
+      required: [app, declared, services, outside]
+      properties:
+        app:
+          type: string
+        declared:
+          type: boolean
+        services:
+          type: array
+          items:
+            type: object
+            required: [service, delete_by, tables, checked, last_check]
+            properties:
+              service:
+                type: string
+              delete_by:
+                type: string
+                enum: [app, matura, agent]
+              tables:
+                type: integer
+              checked:
+                type: boolean
+                description: A check login is registered, so Matura counts the rows after the deletion.
+              files:
+                type: array
+                items:
+                  type: string
+              objects:
+                type: array
+                items:
+                  type: string
+              keys:
+                type: array
+                items:
+                  type: string
+              kept:
+                type: array
+                items:
+                  type: object
+                  required: [table, reason]
+                  properties:
+                    table:
+                      type: string
+                    reason:
+                      type: string
+              last_check:
+                oneOf:
+                  - $ref: '#/components/schemas/DataCheck'
+                  - type: 'null'
+        outside:
+          type: array
+          items:
+            type: object
+            required: [what, who]
+            properties:
+              what:
+                type: string
+              who:
+                type: string
+                enum: [app, customer, operator]
+        isolation:
+          $ref: '#/components/schemas/PublicIsolationLevel'
+    AppDeletionReport:
+      type: object
+      description: The app's own account of what it deleted; shown as the app's words, never as Matura's count.
+      additionalProperties: false
+      required: [counts]
+      properties:
+        counts:
+          type: object
+          description: At most 200 entries; keys of 1 to 64 characters of `a-z0-9_.-`; values whole numbers of zero or more.
+          additionalProperties:
+            type: integer
+            minimum: 0
     BindingList:
       type: object
       required: [items]
@@ -13263,6 +14752,18 @@ components:
         state:
           type: string
           enum: [ready, setting-up]
+        isolation:
+          type: object
+          description: "How the app keeps organisations apart, in a line short enough for a tile (docs/guide/isolation-levels.md). Absent when it cannot be read."
+          required: [level, label, short]
+          properties:
+            level:
+              type: string
+              enum: [not_declared, door_only, verified_by_probes, database_enforced, separate_storage]
+            label:
+              type: string
+            short:
+              type: string
     PortalAppList:
       type: object
       required: [items]
@@ -14322,9 +15823,15 @@ components:
           type: [string, 'null']
           format: date-time
     OperatorScope:
-      type: string
-      enum: [apps:write, evidence:write, readiness:read, tenants:read, tenants:write, service-instances:write,
-        keys:rewrap, audit:read]
+      description: |
+        A scope of the list, or `app-conformance:<app slug>`: recording runs of the conformance kit for that app only
+        (`evidence:write` records none).
+      anyOf:
+        - type: string
+          enum: [apps:write, evidence:write, readiness:read, tenants:read, tenants:write, service-instances:write,
+            keys:rewrap, audit:read, data:read, data:write, data-logins:write]
+        - type: string
+          pattern: '^app-conformance:[a-z0-9][a-z0-9-]{0,62}$'
     OperatorToken:
       type: object
       required: [id, name, scopes, created_by, created_at, expires_at, last_used_at, revoked_at]
@@ -14367,7 +15874,65 @@ components:
             $ref: '#/components/schemas/OperatorToken'
     EvidenceKind:
       type: string
-      enum: [restore-test, access-review, vulnerability-scan]
+      enum: [restore-test, access-review, vulnerability-scan, app-conformance]
+      description: |
+        `app-conformance` is a run of the conformance kit against an app (`matura-conformance --report-to`); its `details`
+        are the `AppConformanceDetails`. It stays current for 30 days from when Matura recorded it. A token records it
+        only with the scope `app-conformance:<app slug>` of that app.
+    AppConformanceDetails:
+      type: object
+      description: |
+        The `details` of evidence of kind `app-conformance`, as `matura-conformance --report-to` posts them. Only these
+        fields are accepted, so that no data of the app or of an organisation is recorded: the check ids and whether each
+        passed. `passed` of the evidence must be true exactly when `failed` is 0. It is the operator's statement about the
+        instance the kit was run against, at that time.
+      required: [app, manifest_hash, kit_version, time, checks, passed, failed, skipped]
+      additionalProperties: false
+      properties:
+        app:
+          type: string
+          description: The app's slug.
+        manifest_hash:
+          type: string
+          description: "`sha256:` and the hex digest of the manifest file the kit was given (JSON, keys sorted, no white space)."
+        registered_hash:
+          type: string
+          description: |
+            The same kind of hash of that file after maturad's own reading of it (the stored form, defaults filled).
+            It must equal Matura's own hash of the manifest it holds when the run is recorded (409 otherwise, also
+            when it is missing); Matura records its own hash beside it, which is what the level compares.
+        kit_version:
+          type: string
+        build:
+          type: string
+          description: The app version or image digest the operator names (`--build`).
+        time:
+          type: string
+          format: date-time
+          description: |
+            When the kit ran. Not in the future, and at most 6 hours before it is recorded (422). The level dates the
+            run by when Matura recorded it.
+        checks:
+          type: array
+          minItems: 1
+          maxItems: 5000
+          items:
+            type: object
+            required: [id, status]
+            additionalProperties: false
+            properties:
+              id:
+                type: string
+                description: A stable check id such as `auth/projects/expired` or `probe/projects/swapped-tenant-list`.
+              status:
+                type: string
+                enum: [pass, fail, skipped]
+        passed:
+          type: integer
+        failed:
+          type: integer
+        skipped:
+          type: integer
     Evidence:
       type: object
       required: [id, kind, passed, details, recorded_at, recorded_by, seq, hash]

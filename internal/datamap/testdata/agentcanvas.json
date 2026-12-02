@@ -1,0 +1,496 @@
+{
+  "version": 1,
+  "services": {
+    "main": {
+      "delete": {
+        "by": "app"
+      },
+      "tenant": {
+        "type": "text"
+      },
+      "session": {
+        "matura.tenant_id": "{tenant_id}",
+        "agentcanvas.all_tenants": "off"
+      },
+      "runtime_role": "agentcanvas_app",
+      "protection": "rls",
+      "tables": [
+        {
+          "name": "project",
+          "column": "org_id"
+        },
+        {
+          "name": "org_policy",
+          "column": "org_id"
+        },
+        {
+          "name": "org_data_key",
+          "column": "org_id",
+          "export": false,
+          "reason": "key material"
+        },
+        {
+          "name": "audit_log",
+          "column": "org_id",
+          "keep": {
+            "column": "action",
+            "in": [
+              "delete_organization",
+              "purge_organization"
+            ]
+          }
+        },
+        {
+          "name": "audit_outbox",
+          "column": "org_id",
+          "export": false,
+          "reason": "delivery queue"
+        },
+        {
+          "name": "audit_anchor",
+          "column": "org_id"
+        },
+        {
+          "name": "personal_token",
+          "column": "org_id",
+          "export": false,
+          "reason": "credentials",
+          "person": {
+            "column": "user_id",
+            "erase": "delete"
+          }
+        },
+        {
+          "name": "spend_cap_alert",
+          "column": "org_id"
+        },
+        {
+          "name": "scim_group",
+          "column": "org_id"
+        },
+        {
+          "name": "org_notifier",
+          "column": "org_id"
+        },
+        {
+          "name": "approval_notice",
+          "column": "org_id"
+        },
+        {
+          "name": "digest_notice",
+          "column": "org_id"
+        },
+        {
+          "name": "oauth_connection",
+          "column": "org_id",
+          "export": false,
+          "reason": "credentials"
+        },
+        {
+          "name": "oauth_flow",
+          "column": "org_id",
+          "export": false,
+          "reason": "sign-ins in progress",
+          "person": {
+            "column": "user_id",
+            "erase": "delete"
+          }
+        },
+        {
+          "name": "oauth_client",
+          "column": "org_id",
+          "export": false,
+          "reason": "credentials"
+        },
+        {
+          "name": "org_export",
+          "column": "org_id",
+          "export": false,
+          "reason": "an export of this same data"
+        },
+        {
+          "name": "membership",
+          "column": "org_id",
+          "protection": "app",
+          "reason": "sign-in reads all of a person's memberships",
+          "person": {
+            "column": "user_id",
+            "erase": "delete"
+          }
+        },
+        {
+          "name": "answer_cache",
+          "column": "project_id",
+          "parent": "project",
+          "export": false,
+          "reason": "cache"
+        },
+        {
+          "name": "model_spend",
+          "column": "project_id",
+          "parent": "project"
+        },
+        {
+          "name": "project_member",
+          "column": "project_id",
+          "parent": "project",
+          "person": {
+            "column": "user_id",
+            "erase": "delete"
+          }
+        },
+        {
+          "name": "workflow",
+          "column": "project_id",
+          "parent": "project"
+        },
+        {
+          "name": "secret",
+          "column": "project_id",
+          "parent": "project",
+          "export": false,
+          "reason": "credentials"
+        },
+        {
+          "name": "connection",
+          "column": "project_id",
+          "parent": "project"
+        },
+        {
+          "name": "knowledge_base",
+          "column": "project_id",
+          "parent": "project"
+        },
+        {
+          "name": "event_log",
+          "column": "project_id",
+          "parent": "project"
+        },
+        {
+          "name": "event_dedup",
+          "column": "project_id",
+          "parent": "project",
+          "export": false,
+          "reason": "delivery bookkeeping"
+        },
+        {
+          "name": "stored_file",
+          "column": "project_id",
+          "parent": "project"
+        },
+        {
+          "name": "run_digest",
+          "column": "project_id",
+          "parent": "project"
+        },
+        {
+          "name": "workflow_version",
+          "column": "workflow_id",
+          "parent": "workflow"
+        },
+        {
+          "name": "test_case",
+          "column": "workflow_id",
+          "parent": "workflow"
+        },
+        {
+          "name": "deployment",
+          "column": "workflow_id",
+          "parent": "workflow"
+        },
+        {
+          "name": "thread",
+          "column": "workflow_id",
+          "parent": "workflow"
+        },
+        {
+          "name": "dataset",
+          "column": "workflow_id",
+          "parent": "workflow"
+        },
+        {
+          "name": "evaluator",
+          "column": "workflow_id",
+          "parent": "workflow"
+        },
+        {
+          "name": "experiment",
+          "column": "workflow_id",
+          "parent": "workflow"
+        },
+        {
+          "name": "release_gate",
+          "column": "workflow_id",
+          "parent": "workflow"
+        },
+        {
+          "name": "run_score",
+          "column": "workflow_id",
+          "parent": "workflow"
+        },
+        {
+          "name": "eval_alert",
+          "column": "workflow_id",
+          "parent": "workflow"
+        },
+        {
+          "name": "cost_alert",
+          "column": "workflow_id",
+          "parent": "workflow"
+        },
+        {
+          "name": "annotation_queue",
+          "column": "workflow_id",
+          "parent": "workflow"
+        },
+        {
+          "name": "trigger",
+          "column": "workflow_id",
+          "parent": "workflow"
+        },
+        {
+          "name": "copilot_conversation",
+          "column": "workflow_id",
+          "parent": "workflow",
+          "person": {
+            "column": "user_id",
+            "erase": "delete"
+          }
+        },
+        {
+          "name": "git_link",
+          "column": "workflow_id",
+          "parent": "workflow"
+        },
+        {
+          "name": "run_search",
+          "column": "workflow_id",
+          "parent": "workflow"
+        },
+        {
+          "name": "spend_archive",
+          "column": "workflow_id",
+          "parent": "workflow"
+        },
+        {
+          "name": "presence",
+          "column": "workflow_id",
+          "parent": "workflow",
+          "person": {
+            "column": "user_id",
+            "erase": "delete"
+          }
+        },
+        {
+          "name": "dataset_version",
+          "column": "dataset_id",
+          "parent": "dataset"
+        },
+        {
+          "name": "experiment_result",
+          "column": "experiment_id",
+          "parent": "experiment"
+        },
+        {
+          "name": "knowledge_document",
+          "column": "kb_id",
+          "parent": "knowledge_base"
+        },
+        {
+          "name": "knowledge_chunk",
+          "column": "kb_id",
+          "parent": "knowledge_base"
+        },
+        {
+          "name": "deployment_share",
+          "column": "deployment_id",
+          "parent": "deployment"
+        },
+        {
+          "name": "deployment_key",
+          "column": "deployment_id",
+          "parent": "deployment",
+          "export": false,
+          "reason": "credentials"
+        },
+        {
+          "name": "share_thread",
+          "column": "deployment_id",
+          "parent": "deployment"
+        },
+        {
+          "name": "online_evaluator",
+          "column": "deployment_id",
+          "parent": "deployment"
+        },
+        {
+          "name": "run",
+          "column": "thread_id",
+          "parent": "thread"
+        },
+        {
+          "name": "interrupt_task",
+          "column": "thread_id",
+          "parent": "thread"
+        },
+        {
+          "name": "a2a_reply",
+          "column": "thread_id",
+          "parent": "thread"
+        },
+        {
+          "name": "run_callback",
+          "column": "run_id",
+          "parent": "run"
+        },
+        {
+          "name": "annotation_item",
+          "column": "queue_id",
+          "parent": "annotation_queue"
+        },
+        {
+          "name": "annotation",
+          "column": "item_id",
+          "parent": "annotation_item"
+        },
+        {
+          "name": "scim_group_member",
+          "column": "group_id",
+          "parent": "scim_group",
+          "person": {
+            "column": "user_id",
+            "erase": "delete"
+          }
+        },
+        {
+          "name": "org_export_part",
+          "column": "export_id",
+          "parent": "org_export",
+          "export": false,
+          "reason": "an export of this same data"
+        },
+        {
+          "name": "checkpoints",
+          "column": "thread_id",
+          "parent": "thread",
+          "link": "soft",
+          "protection": "app",
+          "reason": "LangGraph's own table; reached only through a conversation the caller owns",
+          "export": false
+        },
+        {
+          "name": "checkpoint_blobs",
+          "column": "thread_id",
+          "parent": "thread",
+          "link": "soft",
+          "protection": "app",
+          "reason": "as checkpoints",
+          "export": false
+        },
+        {
+          "name": "checkpoint_writes",
+          "column": "thread_id",
+          "parent": "thread",
+          "link": "soft",
+          "protection": "app",
+          "reason": "as checkpoints",
+          "export": false
+        },
+        {
+          "name": "store",
+          "column": "prefix",
+          "starts_with": {
+            "before": "org:",
+            "separator": "."
+          },
+          "protection": "app",
+          "reason": "LangGraph's own table; the server sets the namespace's first label"
+        },
+        {
+          "name": "store_vectors",
+          "column": "prefix",
+          "starts_with": {
+            "before": "org:",
+            "separator": "."
+          },
+          "protection": "app",
+          "reason": "as store",
+          "export": false
+        }
+      ],
+      "shared": [
+        {
+          "name": "organization",
+          "column": "id",
+          "reason": "the organisation's row stays as a tombstone that proves the deletion"
+        },
+        {
+          "name": "app_user",
+          "reason": "people, shared between organisations"
+        },
+        {
+          "name": "rate_window",
+          "reason": "request counters keyed by deployment or webhook; they expire"
+        },
+        {
+          "name": "alembic_version",
+          "reason": "schema version"
+        },
+        {
+          "name": "checkpoint_migrations",
+          "reason": "LangGraph schema version"
+        },
+        {
+          "name": "store_migrations",
+          "reason": "LangGraph schema version"
+        },
+        {
+          "name": "vector_migrations",
+          "reason": "LangGraph schema version"
+        }
+      ],
+      "files": [
+        {
+          "root": "workspaces",
+          "layout": "folder-per-row",
+          "table": "project",
+          "column": "id"
+        }
+      ]
+    }
+  },
+  "outside": [
+    {
+      "what": "Traces sent to the tracing tool a project chose",
+      "who": "customer"
+    },
+    {
+      "what": "Datasets synchronised to LangSmith",
+      "who": "customer"
+    },
+    {
+      "what": "Audit entries sent to a SIEM",
+      "who": "customer"
+    },
+    {
+      "what": "Workflows pushed to a GitHub repository",
+      "who": "customer"
+    },
+    {
+      "what": "Notices sent to Slack, email or a webhook",
+      "who": "customer"
+    },
+    {
+      "what": "Prompts sent to model providers",
+      "who": "customer"
+    },
+    {
+      "what": "Runs in the memory of the API processes; they end when the organisation is closed",
+      "who": "app"
+    },
+    {
+      "what": "Database dumps and archives of the project folders, until they expire",
+      "who": "operator"
+    }
+  ]
+}

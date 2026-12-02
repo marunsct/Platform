@@ -79,6 +79,7 @@ type Server struct {
 	draining                    atomic.Bool       // shutting down: readiness fails
 	outdated                    atomic.Bool       // a newer maturad's schema: readiness fails
 	limits                      limits            // rate limits (§9.4); off until SetRateLimits
+	dataLoginTests              loginTests        // the connection test of a data login, spaced per login (data.go)
 	// postgresExtensions are the extensions app manifests may list
 	postgresExtensions []string
 	// social is what the social sign-in providers are (social.go, access features §2); the zero value has none on
@@ -459,6 +460,23 @@ func (s *Server) Handler() http.Handler {
 	s.handle(api, "PUT /admin/v1/tenants/{tid}/apps/{app}/db-server", s.assignDBServer)
 	s.handle(api, "PUT /admin/v1/tenants/{tid}/apps/{app}/bindings/{service}/instance", s.assignInstance)
 	s.handle(api, "POST /admin/v1/tenants/{tid}/apps/{app}/bindings/{service}", s.adminBindingAction) // {service}:data-deleted
+	s.handle(api, "GET /admin/v1/apps/{slug}/data", s.adminAppData)
+	s.handle(api, "GET /admin/v1/apps/{slug}/data/{service}/grants", s.adminDataGrants)
+	s.handle(api, "POST /admin/v1/apps/{slug}/data/{service}", s.adminDataAction) // {service}:approve
+	s.handle(api, "PUT /admin/v1/apps/{slug}/data/{service}/logins/check", s.dataLogin(store.DataLoginCheck, s.putDataLogin))
+	s.handle(api, "DELETE /admin/v1/apps/{slug}/data/{service}/logins/check", s.dataLogin(store.DataLoginCheck, s.deleteDataLogin))
+	s.handle(api, "POST /admin/v1/apps/{slug}/data/{service}/logins/check/test", s.dataLogin(store.DataLoginCheck, s.testDataLogin))
+	s.handle(api, "PUT /admin/v1/apps/{slug}/data/{service}/logins/delete", s.dataLogin(store.DataLoginDelete, s.putDataLogin))
+	s.handle(api, "DELETE /admin/v1/apps/{slug}/data/{service}/logins/delete", s.dataLogin(store.DataLoginDelete, s.deleteDataLogin))
+	s.handle(api, "POST /admin/v1/apps/{slug}/data/{service}/logins/delete/test", s.dataLogin(store.DataLoginDelete, s.testDataLogin))
+	s.handle(api, "POST /admin/v1/apps/{slug}/data/{service}/isolation-runs", s.queueIsolationRun)
+	s.handle(api, "GET /admin/v1/apps/{slug}/isolation", s.appIsolation)
+	s.handle(api, "POST /admin/v1/tenants/{tid}/apps/{app}/bindings/{service}/data-runs", s.queueDataRun)
+	s.handle(api, "GET /admin/v1/tenants/{tid}/apps/{app}/bindings/{service}/data-runs", s.listBindingDataRuns)
+	s.handle(api, "GET /admin/v1/data-runs", s.listDataRuns)
+	s.handle(api, "GET /admin/v1/data-runs/{id}", s.getDataRun)
+	s.handle(api, "GET /v1/tenants/{tid}/apps/{app}/data", s.tenantAppData)
+	s.handle(api, "GET /v1/tenants/{tid}/apps/{app}/data/runs/{id}", s.tenantDataRun)
 	s.handle(api, "GET /admin/v1/tenants/{tid}/signup-links", s.adminSignupCounts)
 	s.handle(api, "GET /admin/v1/tenants/{tid}/support-access", s.adminListSupportAccess)
 	s.handle(api, "POST /admin/v1/tenants/{tid}/support-access", s.requestSupportAccess)
@@ -485,6 +503,7 @@ func (s *Server) Handler() http.Handler {
 	s.handle(appAPI, "POST /v1/apps/{app}/placements/{tid}", s.appPlacementAction) // {tid}:ready, {tid}:deleted
 	s.handle(appAPI, "POST /v1/apps/{app}/placements/{tid}/credentials", s.appPlacementCredentials)
 	s.handle(appAPI, "GET /v1/apps/{app}/bindings", s.appListBindings)
+	s.handle(appAPI, "GET /v1/apps/{app}/data", s.appData)
 	s.handle(appAPI, "GET /v1/apps/{app}/bindings/{service}", s.appGetBinding)
 	s.handle(appAPI, "PUT /v1/apps/{app}/bindings/{service}", s.appPutBinding)
 	s.handle(appAPI, "POST /v1/apps/{app}/bindings/{service}", s.appBindingAction) // {service}:ready, {service}:deleted

@@ -44,6 +44,16 @@ Prometheus the content of `spec`. Keycloak's metrics and alerts are [set apart](
 | `matura_emails_failed_24h` | gauge | emails given up on in the last 24 hours |
 | `matura_bindings_failed` | gauge | bindings whose provisioning failed (it is retried) |
 | `matura_binding_oldest_requested_seconds` | gauge | longest a binding `maturad` provisions has waited in `requested`; one that waits for an operator to assign a dedicated server is not counted |
+| `matura_app_binding_oldest_waiting_seconds` | gauge | longest a binding an app manages has waited for the app: to confirm its storage (`requested`) or, for a deleted organisation, its data's deletion (`retiring`) |
+| `matura_app_data_held` | gauge | deletions held: the app said an organisation's data is gone and Matura's count of its rows disagrees, or could not be made (a binding in `retiring` that waits for the app or an operator by Matura's own check) |
+| `matura_app_data_held_oldest_seconds` | gauge | longest a held deletion has waited since the app's claim |
+| `matura_app_isolation_checked` | gauge | app services that have a data map and a registered check login, and so are checked for the separation of organisations ([data map](data-map.md#13-isolation-checks)) |
+| `matura_app_isolation_checks_failing` | gauge | those whose latest isolation check found a problem |
+| `matura_app_isolation_checks_unproven` | gauge | those whose latest check could not show the separation (for example fewer than two organisations hold rows) or could not be made |
+| `matura_app_isolation_oldest_pass_seconds` | gauge | longest since an app service's isolation check last passed; for a service that never has, since its check login was registered |
+| `matura_app_isolation_failing` | gauge | per `app` and `service`: 1 when the latest isolation check found a problem |
+| `matura_app_isolation_unproven` | gauge | per `app` and `service`: 1 when the latest check could not show the separation or could not be made |
+| `matura_app_isolation_last_pass_age_seconds` | gauge | per `app` and `service`: seconds since the check last passed (or since the login was registered) |
 | `matura_password_changes_failing` | gauge | bindings whose database password change failed and is being retried |
 | `matura_drift_findings` | gauge | bindings whose last drift check found something it could not repair |
 | `matura_drift_checks_overdue` | gauge | bindings whose hourly drift check is more than an hour late |
@@ -110,7 +120,7 @@ Log messages worth alerting on in your log system: `refusing to start`, `audit r
 The thresholds are under `metrics.prometheusRule.thresholds`: `errorRatio`, `errorMinRequestRate`,
 `latencyP95Seconds`, `unsequencedEvents`, `webhookLagEvents`, `emailAgeSeconds`, `poolSaturationRatio` (0.9),
 `dependencyErrorRatio` (0.2), `dependencyMinRequestRate` (0.02 a second), `keyServiceErrors` (5 in 15 minutes),
-`bindingRequestedSeconds` (1800), `auditSinkLagEvents` (1000), `tenantDeletingSeconds` (604800),
+`bindingRequestedSeconds` (1800), `appBindingWaitingSeconds` (3600), `appDataHeldSeconds` (3600), `isolationCheckStaleSeconds` (259200, three days: set it to three times `MATURA_ISOLATION_CHECK_EVERY`), `auditSinkLagEvents` (1000), `tenantDeletingSeconds` (604800),
 `directoryDeletionAgeSeconds` (3600), `permissionSyncLagSeconds` (300) and `billingExportAgeSeconds` (3600).
 
 ## How these runbooks were checked
@@ -364,6 +374,90 @@ Warning. Bindings are `failed`. They are retried with backoff.
 
 Warning. A binding has waited more than 30 minutes to be provisioned. Check `MaturaNoLeader` for `provisioner`, whether
 any database server is `active` and has room, and the log for `provisioner round failed`.
+
+## MaturaAppBindingWaiting
+
+Warning. A binding that an app manages has waited more than an hour for its app. Open the organisation's apps in the
+portal (or `GET /v1/tenants/{tid}/bindings`): `waiting_for` says who must act and `waiting` says what for. Two cases:
+
+- The binding is `requested`: the app has not registered its storage and called `:ready`. Check that the app runs and
+  uses the right credentials; if the app keeps its data in shared tables and has nothing to prepare, set `ready: auto`
+  for the service in its manifest ([designing apps](designing-apps-for-matura.md)). For an app registered before the
+  setting existed (its manifest has no `ready`), Matura marks the binding ready by itself after `MATURA_APP_READY_GRACE`
+  (default one hour), labelled "assumed ready"; an alert for it can only be about `ready: app`, or about the period being
+  set to `off` or longer than the alert's threshold.
+- The binding is `retiring`: the organisation is deleted and the app has not called `:deleted` (or Matura's count after
+  the claim disagrees: see [MaturaAppDataHeld](#maturaappdataheld)). Matura does not assume the data is gone. If you know it is, confirm it on the portal's operator page for deleted organisations or with
+  `POST /admin/v1/tenants/{tid}/apps/{app}/bindings/{service}:data-deleted`; the operator is recorded in the audit log.
+
+## MaturaAppDataHeld
+
+Warning. An app said it deleted an organisation's data, and Matura's own count of the organisation's rows in the app's
+database still disagrees (or could not be made) after an hour. The deletion is held: the binding stays `retiring` and the
+organisation is not finished. Open the **Deletions** page, or `matura data runs --held`; the latest report says what was
+counted. The cases:
+
+- **Rows remain** (`rows_remain`): the app has not finished deleting. Ask its maker. Matura counts again after a minute,
+  then at longer distances up to an hour, so a later finish releases the hold by itself.
+- **The database could not be reached** or the login was refused (`failed`): check the network path from maturad to the
+  app's database and the registered check login (`matura data login test --app …`).
+- **`incomplete`**: the data map does not name a table the database has. Ask the app's maker to add it to `tables` or
+  `shared`.
+- **`unproven`**: nothing in the run showed that the check login sees the rows of a table the report names
+  (`unproven_tables`), or the login saw no live organisation's row at all, so a zero proves nothing. Make sure the map's
+  `session` settings match the app's row-level security and that the policies apply to the check login; a table no
+  other organisation uses yet stays unproven until one does. With `error.code: budget` the database is too large for
+  `MATURA_DATA_CHECK_BUDGET`: the next check, an hour or more later, goes on where this one stopped; raise the budget to
+  finish sooner.
+- **`unapproved`**: nothing is left, by a map no operator has approved. Read the map and approve it.
+- **The login was removed, or never tested, or the map was removed** (`failed` with `no-login`, `login-not-tested`,
+  `login-refused-by-test` or `no-map`): register and test the login again; a removed map leaves only the operator's word.
+
+If you know the data is gone (the app was removed), give the operator's word on purpose from your own sign-in:
+**Confirm data is gone** on the Deletions page, typing the organisation's name and a reason, or
+`POST …/bindings/{service}:data-deleted` with `{"override_hold": true, "reason": "…"}` (an operator token cannot). What
+was counted is recorded in the audit logs.
+
+## MaturaIsolationCheckFailing
+
+Critical. The isolation check of an app's database found that organisations are not kept apart where the app's data map
+says the database does it, or that the map does not cover the database. The check reads only: it changes nothing in the
+app's database. Find the app: the series `matura_app_isolation_failing` with the value 1 carries its `app` and `service`
+labels. Then read the result with `matura data isolation --app NAME` (or `GET /admin/v1/apps/{slug}/isolation`); each
+finding names a table and what is wrong. The common ones:
+
+- **`rls-leak` or `rls-open`**: a policy shows an organisation's rows to a session set to another, or to a session that
+  names none. This is the serious one: tell the app's maker at once, and consider taking the app out of use for
+  organisations with confidential data until it is fixed. The finding names the table; the policy is that table's.
+- **`rls-off`, `rls-not-forced`, `no-policy`**: row-level security is missing on a table the map says it protects. The
+  app's maker turns it on (`ALTER TABLE … ENABLE ROW LEVEL SECURITY`, `FORCE ROW LEVEL SECURITY`) and adds the policy.
+- **`runtime-superuser`, `runtime-bypassrls`, `runtime-owner`**: the login the app uses (the map's `runtime_role`) can
+  see past every policy. The app should connect with a login that owns no table and has neither attribute.
+- **`unmapped-tenant-table`, `unmapped-table`, `map-mismatch`**: a table appeared in the database that the map does not
+  name, or the map names one the database does not have. Ask the app's maker for a new manifest, then apply it
+  (`matura app apply`); the next check runs at once.
+- **`cross-tenant-parent`**: a row points at a row of another organisation: a bug in the app's writes, not a missing
+  protection.
+
+When the problem is fixed, queue a new check instead of waiting for the next one (`matura data isolation --app NAME
+--run --wait`). If the finding is wrong because the map is (a table the app protects by its own code), the map's
+`protection: app` for that table, with its reason, is the way to say so; it then appears among the exceptions the
+customer is shown.
+
+## MaturaIsolationCheckStale
+
+Warning. No isolation check of some app service has passed for three days (`isolationCheckStaleSeconds`): the check
+cannot be made, could not show the separation, or keeps finding a problem. The series `matura_app_isolation_unproven`
+and `matura_app_isolation_failing` say which of the last two; the report says why.
+
+- **`failed`** (the check could not be made): the same as for [MaturaAppDataHeld](#maturaappdataheld): the network path
+  from maturad to the app's database, the registered check login (`matura data login test --app …`), its password.
+- **`unproven`**: nothing wrong was found and nothing could be shown. Either the map names tables the database protects
+  and the app's `runtime_role` is not written in it (add it), or fewer than two of the app's organisations hold rows in
+  those tables (it passes by itself once two do), or the check login bypasses row-level security (it must not: use the
+  login of `matura data grants`).
+- Matura's own check runs once a period (`MATURA_ISOLATION_CHECK_EVERY`, a day by default). If it has been switched off
+  (`off`), only checks an operator queues run, and this alert is the reminder.
 
 ## MaturaPasswordChangesFailing
 

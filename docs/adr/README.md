@@ -12,5 +12,6 @@
 | [0008](0008-roles-managed-in-platform.md) | Roles are defined, edited and assigned in Matura; apps declare a permission catalogue and read `perms` from the token | proposed |
 | [0009](0009-language-neutral-integration.md) | Integration in open standards (OIDC, JWT, SQL, HTTPS, CloudEvents) with levels 0–3, SDKs optional, conformance kit | proposed |
 | [0010](0010-services-bindings-and-drivers.md) | Linked services: a binding per tenant, app and service, a driver per engine, Service Binding credentials | accepted |
+| [0012](0012-app-data-map.md) | App data map: one declaration in the manifest and one engine for checking, deleting, exporting and isolation checks of an app's data | accepted |
 
 Format: context, decision, alternatives, consequences. Status moves to `accepted` when the owner approves the plan.

@@ -52,6 +52,7 @@
       "who": ["member", "admin", "owner"],
       "can": [
         "open the apps you have a role in, with the organisation's logo, colour and welcome line",
+        "read, on each app's tile, how the app keeps organisations apart (its isolation level and the date of its evidence)",
         "switch to another organisation's portal, open My account, sign out; owners and admins open the admin pages from the menu"
       ],
       "doc": "guide/portal.md#using-it",
@@ -117,10 +118,12 @@
         "everyone sees which apps are enabled",
         "owners and admins enable or disable apps",
         "owners and admins grant a member an app role for the whole organisation or one workspace, and revoke it",
-        "owners and admins see each app's services (database, cache, queue) with their state, mode and place"
+        "owners and admins see each app's services (database, cache, queue) with their state, mode and place",
+        "owners and admins see what each app holds of the organisation's data, who deletes it, whether Matura counts afterwards and what stays outside",
+        "owners and admins see how each app keeps organisations apart: its isolation level, the date of the evidence, what fell back and what the level does not cover"
       ],
       "doc": "user-guide/organisation-admins.md#how-to-give-people-access-to-apps",
-      "suggestions": ["Give access to an app", "Why can't I see an app?", "Which apps are enabled?"]
+      "suggestions": ["Give access to an app", "Why can't I see an app?", "Which apps are enabled?", "Who deletes an app's data when I delete my organisation?", "Is my data kept apart from other organisations' in this app?"]
     },
     {
       "path": "/t/$tid/workspaces",
@@ -274,6 +277,20 @@
       "suggestions": ["How do I get support access?", "Change this tenant's plan"]
     },
     {
+      "path": "/operator/deletions",
+      "title": "Installation: Deletions",
+      "area": "installation",
+      "who": ["operator"],
+      "can": [
+        "list organisations that are being deleted, each app and service they still wait for, since when and who must act",
+        "see Matura's own count of what an app still holds of a deleted organisation, and which deletions are held because the count disagrees, in a list of their own",
+        "ask Matura to count an organisation's rows in an app's database now",
+        "confirm that an app's data of a deleted organisation is gone, after a dialog that says what it does; where the count disagrees, only on purpose, with a reason and the organisation's name typed; the operator is recorded in the audit log"
+      ],
+      "doc": "user-guide/operators.md#how-to-see-what-a-deleted-organisation-still-waits-for",
+      "suggestions": ["Why is an organisation stuck deleting?", "How do I confirm an app deleted an organisation's data?", "Why is a deletion held?"]
+    },
+    {
       "path": "/operator/plans",
       "title": "Installation: Plans",
       "area": "installation",
@@ -309,10 +326,13 @@
         "update the app from its manifest, with a preview of the changes",
         "see the organisations using it",
         "create, edit and delete its roles",
-        "create and revoke its client secrets, add, test, pause, resume, restart and delete its webhooks"
+        "create and revoke its client secrets, add, test, pause, resume, restart and delete its webhooks",
+        "see how the app keeps organisations apart (its isolation level), the dated evidence behind it, what fell back and what the level does not cover",
+        "approve the app's data map (a person's own decision), register, test, replace and remove the read-only login Matura counts rows with, print the grants for it, and ask for an isolation check; the password is typed once and never shown again",
+        "list the app's data runs with their results and open a run's report"
       ],
-      "doc": "user-guide/operators.md#how-to-give-an-app-a-secret-or-a-webhook",
-      "suggestions": ["Give this app a secret", "Why is a webhook failing?"]
+      "doc": "user-guide/operators.md#how-to-check-that-an-apps-database-keeps-organisations-apart",
+      "suggestions": ["Give this app a secret", "Why is a webhook failing?", "What isolation level does this app have?", "How do I register the login Matura counts with?"]
     },
     {
       "path": "/operator/users",

@@ -503,6 +503,11 @@ func TestPortalAPI(t *testing.T) {
 		strings.Join(toStrings(apps[0].(map[string]any)["roles"]), ",") != "viewer" {
 		t.Errorf("member's apps: %v", apps)
 	}
+	// each tile says in a line how the app keeps organisations apart: this app declares nothing, so it is not claimed
+	if iso, _ := apps[0].(map[string]any)["isolation"].(map[string]any); len(iso) != 3 || iso["level"] == nil || iso["label"] == nil ||
+		iso["short"] == nil {
+		t.Errorf("the tile's isolation line: %v", apps[0])
+	}
 	// an app being set up has no address yet; a ready one has the launcher's
 	launcher := launcherItems(member, tid)["notes"]
 	switch a := apps[0].(map[string]any); a["state"] {

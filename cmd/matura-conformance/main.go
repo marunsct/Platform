@@ -35,12 +35,21 @@ func run(args []string, stdout, stderr io.Writer) int {
 		"checker forwards it to --valkey and watches")
 	taskWait := fs.Duration("task-wait", 30*time.Second, "how long a queued task may take to show its work")
 	asJSON := fs.Bool("json", false, "print a machine-readable JSON report on stdout")
+	reportTo := fs.String("report-to", "", "base URL of maturad: post the result there as app-conformance evidence "+
+		"(POST /admin/v1/evidence), with an operator token of the scope app-conformance:<app slug> in MATURA_TOKEN; "+
+		"Matura records it only for the manifest it holds, and says that the operator reported it")
+	build := fs.String("build", "", "with --report-to: the app version or image digest tested, as the operator names it")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	if *app == "" || *manifest == "" {
 		fmt.Fprintln(stderr, "matura-conformance: --app and --manifest are required")
 		fs.Usage()
+		return 2
+	}
+	token := os.Getenv("MATURA_TOKEN")
+	if *reportTo != "" && token == "" {
+		fmt.Fprintln(stderr, "matura-conformance: --report-to needs an operator token (scope app-conformance:<app slug>) in MATURA_TOKEN")
 		return 2
 	}
 	m, err := conformance.LoadManifest(*manifest)
@@ -104,8 +113,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout)
 		rep.WriteText(stdout)
 	}
+	code := 0
 	if !rep.OK {
-		return 1
+		code = 1
 	}
-	return 0
+	if *reportTo != "" {
+		id, err := conformance.PostEvidence(ctx, nil, *reportTo, token, rep.Evidence(m, *build, time.Now()))
+		if err != nil {
+			fmt.Fprintln(stderr, "matura-conformance: could not record the result:", err)
+			return 1
+		}
+		fmt.Fprintf(info, "Result recorded as evidence %d (app-conformance) at %s.\n", id, *reportTo)
+	}
+	return code
 }

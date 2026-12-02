@@ -94,10 +94,29 @@ func (c *Client) BindingReady(ctx context.Context, app, tenant, service string) 
 		map[string]string{"tenant": tenant})
 }
 
-// BindingDeleted tells Matura the app deleted a retiring binding's data.
+// BindingDeleted tells Matura the app deleted a retiring binding's data. Where an operator registered a check login for
+// the service, the binding stays retiring until Matura's own count of the organisation's rows is zero.
 func (c *Client) BindingDeleted(ctx context.Context, app, tenant, service string) (*Binding, error) {
 	return c.bindingCall(ctx, http.MethodPost, bindingsPath(app)+"/"+seg(service)+":deleted", nil,
 		map[string]string{"tenant": tenant})
+}
+
+// DeletionReport is the app's own account of what it deleted, sent with PlacementDeletedWithReport and
+// BindingDeletedWithReport: names (1 to 64 characters of a-z, 0-9, _, . and -) and how many of each, at most 200. Matura
+// shows it as the app's words and never as its own count. Where an operator registered a check login for the service,
+// Matura then counts the organisation's rows itself before it believes the app.
+type DeletionReport struct {
+	Counts map[string]int64 `json:"counts"`
+}
+
+// BindingDeletedWithReport is BindingDeleted with the app's own account of what it deleted.
+func (c *Client) BindingDeletedWithReport(ctx context.Context, app, tenant, service string,
+	report DeletionReport) (*Binding, error) {
+	return c.bindingCall(ctx, http.MethodPost, bindingsPath(app)+"/"+seg(service)+":deleted", nil,
+		struct {
+			Tenant string         `json:"tenant"`
+			Report DeletionReport `json:"report"`
+		}{tenant, report})
 }
 
 func (c *Client) bindingLogin(ctx context.Context, app, service string,

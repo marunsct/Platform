@@ -2,7 +2,7 @@
 // The apps of the installation, and one app: its manifest, the organisations using it, roles, secrets and webhooks.
 // Changes here apply in every organisation using the app.
 import { AppIcon } from "../app/Launcher";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AppWindow, ArrowLeft, Building2, Plus, Upload } from "lucide-react";
@@ -18,6 +18,9 @@ import { auditChanged, operatorKeys, useOperatorApi, type TenantSummary } from "
 import { ManifestDialog } from "./AppManifest";
 import { AppSecrets } from "./AppSecrets";
 import { AppWebhooks } from "./AppWebhooks";
+
+// the data lifecycle (level, map, login, runs) is a chunk of its own, loaded when an app opens
+const AppDataLifecycle = lazy(() => import("./AppDataLifecycle"));
 
 function useApps() {
   const { ep } = useApp();
@@ -322,6 +325,9 @@ export function AppAdminPage() {
         <div key={slug} className="flex flex-col gap-8">
           {app ? <Record app={app} /> : <LoadingRows />}
           <Using slug={slug} />
+          <Suspense fallback={<LoadingRows rows={3} />}>
+            <AppDataLifecycle slug={slug} />
+          </Suspense>
           <Section title="Roles" label="Roles and permissions">
             {app ? <Roles app={app} /> : <LoadingRows rows={2} />}
           </Section>

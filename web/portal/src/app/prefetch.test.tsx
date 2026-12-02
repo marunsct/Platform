@@ -114,7 +114,7 @@ describe("the loaders ahead of an operator's page", () => {
     "GET /admin/v1/assistant": { body: { enabled: false, provider: "", base_url: "", model: "", effort: "", refusal_fallback: null, label: "", level: "", tenant_default: "", api_key_set: false, version: 0, status: "off", model_is_local: false, usage_today: { turns: 0, tool_calls: 0, input_tokens: 0, output_tokens: 0 }, daily_token_budget: 0 } },
     "GET /v1/apps": none,
   };
-  it.each(["", "/tenants", "/users", "/apps", "/plans", "/services", "/assistant", "/audit"])("ask for what /operator%s asks for", async (page) => {
+  it.each(["", "/tenants", "/deletions", "/users", "/apps", "/plans", "/services", "/assistant", "/audit"])("ask for what /operator%s asks for", async (page) => {
     const view = renderPortal("/account", operator, {}, { prefetch: true });
     await screen.findByRole("heading", { level: 1, name: "My account" });
     await settled(view.calls);

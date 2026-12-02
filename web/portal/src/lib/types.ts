@@ -130,9 +130,18 @@ export interface App {
     /** How the data of the database "main" is kept; every field is absent for an app without one. */
     tenancy?: { modes?: string[]; managers?: string[]; default?: { mode: string; manager: string } };
     services?: { name: string; kind: string; modes?: string[] }[];
+    /** What the app holds per Postgres service and who deletes it (ADR 0012); absent when it has not declared it. */
+    data?: AppDataMap;
     /** How the launcher opens the app. */
     launch?: AppLaunch;
   };
+}
+
+/** The manifest's `data` block, as maturad stores it (normalised); only what the portal shows. */
+export interface AppDataMap {
+  version: number;
+  services: Record<string, { delete?: { by?: "app" | "matura" | "agent" }; tables?: unknown[]; shared?: unknown[]; files?: unknown[]; objects?: unknown[]; keys?: unknown[] }>;
+  outside?: { what: string; who: string }[];
 }
 
 export interface AppLaunch {
@@ -604,6 +613,31 @@ export interface PortalApp {
   url?: string;
   roles: string[];
   state: "ready" | "setting-up";
+  /** How the app keeps organisations apart, in a line for the tile (absent when it could not be read). */
+  isolation?: IsolationShort;
+}
+
+export type IsolationLevelName = "not_declared" | "door_only" | "verified_by_probes" | "database_enforced" | "separate_storage";
+
+/** The isolation level in a line short enough for a tile. */
+export interface IsolationShort {
+  level: IsolationLevelName;
+  label: string;
+  short: string;
+}
+
+/** How an app keeps organisations apart, as an organisation is shown it (docs/guide/isolation-levels.md). */
+export interface IsolationPublic extends IsolationShort {
+  line: string;
+  /** The date of the evidence the level rests on; null for the two lowest levels. */
+  checked_at: string | null;
+  /** A test from outside counts, and the database check counts: an app can hold both. */
+  probes: boolean;
+  database: boolean;
+  /** What the level does not cover, always listed. */
+  not_covered: string[];
+  /** What fell back, and why. */
+  notes: string[];
 }
 
 /** How access to apps works in an organisation (§2.5): changed_at is null until it moved to access only through roles. */

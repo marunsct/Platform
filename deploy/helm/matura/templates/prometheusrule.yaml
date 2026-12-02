@@ -229,6 +229,46 @@ spec:
             {{- if $runbook }}
             runbook_url: {{ printf "%s#maturaprovisioningstuck" $runbook | quote }}
             {{- end }}
+        - alert: MaturaAppBindingWaiting
+          expr: {{ printf "max(matura_app_binding_oldest_waiting_seconds{%s}) > %v" $sel ($t.appBindingWaitingSeconds | default 3600) | quote }}
+          for: 5m
+          labels: { severity: warning }
+          annotations:
+            summary: An app has not answered about an organisation's storage
+            description: {{ "An app-managed binding has waited {{ $value | humanizeDuration }} for its app to confirm it." | quote }}
+            {{- if $runbook }}
+            runbook_url: {{ printf "%s#maturaappbindingwaiting" $runbook | quote }}
+            {{- end }}
+        - alert: MaturaAppDataHeld
+          expr: {{ printf "max(matura_app_data_held_oldest_seconds{%s}) > %v" $sel ($t.appDataHeldSeconds | default 3600) | quote }}
+          for: 5m
+          labels: { severity: warning }
+          annotations:
+            summary: A deletion is held because Matura's count disagrees with the app
+            description: {{ "An app said an organisation's data is gone, and Matura's count still disagrees or could not be made, for {{ $value | humanizeDuration }}." | quote }}
+            {{- if $runbook }}
+            runbook_url: {{ printf "%s#maturaappdataheld" $runbook | quote }}
+            {{- end }}
+        - alert: MaturaIsolationCheckFailing
+          expr: {{ printf "max(matura_app_isolation_failing{%s}) > 0" $sel | quote }}
+          for: 15m
+          labels: { severity: critical }
+          annotations:
+            summary: An app's database does not keep organisations apart
+            description: {{ "The latest isolation check of at least one app's database found that organisations are not kept apart. The series matura_app_isolation_failing with the value 1 names the app and its service." | quote }}
+            {{- if $runbook }}
+            runbook_url: {{ printf "%s#maturaisolationcheckfailing" $runbook | quote }}
+            {{- end }}
+        - alert: MaturaIsolationCheckStale
+          expr: {{ printf "max(matura_app_isolation_oldest_pass_seconds{%s}) > %v" $sel ($t.isolationCheckStaleSeconds | default 259200) | quote }}
+          for: 1h
+          labels: { severity: warning }
+          annotations:
+            summary: An app's isolation check has not passed for days
+            description: {{ "No isolation check of some app service has passed for {{ $value | humanizeDuration }}: the check cannot be made, could not show the separation, or keeps finding a problem." | quote }}
+            {{- if $runbook }}
+            runbook_url: {{ printf "%s#maturaisolationcheckstale" $runbook | quote }}
+            {{- end }}
         - alert: MaturaPasswordChangesFailing
           expr: {{ printf "max(matura_password_changes_failing{%s}) > 0" $sel | quote }}
           for: 1h

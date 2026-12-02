@@ -172,8 +172,44 @@ token refresh (within about 5 minutes).
 - **Revoke** takes a role away. A role a collection gives cannot be revoked by hand: Matura refuses and names the
   collection; take the role out of the collection, or the collection from the person. **Disable** turns the app off
   for your organisation and keeps its data.
-- The table under the app shows its database and other services. **requested** means it is still waiting. If it stays
-  so, tell the operator.
+- The table under the app shows its database and other services. **requested** means it is still waiting, and the text beside it says for whom. If it stays
+  so, tell the operator. For some apps Matura marks the storage ready itself, as "assumed ready", when the app has not
+  confirmed it within an hour.
+
+## How to see what an app holds and who deletes it
+
+Owners and admins. Under the app's services on **App access**, **What the app holds and who deletes it** says, from what
+the app declared to the operator:
+
+- how many tables of its own database hold your organisation's records, and who deletes them when your organisation
+  is deleted, after the grace period: the app itself, Matura, or Matura's agent beside the app;
+- whether Matura counts the rows afterwards and keeps a report (*Last counted: nothing is left*): it says so once the
+  operator has registered a read-only login that passed its test; otherwise Matura cannot check the app's database,
+  and the deletion is the app maker's statement;
+- what is kept on purpose (for example a record that proves the deletion), and what the app also deletes (files,
+  stored objects, cache keys);
+- what is **not deleted by us**, with who can delete it: copies sent to other companies are yours to delete in your
+  own tools, backups expire at the operator's stated retention;
+- or, for an app that has not declared what it holds, that Matura cannot delete or check its data.
+
+Above these lines, **How the app keeps organisations apart** says which of five levels Matura can show for the app, with
+the date of the evidence: *Not declared* (we do not know how the app separates organisations), *Door only* (Matura
+controls who gets in; separation inside the app is the app maker's statement, so do not put several organisations'
+confidential data in it), *Verified by probes (reported)* (the operator reported a test from outside, with its date;
+Matura did not run it itself), *Database-enforced* (the database itself refuses another organisation's rows to the
+login the app says it uses, for signed-in requests; checked by Matura) or *Separate storage* (your data is in a schema or
+database that Matura made for your organisation). When a reported test found one organisation reaching another's
+records, the level is *Door only* and the line says so. **Not covered by this level** is always listed: public routes, the app's
+background work, files and search indexes, and any table the app protects only with its own code. Test results older
+than 30 days, or for another version of the app's manifest, are not counted, and the page says so; your members see the
+same level in one line on the app's tile in your organisation's portal. The words are explained in
+[Isolation levels](../guide/isolation-levels.md).
+
+While your organisation is being deleted, the service's line says when the app said its data is gone and Matura's count
+disagrees: *waiting for the app: Matura counted 6 rows still held in 2 tables*. Nothing is lost by that wait; your
+organisation is finished only when the count is zero or an operator confirms it. After a deletion, the line says one of:
+*Counted: nothing is left*, *An operator confirmed the deletion; Matura did not count*, or *An operator confirmed the
+deletion while 6 rows in 2 tables were still counted*.
 
 ## How to use role collections
 

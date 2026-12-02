@@ -33,7 +33,7 @@ var operatorTokenRoutes = map[string]string{
 	"DELETE /admin/v1/apps/{slug}/webhooks/{id}":                         "apps:write",
 	"POST /admin/v1/apps/{slug}/webhooks/{id}":                           "apps:write", // :restart, :rotate-secret
 	"POST /admin/v1/apps/{slug}/webhooks/{id}/test":                      "apps:write",
-	"POST /admin/v1/evidence":                                            "evidence:write", // scripts/backup.sh --report
+	"POST /admin/v1/evidence":                                            "evidence:write", // scripts/backup.sh --report; app-conformance:<slug> for the kit (operatorTokenAlso)
 	"GET /admin/v1/readiness":                                            "readiness:read", // matura check
 	"GET /admin/v1/evidence":                                             "readiness:read",
 	"GET /admin/v1/stats":                                                "readiness:read",
@@ -68,8 +68,24 @@ var operatorTokenRoutes = map[string]string{
 	"PUT /admin/v1/tenants/{tid}/apps/{app}/db-server":                   "service-instances:write",
 	"POST /admin/v1/tenants/{tid}/apps/{app}/bindings/{service}":         "service-instances:write", // :data-deleted
 	"PUT /admin/v1/tenants/{tid}/apps/{app}/bindings/{service}/instance": "service-instances:write",
-	"GET /admin/v1/keys":                                                 "keys:rewrap",
-	"POST /admin/v1/keys:rewrap":                                         "keys:rewrap",
+	// the app data map (ADR 0012): reading it, registering a check login (which can only count), and asking for a
+	// plan or a check
+	"GET /admin/v1/apps/{slug}/data":                  "data:read",
+	"GET /admin/v1/apps/{slug}/data/{service}/grants": "data:read",
+	// a scope of its own: registering, testing and removing the login is what a deletion's check depends on, and the
+	// test opens a connection to the address registered (review M7); removing it while deletions depend on it, and
+	// overriding a hold, need a person (data.go, bindingdeleted.go)
+	"PUT /admin/v1/apps/{slug}/data/{service}/logins/check":                store.DataLoginsScope,
+	"DELETE /admin/v1/apps/{slug}/data/{service}/logins/check":             store.DataLoginsScope,
+	"POST /admin/v1/apps/{slug}/data/{service}/logins/check/test":          store.DataLoginsScope,
+	"POST /admin/v1/apps/{slug}/data/{service}/isolation-runs":             "data:write",
+	"GET /admin/v1/apps/{slug}/isolation":                                  "data:read",
+	"POST /admin/v1/tenants/{tid}/apps/{app}/bindings/{service}/data-runs": "data:write",
+	"GET /admin/v1/tenants/{tid}/apps/{app}/bindings/{service}/data-runs":  "data:read",
+	"GET /admin/v1/data-runs":                                              "data:read",
+	"GET /admin/v1/data-runs/{id}":                                         "data:read",
+	"GET /admin/v1/keys":                                                   "keys:rewrap",
+	"POST /admin/v1/keys:rewrap":                                           "keys:rewrap",
 	// a token sees only the jobs it started itself, and the only job it can start is a rewrap
 	"GET /admin/v1/jobs":         "keys:rewrap",
 	"GET /admin/v1/jobs/{id}":    "keys:rewrap",
@@ -82,32 +98,41 @@ var operatorTokenRoutes = map[string]string{
 // operatorTokenNever are the operator routes no token reaches, with the reason. Every route under /admin/v1 is in
 // one of the two lists (TestOperatorTokenScopesCoverEveryOperatorRoute).
 var operatorTokenNever = map[string]string{
-	"GET /admin/v1/operator-tokens":                    "a token never makes or manages tokens",
-	"POST /admin/v1/operator-tokens":                   "a token never makes or manages tokens",
-	"DELETE /admin/v1/operator-tokens/{id}":            "a token never makes or manages tokens",
-	"GET /admin/v1/users":                              "people's accounts are an operator's own work",
-	"GET /admin/v1/users/{uid}":                        "people's accounts are an operator's own work",
-	"PATCH /admin/v1/users/{uid}":                      "people's accounts are an operator's own work",
-	"DELETE /admin/v1/users/{uid}":                     "people's accounts are an operator's own work",
-	"POST /admin/v1/users/{uid}":                       "people's accounts are an operator's own work",
-	"POST /admin/v1/users:import":                      "a token never makes accounts",
-	"POST /admin/v1/tenants/{tid}/owner-invitation":    "it hands an organisation, data included, to whoever accepts",
-	"GET /admin/v1/tenants/{tid}/support-access":       "support access is a person's",
-	"POST /admin/v1/tenants/{tid}/support-access":      "support access is a person's",
-	"POST /admin/v1/tenants/{tid}/support-access/{id}": "support access is a person's",
-	"POST /admin/v1/audit/sinks":                       "where the operators' own log goes is an operator's own decision",
-	"PATCH /admin/v1/audit/sinks/{id}":                 "where the operators' own log goes is an operator's own decision",
-	"DELETE /admin/v1/audit/sinks/{id}":                "where the operators' own log goes is an operator's own decision",
-	"GET /admin/v1/tenants/{tid}/billing":              "billing has no scope yet",
-	"PUT /admin/v1/tenants/{tid}/billing":              "billing has no scope yet",
-	"GET /admin/v1/billing/exports":                    "billing has no scope yet",
-	"GET /admin/v1/billing/dead-letters":               "billing has no scope yet",
-	"POST /admin/v1/billing/dead-letters:replay":       "billing has no scope yet",
-	"POST /admin/v1/billing/dead-letters/{id}":         "billing has no scope yet",
-	"GET /admin/v1/assistant":                          "the assistant's settings hold a provider's key",
-	"PATCH /admin/v1/assistant":                        "the assistant's settings hold a provider's key",
-	"POST /admin/v1/assistant:test":                    "the assistant's settings hold a provider's key",
+	"GET /admin/v1/operator-tokens":                                "a token never makes or manages tokens",
+	"POST /admin/v1/operator-tokens":                               "a token never makes or manages tokens",
+	"DELETE /admin/v1/operator-tokens/{id}":                        "a token never makes or manages tokens",
+	"GET /admin/v1/users":                                          "people's accounts are an operator's own work",
+	"GET /admin/v1/users/{uid}":                                    "people's accounts are an operator's own work",
+	"PATCH /admin/v1/users/{uid}":                                  "people's accounts are an operator's own work",
+	"DELETE /admin/v1/users/{uid}":                                 "people's accounts are an operator's own work",
+	"POST /admin/v1/users/{uid}":                                   "people's accounts are an operator's own work",
+	"POST /admin/v1/users:import":                                  "a token never makes accounts",
+	"POST /admin/v1/tenants/{tid}/owner-invitation":                "it hands an organisation, data included, to whoever accepts",
+	"GET /admin/v1/tenants/{tid}/support-access":                   "support access is a person's",
+	"POST /admin/v1/tenants/{tid}/support-access":                  "support access is a person's",
+	"POST /admin/v1/tenants/{tid}/support-access/{id}":             "support access is a person's",
+	"POST /admin/v1/apps/{slug}/data/{service}":                    "approving what a deletion removes is an operator's own decision",
+	"PUT /admin/v1/apps/{slug}/data/{service}/logins/delete":       "a login that can delete in an app's database is an operator's own decision",
+	"DELETE /admin/v1/apps/{slug}/data/{service}/logins/delete":    "a login that can delete in an app's database is an operator's own decision",
+	"POST /admin/v1/apps/{slug}/data/{service}/logins/delete/test": "a login that can delete in an app's database is an operator's own decision",
+	"POST /admin/v1/audit/sinks":                                   "where the operators' own log goes is an operator's own decision",
+	"PATCH /admin/v1/audit/sinks/{id}":                             "where the operators' own log goes is an operator's own decision",
+	"DELETE /admin/v1/audit/sinks/{id}":                            "where the operators' own log goes is an operator's own decision",
+	"GET /admin/v1/tenants/{tid}/billing":                          "billing has no scope yet",
+	"PUT /admin/v1/tenants/{tid}/billing":                          "billing has no scope yet",
+	"GET /admin/v1/billing/exports":                                "billing has no scope yet",
+	"GET /admin/v1/billing/dead-letters":                           "billing has no scope yet",
+	"POST /admin/v1/billing/dead-letters:replay":                   "billing has no scope yet",
+	"POST /admin/v1/billing/dead-letters/{id}":                     "billing has no scope yet",
+	"GET /admin/v1/assistant":                                      "the assistant's settings hold a provider's key",
+	"PATCH /admin/v1/assistant":                                    "the assistant's settings hold a provider's key",
+	"POST /admin/v1/assistant:test":                                "the assistant's settings hold a provider's key",
 }
+
+// operatorTokenAlso are routes a token also reaches with a scope of this family, which the handler narrows to what
+// the request is about: POST /admin/v1/evidence takes a kit run of an app from a token of the scope
+// app-conformance:<slug> for that app, and nothing else from it (review H1).
+var operatorTokenAlso = map[string]string{"POST /admin/v1/evidence": store.AppConformanceScopePrefix}
 
 // operatorTokenMux finds the route of a request the way the API's router does, for operatorTokenRoutes.
 var operatorTokenMux = func() *http.ServeMux {
@@ -120,9 +145,24 @@ var operatorTokenMux = func() *http.ServeMux {
 
 // operatorTokenScope is the scope r needs, and false when no token may call it.
 func operatorTokenScope(r *http.Request) (string, bool) {
-	_, pattern := operatorTokenMux.Handler(r)
-	scope, ok := operatorTokenRoutes[pattern]
-	return scope, ok && pattern != ""
+	scope, _, ok := operatorTokenRoute(r)
+	return scope, ok
+}
+
+// operatorTokenRoute is the scope r needs, the route's pattern, and false when no token may call it.
+func operatorTokenRoute(r *http.Request) (scope, pattern string, ok bool) {
+	_, pattern = operatorTokenMux.Handler(r)
+	scope, ok = operatorTokenRoutes[pattern]
+	return scope, pattern, ok && pattern != ""
+}
+
+// tokenReaches says whether a token with these scopes passes the route's gate.
+func tokenReaches(scopes []string, scope, pattern string) bool {
+	if slices.Contains(scopes, scope) {
+		return true
+	}
+	prefix, ok := operatorTokenAlso[pattern]
+	return ok && slices.ContainsFunc(scopes, func(s string) bool { return strings.HasPrefix(s, prefix) })
 }
 
 // serveOperatorToken takes a request that carries an operator token: it authenticates it, checks its scopes against
@@ -157,11 +197,11 @@ func (s *Server) serveOperatorToken(w http.ResponseWriter, r *http.Request, acto
 		rateLimited(w, "user", retry)
 		return true
 	}
-	p := Principal{Operator: true, OperatorTokenID: tok.ID, OperatorScopes: tok.Scopes, Kind: "service",
-		ServiceAccount: true, IssuedAt: tok.CreatedAt}
+	p := Principal{Operator: true, OperatorTokenID: tok.ID, OperatorTokenName: tok.Name, OperatorScopes: tok.Scopes,
+		Kind: "service", ServiceAccount: true, IssuedAt: tok.CreatedAt}
 	r = r.WithContext(store.WithActor(withPrincipal(r.Context(), p), actor))
-	scope, reachable := operatorTokenScope(r)
-	if !reachable || !slices.Contains(tok.Scopes, scope) {
+	scope, pattern, reachable := operatorTokenRoute(r)
+	if !reachable || !tokenReaches(tok.Scopes, scope, pattern) {
 		s.auditDenied(r, "operator-token-scope")
 		detail := "operator tokens cannot call this endpoint: it needs an operator's own sign-in"
 		if reachable {

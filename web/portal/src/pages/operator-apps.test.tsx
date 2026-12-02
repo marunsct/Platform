@@ -103,6 +103,26 @@ describe("an app's manifest", () => {
     expect(calls.filter((c) => c.startsWith("PUT "))).toEqual(["PUT /admin/v1/apps/notes?dry_run=true", "PUT /admin/v1/apps/notes?dry_run=true", "PUT /admin/v1/apps/notes"]);
   });
 
+  it("says what the app holds and who deletes it, and that a changed map is approved again", async () => {
+    const data = { version: 1, services: { main: { delete: { by: "matura" }, tables: [{ name: "public.note" }, { name: "public.notebook" }] } }, outside: [{ what: "Traces", who: "customer" }] };
+    renderPortal(
+      "/operator/apps/notes",
+      routes({
+        "PUT /admin/v1/apps/notes": {
+          body: result({ app: { ...notes, manifest: { ...notes.manifest, data } }, changes: [{ path: "data.services.main", action: "changed", effect: "deletion", before: "sha256:aa", after: "sha256:bb" }] }),
+        },
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Update from manifest" }));
+    paste('{"slug":"notes"}');
+    press("Preview changes");
+    const held = within(await screen.findByRole("region", { name: "What this app holds" }));
+    expect(held.getByText(/2 tables; Matura deletes them/)).toBeTruthy();
+    expect(held.getByText(/1 thing it holds outside/)).toBeTruthy();
+    expect(held.getByText("changes what Matura deletes or checks")).toBeTruthy();
+    expect(held.getByText(/approves a changed map again/)).toBeTruthy();
+  });
+
   it("applied twice reports no change, and there is nothing to apply", async () => {
     renderPortal("/operator/apps/notes", routes({ "PUT /admin/v1/apps/notes": { body: result({ changed: false }) } }));
     fireEvent.click(await screen.findByRole("button", { name: "Update from manifest" }));

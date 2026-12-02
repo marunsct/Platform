@@ -20,6 +20,8 @@
 | [Organisation portals](portals.md) | owners and admins branding the portal where their members open apps (`/portal/o/<name>`); developers building an organisation's own portal on the [Portal API](../spec/04-portal-api.md) with `@matura/sdk/portal` or the starter |
 | [End-to-end tests](end-to-end-tests.md) | contributors running the whole product (portal browser tests, scripts, conformance) with one command |
 | [Readiness](readiness.md) | operators checking which security controls are in place (`matura check`), recording evidence, exporting OSCAL, turning on the trust page and filling the policy templates |
+| [App data map](data-map.md) | developers declaring which tables hold an organisation's rows (the manifest's `data` block); operators checking with `matura data` that a deleted organisation's rows are gone, and making the read-only login for it |
+| [Isolation levels](isolation-levels.md) | operators and developers: what Matura tells customers about how each app keeps organisations apart, how the level is worked out from dated evidence, and how it falls back |
 | [Conformance kit](conformance.md) | anyone checking that an app, in any language, refuses bad tokens and missing permissions, keeps tenants apart and verifies signed events |
 
 SDKs ([what each has](designing-apps-for-matura.md#what-each-sdk-has)):

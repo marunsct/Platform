@@ -265,6 +265,26 @@ operations:
   listPlans: {class: read, doc: "user-guide/operators.md#how-to-create-a-plan"}
   putPlan: {class: sensitive, confirm: confirm, card: "Create or replace the plan {id}", doc: "user-guide/operators.md#how-to-create-a-plan"}
   assignDBServer: {class: handoff, page: /operator/tenants/$tenantId, doc: "user-guide/operators.md#how-to-register-a-database-or-cache-server"}
+  # the app data map's lifecycle (ADR 0012): reading it is fine; registering a login, approving a map and asking for a
+  # count are an operator's own work in the portal or the CLI, and nothing here is for the model to do
+  getAppData: {class: read, doc: "user-guide/operators.md#how-to-see-what-a-deleted-organisation-still-waits-for"}
+  getAppDataGrants: {class: never, note: "prints statements that make a login in an app's own database; a text for the operator to run, not JSON"}
+  approveAppDataMap: {class: handoff, page: /operator/apps, doc: "user-guide/operators.md#how-to-see-what-a-deleted-organisation-still-waits-for", note: "a person's own decision: what a deletion removes"}
+  putAppDataCheckLogin: {class: never, note: "carries the password of a login into an app's database"}
+  deleteAppDataCheckLogin: {class: handoff, page: /operator/apps, doc: "user-guide/operators.md#how-to-see-what-a-deleted-organisation-still-waits-for"}
+  testAppDataCheckLogin: {class: handoff, page: /operator/apps, doc: "user-guide/operators.md#how-to-see-what-a-deleted-organisation-still-waits-for", note: "connects to an app's own database"}
+  putAppDataDeleteLogin: {class: never, note: "carries the password of a login that can delete in an app's database"}
+  deleteAppDataDeleteLogin: {class: never}
+  testAppDataDeleteLogin: {class: never}
+  queueDataRun: {class: handoff, page: /operator/deletions, doc: "user-guide/operators.md#how-to-see-what-a-deleted-organisation-still-waits-for", note: "connects to an app's own database"}
+  listBindingDataRuns: {class: read, doc: "user-guide/operators.md#how-to-see-what-a-deleted-organisation-still-waits-for"}
+  listDataRuns: {class: read, doc: "user-guide/operators.md#how-to-see-what-a-deleted-organisation-still-waits-for"}
+  getDataRun: {class: read, doc: "user-guide/operators.md#how-to-see-what-a-deleted-organisation-still-waits-for"}
+  getTenantAppData: {class: read, doc: "user-guide/organisation-admins.md#how-to-see-what-an-app-holds-and-who-deletes-it"}
+  getTenantDataRun: {class: read, doc: "user-guide/organisation-admins.md#how-to-see-what-an-app-holds-and-who-deletes-it"}
+  getAppIsolation: {class: read, doc: "user-guide/operators.md#how-to-check-that-an-apps-database-keeps-organisations-apart"}
+  queueIsolationRun: {class: handoff, page: /operator/apps, doc: "user-guide/operators.md#how-to-check-that-an-apps-database-keeps-organisations-apart", note: "connects to an app's own database"}
+  getAppOwnData: {class: never}
   assignBindingInstance: {class: handoff, page: /operator/tenants/$tenantId, doc: "user-guide/operators.md#how-to-register-a-database-or-cache-server"}
   listServiceInstances: {class: read, doc: "user-guide/operators.md#how-to-register-a-database-or-cache-server"}
   createServiceInstance: {class: handoff, page: /operator/services, doc: "user-guide/operators.md#how-to-register-a-database-or-cache-server", note: "needs an admin password typed in"}

@@ -1,4 +1,4 @@
-Acme Cloud readiness: 14 of 22 applicable controls pass (63.6%), 8 not applicable
+Acme Cloud readiness: 14 of 23 applicable controls pass (60.9%), 8 not applicable
 
 STATUS  CONTROL                       EVIDENCE
 pass    install-kek                   MATURA_KEK is set; secrets are sealed with AES-256-GCM envelope encryption
@@ -17,6 +17,7 @@ pass    install-metrics               MATURA_METRICS_ADDR is set: /metrics is se
 pass    install-audit-chain           212 events, every hash and link recomputed
 FAIL    install-webhooks              2 active endpoints, 1 failing, 0 failed and stopped, 3 events dropped after 24 h in total
 pass    install-restore-test          restore test passed on 2026-10-09 (2 in the last 90 days)
+FAIL    install-app-isolation         2 app services checked; 1 without a current pass: ledger (found a problem on 2026-10-16)
 FAIL    install-access-review         no access review recorded
 pass    install-vulnerability-scan    vulnerability scan passed on 2026-10-15 (1 in the last 90 days)
 pass    tenant-audit-chain            2 of 2 tenants
@@ -39,43 +40,49 @@ Gaps:
    fix:  Check the failing and failed endpoints (GET /admin/v1/apps/{slug}/webhooks): fix the receiver or its URL, then send a test event. A failed endpoint also needs resuming or restarting.
    docs: https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#install-webhooks
 
-2. Access is reviewed at least quarterly (install-access-review)
+2. Apps' databases are checked for the separation of organisations (install-app-isolation)
+   2 app services checked; 1 without a current pass: ledger (found a problem on 2026-10-16)
+   fix:  Open the app's isolation result (GET /admin/v1/apps/{slug}/isolation or matura data isolation --app NAME): each finding says what to change in the app's database or in its data map. Then run the check again (matura data isolation --app NAME --run).
+   docs: https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#install-app-isolation
+   maps to: SOC 2 CC6.1; ISO/IEC 27001:2022 A.8.3; GDPR Art. 32(1)(b)
+
+3. Access is reviewed at least quarterly (install-access-review)
    no access review recorded
    fix:  Review operators, tenant owners and admins, then record it: POST /admin/v1/evidence {"kind":"access-review","passed":true,"details":{...}}.
    docs: https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#install-access-review
    maps to: SOC 2 CC6.2; SOC 2 CC6.3; ISO/IEC 27001:2022 A.5.18
 
-3. Organisations review who has access at least quarterly (tenant-access-review)
+4. Organisations review who has access at least quarterly (tenant-access-review)
    1 of 2 tenants fail: globex
    fix:  Owners or admins start one with POST /v1/tenants/{tid}/access-reviews and complete it; un-reviewed access is revoked at its deadline.
    docs: https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#tenant-access-review
    maps to: SOC 2 CC6.2; SOC 2 CC6.3; ISO/IEC 27001:2022 A.5.18
 
-4. Each organisation has a security policy (tenant-security-policy)
+5. Each organisation has a security policy (tenant-security-policy)
    1 of 2 tenants fail: globex
    fix:  Owners or admins save one on the portal's Settings page (Security policy) or with PUT /v1/tenants/{tid}/security-policy.
    docs: https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#tenant-security-policy
    maps to: SOC 2 CC6.1
 
-5. Organisations require multi-factor authentication (tenant-mfa)
+6. Organisations require multi-factor authentication (tenant-mfa)
    1 of 2 tenants fail: globex
    fix:  Set require_mfa: true in the tenant's security policy.
    docs: https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#tenant-mfa
    maps to: SOC 2 CC6.1; ISO/IEC 27001:2022 A.8.5
 
-6. Organisations limit session length and idle time (tenant-session-limits)
+7. Organisations limit session length and idle time (tenant-session-limits)
    1 of 2 tenants fail: globex
    fix:  Set session_max_age and idle_timeout in the tenant's security policy.
    docs: https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#tenant-session-limits
    maps to: SOC 2 CC6.1; ISO/IEC 27001:2022 A.8.5
 
-7. Company invitations are limited to the company's domains (tenant-invite-domains)
+8. Company invitations are limited to the company's domains (tenant-invite-domains)
    1 of 2 tenants fail: globex
    fix:  Set allowed_email_domains in the tenant's security policy.
    docs: https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#tenant-invite-domains
    maps to: SOC 2 CC6.2; ISO/IEC 27001:2022 A.5.16
 
-8. Company audit logs stream to the company's own systems (tenant-audit-streaming)
+9. Company audit logs stream to the company's own systems (tenant-audit-streaming)
    1 of 2 tenants fail: acme
    fix:  Add an audit destination on the portal's Audit log page (Streaming destinations) or with POST /v1/tenants/{tid}/audit/sinks, and keep it delivering.
    docs: https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#tenant-audit-streaming

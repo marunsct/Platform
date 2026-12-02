@@ -12,7 +12,7 @@
     },
     "results": [
       {
-        "description": "14 of 22 applicable controls pass (63.6%). Readiness shows which controls are in place on this installation and the evidence for them. It is not an audit and does not certify compliance with any framework; mappings are indicative and an auditor decides.",
+        "description": "14 of 23 applicable controls pass (60.9%). Readiness shows which controls are in place on this installation and the evidence for them. It is not an audit and does not certify compliance with any framework; mappings are indicative and an auditor decides.",
         "end": "2026-10-17T09:30:00Z",
         "findings": [
           {
@@ -218,6 +218,23 @@
             },
             "title": "Backups are restored and checked regularly",
             "uuid": "d579d437-cf71-534b-aeef-3e64e1949f4d"
+          },
+          {
+            "description": "2 app services checked; 1 without a current pass: ledger (found a problem on 2026-10-16). Fix: Open the app's isolation result (GET /admin/v1/apps/{slug}/isolation or matura data isolation --app NAME): each finding says what to change in the app's database or in its data map. Then run the check again (matura data isolation --app NAME --run).",
+            "related-observations": [
+              {
+                "observation-uuid": "9e22851d-c020-5ec0-94c0-d880ea8e0fbe"
+              }
+            ],
+            "target": {
+              "status": {
+                "state": "not-satisfied"
+              },
+              "target-id": "install-app-isolation",
+              "type": "objective-id"
+            },
+            "title": "Apps' databases are checked for the separation of organisations",
+            "uuid": "a45473d5-a1fc-537d-9c75-f21566f6899f"
           },
           {
             "description": "no access review recorded. Fix: Review operators, tenant owners and admins, then record it: POST /admin/v1/evidence {\"kind\":\"access-review\",\"passed\":true,\"details\":{...}}.",
@@ -1067,6 +1084,53 @@
               "control-objective"
             ],
             "uuid": "30c84f77-b292-54a6-8828-ad23a28bf211"
+          },
+          {
+            "collected": "2026-10-17T09:30:00Z",
+            "description": "2 app services checked; 1 without a current pass: ledger (found a problem on 2026-10-16)",
+            "links": [
+              {
+                "href": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#install-app-isolation",
+                "rel": "reference"
+              }
+            ],
+            "methods": [
+              "TEST"
+            ],
+            "props": [
+              {
+                "name": "matura-status",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "fail"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "SOC 2 CC6.1"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "ISO/IEC 27001:2022 A.8.3"
+              },
+              {
+                "name": "framework-reference",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "GDPR Art. 32(1)(b)"
+              }
+            ],
+            "subjects": [
+              {
+                "subject-uuid": "169313e3-1e15-5a04-a747-ef1d7e5a5c55",
+                "title": "Acme Cloud",
+                "type": "component"
+              }
+            ],
+            "title": "Apps' databases are checked for the separation of organisations",
+            "types": [
+              "control-objective"
+            ],
+            "uuid": "9e22851d-c020-5ec0-94c0-d880ea8e0fbe"
           },
           {
             "collected": "2026-10-17T09:30:00Z",

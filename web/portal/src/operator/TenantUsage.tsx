@@ -7,7 +7,7 @@ import { useApp } from "../app/context";
 import { queries } from "../app/queries";
 import { QueryView, errorText } from "../app/states";
 import { UsageTable } from "../app/UsageTable";
-import { bindingKeys, bindingPlace, type Binding } from "../lib/bindings";
+import { bindingKeys, bindingPlace, waitingWho, type Binding } from "../lib/bindings";
 import { Button, DataTable, EmptyState, Field, FormDialog, Section, Select, StatusBadge, useToast } from "../ui";
 import { auditChanged, operatorKeys, useOperatorApi } from "./api";
 import { useInstances } from "./Services";
@@ -122,6 +122,11 @@ export function TenantPlacements({ tid }: { tid: string }) {
                 cell: (b) => (
                   <div className="min-w-0 py-1">
                     <StatusBadge kind="binding" status={b.state} />
+                    {b.waiting ? (
+                      <div className="max-w-xs text-small break-words text-fg-muted">
+                        Waiting for {waitingWho(b)}: {b.waiting}
+                      </div>
+                    ) : null}
                     {b.error ? <div className="max-w-xs text-small break-words text-danger">{b.error}</div> : null}
                     {b.drift ? <div className="max-w-xs text-small break-words text-warning">Drift: {b.drift}</div> : null}
                     {b.dedicated && b.manager === "platform" && !b.instance_id && appSlug(b.app_id) && (b.state === "requested" || b.state === "failed") ? (

@@ -1,0 +1,31 @@
+-- visible
+SELECT count(*) FROM (SELECT 1 FROM "public"."project" AS t0 LIMIT 1000) AS s
+-- own, direct
+SELECT count(*) FROM (SELECT 1 FROM "public"."project" AS t0 WHERE t0."org_id" = $1::text LIMIT 1000) AS s
+--   $1 = "6b1f0e1a-0000-4000-8000-00000000000a"
+-- own, through a parent
+SELECT count(*) FROM (SELECT 1 FROM "public"."workflow" AS t0 WHERE EXISTS (SELECT 1 FROM "public"."project" AS t1 WHERE t1."id" = t0."project_id" AND t1."org_id" = $1::uuid) LIMIT 1000) AS s
+--   $1 = "6b1f0e1a-0000-4000-8000-00000000000a"
+-- other, direct
+SELECT count(*) FROM (SELECT 1 FROM "public"."project" AS t0 WHERE t0."org_id" IS NOT NULL AND t0."org_id" <> $1::text LIMIT 1000) AS s
+--   $1 = "6b1f0e1a-0000-4000-8000-00000000000a"
+-- other, through a parent
+SELECT count(*) FROM (SELECT 1 FROM "public"."workflow" AS t0 WHERE NOT coalesce(EXISTS (SELECT 1 FROM "public"."project" AS t1 WHERE t1."id" = t0."project_id" AND t1."org_id" = $1::text), false) LIMIT 1000) AS s
+--   $1 = "6b1f0e1a-0000-4000-8000-00000000000a"
+-- other, prefix
+SELECT count(*) FROM (SELECT 1 FROM "public"."store" AS t0 WHERE NOT coalesce((t0."prefix" = $1 OR t0."prefix" LIKE $2 ESCAPE '!'), false) LIMIT 1000) AS s
+--   $1 = "org_6b1f0e1a-0000-4000-8000-00000000000a"
+--   $2 = "org!_6b1f0e1a-0000-4000-8000-00000000000a.%"
+-- null visible
+SELECT count(*) FROM (SELECT 1 FROM "public"."project" AS t0 WHERE t0."org_id" IS NULL LIMIT 1000) AS s
+-- null
+SELECT count(*) FROM (SELECT 1 FROM "public"."project" AS t0 WHERE t0."org_id" IS NULL LIMIT 1000) AS s
+-- unknown
+SELECT count(*) FROM (SELECT 1 FROM "public"."project" AS t0 WHERE t0."org_id" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM "public"."matura_tenant" AS t1 WHERE t1."id"::text = t0."org_id"::text) LIMIT 1000) AS s
+-- orphans, soft
+SELECT count(*) FROM (SELECT 1 FROM "public"."workflow" AS t0 WHERE t0."project_id" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM "public"."project" AS t1 WHERE t1."id" = t0."project_id") LIMIT 1000) AS s
+-- orphans, prefix
+SELECT count(*) FROM (SELECT 1 FROM "public"."store" AS t0 WHERE t0."prefix" IS NOT NULL AND NOT (t0."prefix" LIKE $1 ESCAPE '!') LIMIT 1000) AS s
+--   $1 = "org!_%"
+-- cross
+SELECT count(*) FROM (SELECT 1 FROM "public"."entry" AS t0 WHERE t0."org_id" IS NOT NULL AND EXISTS (SELECT 1 FROM "public"."project" AS t1 WHERE t1."id" = t0."acct_id" AND t1."org_id" IS NOT NULL AND t1."org_id" <> t0."org_id") LIMIT 1000) AS s

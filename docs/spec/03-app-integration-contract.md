@@ -420,6 +420,21 @@ app takes a snapshot, as it does when its feed cursor has expired, and repairs w
 Apps confirm work that Matura waits for (placement ready, tenant data deleted) by calling the API, not by the
 webhook response.
 
+**What the app holds (optional).** An app whose Postgres service is in the `shared` mode may declare in its manifest a
+`data` block: the tables that hold an organisation's rows and how each row is tied to the organisation (technical
+specification §7.2, [ADR 0012](../adr/0012-app-data-map.md)). In this version the confirmation of a deletion is still
+the app's `:deleted` call alone unless an operator registered a read-only check login for the service. With one,
+Matura counts the organisation's rows after `:deleted` and finishes the binding only at zero: it stays `retiring`
+(`waiting` says why) while rows remain or the database cannot be checked, the app is told once with
+`matura.binding.data_held` (data: the binding, `run_id`, `result`, `totals`), and the check is repeated, so an app that
+finishes later leaves the hold by itself. `:deleted` may carry `{"report": {"counts": {"conversations": 12}}}` (at most
+200 entries, keys of `a-z0-9_.-`, whole numbers): the app's own words, shown as such. An app with no map, or no login,
+is unaffected ([data map guide](../guide/data-map.md)). An app that declares `runtime_role` and `protection: rls`
+may also be checked, read-only and daily, for whether its database keeps organisations apart: row-level security
+enabled and forced on the tables the map lists, the runtime login not a superuser, not `BYPASSRLS` and not an owner, and
+sessions set to one organisation seeing none of another's rows. What that shows and does not show is in the guide's
+[section 13](../guide/data-map.md#13-isolation-checks); the app is not told and nothing in the contract changes.
+
 ## 7. Change feed
 
 `GET /v1/apps/{app}/changes?cursor=<opaque>&limit=500` with a client-credentials token. Returns changes in commit
@@ -534,11 +549,11 @@ level works without a Matura SDK.
 | **0 Gateway** (**planned**) | nothing in code: `matura-gateway` (an identity-aware reverse proxy) signs users in and forwards `X-Matura-User`, `X-Matura-Tenant`, `X-Matura-Roles`, `X-Matura-Perms` and the token | the gateway in front of the app; the app trusts only the gateway |
 | **1 Sign-in** | sign users in with OIDC; verify the access token (and that it is one, §2.1); read `sub`, `tid`, `wid`, `perms`; refuse requests without the needed permission | any OIDC client and JWT library |
 | **2 Directory** | run the contract SQL file; receive signed events at one URL; read the change feed at start-up and hourly; upsert by `version` | its migration tool, an HTTP endpoint, an HTTP client |
-| **3 Data placement** | ask for its placement and credentials per tenant; route connections; refuse tenants that are not ready or are suspended; run migrations on `placement.provisioned`; confirm ready and deleted | the placement API; in shared mode, one `set_config` per transaction |
+| **3 Data placement** | ask for its placement and credentials per tenant; route connections; refuse tenants that are not ready or are suspended; run migrations on `placement.provisioned`; confirm ready (not needed where the manifest says `ready: auto`, which is the default for Postgres the app keeps in shared tables) and deleted | the placement API; in shared mode, one `set_config` per transaction |
 
 **More than one service.** An app whose manifest lists `services` does the same per binding with
 `/v1/apps/{app}/bindings` (technical specification §7.9): ask for each service's binding and credentials, migrate it,
-confirm `:ready` and, for a tenant being deleted, `:deleted` for every service. `matura.binding.*` events name the
+confirm `:ready` (unless the service's `ready` is `auto`: Matura then marks it ready itself) and, for a tenant being deleted, `:deleted` for every service. Matura never confirms deletion for an app; an operator can, once they know the data is gone. `matura.binding.*` events name the
 service. The SDKs have clients for these calls; their routers and the migration helper cover the service `main`.
 
 **Caches and queued work.** A `valkey` binding names a `key_prefix`; the app starts every key and channel of that
@@ -635,6 +650,23 @@ tokens from a built-in test issuer for two tenants, sends signed events, and che
   is under its `key_prefix` (or Celery's own in the broker); a tenant does not read what another cached under the same
   name or what another's tasks made; task messages in Celery's format name their tenant; and copies of a message with no
   tenant, an unknown one or a suspended one are not run;
+- gives nothing of A's to B when B tries the ways a person would: A's organisation named in headers (`X-Org-Id`,
+  `X-Tenant-Id`, `X-Matura-Tenant` and others) and query parameters (`tenant`, `org_id` and others) on list, read, update
+  and delete; A's organisation named in the body of B's create; a parent record of A's (resources with a `parent` in the
+  manifest: B creates, lists and reaches children under it); `search` and `export` endpoints the manifest lists; one
+  person who is a member of both organisations, asking as A, as B and as A again; an expired token on every verb; and
+  what B is told in refusals (no marker, name or id of A's in an error body or header). It warns, without failing, when
+  ids are small numbers in sequence;
+- with `enforces_suspension`, `enforces_revocation` and `revocation_bound_seconds` in the manifest: refuses the still
+  valid token of an organisation after the signed `matura.tenant.suspended` event, and of a person after the signed
+  `matura.revocation.created` event within the stated bound, while another organisation and another person are served
+  as before; with `enforces_membership` also a person removed from B only is refused in B and still served in A;
+- can post its result to maturad (`--report-to`) as evidence of kind `app-conformance`: the check ids and whether each
+  passed, the manifest's hash (of the file, and of the file as Matura reads it: `registered_hash`) and the kit's version,
+  never what the app answered. Matura records it only with a token of the scope `app-conformance:<app slug>` (or an
+  operator's own sign-in), only when `registered_hash` is the manifest Matura holds, and only within 6 hours of the run.
+  It counts for 30 days from when Matura recorded it, as the operator's report about the instance tested: it is what
+  the app's [isolation level](../guide/isolation-levels.md) shown to customers rests on, shown as "(reported)";
 - answers `tenant-not-ready` before its placement is ready (level 3; **planned**: the kit does not check it yet).
 
 ## 11. Resource permissions (optional, TS11)

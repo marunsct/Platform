@@ -94,10 +94,10 @@ func TestAppServicesAndTheirEvents(t *testing.T) {
 		}
 		return out
 	}
-	if got := strings.Join(of(pair, "pair"), ","); got != "binding.requested logs,binding.requested main,placement.requested " {
+	if got := strings.Join(of(pair, "pair"), ","); got != "binding.ready logs,binding.ready main,placement.ready " {
 		t.Errorf("pair's events: %q", got)
 	}
-	if got := strings.Join(of(other, "other"), ","); got != "binding.requested main,placement.requested " {
+	if got := strings.Join(of(other, "other"), ","); got != "binding.ready main,placement.ready " {
 		t.Errorf("other's events: %q", got)
 	}
 	op.must(http.StatusUnprocessableEntity, "PUT", "/admin/v1/tenants/"+tid+"/apps/pair/bindings/logs/instance",
@@ -131,7 +131,7 @@ func TestBindingCalls(t *testing.T) {
 		"services": []any{
 			map[string]any{"name": "main", "kind": "postgres", "modes": []any{"shared", "schema"}, "manager": "platform"},
 			map[string]any{"name": "reports", "kind": "postgres", "modes": []any{"schema"}, "manager": "platform"},
-			map[string]any{"name": "own", "kind": "postgres"},
+			map[string]any{"name": "own", "kind": "postgres", "ready": "app"},
 		}})
 	t.Cleanup(func() { dropNamed(t, slug) })
 	sec := op.must(http.StatusCreated, "POST", "/admin/v1/apps/"+slug+"/secrets", map[string]any{"label": "b"})

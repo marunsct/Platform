@@ -104,7 +104,7 @@ Requirement ids are stable; acceptance criteria are tested by the sprint named.
 | DP-2 | Operators register database servers (host, port, admin credentials, region, labels, `dedicated` flag); credentials are stored encrypted and never shown again | a credential read returns only a fingerprint | TS7b |
 | DP-3 | Plans map to a required or default mode; a tenant's placement for an app is created when the tenant enables the app | an enterprise tenant enabling DevFlow gets a `database` placement | TS7b |
 | DP-4 | With `manager: platform` Matura creates the storage: shared database once per app and server, a schema per tenant, or a database per tenant, each with its own login role that cannot bypass row-level security | verified by connecting as each role | TS7b |
-| DP-5 | After creating storage Matura tells the app (event `placement.provisioned`); the app runs its migrations and reports `ready`; until then the app's requests for that tenant get "tenant is being set up" | tested end to end | TS7b |
+| DP-5 | After creating storage Matura tells the app (event `placement.provisioned`); the app runs its migrations and reports `ready`; until then the app's requests for that tenant get "tenant is being set up". Where the app keeps its data in shared tables and the manifest does not say `ready: app`, there is nothing to prepare per organisation and Matura marks the storage ready itself | tested end to end | TS7b |
 | DP-6 | With `manager: app` the app creates storage itself and registers the placement (mode and a location label, no credentials) | the operator console shows the placement | TS7b |
 | DP-7 | The SDK gives the app a database session already routed and scoped to the request's tenant in every mode | the same handler code passes the cross-tenant suite in all three modes | TS7b |
 | DP-8 | Moving a tenant between modes is an operator action: copy, verify row counts and checksums, switch, keep the old copy read-only for 7 days | M5 (needs workflow engine) | TS19 |
@@ -129,6 +129,7 @@ Requirement ids are stable; acceptance criteria are tested by the sprint named.
 | IN-3 | A conformance kit checks any running app from outside for token checks, permission checks, tenant isolation and event handling | the kit passes for DevFlow and the sample apps and fails for a deliberately leaky app | TS7e |
 | IN-4 | Apps that cannot change their code use `matura-gateway`, which signs users in and forwards identity headers | a sample app with no auth code gets sign-in and tenants through the gateway | M3 |
 | IN-5 | Official SDKs for Python, TypeScript and Go in M1; Java and .NET after M2 | each SDK passes the conformance kit | TS7, TS7e |
+| IN-6 | For an app that keeps all organisations in one Postgres database and declared a data map, Matura checks daily, read only, that the database keeps organisations apart (tables covered, row-level security enabled and forced, the runtime login unable to bypass it, one organisation's session seeing none of another's rows), reports what was and was not shown, and alerts when a check fails | a database with a table the map lacks, security not forced, an owner or `BYPASSRLS` runtime login, or a policy that ignores its setting fails the check; the right one passes; the report holds no row | V4, V5 |
 
 ### 4.8 Consoles (CO), M2
 

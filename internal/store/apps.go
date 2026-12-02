@@ -66,6 +66,26 @@ func (s *Store) ApplyManifest(ctx context.Context, sc Scope, m Manifest, dryRun 
 		if out.Changes, err = manifestChanges(old, m); err != nil {
 			return err
 		}
+		// a change of a data map changes what Matura deletes or checks: the installation's log keeps it (ADR 0012)
+		for _, c := range dataMapChanges(old, m) {
+			if err := audit(ctx, tx, uuid.Nil, "app.data_map.changed", "apps/"+m.Slug, map[string]any{
+				"app": m.Slug, "service": c.Service, "action": c.Action, "old_hash": c.OldHash, "new_hash": c.NewHash,
+				"old_by": c.OldBy, "new_by": c.NewBy, "tables_added": c.TablesAdded, "tables_removed": c.TablesRemoved,
+			}); err != nil {
+				return err
+			}
+		}
+		// what a person approved was the map as it was: a changed map is approved again (ADR 0012 §3.8)
+		if !out.Created {
+			if err := dropApprovalsOnChange(ctx, tx, cur.ID, dataMapChanges(old, m)); err != nil {
+				return err
+			}
+			// an organisation being deleted is told in its own log when the map its deletion is weighed by changes
+			// (review H4); the deletion itself waits for a person's approval of the new map, or an override
+			if err := auditMapChangeDuringDeletions(ctx, tx, cur.ID, m.Slug, dataMapChanges(old, m)); err != nil {
+				return err
+			}
+		}
 		v, err := nextVersion(ctx, tx)
 		if err != nil {
 			return err

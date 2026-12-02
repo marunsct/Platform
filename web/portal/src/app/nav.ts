@@ -16,6 +16,7 @@ import {
   Settings,
   ShieldCheck,
   Tags,
+  Trash2,
   Users,
 } from "lucide-react";
 
@@ -74,6 +75,7 @@ export const OPERATOR_NAV: NavGroup[] = [
     items: [
       { to: "/operator/tenants", label: "Tenants", icon: Building2 },
       { to: "/operator/users", label: "Users", icon: Users },
+      { to: "/operator/deletions", label: "Deletions", icon: Trash2 },
     ],
   },
   {

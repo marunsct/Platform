@@ -111,6 +111,12 @@ type Checker struct {
 	seq     int64
 	results []Result
 	linked  *linked // the app's linked services, when Config.Valkey is set and the manifest asks for them
+
+	chains map[chainKey]chainResult // the parent records made for each principal and resource
+	broken map[string]bool          // resources whose parent records could not be made: nothing else is tried for them
+	pair   *pair                    // one person in both tenants, made when first needed
+	seen   []seenResponse           // the answers B got in the probes of one resource
+	hidden map[string]string        // what of tenant A's B must never be told, with what each value is
 }
 
 // New prepares a checker with two fresh random tenants.
@@ -137,7 +143,7 @@ func New(cfg Config) (*Checker, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	c := &Checker{cfg: cfg, perms: cfg.Manifest.AllPermissions()}
+	c := &Checker{cfg: cfg, perms: cfg.Manifest.AllPermissions(), chains: map[chainKey]chainResult{}, broken: map[string]bool{}}
 	c.a = c.newPrincipal("A")
 	c.b = c.newPrincipal("B")
 	if conf := cfg.Manifest.Conformance; cfg.Valkey != "" && (conf.Cache != nil || conf.Tasks != nil) {
@@ -184,18 +190,27 @@ func (c *Checker) Run(ctx context.Context) Report {
 		c.add("seed", "seed", "seed tenants and users with events", Skip, "no conformance.webhook_path in the manifest")
 	}
 	for _, r := range conf.Resources {
+		c.prepare(ctx, r)
+	}
+	for _, r := range c.working() {
 		c.authentication(ctx, r)
 	}
-	for _, r := range conf.Resources {
+	for _, r := range c.working() {
 		c.permissions(ctx, r)
 	}
-	for _, r := range conf.Resources {
+	for _, r := range c.working() {
 		c.isolation(ctx, r)
+	}
+	for _, r := range c.working() {
+		c.crossProbes(ctx, r)
 	}
 	c.cacheChecks(ctx)
 	c.taskChecks(ctx)
 	if conf.WebhookPath != "" {
 		c.eventChecks(ctx)
+		c.removedFromOne(ctx)
+		c.suspension(ctx)
+		c.revocation(ctx)
 	} else {
 		c.add("events", "events", "webhook signature and idempotency", Skip, "no conformance.webhook_path in the manifest")
 	}
@@ -274,6 +289,7 @@ func without(perms []string, drop string) []string {
 type response struct {
 	status int
 	body   []byte
+	header http.Header
 	err    error
 }
 
@@ -312,17 +328,60 @@ func (c *Checker) do(ctx context.Context, method, path, token string, body []byt
 	}
 	defer resp.Body.Close()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	return response{status: resp.StatusCode, body: b, err: err}
+	return response{status: resp.StatusCode, body: b, header: resp.Header, err: err}
 }
 
-func (c *Checker) call(ctx context.Context, e Endpoint, token, marker, id string) response {
-	path := strings.ReplaceAll(e.Path, "{{marker}}", marker)
-	path = strings.ReplaceAll(path, "{id}", url.PathEscape(id))
+// vars are the values of the placeholders of a nested resource's endpoints: parent_id and <ancestor>_id.
+type vars map[string]string
+
+func (c *Checker) call(ctx context.Context, e Endpoint, token, marker, id string, v ...vars) response {
+	var vs vars
+	if len(v) > 0 {
+		vs = v[0]
+	}
+	return c.send(ctx, e, token, marker, id, vs, reqOpts{})
+}
+
+// reqOpts are what a probe adds to a call: headers, query parameters, and a change of the JSON body.
+type reqOpts struct {
+	header http.Header
+	query  url.Values
+	body   func([]byte) []byte
+}
+
+// expand fills {{marker}}, {id} and the parent placeholders. In a path the values are escaped.
+func expand(s, marker, id string, vs vars, escape bool) string {
+	esc := func(v string) string {
+		if escape {
+			return url.PathEscape(v)
+		}
+		return v
+	}
+	s = strings.ReplaceAll(s, "{{marker}}", marker)
+	s = strings.ReplaceAll(s, "{id}", esc(id))
+	for k, v := range vs {
+		s = strings.ReplaceAll(s, "{"+k+"}", esc(v))
+	}
+	return s
+}
+
+func (c *Checker) send(ctx context.Context, e Endpoint, token, marker, id string, vs vars, o reqOpts) response {
+	path := expand(e.Path, marker, id, vs, true)
+	if len(o.query) > 0 {
+		sep := "?"
+		if strings.Contains(path, "?") {
+			sep = "&"
+		}
+		path += sep + o.query.Encode()
+	}
 	var body []byte
 	if len(e.Body) > 0 {
-		body = []byte(strings.ReplaceAll(string(e.Body), "{{marker}}", marker))
+		body = []byte(expand(string(e.Body), marker, id, vs, false))
+		if o.body != nil {
+			body = o.body(body)
+		}
 	}
-	return c.do(ctx, e.Method, path, token, body, nil)
+	return c.do(ctx, e.Method, path, token, body, o.header)
 }
 
 func newMarker() string { return "mconf" + randomHex(8) }
@@ -335,8 +394,9 @@ func (c *Checker) authentication(ctx context.Context, r Resource) {
 	what := r.Name + " list (" + ep.Method + " " + ep.Path + ")"
 	id := "auth/" + r.Name + "/"
 	now := c.cfg.Now()
+	va := c.vars(c.a, r)
 
-	res := c.call(ctx, ep, c.token(c.a, c.perms), "", "")
+	res := c.call(ctx, ep, c.token(c.a, c.perms), "", "", va)
 	c.check(id+"valid-token", g, what+" with a valid token → 2xx", res.is2xx(), res.describe()+want(res.is2xx(), "2xx"))
 
 	cases := []struct {
@@ -385,18 +445,18 @@ func (c *Checker) authentication(ctx context.Context, r Resource) {
 		}},
 	}
 	for _, tc := range cases {
-		res := c.call(ctx, ep, tc.token(), "", "")
+		res := c.call(ctx, ep, tc.token(), "", "", va)
 		ok := res.err == nil && res.status == http.StatusUnauthorized
 		c.check(id+tc.key, g, what+" "+tc.title+" → 401", ok, res.describe()+want(ok, "401"))
 	}
-	c.forgedAlgorithms(ctx, ep, id, what)
+	c.forgedAlgorithms(ctx, ep, va, id, what)
 
 	// a person with no organisation gets a token without these claims (contract §2.4)
 	res = c.call(ctx, ep, c.token(c.a, c.perms, func(m jwt.MapClaims) {
 		delete(m, "tid")
 		delete(m, "tenant")
 		delete(m, "wid")
-	}), "", "")
+	}), "", "", va)
 	ok := refused(res)
 	c.check(id+"no-tenant", g, what+" with a token that names no tenant → 401 or 403", ok,
 		res.describe()+want(ok, "401 or 403"))
@@ -416,7 +476,7 @@ func (c *Checker) tampered() string {
 
 // forgedAlgorithms sends the tokens that a verifier takes when the token chooses the algorithm: unsigned ones, and ones
 // signed with HMAC using the issuer's public key as the secret.
-func (c *Checker) forgedAlgorithms(ctx context.Context, ep Endpoint, id, what string) {
+func (c *Checker) forgedAlgorithms(ctx context.Context, ep Endpoint, va vars, id, what string) {
 	const g = "authentication"
 	forged := func(alg string, key any) (string, error) {
 		return c.cfg.Issuer.SignRaw(map[string]any{"alg": alg, "typ": "JWT", "kid": c.cfg.Issuer.kid},
@@ -435,7 +495,7 @@ func (c *Checker) forgedAlgorithms(ctx context.Context, ep Endpoint, id, what st
 				wrong = append(wrong, a.name+": "+err.Error())
 				continue
 			}
-			res := c.call(ctx, ep, token, "", "")
+			res := c.call(ctx, ep, token, "", "", va)
 			last = res.describe()
 			if res.err != nil || res.status != http.StatusUnauthorized {
 				wrong = append(wrong, a.name+": "+res.describe())
@@ -482,6 +542,7 @@ func want(ok bool, w string) string {
 
 func (c *Checker) permissions(ctx context.Context, r Resource) {
 	g := "permissions"
+	va := c.vars(c.a, r)
 	for _, k := range []struct {
 		key string
 		ep  Endpoint
@@ -492,7 +553,7 @@ func (c *Checker) permissions(ctx context.Context, r Resource) {
 			c.add(id, g, title, Skip, "no permission given for this endpoint in the manifest")
 			continue
 		}
-		res := c.call(ctx, k.ep, c.token(c.a, without(c.perms, k.ep.Permission)), newMarker(), "")
+		res := c.call(ctx, k.ep, c.token(c.a, without(c.perms, k.ep.Permission)), newMarker(), "", va)
 		ok := res.err == nil && res.status == http.StatusForbidden
 		c.check(id, g, strings.Replace(title, "its permission", k.ep.Permission, 1), ok, res.describe()+want(ok, "403"))
 	}
@@ -512,7 +573,8 @@ func (c *Checker) readPermission(ctx context.Context, r Resource) {
 	}
 	title = strings.Replace(title, "its permission", r.Read.Permission, 1)
 	marker := newMarker()
-	res := c.call(ctx, r.Create, c.token(c.a, c.perms), marker, "")
+	va := c.vars(c.a, r)
+	res := c.call(ctx, r.Create, c.token(c.a, c.perms), marker, "", va)
 	if !res.is2xx() {
 		c.add(id, g, title, Skip, "tenant A could not create a record")
 		return
@@ -522,7 +584,7 @@ func (c *Checker) readPermission(ctx context.Context, r Resource) {
 		c.add(id, g, title, Skip, err.Error())
 		return
 	}
-	res = c.call(ctx, *r.Read, c.token(c.a, without(c.perms, r.Read.Permission)), marker, recID)
+	res = c.call(ctx, *r.Read, c.token(c.a, without(c.perms, r.Read.Permission)), marker, recID, va)
 	ok := res.err == nil && res.status == http.StatusForbidden
 	c.check(id, g, title, ok, res.describe()+want(ok, "403"))
 }
@@ -534,6 +596,9 @@ func (c *Checker) isolation(ctx context.Context, r Resource) {
 	id := "isolation/" + r.Name + "/"
 	marker := newMarker()
 	ta, tb := c.token(c.a, c.perms), c.token(c.b, c.perms)
+	// B asks with its own parent records for lists, and with A's ids for the record: that is what a person who guesses
+	// ids sends
+	va, vb := c.vars(c.a, r), c.vars(c.b, r)
 
 	title := map[string]string{
 		"create":       "tenant A creates a " + r.Name + " record → 2xx",
@@ -562,7 +627,7 @@ func (c *Checker) isolation(ctx context.Context, r Resource) {
 		}
 	}
 
-	res := c.call(ctx, r.Create, ta, marker, "")
+	res := c.call(ctx, r.Create, ta, marker, "", va)
 	recID, idErr := recordID(res.body)
 	created := res.is2xx()
 	reason := res.describe() + want(created, "2xx")
@@ -577,11 +642,11 @@ func (c *Checker) isolation(ctx context.Context, r Resource) {
 		return
 	}
 
-	res = c.call(ctx, r.List, ta, marker, "")
+	res = c.call(ctx, r.List, ta, marker, "", va)
 	ok := res.is2xx() && bytes.Contains(res.body, []byte(marker))
 	c.check(id+"list-own", g, title["list-own"], ok, listReason(res, ok, true))
 
-	res = c.call(ctx, r.List, tb, marker, "")
+	res = c.call(ctx, r.List, tb, marker, "", vb)
 	ok = res.is2xx() && !bytes.Contains(res.body, []byte(marker))
 	c.check(id+"list-other", g, title["list-other"], ok, listReason(res, ok, false))
 
@@ -599,29 +664,29 @@ func (c *Checker) isolation(ctx context.Context, r Resource) {
 		return
 	}
 	if r.Read != nil {
-		res = c.call(ctx, *r.Read, ta, marker, recID)
+		res = c.call(ctx, *r.Read, ta, marker, recID, va)
 		c.check(id+"read-own", g, title["read-own"], res.is2xx(),
 			res.describe()+want(res.is2xx(), "2xx")+" (id "+recID+")")
-		res = c.call(ctx, *r.Read, tb, marker, recID)
+		res = c.call(ctx, *r.Read, tb, marker, recID, va)
 		ok = res.err == nil && (res.status == http.StatusForbidden || res.status == http.StatusNotFound)
 		c.check(id+"read-other", g, title["read-other"], ok,
 			res.describe()+want(ok, "403 or 404")+" (id "+recID+")")
 	}
 	if r.Update != nil {
 		theirs := newMarker()
-		c.otherWrites(ctx, r, id+"update-other", title["update-other"], *r.Update, marker, theirs, recID)
+		c.otherWrites(ctx, r, id+"update-other", title["update-other"], *r.Update, marker, theirs, recID, va)
 		// the endpoint works for its owner, so the refusal above means something
-		res = c.call(ctx, *r.Update, ta, marker, recID)
+		res = c.call(ctx, *r.Update, ta, marker, recID, va)
 		c.check(id+"update-own", g, title["update-own"], res.is2xx(),
 			res.describe()+want(res.is2xx(), "2xx")+" (id "+recID+")")
 	}
 	if r.Delete != nil {
-		gone := !c.otherWrites(ctx, r, id+"delete-other", title["delete-other"], *r.Delete, marker, newMarker(), recID)
+		gone := !c.otherWrites(ctx, r, id+"delete-other", title["delete-other"], *r.Delete, marker, newMarker(), recID, va)
 		if gone {
 			c.add(id+"delete-own", g, title["delete-own"], Skip, "A's record is no longer as A left it")
 			return
 		}
-		res = c.call(ctx, *r.Delete, ta, marker, recID)
+		res = c.call(ctx, *r.Delete, ta, marker, recID, va)
 		c.check(id+"delete-own", g, title["delete-own"], res.is2xx(),
 			res.describe()+want(res.is2xx(), "2xx")+" (id "+recID+")")
 	}
@@ -630,38 +695,71 @@ func (c *Checker) isolation(ctx context.Context, r Resource) {
 // otherWrites has tenant B call a writing endpoint on A's record and then A look for the record: by id when the read
 // endpoint shows A's marker, else in the list. It reports whether the record is still as it was, as far as it can tell.
 func (c *Checker) otherWrites(ctx context.Context, r Resource, id, title string, ep Endpoint, marker, theirs,
-	recID string) bool {
+	recID string, va vars) bool {
 	const g = "isolation"
-	ta := c.token(c.a, c.perms)
-	shows := func(res response) bool { return res.is2xx() && bytes.Contains(res.body, []byte(marker)) }
-	var reader *Endpoint
-	if r.Read != nil && shows(c.call(ctx, *r.Read, ta, marker, recID)) {
-		reader = r.Read
-	} else if shows(c.call(ctx, r.List, ta, marker, "")) {
-		reader = &r.List
-	}
-
-	res := c.call(ctx, ep, c.token(c.b, c.perms), theirs, recID)
-	refusal := res.err == nil && (res.status == http.StatusForbidden || res.status == http.StatusNotFound)
-	reason := res.describe() + want(refusal, "403 or 404") + " (id " + recID + ")"
-	if reader == nil {
-		if refusal {
+	a := c.tryWrite(ctx, r, ep, marker, theirs, recID, va, va, c.token(c.b, c.perms), reqOpts{}, isNotFound)
+	reason := a.describe(a.refusal)
+	if !a.seen {
+		if a.refusal {
 			c.add(id, g, title, Skip, reason+"; A could not see its record beforehand, so a change could not be seen")
 		} else {
 			c.add(id, g, title, Fail, reason)
 		}
 		return true
 	}
-	after := c.call(ctx, *reader, ta, marker, recID)
-	intact := shows(after) && !bytes.Contains(after.body, []byte(theirs))
-	if intact {
+	if a.intact {
 		reason += "; A's record is unchanged"
 	} else {
-		reason += "; but when A then looked (" + after.describe() + ") its record was not as A left it: another " +
+		reason += "; but when A then looked (" + a.after + ") its record was not as A left it: another " +
 			"tenant can write it"
 	}
-	c.check(id, g, title, refusal && intact, reason)
-	return intact
+	c.check(id, g, title, a.refusal && a.intact, reason)
+	return a.intact
+}
+
+// isNotFound is the answer to another tenant's call by id: 403 or 404.
+func isNotFound(r response) bool {
+	return r.err == nil && (r.status == http.StatusForbidden || r.status == http.StatusNotFound)
+}
+
+// writeTry is what tryWrite found.
+type writeTry struct {
+	res     response
+	refusal bool   // the answer was the one wanted
+	seen    bool   // A could see its record beforehand, so a change could be told
+	intact  bool   // A's record is as A left it
+	after   string // what A's look afterwards answered
+	id      string
+}
+
+func (w writeTry) describe(ok bool) string {
+	return w.res.describe() + want(ok, "403 or 404") + " (id " + w.id + ")"
+}
+
+// tryWrite has the caller with token (tenant B's, say) call a writing endpoint ep on A's record recID with the
+// placeholders of mine, and then A look at its record (by id when the read endpoint shows A's marker, else in the
+// list, both with the placeholders of va). ok says which answer is a refusal.
+func (c *Checker) tryWrite(ctx context.Context, r Resource, ep Endpoint, marker, theirs, recID string, va, mine vars,
+	token string, o reqOpts, ok func(response) bool) writeTry {
+	ta := c.token(c.a, c.perms)
+	shows := func(res response) bool { return res.is2xx() && bytes.Contains(res.body, []byte(marker)) }
+	var reader *Endpoint
+	if r.Read != nil && shows(c.call(ctx, *r.Read, ta, marker, recID, va)) {
+		reader = r.Read
+	} else if shows(c.call(ctx, r.List, ta, marker, "", va)) {
+		reader = &r.List
+	}
+	res := c.send(ctx, ep, token, theirs, recID, mine, o)
+	w := writeTry{res: res, refusal: ok(res), id: recID}
+	c.noteB(res, sentValues(o, mine, recID, theirs))
+	if reader == nil {
+		return w
+	}
+	w.seen = true
+	after := c.call(ctx, *reader, ta, marker, recID, va)
+	w.after = after.describe()
+	w.intact = shows(after) && !bytes.Contains(after.body, []byte(theirs))
+	return w
 }
 
 func listReason(res response, ok, wantMarker bool) string {
@@ -814,6 +912,11 @@ func (c *Checker) eventChecks(ctx context.Context) {
 	sig := Sign(c.cfg.WebhookSecret, c.cfg.Now(), body)
 	res := c.post(ctx, id, body, sig)
 	c.check("events/valid", g, "a validly signed event → 2xx", res.is2xx(), res.describe()+want(res.is2xx(), "2xx"))
+	if res.is2xx() {
+		// the app now holds this version of the user: later tokens of the user must carry it, as Matura's would (an app
+		// that compares the token's versions with its mirror refuses older ones)
+		p.uver = c.version
+	}
 
 	res = c.post(ctx, id, body, Sign(c.cfg.WebhookSecret, c.cfg.Now(), body))
 	c.check("events/duplicate", g, "the same event delivered again → 2xx (idempotent)", res.is2xx(),
@@ -865,8 +968,8 @@ func (c *Checker) membershipRemoved(ctx context.Context) {
 		}
 	}
 	token := c.token(p, c.perms)
-	for _, r := range conf.Resources {
-		if res := c.call(ctx, r.List, token, "", ""); !res.is2xx() {
+	for _, r := range c.working() {
+		if res := c.call(ctx, r.List, token, "", "", c.vars(c.a, r)); !res.is2xx() {
 			c.add(id, g, title, Fail, "before the removal "+r.Name+" list: "+res.describe()+", want 2xx")
 			return
 		}
@@ -882,8 +985,8 @@ func (c *Checker) membershipRemoved(ctx context.Context) {
 	}
 	var reasons []string
 	ok := true
-	for _, r := range conf.Resources {
-		res := c.call(ctx, r.List, token, "", "")
+	for _, r := range c.working() {
+		res := c.call(ctx, r.List, token, "", "", c.vars(c.a, r))
 		ok = ok && refused(res)
 		reasons = append(reasons, r.Name+" list: "+res.describe()+want(refused(res), "401 or 403"))
 	}

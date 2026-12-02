@@ -83,12 +83,26 @@ type Config struct {
 	// PostgresPasswordRotation is how often the passwords of platform-managed database roles change
 	// (MATURA_POSTGRES_PASSWORD_ROTATION); zero turns it off.
 	PostgresPasswordRotation time.Duration
+	// AppReadyGrace is how long a binding of shared storage that the app keeps, whose manifest does not say who
+	// confirms it, waits for the app before Matura assumes it ready (MATURA_APP_READY_GRACE, default 1h); zero turns
+	// it off.
+	AppReadyGrace time.Duration
 	// PostgresExtensions are the extensions apps may have created in the databases Matura provisions
 	// (MATURA_POSTGRES_EXTENSIONS); none by default.
 	PostgresExtensions []string
 	// ProvisionerStatementTimeout ends a statement on a registered database server that takes longer
 	// (MATURA_PROVISIONER_STATEMENT_TIMEOUT).
 	ProvisionerStatementTimeout time.Duration
+	// IsolationCheckEvery is how often Matura checks each app's database for the separation of organisations
+	// (MATURA_ISOLATION_CHECK_EVERY, 1h to 648h, default 24h); negative: off (only checks an operator queues run). At
+	// most 648 hours, so that with its spread of up to a tenth the next check comes before the 30 days a passing one
+	// counts for.
+	IsolationCheckEvery time.Duration
+	// DataCheckBudget bounds one count of an organisation's rows in an app's database (MATURA_DATA_CHECK_BUDGET, 10s to
+	// 30m, default 1m); IsolationCheckBudget one isolation check (MATURA_ISOLATION_CHECK_BUDGET, 10s to 30m, default
+	// 2m). A check that runs out says so (unproven) and the next one goes on where it stopped (ADR 0012 §18).
+	DataCheckBudget      time.Duration
+	IsolationCheckBudget time.Duration
 	// MigrateLockTimeout is how long a migration run at start-up waits for a lock before it gives way and tries again
 	// (MATURA_MIGRATE_LOCK_TIMEOUT); zero waits for ever.
 	MigrateLockTimeout time.Duration
@@ -445,6 +459,32 @@ func FromEnv() (Config, error) {
 		if err != nil || c.PostgresPasswordRotation < time.Hour {
 			return c, fmt.Errorf("MATURA_POSTGRES_PASSWORD_ROTATION must be off or a duration of at least 1h such as "+
 				"720h (30 days), got %q", rotation)
+		}
+	}
+	appGrace := getenv("MATURA_APP_READY_GRACE", "1h")
+	if !strings.EqualFold(appGrace, "off") && appGrace != "0" {
+		c.AppReadyGrace, err = time.ParseDuration(appGrace)
+		if err != nil || c.AppReadyGrace < 10*time.Second || c.AppReadyGrace > 30*24*time.Hour {
+			return c, fmt.Errorf("MATURA_APP_READY_GRACE must be off, 0, or a duration from 10s to 720h such as 1h, "+
+				"got %q", appGrace)
+		}
+	}
+	isolation := getenv("MATURA_ISOLATION_CHECK_EVERY", "24h")
+	if strings.EqualFold(isolation, "off") {
+		c.IsolationCheckEvery = -1
+	} else if c.IsolationCheckEvery, err = time.ParseDuration(isolation); err != nil ||
+		c.IsolationCheckEvery < time.Hour || c.IsolationCheckEvery > 648*time.Hour {
+		return c, fmt.Errorf("MATURA_ISOLATION_CHECK_EVERY must be off or a duration from 1h to 648h such as 24h, got %q",
+			isolation)
+	}
+	for _, b := range []struct {
+		name, def string
+		to        *time.Duration
+	}{{"MATURA_DATA_CHECK_BUDGET", "1m", &c.DataCheckBudget}, {"MATURA_ISOLATION_CHECK_BUDGET", "2m",
+		&c.IsolationCheckBudget}} {
+		v := getenv(b.name, b.def)
+		if *b.to, err = time.ParseDuration(v); err != nil || *b.to < 10*time.Second || *b.to > 30*time.Minute {
+			return c, fmt.Errorf("%s must be a duration from 10s to 30m such as %s, got %q", b.name, b.def, v)
 		}
 	}
 	allow := []string{os.Getenv("MATURA_OUTBOUND_ALLOW")}

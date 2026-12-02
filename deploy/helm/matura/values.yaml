@@ -60,6 +60,17 @@ maturad:
   # How long a statement on a registered database server may run (MATURA_PROVISIONER_STATEMENT_TIMEOUT): 1s to 24h.
   # Empty: maturad's default, 2m.
   provisionerStatementTimeout: ""
+  # How often each app's database is checked for the separation of organisations (MATURA_ISOLATION_CHECK_EVERY): "off", or
+  # 1h to 648h. Empty: maturad's default, 24h. Set metrics.prometheusRule.thresholds.isolationCheckStaleSeconds to three times it.
+  isolationCheckEvery: ""
+  # How long a binding of shared storage the app keeps, whose manifest does not say who confirms it (an app registered
+  # before the setting "ready" existed), waits for the app before Matura marks it ready (MATURA_APP_READY_GRACE):
+  # "off" or "0" never, or 10s to 720h. Empty: maturad's default, 1h. An app that says ready: app is never marked.
+  appReadyGrace: ""
+  # How long one count of an organisation's rows (MATURA_DATA_CHECK_BUDGET, default 1m) and one isolation check
+  # (MATURA_ISOLATION_CHECK_BUDGET, default 2m) may take in an app's database: 10s to 30m. Empty: maturad's defaults.
+  dataCheckBudget: ""
+  isolationCheckBudget: ""
   # Rollouts and node drains. A stopping pod waits preStopSeconds (Kubernetes 1.30+; 0: off), then fails readiness and
   # keeps serving for shutdownDelay (MATURA_SHUTDOWN_DELAY, whole seconds), then finishes requests for up to 20 s.
   # The grace period must be longer than the three together.
@@ -334,6 +345,9 @@ metrics:
       dependencyMinRequestRate: 0.02    # calls per second below which that share is ignored
       keyServiceErrors: 5               # failed key-service calls in 15 minutes
       bindingRequestedSeconds: 1800     # a binding waiting to be provisioned
+      appBindingWaitingSeconds: 3600    # an app-managed binding waiting for its app
+      appDataHeldSeconds: 3600          # a deletion held because Matura's count of an app's rows disagrees
+      isolationCheckStaleSeconds: 259200 # no isolation check of an app has passed for this long (3 days; 3 periods)
       auditSinkLagEvents: 1000
       tenantDeletingSeconds: 604800     # a tenant waiting for its apps to delete data (7 days)
       directoryDeletionAgeSeconds: 3600 # an erased person's sign-in account still in Keycloak

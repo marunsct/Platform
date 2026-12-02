@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -167,20 +168,61 @@ func TestInvitationsPaged(t *testing.T) {
 	}
 	all, _ := pages(owner, base, 200, nil)
 	seen := map[string]bool{}
-	var created []string
 	for _, inv := range all {
 		if seen[inv["email"].(string)] {
 			t.Fatalf("%v twice", inv["email"])
 		}
 		seen[inv["email"].(string)] = true
-		created = append(created, inv["created_at"].(string))
 	}
 	if len(seen) != 501 {
 		t.Fatalf("%d invitations listed", len(seen))
 	}
-	slices.Reverse(created)
-	if !slices.IsSorted(created) {
-		t.Fatal("not newest first")
+	if err := newestFirst(all); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// newestFirst checks a list's order the way the store sorts it: by created_at, newest first, and by id, largest first,
+// where two share a time (a bulk import writes many rows in one transaction, so they do). The times are compared as
+// times: JSON writes them with trailing zeros left off ("…05.123Z" is earlier than "…05.1231Z"), so the strings do not
+// sort the way the times do.
+func newestFirst(items []map[string]any) error {
+	for i := 1; i < len(items); i++ {
+		a, errA := time.Parse(time.RFC3339Nano, items[i-1]["created_at"].(string))
+		b, errB := time.Parse(time.RFC3339Nano, items[i]["created_at"].(string))
+		if errA != nil || errB != nil {
+			return fmt.Errorf("created_at at %d: %v %v", i, errA, errB)
+		}
+		switch {
+		case a.Before(b):
+			return fmt.Errorf("not newest first at %d: %s is before %s", i, a.Format(time.RFC3339Nano), b.Format(time.RFC3339Nano))
+		case a.Equal(b) && items[i-1]["id"].(string) <= items[i]["id"].(string):
+			return fmt.Errorf("not largest id first within one time at %d", i)
+		}
+	}
+	return nil
+}
+
+// TestNewestFirstComparesTimes: the first TestInvitationsPaged compared the created_at strings and failed now and then,
+// whenever a time with trailing zeros left off was followed by one that shares its start. Two such times are in the
+// right order as times and in the wrong order as strings.
+func TestNewestFirstComparesTimes(t *testing.T) {
+	list := []map[string]any{
+		{"id": "b", "created_at": "2026-12-02T10:00:05.1231Z"},
+		{"id": "a", "created_at": "2026-12-02T10:00:05.123Z"},
+		{"id": "9", "created_at": "2026-12-02T10:00:05.123Z"},
+	}
+	if err := newestFirst(list); err != nil {
+		t.Fatal(err)
+	}
+	if as, bs := list[0]["created_at"].(string), list[1]["created_at"].(string); as >= bs {
+		t.Fatal("the strings sort the same way as the times: this test no longer shows the old mistake")
+	}
+	if newestFirst([]map[string]any{list[1], list[0]}) == nil {
+		t.Fatal("an older entry before a newer one passed")
+	}
+	if newestFirst([]map[string]any{list[2], list[1]}) == nil {
+		t.Fatal("a smaller id before a larger one at the same time passed")
 	}
 }
 

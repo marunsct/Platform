@@ -41,6 +41,21 @@ type Install struct {
 	// TokenLifetimes says what this replica has seen of verified tokens: the longest lifetime and how many it refused
 	// for living too long; nil: nothing is recorded.
 	TokenLifetimes func() (longest time.Duration, refused int64)
+	// IsolationEvery is how often the isolation check runs (MATURA_ISOLATION_CHECK_EVERY); zero is the default, a day;
+	// negative: it is off, and a result is held to the same age as with the default.
+	IsolationEvery time.Duration
+}
+
+// AppIsolation is the latest isolation check of one app's service (ADR 0012 §8), for install-app-isolation.
+type AppIsolation struct {
+	App     string
+	Service string
+	// Result is passed, findings, unproven or failed; "" when no check has finished yet.
+	Result string
+	// At is when it finished; nil when none has.
+	At *time.Time
+	// Current is false when the app's data map changed after the check ran.
+	Current bool
 }
 
 // Chain is the result of verifying one audit hash chain.
@@ -109,6 +124,7 @@ var EvidenceKinds = map[string]time.Duration{
 	"restore-test":       35 * 24 * time.Hour,
 	"vulnerability-scan": 35 * 24 * time.Hour,
 	"access-review":      92 * 24 * time.Hour,
+	"app-conformance":    30 * 24 * time.Hour, // a kit run (internal/conformance/evidence.MaxAge); not a control of its own
 }
 
 // StoredKeys says whether the stored secrets open with the configured key-encryption keys. Key ids only.
@@ -131,6 +147,8 @@ type Facts struct {
 	Webhooks     Webhooks
 	// OperatorTokens are the live operator API tokens
 	OperatorTokens []OperatorToken
+	// AppIsolation are the latest isolation checks of the apps that have a data map and a check login registered
+	AppIsolation []AppIsolation
 	// UntrustedForwarded counts the requests this replica got, since it started, with X-Forwarded-For from an address
 	// that is not a trusted proxy.
 	UntrustedForwarded int64

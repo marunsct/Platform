@@ -399,3 +399,12 @@ func (c *Client) PlacementReady(ctx context.Context, app, tenant string) (*Place
 func (c *Client) PlacementDeleted(ctx context.Context, app, tenant string) (*Placement, error) {
 	return c.placementCall(ctx, http.MethodPost, placementPath(app, tenant)+":deleted", nil)
 }
+
+// PlacementDeletedWithReport is PlacementDeleted with the app's own account of what it deleted (see DeletionReport).
+func (c *Client) PlacementDeletedWithReport(ctx context.Context, app, tenant string, report DeletionReport) (*Placement,
+	error) {
+	return c.placementCall(ctx, http.MethodPost, placementPath(app, tenant)+":deleted",
+		struct {
+			Report DeletionReport `json:"report"`
+		}{report})
+}

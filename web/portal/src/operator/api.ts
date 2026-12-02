@@ -6,7 +6,7 @@ import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { useApp } from "../app/context";
 import type { ApiClient } from "../lib/api";
 import { query as params } from "../lib/endpoints";
-import type { App, AuditFilter, AuditPage, AuditVerification, Entitlements, Invitation, Limits, Role, SupportAccess, Tenant, User } from "../lib/types";
+import type { App, AuditFilter, AuditPage, AuditVerification, Entitlements, Invitation, IsolationLevelName, Limits, Role, SupportAccess, Tenant, User } from "../lib/types";
 
 export type { Entitlements };
 
@@ -62,7 +62,7 @@ export interface ApplyResult {
   changed: boolean;
   created: boolean;
   dry_run: boolean;
-  changes: { path: string; action: "added" | "changed" | "removed"; before?: unknown; after?: unknown }[];
+  changes: { path: string; action: "added" | "changed" | "removed"; before?: unknown; after?: unknown; effect?: "deletion" }[];
   roles: { name: string; action: "added" | "changed" | "removed" | "kept"; permissions: string[] }[];
   /** What happened to the app's Keycloak client, or with a dry run would happen. */
   client?: ClientResult;
@@ -107,6 +107,125 @@ export interface WebhookTest {
   error?: string;
 }
 
+/** One kind of evidence behind an isolation level. */
+export interface IsolationMark {
+  held: boolean;
+  status: "current" | "out_of_date" | "failed" | "other_version" | "incomplete" | "none" | "app_protected" | "not_applicable" | "unchecked" | "leak";
+  at: string | null;
+  reason?: string;
+  kinds?: number;
+  kit_version?: string;
+  build?: string;
+  manifest_hash?: string;
+  /** Who recorded a kit run, as Matura saw it: an operator token by name, or an operator's own sign-in. */
+  recorded_by?: string;
+  /** Of the tables of the data maps, how many the database protects. */
+  database_tables?: number;
+  map_tables?: number;
+}
+
+/** The isolation level as operators read it, with the evidence behind it (docs/guide/isolation-levels.md). */
+export interface IsolationOperator {
+  level: IsolationLevelName;
+  label: string;
+  line: string;
+  short: string;
+  checked_at: string | null;
+  probes: IsolationMark;
+  database: IsolationMark;
+  separate_storage: IsolationMark;
+  not_covered: string[];
+  notes: string[];
+  manifest_hash: string;
+}
+
+/** One run of the data lifecycle: a plan, a check, an isolation check, an app's claim or an operator's word. */
+export interface DataRun {
+  id: string;
+  tenant_id: string | null;
+  app: string;
+  service: string;
+  kind: string;
+  state: "queued" | "running" | "succeeded" | "failed";
+  result: string | null;
+  runner: string;
+  map_hash: string | null;
+  counted: number;
+  kept: number;
+  remaining: number;
+  final: boolean;
+  created_at: string;
+  finished_at: string | null;
+  report?: unknown;
+  operator_detail?: unknown;
+}
+
+export interface IsolationService {
+  service: string;
+  map_hash: string;
+  protection: "rls" | "app";
+  runtime_role?: string;
+  has_login: boolean;
+  latest: DataRun | null;
+  running: DataRun | null;
+  last_passed_at: string | null;
+  current: boolean;
+  fresh: boolean;
+  database_enforced: boolean;
+  exceptions: { table: string; reason?: string }[];
+}
+
+export interface AppIsolation {
+  app: string;
+  declared: boolean;
+  services: IsolationService[];
+  level?: IsolationOperator;
+}
+
+/** A registered login into an app's own database: its address is the operator's, its password is never sent back. */
+export interface DataLogin {
+  id: string;
+  service: string;
+  purpose: "check" | "delete";
+  host: string;
+  port: number;
+  database: string;
+  username: string;
+  secret_fingerprint: string;
+  sslmode: string;
+  status: "untested" | "ok" | "failing";
+  tested_at: string | null;
+  test_result: { ok?: boolean; connected?: boolean; codes?: string[]; proof_needed?: boolean; proven?: boolean; organisations_sampled?: number; tables?: number } | null;
+  proven_at: string | null;
+  proven_hash: string | null;
+}
+
+export interface DataService {
+  service: string;
+  hash: string;
+  delete_by: "app" | "matura" | "agent";
+  tables: number;
+  approval: { map_hash: string; approved_at: string } | null;
+  approved: boolean;
+  logins: DataLogin[];
+}
+
+export interface AppDataInfo {
+  app: string;
+  declared: boolean;
+  services: DataService[];
+  outside: { what: string; who: string }[];
+}
+
+export interface NewDataLogin {
+  host: string;
+  port: number;
+  database: string;
+  username: string;
+  password: string;
+  sslmode: string;
+}
+
 export const operatorKeys = {
   all: ["operator"] as const,
   entitlements: (tid: string) => ["operator", "tenant", tid, "entitlements"] as const,
@@ -121,6 +240,10 @@ export const operatorKeys = {
   appTenants: (app: string) => ["operator", "app", app, "tenants"] as const,
   appSecrets: (app: string) => ["operator", "app", app, "secrets"] as const,
   webhooks: (app: string) => ["operator", "app", app, "webhooks"] as const,
+  appData: (app: string) => ["operator", "app", app, "data"] as const,
+  appIsolation: (app: string) => ["operator", "app", app, "isolation"] as const,
+  appRuns: (app: string) => ["operator", "app", app, "runs"] as const,
+  heldRuns: ["operator", "data-runs", "held"] as const,
   serviceInstances: ["operator", "service-instances"] as const,
   signupCounts: (tid: string) => ["operator", "tenant", tid, "signup"] as const,
   // under stats: what changes the counts changes these too
@@ -202,6 +325,29 @@ function operatorEndpoints(api: ApiClient) {
     testWebhook: (app: string, id: string) => api.post<WebhookTest>(`${hookPath(app, id)}/test`),
     restartWebhook: (app: string, id: string) =>
       api.post<{ webhook: Webhook; skipped: { retained_events: number; history_pruned: boolean } }>(`${hookPath(app, id)}:restart`, { skip_missed_events: true }),
+    /** An operator's word that the app's data of a deleting tenant is gone (audited with the operator). */
+    confirmDataDeleted: (tid: string, app: string, service: string, override?: { override_hold: true; reason: string }) =>
+      api.post<unknown>(`${adminPath(tid)}/apps/${encodeURIComponent(app)}/bindings/${encodeURIComponent(service)}:data-deleted`, override),
+    // the app data map's lifecycle (ADR 0012 section 7.2)
+    appData: (app: string) => api.get<AppDataInfo>(`${appPath(app)}/data`),
+    appIsolation: (app: string) => api.get<AppIsolation>(`${appPath(app)}/isolation`),
+    /** The statements that make a login: text, not JSON. */
+    dataGrants: (app: string, service: string, role: string) =>
+      api.download(`${appPath(app)}/data/${encodeURIComponent(service)}/grants?${params({ purpose: "check", role })}`).then((b) => b.text()),
+    /** The password goes in this one request and is not kept here. */
+    putCheckLogin: (app: string, service: string, body: NewDataLogin) => api.put<DataLogin>(`${appPath(app)}/data/${encodeURIComponent(service)}/logins/check`, body),
+    removeCheckLogin: (app: string, service: string) => api.del(`${appPath(app)}/data/${encodeURIComponent(service)}/logins/check`),
+    testCheckLogin: (app: string, service: string) =>
+      api.post<{ login: DataLogin; result: unknown }>(`${appPath(app)}/data/${encodeURIComponent(service)}/logins/check/test`),
+    /** A person's own decision: the colon names the action. */
+    approveMap: (app: string, service: string, mapHash: string) => api.post<unknown>(`${appPath(app)}/data/${encodeURIComponent(service)}:approve`, { map_hash: mapHash }),
+    queueIsolationRun: (app: string, service: string) => api.post<DataRun>(`${appPath(app)}/data/${encodeURIComponent(service)}/isolation-runs`),
+    /** Plan or count the rows of one organisation's service, as the provisioner does. */
+    queueDataRun: (tid: string, app: string, service: string, kind: "plan" | "check") =>
+      api.post<DataRun>(`${adminPath(tid)}/apps/${encodeURIComponent(app)}/bindings/${encodeURIComponent(service)}/data-runs`, { kind }),
+    dataRuns: (q: { app?: string; held?: boolean; cursor?: string }) =>
+      api.get<{ items: DataRun[]; next_cursor?: string | null }>(`/admin/v1/data-runs?${params({ app: q.app ?? "", held: q.held ? "true" : "", cursor: q.cursor ?? "", limit: "25" })}`),
+    dataRun: (id: string) => api.get<DataRun>(`/admin/v1/data-runs/${encodeURIComponent(id)}`),
     putPlan: (id: string, body: PlanBody) => api.put<Plan>(`/admin/v1/plans/${encodeURIComponent(id)}`, body),
     putTenantPlan: (tid: string, body: { plan: string; overrides: Record<string, unknown> }) => api.put<Entitlements>(`${adminPath(tid)}/plan`, body),
     suspend: (tid: string, reason: string) => api.post<Tenant>(`${adminPath(tid)}:suspend`, { reason }),

@@ -2,9 +2,9 @@
   "generated_at": "2026-10-17T09:30:00Z",
   "product": "Acme Cloud",
   "notice": "Readiness shows which controls are in place on this installation and the evidence for them. It is not an audit and does not certify compliance with any framework; mappings are indicative and an auditor decides.",
-  "score": 63.6,
+  "score": 60.9,
   "passed": 14,
-  "failed": 8,
+  "failed": 9,
   "not_applicable": 8,
   "controls": [
     {
@@ -341,6 +341,31 @@
         {
           "framework": "GDPR",
           "id": "Art. 32(1)(d)"
+        }
+      ]
+    },
+    {
+      "id": "install-app-isolation",
+      "title": "Apps' databases are checked for the separation of organisations",
+      "scope": "installation",
+      "status": "fail",
+      "evidence": "2 app services checked; 1 without a current pass: ledger (found a problem on 2026-10-16)",
+      "fix": "Open the app's isolation result (GET /admin/v1/apps/{slug}/isolation or matura data isolation --app NAME): each finding says what to change in the app's database or in its data map. Then run the check again (matura data isolation --app NAME --run).",
+      "docs": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#install-app-isolation",
+      "public": true,
+      "optional": false,
+      "refs": [
+        {
+          "framework": "SOC 2",
+          "id": "CC6.1"
+        },
+        {
+          "framework": "ISO/IEC 27001:2022",
+          "id": "A.8.3"
+        },
+        {
+          "framework": "GDPR",
+          "id": "Art. 32(1)(b)"
         }
       ]
     },

@@ -10,6 +10,10 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - **Update the SDKs of your apps first, then maturad.** SDKs from before this release cannot read large snapshots
   (they do not page) and compare problem types as the earlier URIs (see lists, snapshots and problem types
   below).
+- **Migration 0100** (the data lifecycle: three new tables, nothing changed) and **0101** (two nullable columns on
+  `binding`: what was in force when a deletion began) run after them and break nothing
+  ([upgrade guide](docs/guide/upgrade.md#the-data-lifecycle-migration-0100),
+  [0101](docs/guide/upgrade.md#what-was-in-force-when-a-deletion-began-and-the-reviews-fixes-migration-0101)).
 - **Migrations 0097 to 0099** (which versions can serve a database, background jobs, erasure of directory records) run
   after those below. None of them stops an earlier build of 1.0 from working beside the new schema. 0099 builds an
   index on `scim_user`, which holds writes to it until it commits, and **deletes** the SCIM records and group
@@ -134,7 +138,11 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   ("not yet verified").
 - **`matura import --timeout`** now bounds each batch, its wait included (default 30 minutes), not the whole run.
 - **Conformance kit:** stricter. An app that passed before may fail now
-  ([what it checks](docs/guide/conformance.md#what-it-checks)).
+  ([what it checks](docs/guide/conformance.md#what-it-checks)). It now runs cross-organisation probes for every
+  resource its manifest lists (the organisation named in headers, query parameters and the body, a parent of another
+  organisation, search and export, one person in two organisations, expired tokens on every verb, what refusals say);
+  a manifest that already lists `read`, `update` and `delete` is probed on those too. The kit's own check ids are
+  stable; the new ones start with `probe/`.
 - **Compose: real email.** Set `MATURA_COMPOSE_SMTP_*` in `deploy/compose/.env` to deliver through your own mail server
   ([Send real email](docs/user-guide/getting-started.md#send-real-email)); without them mail still goes to Mailpit.
   Each start now sets the realm's mail server from these settings, replacing one entered by hand in Keycloak.
@@ -221,6 +229,21 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Changed behaviour that apps, scripts and administrators notice
 
+- **Storage an app keeps in shared tables is ready as soon as an organisation enables the app.** A new manifest
+  setting `ready: auto | app` (on `tenancy` and on each Postgres service) says who confirms that storage is ready. The
+  default is `auto` for exactly the combination Postgres, mode `shared`, manager `app` (also with no `tenancy`
+  section), and `app` everywhere else; `auto` elsewhere is refused (422). Applying a manifest writes the default out;
+  **a manifest stored before this release says nothing and first keeps the app-confirmed flow**: its apply's preview
+  shows the change of `ready`, and a binding of such an app (shared, kept by the app, no `ready` stored) that has waited
+  in `requested` for more than `MATURA_APP_READY_GRACE` (default `1h`; `off` or `0` turns it off; chart
+  `maturad.appReadyGrace`) is marked `ready` by Matura, labelled "assumed ready: no confirmation from the app after
+  1h", with the audit entry `binding.assumed-ready` naming the rule `legacy-ready-grace`; `ready: app` is never marked
+  and an app that confirms in time is not affected. Matura makes such a binding `ready` itself, with the same events and audit entry
+  as the app's `:ready`, and within seconds of that apply marks the organisations' bindings that are still `requested`
+  ready, so launcher tiles stop saying "setting up" without any call from the app. The app's own register and `:ready` calls stay harmless. An app that really prepares something
+  per organisation and wants the tile to wait writes `"ready": "app"`. Deleting is not changed: Matura never confirms
+  an app's data deletion, whatever `ready` says
+  ([technical specification §7.2, §7.3](docs/spec/02-technical-specification.md)).
 - **A token issued within 5 seconds after a revocation is refused**, as one issued before it, to allow for Keycloak's
   clock being ahead of the database's: someone who signs in again within those seconds is asked once more. maturad
   keeps and lists a revocation for as long as a token it covers could be accepted.
@@ -432,6 +455,16 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Security
 
+- The data lifecycle and the isolation levels were reviewed before release
+  ([review](docs/review/2026-12-02-data-lifecycle-review.md), [ADR 0012](docs/adr/0012-app-data-map.md) §18). Fixed
+  before any release: a kit run that any `evidence:write` token could post for any app, with its own date and hash, set
+  the level customers see; "Database-enforced" and a passing isolation check could rest on one table of many, or on
+  none, and on the check login's policies rather than the app's; a deletion's hold could be lifted by removing the
+  check login or the map, and a zero was believed by a map nobody approved and by a login proven once for every table
+  and for ever; a login that failed its test was used; a reported leak did not lower the level; an app could reset the
+  hold's back-off; overriding a hold and the login's connection test were open to a broad token scope; a large
+  database was scanned in full every hour within a fixed minute; the password fingerprint of a check login went to the
+  audit log; identifiers could hold invisible format characters.
 - Erasure left a person's SCIM records (userName, externalId, addresses, names, enterprise attributes) and group
   memberships behind, and the audit log still showed their userName and externalId. Both are removed, also for people
   erased before this release (migration 0099).
@@ -499,6 +532,10 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Fixed
 
+- **`TestInvitationsPaged` failed now and then** because it compared the invitations' `created_at` as strings, and
+  times are written with trailing zeros left off (`…05.123Z` is earlier than `…05.1231Z` but sorts after it). The list
+  itself was already in a fixed order (created time, then id, newest first, in the query and in the cursor); the test now
+  compares times and ids, and a test shows the old comparison was wrong.
 - Issuing a token no longer locks the person's row, and runs fewer transactions, when their profile has not changed.
   The Keycloak extension sweeps its answer cache at most once a second instead of on every call once it is large.
 - A change of the internal token no longer costs a sign-in outage: `MATURA_INTERNAL_TOKEN_PREVIOUS` (chart
@@ -601,6 +638,109 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Added
 
+- **Conformance kit: isolation probes, suspension, revocation and evidence**
+  ([guide](docs/guide/conformance.md)). The manifest's `conformance` section takes, per resource, `parent` (nested
+  resources: the kit makes the parent records and fills `{parent_id}` and `{<parent name>_id}`), `search` and `export`
+  endpoints next to `read`, `update` and `delete`, and the flags `enforces_suspension`, `enforces_revocation` and
+  `revocation_bound_seconds`; all are validated. New probes, each with a deliberately leaky sample app in the kit's
+  tests that must fail it: `swapped-tenant-*`, `body-organisation`, `foreign-parent-*`, `search-*`, `export-*`,
+  `member-of-both`, `expired-token`, `error-texts`, `guessable-ids` (a warning), `membership-removed-from-one`,
+  `suspension/refused` and `revocation/refused`.
+- **Kit results as evidence.** `matura-conformance --report-to <maturad URL> [--build <version or digest>]` (operator
+  token with the scope `app-conformance:<app slug>` in `MATURA_TOKEN`; `evidence:write` records no kit run) posts the
+  result to `POST /admin/v1/evidence` as the new kind `app-conformance`: the app, the manifest's hash, the kit's
+  version, the time and each check's id and result, no data of the app. maturad validates it (422 for any other field,
+  for counts that do not match, for `passed` that disagrees with the failed checks, for an app it does not hold or a
+  run older than 6 hours; 409 when the run is for another manifest than the one Matura holds), adds its own hash of the
+  manifest and who recorded it, stores it in the installation audit chain as `evidence.app-conformance`, and lists it
+  with the other evidence. It stays current for 30 days from when Matura recorded it. No migration.
+- **App data map** ([ADR 0012](docs/adr/0012-app-data-map.md), accepted). A manifest may declare, in a top-level `data`
+  block, per Postgres service in the `shared` mode, which tables hold an organisation's rows and how each row is tied
+  to it (its own column, a chain of parents, or a prefix), which tables are shared, and who deletes. maturad validates
+  it (422 naming the service and the table; unknown fields inside are refused), stores it normalised, names each map
+  by a hash, shows a change of it in the apply preview as `effect: deletion` and records `app.data_map.changed` in the
+  installation's audit log. It changes nothing else yet: an app's `:deleted` still finishes a deletion alone.
+  **`matura data`** uses it today: `lint` (offline), `plan` (compiles the map against the app's database and reports
+  missing tables or columns, wrong types, tables the map does not name, and missing privileges), `count` and `check`
+  (one organisation's rows per table, read-only, with the verdicts `verified`, `rows_remain`, `incomplete`, `unproven`
+  and `failed`), `grants` (the statements for a login that reads key columns only) and `delete --dry-run`
+  ([data map guide](docs/guide/data-map.md)).
+- **Matura counts after an app says it deleted** ([ADR 0012](docs/adr/0012-app-data-map.md) §5, read-only half;
+  migration 0100). Where an app declares a data map and an operator registers a read-only **check login** for the
+  service (`matura data login set`, or `PUT /admin/v1/apps/{app}/data/{service}/logins/check`, which Matura tests: not a
+  superuser, no `BYPASSRLS`, owns nothing mapped, cannot write; only a login whose test passed is used, and its powers
+  are looked at again before every count), an app's `:deleted` no longer finishes the binding: Matura records the
+  claim, counts the organisation's rows in the app's own database, each table in a short transaction within a time
+  budget (`MATURA_DATA_CHECK_BUDGET`, default 1 minute), and finishes the binding only at zero, against a map a person
+  approved, when the run showed for every table under row-level security that the login sees its rows (this
+  organisation's rows before the deletion with the same login and policies, or another live organisation's now) and
+  that it reads the app's live data. Rows left, a database that cannot be reached, a map that does not cover the
+  database or was not approved, a table where nothing showed the login sees rows, or a database too large for the
+  budget (counted in parts, an hour or more apart) hold the deletion: the binding stays `retiring` with a plain reason, the app gets
+  one `matura.binding.data_held` event, and the check is repeated after a minute, then at up to an hour's distance, so an
+  app that finishes later leaves the hold by itself. The operator's `:data-deleted` word stays the way out: with a check
+  login it queues a count when none is recent, is refused (409 `data-held`, with what was counted) while the count
+  disagrees, and is accepted on purpose with `{"override_hold": true, "reason": "…"}`, which is recorded with what was
+  counted; an override needs an operator's own sign-in. What was in force when the deletion began (the map's hash and
+  the check login) is recorded on the binding (migration 0101): removing the login then needs a person and a reason,
+  dropping or changing the map does not finish the deletion, and an app's repeated `:deleted` does not hurry the
+  check. Without a data map or a login nothing changes. `:deleted` takes an optional `report` of the app's own counts.
+  A person approves a map by its hash (`POST …/data/{service}:approve`; tokens cannot, and a manifest that changes the
+  map removes the approval). New: operator token scopes `data:read`, `data:write` and `data-logins:write`; runs and reports
+  (`GET /admin/v1/data-runs`, `?held=true`); a count when an organisation is deleted; for organisations,
+  `GET /v1/tenants/{tid}/apps/{app}/data` and the lines "What the app holds and who deletes it" on App access;
+  the **Deletions** page shows Matura's count next to each binding; `matura data login|approve|run|runs|report`;
+  metrics `matura_app_data_held` and `matura_app_data_held_oldest_seconds` and the alert `MaturaAppDataHeld`
+  ([upgrade guide](docs/guide/upgrade.md#the-data-lifecycle-migration-0100)). Nothing deletes in an app's database yet.
+- **Isolation check of an app's database** ([ADR 0012](docs/adr/0012-app-data-map.md) §8,
+  [guide](docs/guide/data-map.md#13-isolation-checks); no migration). With the same map and read-only check login,
+  `matura data isolation` (and `GET /admin/v1/apps/{slug}/isolation`, `POST …/data/{service}/isolation-runs`, scopes
+  `data:read` and `data:write`) tells whether the database keeps organisations apart: every table is in the map or
+  excused (and a table with an organisation column that is not is called out), row-level security is enabled **and
+  forced** where the map says the database protects, the app's `runtime_role` is no superuser, has no `BYPASSRLS` and
+  owns nothing, and per sampled organisation a read-only session set to it sees none of another's rows (and none at
+  all with the setting left out). Also counted where the login sees whole tables: rows with no or an unknown
+  organisation, children under another organisation's parent, orphaned rows. Results `passed`, `findings`, `unproven`
+  (nothing wrong, not everything shown: for instance a protected table where fewer than two organisations hold rows;
+  a pass needs every protected table shown) and `failed`, per finding code, as a `data_run` of kind `isolation` with no
+  row, no content and no organisation's id. The reading policies that apply to the app's `runtime_role` are compared
+  with the check login's: one that lets only the runtime role read fails (`rls-role-policies`), one the check cannot
+  compare is unproven (`rls-role-unproven`). **Matura runs it by itself** once a day (`MATURA_ISOLATION_CHECK_EVERY`,
+  chart `maturad.isolationCheckEvery`, `off` or 1 to 648 hours, jittered, one check per service at a time, one per
+  provisioner round, each count in a transaction of its own and capped, within a budget,
+  `MATURA_ISOLATION_CHECK_BUDGET`, default 2 minutes) and again when the map changes. New: metrics
+  `matura_app_isolation_*`, alerts `MaturaIsolationCheckFailing` and `MaturaIsolationCheckStale` (threshold
+  `isolationCheckStaleSeconds`, 259200), the readiness control `install-app-isolation` (also on the trust page), the
+  audit entry `app.isolation_checked`, and `matura data grants --from-database` also grants the foreign-key columns the
+  link check reads. A pass says nothing about whether the app sets the organisation on each request: that is the
+  conformance kit's mark.
+- **Isolation levels** ([guide](docs/guide/isolation-levels.md), [ADR 0012](docs/adr/0012-app-data-map.md) §17; no
+  migration). Matura works out, per app and each time it is read, how the app keeps organisations apart: *Not declared*,
+  *Door only*, *Verified by probes (reported)*, *Database-enforced* or *Separate storage*, each with the date of its
+  evidence and a list of what it does not cover. A conformance kit run counts when it is the latest, recorded at most 30
+  days ago for the manifest Matura holds, has no failed check and tested a kind of record across organisations; it is
+  told to customers as the operator's report, never as a test Matura made, and one that saw an organisation reach
+  another's records caps the level at *Door only*. The database check counts when it passed with the current map within
+  30 days on every shareable database service whose map names at least one table the database protects (the line says
+  in how many of the map's tables); anything else is shown as not counted, with the reason, and the level falls back. Shown to operators on the app's page (`level` in `GET
+  /admin/v1/apps/{slug}/isolation`), to organisation admins under the app on App access (`isolation` in `GET
+  /v1/tenants/{tid}/apps/{app}/data`) and in one line on the app's tile (`isolation` in `GET /v1/portal/{org}/apps`).
+  The kit now also sends `registered_hash`, its hash of the manifest after Matura's own reading of it, which Matura
+  compares with its own when it records the run. A declared integration profile (plug-and-play
+  P2) does not exist yet, so "Not declared" and "Door only" are told apart by what the app declares.
+- **The operator's portal covers an app's data lifecycle.** The app's page has **Separation between organisations**,
+  **Data map and database login** (approve the map; register, test, replace and remove the read-only counting login with
+  a password that is typed once and kept nowhere in the page; print the grants; ask for an isolation check) and **Runs**
+  with their reports. **Deletions** lists the deletions Matura's count holds, and **Count now** asks for a count of an
+  organisation's rows. They load as chunks of their own.
+- **What a binding waits for is shown.** Bindings in `GET /v1/tenants/{tid}/bindings` and in the app's own reads
+  carry `waiting_for` (`app`, `operator` or `matura`), `waiting` (in words) and `waiting_since`; the portal shows them
+  in the organisation's apps. The metric `matura_app_binding_oldest_waiting_seconds` and the alert
+  `MaturaAppBindingWaiting` (threshold `appBindingWaitingSeconds`, 3600) report app-managed bindings that wait too
+  long ([alerts](docs/guide/alerts.md#maturaappbindingwaiting)).
+- **An operator page for deleted organisations that wait** lists, per organisation in `deleting`, each binding, how
+  long it has waited and who must act, with the operator's confirmation that an app's data is gone, behind a dialog
+  and audited with the operator's name.
 - **`maturad reconcile`** compares the database with Keycloak and the data servers, for after a restore
   (`--after-restore`, `--repair`, `--json`; exit status 2 while differences or unchecked things remain). Not yet run
   against a restored installation ([reconcile](docs/guide/backup.md#reconcile-after-a-restore)).

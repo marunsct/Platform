@@ -47,12 +47,23 @@ func (s *Store) ListPlacements(ctx context.Context, sc Scope, tenantID uuid.UUID
 func (s *Store) ListTenantBindings(ctx context.Context, sc Scope, tenantID uuid.UUID) ([]Binding, error) {
 	var out []Binding
 	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT `+bindingCols+` FROM binding WHERE tenant_id = $1
+		rows, err := tx.Query(ctx, `SELECT `+bindingColsWaiting+` FROM binding WHERE tenant_id = $1
 			ORDER BY app_id, service <> 'main', service`, tenantID)
 		if err != nil {
 			return err
 		}
-		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (Binding, error) { return scanBinding(r) })
+		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (Binding, error) { return scanBindingWaiting(r, s.readyGrace) })
+		if err != nil {
+			return err
+		}
+		bs := make([]uuid.UUID, len(out))
+		for i, b := range out {
+			bs[i] = b.ID
+		}
+		checks, err := latestChecks(ctx, tx, bs)
+		for i := range out {
+			out[i].DataCheck = checks[out[i].ID]
+		}
 		return err
 	})
 	return out, err
@@ -91,7 +102,13 @@ func (s *Store) PlacementReady(ctx context.Context, app App, tenantID uuid.UUID)
 
 // PlacementDataDeleted records that the app deleted a retiring tenant's data.
 func (s *Store) PlacementDataDeleted(ctx context.Context, app App, tenantID uuid.UUID) (Placement, error) {
-	b, err := s.BindingDataDeleted(ctx, app, tenantID, MainService)
+	return s.PlacementDataDeletedWith(ctx, app, tenantID, nil)
+}
+
+// PlacementDataDeletedWith is PlacementDataDeleted with the app's own account of what it deleted.
+func (s *Store) PlacementDataDeletedWith(ctx context.Context, app App, tenantID uuid.UUID,
+	report *AppDataReport) (Placement, error) {
+	b, err := s.BindingDataDeletedWith(ctx, app, tenantID, MainService, report)
 	return b.Placement(), err
 }
 

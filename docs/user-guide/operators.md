@@ -90,6 +90,11 @@ The developer writes it ([example](developers.md#how-to-register-your-app)).
 
 - **Change an app:** open it, click **Update from manifest**, preview, then **Apply changes**.
 - **Change roles:** use **New role**, **Edit** or **Delete** on the app's page. This applies to every organisation.
+- **Apps registered before this release** whose manifest does not say who confirms the app's storage: if the app
+  keeps its data in shared tables, and does not confirm an organisation's storage within an hour
+  (`MATURA_APP_READY_GRACE`, chart `maturad.appReadyGrace`; `off` turns it off), Matura marks it ready itself, shows
+  "assumed ready: no confirmation from the app after 1h" and writes `binding.assumed-ready` to the organisation's audit
+  log. An app whose manifest says `"ready": "app"` is never marked: Matura waits as long as it takes.
 
 ## How to give an app a secret or a webhook
 
@@ -142,6 +147,158 @@ Open **Tenants** and click the organisation.
 | Delete | **Delete** | Set days until final removal (empty means 30), type the address name. |
 | Undo a deletion | **Restore** | Works only before the removal date. |
 | Unlock a locked-out organisation | **Lift IP allow-list** | |
+
+## How to see what a deleted organisation still waits for
+
+Open **Deletions** (under **Customers**). It lists organisations whose time to restore has passed and whose apps have
+not all said that they deleted the organisation's data. For each organisation you see every app and service, its state,
+since when it has waited and who must act: usually the app, which has to call `:deleted` when its data is gone. Matura
+never assumes that, whatever the app's manifest says.
+
+If you know an app's data of the organisation is gone (the app was removed, or you deleted the rows yourself), click
+**Confirm data is gone** on that service. The dialog says what this does: the service is recorded as deleted, the
+organisation can no longer be restored once all its services are, and your name is recorded in the organisation's and
+the installation's audit logs. Matura cannot check the claim, so confirm only what you know. The same action is
+`POST /admin/v1/tenants/{tid}/apps/{app}/bindings/{service}:data-deleted`.
+
+If the app's manifest declares a data map (a `data` block) and you
+[registered a check login](#how-to-register-the-login-matura-counts-with) for the service, Matura does not take the
+app's word for it. When the app says it deleted the organisation's data, Matura counts the organisation's rows in the
+app's own database and finishes the service only when the count is zero, the count showed (table by table, in that very
+run) that the login sees the rows it counts, and you approved the map it counts by. The **Matura's count** column shows the
+latest result: *Counted: nothing is left*, or *6 rows remain in 2 tables*, or that the count could not be made.
+
+When the count disagrees, the deletion is **held**: the service stays `retiring`, and **Who must act** says who. If rows
+remain, it is the app: it has to delete the rest, and Matura counts again after a minute, then at longer distances up to
+an hour, so an app that finishes later leaves the hold by itself. If the database could not be reached, the login was
+refused or never tested, the map does not cover every table or has not been approved, or nothing in the run showed that
+the login sees the rows of some table (so that a zero there proves nothing; the report names the table), it is you: fix
+the check, or confirm on purpose. A database too large to count within the time budget (`MATURA_DATA_CHECK_BUDGET`) is
+counted in parts, an hour or more apart.
+
+**A hold is not lifted by removing the check.** When an organisation's deletion began with a check login and a map in
+force, removing the login (only from your own sign-in, with a reason, while organisations are being deleted) or a
+manifest that drops or changes the map does not finish it: the deletion stays held, with the reason, until the check
+can be made again against an approved map, or you confirm on purpose. Each such change is in the organisation's audit
+log.
+
+**Confirm data is gone** then works like this:
+
+- No count in the last hour: Matura starts one and tells you so (*Matura is counting*). Click again when it has
+  finished.
+- The latest count is zero: the service is finished.
+- The latest count is anything else: Matura refuses and says what it counted. You can still confirm, from your own
+  sign-in (an operator token cannot), by typing the organisation's address name and giving a reason of 10 to 500
+  characters. The reason and what was counted go into the
+  organisation's and the installation's audit logs; the customer's report says that you confirmed the deletion while
+  rows were still counted, without your reason.
+- No check login registered for the service: your word, as always. The report says *not checked*.
+
+**Held by Matura's count**, at the top of the page, lists the deletions that are held, with the app, the service and what
+was counted; the organisation's table below is where you confirm on purpose. **Count now** on a service whose app manages
+its own data asks Matura to count the organisation's rows at once with the registered login (it answers *the service has
+no registered check login* when there is none). The result appears in the **Matura's count** column after a minute.
+
+Two alerts help: `MaturaAppBindingWaiting` fires when an app has waited more than an hour for something it must
+confirm ([alerts](../guide/alerts.md#maturaappbindingwaiting)), and `MaturaAppDataHeld` when a held deletion has
+waited more than an hour since the app's claim ([alerts](../guide/alerts.md#maturaappdataheld)).
+
+## How to register the login Matura counts with
+
+Matura counts an organisation's rows in an app's own database with a login you register for each service that has a
+data map. It can only read the key columns of the mapped tables: no content, no secret column.
+
+**In the portal.** Open **Apps**, the app, and **Data map and database login**. For each service there:
+
+- **Show grants**: type the name of the database role and press **Print statements**. You get the statements of step 1
+  below to copy and run yourself.
+- **Register login** (or **Replace login**): host, port, database, user name, password and connection security. The
+  password field does not show what you type, the page does not keep it, and it is not shown again; maturad stores it
+  sealed. If the server refuses the login, the field is cleared and the reason is shown.
+- **Test login**: the codes of step 3 in words (once every 30 seconds at most). **Remove login** asks first, and while
+  organisations that use the app are being deleted it asks for a reason.
+- **Approve this map**: shows the map's hash and what a deletion would remove; your own decision, recorded with your
+  name. A deletion finishes on Matura's count only against an approved map. A changed map needs a new approval.
+- **Run isolation check**: asks for the check of the next section now. It needs a registered login.
+
+**Runs** at the bottom of the page lists the app's counts and isolation checks with their results; **Report** opens one.
+The same steps in the command line follow.
+
+1. Print the statements that make the role, and run them yourself as the owner of the app's tables (Matura never runs
+   them). Give the role a password:
+
+   ```
+   matura data grants --manifest manifest.json --purpose check --role matura_check
+   ```
+
+   or `GET /admin/v1/apps/{app}/data/{service}/grants?role=matura_check`. The role must be able to reach the database
+   from where maturad runs: on Compose or Kubernetes that may need one more network line.
+2. Register it. The password is read from an environment variable or a file, never an argument:
+
+   ```
+   MATURA_DATA_PASSWORD=… matura data login set --app notes --host db.internal --database notes \
+       --username matura_check --sslmode require
+   ```
+
+   A private address is fine; link-local and cloud metadata addresses are refused. An operator token with the scope
+   `data-logins:write` may register, test and remove a check login (removing it while organisations are being deleted
+   needs your own sign-in). A login that can delete (`--purpose delete`) is a person's own
+   decision: sign in as an operator, a token is refused. Nothing in this version deletes with it.
+3. Test it: `matura data login test --app notes`. The answer is a list of codes: the login is not a superuser and does
+   not bypass row-level security, owns no mapped table, cannot truncate, insert, create or write; the map fits the
+   database; and, where the app uses row-level security, whether a row of one of its live organisations was seen
+   (`not-proven` means none was seen yet: it is accepted). Matura uses the login only once this test passed, and looks
+   again at what it can do before every count. Each count shows again, table by table, that the login sees the rows:
+   the test alone never makes a later zero believable.
+4. See what Matura sees before a deletion: `matura data run --app notes --tenant <id> --kind plan --wait` counts, and
+   changes nothing. Matura also makes one such count by itself when an organisation is deleted, and again when the
+   grace period ends; the **Deletions** page shows it.
+
+Reports are in the **Deletions** page, with `matura data runs --app notes --tenant <id>` and `matura data report --run
+<id>`, and under `GET /admin/v1/data-runs` (`?held=true` lists the held deletions). A report holds table names, counts,
+times and codes: never a row, a column's content or a host name.
+
+**Approving a map** is a person's decision too: `matura data approve --app notes --manifest manifest.json` (or
+`POST /admin/v1/apps/{app}/data/{service}:approve` with the hash you read). A count finishes a deletion only against an
+approved map (otherwise the deletion is held as *unapproved*), a map that Matura or an agent deletes by will need it
+too, and a manifest that changes the map removes the approval. The preview of a manifest update says *changes what Matura deletes or checks* when it changes a map.
+
+## How to check that an app's database keeps organisations apart
+
+For an app that keeps all organisations in one database, Matura can ask the database itself, with the login of the
+previous section (it reads, and writes nothing). It is on by itself once the service has a data map and a registered
+check login: Matura checks each service daily and again when the map changes.
+
+1. Read the latest result: `matura data isolation --app notes` (or `GET /admin/v1/apps/notes/isolation`; the portal
+   shows the readiness control `install-app-isolation`). Exit 0 means `passed`.
+2. To check now: `matura data isolation --app notes --run --wait`.
+3. Read the findings: each names a table and what is wrong (the data map guide's
+   [section 13](../guide/data-map.md#13-isolation-checks) lists them). `findings` needs the app's maker or you to act;
+   `unproven` means nothing wrong was found and not everything could be shown: most often the map has no
+   `runtime_role`, or in some protected table fewer than two organisations hold rows yet (every such table must be
+   shown, not one), or the app's runtime role meets a policy the check login does not; `failed` means the check could not be made (the same causes as for
+   counting: the network path or the login).
+4. To try it on a copy of the database first: `matura data isolation --manifest manifest.json --tenant <id> --tenant
+   <id of another>` with `DATABASE_URL` set to the check login.
+
+**What the portal tells customers.** From this check, the conformance kit and the app's declaration, Matura works out an
+[isolation level](../guide/isolation-levels.md) for each app and shows it, with the date of its evidence and what it does
+not cover, on the app's page here (**Separation between organisations**), to organisation admins under the app on **App
+access**, and in one line on the app's tile in the organisation's portal. The five levels are *Not declared*, *Door only*,
+*Verified by probes (reported)*, *Database-enforced* and *Separate storage*. Evidence older than 30 days, for another
+version of the manifest or of the data map, or with a failed check does not count: the level falls back, and the page
+says why; a kit run that found one organisation reaching another's records keeps the app at *Door only* until a later
+run passes. To raise a level, run the kit with `--report-to` and a token of the scope `app-conformance:<app slug>` (see
+[Recording the result in Matura](../guide/conformance.md#recording-the-result-in-matura)) and register and test the
+check login. A kit result is your report about the copy of the app you tested, and customers are told so; the page
+shows who recorded it.
+
+What to tell a customer: *"At the time of the check, the database hid one organisation's rows from a session set to
+another, in the tables the app's maker says the database protects; no table with an organisation column was left out of
+what is checked; and the login the app uses cannot go round the policies."* Do not tell them more: the check does not
+show that the app asks for the right organisation on each request (the conformance kit shows that), it does not look at
+the tables the app protects by its own code (they are listed as exceptions), and it is a statement about one moment.
+Alerts: `MaturaIsolationCheckFailing` and `MaturaIsolationCheckStale` ([alerts](../guide/alerts.md)).
 
 ## How to get support access
 

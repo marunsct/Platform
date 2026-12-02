@@ -8,6 +8,8 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+
+	"github.com/marunsct/Platform/internal/datamap"
 )
 
 // ApplyResult is what applying a manifest did, or with a dry run would do.
@@ -30,6 +32,80 @@ type ManifestChange struct {
 	Action string `json:"action"` // added, changed or removed
 	Before any    `json:"before,omitempty"`
 	After  any    `json:"after,omitempty"`
+	// Effect says what a change means beyond its value; "deletion" for a change of a data map: it changes what Matura
+	// deletes or checks (ADR 0012 §3.8).
+	Effect string `json:"effect,omitempty"`
+}
+
+// EffectDeletion marks the change of a data map in a preview.
+const EffectDeletion = "deletion"
+
+// DataMapChange is a service whose data map an apply adds, changes or removes, by its hash.
+type DataMapChange struct {
+	Service       string   `json:"service"`
+	Action        string   `json:"action"` // added, changed or removed
+	OldHash       string   `json:"old_hash,omitempty"`
+	NewHash       string   `json:"new_hash,omitempty"`
+	OldBy         string   `json:"old_by,omitempty"`
+	NewBy         string   `json:"new_by,omitempty"`
+	TablesAdded   []string `json:"tables_added,omitempty"`
+	TablesRemoved []string `json:"tables_removed,omitempty"`
+}
+
+// dataMapChanges compares the data maps of two normalised manifests service by service.
+func dataMapChanges(old *Manifest, next Manifest) []DataMapChange {
+	mapsOf := func(m *Manifest) map[string]*datamap.Map {
+		if m == nil || m.Data == nil {
+			return nil
+		}
+		return m.Data.Services
+	}
+	before, after := mapsOf(old), mapsOf(&next)
+	names := slices.Collect(maps.Keys(before))
+	for n := range after {
+		if _, ok := before[n]; !ok {
+			names = append(names, n)
+		}
+	}
+	slices.Sort(names)
+	var out []DataMapChange
+	for _, n := range names {
+		b, a := before[n], after[n]
+		c := DataMapChange{Service: n}
+		tables := map[string]int{}
+		if b != nil {
+			c.OldHash, c.OldBy = b.Hash(), b.Delete.By
+			for _, t := range b.Tables {
+				tables[t.Name]--
+			}
+		}
+		if a != nil {
+			c.NewHash, c.NewBy = a.Hash(), a.Delete.By
+			for _, t := range a.Tables {
+				tables[t.Name]++
+			}
+		}
+		switch {
+		case c.OldHash == c.NewHash:
+			continue
+		case b == nil:
+			c.Action = "added"
+		case a == nil:
+			c.Action = "removed"
+		default:
+			c.Action = "changed"
+		}
+		for _, t := range slices.Sorted(maps.Keys(tables)) {
+			switch tables[t] {
+			case 1:
+				c.TablesAdded = append(c.TablesAdded, t)
+			case -1:
+				c.TablesRemoved = append(c.TablesRemoved, t)
+			}
+		}
+		out = append(out, c)
+	}
+	return out
 }
 
 // RoleChange is what an apply does to one of the app's roles.
@@ -77,6 +153,18 @@ func manifestChanges(old *Manifest, next Manifest) ([]ManifestChange, error) {
 	}
 	out := []ManifestChange{}
 	diffObjects(&out, "", before, after)
+	// one line per data map that changes, saying so: it changes what Matura deletes or checks
+	for _, c := range dataMapChanges(old, next) {
+		mc := ManifestChange{Path: "data.services." + c.Service, Action: c.Action, Effect: EffectDeletion}
+		if c.OldHash != "" {
+			mc.Before = map[string]any{"hash": c.OldHash, "delete_by": c.OldBy}
+		}
+		if c.NewHash != "" {
+			mc.After = map[string]any{"hash": c.NewHash, "delete_by": c.NewBy, "tables_added": c.TablesAdded,
+				"tables_removed": c.TablesRemoved}
+		}
+		out = append(out, mc)
+	}
 	return out, nil
 }
 

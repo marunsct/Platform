@@ -193,6 +193,16 @@ type portalApp struct {
 	URL         string   `json:"url,omitempty"`
 	Roles       []string `json:"roles"`
 	State       string   `json:"state"`
+	// Isolation is how the app keeps organisations apart, as the isolation level says it, in a line short enough for a
+	// tile (docs/guide/isolation-levels.md). Left out when it cannot be read.
+	Isolation *portalIsolation `json:"isolation,omitempty"`
+}
+
+// portalIsolation is the short form of an app's isolation level.
+type portalIsolation struct {
+	Level string `json:"level"`
+	Label string `json:"label"`
+	Short string `json:"short"`
 }
 
 // listPortalApps is GET /v1/portal/{org}/apps: the launcher's launchable items for the caller; one being set up has
@@ -208,6 +218,16 @@ func (s *Server) listPortalApps(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := []portalApp{}
+	var slugs []string
+	for _, it := range items {
+		if it.Launchable {
+			slugs = append(slugs, it.App)
+		}
+	}
+	levels, err := s.store.PublicLevels(r.Context(), t.ID, slugs)
+	if err != nil { // the level is information: the tiles are shown without it
+		s.log.WarnContext(r.Context(), "reading the isolation levels of an organisation's apps", "err", err)
+	}
 	for _, it := range items {
 		if !it.Launchable {
 			continue
@@ -216,6 +236,9 @@ func (s *Server) listPortalApps(w http.ResponseWriter, r *http.Request) {
 			Roles: nonNil(it.Roles), State: it.State}
 		if a.State != "ready" {
 			a.URL = ""
+		}
+		if lv, ok := levels[it.App]; ok {
+			a.Isolation = &portalIsolation{Level: lv.Level, Label: lv.Label, Short: lv.Short}
 		}
 		out = append(out, a)
 	}

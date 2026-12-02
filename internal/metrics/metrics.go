@@ -202,6 +202,14 @@ func (m *Registry) backlog(b *strings.Builder, bl store.Backlog) {
 	count("matura_bindings_failed", "Bindings whose provisioning failed.", bl.BindingsFailed)
 	gauge(b, "matura_binding_oldest_requested_seconds",
 		"Longest a binding maturad provisions has been waiting to be provisioned.", bl.OldestRequestedBindingAge)
+	gauge(b, "matura_app_binding_oldest_waiting_seconds",
+		"Longest a binding an app manages has been waiting for the app: to confirm its storage, or in a deleted "+
+			"organisation to confirm its data is deleted.", bl.OldestAppBindingWaitAge)
+	count("matura_app_data_held", "Deletions held: the app said an organisation's data is gone and Matura's count "+
+		"disagrees or could not be made.", bl.DataHeld)
+	gauge(b, "matura_app_data_held_oldest_seconds", "Longest a held deletion has waited since the app's claim.",
+		bl.OldestDataHeldAge)
+	m.isolation(b, bl.Isolation)
 	count("matura_password_changes_failing", "Bindings whose password change failed and is being tried again.",
 		bl.PasswordChangesFailing)
 	count("matura_drift_findings", "Bindings whose last drift check found something it could not repair.",
@@ -244,6 +252,57 @@ func (m *Registry) backlog(b *strings.Builder, bl store.Backlog) {
 	}
 	gauge(b, "matura_billing_export_failing", "1 when the last export to the billing provider ended in an error.",
 		failing)
+}
+
+// isolation writes the latest isolation check of each app's service that has a map and a check login (ADR 0012 §8):
+// whether it found a problem, whether it could show nothing, and how long ago one passed (or, for a service that never
+// did, how long ago its login was registered). Apps are few, and their names are the operator's own.
+func (m *Registry) isolation(b *strings.Builder, states []store.IsolationState) {
+	failing, unproven, age := 0, 0, 0.0
+	type line struct {
+		labels            string
+		failing, unproven float64
+		sincePass         float64
+	}
+	lines := make([]line, 0, len(states))
+	for _, st := range states {
+		l := line{labels: fmt.Sprintf("app=%q,service=%q", st.App, st.Service)}
+		switch st.Result {
+		case "findings":
+			l.failing = 1
+			failing++
+		case "unproven", "failed":
+			l.unproven = 1
+			unproven++
+		}
+		since := st.Since
+		if st.LastPassedAt != nil {
+			since = *st.LastPassedAt
+		}
+		l.sincePass = max(time.Since(since).Seconds(), 0)
+		age = max(age, l.sincePass)
+		lines = append(lines, l)
+	}
+	count := func(name, help string, v int) { gauge(b, name, help, float64(v)) }
+	count("matura_app_isolation_checked", "App services with a data map and a check login, which are checked for the "+
+		"separation of organisations.", len(states))
+	count("matura_app_isolation_checks_failing", "App services whose latest isolation check found a problem.", failing)
+	count("matura_app_isolation_checks_unproven", "App services whose latest isolation check could not show the "+
+		"separation or could not be made.", unproven)
+	gauge(b, "matura_app_isolation_oldest_pass_seconds", "Longest since an app service's isolation check last passed; "+
+		"for one that never has, since its check login was registered.", age)
+	series := func(name, help string, value func(line) float64) {
+		fmt.Fprintf(b, "# HELP %s %s\n# TYPE %s gauge\n", name, help, name)
+		for _, l := range lines {
+			fmt.Fprintf(b, "%s{%s} %g\n", name, l.labels, value(l))
+		}
+	}
+	series("matura_app_isolation_failing", "1 when the app service's latest isolation check found a problem.",
+		func(l line) float64 { return l.failing })
+	series("matura_app_isolation_unproven", "1 when the app service's latest isolation check could not show the "+
+		"separation or could not be made.", func(l line) float64 { return l.unproven })
+	series("matura_app_isolation_last_pass_age_seconds", "Seconds since the app service's isolation check last passed; "+
+		"for a service that never has, since its check login was registered.", func(l line) float64 { return l.sincePass })
 }
 
 // process writes what this process is and uses.

@@ -1,0 +1,18 @@
+-- A check login for Matura, for the data map sha256:1a26d3e813871e0f75b36b46ebf8098f395cea2b3a246f73aafe7b6890b5aa4e (ADR 0012 §4.6).
+-- Run as the owner of the tables. Matura never runs these statements.
+-- It can read the key columns of the mapped tables and nothing else: no content, no secret column.
+-- Policies of the app that read columns of other tables need those columns too; `matura data grants --from-database` adds them.
+-- If the database holds Matura's contract tables (matura_*), `--from-database` adds their key columns.
+CREATE ROLE "matura_check" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT CONNECTION LIMIT 2;
+-- ALTER ROLE "matura_check" PASSWORD '…';  -- set it yourself, and register the login with Matura
+-- GRANT CONNECT ON DATABASE your_database TO "matura_check";  -- when PUBLIC may not connect
+GRANT USAGE ON SCHEMA "public" TO "matura_check";
+GRANT SELECT ("action", "org_id") ON TABLE "public"."audit_log" TO "matura_check";
+GRANT SELECT ("thread_id") ON TABLE "public"."checkpoints" TO "matura_check";
+GRANT SELECT ("id") ON TABLE "public"."organization" TO "matura_check";
+GRANT SELECT ("id", "org_id") ON TABLE "public"."project" TO "matura_check";
+GRANT SELECT ("thread_id") ON TABLE "public"."run" TO "matura_check";
+GRANT SELECT ("prefix") ON TABLE "public"."store" TO "matura_check";
+GRANT SELECT ("prefix") ON TABLE "public"."store_vectors" TO "matura_check";
+GRANT SELECT ("id", "workflow_id") ON TABLE "public"."thread" TO "matura_check";
+GRANT SELECT ("id", "project_id") ON TABLE "public"."workflow" TO "matura_check";

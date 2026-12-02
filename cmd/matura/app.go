@@ -119,6 +119,7 @@ type change struct {
 	Action string          `json:"action"`
 	Before json.RawMessage `json:"before"`
 	After  json.RawMessage `json:"after"`
+	Effect string          `json:"effect"` // "deletion": a data map's change (ADR 0012)
 }
 
 // refusal is maturad saying no to a manifest, as opposed to not being able to ask.
@@ -299,6 +300,9 @@ func printChanges(w io.Writer, indent string, changes []change) {
 			fmt.Fprintf(w, "%sremoved  %s: %s\n", indent, c.Path, c.Before)
 		default:
 			fmt.Fprintf(w, "%s%-8s %s: %s -> %s\n", indent, c.Action, c.Path, c.Before, c.After)
+		}
+		if c.Effect == "deletion" {
+			fmt.Fprintf(w, "%s         this changes what Matura deletes or checks for the app's organisations\n", indent)
 		}
 	}
 }

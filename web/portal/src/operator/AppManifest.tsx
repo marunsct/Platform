@@ -74,6 +74,36 @@ function Client({ result: r }: { result: ApplyResult }) {
   );
 }
 
+/** What the app says it holds in its own databases, and who deletes it (ADR 0012 §3): read-only. */
+function DataLine({ result: r }: { result: ApplyResult }) {
+  const d = r.app.manifest.data;
+  const deletion = r.changes.filter((c) => c.effect === "deletion");
+  if (!d && !deletion.length) return null;
+  const by = (b?: string) => (b === "matura" ? "Matura deletes them" : b === "agent" ? "Matura's agent beside the app deletes them" : "the app deletes them itself");
+  return (
+    <section aria-label="What this app holds" className="flex flex-col gap-1 text-body text-fg-muted">
+      <h3 className="text-small font-medium text-fg">What this app holds and who deletes it</h3>
+      {d ? (
+        <ul className="flex flex-col gap-0.5">
+          {Object.entries(d.services).map(([name, m]) => (
+            <li key={name}>
+              <span className="font-mono text-fg">{name}</span>: {m.tables?.length ?? 0} tables; {by(m.delete?.by)}.
+            </li>
+          ))}
+          {d.outside?.length ? <li>{d.outside.length} thing{d.outside.length === 1 ? "" : "s"} it holds outside, which Matura does not delete.</li> : null}
+        </ul>
+      ) : (
+        <p>The app no longer declares what it holds.</p>
+      )}
+      {deletion.length ? (
+        <p>
+          <Badge tone="warning">changes what Matura deletes or checks</Badge> An operator approves a changed map again before Matura deletes by it.
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
 function Preview({ result: r }: { result: ApplyResult }) {
   if (!r.changed) {
     return (
@@ -83,6 +113,7 @@ function Preview({ result: r }: { result: ApplyResult }) {
           <span className="font-medium">{r.app.name}</span>
           {clientWork(r) ? "." : " already has this manifest."}
         </p>
+        <DataLine result={r} />
         <Client result={r} />
       </div>
     );
@@ -124,6 +155,7 @@ function Preview({ result: r }: { result: ApplyResult }) {
           ))}
         </ul>
       ) : null}
+      <DataLine result={r} />
       <Client result={r} />
     </section>
   );

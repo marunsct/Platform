@@ -72,6 +72,7 @@ a large installation takes a while; the trust page keeps its result for five min
 | [install-audit-chain](#install-audit-chain) | The installation audit log verifies | installation | yes | CC7.2 | A.8.15 | | | |
 | [install-webhooks](#install-webhooks) | Webhook deliveries to apps are healthy | installation | | | | | | |
 | [install-restore-test](#install-restore-test) | Backups are restored and checked regularly | installation | yes | A1.3 | A.8.13 | Art. 32(1)(c), 32(1)(d) | | |
+| [install-app-isolation](#install-app-isolation) | Apps' databases are checked for the separation of organisations | installation | yes | CC6.1 | A.8.3 | Art. 32(1)(b) | | |
 | [install-access-review](#install-access-review) | Access is reviewed at least quarterly | installation | yes | CC6.2, CC6.3 | A.5.18 | | | |
 | [install-vulnerability-scan](#install-vulnerability-scan) | Images and dependencies are scanned for vulnerabilities | installation | yes | CC7.1 | A.8.8 | | | |
 | [tenant-audit-chain](#tenant-audit-chain) | Every tenant's audit log verifies | tenant | yes | CC7.2 | A.8.15 | | | |
@@ -195,6 +196,19 @@ Passes when the newest restore-test evidence passed and is at most 35 days old. 
 into throwaway databases, compares row counts and posts the result (passed or failed, with per-database details) to
 `POST /admin/v1/evidence`. See [backups](backup.md).
 
+### install-app-isolation
+
+Not applicable until an app has both a [data map](data-map.md) and a registered check login. Then Matura checks each
+such app service daily (`MATURA_ISOLATION_CHECK_EVERY`) and again when its map changes, read only
+([isolation checks](data-map.md#13-isolation-checks)), and the control passes when the latest check of every one passed,
+with the map as it is now, within three periods (at least three days). It fails, naming the services, when a check found
+a problem, could not show the separation, could not be made, has not run yet, or is out of date. It is a statement about
+the databases of the apps that opted in, and about the database only: whether an app asks its database for the right
+organisation on each request is shown by the conformance kit. Fix: open the result (`matura data isolation --app NAME`),
+correct what each finding names, and run the check again (`--run`). The alerts are
+[MaturaIsolationCheckFailing](alerts.md#maturaisolationcheckfailing) and
+[MaturaIsolationCheckStale](alerts.md#maturaisolationcheckstale).
+
 ### install-access-review
 
 Passes when an access review passed in the last 92 days. Review installation operators and each organisation's
@@ -282,11 +296,15 @@ Optional: passes when the tenant set `ip_allowlist`; a tenant without one is not
 
 ## Evidence
 
-`POST /admin/v1/evidence` (operators) records evidence of kind `restore-test`, `access-review` or
-`vulnerability-scan` with `passed` and optional `details` (a JSON object up to 16 KiB). It is written to the
+`POST /admin/v1/evidence` (operators) records evidence of kind `restore-test`, `access-review`,
+`vulnerability-scan` or `app-conformance` with `passed` and optional `details` (a JSON object up to 16 KiB; for
+`app-conformance`, which the [conformance kit](conformance.md#recording-the-result-in-matura) posts, a checked record of
+up to 128 KiB). It is written to the
 installation audit chain as action `evidence.<kind>`, so it is hash-chained and cannot be changed or deleted
 through maturad. `GET /admin/v1/evidence?kind=` lists it newest first. Restore tests and scans stay current for 35
-days, access reviews for 92.
+days, access reviews for 92, kit results for 30. A kit result is not a control of this report: it is the evidence behind an app's isolation level.
+A token records it only with the scope `app-conformance:<app slug>` of that app, not with `evidence:write`, and Matura
+records it only for the manifest it holds (409 otherwise) and within 6 hours of the run.
 
 ## OSCAL and JSON export
 

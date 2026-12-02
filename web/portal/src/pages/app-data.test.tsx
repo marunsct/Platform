@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: Apache-2.0
+// @vitest-environment jsdom
+// What an app holds of an organisation's data and who deletes it, on the organisation's apps page (ADR 0012 §9).
+import { screen, within } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import { problem, renderPortal, signedIn, type Routes } from "../test/harness";
+
+const app = { id: "a1", slug: "agentcanvas", name: "AgentCanvas", client_id: "agentcanvas", status: "active", version: 1, manifest: { slug: "agentcanvas", name: "AgentCanvas", default_role: "viewer" } };
+const binding = { id: "b1", tenant_id: "t1", app_id: "a1", service: "main", kind: "postgres", mode: "shared", manager: "app", state: "ready", location_label: "kept by the app", database_name: null, schema_name: null };
+
+const routes = (data: Routes[string], over: Routes = {}): Routes => ({
+  ...signedIn("owner"),
+  "GET /v1/apps": { body: { items: [app] } },
+  "GET /v1/tenants/t1/apps": { body: { items: [{ app: "agentcanvas", status: "enabled", placement: { mode: "shared", manager: "app", state: "ready" } }] } },
+  "GET /v1/tenants/t1/grants": { body: { items: [] } },
+  "GET /v1/tenants/t1/members": { body: { items: [] } },
+  "GET /v1/tenants/t1/workspaces": { body: { items: [] } },
+  "GET /v1/tenants/t1/bindings": { body: { items: [binding] } },
+  "GET /v1/tenants/t1/apps/agentcanvas/data": data,
+  ...over,
+});
+
+describe("what an app holds", () => {
+  it("says who deletes, whether Matura counts, what is kept and what stays outside", async () => {
+    renderPortal("/t/t1/apps", routes({
+      body: {
+        app: "agentcanvas",
+        declared: true,
+        services: [
+          {
+            service: "main",
+            delete_by: "agent",
+            tables: 67,
+            checked: true,
+            files: ["workspaces"],
+            kept: [{ table: "public.organization", reason: "the organisation's row stays as a tombstone that proves the deletion" }],
+            last_check: { run_id: "r1", kind: "check", result: "verified", runner: "matura", finished_at: "2026-12-20T10:00:00Z", counted: 0, kept: 2, remaining: 0, tables_with_rows: 0 },
+          },
+        ],
+        outside: [
+          { what: "Traces sent to the tracing tool a project chose", who: "customer" },
+          { what: "Database dumps and archives of the project folders", who: "operator" },
+        ],
+      },
+    }));
+    const lines = within(await screen.findByRole("region", { name: "What AgentCanvas holds" }));
+    expect(lines.getByText(/keeps this organisation's records in 67 tables of its own database. Matura's agent beside the app deletes them when the organisation is deleted, after the grace period/)).toBeTruthy();
+    expect(lines.getByText(/Matura counts the rows afterwards and keeps a report. Last counted: Counted: nothing is left./)).toBeTruthy();
+    expect(lines.getByText(/Deleted by Matura's agent: workspaces/)).toBeTruthy();
+    expect(lines.getByText(/Kept: organization: the organisation's row stays as a tombstone/)).toBeTruthy();
+    const outside = lines.getByRole("list", { name: "Not deleted by us" });
+    expect(outside.textContent).toContain("yours to delete in your own tools");
+    expect(outside.textContent).toContain("the operator's backups, which expire");
+    expect(lines.queryByText(/postgres|host|password/i)).toBeNull();
+  });
+
+  it("says that Matura cannot check an app that has no login registered, and what an app that declared nothing means", async () => {
+    renderPortal("/t/t1/apps", routes({ body: { app: "agentcanvas", declared: true, services: [{ service: "main", delete_by: "app", tables: 3, checked: false, last_check: null }], outside: [] } }));
+    const lines = within(await screen.findByRole("region", { name: "What AgentCanvas holds" }));
+    expect(lines.getByText(/It deletes them itself/)).toBeTruthy();
+    expect(lines.getByText("Matura cannot check this app's database: the deletion is the app maker's statement.")).toBeTruthy();
+  });
+
+  it("says that an app has not declared what it holds", async () => {
+    renderPortal("/t/t1/apps", routes({ body: { app: "agentcanvas", declared: false, services: [], outside: [] } }));
+    const lines = within(await screen.findByRole("region", { name: "What AgentCanvas holds" }));
+    expect(lines.getByText("This app has not declared what it holds. Matura cannot delete or check its data.")).toBeTruthy();
+  });
+
+  it("shows nothing, and no error, when the lines cannot be read", async () => {
+    renderPortal("/t/t1/apps", routes(problem(404, "not-found", "not found")));
+    await screen.findByRole("region", { name: "Services of AgentCanvas" });
+    expect(screen.queryByRole("region", { name: "What AgentCanvas holds" })).toBeNull();
+  });
+
+  it("says how the app keeps organisations apart, with the date, what fell back and what is not covered", async () => {
+    renderPortal("/t/t1/apps", routes({
+      body: {
+        app: "agentcanvas",
+        declared: true,
+        services: [],
+        outside: [],
+        isolation: {
+          level: "database_enforced",
+          label: "Database-enforced",
+          line: "The database itself refuses another organisation's rows for signed-in requests. Checked regularly; last on 2 Dec 2026.",
+          short: "Database-enforced, checked 2 Dec 2026",
+          checked_at: "2026-12-02T09:00:00Z",
+          probes: false,
+          database: true,
+          notes: ["The test of the app from outside is not counted: it was made on 1 Oct 2026, more than 30 days ago."],
+          not_covered: ["Public routes that need no sign-in", "Table shares, which the app's own code protects (public links)"],
+        },
+      },
+    }));
+    const iso = within(await screen.findByRole("region", { name: "How AgentCanvas keeps organisations apart" }));
+    expect(iso.getByText("Database-enforced")).toBeTruthy();
+    expect(iso.getByText(/Checked regularly; last on 2 Dec 2026/)).toBeTruthy();
+    expect(iso.getByRole("list", { name: "Evidence that does not count" }).textContent).toMatch(/more than 30 days ago/);
+    const open = iso.getByRole("list", { name: "Not covered by this level" });
+    expect(open.textContent).toContain("Public routes that need no sign-in");
+    expect(open.textContent).toContain("public links");
+    // nothing an operator keeps to themselves
+    expect(iso.queryByText(/sha256|build|kit/i)).toBeNull();
+  });
+
+  it("puts its headings one level under the app's own heading, without skipping one", async () => {
+    renderPortal("/t/t1/apps", routes({
+      body: {
+        app: "agentcanvas",
+        declared: false,
+        services: [],
+        outside: [],
+        isolation: { level: "database_enforced", label: "Database-enforced", line: "x", short: "x", checked_at: "2026-12-02T09:00:00Z", probes: false, database: true, notes: [], not_covered: [] },
+      },
+    }));
+    const region = within(await screen.findByRole("region", { name: "What AgentCanvas holds" }));
+    expect(region.getByRole("heading", { level: 3, name: "How AgentCanvas keeps organisations apart" })).toBeTruthy();
+    expect(region.getByRole("heading", { level: 3, name: "What AgentCanvas holds and who deletes it" })).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 2, name: "AgentCanvas" })).toBeTruthy();
+    expect(region.queryByRole("heading", { level: 4 })).toBeNull();
+  });
+
+  it("shows no level when the server sent none", async () => {
+    renderPortal("/t/t1/apps", routes({ body: { app: "agentcanvas", declared: false, services: [], outside: [] } }));
+    await screen.findByRole("region", { name: "What AgentCanvas holds" });
+    expect(screen.queryByRole("region", { name: /keeps organisations apart/ })).toBeNull();
+  });
+});

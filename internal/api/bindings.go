@@ -3,6 +3,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 
@@ -111,26 +112,37 @@ func (s *Server) appBindingAction(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	change := s.store.BindingReady
-	switch action {
-	case "ready":
-	case "deleted":
-		change = s.store.BindingDataDeleted
-	default:
+	if action != "ready" && action != "deleted" {
 		problem(w, http.StatusNotFound, "not-found", "not found")
 		return
 	}
 	var in struct {
 		Tenant string `json:"tenant"`
+		// Report is the app's own account of what it deleted, with :deleted (ADR 0012 §5.1)
+		Report json.RawMessage `json:"report"`
 	}
 	if !decode(w, r, &in) {
+		return
+	}
+	if len(in.Report) > 0 && action != "deleted" {
+		problem(w, http.StatusUnprocessableEntity, "invalid", "report goes with :deleted only")
+		return
+	}
+	report, err := store.ParseAppDataReport(in.Report)
+	if err != nil {
+		s.fail(w, r, err)
 		return
 	}
 	tid, ok := namedTenant(w, r, in.Tenant)
 	if !ok {
 		return
 	}
-	b, err := change(r.Context(), app, tid, service)
+	var b store.Binding
+	if action == "deleted" {
+		b, err = s.store.BindingDataDeletedWith(r.Context(), app, tid, service, report)
+	} else {
+		b, err = s.store.BindingReady(r.Context(), app, tid, service)
+	}
 	if err != nil {
 		s.fail(w, r, err)
 		return

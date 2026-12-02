@@ -49,6 +49,12 @@ tests:
         values: '2+0x60'
       - series: 'matura_binding_oldest_requested_seconds{namespace="test-ns",job="matura",instance="a:6006"}'
         values: '60+0x60'
+      - series: 'matura_app_binding_oldest_waiting_seconds{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '60+0x60'
+      - series: 'matura_app_isolation_failing{namespace="test-ns",job="matura",instance="a:6006",app="notes",service="main"}'
+        values: '0+0x60'
+      - series: 'matura_app_isolation_oldest_pass_seconds{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '3600+0x60'
       - series: 'matura_audit_sink_lag_events{namespace="test-ns",job="matura",instance="a:6006"}'
         values: '5+0x60'
       - series: 'matura_tenant_oldest_deleting_seconds{namespace="test-ns",job="matura",instance="a:6006"}'
@@ -424,6 +430,70 @@ tests:
         eval_time: 40m
         exp_samples:
           - labels: '{alertname="MaturaProvisioningStuck"}'
+            value: 1
+  # an app-managed binding that waits for its app
+  - interval: 1m
+    input_series:
+      - series: 'up{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '1+0x240'
+      - series: 'matura_app_binding_oldest_waiting_seconds{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '0+60x240'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 55m
+        exp_samples: []
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 70m
+        exp_samples:
+          - labels: '{alertname="MaturaAppBindingWaiting"}'
+            value: 1
+  # a deletion held: the app said the data is gone and Matura's count disagrees
+  - interval: 1m
+    input_series:
+      - series: 'up{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '1+0x240'
+      - series: 'matura_app_data_held_oldest_seconds{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '0+60x240'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 55m
+        exp_samples: []
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 70m
+        exp_samples:
+          - labels: '{alertname="MaturaAppDataHeld"}'
+            value: 1
+  # an app's database does not keep organisations apart: the check found a problem
+  - interval: 1m
+    input_series:
+      - series: 'up{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '1+0x120'
+      - series: 'matura_app_isolation_failing{namespace="test-ns",job="matura",instance="a:6006",app="notes",service="main"}'
+        values: '0+0x20 1+0x100'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 30m
+        exp_samples: []
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 45m
+        exp_samples:
+          - labels: '{alertname="MaturaIsolationCheckFailing"}'
+            value: 1
+  # no isolation check of an app has passed for days (the value rises a minute's worth each minute)
+  - interval: 1m
+    input_series:
+      - series: 'up{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '1+0x4500'
+      - series: 'matura_app_isolation_oldest_pass_seconds{namespace="test-ns",job="matura",instance="a:6006"}'
+        values: '0+60x4500'
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 60h
+        exp_samples: []
+      - expr: count by (alertname) (ALERTS{alertstate="firing"})
+        eval_time: 75h
+        exp_samples:
+          - labels: '{alertname="MaturaIsolationCheckStale"}'
             value: 1
   # password changes failing
   - interval: 1m

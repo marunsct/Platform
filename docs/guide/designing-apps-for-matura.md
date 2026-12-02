@@ -397,6 +397,19 @@ and hands your app the credentials) or `app` (you create it and register it with
 you already run per-tenant databases. A tenant's mode is fixed when it enables the app: changing its plan moves no
 data.
 
+**Who says the storage is ready.** If you keep the data yourself in shared tables (`managers: [app]`, mode `shared`, a
+Postgres service), there is nothing to prepare per organisation, and Matura marks the storage `ready` when an
+organisation enables your app: the tile in the launcher does not wait and you need not call `:ready`. This is the
+default for that combination, also with no `tenancy` section (applying the manifest writes `"ready": "auto"` into the
+form Matura keeps; for a manifest applied before this setting existed Matura waits for your `:ready` for
+`MATURA_APP_READY_GRACE` (default one hour) and then marks the storage ready, labelled "assumed ready"; apply the
+manifest again to end that wait); write `"ready": "auto"` to say it, or `"ready": "app"`
+if you do prepare something per organisation (a schema, seed data) and want the tile and `tenant-not-ready` to wait for
+your `:ready`; Matura never assumes `app` storage ready, however long it waits. `auto` is refused for any other mode or manager and for non-Postgres services. Deleting is different:
+Matura never assumes your data is gone, so keep calling `:deleted` when an organisation is deleted. An app that
+integrates nothing and never calls `:deleted` leaves every deleted organisation's binding `retiring` until an operator
+confirms, binding by binding, that the data is gone.
+
 **Without an SDK's routing** (another language, or storage you manage), your app:
 
 1. Reads the placement (`GET /v1/apps/{app}/placements/{tid}`) and serves the tenant only when it is `ready`;
@@ -590,6 +603,58 @@ Register it (`POST /admin/v1/service-instances` with `kind: valkey`; `sslmode` d
 - A suspended tenant gets no credentials (`409 tenant-suspended`): skip it and migrate it when it resumes. In shared
   mode the tenants share one database, so migrating through any active one covers it.
 
+### 7.5 Declaring what you hold: the data map
+
+In the `shared` mode Matura cannot see which of your rows belong to an organisation, so it cannot check that a deleted
+organisation's rows are gone. Declare them in the manifest's `data` block, keyed by the Postgres service (`main` for
+most apps): each table that holds an organisation's rows, and how a row is tied to the organisation.
+
+```json
+"data": {
+  "version": 1,
+  "services": { "main": {
+    "tenant": { "type": "text" },
+    "session": { "matura.tenant_id": "{tenant_id}" },
+    "protection": "rls",
+    "tables": [
+      { "name": "project",  "column": "org_id" },
+      { "name": "workflow", "column": "project_id", "parent": "project" },
+      { "name": "checkpoints", "column": "thread_id", "parent": "thread", "link": "soft",
+        "protection": "app", "reason": "a library's own table" },
+      { "name": "store", "column": "prefix", "starts_with": { "before": "org:", "separator": "." } },
+      { "name": "audit_log", "column": "org_id", "keep": { "column": "action", "in": ["delete_organization"] } }
+    ],
+    "shared": [ { "name": "app_user", "reason": "people, shared between organisations" } ]
+  } },
+  "outside": [ { "what": "Traces sent to the tracing tool a project chose", "who": "customer" } ]
+}
+```
+
+- A table is tied **directly** (`column` holds the organisation's id), **through a parent** (`column` names a row of
+  `parent`, by `parent_column`, default `id`, with a foreign key, or `"link": "soft"` when there is none), or by a
+  **prefix** (`column` is `before` + id, or starts with `before` + id + `separator`). Chains of parents may be 8 links
+  deep and must end in a direct or prefix table.
+- Every other table of the schema goes in `shared` with a reason. A table in neither list makes every check
+  `incomplete` until the map names it: add new tables to the map in the release that creates them.
+- `session` holds the settings your row-level security policies read; Matura sets them in every transaction, so that
+  the database itself shows only the one organisation.
+- Names are compared exactly and always quoted: `Project` and `project` are different tables. No SQL is allowed
+  anywhere in the block.
+- `delete.by` says who deletes: `app` (the default: your code, confirmed with `:deleted`). `matura` and `agent` are
+  declared now and used from a later release.
+- **Matura may count after you say you deleted.** If an operator registers a read-only check login for your database,
+  your `:deleted` call no longer finishes the deletion by itself: Matura counts the organisation's rows with your map
+  and finishes only at zero. Until then the binding stays `retiring`, you get one `matura.binding.data_held` event
+  (data: the binding, `run_id`, `result`, `totals`), and Matura counts again after a minute, then at up to an hour's
+  distance, so if you finish later you need do nothing more. `:deleted` may carry `{"report": {"counts": {"projects":
+  3}}}`, your own account of what you deleted (at most 200 entries; keys `a-z0-9_.-`; whole numbers): it is shown as
+  yours, not as Matura's count. Keep any row that must stay (a record that proves the deletion) under `keep`, or its
+  table under `shared`, so that it does not count as left.
+
+Check the block with `matura data lint --manifest manifest.json`, and against a copy of your database with
+`matura data plan` and `matura data check`. The [data map guide](data-map.md) has every field, the checks, and the
+login to create for them; [ADR 0012](../adr/0012-app-data-map.md) §3 has the exact rules.
+
 ## 8. Keeping the directory in sync (level 2)
 
 1. Create the contract tables with the shipped SQL (`matura.contract.v1`) before your own migrations.
@@ -622,7 +687,7 @@ Register it (`POST /admin/v1/service-instances` with `kind: valkey`; `sslmode` d
 | `membership.removed`, `user.deactivated` | unassign open tasks, stop scheduled jobs owned by the user |
 | `user.deleted` | nothing to do: the row stays with name and email cleared, your foreign keys still work |
 | `tenant.suspended` | stop background work for the tenant and close its database pool; sign-in is refused, but tokens already issued last up to 5 minutes |
-| `tenant.deleting` | delete the tenant's data and objects, then call `POST …/placements/{tid}:deleted` |
+| `tenant.deleting` | delete the tenant's data and objects, then call `POST …/placements/{tid}:deleted` (with a data map and a check login, Matura then counts; `binding.data_held` means rows remain: finish deleting) |
 | `placement.provisioned` | run migrations on the new storage, then `:ready` |
 | `app.role.updated` | nothing: new tokens carry the new `perms`; refresh `matura_app_role` for `perms_ref` |
 
@@ -768,6 +833,8 @@ token the page sends it.
 - [ ] Feed reader runs at start-up and hourly; cursor stored.
 - [ ] Caches, object-storage paths, queues and logs include the tenant.
 - [ ] Tenant deletion removes the app's data and confirms with `:deleted`.
+- [ ] In shared mode, the manifest's `data` block names every table, and `matura data plan` reports no finding that
+      fails ([data map](data-map.md)).
 - [ ] Cross-tenant suite and conformance kit pass.
 
 ## 13. Moving an existing app

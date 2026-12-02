@@ -137,6 +137,21 @@ describe("Sync", () => {
 });
 
 describe("MaturaAPI", () => {
+  it("sends the app's own account of what it deleted with :deleted", async () => {
+    const srv = await stubServer(() => [200, { state: "retiring" }]);
+    try {
+      const m = new MaturaAPI({ baseUrl: srv.url, clientId: "notes", clientSecret: "mts_x" });
+      await m.placementDeleted("notes", "t1", { counts: { conversations: 12 } });
+      await m.bindingDeleted("notes", "t1", "queue", { counts: { jobs: 3 } });
+      await m.bindingDeleted("notes", "t1", "queue");
+      assert.deepEqual(JSON.parse(srv.seen[0]!.body), { report: { counts: { conversations: 12 } } });
+      assert.deepEqual(JSON.parse(srv.seen[1]!.body), { tenant: "t1", report: { counts: { jobs: 3 } } });
+      assert.deepEqual(JSON.parse(srv.seen[2]!.body), { tenant: "t1" });
+    } finally {
+      await srv.close();
+    }
+  });
+
   it("calls the placement endpoints", async () => {
     const srv = await stubServer((req) => {
       if (req.url.endsWith("/credentials")) return [200, { user: "app_t_1", password: "pw", database: "app_t_acme" }];

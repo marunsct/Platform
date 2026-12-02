@@ -25,9 +25,18 @@ type Backlog struct {
 	// longest a binding maturad provisions has been waiting in the requested state; one that waits for an operator to
 	// assign its dedicated server is not counted
 	OldestRequestedBindingAge float64
-	PasswordChangesFailing    int64 // bindings whose password change failed and is being tried again
-	DriftFindings             int64 // bindings whose last drift check found something it could not repair
-	DriftChecksOverdue        int64 // bindings whose drift check is more than an hour late
+	// longest a binding the app manages has been waiting for the app: to confirm its storage (requested) or, in a
+	// deleted organisation, its data's deletion (retiring)
+	OldestAppBindingWaitAge float64
+	// DataHeld are retiring bindings whose app said its data is gone and Matura's count disagrees or could not be
+	// made (ADR 0012 §5.2); OldestDataHeldAge is how long the longest has waited since the app's claim.
+	DataHeld          int64
+	OldestDataHeldAge float64
+	// Isolation is the latest isolation check of every app's service that has a map and a check login (ADR 0012 §8).
+	Isolation              []IsolationState
+	PasswordChangesFailing int64 // bindings whose password change failed and is being tried again
+	DriftFindings          int64 // bindings whose last drift check found something it could not repair
+	DriftChecksOverdue     int64 // bindings whose drift check is more than an hour late
 
 	// audit destinations, the tenants' and the installation's
 	AuditSinksFailing int64 // in the failing state
@@ -86,6 +95,8 @@ func (s *Store) Backlog(ctx context.Context) (Backlog, error) {
 			count(*) FILTER (WHERE state = 'failed'),
 			coalesce(extract(epoch FROM now() - min(updated_at) FILTER (WHERE state = 'requested' AND manager = 'platform'
 				AND (NOT dedicated OR instance_id IS NOT NULL))), 0),
+			coalesce(extract(epoch FROM now() - min(updated_at) FILTER (WHERE manager = 'app'
+				AND state IN ('requested', 'retiring'))), 0),
 			count(*) FILTER (WHERE manager = 'platform' AND rotation_attempts > 0 AND state <> 'deleted'),
 			count(*) FILTER (WHERE manager = 'platform' AND state IN ('provisioned','migrating','ready')
 				AND drift IS NOT NULL),
@@ -93,8 +104,19 @@ func (s *Store) Backlog(ctx context.Context) (Backlog, error) {
 				AND instance_id IS NOT NULL AND role_name IS NOT NULL AND NOT access_pending
 				AND drift_check_at < now() - interval '1 hour')
 			FROM binding WHERE state <> 'deleted'`).
-			Scan(&b.BindingsFailed, &b.OldestRequestedBindingAge, &b.PasswordChangesFailing, &b.DriftFindings,
+			Scan(&b.BindingsFailed, &b.OldestRequestedBindingAge, &b.OldestAppBindingWaitAge,
+				&b.PasswordChangesFailing, &b.DriftFindings,
 				&b.DriftChecksOverdue); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `SELECT count(*),
+			coalesce(extract(epoch FROM now() - min(data_deleted_at)), 0) FROM binding
+			WHERE manager = 'app' AND state = 'retiring' AND error LIKE 'data held%'`).
+			Scan(&b.DataHeld, &b.OldestDataHeldAge); err != nil {
+			return err
+		}
+		var err error
+		if b.Isolation, err = isolationStates(ctx, tx); err != nil {
 			return err
 		}
 		if err := tx.QueryRow(ctx, `SELECT

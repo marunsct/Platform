@@ -40,6 +40,13 @@ type Provisioner struct {
 	// JobTimeout bounds one job on an instance, so that an instance that stops answering costs the others no more;
 	// default 5 minutes, and a minute more than StatementTimeout when that is longer.
 	JobTimeout time.Duration
+	// DataTimeout bounds one count of an organisation's rows in an app's database (ADR 0012); default one minute.
+	DataTimeout time.Duration
+	// IsolationEvery is how often each app's data map is checked for the separation of organisations (ADR 0012 §8,
+	// MATURA_ISOLATION_CHECK_EVERY); zero is a day, a negative value only runs checks an operator queued.
+	IsolationEvery time.Duration
+	// IsolationTimeout bounds one isolation check; default two minutes. Every statement of it has its own limits.
+	IsolationTimeout time.Duration
 	// Drivers are the engines by kind; nil means Postgres and Valkey. Bindings of other kinds are left untouched.
 	Drivers map[string]Driver
 
@@ -128,6 +135,8 @@ func (p *Provisioner) Round(ctx context.Context) (int, error) {
 	done := 0
 	// once no password change is due none is looked for again this round: finding that out is the dearest question
 	passwords := true
+	// at most one isolation check a round: it reads many tables, and the roles and passwords wait behind it
+	isolation := true
 	for done < limit {
 		before := done
 		for range roleShare {
@@ -155,6 +164,21 @@ func (p *Provisioner) Round(ctx context.Context) (int, error) {
 		}
 		if handled {
 			done++
+		}
+		// one count of an app's rows per turn, after the work that waits for people: it may be slow, and bounded
+		if data, err := p.nextData(ctx); err != nil {
+			return done, err
+		} else if data {
+			done++
+		}
+		if isolation {
+			handled, err := p.nextIsolation(ctx)
+			if err != nil {
+				return done, err
+			}
+			if isolation = false; handled {
+				done++
+			}
 		}
 		if done == before {
 			checked, err := p.checkDrift(ctx, kinds)
