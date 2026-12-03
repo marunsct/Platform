@@ -15,3 +15,4 @@ fa49e357ebdaa2c0ae3ed2ef10b7109ad7553b09:internal/assistant/limits_test.go:jwt:1
 fa49e357ebdaa2c0ae3ed2ef10b7109ad7553b09:internal/assistant/provider/provider_test.go:generic-api-key:22
 fa49e357ebdaa2c0ae3ed2ef10b7109ad7553b09:web/portal/src/assistant/panel.test.tsx:jwt:245
 a58e38e876d5ecd004eaff62b63dfa4af837159e:cmd/matura/dataremote_test.go:generic-api-key:64
+f06cc3c2599140bdd584a892eebf6179599aaee5:docs/spec/02-technical-specification.md:generic-api-key:676
