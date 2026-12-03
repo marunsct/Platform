@@ -50,6 +50,8 @@ var sealedColumns = []sealedColumn{
 	byColumn("tenant_sso", "tenant_id", "client_secret", "tenant_sso:", ""),
 	byColumn("tenant_key_provider", "tenant_id", "config", "tenant_key_provider:", ""),
 	byColumn("signup_link", "id", "sealed_code", "signup_link:", ""),
+	// the keys launch tickets are signed with (launchchoice.go)
+	byColumn("launch_key", "id", "secret", "launch_key:", ""),
 	// the assistant's conversations, sealed under the organisation's key, or the installation's when tenant keys are
 	// off (docs/review/2026-11-29-assistant.md §8.2)
 	byColumn("assistant_conversation", "id", "title_sealed", "assistant_conversation:", ""),

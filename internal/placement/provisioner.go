@@ -47,6 +47,9 @@ type Provisioner struct {
 	IsolationEvery time.Duration
 	// IsolationTimeout bounds one isolation check; default two minutes. Every statement of it has its own limits.
 	IsolationTimeout time.Duration
+	// DeleteBudget is how long one turn of a deletion by Matura (delete.by: matura, ADR 0012 §5.3) deletes before it
+	// gives the loop back; default 30 seconds. The turn also counts before and after, each bounded by DataTimeout.
+	DeleteBudget time.Duration
 	// Drivers are the engines by kind; nil means Postgres and Valkey. Bindings of other kinds are left untouched.
 	Drivers map[string]Driver
 
@@ -116,8 +119,9 @@ func (p *Provisioner) Run(ctx context.Context) {
 // Round handles the roles, passwords and placements that are due, up to about a hundred, and returns how many it
 // handled (tests call it directly). Each kind takes its turn, so that a backlog of one does not hold the others back:
 // up to roleShare logins first, since a suspension should not wait behind storage being created, then a password, so
-// that shared mode's next tenant is given the password its roles have, then a placement. The drift pass comes last:
-// nothing waits for it.
+// that shared mode's next tenant is given the password its roles have, then a placement, then a count of an app's
+// rows, and once a round a turn of a deletion by Matura, a turn of an erasure of a person by Matura and an isolation
+// check. The drift pass comes last: nothing waits for it.
 func (p *Provisioner) Round(ctx context.Context) (int, error) {
 	p.defaults()
 	kinds := slices.Sorted(maps.Keys(p.drivers()))
@@ -137,6 +141,11 @@ func (p *Provisioner) Round(ctx context.Context) (int, error) {
 	passwords := true
 	// at most one isolation check a round: it reads many tables, and the roles and passwords wait behind it
 	isolation := true
+	// at most one turn of a deletion by Matura a round: a long deletion takes turns with everything else, and the
+	// round ends, as it does when the rest is done, so that reconciling and the drift pass are not held up either
+	deleting := true
+	// and at most one turn of an erasure of a person in an app (W11), for the same reason
+	erasing := true
 	for done < limit {
 		before := done
 		for range roleShare {
@@ -170,6 +179,24 @@ func (p *Provisioner) Round(ctx context.Context) (int, error) {
 			return done, err
 		} else if data {
 			done++
+		}
+		if deleting {
+			handled, err := p.nextDelete(ctx)
+			if err != nil {
+				return done, err
+			}
+			if deleting = false; handled {
+				done++
+			}
+		}
+		if erasing {
+			handled, err := p.nextErase(ctx)
+			if err != nil {
+				return done, err
+			}
+			if erasing = false; handled {
+				done++
+			}
 		}
 		if isolation {
 			handled, err := p.nextIsolation(ctx)

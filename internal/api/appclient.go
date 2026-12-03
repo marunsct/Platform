@@ -83,7 +83,8 @@ func redirectProblem(raw string) string {
 func clientOf(app store.App) (keycloak.AppClient, string) {
 	auth := app.Manifest.Auth
 	out := keycloak.AppClient{ClientID: app.ClientID, Name: app.Name, Public: auth.PublicClient,
-		RedirectURIs: auth.RedirectURIs, PostLogoutRedirectURIs: auth.PostLogoutRedirectURIs}
+		RedirectURIs: auth.RedirectURIs, PostLogoutRedirectURIs: auth.PostLogoutRedirectURIs,
+		BackchannelLogoutURI: auth.BackchannelLogoutURI}
 	for _, uri := range auth.RedirectURIs {
 		if why := redirectProblem(uri); why != "" {
 			return out, fmt.Sprintf("redirect URI %q %s", uri, why)
@@ -110,6 +111,9 @@ func clientOf(app store.App) (keycloak.AppClient, string) {
 type appliedManifest struct {
 	store.ApplyResult
 	Client ClientResult `json:"client"`
+	// Webhook is what happened to the app's webhook endpoint when the manifest names an address (events.webhook_url),
+	// or did before; absent otherwise. Its secret is shown in the response that makes the endpoint only.
+	Webhook *store.WebhookResult `json:"webhook,omitempty"`
 }
 
 // applyClient keeps the app's Keycloak client in step with the manifest just applied, or for a dry run says what

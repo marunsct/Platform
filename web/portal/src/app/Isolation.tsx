@@ -3,7 +3,7 @@
 // not cover. The words come from maturad, which computes the level; this only shows them. A level is never shown
 // without its line, and the list of what it does not cover is always there.
 import { ShieldAlert, ShieldCheck, ShieldQuestion } from "lucide-react";
-import type { IsolationLevelName, IsolationPublic } from "../lib/types";
+import type { IntegrationInfo, IsolationLevelName, IsolationPublic } from "../lib/types";
 import { Badge, type Tone } from "../ui";
 
 const tones: Record<IsolationLevelName, Tone> = {
@@ -50,6 +50,20 @@ export function IsolationPanel({ appName, iso }: { appName: string; iso: Isolati
           ))}
         </ul>
       </div>
+    </section>
+  );
+}
+
+/** How the app says it joins Matura, in the words maturad gives. It is the app's own statement and never raises the level. */
+export function IntegrationPanel({ appName, info }: { appName: string; info: IntegrationInfo }) {
+  return (
+    <section aria-label={`How ${appName} joins Matura`} className="flex flex-col gap-1">
+      <h3 className="text-small font-medium text-fg">How {appName} joins Matura</h3>
+      <p>
+        <Badge tone={info.door_only ? "warning" : "neutral"}>{info.label}</Badge>
+      </p>
+      <p>{info.line}</p>
+      <p>{info.caveat}</p>
     </section>
   );
 }

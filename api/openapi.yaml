@@ -1303,6 +1303,11 @@ paths:
         admins only. `url` is the manifest's launch address with `{tenant}`, `{tenant_id}` and `{workspace_id}`
         (the default workspace) filled in, percent-encoded; while the app's storage for the tenant is not ready the
         item is `state: setting-up` and the portal shows it without a link. `Cache-Control: no-store`.
+
+        When the caller's token names its Keycloak sign-in session (`sid`) and is a person's, a ready item's `url` is
+        instead maturad's launch address `GET /v1/launch?t=<ticket>`, valid 10 minutes and once, and `app_url` the
+        app's own address (for display). Opening it records this tenant for that sign-in session and the app's
+        client, so that the app's next sign-in opens here without a chooser page (`launchApp`).
       tags: [apps]
       responses:
         '200':
@@ -2697,6 +2702,89 @@ paths:
           $ref: '#/components/responses/Gone'
 
   # --- privacy: tenant export and audit retention -----------------------------------------------------------------
+  /v1/tenants/{tid}/apps/{app}/data-export:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+      - $ref: '#/components/parameters/app'
+    post:
+      operationId: exportAppData
+      x-stability: preview
+      summary: Export the organisation's data in an app
+      description: |
+        Owners (and operators with access, as for `createExport`). The tenant export lists where an app keeps data; this
+        reads the data itself: the organisation's rows of the tables of the app's data map, in one read-only
+        transaction, with a login the operator registered for it. One zip is the answer: a file per table and a
+        `manifest.json` (table, rows, bytes, SHA-256 of each file). Columns the app's map marks `secret` are never in
+        it, and rows of other organisations never are. An app that deletes its own data and has an export of its own
+        sends the person there (`link`). Nothing is stored; the organisation's log records the export. The answer names
+        no server of the installation.
+      tags: [privacy]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                service:
+                  type: string
+                  default: main
+                  description: The app's service whose data map to export.
+      responses:
+        '200':
+          description: |
+            A zip: one `<table>.ndjson` file per mapped table (one JSON object a line, the table's columns in order,
+            without the columns the map marks `secret`) and `manifest.json` with each file's table, rows, bytes and
+            SHA-256. Or, when the app has an export of its own (`app_export` in its map), JSON `{format, link, detail}`
+            and no files.
+          content:
+            application/zip:
+              schema:
+                type: string
+                format: binary
+            application/json:
+              schema:
+                type: object
+                required: [format, link]
+                properties:
+                  format:
+                    type: string
+                  link:
+                    type: string
+                    format: uri
+                  detail:
+                    type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: '`export-unavailable`: no tested export login is registered for the service.'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: '`export-too-large`: the data is larger than 64 MiB, the size cap of the tenant export (technical specification §14.1).'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '429':
+          description: '`export-busy`: other exports are running; `Retry-After` says when to try again.'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '502':
+          description: '`export-failed`: the app''s database could not be read. The answer names no server.'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /v1/tenants/{tid}/exports:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -3890,6 +3978,83 @@ paths:
           $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/Unprocessable'
+  /admin/v1/apps/{slug}/data/{service}/logins/export:
+    parameters:
+      - $ref: '#/components/parameters/slug'
+      - $ref: '#/components/parameters/service'
+    put:
+      operationId: putAppDataExportLogin
+      x-stability: preview
+      summary: Register the export login of a service
+      description: |
+        Operators from their own sign-in; never an operator token: a login that reads an app's data is a person's own
+        decision. As the check login, but it may read every column of the mapped tables except the ones the map marks
+        `secret` (`matura data grants --purpose export --from-database` prints its statements). It can write nothing:
+        the test refuses a login that can. It is used by `POST /v1/tenants/{tid}/apps/{app}/data-export`.
+      tags: [operator, apps]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DataLoginInput'
+      responses:
+        '200':
+          description: The login, untested.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataLogin'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+    delete:
+      operationId: deleteAppDataExportLogin
+      x-stability: preview
+      summary: Remove the export login of a service
+      description: Operators from their own sign-in; never an operator token.
+      tags: [operator, apps]
+      responses:
+        '204':
+          description: Removed.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /admin/v1/apps/{slug}/data/{service}/logins/export/test:
+    parameters:
+      - $ref: '#/components/parameters/slug'
+      - $ref: '#/components/parameters/service'
+    post:
+      operationId: testAppDataExportLogin
+      x-stability: preview
+      summary: Test the export login of a service
+      description: Operators from their own sign-in; never an operator token. As the check login's test.
+      tags: [operator, apps]
+      responses:
+        '200':
+          description: What the test found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataLoginTest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
   /admin/v1/apps/{slug}/data/{service}/isolation-runs:
     parameters:
       - $ref: '#/components/parameters/slug'
@@ -3960,6 +4125,86 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+  /admin/v1/tenants/{tid}/apps/{app}/data-export:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+      - $ref: '#/components/parameters/app'
+    post:
+      operationId: adminExportAppData
+      x-stability: preview
+      summary: Export an organisation's data in an app's own database
+      description: |
+        Operators from their own sign-in; never an operator token. Reads the organisation's rows of the tables of the
+        app's data map with the registered export login, in one read-only transaction, and answers with a zip (see
+        `exportAppData`). Nothing is stored; the organisation's log records the export. The command line does the same
+        with `matura data export`.
+      tags: [operator, apps]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                service:
+                  type: string
+                  default: main
+                  description: The app's service whose data map to export.
+      responses:
+        '200':
+          description: |
+            A zip: one `<table>.ndjson` file per mapped table (one JSON object a line, the table's columns in order,
+            without the columns the map marks `secret`) and `manifest.json` with each file's table, rows, bytes and
+            SHA-256. Or, when the app has an export of its own (`app_export` in its map), JSON `{format, link, detail}`
+            and no files.
+          content:
+            application/zip:
+              schema:
+                type: string
+                format: binary
+            application/json:
+              schema:
+                type: object
+                required: [format, link]
+                properties:
+                  format:
+                    type: string
+                  link:
+                    type: string
+                    format: uri
+                  detail:
+                    type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: '`export-unavailable`: no tested export login is registered for the service.'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '413':
+          description: '`export-too-large`: the data is larger than 64 MiB, the size cap of the tenant export (technical specification §14.1).'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '429':
+          description: '`export-busy`: other exports are running; `Retry-After` says when to try again.'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '502':
+          description: '`export-failed`: the app''s database could not be read. The answer names no server.'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /admin/v1/tenants/{tid}/apps/{app}/bindings/{service}/data-runs:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -4020,7 +4265,7 @@ paths:
           required: false
           schema:
             type: string
-            enum: [plan, check, claim, vouch]
+            enum: [plan, check, delete, claim, vouch]
         - name: state
           in: query
           required: false
@@ -4048,8 +4293,11 @@ paths:
       x-stability: preview
       summary: Runs of every binding
       description: |
-        Operators (token scope `data:read`). Newest first, without reports. `held=true` lists the latest check of each
-        binding whose deletion is held: the app said its data is gone and Matura's count disagrees or could not be made.
+        Operators (token scope `data:read`). Newest first, without reports. `held=true` lists the latest check or
+        deletion turn of each binding whose deletion is held: the app said its data is gone and Matura's count disagrees
+        or could not be made, or Matura's own deletion (`delete.by: matura`, kind `delete`) stopped.
+        It also lists the erasures of a person (kind `erase`, ADR 0012 §23) that wait for their next turn after one
+        that did not end erased, and those that nobody has taken for a day (no agent runs beside the app).
       tags: [operator, bindings]
       parameters:
         - $ref: '#/components/parameters/ListLimit'
@@ -4070,7 +4318,7 @@ paths:
           required: false
           schema:
             type: string
-            enum: [plan, check, claim, vouch, isolation]
+            enum: [plan, check, delete, claim, vouch, isolation, export, erase]
         - name: state
           in: query
           required: false
@@ -4112,6 +4360,49 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+    post:
+      operationId: vouchErasure
+      x-stability: preview
+      summary: An operator's word for a held erasure of a person
+      description: |
+        `{id}:vouch`. Operators from their own sign-in; never an operator token (403 `operator-person-only`): an
+        operator's word that a person's data is erased is their own. For an erase run (ADR 0012 §23) that has not
+        ended and is not running: it ends `vouched` (`final`), and `app.person_erasure_vouched` records the reason, what
+        the last turn left and the person's pseudonym in the organisation's and the installation's audit logs. 409 when
+        the run has ended or is running; 404 for a run that is not an erasure.
+      tags: [operator, bindings]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reason]
+              properties:
+                reason:
+                  type: string
+                  minLength: 10
+                  maxLength: 500
+      responses:
+        '200':
+          description: The run, ended.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataRun'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
   /v1/tenants/{tid}/apps/{app}/data:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -4187,7 +4478,10 @@ paths:
         then the binding is finished, and the audit entries and the report say that rows were still counted. Only a
         check made with the map as it is now counts. An override is a person's decision: an operator token gets 403
         `operator-person-only`. When the check was in force at the start of the deletion and its login or map was
-        removed since, it is 409 `data-held` with `result: no-check` unless overridden.
+        removed since, it is 409 `data-held` with `result: no-check` unless overridden. For a service whose data Matura
+        deletes itself (`delete.by: matura` when the deletion began) and that has no check login, the word is weighed
+        against the latest finished turn of Matura's deletion: unless it ended `deleted`, 409 `data-held` with that
+        turn's `run_id`, `result` and `totals`, unless overridden with a reason.
       tags: [operator, bindings]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -6614,6 +6908,38 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+  /admin/v1/users/{uid}/data-erasures:
+    parameters:
+      - $ref: '#/components/parameters/uid'
+    get:
+      operationId: listUserDataErasures
+      x-stability: preview
+      summary: What apps erased of a deleted person
+      description: |
+        Operators (token scope `data:read`). The erase runs of the person (ADR 0012 §23), oldest first, with their
+        reports: one per organisation the person belonged to and app service whose data map marks person columns. A
+        run names the person by pseudonym (`person`), never by id, address or name. Empty for a person who was not
+        erased, or whose apps mark nothing.
+      tags: [operator, bindings]
+      responses:
+        '200':
+          description: The runs.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/DataRun'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /admin/v1/users/{uid}:revoke-tokens:
     parameters:
       - $ref: '#/components/parameters/uid'
@@ -7206,19 +7532,30 @@ paths:
     get:
       operationId: listAppBindings
       x-stability: stable
-      summary: List a tenant's bindings for this app
+      summary: List a tenant's bindings for this app, or the app's bindings in a state
       description: |
-        One binding per service the app declares, `main` first (technical specification §7.9).
+        With `tenant`: one binding per service the app declares, `main` first (technical specification §7.9).
+        Without `tenant` and with `state`: the app's bindings of every tenant in that state, at most 1,000, oldest
+        change first. `matura data agent` reads the retiring ones at start and every hour to catch up with
+        the events it missed.
       tags: [app-backend, bindings]
       security:
         - appBasic: []
       parameters:
         - name: tenant
           in: query
-          required: true
+          required: false
+          description: Required unless `state` is given.
           schema:
             type: string
             format: uuid
+        - name: state
+          in: query
+          required: false
+          description: Without `tenant`, list the bindings of every tenant in this state.
+          schema:
+            type: string
+            enum: [requested, provisioned, ready, retiring, deleted, failed]
       responses:
         '429':
           $ref: '#/components/responses/RateLimited'
@@ -7228,6 +7565,167 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BindingList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /v1/apps/{app}/data/erasures:
+    parameters:
+      - $ref: '#/components/parameters/app'
+    get:
+      operationId: listAppErasures
+      x-stability: preview
+      summary: Erasures of people the agent is to run
+      description: |
+        The app's own credentials. The erase runs of a service whose map says `delete.by` `agent` that are due now
+        (ADR 0012 §23), oldest first, at most 100: a person was erased in Matura and the map marks person columns.
+        `person_id` is the person's Matura user id (the token's `sub`); the agent runs the engine's erasure for that
+        organisation and person and reports. Runs whose organisation started being deleted meanwhile end `superseded`
+        and are not listed. A run with `shared` true names no organisation (`tenant_id` is the nil id): it clears only
+        the person's row of the shared tables of people (`Plan.ErasePersonShared`, ADR 0012 §23.7), because no
+        organisation of theirs is left to erase, and is never superseded.
+      tags: [app-backend, bindings]
+      security:
+        - appBasic: []
+      responses:
+        '200':
+          description: The runs that are due.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [run_id, tenant_id, shared, service, person_id, map_hash, attempts]
+                      properties:
+                        run_id:
+                          type: string
+                          format: uuid
+                        tenant_id:
+                          type: string
+                          format: uuid
+                        shared:
+                          type: boolean
+                          description: The run clears the shared rows only and names no organisation.
+                        service:
+                          type: string
+                        person_id:
+                          type: string
+                          format: uuid
+                        map_hash:
+                          type: [string, 'null']
+                        attempts:
+                          type: integer
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/apps/{app}/data/erasures/{run}:
+    parameters:
+      - $ref: '#/components/parameters/app'
+      - name: run
+        in: path
+        required: true
+        description: The erase run's id, followed by `:report`.
+        schema:
+          type: string
+    post:
+      operationId: reportAppErasure
+      x-stability: preview
+      summary: The agent's report of an erasure
+      description: |
+        `{run}:report`. The app's own credentials, for its own erase runs of `delete.by` `agent`. The body carries the
+        engine's report (`format: matura.data.report/v1`, `kind: erase`, `tenant_id` the run's organisation, none for
+        a run of the shared rows only; 422 otherwise). `erased` ends the run (`final`); `running` makes it due again at once; `rows_remain`, `unproven` or
+        `failed` hold it with a back-off of 1 to 60 minutes (`app.person_erasure_held` once; an hour to a day for
+        `error.code` `map-invalid`). The report is the agent's word, and `erased` or `running` count only when
+        `map.hash` is the approved hash of the service's map as it is now, which must say `delete.by: agent`: otherwise
+        the turn is recorded as `failed` with `error.code` `unapproved`, `map-changed`, `runner-changed`, `no-map` or
+        `no-person-mark`, and the run stays queued. 409 when the run has ended.
+      tags: [app-backend, bindings]
+      security:
+        - appBasic: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [report]
+              properties:
+                report:
+                  type: object
+                  additionalProperties: true
+      responses:
+        '200':
+          description: The run as recorded.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataRun'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /v1/apps/{app}/users/{uid}:
+    parameters:
+      - $ref: '#/components/parameters/app'
+      - name: uid
+        in: path
+        required: true
+        description: The erased person's Matura user id, followed by `:erased`.
+        schema:
+          type: string
+    post:
+      operationId: claimAppErasure
+      x-stability: preview
+      summary: An app says what it erased of a person
+      description: |
+        `{uid}:erased`. The app's own credentials. For an app whose map marks person columns and says `delete.by`
+        `app` (it erases with its own code on `user.deleted` and `membership.removed`): its erase runs for the person
+        become `claimed`, with the report as the app's own words (the rules of `:deleted`'s report: at most 200
+        entries, keys of `a-z0-9_.-`, whole numbers; 422 otherwise), and `app.person_erasure_claimed` goes to each
+        organisation's audit log with the person's pseudonym. 404 when Matura has no erase run of that person for the
+        app. The body may be `{}`.
+      tags: [app-backend, bindings]
+      security:
+        - appBasic: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                report:
+                  $ref: '#/components/schemas/AppDeletionReport'
+      responses:
+        '200':
+          description: How many runs were claimed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [runs]
+                properties:
+                  runs:
+                    type: integer
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -8568,6 +9066,54 @@ paths:
         '400':
           $ref: '#/components/responses/BadRequest'
 
+  /v1/launch:
+    get:
+      operationId: launchApp
+      x-stability: stable
+      summary: Open an app in a tenant from the portal's tile
+      description: |
+        Public: no cookie and no bearer token; the ticket is the proof. The launcher (`getLauncher`,
+        `listPortalApps`) gives this address as an item's `url` when the caller's token names its Keycloak sign-in
+        session. The ticket is signed by maturad (HMAC-SHA256) and names the person, that session (`sid`), the app's
+        client and the tenant; it is valid 10 minutes and opens an app once.
+
+        A good ticket, for a person who is still an active member of the active tenant, holds a role in the app and
+        whose app is enabled and ready there, records the tenant for that sign-in session and client (12 hours; a
+        later launch replaces it) and answers `303` to the app's launch address from its stored manifest, never from
+        the request. Keycloak's organisation chooser then uses the recorded tenant at the app's next authorisation
+        request instead of asking; a request that names a tenant (`matura_tenant`) is not changed, `@choose` still
+        shows the page, and no token is decided by the record (`token-context` never reads it).
+
+        An expired or already used ticket, or one the person may no longer use, records nothing and answers `303` to
+        `/portal/t/{tid}/?launch=<reason>&open=<app>`, where the portal asks again with one click. A prefetch
+        (`Sec-Purpose` or `Purpose: prefetch`) or `HEAD` answers `204` and leaves the ticket unused. Every answer has
+        `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
+      tags: [apps]
+      security: []
+      parameters:
+        - name: t
+          in: query
+          required: true
+          description: The ticket, `base64url(payload) "." base64url(signature)`.
+          schema:
+            type: string
+            maxLength: 2048
+      responses:
+        '303':
+          description: |
+            To the app's launch address, or to the portal with `launch` = `expired`, `used`, `not_a_member`,
+            `tenant_inactive` or `app_unavailable` and the app in `open`.
+          headers:
+            Location:
+              schema:
+                type: string
+        '204':
+          description: A prefetch or `HEAD`; nothing recorded.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
   /v1/apps/{app}/tenants/{tid}/relations:
     parameters:
       - $ref: '#/components/parameters/app'
@@ -8903,6 +9449,13 @@ paths:
                 idp_alias:
                   type: string
                   description: The identity provider the user has just signed in through, if any.
+                session_id:
+                  type: string
+                  maxLength: 255
+                  description: |
+                    The Keycloak sign-in session the authorisation request belongs to, whose id the tokens carry as
+                    `sid`. With it, the answer says which tenant a launch from the portal recorded (`chosen`).
+                    Extensions before it send none and get no `chosen`.
       responses:
         '200':
           description: The choices.
@@ -8928,6 +9481,17 @@ paths:
                     description: |
                       The selectable tenant whose identity provider is `idp_alias`, else the first selectable one
                       (the one used last when it is selectable).
+                  chosen:
+                    type: string
+                    format: uuid
+                    description: |
+                      The tenant a launch from the portal (`launchApp`) recorded for this user, `session_id` and
+                      client within the last 12 hours, when it is selectable now. The chooser uses it instead of its
+                      page, unless the page was answered later in the session. Never read when a token is issued.
+                  chosen_at:
+                    type: integer
+                    format: int64
+                    description: When `chosen` was recorded, in Unix milliseconds.
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -12309,7 +12873,11 @@ components:
         - domain-not-verified
         - email-in-use
         - email-not-verified
+        - export-busy
         - export-expired
+        - export-failed
+        - export-too-large
+        - export-unavailable
         - external-portals-off
         - forbidden
         - form-closed
@@ -12894,7 +13462,12 @@ components:
           description: A `data:` URI (PNG, SVG or WebP); show it only in an `<img>`.
         url:
           type: string
-          description: Where to open the app in this tenant; launchable items only.
+          description: |
+            Where to open the app in this tenant; launchable items only. maturad's launch address with a ticket
+            (`/v1/launch?t=…`) when the caller's token names its sign-in session, else the app's own address.
+        app_url:
+          type: string
+          description: The app's own address for this tenant, when `url` is maturad's launch address.
         roles:
           type: array
           items:
@@ -12976,6 +13549,8 @@ components:
       properties:
         client:
           $ref: '#/components/schemas/AppClientResult'
+        webhook:
+          $ref: '#/components/schemas/AppWebhookResult'
         app:
           $ref: '#/components/schemas/App'
         changed:
@@ -12986,6 +13561,13 @@ components:
         dry_run:
           type: boolean
           description: Nothing was stored.
+        warnings:
+          type: array
+          description: |
+            What the manifest's author should know and applying does not refuse; for now, an `oidc`-profile app whose
+            `launch.url` names no tenant and has no path (contract §2.4).
+          items:
+            type: string
         changes:
           type: array
           description: Differences between the stored manifest and the one sent, both with defaults filled in.
@@ -13007,11 +13589,16 @@ components:
                 description: The value sent (absent for a removal).
               effect:
                 type: string
-                enum: [deletion]
+                enum: [deletion, integration, webhook, claims, logout]
                 description: |
                   `deletion` on the one change `data.services.<name>` per service whose data map changes: it changes
                   what Matura deletes or checks. `before` and `after` hold the map's `hash` and `delete_by`; `after`
-                  also `tables_added` and `tables_removed`.
+                  also `tables_added` and `tables_removed`. `integration` on a change of `integration.profile`: it
+                  changes what people are told about how the app is protected. `webhook` on a change of
+                  `events.webhook_url`: applying makes or changes the app's webhook endpoint (see `webhook`).
+                  `claims` on a change of `auth.claims`: the app's tokens carry roles or permissions under another
+                  name. `logout` on a change of `auth.backchannel_logout_uri`: the client's back-channel logout
+                  address changes.
         roles:
           type: array
           description: >-
@@ -13030,6 +13617,34 @@ components:
                 type: array
                 items:
                   type: string
+    AppWebhookResult:
+      type: object
+      description: |
+        What an apply did to the app's webhook endpoint, or with a dry run would do. Present when the manifest names
+        `events.webhook_url`, or did before the apply. A response that holds a `secret` is sent with
+        `Cache-Control: no-store` and is never kept for an `Idempotency-Key`.
+      required: [state]
+      properties:
+        state:
+          type: string
+          description: |
+            `created`: an endpoint was made. `updated`: the endpoint made for the old address has the new one, with
+            its secret and position. `unchanged`: an endpoint has the address already. `kept`: the manifest no longer
+            names an address and the endpoint stays until a person deletes it. `failed`: apply again.
+          enum: [created, updated, unchanged, kept, failed]
+        id:
+          type: string
+          format: uuid
+        url:
+          type: string
+        previous_url:
+          type: string
+        detail:
+          type: string
+        secret:
+          x-matura-secret: true
+          type: string
+          description: The endpoint's signing secret, in the answer that made it only. Rotate it with `:rotate-secret`.
     AppClientResult:
       type: object
       description: What an apply did to the app's Keycloak client, or with a dry run would do.
@@ -13096,6 +13711,29 @@ components:
                 a public client, none for a confidential one.
               items:
                 type: string
+            claims:
+              type: object
+              description: |
+                Claim names under which the app reads its roles and permissions, in addition to Matura's `roles` and
+                `perms`. Each is at most 40 characters of letters, digits, `_`, `-` and `:`, starting with a letter or
+                `_`, and may not be a reserved claim (Matura's, the registered and OpenID ones, Keycloak's); the two
+                differ. `permissions` is always the whole list, so no `perms_ref` is issued to the app. The manifest is
+                refused (422) when the names of all roles take more than 300 bytes of a token, or those of all
+                permissions more than 600 (each name counted with 3 more), which keep it near 2 KB.
+              properties:
+                roles:
+                  type: string
+                permissions:
+                  type: string
+            backchannel_logout_uri:
+              type: string
+              maxLength: 2000
+              description: |
+                Where Keycloak POSTs a logout token (OpenID Connect Back-Channel Logout 1.0, with the session id
+                required) when a person's session ends. `https` (`http` only in a development installation), no user
+                name, password or fragment; maturad also refuses (422) an address that is not public unless the
+                operator allows it (`MATURA_OUTBOUND_ALLOW`), because Keycloak makes the call. Left out, the next apply
+                clears it on the client.
         permissions:
           type: array
           description: The permission catalogue; derived from roles when empty.
@@ -13211,6 +13849,36 @@ components:
                 - type: object
         data:
           $ref: '#/components/schemas/AppData'
+        integration:
+          type: object
+          additionalProperties: false
+          required: [profile]
+          description: |
+            How the app joins Matura (ADR 0011, contract §10). Absent: not declared. It records what the app does and
+            changes nothing that `tenancy` and `services` mean; the isolation level still rests on evidence.
+          properties:
+            profile:
+              type: string
+              enum: [gateway, oidc, directory, placement]
+              description: |
+                `gateway`: reachable only through the gateway (Level 0). `oidc`: a standard OIDC login that checks
+                Matura's token (Level 1). `directory`: also keeps the contract tables (Level 2). `placement`: also
+                routes to per-organisation storage (Level 3); needs a postgres service that can run in the `schema` or
+                `database` mode. Any other value answers 422.
+        events:
+          type: object
+          additionalProperties: false
+          description: |
+            Where the app's events go. Applying the manifest makes the app's webhook endpoint, or changes the address
+            of the one it made, and answers its signing secret once (`webhook` of the apply). Leaving the address out
+            later deletes nothing.
+          properties:
+            webhook_url:
+              type: string
+              maxLength: 2000
+              description: |
+                An `https` URL without user name, password or fragment (`http` only in a development installation),
+                the same rule as `POST /admin/v1/apps/{slug}/webhooks`; 422 otherwise.
 
     AppData:
       type: object
@@ -13296,6 +13964,33 @@ components:
             type: string
         runtime_role:
           type: string
+        people:
+          type: object
+          additionalProperties: false
+          description: |
+            How the person columns (`person`) name Matura's person (ADR 0012 §23.1). Without `table` they hold Matura's
+            user id (the token's `sub`) of the family `type`. With `table` (an entry of `shared`) they hold the app's
+            own id of a person, `table`.`column`, and `table`.`matura_id` holds Matura's user id; both need a unique
+            index of their own. 422 without any `person` mark.
+          properties:
+            type:
+              type: string
+              enum: [uuid, text]
+              default: uuid
+            table:
+              type: string
+            column:
+              type: string
+              default: id
+            matura_id:
+              type: string
+        app_export:
+          type: string
+          maxLength: 300
+          format: uri
+          description: |
+            The address of the app's own export (https, no sign-in in it). Only with `delete.by` `app`. When set,
+            `POST .../data-export` sends people there instead of exporting the tables itself.
         protection:
           type: string
           enum: [rls, app]
@@ -13417,12 +14112,19 @@ components:
         secret:
           type: array
           maxItems: 32
-          description: Columns never exported nor granted to Matura's logins; not a column the engine reads.
+          description: |
+            Columns the export never reads and no login is granted (the export login reads every other column of the
+            table); not a column the engine reads to find the organisation's rows (422).
           items:
             type: string
     AppDataPerson:
       type: object
       additionalProperties: false
+      description: |
+        The column that names a person, and what erasing that person does to the organisation's rows that name them
+        (ADR 0012 §23): `delete` deletes them (not on a `shared` entry: 422), `clear` sets the listed columns to null.
+        `clear` may not name the entry's organisation column, its `keep` column, a column a child links to, a `files`
+        column, or the people table's `column` or `matura_id` (422).
       required: [column, erase]
       properties:
         column:
@@ -13776,8 +14478,12 @@ components:
     DataRun:
       type: object
       description: |
-        One plan, check, isolation check, claim or operator's vouch. `report` (the report of ADR 0012 §6.1, `format:
-        matura.data.report/v1`) holds names from the map, counts, times and codes and never a row value, a column's
+        One plan, check, isolation check, deletion turn by Matura (`delete.by: matura`), claim, operator's vouch, export
+        or erasure of a person (kind `erase`: one run per person, organisation and service, over its turns; `result`
+        `erased`, `notified`, `claimed`, `superseded`, `vouched`, `nothing_to_erase`, or while it waits the result of
+        its last turn; `deleted` counts the rows deleted or cleared; `tenant_id` null for a run of the person's shared
+        rows only, made when no organisation of theirs is left to erase, ADR 0012 §23.7).
+        `report` (the report of ADR 0012 §6.1, `format: matura.data.report/v1`) holds names from the map, counts, times and codes and never a row value, a column's
         content or a host name; lists leave it out. `operator_detail` and `actor` are for operators.
       required: [id, tenant_id, app, service, binding_id, kind, state, result, runner, map_hash, tables, counted, deleted,
         kept, remaining, final, attempts, created_at, started_at, finished_at]
@@ -13847,6 +14553,15 @@ components:
         finished_at:
           type: [string, 'null']
           format: date-time
+        person:
+          type: string
+          description: |
+            An erase run's person, by pseudonym (`deleted-user-` and 12 hexadecimal characters); never their id,
+            address or name (ADR 0012 §23).
+        next_attempt_at:
+          type: [string, 'null']
+          format: date-time
+          description: When an erase run that has not ended takes its next turn.
     DataRunList:
       type: object
       required: [items, next_cursor]
@@ -14083,6 +14798,29 @@ components:
                 enum: [app, customer, operator]
         isolation:
           $ref: '#/components/schemas/PublicIsolationLevel'
+        integration:
+          type: object
+          description: >-
+            The profile the app declares (`integration.profile` of its manifest), in words. Absent when it declares
+            none. The app's own statement: it does not change `isolation`.
+          required: [profile, label, line, needs, door_only, caveat]
+          properties:
+            profile:
+              type: string
+              enum: [gateway, oidc, directory, placement]
+            label:
+              type: string
+            line:
+              type: string
+              description: What Matura guarantees for the profile.
+            needs:
+              type: string
+              description: What the app must do for the profile to hold.
+            door_only:
+              type: boolean
+              description: The guarantee ends at who gets in, unless the isolation level shows more.
+            caveat:
+              type: string
     AppDeletionReport:
       type: object
       description: The app's own account of what it deleted; shown as the app's words, never as Matura's count.
@@ -14095,6 +14833,14 @@ components:
           additionalProperties:
             type: integer
             minimum: 0
+        map_hash:
+          type: string
+          pattern: '^sha256:[0-9a-f]{64}$'
+          description: The hash of the data map the deletion followed. `matura data agent` sends it.
+        runner:
+          type: string
+          enum: [app, agent]
+          description: Who ran the deletion. `matura data agent` sends `agent`; the report is kept as the app's words either way.
     BindingList:
       type: object
       required: [items]
@@ -14744,7 +15490,12 @@ components:
           description: A `data:` URI (PNG, SVG or WebP); show it only in an `<img>`.
         url:
           type: string
-          description: Where to open the app in this organisation; absent while it is being set up.
+          description: |
+            Where to open the app in this organisation; absent while it is being set up. maturad's launch address
+            with a ticket (`/v1/launch?t=…`) when the caller's token names its sign-in session (`launchApp`).
+        app_url:
+          type: string
+          description: The app's own address for this organisation, when `url` is maturad's launch address.
         roles:
           type: array
           items:

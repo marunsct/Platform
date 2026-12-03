@@ -134,7 +134,26 @@ export interface App {
     data?: AppDataMap;
     /** How the launcher opens the app. */
     launch?: AppLaunch;
+    /** How the app says it joins Matura (ADR 0011); absent when it has not said. */
+    integration?: { profile: IntegrationProfile };
+    /** Where the app's events go; applying the manifest makes the endpoint. */
+    events?: { webhook_url?: string };
   };
+}
+
+export type IntegrationProfile = "gateway" | "oidc" | "directory" | "placement";
+
+/** An app's declared profile in words, as maturad tells an organisation (GET /v1/tenants/{tid}/apps/{app}/data). */
+export interface IntegrationInfo {
+  profile: IntegrationProfile;
+  label: string;
+  /** What Matura guarantees for the profile. */
+  line: string;
+  /** What the app must do for the profile to hold. */
+  needs: string;
+  /** The guarantee ends at who gets in, unless the isolation level shows more. */
+  door_only: boolean;
+  caveat: string;
 }
 
 /** The manifest's `data` block, as maturad stores it (normalised); only what the portal shows. */
@@ -157,8 +176,11 @@ export interface LauncherItem {
   name: string;
   description?: string;
   icon?: string;
-  /** Where to open it in this organisation; launchable items only. */
+  /** Where to open it in this organisation; launchable items only. Matura's launch address with a ticket
+   * (`/v1/launch?t=…`) when the person's token names its sign-in session, else the app's own address. */
   url?: string;
+  /** The app's own address, when `url` is Matura's launch address. */
+  app_url?: string;
   roles: string[];
   launchable: boolean;
   state?: "ready" | "setting-up";
@@ -611,6 +633,8 @@ export interface PortalApp {
   description?: string;
   icon?: string;
   url?: string;
+  /** The app's own address, when `url` is Matura's launch address. */
+  app_url?: string;
   roles: string[];
   state: "ready" | "setting-up";
   /** How the app keeps organisations apart, in a line for the tile (absent when it could not be read). */

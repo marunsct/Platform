@@ -120,7 +120,8 @@
         "owners and admins grant a member an app role for the whole organisation or one workspace, and revoke it",
         "owners and admins see each app's services (database, cache, queue) with their state, mode and place",
         "owners and admins see what each app holds of the organisation's data, who deletes it, whether Matura counts afterwards and what stays outside",
-        "owners and admins see how each app keeps organisations apart: its isolation level, the date of the evidence, what fell back and what the level does not cover"
+        "owners and admins see how each app keeps organisations apart: its isolation level, the date of the evidence, what fell back and what the level does not cover",
+        "owners and admins see how the app says it joins Matura (gateway, standard sign-in, people directory, separate storage) and, for the first three, that it is protected at the door only"
       ],
       "doc": "user-guide/organisation-admins.md#how-to-give-people-access-to-apps",
       "suggestions": ["Give access to an app", "Why can't I see an app?", "Which apps are enabled?", "Who deletes an app's data when I delete my organisation?", "Is my data kept apart from other organisations' in this app?"]
@@ -326,7 +327,8 @@
         "update the app from its manifest, with a preview of the changes",
         "see the organisations using it",
         "create, edit and delete its roles",
-        "create and revoke its client secrets, add, test, pause, resume, restart and delete its webhooks",
+        "create and revoke its client secrets, add, test, pause, resume, restart, rotate the signing secret of and delete its webhooks; a manifest that names events.webhook_url makes the webhook and shows its signing secret once",
+        "see the integration profile the app declares (gateway, standard sign-in, people directory, separate storage) and what it guarantees",
         "see how the app keeps organisations apart (its isolation level), the dated evidence behind it, what fell back and what the level does not cover",
         "approve the app's data map (a person's own decision), register, test, replace and remove the read-only login Matura counts rows with, print the grants for it, and ask for an isolation check; the password is typed once and never shown again",
         "list the app's data runs with their results and open a run's report"

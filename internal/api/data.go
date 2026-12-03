@@ -97,10 +97,10 @@ func (s *Server) adminDataAction(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// dataLoginPurpose gives a handler the purpose its route names; the delete login is a person's own decision.
+// dataLoginPurpose gives a handler the purpose its route names; the delete and export logins are a person's own decision.
 func (s *Server) dataLogin(purpose string, h func(w http.ResponseWriter, r *http.Request, purpose string)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if purpose == store.DataLoginDelete && !personalOperator(w, r) {
+		if purpose != store.DataLoginCheck && !personalOperator(w, r) {
 			return
 		}
 		h(w, r, purpose)

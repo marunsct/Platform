@@ -87,9 +87,16 @@ keeps it in step: authorization code with PKCE (`S256`), your `auth.redirect_uri
 `auth.post_logout_redirect_uris`, `auth.web_origins` (unset: the origins of the redirect URIs for a public client,
 none otherwise), no realm roles in its tokens, and Matura's token mapper; your app is the audience of its tokens
 ([technical specification §6.2](../spec/02-technical-specification.md#62-the-apps-keycloak-client-rl-1)). A `*` may
-only end a redirect URI's path. For a confidential client (`public_client: false`) the secret is printed **once**, by
+only end a redirect URI's path. Two more settings save code in the app: `auth.claims` (roles and permissions also under
+a claim name your login library already reads, always inline) and `auth.backchannel_logout_uri` (Keycloak tells your
+app when a session ends); see [integration profiles](integration-profiles.md#claims-under-your-own-names-and-sign-out-from-keycloak). For a confidential client (`public_client: false`) the secret is printed **once**, by
 the apply that makes the client: put it in your secret store at once, and keep it out of CI logs. Other settings you
 make on the client in Keycloak stay.
+
+**The webhook endpoint.** Name where your events go in the manifest, `"events": {"webhook_url": "https://…"}`
+([integration profiles](integration-profiles.md#the-webhook-address)), and the apply makes the endpoint and prints its
+signing secret **once**, as for a confidential client: store it with `MATURA_WEBHOOK_SECRET`. Applying again changes
+nothing and a new address changes the same endpoint; taking the line out deletes nothing.
 
 A client that already exists, made by hand, is **left as it is** and reported: it needs the `matura-token-mapper`, an
 audience mapper for itself and your redirect URIs, as before. To hand such a client to Matura, delete it and apply
@@ -106,6 +113,11 @@ You can adopt Matura in steps; each level works in any language (ADR 0009).
 | 1 Sign-in | users, tenants, roles and permissions on every request | an OIDC login, a JWT check, `perms` checks |
 | 2 Directory | names, emails and members of people who are not signed in; removals | contract tables, one webhook endpoint, a feed reader |
 | 3 Data placement | tenants on shared, schema or database storage, created by Matura or by you | ask for the placement, route connections yourself (§7.3), migrate on `placement.provisioned` |
+
+You can say which level your app is at with `integration.profile` in the manifest (`gateway`, `oidc`, `directory` or
+`placement`): Matura shows it to operators and to the organisations that use the app, with what it guarantees and, for the
+first three, that the app is "protected at the door only" unless the isolation level shows more
+([integration profiles](integration-profiles.md)).
 
 Most apps want level 2: any screen that lists people ("assigned to", "created by", a members picker) needs it.
 
@@ -640,8 +652,12 @@ most apps): each table that holds an organisation's rows, and how a row is tied 
   the database itself shows only the one organisation.
 - Names are compared exactly and always quoted: `Project` and `project` are different tables. No SQL is allowed
   anywhere in the block.
-- `delete.by` says who deletes: `app` (the default: your code, confirmed with `:deleted`). `matura` and `agent` are
-  declared now and used from a later release.
+- `delete.by` says who deletes: `app` (the default: your code, confirmed with `:deleted`), `agent` (`matura data agent`
+  beside your app), or `matura`: maturad deletes the organisation's rows itself, by your map once an operator approved
+  it, with a delete login the operator registered (storage you manage) or the owner login it holds (shared storage it
+  manages). With `matura` you do not call `:deleted` (a call is recorded and changes nothing); stop writing for an
+  organisation once you receive `tenant.deleting`, or the deletion stops with rows left
+  ([data map guide](data-map.md), section 15).
 - **Matura may count after you say you deleted.** If an operator registers a read-only check login for your database,
   your `:deleted` call no longer finishes the deletion by itself: Matura counts the organisation's rows with your map
   and finishes only at zero. Until then the binding stays `retiring`, you get one `matura.binding.data_held` event
@@ -650,10 +666,60 @@ most apps): each table that holds an organisation's rows, and how a row is tied 
   3}}}`, your own account of what you deleted (at most 200 entries; keys `a-z0-9_.-`; whole numbers): it is shown as
   yours, not as Matura's count. Keep any row that must stay (a record that proves the deletion) under `keep`, or its
   table under `shared`, so that it does not count as left.
+- **Erasing one person uses the same map.** Mark the columns that name a person (`"person": {"column": "user_id",
+  "erase": "delete"}` for rows that are the person's alone, `"erase": "clear", "clear": [...]` for rows others use)
+  and, if they hold your own id of a person, say where Matura's id is (`people`). When a person is deleted, the same
+  runner as for deletions erases their rows, one organisation at a time; without marks you erase them yourself on
+  `user.deleted`, as before. Text that mentions a person by name is not found by any map
+  ([data map guide](data-map.md), section 18).
 
 Check the block with `matura data lint --manifest manifest.json`, and against a copy of your database with
 `matura data plan` and `matura data check`. The [data map guide](data-map.md) has every field, the checks, and the
 login to create for them; [ADR 0012](../adr/0012-app-data-map.md) §3 has the exact rules.
+
+### 7.6 Encrypting sensitive fields: an extra layer, not the separation
+
+The SDKs can encrypt single fields under a key of the organisation (`FieldCipher` in the Go and Python SDKs; in another
+language call `POST /v1/apps/{app}/tenants/{tid}/data-keys` and `…/data-keys:unwrap` yourself, the `fields` section of
+`docs/contract/test-vectors.json` has sample values). The app asks Matura for a data key of the organisation, encrypts
+the value locally (AES-256-GCM), and stores the value with the data key sealed under the organisation's key inside it.
+The tenant's id and an `aad` you choose (table, column, row id) are part of what is checked on decryption, so a value
+only opens for the organisation and place it was made for. See [technical specification §9.2](../spec/02-technical-specification.md).
+
+**When to use it.** For a few fields whose loss would hurt most, where you want them unreadable to people and tools that
+see the database but not your app: a database administrator, a dump or a replica that leaves the building, a support
+export, or a restore of an old backup on another server. Typical fields: API keys and tokens a customer gave you, national
+ids, health notes, bank details, free text you promise to keep private. It also gives you **crypto-shredding**: when an
+organisation is deleted, Matura destroys its keys, and the encrypted fields of that organisation can no longer be opened,
+including in your own copies. With the organisation's own key (BYOK, in preview) the organisation can cut off access
+itself.
+
+**What it costs.** The field can no longer be searched, sorted, indexed, compared or summed in SQL; you decrypt in code,
+one call per value, and the first value of an organisation needs a call to Matura (the cipher keeps keys in memory for a
+short time, five minutes to an hour). If Matura cannot be reached or the organisation's key is not available, the field
+cannot be read: plan for that screen to say so, not to fail. Choose the `aad` once and never change it: a changed `aad`
+makes old values unreadable.
+
+**What it does not cover.**
+
+- **It is not tenant separation.** Put `tenant_id` on every table, force row-level security and filter in code, as in
+  §7.1. Encryption comes on top of that, never instead of it: a field is only sealed per organisation, the row, the
+  other columns and the table are not, and a bug that names the wrong organisation in both the query and the call still
+  opens the value.
+- **It does not protect against your own app.** The running app holds credentials that open any organisation's key.
+  Someone who controls the app, its memory, its logs or its environment can read every field. So can Matura's
+  installation operator, unless the organisation uses its own key.
+- **Plaintext elsewhere is still plaintext.** Check logs, error reports, caches, search indexes, analytics, exports,
+  queued messages and files for copies of the value, and never put one in a column the data map uses to find an
+  organisation's rows, or in a key, a url or a table name.
+- **It does not delete anything.** Rows stay until your deletion removes them; the data map and `:deleted` work as before,
+  and the encrypted column is still a column the map must name. Shredding makes a deleted organisation's fields
+  unreadable, but a backup taken before the deletion still holds the organisation's key, sealed by the installation, until
+  the backup expires ([backup guide](backup.md#deleted-tenants-and-backups)); only the organisation's own key, which it
+  destroys, gives full shredding.
+- **It is not a reason to skip the isolation checks.** The conformance kit and the data map's database check test what the
+  app's API and database do with the organisation's rows; they cannot see inside an encrypted field, and a passing run says
+  nothing about how well you chose the fields.
 
 ## 8. Keeping the directory in sync (level 2)
 
@@ -685,7 +751,7 @@ login to create for them; [ADR 0012](../adr/0012-app-data-map.md) §3 has the ex
 | Event | Typical reaction |
 |---|---|
 | `membership.removed`, `user.deactivated` | unassign open tasks, stop scheduled jobs owned by the user |
-| `user.deleted` | nothing to do: the row stays with name and email cleared, your foreign keys still work |
+| `user.deleted` | the row stays with name and email cleared, your foreign keys still work; erase what your own tables hold about the person, unless your data map marks it and Matura or its agent erases it ([data map guide](data-map.md), section 18) |
 | `tenant.suspended` | stop background work for the tenant and close its database pool; sign-in is refused, but tokens already issued last up to 5 minutes |
 | `tenant.deleting` | delete the tenant's data and objects, then call `POST …/placements/{tid}:deleted` (with a data map and a check login, Matura then counts; `binding.data_held` means rows remain: finish deleting) |
 | `placement.provisioned` | run migrations on the new storage, then `:ready` |
@@ -709,12 +775,16 @@ Go, `revs.poll(api, "notes", { signal })` in TypeScript, `asyncio.create_task(re
    (`https://<matura>/portal/t/<slug>/members`; the tenant's id works in place of its slug), or embed the Matura widgets when they ship (TS7, `@matura/react`).
 5. **Explain refusals.** A 403 says which permission is missing, so a tenant admin knows which role to grant.
 6. **Show "deleted user"** when `matura_user.status = 'deleted'`.
-7. **Honour `matura_tenant` at your launch address.** The tile in an organisation's portal opens your manifest's
-   `launch.url` with the organisation in it (`{tenant}`). There, start a sign-in with `matura_tenant` set to that
-   organisation even when the browser already has a session of your app for another one: an address that names
-   another organisation than the token means "switch" ([contract §2.4](../spec/03-app-integration-contract.md#24-choosing-and-switching-the-tenant)).
+7. **Make your launch address open the organisation of the tile.** The tile in an organisation's portal records
+   that organisation for the person's sign-in and then opens your manifest's `launch.url`. Without Matura code,
+   make `launch.url` your app's "start sign-in" address (such as `/oauth2/authorization/matura`): every launch is then
+   a new sign-in, which Matura answers for the organisation of the tile, also when the app is open in another one.
+   With Matura code, put the organisation in the address (`{tenant}`) and start a sign-in with `matura_tenant` set to
+   it even when the browser already has a session of your app for another one: an address that names another
+   organisation than the token means "switch" ([contract §2.4](../spec/03-app-integration-contract.md#24-choosing-and-switching-the-tenant)).
    Accept only an address name or an id, drop the parameter from the address once the token is for that
-   organisation, and stop after one refused attempt rather than loop.
+   organisation, and stop after one refused attempt rather than loop. An app without Matura code is open in one
+   organisation per browser at a time.
 
 ### 9.1 Choosing and switching organisation
 
@@ -819,7 +889,8 @@ token the page sends it.
 - [ ] Manifest lists every permission the code checks; starter roles, a suggested `default_role` and an `owner_role`
       are set.
 - [ ] A member with no role in the app (empty `roles` and `perms`) gets a clear "no access" page.
-- [ ] The launch address honours `matura_tenant`: it switches organisation instead of reusing another's session.
+- [ ] The launch address opens the tile's organisation: it starts a sign-in, or honours `matura_tenant` and switches
+      instead of reusing another's session.
 - [ ] Every route checks a permission on the server, or is explicitly public.
 - [ ] Records shared per person or group have an authorization model; tuples are written with the data and checked
       before records are returned.
@@ -830,6 +901,7 @@ token the page sends it.
 - [ ] Every tenant-owned table has `tenant_id`, composite keys, a leading index and, in shared mode, forced RLS.
 - [ ] App connects as a non-owner role without `BYPASSRLS`.
 - [ ] Contract tables are created first; webhook endpoint verifies signatures and records event ids.
+- [ ] The manifest says `integration.profile`, and `events.webhook_url` when Matura should deliver events to you.
 - [ ] Feed reader runs at start-up and hourly; cursor stored.
 - [ ] Caches, object-storage paths, queues and logs include the tenant.
 - [ ] Tenant deletion removes the app's data and confirms with `:deleted`.

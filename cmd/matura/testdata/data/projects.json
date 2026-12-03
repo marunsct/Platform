@@ -1,0 +1,27 @@
+{
+  "slug": "projects",
+  "name": "Projects",
+  "auth": {"redirect_uris": ["https://projects.example/callback"]},
+  "roles": [{"name": "member", "permissions": ["projects.read"]}],
+  "default_role": "member",
+  "data": {
+    "version": 1,
+    "services": {
+      "main": {
+        "delete": {"by": "agent"},
+        "session": {"app.tenant_id": "{tenant_id}"},
+        "protection": "rls",
+        "tables": [
+          {"name": "project", "column": "org_id"},
+          {"name": "task", "column": "project_id", "parent": "project"}
+        ],
+        "shared": [{"name": "schema_version", "reason": "migrations"}],
+        "files": [
+          {"root": "projects", "layout": "folder-per-row", "table": "project", "column": "folder"},
+          {"root": "tenants", "layout": "folder-per-tenant"}
+        ]
+      }
+    },
+    "outside": [{"what": "Exports e-mailed to people", "who": "customer"}]
+  }
+}

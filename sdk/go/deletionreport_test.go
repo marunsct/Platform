@@ -48,3 +48,43 @@ func TestDeletedWithReport(t *testing.T) {
 		t.Fatalf("without a report: %v %v", err, body)
 	}
 }
+
+// The agent's words carry the map's hash and the runner; the data maps and the retiring bindings are read as sent.
+func TestDataMapsAndRetiringBindings(t *testing.T) {
+	var gotPath, gotQuery string
+	var body map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotQuery, body = r.URL.Path, r.URL.RawQuery, nil
+		if raw, _ := io.ReadAll(r.Body); len(raw) > 0 {
+			_ = json.Unmarshal(raw, &body)
+		}
+		switch r.URL.Path {
+		case "/v1/apps/notes/data":
+			_, _ = io.WriteString(w, `{"services":[{"service":"main","hash":"sha256:ab","delete_by":"agent","approved":true,"map":{"x":1}}]}`)
+		case "/v1/apps/notes/bindings":
+			_, _ = io.WriteString(w, `{"items":[{"tenant_id":"t1","service":"main","state":"retiring"}]}`)
+		default:
+			_, _ = io.WriteString(w, `{"state":"retiring"}`)
+		}
+	}))
+	defer srv.Close()
+	c := matura.NewClient(srv.URL, "notes", "secret")
+	ctx := context.Background()
+	maps, err := c.DataMaps(ctx, "notes")
+	if err != nil || len(maps) != 1 || maps[0].DeleteBy != "agent" || !maps[0].Approved || string(maps[0].Map) != `{"x":1}` {
+		t.Fatalf("data maps: %+v %v", maps, err)
+	}
+	bs, err := c.RetiringBindings(ctx, "notes")
+	if err != nil || len(bs) != 1 || bs[0].TenantID != "t1" || gotQuery != "state=retiring" {
+		t.Fatalf("retiring: %+v %v %q", bs, err, gotQuery)
+	}
+	rep := matura.DeletionReport{Counts: map[string]int64{"notes": 2}, MapHash: "sha256:ab", Runner: "agent"}
+	if _, err := c.BindingDeletedWithReport(ctx, "notes", "t1", "main", rep); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"tenant": "t1", "report": map[string]any{"counts": map[string]any{"notes": 2.0},
+		"map_hash": "sha256:ab", "runner": "agent"}}
+	if gotPath != "/v1/apps/notes/bindings/main:deleted" || !reflect.DeepEqual(body, want) {
+		t.Fatalf("deleted: %s %v", gotPath, body)
+	}
+}

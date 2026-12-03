@@ -150,7 +150,7 @@ func TestDataLoginRegistration(t *testing.T) {
 			t.Errorf("%s: %v, want a refusal containing %q", c.name, err, c.want)
 		}
 	}
-	if _, err := st.PutDataLogin(ctx, op, km, "notes", "main", "export", person, goodLogin()); !errors.As(err, &inv) {
+	if _, err := st.PutDataLogin(ctx, op, km, "notes", "main", "backup", person, goodLogin()); !errors.As(err, &inv) {
 		t.Errorf("a purpose that does not exist: %v", err)
 	}
 	for _, host := range []string{"10.1.2.3", "192.168.0.5", "localhost", "db.internal.example.test", "127.0.0.1", "[::1]"} {
@@ -300,6 +300,10 @@ func TestAppDataReport(t *testing.T) {
 		{"a bad key", `{"counts": {"Conversations": 1}}`, "keys are"},
 		{"a long key", `{"counts": {"` + strings.Repeat("a", 65) + `": 1}}`, "keys are"},
 		{"an unknown field", `{"counts": {}, "free": "text"}`, "report must be"},
+		{"the agent's words", `{"counts": {"notes": 2}, "runner": "agent", "map_hash": "sha256:` +
+			strings.Repeat("a", 64) + `"}`, ""},
+		{"a bad hash", `{"counts": {}, "map_hash": "abc"}`, "map_hash"},
+		{"a bad runner", `{"counts": {}, "runner": "matura"}`, "runner"},
 		{"not an object", `[1]`, "report must be"},
 	} {
 		_, err := store.ParseAppDataReport(json.RawMessage(c.in))

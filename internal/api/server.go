@@ -93,6 +93,8 @@ type Server struct {
 	// externalPortalsOff is MATURA_EXTERNAL_PORTALS=off: organisations may not connect a portal of their own
 	// (portalsettings.go); the zero value allows it, the default
 	externalPortalsOff bool
+	// launchKeys are the keys launch tickets are signed with, as this replica last read them (launch.go)
+	launchKeys launchKeyCache
 }
 
 // seenProfile remembers a profile already written; it is re-checked after a minute so a deactivated account stops
@@ -247,6 +249,7 @@ func (s *Server) Handler() http.Handler {
 	s.handle(mux, "GET /invitations/preview", s.limitPublic(s.previewInvitation))
 	s.handle(mux, "GET /v1/sso/discover", s.limitPublic(s.discoverSSO))  // public: home-realm discovery for sign-in pages
 	s.handle(mux, "GET /signup/preview", s.limitPublic(s.previewSignup)) // public: the code is the credential
+	s.handle(mux, "GET /v1/launch", s.limitPublic(s.launch))             // public: the signed ticket is the proof (launch.go)
 	s.handle(mux, "GET /portal/config.json", s.portal.ConfigJSON)
 	s.handle(mux, "GET /portal/", s.portal.Files)
 	s.handle(mux, "GET /o/{slug}", s.organisationPortal)    // portalapi.go: a short address of an organisation's portal
@@ -466,6 +469,11 @@ func (s *Server) Handler() http.Handler {
 	s.handle(api, "PUT /admin/v1/apps/{slug}/data/{service}/logins/check", s.dataLogin(store.DataLoginCheck, s.putDataLogin))
 	s.handle(api, "DELETE /admin/v1/apps/{slug}/data/{service}/logins/check", s.dataLogin(store.DataLoginCheck, s.deleteDataLogin))
 	s.handle(api, "POST /admin/v1/apps/{slug}/data/{service}/logins/check/test", s.dataLogin(store.DataLoginCheck, s.testDataLogin))
+	s.handle(api, "PUT /admin/v1/apps/{slug}/data/{service}/logins/export", s.dataLogin(store.DataLoginExport, s.putDataLogin))
+	s.handle(api, "DELETE /admin/v1/apps/{slug}/data/{service}/logins/export", s.dataLogin(store.DataLoginExport, s.deleteDataLogin))
+	s.handle(api, "POST /admin/v1/apps/{slug}/data/{service}/logins/export/test", s.dataLogin(store.DataLoginExport, s.testDataLogin))
+	s.handle(api, "POST /admin/v1/tenants/{tid}/apps/{app}/data-export", s.adminDataExport)
+	s.handle(api, "POST /v1/tenants/{tid}/apps/{app}/data-export", s.tenantDataExport)
 	s.handle(api, "PUT /admin/v1/apps/{slug}/data/{service}/logins/delete", s.dataLogin(store.DataLoginDelete, s.putDataLogin))
 	s.handle(api, "DELETE /admin/v1/apps/{slug}/data/{service}/logins/delete", s.dataLogin(store.DataLoginDelete, s.deleteDataLogin))
 	s.handle(api, "POST /admin/v1/apps/{slug}/data/{service}/logins/delete/test", s.dataLogin(store.DataLoginDelete, s.testDataLogin))
@@ -475,6 +483,8 @@ func (s *Server) Handler() http.Handler {
 	s.handle(api, "GET /admin/v1/tenants/{tid}/apps/{app}/bindings/{service}/data-runs", s.listBindingDataRuns)
 	s.handle(api, "GET /admin/v1/data-runs", s.listDataRuns)
 	s.handle(api, "GET /admin/v1/data-runs/{id}", s.getDataRun)
+	s.handle(api, "POST /admin/v1/data-runs/{id}", s.dataRunAction) // {id}:vouch, an erasure (ADR 0012 §23)
+	s.handle(api, "GET /admin/v1/users/{uid}/data-erasures", s.userDataErasures)
 	s.handle(api, "GET /v1/tenants/{tid}/apps/{app}/data", s.tenantAppData)
 	s.handle(api, "GET /v1/tenants/{tid}/apps/{app}/data/runs/{id}", s.tenantDataRun)
 	s.handle(api, "GET /admin/v1/tenants/{tid}/signup-links", s.adminSignupCounts)
@@ -504,6 +514,9 @@ func (s *Server) Handler() http.Handler {
 	s.handle(appAPI, "POST /v1/apps/{app}/placements/{tid}/credentials", s.appPlacementCredentials)
 	s.handle(appAPI, "GET /v1/apps/{app}/bindings", s.appListBindings)
 	s.handle(appAPI, "GET /v1/apps/{app}/data", s.appData)
+	s.handle(appAPI, "GET /v1/apps/{app}/data/erasures", s.appErasures)
+	s.handle(appAPI, "POST /v1/apps/{app}/data/erasures/{run}", s.appErasureReport) // {run}:report (the agent)
+	s.handle(appAPI, "POST /v1/apps/{app}/users/{uid}", s.appUserAction)            // {uid}:erased
 	s.handle(appAPI, "GET /v1/apps/{app}/bindings/{service}", s.appGetBinding)
 	s.handle(appAPI, "PUT /v1/apps/{app}/bindings/{service}", s.appPutBinding)
 	s.handle(appAPI, "POST /v1/apps/{app}/bindings/{service}", s.appBindingAction) // {service}:ready, {service}:deleted
@@ -594,6 +607,8 @@ var timedRoutes, timedLimits = func() (*http.ServeMux, map[string]time.Duration)
 		"DELETE /admin/v1/apps/{slug}/roles/{name}",
 		"POST /v1/tenants/{tid}/invitations:bulk",
 		"GET /v1/tenants/{tid}/exports/{id}/download",
+		"POST /v1/tenants/{tid}/apps/{app}/data-export", // reads the app's database; up to the size cap
+		"POST /admin/v1/tenants/{tid}/apps/{app}/data-export",
 		"GET /v1/apps/{app}/snapshot",
 		"POST /scim/v2/tenants/{tid}/Bulk",
 		"POST /scim/v2/tenants/{tid}/Groups", // a group may have any number of members

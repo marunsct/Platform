@@ -457,3 +457,33 @@ func TestTenantBindings(t *testing.T) {
 		}
 	}
 }
+
+// TestAppListsBindingsByState: without a tenant, ?state= lists the app's bindings of every tenant in that state (what
+// `matura data agent` catches up with); a state that does not exist, or no tenant and no state, is refused.
+func TestAppListsBindingsByState(t *testing.T) {
+	srv, _, _ := setupFull(t)
+	op := client{t: t, srv: srv, user: ids.New(), op: true}
+	alice := client{t: t, srv: srv, user: ids.New()}
+	slug := "bs" + strings.ReplaceAll(ids.New().String()[24:], "-", "")[:8]
+	op.must(http.StatusOK, "PUT", "/admin/v1/apps/"+slug, map[string]any{"slug": slug, "name": "Jobs",
+		"auth": map[string]any{"public_client": true}, "roles": []any{map[string]any{"name": "user", "permissions": []any{"a.read"}}},
+		"default_role": "user", "services": []any{map[string]any{"name": "main", "kind": "postgres", "manager": "platform"}}})
+	tid := alice.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": slug, "name": "Acme"})["id"].(string)
+	alice.must(http.StatusOK, "PUT", "/v1/tenants/"+tid+"/apps/"+slug, nil)
+	sec := op.must(http.StatusCreated, "POST", "/admin/v1/apps/"+slug+"/secrets", map[string]any{"label": "b"})
+	app := appClient{t: t, srv: srv, clientID: slug, pass: sec["secret"].(string)}
+	code, out := app.get("/v1/apps/" + slug + "/bindings?state=requested")
+	items, _ := out["items"].([]any)
+	if code != http.StatusOK || len(items) != 1 || items[0].(map[string]any)["tenant_id"] != tid {
+		t.Fatalf("requested: %d %v", code, out)
+	}
+	if code, out = app.get("/v1/apps/" + slug + "/bindings?state=retiring"); code != http.StatusOK || len(out["items"].([]any)) != 0 {
+		t.Fatalf("retiring: %d %v", code, out)
+	}
+	if code, out = app.get("/v1/apps/" + slug + "/bindings?state=bogus"); code != http.StatusUnprocessableEntity {
+		t.Fatalf("a state that does not exist: %d %v", code, out)
+	}
+	if code, out = app.get("/v1/apps/" + slug + "/bindings"); code != http.StatusUnprocessableEntity {
+		t.Fatalf("no tenant, no state: %d %v", code, out)
+	}
+}

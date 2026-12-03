@@ -99,7 +99,9 @@ type applied struct {
 	Created bool     `json:"created"`
 	DryRun  bool     `json:"dry_run"`
 	Changes []change `json:"changes"`
-	Roles   []struct {
+	// Warnings are what the manifest's author should know and maturad does not refuse; older ones send none.
+	Warnings []string `json:"warnings"`
+	Roles    []struct {
 		Name        string   `json:"name"`
 		Action      string   `json:"action"`
 		Permissions []string `json:"permissions"`
@@ -112,6 +114,15 @@ type applied struct {
 		Changes  []change `json:"changes"`
 		Secret   string   `json:"secret"`
 	} `json:"client"`
+	// Webhook is what happened to the app's webhook endpoint (events.webhook_url); absent when the manifest names none.
+	Webhook *struct {
+		ID          string `json:"id"`
+		State       string `json:"state"`
+		URL         string `json:"url"`
+		PreviousURL string `json:"previous_url"`
+		Detail      string `json:"detail"`
+		Secret      string `json:"secret"`
+	} `json:"webhook"`
 }
 
 type change struct {
@@ -199,6 +210,11 @@ func appCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		answers = append(answers, raw)
 		if !*asJSON {
 			printApplied(stdout, m.slug, res)
+		}
+		if res.Webhook != nil && res.Webhook.State == "failed" {
+			fmt.Fprintf(stderr, "matura app apply: %s: the manifest is stored, the webhook endpoint is not in step: %s\n",
+				m.file, res.Webhook.Detail)
+			status = 2
 		}
 		switch res.Client.State {
 		case "refused":
@@ -289,6 +305,32 @@ func printApplied(w io.Writer, slug string, res applied) {
 		fmt.Fprintf(w, "  role %s %s: %s\n", r.Name, r.Action, note)
 	}
 	printClient(w, res)
+	printWebhook(w, res)
+	for _, x := range res.Warnings {
+		fmt.Fprintf(w, "  warning: %s\n", x)
+	}
+}
+
+// printWebhook says what happened to the app's webhook endpoint; nothing when it already was as the manifest asks.
+func printWebhook(w io.Writer, res applied) {
+	h := res.Webhook
+	if h == nil || h.State == "unchanged" {
+		return
+	}
+	what := h.State
+	if res.DryRun && (h.State == "created" || h.State == "updated") {
+		what = "would be " + h.State
+	}
+	fmt.Fprintf(w, "  webhook %s %s\n", h.URL, what)
+	if h.PreviousURL != "" {
+		fmt.Fprintf(w, "    it was %s\n", h.PreviousURL)
+	}
+	if h.Detail != "" {
+		fmt.Fprintf(w, "    %s\n", h.Detail)
+	}
+	if h.Secret != "" {
+		fmt.Fprintf(w, "  webhook signing secret (shown once, store it now): %s\n", h.Secret)
+	}
 }
 
 func printChanges(w io.Writer, indent string, changes []change) {
@@ -301,8 +343,13 @@ func printChanges(w io.Writer, indent string, changes []change) {
 		default:
 			fmt.Fprintf(w, "%s%-8s %s: %s -> %s\n", indent, c.Action, c.Path, c.Before, c.After)
 		}
-		if c.Effect == "deletion" {
+		switch c.Effect {
+		case "deletion":
 			fmt.Fprintf(w, "%s         this changes what Matura deletes or checks for the app's organisations\n", indent)
+		case "integration":
+			fmt.Fprintf(w, "%s         this changes what Matura tells people about how the app is protected\n", indent)
+		case "webhook":
+			fmt.Fprintf(w, "%s         applying makes or changes the app's webhook endpoint; leaving it out deletes nothing\n", indent)
 		}
 	}
 }

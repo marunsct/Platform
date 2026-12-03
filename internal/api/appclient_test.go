@@ -76,7 +76,8 @@ func TestApplyCreatesAndUpdatesTheAppClient(t *testing.T) {
 		"fullScopeAllowed": false, "bearerOnly": false,
 		"redirectUris": []any{"https://notes.example.test/cb"}, "webOrigins": []any{"+"},
 		"attributes": map[string]any{"matura.app": app["id"], "pkce.code.challenge.method": "S256",
-			"post.logout.redirect.uris": "https://notes.example.test/"},
+			"post.logout.redirect.uris": "https://notes.example.test/", "backchannel.logout.url": "",
+			"backchannel.logout.session.required": "true"},
 		"protocolMappers": []any{map[string]any{"name": "matura tenant and permissions", "protocol": "openid-connect",
 			"protocolMapper": "matura-token-mapper", "config": map[string]any{}}},
 	}
@@ -291,5 +292,54 @@ func TestApplyWhenKeycloakCannotBeAsked(t *testing.T) {
 	got := appliedClient(op, m, "")
 	if got["state"] != "not-configured" || !strings.Contains(got["detail"].(string), "MATURA_KEYCLOAK_CLIENT_SECRET") {
 		t.Fatalf("no admin access: %v", got)
+	}
+}
+
+// TestApplySetsTheBackchannelLogoutAddress (P5): auth.backchannel_logout_uri is set on the client, shown as a change,
+// cleared when the manifest drops it, and refused when Keycloak may not call it. A confidential client carries it as
+// well as a public one.
+func TestApplySetsTheBackchannelLogoutAddress(t *testing.T) {
+	srv, fake := setupAgents(t)
+	op := client{t: t, srv: srv, user: ids.New(), op: true}
+	const addr = "https://93.184.216.34/_matura/backchannel-logout"
+	auth := func(public bool, uri string) map[string]any {
+		a := map[string]any{"redirect_uris": []string{"https://notes.example.test/cb"}, "public_client": public}
+		if uri != "" {
+			a["backchannel_logout_uri"] = uri
+		}
+		return a
+	}
+	m := appManifestOf("notes", auth(false, addr))
+	c := appliedClient(op, m, "")
+	if c["state"] != "created" || c["secret"] == nil || !slices.Contains(paths(c), "backchannel_logout_uri") {
+		t.Fatalf("create: %v", c)
+	}
+	attrs := fake.ClientByClientID("notes")["attributes"].(map[string]any)
+	if attrs["backchannel.logout.url"] != addr || attrs["backchannel.logout.session.required"] != "true" {
+		t.Fatalf("attributes: %v", attrs)
+	}
+	if c = appliedClient(op, m, ""); c["state"] != "unchanged" {
+		t.Fatalf("applied again: %v", c)
+	}
+	// the preview marks the change, in the manifest's own changes too
+	m = appManifestOf("notes", auth(false, "https://93.184.216.35/out"))
+	out := op.must(http.StatusOK, "PUT", "/admin/v1/apps/notes?dry_run=true", m)
+	marked := false
+	for _, ch := range out["changes"].([]any) {
+		if ch := ch.(map[string]any); ch["path"] == "auth.backchannel_logout_uri" && ch["effect"] == "logout" {
+			marked = true
+		}
+	}
+	if !marked || !slices.Equal(paths(out["client"].(map[string]any)), []string{"backchannel_logout_uri"}) {
+		t.Fatalf("dry run: %v", out)
+	}
+	if c = appliedClient(op, appManifestOf("notes", auth(false, "")), ""); c["state"] != "updated" ||
+		fake.ClientByClientID("notes")["attributes"].(map[string]any)["backchannel.logout.url"] != nil {
+		t.Fatalf("cleared: %v", c)
+	}
+	for _, bad := range []string{"http://93.184.216.34/out", "https://127.0.0.1/out", "https://10.0.0.5/out",
+		"https://localhost/out", "https://u:p@93.184.216.34/out", "https://93.184.216.34/out#x", "/relative",
+		"https://app.invalid/out"} {
+		op.must(http.StatusUnprocessableEntity, "PUT", "/admin/v1/apps/notes", appManifestOf("notes", auth(false, bad)))
 	}
 }

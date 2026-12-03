@@ -52,10 +52,11 @@ Issued by Keycloak with the Matura mapper (TS5). JWT, ES256 or RS256, 5-minute l
 | `roles` | string[] | this app's roles in this tenant and workspace, e.g. `["operator"]` |
 | `perms` | string[] | the permissions those roles give in this app, expanded by Matura, e.g. `["run.read","run.start"]`; `["*"]` for full access |
 | `perms_ref` | string | instead of `perms` when they would exceed 40 entries: read them from `matura_app_role` for `roles` |
+| *(your name)* | string[] | only if the manifest sets `auth.claims.roles` or `auth.claims.permissions`: the same roles, or the same permissions, under that name. The permissions list is then always whole (no `perms_ref`), and the manifest is refused if its names would not keep the token near 2 KB. The name may not be one of this table's claims or a registered, OpenID or Keycloak claim |
 | `ver` | object | `{"u": 12, "m": 40, "t": 7}`: versions of the user, membership and tenant rows that produced the token |
 | `pmode` | string | placement mode for this app and tenant: `shared`, `schema` or `database` (routing hint; the SDK still checks its placement cache) |
 | `acr`, `amr` | | `acr` `"2"`: the session includes a second factor; `"1"` or `"0"`: it does not. To require one, send `acr_values=2` in the authorisation request and check the claim (§2.3). Matura's realm issues no `amr` |
-| `sid` | string | session id, for back-channel logout |
+| `sid` | string | session id, for back-channel logout: with `auth.backchannel_logout_uri` in the manifest Keycloak POSTs a logout token (`typ` `Logout`, `events` with `http://schemas.openid.net/event/backchannel-logout`, no `nonce`, `sid` and/or `sub`) to that address when the session ends; end the sessions with that `sid`. It is not an access token and §2.1 refuses it |
 | `kind` | string | what `sub` is: `human`, `service` (a tenant service account) or `agent` (an AI agent); absent in tokens from before TS15, which count as `human` (or `service` when they have `client_id` and no `email`) |
 | `act` | object | delegated tokens only: `{"sub": <agent id>, "kind": "agent", "client_id": "agent-…"}`, the agent acting for `sub` (RFC 8693 §4.1); `perms` are then only those both the person and the agent have |
 | `azp`, `client_id` | | the client the token was issued to: for an agent's own token `sub` is the agent; for a delegated token `azp` is the agent's client |
@@ -151,23 +152,37 @@ an address that names another tenant than the token means "switch", not "trust".
 
 | The app wants | It sends |
 |---|---|
-| A choice after sign-in | Nothing: a person in several organisations who has not chosen in this sign-in session is shown Matura's page |
+| Nothing at all: the portal's tile settles it | Nothing: a person who opened the app from an organisation's tile signs in to that organisation, without a page (the launch address, below) |
+| A choice after sign-in | Nothing: a person in several organisations who has not chosen in this sign-in session, and did not come from a tile, is shown Matura's page |
 | A "Switch organisation" button | An authorisation request with `matura_tenant=@choose` |
 | A given organisation (a link by address name, home-realm discovery) | An authorisation request with `matura_tenant=<slug or id>`; no page while the session lasts |
 | Its own switcher, without a redirect | A refresh with the form parameter `matura_tenant=<slug or id>` (a code exchange takes it too) |
 | The one used last, never a page (it draws its own chooser) | `matura_tenant=@last` in the authorisation request |
 | No page at all | `prompt=none`; with `@choose` and a page to show, the answer is `interaction_required` |
 
-**The launch address.** The tile of a tenant's portal opens the manifest's `launch.url` with the tenant in it
-(`{tenant}`, `{tenant_id}`). The app reads the organisation the address names (an address name, `[a-z0-9-]{1,63}`, or
-a UUID; nothing else) and, unless its current token is already for that tenant, starts a sign-in with
-`matura_tenant=<it>`, also when it holds a session for another tenant: the address means "switch". Once the token is
-for that tenant it drops the parameter from the address. After one refused attempt it stops and shows the refusal,
-so that a refusal cannot send the browser round in a circle.
+**The launch address.** The tile of a tenant's portal opens Matura's `/v1/launch` with a ticket first. Matura records
+the tenant for the person's sign-in session and the app (12 hours; a later launch replaces it) and sends the browser on
+to the manifest's `launch.url`, with `{tenant}`, `{tenant_id}` and `{workspace_id}` filled in. At the app's next
+authorisation request that names no organisation, Matura's chooser uses the recorded tenant without a page, also with
+`prompt=none`; `matura_tenant=<slug>` or `@last` in the request still wins, and `@choose` still shows the page. The
+record is never read when a token is refreshed: a running app is never moved to another organisation without a new
+sign-in. What `launch.url` should be:
+
+| `launch.url` | What happens |
+|---|---|
+| The app's "start sign-in" address, such as `https://x.example/oauth2/authorization/matura` (OpenID Connect's [initiating login from a third party](https://openid.net/specs/openid-connect-core-1_0.html#ThirdPartyInitiatedLogin)) | **Recommended for a standard OIDC app** (`integration.profile: oidc`). Every launch is a new authorisation request, signed in or not, so the app always opens in the launched organisation. Applying a manifest warns when an `oidc` app's address is a bare home page |
+| A plain page, such as `https://x.example/` | Works when the app is not signed in. An app already signed in to another organisation stays there until it signs in again |
+| An address with `{tenant}` or `{tenant_id}` | The app reads the organisation the address names (an address name, `[a-z0-9-]{1,63}`, or a UUID; nothing else) and, unless its current token is already for that tenant, starts a sign-in with `matura_tenant=<it>`, also when it holds a session for another tenant: the address means "switch". Once the token is for that tenant it drops the parameter from the address. After one refused attempt it stops and shows the refusal, so that a refusal cannot send the browser round in a circle |
+
+A link to the app's plain address, or to `launch.url`, moves nothing: only a tile clicked by the signed-in person
+records a tenant, and only for their own sign-in session. Opening the app by a bookmark shows the page, or the
+session's earlier choice, as before.
 
 **Several tabs.** The organisation named at sign-in belongs to the sign-in session and client, so another tab can
-change it. An app that can be open in several tabs sends `matura_tenant` with every refresh and compares `tid`
-afterwards.
+change it. An app without Matura code is open in one organisation per browser at a time: after a launch for another
+organisation and a new sign-in, every tab of the app is in that organisation, and a form left open for the first is
+sent in the second's session. An app that can be open in several tabs sends `matura_tenant` with every refresh and
+compares `tid` afterwards.
 
 **Refusals** are `error=access_denied` with the code as `error_description`; after a refused switch by refresh, the
 old tokens keep working.
@@ -340,8 +355,10 @@ so the app's foreign keys stay valid and the UI shows "deleted user".
 3. Columns naming a person reference `matura_user(id)`: `created_by`, `updated_by`, `assigned_to`.
 4. In `shared` mode each table gets `ENABLE` and `FORCE ROW LEVEL SECURITY` and the policy
    `USING (tenant_id = nullif(current_setting('matura.tenant_id', true), '')::uuid)`, written in your own migrations.
-   An Alembic helper `op.matura_tenant_table("runs")` that adds columns, keys, index and policy, and a `matura lint-db`
-   command that fails CI when a table lacks them, are **planned**.
+   `matura data rls --manifest FILE` prints the `ENABLE`, `FORCE` and policy statements for the tables of your data map
+   (by the organisation's column, or through the parent chain), for your own migration; Matura never runs them.
+   `matura data rls --check` (the isolation check, read only) fails when a table lacks them or your login bypasses
+   them. An Alembic helper `op.matura_tenant_table("runs")` that adds columns, keys, index and policy is **planned**.
 5. Indexes lead with `tenant_id` (and `workspace_id`).
 6. Never add columns to `matura_*` tables; app-specific user data goes in the app's own table keyed by `user_id`
    (e.g. `devflow_user_settings(tenant_id, user_id, …)`).
@@ -420,6 +437,12 @@ app takes a snapshot, as it does when its feed cursor has expired, and repairs w
 Apps confirm work that Matura waits for (placement ready, tenant data deleted) by calling the API, not by the
 webhook response.
 
+**Registering the endpoint (optional).** An app can name its webhook address in its manifest, `events.webhook_url`
+(`https`, no credentials). Applying the manifest makes the endpoint and tells its signing secret once, in the apply
+answer (`webhook.secret`); applying again changes nothing, a new address changes the same endpoint, and taking the
+address out deletes nothing. The secret is replaced with `POST /admin/v1/apps/{app}/webhooks/{id}:rotate-secret`
+(technical specification §7.2 and §8).
+
 **What the app holds (optional).** An app whose Postgres service is in the `shared` mode may declare in its manifest a
 `data` block: the tables that hold an organisation's rows and how each row is tied to the organisation (technical
 specification §7.2, [ADR 0012](../adr/0012-app-data-map.md)). In this version the confirmation of a deletion is still
@@ -428,12 +451,38 @@ Matura counts the organisation's rows after `:deleted` and finishes the binding 
 (`waiting` says why) while rows remain or the database cannot be checked, the app is told once with
 `matura.binding.data_held` (data: the binding, `run_id`, `result`, `totals`), and the check is repeated, so an app that
 finishes later leaves the hold by itself. `:deleted` may carry `{"report": {"counts": {"conversations": 12}}}` (at most
-200 entries, keys of `a-z0-9_.-`, whole numbers): the app's own words, shown as such. An app with no map, or no login,
-is unaffected ([data map guide](../guide/data-map.md)). An app that declares `runtime_role` and `protection: rls`
+200 entries, keys of `a-z0-9_.-`, whole numbers): the app's own words, shown as such; the report may also carry `map_hash`
+(`sha256:` and 64 hexadecimal characters) and `runner` (`app` or `agent`), which `matura data agent` sends.
+`GET /v1/apps/{app}/bindings?state=retiring`, without `tenant`, lists the app's retiring bindings of every tenant (at most
+1,000), for an app or an agent that starts after events were missed ([deleting with the agent](../guide/data-agent.md)). An app with no map, or no login,
+is unaffected ([data map guide](../guide/data-map.md)). A map whose `delete.by` is `matura` hands the deletion to
+Matura: once the tenant is `deleting` and the binding `retiring`, maturad deletes the tenant's rows itself by the map an
+operator approved (with a delete login the operator registered for storage the app manages, or the owner login it holds
+for shared storage it manages) and finishes the binding only after a count of zero; the app does not call `:deleted`
+for such a service (a call is recorded and changes nothing) and stops writing for the tenant once it receives
+`tenant.deleting`. While Matura deletes, the binding's `waiting_for` is `matura`; when a turn fails it is held as above
+(`matura.binding.data_held`, `waiting_for: operator`) and tried again. An app that declares `runtime_role` and `protection: rls`
 may also be checked, read-only and daily, for whether its database keeps organisations apart: row-level security
 enabled and forced on the tables the map lists, the runtime login not a superuser, not `BYPASSRLS` and not an owner, and
 sessions set to one organisation seeing none of another's rows. What that shows and does not show is in the guide's
 [section 13](../guide/data-map.md#13-isolation-checks); the app is not told and nothing in the contract changes.
+
+**Erasing a person (optional).** When a person is erased, every app still receives `matura.membership.removed` for each
+of their memberships and `matura.user.deleted` (the user with email and name cleared): it erases what it holds about
+them, or forgets them, as before. A map may also mark the columns that name a person (`person` on a table:
+`erase: delete` or `erase: clear` with the columns to null; `people` says whether they hold the token's `sub` or the
+app's own id through a table of people; [data map guide §18](../guide/data-map.md#18-erasing-a-person-inside-your-app)).
+Then, per organisation the person belonged to: with `delete.by: matura` maturad erases those rows itself; with
+`delete.by: agent` `matura data agent` erases them (`GET /v1/apps/{app}/data/erasures` lists the runs that are due, each
+with `run_id`, `tenant_id`, `shared`, `service` and `person_id`, the person's `sub`; a run with `shared: true` and the
+nil `tenant_id` clears only the person's row of the shared tables of people, with `Plan.ErasePersonShared`, because no
+organisation of theirs is left to erase, and its report carries no `tenant_id`; `POST /v1/apps/{app}/data/erasures/{run}:report`
+with `{"report": <the engine's report>}` ends or holds one); with `delete.by: app` the app's own code acts on the events,
+and may say what it erased with `POST /v1/apps/{app}/users/{uid}:erased` and `{"report": {"counts": {…}}}` (the rules of
+`:deleted`'s report; 404 when Matura has no erase run of that person for the app). Only rows of that organisation that
+name that person are deleted or cleared; a shared row of people is cleared, never deleted, also when every
+organisation of the person is being deleted. Free text that mentions a
+person is not found by any map. Nothing in the contract tables changes beyond what the events already do.
 
 ## 7. Change feed
 
@@ -468,7 +517,8 @@ TypeScript) repair them, and an app without an SDK does the same:
   `tenants` nor in `tenants_left` was purged: it is marked `deleted` and the hooks of `matura.tenant.deleted` run.
 
 For a tenant whose status is `deleting` the app deletes its data and confirms it (`…/placements/{tid}:deleted`), as it
-would on the event: Matura waits for that. A row the repair touches keeps its version, so any later change of it
+would on the event: Matura waits for that (except for a service whose data map says `delete.by: matura`, which Matura
+deletes itself). A row the repair touches keeps its version, so any later change of it
 still applies.
 
 The SDKs' `Sync` and plain webhook receivers write to the one database they are given: enough when every tenant is in
@@ -544,16 +594,35 @@ handler and `Sync` feed it) makes the verifier refuse revoked tokens before they
 Everything above is plain OIDC, JWT, SQL, HTTPS and CloudEvents (ADR 0009). An app picks the level it needs; each
 level works without a Matura SDK.
 
+**Profiles.** The manifest can say which level an app is at, with `integration.profile` ([ADR 0011](../adr/0011-integration-profiles.md),
+[integration profiles](../guide/integration-profiles.md)): `gateway` (level 0), `oidc` (1), `directory` (2) or
+`placement` (3). Each profile includes the ones before it. It is the app's statement and Matura never turns it into a
+promise it cannot test: the portal shows it beside the app's [isolation level](../guide/isolation-levels.md), and for
+`gateway`, `oidc` and `directory` it says "protected at the door only" (who gets in, with which permissions) unless the
+level shows more. What Matura guarantees and what the app must do for each profile:
+
+| Profile | The app must | Matura guarantees |
+|---|---|---|
+| `gateway` | be reachable only through the gateway | only signed-in members who hold a role in the app reach it; the organisation and permissions are in headers |
+| `oidc` | have a generic OIDC login and check the token | the token names one organisation and the person's permissions there |
+| `directory` | also keep the contract tables (itself, or by `matura-sync`) | people and removals arrive within seconds; the feed repairs gaps |
+| `placement` | also route to per-organisation storage | storage that only that organisation's credentials reach |
+
+None of the profiles says that the app keeps organisations' records apart inside its own tables: that is the app's
+work, and the conformance kit and the data map are the evidence for it. The manifest can also name the app's webhook
+address, `events.webhook_url`: applying the manifest makes the endpoint and tells its signing secret once (§6).
+
 | Level | What the app does | What it needs |
 |---|---|---|
-| **0 Gateway** (**planned**) | nothing in code: `matura-gateway` (an identity-aware reverse proxy) signs users in and forwards `X-Matura-User`, `X-Matura-Tenant`, `X-Matura-Roles`, `X-Matura-Perms` and the token | the gateway in front of the app; the app trusts only the gateway |
-| **1 Sign-in** | sign users in with OIDC; verify the access token (and that it is one, §2.1); read `sub`, `tid`, `wid`, `perms`; refuse requests without the needed permission | any OIDC client and JWT library |
-| **2 Directory** | run the contract SQL file; receive signed events at one URL; read the change feed at start-up and hourly; upsert by `version` | its migration tool, an HTTP endpoint, an HTTP client |
-| **3 Data placement** | ask for its placement and credentials per tenant; route connections; refuse tenants that are not ready or are suspended; run migrations on `placement.provisioned`; confirm ready (not needed where the manifest says `ready: auto`, which is the default for Postgres the app keeps in shared tables) and deleted | the placement API; in shared mode, one `set_config` per transaction |
+| **0 Gateway** (`gateway`; **planned**) | nothing in code: `matura-gateway` (an identity-aware reverse proxy) signs users in and forwards `X-Matura-User`, `X-Matura-Tenant`, `X-Matura-Roles`, `X-Matura-Perms` and the token | the gateway in front of the app; the app trusts only the gateway |
+| **1 Sign-in** (`oidc`) | sign users in with OIDC; verify the access token (and that it is one, §2.1); read `sub`, `tid`, `wid`, `perms`; refuse requests without the needed permission | any OIDC client and JWT library |
+| **2 Directory** (`directory`) | run the contract SQL file; receive signed events at one URL; read the change feed at start-up and hourly; upsert by `version` | its migration tool, an HTTP endpoint, an HTTP client |
+| **3 Data placement** (`placement`) | ask for its placement and credentials per tenant; route connections; refuse tenants that are not ready or are suspended; run migrations on `placement.provisioned`; confirm ready (not needed where the manifest says `ready: auto`, which is the default for Postgres the app keeps in shared tables) and deleted | the placement API; in shared mode, one `set_config` per transaction |
 
 **More than one service.** An app whose manifest lists `services` does the same per binding with
 `/v1/apps/{app}/bindings` (technical specification §7.9): ask for each service's binding and credentials, migrate it,
-confirm `:ready` (unless the service's `ready` is `auto`: Matura then marks it ready itself) and, for a tenant being deleted, `:deleted` for every service. Matura never confirms deletion for an app; an operator can, once they know the data is gone. `matura.binding.*` events name the
+confirm `:ready` (unless the service's `ready` is `auto`: Matura then marks it ready itself) and, for a tenant being deleted, `:deleted` for every service (not for one whose data map says `delete.by: matura`).
+Matura confirms a deletion only for a service it deletes itself, by its own count; an operator can confirm, once they know the data is gone. `matura.binding.*` events name the
 service. The SDKs have clients for these calls; their routers and the migration helper cover the service `main`.
 
 **Caches and queued work.** A `valkey` binding names a `key_prefix`; the app starts every key and channel of that
@@ -567,7 +636,8 @@ header or field their queue has.
 **Level 3 with an SDK.** The SDKs route platform-managed placements in all three modes and refuse tenants that are not
 ready or are suspended (§8, technical specification §7.5), and the Python SDK's `python -m matura.migrate` migrates
 every tenant's storage and reports it ready (§7.6); apps in other languages do those steps with their own migration
-tool. Storage the app manages it routes itself, and it confirms deletion (`:deleted`) itself in every case. The
+tool. Storage the app manages it routes itself, and it confirms deletion (`:deleted`) itself, unless its data map says
+`delete.by: matura`. The
 credentials call (`POST /v1/apps/{app}/placements/{tid}/credentials`) answers `409` with the problem type
 `urn:matura:problem:tenant-suspended` for a suspended tenant, or one waiting for deletion, and
 `urn:matura:problem:conflict` for a placement that is not ready for it (§12). In `shared` mode, and for storage the app manages, nothing but this refusal (which the SDKs notice within
@@ -667,6 +737,9 @@ tokens from a built-in test issuer for two tenants, sends signed events, and che
   operator's own sign-in), only when `registered_hash` is the manifest Matura holds, and only within 6 hours of the run.
   It counts for 30 days from when Matura recorded it, as the operator's report about the instance tested: it is what
   the app's [isolation level](../guide/isolation-levels.md) shown to customers rests on, shown as "(reported)";
+- prints the manifest's declared integration profile at the top of its report (and as `profile` in `--json`), with a
+  sentence on what a pass means for it. It tests nothing differently for a profile: the kit tests what the app does
+  through its API, not whether a gateway stands in front of it;
 - answers `tenant-not-ready` before its placement is ready (level 3; **planned**: the kit does not check it yet).
 
 ## 11. Resource permissions (optional, TS11)

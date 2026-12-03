@@ -80,10 +80,145 @@ func TestDataGrantsOffline(t *testing.T) {
 	}
 }
 
-func TestDataDeleteOnlyDryRun(t *testing.T) {
-	code, _, errs := runData(t, "delete", "--manifest", notesManifest, "--tenant", uuid.NewString())
-	if code != 2 || !strings.Contains(errs, "--dry-run") {
-		t.Fatalf("%d %q", code, errs)
+// Deleting needs --confirm-org with the organisation's id again; the checks happen before anything connects.
+func TestDataDeleteNeedsConfirmation(t *testing.T) {
+	id := uuid.NewString()
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{nil, "--confirm-org"},
+		{[]string{"--confirm-org", uuid.NewString()}, "is not the organisation of --tenant"},
+		{[]string{"--confirm-org", "yes"}, "is not the organisation of --tenant"},
+		{[]string{"--confirm-org", id, "--dry-run"}, "not both"},
+	} {
+		code, _, errs := runData(t, append([]string{"delete", "--manifest", notesManifest, "--tenant", id,
+			"--database-url-env", "CLI_DATA_NOTHING"}, tc.args...)...)
+		if code != 2 || !strings.Contains(errs, tc.want) {
+			t.Errorf("%v: %d %q", tc.args, code, errs)
+		}
+	}
+}
+
+// TestDataDeleteAgainstPostgres deletes one organisation's rows with a delete login made from what
+// `matura data grants --purpose delete --from-database` printed, and leaves the other's.
+func TestDataDeleteAgainstPostgres(t *testing.T) {
+	admin := os.Getenv("MATURA_TEST_DATABASE_URL")
+	if admin == "" {
+		t.Skip("MATURA_TEST_DATABASE_URL is not set")
+	}
+	ctx := context.Background()
+	su, err := pgx.Connect(ctx, admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer su.Close(ctx)
+	suffix := strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+	db, role := "cli_delete_"+suffix, "cli_delete_"+suffix
+	if _, err := su.Exec(ctx, "CREATE DATABASE "+db); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = su.Exec(context.Background(), "DROP DATABASE IF EXISTS "+db+" WITH (FORCE)")
+		_, _ = su.Exec(context.Background(), "DROP ROLE IF EXISTS "+role)
+	})
+	u, _ := url.Parse(admin)
+	u.Path = "/" + db
+	ownerURL := u.String()
+	u.User = url.UserPassword(role, "secret-pw-w5")
+	deleteURL := u.String()
+	app, err := pgx.Connect(ctx, ownerURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close(ctx)
+	orgA, orgB := uuid.New(), uuid.New()
+	if _, err := app.Exec(ctx, `
+CREATE TABLE schema_version (v int);
+CREATE TABLE notebook (id uuid PRIMARY KEY, org_id uuid NOT NULL, title text);
+CREATE INDEX notebook_org ON notebook (org_id);
+CREATE TABLE note (id uuid PRIMARY KEY, notebook_id uuid NOT NULL REFERENCES notebook(id), body text);
+CREATE INDEX note_notebook ON note (notebook_id);
+ALTER TABLE notebook ENABLE ROW LEVEL SECURITY; ALTER TABLE notebook FORCE ROW LEVEL SECURITY;
+CREATE POLICY tenant ON notebook USING (org_id = nullif(current_setting('app.tenant_id', true), '')::uuid);
+INSERT INTO notebook SELECT gen_random_uuid(), o, 't' FROM unnest(ARRAY['`+orgA.String()+`', '`+orgB.String()+
+		`']::uuid[]) o, generate_series(1, 3);
+INSERT INTO note SELECT gen_random_uuid(), id, 'x' FROM notebook, generate_series(1, 4);
+CREATE ROLE `+role+` LOGIN PASSWORD 'secret-pw-w5' NOSUPERUSER NOBYPASSRLS NOINHERIT;`); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLI_DELETE_OWNER", ownerURL)
+	t.Setenv("CLI_DELETE_LOGIN", deleteURL)
+	code, grants, errs := runData(t, "grants", "--manifest", notesManifest, "--role", role, "--purpose", "delete",
+		"--from-database", "--database-url-env", "CLI_DELETE_OWNER")
+	if code != 0 || !strings.Contains(grants, "GRANT DELETE ON TABLE") {
+		t.Fatalf("grants: %d %s %s", code, grants, errs)
+	}
+	var stmts []string
+	for _, l := range strings.Split(grants, "\n") {
+		if strings.HasPrefix(l, "GRANT") {
+			stmts = append(stmts, l)
+		}
+	}
+	if _, err := app.Exec(ctx, strings.Join(stmts, "\n")); err != nil {
+		t.Fatalf("%v\n%s", err, grants)
+	}
+	sum := func() string {
+		var s string
+		if err := app.QueryRow(ctx, `SELECT md5(string_agg(x, ',' ORDER BY x)) FROM (
+			SELECT md5(n::text) AS x FROM notebook n WHERE org_id = $1
+			UNION ALL SELECT md5(t::text) FROM note t JOIN notebook n ON n.id = t.notebook_id WHERE n.org_id = $1) s`,
+			orgB).Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	b := sum()
+	count := func() (n int) {
+		_ = app.QueryRow(ctx, `SELECT (SELECT count(*) FROM notebook WHERE org_id = $1) + (SELECT count(*) FROM note
+			JOIN notebook n ON n.id = note.notebook_id WHERE n.org_id = $1)`, orgA).Scan(&n)
+		return n
+	}
+
+	// the dry run: counts, nothing deleted
+	code, out, errs := runData(t, "delete", "--manifest", notesManifest, "--tenant", orgA.String(), "--dry-run",
+		"--database-url-env", "CLI_DELETE_LOGIN")
+	if code != 0 || !strings.Contains(out, "dry run of a delete") || !strings.Contains(out, "result: counted") ||
+		count() != 15 {
+		t.Fatalf("dry run: %d\n%s\n%s", code, out, errs)
+	}
+	// a wrong confirmation deletes nothing
+	if code, _, _ = runData(t, "delete", "--manifest", notesManifest, "--tenant", orgA.String(), "--confirm-org",
+		orgB.String(), "--database-url-env", "CLI_DELETE_LOGIN"); code != 2 || count() != 15 {
+		t.Fatalf("wrong confirmation: %d, %d rows", code, count())
+	}
+	// the deletion, with its progress in a file
+	progress := filepath.Join(t.TempDir(), "progress.json")
+	code, out, errs = runData(t, "delete", "--manifest", notesManifest, "--tenant", orgA.String(), "--confirm-org",
+		orgA.String(), "--database-url-env", "CLI_DELETE_LOGIN", "--batch", "4", "--pause", "0", "--progress", progress)
+	if code != 0 || !strings.Contains(out, "result: deleted") || !strings.Contains(out, "DELETED") || count() != 0 ||
+		sum() != b {
+		t.Fatalf("delete: %d\n%s\n%s", code, out, errs)
+	}
+	var rep datamap.Report
+	raw, err := os.ReadFile(progress)
+	if err != nil || json.Unmarshal(raw, &rep) != nil || rep.Result != "deleted" || rep.Totals.Deleted != 15 ||
+		rep.Runner.By != "cli" {
+		t.Fatalf("progress file: %v %s", err, raw)
+	}
+	if strings.Contains(out+errs+string(raw), "secret-pw-w5") {
+		t.Fatal("the password was printed")
+	}
+	// again: nothing left, and nothing shows that the login sees B's notebooks unless it is told where to look
+	code, out, _ = runData(t, "delete", "--manifest", notesManifest, "--tenant", orgA.String(), "--confirm-org",
+		orgA.String(), "--database-url-env", "CLI_DELETE_LOGIN", "--json")
+	if code != 1 || !strings.Contains(out, `"result": "unproven"`) {
+		t.Fatalf("again: %d\n%s", code, out)
+	}
+	code, out, _ = runData(t, "delete", "--manifest", notesManifest, "--tenant", orgA.String(), "--confirm-org",
+		orgA.String(), "--database-url-env", "CLI_DELETE_LOGIN", "--prove-with", orgB.String())
+	if code != 0 || !strings.Contains(out, "result: deleted") || sum() != b {
+		t.Fatalf("again, proven: %d\n%s", code, out)
 	}
 }
 
@@ -188,9 +323,15 @@ CREATE ROLE `+role+` LOGIN PASSWORD 'pw' NOSUPERUSER NOBYPASSRLS NOINHERIT;`); e
 		t.Fatalf("check B: %d\n%s", code, out)
 	}
 	code, out, _ = runData(t, "delete", "--manifest", notesManifest, "--tenant", orgB.String(), "--dry-run",
-		"--database-url-env", "CLI_DATA_CHECK")
+		"--database-url-env", "CLI_DATA_CHECK", "--login", "check")
 	if code != 0 || !strings.Contains(out, "result: counted") {
 		t.Fatalf("delete --dry-run: %d\n%s", code, out)
+	}
+	// as a delete login (the default of delete), the dry run says that this login could not delete
+	code, out, _ = runData(t, "delete", "--manifest", notesManifest, "--tenant", orgB.String(), "--dry-run",
+		"--database-url-env", "CLI_DATA_CHECK")
+	if code != 1 || !strings.Contains(out, "result: failed (plan)") || !strings.Contains(out, "no DELETE on the table") {
+		t.Fatalf("delete --dry-run as a delete login: %d\n%s", code, out)
 	}
 	// a table the map does not name makes the plan incomplete, and the check of A says so
 	if _, err := app.Exec(ctx, `CREATE TABLE attachment (id int)`); err != nil {

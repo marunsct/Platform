@@ -21,7 +21,9 @@
 | [End-to-end tests](end-to-end-tests.md) | contributors running the whole product (portal browser tests, scripts, conformance) with one command |
 | [Readiness](readiness.md) | operators checking which security controls are in place (`matura check`), recording evidence, exporting OSCAL, turning on the trust page and filling the policy templates |
 | [App data map](data-map.md) | developers declaring which tables hold an organisation's rows (the manifest's `data` block); operators checking with `matura data` that a deleted organisation's rows are gone, and making the read-only login for it |
+| [Deleting with the agent](data-agent.md) | developers and operators of an app that keeps folders on disk or will not give Matura a database login: `matura data agent` beside the app deletes a deleted organisation's folders and rows by the approved map and confirms it (`delete.by: agent`) |
 | [Isolation levels](isolation-levels.md) | operators and developers: what Matura tells customers about how each app keeps organisations apart, how the level is worked out from dated evidence, and how it falls back |
+| [Integration profiles](integration-profiles.md) | developers and operators: the `integration` block of the manifest (gateway, oidc, directory, placement), what each guarantees and asks of the app, the webhook address in the manifest and its secret |
 | [Conformance kit](conformance.md) | anyone checking that an app, in any language, refuses bad tokens and missing permissions, keeps tenants apart and verifies signed events |
 
 SDKs ([what each has](designing-apps-for-matura.md#what-each-sdk-has)):

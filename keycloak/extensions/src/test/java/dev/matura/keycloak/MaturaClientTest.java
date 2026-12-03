@@ -79,7 +79,39 @@ class MaturaClientTest {
             ex.getResponseBody().write(b);
             ex.close();
         });
+        server.createContext("/internal/v1/tenant-choices", ex -> {
+            lastBody.set(new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            byte[] b = choicesAnswer.getBytes(StandardCharsets.UTF_8);
+            ex.sendResponseHeaders(200, b.length);
+            ex.getResponseBody().write(b);
+            ex.close();
+        });
         server.start();
+    }
+
+    volatile String choicesAnswer = """
+            {"mode":"several","items":[{"id":"a","selectable":true},{"id":"b","selectable":true}],"preselected":"a"}""";
+
+    @Test
+    void tenantChoicesSendTheSessionAndReadTheLaunchedOrganisation() throws Exception {
+        MaturaClient.Choices c = client().tenantChoices("u1", "notes", null, "sid-1");
+        assertTrue(lastBody.get().contains("\"session_id\":\"sid-1\""));
+        assertEquals("a", c.preselected());
+        assertNull(c.chosen(), "an answer without chosen (an older maturad) parses");
+        assertEquals(0, c.chosenAt());
+
+        choicesAnswer = """
+                {"mode":"several","items":[{"id":"a","selectable":true},{"id":"b","selectable":true}],
+                 "preselected":"a","chosen":"b","chosen_at":1764763200123}""";
+        c = client().tenantChoices("u1", "notes", "acme-sso", "sid-1");
+        assertEquals("b", c.chosen());
+        assertEquals(1764763200123L, c.chosenAt());
+        assertTrue(lastBody.get().contains("\"idp_alias\":\"acme-sso\""));
+
+        client().tenantChoices("u1", "notes", null);
+        assertFalse(lastBody.get().contains("session_id"), "no session: none is sent");
+        client().tenantChoices("u1", "notes", null, " ");
+        assertFalse(lastBody.get().contains("session_id"));
     }
 
     volatile int operatorStatus = 200;
@@ -270,5 +302,46 @@ class MaturaClientTest {
         assertEquals("https://canvas.example/mcp", MaturaTokenMapper.firstAudience(Map.of("resource",
                 List.of("https://canvas.example/mcp"))));
         assertNull(MaturaTokenMapper.firstAudience(Map.of("audience", List.of(" "))));
+    }
+
+    @Test
+    void claimsUnderTheAppsOwnNames() {
+        AccessToken token = new AccessToken();
+        token.setSubject("sub-1");
+        MaturaClaims.apply(token, Map.of("roles", List.of("editor"), "perms", List.of("doc.read", "doc.write"),
+                MaturaClaims.EXTRA, Map.of("groups", List.of("editor"), "permissions", List.of("doc.read", "doc.write"))));
+        Map<String, Object> claims = token.getOtherClaims();
+        assertEquals(List.of("editor"), claims.get("groups"));
+        assertEquals(List.of("doc.read", "doc.write"), claims.get("permissions"));
+        assertEquals(List.of("doc.read", "doc.write"), claims.get("perms"), "Matura's own claim stays");
+        assertFalse(claims.containsKey("perms_ref"));
+        assertFalse(claims.containsKey(MaturaClaims.EXTRA), "the carrier is not a claim");
+    }
+
+    @Test
+    void anAnswerCannotOverwriteAStandardOrMaturaClaim() {
+        AccessToken token = new AccessToken();
+        token.setSubject("sub-1");
+        MaturaClaims.apply(token, Map.of("tid", "t1", MaturaClaims.EXTRA, Map.of(
+                "tid", List.of("other"), "sub", List.of("x"), "SID", List.of("x"), "a.b", List.of("x"),
+                "1st", List.of("x"), "ok_name", List.of("x"), "notalist", "x", "mixed", List.of("a", 1))));
+        Map<String, Object> claims = token.getOtherClaims();
+        assertEquals("t1", claims.get("tid"));
+        assertEquals("sub-1", token.getSubject());
+        assertEquals(List.of("x"), claims.get("ok_name"));
+        for (String bad : List.of("sub", "SID", "a.b", "1st", "notalist", "mixed")) {
+            assertFalse(claims.containsKey(bad), bad);
+        }
+    }
+
+    @Test
+    void claimNameRule() {
+        assertTrue(MaturaClaims.allowedExtra("groups"));
+        assertTrue(MaturaClaims.allowedExtra("app:roles-1"));
+        assertFalse(MaturaClaims.allowedExtra("roles"));
+        assertFalse(MaturaClaims.allowedExtra("Perms"));
+        assertFalse(MaturaClaims.allowedExtra("a".repeat(41)));
+        assertFalse(MaturaClaims.allowedExtra(""));
+        assertFalse(MaturaClaims.allowedExtra(null));
     }
 }

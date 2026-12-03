@@ -36,6 +36,7 @@ roles they are given.
 - [How to sync people from your directory](#how-to-sync-people-from-your-directory)
 - [How to create a service account or AI agent](#how-to-create-a-service-account-or-ai-agent)
 - [How to read and export the audit log](#how-to-read-and-export-the-audit-log)
+- [How to download an app's data](#how-to-download-an-apps-data)
 - [How to answer a support request](#how-to-answer-a-support-request)
 - [How to turn the assistant on or off](#how-to-turn-the-assistant-on-or-off)
 - [How to delete or restore your organisation](#how-to-delete-or-restore-your-organisation)
@@ -192,6 +193,11 @@ the app declared to the operator:
   own tools, backups expire at the operator's stated retention;
 - or, for an app that has not declared what it holds, that Matura cannot delete or check its data.
 
+When someone who belonged to your organisation deletes their account, apps that marked the records that name a person
+erase that person's records of your organisation: records that were theirs alone are deleted, records your members keep
+using lose the person's name. Your audit log records it as `app.person_erasure_requested` and `app.person_erased`, with
+the person shown as `deleted-user-…`. Text that mentions the person by name stays.
+
 Above these lines, **How the app keeps organisations apart** says which of five levels Matura can show for the app, with
 the date of the evidence: *Not declared* (we do not know how the app separates organisations), *Door only* (Matura
 controls who gets in; separation inside the app is the app maker's statement, so do not put several organisations'
@@ -203,7 +209,11 @@ records, the level is *Door only* and the line says so. **Not covered by this le
 background work, files and search indexes, and any table the app protects only with its own code. Test results older
 than 30 days, or for another version of the app's manifest, are not counted, and the page says so; your members see the
 same level in one line on the app's tile in your organisation's portal. The words are explained in
-[Isolation levels](../guide/isolation-levels.md).
+[Isolation levels](../guide/isolation-levels.md). When the app maker has said how the app joins Matura (a gateway in
+front of it, a standard sign-in, a people directory or storage made for each organisation), the same place shows it under
+**How the app joins Matura**. For the first three the words are "Protected at the door only": Matura controls who gets
+in; keeping your records apart from other organisations' inside the app is the app maker's work, and the isolation level
+above is what says how far that is shown.
 
 While your organisation is being deleted, the service's line says when the app said its data is gone and Matura's count
 disagrees: *waiting for the app: Matura counted 6 rows still held in 2 tables*. Nothing is lost by that wait; your
@@ -417,6 +427,22 @@ action `user.sign`).
 3. Click **Export** to download the chosen dates.
 4. To send events to your own log system: **Streaming destinations** → **Add destination**, type an HTTPS address and
    click **Add**. Copy the signing secret shown once.
+
+## How to download an app's data
+
+Your organisation's own export lists where each app keeps your data. For an app that has told Matura which tables hold
+your rows, you can also download the data itself: one file per table and a `manifest.json` that lists, for each file,
+how many rows it holds and a SHA-256 you can check. Only owners can do this.
+
+1. Ask: `POST /v1/tenants/{tid}/apps/{app}/data-export` (the portal has no button for it yet). The answer is a zip.
+2. Open `manifest.json` first. It says which tables are in the zip, how many rows each has, and which tables or
+   columns were left out and why.
+
+What you will not find: other organisations' rows (never read), columns the app marks secret (an encrypted key, a token's
+hash), and files the app keeps outside its database. If the app has an export of its own, the answer is its address
+instead: use it. If the answer says exporting is not set up, ask your installation's operator. A very large export
+(over 64 MiB) is refused; the operator can make it from the command line. Every export is recorded in your audit log
+(`app.data.exported`), with the tables and numbers of rows, never a row.
 
 ## How to answer a support request
 

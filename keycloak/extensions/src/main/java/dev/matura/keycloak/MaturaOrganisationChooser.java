@@ -23,12 +23,18 @@ import java.util.Map;
  * <p>The page only asks. Its answer becomes the client session's {@code matura_tenant}, as if the app had asked for
  * it, and maturad decides at every token whether the person may have it. When maturad cannot say what there is to
  * choose, the step stays out of the way: the token mapper, which fails closed, has the last word.
+ *
+ * <p>An organisation the person launched the app in from Matura's portal is an answer given already: maturad returns
+ * it as {@code chosen} for this sign-in session and client, and it is used without the page, unless the page was
+ * answered later in the session. It is read here only, at an authorisation request, never when a token is refreshed.
  */
 public class MaturaOrganisationChooser implements RequiredActionProvider {
 
     public static final String ID = "matura-select-organisation";
     /** User-session note: the organisation chosen on the page in this sign-in session. */
     static final String SESSION_CHOICE_NOTE = "matura.tenant";
+    /** User-session note: when it was chosen on the page, in Unix milliseconds. */
+    static final String SESSION_CHOICE_AT_NOTE = "matura.tenant_at";
     static final String FORM = "matura-select-organisation.ftl";
     static final String FIELD = "tenant";
     static final String SEARCH_FIELD = "q";
@@ -46,12 +52,22 @@ public class MaturaOrganisationChooser implements RequiredActionProvider {
         static Decision use(String tenant) { return new Decision(false, tenant); }
     }
 
+    /** What was chosen on the page earlier in the sign-in session, and when (Unix milliseconds; 0: unknown). */
+    record SessionChoice(String tenant, long at) {
+        static final SessionChoice NONE = new SessionChoice(null, 0);
+    }
+
+    static Decision decide(String asked, MaturaClient.Choices choices, String sessionChoice, boolean passive) {
+        return decide(asked, choices, sessionChoice, 0, passive);
+    }
+
     /**
      * The rule (technical specification §6). {@code asked} is the authorisation request's {@code matura_tenant},
-     * {@code sessionChoice} what was chosen on the page earlier in this sign-in session, {@code passive} whether the
-     * request said {@code prompt=none}.
+     * {@code sessionChoice} what was chosen on the page earlier in this sign-in session and {@code sessionChoiceAt}
+     * when (0: unknown, older than any launch), {@code passive} whether the request said {@code prompt=none}.
      */
-    static Decision decide(String asked, MaturaClient.Choices choices, String sessionChoice, boolean passive) {
+    static Decision decide(String asked, MaturaClient.Choices choices, String sessionChoice, long sessionChoiceAt,
+                           boolean passive) {
         if (named(asked)) {
             return Decision.LEAVE;
         }
@@ -61,6 +77,12 @@ public class MaturaOrganisationChooser implements RequiredActionProvider {
         }
         if (CHOOSE.equals(asked) && choices.items().size() >= 2) {
             return Decision.PAGE; // with prompt=none, Keycloak answers interaction_required
+        }
+        // launched from the portal: used, also with prompt=none, unless the page was answered after the launch
+        String launched = choices.chosen();
+        if (launched != null && choices.selectable(launched) && !(sessionChoice != null
+                && choices.selectable(sessionChoice) && sessionChoiceAt > choices.chosenAt())) {
+            return Decision.use(launched);
         }
         if ("one".equals(mode)) {
             return Decision.use(choices.preselected());
@@ -99,8 +121,8 @@ public class MaturaOrganisationChooser implements RequiredActionProvider {
         if (choices == null) {
             return;
         }
-        Decision d = decide(asked, choices, sessionChoice(context),
-                isPassive(auth.getClientNote("prompt")));
+        SessionChoice page = sessionChoice(context);
+        Decision d = decide(asked, choices, page.tenant(), page.at(), isPassive(auth.getClientNote("prompt")));
         if (d.page()) {
             auth.addRequiredAction(ID);
             return;
@@ -139,6 +161,7 @@ public class MaturaOrganisationChooser implements RequiredActionProvider {
         AuthenticationSessionModel auth = context.getAuthenticationSession();
         auth.setClientNote(MaturaTokenMapper.TENANT_NOTE, chosen);
         auth.setUserSessionNote(SESSION_CHOICE_NOTE, chosen);
+        auth.setUserSessionNote(SESSION_CHOICE_AT_NOTE, Long.toString(System.currentTimeMillis()));
         context.success();
     }
 
@@ -171,8 +194,9 @@ public class MaturaOrganisationChooser implements RequiredActionProvider {
         // the identity provider signed in through just now, if any
         String idp = auth.getUserSessionNotes().get("identity_provider");
         try {
+            // the sign-in session this request belongs to: its id is the tokens' sid, which the launch recorded
             return MaturaTokenMapper.client().tenantChoices(context.getUser().getId(),
-                    auth.getClient().getClientId(), idp);
+                    auth.getClient().getClientId(), idp, auth.getParentSession().getId());
         } catch (Exception e) {
             if (e instanceof InterruptedException) {
                 Thread.currentThread().interrupt();
@@ -183,19 +207,32 @@ public class MaturaOrganisationChooser implements RequiredActionProvider {
         }
     }
 
-    /** What was chosen on the page earlier in the sign-in session this request belongs to. */
-    private static String sessionChoice(RequiredActionContext context) {
+    /** What was chosen on the page earlier in the sign-in session this request belongs to, and when. */
+    private static SessionChoice sessionChoice(RequiredActionContext context) {
         AuthenticationSessionModel auth = context.getAuthenticationSession();
         // signed in already, a new request's authentication session has the user session's id
         UserSessionModel session = context.getSession().sessions()
                 .getUserSession(context.getRealm(), auth.getParentSession().getId());
         if (session == null || session.getUser() == null
                 || !session.getUser().getId().equals(context.getUser().getId())) {
-            return null;
+            return SessionChoice.NONE;
         }
         Map<String, String> pending = auth.getUserSessionNotes();
         String chosen = pending.get(SESSION_CHOICE_NOTE);
-        return chosen != null ? chosen : session.getNote(SESSION_CHOICE_NOTE);
+        String at = chosen != null ? pending.get(SESSION_CHOICE_AT_NOTE) : session.getNote(SESSION_CHOICE_AT_NOTE);
+        if (chosen == null) {
+            chosen = session.getNote(SESSION_CHOICE_NOTE);
+        }
+        return new SessionChoice(chosen, millis(at));
+    }
+
+    /** A note's Unix milliseconds; 0 (older than any launch) when absent or not a number. */
+    static long millis(String note) {
+        try {
+            return note == null ? 0 : Long.parseLong(note.trim());
+        } catch (NumberFormatException e) {
+            return 0;
+        }
     }
 
     @Override public void close() {}

@@ -8,6 +8,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
 
 	"github.com/marunsct/Platform/internal/datamap"
 )
@@ -22,6 +23,8 @@ type ApplyResult struct {
 	Changes []ManifestChange `json:"changes"`
 	// Roles is what happens to the app's roles, which are Matura's once edited there (ADR 0008).
 	Roles []RoleChange `json:"roles"`
+	// Warnings are what the manifest's author should know and applying does not refuse (Manifest.Warnings).
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // ManifestChange is one difference between two manifests.
@@ -33,12 +36,43 @@ type ManifestChange struct {
 	Before any    `json:"before,omitempty"`
 	After  any    `json:"after,omitempty"`
 	// Effect says what a change means beyond its value; "deletion" for a change of a data map: it changes what Matura
-	// deletes or checks (ADR 0012 §3.8).
+	// deletes or checks (ADR 0012 §3.8); "erasure" for a change of its person marks: it changes what erasing a person
+	// removes (§23); "integration" for the declared profile; "webhook" for the events address.
 	Effect string `json:"effect,omitempty"`
 }
 
 // EffectDeletion marks the change of a data map in a preview.
 const EffectDeletion = "deletion"
+
+// EffectErasure marks a change of a data map's person marks, person.clear lists or people block in a preview: it
+// changes what erasing a person removes (ADR 0012 §23.1).
+const EffectErasure = "erasure"
+
+// Effects of the integration profile and the events address in a preview: the first changes what people are told about
+// the app's protection, the second makes or changes the app's webhook endpoint when applied.
+const (
+	EffectIntegration = "integration"
+	EffectWebhook     = "webhook"
+	// EffectClaims: the claims an app's tokens carry change; EffectLogout: the back-channel logout address of the app's
+	// client changes (P5).
+	EffectClaims = "claims"
+	EffectLogout = "logout"
+)
+
+// effectOf names what a change of this setting means beyond its value; "" for an ordinary setting.
+func effectOf(path string) string {
+	switch {
+	case path == "integration" || strings.HasPrefix(path, "integration."):
+		return EffectIntegration
+	case path == "events" || strings.HasPrefix(path, "events."):
+		return EffectWebhook
+	case path == "auth.claims" || strings.HasPrefix(path, "auth.claims."):
+		return EffectClaims
+	case path == "auth.backchannel_logout_uri":
+		return EffectLogout
+	}
+	return ""
+}
 
 // DataMapChange is a service whose data map an apply adds, changes or removes, by its hash.
 type DataMapChange struct {
@@ -153,6 +187,9 @@ func manifestChanges(old *Manifest, next Manifest) ([]ManifestChange, error) {
 	}
 	out := []ManifestChange{}
 	diffObjects(&out, "", before, after)
+	for i := range out {
+		out[i].Effect = effectOf(out[i].Path)
+	}
 	// one line per data map that changes, saying so: it changes what Matura deletes or checks
 	for _, c := range dataMapChanges(old, next) {
 		mc := ManifestChange{Path: "data.services." + c.Service, Action: c.Action, Effect: EffectDeletion}
@@ -165,7 +202,73 @@ func manifestChanges(old *Manifest, next Manifest) ([]ManifestChange, error) {
 		}
 		out = append(out, mc)
 	}
+	// and one line per data map whose person marks change: it changes what erasing a person removes
+	out = append(out, erasureChanges(old, next)...)
 	return out, nil
+}
+
+// erasureOf is what a map says about erasing a person: the people block and the marked tables with their marks.
+func erasureOf(m *datamap.Map) (string, []string) {
+	if m == nil || !m.HasPerson() {
+		return "", nil
+	}
+	var tables []string
+	marks := map[string]any{}
+	for _, t := range m.Tables {
+		if t.Person != nil {
+			tables = append(tables, t.Name)
+			marks[t.Name] = t.Person
+		}
+	}
+	for _, s := range m.Shared {
+		if s.Person != nil {
+			tables = append(tables, s.Name)
+			marks[s.Name] = s.Person
+		}
+	}
+	raw, _ := json.Marshal(map[string]any{"people": m.People, "marks": marks})
+	return string(raw), tables
+}
+
+// erasureChanges compares the person marks of two normalised manifests' data maps, service by service.
+func erasureChanges(old *Manifest, next Manifest) []ManifestChange {
+	mapsOf := func(m *Manifest) map[string]*datamap.Map {
+		if m == nil || m.Data == nil {
+			return nil
+		}
+		return m.Data.Services
+	}
+	before, after := mapsOf(old), mapsOf(&next)
+	names := slices.Collect(maps.Keys(before))
+	for n := range after {
+		if _, ok := before[n]; !ok {
+			names = append(names, n)
+		}
+	}
+	slices.Sort(names)
+	var out []ManifestChange
+	for _, n := range names {
+		b, bt := erasureOf(before[n])
+		a, at := erasureOf(after[n])
+		if a == b {
+			continue
+		}
+		mc := ManifestChange{Path: "data.services." + n + ".person", Action: "changed", Effect: EffectErasure}
+		switch {
+		case b == "":
+			mc.Action = "added"
+		case a == "":
+			mc.Action = "removed"
+		}
+		if b != "" {
+			mc.Before = map[string]any{"tables": bt}
+		}
+		if a != "" {
+			mc.After = map[string]any{"tables": at}
+		}
+		out = append(out, mc)
+	}
+	return out
 }
 
 func diffObjects(out *[]ManifestChange, prefix string, before, after map[string]any) {

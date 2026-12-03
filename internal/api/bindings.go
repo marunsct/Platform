@@ -5,6 +5,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -42,6 +43,21 @@ func namedTenant(w http.ResponseWriter, r *http.Request, raw string) (uuid.UUID,
 func (s *Server) appListBindings(w http.ResponseWriter, r *http.Request) {
 	app, ok := ownApp(w, r)
 	if !ok {
+		return
+	}
+	// without a tenant, ?state= lists the app's bindings of every tenant in that state: what the agent beside the app
+	// catches up with after a restart (ADR 0012 §7.3)
+	if state := r.URL.Query().Get("state"); state != "" && r.URL.Query().Get("tenant") == "" {
+		if !slices.Contains([]string{"requested", "provisioned", "ready", "retiring", "deleted", "failed"}, state) {
+			problem(w, http.StatusUnprocessableEntity, "invalid", "state is requested, provisioned, ready, retiring, deleted or failed")
+			return
+		}
+		out, err := s.store.AppBindingsByState(r.Context(), app, state)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"items": nonNil(out)})
 		return
 	}
 	tid, ok := namedTenant(w, r, r.URL.Query().Get("tenant"))

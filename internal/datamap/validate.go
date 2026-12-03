@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -34,6 +35,7 @@ const (
 	maxKeepValue  = 64
 	maxText       = 200
 	maxSecret     = 32
+	maxAppExport  = 300
 	maxClear      = 16
 	maxDataBytes  = 256 << 10
 	minBatch      = 100
@@ -186,6 +188,11 @@ func (m *Map) normalize() error {
 	if m.Protection != ProtectionRLS && m.Protection != ProtectionApp {
 		return fmt.Errorf("protection must be rls or app")
 	}
+	if m.AppExport != "" {
+		if err := m.checkAppExport(); err != nil {
+			return fmt.Errorf("app_export: %s", err)
+		}
+	}
 	if len(m.Tables) == 0 || len(m.Tables) > maxTables {
 		return fmt.Errorf("tables must hold 1 to %d entries", maxTables)
 	}
@@ -248,13 +255,26 @@ func (m *Map) normalize() error {
 		if err := s.Person.normalize(); err != nil {
 			return fmt.Errorf("shared table %q: person: %s", s.Name, err)
 		}
+		if s.Person != nil && s.Person.Erase != EraseClear {
+			// a shared row is used by several organisations or people: erasing one person never deletes it (ADR 0012
+			// §23.1)
+			return fmt.Errorf("shared table %q: person: a shared table's rows are never deleted when a person is "+
+				"erased; write erase: clear with the columns to clear", s.Name)
+		}
 	}
+
 	slices.SortFunc(m.Tables, func(a, b Table) int { return strings.Compare(a.Name, b.Name) })
 	slices.SortFunc(m.Shared, func(a, b Shared) int { return strings.Compare(a.Name, b.Name) })
 	if len(m.Shared) == 0 {
 		m.Shared = nil
 	}
-	return m.normalizeHoldings(listed)
+	if err := m.normalizeHoldings(listed); err != nil {
+		return err
+	}
+	if err := m.normalizePeople(listed); err != nil {
+		return err
+	}
+	return m.checkClears()
 }
 
 func (m *Map) normalizeTable(t *Table, listed map[string]string) error {
@@ -386,6 +406,114 @@ func (p *Person) normalize() error {
 	return nil
 }
 
+// normalizePeople fills the defaults of `people` and checks it (ADR 0012 §23.1): without a table the person columns
+// hold Matura's user id; with one, its column is the app's id of a person and matura_id Matura's.
+func (m *Map) normalizePeople(listed map[string]string) error {
+	p := m.People
+	if p == nil {
+		return nil
+	}
+	if !m.HasPerson() {
+		return fmt.Errorf("people: no table or shared entry marks a person column, so nothing would use it")
+	}
+	if p.Type == "" {
+		p.Type = TypeUUID
+	}
+	if p.Type != TypeUUID && p.Type != TypeText {
+		return fmt.Errorf("people.type must be uuid or text")
+	}
+	if p.Table == "" {
+		if p.Column != "" || p.MaturaID != "" {
+			return fmt.Errorf("people: column and matura_id belong to a people table; name it with table")
+		}
+		if p.Type == TypeUUID {
+			m.People = nil // the default: one normal form, one hash
+		}
+		return nil
+	}
+	schema, table, err := splitTable(p.Table, m.Schema)
+	if err != nil {
+		return fmt.Errorf("people.table: %s", err)
+	}
+	p.Table = joinTable(schema, table)
+	if listed[p.Table] != "shared" {
+		return fmt.Errorf("people.table %q must be an entry of shared: a table of people is used by every "+
+			"organisation, and one of tables would be deleted with an organisation", p.Table)
+	}
+	if p.Column == "" {
+		p.Column = "id"
+	}
+	if err := checkIdent(p.Column); err != nil {
+		return fmt.Errorf("people.column: %s", err)
+	}
+	if p.MaturaID == "" {
+		return fmt.Errorf("people.matura_id is required with people.table: the column that holds Matura's user id")
+	}
+	if err := checkIdent(p.MaturaID); err != nil {
+		return fmt.Errorf("people.matura_id: %s", err)
+	}
+	if p.MaturaID == p.Column {
+		return fmt.Errorf("people.column and people.matura_id must be two columns; without a table of its own " +
+			"the person columns hold Matura's user id")
+	}
+	return nil
+}
+
+// checkClears refuses a person.clear column whose clearing would move a row out of its organisation, unlink a child,
+// lose a folder's name, or lose the way to find the person on the next turn (ADR 0012 §23.1).
+func (m *Map) checkClears() error {
+	keep := map[string]map[string]string{} // table: column: why it may not be cleared
+	note := func(table, column, why string) {
+		if keep[table] == nil {
+			keep[table] = map[string]string{}
+		}
+		if _, ok := keep[table][column]; !ok {
+			keep[table][column] = why
+		}
+	}
+	for _, t := range m.Tables {
+		note(t.Name, t.Column, "the entry's organisation column")
+		if t.Keep != nil {
+			note(t.Name, t.Keep.Column, "the keep column")
+		}
+		if t.Parent != "" {
+			note(t.Parent, t.ParentColumn, "the column "+t.Name+" links to")
+		}
+	}
+	for _, f := range m.Files {
+		if f.Table != "" {
+			note(f.Table, f.Column, "the column that names the folders of "+f.Root)
+		}
+	}
+	if p := m.People; p != nil && p.Table != "" {
+		note(p.Table, p.Column, "people.column")
+		note(p.Table, p.MaturaID, "people.matura_id")
+	}
+	check := func(table string, person *Person) error {
+		if person == nil {
+			return nil
+		}
+		for _, c := range person.Clear {
+			if why, ok := keep[table][c]; ok {
+				return fmt.Errorf("table %q: person.clear names %q, which is %s; clearing it would change more "+
+					"than the person's own values", table, c, why)
+			}
+		}
+		return nil
+	}
+	for _, t := range m.Tables {
+		if err := check(t.Name, t.Person); err != nil {
+			return err
+		}
+	}
+	for _, s := range m.Shared {
+		if err := check(s.Name, s.Person); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // checkChains refuses parent links that go round in a circle or are longer than maxChain: every chain must end in a
 // table with the organisation's column or a prefix, so that every statement ends in a bound parameter.
 func (m *Map) checkChains() error {
@@ -487,6 +615,24 @@ func (m *Map) normalizeHoldings(listed map[string]string) error {
 	}
 	if len(m.Keys) == 0 {
 		m.Keys = nil
+	}
+	return nil
+}
+
+// checkAppExport accepts the address of the app's own export: an https address with a host, no sign-in in the address,
+// on one line. It is shown to people as a link, so nothing else is let through.
+func (m *Map) checkAppExport() error {
+	if m.Delete.By != ByApp {
+		return fmt.Errorf("only an app that deletes its own data (delete.by app) can link to its own export")
+	}
+	u, err := url.Parse(m.AppExport)
+	switch {
+	case len(m.AppExport) > maxAppExport:
+		return fmt.Errorf("must be at most %d characters", maxAppExport)
+	case strings.ContainsFunc(m.AppExport, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }):
+		return fmt.Errorf("must be one address without spaces")
+	case err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "":
+		return fmt.Errorf("must be an https address with a host, without a sign-in or a fragment")
 	}
 	return nil
 }

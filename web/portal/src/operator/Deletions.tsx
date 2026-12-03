@@ -181,7 +181,7 @@ function Waiting({ tenant }: { tenant: TenantSummary }) {
           confirming
             ? held
               ? `${held} You can still confirm the deletion, on purpose.`
-              : `You are telling Matura that the service ${confirming.binding.service} of ${confirming.appName} holds no data of ${tenant.name} any more. Matura cannot check this unless a check login is registered for the service; where one is, Matura counts first.`
+              : `You are telling Matura that the service ${confirming.binding.service} of ${confirming.appName} holds no data of ${tenant.name} any more. Matura cannot check this unless a check login is registered for the service; where one is, Matura counts first. Where Matura deletes the data itself and has not finished, it asks you for a reason.`
             : ""
         }
         confirmLabel={held ? "Confirm anyway" : "I confirm the data is gone"}
@@ -216,7 +216,7 @@ export function DeletionsPage() {
     <>
       <PageHeader
         title="Deletions"
-        description="Organisations that are being deleted and the apps they still wait for. Matura deletes an organisation's data in an app only when the app says it did; if an app cannot say so, you can."
+        description="Organisations that are being deleted and the services they still wait for. Where an app's data map says that Matura deletes, Matura deletes the organisation's rows itself and finishes after it counts none. Otherwise the app, or the agent beside it, deletes and says so, and Matura counts afterwards where a check login is registered. If neither can finish, you can confirm that the data is gone."
       />
       <div className="mb-6">
         <Suspense fallback={null}>

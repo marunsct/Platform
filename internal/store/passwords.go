@@ -288,7 +288,9 @@ func (s *Store) ApplyPasswords(ctx context.Context, km secrets.KeyManager, j Pas
 			}
 			if _, err := tx.Exec(ctx, `UPDATE binding SET role_secret = $2, owner_role_secret = $3,
 					pending_role_secret = NULL, pending_owner_secret = NULL, password_changed_at = now(),
-					rotation_attempts = 0, rotation_attempt_at = now(), error = NULL, updated_at = now()
+					rotation_attempts = 0, rotation_attempt_at = now(),
+					-- a held deletion (W7) says why until its next turn; a password changed meanwhile does not end it
+					error = CASE WHEN state = 'retiring' AND error LIKE 'data held%' THEN error END, updated_at = now()
 				WHERE id = $1`, h.id, p.role, p.owner); err != nil {
 				return err
 			}

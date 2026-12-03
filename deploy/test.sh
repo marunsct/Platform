@@ -629,10 +629,10 @@ echo "# compose"
 # --env-file: a developer's deploy/compose/.env changes nothing here
 compose="--env-file /dev/null -f deploy/compose/compose.yaml"
 check "compose file is valid" docker compose $compose config -q
-check "S16 every published port is bound to 127.0.0.1" bash -c "docker compose $compose config --format json | python3 -I -c '
+check "S16 every published port is bound to this computer only (127.0.0.1 or ::1)" bash -c "docker compose $compose config --format json | python3 -I -c '
 import json,sys
 ports=[(n,p) for n,s in json.load(sys.stdin)[\"services\"].items() for p in s.get(\"ports\",[])]
-assert ports and all(p.get(\"host_ip\")==\"127.0.0.1\" for _,p in ports), ports'"
+assert ports and all(p.get(\"host_ip\") in (\"127.0.0.1\",\"::1\") for _,p in ports) and {p[\"published\"] for _,p in ports if p.get(\"host_ip\")==\"::1\"}=={p[\"published\"] for _,p in ports if p.get(\"host_ip\")==\"127.0.0.1\"}, ports'"
 
 # the sign-in mode is kept: only an explicit choice turns real sign-in into development mode
 mode=$(mktemp -d)

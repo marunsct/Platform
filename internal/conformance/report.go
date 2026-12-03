@@ -17,7 +17,7 @@ import (
 
 // KitVersion is the version of the kit's checks. It goes up when a check or probe is added, changed or removed, so that
 // evidence says which checks a pass covers.
-const KitVersion = "1.1.0"
+const KitVersion = "1.2.0"
 
 // Evidence is what the kit posts to POST /admin/v1/evidence: the result as evidence of kind app-conformance.
 type Evidence struct {

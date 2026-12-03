@@ -62,10 +62,22 @@ export interface ApplyResult {
   changed: boolean;
   created: boolean;
   dry_run: boolean;
-  changes: { path: string; action: "added" | "changed" | "removed"; before?: unknown; after?: unknown; effect?: "deletion" }[];
+  changes: { path: string; action: "added" | "changed" | "removed"; before?: unknown; after?: unknown; effect?: "deletion" | "integration" | "webhook" | "claims" | "logout" }[];
   roles: { name: string; action: "added" | "changed" | "removed" | "kept"; permissions: string[] }[];
   /** What happened to the app's Keycloak client, or with a dry run would happen. */
   client?: ClientResult;
+  /** What happened to the app's webhook endpoint when the manifest names an address, or with a dry run would. */
+  webhook?: WebhookResult;
+}
+
+export interface WebhookResult {
+  state: "created" | "updated" | "unchanged" | "kept" | "failed";
+  id?: string;
+  url?: string;
+  previous_url?: string;
+  detail?: string;
+  /** The endpoint's signing secret, told by the apply that made it only. */
+  secret?: string;
 }
 
 export interface ClientResult {
@@ -322,6 +334,8 @@ function operatorEndpoints(api: ApiClient) {
     createWebhook: (app: string, url: string) => api.post<Webhook>(`${appPath(app)}/webhooks`, { url }),
     setWebhookStatus: (app: string, id: string, status: "active" | "disabled") => api.request<Webhook>("PATCH", hookPath(app, id), { body: { status } }),
     deleteWebhook: (app: string, id: string) => api.del(hookPath(app, id)),
+    /** A new signing secret, shown once; the one it replaces goes on signing for a day. */
+    rotateWebhookSecret: (app: string, id: string) => api.post<Webhook>(`${hookPath(app, id)}:rotate-secret`, {}),
     testWebhook: (app: string, id: string) => api.post<WebhookTest>(`${hookPath(app, id)}/test`),
     restartWebhook: (app: string, id: string) =>
       api.post<{ webhook: Webhook; skipped: { retained_events: number; history_pruned: boolean } }>(`${hookPath(app, id)}:restart`, { skip_missed_events: true }),

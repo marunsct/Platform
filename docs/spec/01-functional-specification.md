@@ -75,6 +75,7 @@ Requirement ids are stable; acceptance criteria are tested by the sprint named.
 | UM-4 | A tenant always has at least one owner; the last owner cannot leave or be demoted | refused with an explanation | TS2 |
 | UM-5 | Users edit their name, avatar and locale; email changes need verification | apps receive `user.updated` | TS8 |
 | UM-6 | Operators deactivate or delete a user across the installation; deletion removes the profile from every app's contract tables | each app confirms; creators of records show as "deleted user" | TS7c |
+| UM-6a | Deleting a user erases what apps hold about them, by each app's data map, in every organisation they belonged to: rows that are theirs alone are deleted, rows others use forget them; other people's and other organisations' rows are untouched; a report per app is kept with the erasure; free text that mentions the person is not found | operators see per app `erased`, `notified`, `claimed` or held with a reason; reports and logs name the person by pseudonym only | W11 |
 
 ### 4.4 Apps and roles (RL)
 
@@ -130,6 +131,7 @@ Requirement ids are stable; acceptance criteria are tested by the sprint named.
 | IN-4 | Apps that cannot change their code use `matura-gateway`, which signs users in and forwards identity headers | a sample app with no auth code gets sign-in and tenants through the gateway | M3 |
 | IN-5 | Official SDKs for Python, TypeScript and Go in M1; Java and .NET after M2 | each SDK passes the conformance kit | TS7, TS7e |
 | IN-6 | For an app that keeps all organisations in one Postgres database and declared a data map, Matura checks daily, read only, that the database keeps organisations apart (tables covered, row-level security enabled and forced, the runtime login unable to bypass it, one organisation's session seeing none of another's rows), reports what was and was not shown, and alerts when a check fails | a database with a table the map lacks, security not forced, an owner or `BYPASSRLS` runtime login, or a policy that ignores its setting fails the check; the right one passes; the report holds no row | V4, V5 |
+| IN-7 | An app's manifest can declare how it joins Matura (`integration.profile`: gateway, oidc, directory, placement) and its webhook address (`events.webhook_url`). Matura shows the profile and what it guarantees to operators and to organisation admins, with "protected at the door only" where that is all it guarantees, and never lets it raise the isolation level; applying the manifest makes the webhook endpoint and tells its secret once | a manifest with a profile shows it on the app's pages and in the conformance report; one with an unknown profile or an `http://` address is refused (422); applying makes one endpoint, again changes nothing, a new address changes it, a removed address deletes nothing; the secret is in the first answer only | P2, P3 |
 
 ### 4.8 Consoles (CO), M2
 

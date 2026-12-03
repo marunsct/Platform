@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# `matura data agent` beside an app (delete.by: agent): one more container in the app's own Compose file. It is an
+# example: change the names, the image tag and the paths to yours. Read docs/guide/data-agent.md first, in particular
+# "Run it only when the app has stopped writing" and "The login the agent needs".
+#
+# Needs, next to this file:
+#   agent.env        MATURA_URL, MATURA_APP, MATURA_CLIENT_SECRET (the app's own secret) and DATABASE_URL (the delete
+#                    login's address). Not committed; mode 0600. Nothing in it is ever printed by the agent.
+services:
+  app:
+    image: registry.example/notes:1.4
+    volumes:
+      - workspaces:/data/workspaces          # the app's folders, one per project
+
+  matura-agent:
+    image: ghcr.io/<owner>/matura-cli:1.0.0 # the matura command line (docs/guide/releasing.md); the version of your maturad
+    command:
+      - data
+      - agent
+      - --root=workspaces=/data/workspaces   # the `files` root `workspaces` of the manifest's map, as this container sees it
+      - --state-dir=/state                   # the feed's cursor and the counts of a deletion that goes on over several runs
+      - --listen=0.0.0.0:9181                # /healthz and /metrics, for the container's health check
+    env_file: agent.env
+    volumes:
+      - workspaces:/data/workspaces          # the same volume, read and written: the agent removes folders in it
+      - agent-state:/state
+    read_only: true
+    user: "10001:10001"                      # a user that may write the folders it must remove: the app's own user id
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    # The image has no shell or curl: watch http://matura-agent:9181/healthz and /metrics from your monitoring instead.
+    depends_on:
+      db:
+        condition: service_healthy
+
+  db:
+    image: postgres:16
+    # One direct connection per run: the agent's address names the database, never a pooler in transaction mode.
+
+volumes:
+  workspaces:
+  agent-state:

@@ -12,8 +12,10 @@ import (
 	"io"
 	"maps"
 	"os"
+	"os/signal"
 	"slices"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 	"time"
 
@@ -26,6 +28,7 @@ import (
 
 // matura data: the app data map of ADR 0012 (docs/guide/data-map.md). lint and grants need nothing but the manifest;
 // plan, count, check and delete --dry-run read the app's database with a login the caller gives, and change nothing.
+// delete --confirm-org deletes an organisation's rows by the map (package W5).
 
 const dataUsage = `usage: matura data <command> --manifest FILE [flags]
 
@@ -35,8 +38,11 @@ commands:
   count    count an organisation's rows, table by table (--tenant ID)
   check    count, and say whether the organisation's data is gone (--tenant ID; exit 0 only for verified)
   isolation  check that the app's database keeps organisations apart (read only; --app asks maturad for the result)
-  grants   print the statements that make a least-privilege login (--purpose check|delete --role NAME)
-  delete   --dry-run only in this version: the counts, in the order a deletion takes
+  grants   print the statements that make a least-privilege login (--purpose check|delete|export --role NAME)
+  rls      print the row-level security statements of the map, for the app's own migration (--check: lint a database)
+  export   write one organisation's rows of the mapped tables to a folder, a file per table (--tenant ID --out DIR)
+  delete   delete an organisation's rows by the map (--tenant ID --confirm-org ID, the same id again), or
+           --dry-run: the counts, in the order the deletion takes, and nothing written
 
 commands that ask maturad (MATURA_URL, MATURA_TOKEN):
   login    register, test or remove the login Matura counts with (matura data login set|test|remove)
@@ -45,11 +51,17 @@ commands that ask maturad (MATURA_URL, MATURA_TOKEN):
   runs     list the runs of a binding (--app, --tenant), or every held deletion (--held)
   report   print one run and its report (--run ID)
 
+command that runs beside the app (delete.by: agent):
+  agent    follow the app's change feed and delete a retiring organisation's folders and rows by the approved map,
+           then confirm with Matura (MATURA_URL, MATURA_APP, MATURA_CLIENT_SECRET; --root NAME=PATH; --dry-run, --once)
+
 The database address is never an argument (arguments show in process lists): give the name of an environment
 variable that holds it (--database-url-env, default DATABASE_URL) or a file (--database-url-file). Use the check
-login of 'matura data grants --purpose check'. Nothing here writes to the database.
+login of 'matura data grants --purpose check'; 'delete' uses the delete login of 'grants --purpose delete'. Only
+'delete --confirm-org' writes to the database.
 
-Exit status: 0 done (check: verified), 1 the map, the plan, the verdict or maturad says no, 2 anything else.
+Exit status: 0 done (check: verified; delete: deleted), 1 the map, the plan, the verdict or maturad says no, 2
+anything else.
 
 Run 'matura data <command> -h' for its flags.
 `
@@ -68,6 +80,10 @@ type dataFlags struct {
 }
 
 func newDataFlags(cmd string, stderr io.Writer, db bool) *dataFlags {
+	login, timeout := "check", 5*time.Minute
+	if cmd == "delete" {
+		login, timeout = "delete", 6*time.Hour
+	}
 	fs := flag.NewFlagSet("matura data "+cmd, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	f := &dataFlags{fs: fs,
@@ -78,8 +94,8 @@ func newDataFlags(cmd string, stderr io.Writer, db bool) *dataFlags {
 	if db {
 		f.urlEnv = fs.String("database-url-env", "DATABASE_URL", "the environment variable that holds the database URL")
 		f.urlFile = fs.String("database-url-file", "", "a file that holds the database URL (instead of the variable)")
-		f.login = fs.String("login", "check", "what the login is for: check, delete or owner")
-		f.timeout = fs.Duration("timeout", 5*time.Minute, "how long the whole command may take")
+		f.login = fs.String("login", login, "what the login is for: check, delete or owner")
+		f.timeout = fs.Duration("timeout", timeout, "how long the whole command may take")
 		f.statement = fs.Duration("statement-timeout", datamap.DefaultStatementTimeout, "how long one count may take")
 	}
 	return f
@@ -100,8 +116,14 @@ func dataCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return dataRun(args[0], args[1:], stdin, stdout, stderr)
 	case "isolation":
 		return dataIsolation(args[1:], stdin, stdout, stderr)
+	case "rls":
+		return dataRLS(args[1:], stdin, stdout, stderr)
+	case "export":
+		return dataExport(args[1:], stdin, stdout, stderr)
 	case "grants":
 		return dataGrants(args[1:], stdin, stdout, stderr)
+	case "agent":
+		return dataAgent(args[1:], stdin, stdout, stderr)
 	case "login", "approve", "run", "runs", "report":
 		return dataRemoteCmd(args[0], args[1:], stdout, stderr)
 	}
@@ -240,7 +262,7 @@ func dataRun(cmd string, args []string, stdin io.Reader, stdout, stderr io.Write
 	if cmd != "plan" {
 		f.fs.StringVar(&tenantArg, "tenant", "", "the organisation's id")
 	}
-	if cmd == "check" {
+	if cmd == "check" || cmd == "delete" {
 		f.fs.Func("prove-with", "the id of another live organisation: a row of it the login sees in a table shows "+
 			"that the login sees that table's rows (repeatable)", func(s string) error {
 			proveWith = append(proveWith, s)
@@ -249,8 +271,18 @@ func dataRun(cmd string, args []string, stdin io.Reader, stdout, stderr io.Write
 		proven = f.fs.Bool("proven", false, "your own word that the login sees the rows of every mapped table "+
 			"(maturad never assumes it)")
 	}
+	var confirmOrg, progressFile string
+	var batch int
+	var pause, budget time.Duration
 	if cmd == "delete" {
 		dryRun = f.fs.Bool("dry-run", false, "count, in the order a deletion would take, and delete nothing")
+		f.fs.StringVar(&confirmOrg, "confirm-org", "", "the organisation's id again: your statement that it is being "+
+			"deleted (required to delete)")
+		f.fs.IntVar(&batch, "batch", 0, "rows per transaction, 1 to 10000 (default: the map's delete.batch)")
+		f.fs.DurationVar(&pause, "pause", datamap.DefaultPause, "the wait between two batches")
+		f.fs.DurationVar(&budget, "budget", 0, "stop between two batches after this long, to go on with another run "+
+			"(default: no limit but --timeout)")
+		f.fs.StringVar(&progressFile, "progress", "", "a file to write the report to after every batch")
 	}
 	if err := f.fs.Parse(args); err != nil {
 		return dataParseStatus(err)
@@ -258,16 +290,27 @@ func dataRun(cmd string, args []string, stdin io.Reader, stdout, stderr io.Write
 	if f.fs.NArg() > 0 {
 		return dataFail(stderr, cmd, 2, fmt.Errorf("unexpected argument %q", f.fs.Arg(0)))
 	}
-	if cmd == "delete" && !*dryRun {
-		return dataFail(stderr, cmd, 2, errors.New("this version only counts: give --dry-run (deleting comes "+
-			"with a later release, behind an operator's approval of the map)"))
-	}
 	var tenant uuid.UUID
 	if cmd != "plan" {
 		var err error
 		if tenant, err = uuid.Parse(tenantArg); err != nil {
 			return dataFail(stderr, cmd, 2, errors.New("--tenant must be an organisation's id (a UUID)"))
 		}
+	}
+	var confirmed uuid.UUID
+	if cmd == "delete" && !*dryRun {
+		var err error
+		switch confirmed, err = uuid.Parse(confirmOrg); {
+		case confirmOrg == "":
+			return dataFail(stderr, cmd, 2, errors.New("deleting needs --confirm-org with the organisation's id "+
+				"again (or --dry-run to count only)"))
+		case err != nil || confirmed != tenant:
+			return dataFail(stderr, cmd, 2, errors.New("--confirm-org is not the organisation of --tenant: nothing "+
+				"was deleted"))
+		}
+	}
+	if cmd == "delete" && *dryRun && confirmOrg != "" {
+		return dataFail(stderr, cmd, 2, errors.New("give --dry-run or --confirm-org, not both"))
 	}
 	var sample []uuid.UUID
 	for _, s := range proveWith {
@@ -287,6 +330,9 @@ func dataRun(cmd string, args []string, stdin io.Reader, stdout, stderr io.Write
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), *f.timeout)
 	defer cancel()
+	// an interrupt stops a deletion between two batches; what was deleted stays deleted, and the next run goes on
+	ctx, stopSignals := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
 	conn, err := connectData(ctx, f)
 	if err != nil {
 		return dataFail(stderr, cmd, 2, fmt.Errorf("cannot connect: %w", err))
@@ -311,9 +357,29 @@ func dataRun(cmd string, args []string, stdin io.Reader, stdout, stderr io.Write
 	// each table is shown in the run, as maturad's checks do (ADR 0012 §18): the organisations given are the sample
 	o := datamap.Options{Runner: "cli", StatementTimeout: *f.statement, Proven: *proven, Sample: sample}
 	var rep datamap.Report
-	if cmd == "check" {
+	switch {
+	case cmd == "check":
 		rep, err = plan.Check(ctx, conn, tenant, o)
-	} else {
+	case cmd == "delete" && *dryRun:
+		rep, err = plan.DryRun(ctx, conn, tenant, o)
+	case cmd == "delete":
+		o.Batch, o.Pause, o.Budget = batch, pause, budget
+		if pause == 0 {
+			o.Pause = -1 // --pause 0: none
+		}
+		if progressFile != "" {
+			o.Progress = func(r datamap.Report) error { return writeReportFile(progressFile, r) }
+		}
+		fmt.Fprintf(stderr, "matura data delete: deleting the rows of organisation %s by the map %s; this command "+
+			"does not ask maturad whether the organisation is being deleted: --confirm-org is your word\n", tenant,
+			plan.Hash)
+		rep, err = plan.Delete(ctx, conn, tenant, datamap.ConfirmDeleting(confirmed), o)
+		if progressFile != "" {
+			if werr := writeReportFile(progressFile, rep); werr != nil {
+				fmt.Fprintf(stderr, "matura data delete: the report could not be written to %s: %v\n", progressFile, werr)
+			}
+		}
+	default:
 		rep, err = plan.Count(ctx, conn, tenant, o)
 	}
 	if *f.asJSON {
@@ -323,6 +389,9 @@ func dataRun(cmd string, args []string, stdin io.Reader, stdout, stderr io.Write
 	}
 	switch {
 	case err != nil:
+		if cmd == "delete" {
+			fmt.Fprintf(stderr, "matura data delete: %v\n", err)
+		}
 		return 1
 	case cmd == "check" && rep.Result != datamap.ResultVerified:
 		return 1
@@ -330,9 +399,22 @@ func dataRun(cmd string, args []string, stdin io.Reader, stdout, stderr io.Write
 	return 0
 }
 
+// writeReportFile writes a report to a file through a temporary one beside it, so that a reader never sees half.
+func writeReportFile(path string, r datamap.Report) error {
+	b, err := json.MarshalIndent(r, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, append(b, '\n'), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
 func dataGrants(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	f := newDataFlags("grants", stderr, true)
-	purpose := f.fs.String("purpose", "check", "what the login is for: check or delete")
+	purpose := f.fs.String("purpose", "check", "what the login is for: check, delete or export (export needs --from-database)")
 	role := f.fs.String("role", "", "the name of the role to make")
 	fromDB := f.fs.Bool("from-database", false, "read the database (as its owner, or a login that sees the "+
 		"catalogue) to add primary keys, the contract tables and the columns the app's policies read")
@@ -433,7 +515,15 @@ func printFindings(w io.Writer, fs []datamap.Finding) {
 }
 
 func printReport(w io.Writer, r datamap.Report) {
-	fmt.Fprintf(w, "%s of organisation %s, map %s\n\n", r.Kind, r.TenantID, r.Map.Hash)
+	kind := r.Kind
+	if r.DryRun {
+		kind = "dry run of a delete"
+	}
+	fmt.Fprintf(w, "%s of organisation %s, map %s\n\n", kind, r.TenantID, r.Map.Hash)
+	if r.Kind == datamap.KindDelete && !r.DryRun {
+		printDeleteReport(w, r)
+		return
+	}
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', tabwriter.AlignRight)
 	fmt.Fprintln(tw, "ORDER\tTABLE\tCOUNTED\tKEPT\tREMAINING\tMS\t")
 	for _, t := range r.Tables {
@@ -447,6 +537,30 @@ func printReport(w io.Writer, r datamap.Report) {
 	}
 	fmt.Fprintf(tw, "\ttotal\t%d\t%d\t%d\t%d\t\n", r.Totals.Counted, r.Totals.Kept, r.Totals.Remaining, r.DurationMS)
 	_ = tw.Flush()
+	printVerdict(w, r)
+}
+
+// printDeleteReport is the table of a deletion: the count before, what was deleted, and the count after.
+func printDeleteReport(w io.Writer, r datamap.Report) {
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', tabwriter.AlignRight)
+	fmt.Fprintln(tw, "ORDER\tTABLE\tBEFORE\tDELETED\tKEPT\tREMAINING\tBATCHES\tMS\t")
+	for _, t := range r.Tables {
+		fmt.Fprintf(tw, "%d\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t\n", t.Order, t.Table, t.Counted, t.Deleted, t.Kept,
+			t.Remaining, t.Batches, t.MS)
+	}
+	for _, t := range r.Shared {
+		fmt.Fprintf(tw, "shared\t%s\t%d\t\t%d\t%d\t\t\t\n", t.Table, t.Counted, t.Kept, t.Remaining)
+	}
+	for _, t := range r.Contract {
+		fmt.Fprintf(tw, "contract\t%s\t%d\t%d\t%d\t%d\t\t\t\n", t.Table, t.Counted, t.Deleted, t.Kept, t.Remaining)
+	}
+	fmt.Fprintf(tw, "\ttotal\t%d\t%d\t%d\t%d\t\t%d\t\n", r.Totals.Counted, r.Totals.Deleted, r.Totals.Kept,
+		r.Totals.Remaining, r.DurationMS)
+	_ = tw.Flush()
+	printVerdict(w, r)
+}
+
+func printVerdict(w io.Writer, r datamap.Report) {
 	fmt.Fprintln(w)
 	if len(r.Findings) > 0 {
 		printFindings(w, r.Findings)
@@ -459,6 +573,9 @@ func printReport(w io.Writer, r datamap.Report) {
 		}
 		if r.Error.Table != "" {
 			fmt.Fprintf(w, " at %s", r.Error.Table)
+		}
+		if r.Error.Constraint != "" {
+			fmt.Fprintf(w, ", constraint %s", r.Error.Constraint)
 		}
 		fmt.Fprint(w, ")")
 	}
@@ -477,5 +594,16 @@ func printReport(w io.Writer, r datamap.Report) {
 		}
 	case datamap.ResultIncomplete:
 		fmt.Fprintln(w, "the map does not name every table of its schemas: see the unmapped-table findings")
+	case datamap.ResultRunning:
+		fmt.Fprintln(w, "the budget ended between two batches: run the command again to go on")
+	case datamap.ResultRowsRemain:
+		if r.Kind == datamap.KindDelete {
+			fmt.Fprintln(w, "rows remain after the deletion: the app may still be writing for this organisation; "+
+				"run it again, or look at the tables named")
+		}
+	case datamap.ResultFailed:
+		if r.Kind == datamap.KindDelete && !r.DryRun && r.Totals.Deleted > 0 {
+			fmt.Fprintln(w, "what was deleted stays deleted; run the command again to go on")
+		}
 	}
 }

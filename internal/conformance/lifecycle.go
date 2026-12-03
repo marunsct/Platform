@@ -38,6 +38,7 @@ func (c *Checker) readyTenant(ctx context.Context, label string) (*principal, er
 			return nil, fmt.Errorf("%s: %s, want 2xx", e.typ, res.describe())
 		}
 	}
+	c.made[p.tenantID] = true
 	for _, r := range c.working() {
 		if _, err := c.chain(ctx, p, r); err != nil {
 			return nil, err

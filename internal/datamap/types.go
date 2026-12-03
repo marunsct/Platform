@@ -8,9 +8,9 @@
 // never opens one itself. Every statement it sends is written in sql.go, every identifier in it is quoted there by
 // one function, and every value is a bound parameter.
 //
-// This version holds the read-only half (ADR 0012, package W4): Compile, Count, Check, Prove and Grants. The deleting
-// half (W5) adds Plan.Delete in delete.go on the same plan: see Options, Plan.Tables (already in deletion order, with
-// their keys) and Plan.begin.
+// The read-only half (ADR 0012, package W4) is Compile, Count, Check, Prove, Grants and the isolation check; the
+// deleting half (W5, delete.go) is Plan.Delete, which needs a typed confirmation (ConfirmDeleting), and Plan.DryRun;
+// erasing one person (W11, erase.go) is Plan.ErasePerson, with ConfirmErasing, and Plan.EraseDryRun.
 package datamap
 
 import (
@@ -61,6 +61,22 @@ type Map struct {
 	Files      []File    `json:"files,omitempty"`
 	Objects    []Holding `json:"objects,omitempty"`
 	Keys       []Holding `json:"keys,omitempty"`
+	// AppExport is the address of the app's own export, for an app that deletes its own data (delete.by app): Matura
+	// sends people there instead of exporting the tables itself.
+	AppExport string `json:"app_export,omitempty"`
+	// People says how the person columns (Table.Person, Shared.Person) name Matura's person (ADR 0012 §23, W11); nil
+	// when they hold Matura's user id as uuid.
+	People *People `json:"people,omitempty"`
+}
+
+// People says how a person column names Matura's person (ADR 0012 §23.1). Without Table the person columns hold
+// Matura's user id (the token's sub) of the family Type. With Table, they hold the app's own id of a person
+// (Table.Column), and Table.MaturaID holds Matura's user id of the family Type.
+type People struct {
+	Type     string `json:"type"` // uuid or text
+	Table    string `json:"table,omitempty"`
+	Column   string `json:"column,omitempty"`
+	MaturaID string `json:"matura_id,omitempty"`
 }
 
 // Delete says who deletes an organisation's rows.
@@ -125,7 +141,8 @@ type Keep struct {
 	In     []string `json:"in"`
 }
 
-// Person marks the column that names a person and what erasing that person does (used from W11).
+// Person marks the column that names a person and what erasing that person does (ADR 0012 §23): delete the
+// organisation's rows that name them, or clear the listed columns in those rows.
 type Person struct {
 	Column string   `json:"column"`
 	Erase  string   `json:"erase"` // delete or clear
@@ -174,7 +191,33 @@ const (
 
 	LinkFK   = "fk"
 	LinkSoft = "soft"
+
+	EraseDelete = "delete"
+	EraseClear  = "clear"
 )
+
+// HasPerson says whether the map marks a person column anywhere: only then does erasing a person touch this
+// service.
+func (m Map) HasPerson() bool {
+	for _, t := range m.Tables {
+		if t.Person != nil {
+			return true
+		}
+	}
+	return m.HasSharedPerson()
+}
+
+// HasSharedPerson says whether the map marks a person column on a shared entry: a table of people whose rows belong to
+// no organisation, which erasing a person clears even when no organisation of theirs is left to erase (ADR 0012
+// §23.7).
+func (m Map) HasSharedPerson() bool {
+	for _, s := range m.Shared {
+		if s.Person != nil {
+			return true
+		}
+	}
+	return false
+}
 
 // Service is what Normalize needs to know of a storage service of the app.
 type Service struct {

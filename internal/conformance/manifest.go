@@ -36,6 +36,10 @@ type Manifest struct {
 		Name string `json:"name"`
 		Kind string `json:"kind"`
 	} `json:"services,omitempty"`
+	// Integration is the profile the app declares (ADR 0011). The kit reports it and tests nothing differently for it.
+	Integration *struct {
+		Profile string `json:"profile"`
+	} `json:"integration,omitempty"`
 
 	// Hash identifies the manifest the kit was given: sha256: and the hex digest of its JSON with sorted keys and no
 	// white space (YAML is read as JSON first). Set by ParseManifest.
@@ -44,6 +48,14 @@ type Manifest struct {
 	// Manifest, normalised): what Matura compares with its own hash of the stored manifest. Empty when the file is not
 	// a whole manifest maturad would accept; the kit still runs.
 	RegisteredHash string `json:"-"`
+}
+
+// Profile is the integration profile the manifest declares; "" when it declares none.
+func (m *Manifest) Profile() string {
+	if m == nil || m.Integration == nil {
+		return ""
+	}
+	return m.Integration.Profile
 }
 
 // Conformance is the manifest's conformance section.

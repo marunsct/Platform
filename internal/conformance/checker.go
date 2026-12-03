@@ -38,6 +38,13 @@ type Config struct {
 	Valkey       string
 	ValkeyListen string
 	TaskWait     time.Duration // how long a task may take to show its work; default 30 s
+	// Deletion turns on the deletion probe (deletion.go): the kit makes a fresh organisation, fills it, sends a signed
+	// matura.tenant.deleting for it and expects its records gone and :deleted called. It is destructive for that
+	// organisation (only ever one the kit made in this run), so it is off unless asked for. The kit answers the app's
+	// :deleted call on the issuer's address (the app's MATURA_URL).
+	Deletion bool
+	// DeletionWait is how long the kit waits after the event for the records to go and for :deleted; default 10 s.
+	DeletionWait time.Duration
 }
 
 // Check statuses.
@@ -58,14 +65,17 @@ type Result struct {
 
 // Report is the outcome of a run. OK is true when no check failed.
 type Report struct {
-	App      string   `json:"app"`
-	Issuer   string   `json:"issuer"`
-	Audience string   `json:"audience"`
-	OK       bool     `json:"ok"`
-	Passed   int      `json:"passed"`
-	Failed   int      `json:"failed"`
-	Skipped  int      `json:"skipped"`
-	Checks   []Result `json:"checks"`
+	App      string `json:"app"`
+	Issuer   string `json:"issuer"`
+	Audience string `json:"audience"`
+	// Profile is the integration profile the manifest declares (integration.profile), as declared: the kit reports it
+	// beside the result and does not test the claim itself. Empty when the manifest declares none.
+	Profile string   `json:"profile,omitempty"`
+	OK      bool     `json:"ok"`
+	Passed  int      `json:"passed"`
+	Failed  int      `json:"failed"`
+	Skipped int      `json:"skipped"`
+	Checks  []Result `json:"checks"`
 }
 
 // Failures lists the ids of the failed checks.
@@ -81,6 +91,9 @@ func (r Report) Failures() []string {
 
 // WriteText prints one line per check and a summary.
 func (r Report) WriteText(w io.Writer) {
+	if r.Profile != "" {
+		fmt.Fprintf(w, "Declared integration profile: %s. %s\n\n", r.Profile, profileNote(r.Profile, r.Failed == 0))
+	}
 	for _, c := range r.Checks {
 		fmt.Fprintf(w, "%-4s  %-14s %s: %s\n", strings.ToUpper(c.Status), c.Group, c.Title, c.Reason)
 	}
@@ -112,11 +125,13 @@ type Checker struct {
 	results []Result
 	linked  *linked // the app's linked services, when Config.Valkey is set and the manifest asks for them
 
-	chains map[chainKey]chainResult // the parent records made for each principal and resource
-	broken map[string]bool          // resources whose parent records could not be made: nothing else is tried for them
-	pair   *pair                    // one person in both tenants, made when first needed
-	seen   []seenResponse           // the answers B got in the probes of one resource
-	hidden map[string]string        // what of tenant A's B must never be told, with what each value is
+	chains  map[chainKey]chainResult // the parent records made for each principal and resource
+	broken  map[string]bool          // resources whose parent records could not be made: nothing else is tried for them
+	pair    *pair                    // one person in both tenants, made when first needed
+	seen    []seenResponse           // the answers B got in the probes of one resource
+	hidden  map[string]string        // what of tenant A's B must never be told, with what each value is
+	made    map[string]bool          // organisations the kit seeded itself in this run, by id
+	deleted *deletionCalls           // the app's :deleted calls, when Config.Deletion is set
 }
 
 // New prepares a checker with two fresh random tenants.
@@ -143,7 +158,11 @@ func New(cfg Config) (*Checker, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	c := &Checker{cfg: cfg, perms: cfg.Manifest.AllPermissions(), chains: map[chainKey]chainResult{}, broken: map[string]bool{}}
+	c := &Checker{cfg: cfg, perms: cfg.Manifest.AllPermissions(), chains: map[chainKey]chainResult{}, broken: map[string]bool{},
+		made: map[string]bool{}}
+	if cfg.Deletion {
+		c.serveDeleted()
+	}
 	c.a = c.newPrincipal("A")
 	c.b = c.newPrincipal("B")
 	if conf := cfg.Manifest.Conformance; cfg.Valkey != "" && (conf.Cache != nil || conf.Tasks != nil) {
@@ -214,7 +233,9 @@ func (c *Checker) Run(ctx context.Context) Report {
 	} else {
 		c.add("events", "events", "webhook signature and idempotency", Skip, "no conformance.webhook_path in the manifest")
 	}
-	rep := Report{App: c.cfg.App, Issuer: c.cfg.Issuer.URL(), Audience: c.cfg.Audience, Checks: c.results}
+	c.deletion(ctx) // last: it deletes an organisation of its own and is opt-in
+	rep := Report{App: c.cfg.App, Issuer: c.cfg.Issuer.URL(), Audience: c.cfg.Audience, Checks: c.results,
+		Profile: c.cfg.Manifest.Profile()}
 	for _, r := range c.results {
 		switch r.Status {
 		case Pass:
@@ -891,6 +912,7 @@ func (c *Checker) seed(ctx context.Context, p *principal) {
 			return
 		}
 	}
+	c.made[p.tenantID] = true
 	c.check("seed/tenant-"+strings.ToLower(p.label), "seed", "seed tenant "+p.label+" with signed events → 2xx",
 		true, fmt.Sprintf("%d events accepted", len(evs)))
 }
@@ -1016,4 +1038,20 @@ func WaitForApp(ctx context.Context, appURL string, timeout time.Duration) error
 		case <-time.After(500 * time.Millisecond):
 		}
 	}
+}
+
+// profileNote says in a sentence what a pass of the kit means for a declared profile. The kit tests what the app
+// does through its API; it does not test the profile's own claims (a gateway in front, the contract tables).
+func profileNote(profile string, passed bool) string {
+	switch profile {
+	case "gateway", "oidc", "directory":
+		if passed {
+			return "A pass shows that records of one organisation were not reachable by another through the app's API; " +
+				"without it the app is protected at the door only."
+		}
+		return "A failed run means the app is protected at the door only."
+	case "placement":
+		return "The kit tests the app's API; that storage is made for each organisation is shown by Matura's own checks."
+	}
+	return "This is not a profile maturad knows."
 }

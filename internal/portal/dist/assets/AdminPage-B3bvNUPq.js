@@ -1,0 +1,1 @@
+import{At as e}from"./vendor-FBvGFQb2.js";import{F as t,P as n,Rt as r,U as i}from"./index-BRrzTkz1.js";var a=e();function o({title:e,what:o,children:s}){let{loading:c,canView:l}=r();return c||!l?(0,a.jsxs)(a.Fragment,{children:[(0,a.jsx)(i,{title:e}),c?(0,a.jsx)(n,{}):(0,a.jsx)(t,{what:o})]}):(0,a.jsx)(a.Fragment,{children:s})}export{o as t};

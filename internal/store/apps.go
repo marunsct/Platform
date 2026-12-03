@@ -130,6 +130,7 @@ func (s *Store) ApplyManifest(ctx context.Context, sc Scope, m Manifest, dryRun 
 	if err != nil {
 		return ApplyResult{}, err
 	}
+	out.Warnings = m.Warnings()
 	return out, nil
 }
 

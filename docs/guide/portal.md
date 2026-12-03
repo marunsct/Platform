@@ -131,7 +131,7 @@ factor**, which signs in again asking for it and returns to the same page.
 | Dashboard | how many tenants (organisations) and users there are, by status, and each app with the number of tenants using it; a warning while operators sign in without a second factor (`MATURA_OPERATOR_SECOND_FACTOR=off`) |
 | Tenants | every organisation by address name, with status, plan, members and creation date; search by name or address name; filter by status (deleted ones show only when you ask for them); **Load more** after the first 50; a name opens the tenant's record; **New tenant** (below) |
 | Users | every account, searched by name or email, **Load more** after 50; a user's page shows the profile and the organisations they belong to; **Deactivate** and **Reactivate**, **Revoke tokens**, **Delete** (below) |
-| Apps | every registered app with the number of organisations using it; **Register app** from a manifest; an app's page shows its record, **Update from manifest**, the organisations using it, **Separation between organisations** (the app's [isolation level](isolation-levels.md) with its dated evidence), **Data map and database login** (approve the map, register, test, replace or remove the read-only login, print its grants, ask for an isolation check), **Runs**, its roles (**New role**, **Edit**, **Delete**, which apply in every organisation using it), its secrets and its webhooks (below) |
+| Apps | every registered app with the number of organisations using it; **Register app** from a manifest; an app's page shows its record (with its **Integration** profile and webhook address), **Update from manifest**, the organisations using it, **Separation between organisations** (the app's [isolation level](isolation-levels.md) with its dated evidence), **Data map and database login** (approve the map, register, test, replace or remove the read-only login, print its grants, ask for an isolation check), **Runs**, its roles (**New role**, **Edit**, **Delete**, which apply in every organisation using it), its secrets and its webhooks (below) |
 | Audit log | the installation's own chain, filtered by action, actor and dates, with **Verify chain** (below) |
 | Plans | each plan with its member, workspace and agent limits, apps and data placement; **New plan**; **Edit** the name, those limits and the apps |
 | Services | the Postgres servers and Valkey instances registered for apps' bindings: **Register instance**, **Test**, **Drain** or **Activate**, **Remove** (refused while bindings use it) |
@@ -159,7 +159,11 @@ credentials, and **Add webhook** an HTTPS address that receives its events, with
 copy it before you close the dialog. **Revoke** stops a secret at once. A webhook shows its state, how many events were
 delivered and dropped, and the last error; **Test** sends a `matura.ping` and shows what the address answered;
 **Disable** and **Enable** pause and resume it; a **failed** one can be **Resumed** where it stopped, or **Restarted**,
-which skips for good what it missed (the app then needs a snapshot); **Delete** removes it.
+which skips for good what it missed (the app then needs a snapshot); **Rotate secret** gives it a new signing key, shown
+once, with the old one signing for a day more; **Delete** removes it. A manifest that names `events.webhook_url` makes
+the webhook when you apply it: the preview says so, and after **Apply changes** a dialog shows the signing key once
+(it also shows a new client secret first, when the apply makes one). Applying again changes nothing; a new address
+changes the same webhook; taking the address out leaves the webhook, and the preview says so.
 
 **Users.** **Deactivate** refuses the account in every organisation: its tokens stop at once and it gets no new ones
 until you **Reactivate** it; memberships and roles stay. **Revoke tokens** stops the access tokens issued so far

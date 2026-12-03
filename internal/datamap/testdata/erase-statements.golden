@@ -1,0 +1,45 @@
+-- delete, direct, Matura's id
+SELECT count(*), 0::bigint FROM "public"."token" AS t0 WHERE (t0."org_id" = $1::text AND t0."user_id" = $2::uuid)
+--   $1 = "6b1f0e1a-0000-4000-8000-00000000000a"
+--   $2 = "0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11"
+-- delete, direct, Matura's id
+DELETE FROM "public"."token" AS t0 WHERE t0."id" IN (SELECT t0."id" FROM "public"."token" AS t0 WHERE (t0."org_id" = $1::text AND t0."user_id" = $2::uuid) LIMIT $3) AND (t0."org_id" = $1::text AND t0."user_id" = $2::uuid)
+--   $1 = "6b1f0e1a-0000-4000-8000-00000000000a"
+--   $2 = "0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11"
+--   $3 = 1000
+-- delete, direct, keep, no key
+SELECT count(*), count(*) FILTER (WHERE t0."action" IS NOT NULL AND t0."action"::text = ANY($3::text[])) FROM "public"."token" AS t0 WHERE (t0."org_id" = $1::uuid AND t0."user_id" = $2::uuid)
+--   $1 = "6b1f0e1a-0000-4000-8000-00000000000a"
+--   $2 = "0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11"
+--   $3 = []string{"delete_organization"}
+-- delete, direct, keep, no key
+DELETE FROM "public"."token" AS t0 WHERE t0.ctid = ANY (ARRAY(SELECT t0.ctid FROM "public"."token" AS t0 WHERE (t0."org_id" = $1::uuid AND t0."user_id" = $2::uuid AND (t0."action" IS NULL OR NOT (t0."action"::text = ANY($3::text[])))) LIMIT $4)) AND (t0."org_id" = $1::uuid AND t0."user_id" = $2::uuid AND (t0."action" IS NULL OR NOT (t0."action"::text = ANY($3::text[]))))
+--   $1 = "6b1f0e1a-0000-4000-8000-00000000000a"
+--   $2 = "0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11"
+--   $3 = []string{"delete_organization"}
+--   $4 = 1000
+-- delete, parent, the app's people
+SELECT count(*), 0::bigint FROM "public"."conversation" AS t0 WHERE (EXISTS (SELECT 1 FROM "public"."project" AS t1 WHERE t1."id" = t0."project_id" AND t1."org_id" = $1::text) AND EXISTS (SELECT 1 FROM "public"."app_user" AS p0 WHERE p0."id" = t0."author" AND p0."matura sub" = $2::text))
+--   $1 = "6b1f0e1a-0000-4000-8000-00000000000a"
+--   $2 = "0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11"
+-- delete, parent, the app's people
+DELETE FROM "public"."conversation" AS t0 WHERE t0."id" IN (SELECT t0."id" FROM "public"."conversation" AS t0 WHERE (EXISTS (SELECT 1 FROM "public"."project" AS t1 WHERE t1."id" = t0."project_id" AND t1."org_id" = $1::text) AND EXISTS (SELECT 1 FROM "public"."app_user" AS p0 WHERE p0."id" = t0."author" AND p0."matura sub" = $2::text)) LIMIT $3) AND (EXISTS (SELECT 1 FROM "public"."project" AS t1 WHERE t1."id" = t0."project_id" AND t1."org_id" = $1::text) AND EXISTS (SELECT 1 FROM "public"."app_user" AS p0 WHERE p0."id" = t0."author" AND p0."matura sub" = $2::text))
+--   $1 = "6b1f0e1a-0000-4000-8000-00000000000a"
+--   $2 = "0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11"
+--   $3 = 1000
+-- clear, parent, two columns
+SELECT count(*), 0::bigint FROM "public"."conversation" AS t0 WHERE (EXISTS (SELECT 1 FROM "public"."project" AS t1 WHERE t1."id" = t0."project_id" AND t1."org_id" = $1::text) AND EXISTS (SELECT 1 FROM "public"."app_user" AS p0 WHERE p0."id" = t0."author" AND p0."matura sub" = $2::text) AND (t0."author" IS NOT NULL OR t0."author name" IS NOT NULL))
+--   $1 = "6b1f0e1a-0000-4000-8000-00000000000a"
+--   $2 = "0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11"
+-- clear, parent, two columns
+UPDATE "public"."conversation" AS t0 SET "author" = NULL, "author name" = NULL WHERE t0."id" IN (SELECT t0."id" FROM "public"."conversation" AS t0 WHERE (EXISTS (SELECT 1 FROM "public"."project" AS t1 WHERE t1."id" = t0."project_id" AND t1."org_id" = $1::text) AND EXISTS (SELECT 1 FROM "public"."app_user" AS p0 WHERE p0."id" = t0."author" AND p0."matura sub" = $2::text) AND (t0."author" IS NOT NULL OR t0."author name" IS NOT NULL)) LIMIT $3) AND (EXISTS (SELECT 1 FROM "public"."project" AS t1 WHERE t1."id" = t0."project_id" AND t1."org_id" = $1::text) AND EXISTS (SELECT 1 FROM "public"."app_user" AS p0 WHERE p0."id" = t0."author" AND p0."matura sub" = $2::text) AND (t0."author" IS NOT NULL OR t0."author name" IS NOT NULL))
+--   $1 = "6b1f0e1a-0000-4000-8000-00000000000a"
+--   $2 = "0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11"
+--   $3 = 1000
+-- clear, shared table of people
+SELECT count(*), 0::bigint FROM "public"."app_user" AS t0 WHERE (EXISTS (SELECT 1 FROM "public"."app_user" AS p0 WHERE p0."id" = t0."id" AND p0."sub" = $1::text) AND (t0."display_name" IS NOT NULL OR t0."email" IS NOT NULL))
+--   $1 = "0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11"
+-- clear, shared table of people
+UPDATE "public"."app_user" AS t0 SET "display_name" = NULL, "email" = NULL WHERE t0.ctid = ANY (ARRAY(SELECT t0.ctid FROM "public"."app_user" AS t0 WHERE (EXISTS (SELECT 1 FROM "public"."app_user" AS p0 WHERE p0."id" = t0."id" AND p0."sub" = $1::text) AND (t0."display_name" IS NOT NULL OR t0."email" IS NOT NULL)) LIMIT $2)) AND (EXISTS (SELECT 1 FROM "public"."app_user" AS p0 WHERE p0."id" = t0."id" AND p0."sub" = $1::text) AND (t0."display_name" IS NOT NULL OR t0."email" IS NOT NULL))
+--   $1 = "0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11"
+--   $2 = 1000

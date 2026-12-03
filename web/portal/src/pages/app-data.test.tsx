@@ -67,6 +67,31 @@ describe("what an app holds", () => {
     expect(lines.getByText("This app has not declared what it holds. Matura cannot delete or check its data.")).toBeTruthy();
   });
 
+  it("says how the app joins Matura, and that a gateway or sign-in only is protected at the door only", async () => {
+    renderPortal(
+      "/t/t1/apps",
+      routes({
+        body: {
+          app: "agentcanvas",
+          declared: false,
+          services: [],
+          outside: [],
+          integration: {
+            profile: "gateway",
+            label: "Gateway",
+            line: "Only signed-in members who hold a role in the app reach it.",
+            needs: "The app must be reachable only through the gateway.",
+            door_only: true,
+            caveat: "Protected at the door only: keeping organisations' records apart inside the app is the app's own work.",
+          },
+        },
+      }),
+    );
+    const panel = within(await screen.findByRole("region", { name: "How AgentCanvas joins Matura" }));
+    expect(panel.getByText("Gateway")).toBeTruthy();
+    expect(panel.getByText(/Protected at the door only/)).toBeTruthy();
+  });
+
   it("shows nothing, and no error, when the lines cannot be read", async () => {
     renderPortal("/t/t1/apps", routes(problem(404, "not-found", "not found")));
     await screen.findByRole("region", { name: "Services of AgentCanvas" });

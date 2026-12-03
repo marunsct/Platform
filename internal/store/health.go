@@ -29,7 +29,9 @@ type Backlog struct {
 	// deleted organisation, its data's deletion (retiring)
 	OldestAppBindingWaitAge float64
 	// DataHeld are retiring bindings whose app said its data is gone and Matura's count disagrees or could not be
-	// made (ADR 0012 §5.2); OldestDataHeldAge is how long the longest has waited since the app's claim.
+	// made (ADR 0012 §5.2), and those whose deletion by Matura itself stopped (W7); OldestDataHeldAge is how long the
+	// longest has waited since the app's claim (for Matura's own deletion: since its first turn that was held,
+	// data_held_at).
 	DataHeld          int64
 	OldestDataHeldAge float64
 	// Isolation is the latest isolation check of every app's service that has a map and a check login (ADR 0012 §8).
@@ -110,8 +112,9 @@ func (s *Store) Backlog(ctx context.Context) (Backlog, error) {
 			return err
 		}
 		if err := tx.QueryRow(ctx, `SELECT count(*),
-			coalesce(extract(epoch FROM now() - min(data_deleted_at)), 0) FROM binding
-			WHERE manager = 'app' AND state = 'retiring' AND error LIKE 'data held%'`).
+			coalesce(extract(epoch FROM now() - min(coalesce(data_held_at, data_deleted_at, updated_at))), 0) FROM binding
+			-- a claim's check holds app-managed bindings; Matura's own deletion (W7) also shared platform-managed ones
+			WHERE (manager = 'app' OR mode = 'shared') AND state = 'retiring' AND error LIKE 'data held%'`).
 			Scan(&b.DataHeld, &b.OldestDataHeldAge); err != nil {
 			return err
 		}

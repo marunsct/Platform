@@ -47,6 +47,7 @@ type relation struct {
 	policies   int
 	ownerPrivs bool // the login has the privileges of the table's owner
 	selectAll  bool // the login may SELECT every column
+	canDelete  bool // the login may DELETE rows
 	// policyHash is a fingerprint of the table's row-level security policies: names, commands, roles and conditions
 	policyHash string
 	columns    map[string]*column
@@ -63,6 +64,8 @@ type column struct {
 	family  string // uuid, text, integer, or the base type's name
 	notNull bool
 	canRead bool // the login may SELECT it
+	// canUpdate: the login may UPDATE it (an erasure clears person.clear columns, W11)
+	canUpdate bool
 }
 
 type foreignKey struct {
@@ -160,7 +163,7 @@ func readCatalog(ctx context.Context, tx pgx.Tx, schemas []string) (*catalog, er
 	rows, _ = tx.Query(ctx, sqlRelations, schemas)
 	var r relation
 	if _, err := pgx.ForEachRow(rows, []any{&r.oid, &r.schema, &r.name, &r.kind, &r.partition, &r.temporary,
-		&r.rls, &r.forceRLS, &r.policies, &r.ownerPrivs, &r.extension, &r.selectAll, &r.policyHash}, func() error {
+		&r.rls, &r.forceRLS, &r.policies, &r.ownerPrivs, &r.extension, &r.selectAll, &r.canDelete, &r.policyHash}, func() error {
 		rel := r
 		rel.columns, rel.byNum, rel.leading = map[string]*column{}, map[int16]*column{}, map[int16]bool{}
 		cat.relations[relKey(rel.schema, rel.name)] = &rel
@@ -178,7 +181,8 @@ func readCatalog(ctx context.Context, tx pgx.Tx, schemas []string) (*catalog, er
 	rows, _ = tx.Query(ctx, sqlColumns, oids)
 	var rel uint32
 	var c column
-	if _, err := pgx.ForEachRow(rows, []any{&rel, &c.num, &c.name, &c.notNull, &c.typ, &c.family, &c.canRead},
+	if _, err := pgx.ForEachRow(rows, []any{&rel, &c.num, &c.name, &c.notNull, &c.typ, &c.family, &c.canRead,
+		&c.canUpdate},
 		func() error {
 			col := c
 			if t := cat.byOID[rel]; t != nil {

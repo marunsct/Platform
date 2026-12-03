@@ -31,6 +31,8 @@ import (
 const (
 	DataLoginCheck  = "check"  // plan, check: SELECT on key columns only
 	DataLoginDelete = "delete" // the above and DELETE (W5, W7)
+	// DataLoginExport reads every column of the mapped tables but the secret ones, and writes nothing (W10).
+	DataLoginExport = "export"
 )
 
 // DataLogin is a registered login as the API shows it: the address is the operator's, the password is never returned.
@@ -161,7 +163,7 @@ func CheckDataNetIP(ip net.IP) error {
 
 func dataLoginAAD(id uuid.UUID) string { return "app_data_login:" + id.String() }
 
-var dataPurposes = map[string]bool{DataLoginCheck: true, DataLoginDelete: true}
+var dataPurposes = map[string]bool{DataLoginCheck: true, DataLoginDelete: true, DataLoginExport: true}
 
 // appWithMap is the app and the service's map in its manifest; the service must have one (422 otherwise).
 func appWithMap(ctx context.Context, tx pgx.Tx, slug, service string) (App, *datamap.Map, error) {
@@ -182,7 +184,7 @@ func appWithMap(ctx context.Context, tx pgx.Tx, slug, service string) (App, *dat
 func (s *Store) PutDataLogin(ctx context.Context, sc Scope, km secrets.KeyManager, appSlug, service, purpose string,
 	createdBy uuid.UUID, in NewDataLogin) (DataLogin, error) {
 	if !dataPurposes[purpose] {
-		return DataLogin{}, invalid("purpose must be check or delete")
+		return DataLogin{}, invalid("purpose must be check, delete or export")
 	}
 	if err := in.validate(); err != nil {
 		return DataLogin{}, err
@@ -265,7 +267,7 @@ func (e *LoginInUseError) Error() string {
 func (s *Store) RemoveDataLoginWith(ctx context.Context, sc Scope, appSlug, service, purpose string,
 	why DataLoginRemoval) error {
 	if !dataPurposes[purpose] {
-		return invalid("purpose must be check or delete")
+		return invalid("purpose must be check, delete or export")
 	}
 	return s.tx(ctx, sc, func(tx pgx.Tx) error {
 		var appID uuid.UUID
@@ -664,6 +666,9 @@ type OrgData struct {
 	// Isolation is how the app keeps organisations apart, with its evidence and date (isolationlevel.go); filled by the
 	// API, which reads the installation's evidence.
 	Isolation *PublicLevel `json:"isolation,omitempty"`
+	// Integration is the profile the app declares (ADR 0011), in words; absent when it declares none. It is the app's
+	// own statement and does not change Isolation.
+	Integration *IntegrationView `json:"integration,omitempty"`
 }
 
 // TenantAppData builds the lines an organisation's admins are shown about one app (sc is the tenant's).
@@ -682,6 +687,7 @@ func (s *Store) TenantAppData(ctx context.Context, sc Scope, tenantID uuid.UUID,
 		if !uses { // an organisation that never used the app is shown nothing of it
 			return ErrNotFound
 		}
+		out.Integration = app.Manifest.IntegrationView()
 		d := app.Manifest.Data
 		if d == nil {
 			return nil

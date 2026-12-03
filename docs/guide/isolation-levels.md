@@ -12,6 +12,9 @@ Matura decides who may open each app, in which organisation and with which permi
 organisations in one database, keeping them apart is the app's work. Matura cannot switch that on for an app that has no
 code for it; it can **test** it, **check** it and **say what it found, with the date**. The level is that statement.
 
+An app may also **declare how it joins Matura** (`integration.profile`, [integration profiles](integration-profiles.md)).
+That statement is shown beside the level and never raises it: the level rests on dated evidence only.
+
 ## The five levels
 
 | Level | What the customer is told | Needs |
@@ -170,9 +173,10 @@ An organisation is never shown the build, the kit's version, a hash or a host.
 - **To Separate storage**: offer only `schema` and `database` modes with `manager: platform`
   ([placement modes](designing-apps-for-matura.md)); the organisation's own binding decides what it is shown.
 
-## What a declared integration profile would add
+## What a declared integration profile adds
 
-The isolation audit's plan has the manifest declare *how* an app integrates (gateway, OIDC, directory, placement:
-plug-and-play P2). That field does not exist yet. Until it does, "Not declared" and "Door only" are told apart by what the
-app has declared (above), not by a profile. When the profile exists, "Door only" should follow it, and the page should
-name it.
+The manifest can declare *how* an app joins Matura: `integration.profile` is `gateway`, `oidc`, `directory` or
+`placement` ([integration profiles](integration-profiles.md), [ADR 0011](../adr/0011-integration-profiles.md)). Matura
+shows it beside the level, with what it guarantees: for the first three, "Protected at the door only". It does **not**
+change the level: "Not declared" and "Door only" are still told apart by what the app has declared (above), and the
+levels above them still need dated evidence. A profile is a statement, so it never counts as evidence.

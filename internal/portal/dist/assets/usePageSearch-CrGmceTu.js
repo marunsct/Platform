@@ -1,0 +1,1 @@
+import{nt as e,tt as t}from"./vendor-FBvGFQb2.js";function n(){let n=e({strict:!1}),r=t();return[n,e=>{r({to:`.`,search:t=>Object.fromEntries(Object.entries({...t,...e}).filter(([,e])=>e!==void 0&&e!==``&&e!==!1)),replace:!0,resetScroll:!1})}]}export{n as t};

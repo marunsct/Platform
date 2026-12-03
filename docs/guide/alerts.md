@@ -46,7 +46,7 @@ Prometheus the content of `spec`. Keycloak's metrics and alerts are [set apart](
 | `matura_binding_oldest_requested_seconds` | gauge | longest a binding `maturad` provisions has waited in `requested`; one that waits for an operator to assign a dedicated server is not counted |
 | `matura_app_binding_oldest_waiting_seconds` | gauge | longest a binding an app manages has waited for the app: to confirm its storage (`requested`) or, for a deleted organisation, its data's deletion (`retiring`) |
 | `matura_app_data_held` | gauge | deletions held: the app said an organisation's data is gone and Matura's count of its rows disagrees, or could not be made (a binding in `retiring` that waits for the app or an operator by Matura's own check) |
-| `matura_app_data_held_oldest_seconds` | gauge | longest a held deletion has waited since the app's claim |
+| `matura_app_data_held_oldest_seconds` | gauge | longest a held deletion has waited since the app's claim; for a deletion by Matura itself, since its first turn that was held |
 | `matura_app_isolation_checked` | gauge | app services that have a data map and a registered check login, and so are checked for the separation of organisations ([data map](data-map.md#13-isolation-checks)) |
 | `matura_app_isolation_checks_failing` | gauge | those whose latest isolation check found a problem |
 | `matura_app_isolation_checks_unproven` | gauge | those whose latest check could not show the separation (for example fewer than two organisations hold rows) or could not be made |
@@ -393,7 +393,8 @@ portal (or `GET /v1/tenants/{tid}/bindings`): `waiting_for` says who must act an
 ## MaturaAppDataHeld
 
 Warning. An app said it deleted an organisation's data, and Matura's own count of the organisation's rows in the app's
-database still disagrees (or could not be made) after an hour. The deletion is held: the binding stays `retiring` and the
+database still disagrees (or could not be made) after an hour; or Matura's own deletion of the rows (`delete.by:
+matura`) has stopped for an hour. The deletion is held: the binding stays `retiring` and the
 organisation is not finished. Open the **Deletions** page, or `matura data runs --held`; the latest report says what was
 counted. The cases:
 
@@ -412,6 +413,13 @@ counted. The cases:
 - **`unapproved`**: nothing is left, by a map no operator has approved. Read the map and approve it.
 - **The login was removed, or never tested, or the map was removed** (`failed` with `no-login`, `login-not-tested`,
   `login-refused-by-test` or `no-map`): register and test the login again; a removed map leaves only the operator's word.
+- **Matura's own deletion stopped** (`delete.by: matura`; the latest run is of kind `delete`, and the binding's error
+  says why): the map awaits approval or changed since (`unapproved`, `map-changed`: approve it), no delete login is
+  registered or tested (`no-delete-login`, `login-not-tested`, `login-refused-by-test`), the database refused a
+  statement (`sqlstate` with the table and constraint: often a row of another table the map does not cover still points
+  at the organisation's rows), the app still writes for the organisation (`rows_remain`, `count-guard`), or another
+  deletion holds the organisation's lock (`busy`). Matura tries again after 1 to 60 minutes; rows already deleted stay
+  deleted ([data map guide](data-map.md#15-matura-deletes-deleteby-matura)).
 
 If you know the data is gone (the app was removed), give the operator's word on purpose from your own sign-in:
 **Confirm data is gone** on the Deletions page, typing the organisation's name and a reason, or

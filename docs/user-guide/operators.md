@@ -102,11 +102,16 @@ The developer writes it ([example](developers.md#how-to-register-your-app)).
 2. **Secret** (lets the app's server call Matura): click **New secret**, label it, click **Create secret**. Copy it
    now, then confirm you copied it.
 3. **Webhook** (Matura tells the app about changes): click **Add webhook**, type an HTTPS address. Copy the signing key
-   shown once. Click **Test** to check the address answers.
-4. **A new signing key for a webhook** (it leaked, or it is time to change it): there is no button yet; send
-   `POST /admin/v1/apps/<app>/webhooks/<id>:rotate-secret` with `{"overlap_seconds": 86400}`. The new key is shown once.
-   For that day Matura signs with both keys, so the app keeps accepting events while you give it the new one; with
-   `0` the old key stops at once. Details: [key rotation](../guide/key-rotation.md#webhook-and-audit-stream-secrets).
+   shown once. Click **Test** to check the address answers. If the app's manifest names the address
+   (`events.webhook_url`), you do not need this step: **Update from manifest** shows "Applying makes a webhook endpoint
+   at ...", and after **Apply changes** a dialog shows the signing key once. Copy it before you close the dialog; it
+   cannot be shown again. Applying the same manifest again changes nothing, a new address in the manifest changes the
+   same webhook, and taking the address out leaves the webhook where it is: delete it here if you want it gone.
+4. **A new signing key for a webhook** (it leaked, or it is time to change it): click **Rotate secret** on the webhook
+   and confirm. The new key is shown once. For a day Matura signs with both keys, so the app keeps accepting events
+   while you give it the new one. To choose another overlap (`0` stops the old key at once), send
+   `POST /admin/v1/apps/<app>/webhooks/<id>:rotate-secret` with `{"overlap_seconds": 86400}`. Details:
+   [key rotation](../guide/key-rotation.md#webhook-and-audit-stream-secrets).
 
 ## How to create a plan
 
@@ -153,7 +158,8 @@ Open **Tenants** and click the organisation.
 Open **Deletions** (under **Customers**). It lists organisations whose time to restore has passed and whose apps have
 not all said that they deleted the organisation's data. For each organisation you see every app and service, its state,
 since when it has waited and who must act: usually the app, which has to call `:deleted` when its data is gone. Matura
-never assumes that, whatever the app's manifest says.
+never assumes that. The exception is a service whose data map says `delete.by: matura`: there Matura deletes the
+organisation's rows itself ([below](#when-matura-deletes-by-itself)) and **Who must act** says *Matura* while it does.
 
 If you know an app's data of the organisation is gone (the app was removed, or you deleted the rows yourself), click
 **Confirm data is gone** on that service. The dialog says what this does: the service is recorded as deleted, the
@@ -192,7 +198,9 @@ log.
   characters. The reason and what was counted go into the
   organisation's and the installation's audit logs; the customer's report says that you confirmed the deletion while
   rows were still counted, without your reason.
-- No check login registered for the service: your word, as always. The report says *not checked*.
+- No check login registered for the service: your word, as always. The report says *not checked*. Where Matura
+  deletes the service's data itself and its latest turn did not find the data gone, Matura refuses the plain word in
+  the same way, and you confirm with a reason.
 
 **Held by Matura's count**, at the top of the page, lists the deletions that are held, with the app, the service and what
 was counted; the organisation's table below is where you confirm on purpose. **Count now** on a service whose app manages
@@ -243,7 +251,8 @@ The same steps in the command line follow.
    A private address is fine; link-local and cloud metadata addresses are refused. An operator token with the scope
    `data-logins:write` may register, test and remove a check login (removing it while organisations are being deleted
    needs your own sign-in). A login that can delete (`--purpose delete`) is a person's own
-   decision: sign in as an operator, a token is refused. Nothing in this version deletes with it.
+   decision: sign in as an operator, a token is refused. Matura deletes with it for a service whose map says
+   `delete.by: matura` ([below](#when-matura-deletes-by-itself)).
 3. Test it: `matura data login test --app notes`. The answer is a list of codes: the login is not a superuser and does
    not bypass row-level security, owns no mapped table, cannot truncate, insert, create or write; the map fits the
    database; and, where the app uses row-level security, whether a row of one of its live organisations was seen
@@ -260,8 +269,52 @@ times and codes: never a row, a column's content or a host name.
 
 **Approving a map** is a person's decision too: `matura data approve --app notes --manifest manifest.json` (or
 `POST /admin/v1/apps/{app}/data/{service}:approve` with the hash you read). A count finishes a deletion only against an
-approved map (otherwise the deletion is held as *unapproved*), a map that Matura or an agent deletes by will need it
-too, and a manifest that changes the map removes the approval. The preview of a manifest update says *changes what Matura deletes or checks* when it changes a map.
+approved map (otherwise the deletion is held as *unapproved*), Matura and the agent delete only by an approved map,
+and a manifest that changes the map removes the approval. The preview of a manifest update says *changes what Matura deletes or checks* when it changes a map.
+
+### When Matura deletes by itself
+
+For a service whose data map says `delete.by: matura`, Matura does not wait for the app: once an organisation's time to
+restore has passed, it deletes the organisation's rows in the app's database itself, a little at a time (30 seconds a
+turn, between its other work), and finishes the service only when a count afterwards finds nothing left. What you do:
+
+1. **Approve the map** (above). Until you do, the deletion waits, held, with *the data map of main awaits an operator's
+   approval*; after a manifest changed the map, with *changed since an operator approved it*.
+2. **For an app that manages its own database**, register a login that can delete: print its statements with
+   `matura data grants --manifest manifest.json --purpose delete --role matura_delete --from-database`, run them as the
+   owner of the tables, then register and test it from your own sign-in (`PUT` and `POST …/test` on
+   `/admin/v1/apps/{app}/data/{service}/logins/delete`). Use the database's own address, not a connection pooler. For
+   shared storage that Matura manages there is nothing to register: Matura uses the owner login it already holds.
+
+Each turn is a run of kind `delete` in the service's runs. If a turn stops (the login is missing or refused, the map does
+not fit the database, a foreign key refuses a row, the app is still writing), the deletion is **held**: it is listed
+under **Held by Matura's count**, **Who must act** says *operator*, the reason is one line of codes (the names of the
+table and constraint are in the line operators see, not in what the organisation is shown), and Matura
+tries again after a minute, then at longer distances up to an hour (after an hour or more where the app's database is
+too slow for a turn). Fix the cause, or confirm on purpose as above.
+Rows already deleted stay deleted. The organisation's audit log records the end as `binding.data_deleted` with what was
+deleted.
+
+## How to set up the export of an app's data
+
+Organisations' owners can download their rows of an app's own database, a file per table
+([the guide](../guide/data-map.md#17-exporting-an-organisations-data)). It needs a login of the purpose `export`: one that
+may read every column of the mapped tables except the ones the map marks secret, and nothing else. It is a different
+login from the check login, which reads key columns only.
+
+1. Print its statements with the owner's address: `matura data grants --manifest manifest.json --purpose export --role
+   matura_export --from-database`. Run them as the owner of the tables and set the password. Read the statements first:
+   the columns the map marks `secret` must not be in them.
+2. Register it from your own sign-in (a token cannot): `PUT /admin/v1/apps/{app}/data/{service}/logins/export` with
+   `host`, `port`, `database`, `username`, `password`, `sslmode`; then `POST …/logins/export/test`. The test refuses a
+   login that is a superuser, bypasses row-level security, owns a mapped table or can write.
+3. Owners can now ask. You can too, from your own sign-in:
+   `POST /admin/v1/tenants/{tid}/apps/{app}/data-export`, or by command line with the export login's address in
+   `DATABASE_URL`: `matura data export --manifest manifest.json --tenant ID --out DIR`.
+
+Each export is in the organisation's audit log as `app.data.exported`. Remove the login (`DELETE …/logins/export`) to
+switch the export off; owners then hear that exporting is not set up. An answer to a member never names a server of
+yours.
 
 ## How to check that an app's database keeps organisations apart
 
@@ -280,6 +333,12 @@ check login: Matura checks each service daily and again when the map changes.
    counting: the network path or the login).
 4. To try it on a copy of the database first: `matura data isolation --manifest manifest.json --tenant <id> --tenant
    <id of another>` with `DATABASE_URL` set to the check login.
+
+**How the app says it joins Matura.** An app's manifest can declare an integration profile (`gateway`, `oidc`,
+`directory` or `placement`; [integration profiles](../guide/integration-profiles.md)). The app's page shows it under
+**Integration**, with what it guarantees. For the first three the words say "Protected at the door only": Matura
+guarantees who gets in, not what the app does with one organisation's records. A profile never raises the isolation
+level. **Update from manifest** marks a change of it.
 
 **What the portal tells customers.** From this check, the conformance kit and the app's declaration, Matura works out an
 [isolation level](../guide/isolation-levels.md) for each app and shows it, with the date of its evidence and what it does
@@ -320,10 +379,54 @@ Open **Users**, search, and click the person.
 |---|---|
 | **Revoke tokens** | Stops tokens already issued. They can sign in and get new ones. |
 | **Deactivate** / **Reactivate** | Blocks or unblocks the account in every organisation. |
-| **Delete** | Erases the account for good. Not possible for the only owner of an organisation. |
+| **Delete** | Erases the account for good, and starts the erasure of what apps hold about the person ([below](#how-to-see-what-apps-erased-of-a-deleted-person)). Not possible for the only owner of an organisation. |
 
 To remove a person's lost second factor, delete the credential in the sign-in server (**Users** → the person →
 **Credentials**).
+
+## How to see what apps erased of a deleted person
+
+When a person is deleted, every app whose data map marks the columns that name a person gets one erasure per
+organisation the person belonged to ([data map guide §18](../guide/data-map.md#18-erasing-a-person-inside-your-app)).
+Matura erases for apps whose map says `delete.by: matura` (with the delete login you registered, by the map you
+approved), `matura data agent` for those that say `agent`, and apps that say `app` are told and may report.
+
+1. List the erasures of the person, with a report per app and organisation:
+
+   ```sh
+   curl -s -H "Authorization: Bearer $MATURA_TOKEN" "$MATURA_URL/admin/v1/users/<user id>/data-erasures"
+   ```
+
+   The person is named `deleted-user-…` there, never by address or name. `result` is `erased`, `notified` (the app
+   erases with its own code), `claimed` (the app said what it erased), `superseded` (the organisation is being
+   deleted whole), `vouched`, or, while it waits, the result of its last turn. A run without an organisation
+   (`tenant_id` null) clears only the person's row of the app's shared table of people: it is made when no
+   organisation of theirs is left to erase (each is being deleted, or deleted), and is audited in the installation's
+   log only. It may end `nothing_to_erase`: the app's shared database is managed by Matura and no binding of it is
+   left on that server, so Matura holds neither the storage nor a login to it.
+2. Erasures that did not finish are **held** and tried again after 1, 2, 4 … 60 minutes:
+   `GET /admin/v1/data-runs?held=true&kind=erase`. The report's `error.code` says why: `unapproved` (approve the map),
+   `no-delete-login`, `pooler`, `plan` (a finding stops it, such as `clear-not-null` or `erase-cascade`; the report
+   lists the findings), `rows-remain`, `unproven`, `map-changed` (the map is not the approved one; also said of an
+   agent that reported by another map), `map-invalid` (the stored map is one this release refuses, for example
+   `erase: delete` on a shared table: correct the app's manifest, apply it and approve the map; until then it is tried
+   only after an hour, doubling to a day). The list also shows an erasure that nobody has taken for a day: no
+   `matura data agent` runs beside the app, or the provisioner is not running.
+   An `erased` report with the finding `person-unknown` means that the app's table of people held no row for the
+   person: either they never used the app, or the app removed the row itself, and rows under the app's own id of them
+   could then not be found. Ask the app's developer which.
+3. When you know the data is gone (for example the app's database was restored without the person), end a held erasure
+   with your own word and a reason, from your own sign-in (a token cannot):
+
+   ```sh
+   curl -s -X POST -H "Authorization: Bearer <your own sign-in token>" -H "Content-Type: application/json" \
+     -d '{"reason": "the database was restored without this person"}' \
+     "$MATURA_URL/admin/v1/data-runs/<run id>:vouch"
+   ```
+
+   It is recorded as `app.person_erasure_vouched` in the organisation's and the installation's audit logs.
+
+Free text that mentions the person (a name typed in a comment) is not found by any map and stays.
 
 ## How to free an email address
 

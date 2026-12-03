@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -52,6 +53,9 @@ type Binding struct {
 	claimed bool // the app said it deleted the data (data_deleted_at is set)
 	// legacyReady: the stored manifest does not say who confirms this storage (see legacyReadyManifest)
 	legacyReady bool
+	// deletesItself: Matura deletes the service's rows itself: its data map said delete.by: matura when the
+	// organisation's deletion began (W7; data_delete_by), or says so now on a binding with no such record
+	deletesItself bool
 }
 
 const bindingCols = `id, tenant_id, app_id, service, kind, mode, manager, instance_id, database_name, schema_name,
@@ -70,13 +74,15 @@ func scanBinding(row pgx.Row) (Binding, error) {
 
 // bindingColsWaiting is bindingCols and when the binding last changed, for what scanBindingWaiting says about it.
 const bindingColsWaiting = bindingCols + `, updated_at, data_deleted_at IS NOT NULL,
-	coalesce((SELECT ` + legacyReadyManifest + ` FROM app a WHERE a.id = binding.app_id), false)`
+	coalesce((SELECT ` + legacyReadyManifest + ` FROM app a WHERE a.id = binding.app_id), false),
+	coalesce(binding.data_delete_by, (SELECT a.manifest #>> ARRAY['data', 'services', binding.service, 'delete', 'by']
+		FROM app a WHERE a.id = binding.app_id), '') = 'matura'`
 
 // scanBindingWaiting scans bindingColsWaiting and says what the binding waits for; grace is the store's readyGrace.
 func scanBindingWaiting(row pgx.Row, grace time.Duration) (Binding, error) {
 	var b Binding
 	var since time.Time
-	if err := row.Scan(append(bindingDests(&b), &since, &b.claimed, &b.legacyReady)...); err != nil {
+	if err := row.Scan(append(bindingDests(&b), &since, &b.claimed, &b.legacyReady, &b.deletesItself)...); err != nil {
 		return b, mapErr(err)
 	}
 	b.fillWaiting(since, grace)
@@ -86,7 +92,18 @@ func scanBindingWaiting(row pgx.Row, grace time.Duration) (Binding, error) {
 // fillWaiting says who must act for the binding to move on. A binding in a state that waits for nobody says nothing.
 func (b *Binding) fillWaiting(since time.Time, grace time.Duration) {
 	detail, who := heldDetail(b.Error)
+	mine := b.deletesItself && b.Kind == "postgres" && (b.Manager == "app" || b.Mode == "shared")
 	switch {
+	case b.State == "retiring" && mine && detail != "":
+		// Matura deletes this service's rows itself, and its last turn stopped (W7). The names of a table and a
+		// constraint are an operator's to read, in the binding's error: this text also goes to the organisation
+		detail, _, _ = strings.Cut(detail, heldWhere)
+		b.WaitingFor = WaitOperator
+		b.Waiting = "Matura is deleting this organisation's data in the app's database and stopped: " + detail +
+			". Matura tries again; an operator can fix the cause, or confirm the deletion"
+	case b.State == "retiring" && mine:
+		b.WaitingFor = WaitMatura
+		b.Waiting = "Matura is deleting this organisation's data in the app's database, by the app's data map"
 	case b.State == "retiring" && b.Manager == "app" && detail != "":
 		// the app said its data is gone and Matura's count disagrees, or could not be made (ADR 0012 §5.2)
 		b.WaitingFor = who
@@ -306,11 +323,21 @@ func (s *Store) BindingDataDeletedWith(ctx context.Context, app App, tenantID uu
 		return Binding{}, err
 	}
 	out, err := s.changeBinding(ctx, app, tenantID, service, func(tx pgx.Tx, b Binding) (string, string, error) {
+		mine := false // Matura deletes this service's data itself (delete.by: matura when the deletion began, W7)
+		if b.State == "retiring" && b.Kind == "postgres" && (b.Manager == "app" || b.Mode == "shared") {
+			var err error
+			if mine, err = bindingDeletesItself(ctx, tx, b.ID); err != nil {
+				return "", "", err
+			}
+		}
 		switch {
 		case b.State == "deleted":
 			return "", "", nil
 		case b.State != "retiring":
 			return "", "", stateErr(b.State, "retiring (the tenant is being deleted)")
+		case mine:
+			// the app's word is recorded and changes nothing: the binding ends with Matura's own deletion
+			return "", "", recordMaturaClaim(ctx, tx, app, b, report)
 		case b.Manager == "app":
 			checks, err := checksService(ctx, tx, b.AppID, service)
 			if err != nil {
@@ -361,13 +388,15 @@ func retireBindings(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) error {
 		if err := tx.QueryRow(ctx, `SELECT slug FROM app WHERE id = $1`, b.AppID).Scan(&slug); err != nil {
 			return err
 		}
-		// what is in force now decides how the app's word is weighed until the deletion ends (review H4)
+		// what is in force now decides how the app's word is weighed until the deletion ends (review H4), and who
+		// deletes: a manifest that changes delete.by later does not move this deletion to another runner
 		mapHash, login, err := checkInForce(ctx, tx, b)
 		if err != nil {
 			return err
 		}
 		out, err := scanBinding(tx.QueryRow(ctx, `UPDATE binding SET state = 'retiring', version = $2,
-			next_attempt_at = now(), attempts = 0, updated_at = now(), data_map_hash = $3, data_check_login = $4
+			next_attempt_at = now(), attempts = 0, updated_at = now(), data_map_hash = $3, data_check_login = $4,
+			data_delete_by = `+deleteByNow+`, data_held_at = NULL
 			WHERE id = $1 RETURNING `+bindingCols, b.ID, v, mapHash, login))
 		if err != nil {
 			return err
@@ -510,7 +539,8 @@ func ensureBindings(ctx context.Context, tx pgx.Tx, t Tenant, app App, enabling 
 				pending_role_secret = NULL, pending_owner_secret = NULL, location_label = EXCLUDED.location_label,
 				error = EXCLUDED.error, drift = NULL, key_prefix = NULL, provider = NULL,
 				dedicated = EXCLUDED.dedicated, version = EXCLUDED.version, updated_at = now(),
-				data_deleted_at = NULL, data_map_hash = NULL, data_check_login = NULL
+				data_deleted_at = NULL, data_map_hash = NULL, data_check_login = NULL, data_delete_by = NULL,
+				data_held_at = NULL
 			RETURNING `+bindingCols, ids.New(), t.ID, app.ID, svc.Name, svc.Kind, mode, svc.Manager, v, dedicated,
 			waiting, state, label))
 		if err != nil {
@@ -701,6 +731,10 @@ func (s *Store) ReconcileBindings(ctx context.Context) (int, error) {
 	var waiting, assumed []unconfirmed
 	grace := s.readyGrace
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+		// a deletion an older replica began has no record of who deletes: what the manifest says now is written
+		if err := recordDeleteBy(ctx, tx); err != nil {
+			return err
+		}
 		rows, err := tx.Query(ctx, missingBindings)
 		if err != nil {
 			return err

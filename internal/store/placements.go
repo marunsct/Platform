@@ -505,7 +505,14 @@ func (s *Store) NextPlacementJob(ctx context.Context, kinds ...string) (Placemen
 			FROM binding p JOIN app a ON a.id = p.app_id JOIN tenant t ON t.id = p.tenant_id
 				LEFT JOIN plan pl ON pl.id = t.plan
 			WHERE `+ofKinds+` AND p.manager = 'platform' AND p.next_attempt_at <= now()
-			  AND (p.state IN ('requested', 'failed') OR (p.state = 'retiring' AND p.data_deleted_at IS NOT NULL))
+			  AND (p.state IN ('requested', 'failed') OR (p.state = 'retiring' AND p.data_deleted_at IS NOT NULL
+				-- shared storage whose rows Matura deletes itself (delete.by: matura, W7) is dropped only after
+				-- Matura's deletion finished, or an operator gave their word: never on the app's :deleted alone
+				AND NOT (p.mode = 'shared' AND p.kind = 'postgres'
+					AND coalesce(p.data_delete_by, a.manifest #>> ARRAY['data', 'services', p.service, 'delete', 'by'],
+						'') = 'matura'
+					AND NOT EXISTS (SELECT 1 FROM data_run r WHERE r.binding_id = p.id AND r.final
+						AND r.kind IN ('delete', 'vouch')))))
 			  -- a dedicated placement without a server waits for an operator
 			  AND (p.state = 'retiring' OR NOT p.dedicated OR p.instance_id IS NOT NULL)
 			ORDER BY p.next_attempt_at LIMIT 1`, kinds)

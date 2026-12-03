@@ -612,7 +612,8 @@ func TestPortalAPI(t *testing.T) {
 			continue
 		}
 		if pattern == "GET /v1/portal/{org}" || pattern == "GET /v1/portal/{org}/apps" ||
-			pattern == "GET /v1/sso/discover" || pattern == "OPTIONS /v1/portal/" {
+			pattern == "GET /v1/sso/discover" || pattern == "OPTIONS /v1/portal/" ||
+			pattern == "GET /v1/launch" { // public: the ticket is the proof, no token is read (launch.go)
 			continue
 		}
 		for strings.Contains(path, "{") {

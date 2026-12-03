@@ -21,6 +21,7 @@ const (
 	KindClaim     = "claim"
 	KindVouch     = "vouch"
 	KindIsolation = "isolation"
+	KindErase     = "erase" // erasing one person (W11)
 )
 
 // Results of a run.
@@ -33,9 +34,13 @@ const (
 	// ResultUnapproved is a check that counted nothing left, against a map no person approved: Matura does not finish a
 	// deletion by a map nobody reviewed (the store sets it; ADR 0012 §18).
 	ResultUnapproved = "unapproved"
-	ResultDeleted    = "deleted" // delete (W5)
-	ResultRunning    = "running" // delete (W5): a turn ended between batches
+	ResultDeleted    = "deleted" // delete (W5): every row is gone but the kept ones, counted and proven
+	ResultRunning    = "running" // delete (W5): the time budget ended between two batches
 	ResultFailed     = "failed"  // the run could not finish
+
+	// ResultErased is an erasure (W11) after which no marked table holds the person's rows of the organisation, or a
+	// value to clear, beyond what keep leaves, counted and proven.
+	ResultErased = "erased"
 )
 
 // Report is one run's result, safe for the organisation to read: names from the map, counts, times and codes, and
@@ -61,6 +66,8 @@ type Report struct {
 	// Isolation is the part of an isolation run's report (kind isolation).
 	Isolation *IsolationReport `json:"isolation,omitempty"`
 	Error     *RunError        `json:"error"`
+	// DryRun is a deletion that counted in the order it would delete, and wrote nothing (W5).
+	DryRun bool `json:"dry_run,omitempty"`
 }
 
 // MapInfo names the map a run used.
@@ -104,6 +111,8 @@ type Totals struct {
 	Deleted   int64 `json:"deleted"`
 	Kept      int64 `json:"kept"`
 	Remaining int64 `json:"remaining"`
+	// Cleared are the rows whose person.clear columns an erasure set to null (W11).
+	Cleared int64 `json:"cleared,omitempty"`
 }
 
 // TableReport is one table's counts. Remaining is Counted minus Kept, until something is deleted.
@@ -128,6 +137,11 @@ type TableReport struct {
 	Carried bool `json:"carried,omitempty"`
 	// NotCounted is true when the run's time budget ended before this table was counted.
 	NotCounted bool `json:"not_counted,omitempty"`
+	// Erase is what an erasure does to the person's rows of the table (W11): delete or clear. Counted, Remaining are
+	// then the person's rows (erase: delete) or those still holding a value to clear (erase: clear), and Cleared the
+	// rows cleared.
+	Erase   string `json:"erase,omitempty"`
+	Cleared int64  `json:"cleared,omitempty"`
 }
 
 // ContractReport is one of Matura's contract tables.
@@ -141,17 +155,23 @@ type ContractReport struct {
 
 // FileReport is one files root (the agent, W8).
 type FileReport struct {
-	Root    string `json:"root"`
-	Found   int    `json:"found"`
-	Deleted int    `json:"deleted"`
-	Failed  int    `json:"failed"`
+	Root  string `json:"root"`
+	Found int    `json:"found"`
+	// Deleted are the entries removed; Skipped those a rule refused (a name outside the name rule, a symbolic link, an
+	// entry of the wrong kind), which nothing removes; Failed those the disk refused, which stop the deletion.
+	Deleted int `json:"deleted"`
+	Skipped int `json:"skipped,omitempty"`
+	Failed  int `json:"failed"`
 }
 
 // RunError says why a run failed, by code: the SQLSTATE, the table and the constraint, never Postgres's message
 // (which can hold row values).
 type RunError struct {
 	// lock-timeout, count-guard, busy, unreachable, login-refused, sqlstate, plan, budget (the run's time budget ended
-	// before every table was counted)
+	// before every table was counted); for a deletion also: confirmation (no confirmation that this organisation is
+	// being deleted), login (a check login cannot delete), cross-reference (a cascade guard found another row pointing
+	// at the organisation's), interrupted (the caller cancelled), progress (saving progress failed), rows-remain and
+	// unproven (the count after the deletion)
 	Code       string `json:"code"`
 	SQLState   string `json:"sqlstate,omitempty"`
 	Table      string `json:"table,omitempty"`
@@ -184,4 +204,5 @@ func (t *Totals) add(r TableReport) {
 	t.Deleted += r.Deleted
 	t.Kept += r.Kept
 	t.Remaining += r.Remaining
+	t.Cleared += r.Cleared
 }

@@ -299,7 +299,8 @@ func (e *LastOwnerError) Error() string {
 // revoked (contract events, so apps delete or anonymise the user), their sign-in account is queued for deletion in
 // the identity provider (directorydeletion.go), pending invitations to their address are
 // revoked, invitations to their address carry the pseudonym instead and mail queued or sent to it is deleted, their email and name are pseudonymised in the audit log as it is read (audit_redaction), and the row
-// stays with email and name cleared so apps' foreign keys remain valid (contract §3). What organisations' directories
+// stays with email and name cleared so apps' foreign keys remain valid (contract §3). Apps whose data map marks person
+// columns get an erase run per binding of each organisation the person belonged to (dataerase.go). What organisations' directories
 // provisioned about them (SCIM records and group memberships) is deleted, its userName, externalId, addresses and
 // names pseudonymised in the audit log like the email; known are values of such records the database no longer
 // holds (a record SCIM deleted just before), to be pseudonymised the same way. Nothing changes when the user is the
@@ -381,6 +382,13 @@ func (s *Store) DeleteUser(ctx context.Context, sc Scope, id uuid.UUID, known ..
 			return err
 		}
 		if err := eraseUserIdentities(ctx, tx, id); err != nil { // the Google and GitHub accounts linked to theirs
+			return err
+		}
+		if err := eraseLaunchChoices(ctx, tx, id); err != nil { // the organisations they last launched apps in
+			return err
+		}
+		// what apps hold about them, by each app's data map (ADR 0012 §23): queued with the erasure, never without it
+		if err := queueErasures(ctx, tx, id); err != nil {
 			return err
 		}
 		v, err := nextVersion(ctx, tx)

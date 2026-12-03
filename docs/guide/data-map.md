@@ -7,8 +7,14 @@ built.
 **What is built.** The manifest's `data` block (validated and stored by maturad, shown in the apply preview); the
 read-only commands `matura data lint`, `plan`, `count`, `check`, `grants` and `delete --dry-run`; and, with a read-only
 **check login** registered for the service, Matura counting by itself after an app's `:deleted` and holding the
-deletion while rows remain (sections 9 to 12); and the **isolation check**, which asks the database whether it keeps
-organisations apart (section 13). **Not yet built:** Matura or an agent deleting rows, and exports. An app with no map, or no registered login, is finished by its `:deleted` alone, as before.
+deletion while rows remain (sections 9 to 12); the **isolation check**, which asks the database whether it keeps
+organisations apart (section 13); the **deleting engine** with `matura data delete --confirm-org`, run by an
+operator by hand (section 14); and **`matura data agent`**, the program that deletes by itself beside an app
+(`delete.by: agent`; [its own chapter](data-agent.md)); and **maturad deleting by itself** (`delete.by: matura`, with a
+registered delete login or, for shared storage Matura manages, the owner login it already holds; section 15);
+**`matura data rls`**, which prints the row-level security statements for your own migration (section 16); and the
+**export** of one organisation's rows, `matura data export` and the download an organisation's owner makes (section
+17). An app with no map, or no registered login, is finished by its `:deleted` alone, as before.
 
 ## 1. Why
 
@@ -26,15 +32,17 @@ refused: there Matura drops the organisation's own namespace whole.
 | Field | Default | Meaning |
 |---|---|---|
 | `version` | required | `1` |
-| `delete.by` | `app` | Who deletes: `app` (your code, confirmed with `:deleted`), `matura` or `agent` (used from a later release) |
+| `delete.by` | `app` | Who deletes: `app` (your code, confirmed with `:deleted`), `matura` (maturad itself, section 15) or `agent` ([the agent](data-agent.md): the files roots and rows are deleted by `matura data agent` beside the app) |
 | `delete.batch` | `1000` | Rows per transaction when Matura deletes, 100 to 10000 |
 | `tenant.type` | `uuid` | How your organisation columns store the id: `uuid`, or `text` (`text`, `varchar`, `char`) holding the lower-case id |
 | `schema` | `public` | Schema of the table names written without one |
 | `session` | none | Settings set in every transaction, for your row-level security policies: `"matura.tenant_id": "{tenant_id}"`. Custom settings only (a dot in the name); the value is `{tenant_id}` or a short literal |
 | `runtime_role` | none | The login your app's requests use: the isolation check (section 13) looks at what that login is |
 | `protection` | `app` | What keeps organisations apart in these tables: `rls` (the database's row-level security) or `app` (your code only) |
+| `app_export` | none | The address (https) of your app's own export, only with `delete.by: app`: Matura sends people there instead of exporting the tables itself (section 17) |
 | `tables` | required | 1 to 500 tables that hold one organisation's rows each (section 3) |
-| `shared` | none | Tables that are not one organisation's, each with a `reason`; with `column`, the organisation's row there is counted as kept (a tombstone) |
+| `shared` | none | Tables that are not one organisation's, each with a `reason`; with `column`, the organisation's row there is counted as kept (a tombstone); with `person`, the columns an erasure clears in a person's own row (section 18) |
+| `people` | Matura's user id, `uuid` | How your person columns name a person (section 18): Matura's user id itself (`{"type": "uuid"}` or `"text"`), or your own id of a person in a table of people (`{"table": "app_user", "column": "id", "matura_id": "matura_sub", "type": "text"}`) |
 | `files`, `objects`, `keys` | none | What you keep outside Postgres, shown to operators and customers |
 | `outside` | none | At the top of `data`: what nobody in Matura can delete (`what`, and `who`: `app`, `customer` or `operator`) |
 
@@ -50,8 +58,8 @@ Matura's own contract tables (`matura_*`) are built in: do not list them.
 
 Optional: `keep` (`{"column": "action", "in": ["delete_organization"]}`: rows a deletion leaves, such as the audit
 entry that proves it), `protection` and `reason` (a table that differs from the service; `app` under `rls` needs a
-reason), `export: false`, `secret` (columns never exported nor read by Matura's logins), `person` (for erasing one
-person, later).
+reason), `export: false`, `secret` (columns never exported nor read by Matura's logins), `person` (what erasing one
+person does to the organisation's rows that name them: section 18).
 
 Names are identifiers: 1 to 63 bytes, no double quote, no dot inside a name, no control character. Upper case, spaces
 and reserved words are fine; names are compared exactly and always quoted, so `Project` is not `project`.
@@ -101,7 +109,7 @@ matura data check --manifest manifest.json --tenant 6b1f… --prove-with <a live
 - `plan` reads only the catalogue: the order a deletion would take (children before parents), each table's form, key,
   row-level security and index, and the findings below. Exit 1 when a finding stops counting.
 - `count` counts the organisation's rows per table, in one read-only transaction, and changes nothing. `delete
-  --dry-run` is the same count.
+  --dry-run` is the same count in the order of a deletion, with the refusals of a deletion (section 14).
 - `check` counts and gives a verdict. Exit 0 only for `verified`.
 - `--json` prints the report: table names, counts, times and codes. It holds no row value, no column content and no
   text of Postgres's errors.
@@ -134,7 +142,8 @@ count reads the whole table (`no-index`).
 | `parent-not-unique` | fails | `parent_column` needs a primary key or unique index of its own |
 | `no-privilege` | fails | The login lacks `SELECT` on a column a count reads, or a policy reads: run the grants again with `--from-database` |
 | `unmapped-table` | incomplete | Add the table to `tables` or `shared` |
-| `foreign-key-from-outside`, `cycle` | noted | A later deletion by Matura would refuse the map; checking is not affected |
+| `foreign-key-from-outside`, `cycle` | noted | A deletion refuses the map (section 14); checking is not affected |
+| `cascade` | noted | A foreign key that cascades, or sets null or a default, from rows the map does not tie to the organisation. A deletion first checks that no such row points at the organisation's rows; where row-level security hides that table from the login, it refuses the map |
 | `no-primary-key`, `policy-function`, `wide-grant` | noted | See the detail; `wide-grant` means the login can read more than it needs |
 | `no-index` | warning | Counting this table reads all of it |
 
@@ -250,8 +259,8 @@ shows the hash; confirm it and your name goes to the installation's audit log.
 `matura data approve --app notes --manifest manifest.json` (or `POST /admin/v1/apps/{app}/data/{service}:approve` with
 the hash) records that a person read the map. It is a person's decision: a token is refused. A check finishes a deletion
 only against an approved map (section 10): what was counted, kept and left out is what a person agreed to. A manifest
-that changes the map removes the approval and must be approved again; once Matura or an agent can delete, only an
-approved map will be used for that too.
+that changes the map removes the approval and must be approved again; the agent and Matura delete by an approved map
+only (section 15).
 
 ## 13. Isolation checks
 
@@ -342,3 +351,348 @@ buttons for the steps of sections 9, 12 and 13.
 **Grants.** For the link check between two tables that each have an organisation column, the check login needs `SELECT` on
 the foreign-key column too: `matura data grants --from-database` adds it, and a link it cannot read is reported as
 `check-skipped`, not as clean.
+
+## 14. Deleting with `matura data delete`
+
+The engine that deletes an organisation's rows by the map. maturad runs it by itself for `delete.by: matura`
+(section 15); an operator can run it by hand, for an organisation that is being deleted.
+
+```sh
+matura data grants --manifest manifest.json --purpose delete --role matura_delete --from-database   # as the owner
+export DATABASE_URL='postgres://matura_delete:…@db.internal:5432/app?sslmode=require'
+matura data delete --manifest manifest.json --tenant 6b1f… --dry-run
+matura data delete --manifest manifest.json --tenant 6b1f… --confirm-org 6b1f… --progress run.json
+```
+
+**The delete login.** `grants --purpose delete --from-database` adds to the check login's columns the key columns a
+deletion picks its batches by, `DELETE` on every mapped table, and `DELETE` on Matura's contract tables
+(`matura_role_grant`, `matura_membership`, `matura_user`, `matura_workspace`) when they are there. A table without a key
+needs `SELECT` on the whole table (a deletion goes by `ctid`). The login cannot update, insert, truncate or drop
+anything. Keep row-level security on: the map's `session` settings are set in every transaction of a deletion, so the
+database itself refuses another organisation's rows, even if the map names a wrong column.
+
+**`--confirm-org`** repeats the organisation's id: your statement that it is being deleted. Without it, or with another
+id, nothing connects and nothing is deleted. This command does not ask maturad whether the organisation is being
+deleted, nor whether the map is approved: check both on the operator pages first.
+
+**What a deletion does**, in this order; any refusal comes before the first row is deleted:
+
+1. Takes a lock for the organisation in that database (`busy` if another deletion holds it).
+2. Compiles the map against the database as this login sees it. A finding that stops deleting refuses the run:
+   `missing-table`, `missing-column`, `wrong-type`, `missing-foreign-key`, `parent-not-unique`, `unmapped-table`,
+   `foreign-key-from-outside`, `cycle`, a `cascade` the login cannot see, a `cascade` from Matura's own tables to
+   `matura_user`, a `cascade` that would delete rows a `keep` rule leaves, `no-privilege` (no `DELETE`, no `SELECT` on a key column, or row-level security on
+   `matura_membership` that applies to the login: it could then not tell which people another organisation shares).
+3. Runs the cascade guards: a row the map does not tie to the organisation that points, by a key that cascades, at one
+   of its rows refuses the run (`cross-reference`).
+4. Counts every table (the dry run's answer).
+5. Deletes table by table, children before parents, never relying on `ON DELETE CASCADE`. Each batch (`--batch`,
+   default the map's `delete.batch`) is one transaction: a lock time-out of 10 s, a statement time-out of 30 s, the
+   `session` settings, one `DELETE` whose condition names the organisation both in the part that picks the batch and in
+   its outer `WHERE`, and a commit. `--pause` (50 ms) between batches. A table is done when a batch deletes nothing.
+   `keep` rows and `shared` tables are never deleted. Matura's contract tables go last: role grants, memberships with
+   the people no other organisation has, workspaces; the `matura_tenant` row stays.
+6. Counts again. Only zero everywhere apart from kept rows, by a login shown to see the rows, is `deleted` (exit 0).
+
+| Result | Meaning |
+|---|---|
+| `deleted` | Every mapped and contract table counts zero beyond its kept rows |
+| `rows_remain` | Rows are counted after the deletion (the app may still be writing): the tables are named. Run it again |
+| `unproven` | Zero, but nothing showed that the login sees the rows (as for `check`): give `--prove-with` another live organisation |
+| `running` | `--budget` ended between two batches. Run it again |
+| `failed` | Refused (`confirmation`, `login`, `plan`, `busy`, `cross-reference`), or stopped: `lock-timeout` (a batch ran into a lock five times, 1 s apart), `count-guard` (a batch would delete more than was counted to delete plus the larger of a batch and 1 %: it is rolled back), `interrupted`, `sqlstate` with the constraint's name, `unreachable` |
+
+**Stopping and going on.** What was deleted stays deleted; a deletion cannot be undone. Ctrl-C stops between two
+batches. Running the same command again counts again and deletes what is left: it needs nothing from the run before.
+`--progress FILE` writes the report after every batch, so that a stopped run leaves a record of what it deleted. The
+report holds table names, counts, times and codes, and never a row's value, the database's address or Postgres's error
+text.
+
+**What a map cannot protect against.** A map that names the wrong column of the right type deletes the rows that column
+ties to the organisation. Row-level security with the `session` settings, the dry run's counts and the isolation check
+are the answers; read the dry run before you delete. Rows the app writes after a table's turn are not deleted by that
+run (the count after shows them); rows of a `link: soft` table written after their parent was deleted can no longer be
+tied to the organisation.
+
+## 15. Matura deletes: `delete.by: matura`
+
+With `delete.by: matura` you do not delete an organisation's rows yourself and you do not call `:deleted`: once the
+organisation's grace period is over (it is `deleting`) and its binding `retiring`, maturad's provisioner runs the engine
+of section 14 by itself, in turns, and finishes the binding only after a count of zero. It works for Postgres services
+the app manages (`manager: app`) and for shared storage Matura manages (`shared` + `platform`).
+
+**What the operator sets up, once per app and service:**
+
+1. **Approve the map** (section 12). Without an approval, or after a manifest changed the map, nothing is deleted and the
+   binding waits with "the data map of main awaits an operator's approval" (or "changed since an operator approved
+   it").
+2. **The login.** For `shared` + `platform` there is nothing to do: Matura uses the owner login it holds for the app's
+   shared database. For `manager: app`, make a delete login with `matura data grants --manifest manifest.json --purpose delete
+   --role NAME --from-database` (section 14), then register and test it, from your own sign-in (a token cannot):
+   `PUT /admin/v1/apps/{app}/data/{service}/logins/delete` with `{"host", "port", "database", "username", "password",
+   "sslmode"}`, then `POST …/logins/delete/test`. The test refuses a superuser, a login that bypasses row-level
+   security, owns a mapped table, or can truncate, insert or create; Matura uses only a login whose test passed, and
+   looks at its powers again before every turn. Register the database's **direct** address, not a connection pooler:
+   a deletion holds a lock for the organisation on its own session, and a turn that finds a pooler in between is
+   refused before it deletes ("answers through a connection pooler").
+
+**What happens.** At most one turn a provisioner round: the turn connects (one connection of its own, closed afterwards),
+compiles the map, refuses if the plan is not the approved map, counts, deletes for at most 30 seconds, counts again. A
+deletion that is not done goes on at the next round, also after a restart of maturad: the engine needs nothing but the
+database's state. The binding says `waiting_for: matura` while it deletes. Each turn is a run of kind `delete` (runner
+`matura`) with its report; the turns of one deletion add up. The deletion that ends with a zero count, proven as for a
+check (section 10: this deletion's own counts, or another live organisation's rows, show that the login sees each
+table), is `final`; the organisation's audit log gets `binding.data_deleted` with the totals, the rows deleted, the map's
+hash and version and `runner: matura`; an app-managed binding is `deleted` at once, a shared one after the placement
+step (which drops nothing in shared mode).
+
+**When it stops.** Anything other than `deleted` or "budget ended" holds the binding, as a check's hold does: its error
+begins `data held (check): ` with a line of codes (for example "the database refused a statement of the deletion
+(SQLSTATE 23503); see the report; where: public.note (constraint note_notebook_id_fkey)"; the part after `where:` is
+for operators, and is not in what the organisation or the app is told), the next turn comes after 1, 2, 4 … 60 minutes,
+the app gets `matura.binding.data_held` once, and the deletion is on the operator's list of held deletions (**Deletions**,
+**Held by Matura's count**; `GET /admin/v1/data-runs?held=true`) and on `MaturaAppDataHeld`. Fix the cause (approve,
+register or fix the login, stop the app writing for the organisation) and the next turn goes on; or give your word on
+purpose as for any binding (`…:data-deleted`). While Matura's latest turn did not end `deleted`, the word needs
+`override_hold` and a reason, as it does while a count disagrees, and both are recorded.
+
+**A database too slow for a turn.** A turn counts every table before and after it deletes; one statement may take as
+long as `MATURA_DATA_CHECK_BUDGET` (default one minute), and the whole turn 30 seconds more than twice that. Where
+counting takes longer, a turn deletes nothing and the line says so ("takes longer than a turn of the deletion
+allows"); Matura then tries again only after an hour, doubling to a day. Give the tables an index on the
+organisation's column, raise `MATURA_DATA_CHECK_BUDGET`, or delete with `matura data delete` (section 14) and give
+your word. The provisioner's other work (a suspension, a password) waits behind one turn at most.
+
+**Changing `delete.by`.** Who deletes is fixed when an organisation's deletion begins. A manifest that changes
+`delete.by` afterwards applies to deletions that begin later: one that began as Matura's is held ("said that Matura
+deletes when this deletion began") until the map says `matura` again or an operator gives their word, and one that
+began as the app's stays the app's.
+
+**The app's `:deleted`** for such a service is recorded as a claim and changes nothing. An app that still writes for a
+deleted organisation makes a deletion end with rows left or stop at the count guard; that the app stops writing once it
+received `tenant.deleting` is its part.
+
+**During an upgrade.** A maturad older than this release never runs these turns: it waits for the app's `:deleted` as
+before. Finish the upgrade of every replica before you rely on Matura deleting.
+
+## 16. Row-level security: `matura data rls`
+
+If your tables carry the organisation's id, the database can refuse another organisation's rows even when a query
+forgets its filter. `matura data rls` prints the statements for that, from the map. It never runs them: the schema is
+yours, so the statements go into your own migration.
+
+```sh
+matura data rls --manifest manifest.json > rls.sql
+```
+
+For each table the map says the database protects (`protection: rls`, on the service or on the table) it prints:
+
+1. a policy `matura_tenant_isolation` that lets a session see, and write, only the rows of the organisation named by the
+   setting in `session` whose value is `{tenant_id}`. A table with the organisation's column compares it; a table
+   reached through a parent follows the chain up to it (`EXISTS (SELECT 1 FROM parent …)`); a table with a prefix
+   (`starts_with`) compares the prefix. A session that never set the setting, or set it empty, sees nothing;
+2. `ENABLE ROW LEVEL SECURITY` and `FORCE ROW LEVEL SECURITY`, so that the policies bind the table's owner too.
+
+Tables whose `protection` is `app` get nothing; they are listed in a comment. Every name is quoted. You can run the
+statements again: an existing policy of that name is dropped and made again, and `ENABLE` and `FORCE` repeat without
+harm. Your app must start every transaction with `SELECT set_config('<setting>', '<organisation id>', true)`: an app
+that does not will see no rows. Matura's own tables (`matura_*`) are not in the map and not in the statements.
+
+Two things the statements cannot do for you. The login your app's requests use must not be a superuser, must not have
+`BYPASSRLS` and should not own the tables (`ALTER ROLE … NOBYPASSRLS`); and background work that has to see every
+organisation needs a second login of its own, which is your design (the policies above bind both).
+
+**Checking a database: `matura data rls --check`** is `matura data isolation` (section 13) under the name people look
+for. With the check login and the organisations to try, it reports a table without enabled or forced row-level
+security (`rls-off`, `rls-not-forced`), a table with no policy (`no-policy`), a login that bypasses the policies
+(`runtime-superuser`, `runtime-bypassrls`, `runtime-owner`; name it in `runtime_role`), and, with two organisations
+that hold rows, whether a session set to one sees only its rows. It reads only. Exit 0 only for `passed`.
+
+## 17. Exporting an organisation's data
+
+Matura's own export of an organisation (technical specification §14.1) lists *where* an app keeps data. The map lets
+Matura also export the data itself: the organisation's rows of every mapped table, one file per table.
+
+**What is in it.** A zip with one file per table of `tables` (named `schema.table.ndjson`: one JSON object per line,
+the table's columns in their order) and `manifest.json`: for each file the table, the columns, the rows, the bytes
+and a SHA-256, and the tables left out with the reason. Rows are read with the same condition as a count, in one
+read-only transaction, so the files agree with each other. Rows of other organisations are never read.
+
+**What is left out.**
+- A table with `export: false` (give a `reason`; the manifest repeats it).
+- A column named in the table's `secret` list: it is not in the statement, so it cannot leave, whoever the login is.
+  The manifest names the column it left out, never a value. Mark a column secret when the database holds it but the
+  organisation should not receive it (an encrypted key, a token's hash). A column holding JSON is exported whole: a
+  secret inside it is not found by a map. A secret column cannot be the one that holds the organisation's id, the keep
+  column, or a parent's linking column (the map is refused with 422).
+- Files, objects and keys outside Postgres (`files`, `objects`, `keys`), and Matura's contract tables, which the tenant
+  export covers.
+- With `delete.by: app` and `app_export: "https://…"` in the map, Matura does not export: it sends the person to the
+  app's own export (the answer is a link). Use this when the app's export is richer than the tables, as
+  AgentCanvas's is.
+
+**The size cap** is the tenant export's: 64 MiB of rows. An export that would pass it stops and says so; nothing is
+kept. Export a larger one with the command line and `--max-bytes`.
+
+**The export login.** The check login reads key columns only, so an export needs a login of its own, the third purpose,
+`export`: it may read every column of the mapped tables except the secret ones, and nothing else. It cannot write.
+
+```sh
+matura data grants --manifest manifest.json --purpose export --role matura_export --from-database
+```
+
+(`--from-database` is needed: the columns come from the database.) Run the statements as the owner. Then register and
+test it from your own sign-in (a token cannot): `PUT /admin/v1/apps/{app}/data/{service}/logins/export` with the same
+body as the other logins, then `POST …/logins/export/test`. The test refuses a superuser, a login that bypasses
+row-level security, owns a mapped table, or can write. Where the app has row-level security, the policies apply to the
+export login like to any other: the `session` block lets it see the one organisation it exports.
+
+**By command line** (an operator, with the export login's address):
+
+```sh
+export DATABASE_URL='postgres://matura_export:…@db.internal:5432/app?sslmode=require'
+matura data export --manifest manifest.json --tenant <id> --out ./export-acme
+```
+
+It refuses a folder that already holds files, writes the files with mode 0600, and takes away what it wrote if it fails
+or passes the cap. `--json` prints the manifest.
+
+**By the API.** An owner of the organisation (and an operator with access) asks, and receives the zip; nothing is
+stored on the server:
+
+```
+POST /v1/tenants/{tid}/apps/{app}/data-export            {"service": "main"}   (the body is optional)
+POST /admin/v1/tenants/{tid}/apps/{app}/data-export      (an operator's own sign-in; never a token)
+```
+
+Answers: 200 with the zip (or JSON with a `link`); 409 `export-unavailable` when no tested export login is registered;
+413 `export-too-large`; 429 `export-busy` (two exports run at a time); 502 `export-failed`. The answers name no server
+of the installation. Each export is written to the organisation's audit log (`app.data.exported`, with the tables, rows
+and bytes, never a row).
+
+## 18. Erasing a person inside your app
+
+When a person is erased in Matura (they delete their account, an operator erases them, or a directory deletes them),
+Matura erases what your app holds about them by the same map, one organisation at a time, and keeps a report per app
+with the erasure. Your app hears `membership.removed` and `user.deleted` as before.
+
+### 18.1 Marking person columns
+
+```json
+"people": {"table": "app_user", "column": "id", "matura_id": "matura_sub", "type": "text"},
+"tables": [
+  {"name": "personal_token", "column": "org_id", "person": {"column": "user_id", "erase": "delete"}},
+  {"name": "conversation", "column": "project_id", "parent": "project", "person": {"column": "user_id", "erase": "delete"}},
+  {"name": "project", "column": "org_id", "person": {"column": "created_by", "erase": "clear", "clear": ["created_by"]}},
+  {"name": "comment", "column": "project_id", "parent": "project", "person": {"column": "author", "erase": "clear", "clear": ["author_name"]}}
+],
+"shared": [
+  {"name": "app_user", "reason": "people", "person": {"column": "id", "erase": "clear", "clear": ["email", "display_name"]}}
+]
+```
+
+| Mark | What erasing person P does in organisation O |
+|---|---|
+| `"erase": "delete"` | Deletes O's rows of the table whose `person.column` names P (what `keep` keeps stays). Use it only for rows that are P's alone: tokens, sign-in state, memberships, private conversations |
+| `"erase": "clear", "clear": [...]` | Sets the listed columns to null in O's rows that name P, and keeps the rows. Use it for rows other people use: a project P made forgets who made it, a comment keeps its text and loses the author's name |
+| `person` on a `shared` entry | Only `clear`: P's own row of a table of people is never deleted (other organisations' rows point at it), its personal columns are cleared |
+
+`people` says what the person columns hold. Without it they hold Matura's user id (the token's `sub`) as `uuid`.
+With a table of people they hold your own id, found through `table.matura_id`; that table must be a `shared` entry,
+and both its columns need a unique index of their own.
+
+Refused when the map is applied (422): `erase: delete` on a `shared` entry; a `clear` list that names the entry's
+organisation column, its `keep` column, a column a child table links to, a `files` column, or the people table's
+`column` or `matura_id`; `people` without any mark. A change of a mark, a `clear` list or `people` shows in the
+manifest preview as "changes what erasing a person removes" (`effect: erasure`) and, like any change of the map,
+needs the map approved again.
+
+### 18.2 What is erased, and what is not
+
+- **Only P, only O.** Every statement names O's condition (the same as a deletion's) and P. P's rows in another
+  organisation are erased by that organisation's own run; other people's rows are never touched.
+- **Every organisation P ever belonged to**, including one P had left, gets a run, for each service whose map marks a
+  person. Organisations being deleted (or deleted) get none: their deletion removes their own rows.
+- **P's row of a shared table of people is cleared even when no organisation of P is left.** An organisation's
+  deletion never touches `shared` tables, so when no organisation's run reaches your database (every organisation
+  through which P used your app is being deleted or deleted, or its binding is retiring), Matura makes one run of the
+  **shared rows only**: it clears P's row of every `shared` entry with a `person` mark, names no organisation, and
+  touches no row of `tables`. It is keyed by P's Matura id as every erasure is (directly, or through
+  `people.table`'s unique `matura_id`), runs by the approved map with the registered login (or the owner login), and
+  takes a lock of P rather than of an organisation. The same happens when an organisation's run ends `superseded`
+  because the organisation started being deleted before the run's turn. A map without a `person` mark on a `shared`
+  entry gets no such run.
+- **Rows the map does not mark stay.** A foreign key from a mapped table to your table of people (or to
+  `matura_user`) whose column is not marked is reported in every erase report as `person-unmarked`.
+- **Free text cannot be found by any map.** A name typed into a comment, an address pasted into a document, a mention
+  inside a JSON value or a model's memory stays. Say so to your customers, and erase such text with your own code if
+  you need to.
+- Matura's own contract tables (`matura_user`, `matura_membership`, `matura_role_grant`) are the change feed's: the
+  SDKs apply `user.deleted`, `membership.removed` and `grant.revoked`.
+
+### 18.3 Who erases
+
+The same as who deletes (`delete.by`):
+
+| `delete.by` | The erasure |
+|---|---|
+| `matura` | maturad's provisioner, with the delete login (or the owner login for shared + platform storage), by the approved map only, one turn a round. A turn that does not end `erased` is **held**: it is tried again after 1, 2, 4 … 60 minutes and shows in the operator's list of held runs |
+| `agent` | [`matura data agent`](data-agent.md) lists the runs that are due at every pass (`GET /v1/apps/{app}/data/erasures`), runs them with the map maturad holds and its own login, and sends the engine's report (`POST /v1/apps/{app}/data/erasures/{run}:report`). maturad takes `erased` as the agent's word only by the map as it is now and as approved; a report by another map is recorded as a held turn (`map-changed`, `unapproved`). A run no agent has taken for a day shows in the operator's held list |
+| `app` | Your own code, on `user.deleted` and `membership.removed`. The run is recorded as `notified`. You may send what you erased: `POST /v1/apps/{app}/users/{uid}:erased` with `{"report": {"counts": {"notes": 12}}}` (the same rules as `:deleted`'s report); the run becomes `claimed` |
+
+The engine's guarantees are a deletion's: one direct connection (no pooler), the organisation's lock, batches,
+time limits, a count before and after, the count guard, never partial success, a dry run, codes and no values in
+errors. A zero under row-level security counts only once the login is shown to see the table's rows.
+
+### 18.4 The delete login
+
+Erasing by clearing needs `UPDATE` on the cleared columns, and `SELECT` on them (the engine looks whether a value is
+still there; it never reads one). Postgres has no narrower privilege for that test, so the delete login could read
+those columns if its password leaked. If that is more than you want maturad to hold, say `delete.by: agent`: the
+login then stays beside your app and maturad never holds it. `matura data grants --purpose delete` prints both, and `SELECT` on the person columns
+and the people table's two columns:
+
+```sql
+GRANT SELECT ("display_name", "email", "id", "matura_sub") ON TABLE "public"."app_user" TO "matura_delete";
+GRANT UPDATE ("display_name", "email") ON TABLE "public"."app_user" TO "matura_delete";
+```
+
+Nothing else is updatable. What a run needs that the login lacks is a plan finding (`no-privilege`, `erasing: fails`),
+found before any statement writes.
+
+### 18.5 Findings that stop an erasure
+
+| Code | Means |
+|---|---|
+| `missing-column`, `wrong-type` | A person, clear or people column is missing, or of another type family than the id it is compared with |
+| `people-not-unique` | The people table's `column` or `matura_id` has no unique index of its own |
+| `clear-not-null` | A column to clear is `NOT NULL` |
+| `clear-key` | A column to clear is part of a key, or other rows point at it |
+| `erase-cascade` | A foreign key with `ON DELETE CASCADE`, `SET NULL` or `SET DEFAULT` points at a table erased by deleting: it would change rows the map does not tie to the person |
+| `no-privilege` | The login lacks `DELETE`, `UPDATE` or `SELECT` the erasure needs; or row-level security applies to it on a shared table of people, where nothing could prove a zero |
+| `person-unmarked` (noted) | A mapped table refers to a person without a mark: those rows stay |
+| `person-unknown` (noted, in a report) | Your table of people (`people.table`) holds no row with the person's Matura id, and nothing was counted. Either they never used your app, or your code removed the row: rows that name them by your own id could then not be found |
+
+With a table of people, **do not delete the person's row there when you hear `user.deleted`**: the erasure finds the
+person's rows through it. Mark the table `shared` with `erase: clear`, and let the erasure clear it last.
+
+A stored map that this release refuses (an older release accepted `erase: delete` on a `shared` entry) erases
+nothing: the run is held with `error.code: map-invalid` until the manifest is corrected, applied and approved again.
+
+### 18.6 Reading the reports
+
+Operators: `GET /admin/v1/users/{uid}/data-erasures` (the runs of one erased person, with their reports),
+`GET /admin/v1/data-runs?kind=erase` and `?held=true`. A report names the person by pseudonym
+(`deleted-user-…`), never by id, address or name; per table it says `erase` (`delete` or `clear`), `counted`, `deleted`
+or `cleared`, and `remaining`. A held run ends with an operator's own word, from their own sign-in and with a reason:
+`POST /admin/v1/data-runs/{id}:vouch` (`{"reason": "…"}`), audited as `app.person_erasure_vouched` in both logs.
+
+A run of the shared rows only has no organisation (`tenant_id` null in the run and empty in its report): its audit
+entries (`app.person_erasure_requested`, `app.person_erased`, `app.person_erasure_held`, with `"scope": "shared"`) are in
+the installation's log only, and organisations do not see it. With `delete.by: agent` the agent's listing marks it
+`"shared": true` with the nil organisation id; an agent older than this release does not run it, and it shows in the
+held list after a day. It ends `nothing_to_erase` (final, audited `app.person_erasure_nothing_to_erase`) when your
+app's shared database is managed by Matura (`manager: platform`) and no binding of the service on that server is left:
+Matura holds no storage of the app there and no login to it. With your own database (`manager: app`) the registered
+delete login is used whatever the bindings' state; without one the run is held (`no-delete-login`).
+

@@ -4,10 +4,10 @@
 // names a server.
 import { useQuery } from "@tanstack/react-query";
 import { useApp } from "../app/context";
-import { IsolationPanel } from "../app/Isolation";
+import { IntegrationPanel, IsolationPanel } from "../app/Isolation";
 import { formatDateTime } from "../app/states";
 import { checkSentence, type DataCheck } from "../lib/bindings";
-import type { App, IsolationPublic } from "../lib/types";
+import type { App, IntegrationInfo, IsolationPublic } from "../lib/types";
 
 interface Service {
   service: string;
@@ -27,6 +27,7 @@ interface OrgData {
   services: Service[];
   outside: { what: string; who: "app" | "customer" | "operator" }[];
   isolation?: IsolationPublic;
+  integration?: IntegrationInfo;
 }
 
 const who: Record<OrgData["outside"][number]["who"], string> = {
@@ -87,6 +88,7 @@ export function AppData({ app, tid }: { app: App; tid: string }) {
   return (
     <section aria-label={`What ${app.name} holds`} className="flex flex-col gap-2 border-t border-border px-4 py-3 text-body text-fg-muted">
       {d.isolation ? <IsolationPanel appName={app.name} iso={d.isolation} /> : null}
+      {d.integration ? <IntegrationPanel appName={app.name} info={d.integration} /> : null}
       <h3 className="text-small font-medium text-fg">What {app.name} holds and who deletes it</h3>
       {d.declared ? (
         <ul className="flex flex-col gap-3">

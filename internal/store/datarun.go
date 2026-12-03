@@ -60,7 +60,7 @@ func heldDetail(e *string) (detail, who string) {
 	return "", ""
 }
 
-// DataRun is one plan, check, claim or vouch.
+// DataRun is one plan, check, claim, vouch, deletion turn, isolation check, export or erasure.
 type DataRun struct {
 	ID        uuid.UUID  `json:"id"`
 	TenantID  *uuid.UUID `json:"tenant_id"`
@@ -89,6 +89,12 @@ type DataRun struct {
 	CreatedAt      time.Time       `json:"created_at"`
 	StartedAt      *time.Time      `json:"started_at"`
 	FinishedAt     *time.Time      `json:"finished_at"`
+
+	// Person is the pseudonym of the person an erase run erases (ADR 0012 §23); their id is never shown.
+	Person string `json:"person,omitempty"`
+	// NextAttemptAt is when an erase run that has not ended takes its next turn.
+	NextAttemptAt *time.Time `json:"next_attempt_at,omitempty"`
+	subjectID     *uuid.UUID
 }
 
 // HideInstallation takes off a run what only the installation's operators see.
@@ -96,14 +102,14 @@ func (r *DataRun) HideInstallation() { r.OperatorDetail, r.Actor = nil, nil }
 
 const dataRunBase = `r.id, r.tenant_id, a.slug, r.service, r.binding_id, r.kind, r.state, r.result, r.runner, r.actor,
 	r.map_hash, r.engine_version, r.tables, r.counted, r.deleted, r.kept, r.remaining, r.final, r.attempts,
-	r.created_at, r.started_at, r.finished_at`
+	r.created_at, r.started_at, r.finished_at, r.subject_id, r.next_attempt_at`
 
 const dataRunFrom = ` FROM data_run r JOIN app a ON a.id = r.app_id`
 
 func dataRunDests(r *DataRun) []any {
 	return []any{&r.ID, &r.TenantID, &r.App, &r.Service, &r.BindingID, &r.Kind, &r.State, &r.Result, &r.Runner,
 		&r.Actor, &r.MapHash, &r.EngineVersion, &r.Tables, &r.Counted, &r.Deleted, &r.Kept, &r.Remaining, &r.Final,
-		&r.Attempts, &r.CreatedAt, &r.StartedAt, &r.FinishedAt}
+		&r.Attempts, &r.CreatedAt, &r.StartedAt, &r.FinishedAt, &r.subjectID, &r.NextAttemptAt}
 }
 
 func scanDataRun(row pgx.Row, withReport bool) (DataRun, error) {
@@ -112,7 +118,11 @@ func scanDataRun(row pgx.Row, withReport bool) (DataRun, error) {
 	if withReport {
 		d = append(d, &r.Report, &r.OperatorDetail)
 	}
-	return r, mapErr(row.Scan(d...))
+	err := row.Scan(d...)
+	if r.subjectID != nil {
+		r.Person = Pseudonym(*r.subjectID)
+	}
+	return r, mapErr(err)
 }
 
 func dataRunSelect(withReport bool) string {
@@ -201,7 +211,13 @@ func (s *Store) WithChecks(ctx context.Context, sc Scope, tenantID uuid.UUID, bs
 // app's, never as Matura's count.
 type AppDataReport struct {
 	Counts map[string]int64 `json:"counts"`
+	// MapHash and Runner are sent by `matura data agent` (W8): the hash of the map it ran and who ran. Both are
+	// optional; Runner is agent or app. They are kept with the claim as the app's words.
+	MapHash string `json:"map_hash,omitempty"`
+	Runner  string `json:"runner,omitempty"`
 }
+
+var mapHashRE = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
 // ParseAppDataReport reads the report an app sends with :deleted: a null or absent report is none, and anything that is
 // not {"counts": {name: whole number}} is 422.
@@ -224,6 +240,12 @@ var reportKeyRE = regexp.MustCompile(`^[a-z0-9_.-]{1,64}$`)
 func (r *AppDataReport) Validate() error {
 	if r == nil {
 		return nil
+	}
+	if r.MapHash != "" && !mapHashRE.MatchString(r.MapHash) {
+		return invalid("report.map_hash must be sha256: and 64 hexadecimal characters")
+	}
+	if r.Runner != "" && r.Runner != "app" && r.Runner != "agent" {
+		return invalid("report.runner must be app or agent")
 	}
 	if len(r.Counts) > 200 {
 		return invalid("report.counts may hold at most 200 entries")
@@ -309,9 +331,13 @@ func claimBinding(ctx context.Context, tx pgx.Tx, app App, b Binding, report *Ap
 	if repeat {
 		return nil
 	}
+	runner := "app" // the agent beside the app (W8) says so in its report; the claim is the app's side either way
+	if report != nil && report.Runner == "agent" {
+		runner = "agent"
+	}
 	body := map[string]any{"format": datamap.ReportFormat, "kind": datamap.KindClaim, "result": "claimed",
 		"app": app.Slug, "service": b.Service, "tenant_id": b.TenantID,
-		"runner": map[string]any{"by": "app"}, "app_report": report}
+		"runner": map[string]any{"by": runner}, "app_report": report}
 	raw, _ := json.Marshal(body)
 	var counted int64
 	if report != nil {
@@ -321,12 +347,12 @@ func claimBinding(ctx context.Context, tx pgx.Tx, app App, b Binding, report *Ap
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO data_run (id, tenant_id, app_id, service, binding_id, kind, state, result,
 			runner, actor, counted, report, started_at, finished_at)
-		VALUES ($1, $2, $3, $4, $5, 'claim', 'succeeded', 'claimed', 'app', $6, $7, $8, now(), now())`,
-		ids.New(), b.TenantID, app.ID, b.Service, b.ID, runActor(ctx), counted, raw); err != nil {
+		VALUES ($1, $2, $3, $4, $5, 'claim', 'succeeded', 'claimed', $9, $6, $7, $8, now(), now())`,
+		ids.New(), b.TenantID, app.ID, b.Service, b.ID, runActor(ctx), counted, raw, runner); err != nil {
 		return err
 	}
 	return audit(ctx, tx, b.TenantID, "binding.data_claimed", bindingSubject(b.TenantID, app.Slug, b.Service),
-		map[string]any{"app": app.Slug, "service": b.Service, "runner": "app", "counts": report})
+		map[string]any{"app": app.Slug, "service": b.Service, "runner": runner, "counts": report})
 }
 
 // --- jobs ----------------------------------------------------------------------------------------------------------
@@ -369,7 +395,8 @@ func (s *Store) NextDataJob(ctx context.Context, km secrets.KeyManager) (DataJob
 				expires_at = CASE WHEN kind = 'check' THEN NULL ELSE now() + make_interval(secs => $2) END,
 				report = jsonb_build_object('format', $3::text, 'kind', kind, 'result', 'failed',
 					'error', jsonb_build_object('code', 'interrupted'))
-			WHERE state = 'running' AND heartbeat_at < now() - make_interval(secs => $1)`,
+			WHERE state = 'running' AND kind NOT IN ('delete', 'erase')
+				AND heartbeat_at < now() - make_interval(secs => $1)`,
 			dataJobLease.Seconds(), dataRunRetention.Seconds(), datamap.ReportFormat); err != nil {
 			return err
 		}
@@ -391,6 +418,9 @@ func (s *Store) NextDataJob(ctx context.Context, km secrets.KeyManager) (DataJob
 			err = tx.QueryRow(ctx, `SELECT b.id, b.tenant_id, b.app_id, b.service FROM binding b
 				WHERE b.manager = 'app' AND b.state = 'retiring' AND b.data_deleted_at IS NOT NULL
 					AND b.next_attempt_at <= now()
+					-- a service Matura deletes itself is decided by its deletion (datadelete.go), not by a check of a
+					-- claim (an older replica may have recorded one)
+					AND NOT EXISTS (SELECT 1 FROM app a WHERE a.id = b.app_id AND `+deletesItself+`)
 					AND (b.data_check_login IS NOT NULL
 						OR (jsonb_typeof((SELECT a.manifest #> ARRAY['data', 'services', b.service]
 							FROM app a WHERE a.id = b.app_id)) = 'object'
@@ -867,7 +897,7 @@ type DataRunQuery struct {
 	Service  string
 	Kind     string
 	State    string
-	// Held lists the latest check of each binding whose deletion is held.
+	// Held lists the latest check or deletion turn of each binding whose deletion is held.
 	Held bool
 }
 
@@ -883,9 +913,14 @@ func (s *Store) ListDataRuns(ctx context.Context, sc Scope, q DataRunQuery, p Pa
 			AND ($3 = '' OR r.kind = $3) AND ($4 = '' OR r.state = $4)
 			AND ($5::uuid IS NULL OR r.tenant_id = $5)
 			AND (NOT $6 OR EXISTS (SELECT 1 FROM binding b WHERE b.id = r.binding_id AND b.state = 'retiring'
-				AND b.error LIKE 'data held%' AND r.kind = 'check'
-				AND r.id = (SELECT x.id FROM data_run x WHERE x.binding_id = b.id AND x.kind = 'check'
-					AND x.state IN ('succeeded', 'failed') ORDER BY x.finished_at DESC, x.id DESC LIMIT 1)))
+				AND b.error LIKE 'data held%' AND r.kind IN ('check', 'delete')
+				AND r.id = (SELECT x.id FROM data_run x WHERE x.binding_id = b.id AND x.kind IN ('check', 'delete')
+					AND x.state IN ('succeeded', 'failed') ORDER BY x.finished_at DESC, x.id DESC LIMIT 1))
+				-- an erasure is held while it waits for its next turn after one that did not end erased (W11)
+				OR (r.kind = 'erase' AND r.state = 'queued' AND r.result IS NOT NULL AND r.result <> 'running')
+				-- or while nobody has taken it for a day: no agent runs beside the app, or the provisioner is stuck
+				OR (r.kind = 'erase' AND r.state = 'queued' AND r.result IS NULL
+					AND r.created_at < now() - make_interval(secs => $10)))
 			AND ($7 = '' OR (r.created_at, r.id) < ($7::timestamptz, $8::uuid))
 			ORDER BY r.created_at DESC, r.id DESC LIMIT $9`
 		var tid *uuid.UUID
@@ -893,7 +928,7 @@ func (s *Store) ListDataRuns(ctx context.Context, sc Scope, q DataRunQuery, p Pa
 			tid = &q.TenantID
 		}
 		rows, err := tx.Query(ctx, sql, q.App, q.Service, q.Kind, q.State, tid, q.Held, keyAt(keys, 0),
-			uuidOr(keyAt(keys, 1)), p.Size()+1)
+			uuidOr(keyAt(keys, 1)), p.Size()+1, eraseStale.Seconds())
 		if err != nil {
 			return err
 		}
@@ -929,7 +964,31 @@ func (s *Store) TenantDataRun(ctx context.Context, sc Scope, tenantID uuid.UUID,
 		return err
 	})
 	out.HideInstallation()
+	out.Report = withoutConstraint(out.Report)
 	return out, err
+}
+
+// withoutConstraint takes the name of a constraint off a report's error. A constraint is no part of the app's data
+// map, which the organisation may read, but a name inside the app's database, for the installation's operators.
+func withoutConstraint(report json.RawMessage) json.RawMessage {
+	var doc map[string]json.RawMessage
+	if len(report) == 0 || json.Unmarshal(report, &doc) != nil {
+		return report
+	}
+	var e map[string]json.RawMessage
+	if json.Unmarshal(doc["error"], &e) != nil || e["constraint"] == nil {
+		return report
+	}
+	delete(e, "constraint")
+	var err error
+	if doc["error"], err = json.Marshal(e); err != nil {
+		return report
+	}
+	out, err := json.Marshal(doc)
+	if err != nil {
+		return report
+	}
+	return out
 }
 
 // PruneDataRuns deletes runs past their expiry, keeping the evidence of a deletion: a final run, and the latest claim,
@@ -937,7 +996,9 @@ func (s *Store) TenantDataRun(ctx context.Context, sc Scope, tenantID uuid.UUID,
 func (s *Store) PruneDataRuns(ctx context.Context) (int64, error) {
 	var n int64
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `DELETE FROM data_run r WHERE r.expires_at < now() AND NOT r.final
+		// an erase run is the record of an erasure and is never pruned (an older replica's sweep may have given one an
+		// expiry during a rolling upgrade)
+		tag, err := tx.Exec(ctx, `DELETE FROM data_run r WHERE r.expires_at < now() AND NOT r.final AND r.kind <> 'erase'
 			AND NOT (r.kind IN ('claim', 'vouch', 'check') AND r.binding_id IS NOT NULL AND r.id = (
 				SELECT x.id FROM data_run x WHERE x.binding_id = r.binding_id AND x.kind = r.kind
 				ORDER BY x.created_at DESC, x.id DESC LIMIT 1))
@@ -967,12 +1028,19 @@ type DataHeldError struct {
 	Result         string
 	Totals         datamap.Totals
 	TablesWithRows int
+	// Deletion: the run is the latest turn of Matura's own deletion (delete.by: matura), not a check of a claim.
+	Deletion bool
 }
 
 func (e *DataHeldError) Error() string {
 	if e.Result == ResultNoCheck {
 		return "the deletion is held: the check login or the data map in force when the deletion began was removed, " +
 			"so Matura cannot count; override the hold with a reason, or register the login again"
+	}
+	if e.Deletion {
+		return fmt.Sprintf("the deletion is held: Matura's own deletion has not finished (its latest turn: %s, %d rows "+
+			"in %d tables left); override the hold with a reason, or let Matura go on", e.Result, e.Totals.Remaining,
+			e.TablesWithRows)
 	}
 	return fmt.Sprintf("the deletion is held: the latest check (%s) counted %d rows in %d tables; override the hold "+
 		"with a reason, or wait for the app to finish", e.Result, e.Totals.Remaining, e.TablesWithRows)
@@ -1053,14 +1121,23 @@ func (s *Store) VouchBindingDataDeleted(ctx context.Context, sc Scope, tenantID 
 				return err
 			}
 		}
+		// Matura deletes this service's data itself (delete.by: matura when the deletion began, W7)
+		mine := false
+		if b.Kind == "postgres" && (b.Manager == "app" || b.Mode == "shared") {
+			if mine, err = bindingDeletesItself(ctx, tx, b.ID); err != nil {
+				return err
+			}
+		}
 		data := map[string]any{"app": appSlug, "service": service, "manager": b.Manager}
 		var totals datamap.Totals
 		var tablesWithRows int
 		var checkRun *uuid.UUID
 		held := false
+		ownTurn := false
 		override := func(result string, id uuid.UUID) error {
 			if !v.OverrideHold {
-				return &DataHeldError{RunID: id, Result: result, Totals: totals, TablesWithRows: tablesWithRows}
+				return &DataHeldError{RunID: id, Result: result, Totals: totals, TablesWithRows: tablesWithRows,
+					Deletion: ownTurn}
 			}
 			reason := strings.TrimSpace(v.Reason)
 			if n := len([]rune(reason)); n < 10 || n > 500 {
@@ -1106,6 +1183,31 @@ func (s *Store) VouchBindingDataDeleted(ctx context.Context, sc Scope, tenantID 
 			}
 			data["held"], data["run_id"] = held, id
 			data["remaining"], data["tables"] = totals.Remaining, tablesWithRows
+		case mine:
+			// no check login, and Matura's own deletion: its latest turn that ended says what was left. Unless that
+			// turn ended deleted, the operator's word goes against what Matura itself found, and needs the override
+			// and its reason, as against a check (review of W7)
+			var id uuid.UUID
+			var result string
+			var rep []byte
+			err := tx.QueryRow(ctx, `SELECT id, coalesce(result, ''), report FROM data_run
+				WHERE binding_id = $1 AND kind = 'delete' AND state IN ('succeeded', 'failed')
+				ORDER BY finished_at DESC, id DESC LIMIT 1`, b.ID).Scan(&id, &result, &rep)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			if err == nil {
+				var report datamap.Report
+				_ = json.Unmarshal(rep, &report)
+				totals, tablesWithRows, checkRun, ownTurn = report.Totals, reportTablesWithRows(report), &id, true
+				if result != datamap.ResultDeleted {
+					if err := override(result, id); err != nil {
+						return err
+					}
+				}
+				data["held"], data["run_id"], data["deleted_by"] = held, id, datamap.ByMatura
+				data["remaining"], data["tables"] = totals.Remaining, tablesWithRows
+			}
 		}
 		// the binding is finished
 		if b.Manager == "app" {
@@ -1113,7 +1215,7 @@ func (s *Store) VouchBindingDataDeleted(ctx context.Context, sc Scope, tenantID 
 				return err
 			}
 		} else if out, err = scanBinding(tx.QueryRow(ctx, `UPDATE binding SET data_deleted_at = coalesce(data_deleted_at, now()),
-			next_attempt_at = now() WHERE id = $1 RETURNING `+bindingCols, b.ID)); err != nil {
+			data_held_at = NULL, next_attempt_at = now() WHERE id = $1 RETURNING `+bindingCols, b.ID)); err != nil {
 			return err
 		}
 		switch {
@@ -1122,7 +1224,8 @@ func (s *Store) VouchBindingDataDeleted(ctx context.Context, sc Scope, tenantID 
 				*checkRun); err != nil {
 				return err
 			}
-		case mapped || inForce:
+		case mapped || inForce || mine:
+			// for shared storage Matura deletes itself, this run is what lets the placement step drop the binding
 			if err := recordVouch(ctx, tx, app, b, held, checkRun, totals, tablesWithRows, checks); err != nil {
 				return err
 			}

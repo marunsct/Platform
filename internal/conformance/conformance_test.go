@@ -72,6 +72,13 @@ type leaks struct {
 	taskCreateAnyParent bool // tasks: create under another organisation's project
 	taskListAnyParent   bool // tasks: list of a project of another organisation
 	taskByIDOnly        bool // tasks: a task is found by its id alone
+
+	// the deletion probe
+	deletingIgnored   bool // tenant.deleting is answered 2xx and nothing is deleted
+	deletingWipesAll  bool // tenant.deleting deletes every organisation's records
+	deletedSilent     bool // the records go, :deleted is never called
+	deletedReportsRow bool // :deleted reports rows left
+	refusesDeleting   bool // the deleted organisation is turned away afterwards (409), so nothing can be listed
 }
 
 type note struct {
@@ -100,6 +107,10 @@ type notesApp struct {
 	nextID      int
 	projects    []project
 	tasks       []task
+
+	// where :deleted goes (the kit's stand-in for Matura), and the app's slug and credentials for it
+	maturaURL, slug string
+	deletedSent     chan string // the organisations :deleted was sent for
 }
 
 type appClaims struct {
@@ -449,6 +460,8 @@ func (a *notesApp) routes() http.Handler {
 				}
 			case "matura.tenant.suspended":
 				a.suspended[ev.Data.Tenant.ID] = true
+			case "matura.tenant.deleting":
+				a.deleting(ev.Data.Tenant.ID)
 			case "matura.revocation.created":
 				if nb, err := time.Parse(time.RFC3339, ev.Data.Revocation.NotBefore); err == nil {
 					a.revokedAt[ev.Data.Revocation.UserID] = nb

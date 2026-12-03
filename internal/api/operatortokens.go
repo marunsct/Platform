@@ -84,6 +84,7 @@ var operatorTokenRoutes = map[string]string{
 	"GET /admin/v1/tenants/{tid}/apps/{app}/bindings/{service}/data-runs":  "data:read",
 	"GET /admin/v1/data-runs":                                              "data:read",
 	"GET /admin/v1/data-runs/{id}":                                         "data:read",
+	"GET /admin/v1/users/{uid}/data-erasures":                              "data:read", // by pseudonym (ADR 0012 §23)
 	"GET /admin/v1/keys":                                                   "keys:rewrap",
 	"POST /admin/v1/keys:rewrap":                                           "keys:rewrap",
 	// a token sees only the jobs it started itself, and the only job it can start is a rewrap
@@ -112,9 +113,14 @@ var operatorTokenNever = map[string]string{
 	"POST /admin/v1/tenants/{tid}/support-access":                  "support access is a person's",
 	"POST /admin/v1/tenants/{tid}/support-access/{id}":             "support access is a person's",
 	"POST /admin/v1/apps/{slug}/data/{service}":                    "approving what a deletion removes is an operator's own decision",
+	"POST /admin/v1/data-runs/{id}":                                "an operator's word that a person's data is erased is their own",
 	"PUT /admin/v1/apps/{slug}/data/{service}/logins/delete":       "a login that can delete in an app's database is an operator's own decision",
 	"DELETE /admin/v1/apps/{slug}/data/{service}/logins/delete":    "a login that can delete in an app's database is an operator's own decision",
 	"POST /admin/v1/apps/{slug}/data/{service}/logins/delete/test": "a login that can delete in an app's database is an operator's own decision",
+	"PUT /admin/v1/apps/{slug}/data/{service}/logins/export":       "a login that reads an app's data is an operator's own decision",
+	"DELETE /admin/v1/apps/{slug}/data/{service}/logins/export":    "a login that reads an app's data is an operator's own decision",
+	"POST /admin/v1/apps/{slug}/data/{service}/logins/export/test": "a login that reads an app's data is an operator's own decision",
+	"POST /admin/v1/tenants/{tid}/apps/{app}/data-export":          "it hands out an organisation's rows: a person's decision",
 	"POST /admin/v1/audit/sinks":                                   "where the operators' own log goes is an operator's own decision",
 	"PATCH /admin/v1/audit/sinks/{id}":                             "where the operators' own log goes is an operator's own decision",
 	"DELETE /admin/v1/audit/sinks/{id}":                            "where the operators' own log goes is an operator's own decision",

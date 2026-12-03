@@ -32,6 +32,7 @@ calls your app's own API to see whether it keeps tenants apart and refuses what 
 | | a person who belongs to A and B is removed from B only (with `enforces_membership`) | their token is 401 or 403 in B and still 2xx in A (`probe/membership-removed-from-one`) |
 | suspension | a further organisation is made, then `matura.tenant.suspended` is sent for it (with `enforces_suspension`) | its still-valid token is 401, 403, 409 or 423 on every list; tenant A is still served (`suspension/refused`) |
 | revocation | a person's token is covered by a signed `matura.revocation.created` (with `enforces_revocation`) | 401 or 403 on every list within `revocation_bound_seconds`; others are still served (`revocation/refused`) |
+| deletion (opt-in, `--deletion`) | a fresh organisation D is made and filled through every resource's `create`, a signed `matura.tenant.deleting` is sent for it, and the kit waits (`--deletion-wait`, default 10s) | the event is answered 2xx (`deletion/event`); D's `list` no longer holds the record, or answers 404 or 410 (`deletion/<r>/records-gone`); B's records and tenant A are untouched (`deletion/others-untouched`); the app calls `:deleted` for D, and a `report` it sends counts zero (`deletion/confirmed`) |
 | cache (level 3) | A and B each write and read through the app under the same name | 2xx, each sees its own only; every key and channel touched is under that tenant's prefix |
 | tasks (level 3) | A and B each queue a task that makes a record | the record shows up for its tenant only; the keys as above; Celery messages name the tenant |
 | | copies of a task message with no tenant, an unknown one, a suspended one | not run |
@@ -88,12 +89,34 @@ default `127.0.0.1:8099`) but its key is new on every run, so the app must fetch
 | `--valkey` | none | an administrator's `redis://` URL of a throw-away server: run the cache and task checks |
 | `--valkey-listen` | `127.0.0.1:8098` | the address the app is given as its Valkey instance |
 | `--task-wait` | `30s` | how long a queued task may take to show its work |
+| `--deletion` | off | also run the [deletion probe](#the-deletion-probe); it deletes a fresh organisation the kit made |
+| `--deletion-wait` | `10s` | with `--deletion`: how long the records and `:deleted` may take |
 | `--json` | off | machine-readable report on stdout (instructions go to stderr) |
 | `--report-to` | none | base URL of maturad: post the result as `app-conformance` evidence (see [Recording the result](#recording-the-result-in-matura)) |
 | `--build` | none | with `--report-to`: the app version or image digest tested, as you name it |
 
 The records it creates stay in your app under two throw-away tenants (`conformance-a-…`, `conformance-b-…`); run it
 against a development database.
+
+## The deletion probe
+
+`--deletion` adds a check of what an app does when an organisation is deleted
+([contract §7](../spec/03-app-integration-contract.md), [data map](data-map.md)). It is off by default because it deletes
+data: the kit makes a **new** organisation of its own for it (`conformance-d-…`, seeded by signed events in the same run,
+never tenant A or B and never an id you name), creates a record in it through each resource's `create`, sends a signed
+`matura.tenant.deleting`, and then looks through the app's own API. It cannot be aimed at an organisation the kit did
+not make. Run it against a development database all the same.
+
+- The kit plays Matura for `:deleted` too: start the app with the `MATURA_URL`, `MATURA_APP`, `MATURA_CLIENT_ID` and
+  `MATURA_CLIENT_SECRET` the kit prints, and it answers `POST /v1/apps/<app>/placements/<tid>:deleted`. It never
+  talks to a real Matura. A `report` with a count other than zero fails the check; the kit has no database login, so
+  the count Matura makes with a check login is not repeated here.
+- **Not checkable is not a pass.** A line is reported as `SKIP` with the reason when the manifest has no
+  `webhook_path` (the event cannot be sent), when the kit cannot create and list a record for a resource, when the app
+  turns the deleted organisation away (401, 403, 409 or 423) so that its records can no longer be listed, and, for
+  `deletion/confirmed`, when the manifest names no `services` (Matura then asks for no confirmation). A skip never makes
+  the evidence pass for that check, and the level it supports counts only checks that passed.
+- Without the flag the probe is not in the report at all.
 
 ## Recording the result in Matura
 
@@ -226,6 +249,9 @@ are not exercised. `e2e/fixtures/conformance_jobs_app.py` is a sample that passe
   `permission` is what the endpoint requires; without it the permission check for create, list or read is skipped.
 
 ## Reading the report
+
+When the manifest declares an [integration profile](integration-profiles.md) (`integration.profile`), the report starts
+with a line naming it and what a pass means for it (`profile` in `--json`). The kit tests nothing differently for it.
 
 One line per check: status, group, what was sent and what was expected, and why:
 

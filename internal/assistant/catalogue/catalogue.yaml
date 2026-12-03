@@ -44,6 +44,7 @@ operations:
   portalConfig: {class: never}
   discoverSSO: {class: never}
   previewSignup: {class: never, note: "unauthenticated; the sign-up page"}
+  launchApp: {class: never, once: true, note: "unauthenticated; the portal's tile, a browser redirect with a one-time ticket"}
 
   # the signed-in user
   getMe: {class: read, doc: "user-guide/members.md#how-to-look-after-your-account"}
@@ -86,7 +87,7 @@ operations:
   getLauncher:
     class: read
     once: true
-    safe: [items.app, items.name, items.description, items.icon, items.launchable, items.reason, items.roles, items.state, items.url]
+    safe: [items.app, items.name, items.description, items.icon, items.launchable, items.reason, items.roles, items.state, items.url, items.app_url]
     doc: "user-guide/organisation-admins.md#how-to-give-people-access-to-apps"
     note: "list_apps and open_app; opening an app is a handoff to its address. Sent with no-store, holds no secret"
   listSignupLinks:
@@ -242,6 +243,7 @@ operations:
   createExport: {class: handoff, doc: "spec/02-technical-specification.md#141-tenant-data-export"}
   getExport: {class: read, doc: "spec/02-technical-specification.md#141-tenant-data-export"}
   downloadExport: {class: never, once: true, note: "the export's data, organisation-wide"}
+  exportAppData: {class: never, note: "an organisation's rows in an app's own database"}
   getRetention: {class: read, doc: "spec/02-technical-specification.md#144-audit-retention-and-legal-hold"}
   putRetention: {class: sensitive, confirm: organisation, card: "Change audit retention and legal hold", doc: "spec/02-technical-specification.md#144-audit-retention-and-legal-hold"}
 
@@ -275,6 +277,10 @@ operations:
   testAppDataCheckLogin: {class: handoff, page: /operator/apps, doc: "user-guide/operators.md#how-to-see-what-a-deleted-organisation-still-waits-for", note: "connects to an app's own database"}
   putAppDataDeleteLogin: {class: never, note: "carries the password of a login that can delete in an app's database"}
   deleteAppDataDeleteLogin: {class: never}
+  putAppDataExportLogin: {class: never, note: "carries the password of a login that reads an app's data"}
+  deleteAppDataExportLogin: {class: never}
+  testAppDataExportLogin: {class: never}
+  adminExportAppData: {class: never, note: "an organisation's rows, handed out"}
   testAppDataDeleteLogin: {class: never}
   queueDataRun: {class: handoff, page: /operator/deletions, doc: "user-guide/operators.md#how-to-see-what-a-deleted-organisation-still-waits-for", note: "connects to an app's own database"}
   listBindingDataRuns: {class: read, doc: "user-guide/operators.md#how-to-see-what-a-deleted-organisation-still-waits-for"}
@@ -285,6 +291,11 @@ operations:
   getAppIsolation: {class: read, doc: "user-guide/operators.md#how-to-check-that-an-apps-database-keeps-organisations-apart"}
   queueIsolationRun: {class: handoff, page: /operator/apps, doc: "user-guide/operators.md#how-to-check-that-an-apps-database-keeps-organisations-apart", note: "connects to an app's own database"}
   getAppOwnData: {class: never}
+  listUserDataErasures: {class: read, doc: "user-guide/operators.md#how-to-see-what-apps-erased-of-a-deleted-person"}
+  vouchErasure: {class: never, note: "an operator's word that a person's data is erased: their own, from their own sign-in"}
+  listAppErasures: {class: never}
+  reportAppErasure: {class: never}
+  claimAppErasure: {class: never}
   assignBindingInstance: {class: handoff, page: /operator/tenants/$tenantId, doc: "user-guide/operators.md#how-to-register-a-database-or-cache-server"}
   listServiceInstances: {class: read, doc: "user-guide/operators.md#how-to-register-a-database-or-cache-server"}
   createServiceInstance: {class: handoff, page: /operator/services, doc: "user-guide/operators.md#how-to-register-a-database-or-cache-server", note: "needs an admin password typed in"}

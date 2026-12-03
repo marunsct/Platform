@@ -123,6 +123,97 @@ describe("an app's manifest", () => {
     expect(held.getByText(/approves a changed map again/)).toBeTruthy();
   });
 
+  it("marks a change of the integration profile, and says what the profile guarantees", async () => {
+    renderPortal(
+      "/operator/apps/notes",
+      routes({
+        "PUT /admin/v1/apps/notes": {
+          body: result({ app: { ...notes, manifest: { ...notes.manifest, integration: { profile: "gateway" } } }, changes: [{ path: "integration.profile", action: "added", effect: "integration", after: "gateway" }] }),
+        },
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Update from manifest" }));
+    paste('{"slug":"notes"}');
+    press("Preview changes");
+    const line = within(await screen.findByRole("region", { name: "How this app joins Matura" }));
+    expect(line.getByText(/Only signed-in members who hold a role/)).toBeTruthy();
+    expect(line.getByText(/Protected at the door only/)).toBeTruthy();
+    expect(line.getByText("changes what people are told")).toBeTruthy();
+  });
+
+  it("marks a change of the token claims and of the sign-out address", async () => {
+    renderPortal(
+      "/operator/apps/notes",
+      routes({
+        "PUT /admin/v1/apps/notes": {
+          body: result({
+            changes: [
+              { path: "auth.claims.permissions", action: "added", effect: "claims", after: "permissions" },
+              { path: "auth.backchannel_logout_uri", action: "added", effect: "logout", after: "https://notes.test/out" },
+            ],
+          }),
+        },
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Update from manifest" }));
+    paste('{"slug":"notes"}');
+    press("Preview changes");
+    const line = within(await screen.findByRole("region", { name: "Token claims and sign-out" }));
+    expect(line.getByText(/auth.claims.permissions/)).toBeTruthy();
+    expect(line.getByText("https://notes.test/out")).toBeTruthy();
+  });
+
+  it("shows the profile on the app's page", async () => {
+    const declared = { ...notes, manifest: { ...notes.manifest, integration: { profile: "oidc" }, events: { webhook_url: "https://notes.test/events" } } };
+    renderPortal("/operator/apps/notes", routes({ "GET /v1/apps": { body: { items: [declared, reports] } } }));
+    expect((await screen.findByText("Standard sign-in")).closest("dd, div")?.textContent).toContain("Protected at the door only");
+    expect(screen.getByText("https://notes.test/events")).toBeTruthy();
+  });
+
+  it("says what happens to the webhook endpoint, and shows its secret once after applying", async () => {
+    const sent: string[] = [];
+    renderPortal(
+      "/operator/apps/notes",
+      routes({
+        "PUT /admin/v1/apps/notes": () => {
+          const dry = sent.push("put") < 2;
+          return {
+            body: result({
+              changed: true,
+              dry_run: dry,
+              changes: [{ path: "events.webhook_url", action: "added", effect: "webhook", after: "https://notes.test/events" }],
+              webhook: { state: "created", url: "https://notes.test/events", ...(dry ? {} : { id: "h9", secret: "whsec_manifest" }) },
+            }),
+          };
+        },
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Update from manifest" }));
+    paste('{"slug":"notes"}');
+    press("Preview changes");
+    expect((await screen.findByRole("region", { name: "Webhook endpoint" })).textContent).toContain("signing secret is shown once");
+    press("Apply changes");
+    const secret = await screen.findByLabelText("Signing secret");
+    expect(secret).toHaveProperty("value", "whsec_manifest");
+    press("I have copied it");
+    await waitFor(() => expect(screen.queryByDisplayValue("whsec_manifest")).toBeNull());
+  });
+
+  it("says that a removed webhook address deletes nothing", async () => {
+    renderPortal(
+      "/operator/apps/notes",
+      routes({
+        "PUT /admin/v1/apps/notes": {
+          body: result({ changes: [{ path: "events", action: "removed", effect: "webhook" }], webhook: { state: "kept", id: "h1", url: "https://notes.test/events", detail: "the manifest no longer names a webhook address; the endpoint stays" } }),
+        },
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Update from manifest" }));
+    paste('{"slug":"notes"}');
+    press("Preview changes");
+    expect((await screen.findByRole("region", { name: "Webhook endpoint" })).textContent).toContain("the endpoint stays");
+  });
+
   it("applied twice reports no change, and there is nothing to apply", async () => {
     renderPortal("/operator/apps/notes", routes({ "PUT /admin/v1/apps/notes": { body: result({ changed: false }) } }));
     fireEvent.click(await screen.findByRole("button", { name: "Update from manifest" }));
@@ -261,6 +352,20 @@ describe("an app's secrets and webhooks", () => {
     fireEvent.change(screen.getByLabelText("Address"), { target: { value: "https://notes.test/two" } });
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Add webhook" }));
     expect((await screen.findByLabelText("Signing key")) as HTMLInputElement).toHaveProperty("value", "whsec_once");
+  });
+
+  it("rotates a webhook's signing secret after asking, and shows the new one once", async () => {
+    renderPortal(
+      "/operator/apps/notes",
+      routes({
+        "GET /admin/v1/apps/notes/webhooks": { body: { items: [{ ...hook, status: "active" }] } },
+        "POST /admin/v1/apps/notes/webhooks/h1:rotate-secret": { body: { ...hook, status: "active", secret: "whsec_rotated" } },
+      }),
+    );
+    const row = await screen.findByRole("group", { name: hook.url });
+    fireEvent.click(within(row).getByRole("button", { name: "Rotate secret" }));
+    press("Rotate");
+    expect(((await screen.findByLabelText("Signing secret")) as HTMLInputElement).value).toBe("whsec_rotated");
   });
 
   it("are not asked for by anyone else", async () => {

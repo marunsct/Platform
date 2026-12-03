@@ -186,13 +186,15 @@ func (s *Server) getPortal(w http.ResponseWriter, r *http.Request) {
 }
 
 type portalApp struct {
-	App         string   `json:"app"`
-	Name        string   `json:"name"`
-	Description string   `json:"description,omitempty"`
-	Icon        string   `json:"icon,omitempty"`
-	URL         string   `json:"url,omitempty"`
-	Roles       []string `json:"roles"`
-	State       string   `json:"state"`
+	App         string `json:"app"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Icon        string `json:"icon,omitempty"`
+	URL         string `json:"url,omitempty"`
+	// AppURL is the app's own address when URL is maturad's launch address with a ticket (launch.go)
+	AppURL string   `json:"app_url,omitempty"`
+	Roles  []string `json:"roles"`
+	State  string   `json:"state"`
 	// Isolation is how the app keeps organisations apart, as the isolation level says it, in a line short enough for a
 	// tile (docs/guide/isolation-levels.md). Left out when it cannot be read.
 	Isolation *portalIsolation `json:"isolation,omitempty"`
@@ -217,6 +219,7 @@ func (s *Server) listPortalApps(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	s.withLaunchTickets(r, t.ID, items) // launch.go
 	out := []portalApp{}
 	var slugs []string
 	for _, it := range items {
@@ -233,9 +236,9 @@ func (s *Server) listPortalApps(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		a := portalApp{App: it.App, Name: it.Name, Description: it.Description, Icon: it.Icon, URL: it.URL,
-			Roles: nonNil(it.Roles), State: it.State}
+			AppURL: it.AppURL, Roles: nonNil(it.Roles), State: it.State}
 		if a.State != "ready" {
-			a.URL = ""
+			a.URL, a.AppURL = "", ""
 		}
 		if lv, ok := levels[it.App]; ok {
 			a.Isolation = &portalIsolation{Level: lv.Level, Label: lv.Label, Short: lv.Short}

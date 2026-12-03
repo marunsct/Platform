@@ -157,6 +157,8 @@ func (p *Purger) Round(ctx context.Context) (purged, finished int, err error) {
 	step("email outbox", err)
 	_, err = p.Store.PruneIdempotencyKeys(ctx)
 	step("idempotency keys", err)
+	_, err = p.Store.PruneLaunchChoices(ctx) // what launches recorded, after 12 hours, and used launch tickets
+	step("launch choices", err)
 	step("domain checks", p.recheckDomains(ctx))
 	warned, err := p.Store.WarnExpiringSSOCertificates(ctx, CertificateWarning)
 	step("SSO certificate warnings", err)

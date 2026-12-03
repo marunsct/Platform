@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -21,6 +22,8 @@ const (
 	LoginCheck  Login = "check"  // plan, check, isolation: SELECT on key columns only
 	LoginDelete Login = "delete" // the above and delete (W5)
 	LoginOwner  Login = "owner"  // the owner login Matura holds for shared + platform storage (W7)
+	// LoginExport reads every column of the mapped tables that is not marked secret, and nothing else (W10).
+	LoginExport Login = "export"
 )
 
 // Effect is what a finding does to an operation.
@@ -49,6 +52,18 @@ const (
 	FindNoPrivilege       = "no-privilege"
 	FindPolicyFunction    = "policy-function"
 	FindWideGrant         = "wide-grant"
+	// FindCascade is a foreign key that cascades, or sets null or a default, from a table that is not the
+	// organisation's by the declared link: deleting a row could change a row of another organisation (W5).
+	FindCascade = "cascade"
+	// Erasing a person (W11): what stops it, and the rows that name a person and that the map does not mark.
+	FindPeopleNotUnique = "people-not-unique"
+	FindClearNotNull    = "clear-not-null"
+	FindClearKey        = "clear-key"
+	FindEraseCascade    = "erase-cascade"
+	FindPersonUnmarked  = "person-unmarked"
+	// FindPersonUnknown is a finding of an erase report, not of a plan: the app's table of people holds no row for the
+	// person, so nothing could be looked for by the app's id of them (noted).
+	FindPersonUnknown = "person-unknown"
 )
 
 // Finding is something Compile found. It holds names and codes only, never a value of a row.
@@ -57,9 +72,11 @@ type Finding struct {
 	Table  string `json:"table,omitempty"`
 	Column string `json:"column,omitempty"`
 	Detail string `json:"detail,omitempty"`
-	// Counting is the effect on plan and check; Deleting on delete (W5).
+	// Counting is the effect on plan and check; Deleting on delete (W5); Erasing on erasing a person (W11), only for a
+	// map that marks a person: empty is no effect of its own (a finding that stops counting stops erasing too).
 	Counting Effect `json:"counting"`
 	Deleting Effect `json:"deleting"`
+	Erasing  Effect `json:"erasing,omitempty"`
 }
 
 // Plan is a map compiled against a database's catalogue at one moment. It is never stored: the catalogue is the
@@ -77,9 +94,25 @@ type Plan struct {
 	Shared   []PlanShared   `json:"shared,omitempty"`
 	Contract []PlanContract `json:"contract,omitempty"`
 	Findings []Finding      `json:"findings"`
+	// Erase are the tables an erasure of a person changes, in its order (W11): the marked entries of tables in the
+	// plan's order, then the marked shared ones, the app's table of people last.
+	Erase []PlanErase `json:"erase,omitempty"`
 
 	m   Map
 	cat *catalog
+	// guards are the cascade guards a deletion runs before it deletes anything (FindCascade)
+	guards []guard
+	// erase are the compiled statements of Erase
+	erase []eraseTable
+	// known counts the rows of the app's table of people that hold the person's Matura id (0 or 1); empty when the
+	// person columns hold Matura's id themselves
+	known stmt
+}
+
+// guard is one cascade guard: a foreign key that would cascade from the organisation's rows.
+type guard struct {
+	table, constraint string
+	s                 stmt
 }
 
 // PlanTable is one entry of `tables` as compiled.
@@ -99,10 +132,13 @@ type PlanTable struct {
 	Indexed    bool     `json:"indexed"`
 	// Statement is the count, for operators to read; its parameters are the organisation's id and the map's values.
 	Statement string `json:"statement,omitempty"`
+	// DeleteStatement is one batch of the deletion, for operators to read; its last parameter is the batch size.
+	DeleteStatement string `json:"delete_statement,omitempty"`
 
 	entry    Table
 	chain    []link
 	count    stmt
+	del      stmt
 	exists   stmt   // one of the organisation's rows, or none (proveStmt)
 	policies string // the fingerprint of the table's policies when the plan was compiled
 	ok       bool   // compiled without a finding that fails counting
@@ -124,9 +160,13 @@ type PlanContract struct {
 	Name      string `json:"table"`
 	Kept      bool   `json:"kept"` // matura_tenant: the row stays, and is reported as kept
 	Statement string `json:"statement,omitempty"`
+	// DeleteStatement deletes one batch (matura_role_grant, matura_workspace; matura_membership with the people no
+	// other organisation has). matura_user has none of its own and matura_tenant is kept.
+	DeleteStatement string `json:"delete_statement,omitempty"`
 
 	rlsSubject bool
 	count      stmt
+	del        stmt
 }
 
 // link is one table of a chain.
@@ -144,6 +184,13 @@ func (p *Plan) Map() Map { return p.m }
 // CanCount says whether no finding stops counting.
 func (p *Plan) CanCount() bool {
 	return !slices.ContainsFunc(p.Findings, func(f Finding) bool { return f.Counting == EffectFails })
+}
+
+// CanErase says whether no finding stops erasing a person: none that stops counting, none that stops erasing, and the
+// map marks a person somewhere.
+func (p *Plan) CanErase() bool {
+	return p.CanCount() && len(p.erase) > 0 &&
+		!slices.ContainsFunc(p.Findings, func(f Finding) bool { return f.Erasing == EffectFails })
 }
 
 // CanDelete says whether no finding stops deleting.
@@ -169,8 +216,8 @@ func Compile(ctx context.Context, c *pgx.Conn, m Map, who Login) (*Plan, error) 
 	if c.Config().DefaultQueryExecMode == pgx.QueryExecModeSimpleProtocol {
 		return nil, errSimpleProtocol
 	}
-	if who != LoginCheck && who != LoginDelete && who != LoginOwner {
-		return nil, fmt.Errorf("datamap: login %q is not check, delete or owner", who)
+	if who != LoginCheck && who != LoginDelete && who != LoginOwner && who != LoginExport {
+		return nil, fmt.Errorf("datamap: login %q is not check, delete, owner or export", who)
 	}
 	mm, err := cloneMap(m)
 	if err != nil {
@@ -340,7 +387,9 @@ func (p *Plan) compile() {
 			}
 			pt.count = countStmt(chain, m.Tenant.Type, t.Keep)
 			pt.exists = proveStmt(chain, m.Tenant.Type)
+			pt.del = deleteStmt(chain, m.Tenant.Type, t.Keep, pt.Key)
 			pt.Statement = pt.count.SQL
+			pt.DeleteStatement = pt.del.SQL
 			pt.ok = true
 		}
 		p.Tables = append(p.Tables, pt)
@@ -354,6 +403,10 @@ func (p *Plan) compile() {
 		st := sharedStmt(schema, table, s.Column, m.Tenant.Type)
 		p.Shared = append(p.Shared, PlanShared{Name: s.Name, Column: s.Column, RLSSubject: p.subject(r),
 			Statement: st.SQL, count: st, exists: sharedProveStmt(schema, table, s.Column, m.Tenant.Type)})
+	}
+	p.cascades(entries)
+	if m.HasPerson() {
+		p.compileErase(entries)
 	}
 	slices.SortStableFunc(p.Findings, func(a, b Finding) int {
 		return strings.Compare(a.Code+"\x00"+a.Table+"\x00"+a.Column, b.Code+"\x00"+b.Table+"\x00"+b.Column)
@@ -400,17 +453,21 @@ func (p *Plan) checkLink(t Table, r *relation, col *column, parent *relation, ba
 	}
 }
 
-// noteColumns reports person and secret columns that do not exist; nothing counts by them, so counting goes on.
+// noteColumns reports person and secret columns that do not exist; nothing counts or deletes by them, so counting
+// and deleting go on. A missing person column stops erasing a person (W11).
 func (p *Plan) noteColumns(table string, r *relation, person *Person, secret []string) {
 	var cols []string
 	if person != nil {
 		cols = append(append(cols, person.Column), person.Clear...)
 	}
-	cols = append(cols, secret...)
-	for _, c := range cols {
+	for i, c := range append(cols, secret...) {
 		if r.column(c) == nil {
-			p.find(Finding{Code: FindMissingColumn, Table: table, Column: c, Detail: "named by person or secret",
-				Counting: EffectNoted, Deleting: EffectNoted})
+			f := Finding{Code: FindMissingColumn, Table: table, Column: c, Detail: "named by person or secret",
+				Counting: EffectNoted, Deleting: EffectNoted}
+			if i < len(cols) {
+				f.Detail, f.Erasing = "named by person", EffectFails
+			}
+			p.find(f)
 		}
 	}
 }
@@ -603,10 +660,14 @@ func (p *Plan) contract() {
 		case "matura_tenant":
 			pc.Kept = true
 			pc.count = contractStmt(schema, name)
+		case "matura_membership":
+			pc.count = contractStmt(schema, name)
+			pc.del = contractMembersDeleteStmt(schema, present["matura_user"])
 		default:
 			pc.count = contractStmt(schema, name)
+			pc.del = contractDeleteStmt(schema, name)
 		}
-		pc.Statement = pc.count.SQL
+		pc.Statement, pc.DeleteStatement = pc.count.SQL, pc.del.SQL
 		p.Contract = append(p.Contract, pc)
 	}
 }
@@ -693,6 +754,9 @@ func (p *Plan) privileges(entries map[string]Table) {
 			pf.name + "(); if it reads other tables, the login needs SELECT on what it reads",
 			Counting: EffectNoted, Deleting: EffectNoted})
 	}
+	if p.Login == LoginDelete || p.Login == LoginOwner {
+		p.deletePrivileges(entries)
+	}
 	if p.Login == LoginCheck {
 		for name := range entries {
 			if r := p.cat.relations[name]; r != nil && r.selectAll {
@@ -700,5 +764,156 @@ func (p *Plan) privileges(entries map[string]Table) {
 					"login needs the key columns only (matura data grants)", Counting: EffectNoted, Deleting: EffectNoted})
 			}
 		}
+	}
+}
+
+// deletePrivileges reports what a delete or owner login lacks to delete (W5): DELETE on every mapped table and on the
+// contract tables a deletion removes rows of, and SELECT on the key a batch is picked by (the whole table when a table
+// has no key, for ctid). They stop deleting, not counting.
+func (p *Plan) deletePrivileges(entries map[string]Table) {
+	lack := func(table, column, detail string) {
+		p.find(Finding{Code: FindNoPrivilege, Table: table, Column: column, Detail: detail, Counting: EffectNoted,
+			Deleting: EffectFails})
+	}
+	check := func(name string, key []int16) {
+		r := p.cat.relations[name]
+		if r == nil || !r.isTable() {
+			return
+		}
+		if !r.canDelete {
+			lack(name, "", "no DELETE on the table")
+		}
+		if key == nil {
+			if !r.selectAll {
+				lack(name, "", "no SELECT on the whole table, which a deletion by ctid needs (the table has no key)")
+			}
+			return
+		}
+		for _, n := range key {
+			if c := r.byNum[n]; c != nil && !c.canRead {
+				lack(name, c.name, "no SELECT on the key column a deletion picks its batches by")
+			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(entries)) {
+		if r := p.cat.relations[name]; r != nil {
+			check(name, r.key())
+		}
+	}
+	for _, c := range p.Contract {
+		_, name, _ := strings.Cut(c.Name, ".")
+		if r := p.cat.relations[c.Name]; r != nil && name != "matura_tenant" {
+			check(c.Name, r.key())
+		}
+	}
+	// the people a deletion removes are those no other organisation has a membership of: a login that row-level
+	// security hides other organisations' memberships from cannot tell, and would take every member for one (W5
+	// review)
+	members := joinTable(p.m.Schema, "matura_membership")
+	if r := p.cat.relations[members]; r != nil && p.subject(r) && slices.ContainsFunc(p.Contract,
+		func(c PlanContract) bool { return c.Name == joinTable(p.m.Schema, "matura_user") }) {
+		lack(members, "", "row-level security applies to the login on this table, so it cannot see whether another "+
+			"organisation has a person: a deletion could remove people other organisations share")
+	}
+	// the other contract tables a deletion removes rows of are no part of the proof that the login sees rows (W5
+	// review, finding 6): under row-level security a zero there could mean only that the session's settings do not
+	// satisfy the policy, and the deletion would end deleted while the rows stay. Counting is not affected.
+	for _, name := range []string{"matura_workspace", "matura_role_grant"} {
+		name = joinTable(p.m.Schema, name)
+		if r := p.cat.relations[name]; r != nil && r.isTable() && p.subject(r) && slices.ContainsFunc(p.Contract,
+			func(c PlanContract) bool { return c.Name == name && !c.Kept }) {
+			lack(name, "", "row-level security applies to the login on this Matura contract table, and nothing in a "+
+				"deletion shows that the login sees its rows: a count of zero there would prove nothing")
+		}
+	}
+}
+
+// deletedContract are the contract tables a deletion removes rows of.
+func (p *Plan) deletedContract() map[string]bool {
+	out := map[string]bool{}
+	for _, c := range p.Contract {
+		if !c.Kept {
+			out[c.Name] = true
+		}
+	}
+	return out
+}
+
+// cascades finds the foreign keys a deletion could follow from the organisation's rows to rows the map does not tie to
+// the organisation (W5): between two mapped tables other than the declared link of the referencing one, or from any
+// other table into a contract table the deletion removes rows of, whose action cascades or sets null or a default.
+// Postgres runs those actions as the referencing table's owner, outside row-level security, and the deletion's counts
+// do not see them. Between two mapped tables a guard is kept, which a deletion runs before it deletes anything; where
+// row-level security hides the referencing table's rows from the login, no guard could see them and deleting fails.
+func (p *Plan) cascades(entries map[string]Table) {
+	chains := map[string][]link{}
+	for _, t := range p.Tables {
+		if t.ok {
+			chains[t.Name] = t.chain
+		}
+	}
+	contract := p.deletedContract()
+	actions := map[string]string{"c": "cascades", "n": "sets null", "d": "sets a default"}
+	for _, fk := range p.cat.foreignKeys {
+		action, ok := actions[fk.onDelete]
+		if !ok {
+			continue
+		}
+		from, to := p.cat.byOID[fk.from], p.cat.byOID[fk.to]
+		if to == nil {
+			continue
+		}
+		toName, fromName := joinTable(to.schema, to.name), joinTable(fk.fromSchema, fk.fromTable)
+		detail := fmt.Sprintf("constraint %s to %s %s on delete", fk.name, toName, action)
+		if contract[toName] {
+			fromContract := from != nil && from.schema == p.m.Schema && slices.Contains(contractTables, from.name)
+			if fromContract && toName == joinTable(p.m.Schema, "matura_user") {
+				// a person is deleted when no other organisation has a membership of them at the statement's
+				// snapshot; a membership or grant another organisation writes while the statement waits, or one
+				// row-level security hides, would be removed with the person by this key (W5 review)
+				p.find(Finding{Code: FindCascade, Table: fromName, Detail: detail + ": deleting a person could " +
+					"remove another organisation's rows of this table", Counting: EffectNoted, Deleting: EffectFails})
+				continue
+			}
+			if fromContract {
+				continue
+			}
+			p.find(Finding{Code: FindCascade, Table: fromName, Detail: detail + ": deleting Matura's contract rows " +
+				"would change rows of this table", Counting: EffectNoted, Deleting: EffectFails})
+			continue
+		}
+		child, mappedFrom := entries[fromName]
+		if _, mappedTo := entries[toName]; !mappedTo || !mappedFrom || from == nil {
+			continue // a key from outside the map is foreign-key-from-outside
+		}
+		if child.Keep != nil && fk.onDelete == "c" {
+			// whatever the link: the rows keep leaves would be deleted by the database with the rows they point at,
+			// and the count after would call that deleted (W5 review)
+			p.find(Finding{Code: FindCascade, Table: fromName, Detail: detail + ": the rows keep leaves in this table " +
+				"would be deleted with the rows they point at", Counting: EffectNoted, Deleting: EffectFails})
+			continue
+		}
+		if child.Parent == toName {
+			col, pcol := from.column(child.Column), to.column(child.ParentColumn)
+			if col != nil && pcol != nil && slices.Equal(fk.cols, []int16{col.num}) &&
+				slices.Equal(fk.refCols, []int16{pcol.num}) {
+				continue // the declared link: every row it reaches is the organisation's, and is deleted first
+			}
+		}
+		if p.subject(from) {
+			p.find(Finding{Code: FindCascade, Table: fromName, Detail: detail + "; row-level security hides from the " +
+				"login rows of this table the action could reach", Counting: EffectNoted, Deleting: EffectFails})
+			continue
+		}
+		cc, okc := chains[fromName]
+		pc, okp := chains[toName]
+		if !okc || !okp {
+			continue // the tables' own findings say why
+		}
+		p.find(Finding{Code: FindCascade, Table: fromName, Detail: detail + "; a deletion first makes sure that no " +
+			"row of another organisation points at the organisation's rows", Counting: EffectNoted,
+			Deleting: EffectNoted})
+		p.guards = append(p.guards, guard{table: fromName, constraint: fk.name,
+			s: crossRefStmt(cc, from.names(fk.cols), pc, to.names(fk.refCols), p.m.Tenant.Type)})
 	}
 }

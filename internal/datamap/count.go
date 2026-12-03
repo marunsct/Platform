@@ -17,7 +17,7 @@ import (
 	"github.com/marunsct/Platform/internal/version"
 )
 
-// Options are a run's settings. W5 adds the batch size and the pause between batches.
+// Options are a run's settings.
 type Options struct {
 	// Runner is who runs: matura, agent, app, operator or cli. Reports carry it.
 	Runner string
@@ -33,7 +33,8 @@ type Options struct {
 	Budget time.Duration
 	// Before are the organisation's tables as the count before its deletion found them, made with the same login and
 	// map (the caller makes sure). A table where that count saw rows, with the same policies, needs no other proof
-	// that the login sees its rows.
+	// that the login sees its rows. Delete adds its own count before to it: a caller whose deletion goes on over
+	// several runs gives the tables of the earlier runs' reports here (same login, same map hash).
 	Before map[string]TableReport
 	// Sample are other live organisations of the app. A table where row-level security applies to the login and this
 	// run counted nothing is proven when, with one of their settings, the login sees one of their rows.
@@ -41,6 +42,20 @@ type Options struct {
 	// Resume are the tables an earlier check of the same binding, with the same login and map, counted with nothing
 	// left before its budget ended: they are taken over, not counted again.
 	Resume map[string]TableReport
+
+	// Deleting (W5). Batch is the rows one DELETE removes, 1 to 10000; zero takes the map's delete.batch.
+	Batch int
+	// Pause is the wait between two batches; zero means 50 ms, a negative value none.
+	Pause time.Duration
+	// Retries is how often a batch is tried again after a lock or statement time-out (zero: 5; negative: never), and
+	// RetryPause the wait before each try (zero: 1 s).
+	Retries    int
+	RetryPause time.Duration
+	// Progress, when set, is called after every batch is committed with the report so far (result running), so that
+	// the caller keeps it: a run that is stopped then leaves a record of what it deleted. An error it returns stops
+	// the run between two batches (error code progress). A stopped run needs nothing of it to go on: the next run
+	// counts again and deletes what is left.
+	Progress func(Report) error
 }
 
 // Default limits (ADR 0012 §4.5).
@@ -64,7 +79,8 @@ func setLimits(ctx context.Context, tx pgx.Tx, o Options) error {
 		name string
 		d    time.Duration
 	}{{"statement_timeout", st}, {"lock_timeout", lt}, {"idle_in_transaction_session_timeout", idleInTransaction}} {
-		if _, err := tx.Exec(ctx, sqlSetConfig, s.name, strconv.FormatInt(s.d.Milliseconds(), 10)); err != nil {
+		// at least a millisecond: 0 would mean no limit at all
+		if _, err := tx.Exec(ctx, sqlSetConfig, s.name, strconv.FormatInt(max(s.d.Milliseconds(), 1), 10)); err != nil {
 			return err
 		}
 	}

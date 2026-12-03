@@ -144,9 +144,14 @@ func (s *Server) revoked(ctx context.Context, p Principal) (bool, error) {
 }
 
 // revokeTokens records a revocation and makes this replica see it at once.
+// A revocation everywhere also forgets the organisations launches recorded for the ended session, or for every session
+// of the person (launch.go).
 func (s *Server) revokeTokens(ctx context.Context, sc store.Scope, tenantID, userID uuid.UUID, sessionID, reason string) error {
 	_, err := s.store.RevokeTokens(ctx, sc, tenantID, userID, sessionID, reason)
 	s.revocations.forget()
+	if err == nil && tenantID == uuid.Nil && userID != uuid.Nil {
+		err = s.store.ForgetLaunchChoices(ctx, userID, sessionID)
+	}
 	return err
 }
 

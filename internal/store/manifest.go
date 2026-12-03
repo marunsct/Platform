@@ -45,10 +45,22 @@ type Manifest struct {
 	// Data is the app data map (ADR 0012 §3): per Postgres service in the shared mode, the tables that hold an
 	// organisation's rows and how each is tied to it, and who deletes them. Nil: the app has not declared it.
 	Data *datamap.Data `json:"data,omitempty"`
+	// Integration declares how the app joins Matura (ADR 0011). Nil: not declared; tenancy and services mean what they
+	// always meant.
+	Integration *Integration `json:"integration,omitempty"`
+	// Events says where the app's events are delivered (webhook_url): applying makes the endpoint.
+	Events *Events `json:"events,omitempty"`
 }
 
-// Launch is where the launcher sends a member to open the app in an organisation: the app starts a sign-in there
-// with matura_tenant set to the organisation the address names (contract §2).
+// Launch is where the launcher sends a member to open the app in an organisation (contract §2.4). The tile opens
+// maturad's launch address first, which records the organisation for the person's sign-in session and the app's
+// client (launchchoice.go), then sends the browser to URL. What URL is decides what the app gets:
+//
+//   - with {tenant} or {tenant_id}: the app reads the organisation from the address and asks for it (matura_tenant);
+//   - the app's "start sign-in" address (OpenID Connect's initiating login from a third party), recommended for the
+//     oidc profile: every launch is a new authorisation request, and Keycloak's chooser uses the recorded
+//     organisation, signed in or not;
+//   - a plain page: works when the app is not signed in; an app signed in to another organisation stays there.
 type Launch struct {
 	// URL is absolute, on the origin of one of the app's redirect URIs, and may hold the placeholders {tenant} (the
 	// organisation's address name), {tenant_id} and {workspace_id} (its default workspace; empty when none).
@@ -162,6 +174,27 @@ func checkLaunchIcon(icon string) error {
 	return nil
 }
 
+// Warnings are what the manifest's author should know and applying does not refuse. An oidc-profile app whose launch
+// url names no organisation and has no path is most likely its home page, which an app already signed in to another
+// organisation shows without a new sign-in: the launch then does not change its organisation (contract §2.4).
+func (m Manifest) Warnings() []string {
+	var out []string
+	if m.Integration != nil && m.Integration.Profile == ProfileOIDC && m.Launch != nil && m.Launch.URL != "" &&
+		!m.Launch.names() {
+		if u, err := url.Parse(m.Launch.URL); err == nil && strings.Trim(u.Path, "/") == "" {
+			out = append(out, "launch.url "+m.Launch.URL+" looks like the app's home page: an app already signed in "+
+				"to another organisation stays there when opened from the portal. For the oidc profile, use the app's "+
+				"start sign-in address (such as /oauth2/authorization/matura), which signs in again at every launch")
+		}
+	}
+	return out
+}
+
+// names says whether the launch URL names the organisation, so that the app asks for it itself.
+func (l *Launch) names() bool {
+	return strings.Contains(l.URL, "{tenant}") || strings.Contains(l.URL, "{tenant_id}")
+}
+
 // Expand is the launch URL for an organisation, its placeholders replaced, each value percent-encoded; empty when the
 // app has no launch URL.
 func (l *Launch) Expand(tenantSlug, tenantID, workspaceID string) string {
@@ -216,6 +249,11 @@ type ManifestAuth struct {
 	// Resources are the app's protected-resource identifiers (RFC 9728), e.g. its MCP server's URL: an agent that
 	// asks Keycloak for a token with resource=<one of them> gets a token for this app (TS15).
 	Resources []string `json:"resources,omitempty"`
+	// Claims names the claims under which the app reads roles and permissions (P5; manifestclaims.go).
+	Claims *AuthClaims `json:"claims,omitempty"`
+	// BackchannelLogoutURI is where Keycloak POSTs a logout token when a person's session ends (OIDC Back-Channel
+	// Logout 1.0); it is set on the app's client (P5).
+	BackchannelLogoutURI string `json:"backchannel_logout_uri,omitempty"`
 }
 
 type PermissionDef struct {
@@ -462,6 +500,12 @@ func (m *Manifest) Normalize() error {
 		a.Model, _ = json.Marshal(own)
 	}
 	if err := m.normalizeStorage(); err != nil {
+		return err
+	}
+	if err := m.normalizeIntegration(); err != nil {
+		return err
+	}
+	if err := m.normalizeAuthExtras(); err != nil {
 		return err
 	}
 	return m.normalizeData()

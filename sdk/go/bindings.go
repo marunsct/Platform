@@ -107,6 +107,10 @@ func (c *Client) BindingDeleted(ctx context.Context, app, tenant, service string
 // Matura then counts the organisation's rows itself before it believes the app.
 type DeletionReport struct {
 	Counts map[string]int64 `json:"counts"`
+	// MapHash and Runner are optional: the hash of the data map the deletion followed ("sha256:…") and who ran it, "app"
+	// or "agent" (`matura data agent` sends both).
+	MapHash string `json:"map_hash,omitempty"`
+	Runner  string `json:"runner,omitempty"`
 }
 
 // BindingDeletedWithReport is BindingDeleted with the app's own account of what it deleted.

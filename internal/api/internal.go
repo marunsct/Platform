@@ -141,6 +141,9 @@ func (s *Server) tenantChoices(w http.ResponseWriter, r *http.Request) {
 		UserID   uuid.UUID `json:"user_id"`
 		ClientID string    `json:"client_id"`
 		IDPAlias string    `json:"idp_alias"` // the identity provider just signed in through, if any
+		// the Keycloak sign-in session the sign-in belongs to (its id becomes the tokens' sid), for the organisation a
+		// launch from the portal recorded (launch.go); extensions before it send none
+		SessionID string `json:"session_id"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -149,7 +152,11 @@ func (s *Server) tenantChoices(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusBadRequest, "bad-request", "user_id and client_id are required")
 		return
 	}
-	out, err := s.store.SignInChoices(r.Context(), in.UserID, in.ClientID, in.IDPAlias)
+	if len(in.SessionID) > maxSessionID {
+		problem(w, http.StatusBadRequest, "bad-request", "session_id is too long")
+		return
+	}
+	out, err := s.store.SignInChoices(r.Context(), in.UserID, in.ClientID, in.IDPAlias, in.SessionID)
 	if err != nil {
 		s.fail(w, r, err)
 		return

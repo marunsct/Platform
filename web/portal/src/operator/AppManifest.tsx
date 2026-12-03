@@ -8,6 +8,7 @@ import { keys } from "../app/queries";
 import { errorText } from "../app/states";
 import { ApiError } from "../lib/api";
 import { sentence } from "../lib/errors";
+import { DOOR_ONLY, profileWords } from "../lib/integration";
 import type { App } from "../lib/types";
 import { Badge, Button, DataTable, Dialog, Field, InlineAlert, OnceDialog, Textarea, useToast, type Tone } from "../ui";
 import { auditChanged, operatorKeys, useOperatorApi, type ApplyResult } from "./api";
@@ -36,8 +37,14 @@ function parse(text: string, slug: string | undefined): { slug: string; manifest
 /** Whether applying would create or change the app's Keycloak client. */
 const clientWork = (r: ApplyResult) => r.client?.state === "created" || r.client?.state === "updated";
 
+/** Whether applying would make or change the app's webhook endpoint. */
+const hookWork = (r: ApplyResult) => r.webhook?.state === "created" || r.webhook?.state === "updated";
+
 /** Whether applying would do anything at all. */
-const wouldDo = (r: ApplyResult) => r.changed || clientWork(r);
+const wouldDo = (r: ApplyResult) => r.changed || clientWork(r) || hookWork(r);
+
+/** The webhook endpoint was not made what the manifest asks for. */
+const hookProblem = (r: ApplyResult) => r.webhook?.state === "failed";
 
 /** The client was not made what the manifest asks for, and applying was expected to. */
 const clientProblem = (r: ApplyResult) => r.client?.state === "failed" || r.client?.state === "refused";
@@ -70,6 +77,74 @@ function Client({ result: r }: { result: ApplyResult }) {
           ))}
         </ul>
       ) : null}
+    </section>
+  );
+}
+
+/** How the app says it joins Matura, in words, and that a change of it changes what people are told. */
+function IntegrationLine({ result: r }: { result: ApplyResult }) {
+  const profile = r.app.manifest.integration?.profile;
+  const changed = r.changes.some((c) => c.effect === "integration");
+  if (!profile && !changed) return null;
+  const words = profile ? profileWords[profile] : undefined;
+  return (
+    <section aria-label="How this app joins Matura" className="flex flex-col gap-1 text-body text-fg-muted">
+      <h3 className="text-small font-medium text-fg">How this app joins Matura</h3>
+      {words ? (
+        <p>
+          <span className="font-medium text-fg">{words.label}.</span> {words.line}
+          {words.doorOnly ? <> {DOOR_ONLY}</> : null}
+        </p>
+      ) : (
+        <p>The app no longer declares how it joins Matura.</p>
+      )}
+      {changed ? (
+        <p>
+          <Badge tone="warning">changes what people are told</Badge> Organisations see this wording on the app's data page. It does not change the isolation level, which rests on evidence.
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+/** Changes of the claims the app's tokens carry under its own names, and of its back-channel logout address (P5). */
+function ClaimsLine({ result: r }: { result: ApplyResult }) {
+  const list = r.changes.filter((c) => c.effect === "claims" || c.effect === "logout");
+  if (!list.length) return null;
+  return (
+    <section aria-label="Token claims and sign-out" className="flex flex-col gap-1 text-body text-fg-muted">
+      <h3 className="text-small font-medium text-fg">Token claims and sign-out</h3>
+      <ul className="flex flex-col gap-1 font-mono text-small break-words">
+        {list.map((x) => (
+          <li key={x.path}>
+            {x.path}: {shown(x.before)} → <span className="text-fg">{shown(x.after)}</span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/** What applying does to the app's webhook endpoint (events.webhook_url). */
+function Hook({ result: r }: { result: ApplyResult }) {
+  const h = r.webhook;
+  if (!h || h.state === "unchanged") return null;
+  return (
+    <section aria-label="Webhook endpoint" className="flex flex-col gap-1 text-body text-fg-muted">
+      <h3 className="text-small font-medium text-fg">Webhook endpoint</h3>
+      {h.state === "created" ? (
+        <p>
+          Applying makes a webhook endpoint at <span className="font-mono text-fg break-all">{h.url}</span>. Its signing secret is shown once, after you apply: have a place ready to keep it.
+        </p>
+      ) : h.state === "updated" ? (
+        <p>
+          Applying changes the address of the app's endpoint from <span className="font-mono text-fg break-all">{h.previous_url}</span> to <span className="font-mono text-fg break-all">{h.url}</span>. Its signing secret stays.
+        </p>
+      ) : (
+        <p>
+          <Badge tone={h.state === "failed" ? "danger" : "neutral"}>{h.state}</Badge> {sentence(h.detail ?? "")}
+        </p>
+      )}
     </section>
   );
 }
@@ -109,11 +184,14 @@ function Preview({ result: r }: { result: ApplyResult }) {
     return (
       <div className="flex flex-col gap-3">
         <p role="status" className="text-body text-fg">
-          {clientWork(r) ? "No changes to the manifest of " : "No changes: "}
+          {clientWork(r) || hookWork(r) ? "No changes to the manifest of " : "No changes: "}
           <span className="font-medium">{r.app.name}</span>
-          {clientWork(r) ? "." : " already has this manifest."}
+          {clientWork(r) || hookWork(r) ? "." : " already has this manifest."}
         </p>
         <DataLine result={r} />
+        <IntegrationLine result={r} />
+        <ClaimsLine result={r} />
+        <Hook result={r} />
         <Client result={r} />
       </div>
     );
@@ -156,6 +234,9 @@ function Preview({ result: r }: { result: ApplyResult }) {
         </ul>
       ) : null}
       <DataLine result={r} />
+      <IntegrationLine result={r} />
+      <ClaimsLine result={r} />
+      <Hook result={r} />
       <Client result={r} />
     </section>
   );
@@ -171,6 +252,8 @@ function Form({ app, onClose, onApplied }: { app?: App; onClose: () => void; onA
   const [error, setError] = useState("");
   // applied, with something left to tell: a secret shown once, or a client that is not as the manifest asks
   const [done, setDone] = useState<ApplyResult | null>(null);
+  // the client's secret was shown and closed; the webhook's comes next
+  const [clientSecretSeen, setClientSecretSeen] = useState(false);
   const fail = (e: unknown) => setError(e instanceof ApiError && e.status === 422 ? sentence(e.detail) : errorText(e));
   const preview = useMutation({
     mutationFn: async (input: { text: string; slug: string; manifest: unknown }) => ({ ...input, result: await api.applyApp(input.slug, input.manifest, true) }),
@@ -180,8 +263,8 @@ function Form({ app, onClose, onApplied }: { app?: App; onClose: () => void; onA
   const apply = useMutation({
     mutationFn: (c: { slug: string; manifest: unknown }) => api.applyApp(c.slug, c.manifest, false),
     onSuccess: (r) => {
-      toast.success(r.created ? `${r.app.name} registered` : r.changed ? `${r.app.name} updated` : clientWork(r) ? `Client ${r.client!.client_id} ${r.client!.state}` : "No changes");
-      if (r.client?.secret || clientProblem(r)) return setDone(r);
+      toast.success(r.created ? `${r.app.name} registered` : r.changed ? `${r.app.name} updated` : clientWork(r) ? `Client ${r.client!.client_id} ${r.client!.state}` : hookWork(r) ? `Webhook ${r.webhook!.state}` : "No changes");
+      if (r.client?.secret || r.webhook?.secret || clientProblem(r) || hookProblem(r)) return setDone(r);
       onApplied(r);
       onClose();
     },
@@ -211,7 +294,8 @@ function Form({ app, onClose, onApplied }: { app?: App; onClose: () => void; onA
       onApplied(done);
       onClose();
     };
-    if (done.client?.secret) {
+    const hookSecret = done.webhook?.secret;
+    if (done.client?.secret && !clientSecretSeen) {
       return (
         <OnceDialog
           secret={{
@@ -220,6 +304,20 @@ function Form({ app, onClose, onApplied }: { app?: App; onClose: () => void; onA
             value: done.client.secret,
             hint: `Of the client ${done.client.client_id} in Keycloak, which the app signs people in with. ${sentence(done.client.detail ?? "")}`,
             also: [{ label: "Client id", value: done.client.client_id }],
+          }}
+          onClose={() => (hookSecret ? setClientSecretSeen(true) : finish())}
+        />
+      );
+    }
+    if (hookSecret) {
+      return (
+        <OnceDialog
+          secret={{
+            title: "Webhook signing secret",
+            label: "Signing secret",
+            value: hookSecret,
+            hint: `Of the webhook endpoint at ${done.webhook!.url}. The app's receiver verifies each delivery with it (MATURA_WEBHOOK_SECRET in the SDKs). To replace it later, rotate it under Webhooks of the app.`,
+            also: [{ label: "Address", value: done.webhook!.url ?? "" }],
           }}
           onClose={finish}
         />
@@ -230,7 +328,7 @@ function Form({ app, onClose, onApplied }: { app?: App; onClose: () => void; onA
         open
         onClose={finish}
         title={`${done.app.name}: the manifest is stored`}
-        description="Its sign-in client is not as the manifest asks."
+        description={clientProblem(done) ? "Its sign-in client is not as the manifest asks." : "Its webhook endpoint is not as the manifest asks."}
         footer={
           <Button variant="primary" onClick={finish}>
             Close
@@ -238,6 +336,7 @@ function Form({ app, onClose, onApplied }: { app?: App; onClose: () => void; onA
         }
       >
         <Client result={done} />
+        <Hook result={done} />
       </Dialog>
     );
   }

@@ -42,6 +42,13 @@ const dataDialTimeout = 10 * time.Second
 // one), and every address the host resolves to is checked first: link-local and metadata addresses are refused, while
 // private ones are not (a registered login is an operator's entry, ADR 0012 §7.1).
 func connectData(ctx context.Context, l store.DataLoginAccess) (*pgx.Conn, error) {
+	return connectDataAs(ctx, l, "matura check")
+}
+
+// connectDataAs is connectData with the application name the server shows for the session. Each call opens a
+// connection of its own, straight to the address given: never one of a pool, so that a session-level advisory lock
+// taken on it (a deletion's) is held by this session alone and ends with it (W5 review, finding 10).
+func connectDataAs(ctx context.Context, l store.DataLoginAccess, name string) (*pgx.Conn, error) {
 	u := url.URL{Scheme: "postgres", User: url.UserPassword(l.Username, l.Password),
 		Host: net.JoinHostPort(strings.Trim(l.Host, "[]"), strconv.Itoa(l.Port)), Path: "/" + l.Database,
 		RawQuery: "sslmode=" + url.QueryEscape(l.SSLMode)}
@@ -51,7 +58,7 @@ func connectData(ctx context.Context, l store.DataLoginAccess) (*pgx.Conn, error
 	}
 	cfg.DefaultQueryExecMode = pgx.QueryExecModeExec
 	cfg.ConnectTimeout = dataDialTimeout
-	cfg.RuntimeParams["application_name"] = "matura check"
+	cfg.RuntimeParams["application_name"] = name
 	cfg.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(addr)
 		if err != nil {
@@ -297,8 +304,11 @@ func (d *DataLogins) run(ctx context.Context, sc store.Scope, acc store.DataLogi
 	}
 	defer conn.Close(context.WithoutCancel(ctx))
 	who := datamap.LoginCheck
-	if purpose == store.DataLoginDelete {
+	switch purpose {
+	case store.DataLoginDelete:
 		who = datamap.LoginDelete
+	case store.DataLoginExport:
+		who = datamap.LoginExport
 	}
 	plan, err := datamap.Compile(ctx, conn, m, who)
 	if err != nil {
@@ -394,7 +404,7 @@ func loginPowers(ctx context.Context, conn *pgx.Conn, plan *datamap.Plan, purpos
 		on   bool
 		code string
 	}{{owns, "owns-table"}, {truncate, "can-truncate"}, {insert, "can-insert"}, {create, "can-create"},
-		{write && purpose == store.DataLoginCheck, "can-write"}} {
+		{write && purpose != store.DataLoginDelete, "can-write"}} {
 		if c.on {
 			out = append(out, c.code)
 		}

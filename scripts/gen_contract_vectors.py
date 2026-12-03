@@ -72,6 +72,7 @@ def tokens() -> dict:
     delegated = {**base, "azp": "agent-3f9c2a1b7d4e", "kind": "human", "act": act, "troles": [], "roles": ["editor"],
                  "perms": ["note.read"]}
     delegated.pop("sid")
+    many = ["note.read"] + [f"note.p{i:02d}" for i in range(44)]
     cases = [
         {"name": "valid", "token": good, "valid": True, "principal": principal},
         {"name": "wildcard permission", "token": sign({**base, "roles": ["admin"], "perms": ["*"]}), "valid": True,
@@ -89,6 +90,15 @@ def tokens() -> dict:
          "principal": {**principal, "tenant_roles": [], "permissions": ["note.read"],
                        "actor": {"sub": A1, "kind": "agent", "client_id": "agent-3f9c2a1b7d4e"},
                        "has": {"note.read": True, "note.write": False, "note.delete": False}}},
+        # auth.claims (P5): the same roles and permissions also under the names the app reads; the SDK reads Matura's own
+        {"name": "claims also under the app's own names", "valid": True,
+         "token": sign({**base, "groups": ["editor"], "permissions": ["note.read", "note.write"]}),
+         "principal": principal},
+        # an app that asked for its permissions inline gets them all, past 40, and never perms_ref
+        {"name": "more than 40 permissions, inline (auth.claims.permissions)", "valid": True,
+         "token": sign({**base, "perms": many, "permissions": many}),
+         "principal": {**principal, "permissions": many, "has": {"note.read": True, "note.write": False,
+                                                                 "note.delete": False}}},
         {"name": "no typ claim (an issuer that does not set one)", "token": sign(without(base, "typ")), "valid": True,
          "principal": principal},
         {"name": "at+jwt header type (RFC 9068)", "token": sign(base, typ="at+jwt"), "valid": True,

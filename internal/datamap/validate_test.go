@@ -163,6 +163,14 @@ func TestNormalizeRefuses(t *testing.T) {
 			`"keep": {"column": "action", "in": ["x"]}}]`, ""), "secret column", nil},
 		{"secret is a parent's column", one(`[{"name": "p", "column": "org", "secret": ["id"]}, `+
 			`{"name": "a", "column": "pid", "parent": "p"}]`, ""), "secret column", nil},
+		{"app_export with matura deleting", `{"version": 1, "services": {"main": {"delete": {"by": "matura"}, ` +
+			`"app_export": "https://a.example/export", "tables": [{"name": "a", "column": "org"}]}}}`, "delete.by app", nil},
+		{"app_export over http", `{"version": 1, "services": {"main": {"app_export": "http://a.example/export", ` +
+			`"tables": [{"name": "a", "column": "org"}]}}}`, "https", nil},
+		{"app_export with a sign-in", `{"version": 1, "services": {"main": {"app_export": "https://u:p@a.example/x", ` +
+			`"tables": [{"name": "a", "column": "org"}]}}}`, "https", nil},
+		{"app_export with a space", `{"version": 1, "services": {"main": {"app_export": "https://a.example/a b", ` +
+			`"tables": [{"name": "a", "column": "org"}]}}}`, "without spaces", nil},
 		{"secret twice", one(`[{"name": "a", "column": "org", "secret": ["x", "x"]}]`, ""), "twice", nil},
 		{"shared without reason", one(`[{"name": "a", "column": "org"}]`, `"shared": [{"name": "s"}]`), "reason", nil},
 		{"shared column with quote", one(`[{"name": "a", "column": "org"}]`,

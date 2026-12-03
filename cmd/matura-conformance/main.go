@@ -34,6 +34,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	valkeyListen := fs.String("valkey-listen", "127.0.0.1:8098", "address the app is given as its Valkey instance: the "+
 		"checker forwards it to --valkey and watches")
 	taskWait := fs.Duration("task-wait", 30*time.Second, "how long a queued task may take to show its work")
+	deletion := fs.Bool("deletion", false, "also run the deletion probe: make a fresh organisation, fill it, send a signed "+
+		"tenant.deleting for it and expect its records gone and :deleted called. It deletes that organisation's data in "+
+		"the app, so it is off unless asked for; it only ever deletes an organisation the kit made itself in this run")
+	deletionWait := fs.Duration("deletion-wait", 10*time.Second, "with --deletion: how long the records and :deleted may take")
 	asJSON := fs.Bool("json", false, "print a machine-readable JSON report on stdout")
 	reportTo := fs.String("report-to", "", "base URL of maturad: post the result there as app-conformance evidence "+
 		"(POST /admin/v1/evidence), with an operator token of the scope app-conformance:<app slug> in MATURA_TOKEN; "+
@@ -74,6 +78,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	c, err := conformance.New(conformance.Config{
 		App: *app, Manifest: m, Issuer: iss, Audience: *audience, WebhookSecret: *secret,
 		Valkey: *valkey, ValkeyListen: *valkeyListen, TaskWait: *taskWait,
+		Deletion: *deletion, DeletionWait: *deletionWait,
 	})
 	if err != nil {
 		fmt.Fprintln(stderr, "matura-conformance:", err)
@@ -90,7 +95,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		info = stderr
 	}
 	env := fmt.Sprintf("MATURA_ISSUER=%s MATURA_AUDIENCE=%s MATURA_WEBHOOK_SECRET=%s", iss.URL(), *audience, *secret)
-	if *valkey != "" {
+	if *valkey != "" || *deletion {
 		id, clientSecret := c.ClientCredentials()
 		env += fmt.Sprintf(" MATURA_URL=%s MATURA_APP=%s MATURA_CLIENT_ID=%s MATURA_CLIENT_SECRET=%s", iss.Base(), m.Slug,
 			id, clientSecret)
