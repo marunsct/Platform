@@ -100,7 +100,7 @@ services:
       keycloak-dev-setup: { condition: service_completed_successfully }
 
   mailpit:                        # catches sign-up and invitation emails: http://localhost:6003
-    image: axllent/mailpit:v1.27@sha256:e22dce5b36f93c77082e204a3942fb6b283b7896e057458400a4c88344c3df68
+    image: axllent/mailpit:v1.34@sha256:1c0beb8db617aa61841cfcbb166529a6c246f606059038e3b0bf08d609fbfb3d
     environment:
       MP_UI_BIND_ADDR: 0.0.0.0:6003
     ports: ["127.0.0.1:${MATURA_COMPOSE_MAILPIT_PORT:-6003}:6003"]
