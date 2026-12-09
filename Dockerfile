@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # maturad: static binary on a distroless base
 # the build runs on the builder's own platform and cross-compiles, so a multi-arch build needs no emulation
-FROM --platform=$BUILDPLATFORM golang:1.27.4@sha256:5f1b98fa02fe396ebce2a0227a0e08309e11792915b9dd2e1f71053d7e7e6666 AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.4@sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5 AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
