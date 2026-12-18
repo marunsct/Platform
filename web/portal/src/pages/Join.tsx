@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // The join page (access features §4.2): /portal/join?code=… opens an organisation's sign-up link. Before sign-in it
 // names the organisation and offers the ways in (JoinStart, rendered by main.tsx without the router); back from
-// signing in, it joins (JoinPage, a route of the portal) and goes to the organisation's home. The code leaves the
+// signing in, it joins (JoinPage, a route of the portal) and goes to the organisation's home, or to its own portal
+// when its members are sent there. The code leaves the
 // address bar at once and waits in sessionStorage for the trip to Keycloak, as the accept page does with invitations.
 // Data (the code, the preview, the join) is kept apart from the markup so that the redesign restyles the markup alone.
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -9,7 +10,8 @@ import { useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Building2, CircleAlert } from "lucide-react";
 import { useApp } from "../app/context";
-import { keys, useMe } from "../app/queries";
+import { keys, queries, useMe } from "../app/queries";
+import { externalPortal, leaveFor } from "../app/portalAddress";
 import { errorText, LoadingRows } from "../app/states";
 import { ApiError } from "../lib/api";
 import { OidcAuth } from "../lib/auth";
@@ -184,7 +186,10 @@ function refusal(e: unknown, org: string): { title: string; text: string; verify
   }
 }
 
-/** Signed in: joins (at once when the person chose a way in on the join page, else after asking) and goes home. */
+/**
+ * Signed in: joins (at once when the person chose a way in on the join page, else after asking) and goes home: for a
+ * member, the organisation's own portal when its members are sent there.
+ */
 export function JoinPage() {
   const { ep, auth } = useApp();
   const me = useMe();
@@ -199,6 +204,11 @@ export function JoinPage() {
       forgetJoin(sessionStorage);
       await qc.invalidateQueries({ queryKey: keys.tenants });
       void qc.invalidateQueries({ queryKey: keys.me });
+      // a member of an organisation with a portal of its own goes there, as Home sends members
+      const mine = await qc.fetchQuery(queries.tenants(ep)).catch(() => undefined);
+      const entry = mine?.find((t) => t.id === out.tenant.id);
+      const own = entry && entry.tenant_role === "member" ? externalPortal(entry) : undefined;
+      if (own) return leaveFor(own);
       void navigate({ to: "/t/$tid", params: { tid: out.tenant.id }, replace: true });
     },
   });

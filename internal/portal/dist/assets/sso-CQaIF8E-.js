@@ -1,0 +1,1 @@
+import{ot as e}from"./vendor-CpIyNneQ.js";import{Gt as t,Pt as n,qt as r}from"./index-DQjAyV-w.js";function i(i){let{ep:a}=r();return e({queryKey:n.sso(i),queryFn:async()=>{try{return await a.sso(i)}catch(e){if(e instanceof t&&e.notFound)return null;throw e}}})}export{i as t};
