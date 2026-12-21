@@ -8,13 +8,15 @@
 #   MATURA_TEST_VALKEY_IMAGE    default valkey/valkey:9-alpine; also valkey/valkey:8-alpine, redis:7-alpine
 #   MATURA_TEST_VALKEY_NAME     prefix of the container names (default matura-test-valkey)
 #   MATURA_TEST_VALKEY_NETWORK  a Docker network to join, for tests that run in a container on it; without it the
-#                               servers use the host's network (Linux) on ports from MATURA_TEST_VALKEY_PORT (56379)
+#                               servers use the host's network (Linux) on ports from MATURA_TEST_VALKEY_PORT (46379).
+#                               A cluster node also listens 10000 above its own port, so the eighth one has to stay at
+#                               55535 or below.
 set -euo pipefail
 
 IMAGE="${MATURA_TEST_VALKEY_IMAGE:-valkey/valkey:9-alpine}"
 NAME="${MATURA_TEST_VALKEY_NAME:-matura-test-valkey}"
 NET="${MATURA_TEST_VALKEY_NETWORK:-}"
-BASE="${MATURA_TEST_VALKEY_PORT:-56379}"
+BASE="${MATURA_TEST_VALKEY_PORT:-46379}"
 PASSWORD=matura-test-admin
 SERVERS=(main bare primary replica cluster1 cluster2 cluster3 cluster4)
 case "$IMAGE" in *redis*) SERVER=redis-server CLI=redis-cli ;; *) SERVER=valkey-server CLI=valkey-cli ;; esac

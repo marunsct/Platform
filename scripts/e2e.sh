@@ -102,7 +102,10 @@ start_stack() {
   export MATURA_COMPOSE_AUTH=$1
   compose up -d --build --quiet-pull
   wait_for "$MATURA_E2E_MATURAD/healthz/ready"
-  compose wait keycloak-dev-setup >/dev/null || { compose logs keycloak-dev-setup >&2; return 1; }
+  # docker wait and not "compose wait": some Compose releases find no container once the service has exited
+  local setup
+  setup=$(compose ps -a -q keycloak-dev-setup)
+  [ -n "$setup" ] && [ "$(docker wait "$setup")" = 0 ] || { compose logs keycloak-dev-setup >&2; return 1; }
   wait_for "$MATURA_E2E_MOCKIDP/.well-known/openid-configuration"
   wait_for "$MATURA_E2E_SAMLIDP/saml/metadata"
 }
