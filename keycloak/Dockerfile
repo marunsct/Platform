@@ -7,11 +7,14 @@
 FROM --platform=$BUILDPLATFORM maven:3.9-eclipse-temurin-21@sha256:99e61abcff91a9b1333463bd8451fb18495d6eba9250ac66a338b518f8278320 AS extension
 WORKDIR /src
 COPY keycloak/extensions/pom.xml .
-# The plugin is named in full, so Maven does not first fetch Central's plugin-prefix metadata: one request fewer to
-# Maven Central, which answers busy shared CI networks with 429 Too Many Requests.
-RUN mvn -q -B -ntp org.apache.maven.plugins:maven-dependency-plugin:3.11.0:go-offline
+# In CI, keycloak/extensions/.maven-repo (scripts/ci/keycloak-maven-repo.sh) holds every artifact these steps need, from
+# the runner's cache: Maven Central answers the shared GitHub runners with 429 Too Many Requests. Without it, Maven
+# downloads them. The plugin is named in full, so Maven does not first fetch Central's plugin-prefix metadata.
+RUN --mount=type=bind,source=keycloak/extensions,target=/ext \
+    if [ -d /ext/.maven-repo ]; then mkdir -p /root/.m2 && cp -a /ext/.maven-repo /root/.m2/repository; fi && \
+    mvn -q -B -ntp org.apache.maven.plugins:maven-dependency-plugin:3.11.0:go-offline
 COPY keycloak/extensions/src ./src
-RUN mvn -q -B package
+RUN mvn -q -B -ntp package
 
 # Keycloak's build step: these options are fixed in the image, so they are not repeated at run time
 FROM --platform=$BUILDPLATFORM quay.io/keycloak/keycloak:26.8.3@sha256:d4b6ba7b426d96b94d4b47d631d6eaa435c86a4857785491522aec92c51bc222 AS build
