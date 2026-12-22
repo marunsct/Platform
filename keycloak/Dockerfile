@@ -7,7 +7,14 @@
 FROM --platform=$BUILDPLATFORM maven:3.9-eclipse-temurin-21@sha256:99e61abcff91a9b1333463bd8451fb18495d6eba9250ac66a338b518f8278320 AS extension
 WORKDIR /src
 COPY keycloak/extensions/pom.xml .
-RUN mvn -q -B dependency:go-offline
+# The plugin is named in full, so Maven does not first look its prefix up in Central's metadata, and the download is
+# tried three times: a stalled connection to Maven Central has failed this step in CI now and then
+# ("No plugin found for prefix 'dependency'" after 300 s), with nothing wrong in the build.
+RUN for attempt in 1 2 3; do \
+      mvn -q -B -ntp -Daether.connector.connectTimeout=20000 -Daether.connector.requestTimeout=60000 \
+        org.apache.maven.plugins:maven-dependency-plugin:3.11.0:go-offline && exit 0; \
+      echo "Maven Central download failed (attempt $attempt of 3)" >&2; sleep 10; \
+    done; exit 1
 COPY keycloak/extensions/src ./src
 RUN mvn -q -B package
 
