@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import { api } from "../support/api";
 import { MATURA, MOCKIDP, PSQL } from "../support/env";
 import { expect, loaded, seed, test, visit } from "../support/portal";
+import { nextToken } from "../support/tokens";
 
 const DOMAIN = "sso.e2e.test"; // the mock identity provider's people (e2e/compose.yaml)
 
@@ -19,9 +20,7 @@ test("owner connects an identity provider; its people sign in and join", async (
   const page = await as("owner");
   await page.goto("/portal/account");
   await loaded(page, "My account");
-  const token = page.waitForResponse((r) => r.url().endsWith("/protocol/openid-connect/token") && r.ok())
-    // its body is read at once: once the page navigates on, the browser no longer has it
-    .then((r) => r.json() as Promise<{ access_token: string }>);
+  const { token } = await nextToken(page);
   await page.reload();
   const owner = api((await token).access_token);
   const tenant = await owner("POST", "/v1/tenants", { slug: `sso-${run}`, name: `SSO ${run}` });

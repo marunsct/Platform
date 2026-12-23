@@ -8,6 +8,7 @@ import { MATURA } from "../support/env";
 import { APP, authorize } from "../support/app";
 import { holder, tokenOf } from "../support/people";
 import { expect, seed, signIn, stateFile, test } from "../support/portal";
+import { nextToken } from "../support/tokens";
 
 interface Org { id: string; slug: string; name: string }
 
@@ -31,12 +32,10 @@ test.beforeAll(async ({ browser }) => {
   await holder(browser, person);
   const context = await browser.newContext({ baseURL: MATURA });
   const page = await context.newPage();
-  const response = page.waitForResponse((r) => r.url().endsWith("/protocol/openid-connect/token") && r.ok())
-    // its body is read at once: once the page navigates on, the browser no longer has it
-    .then((r) => r.json() as Promise<{ access_token: string }>);
+  const { token } = await nextToken(page);
   await page.goto("/portal/account");
   await signIn(page, person);
-  const mine = api((await response).access_token);
+  const mine = api((await token).access_token);
   await context.close();
   const stamp = Date.now().toString(36).slice(-5);
   for (let i = 1; i <= 30; i++) {
