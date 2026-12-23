@@ -20,7 +20,7 @@
 name: matura
 services:
   postgres:
-    image: postgres:16@sha256:07abc3f43c9395b0bdbbab36bc25ddb0e8d83cd4fcafb5fb7d6abe14ff156dd8
+    image: postgres:18@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
     environment:
       POSTGRES_PASSWORD: postgres-dev
     volumes:
@@ -152,7 +152,7 @@ services:
       retries: 30
 
   sign-in-mode-check:             # refuses to turn real sign-in into development mode unasked, then exits
-    image: postgres:16@sha256:07abc3f43c9395b0bdbbab36bc25ddb0e8d83cd4fcafb5fb7d6abe14ff156dd8  # only its shell
+    image: postgres:18@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579  # only its shell
     entrypoint: ["/bin/sh", "/sign-in-mode.sh"]
     network_mode: none
     environment:
