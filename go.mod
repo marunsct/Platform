@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/MicahParks/keyfunc/v3 v3.9.2
-	github.com/anthropics/anthropic-sdk-go/v2 v2.18.0
+	github.com/anthropics/anthropic-sdk-go/v2 v2.25.0
 	github.com/beevik/etree v1.8.1
 	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/google/uuid v1.6.0
