@@ -12297,6 +12297,10 @@ components:
         prefill:
           type: boolean
           description: The page fills its form from the link; elsewhere show each value with a copy button.
+        tainted:
+          type: boolean
+          description: |
+            The conversation read text written in the organisation, so `fields` is empty: the person types the values.
     AssistantOption:
       type: object
       required: [value, label]
