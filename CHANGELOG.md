@@ -526,6 +526,12 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   proposal in a turn that had read organisation-written text. Injected text could thus get past that check with one
   click (the card's warning and confirmation still held). maturad now records whether a message was typed or a
   choice, recognising choices from those it stored with the question, and only typed text counts (migration 0090).
+- **The assistant after it has read the organisation's data** offers portal pages without values, proposes changes
+  that can give more access only for a target the person named, takes only whole words, addresses, ids and
+  distinctive names as naming one, never the label of its own question, needs a request to change a setting rather
+  than a question about it, and has its cards confirmed one by one
+  ([assistant guide](docs/guide/assistant.md#what-the-assistant-will-not-do-after-reading-your-data)).
+- The assistant makes no card for a record that does not exist in the organisation or cannot be looked up.
 - SCIM answers no longer pass on what Keycloak said; it goes to the operator's log.
 - Erasing a person whose Keycloak account could not be deleted at that moment left the account there for good: the
   deletion is now queued and retried until it succeeds (migration 0068), also for accounts maturad made and could not
@@ -566,6 +572,11 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Fixed
 
+- The assistant's tools follow Anthropic's rules for strict schemas, and at most 20 of them are sent as strict, the
+  limit of Claude 5.5 and earlier. **Test connection** sends the tools of the configured level, so a server that
+  refuses them fails the test.
+- With Anthropic, the assistant's input tokens include those read from and written to the prompt cache, so plan
+  limits and the daily budget count the same thing for every provider. Recorded use rises accordingly.
 - **`TestInvitationsPaged` failed now and then** because it compared the invitations' `created_at` as strings, and
   times are written with trailing zeros left off (`…05.123Z` is earlier than `…05.1231Z` but sorts after it). The list
   itself was already in a fixed order (created time, then id, newest first, in the query and in the cursor); the test now

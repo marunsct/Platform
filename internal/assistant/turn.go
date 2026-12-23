@@ -412,11 +412,7 @@ func (t *Turn) Run(ctx context.Context, emit func(Event)) TurnResult {
 	var text strings.Builder
 	model := ""
 	prov := s.o.Models.Provider()
-	tools := s.toolsFor(ts.level)
-	defs := make([]provider.Tool, len(tools))
-	for i, tl := range tools {
-		defs[i] = provider.Tool{Name: tl.name, Description: tl.description, Schema: tl.schema}
-	}
+	tools := s.ProviderTools(t.settings)
 	note := contextNote(p, ts.level, t.req.Page, t.req.Record)
 
 	for prov != nil {
@@ -430,7 +426,7 @@ func (t *Turn) Run(ctx context.Context, emit func(Event)) TurnResult {
 		if t.settings.MaxOutputTokens > 0 {
 			remaining = min(remaining, t.settings.MaxOutputTokens)
 		}
-		req := provider.Request{System: s.system, Context: note, Tools: defs, Messages: messages, MaxOutputTokens: remaining}
+		req := provider.Request{System: s.system, Context: note, Tools: tools, Messages: messages, MaxOutputTokens: remaining}
 		stream, err := prov.Stream(ctx, req)
 		if err != nil {
 			res.Stop = t.failed(ctx, err, &text, emit)

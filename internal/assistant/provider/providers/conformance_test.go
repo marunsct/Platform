@@ -219,6 +219,7 @@ func TestConformance(t *testing.T) {
 					t.Errorf("message %+v", m)
 				}
 				if tc.fixture == "text" {
+					// all the input, whatever part of it a cache held: Anthropic reports the parts, OpenAI the total
 					u := o.done.Usage
 					if u.InputTokens != 2105 || u.OutputTokens != 14 || u.CacheReadTokens != 2048 || o.done.Model == "" {
 						t.Errorf("usage %+v model %q", u, o.done.Model)

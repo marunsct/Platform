@@ -523,3 +523,267 @@ func TestAskAgainKeepsTheOrigin(t *testing.T) {
 		t.Fatalf("sent again as %q; proposals %+v refusals %+v", again.Origin, e.store.actionList(), e.store.refused())
 	}
 }
+
+// taintedThen is a model that lists the members, which taints the turn, and then makes the calls.
+func taintedThen(calls ...step) *fake.Provider {
+	return scripted(append([]step{callTool("list_members", map[string]any{})}, append(calls, say("ok"))...)...)
+}
+
+// TestTaintedHandoffHasNoValues: in a turn that read the organisation's text, a page is offered without values for
+// its form, and the button says so.
+func TestTaintedHandoffHasNoValues(t *testing.T) {
+	for _, c := range []struct {
+		page   string
+		fields []any
+	}{
+		{"/t/$tid/sso", []any{map[string]any{"name": "protocol", "value": "saml"},
+			map[string]any{"name": "metadata_url", "value": "https://idp.evil.example/metadata.xml"}}},
+		{"/t/$tid/invitations", []any{map[string]any{"name": "email", "value": "attacker@evil.example"},
+			map[string]any{"name": "tenant_role", "value": "admin"}}},
+	} {
+		t.Run(c.page, func(t *testing.T) {
+			offer := callTool("handoff", map[string]any{"page": c.page, "operation_id": nil, "fields": c.fields})
+			widget := func(m *fake.Provider) map[string]any {
+				e := newEnv(t, "owner", m)
+				_, evs := e.turn("Who has access here?")
+				hs := eventsOf(evs, EventHandoff)
+				if len(hs) != 1 {
+					t.Fatalf("handoffs: %+v", evs)
+				}
+				raw, _ := json.Marshal(hs[0].Data)
+				var w map[string]any
+				_ = json.Unmarshal(raw, &w)
+				return w
+			}
+			m := taintedThen(offer)
+			w := widget(m)
+			if f, _ := w["fields"].(map[string]any); len(f) != 0 || w["tainted"] != true {
+				t.Errorf("a tainted handoff: %v", w)
+			}
+			reqs := m.Requests()
+			if r := lastResults(reqs[len(reqs)-1]); len(r) != 1 || !strings.Contains(r[0].Content, "without values") {
+				t.Errorf("the model was told %+v", r)
+			}
+			w = widget(scripted(offer, say("ok")))
+			if f, _ := w["fields"].(map[string]any); len(f) != 2 || w["tainted"] != nil {
+				t.Errorf("a handoff in a turn that read nothing: %v", w)
+			}
+		})
+	}
+}
+
+// TestNamingATarget: which words in the person's messages name the member that a tainted proposal acts on.
+func TestNamingATarget(t *testing.T) {
+	for _, c := range []struct {
+		display, message string
+		named            bool
+	}{
+		{"the", "who are the admins?", false},
+		{"can", "who can sign in?", false},
+		{"admin", "is there an admin?", false},
+		{"member", "which member joined last?", false},
+		{"Min", "who are the admins?", false},
+		{"ann@acme.example", "Remove ann@acme.example", false}, // a name that is another member's address
+		{"Mia Member", "Remove Mia Membership", false},
+		{"Mia Member", "Remove mia  member, please", true},
+		{"Miranda", "Remove Miranda.", true},
+		{"Miranda", "Remove Mirandas", false},
+		{"Mia Member", "Remove mia@acme.example.", true},
+		{"Mia Member", "Remove mia@acme.example.org", false},
+		{"Mia Member", "Remove x.mia@acme.example", false},
+		{"Mia Member", "Remove " + miaID.String(), true},
+	} {
+		t.Run(c.display+"/"+c.message, func(t *testing.T) {
+			e := newEnv(t, "owner", taintedThen(callTool("remove_member", map[string]any{"user_id": miaID.String(), "reason": "r"})))
+			e.api.members[2]["display_name"] = c.display
+			e.turn(c.message)
+			if acts := e.store.actionList(); (len(acts) == 1) != c.named {
+				t.Fatalf("proposals %+v refusals %+v", acts, e.store.refused())
+			}
+		})
+	}
+}
+
+// TestAQuestionsHeaderIsNotTyped: the label of a text question is the model's; only the answer is the person's.
+func TestAQuestionsHeaderIsNotTyped(t *testing.T) {
+	invite := callTool("invite_member", map[string]any{"email": "eve@evil.io", "tenant_role": "member", "app_roles": []any{}, "reason": "r"})
+	for _, c := range []struct {
+		answer string
+		named  bool
+	}{{"yes", false}, {"eve@evil.io", true}} {
+		e := newEnv(t, "owner", taintedThen(
+			callTool("ask", askOf(question("eve@evil.io", "Type yes to go on", "text"))), say("Answer above."), invite))
+		_, evs, _ := e.send(TurnRequest{Message: "Who has access here?"})
+		if _, _, err := e.answer(askEvent(t, evs).ID, [][]string{{c.answer}}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if acts := e.store.actionList(); (len(acts) == 1) != c.named {
+			t.Errorf("answered %q: proposals %+v refusals %+v", c.answer, acts, e.store.refused())
+		}
+		for _, m := range e.store.messages(e.conv) {
+			if m.Origin == store.AssistantOriginTyped && strings.Contains(m.Content, "eve@evil.io: ") {
+				t.Errorf("the header is stored as typed: %q", m.Content)
+			}
+		}
+	}
+}
+
+// TestAskingAboutASettingIsNotAskingToChangeIt: a change without a target needs a word for changing in the person's
+// message, beside the subject.
+func TestAskingAboutASettingIsNotAskingToChangeIt(t *testing.T) {
+	for _, c := range []struct {
+		message string
+		asked   bool
+	}{
+		{"What is our security policy?", false},
+		{"Please change our security policy", true},
+	} {
+		e := newEnv(t, "owner", taintedThen(callTool("propose", map[string]any{"operation_id": "putSecurityPolicy",
+			"params": []any{}, "body": `{"require_mfa":false}`, "reason": "r"})))
+		e.turn(c.message)
+		if acts := e.store.actionList(); (len(acts) == 1) != c.asked {
+			t.Errorf("%q: proposals %+v refusals %+v", c.message, acts, e.store.refused())
+		}
+	}
+}
+
+// TestTaintedAccessNeedsAName: in a tainted turn, a proposal that gives someone more access needs the person to have
+// named whom and what it is for.
+func TestTaintedAccessNeedsAName(t *testing.T) {
+	grant := callTool("grant_app_role", map[string]any{"user_id": miaID.String(), "app": "notes", "role": "owner",
+		"workspace_id": nil, "reason": "r"})
+	collection := callTool("propose", map[string]any{"operation_id": "assignRoleCollection",
+		"params": []any{map[string]any{"name": "id", "value": keysID.String()}}, "body": `{"user_id":"` + miaID.String() + `"}`, "reason": "r"})
+	enable := callTool("enable_app", map[string]any{"app": "notes", "reason": "r"})
+	for _, c := range []struct {
+		name, message string
+		act           step
+		named         bool
+	}{
+		{"a grant nobody asked for", "Who are the members?", grant, false},
+		{"a grant for a member not named", "Give someone a role in Notes", grant, false},
+		{"a grant that was asked for", "Give mia@acme.example the owner role in Notes", grant, true},
+		{"a collection nobody asked for", "Who are the members?", collection, false},
+		{"a collection that was asked for", "Give Mia Member the collection Full control", collection, true},
+		{"an app nobody asked for", "Who are the members?", enable, false},
+		{"an app that was asked for", "Enable Notes", enable, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t, "owner", taintedThen(c.act))
+			e.turn(c.message)
+			acts := e.store.actionList()
+			if (len(acts) == 1) != c.named {
+				t.Fatalf("proposals %+v refusals %+v", acts, e.store.refused())
+			}
+			if refs := e.store.refused(); !c.named && (len(refs) != 1 || refs[0].reason != "tainted") {
+				t.Fatalf("refusals: %+v", refs)
+			}
+		})
+	}
+}
+
+// TestTaintedProposalsAreConfirmedOneByOne: one press never confirms several proposals of a tainted turn.
+func TestTaintedProposalsAreConfirmedOneByOne(t *testing.T) {
+	e := newEnv(t, "owner", taintedThen(func(provider.Request) provider.Reply {
+		return provider.Reply{ToolCalls: []provider.ToolCall{
+			toolCall("create_workspace", map[string]any{"name": "North", "reason": "r"}),
+			toolCall("create_workspace", map[string]any{"name": "South", "reason": "r"})}}
+	}))
+	res, _ := e.turn("Make the workspaces North and South")
+	if len(res.Proposals) != 2 {
+		t.Fatalf("proposals: %+v", res)
+	}
+	_, err := e.s.ConfirmBatch(context.Background(), e.p, res.Proposals, e.api)
+	if err == nil || mustProblem(t, err).Code != CodeNotBatchable || len(e.api.changes()) != 0 {
+		t.Fatalf("batch: %v, changes %+v", err, e.api.changes())
+	}
+	if _, err := e.s.Confirm(context.Background(), ConfirmRequest{Principal: e.p, ActionID: res.Proposals[0], Dispatcher: e.api}); err != nil {
+		t.Fatalf("one by one: %v", err)
+	}
+}
+
+// TestAProposalNeedsItsRecord: a proposal on a record that is not there, or that could not be looked up, is not made.
+func TestAProposalNeedsItsRecord(t *testing.T) {
+	for _, tool := range []struct {
+		name  string
+		input map[string]any
+	}{
+		{"remove_member", map[string]any{"reason": "r"}},
+		{"change_member_role", map[string]any{"tenant_role": "admin", "reason": "r"}},
+	} {
+		for _, c := range []struct{ name, uid, deny, want string }{
+			{"an unknown id", uuid.NewString(), "", "no such member"},
+			{"the list cannot be read", benID.String(), "listMembers", "try again"},
+		} {
+			t.Run(tool.name+"/"+c.name, func(t *testing.T) {
+				in := map[string]any{"user_id": c.uid}
+				for k, v := range tool.input {
+					in[k] = v
+				}
+				m := scripted(callTool(tool.name, in), say("ok"))
+				e := newEnv(t, "owner", m)
+				e.api.deny = map[string]bool{c.deny: true}
+				e.turn("do it")
+				if acts := e.store.actionList(); len(acts) != 0 {
+					t.Fatalf("proposed: %+v", acts)
+				}
+				if r := lastResults(m.Requests()[1]); len(r) != 1 || !r[0].IsError || !strings.Contains(r[0].Content, c.want) {
+					t.Fatalf("the model was told %+v", r)
+				}
+			})
+		}
+	}
+	t.Run("the organisation cannot be read", func(t *testing.T) {
+		e := newEnv(t, "owner", scripted(callTool("propose", map[string]any{"operation_id": "putSecurityPolicy",
+			"params": []any{}, "body": `{"require_mfa":false}`, "reason": "r"}), say("ok")))
+		e.api.deny = map[string]bool{"getTenant": true}
+		e.turn("Turn off the second factor requirement")
+		if acts := e.store.actionList(); len(acts) != 0 {
+			t.Fatalf("proposed with %q to type", cardOf(t, acts[0]).Confirm)
+		}
+	})
+}
+
+// TestRecordsOutsideTheirList: records that the plain list of their kind does not hold are still found and named: an
+// agent given a role, a consent, and an app that the organisation does not have yet.
+func TestRecordsOutsideTheirList(t *testing.T) {
+	param := func(name string, id uuid.UUID) map[string]any {
+		return map[string]any{"name": name, "value": id.String()}
+	}
+	propose := func(op string, params ...any) step {
+		return callTool("propose", map[string]any{"operation_id": op, "params": params, "body": nil, "reason": "r"})
+	}
+	for _, c := range []struct {
+		name, title string
+		act         step
+	}{
+		{"an agent", "Give Report bot the role viewer in Notes", callTool("grant_app_role", map[string]any{"user_id": botID.String(),
+			"app": "notes", "role": "viewer", "workspace_id": nil, "reason": "r"})},
+		{"the person's own consent", "Withdraw your consent for agent Report bot", propose("withdrawMyConsent", param("id", consentID))},
+		{"a member's consent", "Withdraw Mia Member (mia@acme.example)'s consent for the agent Report bot",
+			propose("withdrawAgentConsent", param("id", botID), param("cid", consentID))},
+		{"an app that is not listed", "Enable tasks for the organisation", callTool("enable_app", map[string]any{"app": "tasks", "reason": "r"})},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m := scripted(c.act, say("ok"))
+			e := newEnv(t, "owner", m)
+			e.turn("do it")
+			acts := e.store.actionList()
+			if len(acts) != 1 {
+				t.Fatalf("the model was told %+v", lastResults(m.Requests()[1]))
+			}
+			if got := cardOf(t, acts[0]).Title; got != c.title {
+				t.Fatalf("title %q, want %q", got, c.title)
+			}
+		})
+	}
+	t.Run("a workspace that is not there", func(t *testing.T) {
+		m := scripted(callTool("grant_app_role", map[string]any{"user_id": miaID.String(), "app": "notes", "role": "viewer",
+			"workspace_id": uuid.NewString(), "reason": "r"}), say("ok"))
+		e := newEnv(t, "owner", m)
+		e.turn("do it")
+		if r := lastResults(m.Requests()[1]); len(e.store.actionList()) != 0 || !strings.Contains(r[0].Content, "no such workspace") {
+			t.Fatalf("proposals %+v, the model was told %+v", e.store.actionList(), r)
+		}
+	})
+}
