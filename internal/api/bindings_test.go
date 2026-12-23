@@ -242,6 +242,18 @@ func TestBindingCalls(t *testing.T) {
 	if old["user"] != main["username"] || old["password"] != main["password"] || old["database"] != main["database"] {
 		t.Fatalf("placement credentials differ: %v / %v", old, main)
 	}
+	// a client that streams sends no length, even for nothing
+	req, _ := http.NewRequest("POST", srv.URL+base+"/main/credentials", io.MultiReader())
+	req.SetBasicAuth(app.clientID, app.pass)
+	req.ContentLength = -1
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Errorf("an empty chunked body: %d", res.StatusCode)
+	}
 	// shared mode: every tenant and the app itself are answered with the app binding's login
 	for _, body := range []string{of(two), "", `{}`} {
 		c := creds("main", body)
@@ -266,7 +278,7 @@ func TestBindingCalls(t *testing.T) {
 	want(elsewhere, http.StatusConflict, "POST", "/v1/apps/elsewhere/bindings/main/credentials", "")
 
 	// never cached, never replayed
-	req, _ := http.NewRequest("POST", srv.URL+base+"/main/credentials", strings.NewReader(of(one)))
+	req, _ = http.NewRequest("POST", srv.URL+base+"/main/credentials", strings.NewReader(of(one)))
 	req.SetBasicAuth(app.clientID, app.pass)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Idempotency-Key", "k-"+sfx)

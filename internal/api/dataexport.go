@@ -4,6 +4,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -54,10 +55,8 @@ func (s *Server) dataExport(w http.ResponseWriter, r *http.Request, sc store.Sco
 	var in struct {
 		Service string `json:"service"`
 	}
-	if r.ContentLength != 0 && r.Body != http.NoBody {
-		if !decode(w, r, &in) {
-			return
-		}
+	if !decodeOptional(w, r, &in) {
+		return
 	}
 	if in.Service == "" {
 		in.Service = store.MainService
@@ -69,6 +68,10 @@ func (s *Server) dataExport(w http.ResponseWriter, r *http.Request, sc store.Sco
 			"installation's operator.")
 		return
 	}
+	if errors.Is(err, store.ErrExportUnapproved) || errors.Is(err, store.ErrExportMapChanged) {
+		s.exportRefused(w, r, sc, tid, app, in.Service, err)
+		return
+	}
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -77,7 +80,9 @@ func (s *Server) dataExport(w http.ResponseWriter, r *http.Request, sc store.Sco
 	if link := target.Map.ExportLink(); link != "" {
 		// the app exports its own data: send the person there
 		done.Link = link
-		s.recordExport(w, r, sc, tid, done)
+		if !s.recordExport(w, r, sc, tid, done) {
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"format": datamap.ExportFormat, "link": link,
 			"detail": "This app has an export of its own. Use the address in link."})
 		return
@@ -90,31 +95,41 @@ func (s *Server) dataExport(w http.ResponseWriter, r *http.Request, sc store.Sco
 		problem(w, http.StatusTooManyRequests, "export-busy", "Other exports are running. Try again in a minute.")
 		return
 	}
-	var buf bytes.Buffer
-	man, err := placement.ExportToZip(r.Context(), target, tid, 0, &buf)
+	// other live organisations of the app, to show that the login reads the tables where this one has no row; only
+	// whether a row was seen is kept
+	sample, err := s.store.LiveOrganisations(r.Context(), store.Scope{Operator: true}, target.App.ID, 20)
 	if err != nil {
-		var big *datamap.ExportTooLargeError
-		switch {
-		case errors.As(err, &big):
-			problem(w, http.StatusRequestEntityTooLarge, "export-too-large", "The app's data is larger than "+
-				strconv.FormatInt(big.MaxBytes>>20, 10)+" MiB, the most one download holds. Ask the installation's "+
-				"operator to export it with the command line.")
-		default:
-			// what the database said can name servers and tables: it goes to the log, and the person gets a plain line
-			s.log.WarnContext(r.Context(), "an app data export failed", "app", app, "service", in.Service, "err", err)
-			problem(w, http.StatusBadGateway, "export-failed", "The app's data could not be read just now. Try again, "+
-				"or ask the installation's operator.")
-		}
+		s.fail(w, r, err)
+		return
+	}
+	var buf bytes.Buffer
+	man, err := placement.ExportToZip(r.Context(), target, tid, sample, 0, &buf)
+	if err != nil {
+		s.exportRefused(w, r, sc, tid, app, in.Service, err)
 		return
 	}
 	done.Tables, done.Rows, done.Bytes = man.Totals.Tables, man.Totals.Rows, man.Totals.Bytes
 	if !s.recordExport(w, r, sc, tid, done) {
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
+	if n := len(man.UnprovenTables); n > 0 {
+		w.Header().Set("Matura-Export-Unproven-Tables", strconv.Itoa(n))
+	}
+	if man.Empty {
+		// said in words: a zip of empty files reads like an export that went wrong
+		detail := "This app holds no rows for your organisation in the tables it exports."
+		if len(man.UnprovenTables) > 0 {
+			detail = "No rows of your organisation were found, but some tables could not be shown to be readable: " +
+				"manifest.unproven_tables names them. Ask the installation's operator to test the export login."
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"format": datamap.ExportFormat, "empty": true, "detail": detail,
+			"manifest": man})
+		return
+	}
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+app+`-`+tid.String()+`-data-export.zip"`)
 	w.Header().Set("Content-Length", strconv.Itoa(buf.Len()))
-	w.Header().Set("Cache-Control", "no-store")
 	_, _ = io.Copy(w, &buf)
 }
 
@@ -127,4 +142,40 @@ func (s *Server) recordExport(w http.ResponseWriter, r *http.Request, sc store.S
 		return false
 	}
 	return true
+}
+
+// exportRefused answers an export that is not handed out and writes it to the organisation's log. The person who left
+// in the meantime does not keep it out of the log.
+func (s *Server) exportRefused(w http.ResponseWriter, r *http.Request, sc store.Scope, tid uuid.UUID, app,
+	service string, err error) {
+	var status int
+	var code, detail string
+	var big *datamap.ExportTooLargeError
+	var unproven *datamap.ExportUnprovenError
+	switch {
+	case errors.Is(err, store.ErrExportUnapproved), errors.Is(err, store.ErrExportMapChanged):
+		status, code, detail = http.StatusConflict, "export-unapproved", "No operator has approved this app's data "+
+			"map as it is now. Ask the installation's operator to approve it, then export again."
+	case errors.As(err, &big):
+		status, code, detail = http.StatusRequestEntityTooLarge, "export-too-large", "The app's data is larger than "+
+			strconv.FormatInt(big.MaxBytes>>20, 10)+" MiB, the most one download holds. Ask the installation's "+
+			"operator to export it with the command line."
+	case errors.As(err, &unproven):
+		s.log.WarnContext(r.Context(), "an app data export could not be shown to read the app's rows", "app", app,
+			"service", service, "tables", unproven.Tables)
+		status, code, detail = http.StatusBadGateway, "export-unproven", "The app's data could not be shown to be "+
+			"readable for your organisation, so nothing was exported. Ask the installation's operator to test the "+
+			"export login."
+	default:
+		// what the database said can name servers and tables: it goes to the log, and the person gets a plain line
+		s.log.WarnContext(r.Context(), "an app data export failed", "app", app, "service", service, "err", err)
+		status, code, detail = http.StatusBadGateway, "export-failed", "The app's data could not be read just now. "+
+			"Try again, or ask the installation's operator."
+	}
+	if err := s.store.RecordDataExportRefused(context.WithoutCancel(r.Context()), sc, tid,
+		store.ExportRefused{App: app, Service: service, Code: code}); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	problem(w, status, code, detail)
 }

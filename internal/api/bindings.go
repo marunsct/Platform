@@ -181,7 +181,7 @@ func (s *Server) appBindingCredentials(w http.ResponseWriter, r *http.Request) {
 		Tenant  *string `json:"tenant"`
 		Purpose string  `json:"purpose"`
 	}
-	if r.ContentLength != 0 && !decode(w, r, &in) {
+	if !decodeOptional(w, r, &in) {
 		return
 	}
 	if in.Purpose != "" && in.Purpose != "runtime" && in.Purpose != "migrate" {

@@ -728,7 +728,9 @@ func rlsForceSQL(schema, table string) string {
 // exportRowAlias names the sub-select; a column of that name would hide it, which Compile refuses.
 const exportRowAlias = "matura_export_row"
 
-// exportStmt reads the organisation's rows of a mapped table as JSON text.
+// exportStmt reads the organisation's rows of a mapped table as JSON text: per row its size in bytes and the text, or
+// null for the text of a row larger than the statement's last parameter. OFFSET 0 keeps the text from being made more
+// than once a row.
 func exportStmt(chain []link, family string, columns, order []string) stmt {
 	var b builder
 	where := b.pred(chain, family, 0)
@@ -744,7 +746,9 @@ func exportStmt(chain []link, family string, columns, order []string) stmt {
 		}
 		sort = " ORDER BY " + strings.Join(o, ", ")
 	}
-	return stmt{SQL: "SELECT row_to_json(" + exportRowAlias + ")::text FROM (SELECT " + strings.Join(cols, ", ") +
+	limit := b.param(argSpec{kind: argLimit}) + "::bigint"
+	return stmt{SQL: "SELECT octet_length(j)::bigint, CASE WHEN octet_length(j) <= " + limit + " THEN j END FROM (" +
+		"SELECT row_to_json(" + exportRowAlias + ")::text AS j FROM (SELECT " + strings.Join(cols, ", ") +
 		" FROM " + quote(chain[0].schema, chain[0].table) + " AS " + alias(0) + " WHERE " + where + sort + ") AS " +
-		exportRowAlias, args: b.args}
+		exportRowAlias + " OFFSET 0) AS s", args: b.args}
 }

@@ -21,16 +21,29 @@ type ExportTarget struct {
 	App    App
 	Map    datamap.Map
 	Access DataLoginAccess
+	// ApprovedHash is the map an operator approved; an export reads by no other. Empty for a link to the app's own
+	// export, for which Matura reads nothing.
+	ApprovedHash string
+	// OwnStorage is true when the organisation's rows are kept apart from the other organisations' (a schema, database
+	// or instance of its own), where the registered login may not reach: finding none then says nothing.
+	OwnStorage bool
 }
 
 // ErrNoExportLogin says that no tested export login is registered for the service: the operator has not set up
 // exporting this app's data.
 var ErrNoExportLogin = errors.New("exporting this app's data is not set up")
 
+// ErrExportUnapproved says that no operator approved the service's data map.
+var ErrExportUnapproved = errors.New("no operator approved this app's data map")
+
+// ErrExportMapChanged says that the data map is not the one an operator approved.
+var ErrExportMapChanged = errors.New("this app's data map changed since an operator approved it")
+
 // DataExportTarget finds what an export of the organisation's rows of an app service needs. The organisation must use
 // the app (a binding of the service exists), so that a member of one organisation can never name another's. When the
-// map links to the app's own export it needs no login: the target carries the map and no access. Otherwise it needs a
-// tested export login (ErrNoExportLogin).
+// map links to the app's own export it needs no login: the target carries the map and no access. Otherwise the map must
+// be the one an operator approved, as for a deletion (ErrExportUnapproved, ErrExportMapChanged), because the map alone
+// says which rows are the organisation's; and it needs a tested export login (ErrNoExportLogin).
 func (s *Store) DataExportTarget(ctx context.Context, sc Scope, km secrets.KeyManager, tenantID uuid.UUID, appSlug,
 	service string) (ExportTarget, error) {
 	var out ExportTarget
@@ -40,8 +53,9 @@ func (s *Store) DataExportTarget(ctx context.Context, sc Scope, km secrets.KeyMa
 			return err
 		}
 		var uses bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM binding WHERE tenant_id = $1 AND app_id = $2
-			AND service = $3)`, tenantID, app.ID, service).Scan(&uses); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT count(*) > 0, coalesce(bool_or(mode <> 'shared' OR dedicated), false)
+			FROM binding WHERE tenant_id = $1 AND app_id = $2 AND service = $3`, tenantID, app.ID, service).
+			Scan(&uses, &out.OwnStorage); err != nil {
 			return err
 		}
 		if !uses {
@@ -56,14 +70,24 @@ func (s *Store) DataExportTarget(ctx context.Context, sc Scope, km secrets.KeyMa
 	if err != nil || out.Map.ExportLink() != "" {
 		return out, err
 	}
-	// the login is the installation's, not the organisation's: read it as the installation, after the organisation's
-	// right to ask was settled above
+	// the approval and the login are the installation's, not the organisation's: read them as the installation, after
+	// the organisation's right to ask was settled above
 	err = s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `SELECT map_hash FROM app_data_map_approval WHERE app_id = $1 AND service = $2`,
+			out.App.ID, service).Scan(&out.ApprovedHash)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			return ErrExportUnapproved
+		case err != nil:
+			return err
+		case out.ApprovedHash != out.Map.Hash():
+			return ErrExportMapChanged
+		}
 		var id uuid.UUID
 		var host, db, user, sslmode, status string
 		var port int
 		var sealed []byte
-		err := tx.QueryRow(ctx, `SELECT id, host, port, database_name, username, sslmode, secret, status
+		err = tx.QueryRow(ctx, `SELECT id, host, port, database_name, username, sslmode, secret, status
 			FROM app_data_login WHERE app_id = $1 AND service = $2 AND purpose = 'export'`, out.App.ID, service).
 			Scan(&id, &host, &port, &db, &user, &sslmode, &sealed, &status)
 		if errors.Is(err, pgx.ErrNoRows) || (err == nil && status != "ok") {
@@ -95,5 +119,20 @@ func (s *Store) RecordDataExport(ctx context.Context, sc Scope, tenantID uuid.UU
 	return s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
 		return audit(ctx, tx, tenantID, "app.data.exported", "tenants/"+tenantID.String()+"/apps/"+done.App+"/data/"+
 			done.Service, done)
+	})
+}
+
+// ExportRefused is an export that was asked for and not handed out: a code, never what a server said.
+type ExportRefused struct {
+	App     string `json:"app"`
+	Service string `json:"service"`
+	Code    string `json:"code"`
+}
+
+// RecordDataExportRefused writes an export that was refused or failed to the organisation's audit log.
+func (s *Store) RecordDataExportRefused(ctx context.Context, sc Scope, tenantID uuid.UUID, no ExportRefused) error {
+	return s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
+		return audit(ctx, tx, tenantID, "app.data.export_refused", "tenants/"+tenantID.String()+"/apps/"+no.App+
+			"/data/"+no.Service, no)
 	})
 }
