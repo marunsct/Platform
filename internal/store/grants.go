@@ -40,6 +40,10 @@ type NewGrant struct {
 func (s *Store) CreateGrant(ctx context.Context, sc Scope, tenantID uuid.UUID, in NewGrant) (Grant, error) {
 	var out Grant
 	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
+		// before the membership's row, which createGrant locks, as every change of a membership takes them
+		if err := lockTenant(ctx, tx, tenantID); err != nil {
+			return err
+		}
 		var err error
 		out, err = createGrant(ctx, tx, tenantID, in)
 		return err
@@ -70,7 +74,8 @@ func createGrantNoted(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, in New
 		if !enabled {
 			return invalid("enable %s for this tenant before granting its roles", app.Slug)
 		}
-		m, err := getMember(ctx, tx, tenantID, in.UserID, false)
+		// locked, so that a removal under way ends first and no grant outlives it
+		m, err := getMember(ctx, tx, tenantID, in.UserID, true)
 		if err != nil || m.Status != "active" {
 			return invalid("the user is not an active member of this tenant")
 		}
@@ -142,12 +147,16 @@ func emitNoted(ctx context.Context, tx pgx.Tx, version int64, tenantID uuid.UUID
 	return revokeOnChange(ctx, tx, tenantID, typ, payload)
 }
 
+// roleFullAccess is the condition, on app a and its app_role r, that the role is the app's owner role or holds "*".
+const roleFullAccess = `(r.name = coalesce(a.manifest->>'owner_role', '') OR '*' = ANY(r.permissions))`
+
 // grantDefaultRoles is the join rule before access only through roles (RL-4 as it was; docs/review/2026-11-30-
 // portals-roles-linking.md §2.2), which grantOnJoin (collections.go) keeps for organisations whose change has not run
 // and for sign-up links made with grant_defaults: each enabled app's default role for the whole tenant, except apps in
-// skip (the join named roles for them) and apps where the member already has an active grant.
-func grantDefaultRoles(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID, skip map[string]bool) error {
-	rows, err := tx.Query(ctx, `SELECT a.slug, r.name FROM tenant_app ta
+// skip (the join named roles for them) and apps where the member already has an active grant. By a sign-up link
+// (signup), a default role with full access is left out and audited, as signupCollections does a collection.
+func grantDefaultRoles(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID, skip map[string]bool, signup bool) error {
+	rows, err := tx.Query(ctx, `SELECT a.slug, r.name, `+roleFullAccess+` FROM tenant_app ta
 		JOIN app a ON a.id = ta.app_id AND a.status = 'active'
 		JOIN app_role r ON r.app_id = a.id AND r.is_default
 		WHERE ta.tenant_id = $1 AND ta.status = 'enabled'
@@ -157,16 +166,26 @@ func grantDefaultRoles(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUI
 	if err != nil {
 		return err
 	}
-	type def struct{ app, role string }
+	type def struct {
+		app, role string
+		full      bool
+	}
 	defs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (def, error) {
 		var d def
-		return d, r.Scan(&d.app, &d.role)
+		return d, r.Scan(&d.app, &d.role, &d.full)
 	})
 	if err != nil {
 		return err
 	}
 	for _, d := range defs {
 		if skip[d.app] {
+			continue
+		}
+		if signup && d.full {
+			if err := audit(ctx, tx, tenantID, "authz.denied", "tenants/"+tenantID.String()+"/apps/"+d.app,
+				map[string]any{"reason": "signup-default-role-refused", "app": d.app, "role": d.role}); err != nil {
+				return err
+			}
 			continue
 		}
 		if _, err := createGrant(ctx, tx, tenantID, NewGrant{App: d.app, UserID: userID, Role: d.role}); err != nil {
@@ -384,9 +403,8 @@ func (s *Store) RevokeGrants(ctx context.Context, sc Scope, tenantID uuid.UUID, 
 			} else if err != nil {
 				return err
 			}
-			var grouped bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM scim_managed_grant WHERE tenant_id = $1
-				AND grant_id = $2)`, tenantID, id).Scan(&grouped); err != nil {
+			grouped, err := directoryGrant(ctx, tx, tenantID, id)
+			if err != nil {
 				return err
 			}
 			if grouped {
@@ -402,6 +420,14 @@ func (s *Store) RevokeGrants(ctx context.Context, sc Scope, tenantID uuid.UUID, 
 		return reconcileCollections(ctx, tx, tenantID, users)
 	})
 	return out, err
+}
+
+// directoryGrant says whether a directory group's mapping made the grant.
+func directoryGrant(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID) (bool, error) {
+	var grouped bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM scim_managed_grant WHERE tenant_id = $1 AND grant_id = $2)`,
+		tenantID, id).Scan(&grouped)
+	return grouped, err
 }
 
 // revokeGrant ends g, unless it has ended since it was read.
@@ -430,8 +456,9 @@ func revokeGrantNoted(ctx context.Context, tx pgx.Tx, g Grant, note map[string]a
 	return emitNoted(ctx, tx, v, g.TenantID, "grant.revoked", grantSubject(g), g, note)
 }
 
-// RevokeGrant revokes a grant by hand. One a role collection made is refused (CollectionGrantError, 409); a
-// collection the person holds that wants the role grants it again at once.
+// RevokeGrant revokes a grant by hand. One a role collection made is refused (CollectionGrantError, 409), and so is
+// one a directory group's mapping made (ErrConflict); a collection the person holds that wants the role grants it
+// again at once.
 //
 // Locks: a tenant that uses collections is locked first (lockTenant), before the grant's row, as every change that
 // reconciles collections takes them; locking the tenant after the row would let this wait for a collection's change
@@ -451,6 +478,12 @@ func (s *Store) RevokeGrant(ctx context.Context, sc Scope, tenantID, id uuid.UUI
 		// a grant a role collection made goes with the collection (collections.go)
 		if err := refuseCollectionGrant(ctx, tx, g); err != nil {
 			return err
+		}
+		if grouped, err := directoryGrant(ctx, tx, tenantID, id); err != nil {
+			return err
+		} else if grouped {
+			return conflictf("a directory group gives this role; change the group's mapping, or the person's groups in " +
+				"the directory")
 		}
 		if err := revokeGrant(ctx, tx, g); err != nil {
 			return err

@@ -90,7 +90,25 @@ func addMemberFrom(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID, r
 			return m, err
 		}
 	}
-	return m, emit(ctx, tx, v, tenantID, "membership.added", memberSubject(tenantID, userID), m)
+	if err := emit(ctx, tx, v, tenantID, "membership.added", memberSubject(tenantID, userID), m); err != nil {
+		return m, err
+	}
+	if cur.Status == "removed" {
+		return m, sendProfile(ctx, tx, userID)
+	}
+	return m, nil
+}
+
+// sendProfile tells apps a person's profile as it is, for one who comes back: while they were away its changes were
+// not sent (appChangeFilter). It carries the profile's own version, so an app that is up to date ignores it. Nothing
+// changed, so nothing is audited.
+func sendProfile(ctx context.Context, tx pgx.Tx, userID uuid.UUID) error {
+	u, err := scanUser(tx.QueryRow(ctx, `SELECT `+userCols+` FROM app_user WHERE id = $1`, userID))
+	if err != nil {
+		return err
+	}
+	_, err = queueEvent(ctx, tx, u.Version, uuid.Nil, "user.updated", "users/"+userID.String(), u)
+	return err
 }
 
 // AddMember adds a user with an account. They get the role collections given to everyone who joins and their

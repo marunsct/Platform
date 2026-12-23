@@ -134,6 +134,49 @@ func (s *Store) ApplyManifest(ctx context.Context, sc Scope, m Manifest, dryRun 
 	return out, nil
 }
 
+// PublicApp is an app as people who are not operators see it: its client id is empty and its manifest the public part.
+type PublicApp struct {
+	App
+	Manifest PublicManifest `json:"manifest"` // in place of App's
+	// Used says that an organisation of the person's has the app, or had it and turned it off. An app that is not used
+	// is listed for them to enable: its manifest holds the names alone.
+	Used bool `json:"-"`
+}
+
+// ListAppsFor lists the apps that the organisations the user is an active member of have enabled or turned off, or,
+// when tenant is not nil, that one alone (an agent's token is for one organisation). Owners and admins, who enable
+// apps, get every other active app too, by name; not with a tenant, because an agent enables none.
+func (s *Store) ListAppsFor(ctx context.Context, userID uuid.UUID, tenant *uuid.UUID) ([]PublicApp, error) {
+	var out []PublicApp
+	// operator scope: which apps an organisation has is readable in its own scope only, and this asks for several
+	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT `+appCols+`, used FROM (SELECT app.*, EXISTS (
+				SELECT 1 FROM tenant_app ta JOIN membership m ON m.tenant_id = ta.tenant_id
+				WHERE ta.app_id = app.id AND m.user_id = $1 AND m.status = 'active'
+					AND ($2::uuid IS NULL OR m.tenant_id = $2)) AS used FROM app WHERE status = 'active') a
+			WHERE used OR ($2::uuid IS NULL AND EXISTS (SELECT 1 FROM membership m WHERE m.user_id = $1
+				AND m.status = 'active' AND m.tenant_role IN ('owner', 'admin')))
+			ORDER BY slug`, userID, tenant)
+		if err != nil {
+			return err
+		}
+		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (PublicApp, error) {
+			var used bool
+			a, err := scanApp(rowAnd{r, []any{&used}})
+			p := PublicApp{App: a, Manifest: PublicManifest{Slug: a.Slug, Name: a.Name}, Used: used}
+			if used {
+				p.Manifest = a.Manifest.Public()
+			}
+			p.App.Manifest, p.ClientID = Manifest{}, ""
+			return p, err
+		})
+		return err
+	})
+	return out, err
+}
+
+// ListApps lists every active app with its whole manifest, for operators and maturad itself (ListAppsFor for anyone
+// else).
 func (s *Store) ListApps(ctx context.Context) ([]App, error) {
 	var out []App
 	err := s.tx(ctx, Scope{}, func(tx pgx.Tx) error {

@@ -618,7 +618,7 @@ func grantOnJoin(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID, j J
 		return mapErr(err)
 	}
 	if !j.NoDefaults && (j.Defaults || before) {
-		if err := grantDefaultRoles(ctx, tx, tenantID, userID, j.Named); err != nil {
+		if err := grantDefaultRoles(ctx, tx, tenantID, userID, j.Named, j.Source == "signup_link"); err != nil {
 			return err
 		}
 	}
@@ -672,7 +672,45 @@ func collectionIDsByName(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, nam
 	return out, nil
 }
 
-// joinCollections gives a person who joins the collections the join names and those given to everyone who joins.
+// collectionFullAccess is the condition, on role_collection c, that it holds an app's owner role or a role holding "*"
+// (RoleCollectionItem.FullAccess).
+const collectionFullAccess = `EXISTS (SELECT 1 FROM role_collection_item i JOIN app a ON a.id = i.app_id
+	JOIN app_role r ON r.app_id = i.app_id AND r.name = i.role
+	WHERE i.tenant_id = c.tenant_id AND i.collection_id = c.id
+		AND `+roleFullAccess+`)`
+
+// auditJoinCollectionsRefused records the collections given to everyone who joins that a join by a sign-up link does
+// not give, as signupCollections records those the link names.
+func auditJoinCollectionsRefused(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) error {
+	rows, err := tx.Query(ctx, `SELECT c.id, c.name FROM role_collection c
+		WHERE c.tenant_id = $1 AND c.on_join AND `+collectionFullAccess+` ORDER BY c.id`, tenantID)
+	if err != nil {
+		return err
+	}
+	type refused struct {
+		id   uuid.UUID
+		name string
+	}
+	list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (refused, error) {
+		var c refused
+		return c, r.Scan(&c.id, &c.name)
+	})
+	if err != nil {
+		return err
+	}
+	for _, c := range list {
+		if err := audit(ctx, tx, tenantID, "authz.denied", collectionTarget(tenantID, c.id),
+			map[string]any{"reason": "signup-collection-refused", "detail": fmt.Sprintf("a sign-up link does not give the "+
+				"role collection %q, which everyone who joins gets: it holds an app's owner role or a role that holds "+
+				"every permission", c.name)}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// joinCollections gives a person who joins the collections the join names and those given to everyone who joins;
+// by a sign-up link, not those of the latter that hold full access.
 func joinCollections(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID, j Join) error {
 	switch j.Source {
 	case "manual", "invitation", "signup_link", "directory":
@@ -683,15 +721,22 @@ func joinCollections(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID,
 	if named == nil {
 		named = []uuid.UUID{}
 	}
+	// a sign-up link gives no full access, by the collections for everyone who joins either
+	signup := j.Source == "signup_link"
+	if signup && !j.Member {
+		if err := auditJoinCollectionsRefused(ctx, tx, tenantID); err != nil {
+			return err
+		}
+	}
 	rows, err := tx.Query(ctx, `INSERT INTO role_collection_assignment (id, tenant_id, collection_id, subject, user_id,
 			source, created_by)
 		SELECT gen_random_uuid(), $1, c.id, 'user', $2, $3, $4 FROM role_collection c
-		WHERE c.tenant_id = $1 AND ((c.on_join AND NOT $6) OR c.id = ANY($5))
+		WHERE c.tenant_id = $1 AND ((c.on_join AND NOT $6 AND NOT ($7 AND `+collectionFullAccess+`)) OR c.id = ANY($5))
 		  AND EXISTS (SELECT 1 FROM membership m JOIN app_user u ON u.id = m.user_id
 		              WHERE m.tenant_id = $1 AND m.user_id = $2 AND m.status <> 'removed' AND u.kind = 'human')
 		ON CONFLICT (collection_id, user_id) WHERE subject = 'user' DO NOTHING
 		RETURNING id, collection_id, (SELECT name FROM role_collection x WHERE x.id = collection_id)`,
-		tenantID, userID, j.Source, j.By, named, j.Member)
+		tenantID, userID, j.Source, j.By, named, j.Member, signup)
 	if err != nil {
 		return err
 	}
@@ -1016,6 +1061,11 @@ func (s *Store) CreateRoleCollection(ctx context.Context, sc Scope, tenantID uui
 		if err != nil {
 			return err
 		}
+		if in.OnJoin && slices.ContainsFunc(items, func(it checkedItem) bool { return it.FullAccess }) {
+			if err := refuseWhileSignupLink(ctx, tx, tenantID); err != nil {
+				return err
+			}
+		}
 		id, err := createCollection(ctx, tx, tenantID, name, description, in.OnJoin, items, nilIfZero(ActorFrom(ctx).ID))
 		if err != nil {
 			return err
@@ -1056,10 +1106,24 @@ func usableSignupLinkNames(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUI
 	return named, err
 }
 
+// refuseWhileSignupLink refuses a collection given to everyone who joins that holds full access while a sign-up link
+// works: whoever comes by the link would not get it.
+func refuseWhileSignupLink(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) error {
+	var usable bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM signup_link WHERE tenant_id = $1 AND state = 'active'
+		AND expires_at > now() AND used < max_uses)`, tenantID).Scan(&usable); err != nil || !usable {
+		return err
+	}
+	return invalid("this organisation has a sign-up link that works: a collection given to everyone who joins cannot " +
+		"hold an app's owner role or a role that holds every permission; give such roles to people one by one, or " +
+		"revoke the link")
+}
+
 // UpdateRoleCollection changes a collection (ifVersion, when not 0, must be its version). New roles reach everyone
 // who holds it and removed ones go from everyone that nothing else gives them, in this transaction for up to
 // CollectionInRequest people; above that the answer's State is applying and the worker finishes. A sign-up link that
-// works and names the collection refuses an added role that is an app's owner role or holds "*".
+// works and names the collection refuses an added role that is an app's owner role or holds "*"; any that works refuses
+// a change of the roles or of on_join that leaves such a role in a collection given to everyone who joins.
 func (s *Store) UpdateRoleCollection(ctx context.Context, sc Scope, tenantID, id uuid.UUID, p RoleCollectionPatch,
 	ifVersion int64) (RoleCollection, error) {
 	var out RoleCollection
@@ -1090,6 +1154,12 @@ func (s *Store) UpdateRoleCollection(ctx context.Context, sc Scope, tenantID, id
 		}
 		change := map[string]any{}
 		state := cur.State
+		full := slices.ContainsFunc(cur.Items, func(it RoleCollectionItem) bool { return it.FullAccess })
+		if p.OnJoin != nil && p.Items == nil && onJoin && full {
+			if err := refuseWhileSignupLink(ctx, tx, tenantID); err != nil {
+				return err
+			}
+		}
 		if p.Items != nil {
 			items, err := checkCollectionItems(ctx, tx, tenantID, *p.Items)
 			if err != nil {
@@ -1120,6 +1190,11 @@ func (s *Store) UpdateRoleCollection(ctx context.Context, sc Scope, tenantID, id
 				if named {
 					return invalid("a sign-up link gives this collection: it cannot hold an app's owner role or a " +
 						"role that holds every permission; give such roles to people one by one")
+				}
+			}
+			if onJoin && slices.ContainsFunc(items, func(it checkedItem) bool { return it.FullAccess }) {
+				if err := refuseWhileSignupLink(ctx, tx, tenantID); err != nil {
+					return err
 				}
 			}
 			if len(added)+len(removed) > 0 {

@@ -413,7 +413,7 @@ func (s *Store) RecordDataLoginTest(ctx context.Context, sc Scope, loginID uuid.
 		}
 		return audit(ctx, tx, uuid.Nil, "app.data_login.tested", dataLoginTarget(app, out.Service, out.Purpose),
 			map[string]any{"app": app, "service": out.Service, "purpose": out.Purpose,
-				"secret_fingerprint": out.Fingerprint, "status": status, "result": json.RawMessage(raw)})
+				"status": status, "result": json.RawMessage(raw)})
 	})
 	return out, err
 }

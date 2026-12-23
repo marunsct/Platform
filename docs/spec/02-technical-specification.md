@@ -268,8 +268,8 @@ operator roles for people later.
 | Workspaces | `GET/POST /v1/tenants/{tid}/workspaces`, `PATCH …/{wid}` (archive by status) |
 | Members | `GET/POST /v1/tenants/{tid}/members`, `PATCH/DELETE …/{uid}` (only owners and operators change, deactivate, reactivate or remove an owner, whether or not that membership is active; the last active owner stays) |
 | Invitations | `POST/GET /v1/tenants/{tid}/invitations`, `POST …/{id}:resend`, `DELETE …/{id}`, `POST /v1/invitations:accept`; unauthenticated: `GET /invitations/accept` (page), `GET /invitations/preview?token=` (§5.1) |
-| Apps | `PUT /admin/v1/apps/{slug}` (apply manifest), `GET /v1/apps`, `GET /v1/tenants/{tid}/apps`, `PUT/DELETE /v1/tenants/{tid}/apps/{app}` |
-| App roles | `GET /v1/apps/{slug}/roles`; operators: `POST /admin/v1/apps/{slug}/roles`, `PATCH/DELETE /admin/v1/apps/{slug}/roles/{name}` (RL-8 to RL-11) |
+| Apps | `PUT /admin/v1/apps/{slug}` (apply manifest), `GET /v1/apps` (operators: every app, with its manifest; anyone else: the apps that tenants they are an active member of have enabled or turned off, with the manifest's public part, `store.PublicManifest`, and for a tenant's owner or admin the names of the others, to enable them; an agent's token: those of its tenant), `GET /v1/tenants/{tid}/apps`, `PUT/DELETE /v1/tenants/{tid}/apps/{app}` |
+| App roles | `GET /v1/apps/{slug}/roles` (for operators, and members of a tenant that has or had the app; else 404); operators: `POST /admin/v1/apps/{slug}/roles`, `PATCH/DELETE /admin/v1/apps/{slug}/roles/{name}` (RL-8 to RL-11) |
 | Grants | `GET/POST /v1/tenants/{tid}/grants`, `DELETE …/{id}` |
 | Users | `GET /v1/me`, `GET /v1/me/tenants[?app=&q=]` (§6), `GET /v1/me/export`, `DELETE /v1/me` (§14.2); operators: `GET /admin/v1/users`, `GET/PATCH/DELETE /admin/v1/users/{uid}`, `POST …/{uid}:revoke-tokens` (§5.3) |
 | Bindings | app: `GET /v1/apps/{app}/bindings[/{service}]?tenant=`, `PUT …/{service}`, `POST …/{service}:ready`, `:deleted`, `/credentials`; operators: `PUT /admin/v1/tenants/{tid}/apps/{app}/bindings/{service}/instance` (§7.9) |
@@ -812,6 +812,10 @@ itself. Every other role is a `role_grant` row, made by hand, by a SCIM group ma
 (remembered in `role_collection_grant`, as SCIM's are in `scim_managed_grant`). A person with no grant in an app gets
 a token with no roles and no permissions, and no tile. Join paths call one function, `grantOnJoin`: the roles and
 collections the invitation or sign-up link names, the collections with `on_join`, then the person's directory groups.
+A sign-up link gives no collection that holds an app's owner role or a role holding `*`, named by it or `on_join`: one
+left out is audited (`authz.denied`, reason `signup-collection-refused`), and while a link works such a collection
+cannot be made, or changed to be, `on_join` (422), nor a link made while there is one (422). The same holds for the
+default roles of a link with `grant_defaults` (`signup-default-role-refused`).
 
 **The reconciler of role collections** (`reconcileCollections`) runs in the transaction of every change that can
 alter what someone holds: a collection's roles change, it is given or taken, a person joins, is reactivated or leaves,
@@ -819,7 +823,7 @@ an app is enabled, a role is renamed or deleted, a directory group's members or 
 by hand. It grants each wanted role (an active member, an active and enabled app, an existing role, an active
 workspace) that the person does not hold, and revokes a collection's grant that no collection of the person wants any
 more; a role also held by hand gets no second grant. Revoking a collection's grant by hand answers 409 naming the
-collection. Up to 1,000 affected people are handled in the request under the tenant's lock; above that the request
+collection; one a directory group's mapping made answers 409 too. Up to 1,000 affected people are handled in the request under the tenant's lock; above that the request
 answers 202, the collection is `applying`, and the role collections worker (the replica that holds its leader lock)
 applies it in batches of 500. Limits: 100 collections per tenant, 50 roles per collection. Audit:
 `role_collection.created`, `.updated` (with the roles added and removed), `.deleted`, `.assigned`, `.unassigned`.
@@ -3358,6 +3362,9 @@ prunes them 45 minutes later, at the earliest an hour after `not_before`. The re
 most once a second per replica and again after any write on the replica, so a revocation stops maturad access
 within a second on every replica and at once on the one that made it. A revoked token answers 401
 `token-revoked` with `WWW-Authenticate: Bearer …, error="invalid_token"`.
+A person's token is good in every tenant of theirs, whichever its `tid` names. So a revocation of all of a person's
+tokens for one tenant also covers, on that tenant's routes (`/v1/tenants/{tid}…` and its Portal API), their older tokens for another tenant
+or for none; `/v1/me` and their other tenants keep taking those.
 
 **Apps** get `matura.revocation.created` by webhook and in the change feed, filtered like other events: a tenant's
 revocations go to apps the tenant enabled; revocations everywhere go to apps of every tenant the user belongs to.

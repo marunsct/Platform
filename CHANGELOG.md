@@ -506,6 +506,22 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   hold's back-off; overriding a hold and the login's connection test were open to a broad token scope; a large
   database was scanned in full every hour within a fixed minute; the password fingerprint of a check login went to the
   audit log; identifiers could hold invisible format characters.
+- **`GET /v1/apps` answers by who asks.** Operators get every app with its whole manifest. Anyone else gets the apps
+  that organisations they are an active member of have enabled or turned off, with the public part of the manifest
+  (names, roles, permissions, launch, `owner_role`, `default_role`, `tenancy.workspace_scoped`, `integration.profile`)
+  and an empty `client_id`; an agent's token gets those of its organisation. Owners and admins also get the names of
+  the other apps, to enable them. `GET /v1/apps/{app}/roles` answers 404 for apps no organisation of the caller's has
+  or had, and the portal's Roles page lists only those the organisation has or had.
+- **A sign-up link gives no full access through "everyone who joins" collections.** One that holds an app's owner role
+  or a role with every permission is left out of such a join and audited; while a link works, such a collection cannot
+  be made or changed to be given to everyone who joins, and while there is one no link can be made (422). The same
+  holds for the default roles of a link with `grant_defaults`. Other ways of joining give them as before.
+- **An organisation's revocation of a member's tokens covers all its routes:** `/v1/tenants/{tid}…` and `/v1/portal/{org}` refuse the member's
+  older tokens whichever organisation they name (401 `token-revoked`). `/v1/me` and other organisations take them.
+- **Apps get profile changes of members only.** `matura.user.*` events and a snapshot's `users` leave out people who
+  left the organisation; `matura.user.deleted` still reaches the apps of organisations they left. When someone comes
+  back, `matura.user.updated` follows `matura.membership.added` with their profile as it is.
+- The audit event `app.data_login.tested` no longer carries the password's fingerprint. Events already stored keep it.
 - Erasure left a person's SCIM records (userName, externalId, addresses, names, enterprise attributes) and group
   memberships behind, and the audit log still showed their userName and externalId. Both are removed, also for people
   erased before this release (migration 0099).
@@ -586,6 +602,9 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   refuses them fails the test.
 - With Anthropic, the assistant's input tokens include those read from and written to the prompt cache, so plan
   limits and the daily budget count the same thing for every provider. Recorded use rises accordingly.
+- `DELETE /v1/tenants/{tid}/grants/{id}` refuses a grant a directory group's mapping made (409), as revoking several
+  does. A role cannot be granted to a member while they are being removed. Ending one's own session can be asked again
+  when storing its revocation failed.
 - **`TestInvitationsPaged` failed now and then** because it compared the invitations' `created_at` as strings, and
   times are written with trailing zeros left off (`…05.123Z` is earlier than `…05.1231Z` but sorts after it). The list
   itself was already in a fixed order (created time, then id, newest first, in the query and in the cursor); the test now

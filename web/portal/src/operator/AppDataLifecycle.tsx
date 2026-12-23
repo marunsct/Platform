@@ -385,7 +385,7 @@ function Approval({ slug, svc, onChanged }: { slug: string; svc: DataService; on
         title={`Approve the data map of ${svc.service}?`}
         description={
           <>
-            You approve what a deletion removes: {svc.tables} table{svc.tables === 1 ? "" : "s"}, {svc.delete_by === "app" ? "which the app deletes itself" : "which " + who + " when an organisation is deleted"}. The map has the hash{" "}
+            You approve what a deletion removes: {svc.tables} table{svc.tables === 1 ? "" : "s"}, {svc.delete_by === "app" ? "which the app deletes itself" : "which " + who + " when an organisation is deleted"}. An organisation's export of its app data follows the same map. The map has the hash{" "}
             <span className="font-mono break-all">{svc.hash}</span>. A change to the map needs a new approval.
           </>
         }

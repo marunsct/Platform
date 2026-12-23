@@ -172,7 +172,7 @@ function DataLine({ result: r }: { result: ApplyResult }) {
       )}
       {deletion.length ? (
         <p>
-          <Badge tone="warning">changes what Matura deletes or checks</Badge> An operator approves a changed map again before Matura deletes by it.
+          <Badge tone="warning">changes what Matura deletes or checks</Badge> An operator approves a changed map again before Matura deletes or exports by it.
         </p>
       ) : null}
     </section>

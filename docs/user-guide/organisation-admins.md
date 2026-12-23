@@ -434,14 +434,16 @@ Your organisation's own export lists where each app keeps your data. For an app 
 your rows, you can also download the data itself: one file per table and a `manifest.json` that lists, for each file,
 how many rows it holds and a SHA-256 you can check. Only owners can do this.
 
-1. Ask: `POST /v1/tenants/{tid}/apps/{app}/data-export` (the portal has no button for it yet). The answer is a zip.
+1. Ask: `POST /v1/tenants/{tid}/apps/{app}/data-export` (the portal has no button for it yet). The answer is a
+   zip, or a short JSON answer when the app holds no rows for your organisation.
 2. Open `manifest.json` first. It says which tables are in the zip, how many rows each has, and which tables or
    columns were left out and why.
 
 What you will not find: other organisations' rows (never read), columns the app marks secret (an encrypted key, a token's
 hash), and files the app keeps outside its database. If the app has an export of its own, the answer is its address
-instead: use it. If the answer says exporting is not set up, ask your installation's operator. A very large export
-(over 64 MiB) is refused; the operator can make it from the command line. Every export is recorded in your audit log
+instead: use it. If the answer says exporting is not set up, that the
+map waits for approval, or that the data could not be shown to be readable, ask your installation's operator: nothing was
+exported. A very large export (over 64 MiB) is refused; the operator can make it from the command line. Every export is recorded in your audit log
 (`app.data.exported`), with the tables and numbers of rows, never a row.
 
 ## How to answer a support request

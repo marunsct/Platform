@@ -65,12 +65,17 @@ func (s *Store) Sequence(ctx context.Context) (int, error) {
 }
 
 // appChangeFilter limits outbox rows to what one app may see (technical specification §8): its own manifest and
-// roles, tenants that enabled it, its own grants and placements, and users who belong to those tenants. SCIM group
+// roles, tenants that enabled it, its own grants and placements, and users who belong to those tenants. Of a person
+// who left them it still gets the account's deletion, to erase them, and the revocations of their tokens. SCIM group
 // membership events are for the OpenFGA syncer only (apps get the grants groups make).
 // $1 is the app id, $2 its slug.
 const appChangeFilter = `(o.type NOT LIKE 'matura.scim_group.%' AND (
 	(o.type LIKE 'matura.app.%' AND (o.subject = 'apps/' || $2 OR o.subject LIKE 'apps/' || $2 || '/%'))
-	OR ((o.type LIKE 'matura.user.%' OR (o.type = 'matura.revocation.created' AND o.tenant_id IS NULL)) AND EXISTS (
+	OR (o.type LIKE 'matura.user.%' AND EXISTS (
+		SELECT 1 FROM membership m JOIN tenant_app ta ON ta.tenant_id = m.tenant_id
+		WHERE m.user_id = coalesce(o.payload->>'user_id', o.payload->>'id')::uuid AND ta.app_id = $1 AND ta.status = 'enabled'
+			AND (m.status <> 'removed' OR o.type = 'matura.user.deleted')))
+	OR (o.type = 'matura.revocation.created' AND o.tenant_id IS NULL AND EXISTS (
 		SELECT 1 FROM membership m JOIN tenant_app ta ON ta.tenant_id = m.tenant_id
 		WHERE m.user_id = coalesce(o.payload->>'user_id', o.payload->>'id')::uuid AND ta.app_id = $1 AND ta.status = 'enabled'))
 	OR (o.tenant_id IS NOT NULL
@@ -398,7 +403,7 @@ func (out *Snapshot) readPart(ctx context.Context, tx pgx.Tx, app App, tenantID 
 		}
 	case "users":
 		rows, qerr := tx.Query(ctx, `SELECT `+userCols+` FROM app_user WHERE id IN
-			(SELECT user_id FROM membership WHERE tenant_id = $1) AND id > $2 ORDER BY id LIMIT $3`, tenantID, after, limit)
+			(SELECT user_id FROM membership WHERE tenant_id = $1 AND status <> 'removed') AND id > $2 ORDER BY id LIMIT $3`, tenantID, after, limit)
 		if qerr != nil {
 			return 0, uuid.Nil, qerr
 		}

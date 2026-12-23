@@ -41,6 +41,7 @@ commands:
   grants   print the statements that make a least-privilege login (--purpose check|delete|export --role NAME)
   rls      print the row-level security statements of the map, for the app's own migration (--check: lint a database)
   export   write one organisation's rows of the mapped tables to a folder, a file per table (--tenant ID --out DIR)
+           (exit 3 when it could not show that the login reads the organisation's rows; nothing is kept)
   delete   delete an organisation's rows by the map (--tenant ID --confirm-org ID, the same id again), or
            --dry-run: the counts, in the order the deletion takes, and nothing written
 

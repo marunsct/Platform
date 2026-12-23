@@ -206,7 +206,7 @@ func TestDataLoginRegistration(t *testing.T) {
 	if err := st.RemoveDataLogin(ctx, op, "notes", "main", "check"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("remove again: %v", err)
 	}
-	// the installation's log names the changes, with the fingerprint and never the password
+	// the installation's log names the changes, never the password nor its fingerprint
 	rows, err := su.Query(ctx, `SELECT action, data::text FROM audit_event WHERE tenant_id IS NULL
 		AND action LIKE 'app.data_login.%' ORDER BY seq`)
 	if err != nil {
@@ -220,6 +220,9 @@ func TestDataLoginRegistration(t *testing.T) {
 		}
 		if strings.Contains(data, "s3cret-pw") || strings.Contains(data, "another-pw") {
 			t.Errorf("%s: %s", action, data)
+		}
+		if strings.Contains(data, "fingerprint") || strings.Contains(data, l.Fingerprint) {
+			t.Errorf("%s holds the fingerprint: %s", action, data)
 		}
 		actions = append(actions, action)
 	}

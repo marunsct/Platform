@@ -52,6 +52,42 @@ type Manifest struct {
 	Events *Events `json:"events,omitempty"`
 }
 
+// PublicManifest is the part of a manifest that people who are not operators read (GET /v1/apps): what the app is
+// called, how it is opened, and its roles and permissions. What it says of the app's own set-up (its client, data,
+// services, events, authorization model) is not in it; a new field of Manifest stays out until it is added here.
+type PublicManifest struct {
+	Slug        string             `json:"slug"`
+	Name        string             `json:"name"`
+	Permissions []PermissionDef    `json:"permissions,omitempty"`
+	Roles       []RoleDef          `json:"roles,omitempty"`
+	DefaultRole string             `json:"default_role"`
+	OwnerRole   string             `json:"owner_role,omitempty"`
+	Tenancy     PublicTenancy      `json:"tenancy"`
+	Launch      *Launch            `json:"launch,omitempty"`
+	Integration *PublicIntegration `json:"integration,omitempty"`
+}
+
+// PublicTenancy is the part of a manifest's tenancy in PublicManifest.
+type PublicTenancy struct {
+	WorkspaceScoped bool `json:"workspace_scoped"`
+}
+
+// PublicIntegration is the part of a manifest's integration in PublicManifest.
+type PublicIntegration struct {
+	Profile string `json:"profile"`
+}
+
+// Public is the part of the manifest for people who are not operators.
+func (m Manifest) Public() PublicManifest {
+	out := PublicManifest{Slug: m.Slug, Name: m.Name, Permissions: m.Permissions, Roles: m.Roles,
+		DefaultRole: m.DefaultRole, OwnerRole: m.OwnerRole,
+		Tenancy: PublicTenancy{WorkspaceScoped: m.Tenancy.WorkspaceScoped}, Launch: m.Launch}
+	if m.Integration != nil {
+		out.Integration = &PublicIntegration{Profile: m.Integration.Profile}
+	}
+	return out
+}
+
 // Launch is where the launcher sends a member to open the app in an organisation (contract §2.4). The tile opens
 // maturad's launch address first, which records the organisation for the person's sign-in session and the app's
 // client (launchchoice.go), then sends the browser to URL. What URL is decides what the app gets:

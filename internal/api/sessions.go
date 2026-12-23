@@ -123,15 +123,16 @@ func (s *Server) deleteMySession(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusNotFound, "not-found", "not found")
 		return
 	}
-	if err := s.kc.DeleteSession(r.Context(), id); err != nil {
-		s.kcFail(w, r, err)
-		return
-	}
+	// the revocation first: Keycloak still lists the session if writing it fails, so asking again ends both
 	if err := s.revokeTokens(r.Context(), store.Scope{Operator: true}, uuid.Nil, p.UserID, id, store.RevokeSessionEnded); err != nil {
 		s.fail(w, r, err)
 		return
 	}
 	s.auditKeycloak(r, uuid.Nil, "session.revoked", "users/"+p.UserID.String()+"/sessions/"+id, nil)
+	if err := s.kc.DeleteSession(r.Context(), id); err != nil && !errors.Is(err, keycloak.ErrNotFound) {
+		s.kcFail(w, r, err)
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -157,12 +158,13 @@ func (s *Server) signOutEverywhere(w http.ResponseWriter, r *http.Request) {
 			if x.ID == p.SessionID {
 				continue
 			}
-			if err := s.kc.DeleteSession(r.Context(), x.ID); err != nil && !errors.Is(err, keycloak.ErrNotFound) {
-				s.kcFail(w, r, err)
-				return
-			}
+			// the revocation first, as deleteMySession does
 			if err := s.revokeTokens(r.Context(), store.Scope{Operator: true}, uuid.Nil, p.UserID, x.ID, store.RevokeSessionEnded); err != nil {
 				s.fail(w, r, err)
+				return
+			}
+			if err := s.kc.DeleteSession(r.Context(), x.ID); err != nil && !errors.Is(err, keycloak.ErrNotFound) {
+				s.kcFail(w, r, err)
 				return
 			}
 			n++

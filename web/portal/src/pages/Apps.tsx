@@ -200,6 +200,8 @@ function AppCard({ app, ta, grants, members, workspaces, bindings, open, onOpen 
     },
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: keys.tenantApps(tid) });
+      // of an app never enabled before, the list held the name alone
+      void qc.invalidateQueries({ queryKey: keys.apps });
       void qc.invalidateQueries({ queryKey: bindingKeys.tenant(tid) });
     },
   });
