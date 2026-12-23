@@ -175,6 +175,9 @@ describe("the loaders of a record's page", () => {
     "GET /v1/apps/notes/roles": none,
     "GET /admin/v1/apps/notes/secrets": none,
     "GET /admin/v1/apps/notes/webhooks": none,
+    "GET /admin/v1/apps/notes/data": none,
+    "GET /admin/v1/apps/notes/isolation": none,
+    "GET /admin/v1/data-runs": none,
   };
   const quiet = async (calls: string[]) => {
     let seen = -1;

@@ -117,6 +117,10 @@ role_collection_assignment(id, tenant_id, collection_id, subject user|group, use
                            source manual|invitation|signup_link|directory, created_by, created_at)
 role_collection_grant(tenant_id, grant_id → role_grant, collection_id, user_id)   PK(tenant_id, grant_id, collection_id)
 user_identity(user_id → app_user, alias, external_username, first_seen_at)         PK(user_id, alias)   (0074)
+launch_choice(user_id → app_user, session_id, client_id, tenant_id → tenant, chosen_at)
+                                                       PK(user_id, session_id, client_id)   12 h   (0102, §6)
+launch_ticket(nonce PK, expires_at)                    used launch tickets, an hour past expiry  (0102)
+launch_key(id, secret (sealed), created_at)            signs launch tickets; rotated every 30 days  (0102)
 ```
 
 Migration 0073 also adds `invitation.collections` and `signup_link.collections` (`jsonb`, ids of role collections) and
@@ -245,7 +249,8 @@ address as apps' secrets (401 when unknown, expired or revoked). A known one act
 (the audit log's actor is kind `operator-token` with the token's id, as are the request log's `principal_kind` and
 `principal_id`), and reaches only the routes its scopes name in one table (`internal/api/operatortokens.go`):
 `apps:write`, `evidence:write`, `readiness:read`, `tenants:read`, `tenants:write`, `service-instances:write`,
-`keys:rewrap`, `audit:read`. Every other route answers 403 `operator-token-scope`: making or managing tokens, people's
+`keys:rewrap`, `audit:read`, `data:read`, `data:write`, `data-logins:write`, and `app-conformance:<app slug>` (kit
+runs of that app only: `POST /admin/v1/evidence` of kind `app-conformance`, which `evidence:write` does not record). Every other route answers 403 `operator-token-scope`: making or managing tokens, people's
 accounts, support access, owner invitations, billing, the assistant's settings, changing the installation log's
 destinations, and everything a member of an organisation does. A route added under `/admin/v1` is closed to tokens
 until it is given a scope or a reason (a test enforces it). Its making, first use and revocation are recorded in the
@@ -281,7 +286,7 @@ operator roles for people later.
 | Enterprise SSO | `GET/POST /v1/tenants/{tid}/domains`, `POST …/domains/{domain}:verify`, `DELETE …/domains/{domain}`, `GET/POST/DELETE /v1/tenants/{tid}/sso`; public: `GET /v1/sso/discover?email=` (§17) |
 | Privacy | `GET/POST /v1/tenants/{tid}/exports`, `GET …/exports/{id}`, `GET …/exports/{id}/download` (§14.1); `GET/PUT /v1/tenants/{tid}/retention` (§14.4) |
 | Readiness | operators: `GET /admin/v1/readiness`, `GET/POST /admin/v1/evidence`; unauthenticated, off by default: `GET /trust`, `GET /trust.json` (§15) |
-| Internal (Keycloak) | `POST /internal/v1/tenant-choices {user_id, client_id, idp_alias?}` → `{mode, items, preselected}` (§6); `POST /internal/v1/token-context` `{user_id, email, email_verified, name, locale, client_id, tenant, workspace, session_started, session_last_use, audience?, acr_level?, idp_alias?}` → claims for the mapper, or `403 {error: access_denied, error_description}`; `POST /internal/v1/mfa-policy {user_id}` → `{required, tenants}`; `POST /internal/v1/sso-login {alias, email, user_id?, name}` → `{tid, tenant, joined}` or 403; bearer `MATURA_INTERNAL_TOKEN` |
+| Internal (Keycloak) | `POST /internal/v1/tenant-choices {user_id, client_id, idp_alias?, session_id?}` → `{mode, items, preselected, chosen?, chosen_at?}` (§6); `POST /internal/v1/token-context` `{user_id, email, email_verified, name, locale, client_id, tenant, workspace, session_started, session_last_use, audience?, acr_level?, idp_alias?}` → claims for the mapper, or `403 {error: access_denied, error_description}`; `POST /internal/v1/mfa-policy {user_id}` → `{required, tenants}`; `POST /internal/v1/sso-login {alias, email, user_id?, name}` → `{tid, tenant, joined}` or 403; bearer `MATURA_INTERNAL_TOKEN` |
 | Health | `GET /healthz/live`, `GET /healthz/ready` |
 
 The OpenAPI 3.1 document lives in `api/openapi.yaml` and is the source for generated clients;
@@ -519,7 +524,9 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   (operators, with the second factor operator access requires) stands in for the app's own `:deleted`, for an app
   that is gone: only while the tenant is `deleting` (409 otherwise) and the binding `retiring`; the app may be
   disabled. App-managed storage becomes `deleted`; platform-managed storage is dropped by the provisioner. Recorded
-  as `binding.data_deleted_confirmed` in the tenant's and the installation's audit logs.
+  as `binding.data_deleted_confirmed` in the tenant's and the installation's audit logs. Where the service has a data
+  map and a registered check login the word is weighed against Matura's count: 202 queues a count, 409 `data-held`
+  refuses while it disagrees, `{"override_hold": true, "reason": …}` finishes it on purpose (§7.9.9).
 - **Who creates tenants.** With `MATURA_TENANT_SIGNUP=open` (default) any signed-in person may, and becomes its
   owner; with `operators` only operators may. The portal offers **Create organisation** (in the switcher, and to a
   person with no organisation) only when it is `open`. An organisation someone creates who is not an operator gets the
@@ -650,15 +657,48 @@ token requests (the password grant, token exchange) or for links that only updat
 | `matura_tenant=@last` | No page; the organisation used last, else the first one. For apps that draw their own chooser. |
 | `prompt=none` | Never a page: the rule without it (the preselected organisation). With `@choose` and a page to show, `interaction_required`. |
 
-The rule, from `POST /internal/v1/tenant-choices`: nothing to choose (`fixed`, `none`) continues; exactly one
-selectable organisation is used; else the one already chosen on the page in this sign-in session (user-session note
-`matura.tenant`), if it is selectable for this app; else the page, with the organisation whose identity provider was
+The rule, from `POST /internal/v1/tenant-choices`: nothing to choose (`fixed`, `none`) continues; `@choose` with
+two or more entries shows the page; an organisation a launch from the portal recorded for this sign-in session and
+client (`chosen`, below) is used when it is selectable, also with `prompt=none`, unless the page was answered later
+in the session (user-session note `matura.tenant_at`, Unix milliseconds; a page choice without it counts as older);
+exactly one selectable organisation is used; else the one already chosen on the page in this sign-in session
+(user-session note `matura.tenant`), if it is selectable for this app; else the page, with the organisation whose identity provider was
 just used preselected, else the one used last. The result is written to the client session's
 `client_request_param_matura_tenant`, so the mapper treats it like a request that named it; a choice made on the page
 is also remembered in the session note. The page only asks: it accepts only an organisation of the person's that can
 be chosen, and token-context decides at every token whatever was submitted. If maturad cannot answer, the step is
 skipped (the mapper then fails closed, or the token is for the organisation used last). A realm without the required
 action shows no page ([existing realms](../guide/kubernetes.md#adding-the-organisation-chooser-to-an-existing-realm)).
+
+**Launch with the organisation chosen** ([review](../review/2026-12-03-launch-with-organisation.md)). For a
+person's token that names its Keycloak sign-in session (`sid`), the launcher (`GET /v1/tenants/{tid}/launcher`,
+`GET /v1/portal/{org}/apps`) gives a ready item's `url` as `<public URL>/v1/launch?t=<ticket>` and the app's own
+address as `app_url`. The ticket is `base64url(payload) "." base64url(HMAC-SHA256(key, "matura-launch-v1." +
+payload))`; the payload names the key, the person, the `sid`, the app's client, the tenant, an expiry 10 minutes ahead
+and a nonce. The keys are 32 random bytes in `launch_key`, sealed by the installation's key ring (§9.1, associated
+data `launch_key:<id>`); a replica makes the first one, a new one every 30 days, and the one replaced is still
+accepted for a day. A token without `sid` (a service account, an agent) gets the app's address as before.
+
+`GET /v1/launch?t=` is public and reads no cookie or bearer token. A ticket that is unreadable or not signed by a
+launch key is 400. An expired one, one used before (`launch_ticket` keeps used nonces until an hour after their
+expiry), or one whose person is no longer an active member of the active tenant, holds no role in the app, or whose
+app is off, not ready or has no launch address records nothing and is answered `303` to
+`/portal/t/{tid}/?launch=<reason>&open=<app>`, where the portal asks again with one click. A prefetch
+(`Sec-Purpose`/`Purpose: prefetch`) or `HEAD` is 204 and leaves the ticket unused. Otherwise maturad records
+`launch_choice (user_id, session_id, client_id) → tenant_id, chosen_at` (one row per person, session and client; a
+later launch replaces it) and answers `303` to the app's launch address from the stored manifest; every answer has
+`Cache-Control: no-store` and `Referrer-Policy: no-referrer`, and the access log never holds the query.
+`tenant-choices` with `session_id` (the extension sends `auth.getParentSession().getId()`, which is the `sid` of the
+tokens the sign-in issues) answers `chosen` and `chosen_at` when a row for that user, session and client is younger
+than 12 hours and its tenant is selectable now. Rows older than 12 hours are pruned by the lifecycle purger; a
+revocation everywhere (ending a session in `DELETE /v1/me/sessions…`, signing out everywhere, revoking a person's
+tokens) removes the session's rows, or all of the person's; erasure and deleting the tenant or the person remove them.
+`launch_choice`, `launch_ticket` and `launch_key` are maturad's own (operator-only row-level security; migration 0102).
+
+The record answers the chooser's question and grants nothing: `token-context` never reads it, so a refresh never moves
+an app to another organisation; a request that names one (`matura_tenant`, `@last`) is not changed. An app gets the
+launched organisation at its next authorisation request: at once when its launch address starts a sign-in (the
+recommended `launch.url` for a standard OIDC app, contract §2.4), when it is not signed in otherwise.
 
 **The page** (`matura-select-organisation.ftl` and `messages_en.properties` in the extension's theme resources, so it
 follows the realm's login theme and translates): the heading "Choose an organisation", who is signed in, one button
@@ -813,7 +853,9 @@ widened.
 | `public_client` | `auth.public_client`; a confidential client has a secret |
 | flows | authorization code with PKCE `S256` required; no password grant, implicit flow, service account, device flow or token exchange; no flow at all without redirect URIs |
 | redirect URIs, post-logout redirect URIs | the manifest's |
+| back-channel logout | `auth.backchannel_logout_uri` as the attribute `backchannel.logout.url`, with `backchannel.logout.session.required` `true`; cleared when the manifest drops it (P5). maturad holds the address to its outbound policy when it applies the manifest (422 otherwise), because Keycloak makes the call. The logout token is signed by the realm's key; its `sid` and `sub` identify the session |
 | web origins | `auth.web_origins`; unset: `+` (the origins of the redirect URIs) for a public client, none for a confidential one |
+| claims under the app's names | `auth.claims.roles` and `auth.claims.permissions` (P5): the answer of `token-context` carries them as `x`, a map from claim name to list of strings, and the mapper adds each under its name. A name must be 40 or fewer characters of letters, digits, `_`, `-`, `:` and not reserved (the contract's claims, the registered and OIDC ones, Keycloak's); the mapper checks again. The permissions list is then always inline: no `perms_ref`. Bounds that keep the token near 2 KB: role names 300 bytes, permission names 600, in total, each name counted with 3 more; over: 422 |
 | tokens | no realm roles (`fullScopeAllowed: false`); the `matura-token-mapper`; Keycloak's default client scopes |
 | attribute `matura.app` | the app's id: the mark that Matura made it |
 
@@ -908,13 +950,64 @@ placement the flag is information for the app, which Matura cannot enforce.
   "modes": ["shared", "schema", "database"],
   "managers": ["platform", "app"],
   "default": { "mode": "shared", "manager": "platform" },
-  "extensions": ["pg_trgm"]
+  "extensions": ["pg_trgm"],
+  "ready": "app"
 }
 ```
 
 `modes` defaults to `["shared"]`, `managers` to `["app"]`, and `default` to the first of each; `extensions` is
-described in §7.7. This describes the service `main`. A `services` list declares more than one (§7.9.2); other
+described in §7.7. `ready` says who confirms that an organisation's storage is ready: `auto` (Matura, when it makes
+the binding) or `app` (the app, with `:ready`, §7.3). `auto` is allowed only for Postgres whose only mode is `shared`
+and whose only manager is `app`, where there is nothing to prepare for one organisation; applying a manifest that asks
+for it elsewhere answers 422. Left out, `ready` is `auto` for exactly that combination (so also for a manifest with no
+`tenancy` section) and `app` everywhere else; applying a manifest writes the `auto` out in the stored form. A manifest
+stored before `ready` existed says nothing: the app confirms (`app`) until it is applied again, whose preview shows
+`tenancy.ready`, or, for the combination where `auto` is the default, until `MATURA_APP_READY_GRACE` has passed (§7.3,
+ADR 0012 §18). This describes the service `main`. A `services` list declares more than one (§7.9.2); other
 engines are specified there and not built.
+
+**The data map.** A manifest may also say, in a top-level `data` block, which tables of each Postgres service in the
+`shared` mode hold an organisation's rows, how each row is tied to the organisation (its own column, a chain of parent
+tables, or a text prefix), which tables are shared, what the app keeps outside Postgres, and who deletes
+(`delete.by`: `app`, the default, `matura` or `agent`). The block holds names and closed lists only, never SQL; the
+rules, limits and identifier quoting are those of [ADR 0012](../adr/0012-app-data-map.md) §3, and applying a manifest
+that breaks one answers 422 naming the service and the table (an unknown field inside `data` too). Matura stores the
+block normalised (`schema.table` names, defaults filled, lists sorted) and names each service's map by its hash
+(`sha256:…`). A manifest update that changes a hash is shown in the preview as a change with `effect: deletion` and
+recorded as `app.data_map.changed` in the installation's audit log, which also removes an operator's approval of the
+map. In this release maturad deletes nothing by the map; with a read-only check login registered it counts after an
+app's `:deleted` and holds the deletion while rows remain (§7.9.9). Operators and developers use it with `matura data`
+([data map guide](../guide/data-map.md)): `lint` validates it offline, `plan` compiles it against the app's database,
+`count` and `check` count one organisation's rows with a read-only login, `grants` prints the statements for a
+least-privilege login, `delete` deletes one organisation's rows by the map with a delete login when an operator runs it
+with `--confirm-org` (or counts them in the deletion's order with `--dry-run`; §7.9.9, "Deleting by the map"), and
+`login`, `approve`, `run`, `runs` and `report` ask maturad.
+
+**The integration profile and the webhook address.** A manifest may also say how the app joins Matura and where its
+events go ([ADR 0011](../adr/0011-integration-profiles.md), [integration profiles](../guide/integration-profiles.md)):
+
+```json
+"integration": { "profile": "oidc" },
+"events": { "webhook_url": "https://notes.example.com/matura/events" }
+```
+
+`integration.profile` is `gateway`, `oidc`, `directory` or `placement` (contract §10, Levels 0 to 3); any other value
+answers 422, and `placement` needs a postgres service that can run in the `schema` or `database` mode. Left out, the
+profile is not declared and Matura shows nothing about it; a stored manifest without it loads as before. It is the
+app's statement: it changes neither `tenancy` and `services` nor the computed isolation level, and is shown beside the
+level (`integration` of `GET /v1/tenants/{tid}/apps/{app}/data`, the app's page in the operator area, and the
+conformance kit's report). A change of it is marked `effect: integration` in the preview.
+
+`events.webhook_url` follows the rules of `POST /admin/v1/apps/{app}/webhooks` (`https`, or `http` in a development
+installation; no credentials; no fragment; at most 2000 characters; the address may be private, §9.5) and answers 422
+otherwise. Applying the manifest (`PUT /admin/v1/apps/{app}`) makes the app's endpoint when none has the address and
+answers `webhook: {state: "created", id, url, secret}`, the signing secret once and under `Cache-Control: no-store`,
+so an `Idempotency-Key` does not keep it. An endpoint with the address already makes it `unchanged` (no secret). A new
+address changes the endpoint made for the old one (`updated`, with `previous_url`), keeping its secret and position.
+An address taken out of the manifest deletes nothing: the answer says `kept`. A dry run answers the same states and
+makes nothing. The endpoint is found by its address; the audit log gets `app.webhook.created` or `app.webhook.updated`
+with `source: manifest`, never the secret. The secret is replaced with `:rotate-secret` (§8). A change of the address is
+marked `effect: webhook` in the preview.
 
 ### 7.3 Lifecycle
 
@@ -930,17 +1023,42 @@ requested ─► provisioned ─► ready ─► retiring ─► deleted
 2. `platform` manager: the provisioner (a loop in `maturad`) creates the database, schema and roles, checking for
    each before creating it so that a half-done attempt is safe to repeat, stores the passwords encrypted, sets
    `provisioned` and writes the outbox event. `app` manager: the placement waits in `requested` until the app calls
-   `PUT …/placements/{tid}`, which sets `provisioned`.
+   `PUT …/placements/{tid}`, which sets `provisioned`. Exception: when `ready` is `auto` (§7.2) Matura makes the
+   binding `ready` at once, with the same events and audit entry as the app's `:ready` and the location label "kept by
+   the app"; `ReconcileBindings`, which runs before every provisioner round, does the same for `requested` bindings
+   of services whose stored manifest says `ready: auto` (made before that manifest was applied). The app's own `PUT` and `:ready` calls then change nothing.
+   Legacy grace repair: a `requested` binding of a service whose stored manifest says nothing about `ready` (Postgres, only
+   mode `shared`, only manager `app`: where `auto` would be the default) that has waited more than
+   `MATURA_APP_READY_GRACE` (default 1h) is made `ready` by `ReconcileBindings`, with the same events, the location
+   label "assumed ready: no confirmation from the app after <grace>" and a further audit entry
+   `binding.assumed-ready` / `placement.assumed-ready` that names the rule `legacy-ready-grace`. An explicit
+   `ready: app` is never repaired; deleting is never confirmed; an app that confirmed first is not touched. The
+   `waiting` text of the binding says when it will be assumed ready.
 3. The app receives `placement.provisioned` (webhook, change feed or snapshot), asks for credentials if
    platform-managed, runs its migrations (including the contract tables) and calls `POST …:ready`, which sets
    `ready`. The token's `pmode` claim carries the placement's mode in every state, so it is not a sign of readiness.
 4. Requests for a tenant whose placement is not `ready` get `503` with `Retry-After` and problem type
    `tenant-not-ready` from the SDK. Matura's credentials call answers `409` `conflict` for a placement that is not
    `provisioned` or `ready`.
-5. Tenant deletion: placement `retiring` → `tenant.deleting` event → the app deletes its data and calls
-   `POST …:deleted` → for platform-managed storage, the provisioner drops the schema or database and the role (shared
-   mode: only the app's deletion of the rows removes them) → `deleted`. Storage left by an attempt that never reached
-   `provisioned` is not dropped.
+5. Tenant deletion: placement `retiring` → `tenant.deleting` event → who removes the organisation's rows depends on
+   the service's data map (§7.9.9):
+   - **`delete.by: app`, or no map** (never confirmed by Matura for an app, also when `ready` is `auto`): the app
+     deletes its data and calls `POST …:deleted`, or an operator who knows the data is gone confirms it (`POST
+     /admin/v1/tenants/{tid}/apps/{app}/bindings/{service}:data-deleted`, audited with the operator). Where the app
+     declared a map and an operator registered a check login, Matura counts after the app's claim and holds the
+     binding while rows remain.
+   - **`delete.by: matura`** (Postgres, `manager: app` or `shared` + `platform`): Matura does not wait for the app. The
+     provisioner deletes the organisation's rows itself, in turns, with the registered delete login (`manager: app`)
+     or the owner login it holds for the app's shared database (`shared` + `platform`), by the map an operator
+     approved, and only while the organisation is `deleting` and the binding `retiring`. The app's `:deleted` is
+     recorded as a claim and changes nothing. A failure holds the binding (`binding.error`, back-off, operator page);
+     the operator's word remains the way out. Who deletes is what the map said when the binding retired
+     (`binding.data_delete_by`, migration 0103): a manifest that changes `delete.by` afterwards does not move a
+     deletion under way to another runner (§7.9.9).
+
+   Then, for platform-managed storage, the provisioner drops the schema or database and the role (shared mode: nothing
+   is dropped; with `delete.by: matura` the binding is dropped only after Matura's deletion ended `deleted`, or an
+   operator gave their word) → `deleted`. Storage left by an attempt that never reached `provisioned` is not dropped.
 
 Disabling an app for a tenant keeps its placement, data and credentials.
 
@@ -950,8 +1068,12 @@ limits of its plan, the binding's own state and recorded login and limits), whoe
 clears it where nothing differs. With nothing changed, a round reads no binding for this.
 
 **Order of work.** The provisioner is one loop. While several kinds of work are due, each takes its turn: up to four
-logins to disable, enable or limit, then one password (§7.4), then one placement to create or drop. A backlog of one
-kind therefore delays the others by at most that share. The drift pass (§7.9.4) runs when nothing else is due.
+logins to disable, enable or limit, then one password (§7.4), then one placement to create or drop, then one count of
+an app's rows (§7.9.9), then (once a round) one turn of a deletion by Matura and one isolation check. A backlog of one
+kind therefore delays the others by at most that share. A deletion turn deletes for at most its budget (30 s), with
+a count before and after (each bounded like a check, `MATURA_DATA_CHECK_BUDGET`), and the round then ends as it does
+when the rest is done; a long deletion goes on at the next round, from the database's own state, also after a
+restart. The drift pass (§7.9.4) runs when nothing else is due.
 
 **Time limits.** On every connection to a registered Postgres server the provisioner sets `lock_timeout` 10 s,
 `statement_timeout` `MATURA_PROVISIONER_STATEMENT_TIMEOUT` (default 2 minutes) and
@@ -1220,7 +1342,8 @@ spec:
   and can be applied again as stored. A manifest whose `services` have no `main` has one when `tenancy` says how data
   is placed. Without `services`, `main` is there as before, with the defaults of §7.2.
 - Each `postgres` and `valkey` service lists `modes` (default `shared`), a `default` (the first), a `manager`
-  (default `app`) and, for Postgres, `extensions` (§7.7). A `valkey` service has the modes `shared` and `tenant` and
+  (default `app`) and, for Postgres, `extensions` (§7.7) and `ready` (§7.2: `auto` or `app`; `auto` only for a service
+  whose only mode is `shared` and whose manager is `app`, which is also the default there; refused for `valkey`). A `valkey` service has the modes `shared` and `tenant` and
   cannot be named `main`.
 - The contract tables (§7.8), the token's `pmode` claim and `matura_tenant.data_mode` follow the Postgres service
   named `main`. An app without one has no contract data mode.
@@ -1238,6 +1361,9 @@ spec:
   within seconds. Applying the manifest answers 422 when such a tenant's plan requires a mode the new service lacks.
   Removing a service from a manifest keeps its bindings; applying a manifest never deletes data. Retiring them by an
   explicit operator action is planned; until then they go with the tenant.
+- The data map (§7.2, `data`) is keyed by service name: each key must be a `postgres` service of the manifest that
+  lists the mode `shared` (422 otherwise: in the `schema` and `database` modes Matura drops the organisation's
+  namespace whole, and a `valkey` binding's keys are removed by its driver).
 
 #### 7.9.3 Modes
 
@@ -1290,7 +1416,7 @@ driver:
 | `Ensure(binding)` | the namespace and credentials exist and are closed to others; safe to repeat after any partial failure; what is there already is taken over only as §7.1 says; on an engine version older than `Check` accepts, nothing is made (what exists there goes on being rotated, suspended, checked and dropped) |
 | `Suspend(binding)`, `Resume(binding)` | own-namespace rungs: the credentials stop working and open connections end; the reverse. Shared rungs: nothing |
 | `Rotate(binding)` | the next password, stored before the engine is told, applied in place (§7.4) |
-| `Drop(binding)` | namespace and credentials are removed. Valkey `tenant` mode: delete the user, then unlink the prefix in every numbered database of every primary; `shared` mode: unlink the tenant's prefix (the app's user stays). Postgres never drops a database that other bindings record (§7.1) |
+| `Drop(binding)` | namespace and credentials are removed. Valkey `tenant` mode: delete the user, then unlink the prefix in every numbered database of every primary; `shared` mode: unlink the tenant's prefix (the app's user stays). Postgres never drops a database that other bindings record (§7.1). Postgres `shared` mode: nothing is dropped (the database and roles are the app's tenants' together); the organisation's rows are removed before it, by the app (`delete.by: app`) or by Matura's deletion with the shared owner login (`delete.by: matura`, §7.9.9), and only after that deletion ended `deleted` (or an operator's word) is a binding of such a service taken for its drop |
 | `Observe(binding)` | drift; size and connections where the engine reports them (planned) |
 
 **Drift.** Hourly (first an hour after provisioning, or after the upgrade that added the pass) the loop checks what
@@ -1348,7 +1474,7 @@ name. What the audit log calls `placement.*` for `main` it calls `binding.*` for
 | Call (app credentials) | Does |
 |---|---|
 | `GET /v1/apps/{app}/bindings?tenant={tid}` | the tenant's bindings |
-| `GET /v1/apps/{app}/bindings/{service}?tenant={tid}` | one binding: mode, manager, state, namespace |
+| `GET /v1/apps/{app}/bindings/{service}?tenant={tid}` | one binding: mode, manager, state, namespace; while it waits, `waiting_for` (`app`, `operator` or `matura`), `waiting` (what for, in words) and `waiting_since` |
 | `PUT /v1/apps/{app}/bindings/{service}` `{tenant, location_label, …}` | `manager: app`: register the storage |
 | `POST /v1/apps/{app}/bindings/{service}:ready` and `:deleted` `{tenant}` | as for placements |
 | `POST /v1/apps/{app}/bindings/{service}/credentials` `{tenant, purpose}` | the credentials below |
@@ -1417,6 +1543,7 @@ The answer uses the key names of the [Service Binding Specification](https://ser
 | Postgres `database` mode: nor receive or send its notifications, take or block its advisory locks, or read its tables' names, row estimates and sizes, or its database's size | hidden names on a shared Postgres server: every role can list the databases and roles (database names hold the app's and the tenant's slug), the schemas and roles of its database, and in `pg_locks` which advisory lock keys are held anywhere on the server |
 | a suspended or deleted tenant's own credentials stop working | on a shared instance: any fairness of CPU, memory or I/O; a full cache evicts or refuses for everyone |
 | dropping a binding removes the namespace and the credentials | fair scheduling of jobs between tenants; dedicated queues are the lever |
+| shared Postgres with `delete.by: matura`: the binding ends only after Matura counted zero of the organisation's rows in the mapped tables, with a login shown to see them, by a map a person approved; the other organisations' rows are not deleted where the map says the truth (tested by checksums) | that the map names every place the app keeps the organisation's data, and the right column: a wrong column of the right type deletes what it names (ADR 0012 §5.4); files, objects, keys and copies outside the database |
 
 **What `schema` mode cannot give.** Schema tenants of an app share one database, and Postgres has no privilege for
 `LISTEN` and `NOTIFY`, keeps advisory locks per database and lets every role read its database's catalogues. So with
@@ -1427,6 +1554,16 @@ app therefore puts the tenant in every channel name and lock key, checks the ten
 neither as private. A tenant that needs the separation uses `database` mode (a plan's `data_mode_required:
 database`), and a dedicated server (`dedicated: true`) if other tenants must not see its database's name or lock
 keys either. The Postgres statements are tested by `TestWhatEachModeSeparates`.
+
+**What customers are told.** Matura shows each app's isolation level (*Not declared*, *Door only*, *Verified by probes
+(reported)*, *Database-enforced*, *Separate storage*) with the date of its evidence and what it does not cover
+([docs/guide/isolation-levels.md](../guide/isolation-levels.md), ADR 0012 §8 and §17). It is computed from the manifest,
+the isolation check of the app's database and the conformance kit's recorded run, and only evidence that is recent,
+passing and for the current manifest counts. A kit run is recorded only from an operator's own sign-in or a token of the
+scope `app-conformance:<slug>`, only for the manifest Matura holds and within 6 hours of the run, with Matura's own
+time and hash; it is shown as reported by the operator. A recorded run that saw one organisation reach another's
+records caps the level at Door only. The rows of a shared database are the app's to keep apart; this text says
+how well it was shown, not that Matura enforces it.
 
 On a shared Valkey instance a long script blocks every user, memory pressure evicts or refuses for everyone, the
 number of connections is not limited per user, `SCRIPT EXISTS` tells whether anybody has loaded a script of a given
@@ -1572,6 +1709,217 @@ beat, remote control, revoke, events, canvas, visibility timeout, results, rotat
 - The relay's leader prunes at once and then hourly, in a loop of its own, so deliveries go on meanwhile. It deletes
   from the oldest position up to the first row still to be kept, 10,000 rows a transaction.
 - Events are filtered per app: an app sees only tenants that enabled it and only its own grants.
+
+#### 7.9.9 The data lifecycle: claims, counts and the hold ([ADR 0012](../adr/0012-app-data-map.md) §5 to §7)
+
+Three tables (migration 0100): `app_data_login` (per app, service and purpose `check` or `delete`: host, port, database,
+user, the password sealed with the installation's key manager, associated data `app_data_login:<id>`, its
+fingerprint, a status and last test, and `proven_at` and `proven_hash`), `app_data_map_approval` (per app and service,
+the hash a person approved) and `data_run` (a plan, check, claim or vouch with its counts and report). The first two are
+operators' only (row-level security, enabled and forced); an organisation reads its own `data_run` rows and writes
+none. A registered address is an operator's entry like a service instance's: it is not put through the rules for
+addresses tenants supply (§9.5), but link-local, metadata, multicast and unspecified addresses are refused, when
+registered and again for every address the host resolves to when a connection is made.
+
+**Claims.** When the app calls `:deleted` for a `retiring` binding it manages, and its manifest has a data map for the
+service and a `check` login is registered, the call records a `claim` run (the app's own `report`, if it sent one, is
+kept as the app's words), sets `data_deleted_at`, and leaves the binding `retiring`. Otherwise the binding is `deleted`
+at once, as before. Binding states and columns do not change. A service whose map says `delete.by: matura` is the
+exception: there the claim is recorded and changes nothing, and Matura's own deletion decides ("Matura deletes", below).
+
+**Counts.** The provisioner's round gains one turn after the placement turn: the next due count, bounded by
+`DataTimeout` (default one minute), so that role and password changes keep theirs. Order: an operator's queued
+`plan` or `check`; the check of a claimed binding whose `next_attempt_at` is due; the "before" count (`plan`, once) of
+an organisation that is `pending_deletion` or `deleting`. Each connects with the registered login (extended
+protocol only), compiles the map against the catalogue and counts (`internal/datamap`). A run that has not reported for
+15 minutes is closed as failed (`interrupted`). Results are `verified`, `rows_remain`, `incomplete`, `unproven` and
+`failed` (§4.5 of the ADR).
+
+**The hold.** A check after a claim that is `verified` marks the binding `deleted`, the run `final`, and emits
+`matura.binding.deleted`. Any other result holds it: `binding.error` begins `data held (rows): ` (the app must act) or
+`data held (check): ` (an operator must), the first hold emits `matura.binding.data_held` (the version rises, the state
+does not) and writes `binding.data_held` to the organisation's and the installation's audit logs, and the next check
+is due after 1, 2, 4 … 60 minutes (`next_attempt_at`, `attempts`). `binding.updated_at` is left alone so that the age
+of the wait is the age of the binding's wait. `waiting_for` is `app` for rows and `operator` for the rest.
+
+**The operator's word** (`…/bindings/{service}:data-deleted`) is weighed against the latest `check` made with the map's
+current hash: none within an hour queues one (202); `verified` finishes the binding; anything else is 409 `data-held`
+unless the body says `{"override_hold": true, "reason": "<10 to 500 characters>"}`, which finishes it, writes a final
+`vouch` run with what was counted and records `held`, `run_id`, the remaining rows and tables and the reason in both
+audit logs. An override needs an operator's own sign-in (403 `operator-person-only` for a token). Without a check login
+it is the operator's word as before (a `vouch` run says `checked: false` where the service has a map); when the check was
+in force at the start of the deletion and its login or map is gone, it is 409 `data-held` with `result: no-check` unless
+overridden.
+
+**What was in force** (migration `0101_data_hold.sql`, ADR 0012 §18). When a binding the app manages retires,
+`binding.data_map_hash` and `binding.data_check_login` record the map's hash and the check login then registered (both,
+or neither). While they are set the app's `:deleted` is always a claim, `NextDataJob` takes the claimed binding even
+when its login or map is gone (the run fails with `no-login` or `no-map` and holds it), and removing the check login
+while a binding of the service is so retiring, or its organisation is pending deletion or deleting, needs an operator's
+own sign-in and a reason (409 `data-held` otherwise; `binding.data_check_removed` in each organisation's log). A
+manifest apply that changes or removes the map writes `binding.data_map_changed` to those organisations' logs.
+
+**Verdict.** A check is `verified` only when nothing is left, the map covers the database, the login read live data
+(`runner.saw_live`), every table where row-level security applies to the login has a `proof` in this run (`rows`, this
+organisation's rows now; `before`, the before-count of the binding with the same login id, map hash and table policy
+fingerprint; `other`, a row of one of up to ten other live organisations), and a person approved the map's current hash;
+the last makes `unapproved` otherwise (set by the store). A job uses a login only with `status = 'ok'` (codes
+`login-not-tested`, `login-refused-by-test`), and looks again at its powers before counting. Each table is counted in a
+transaction of its own within the job's budget (`MATURA_DATA_CHECK_BUDGET`, default 1 m); a run that ends the budget is
+`unproven` with `error.code: budget`, the tables not counted marked `not_counted`, the next check due after 1, 2, 4 …
+24 hours, taking over (`carried`) the tables an earlier budget run of the binding, same login and map, found empty within
+a day. A repeated `:deleted` changes neither `attempts` nor `next_attempt_at`.
+
+**API.** `GET /admin/v1/apps/{slug}/data` and `…/{service}/grants`; `POST …/{service}:approve` (a person); `PUT`,
+`DELETE` and `POST …/test` on `…/{service}/logins/check` (scope `data-logins:write`; the test at most once per 30 seconds
+per login, 429) and `…/logins/delete` (a person); `POST` and `GET /admin/v1/tenants/{tid}/apps/{app}/bindings/{service}/data-runs`, `GET /admin/v1/data-runs`
+(`held`, `state`, `kind`, `app`) and `…/{id}` (scopes `data:write`, `data:read`); for organisations, `GET
+/v1/tenants/{tid}/apps/{app}/data` and `…/data/runs/{id}` (owners and admins; no host, no login, no operator detail); for
+the app, `GET /v1/apps/{app}/data`. The routes that approve or register a delete login are not reachable with a token
+(`operatorTokenNever`). Retention: runs end 90 days after they finish except a final run and the latest claim, vouch
+and check of a binding. Metrics: `matura_app_data_held`, `matura_app_data_held_oldest_seconds`; alert
+`MaturaAppDataHeld`.
+
+**Deleting by the map** (ADR 0012 §4.5 and §19, package W5). `internal/datamap` has `Plan.Delete` and `Plan.DryRun`;
+in this release `matura data delete --confirm-org`, `matura data agent` and maturad's provisioner (`delete.by: matura`,
+below) call them. `Delete` takes a typed confirmation, `datamap.ConfirmDeleting(<the organisation's id>)`,
+and refuses without it, with one for another organisation, or with a `check` login. It takes the advisory lock
+`(hashtext('matura.data'), hashtext(<id>))` (`busy` otherwise), compiles the map again on its own connection, refuses on
+any finding that stops deleting (those of ADR §4.2, plus `no-privilege` for a missing `DELETE` or key column and
+`cascade` for a foreign key that cascades or sets null or a default from rows the map does not tie to the
+organisation, where row-level security hides them from the login), runs the cascade guards (a read: such a row pointing
+at the organisation's rows refuses the run, `cross-reference`), counts every table, then deletes table by table in the
+plan's order, children first, without relying on `ON DELETE CASCADE`. Each batch (the map's `delete.batch`, default
+1000, picked by the table's key or by `ctid`) is one read-committed transaction with `lock_timeout` 10 s,
+`statement_timeout` 30 s, `idle_in_transaction_session_timeout` 60 s and the map's `session` settings, one `DELETE`
+whose organisation condition is in both the sub-select that picks the batch and the outer `WHERE`, and a commit, then a
+pause of 50 ms; a table is done when a batch deletes nothing. A lock or statement time-out, deadlock or serialisation
+failure is tried again 5 times, 1 s apart (`lock-timeout` after). A batch that would bring a table past `n` plus
+`max(batch, n/100)`, with `n` its count less the kept rows, is rolled back and the run stops (`count-guard`). `keep` rows and `shared` tables are never
+deleted. Matura's contract tables follow: `matura_role_grant`; `matura_membership` with, in the same statement, the
+`matura_user` rows no other organisation's membership names; `matura_workspace`; the `matura_tenant` row stays. (A
+plan is refused where deleting a person could reach another organisation: a key from a contract table to `matura_user`
+with an action on delete, `cascade`, or row-level security on `matura_membership` that applies to the login,
+`no-privilege`.) Then it
+counts again and judges as a check (this run's before-count, and those of earlier runs given in `Options.Before`,
+are the proof of a table): only `verified` makes the result
+`deleted` and a nil error; otherwise `rows_remain` (naming tables and counts), `unproven`, `running` (the budget
+ended between batches) or `failed` (`interrupted`, `progress`, `sqlstate` with the constraint, `unreachable`). An
+optional callback receives the report after every committed batch. A stopped run needs nothing from it: the next run
+counts and deletes what is left. The report holds the counts before, deleted and after per table, the map's hash and
+version, and the runner; never a row value or a database's message.
+
+**The agent** (ADR 0012 §7.3 and §20, package W8). `matura data agent` runs beside an app whose map says `delete.by:
+agent`, with the app's own client credentials and a delete login in an environment variable or file (never an argument,
+never logged). It reads the app's change feed (`matura.tenant.deleting`, `matura.binding.retiring`; other events are
+ignored), keeps the cursor in `--state-dir`, and at start and every hour lists `GET /v1/apps/{app}/bindings?state=retiring`
+(no `tenant`: the app's bindings of every tenant in that state, at most 1,000) to catch up. For each organisation, one at
+a time, it reads the binding and `GET /v1/apps/{app}/data` again and goes on only for a `retiring` binding and an approved
+map whose `delete_by` is `agent` and whose hash it recomputes to the declared one (and to `--manifest`'s, when given).
+It opens each declared `files` root (`--root NAME=PATH`) as a directory, removes the organisation's folders and files
+inside it (`Plan.RemoveFiles`: names from the organisation's rows, or its id for `folder-per-tenant`, each matching
+`^[A-Za-z0-9_-]{1,128}$`, symbolic links skipped, nothing outside the root opened), and only then calls `Plan.Delete`
+with `ConfirmDeleting(<the organisation's id>)` on one direct connection of its own. A folder the disk refuses stops the
+run before any row is deleted. On `deleted` it calls `:deleted` with `{"report": {"counts": …, "map_hash": …, "runner":
+"agent"}}` (`map_hash` and `runner` are the two optional fields of the app's report; the claim run is recorded with runner
+`agent`). Failures are logged as codes and tried again, one minute doubling to an hour. `--dry-run` counts and changes
+nothing; `--listen` serves `/healthz` and `/metrics`. The guide is [deleting with the agent](../guide/data-agent.md).
+
+**Matura deletes** (`delete.by: matura`, ADR 0012 §5.3 and §21, package W7). For a Postgres binding that is `manager:
+app`, or `shared` and `platform`, of a service whose map says `matura`, the provisioner does not wait for the app's
+`:deleted`. Once a round (after the counts) `NextDeleteJob` takes the next binding that is `retiring` of an
+organisation that is `deleting`, whose `next_attempt_at` is due and that has no deletion turn running, locks it and, in
+that transaction, records a `data_run` of kind `delete` (runner `matura`), reads the organisation's status, the
+binding's state, the map, the approved hash and the login, and moves `next_attempt_at` a lease ahead (the turn's limit
+and two minutes). The turn (`RunDeleteJob`) refuses without connecting when the organisation is not `deleting` or the
+binding not `retiring` (`confirmation`: never in the grace period, never for an active organisation), when no person
+approved the map (`unapproved`) or the approved hash is not the map's (`map-changed`), or when the login is missing or
+not usable (`no-delete-login`, `login-not-tested`, `login-refused-by-test`, `owner-login`). The login is the
+registered `delete` login (`manager: app`; registered, tested and looked at again before each turn like the check
+login: no superuser, no `BYPASSRLS`, owns no mapped table, cannot truncate, insert or create) or the owner login of the
+app's shared database that Matura holds (`shared` + `platform`). The turn opens one connection of its own, straight to
+the database, with the extended protocol (never a pool: the engine's advisory lock is held by that session alone),
+compiles the map, refuses when the plan's hash is not the approved one, and calls `Plan.Delete` with
+`ConfirmDeleting(<the organisation's id>)`, a budget of 30 s (`Provisioner.DeleteBudget`), the earlier turns' tables
+that counted rows (same login, unchanged since, same map hash) as `Options.Before` and up to ten other live
+organisations as `Options.Sample`; never `Options.Proven`. The whole turn is bounded by the budget, twice the count's
+limit (`MATURA_DATA_CHECK_BUDGET`) and 15 s, and the connection is closed afterwards. After a committed batch, at most
+every 5 s, the report so far is saved in the run (`heartbeat_at`); a turn that has not reported for its lease is closed
+as `failed` with `interrupted`, keeping what it reported, and the binding is taken again. The outcome
+(`FinishDeleteRun`): `deleted` makes the run `final`, writes `binding.data_deleted` (app, service, run, runner
+`matura`, totals, rows deleted over all turns, turns, map hash and version) to the organisation's log, and finishes the
+binding: `manager: app` becomes `deleted` at once (`data_deleted_at` set, `matura.binding.deleted`); `shared` +
+`platform` gets `data_deleted_at` and is due, and the placement step marks it `deleted` (its `Drop` drops nothing in
+shared mode). `running` (the budget ended between batches) makes the next turn due at once. Anything else holds the
+binding as a check's hold does: `binding.error` begins `data held (check): ` with a line of codes, table and constraint
+names (never the database's text), the next turn is due after 1, 2, 4 … 60 minutes, and the first hold sends
+`matura.binding.data_held` and writes `binding.data_held` to both logs. The run's report holds codes only; the
+operator's detail holds what a server said while the connection was being opened, never what it said during the
+deletion. The app's `:deleted` for such a binding writes a `claim` run and `binding.data_claimed` and changes nothing
+(neither `data_deleted_at` nor the back-off); a shared binding is taken for its drop only after a `final` delete or
+vouch run. The held list (`GET /admin/v1/data-runs?held=true`) shows the latest check or deletion turn of each held
+binding; `matura_app_data_held` counts held shared bindings too. The operator's word works as for any binding, and
+needs the override and a reason while the latest finished turn did not end `deleted`. After the review of W7 and W8
+(ADR 0012 §22): the binding is taken by `binding.data_delete_by`, what the map said when it retired, and a map that
+no longer says `matura` fails the turn without connecting (`runner-changed`); a session that is not the server's own
+(a pooler: `pg_backend_pid()` differs from the process named at connection) is refused (`pooler`); one statement may
+take `MATURA_DATA_CHECK_BUDGET` (at least 30 s), and a turn that deleted nothing and ran out of time is `too-slow`,
+tried again after an hour doubling to a day; the table and constraint names end the line after `; where: `, which
+`waiting` and the organisation's report leave out; `binding.data_held_at` dates the hold for
+`matura_app_data_held_oldest_seconds`. A
+password change of the shared roles leaves a held binding's line. During a rolling upgrade an older maturad never runs
+these turns: leading the provisioner it waits for the app's `:deleted` as before, and answering the app it takes
+`:deleted` as the app's word (an app-managed binding is then finished without Matura's deletion, visible as a deletion
+without a delete run). No migration.
+
+**Isolation checks** (ADR 0012 §8, packages V4 and V5). Beside the counts the provisioner makes one isolation check per
+round at most (`NextIsolationJob`; a budget, `MATURA_ISOLATION_CHECK_BUDGET`, default two minutes, after which no
+statement starts and the run is `unproven` with the finding `budget`; the engine's per-statement limits apply): an
+operator's queued run (`POST /admin/v1/apps/{slug}/data/{service}/isolation-runs`, scope `data:write`), or the first
+service, in the order of its last check, that has a map and a check login whose test passed, no run queued or running (the app's row is
+locked while one is taken, so two replicas never overlap) and is due: it never ran, its map hash changed, or its period
+(`MATURA_ISOLATION_CHECK_EVERY`, 1h to 648h or `off`, default 24h) times a fixed 0.9 to 1.1 share of its name has passed;
+a check that could not be made is due again after an hour. A run is a `data_run` with kind `isolation`, no organisation
+and no binding. It compiles the map as for a check, then, in read-only transactions: reads the catalogue (coverage,
+row-level security enabled, forced, policies), the `runtime_role` in `pg_roles` and its membership, the reading
+policies (`polcmd` `r` or `*`) that apply to it and to the check login by `polroles` and role privileges (a permissive
+one for the runtime role only fails, `rls-role-policies`; a restrictive one for the check login only, or a condition
+that reads the role, is unproven, `rls-role-unproven`), counts null, unknown, cross-parent and orphaned rows (each
+capped at 1000) in the tables the login sees whole, one statement per transaction, and for up to ten of the app's live
+organisations sets the map's `session` for it and counts, per table the map says the database protects, own rows and
+other organisations' (each capped at 1000), and once more with the `{tenant_id}` settings left out. Result: `passed`,
+`findings`, `unproven` or `failed`; `passed` needs every table the map says the database protects to be shown
+(`shown_tables` equal to `rls_tables`); `report.isolation` holds a result per code, each table's protection and the findings
+(names and counts only). The finishing step writes the audit entry `app.isolation_checked` (installation log) and keeps
+the run 400 days, the latest of each service for good. Read: `GET /admin/v1/apps/{slug}/isolation` (scope `data:read`):
+the latest finished run with its report, the run that waits, `last_passed_at`, `current` (the map's hash is the run's),
+`fresh` (at most 30 days) and `database_enforced`. Metrics: `matura_app_isolation_checked`, `…_checks_failing`,
+`…_checks_unproven`, `…_oldest_pass_seconds` and, per `app` and `service`, `…_failing`, `…_unproven`,
+`…_last_pass_age_seconds`; alerts `MaturaIsolationCheckFailing` and `MaturaIsolationCheckStale`; readiness control
+`install-app-isolation`. No migration.
+
+**Erasing a person** ([ADR 0012](../adr/0012-app-data-map.md) §23, W11). A map may mark person columns (`person` on a
+`tables` or `shared` entry: `erase: delete`, or `erase: clear` with the columns to null; `shared` entries clear only)
+and say how they name Matura's person (`people`: Matura's user id, or the app's own id through a `shared` table of
+people with `column` and `matura_id`). The person's erasure (§14.2, step 8) queues one `data_run` of kind `erase` per
+binding and organisation; migration 0105 adds `data_run.subject_id` and `data_run.next_attempt_at` (nullable; older
+replicas never take an erase run). `Plan.ErasePerson` takes the typed confirmation `ConfirmErasing(tenant, person)`,
+the organisation's advisory lock, compiles again, counts the person's rows of the organisation per marked table,
+deletes or clears them in batches whose `DELETE` or `UPDATE` holds the organisation's and the person's condition in
+the sub-select and in the outer `WHERE`, and counts again; a nil error only for `erased` (nothing of the person left
+beyond `keep`, and the login shown to see the rows). Findings that stop it carry `erasing: fails`: `people-not-unique`,
+`clear-not-null`, `clear-key`, `erase-cascade`, `no-privilege` (`DELETE`, `UPDATE` on cleared columns, `SELECT` on
+person and cleared columns), and those that stop counting; `person-unmarked` (noted) names a mapped table that refers to
+people without a mark, and `person-unknown` (noted, in a report) says that the app's table of people held no row for
+the person. An erase run is one row over all its turns: its report carries, under `evidence`, the tables in which a
+turn counted the person's rows (per map hash, login and policy fingerprint), which later turns use as proof. A stored
+map that the build refuses holds the run as `map-invalid` (an hour, doubling to a day); an agent's `erased` counts only
+by the approved hash of the map as it is; a run closed as failed by an older replica's sweep is queued again, and erase
+runs are never pruned. Nothing of Matura's contract tables is touched: the change feed's events carry the erasure there.
+A report holds no person id; runs, lists and audit entries carry the pseudonym. A run of the **shared rows only**
+(`tenant_id` NULL, ADR 0012 §23.7) clears the person's row of the marked `shared` entries when no organisation's run
+reaches that app database: `Plan.ErasePersonShared` with `ConfirmErasingShared(person)`, no organisation's condition,
+the advisory lock of the person, never a `DELETE`, never a row of `tables`.
 
 ### 8.1 Leader election
 
@@ -1765,7 +2113,7 @@ under `/scim/v2`) with `Retry-After` in seconds.
 
 | Setting | Default | Counts |
 |---|---|---|
-| `MATURA_RATE_LIMIT_PUBLIC` | `10:40` | `GET /v1/sso/discover` and `GET /invitations/preview` together, per client address |
+| `MATURA_RATE_LIMIT_PUBLIC` | `10:40` | `GET /v1/sso/discover`, `GET /invitations/preview` and `GET /v1/launch` together, per client address |
 | `MATURA_RATE_LIMIT_AUTH_FAILURES` | `1:30` | refused app (HTTP Basic), SCIM and `/internal/v1` credentials, per client address and kind. While an address has none left, an app or SCIM credential this replica has not accepted in the last 15 minutes is not looked up. Accepted credentials do not count. The right internal token is always served; a wrong one then answers 429 instead of 401 |
 | `MATURA_RATE_LIMIT_APP` | `500:1000` | all requests of one app |
 | `MATURA_RATE_LIMIT_SCIM` | `50:200` | all requests with one SCIM token (a bulk request counts once) |
@@ -1845,6 +2193,10 @@ Valkey instance announces), may be private and are not filtered; webhooks never 
 | `MATURA_KEYCLOAK_URL` | Keycloak base URL maturad calls (default: from `MATURA_ISSUER`; the realm is always the issuer's). It needs `/realms` and `/admin`, so it must not pass through a proxy that publishes only the sign-in paths: the Helm chart sets it to its Keycloak's Service (`keycloak.adminURL`) |
 | `MATURA_POSTGRES_PASSWORD_ROTATION` | how often the passwords of platform-managed database roles and Valkey users are replaced (§7.4): a Go duration of at least `1h` (default `720h`, 30 days), or `off` |
 | `MATURA_PROVISIONER_STATEMENT_TIMEOUT` | how long one statement of the provisioner may take on a registered database server, `CREATE DATABASE` and `DROP DATABASE` included (§7.3): a Go duration from `1s` to `24h` (default `2m`) |
+| `MATURA_ISOLATION_CHECK_EVERY` | how often each app service that has a data map and a check login is checked for the separation of organisations (§8, ADR 0012 §8): `off`, or a Go duration from `1h` to `648h` (default `24h`); `off` leaves only the checks an operator queues |
+| `MATURA_APP_READY_GRACE` | how long a `requested` binding of shared storage the app keeps, whose stored manifest says nothing about `ready` (made before the setting existed), waits for the app before Matura marks it `ready` (§7.3): `off` or `0`, or a Go duration from `10s` to `720h` (default `1h`) |
+| `MATURA_DATA_CHECK_BUDGET` | how long one count of an organisation's rows in an app's database may take (ADR 0012 §18): `10s` to `30m` (default `1m`); a check that runs out is `unproven` and the next goes on where it stopped |
+| `MATURA_ISOLATION_CHECK_BUDGET` | how long one isolation check may take: `10s` to `30m` (default `2m`); one that runs out is `unproven` (`budget`) |
 | `MATURA_POSTGRES_EXTENSIONS` | comma-separated Postgres extensions apps may have created in the storage Matura provisions (§7.7); unset: none |
 | `MATURA_OPERATOR_ROLE` | the realm role that grants operator access (default `matura-operator`) |
 | `MATURA_OPERATOR_SECOND_FACTOR` | `required` or `off`: whether operator access takes proof of a second factor (`acr` 2); unset: `required` on an installation new at migration 0052, `off` on one upgraded to it (§4) |
@@ -2137,6 +2489,13 @@ destroys its keys. A person's erasure inside a tenant that lives on is still a p
   | `audit_sinks` | where the audit log is streamed to, without signing secrets |
   | `audit` | `{anchor_seq, anchor_hash, head_seq, head_hash, events}`: the chain from its anchor, each event with `prev_hash` and `hash`, so the receiver can check it |
 
+- **An app's own data** is exported separately, by the app's data map (ADR 0012 §4.9): `POST
+  /v1/tenants/{tid}/apps/{app}/data-export` (owners and operators; `POST /admin/v1/tenants/{tid}/apps/{app}/data-export`
+  from an operator's own sign-in) reads the organisation's rows of the mapped tables with a registered `export` login in
+  one repeatable-read, read-only transaction and answers with a zip of one JSON-lines file per table and a
+  `manifest.json` (table, rows, bytes, SHA-256). The same 64 MiB cap applies (413 `export-too-large`); columns the map
+  marks `secret` are never read; nothing is stored; `app.data.exported` is audited. An app that deletes its own data and
+  names `app_export` is linked to instead. 409 `export-unavailable` when no tested export login exists.
 - A record the API also returns has the same JSON (`TestTenantExport`, `TestTenantExportSections` compare them),
   without what the API adds for its screens: the tenant's `access`; a grant's `created_at`, `sources` and
   `earlier_rule`; and what is made from the installation's addresses (a domain's DNS record, the connection's
@@ -2179,6 +2538,32 @@ destroys its keys. A person's erasure inside a tenant that lives on is still a p
      `deleted` (`user.deleted`). An old token never brings it back.
   7. The account is queued in `directory_deletion` (migration 0068, operator scope only) for deletion in the
      identity provider.
+  8. What apps hold about the person, by their data maps ([ADR 0012](../adr/0012-app-data-map.md) §23): one
+     `data_run` of kind `erase` (`subject_id` the person, migration 0105) per binding, not retiring or deleted, of an
+     organisation the person ever had a membership of (any status) that is neither deleting nor deleted, for each
+     Postgres service whose map marks a person column (`person`). `delete.by: matura` and `agent` runs are `queued`;
+     `app` runs are finished at once as `notified` (the app acts on the events of step 2 and 6, and may report with
+     `POST /v1/apps/{app}/users/{uid}:erased`). The organisation's log gets `app.person_erasure_requested` with the
+     pseudonym. Then, for each app database in which the person may hold a row of a shared table of people (a binding
+     of mode shared, in any state, of any organisation of theirs) and that no such run reaches, one run of the shared
+     rows only (`tenant_id` NULL; ADR 0012 §23.7), when the map marks a person column of a `shared` entry; its audit
+     entries are in the installation's log only.
+- Erase runs of `delete.by: matura` take one turn a round in the provisioner (`nextErase`, after a deletion turn):
+  the registered delete login (or the owner login of shared + platform storage), the approved map only, one direct
+  connection (no pooler), a 30 s budget and the turn limit of a deletion. The engine (`Plan.ErasePerson`) deletes the
+  organisation's rows that name the person (`erase: delete`) or clears the listed columns (`erase: clear`, and the
+  person's own row of a shared table of people), every statement naming the organisation and the person, and counts
+  before and after. `erased` ends the run (`final`, never pruned; `app.person_erased`); a turn that ran out of budget
+  is due again at once; anything else holds it (`queued`, the turn's result, a back-off of 1 to 60 minutes;
+  `app.person_erasure_held` once in both logs). `delete.by: agent` runs are listed to the agent
+  (`GET /v1/apps/{app}/data/erasures`) and finished by its report (`POST /v1/apps/{app}/data/erasures/{run}:report`).
+  Operators read the runs of a person (`GET /admin/v1/users/{uid}/data-erasures`), list held ones
+  (`GET /admin/v1/data-runs?held=true&kind=erase`) and end a held one with their own word and a reason
+  (`POST /admin/v1/data-runs/{id}:vouch`). A run names the person by pseudonym in every report, list, event and log;
+  only `data_run.subject_id` holds the id. Organisations being deleted get no run, and a run whose organisation starts
+  being deleted ends `superseded`; the person's row of a shared table of people is then cleared by a run of the shared
+  rows only (step 8), which is never superseded and ends `nothing_to_erase` when Matura holds no storage of the app on
+  that server any more. Free text that mentions the person is not found by any map.
 - Then maturad tries that deletion at once through the `api.UserDirectory` interface (`DeleteUser(ctx, id)`, the
   Keycloak admin client; an account already gone is a success), also when the caller has gone away. A failure is
   logged and recorded as `user.directory_delete_failed`; the erasure in Matura stands. The privacy worker's leader

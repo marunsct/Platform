@@ -9,6 +9,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { TILES, tilesApp } from "../support/app";
 import { KEYCLOAK, MATURA } from "../support/env";
+import { expectLaunches } from "../support/launch";
 import { callerAs, pageOf, personWith } from "../support/people";
 import { expect, test } from "../support/portal";
 
@@ -61,7 +62,7 @@ test("the starter, connected as an organisation's own portal, signs a member in 
   await member.page.getByRole("button", { name: "Sign in" }).click();
   await expect(member.page.locator("#name")).toHaveText(org.name, { timeout: 30_000 });
   await expect(member.page.locator("#apps")).toContainText(TILES.name);
-  await expect(member.page.locator("#apps a")).toHaveAttribute("href", `http://localhost:27099/tiles?tenant=${org.slug}`);
+  await expectLaunches(member.page, member.page.locator("#apps a"), `http://localhost:27099/tiles?tenant=${org.slug}`);
   await member.close();
 
   // someone who is not a member: Keycloak makes no token for this portal's client

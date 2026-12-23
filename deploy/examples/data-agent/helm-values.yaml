@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Values for an app's own Helm chart that runs `matura data agent` (delete.by: agent) with the template in
+# helm-template.yaml. An example: Matura's chart does not run the agent; the agent belongs to the app's release, because
+# it needs the app's database and the app's folders. Read docs/guide/data-agent.md first.
+dataAgent:
+  enabled: true
+  image: ghcr.io/<owner>/matura-cli:1.0.0
+  # Where maturad is and who the app is. The secret is the app's own client secret; the database address is the delete
+  # login's (docs/guide/data-agent.md, "The login the agent needs"). Both are Secrets you make; the chart never holds
+  # their values.
+  maturaUrl: https://matura.example.com
+  app: notes
+  clientSecret:
+    existingSecret: notes-matura-agent
+    key: client-secret
+  database:
+    existingSecret: notes-matura-agent
+    key: database-url
+  # The files roots of the map (manifest data.services.<service>.files[].root) and where each is mounted.
+  roots:
+    workspaces:
+      mountPath: /data/workspaces
+      claimName: notes-workspaces    # the PersistentVolumeClaim the app writes its folders to (ReadWriteMany, or the same node)
+  state:
+    size: 64Mi
+  metricsPort: 9181
+  resources:
+    requests: { cpu: 25m, memory: 64Mi }
+    limits: { memory: 256Mi }
+  # Exactly one replica: two agents for one app are safe (the engine's lock makes the second `busy`) but pointless.
+  replicas: 1

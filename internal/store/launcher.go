@@ -16,13 +16,19 @@ import (
 
 // LauncherItem is one app of the launcher.
 type LauncherItem struct {
-	App         string   `json:"app"`
-	Name        string   `json:"name"`
-	Description string   `json:"description,omitempty"`
-	Icon        string   `json:"icon,omitempty"`
-	URL         string   `json:"url,omitempty"` // the launch address for this organisation; only when launchable
-	Roles       []string `json:"roles"`         // the person's roles in the app here, in any workspace
-	Launchable  bool     `json:"launchable"`
+	App         string `json:"app"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Icon        string `json:"icon,omitempty"`
+	// URL is what the tile opens; only when launchable. The store gives the app's launch address for this organisation;
+	// the API replaces it with maturad's launch address and a ticket when the caller's token names its sign-in session
+	// (internal/api/launch.go), and the app's own address is then in AppURL.
+	URL    string `json:"url,omitempty"`
+	AppURL string `json:"app_url,omitempty"`
+	// ClientID is the app's client, for the ticket; never sent.
+	ClientID   string   `json:"-"`
+	Roles      []string `json:"roles"` // the person's roles in the app here, in any workspace
+	Launchable bool     `json:"launchable"`
 	// State is ready, or setting-up while the app's storage for the organisation is not ready yet (launchable only).
 	State string `json:"state,omitempty"`
 	// Reason says why an app is not launchable: no-launch-url.
@@ -51,7 +57,7 @@ func (s *Store) Launcher(ctx context.Context, sc Scope, tenantID, userID uuid.UU
 		if err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `SELECT a.slug, a.name, a.manifest,
+		rows, err := tx.Query(ctx, `SELECT a.slug, a.name, a.client_id, a.manifest,
 				coalesce((SELECT array_agg(DISTINCT g.role ORDER BY g.role) FROM role_grant g
 					WHERE g.tenant_id = ta.tenant_id AND g.app_id = a.id AND g.subject_type = 'user'
 					  AND g.subject_id = $2 AND g.status = 'active'), '{}'),
@@ -68,7 +74,7 @@ func (s *Store) Launcher(ctx context.Context, sc Scope, tenantID, userID uuid.UU
 			var it LauncherItem
 			var raw []byte
 			var state *string
-			if err := rows.Scan(&it.App, &it.Name, &raw, &it.Roles, &state); err != nil {
+			if err := rows.Scan(&it.App, &it.Name, &it.ClientID, &raw, &it.Roles, &state); err != nil {
 				return err
 			}
 			var m Manifest

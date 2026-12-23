@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
+	appevidence "github.com/marunsct/Platform/internal/conformance/evidence"
 	"github.com/marunsct/Platform/internal/metrics/stats"
 	"github.com/marunsct/Platform/internal/readiness"
 	"github.com/marunsct/Platform/internal/store"
@@ -80,6 +82,14 @@ func (s *Server) readinessFacts(ctx context.Context) (readiness.Facts, error) {
 			f.OperatorTokens = append(f.OperatorTokens, readiness.OperatorToken{Name: t.Name, CreatedAt: t.CreatedAt,
 				LastUsedAt: t.LastUsedAt, ExpiresAt: t.ExpiresAt})
 		}
+	}
+	isolation, err := s.store.IsolationStates(ctx)
+	if err != nil {
+		return f, err
+	}
+	for _, st := range isolation {
+		f.AppIsolation = append(f.AppIsolation, readiness.AppIsolation{App: st.App, Service: st.Service,
+			Result: st.Result, At: st.FinishedAt, Current: st.Current()})
 	}
 	since := f.Now.Add(-90 * 24 * time.Hour)
 	for kind := range readiness.EvidenceKinds {
@@ -203,8 +213,50 @@ func (s *Server) recordEvidence(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusUnprocessableEntity, "invalid", "passed is required")
 		return
 	}
-	if d := bytes.TrimSpace(in.Details); len(d) > 0 && (d[0] != '{' || len(d) > 16<<10) {
-		problem(w, http.StatusUnprocessableEntity, "invalid", "details must be a JSON object of at most 16 KiB")
+	limit := 16 << 10
+	if in.Kind == appevidence.Kind {
+		limit = appevidence.MaxDetails
+	}
+	if d := bytes.TrimSpace(in.Details); len(d) > 0 && (d[0] != '{' || len(d) > limit) {
+		problem(w, http.StatusUnprocessableEntity, "invalid", fmt.Sprintf("details must be a JSON object of at most %d KiB", limit>>10))
+		return
+	}
+	p := principalFrom(r.Context())
+	token := p.OperatorTokenID != uuid.Nil
+	if in.Kind == appevidence.Kind {
+		d, err := appevidence.Parse(in.Details, *in.Passed, time.Now())
+		if err != nil {
+			problem(w, http.StatusUnprocessableEntity, "invalid", err.Error())
+			return
+		}
+		// a kit run sets what customers are told about an app: a token records it only for the app its scope names,
+		// and the record says who recorded it (review H1)
+		by := "an operator's own sign-in"
+		switch {
+		case token && !slices.Contains(p.OperatorScopes, store.AppConformanceScopePrefix+d.App):
+			s.auditDenied(r, "operator-token-scope")
+			problemWith(w, http.StatusForbidden, "operator-token-scope", "this operator token may not record test runs "+
+				"of "+d.App+": that needs the scope "+store.AppConformanceScopePrefix+d.App,
+				map[string]any{"scope": store.AppConformanceScopePrefix + d.App})
+			return
+		case token:
+			by = "operator token " + strconv.Quote(p.OperatorTokenName)
+		case !personalOperator(w, r):
+			return
+		}
+		rec, err := s.store.RecordKitEvidence(r.Context(), operatorScope(r), d, *in.Passed, in.Details, by)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		s.trust.reset()
+		writeJSON(w, http.StatusCreated, rec)
+		return
+	}
+	if token && !slices.Contains(p.OperatorScopes, "evidence:write") {
+		s.auditDenied(r, "operator-token-scope")
+		problemWith(w, http.StatusForbidden, "operator-token-scope", "this operator token lacks the scope "+
+			"evidence:write this endpoint needs", map[string]any{"scope": "evidence:write"})
 		return
 	}
 	rec, err := s.store.RecordEvidence(r.Context(), operatorScope(r), in.Kind, *in.Passed, in.Details)

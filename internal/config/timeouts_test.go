@@ -146,3 +146,69 @@ func TestLogLevel(t *testing.T) {
 		}
 	}
 }
+
+// TestIsolationCheckEvery: a day by default, off, or from an hour to 27 days (so that the spread of up to a tenth
+// stays within the 30 days a passing check counts for).
+func TestIsolationCheckEvery(t *testing.T) {
+	for k, v := range map[string]string{"MATURA_ENV": "development", "MATURA_AUTH": "dev",
+		"MATURA_DATABASE_URL": "postgres://app@db/matura", "MATURA_ISOLATION_CHECK_EVERY": ""} {
+		t.Setenv(k, v)
+	}
+	for in, want := range map[string]time.Duration{"": 24 * time.Hour, "off": -1, "OFF": -1, "1h": time.Hour,
+		"48h": 48 * time.Hour, "648h": 648 * time.Hour} {
+		t.Setenv("MATURA_ISOLATION_CHECK_EVERY", in)
+		c, err := FromEnv()
+		if err != nil || c.IsolationCheckEvery != want {
+			t.Errorf("%q: %v %v", in, c.IsolationCheckEvery, err)
+		}
+	}
+	for _, bad := range []string{"30m", "0", "649h", "720h", "-1h", "daily", "24"} {
+		t.Setenv("MATURA_ISOLATION_CHECK_EVERY", bad)
+		if _, err := FromEnv(); err == nil {
+			t.Errorf("MATURA_ISOLATION_CHECK_EVERY=%s accepted", bad)
+		}
+	}
+}
+
+// TestCheckBudgets: a minute for a count and two for an isolation check by default, from 10 seconds to 30 minutes.
+func TestCheckBudgets(t *testing.T) {
+	for k, v := range map[string]string{"MATURA_ENV": "development", "MATURA_AUTH": "dev",
+		"MATURA_DATABASE_URL": "postgres://app@db/matura", "MATURA_DATA_CHECK_BUDGET": "",
+		"MATURA_ISOLATION_CHECK_BUDGET": ""} {
+		t.Setenv(k, v)
+	}
+	c, err := FromEnv()
+	if err != nil || c.DataCheckBudget != time.Minute || c.IsolationCheckBudget != 2*time.Minute {
+		t.Fatalf("defaults: %v %v %v", c.DataCheckBudget, c.IsolationCheckBudget, err)
+	}
+	t.Setenv("MATURA_DATA_CHECK_BUDGET", "10m")
+	if c, err := FromEnv(); err != nil || c.DataCheckBudget != 10*time.Minute {
+		t.Fatalf("10m: %v %v", c.DataCheckBudget, err)
+	}
+	for _, bad := range []string{"5s", "31m", "1h", "fast"} {
+		t.Setenv("MATURA_ISOLATION_CHECK_BUDGET", bad)
+		if _, err := FromEnv(); err == nil {
+			t.Errorf("MATURA_ISOLATION_CHECK_BUDGET=%s accepted", bad)
+		}
+	}
+}
+
+// TestAppReadyGrace: how long a legacy binding waits for its app before Matura assumes it ready.
+func TestAppReadyGrace(t *testing.T) {
+	t.Setenv("MATURA_ENV", "development")
+	t.Setenv("MATURA_AUTH", "dev")
+	t.Setenv("MATURA_DATABASE_URL", "postgres://app@db/matura")
+	for v, want := range map[string]time.Duration{"": time.Hour, "30s": 30 * time.Second, "2h": 2 * time.Hour, "0": 0,
+		"off": 0, "OFF": 0} {
+		t.Setenv("MATURA_APP_READY_GRACE", v)
+		if c, err := FromEnv(); err != nil || c.AppReadyGrace != want {
+			t.Errorf("%q: %s, %v, want %s", v, c.AppReadyGrace, err, want)
+		}
+	}
+	for _, bad := range []string{"-1h", "5s", "1000h", "soon", "30"} {
+		t.Setenv("MATURA_APP_READY_GRACE", bad)
+		if _, err := FromEnv(); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}

@@ -183,9 +183,12 @@ class MaturaAPI:
         """The app migrated the tenant's storage and serves it."""
         return await self._send("POST", f"/v1/apps/{_seg(self.app)}/placements/{_seg(tenant)}:ready")
 
-    async def placement_deleted(self, tenant: str) -> dict[str, Any]:
-        """The app deleted a retiring tenant's data; Matura then drops platform-managed storage."""
-        return await self._send("POST", f"/v1/apps/{_seg(self.app)}/placements/{_seg(tenant)}:deleted")
+    async def placement_deleted(self, tenant: str, report: dict[str, int] | None = None) -> dict[str, Any]:
+        """The app deleted a retiring tenant's data; Matura then drops platform-managed storage. ``report`` is the
+        app's own account of what it deleted, ``{name: how many}`` (at most 200 names of 1 to 64 characters of
+        ``a-z0-9_.-``), shown as the app's words."""
+        return await self._send("POST", f"/v1/apps/{_seg(self.app)}/placements/{_seg(tenant)}:deleted",
+                                {"report": {"counts": report}} if report is not None else None)
 
     # --- bindings: each tenant's share of each service the app declares (technical specification §7.9) ---
 
@@ -209,9 +212,14 @@ class MaturaAPI:
         """The app migrated the binding's storage and serves it."""
         return await self._send("POST", self._bindings(service) + ":ready", {"tenant": tenant})
 
-    async def binding_deleted(self, tenant: str, service: str) -> dict[str, Any]:
-        """The app deleted a retiring binding's data."""
-        return await self._send("POST", self._bindings(service) + ":deleted", {"tenant": tenant})
+    async def binding_deleted(self, tenant: str, service: str, report: dict[str, int] | None = None) -> dict[str, Any]:
+        """The app deleted a retiring binding's data. Where an operator registered a check login for the service, the
+        binding stays ``retiring`` until Matura's own count of the organisation's rows is zero. ``report`` is the app's
+        own account of what it deleted, as in ``placement_deleted``."""
+        body: dict[str, Any] = {"tenant": tenant}
+        if report is not None:
+            body["report"] = {"counts": report}
+        return await self._send("POST", self._bindings(service) + ":deleted", body)
 
     async def binding_credentials(self, tenant: str, service: str, *, migrate: bool = False) -> dict[str, Any]:
         """Connection of a tenant's platform-managed binding under the Service Binding key names (``type``,
@@ -391,8 +399,11 @@ class SyncMaturaAPI:
     def binding_ready(self, tenant: str, service: str) -> dict[str, Any]:
         return self._send("POST", self._bindings(service) + ":ready", body={"tenant": tenant})
 
-    def binding_deleted(self, tenant: str, service: str) -> dict[str, Any]:
-        return self._send("POST", self._bindings(service) + ":deleted", body={"tenant": tenant})
+    def binding_deleted(self, tenant: str, service: str, report: dict[str, int] | None = None) -> dict[str, Any]:
+        body: dict[str, Any] = {"tenant": tenant}
+        if report is not None:
+            body["report"] = {"counts": report}
+        return self._send("POST", self._bindings(service) + ":deleted", body=body)
 
     def binding_credentials(self, tenant: str, service: str, *, migrate: bool = False) -> dict[str, Any]:
         return self._send("POST", self._bindings(service) + "/credentials",

@@ -55,6 +55,9 @@ type Store struct {
 	passwordRotation time.Duration
 	// maxTokenLifetime is the longest access token accepted (SetMaxTokenLifetime); zero: the default
 	maxTokenLifetime time.Duration
+	// readyGrace is how long a binding of legacy shared storage waits for its app before it is assumed ready
+	// (SetReadyGrace); 0: never
+	readyGrace time.Duration
 	// limits on the request pool's statements and lock waits (SetDatabaseLimits); 0: none
 	statementTimeout, lockTimeout time.Duration
 	// self-service organisations (SetSelfServiceTenants): their plan, and how many one account may own (0: any)

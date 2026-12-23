@@ -27,7 +27,7 @@ export const SUGGESTIONS: Record<string, PageSuggestions> = {
   "/t/$tid": page([], "What can a member do?", "Who are the owners?", "What is on our plan?"),
   "/t/$tid/members": page(["invite_member"], "Who are the owners?", "Why can someone not sign in?"),
   "/t/$tid/invitations": page(["invite_member", "create_signup_link"], "How do I resend an invitation?", "Why was an invitation refused?"),
-  "/t/$tid/apps": page(["grant_app_role"], "Why can't I see an app?", "Which apps are enabled?"),
+  "/t/$tid/apps": page(["grant_app_role"], "Why can't I see an app?", "Which apps are enabled?", "Who deletes an app's data when I delete my organisation?", "Is my data kept apart from other organisations' in this app?"),
   "/t/$tid/workspaces": page(["create_workspace"], "What is a workspace?"),
   "/t/$tid/roles": page([], "What can the default role do?", "Who changes app roles?"),
   "/t/$tid/collections": page(["give_collection"], "What is a role collection?", "How do I give a collection to everyone who joins?"),

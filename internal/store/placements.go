@@ -47,12 +47,23 @@ func (s *Store) ListPlacements(ctx context.Context, sc Scope, tenantID uuid.UUID
 func (s *Store) ListTenantBindings(ctx context.Context, sc Scope, tenantID uuid.UUID) ([]Binding, error) {
 	var out []Binding
 	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT `+bindingCols+` FROM binding WHERE tenant_id = $1
+		rows, err := tx.Query(ctx, `SELECT `+bindingColsWaiting+` FROM binding WHERE tenant_id = $1
 			ORDER BY app_id, service <> 'main', service`, tenantID)
 		if err != nil {
 			return err
 		}
-		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (Binding, error) { return scanBinding(r) })
+		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (Binding, error) { return scanBindingWaiting(r, s.readyGrace) })
+		if err != nil {
+			return err
+		}
+		bs := make([]uuid.UUID, len(out))
+		for i, b := range out {
+			bs[i] = b.ID
+		}
+		checks, err := latestChecks(ctx, tx, bs)
+		for i := range out {
+			out[i].DataCheck = checks[out[i].ID]
+		}
 		return err
 	})
 	return out, err
@@ -91,7 +102,13 @@ func (s *Store) PlacementReady(ctx context.Context, app App, tenantID uuid.UUID)
 
 // PlacementDataDeleted records that the app deleted a retiring tenant's data.
 func (s *Store) PlacementDataDeleted(ctx context.Context, app App, tenantID uuid.UUID) (Placement, error) {
-	b, err := s.BindingDataDeleted(ctx, app, tenantID, MainService)
+	return s.PlacementDataDeletedWith(ctx, app, tenantID, nil)
+}
+
+// PlacementDataDeletedWith is PlacementDataDeleted with the app's own account of what it deleted.
+func (s *Store) PlacementDataDeletedWith(ctx context.Context, app App, tenantID uuid.UUID,
+	report *AppDataReport) (Placement, error) {
+	b, err := s.BindingDataDeletedWith(ctx, app, tenantID, MainService, report)
 	return b.Placement(), err
 }
 
@@ -488,7 +505,14 @@ func (s *Store) NextPlacementJob(ctx context.Context, kinds ...string) (Placemen
 			FROM binding p JOIN app a ON a.id = p.app_id JOIN tenant t ON t.id = p.tenant_id
 				LEFT JOIN plan pl ON pl.id = t.plan
 			WHERE `+ofKinds+` AND p.manager = 'platform' AND p.next_attempt_at <= now()
-			  AND (p.state IN ('requested', 'failed') OR (p.state = 'retiring' AND p.data_deleted_at IS NOT NULL))
+			  AND (p.state IN ('requested', 'failed') OR (p.state = 'retiring' AND p.data_deleted_at IS NOT NULL
+				-- shared storage whose rows Matura deletes itself (delete.by: matura, W7) is dropped only after
+				-- Matura's deletion finished, or an operator gave their word: never on the app's :deleted alone
+				AND NOT (p.mode = 'shared' AND p.kind = 'postgres'
+					AND coalesce(p.data_delete_by, a.manifest #>> ARRAY['data', 'services', p.service, 'delete', 'by'],
+						'') = 'matura'
+					AND NOT EXISTS (SELECT 1 FROM data_run r WHERE r.binding_id = p.id AND r.final
+						AND r.kind IN ('delete', 'vouch')))))
 			  -- a dedicated placement without a server waits for an operator
 			  AND (p.state = 'retiring' OR NOT p.dedicated OR p.instance_id IS NOT NULL)
 			ORDER BY p.next_attempt_at LIMIT 1`, kinds)

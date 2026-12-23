@@ -70,7 +70,8 @@ What such a portal can do with a person's sign-in is deliberately little:
 6. **Connect**. Copy what is shown into your portal: the issuer, the API address, the organisation, the client ID
    and, for a server, the client secret. **The secret is shown once.**
 7. Try your portal. Members still land on Matura's.
-8. Turn on **Send members to this portal**. From then on a member who opens Matura's portal is taken to yours.
+8. Turn on **Send members to this portal**. From then on a member who opens Matura's portal is taken to yours. So is a
+   new member who joins with a sign-up link, straight after joining; owners and admins still land on the Overview.
 
 The origins that browsers may call the Portal API from are worked out from the addresses; you cannot enter others.
 A newly registered address can take up to a minute to work from a browser.

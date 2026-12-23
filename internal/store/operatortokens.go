@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"math/big"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -23,7 +24,21 @@ import (
 // OperatorScopes are the scopes an operator token may hold. Which routes each reaches is decided in one place, the
 // API's route table (internal/api/operatortokens.go).
 var OperatorScopes = []string{"apps:write", "evidence:write", "readiness:read", "tenants:read", "tenants:write",
-	"service-instances:write", "keys:rewrap", "audit:read"}
+	"service-instances:write", "keys:rewrap", "audit:read", "data:read", "data:write", DataLoginsScope}
+
+// DataLoginsScope reaches the registration, test and removal of an app's check login (review M7).
+const DataLoginsScope = "data-logins:write"
+
+// AppConformanceScopePrefix starts the scope that records the conformance kit's runs of one app:
+// app-conformance:<slug>. A token holds one per app it may record for; evidence:write records no kit run (review H1).
+const AppConformanceScopePrefix = "app-conformance:"
+
+var appConformanceScopeRE = regexp.MustCompile(`^app-conformance:[a-z0-9][a-z0-9-]{0,62}$`)
+
+// validScope says whether a token may hold the scope.
+func validScope(s string) bool {
+	return slices.Contains(OperatorScopes, s) || appConformanceScopeRE.MatchString(s)
+}
 
 const (
 	// OperatorTokenPrefix starts every operator token, so that it is told from an access token and found by secret
@@ -92,8 +107,9 @@ func (s *Store) CreateOperatorToken(ctx context.Context, sc Scope, createdBy uui
 	}
 	var scopes []string
 	for _, sco := range in.Scopes {
-		if !slices.Contains(OperatorScopes, sco) {
-			return OperatorToken{}, invalid("unknown scope %q: the scopes are %s", sco, strings.Join(OperatorScopes, ", "))
+		if !validScope(sco) {
+			return OperatorToken{}, invalid("unknown scope %q: the scopes are %s, and app-conformance:<app slug>", sco,
+				strings.Join(OperatorScopes, ", "))
 		}
 		if !slices.Contains(scopes, sco) {
 			scopes = append(scopes, sco)

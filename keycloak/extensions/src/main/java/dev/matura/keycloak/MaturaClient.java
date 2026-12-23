@@ -33,9 +33,14 @@ public final class MaturaClient {
     /**
      * The organisations a sign-in may choose between ({@code /internal/v1/tenant-choices}): how many can be chosen
      * ({@code fixed}, {@code none}, {@code one}, {@code several}), each with the fields the chooser's page shows, and
-     * the one to preselect.
+     * the one to preselect. {@code chosen} is the organisation a launch from Matura's portal recorded for this sign-in
+     * session and client, selectable now, and {@code chosenAt} when (Unix milliseconds); null and 0 when none.
      */
-    public record Choices(String mode, List<Map<String, Object>> items, String preselected) {
+    public record Choices(String mode, List<Map<String, Object>> items, String preselected, String chosen,
+                          long chosenAt) {
+        public Choices(String mode, List<Map<String, Object>> items, String preselected) {
+            this(mode, items, preselected, null, 0);
+        }
         public boolean selectable(String tenantId) {
             return items.stream().anyMatch(i -> tenantId.equals(i.get("id")) && Boolean.TRUE.equals(i.get("selectable")));
         }
@@ -159,15 +164,19 @@ public final class MaturaClient {
 
     /**
      * The organisations the user may choose between when signing in to the client, not cached. {@code idpAlias} is
-     * the identity provider just signed in through, or null.
+     * the identity provider just signed in through, or null; {@code sessionId} the sign-in session the request belongs
+     * to (its id becomes the tokens' {@code sid}), or null, for the organisation a launch recorded.
      */
-    public Choices tenantChoices(String userId, String clientId, String idpAlias)
+    public Choices tenantChoices(String userId, String clientId, String idpAlias, String sessionId)
             throws IOException, InterruptedException {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("user_id", userId);
         body.put("client_id", clientId);
         if (idpAlias != null) {
             body.put("idp_alias", idpAlias);
+        }
+        if (sessionId != null && !sessionId.isBlank()) {
+            body.put("session_id", sessionId);
         }
         Answer a = post(URI.create(base + "/internal/v1/tenant-choices"), body);
         if (a.refused() || !(a.claims().get("mode") instanceof String mode)) {
@@ -176,7 +185,16 @@ public final class MaturaClient {
         List<Map<String, Object>> items = JSON.convertValue(a.claims().getOrDefault("items", List.of()),
                 new TypeReference<List<Map<String, Object>>>() {});
         Object preselected = a.claims().get("preselected");
-        return new Choices(mode, items, preselected == null ? null : preselected.toString());
+        Object chosen = a.claims().get("chosen");
+        long chosenAt = a.claims().get("chosen_at") instanceof Number n ? n.longValue() : 0;
+        return new Choices(mode, items, preselected == null ? null : preselected.toString(),
+                chosen == null ? null : chosen.toString(), chosenAt);
+    }
+
+    /** {@link #tenantChoices(String, String, String, String)} without a sign-in session. */
+    public Choices tenantChoices(String userId, String clientId, String idpAlias)
+            throws IOException, InterruptedException {
+        return tenantChoices(userId, clientId, idpAlias, null);
     }
 
     /** Whether the user must sign in with a second factor (a tenant of theirs requires MFA). */

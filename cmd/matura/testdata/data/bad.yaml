@@ -1,0 +1,15 @@
+slug: notes
+auth:
+  redirect_uris: [https://notes.example/callback]
+roles:
+  - name: member
+    permissions: [notes.read]
+default_role: member
+data:
+  version: 1
+  services:
+    main:
+      tables:
+        - name: note
+          column: notebook_id
+          parent: notebook

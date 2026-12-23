@@ -2,7 +2,7 @@
 // The apps of the installation, and one app: its manifest, the organisations using it, roles, secrets and webhooks.
 // Changes here apply in every organisation using the app.
 import { AppIcon } from "../app/Launcher";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AppWindow, ArrowLeft, Building2, Plus, Upload } from "lucide-react";
@@ -13,11 +13,15 @@ import { LoadingRows, PageHeader, QueryView, ErrorState, errorText } from "../ap
 import type { App, PermissionDef, Role } from "../lib/types";
 import { AppRoles } from "../pages/Roles";
 import { NotFoundPage } from "../pages/NotFound";
-import { Button, Card, Checkbox, ConfirmDialog, DataTable, DescriptionList, EmptyState, Field, FormDialog, InfiniteList, Input, Seal, Section, StatusBadge, TableSkeleton, useToast, type Column, type Description } from "../ui";
+import { DOOR_ONLY, profileWords } from "../lib/integration";
+import { Badge, Button, Card, Checkbox, ConfirmDialog, DataTable, DescriptionList, EmptyState, Field, FormDialog, InfiniteList, Input, Seal, Section, StatusBadge, TableSkeleton, useToast, type Column, type Description } from "../ui";
 import { auditChanged, operatorKeys, useOperatorApi, type TenantSummary } from "./api";
 import { ManifestDialog } from "./AppManifest";
 import { AppSecrets } from "./AppSecrets";
 import { AppWebhooks } from "./AppWebhooks";
+
+// the data lifecycle (level, map, login, runs) is a chunk of its own, loaded when an app opens
+const AppDataLifecycle = lazy(() => import("./AppDataLifecycle"));
 
 function useApps() {
   const { ep } = useApp();
@@ -88,6 +92,22 @@ function databases(app: App): string {
   return list.join("; ") || "none";
 }
 
+/** The profile the app declares and what it guarantees, in the operator's words; "protected at the door only" is said, not implied. */
+function Integration({ app }: { app: App }) {
+  const profile = app.manifest.integration?.profile;
+  if (!profile || !profileWords[profile]) return <>not declared</>;
+  const w = profileWords[profile];
+  return (
+    <span className="flex flex-col gap-0.5">
+      <span>
+        <Badge tone={w.doorOnly ? "warning" : "neutral"}>{w.label}</Badge>
+      </span>
+      <span>{w.line}</span>
+      {w.doorOnly ? <span>{DOOR_ONLY}</span> : null}
+    </span>
+  );
+}
+
 function Record({ app }: { app: App }) {
   const rows: Description[] = [
     { label: "Address name", value: app.slug, mono: true, copy: app.slug },
@@ -95,6 +115,8 @@ function Record({ app }: { app: App }) {
     { label: "Suggested role", value: app.manifest.default_role || "none" },
     { label: "Role of owners", value: app.manifest.owner_role || "none" },
     { label: "Databases", value: databases(app) },
+    { label: "Integration", value: <Integration app={app} /> },
+    { label: "Webhook address", value: app.manifest.events?.webhook_url ? <span className="font-mono text-small break-all">{app.manifest.events.webhook_url}</span> : "none in the manifest" },
     // how the launcher opens it (access features §3); placeholders as written, filled in per organisation
     {
       label: "Launch address",
@@ -322,6 +344,9 @@ export function AppAdminPage() {
         <div key={slug} className="flex flex-col gap-8">
           {app ? <Record app={app} /> : <LoadingRows />}
           <Using slug={slug} />
+          <Suspense fallback={<LoadingRows rows={3} />}>
+            <AppDataLifecycle slug={slug} />
+          </Suspense>
           <Section title="Roles" label="Roles and permissions">
             {app ? <Roles app={app} /> : <LoadingRows rows={2} />}
           </Section>

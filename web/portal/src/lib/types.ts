@@ -130,9 +130,37 @@ export interface App {
     /** How the data of the database "main" is kept; every field is absent for an app without one. */
     tenancy?: { modes?: string[]; managers?: string[]; default?: { mode: string; manager: string } };
     services?: { name: string; kind: string; modes?: string[] }[];
+    /** What the app holds per Postgres service and who deletes it (ADR 0012); absent when it has not declared it. */
+    data?: AppDataMap;
     /** How the launcher opens the app. */
     launch?: AppLaunch;
+    /** How the app says it joins Matura (ADR 0011); absent when it has not said. */
+    integration?: { profile: IntegrationProfile };
+    /** Where the app's events go; applying the manifest makes the endpoint. */
+    events?: { webhook_url?: string };
   };
+}
+
+export type IntegrationProfile = "gateway" | "oidc" | "directory" | "placement";
+
+/** An app's declared profile in words, as maturad tells an organisation (GET /v1/tenants/{tid}/apps/{app}/data). */
+export interface IntegrationInfo {
+  profile: IntegrationProfile;
+  label: string;
+  /** What Matura guarantees for the profile. */
+  line: string;
+  /** What the app must do for the profile to hold. */
+  needs: string;
+  /** The guarantee ends at who gets in, unless the isolation level shows more. */
+  door_only: boolean;
+  caveat: string;
+}
+
+/** The manifest's `data` block, as maturad stores it (normalised); only what the portal shows. */
+export interface AppDataMap {
+  version: number;
+  services: Record<string, { delete?: { by?: "app" | "matura" | "agent" }; tables?: unknown[]; shared?: unknown[]; files?: unknown[]; objects?: unknown[]; keys?: unknown[] }>;
+  outside?: { what: string; who: string }[];
 }
 
 export interface AppLaunch {
@@ -148,8 +176,11 @@ export interface LauncherItem {
   name: string;
   description?: string;
   icon?: string;
-  /** Where to open it in this organisation; launchable items only. */
+  /** Where to open it in this organisation; launchable items only. Matura's launch address with a ticket
+   * (`/v1/launch?t=…`) when the person's token names its sign-in session, else the app's own address. */
   url?: string;
+  /** The app's own address, when `url` is Matura's launch address. */
+  app_url?: string;
   roles: string[];
   launchable: boolean;
   state?: "ready" | "setting-up";
@@ -602,8 +633,35 @@ export interface PortalApp {
   description?: string;
   icon?: string;
   url?: string;
+  /** The app's own address, when `url` is Matura's launch address. */
+  app_url?: string;
   roles: string[];
   state: "ready" | "setting-up";
+  /** How the app keeps organisations apart, in a line for the tile (absent when it could not be read). */
+  isolation?: IsolationShort;
+}
+
+export type IsolationLevelName = "not_declared" | "door_only" | "verified_by_probes" | "database_enforced" | "separate_storage";
+
+/** The isolation level in a line short enough for a tile. */
+export interface IsolationShort {
+  level: IsolationLevelName;
+  label: string;
+  short: string;
+}
+
+/** How an app keeps organisations apart, as an organisation is shown it (docs/guide/isolation-levels.md). */
+export interface IsolationPublic extends IsolationShort {
+  line: string;
+  /** The date of the evidence the level rests on; null for the two lowest levels. */
+  checked_at: string | null;
+  /** A test from outside counts, and the database check counts: an app can hold both. */
+  probes: boolean;
+  database: boolean;
+  /** What the level does not cover, always listed. */
+  not_covered: string[];
+  /** What fell back, and why. */
+  notes: string[];
 }
 
 /** How access to apps works in an organisation (§2.5): changed_at is null until it moved to access only through roles. */

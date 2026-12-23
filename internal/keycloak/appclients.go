@@ -22,6 +22,10 @@ const (
 	postLogoutAttribute = "post.logout.redirect.uris"
 	// postLogoutSeparator joins the post-logout redirect URIs in their one attribute.
 	postLogoutSeparator = "##"
+	// The back-channel logout settings of a client (OIDC Back-Channel Logout 1.0). Matura always asks for the session
+	// id in the logout token, so an app can end exactly the sessions of that Keycloak session.
+	backchannelURLAttribute     = "backchannel.logout.url"
+	backchannelSessionAttribute = "backchannel.logout.session.required"
 )
 
 // AppClient is what Matura manages of an app's OpenID Connect client (RL-1).
@@ -32,6 +36,8 @@ type AppClient struct {
 	RedirectURIs           []string // none: the app signs nobody in through a browser
 	WebOrigins             []string
 	PostLogoutRedirectURIs []string
+	// BackchannelLogoutURI is where Keycloak POSTs a logout token; "" for none.
+	BackchannelLogoutURI string
 }
 
 // ExistingClient is a client as the realm holds it, as far as AppClient is concerned.
@@ -126,6 +132,8 @@ func (a AppClient) Differences(e *ExistingClient) []Setting {
 	list("redirect_uris", cur.RedirectURIs, a.RedirectURIs)
 	list("web_origins", cur.WebOrigins, a.WebOrigins)
 	list("post_logout_redirect_uris", postLogout(cur), a.PostLogoutRedirectURIs)
+	add("backchannel_logout_uri", cur.Attributes[backchannelURLAttribute], a.BackchannelLogoutURI,
+		cur.Attributes[backchannelURLAttribute] == a.BackchannelLogoutURI)
 	add("pkce", cur.Attributes[pkceAttribute], "S256", cur.Attributes[pkceAttribute] == "S256")
 	add("token_mapper", "", MapperID, e != nil && cur.hasMapper())
 	return out
@@ -139,7 +147,8 @@ func (a AppClient) owned() map[string]any {
 		"standardFlowEnabled": len(a.RedirectURIs) > 0,
 		"redirectUris":        sorted(a.RedirectURIs), "webOrigins": sorted(a.WebOrigins),
 		"attributes": map[string]string{pkceAttribute: "S256",
-			postLogoutAttribute: strings.Join(a.PostLogoutRedirectURIs, postLogoutSeparator)},
+			postLogoutAttribute:     strings.Join(a.PostLogoutRedirectURIs, postLogoutSeparator),
+			backchannelURLAttribute: a.BackchannelLogoutURI, backchannelSessionAttribute: "true"},
 	}
 }
 

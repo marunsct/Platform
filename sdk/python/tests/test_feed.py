@@ -197,6 +197,40 @@ def test_path_segments_are_escaped_in_the_synchronous_client():
     ]
 
 
+async def test_deleted_carries_the_apps_own_report():
+    seen: list[tuple[str, str, bytes]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path, request.content))
+        return httpx.Response(200, json={"state": "retiring"})
+
+    api = MaturaAPI("https://m.test", "notes", "notes", "mts_x",
+                    client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    await api.placement_deleted("t1", {"conversations": 12})
+    await api.binding_deleted("t1", "queue", {"jobs": 3})
+    await api.binding_deleted("t1", "queue")  # no report: the body is what it was
+    await api.placement_deleted("t1")
+    import json as _json
+    assert _json.loads(seen[0][2]) == {"report": {"counts": {"conversations": 12}}}
+    assert _json.loads(seen[1][2]) == {"tenant": "t1", "report": {"counts": {"jobs": 3}}}
+    assert _json.loads(seen[2][2]) == {"tenant": "t1"}
+    assert seen[3][2] == b""
+    await api.aclose()
+
+
+def test_the_synchronous_client_sends_the_report_too():
+    seen: list[bytes] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.content)
+        return httpx.Response(200, json={"state": "retiring"})
+
+    api = SyncMaturaAPI("http://maturad", "notes", "id", "s", client=httpx.Client(transport=httpx.MockTransport(handler)))
+    api.binding_deleted("t1", "queue", {"jobs": 3})
+    import json as _json
+    assert _json.loads(seen[0]) == {"tenant": "t1", "report": {"counts": {"jobs": 3}}}
+
+
 T1, T2, T3, T4 = (f"0192b7a4-6000-7000-8000-00000000000{i}" for i in range(1, 5))
 U1, U2, U3 = (f"0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d1{i}" for i in range(1, 4))
 

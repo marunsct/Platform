@@ -386,65 +386,6 @@ func (s *Store) IdentityProviderRemoved(ctx context.Context, tenantID uuid.UUID)
 	})
 }
 
-// ConfirmBindingDataDeleted is an operator's word that an app deleted a deleting tenant's data in one service, for
-// an app that cannot say so itself (it is gone): as the app's own :deleted, platform-managed storage is then
-// dropped by the provisioner, and app-managed storage counts as deleted. Only while the tenant is deleting
-// (ErrConflict otherwise). Recorded in the tenant's and the installation's audit logs.
-func (s *Store) ConfirmBindingDataDeleted(ctx context.Context, sc Scope, tenantID uuid.UUID, appSlug,
-	service string) (Binding, error) {
-	var out Binding
-	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
-		var status string
-		if err := tx.QueryRow(ctx, `SELECT status FROM tenant WHERE id = $1 FOR UPDATE`, tenantID).Scan(&status); err != nil {
-			return mapErr(err)
-		}
-		if status != "deleting" {
-			return conflictf("the tenant is %s; an operator confirms an app's deletion only while the tenant is deleting",
-				status)
-		}
-		var appID uuid.UUID
-		// a disabled app too: it is the app that is gone that needs this
-		if err := tx.QueryRow(ctx, `SELECT id FROM app WHERE slug = $1`, appSlug).Scan(&appID); err != nil {
-			return mapErr(err)
-		}
-		b, err := serviceBinding(ctx, tx, tenantID, appID, service, "FOR UPDATE")
-		if err != nil {
-			return err
-		}
-		out = b
-		switch {
-		case b.State == "deleted":
-			return nil
-		case b.State != "retiring":
-			return stateErr(b.State, "retiring (the tenant is being deleted)")
-		case b.Manager == "app":
-			v, err := nextVersion(ctx, tx)
-			if err != nil {
-				return err
-			}
-			if out, err = scanBinding(tx.QueryRow(ctx, `UPDATE binding SET state = 'deleted', error = NULL,
-				version = $2, updated_at = now() WHERE id = $1 RETURNING `+bindingCols, b.ID, v)); err != nil {
-				return err
-			}
-			if err := emitBinding(ctx, tx, "deleted", appSlug, out); err != nil {
-				return err
-			}
-		default:
-			if out, err = scanBinding(tx.QueryRow(ctx, `UPDATE binding SET data_deleted_at = coalesce(data_deleted_at, now()),
-				next_attempt_at = now() WHERE id = $1 RETURNING `+bindingCols, b.ID)); err != nil {
-				return err
-			}
-		}
-		data := map[string]any{"app": appSlug, "service": service, "manager": b.Manager}
-		if err := audit(ctx, tx, tenantID, "binding.data_deleted_confirmed", bindingSubject(tenantID, appSlug, service),
-			data); err != nil {
-			return err
-		}
-		return auditOperator(ctx, tx, sc, tenantID, "binding.data_deleted_confirmed", data)
-	})
-	return out, err
-}
-
 // TenantAccessOf returns the user's active membership in a tenant and the tenant's status, in one transaction.
 // ErrNotFound when the user is not an active member.
 func (s *Store) TenantAccessOf(ctx context.Context, tenantID, userID uuid.UUID) (Membership, string, error) {

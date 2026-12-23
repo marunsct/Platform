@@ -52,6 +52,11 @@ func fixedReport() readiness.Report {
 			"vulnerability-scan": {Kind: "vulnerability-scan", Passed: true, RecordedAt: now.Add(-2 * 24 * time.Hour)},
 		},
 		Recent: map[string]int{"restore-test": 2, "vulnerability-scan": 1},
+		// two apps with a data map and a check login: one passed yesterday, one's latest check found a problem
+		AppIsolation: []readiness.AppIsolation{
+			{App: "notes", Service: "main", Result: "passed", At: timep(now.Add(-20 * time.Hour)), Current: true},
+			{App: "ledger", Service: "main", Result: "findings", At: timep(now.Add(-20 * time.Hour)), Current: true},
+		},
 	}
 	return readiness.Evaluate(f)
 }
@@ -111,7 +116,7 @@ func TestCheckOutputs(t *testing.T) {
 	}
 	golden(t, "check.json", []byte(out))
 	var rep readiness.Report
-	if err := json.Unmarshal([]byte(out), &rep); err != nil || rep.Score != 63.6 || rep.Failed != 8 {
+	if err := json.Unmarshal([]byte(out), &rep); err != nil || rep.Score != 60.9 || rep.Failed != 9 {
 		t.Fatalf("report: score %v, %d failed, %v", rep.Score, rep.Failed, err)
 	}
 
@@ -137,7 +142,7 @@ func TestCheckMinScoreAndErrors(t *testing.T) {
 	srv := fakeMaturad(t)
 	t.Setenv("MATURA_URL", srv.URL)
 	t.Setenv("MATURA_TOKEN", "op-token")
-	if code, _, _ := runCheck(t, "--json", "--min-score", "61.9"); code != 0 {
+	if code, _, _ := runCheck(t, "--json", "--min-score", "60.9"); code != 0 {
 		t.Fatalf("score above the minimum: exit %d", code)
 	}
 	if code, _, stderr := runCheck(t, "--json", "--min-score", "70"); code != 1 || !strings.Contains(stderr, "below --min-score") {

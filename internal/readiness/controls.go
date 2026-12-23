@@ -118,6 +118,16 @@ func trustedProxies(f Facts) (Status, string) {
 	return Pass, fmt.Sprintf("%d trusted address ranges; no request has carried X-Forwarded-For from elsewhere", n)
 }
 
+// defaultIsolationEvery is the period of the isolation check when none is set, as the store has it.
+const defaultIsolationEvery = 24 * time.Hour
+
+// isolationStaleAfter is how old a passing isolation check may be: three periods, and at least three days.
+func isolationStaleAfter(every time.Duration) time.Duration { return max(3*every, 72*time.Hour) }
+
+// isolationWords say what a result other than passed means, for the evidence.
+var isolationWords = map[string]string{"findings": "found a problem", "unproven": "could not show the separation",
+	"failed": "could not be made"}
+
 // idleOperatorToken is how long an operator token may go unused before install-operator-tokens asks for it to be
 // revoked.
 const idleOperatorToken = 30 * 24 * time.Hour
@@ -296,6 +306,45 @@ var Catalogue = []Control{
 		Refs: refs(soc2, "A1.3", iso, "A.8.13", gdpr, "Art. 32(1)(c)", gdpr, "Art. 32(1)(d)"),
 		install: func(f Facts) (Status, string) {
 			return evidenceStatus(f, "restore-test", "restore test")
+		},
+	},
+	{
+		ID: "install-app-isolation", Title: "Apps' databases are checked for the separation of organisations", Scope: scIns,
+		Public: true,
+		Fix: "Open the app's isolation result (GET /admin/v1/apps/{slug}/isolation or matura data isolation --app NAME): " +
+			"each finding says what to change in the app's database or in its data map. Then run the check again " +
+			"(matura data isolation --app NAME --run).",
+		Refs: refs(soc2, "CC6.1", iso, "A.8.3", gdpr, "Art. 32(1)(b)"),
+		install: func(f Facts) (Status, string) {
+			if len(f.AppIsolation) == 0 {
+				return NotApplicable, "no app has both a data map and a registered check login"
+			}
+			every := f.Install.IsolationEvery
+			if every <= 0 {
+				every = defaultIsolationEvery
+			}
+			var bad []string
+			for _, a := range f.AppIsolation {
+				name := a.App
+				if a.Service != "main" {
+					name += "/" + a.Service
+				}
+				switch {
+				case a.Result == "" || a.At == nil:
+					bad = append(bad, name+" (not checked yet)")
+				case a.Result != "passed":
+					bad = append(bad, fmt.Sprintf("%s (%s on %s)", name, isolationWords[a.Result], a.At.UTC().Format(time.DateOnly)))
+				case !a.Current:
+					bad = append(bad, name+" (its data map changed since the last check)")
+				case f.Now.Sub(*a.At) > isolationStaleAfter(every):
+					bad = append(bad, fmt.Sprintf("%s (last passed on %s, too long ago)", name, a.At.UTC().Format(time.DateOnly)))
+				}
+			}
+			ev := fmt.Sprintf("%d app services checked", len(f.AppIsolation))
+			if len(bad) == 0 {
+				return Pass, fmt.Sprintf("%s; each passed in the last %d days", ev, int(isolationStaleAfter(every).Hours()/24))
+			}
+			return Fail, fmt.Sprintf("%s; %d without a current pass: %s", ev, len(bad), strings.Join(bad, ", "))
 		},
 	},
 	{

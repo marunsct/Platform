@@ -58,6 +58,11 @@ export interface Snapshot {
   [k: string]: unknown;
 }
 
+/** The app's own account of what it deleted, sent with `placementDeleted` and `bindingDeleted`: names and how many. */
+export interface DeletionReport {
+  counts: Record<string, number>;
+}
+
 /** A tenant that had the app and turned it off, or is being or was deleted, as it is now. */
 export interface TenantLeft {
   tenant: Record<string, unknown>;
@@ -371,9 +376,13 @@ export class MaturaAPI {
     return this.request("POST", this.placementPath(app, tenantId) + ":ready");
   }
 
-  /** The app deleted a retiring tenant's data; Matura then drops platform-managed storage. */
-  placementDeleted(app: string, tenantId: string): Promise<Placement> {
-    return this.request("POST", this.placementPath(app, tenantId) + ":deleted");
+  /**
+   * The app deleted a retiring tenant's data; Matura then drops platform-managed storage. `report` is the app's own
+   * account of what it deleted, shown as the app's words (at most 200 names of 1 to 64 characters of `a-z0-9_.-`, each a
+   * whole number of zero or more).
+   */
+  placementDeleted(app: string, tenantId: string, report?: DeletionReport): Promise<Placement> {
+    return this.request("POST", this.placementPath(app, tenantId) + ":deleted", report ? { body: { report } } : {});
   }
 
   // --- bindings: each tenant's share of each service the app declares (technical specification §7.9) ---
@@ -403,9 +412,13 @@ export class MaturaAPI {
     return this.request("POST", this.bindingsPath(app, service) + ":ready", { body: { tenant: tenantId } });
   }
 
-  /** The app deleted a retiring binding's data. */
-  bindingDeleted(app: string, tenantId: string, service: string): Promise<Binding> {
-    return this.request("POST", this.bindingsPath(app, service) + ":deleted", { body: { tenant: tenantId } });
+  /**
+   * The app deleted a retiring binding's data. Where an operator registered a check login for the service, the binding
+   * stays `retiring` until Matura's own count of the organisation's rows is zero. `report` is the app's own account of
+   * what it deleted ({@link DeletionReport}).
+   */
+  bindingDeleted(app: string, tenantId: string, service: string, report?: DeletionReport): Promise<Binding> {
+    return this.request("POST", this.bindingsPath(app, service) + ":deleted", { body: { tenant: tenantId, ...(report ? { report } : {}) } });
   }
 
   /**

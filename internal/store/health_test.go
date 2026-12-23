@@ -44,7 +44,7 @@ func TestBacklogCountsWhatWaitsAndWhatFailed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if empty.BindingsFailed != 0 || empty.OldestRequestedBindingAge != 0 || empty.AuditChainsBroken != 0 ||
+	if empty.BindingsFailed != 0 || empty.OldestRequestedBindingAge != 0 || empty.OldestAppBindingWaitAge != 0 || empty.AuditChainsBroken != 0 ||
 		empty.DirectoryDeletions != 0 || empty.OldestDirectoryDeletionAge != 0 || empty.TenantsDeleting != 0 ||
 		empty.BillingPending != 0 || empty.BillingFailing || empty.PermissionSyncLag < 0 {
 		t.Fatalf("a new installation: %+v", empty)
@@ -122,6 +122,7 @@ func TestBacklogCountsWhatWaitsAndWhatFailed(t *testing.T) {
 	}
 	count("failed bindings", b.BindingsFailed, 1)
 	about("oldest requested binding", b.OldestRequestedBindingAge, 2*3600)
+	about("oldest app binding that waits for its app", b.OldestAppBindingWaitAge, 9*86400) // 'c'
 	count("password changes failing", b.PasswordChangesFailing, 1)
 	count("drift findings", b.DriftFindings, 1)
 	count("drift checks overdue", b.DriftChecksOverdue, 1)

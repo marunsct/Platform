@@ -79,6 +79,71 @@ class MaturaOrganisationChooserTest {
         assertFalse(MaturaOrganisationChooser.isPassive(null));
     }
 
+    // launched from the portal: b recorded at time 1000 for this sign-in session and client
+    private static MaturaClient.Choices launched(MaturaClient.Choices c, String tenant) {
+        return new MaturaClient.Choices(c.mode(), c.items(), c.preselected(), tenant, 1000);
+    }
+
+    /** The rule with what the page chose earlier in the session, and when. */
+    private static MaturaOrganisationChooser.Decision decideAfter(String asked, MaturaClient.Choices c, Page page,
+                                                                  boolean passive) {
+        return MaturaOrganisationChooser.decide(asked, c, page.tenant(), page.at(), passive);
+    }
+
+    private record Page(String tenant, long at) {}
+
+    private static Page page(String tenant, long at) {
+        return new Page(tenant, at);
+    }
+
+    private static final Page NO_PAGE = new Page(null, 0);
+
+    @Test
+    void aLaunchedOrganisationIsUsedWithoutThePage() {
+        MaturaClient.Choices b = launched(SEVERAL, "b");
+        assertEquals(use("b"), decideAfter(null, b, NO_PAGE, false));
+        assertEquals(use("b"), decideAfter(null, b, NO_PAGE, true), "prompt=none too");
+        assertEquals(use("b"), decideAfter(" ", b, NO_PAGE, false));
+        assertEquals(use("a"), decideAfter(null, launched(ONE, "a"), NO_PAGE, false));
+        assertEquals(use("a"), decideAfter(null, launched(ONLY, "a"), NO_PAGE, true));
+    }
+
+    @Test
+    void aLaunchedOrganisationNeverOverridesTheRequest() {
+        MaturaClient.Choices b = launched(SEVERAL, "b");
+        for (String asked : List.of("a", "no-such-org", "@last")) {
+            assertEquals(LEAVE, decideAfter(asked, b, NO_PAGE, false), asked);
+            assertEquals(LEAVE, decideAfter(asked, b, page("a", 2000), true), asked);
+        }
+        assertEquals(PAGE, decideAfter("@choose", b, NO_PAGE, false), "@choose still shows the page");
+        assertEquals(PAGE, decideAfter("@choose", b, NO_PAGE, true));
+        assertEquals(LEAVE, decideAfter(null, launched(FIXED, "b"), NO_PAGE, false), "nothing to choose: left alone");
+        assertEquals(LEAVE, decideAfter(null, launched(NONE, "c"), NO_PAGE, false));
+    }
+
+    @Test
+    void aLaunchedOrganisationThatCannotBeChosenIsIgnored() {
+        assertEquals(PAGE, decideAfter(null, launched(SEVERAL, "c"), NO_PAGE, false)); // not selectable
+        assertEquals(PAGE, decideAfter(null, launched(SEVERAL, "gone"), NO_PAGE, false)); // not the person's
+        assertEquals(use("a"), decideAfter(null, launched(SEVERAL, "c"), NO_PAGE, true));
+        assertEquals(use("b"), decideAfter(null, launched(SEVERAL, "c"), page("b", 0), false));
+        assertEquals(use("a"), decideAfter(null, launched(ONE, "c"), NO_PAGE, false));
+    }
+
+    @Test
+    void theNewerChoiceWins() {
+        MaturaClient.Choices b = launched(SEVERAL, "b");
+        assertEquals(use("a"), decideAfter(null, b, page("a", 2000), false), "the page after the launch");
+        assertEquals(use("a"), decideAfter(null, b, page("a", 2000), true));
+        assertEquals(use("b"), decideAfter(null, b, page("a", 999), false), "the page before the launch");
+        assertEquals(use("b"), decideAfter(null, b, page("a", 1000), false), "the same moment: the launch");
+        assertEquals(use("b"), decideAfter(null, b, page("a", 0), false), "a page choice without a time is older");
+        assertEquals(use("b"), decideAfter(null, b, page("c", 2000), false), "a newer page choice not selectable now");
+        assertEquals(0, MaturaOrganisationChooser.millis(null));
+        assertEquals(0, MaturaOrganisationChooser.millis("x"));
+        assertEquals(1764763200123L, MaturaOrganisationChooser.millis("1764763200123"));
+    }
+
     @Test
     void searchMatchesNameOrSlugAndShowsAtMostTwoHundred() {
         List<Map<String, Object>> items = new ArrayList<>();

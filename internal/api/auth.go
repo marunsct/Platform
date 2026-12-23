@@ -31,12 +31,13 @@ type Principal struct {
 	AppID         uuid.UUID // set for app backends; UserID is then empty
 	// OperatorTokenID is the operator API token the request came with; UserID is then empty. Such a caller reaches
 	// only the routes its OperatorScopes name (operatortokens.go), and is never a person.
-	OperatorTokenID uuid.UUID
-	OperatorScopes  []string
-	SessionID       string    // Keycloak SSO session (the token's sid), when known
-	Kind            string    // of UserID: human (also when the token has no kind claim), service or agent
-	Actor           *Actor    // set when an agent acts for UserID (the token's act claim, RFC 8693)
-	IssuedAt        time.Time // the token's iat, for revocations (§21); zero when unknown
+	OperatorTokenID   uuid.UUID
+	OperatorTokenName string
+	OperatorScopes    []string
+	SessionID         string    // Keycloak SSO session (the token's sid), when known
+	Kind              string    // of UserID: human (also when the token has no kind claim), service or agent
+	Actor             *Actor    // set when an agent acts for UserID (the token's act claim, RFC 8693)
+	IssuedAt          time.Time // the token's iat, for revocations (§21); zero when unknown
 	// AuthTime is when the person last signed in, the token's auth_time: what asks for a recent sign-in (unlinking a
 	// sign-in method, docs/review/2026-11-30-portals-roles-linking.md §3.3) reads it. Zero when the token has none.
 	AuthTime    time.Time

@@ -213,6 +213,8 @@ organisation's logo, colour and welcome line. Its address is `/portal/o/<organis
 **You should see** the app, signed in to that organisation, without being asked which one.
 
 - A tile marked **being set up** cannot be opened yet: the app's storage for this organisation is not ready.
+- **Open … in …?** at the top of the page: the link of a tile you used had expired or was used already. Click the
+  button to open the app. If the page says you cannot open the app here now, your access changed in the meantime.
 - **No apps yet** with **You have no access to an app in …. Ask one of its admins.**: you hold no role in any app
   there. Access comes only from roles an admin gives you, or that your invitation, sign-up link or directory group
   gives. **Contact support** appears when the organisation set a support link.
@@ -336,3 +338,20 @@ The last owner cannot leave. Make someone else an owner first.
 | Connect or disconnect Google or GitHub | Use **Sign-in methods** on **My account** instead ([how](#how-to-connect-google-or-github-to-your-account)) |
 
 To sign out of the portal, click your name at the bottom left, then **Sign out**.
+
+## What deleting your account erases
+
+When your account is deleted (by you, by an operator, or by your organisation's directory), Matura removes you from
+every organisation, clears your email address and name, and tells every app you used. What each app then erases depends
+on what the app declared:
+
+- Apps that marked the records that name a person erase, in each organisation you belonged to, your own records (for
+  example your tokens and private conversations) and remove your name from records other people keep using (a project
+  you made stays, without your name). Records of other people and of other organisations are not touched. Your own
+  entry in an app's list of people (your name and address there) is cleared too, also when every organisation you
+  used the app in is itself being deleted.
+- Other apps erase you with their own code when Matura tells them.
+- Text that mentions you by name, such as a comment someone typed, cannot be found this way and stays. Ask the
+  organisation's owner or the app maker if you need it removed.
+
+The operator can see, per app, whether the erasure finished.

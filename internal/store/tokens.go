@@ -63,6 +63,9 @@ type TokenContext struct {
 	// Audience is the app a token is for, to be added to its aud: of an agent's token, and of a token for a client
 	// maturad made.
 	Audience string `json:"aud,omitempty"`
+	// Extra are the claims the app's manifest asks for under names of its own (auth.claims, P5). Keycloak's mapper
+	// adds only names that are valid and not reserved.
+	Extra map[string]any `json:"x,omitempty"`
 }
 
 // TokenActor is the act claim of a delegated token (RFC 8693 §4.1).
@@ -218,11 +221,12 @@ func appTokenContext(ctx context.Context, tx pgx.Tx, u User, req TokenRequest) (
 	if wid != uuid.Nil {
 		out.WorkspaceID = &wid
 	}
-	if len(perms) > MaxPermsInToken {
+	if len(perms) > MaxPermsInToken && !app.Manifest.AsksPermsInline() {
 		out.PermsRef = "matura_app_role"
 	} else {
 		out.Perms = perms
 	}
+	out.Extra = app.Manifest.ExtraClaims(roles, perms)
 	out.Versions["m"], out.Versions["t"] = m.Version, t.Version
 	if mode != nil {
 		out.PlaceMode = *mode

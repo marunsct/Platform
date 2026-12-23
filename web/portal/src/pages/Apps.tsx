@@ -8,7 +8,8 @@ import { launchHref, useLauncher } from "../app/Launcher";
 import { optimisticList } from "../app/optimistic";
 import { keys, queries, useCurrentTenant } from "../app/queries";
 import { Card, LoadingRows, PageHeader, QueryView, errorText } from "../app/states";
-import { bindingKeys, bindingPlace, type Binding } from "../lib/bindings";
+import { bindingKeys, bindingPlace, checkSentence, waitingWho, type Binding } from "../lib/bindings";
+import { AppData } from "./AppData";
 import type { App, Grant, Member, TenantApp, Workspace } from "../lib/types";
 import { Avatar, Badge, Button, Combobox, ConfirmDialog, cx, DataTable, EmptyState, Field, FormDialog, Seal, Select, StatusBadge, useToast } from "../ui";
 import { memberName } from "./Members";
@@ -126,7 +127,21 @@ function Bindings({ app, bindings }: { app: App; bindings: Binding[] }) {
               </span>
             ),
           },
-          { id: "state", header: "State", cell: (b) => <StatusBadge kind="binding" status={b.state} label={b.state} /> },
+          {
+            id: "state",
+            header: "State",
+            cell: (b) => (
+              <div className="min-w-0 py-1">
+                <StatusBadge kind="binding" status={b.state} label={b.state} />
+                {b.waiting ? (
+                  <div className="mt-1 max-w-xs text-small break-words text-fg-muted">
+                    Waiting for {waitingWho(b)}: {b.waiting}
+                  </div>
+                ) : null}
+                {b.data_check ? <div className="mt-1 max-w-xs text-small break-words text-fg-muted">Matura's count: {checkSentence(b.data_check)}</div> : null}
+              </div>
+            ),
+          },
           {
             id: "mode",
             header: "Mode",
@@ -336,6 +351,7 @@ function AppCard({ app, ta, grants, members, workspaces, bindings, open, onOpen 
               )}
             </div>
             {canManage && bindings.length ? <Bindings app={app} bindings={bindings} /> : null}
+            {canManage && bindings.length ? <AppData app={app} tid={tid} /> : null}
           </div>
         ) : null}
       </Card>

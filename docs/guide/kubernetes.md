@@ -160,6 +160,18 @@ A statement maturad runs on a registered database server is ended after two minu
 very large database to create or drop) takes `maturad.provisionerStatementTimeout`
 (`MATURA_PROVISIONER_STATEMENT_TIMEOUT`, `1s` to `24h`).
 
+A binding of shared storage that an app keeps, whose manifest was stored before the setting `ready` existed and says
+nothing, is marked ready when the app has not confirmed it within `maturad.appReadyGrace` (`MATURA_APP_READY_GRACE`:
+default `1h`; `off` or `0` never; otherwise `10s` to `720h`). A manifest that says `"ready": "app"` is never marked
+([upgrade guide](upgrade.md#storage-ready-without-the-app-no-migration)).
+
+maturad checks each app database that has a data map and a registered check login, once a day, for the separation of
+organisations ([data map guide](data-map.md#13-isolation-checks)). Another period, or none, is
+`maturad.isolationCheckEvery` (`MATURA_ISOLATION_CHECK_EVERY`: `off`, or `1h` to `648h`); set
+`metrics.prometheusRule.thresholds.isolationCheckStaleSeconds` to three times it. `maturad.dataCheckBudget` and
+`maturad.isolationCheckBudget` (`MATURA_DATA_CHECK_BUDGET`, `MATURA_ISOLATION_CHECK_BUDGET`: `10s` to `30m`, defaults
+`1m` and `2m`) bound one count and one isolation check in an app's database; a large database is counted in parts.
+
 ### Registering an existing Valkey
 
 The chart installs no Valkey and no broker, and takes no address of one: apps that declare a `valkey` service (a cache,
@@ -623,11 +635,14 @@ secret store as `MATURA_TOKEN`. `expires_at` sets an earlier end. The scopes:
 | Scope | Reaches |
 |---|---|
 | `apps:write` | `PUT /admin/v1/apps/{slug}` (`matura app apply`), app roles, app secrets and webhooks (`:rotate-secret` included) |
-| `evidence:write` | `POST /admin/v1/evidence` (`scripts/backup.sh --report`) |
+| `evidence:write` | `POST /admin/v1/evidence` (`scripts/backup.sh --report`), any kind but `app-conformance` |
+| `app-conformance:<app slug>` | `POST /admin/v1/evidence` of kind `app-conformance` for that app only (the conformance kit's `--report-to`); one scope per app |
 | `readiness:read` | `GET /admin/v1/readiness` (`matura check`), `GET /admin/v1/evidence`, `GET /admin/v1/stats` |
 | `tenants:read` | the organisation list and plans, and an organisation's record, placements, bindings, entitlements, security policy, owner invitation and sign-up link counts |
 | `tenants:write` | suspending, resuming, restoring and deleting organisations; plans; an organisation's name and security policy; disconnecting its own portal |
-| `service-instances:write` | database servers and service instances, and assigning them to organisations |
+| `service-instances:write` | database servers and service instances, assigning them to organisations, and an operator's word that an app's data is gone (`:data-deleted`, without overriding a hold) |
+| `data:read`, `data:write` | an app's data map, its runs and isolation checks: reading them, and asking for a plan, a check or an isolation check |
+| `data-logins:write` | registering, testing and removing an app's read-only check login (`matura data login`); removing it while organisations' deletions depend on it needs a person |
 | `keys:rewrap` | `GET /admin/v1/keys` and `POST /admin/v1/keys:rewrap` |
 | `audit:read` | the installation log: `GET /admin/v1/audit`, `audit:verify`, `audit/export` and the list of its destinations |
 

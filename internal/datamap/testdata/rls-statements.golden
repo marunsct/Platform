@@ -1,0 +1,66 @@
+-- Row-level security for the data map sha256:ec95329b968a8725bdd5f3ccc1056ad7415f1ceeeb543c41934900f372d6486d (ADR 0012).
+-- Put these statements in the app's own migration. Matura never runs them.
+-- A session sees only the rows of the organisation named by the setting matura.tenant_id, which the app must set at the start of every transaction:
+--     SELECT set_config('matura.tenant_id', '<the organisation id>', true);
+-- A session that does not set it sees no row. FORCE makes the policies bind the tables' owner too.
+-- The login the app's requests use must not be a superuser, must not have BYPASSRLS, and should not own the tables (ALTER ROLE <login> NOBYPASSRLS).
+-- An existing policy named matura_tenant_isolation on these tables is replaced.
+
+-- public.audit_log (direct)
+DROP POLICY IF EXISTS "matura_tenant_isolation" ON "public"."audit_log";
+CREATE POLICY "matura_tenant_isolation" ON "public"."audit_log" AS PERMISSIVE FOR ALL
+  USING ("public"."audit_log"."org_id" = NULLIF(current_setting('matura.tenant_id', true), '')::text)
+  WITH CHECK ("public"."audit_log"."org_id" = NULLIF(current_setting('matura.tenant_id', true), '')::text);
+ALTER TABLE "public"."audit_log" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "public"."audit_log" FORCE ROW LEVEL SECURITY;
+
+-- public.project (direct)
+DROP POLICY IF EXISTS "matura_tenant_isolation" ON "public"."project";
+CREATE POLICY "matura_tenant_isolation" ON "public"."project" AS PERMISSIVE FOR ALL
+  USING ("public"."project"."org_id" = NULLIF(current_setting('matura.tenant_id', true), '')::text)
+  WITH CHECK ("public"."project"."org_id" = NULLIF(current_setting('matura.tenant_id', true), '')::text);
+ALTER TABLE "public"."project" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "public"."project" FORCE ROW LEVEL SECURITY;
+
+-- public.run (parent)
+DROP POLICY IF EXISTS "matura_tenant_isolation" ON "public"."run";
+CREATE POLICY "matura_tenant_isolation" ON "public"."run" AS PERMISSIVE FOR ALL
+  USING (EXISTS (SELECT 1 FROM "public"."thread" AS t1 WHERE t1."id" = "public"."run"."thread_id" AND EXISTS (SELECT 1 FROM "public"."workflow" AS t2 WHERE t2."id" = t1."workflow_id" AND EXISTS (SELECT 1 FROM "public"."project" AS t3 WHERE t3."id" = t2."project_id" AND t3."org_id" = NULLIF(current_setting('matura.tenant_id', true), '')::text))))
+  WITH CHECK (EXISTS (SELECT 1 FROM "public"."thread" AS t1 WHERE t1."id" = "public"."run"."thread_id" AND EXISTS (SELECT 1 FROM "public"."workflow" AS t2 WHERE t2."id" = t1."workflow_id" AND EXISTS (SELECT 1 FROM "public"."project" AS t3 WHERE t3."id" = t2."project_id" AND t3."org_id" = NULLIF(current_setting('matura.tenant_id', true), '')::text))));
+ALTER TABLE "public"."run" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "public"."run" FORCE ROW LEVEL SECURITY;
+
+-- public.store (prefix)
+DROP POLICY IF EXISTS "matura_tenant_isolation" ON "public"."store";
+CREATE POLICY "matura_tenant_isolation" ON "public"."store" AS PERMISSIVE FOR ALL
+  USING (("public"."store"."prefix" = ('org:' || NULLIF(current_setting('matura.tenant_id', true), '')) OR starts_with("public"."store"."prefix", ('org:' || NULLIF(current_setting('matura.tenant_id', true), '')) || '.')))
+  WITH CHECK (("public"."store"."prefix" = ('org:' || NULLIF(current_setting('matura.tenant_id', true), '')) OR starts_with("public"."store"."prefix", ('org:' || NULLIF(current_setting('matura.tenant_id', true), '')) || '.')));
+ALTER TABLE "public"."store" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "public"."store" FORCE ROW LEVEL SECURITY;
+
+-- public.store_vectors (prefix)
+DROP POLICY IF EXISTS "matura_tenant_isolation" ON "public"."store_vectors";
+CREATE POLICY "matura_tenant_isolation" ON "public"."store_vectors" AS PERMISSIVE FOR ALL
+  USING (("public"."store_vectors"."prefix" = ('org:' || NULLIF(current_setting('matura.tenant_id', true), '')) OR starts_with("public"."store_vectors"."prefix", ('org:' || NULLIF(current_setting('matura.tenant_id', true), '')) || '.')))
+  WITH CHECK (("public"."store_vectors"."prefix" = ('org:' || NULLIF(current_setting('matura.tenant_id', true), '')) OR starts_with("public"."store_vectors"."prefix", ('org:' || NULLIF(current_setting('matura.tenant_id', true), '')) || '.')));
+ALTER TABLE "public"."store_vectors" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "public"."store_vectors" FORCE ROW LEVEL SECURITY;
+
+-- public.thread (parent)
+DROP POLICY IF EXISTS "matura_tenant_isolation" ON "public"."thread";
+CREATE POLICY "matura_tenant_isolation" ON "public"."thread" AS PERMISSIVE FOR ALL
+  USING (EXISTS (SELECT 1 FROM "public"."workflow" AS t1 WHERE t1."id" = "public"."thread"."workflow_id" AND EXISTS (SELECT 1 FROM "public"."project" AS t2 WHERE t2."id" = t1."project_id" AND t2."org_id" = NULLIF(current_setting('matura.tenant_id', true), '')::text)))
+  WITH CHECK (EXISTS (SELECT 1 FROM "public"."workflow" AS t1 WHERE t1."id" = "public"."thread"."workflow_id" AND EXISTS (SELECT 1 FROM "public"."project" AS t2 WHERE t2."id" = t1."project_id" AND t2."org_id" = NULLIF(current_setting('matura.tenant_id', true), '')::text)));
+ALTER TABLE "public"."thread" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "public"."thread" FORCE ROW LEVEL SECURITY;
+
+-- public.workflow (parent)
+DROP POLICY IF EXISTS "matura_tenant_isolation" ON "public"."workflow";
+CREATE POLICY "matura_tenant_isolation" ON "public"."workflow" AS PERMISSIVE FOR ALL
+  USING (EXISTS (SELECT 1 FROM "public"."project" AS t1 WHERE t1."id" = "public"."workflow"."project_id" AND t1."org_id" = NULLIF(current_setting('matura.tenant_id', true), '')::text))
+  WITH CHECK (EXISTS (SELECT 1 FROM "public"."project" AS t1 WHERE t1."id" = "public"."workflow"."project_id" AND t1."org_id" = NULLIF(current_setting('matura.tenant_id', true), '')::text));
+ALTER TABLE "public"."workflow" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "public"."workflow" FORCE ROW LEVEL SECURITY;
+
+-- Tables the map says the app's own code separates (protection app), so no policy is printed:
+--   public.checkpoints

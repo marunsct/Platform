@@ -2,14 +2,14 @@
 // The launcher (access features §3): the apps of an organisation the person may open, as the first section of the
 // organisation's home and as the "Apps" menu. Data (useLauncher, launchHref) is kept apart from the markup so that the
 // redesign restyles the markup alone.
-import { Link } from "@tanstack/react-router";
+import { Link, useSearch } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { AppWindow, ExternalLink, LayoutGrid } from "lucide-react";
 import { useApp } from "./context";
 import { keys, useCurrentTenant } from "./queries";
 import { ErrorState } from "./states";
 import type { LauncherItem } from "../lib/types";
-import { Badge, Button, Card, EmptyState, Menu, Seal, Skeleton } from "../ui";
+import { Badge, Button, Card, EmptyState, InlineAlert, Menu, Seal, Skeleton } from "../ui";
 
 export const launcherKey = (tid: string) => ["tenant", tid, "launcher"] as const;
 
@@ -19,10 +19,51 @@ export function useLauncher(tid: string, enabled = true) {
   return useQuery({ queryKey: launcherKey(tid), queryFn: () => ep.launcher(tid), enabled: enabled && !!tid, staleTime: 0 });
 }
 
-/** The address a tile opens: only an http(s) address of a launchable app that is ready, else none. */
+/**
+ * The address a tile opens: only an http(s) address of a launchable app that is ready, or Matura's own launch address
+ * on this origin (`/v1/launch?t=…`, which records the organisation and sends the browser on), else none.
+ */
 export function launchHref(it: LauncherItem): string | undefined {
   if (!it.launchable || it.state === "setting-up" || !it.url) return undefined;
-  return /^https?:\/\//i.test(it.url) ? it.url : undefined;
+  return /^https?:\/\//i.test(it.url) || /^\/v1\/launch\?t=[A-Za-z0-9_.%-]+$/.test(it.url) ? it.url : undefined;
+}
+
+/** Why the launch address sent the person back (`?launch=`), in words; the app is in `?open=`. */
+const launchReasons: Record<string, string> = {
+  expired: "The link you followed had expired.",
+  used: "The link you followed was used already.",
+  not_a_member: "You are not a member of this organisation any more.",
+  tenant_inactive: "This organisation is suspended or being deleted.",
+  app_unavailable: "You cannot open this app here now: it was switched off, or you no longer hold a role in it.",
+};
+
+/**
+ * The launch address could not open an app (an expired or used link, or access that changed): ask again, with one
+ * click on a fresh link, or say why it cannot be opened. Shown above the tiles while `?open=` is in the address.
+ */
+function LaunchAgain({ items, org }: { items: LauncherItem[]; org: string }) {
+  const { open, launch } = useSearch({ strict: false }) as { open?: string; launch?: string };
+  if (!open) return null;
+  const item = items.find((it) => it.app === open);
+  const href = item ? launchHref(item) : undefined;
+  const why = (launch && launchReasons[launch]) || "";
+  return href && item ? (
+    <InlineAlert
+      className="mb-4"
+      title={`Open ${item.name} in ${org}?`}
+      actions={
+        <a href={href} rel="noopener noreferrer" className="inline-flex h-(--control-h-sm) items-center gap-1.5 rounded-sm bg-accent px-3 text-small font-medium text-accent-fg hover:bg-accent-hover">
+          Open {item.name} <ExternalLink className="size-3" aria-hidden />
+        </a>
+      }
+    >
+      {why}
+    </InlineAlert>
+  ) : (
+    <InlineAlert className="mb-4" tone="warning" title={`You cannot open ${open} here now.`}>
+      {why}
+    </InlineAlert>
+  );
 }
 
 /** An app's mark: its data: image when it has one, else the first letter of its name in the app's identity colour. */
@@ -105,14 +146,19 @@ export function LauncherSection({ tid }: { tid: string }) {
         <LauncherSkeleton />
       ) : launcher.isError ? (
         <ErrorState error={launcher.error} onRetry={() => void launcher.refetch()} />
-      ) : launcher.data.length === 0 ? (
-        <LauncherEmpty tid={tid} manager={canManage} org={org} />
       ) : (
-        <ul aria-label="Apps" className={grid}>
-          {launcher.data.map((it) => (
-            <Tile key={it.app} item={it} tid={tid} manager={canManage} />
-          ))}
-        </ul>
+        <>
+          <LaunchAgain items={launcher.data} org={org} />
+          {launcher.data.length === 0 ? (
+            <LauncherEmpty tid={tid} manager={canManage} org={org} />
+          ) : (
+            <ul aria-label="Apps" className={grid}>
+              {launcher.data.map((it) => (
+                <Tile key={it.app} item={it} tid={tid} manager={canManage} />
+              ))}
+            </ul>
+          )}
+        </>
       )}
     </section>
   );

@@ -32,6 +32,13 @@ export function prefetchOperator(c: PortalRouterContext, page: OperatorPage, p: 
       });
       break;
     }
+    case "deletions":
+      void qc.prefetchInfiniteQuery({
+        queryKey: operatorKeys.tenants("", "deleting"),
+        initialPageParam: "",
+        queryFn: () => get<{ next_cursor?: string }>(`/admin/v1/tenants?${query({ status: "deleting" })}`),
+      });
+      break;
     case "tenant": {
       // every section reads by the id in the address at once; the owner's invitation waits for the record
       const tid = p.tenantId;
@@ -70,6 +77,10 @@ export function prefetchOperator(c: PortalRouterContext, page: OperatorPage, p: 
       read(keys.roles(slug), () => ep.roles(slug));
       read(operatorKeys.appSecrets(slug), () => get<Items<unknown>>(`${path}/secrets`).then((r) => r.items));
       read(operatorKeys.webhooks(slug), () => get<Items<unknown>>(`${path}/webhooks`).then((r) => r.items));
+      // the data lifecycle section (its chunk loads with the page): the map, the level and the runs
+      read(operatorKeys.appData(slug), () => get(`${path}/data`));
+      read(operatorKeys.appIsolation(slug), () => get(`${path}/isolation`));
+      void qc.prefetchInfiniteQuery({ queryKey: operatorKeys.appRuns(slug), initialPageParam: "", queryFn: () => get(`/admin/v1/data-runs?${query({ app: slug, limit: "25" })}`) });
       break;
     }
     case "plans":

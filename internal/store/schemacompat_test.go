@@ -39,7 +39,9 @@ var additiveMigrations = []string{
 	"0075_tenant_access_reviewed.sql", "0090_assistant_message_origin.sql", "0091_assistant_widgets.sql",
 	"0092_validate_assistant_widgets.sql", "0093_operator_tokens.sql", "0093_operator_tokens_validate.sql",
 	"0094_installation_sinks.sql", "0095_webhook_previous_secret.sql", "0096_name_bounds.sql",
-	"0097_schema_compat.sql", "0098_jobs.sql", "0099_erase_directory_records.sql",
+	"0097_schema_compat.sql", "0098_jobs.sql", "0099_erase_directory_records.sql", "0100_data_lifecycle.sql",
+	"0101_data_hold.sql", "0102_launch_choice.sql", "0103_data_delete_by.sql", "0104_export_login.sql", "0104_export_login_validate.sql",
+	"0105_data_erase.sql",
 }
 
 // TestEveryMigrationSaysWhetherItBreaksOlderBinaries: nobody adds a migration without deciding, and the marker is
