@@ -99,6 +99,11 @@ func (s *Server) portalMember(w http.ResponseWriter, r *http.Request) (store.Ten
 	if err != nil {
 		return fail(err)
 	}
+	if gone, err := s.revokedIn(r.Context(), p, t.ID); err != nil {
+		return fail(err)
+	} else if gone {
+		return fail(errTokenRevoked)
+	}
 	switch status {
 	case "active":
 	case "suspended":

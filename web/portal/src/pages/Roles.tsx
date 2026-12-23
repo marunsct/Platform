@@ -151,8 +151,11 @@ export function RolesPage() {
         }
       />
       <QueryView query={apps}>
-        {(all) => {
-          if (all.length === 0) return <EmptyState icon={<ShieldCheck />} title="No apps registered" />;
+        {(listed) => {
+          // an app never enabled here is listed by name, for App access; its roles are for operators to read
+          const has = tenantApps.data && !operator ? new Set(tenantApps.data.map((t) => t.app)) : undefined;
+          const all = has ? listed.filter((a) => has.has(a.slug)) : listed;
+          if (all.length === 0) return <EmptyState icon={<ShieldCheck />} title={listed.length ? "No app is enabled here" : "No apps registered"} />;
           const enabled = new Set((tenantApps.data ?? []).filter((t) => t.status === "enabled").map((t) => t.app));
           const sorted = [...all].sort((a, b) => Number(enabled.has(b.slug)) - Number(enabled.has(a.slug)) || a.name.localeCompare(b.name));
           const current = sorted.find((a) => a.slug === search.app) ?? sorted[0]!;

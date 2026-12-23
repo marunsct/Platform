@@ -147,12 +147,16 @@ func emitNoted(ctx context.Context, tx pgx.Tx, version int64, tenantID uuid.UUID
 	return revokeOnChange(ctx, tx, tenantID, typ, payload)
 }
 
+// roleFullAccess is the condition, on app a and its app_role r, that the role is the app's owner role or holds "*".
+const roleFullAccess = `(r.name = coalesce(a.manifest->>'owner_role', '') OR '*' = ANY(r.permissions))`
+
 // grantDefaultRoles is the join rule before access only through roles (RL-4 as it was; docs/review/2026-11-30-
 // portals-roles-linking.md §2.2), which grantOnJoin (collections.go) keeps for organisations whose change has not run
 // and for sign-up links made with grant_defaults: each enabled app's default role for the whole tenant, except apps in
-// skip (the join named roles for them) and apps where the member already has an active grant.
-func grantDefaultRoles(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID, skip map[string]bool) error {
-	rows, err := tx.Query(ctx, `SELECT a.slug, r.name FROM tenant_app ta
+// skip (the join named roles for them) and apps where the member already has an active grant. By a sign-up link
+// (signup), a default role with full access is left out and audited, as signupCollections does a collection.
+func grantDefaultRoles(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID, skip map[string]bool, signup bool) error {
+	rows, err := tx.Query(ctx, `SELECT a.slug, r.name, `+roleFullAccess+` FROM tenant_app ta
 		JOIN app a ON a.id = ta.app_id AND a.status = 'active'
 		JOIN app_role r ON r.app_id = a.id AND r.is_default
 		WHERE ta.tenant_id = $1 AND ta.status = 'enabled'
@@ -162,16 +166,26 @@ func grantDefaultRoles(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUI
 	if err != nil {
 		return err
 	}
-	type def struct{ app, role string }
+	type def struct {
+		app, role string
+		full      bool
+	}
 	defs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (def, error) {
 		var d def
-		return d, r.Scan(&d.app, &d.role)
+		return d, r.Scan(&d.app, &d.role, &d.full)
 	})
 	if err != nil {
 		return err
 	}
 	for _, d := range defs {
 		if skip[d.app] {
+			continue
+		}
+		if signup && d.full {
+			if err := audit(ctx, tx, tenantID, "authz.denied", "tenants/"+tenantID.String()+"/apps/"+d.app,
+				map[string]any{"reason": "signup-default-role-refused", "app": d.app, "role": d.role}); err != nil {
+				return err
+			}
 			continue
 		}
 		if _, err := createGrant(ctx, tx, tenantID, NewGrant{App: d.app, UserID: userID, Role: d.role}); err != nil {

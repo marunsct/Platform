@@ -415,7 +415,7 @@ Delivered as signed webhooks (TS7c) and, from M5, NATS subjects `matura.<tenant>
 |---|---|
 | `matura.tenant.created`, `.updated`, `.suspended`, `.reactivated`, `.deleting`, `.deleted` | tenant lifecycle; a tenant waiting out its deletion grace period arrives as `suspended` with `purge_after` set (it can still be restored: keep its data until `.deleting`) |
 | `matura.workspace.created`, `.updated`, `.archived`, `.deleted` | workspaces |
-| `matura.user.created`, `.updated`, `.deactivated`, `.deleted` | profile changes (sent to every app that a tenant the user is a member of uses; `.deleted` also to the apps of tenants the user has left, so that they erase the person) |
+| `matura.user.created`, `.updated`, `.deactivated`, `.deleted` | profile changes (sent to every app that a tenant the user is a member of uses; `.deleted` also to the apps of tenants the user has left, so that they erase the person). After the `matura.membership.added` of a person who comes back, `.updated` brings their profile as it is, with the version it has |
 | `matura.membership.added`, `.updated`, `.removed` | members |
 | `matura.tenant_app.enabled`, `.disabled` | the tenant turned this app on or off |
 | `matura.grant.added`, `.revoked`, `.updated` | app role grants (only this app's); `.updated` follows a role rename (§5) |

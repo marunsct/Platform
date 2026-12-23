@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/marunsct/Platform/internal/ids"
 	"github.com/marunsct/Platform/internal/store"
@@ -33,16 +34,26 @@ func (w collectionWorld) audits(t *testing.T, action, reason string) int {
 	return n
 }
 
+// exec changes rows directly, for states the store does not make.
+func (w collectionWorld) exec(t *testing.T, q string, args ...any) {
+	t.Helper()
+	if err := pgx.BeginFunc(ctx, w.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT set_config('matura.scope', 'operator', true)`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, q, args...)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestSignupJoinGivesNoFullAccessCollection: a collection given to everyone who joins that holds an app's owner role
 // reaches people an owner adds, not those who come by a sign-up link; the log says it was left out.
 func TestSignupJoinGivesNoFullAccessCollection(t *testing.T) {
 	w := newCollectionWorld(t, 0)
 	on := true
-	everyone, err := w.st.CreateRoleCollection(ctx, w.sc, w.t.ID, store.NewRoleCollection{Name: "Everyone",
-		OnJoin: true, Items: []store.RoleCollectionItem{item("notes", "editor")}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	everyone := w.collection(t, "Everyone", item("notes", "editor"))
 	if _, err := w.st.CreateRoleCollection(ctx, w.sc, w.t.ID, store.NewRoleCollection{Name: "Readers",
 		OnJoin: true, Items: []store.RoleCollectionItem{item("notes", "reader")}}); err != nil {
 		t.Fatal(err)
@@ -51,6 +62,8 @@ func TestSignupJoinGivesNoFullAccessCollection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// not a change the store allows while the link works; a manifest that names another owner role brings it about
+	w.exec(t, `UPDATE role_collection SET on_join = true WHERE id = $1`, everyone.ID)
 	want(t, "joined by link", w.roles(t, w.joinByLink(t, code, "link@acme.test")), "notes:reader")
 	if n := w.audits(t, "authz.denied", "signup-collection-refused"); n != 1 {
 		t.Fatalf("%d records of the collection left out, want 1", n)
@@ -83,6 +96,86 @@ func TestSignupJoinGivesNoFullAccessCollection(t *testing.T) {
 	}
 	if _, err := w.st.UpdateRoleCollection(ctx, w.sc, w.t.ID, editors.ID, store.RoleCollectionPatch{OnJoin: &on}, 0); err != nil {
 		t.Fatalf("without a link that works: %v", err)
+	}
+	if _, err := w.signupLink(t, "second", false); !isInvalid(err) || !strings.Contains(err.Error(), "Editors") {
+		t.Fatalf("a link beside such a collection: %v", err)
+	}
+}
+
+// TestSignupLinkDefaultRoles: grant_defaults gives no app's default role that is its owner role or holds every
+// permission: such a link is not made, and one made before gives the other defaults only.
+func TestSignupLinkDefaultRoles(t *testing.T) {
+	w := newCollectionWorld(t, 0)
+	code, err := w.signupLink(t, "before", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(*store.Manifest){
+		"owner role":       func(m *store.Manifest) { m.OwnerRole = "reader" },
+		"every permission": func(m *store.Manifest) { m.DefaultRole, m.OwnerRole = "editor", "reader" },
+	} {
+		m := notesApp
+		change(&m)
+		if _, _, err := w.st.ApplyApp(ctx, store.Scope{Operator: true}, m); err != nil {
+			t.Fatal(err)
+		}
+		refused := w.audits(t, "authz.denied", "signup-default-role-refused")
+		want(t, name, w.roles(t, w.joinByLink(t, code, ids.New().String()[24:]+"@acme.test")), "devflow:viewer")
+		if n := w.audits(t, "authz.denied", "signup-default-role-refused"); n != refused+1 {
+			t.Fatalf("%s: %d records of the role left out", name, n-refused)
+		}
+		if _, err := w.signupLink(t, "after", true); !isInvalid(err) || !strings.Contains(err.Error(), "notes") {
+			t.Fatalf("%s: a new link with the default roles: %v", name, err)
+		}
+	}
+	if _, err := w.signupLink(t, "without", false); err != nil {
+		t.Fatalf("a link without them: %v", err)
+	}
+}
+
+// TestRejoinBringsTheProfile: a person who comes back brings their profile as it is now, after the membership; the
+// person's first joining sends none.
+func TestRejoinBringsTheProfile(t *testing.T) {
+	w := newCollectionWorld(t, 1)
+	u := w.members[0]
+	app, err := w.st.GetApp(ctx, "notes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var after int64
+	next := func() []store.Change {
+		t.Helper()
+		list, to, err := w.st.Changes(ctx, app, after, 1000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		after = to
+		return list
+	}
+	next()
+	if err := w.st.RemoveMember(ctx, w.sc, w.t.ID, u); err != nil {
+		t.Fatal(err)
+	}
+	now, err := w.st.UpsertUser(ctx, store.UserProfile{ID: u, Email: "new@acme.test", EmailVerified: true, DisplayName: "New"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	next()
+	if _, err := w.st.AddMember(ctx, w.sc, w.t.ID, u, "member"); err != nil {
+		t.Fatal(err)
+	}
+	got := next()
+	if len(got) != 2 || got[0].Type != "matura.membership.added" || got[1].Type != "matura.user.updated" ||
+		got[1].Version != now.Version || !strings.Contains(string(got[1].Payload), "new@acme.test") {
+		t.Fatalf("after coming back: %+v", got)
+	}
+	other := user(t, w.st, "first@acme.test")
+	next()
+	if _, err := w.st.AddMember(ctx, w.sc, w.t.ID, other, "member"); err != nil {
+		t.Fatal(err)
+	}
+	if got := next(); len(got) != 1 || got[0].Type != "matura.membership.added" {
+		t.Fatalf("a first joining: %+v", got)
 	}
 }
 
@@ -168,21 +261,8 @@ func TestRevokeDirectoryGrant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tx, err := w.pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `SELECT set_config('matura.scope', 'operator', true)`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, `INSERT INTO scim_managed_grant (tenant_id, grant_id, user_id) VALUES ($1, $2, $3)`,
-		w.t.ID, g.ID, w.members[0]); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
+	w.exec(t, `INSERT INTO scim_managed_grant (tenant_id, grant_id, user_id) VALUES ($1, $2, $3)`,
+		w.t.ID, g.ID, w.members[0])
 	if err := w.st.RevokeGrant(ctx, w.sc, w.t.ID, g.ID); !errors.Is(err, store.ErrConflict) ||
 		!strings.Contains(err.Error(), "directory") {
 		t.Fatalf("revoking a directory group's grant: %v", err)

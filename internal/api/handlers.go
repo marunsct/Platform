@@ -615,8 +615,9 @@ func (s *Server) removeMember(w http.ResponseWriter, r *http.Request) {
 
 // --- apps ---------------------------------------------------------------------------------------------------------
 
-// appsOf are the apps a caller who is not an operator sees: those enabled in the organisations they belong to, and
-// for an agent's token, its own or one delegated to it, in the organisation it was issued for alone (§20.3).
+// appsOf are the apps a caller who is not an operator sees: those the organisations they belong to have or had, for an
+// owner or admin also the names of the others, and for an agent's token, its own or one delegated to it, those of the
+// organisation it was issued for alone (§20.3).
 func (s *Server) appsOf(r *http.Request, p Principal) ([]store.PublicApp, error) {
 	var in *uuid.UUID
 	if !p.isPerson() {
@@ -625,7 +626,7 @@ func (s *Server) appsOf(r *http.Request, p Principal) ([]store.PublicApp, error)
 	return s.store.ListAppsFor(r.Context(), p.UserID, in)
 }
 
-// listApps lists every app, whole, to operators, and to anyone else the public part of those their organisations use.
+// listApps lists every app, whole, to operators, and to anyone else the public part of those appsOf gives.
 func (s *Server) listApps(w http.ResponseWriter, r *http.Request) {
 	if p := principalFrom(r.Context()); !p.Operator {
 		apps, err := s.appsOf(r, p)
@@ -853,11 +854,11 @@ func (s *Server) revokeGrant(w http.ResponseWriter, r *http.Request) {
 
 // --- app roles (ADR 0008) ----------------------------------------------------------------------------------------
 
-// listRoles lists an app's roles; an app that listApps does not show the caller is answered like a missing one.
+// listRoles lists an app's roles; an app no organisation of the caller's has or had is answered like a missing one.
 func (s *Server) listRoles(w http.ResponseWriter, r *http.Request) {
 	if p := principalFrom(r.Context()); !p.Operator {
 		apps, err := s.appsOf(r, p)
-		if err == nil && !slices.ContainsFunc(apps, func(a store.PublicApp) bool { return a.Slug == r.PathValue("slug") }) {
+		if err == nil && !slices.ContainsFunc(apps, func(a store.PublicApp) bool { return a.Used && a.Slug == r.PathValue("slug") }) {
 			err = store.ErrNotFound
 		}
 		if err != nil {

@@ -1429,7 +1429,8 @@ paths:
                   default: false
                   description: |
                     Also give each other enabled app's default role (the rule before access only through roles; links
-                    made before it keep it).
+                    made before it keep it). Refused (422) while one of them is its app's owner role or holds `*`; a
+                    link made before leaves such a role out.
                 allowed_email_domains:
                   type: array
                   maxItems: 20
@@ -2984,10 +2985,12 @@ paths:
       x-stability: stable
       summary: List apps
       description: |
-        Operators: every app registered in this installation, with its whole manifest. Anyone else: the apps enabled in
-        an organisation they are an active member of, each with the public part of its manifest (`PublicManifest`) and
-        an empty `client_id`; none for a member of no organisation. An agent's token, its own or one delegated to it,
-        sees those of the organisation it was issued for.
+        Operators: every app registered in this installation, with its whole manifest. Anyone else: the apps that
+        an organisation they are an active member of has enabled, or had and turned off, each with the public part of
+        its manifest (`PublicManifest`) and an empty `client_id`; none for a member of no organisation. Who is an owner
+        or admin of an organisation also gets every other app, to enable it, with the names alone in its manifest
+        (`default_role` is empty). An agent's token, its own or one delegated to it, sees those of the organisation it
+        was issued for.
       tags: [apps]
       responses:
         '200':
@@ -3007,7 +3010,7 @@ paths:
       operationId: listAppRoles
       x-stability: stable
       summary: List an app's roles
-      description: 404 for an app that `GET /v1/apps` does not list for the caller.
+      description: 404, for callers who are not operators, for an app no organisation of theirs has or had.
       tags: [apps]
       responses:
         '200':

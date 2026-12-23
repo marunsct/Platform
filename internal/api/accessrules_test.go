@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"reflect"
 	"slices"
 	"strconv"
 	"testing"
@@ -28,8 +29,9 @@ func appsSeen(items any) map[string]map[string]any {
 	return out
 }
 
-// TestAppCatalogue: who is not an operator sees the apps their organisations use, and of a manifest what the portal's
-// pages show; an operator sees every app whole.
+// TestAppCatalogue: who is not an operator sees the apps their organisations use or used, and of a manifest what the
+// portal's pages show; owners and admins also see that the other apps exist, to enable them; an operator sees every app
+// whole.
 func TestAppCatalogue(t *testing.T) {
 	srv, _ := setupAgents(t)
 	op := client{t: t, srv: srv, user: ids.New(), op: true}
@@ -50,10 +52,15 @@ func TestAppCatalogue(t *testing.T) {
 	alice.must(http.StatusOK, "PUT", "/v1/tenants/"+acme+"/apps/devflow", nil)
 	carl.must(http.StatusOK, "PUT", "/v1/tenants/"+globex+"/apps/notes", nil)
 
-	seen := appsSeen(alice.must(http.StatusOK, "GET", "/v1/apps", nil)["items"])
+	bob := client{t: t, srv: srv, user: ids.New()} // a plain member of acme
+	bob.must(http.StatusOK, "GET", "/v1/me", nil)
+	alice.asOperator().must(http.StatusCreated, "POST", "/v1/tenants/"+acme+"/members", map[string]any{"user_id": bob.user})
+
+	seen := appsSeen(bob.must(http.StatusOK, "GET", "/v1/apps", nil)["items"])
 	if got := slices.Sorted(maps.Keys(seen)); !slices.Equal(got, []string{"devflow"}) {
 		t.Fatalf("a member sees %v", got)
 	}
+	bob.must(http.StatusNotFound, "GET", "/v1/apps/notes/roles", nil)
 	app := seen["devflow"]
 	m := app["manifest"].(map[string]any)
 	if got := slices.Sorted(maps.Keys(m)); !slices.Equal(got, []string{"default_role", "launch", "name", "owner_role",
@@ -68,6 +75,32 @@ func TestAppCatalogue(t *testing.T) {
 		t.Fatalf("a member sees: %v", app)
 	}
 
+	// an owner, and an admin, also see that notes can be enabled, and nothing its manifest says
+	for role, c := range map[string]client{"owner": alice, "admin": bob} {
+		if role == "admin" {
+			alice.must(http.StatusOK, "PATCH", "/v1/tenants/"+acme+"/members/"+bob.user.String(), map[string]any{"tenant_role": "admin"})
+		}
+		seen := appsSeen(c.must(http.StatusOK, "GET", "/v1/apps", nil)["items"])
+		if len(seen) != 2 || seen["devflow"]["manifest"].(map[string]any)["owner_role"] != "admin" {
+			t.Fatalf("an %s sees %v", role, seen)
+		}
+		other := seen["notes"]
+		if other["id"] == "" || other["name"] != "Notes" || other["client_id"] != "" || !reflect.DeepEqual(other["manifest"],
+			map[string]any{"slug": "notes", "name": "Notes", "default_role": "", "tenancy": map[string]any{"workspace_scoped": false}}) {
+			t.Fatalf("an %s sees of an app never enabled: %v", role, other)
+		}
+	}
+	// what enabling it and then giving its roles reads; disabled again, it stays readable
+	tenantNotes := "/v1/tenants/" + acme + "/apps/notes"
+	alice.must(http.StatusOK, "PUT", tenantNotes, nil)
+	for range 2 {
+		m := appsSeen(alice.must(http.StatusOK, "GET", "/v1/apps", nil)["items"])["notes"]["manifest"].(map[string]any)
+		if m["default_role"] == "" || len(alice.must(http.StatusOK, "GET", "/v1/apps/notes/roles", nil)["items"].([]any)) == 0 {
+			t.Fatalf("an app enabled once: %v", m)
+		}
+		alice.do("DELETE", tenantNotes, nil)
+	}
+
 	stranger := client{t: t, srv: srv, user: ids.New()}
 	if got := stranger.must(http.StatusOK, "GET", "/v1/apps", nil)["items"].([]any); len(got) != 0 {
 		t.Fatalf("a member of nothing sees %v", got)
@@ -78,18 +111,18 @@ func TestAppCatalogue(t *testing.T) {
 	}
 
 	alice.must(http.StatusOK, "GET", "/v1/apps/devflow/roles", nil)
-	alice.must(http.StatusNotFound, "GET", "/v1/apps/notes/roles", nil)
+	carl.must(http.StatusNotFound, "GET", "/v1/apps/devflow/roles", nil)
 	stranger.must(http.StatusNotFound, "GET", "/v1/apps/devflow/roles", nil)
 	op.must(http.StatusOK, "GET", "/v1/apps/notes/roles", nil)
 
 	// an agent's token, delegated or its own, sees the apps of the organisation it is for, whatever else the person has
 	side := alice.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "side", "name": "Side"})["id"].(string)
-	alice.must(http.StatusOK, "PUT", "/v1/tenants/"+side+"/apps/notes", nil)
-	agent := alice.must(http.StatusCreated, "POST", "/v1/tenants/"+acme+"/agents",
+	alice.must(http.StatusOK, "PUT", "/v1/tenants/"+side+"/apps/devflow", nil)
+	agent := alice.must(http.StatusCreated, "POST", "/v1/tenants/"+side+"/agents",
 		map[string]any{"kind": "agent", "name": "Bot"})["id"].(string)
 	for name, d := range map[string]devToken{
-		"delegated": {t: t, srv: srv.URL, sub: alice.user, act: agent, tid: acme},
-		"agent":     {t: t, srv: srv.URL, sub: uuid.MustParse(agent), tid: acme},
+		"delegated": {t: t, srv: srv.URL, sub: alice.user, act: agent, tid: side},
+		"agent":     {t: t, srv: srv.URL, sub: uuid.MustParse(agent), tid: side},
 	} {
 		code, out := d.do("GET", "/v1/apps", nil)
 		if code != http.StatusOK {
@@ -119,7 +152,10 @@ func TestRevokedInATenant(t *testing.T) {
 			t.Errorf("an older token for %q: %d", tid, code)
 		}
 	}
-	for path, tid := range map[string]string{"/v1/me": "", "/v1/tenants/" + own: ""} {
+	if code := tokenCall(t, bob, old, "", "GET", "/v1/portal/acme"); code != http.StatusUnauthorized {
+		t.Errorf("an older token on the organisation's Portal API: %d", code)
+	}
+	for path, tid := range map[string]string{"/v1/me": "", "/v1/tenants/" + own: "", "/v1/portal/bobs": ""} {
 		if code := tokenCall(t, bob, old, tid, "GET", path); code != http.StatusOK {
 			t.Errorf("%s with an older token: %d", path, code)
 		}
