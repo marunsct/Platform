@@ -429,14 +429,14 @@ the app manages (`manager: app`) and for shared storage Matura manages (`shared`
 2. **The login.** For `shared` + `platform` there is nothing to do: Matura uses the owner login it holds for the app's
    shared database. For `manager: app`, make a delete login with `matura data grants --manifest manifest.json --purpose delete
    --role NAME --from-database` (section 14), then register and test it, from your own sign-in (a token cannot):
-   Where the map has a `person.clear` list, this login can also read and overwrite those columns; if that is more than
-   you want maturad to hold, say `delete.by: agent` (section 18.4).
    `PUT /admin/v1/apps/{app}/data/{service}/logins/delete` with `{"host", "port", "database", "username", "password",
    "sslmode"}`, then `POST …/logins/delete/test`. The test refuses a superuser, a login that bypasses row-level
    security, owns a mapped table, or can truncate, insert or create; Matura uses only a login whose test passed, and
    looks at its powers again before every turn. Register the database's **direct** address, not a connection pooler:
    a deletion holds a lock for the organisation on its own session, and a turn that finds a pooler in between is
    refused before it deletes ("answers through a connection pooler").
+   Where the map has a `person.clear` list, this login can also read and overwrite those columns; if that is more than
+   you want maturad to hold, say `delete.by: agent` (section 18.4).
 
 **What happens.** At most one turn a provisioner round: the turn connects (one connection of its own, closed afterwards),
 compiles the map, refuses if the plan is not the approved map, counts, deletes for at most 30 seconds, counts again. A
