@@ -17,14 +17,14 @@ COPY keycloak/extensions/src ./src
 RUN mvn -q -B -ntp package
 
 # Keycloak's build step: these options are fixed in the image, so they are not repeated at run time
-FROM --platform=$BUILDPLATFORM quay.io/keycloak/keycloak:26.8.3@sha256:d4b6ba7b426d96b94d4b47d631d6eaa435c86a4857785491522aec92c51bc222 AS build
+FROM --platform=$BUILDPLATFORM quay.io/keycloak/keycloak:26.8.4-2@sha256:d6fa62cdbf02f731d58ecc23d26dc90d3696a7bd839d6452189ad19b454bb165 AS build
 # KC_EVENT_METRICS_USER_ENABLED counts sign-ins and their errors (keycloak_user_events_total), which the chart's
 # alert MaturaSignInErrors reads
 ENV KC_DB=postgres KC_HEALTH_ENABLED=true KC_METRICS_ENABLED=true KC_EVENT_METRICS_USER_ENABLED=true
 COPY --from=extension /src/target/matura-keycloak-*.jar /opt/keycloak/providers/
 RUN /opt/keycloak/bin/kc.sh build
 
-FROM quay.io/keycloak/keycloak:26.8.3@sha256:d4b6ba7b426d96b94d4b47d631d6eaa435c86a4857785491522aec92c51bc222
+FROM quay.io/keycloak/keycloak:26.8.4-2@sha256:d6fa62cdbf02f731d58ecc23d26dc90d3696a7bd839d6452189ad19b454bb165
 COPY --from=build /opt/keycloak/ /opt/keycloak/
 COPY --chmod=0755 keycloak/matura-kc.sh /opt/keycloak/bin/matura-kc.sh
 ENTRYPOINT ["/opt/keycloak/bin/matura-kc.sh"]
