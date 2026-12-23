@@ -569,6 +569,41 @@ It breaks no earlier build of 1.0. What changes for you:
 
 **Rolling back** to an earlier build of 1.0 needs no restore.
 
+## Storage ready without the app: no migration
+
+No SQL migration. A manifest that Matura stored before this release says nothing about `ready`. Matura cannot tell
+whether such an app performs the handshake (registers, migrates, then calls `:ready`) or keeps nothing per organisation
+and never calls it, so it first leaves the flow the app was registered with and waits for the app's own `:ready`.
+**What happens to existing apps at the upgrade:** for an app whose stored manifest has Postgres in mode `shared` as its
+only mode, `app` as its only manager and no `ready`, a binding that has waited in `requested` for the app for longer than
+`MATURA_APP_READY_GRACE` (default `1h`) is marked `ready` by Matura, on the leading replica within seconds, with the
+label "assumed ready: no confirmation from the app after 1h", the same events as any move to `ready`, and an audit entry
+`binding.assumed-ready` (`placement.assumed-ready` for `main`) that names the rule `legacy-ready-grace`. A binding that
+has waited longer than the period before the upgrade (as the bindings of an app that never confirmed have) is marked
+at the first round after it. An app that registers and confirms within the period is not affected, and its later
+`:ready` changes nothing. Until then the binding's `waiting` text says when Matura will assume it ready. An app that
+says `"ready": "app"` is **never** marked: Matura waits for it as long as it takes. Deleting is not changed: Matura
+never confirms an app's data deletion. To turn the assumption off, set `MATURA_APP_READY_GRACE=off` (or `0`; chart
+`maturad.appReadyGrace: "off"`); a value from `10s` to `720h` sets the period. An app that does a real handshake and
+could take longer than the period to register should say `"ready": "app"` before the upgrade (apply its manifest).
+
+Applying a manifest (also the same file again) writes the default out, and ends the wait for it altogether:
+`"ready": "auto"` for Postgres the app keeps in shared tables (only mode `shared`, only manager `app`), `app` elsewhere.
+The apply's preview (`matura app apply --dry-run`, or the portal's **Update from manifest**) shows it as a change of
+`tenancy.ready` (or `services[…].ready`). From that apply on, new bindings of such storage are born `ready`, and within
+seconds (the reconcile pass runs every 5 seconds on the leading replica) the app's bindings still `requested` become
+`ready`, without the grace period; organisations whose tile said "setting up" for that reason can open the app.
+
+Before applying, check each app: one that seeds an organisation when it sees `requested`, or waits for its own `:ready`
+before letting members in, writes `"ready": "app"` in its manifest. To list the apps whose next apply would change, read
+`GET /admin/v1/apps/{slug}` and look for a Postgres service with mode `shared`, manager `app` and no `ready`. During a
+rolling upgrade an older replica may still make a binding `requested`; the new one corrects it once the manifest says
+`auto`. Check `GET /v1/tenants/{tid}/bindings`: `state` is `ready` and `location_label` "kept by the app". An app that
+integrates nothing never calls `:deleted` either: each deleted organisation's binding stays `retiring` until an operator
+confirms that the data is gone. Rolling back leaves such
+bindings `ready`, which an older maturad accepts. The new alert `MaturaAppBindingWaiting` fires when an app-managed
+binding has waited more than an hour for its app ([alerts](alerts.md#maturaappbindingwaiting)).
+
 ## Lists in pages, problem types, jobs and erasure: migrations 0098 and 0099
 
 | Migration | What it does | Lock it takes |
@@ -627,6 +662,185 @@ your apps first, then maturad**: two of the changes below are read differently b
 runs a job still queued (start it again without `Prefer`); it answers the earlier problem types, which the SDKs of this
 release still read; and its audit log shows erased people's userName and externalId again, as before (their records
 stay deleted).
+
+## The data lifecycle: migration 0100
+
+| Migration | What it does | Lock it takes |
+|---|---|---|
+| 0100 | Three new tables: `app_data_login` (the read-only logins operators register for apps' own databases, passwords sealed under the installation's key), `app_data_map_approval` and `data_run` (plans, checks, claims and operators' vouches with their reports). Row-level security is on and forced: the first two are operators' only, and an organisation reads its own runs and writes none | None on existing tables |
+
+An earlier build of 1.0 never names these tables and keeps working beside them. During a rolling upgrade, one replica
+that is not new yet finishes an app-managed binding the moment the app calls `:deleted`, unchecked, as before; the new
+one holds it while the count disagrees. Nothing changes for an app with no data map or no registered check login.
+
+- **Nothing to do** unless you want Matura to count. To start: the app declares a `data` block
+  ([data map guide](data-map.md)); you create a read-only role for it with `matura data grants` and register and test
+  it ([operators' guide](../user-guide/operators.md#how-to-register-the-login-matura-counts-with)). maturad must be
+  able to reach the app's database: on Compose or Kubernetes the database container or service may need to join
+  maturad's network, or a network policy to allow it. Only the provisioner's leading replica and the connection test
+  connect, and only with a registered login; link-local and cloud metadata addresses are refused.
+- **Key rotation covers the passwords.** `POST /admin/v1/keys:rewrap` rewraps `app_data_login.secret` with the
+  other sealed secrets, so a previous key can be removed.
+- **New operator token scopes**, `data:read`, `data:write` and `data-logins:write` (registering, testing and removing a
+  check login). Approving a map, overriding a hold, a login that can delete, and removing the check login while
+  organisations' deletions depend on it are a person's: tokens are refused.
+- **A new metric and alert**: `matura_app_data_held` and `matura_app_data_held_oldest_seconds`, and
+  `MaturaAppDataHeld` (threshold `appDataHeldSeconds`, 3600; [alerts](alerts.md#maturaappdataheld)).
+- **Data kept**: runs are deleted 90 days after they end, except the evidence of a deletion (a run that ended it, and the
+  latest claim, vouch and check of each binding), which stays with the binding. A report holds table names, counts,
+  times and codes, no row and no host.
+
+**Rolling back** to an earlier build of 1.0 needs no restore: it ignores the tables, a held binding stays `retiring`
+(its `error` begins `data held`), and the app's next `:deleted` call, or an operator's `:data-deleted`, finishes it
+without a count. Bindings the app already claimed (`retiring`, with `data_deleted_at` set) are not picked up by the
+older build: they finish only when the app calls `:deleted` again or an operator confirms. List them before rolling
+back (`GET /admin/v1/data-runs?held=true`, and the **Deletions** page).
+
+## What was in force when a deletion began, and the review's fixes: migration 0101
+
+| Migration | What it does | Lock it takes |
+|---|---|---|
+| 0101 | Two nullable columns on `binding`: `data_map_hash` and `data_check_login`, what was in force when an app-managed binding retired | A brief `ACCESS EXCLUSIVE` lock on `binding` to add the columns (no rewrite) |
+
+An earlier build of 1.0 never names the columns and keeps working beside them; during a rolling upgrade it finishes an
+app's claim unchecked, as before. A deletion that began before the upgrade has nothing recorded and is weighed as before
+(checked while a map and a check login exist).
+
+What changes for you (ADR 0012 §18, the review of 2 December 2026):
+
+- **A count finishes a deletion only against a map you approved.** Approve each app's map once (**Approve this map**,
+  or `matura data approve`); until then a deletion whose count found nothing left is held as `unapproved`.
+- **Only a tested check login is used.** Test each registered login once after the upgrade (**Test login**, or
+  `matura data login test`); an untested one holds deletions ("has not been tested") and gets no isolation check.
+- **Each count shows, table by table, that the login sees the rows.** A table under row-level security where no row of
+  this organisation (now, or in the count before the deletion) and no row of another live organisation is seen gives
+  `unproven`. Expect holds for tables that no organisation uses yet; the report names them.
+- **Kit runs** need a token of the scope `app-conformance:<app slug>`; tokens with `evidence:write` record restore
+  tests only. Make one token per app for the conformance kit's CI. A run is recorded only for the manifest Matura holds
+  and within 6 hours of the run, and customers see "Verified by probes (reported)". Runs recorded by an earlier build
+  of this release count for nothing until the kit runs again.
+- **The isolation check** passes only when every table the map says the database protects is shown, and compares the
+  runtime role's reading policies with the check login's. A service that passed before may now be `unproven`: give the
+  protected tables rows of two organisations, or name policies for `PUBLIC` or a shared role.
+- **New settings** `MATURA_DATA_CHECK_BUDGET` (10s to 30m, default 1m; chart `maturad.dataCheckBudget`) and
+  `MATURA_ISOLATION_CHECK_BUDGET` (10s to 30m, default 2m; chart `maturad.isolationCheckBudget`).
+  `MATURA_ISOLATION_CHECK_EVERY` now accepts at most `648h`: a larger value stops maturad from starting.
+- **The check login's routes** need `data-logins:write` (no longer `service-instances:write`); its test runs at most
+  once every 30 seconds per login.
+
+**Rolling back** to the build before needs no restore: it ignores the two columns.
+
+## Launch with the organisation chosen: migration 0102
+
+| Migration | What it does | Lock it takes |
+|---|---|---|
+| 0102 | Three new tables, maturad's own under row-level security: `launch_choice` (the organisation a person launched an app in, per sign-in session and app, kept 12 hours), `launch_ticket` (launch tickets already used) and `launch_key` (the keys tickets are signed with, sealed under the installation's key) | None on existing tables |
+
+The portal's app tiles now open maturad's `/v1/launch` first, which records the organisation for the person's sign-in
+and sends the browser on to the app's launch address. Keycloak's organisation chooser then opens the app in that
+organisation without its page, also for an app that sends no `matura_tenant`
+([contract §2.4](../spec/03-app-integration-contract.md#24-choosing-and-switching-the-tenant)).
+
+1. Upgrade maturad, then **Matura's Keycloak image** (its chooser sends the sign-in session and reads the recorded
+   organisation). The order does not matter: maturad with the old image, or the new image with an older maturad,
+   behaves as before (the chooser asks as it did).
+2. Nothing to configure: the first replica that lists apps makes the signing key, and keys are replaced every 30 days.
+   The keys are sealed like the other secrets and rewrapped with them when the key-encryption key changes.
+3. For standard OIDC apps (`integration.profile: oidc`), point `launch.url` at the app's "start sign-in" address
+   (such as `/oauth2/authorization/matura`) so that an app already signed in to another organisation switches;
+   applying a manifest warns when it is a bare home page.
+
+**Rolling back** to the build before needs no restore: it ignores the three tables, and its tiles open the apps'
+own addresses again.
+
+## Erasing a person inside apps: migration 0105
+
+| Migration | What it does | Lock it takes |
+|---|---|---|
+| 0105 | Two nullable columns on `data_run` (`subject_id`, the erased person; `next_attempt_at`, when an erase run's next turn is due) and two partial indexes | A brief lock on `data_run` while the indexes are built (the table holds runs, not app data) |
+
+After the upgrade, erasing a person (`DELETE /v1/me`, an operator's **Delete**, a directory's delete) also erases
+their rows in apps whose data map marks person columns (`person`), one organisation at a time
+([data map guide §18](data-map.md#18-erasing-a-person-inside-your-app)). Maps without `person` marks change nothing.
+
+- **Before you upgrade**, look at the maps of your apps (`GET /admin/v1/apps/{app}/data`): a `person` mark that was
+  stored and did nothing now deletes or clears rows when a person is erased, for `delete.by: matura` (with the delete
+  login, which now also needs `UPDATE` on the columns to clear: run `matura data grants --purpose delete
+  --from-database` again) and `agent` (upgrade the agent too). A map that marks `erase: delete` on a `shared` table is
+  refused when it is next applied: shared rows are only cleared. While such a map is still the stored one, an
+  erasure by it changes nothing and is held with `error.code: map-invalid` (tried again after an hour, doubling to a
+  day): correct the manifest, apply it and approve the map.
+- **During a rolling upgrade** an older maturad never takes an erase run, and the agent of this release goes on when
+  an older maturad answers 404 to its listing. An older leader's sweep of stale runs can close an erase run that was
+  interrupted in the middle of a turn as failed. Nothing is lost: the first maturad of this release that leads the
+  provisioner queues such a run again (it shows as held until its next turn), and an erase run is never pruned.
+  `GET /admin/v1/data-runs?kind=erase&state=failed` is empty once the upgrade is complete.
+- **Rolling back** needs no restore: the older build never names the columns, and queued erase runs wait until the
+  newer build is back.
+
+## The export login: migration 0104
+
+| Migration | What it does | Lock it takes |
+|---|---|---|
+| 0104 | The list of purposes a registered data login may have grows by `export` (a constraint is dropped and made again on `app_data_login`, a small table) | A brief lock on `app_data_login` |
+
+Matura can now export an organisation's rows of an app's own database (`matura data export`, and
+`POST /v1/tenants/{tid}/apps/{app}/data-export`). Nothing changes until an operator registers an export login for a
+service ([guide](data-map.md#17-exporting-an-organisations-data)). A maturad from before the migration never writes
+the new purpose and works beside it. **Rolling back** to the build before needs no restore, but delete the export logins
+first: the older build does not know the purpose and would show them as a login it cannot use.
+
+## The isolation check (no migration)
+
+Maturad of this release checks every app service that has a data map **and** a registered check login: once a day, at
+once when the map changes, and when you ask (`matura data isolation --app NAME --run`). The check reads the app's
+database with the login you already registered and writes nothing; the first one for each service runs within seconds
+of the leading replica starting. An installation with no registered check login sees nothing new. Beside the older
+build of 1.0 nothing breaks: it never queues or runs these checks, and their `data_run` rows (kind `isolation`) are ignored.
+
+- **Nothing to do** to opt in beyond what the data map guide already asks. For a useful answer the map should name the
+  app's `runtime_role` and, where the database protects tables, `protection: rls`; run `matura data grants --from-database`
+  again and give the check login what it prints (it now also reads the foreign-key columns of tables that carry their
+  own organisation column).
+- **A new readiness control**, `install-app-isolation` (not applicable until a service has map and login), also on the
+  trust page. After the upgrade it fails until each checked service has a passing check; a service that cannot show the
+  separation (`unproven`) fails it too. Expect to look at it in the first days.
+- **Two alerts** and seven metrics ([alerts](alerts.md#maturaisolationcheckfailing)). If you set a longer period than
+  a day, raise `isolationCheckStaleSeconds` to three times it.
+- **New setting** `MATURA_ISOLATION_CHECK_EVERY` (`off`, or 1h to 648h; default 24h; chart `maturad.isolationCheckEvery`).
+  `off` turns off only the scheduled checks.
+- **Data kept**: isolation runs are kept 400 days, and the latest of each service for good; a report holds table names,
+  counts and codes, no row and no organisation's id. The audit log gets one `app.isolation_checked` entry per check.
+
+## Matura deletes by the data map: migration 0103
+
+A service whose data map says `delete.by: matura` is no longer waited for: once an organisation is `deleting`, the
+provisioner deletes its rows in the app's database itself, by the approved map, in turns of 30 seconds, and finishes the
+binding only after a count of zero ([data map guide](data-map.md), section 15). Nothing changes for a map that says
+`app` or `agent`, or for an app with no map.
+
+| Migration | What it does | Cost |
+|---|---|---|
+| 0103 | Two nullable columns on `binding`: `data_delete_by` (who deletes, as the map said when the organisation's deletion began) and `data_held_at` (since when a deletion by Matura is held). Bindings that are `retiring` get `data_delete_by` from the manifest as it is at the upgrade | One update of the retiring bindings |
+
+An earlier build never names the columns and keeps working beside them. From here on a manifest that changes
+`delete.by` applies to organisations whose deletion begins afterwards, not to deletions under way.
+
+- **Before you upgrade, look for such maps.** A manifest that already says `matura` (it was stored and did nothing
+  until now) starts deleting at the first round after the upgrade, for every organisation that is already `deleting`,
+  as soon as its map is approved and, for storage the app manages, a delete login is registered and tested. Until then
+  those bindings are held with a line that says what is missing. `GET /admin/v1/apps/{app}/data` shows `delete_by` per
+  service.
+- **During a rolling upgrade**, an older replica that leads the provisioner never deletes: it waits for the app's
+  `:deleted`, as before. An older replica that answers the app takes its `:deleted` as before (an app-managed binding is
+  then finished on the app's word, without a delete run). A shared binding is dropped by a new replica only after
+  Matura's deletion or an operator's word.
+- **The held list** (`GET /admin/v1/data-runs?held=true`, **Deletions**) now also shows deletion turns that stopped, and
+  `matura_app_data_held` counts held shared bindings too.
+- **An operator's word** for a service Matura deletes itself now needs the override and a reason while Matura's
+  latest turn did not end `deleted`.
+- **Rolling back** needs nothing: an earlier build ignores the delete runs and the two columns. A binding Matura was deleting stays
+  `retiring` until the app's `:deleted` or an operator's word; rows Matura deleted stay deleted.
 
 ## Names on data servers: migration 0055
 

@@ -17,6 +17,7 @@ The samples are small, for learning. The full design rules are in
 - [How to switch organisation](#how-to-switch-organisation)
 - [How to put your app on the organisation's home page](#how-to-put-your-app-on-the-organisations-home-page)
 - [How to give each organisation its own data in PostgreSQL](#how-to-give-each-organisation-its-own-data-in-postgresql)
+- [How to print the row-level security rules for your tables](#how-to-print-the-row-level-security-rules-for-your-tables)
 - [How to use Valkey or Redis](#how-to-use-valkey-or-redis)
 - [How to run background jobs with Celery](#how-to-run-background-jobs-with-celery)
 - [How to check tokens in TypeScript or Go](#how-to-check-tokens-in-typescript-or-go)
@@ -403,10 +404,13 @@ to the manifest so that the tile opens your app:
 | `description` | Plain text on one line, at most 140 characters. |
 | `icon` | A `data:` URI of a PNG, SVG or WebP image in base64, at most 32 KB. Nothing is fetched from elsewhere. Without one the tile shows the name's first letter. |
 
-At that address your app starts a sign-in with `matura_tenant` set to the organisation the address names, also when
-it already has a session for another organisation: an address that names another organisation means "switch"
+The tile opens Matura's launch address first, which records the organisation for the person's sign-in, then your
+`url`. At that address your app starts a sign-in with `matura_tenant` set to the organisation the address names, also
+when it already has a session for another organisation: an address that names another organisation means "switch"
 ([contract §2.4](../spec/03-app-integration-contract.md#24-choosing-and-switching-the-tenant)). Keycloak's session
-makes it silent.
+makes it silent. An app with a standard OIDC login and no Matura code uses its "start sign-in" address instead, such
+as `http://localhost:8000/oauth2/authorization/matura`: Matura then answers its sign-in for the organisation of the
+tile, without a page.
 
 Only people with a role in your app see its tile, and only an organisation's owners hold your manifest's
 `owner_role` without being given it. `default_role` is the role Matura suggests when an admin gives a role; it is not
@@ -438,6 +442,44 @@ organisation id in channel names and lock keys, treat them as public, and use `d
 
 Database passwords made by Matura change every 30 days. The SDK asks for the new one by itself. If your code connects
 without the SDK, ask for credentials again at `expires_at` and whenever the database refuses the login.
+
+## How to let Matura erase a person's data in your app
+
+When a person is deleted, your app hears `membership.removed` and `user.deleted`. If your data map marks the columns
+that name a person, Matura (or `matura data agent`) also erases that person's rows, one organisation at a time:
+
+1. In the manifest's `data` block, add `person` to the tables that name a person. `"erase": "delete"` for rows that are
+   the person's alone (tokens, private conversations); `"erase": "clear", "clear": ["created_by"]` for rows others use,
+   which keep their content and forget the person.
+2. If those columns hold your own id of a person, add `"people": {"table": "app_user", "column": "id", "matura_id":
+   "matura_sub", "type": "text"}` and list `app_user` under `shared` (with `person` and the columns to clear there).
+   Without `people` the columns hold Matura's user id (the token's `sub`).
+3. Run `matura data grants --purpose delete --from-database` again: the delete login now also needs `UPDATE` on the
+   columns to clear.
+4. Apply the manifest. The preview says the change "changes what erasing a person removes", and the operator approves
+   the map again.
+
+With `delete.by: app` your own code erases; you may tell Matura what it erased:
+`POST /v1/apps/{app}/users/{uid}:erased` with `{"report": {"counts": {"notes": 12}}}`. Text that mentions a person by
+name is not found by the map: erase it yourself if you must. The [data map guide, section 18](../guide/data-map.md#18-erasing-a-person-inside-your-app)
+has the rules and the findings.
+
+## How to print the row-level security rules for your tables
+
+If your tables carry the organisation's id, let the database refuse other organisations' rows. With the `data` block of
+your manifest ([the data map](../guide/data-map.md)):
+
+1. Say `"protection": "rls"` and, in `session`, the setting your app sets on each request:
+   `"session": {"app.tenant_id": "{tenant_id}"}`.
+2. Print the statements: `matura data rls --manifest manifest.json > rls.sql`. Matura only prints; put the file in your
+   own migration. It makes a policy per table (by the organisation's column, or through the parent table), and turns on
+   and forces row-level security. Running it twice does no harm.
+3. At the start of every transaction your app runs `SELECT set_config('app.tenant_id', '<organisation id>', true)`. A
+   transaction that does not sees no rows.
+4. Check a database: `matura data rls --check --manifest manifest.json --tenant <id> --tenant <another id>`. It lists tables
+   without forced security, a login that bypasses it, and whether one organisation's session sees another's rows.
+
+To keep a column out of what an organisation can download (an encrypted key), list it in the table's `secret` in the map.
 
 ## How to use Valkey or Redis
 

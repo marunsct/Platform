@@ -361,6 +361,12 @@ only "E3 values kept from an earlier chart too" migrate.yaml lacks 'LOCK_TIMEOUT
 only "the provisioner's statement timeout is maturad's own by default" maturad.yaml lacks 'STATEMENT_TIMEOUT'
 only "the provisioner's statement timeout can be set" maturad.yaml has 'MATURA_PROVISIONER_STATEMENT_TIMEOUT, value: "10m"' \
   --set maturad.provisionerStatementTimeout=10m
+only "the isolation check's period is maturad's own by default" maturad.yaml lacks 'ISOLATION_CHECK_EVERY'
+only "the isolation check's period can be set" maturad.yaml has 'MATURA_ISOLATION_CHECK_EVERY, value: "48h"' \
+  --set maturad.isolationCheckEvery=48h
+only "the grace period for legacy bindings is maturad's own by default" maturad.yaml lacks 'APP_READY_GRACE'
+only "the grace period for legacy bindings can be turned off" maturad.yaml has 'MATURA_APP_READY_GRACE, value: "off"' \
+  --set maturad.appReadyGrace=off
 
 # E10: the metrics port is on a headless Service of its own, which a load balancer never publishes
 metrics() { local what=$1; shift
@@ -623,10 +629,10 @@ echo "# compose"
 # --env-file: a developer's deploy/compose/.env changes nothing here
 compose="--env-file /dev/null -f deploy/compose/compose.yaml"
 check "compose file is valid" docker compose $compose config -q
-check "S16 every published port is bound to 127.0.0.1" bash -c "docker compose $compose config --format json | python3 -I -c '
+check "S16 every published port is bound to this computer only (127.0.0.1 or ::1)" bash -c "docker compose $compose config --format json | python3 -I -c '
 import json,sys
 ports=[(n,p) for n,s in json.load(sys.stdin)[\"services\"].items() for p in s.get(\"ports\",[])]
-assert ports and all(p.get(\"host_ip\")==\"127.0.0.1\" for _,p in ports), ports'"
+assert ports and all(p.get(\"host_ip\") in (\"127.0.0.1\",\"::1\") for _,p in ports) and {p[\"published\"] for _,p in ports if p.get(\"host_ip\")==\"::1\"}=={p[\"published\"] for _,p in ports if p.get(\"host_ip\")==\"127.0.0.1\"}, ports'"
 
 # the sign-in mode is kept: only an explicit choice turns real sign-in into development mode
 mode=$(mktemp -d)

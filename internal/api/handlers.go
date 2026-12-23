@@ -659,6 +659,14 @@ func (s *Server) applyApp(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if raw := m.Auth.BackchannelLogoutURI; raw != "" && s.kc != nil {
+		// Keycloak makes this call, so the address is held to the outbound policy as an identity provider's is
+		if err := s.outbound.CheckURL(r.Context(), raw); err != nil {
+			problem(w, http.StatusUnprocessableEntity, "invalid", "auth.backchannel_logout_uri is an address "+
+				"Keycloak may not call: it must be public, or the operator must allow it (MATURA_OUTBOUND_ALLOW)")
+			return
+		}
+	}
 	p := principalFrom(r.Context())
 	sc := store.Scope{UserID: p.UserID, Operator: true}
 	res, err := s.store.ApplyManifest(r.Context(), sc, m, dryRun)
@@ -667,10 +675,24 @@ func (s *Server) applyApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	client := s.applyClient(r.Context(), sc, res, dryRun)
-	if client.Secret != "" {
+	// the address the manifest had before this apply: what an endpoint made from it is found by
+	was := res.App.Manifest.WebhookURL()
+	for _, c := range res.Changes {
+		if c.Path == "events.webhook_url" || c.Path == "events" {
+			was = webhookURLOf(c.Before)
+		}
+	}
+	hook, err := s.store.ReconcileManifestWebhook(r.Context(), sc, s.keys, res.App.Slug, was, res.App.Manifest.WebhookURL(), dryRun)
+	if err != nil {
+		// the manifest is stored; applying it again retries the endpoint
+		s.log.ErrorContext(r.Context(), "keeping an app's webhook endpoint", "app", res.App.Slug, "err", err)
+		hook = &store.WebhookResult{State: "failed", URL: res.App.Manifest.WebhookURL(),
+			Detail: "maturad could not make or change the webhook endpoint; apply the manifest again"}
+	}
+	if client.Secret != "" || (hook != nil && hook.Secret != "") {
 		w.Header().Set("Cache-Control", "no-store")
 	}
-	writeJSON(w, http.StatusOK, appliedManifest{res, client})
+	writeJSON(w, http.StatusOK, appliedManifest{res, client, hook})
 }
 
 func (s *Server) listTenantApps(w http.ResponseWriter, r *http.Request) {
@@ -881,4 +903,17 @@ func nonNil[T any](s []T) []T {
 		return []T{}
 	}
 	return s
+}
+
+// webhookURLOf reads an address out of a change's before value, which is the address, or the whole events block when
+// that was added or removed as one.
+func webhookURLOf(v any) string {
+	switch x := v.(type) {
+	case string:
+		return x
+	case map[string]any:
+		u, _ := x["webhook_url"].(string)
+		return u
+	}
+	return ""
 }

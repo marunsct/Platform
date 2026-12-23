@@ -17,11 +17,13 @@ function tested(r: WebhookTest): string {
   return `Test failed${r.status ? ` with ${r.status}` : ""}: ${r.error ?? "no answer"}`;
 }
 
-function Endpoint({ slug, name, hook: h }: { slug: string; name: string; hook: Webhook }) {
+const SIGNING_HINT = "The receiver verifies each delivery with it (MATURA_WEBHOOK_SECRET in the SDKs).";
+
+function Endpoint({ slug, name, hook: h, onSecret }: { slug: string; name: string; hook: Webhook; onSecret: (o: Once) => void }) {
   const api = useOperatorApi();
   const qc = useQueryClient();
   const toast = useToast();
-  const [asking, setAsking] = useState<"restart" | "delete" | null>(null);
+  const [asking, setAsking] = useState<"restart" | "delete" | "rotate" | null>(null);
   const refresh = () => qc.invalidateQueries({ queryKey: operatorKeys.webhooks(slug) });
   const settled = () => {
     setAsking(null);
@@ -47,6 +49,13 @@ function Endpoint({ slug, name, hook: h }: { slug: string; name: string; hook: W
         s.history_pruned ? "Events were skipped, some of them already pruned: have the app take a snapshot." : `${s.retained_events} of the app's events were skipped.`,
       ),
     onError: fail("restart delivery"),
+    onSettled: settled,
+  });
+  const rotate = useMutation({
+    mutationFn: () => api.rotateWebhookSecret(slug, h.id),
+    onSuccess: (w) =>
+      onSecret({ title: "New webhook signing secret", label: "Signing secret", value: w.secret ?? "", hint: `${SIGNING_HINT} The one it replaces goes on signing for a day, so the receiver can change over.` }),
+    onError: fail("rotate the signing secret"),
     onSettled: settled,
   });
   const remove = useMutation({
@@ -99,6 +108,9 @@ function Endpoint({ slug, name, hook: h }: { slug: string; name: string; hook: W
               Restart
             </Button>
           ) : null}
+          <Button size="sm" onClick={() => setAsking("rotate")}>
+            Rotate secret
+          </Button>
           <Button size="sm" variant="danger-ghost" onClick={() => setAsking("delete")}>
             Delete
           </Button>
@@ -113,6 +125,15 @@ function Endpoint({ slug, name, hook: h }: { slug: string; name: string; hook: W
         title="Restart and skip missed events?"
         description="Delivery starts again at the newest event. Everything the receiver missed is never sent to it; the app catches up from a snapshot. To send what it missed, use Resume instead."
         confirmLabel="Skip and restart"
+      />
+      <ConfirmDialog
+        open={asking === "rotate"}
+        onClose={() => setAsking(null)}
+        onConfirm={() => rotate.mutate()}
+        loading={rotate.isPending}
+        title="Give this webhook a new signing secret?"
+        description="The new secret is shown once. The old one goes on signing for a day, so the receiver can change over without refusing an event."
+        confirmLabel="Rotate"
       />
       <ConfirmDialog
         open={asking === "delete"}
@@ -141,7 +162,7 @@ export function AppWebhooks({ slug, name }: { slug: string; name: string }) {
   const add = useMutation({
     mutationFn: async (target: string) => {
       const w = await api.createWebhook(slug, target);
-      setOnce({ title: "Webhook signing key", label: "Signing key", value: w.secret ?? "", hint: "The receiver verifies each delivery with it (MATURA_WEBHOOK_SECRET in the SDKs)." });
+      setOnce({ title: "Webhook signing key", label: "Signing key", value: w.secret ?? "", hint: SIGNING_HINT });
     },
     onSuccess: () => setUrl(null),
     onSettled: () => Promise.all([qc.invalidateQueries({ queryKey: operatorKeys.webhooks(slug) }), auditChanged(qc)]),
@@ -169,7 +190,7 @@ export function AppWebhooks({ slug, name }: { slug: string; name: string }) {
           ) : (
             <div className="flex flex-col gap-3">
               {list.map((h) => (
-                <Endpoint key={h.id} slug={slug} name={name} hook={h} />
+                <Endpoint key={h.id} slug={slug} name={name} hook={h} onSecret={setOnce} />
               ))}
             </div>
           )

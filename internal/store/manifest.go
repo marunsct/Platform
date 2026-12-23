@@ -13,6 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/marunsct/Platform/internal/datamap"
 	"github.com/marunsct/Platform/internal/fga"
 	"github.com/marunsct/Platform/internal/ids"
 )
@@ -41,10 +42,25 @@ type Manifest struct {
 	// Launch says how the portal's launcher opens the app (access features §3); an app without its url is not
 	// launchable.
 	Launch *Launch `json:"launch,omitempty"`
+	// Data is the app data map (ADR 0012 §3): per Postgres service in the shared mode, the tables that hold an
+	// organisation's rows and how each is tied to it, and who deletes them. Nil: the app has not declared it.
+	Data *datamap.Data `json:"data,omitempty"`
+	// Integration declares how the app joins Matura (ADR 0011). Nil: not declared; tenancy and services mean what they
+	// always meant.
+	Integration *Integration `json:"integration,omitempty"`
+	// Events says where the app's events are delivered (webhook_url): applying makes the endpoint.
+	Events *Events `json:"events,omitempty"`
 }
 
-// Launch is where the launcher sends a member to open the app in an organisation: the app starts a sign-in there
-// with matura_tenant set to the organisation the address names (contract §2).
+// Launch is where the launcher sends a member to open the app in an organisation (contract §2.4). The tile opens
+// maturad's launch address first, which records the organisation for the person's sign-in session and the app's
+// client (launchchoice.go), then sends the browser to URL. What URL is decides what the app gets:
+//
+//   - with {tenant} or {tenant_id}: the app reads the organisation from the address and asks for it (matura_tenant);
+//   - the app's "start sign-in" address (OpenID Connect's initiating login from a third party), recommended for the
+//     oidc profile: every launch is a new authorisation request, and Keycloak's chooser uses the recorded
+//     organisation, signed in or not;
+//   - a plain page: works when the app is not signed in; an app signed in to another organisation stays there.
 type Launch struct {
 	// URL is absolute, on the origin of one of the app's redirect URIs, and may hold the placeholders {tenant} (the
 	// organisation's address name), {tenant_id} and {workspace_id} (its default workspace; empty when none).
@@ -158,6 +174,27 @@ func checkLaunchIcon(icon string) error {
 	return nil
 }
 
+// Warnings are what the manifest's author should know and applying does not refuse. An oidc-profile app whose launch
+// url names no organisation and has no path is most likely its home page, which an app already signed in to another
+// organisation shows without a new sign-in: the launch then does not change its organisation (contract §2.4).
+func (m Manifest) Warnings() []string {
+	var out []string
+	if m.Integration != nil && m.Integration.Profile == ProfileOIDC && m.Launch != nil && m.Launch.URL != "" &&
+		!m.Launch.names() {
+		if u, err := url.Parse(m.Launch.URL); err == nil && strings.Trim(u.Path, "/") == "" {
+			out = append(out, "launch.url "+m.Launch.URL+" looks like the app's home page: an app already signed in "+
+				"to another organisation stays there when opened from the portal. For the oidc profile, use the app's "+
+				"start sign-in address (such as /oauth2/authorization/matura), which signs in again at every launch")
+		}
+	}
+	return out
+}
+
+// names says whether the launch URL names the organisation, so that the app asks for it itself.
+func (l *Launch) names() bool {
+	return strings.Contains(l.URL, "{tenant}") || strings.Contains(l.URL, "{tenant_id}")
+}
+
 // Expand is the launch URL for an organisation, its placeholders replaced, each value percent-encoded; empty when the
 // app has no launch URL.
 func (l *Launch) Expand(tenantSlug, tenantID, workspaceID string) string {
@@ -212,6 +249,11 @@ type ManifestAuth struct {
 	// Resources are the app's protected-resource identifiers (RFC 9728), e.g. its MCP server's URL: an agent that
 	// asks Keycloak for a token with resource=<one of them> gets a token for this app (TS15).
 	Resources []string `json:"resources,omitempty"`
+	// Claims names the claims under which the app reads roles and permissions (P5; manifestclaims.go).
+	Claims *AuthClaims `json:"claims,omitempty"`
+	// BackchannelLogoutURI is where Keycloak POSTs a logout token when a person's session ends (OIDC Back-Channel
+	// Logout 1.0); it is set on the app's client (P5).
+	BackchannelLogoutURI string `json:"backchannel_logout_uri,omitempty"`
 }
 
 type PermissionDef struct {
@@ -233,6 +275,10 @@ type Tenancy struct {
 	// Extensions are Postgres extensions Matura creates in the storage it provisions; each must be on the operator's
 	// allow-list.
 	Extensions []string `json:"extensions,omitempty"`
+	// Ready says who confirms that an organisation's storage is ready: auto (Matura, when it makes the binding) or
+	// app (the app, with its :ready call). Applying a manifest writes auto where that is allowed and nothing is said;
+	// empty in a stored manifest (one applied before the setting existed) means app (AutoReady).
+	Ready string `json:"ready,omitempty"`
 }
 
 // MainService is the name of the Postgres service that tenancy describes, whose binding is the tenant's placement.
@@ -247,6 +293,8 @@ type Service struct {
 	Manager string   `json:"manager,omitempty"` // platform or app
 	// Extensions are the Postgres extensions of the service, as tenancy.extensions are of "main".
 	Extensions []string `json:"extensions,omitempty"`
+	// Ready is as tenancy.ready (postgres services only).
+	Ready string `json:"ready,omitempty"`
 	// Broker, Results and Database name the services a celery recipe uses (§7.9.8). A celery service is no storage of
 	// its own: it has no modes or manager, and no bindings.
 	Broker   string `json:"broker,omitempty"`
@@ -262,8 +310,7 @@ const celeryKind = "celery"
 func (m Manifest) StorageServices() []Service {
 	var out []Service
 	if t := m.Tenancy; len(t.Modes) > 0 {
-		out = append(out, Service{Name: MainService, Kind: "postgres", Modes: t.Modes, Default: t.Default.Mode,
-			Manager: t.Default.Manager, Extensions: t.Extensions})
+		out = append(out, t.mainService())
 	}
 	for _, s := range m.Services {
 		if s.Name != MainService && s.Kind != celeryKind {
@@ -271,6 +318,63 @@ func (m Manifest) StorageServices() []Service {
 		}
 	}
 	return out
+}
+
+// mainService is the service "main" that tenancy describes. With more than one manager the app does not alone keep
+// the storage, so unless the manifest says otherwise the app confirms.
+func (t Tenancy) mainService() Service {
+	svc := Service{Name: MainService, Kind: "postgres", Modes: t.Modes, Default: t.Default.Mode,
+		Manager: t.Default.Manager, Extensions: t.Extensions, Ready: t.Ready}
+	if len(t.Managers) > 1 && svc.Ready == "" {
+		svc.Ready = readyApp
+	}
+	return svc
+}
+
+// checkReady validates the ready setting of a normalised service.
+func checkReady(s Service) error {
+	switch s.Ready {
+	case "", readyApp:
+		return nil
+	case readyAuto:
+		if s.Kind != "postgres" {
+			return fmt.Errorf("ready: auto is for postgres services; the app confirms %s storage", s.Kind)
+		}
+		if !s.autoReadyAllowed() {
+			return fmt.Errorf("ready: auto needs the only mode to be shared and the only manager to be app; " +
+				"Matura prepares other storage and the app confirms it")
+		}
+		return nil
+	}
+	return fmt.Errorf("ready %q must be auto or app", s.Ready)
+}
+
+// Ready values of a service: who confirms that an organisation's storage is ready.
+const (
+	readyAuto = "auto"
+	readyApp  = "app"
+)
+
+// autoReadyAllowed is whether Matura may mark the binding of the service ready itself: Postgres kept by the app in
+// shared tables, where there is nothing to prepare for one organisation. Modes and manager are the normalised ones.
+func (s Service) autoReadyAllowed() bool {
+	return s.Kind == "postgres" && s.Manager == "app" && len(s.Modes) == 1 && s.Modes[0] == "shared"
+}
+
+// fillReady writes out the default of tenancy.ready for a manifest being applied: auto where Matura may mark the
+// storage ready itself (one manager, app, and the only mode shared).
+func (t *Tenancy) fillReady() {
+	if t.Ready == "" && len(t.Managers) == 1 && t.mainService().autoReadyAllowed() {
+		t.Ready = readyAuto
+	}
+}
+
+// AutoReady is whether Matura marks the service's bindings ready when it makes them, and does not wait for the app.
+// Only a manifest that says auto: applying a manifest writes auto out where that is the default (Normalize), so that
+// a manifest stored before the setting existed, which says nothing, keeps the app-confirmed flow it was registered
+// with until it is applied again, and the preview of that apply shows the change (review M4).
+func (s Service) AutoReady() bool {
+	return s.autoReadyAllowed() && s.Ready == readyAuto
 }
 
 // service returns the storage service of a name, or a zero Service.
@@ -395,7 +499,31 @@ func (m *Manifest) Normalize() error {
 		}
 		a.Model, _ = json.Marshal(own)
 	}
-	return m.normalizeStorage()
+	if err := m.normalizeStorage(); err != nil {
+		return err
+	}
+	if err := m.normalizeIntegration(); err != nil {
+		return err
+	}
+	if err := m.normalizeAuthExtras(); err != nil {
+		return err
+	}
+	return m.normalizeData()
+}
+
+// normalizeData checks the data map against the services, once they are complete.
+func (m *Manifest) normalizeData() error {
+	if m.Data == nil {
+		return nil
+	}
+	var services []datamap.Service
+	for _, s := range m.StorageServices() {
+		services = append(services, datamap.Service{Name: s.Name, Kind: s.Kind, Modes: s.Modes})
+	}
+	if err := m.Data.Normalize(services); err != nil {
+		return invalid("%s", err.Error())
+	}
+	return nil
 }
 
 // normalizeStorage fills defaults and validates tenancy and services. A manifest that lists no services has "main",
@@ -407,7 +535,17 @@ func (m *Manifest) normalizeStorage() error {
 	declared := len(t.Modes) > 0 || len(t.Managers) > 0 || t.Default != (PlacementDefault{}) || len(t.Extensions) > 0
 	if len(m.Services) == 0 {
 		m.Services = nil
-		return t.normalize()
+		if err := t.normalize(); err != nil {
+			return err
+		}
+		if err := checkReady(t.mainService()); err != nil {
+			return invalid("tenancy %s", err)
+		}
+		if t.Ready == readyAuto && len(t.Managers) > 1 {
+			return invalid("tenancy ready: auto needs the only manager to be app")
+		}
+		t.fillReady()
+		return nil
 	}
 	var main *Service
 	for i := range m.Services {
@@ -456,6 +594,12 @@ func (m *Manifest) normalizeStorage() error {
 			return invalid("service %q: %s", s.Name, strings.TrimPrefix(err.Error(), "tenancy "))
 		}
 		s.Modes, s.Default, s.Manager = as.Modes, as.Default.Mode, as.Default.Manager
+		if err := checkReady(*s); err != nil {
+			return invalid("service %q: %s", s.Name, err)
+		}
+		if s.Ready == "" && s.autoReadyAllowed() {
+			s.Ready = readyAuto // written out: see AutoReady
+		}
 		if s.Name == MainService {
 			main = s
 		}
@@ -463,18 +607,23 @@ func (m *Manifest) normalizeStorage() error {
 	switch {
 	case main != nil:
 		want := Tenancy{WorkspaceScoped: t.WorkspaceScoped, Modes: main.Modes, Managers: []string{main.Manager},
-			Default: PlacementDefault{Mode: main.Default, Manager: main.Manager}, Extensions: main.Extensions}
+			Default: PlacementDefault{Mode: main.Default, Manager: main.Manager}, Extensions: main.Extensions,
+			Ready: main.Ready}
 		if declared {
 			if !slices.Equal(t.Modes, want.Modes) || !slices.Equal(t.Managers, want.Managers) ||
 				t.Default != want.Default || !slices.Equal(t.Extensions, want.Extensions) {
 				return invalid("tenancy and the service \"main\" describe the same storage: give one of them")
 			}
 		}
+		if t.Ready != "" && t.Ready != want.Ready {
+			return invalid("tenancy and the service \"main\" describe the same storage: give one of them")
+		}
 		*t = want
 	case declared:
 		if err := t.normalize(); err != nil {
 			return err
 		}
+		t.fillReady()
 	}
 	return m.checkRecipes()
 }

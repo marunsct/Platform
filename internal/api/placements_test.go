@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -359,7 +360,10 @@ func TestManifestExtensionsNeedTheAllowList(t *testing.T) {
 func TestAppManagedPlacement(t *testing.T) {
 	srv := setup(t)
 	op := client{t: t, srv: srv, user: ids.New(), op: true}
-	op.must(http.StatusOK, "PUT", "/admin/v1/apps/notes", notesManifest)
+	// ready: app, the app confirms; without it Matura would mark the shared storage ready itself (TestAutoReadyPlacement)
+	confirming := maps.Clone(notesManifest)
+	confirming["tenancy"] = map[string]any{"modes": []string{"shared"}, "managers": []string{"app"}, "ready": "app"}
+	op.must(http.StatusOK, "PUT", "/admin/v1/apps/notes", confirming)
 	sec := op.must(http.StatusCreated, "POST", "/admin/v1/apps/notes/secrets", map[string]any{"label": "b"})
 	app := appClient{t: t, srv: srv, clientID: "notes", pass: sec["secret"].(string)}
 	alice := client{t: t, srv: srv, user: ids.New()}
@@ -417,5 +421,63 @@ func dropPlacementStorage(t *testing.T, app string) {
 	roles, _ := pgx.CollectRows(rows, pgx.RowTo[string])
 	for _, r := range roles {
 		_, _ = admin.Exec(ctx, "DROP ROLE IF EXISTS "+pgx.Identifier{r}.Sanitize())
+	}
+}
+
+// TestAutoReadyPlacement: storage the app keeps in shared tables is ready as soon as the organisation enables the app,
+// the app's own register and :ready calls change nothing, the binding says what it waits for in the one case that
+// waits, and an unknown value or a mode that Matura prepares is refused.
+func TestAutoReadyPlacement(t *testing.T) {
+	srv := setup(t)
+	op := client{t: t, srv: srv, user: ids.New(), op: true}
+	op.must(http.StatusOK, "PUT", "/admin/v1/apps/notes", notesManifest)
+	bad := maps.Clone(notesManifest)
+	bad["tenancy"] = map[string]any{"modes": []string{"schema"}, "ready": "auto"}
+	op.must(http.StatusUnprocessableEntity, "PUT", "/admin/v1/apps/notes", bad)
+	bad["tenancy"] = map[string]any{"ready": "soon"}
+	op.must(http.StatusUnprocessableEntity, "PUT", "/admin/v1/apps/notes", bad)
+	sec := op.must(http.StatusCreated, "POST", "/admin/v1/apps/notes/secrets", map[string]any{"label": "b"})
+	app := appClient{t: t, srv: srv, clientID: "notes", pass: sec["secret"].(string)}
+	alice := client{t: t, srv: srv, user: ids.New()}
+	tid := alice.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "acme", "name": "Acme"})["id"].(string)
+	alice.must(http.StatusOK, "PUT", "/v1/tenants/"+tid+"/apps/notes", nil)
+
+	items := alice.must(http.StatusOK, "GET", "/v1/tenants/"+tid+"/bindings", nil)["items"].([]any)
+	if b := items[0].(map[string]any); len(items) != 1 || b["state"] != "ready" || b["waiting_for"] != nil ||
+		b["location_label"] != "kept by the app" {
+		t.Fatalf("bindings: %v", items)
+	}
+	if code, p := app.do("PUT", "/v1/apps/notes/placements/"+tid, `{"location_label":"eu-1 / notes-db"}`); code != http.StatusOK ||
+		p["state"] != "ready" {
+		t.Fatalf("register on ready storage: %d %v", code, p)
+	}
+	if code, p := app.do("POST", "/v1/apps/notes/placements/"+tid+":ready", ""); code != http.StatusOK || p["state"] != "ready" {
+		t.Fatalf("ready again: %d %v", code, p)
+	}
+}
+
+// TestBindingsSayWhatTheyWaitFor: a binding the app must confirm says so, in the app's own reads and in the
+// organisation's list, with since when.
+func TestBindingsSayWhatTheyWaitFor(t *testing.T) {
+	srv := setup(t)
+	op := client{t: t, srv: srv, user: ids.New(), op: true}
+	confirming := maps.Clone(notesManifest)
+	confirming["tenancy"] = map[string]any{"modes": []string{"shared"}, "managers": []string{"app"}, "ready": "app"}
+	op.must(http.StatusOK, "PUT", "/admin/v1/apps/notes", confirming)
+	sec := op.must(http.StatusCreated, "POST", "/admin/v1/apps/notes/secrets", map[string]any{"label": "b"})
+	app := appClient{t: t, srv: srv, clientID: "notes", pass: sec["secret"].(string)}
+	alice := client{t: t, srv: srv, user: ids.New()}
+	tid := alice.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "acme", "name": "Acme"})["id"].(string)
+	alice.must(http.StatusOK, "PUT", "/v1/tenants/"+tid+"/apps/notes", nil)
+
+	items := alice.must(http.StatusOK, "GET", "/v1/tenants/"+tid+"/bindings", nil)["items"].([]any)
+	b := items[0].(map[string]any)
+	if b["state"] != "requested" || b["waiting_for"] != "app" || b["waiting_since"] == nil ||
+		!strings.Contains(fmt.Sprint(b["waiting"]), ":ready") {
+		t.Fatalf("the organisation's list: %v", b)
+	}
+	code, mine := app.get("/v1/apps/notes/bindings/main?tenant=" + tid)
+	if code != http.StatusOK || mine["waiting_for"] != "app" {
+		t.Fatalf("the app's read: %d %v", code, mine)
 	}
 }

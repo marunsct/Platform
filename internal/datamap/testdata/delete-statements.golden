@@ -1,0 +1,49 @@
+-- direct, uuid, one key column
+DELETE FROM "public"."project" AS t0 WHERE t0."id" IN (SELECT t0."id" FROM "public"."project" AS t0 WHERE (t0."org_id" = $1::uuid) LIMIT $2) AND (t0."org_id" = $1::uuid)
+--   $1 = "6b1f0e1a-0000-4000-8000-00000000000a"
+--   $2 = 1000
+-- direct, text, keep
+DELETE FROM "public"."project" AS t0 WHERE t0."id" IN (SELECT t0."id" FROM "public"."project" AS t0 WHERE (t0."org_id" = $1::text AND (t0."action" IS NULL OR NOT (t0."action"::text = ANY($2::text[])))) LIMIT $3) AND (t0."org_id" = $1::text AND (t0."action" IS NULL OR NOT (t0."action"::text = ANY($2::text[]))))
+--   $1 = "6b1f0e1a-0000-4000-8000-00000000000a"
+--   $2 = []string{"delete_organization", "purge_organization"}
+--   $3 = 1000
+-- prefix, two key columns
+DELETE FROM "public"."store" AS t0 WHERE (t0."prefix", t0."key") IN (SELECT t0."prefix", t0."key" FROM "public"."store" AS t0 WHERE ((t0."prefix" = $1 OR t0."prefix" LIKE $2 ESCAPE '!')) LIMIT $3) AND ((t0."prefix" = $1 OR t0."prefix" LIKE $2 ESCAPE '!'))
+--   $1 = "org_6b1f0e1a-0000-4000-8000-00000000000a"
+--   $2 = "org!_6b1f0e1a-0000-4000-8000-00000000000a.%"
+--   $3 = 1000
+-- no key: ctid
+DELETE FROM "public"."project" AS t0 WHERE t0.ctid = ANY (ARRAY(SELECT t0.ctid FROM "public"."project" AS t0 WHERE (t0."org_id" = $1::uuid) LIMIT $2)) AND (t0."org_id" = $1::uuid)
+--   $1 = "6b1f0e1a-0000-4000-8000-00000000000a"
+--   $2 = 1000
+-- parent, one link
+DELETE FROM "public"."workflow" AS t0 WHERE t0."id" IN (SELECT t0."id" FROM "public"."workflow" AS t0 WHERE (EXISTS (SELECT 1 FROM "public"."project" AS t1 WHERE t1."id" = t0."project_id" AND t1."org_id" = $1::text)) LIMIT $2) AND (EXISTS (SELECT 1 FROM "public"."project" AS t1 WHERE t1."id" = t0."project_id" AND t1."org_id" = $1::text))
+--   $1 = "6b1f0e1a-0000-4000-8000-00000000000a"
+--   $2 = 1000
+-- parent, three links to a prefix, keep, names that need quoting
+DELETE FROM "My Schema"."Order" AS t0 WHERE (t0."select", t0."Order Id") IN (SELECT t0."select", t0."Order Id" FROM "My Schema"."Order" AS t0 WHERE (EXISTS (SELECT 1 FROM "public"."x; DROP TABLE y" AS t1 WHERE t1."id" = t0."Org Id" AND EXISTS (SELECT 1 FROM "public"."thread" AS t2 WHERE t2."id" = t1."a""b" AND EXISTS (SELECT 1 FROM "public"."store" AS t3 WHERE t3."id" = t2."workflow_id" AND (t3."prefix" = $1 OR t3."prefix" LIKE $2 ESCAPE '!')))) AND (t0."user" IS NULL OR NOT (t0."user"::text = ANY($3::text[])))) LIMIT $4) AND (EXISTS (SELECT 1 FROM "public"."x; DROP TABLE y" AS t1 WHERE t1."id" = t0."Org Id" AND EXISTS (SELECT 1 FROM "public"."thread" AS t2 WHERE t2."id" = t1."a""b" AND EXISTS (SELECT 1 FROM "public"."store" AS t3 WHERE t3."id" = t2."workflow_id" AND (t3."prefix" = $1 OR t3."prefix" LIKE $2 ESCAPE '!')))) AND (t0."user" IS NULL OR NOT (t0."user"::text = ANY($3::text[]))))
+--   $1 = "org_6b1f0e1a-0000-4000-8000-00000000000a"
+--   $2 = "org!_6b1f0e1a-0000-4000-8000-00000000000a.%"
+--   $3 = []string{"x"}
+--   $4 = 1000
+-- contract role grants
+DELETE FROM "public"."matura_role_grant" AS t0 WHERE t0."id" IN (SELECT t0."id" FROM "public"."matura_role_grant" AS t0 WHERE (t0."tenant_id" = $1::uuid) LIMIT $2) AND (t0."tenant_id" = $1::uuid)
+--   $1 = "6b1f0e1a-0000-4000-8000-00000000000a"
+--   $2 = 1000
+-- contract workspaces
+DELETE FROM "public"."matura_workspace" AS t0 WHERE t0."id" IN (SELECT t0."id" FROM "public"."matura_workspace" AS t0 WHERE (t0."tenant_id" = $1::uuid) LIMIT $2) AND (t0."tenant_id" = $1::uuid)
+--   $1 = "6b1f0e1a-0000-4000-8000-00000000000a"
+--   $2 = 1000
+-- contract memberships and people
+WITH gone AS (DELETE FROM "public"."matura_membership" AS t0 WHERE (t0."tenant_id", t0."user_id") IN (SELECT t0."tenant_id", t0."user_id" FROM "public"."matura_membership" AS t0 WHERE (t0."tenant_id" = $1::uuid) LIMIT $2) AND (t0."tenant_id" = $1::uuid) RETURNING t0."user_id"), people AS (DELETE FROM "public"."matura_user" AS t1 WHERE t1."id" IN (SELECT gone."user_id" FROM gone) AND NOT EXISTS (SELECT 1 FROM "public"."matura_membership" AS t2 WHERE t2."user_id" = t1."id" AND t2."tenant_id" <> $1::uuid) RETURNING 1) SELECT (SELECT count(*) FROM gone), (SELECT count(*) FROM people)
+--   $1 = "6b1f0e1a-0000-4000-8000-00000000000a"
+--   $2 = 1000
+-- contract memberships, no matura_user
+WITH gone AS (DELETE FROM "public"."matura_membership" AS t0 WHERE (t0."tenant_id", t0."user_id") IN (SELECT t0."tenant_id", t0."user_id" FROM "public"."matura_membership" AS t0 WHERE (t0."tenant_id" = $1::uuid) LIMIT $2) AND (t0."tenant_id" = $1::uuid) RETURNING t0."user_id") SELECT (SELECT count(*) FROM gone), 0::bigint
+--   $1 = "6b1f0e1a-0000-4000-8000-00000000000a"
+--   $2 = 1000
+-- cascade guard
+SELECT count(*) FROM (SELECT 1 FROM "public"."note" AS c0 WHERE EXISTS (SELECT 1 FROM "public"."doc" AS t0 WHERE t0."id" = c0."doc_id" AND t0."org_id" = $1::uuid) AND NOT coalesce(EXISTS (SELECT 1 FROM "public"."project" AS c1 WHERE c1."id" = c0."doc_id" AND c1."org_id" = $1::uuid), false) LIMIT 1) AS s
+-- lock
+SELECT pg_try_advisory_lock(hashtext($1), hashtext($2))
+SELECT pg_advisory_unlock(hashtext($1), hashtext($2))

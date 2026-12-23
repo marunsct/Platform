@@ -111,7 +111,8 @@ launch address is never listed.
 |---|---|
 | `app`, `name` | the app's id and name |
 | `description`, `icon` | may be absent. `icon` is a `data:` URI (PNG, SVG or WebP): show it only in an `<img>` |
-| `url` | where to open the app in this organisation; **absent while `state` is `setting-up`** |
+| `url` | where to open the app in this organisation; **absent while `state` is `setting-up`**. When the person's token names its Keycloak sign-in session (`sid`), this is Matura's launch address `https://<matura>/v1/launch?t=<ticket>`: link to it as it is (a plain `<a href>`). It is valid 10 minutes and once, so read the list again when the page is shown again; opening it records the organisation for the person's sign-in and then opens the app there without a chooser page ([contract §2.4](03-app-integration-contract.md#24-choosing-and-switching-the-tenant)) |
+| `app_url` | the app's own address, when `url` is Matura's launch address: for display only |
 | `roles` | the person's roles in the app |
 | `state` | `ready`, or `setting-up` while the app's services for the organisation are being made |
 

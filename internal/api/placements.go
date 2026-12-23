@@ -3,6 +3,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 
@@ -134,7 +135,16 @@ func (s *Server) appPlacementAction(w http.ResponseWriter, r *http.Request) {
 	case "ready":
 		p, err = s.store.PlacementReady(r.Context(), app, tid)
 	case "deleted":
-		p, err = s.store.PlacementDataDeleted(r.Context(), app, tid)
+		var in struct {
+			Report json.RawMessage `json:"report"`
+		}
+		if !decodeOptional(w, r, &in) {
+			return
+		}
+		var report *store.AppDataReport
+		if report, err = store.ParseAppDataReport(in.Report); err == nil {
+			p, err = s.store.PlacementDataDeletedWith(r.Context(), app, tid, report)
+		}
 	default:
 		problem(w, http.StatusNotFound, "not-found", "not found")
 		return

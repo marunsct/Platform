@@ -1,0 +1,81 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# templates/data-agent.yaml of an app's chart: the agent as a second Deployment, one replica, with the values of
+# helm-values.yaml. An example to copy and adapt.
+{{- if .Values.dataAgent.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-matura-agent
+  labels:
+    app.kubernetes.io/name: matura-agent
+    app.kubernetes.io/instance: {{ .Release.Name }}
+spec:
+  replicas: {{ .Values.dataAgent.replicas }}
+  strategy:
+    type: Recreate                         # never two agents at once during a rollout
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: matura-agent
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: matura-agent
+        app.kubernetes.io/instance: {{ .Release.Name }}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: {{ .Values.dataAgent.metricsPort | quote }}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        fsGroup: 10001                     # the group that may write the folders it removes
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: agent
+          image: {{ .Values.dataAgent.image }}
+          args:
+            - data
+            - agent
+            - --state-dir=/state
+            - --listen=0.0.0.0:{{ .Values.dataAgent.metricsPort }}
+            {{- range $name, $root := .Values.dataAgent.roots }}
+            - --root={{ $name }}={{ $root.mountPath }}
+            {{- end }}
+          env:
+            - { name: MATURA_URL, value: {{ .Values.dataAgent.maturaUrl | quote }} }
+            - { name: MATURA_APP, value: {{ .Values.dataAgent.app | quote }} }
+            - name: MATURA_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.dataAgent.clientSecret.existingSecret }}
+                  key: {{ .Values.dataAgent.clientSecret.key }}
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.dataAgent.database.existingSecret }}
+                  key: {{ .Values.dataAgent.database.key }}
+          ports:
+            - { name: metrics, containerPort: {{ .Values.dataAgent.metricsPort }} }
+          livenessProbe:
+            httpGet: { path: /healthz, port: metrics }
+            periodSeconds: 60
+            failureThreshold: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources: {{- toYaml .Values.dataAgent.resources | nindent 12 }}
+          volumeMounts:
+            - { name: state, mountPath: /state }
+            {{- range $name, $root := .Values.dataAgent.roots }}
+            - { name: root-{{ $name }}, mountPath: {{ $root.mountPath }} }
+            {{- end }}
+      volumes:
+        - name: state
+          emptyDir: { sizeLimit: {{ .Values.dataAgent.state.size }} }
+        {{- range $name, $root := .Values.dataAgent.roots }}
+        - name: root-{{ $name }}
+          persistentVolumeClaim: { claimName: {{ $root.claimName }} }
+        {{- end }}
+{{- end }}

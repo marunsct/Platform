@@ -2,7 +2,7 @@
 // An organisation's portal, /o/<name>: the apps the member may open, with the organisation's branding
 // (docs/review/2026-11-30-portals-roles-linking.md §1.2, screen U1). It reads the Portal API, as an organisation's
 // own portal does.
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useParams } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { AppWindow, ExternalLink } from "lucide-react";
@@ -28,6 +28,7 @@ const card = "flex h-full min-h-40 flex-col items-start gap-2 rounded-md border 
 function Tile({ app }: { app: PortalApp }) {
   // the Portal API lists only apps that can be opened; the address is checked as the launcher checks it
   const href = launchHref({ ...app, launchable: true });
+  const isolationId = useId();
   const body = (
     <>
       <span className="flex w-full items-center gap-3">
@@ -37,11 +38,17 @@ function Tile({ app }: { app: PortalApp }) {
       </span>
       {app.description ? <span className="block w-full truncate text-small text-fg-muted">{app.description}</span> : null}
       {app.roles.length ? <span className="block w-full truncate text-caption text-fg-muted">{app.roles.join(", ")}</span> : null}
+      {/* how the app keeps organisations apart, with the date of its evidence: the plain words, never a colour alone */}
+      {app.isolation ? (
+        <span id={isolationId} className="block w-full text-caption text-fg-muted">
+          Separation between organisations: {app.isolation.short}
+        </span>
+      ) : null}
     </>
   );
   return href ? (
     <li>
-      <a href={href} rel="noopener noreferrer" className={`${card} transition-colors hover:border-border-strong`} aria-label={`Open ${app.name}`}>
+      <a href={href} rel="noopener noreferrer" className={`${card} transition-colors hover:border-border-strong`} aria-label={`Open ${app.name}`} aria-describedby={app.isolation ? isolationId : undefined}>
         {body}
         {/* the whole tile is the link: this only shows that it opens */}
         <span aria-hidden className="mt-auto inline-flex h-(--control-h-sm) items-center gap-1.5 rounded-sm border border-border px-2.5 text-small font-medium text-fg">

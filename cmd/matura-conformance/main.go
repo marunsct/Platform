@@ -34,13 +34,26 @@ func run(args []string, stdout, stderr io.Writer) int {
 	valkeyListen := fs.String("valkey-listen", "127.0.0.1:8098", "address the app is given as its Valkey instance: the "+
 		"checker forwards it to --valkey and watches")
 	taskWait := fs.Duration("task-wait", 30*time.Second, "how long a queued task may take to show its work")
+	deletion := fs.Bool("deletion", false, "also run the deletion probe: make a fresh organisation, fill it, send a signed "+
+		"tenant.deleting for it and expect its records gone and :deleted called. It deletes that organisation's data in "+
+		"the app, so it is off unless asked for; it only ever deletes an organisation the kit made itself in this run")
+	deletionWait := fs.Duration("deletion-wait", 10*time.Second, "with --deletion: how long the records and :deleted may take")
 	asJSON := fs.Bool("json", false, "print a machine-readable JSON report on stdout")
+	reportTo := fs.String("report-to", "", "base URL of maturad: post the result there as app-conformance evidence "+
+		"(POST /admin/v1/evidence), with an operator token of the scope app-conformance:<app slug> in MATURA_TOKEN; "+
+		"Matura records it only for the manifest it holds, and says that the operator reported it")
+	build := fs.String("build", "", "with --report-to: the app version or image digest tested, as the operator names it")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	if *app == "" || *manifest == "" {
 		fmt.Fprintln(stderr, "matura-conformance: --app and --manifest are required")
 		fs.Usage()
+		return 2
+	}
+	token := os.Getenv("MATURA_TOKEN")
+	if *reportTo != "" && token == "" {
+		fmt.Fprintln(stderr, "matura-conformance: --report-to needs an operator token (scope app-conformance:<app slug>) in MATURA_TOKEN")
 		return 2
 	}
 	m, err := conformance.LoadManifest(*manifest)
@@ -65,6 +78,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	c, err := conformance.New(conformance.Config{
 		App: *app, Manifest: m, Issuer: iss, Audience: *audience, WebhookSecret: *secret,
 		Valkey: *valkey, ValkeyListen: *valkeyListen, TaskWait: *taskWait,
+		Deletion: *deletion, DeletionWait: *deletionWait,
 	})
 	if err != nil {
 		fmt.Fprintln(stderr, "matura-conformance:", err)
@@ -81,7 +95,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		info = stderr
 	}
 	env := fmt.Sprintf("MATURA_ISSUER=%s MATURA_AUDIENCE=%s MATURA_WEBHOOK_SECRET=%s", iss.URL(), *audience, *secret)
-	if *valkey != "" {
+	if *valkey != "" || *deletion {
 		id, clientSecret := c.ClientCredentials()
 		env += fmt.Sprintf(" MATURA_URL=%s MATURA_APP=%s MATURA_CLIENT_ID=%s MATURA_CLIENT_SECRET=%s", iss.Base(), m.Slug,
 			id, clientSecret)
@@ -104,8 +118,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout)
 		rep.WriteText(stdout)
 	}
+	code := 0
 	if !rep.OK {
-		return 1
+		code = 1
 	}
-	return 0
+	if *reportTo != "" {
+		id, err := conformance.PostEvidence(ctx, nil, *reportTo, token, rep.Evidence(m, *build, time.Now()))
+		if err != nil {
+			fmt.Fprintln(stderr, "matura-conformance: could not record the result:", err)
+			return 1
+		}
+		fmt.Fprintf(info, "Result recorded as evidence %d (app-conformance) at %s.\n", id, *reportTo)
+	}
+	return code
 }

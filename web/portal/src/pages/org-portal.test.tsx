@@ -47,6 +47,22 @@ beforeEach(() => {
   vi.mocked(leaveFor).mockClear();
 });
 
+describe("the line about separation on an app's tile", () => {
+  it("says how the app keeps organisations apart, in words that a screen reader reads with the tile", async () => {
+    const tagged = { ...notes, isolation: { level: "verified_by_probes", label: "Verified by probes (reported)", short: "Verified by probes (reported), 2 Dec 2026" } };
+    renderPortal("/o/acme", portal("member", [tagged, { ...notes, app: "plain", name: "Plain" }]));
+    const list = await screen.findByRole("list", { name: "Apps" });
+    const link = within(list).getByRole("link", { name: "Open Notes" });
+    expect(within(list).getByText("Separation between organisations: Verified by probes (reported), 2 Dec 2026")).toBeTruthy();
+    // the tile's name is "Open Notes": the line is its description, so that it is still read
+    const described = link.getAttribute("aria-describedby")!;
+    expect(document.getElementById(described)!.textContent).toBe("Separation between organisations: Verified by probes (reported), 2 Dec 2026");
+    // an app without one (it could not be read) shows none and claims nothing
+    expect(within(list).getByRole("link", { name: "Open Plain" }).getAttribute("aria-describedby")).toBeNull();
+    expect(list.textContent).not.toMatch(/Separation between organisations.*Separation between organisations/);
+  });
+});
+
 describe("an organisation's portal", () => {
   it("shows the branding and the member's apps, without the admin navigation", async () => {
     const { container } = renderPortal("/o/acme", portal());

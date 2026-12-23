@@ -157,6 +157,8 @@ func (p *Purger) Round(ctx context.Context) (purged, finished int, err error) {
 	step("email outbox", err)
 	_, err = p.Store.PruneIdempotencyKeys(ctx)
 	step("idempotency keys", err)
+	_, err = p.Store.PruneLaunchChoices(ctx) // what launches recorded, after 12 hours, and used launch tickets
+	step("launch choices", err)
 	step("domain checks", p.recheckDomains(ctx))
 	warned, err := p.Store.WarnExpiringSSOCertificates(ctx, CertificateWarning)
 	step("SSO certificate warnings", err)
@@ -235,13 +237,19 @@ func (p *Purger) recheckDomains(ctx context.Context) error {
 }
 
 // retention deletes usage events older than UsageRetention and, when InstallationAuditRetention is set, the
-// installation's audit events older than that.
+// installation's audit events older than that. Runs of the data lifecycle (ADR 0012) expire after 90 days, but for
+// the evidence of a deletion.
 func (p *Purger) retention(ctx context.Context) error {
 	var errs []error
 	if n, err := p.Store.PruneUsage(ctx, p.UsageRetention, p.BillingProvider); err != nil {
 		errs = append(errs, fmt.Errorf("usage: %w", err))
 	} else if n > 0 {
 		p.Log.Info("usage events past their retention deleted", "count", n)
+	}
+	if n, err := p.Store.PruneDataRuns(ctx); err != nil {
+		errs = append(errs, fmt.Errorf("data runs: %w", err))
+	} else if n > 0 {
+		p.Log.Info("data runs past their retention deleted", "count", n)
 	}
 	if p.InstallationAuditRetention > 0 {
 		days := int(p.InstallationAuditRetention / (24 * time.Hour))

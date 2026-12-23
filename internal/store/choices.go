@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -128,13 +129,20 @@ type SignInChoices struct {
 	// Preselected is the organisation whose identity provider was just used, else the one used last, else the first;
 	// only ever a selectable one.
 	Preselected *uuid.UUID `json:"preselected"`
+	// Chosen is the organisation a launch from the portal recorded for this sign-in session and client
+	// (launchchoice.go), and ChosenAt when, in Unix milliseconds: only when the request named its session, the record
+	// is younger than LaunchChoiceTTL, and the organisation can be chosen now.
+	Chosen   *uuid.UUID `json:"chosen,omitempty"`
+	ChosenAt int64      `json:"chosen_at,omitempty"`
 }
 
 // SignInChoices answers which organisations a sign-in to the client may choose between. idpAlias is the tenant
-// identity provider the person has just signed in through, if any.
-func (s *Store) SignInChoices(ctx context.Context, userID uuid.UUID, clientID, idpAlias string) (SignInChoices, error) {
+// identity provider the person has just signed in through, if any; sessionID the Keycloak sign-in session the sign-in
+// belongs to, if the extension sent it (older ones do not), for the organisation a launch recorded.
+func (s *Store) SignInChoices(ctx context.Context, userID uuid.UUID, clientID, idpAlias, sessionID string) (SignInChoices, error) {
 	out := SignInChoices{Mode: ChoiceFixed, Items: []TenantChoice{}}
-	var appID, idpTenant uuid.UUID
+	var appID, idpTenant, launched uuid.UUID
+	var launchedAt time.Time
 	var active bool
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
 		if _, err := agentByClient(ctx, tx, clientID); !errors.Is(err, ErrNotFound) {
@@ -158,7 +166,10 @@ func (s *Store) SignInChoices(ctx context.Context, userID uuid.UUID, clientID, i
 				return err
 			}
 		}
-		return nil
+		if sessionID != "" {
+			launched, launchedAt, err = launchChoice(ctx, tx, userID, sessionID, clientID)
+		}
+		return err
 	})
 	if err != nil || appID == uuid.Nil {
 		return out, err
@@ -180,6 +191,9 @@ func (s *Store) SignInChoices(ctx context.Context, userID uuid.UUID, clientID, i
 		// items start with the one used last, so the first selectable one is the fallback
 		if out.Preselected == nil || c.ID == idpTenant {
 			out.Preselected = &c.ID
+		}
+		if c.ID == launched {
+			out.Chosen, out.ChosenAt = &c.ID, launchedAt.UnixMilli()
 		}
 	}
 	switch {

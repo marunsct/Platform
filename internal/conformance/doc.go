@@ -26,6 +26,11 @@
 //     keys each tenant's requests and tasks touch, that no tenant reads another's, that Celery messages name their
 //     tenant, and that forged messages (no tenant, an unknown or a suspended one) are not run.
 //
+//  7. cross-organisation probes (probes.go) for every resource: the organisation named in headers, query parameters and
+//     the body, a parent record of the other organisation, search and export, one person in both tenants, expired
+//     tokens on every verb, and what refusals say; and, when the manifest says the app enforces them, suspension and
+//     revocation (lifecycle.go). The result can be posted to maturad as evidence (report.go).
+//
 // Seeding and events run only when the manifest names a webhook path.
 //
 // # The manifest's conformance section
@@ -44,6 +49,8 @@
 //	}
 //
 // {{marker}} in a create path or body is replaced with a unique string; the created record's id is read from the
-// create response's "id" field, or "data.id"; {id} in the read path is replaced with it. read is optional. Methods
-// default to POST for create and GET for list and read.
+// create response's "id" field, or "data.id"; {id} in the read path is replaced with it. read, update, delete, search
+// and export are optional; a resource may name a "parent" resource, whose record the kit makes first ({parent_id} in
+// its endpoints). Methods default to POST for create, GET for list, read, search and export, PATCH for update and
+// DELETE for delete.
 package conformance

@@ -1,1 +1,0 @@
-import{F as e,It as t,P as n,U as r}from"./index-DqQv-MDM.js";import{Ot as i}from"./vendor-CKVk-pEm.js";var a=i();function o({title:i,what:o,children:s}){let{loading:c,canView:l}=t();return c||!l?(0,a.jsxs)(a.Fragment,{children:[(0,a.jsx)(r,{title:i}),c?(0,a.jsx)(n,{}):(0,a.jsx)(e,{what:o})]}):(0,a.jsx)(a.Fragment,{children:s})}export{o as t};

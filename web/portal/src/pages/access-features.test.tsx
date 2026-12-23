@@ -65,6 +65,29 @@ describe("the launcher", () => {
     expect(screen.getByRole("link", { name: "Enable an app" })).toBeTruthy();
   });
 
+  it("links Matura's launch address, which records the organisation, and never another address on this origin", async () => {
+    const launch = { ...notes, url: "/v1/launch?t=eyJr.c2ln", app_url: notes.url };
+    renderPortal("/t/t1", overview("member", [launch, { ...notes, app: "wiki", name: "Wiki", url: "/portal/t/t1/members" }]));
+    const list = await screen.findByRole("list", { name: "Apps" });
+    expect(within(list).getByRole("link", { name: "Open Notes" }).getAttribute("href")).toBe("/v1/launch?t=eyJr.c2ln");
+    expect(within(list).queryByRole("link", { name: "Open Wiki" })).toBeNull();
+  });
+
+  it("asks again, with one click on a fresh link, when the launch address sent the person back", async () => {
+    const launch = { ...notes, url: "/v1/launch?t=fresh.sig" };
+    renderPortal("/t/t1?open=notes&launch=expired", overview("member", [launch]));
+    expect(await screen.findByText("Open Notes in Acme?")).toBeTruthy();
+    expect(screen.getByText("The link you followed had expired.")).toBeTruthy();
+    const again = screen.getAllByRole("link", { name: /Open Notes/ }).map((a) => a.getAttribute("href"));
+    expect(again).toEqual(["/v1/launch?t=fresh.sig", "/v1/launch?t=fresh.sig"]); // the question's button and the tile
+  });
+
+  it("says why an app cannot be opened when it is no longer in the launcher", async () => {
+    renderPortal("/t/t1?open=notes&launch=app_unavailable", overview("member", []));
+    expect(await screen.findByText("You cannot open notes here now.")).toBeTruthy();
+    expect(screen.getByText(/it was switched off, or you no longer hold a role in it/)).toBeTruthy();
+  });
+
   it("asks nothing for the Apps menu until it is opened", async () => {
     const { calls } = renderPortal("/t/t1/members", overview("member", [notes]));
     const menu = await screen.findByRole("button", { name: "Apps" });

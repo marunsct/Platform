@@ -215,6 +215,7 @@ func run(ctx context.Context, log *slog.Logger) error {
 	}
 	st.SetPasswordRotation(cfg.PostgresPasswordRotation)
 	st.SetMaxTokenLifetime(cfg.MaxTokenLifetime)
+	st.SetReadyGrace(cfg.AppReadyGrace)
 	st.SetDatabaseLimits(cfg.DBStatementTimeout, cfg.DBLockTimeout)
 	st.SetSelfServiceTenants(cfg.DefaultPlan, cfg.MaxTenantsPerUser)
 	if err := st.CheckDefaultPlan(ctx); err != nil {
@@ -233,7 +234,8 @@ func run(ctx context.Context, log *slog.Logger) error {
 	relay := &events.Relay{Store: st, Keys: keys, Log: log, Source: cfg.EventSource}
 	go relay.Run(background)
 	provisioner := &placement.Provisioner{Store: st, Keys: keys, Log: log, Extensions: cfg.PostgresExtensions,
-		StatementTimeout: cfg.ProvisionerStatementTimeout}
+		StatementTimeout: cfg.ProvisionerStatementTimeout, IsolationEvery: cfg.IsolationCheckEvery,
+		DataTimeout: cfg.DataCheckBudget, IsolationTimeout: cfg.IsolationCheckBudget}
 	go provisioner.Run(background)
 	// started below, once Keycloak is set up
 	purger := &lifecycle.Purger{Store: st, Log: log, UsageRetention: cfg.UsageRetention,
@@ -339,7 +341,8 @@ func run(ctx context.Context, log *slog.Logger) error {
 		TenantKeys: sealing, SMTPConfigured: cfg.SMTPAddr != "", MetricsEnabled: cfg.MetricsAddr != "",
 		PublicURL: cfg.PublicURL, TrustPage: cfg.TrustPage, SecurityContact: cfg.SecurityContact,
 		OperatorServiceAccounts: cfg.OperatorServiceAccounts, OperatorSecondFactor: secondFactor,
-		TrustedProxies: len(cfg.TrustedProxies), MaxTokenLifetime: maxLifetime, TokenLifetimes: lifetimes.Seen})
+		TrustedProxies: len(cfg.TrustedProxies), MaxTokenLifetime: maxLifetime, TokenLifetimes: lifetimes.Seen,
+		IsolationEvery: cfg.IsolationCheckEvery})
 	if cfg.SMTPAddr != "" {
 		mailer := &mail.Mailer{Store: st, Log: log, Sender: mail.SMTP{Addr: cfg.SMTPAddr, From: cfg.SMTPFrom,
 			User: cfg.SMTPUser, Password: cfg.SMTPPassword, Security: cfg.SMTPSecurity}}

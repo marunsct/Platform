@@ -191,6 +191,31 @@ func TestAppApplyClient(t *testing.T) {
 	}
 }
 
+// TestAppApplyWebhook: the endpoint a manifest asks for is made, its secret is printed once, and applying again says
+// nothing more of it.
+func TestAppApplyWebhook(t *testing.T) {
+	srv := realMaturad(t)
+	t.Setenv("MATURA_URL", srv.URL)
+	t.Setenv("MATURA_TOKEN", "")
+	t.Setenv("MATURA_DEV_USER", uuid.NewString())
+	file := writeFile(t, "ledger.yaml", ledgerYAML+"integration:\n  profile: oidc\nevents:\n  webhook_url: https://ledger.example.test/events\n")
+
+	code, out, stderr := runApp(t, "", "apply", "--dry-run", file)
+	if code != 0 || !strings.Contains(out, "webhook https://ledger.example.test/events would be created") ||
+		!strings.Contains(out, "this changes what Matura tells people about how the app is protected") ||
+		!strings.Contains(out, "applying makes or changes the app's webhook endpoint") || strings.Contains(out, "signing secret") {
+		t.Fatalf("dry run: %d %s%s", code, out, stderr)
+	}
+	code, out, stderr = runApp(t, "", "apply", file)
+	if code != 0 || !strings.Contains(out, "webhook signing secret (shown once, store it now): whsec_") {
+		t.Fatalf("apply: %d %s%s", code, out, stderr)
+	}
+	code, out, stderr = runApp(t, "", "apply", file)
+	if code != 0 || strings.Contains(out, "webhook") {
+		t.Fatalf("again: %d %s%s", code, out, stderr)
+	}
+}
+
 // TestAppApplyOldServerAndRedirects: a server that ignores dry_run is reported, and a redirect is not followed.
 func TestAppApplyOldServerAndRedirects(t *testing.T) {
 	var followed bool

@@ -106,6 +106,18 @@ spec:
             {{- with .Values.maturad.provisionerStatementTimeout }}
             - { name: MATURA_PROVISIONER_STATEMENT_TIMEOUT, value: {{ . | quote }} }
             {{- end }}
+            {{- with .Values.maturad.isolationCheckEvery }}
+            - { name: MATURA_ISOLATION_CHECK_EVERY, value: {{ . | quote }} }
+            {{- end }}
+            {{- with .Values.maturad.appReadyGrace }}
+            - { name: MATURA_APP_READY_GRACE, value: {{ . | quote }} }
+            {{- end }}
+            {{- with .Values.maturad.dataCheckBudget }}
+            - { name: MATURA_DATA_CHECK_BUDGET, value: {{ . | quote }} }
+            {{- end }}
+            {{- with .Values.maturad.isolationCheckBudget }}
+            - { name: MATURA_ISOLATION_CHECK_BUDGET, value: {{ . | quote }} }
+            {{- end }}
             {{- with .Values.trustedProxies }}
             - { name: MATURA_TRUSTED_PROXIES, value: {{ join "," . | quote }} }
             {{- end }}

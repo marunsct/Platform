@@ -36,6 +36,8 @@ type client struct {
 	unverified bool
 	// from, when set, is the client address a trusted proxy reports (X-Forwarded-For)
 	from string
+	// session, when set, is the Keycloak sign-in session the token names (sid)
+	session string
 }
 
 func (c client) do(method, path string, body any) (int, map[string]any) {
@@ -65,6 +67,9 @@ func (c client) do(method, path string, body any) (int, map[string]any) {
 	}
 	if c.from != "" {
 		req.Header.Set("X-Forwarded-For", c.from)
+	}
+	if c.session != "" {
+		req.Header.Set("X-Matura-Dev-Session", c.session)
 	}
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {

@@ -1,0 +1,22 @@
+{
+  "slug": "notes",
+  "name": "Notes",
+  "auth": {"redirect_uris": ["https://notes.example/callback"]},
+  "roles": [{"name": "member", "permissions": ["notes.read"]}],
+  "default_role": "member",
+  "data": {
+    "version": 1,
+    "services": {
+      "main": {
+        "session": {"app.tenant_id": "{tenant_id}"},
+        "protection": "rls",
+        "tables": [
+          {"name": "notebook", "column": "org_id"},
+          {"name": "note", "column": "notebook_id", "parent": "notebook"}
+        ],
+        "shared": [{"name": "schema_version", "reason": "migrations"}]
+      }
+    },
+    "outside": [{"what": "Notes e-mailed to people", "who": "customer"}]
+  }
+}

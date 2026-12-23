@@ -1,0 +1,27 @@
+-- A delete login for Matura, for the data map sha256:1a26d3e813871e0f75b36b46ebf8098f395cea2b3a246f73aafe7b6890b5aa4e (ADR 0012 §4.6).
+-- Run as the owner of the tables. Matura never runs these statements.
+-- It can read the key columns and delete rows of the mapped tables; nothing else.
+-- Add the primary-key columns of each table to its SELECT list, or run `matura data grants --from-database`, which reads them.
+-- Policies of the app that read columns of other tables need those columns too; `matura data grants --from-database` adds them.
+-- If the database holds Matura's contract tables (matura_*), `--from-database` adds their key columns.
+CREATE ROLE "matura_delete" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT CONNECTION LIMIT 2;
+-- ALTER ROLE "matura_delete" PASSWORD '…';  -- set it yourself, and register the login with Matura
+-- GRANT CONNECT ON DATABASE your_database TO "matura_delete";  -- when PUBLIC may not connect
+GRANT USAGE ON SCHEMA "public" TO "matura_delete";
+GRANT SELECT ("action", "org_id") ON TABLE "public"."audit_log" TO "matura_delete";
+GRANT SELECT ("thread_id") ON TABLE "public"."checkpoints" TO "matura_delete";
+GRANT SELECT ("id") ON TABLE "public"."organization" TO "matura_delete";
+GRANT SELECT ("id", "org_id") ON TABLE "public"."project" TO "matura_delete";
+GRANT SELECT ("thread_id") ON TABLE "public"."run" TO "matura_delete";
+GRANT SELECT ("prefix") ON TABLE "public"."store" TO "matura_delete";
+GRANT SELECT ("prefix") ON TABLE "public"."store_vectors" TO "matura_delete";
+GRANT SELECT ("id", "workflow_id") ON TABLE "public"."thread" TO "matura_delete";
+GRANT SELECT ("id", "project_id") ON TABLE "public"."workflow" TO "matura_delete";
+GRANT DELETE ON TABLE "public"."audit_log" TO "matura_delete";
+GRANT DELETE ON TABLE "public"."checkpoints" TO "matura_delete";
+GRANT DELETE ON TABLE "public"."project" TO "matura_delete";
+GRANT DELETE ON TABLE "public"."run" TO "matura_delete";
+GRANT DELETE ON TABLE "public"."store" TO "matura_delete";
+GRANT DELETE ON TABLE "public"."store_vectors" TO "matura_delete";
+GRANT DELETE ON TABLE "public"."thread" TO "matura_delete";
+GRANT DELETE ON TABLE "public"."workflow" TO "matura_delete";
