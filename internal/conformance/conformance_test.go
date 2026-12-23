@@ -110,7 +110,6 @@ type notesApp struct {
 
 	// where :deleted goes (the kit's stand-in for Matura), and the app's slug and credentials for it
 	maturaURL, slug string
-	deletedSent     chan string // the organisations :deleted was sent for
 }
 
 type appClaims struct {

@@ -535,8 +535,10 @@ func TestClaimsAndChecksSurviveRestarts(t *testing.T) {
 		t.Fatalf("binding: %+v", b)
 	}
 	// repeated rounds do nothing until the back-off ends
-	if e.round() != 0 || e.round() != 0 {
-		t.Fatal("a check ran before it was due")
+	for range 2 {
+		if e.round() != 0 {
+			t.Fatal("a check ran before it was due")
+		}
 	}
 }
 

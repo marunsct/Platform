@@ -5,6 +5,7 @@
 import type { Page } from "@playwright/test";
 import { TILES, tilesApp } from "../support/app";
 import { MATURA } from "../support/env";
+import { expectLaunches } from "../support/launch";
 import { callerAs, memberId, pageOf, personWith } from "../support/people";
 import { expect, loaded, seed, test } from "../support/portal";
 
@@ -52,7 +53,7 @@ test("a member lands on the organisation's portal: its branding, their apps, no 
   await page.reload();
   await loaded(page, "Your apps");
   const tile = page.getByRole("list", { name: "Apps" }).getByRole("link", { name: `Open ${TILES.name}` });
-  await expect(tile).toHaveAttribute("href", `http://localhost:27099/tiles?tenant=${tenant.slug}`);
+  await expectLaunches(page, tile, `http://localhost:27099/tiles?tenant=${tenant.slug}`);
   await expect(tile).toContainText("viewer");
   await expect(tile).toHaveAttribute("rel", "noopener noreferrer");
 

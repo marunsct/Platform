@@ -6,6 +6,7 @@ import type { Page } from "@playwright/test";
 import { api, appApi, keycloakAdmin } from "../support/api";
 import { MATURA, NOTES } from "../support/env";
 import { personWith, tokenOf } from "../support/people";
+import { LAUNCH } from "../support/launch";
 import { expect, signIn, stateFile, test } from "../support/portal";
 
 test.skip(!NOTES, "the sample app is not running (MATURA_E2E_NOTES)");
@@ -37,7 +38,8 @@ test("a tile opens the app in the organisation the portal shows", async ({ brows
   await page.goto(`${MATURA}/portal/t/${west.id}`);
   await signIn(page, person.email);
   const apps = page.getByRole("list", { name: "Apps" });
-  await expect(apps.getByRole("link", { name: `Open ${manifest.name}` })).toHaveAttribute("href", `${NOTES}/login?tenant=${west.slug}`);
+  // the tile's address is maturad's launch address, whose ticket works once: the click below spends it
+  await expect(apps.getByRole("link", { name: `Open ${manifest.name}` })).toHaveAttribute("href", LAUNCH);
   await apps.getByRole("link", { name: `Open ${manifest.name}` }).click();
   await expect(title(page, west.name)).toBeVisible(); // no chooser in between
   await expect(page.getByRole("heading", { level: 1, name: "Choose an organisation" })).toHaveCount(0);
