@@ -3,3 +3,5 @@
 e2e/.*
 e2e/test-results
 e2e/playwright-report
+# scripts/ci/keycloak-maven-repo.sh: only the Keycloak image reads it (keycloak/Dockerfile.dockerignore)
+keycloak/extensions/.maven-repo

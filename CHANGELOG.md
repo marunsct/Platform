@@ -432,6 +432,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Security
 
+- The images are built with Go 1.27.5 (fixes in `net/http`, its HTTP/2 code and `encoding/json`) and on Keycloak
+  26.8.3.
 - Erasure left a person's SCIM records (userName, externalId, addresses, names, enterprise attributes) and group
   memberships behind, and the audit log still showed their userName and externalId. Both are removed, also for people
   erased before this release (migration 0099).

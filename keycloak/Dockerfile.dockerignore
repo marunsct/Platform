@@ -1,0 +1,7 @@
+# The Keycloak image's ignore rules: the repository's .dockerignore, except that keycloak/extensions/.maven-repo is
+# kept (scripts/ci/keycloak-maven-repo.sh). Keep the two in step.
+**/node_modules
+# scripts/e2e.sh: browsers, caches and results are not part of any image
+e2e/.*
+e2e/test-results
+e2e/playwright-report
