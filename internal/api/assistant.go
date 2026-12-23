@@ -167,8 +167,8 @@ func (s *Server) applyAssistant(st provider.Settings) {
 	a := s.assistant
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if cur := a.settings.Load(); cur.Version > st.Version {
-		return // a newer one was applied meanwhile
+	if cur := a.settings.Load(); cur.Version > st.Version || cur.Version == st.Version && st.Version > 0 {
+		return // this one or a newer one was applied meanwhile: the poll and a change can both bring it
 	}
 	a.settings.Store(&st)
 	none := ""
