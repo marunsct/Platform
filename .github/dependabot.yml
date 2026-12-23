@@ -15,6 +15,9 @@ updates:
   - package-ecosystem: npm
     directories: ["/web/portal", "/sdk/typescript", "/e2e"]
     schedule: { interval: weekly }
+    ignore: # types of a Node newer than the oldest one the SDK supports would let code through that it does not have
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       minor-and-patch:
         patterns: ["*"]
@@ -39,6 +42,9 @@ updates:
   - package-ecosystem: docker-compose
     directory: /deploy/compose
     schedule: { interval: weekly }
+    ignore: # a volume of one major version of Postgres does not start on the next: that takes an upgrade, not a bump
+      - dependency-name: postgres
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: helm # image tags in the chart's values
     directory: /deploy/helm/matura
     schedule: { interval: weekly }
