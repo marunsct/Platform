@@ -677,7 +677,7 @@ func collectionIDsByName(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, nam
 const collectionFullAccess = `EXISTS (SELECT 1 FROM role_collection_item i JOIN app a ON a.id = i.app_id
 	JOIN app_role r ON r.app_id = i.app_id AND r.name = i.role
 	WHERE i.tenant_id = c.tenant_id AND i.collection_id = c.id
-		AND `+roleFullAccess+`)`
+		AND ` + roleFullAccess + `)`
 
 // auditJoinCollectionsRefused records the collections given to everyone who joins that a join by a sign-up link does
 // not give, as signupCollections records those the link names.
