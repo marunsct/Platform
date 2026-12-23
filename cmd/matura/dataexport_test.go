@@ -179,6 +179,23 @@ CREATE ROLE `+role+` LOGIN PASSWORD 'secret-pw-w10' NOSUPERUSER NOBYPASSRLS NOIN
 			t.Errorf("%s has mode %v", et.File, info.Mode())
 		}
 	}
+	if !strings.Contains(errs, man.MapHash) {
+		t.Errorf("the person is not told to compare the map with the approved one: %q", errs)
+	}
+	// an organisation with no row: not proven without another's row to see, and empty with one
+	none := []string{"export", "--manifest", path, "--tenant", uuid.NewString(), "--database-url-env", "CLI_EXPORT_LOGIN"}
+	bare := filepath.Join(t.TempDir(), "bare")
+	code, _, errs = runData(t, append(none, "--out", bare)...)
+	if entries, _ := os.ReadDir(bare); code != 3 || !strings.Contains(errs, "NOT PROVEN: public.notebook") || len(entries) != 0 {
+		t.Fatalf("nothing seen: %d %q %d files", code, errs, len(entries))
+	}
+	code, out, errs = runData(t, append(none, "--out", bare, "--sample-org", orgB.String())...)
+	if code != 0 || !strings.Contains(out, "empty: ") {
+		t.Fatalf("an organisation with no row: %d\n%s\n%s", code, out, errs)
+	}
+	if code, _, errs = runData(t, append(none, "--out", bare, "--sample-org", "x")...); code != 2 {
+		t.Fatalf("a bad --sample-org: %d %q", code, errs)
+	}
 	// a folder that has files in it is not written to
 	if code, _, errs = runData(t, "export", "--manifest", path, "--tenant", orgA.String(), "--out", dir,
 		"--database-url-env", "CLI_EXPORT_LOGIN"); code != 2 || !strings.Contains(errs, "is not empty") {
