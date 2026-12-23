@@ -21,7 +21,7 @@ func TestSignInEvents(t *testing.T) {
 	bob := client{t: t, srv: srv, user: ids.New()}
 	op.must(http.StatusOK, "PUT", "/admin/v1/apps/devflow", manifest)
 	var clientID string
-	for _, a := range alice.must(http.StatusOK, "GET", "/v1/apps", nil)["items"].([]any) {
+	for _, a := range op.must(http.StatusOK, "GET", "/v1/apps", nil)["items"].([]any) {
 		if a.(map[string]any)["slug"] == "devflow" {
 			clientID = a.(map[string]any)["client_id"].(string)
 		}

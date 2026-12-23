@@ -1765,7 +1765,8 @@ paths:
       summary: Revoke a grant
       description: |
         Owners and admins. A grant a role collection made is refused (409, naming the collection): it goes when no
-        collection of the person wants it. A collection the person holds that wants the role then grants it again.
+        collection of the person wants it. So is one a directory group's mapping made (409). A collection the person
+        holds that wants the role then grants it again.
       tags: [grants]
       responses:
         '204':
@@ -2982,7 +2983,11 @@ paths:
       operationId: listApps
       x-stability: stable
       summary: List apps
-      description: Apps registered in this installation.
+      description: |
+        Operators: every app registered in this installation, with its whole manifest. Anyone else: the apps enabled in
+        an organisation they are an active member of, each with the public part of its manifest (`PublicManifest`) and
+        an empty `client_id`; none for a member of no organisation. An agent's token, its own or one delegated to it,
+        sees those of the organisation it was issued for.
       tags: [apps]
       responses:
         '200':
@@ -3002,6 +3007,7 @@ paths:
       operationId: listAppRoles
       x-stability: stable
       summary: List an app's roles
+      description: 404 for an app that `GET /v1/apps` does not list for the caller.
       tags: [apps]
       responses:
         '200':
@@ -8648,7 +8654,8 @@ paths:
       description: |
         Owners and admins. Every access token of the member for this tenant (its `tid`) issued until now is refused
         by maturad within a second and by apps as soon as they get `matura.revocation.created` (technical
-        specification §21). Their sessions and tokens for other tenants are not touched; no identity-provider call is
+        specification §21). maturad's routes of this tenant (`/v1/tenants/{tid}…`) refuse every token of the member
+        issued until now, whatever its `tid`. Their sessions and tokens for other tenants are not touched; no identity-provider call is
         made. Removing or deactivating a member does this by itself. An owner's tokens are revoked by owners only
         (403).
       tags: [sessions]
@@ -11006,7 +11013,8 @@ paths:
       description: |
         Owners and admins. A name unique in the organisation (ignoring case); roles of enabled apps, each for the
         whole organisation or one workspace. At most 100 collections per organisation and 50 roles per collection.
-        Nobody holds it yet.
+        Nobody holds it yet. While a sign-up link works, a collection with `on_join` that holds an app's owner role or
+        a role holding `*` is refused (422).
       tags: [grants]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -11029,7 +11037,9 @@ paths:
                 on_join:
                   type: boolean
                   default: false
-                  description: Give it to everyone who joins the organisation, by any way.
+                  description: |
+                    Give it to everyone who joins the organisation, by any way; by a sign-up link, only when it holds no
+                    app's owner role and no role holding `*`.
                 items:
                   type: array
                   maxItems: 50
@@ -11089,7 +11099,8 @@ paths:
         loses the roles removed that nothing else gives them (`grant.added`, `grant.revoked`). Up to 1,000 people
         are changed in the request (200); above that the answer is 202 with `state: applying`, and the change is
         applied in the background. Adding an app's owner role or a role holding `*` to a collection a sign-up link
-        names is refused (422).
+        names is refused (422), and so is, while any sign-up link works, a change of `items` or `on_join` that leaves
+        such a role in a collection with `on_join`.
       tags: [grants]
       parameters:
         - $ref: '#/components/parameters/IfMatch'
@@ -14948,14 +14959,78 @@ components:
           type: string
         client_id:
           type: string
+          description: Empty for callers who are not operators.
         manifest:
-          $ref: '#/components/schemas/Manifest'
+          description: The whole manifest for operators; for callers who are not, its public part.
+          anyOf:
+            - $ref: '#/components/schemas/Manifest'
+            - $ref: '#/components/schemas/PublicManifest'
         status:
           type: string
           enum: [active, disabled]
         version:
           type: integer
           format: int64
+    PublicManifest:
+      type: object
+      description: |
+        The part of an app's manifest that callers who are not operators read. Each field is as in `Manifest`.
+      required: [slug, name, default_role, tenancy]
+      properties:
+        slug:
+          type: string
+        name:
+          type: string
+        permissions:
+          type: array
+          items:
+            type: object
+            required: [name]
+            properties:
+              name:
+                type: string
+              description:
+                type: string
+        roles:
+          type: array
+          items:
+            type: object
+            required: [name, permissions]
+            properties:
+              name:
+                type: string
+              description:
+                type: string
+              permissions:
+                type: array
+                items:
+                  type: string
+        default_role:
+          type: string
+        owner_role:
+          type: string
+        tenancy:
+          type: object
+          required: [workspace_scoped]
+          properties:
+            workspace_scoped:
+              type: boolean
+        launch:
+          type: object
+          properties:
+            url:
+              type: string
+            description:
+              type: string
+            icon:
+              type: string
+        integration:
+          type: object
+          required: [profile]
+          properties:
+            profile:
+              type: string
+              enum: [gateway, oidc, directory, placement]
     AppList:
       type: object
       required: [items]
