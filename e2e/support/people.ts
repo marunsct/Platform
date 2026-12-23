@@ -4,12 +4,11 @@ import type { Browser, BrowserContext, Page } from "@playwright/test";
 import { api, keycloakAdmin } from "./api";
 import { MATURA } from "./env";
 import { enrolSecondFactor, expect, loaded, seed, signIn, stateFile, type Role } from "./portal";
+import { nextToken } from "./tokens";
 
 /** Opens My account on a signed-in page and returns the access token the portal received. */
 export async function tokenOf(page: Page): Promise<string> {
-  const token = page.waitForResponse((r) => r.url().endsWith("/protocol/openid-connect/token") && r.ok())
-    // its body is read at once: once the page navigates on, the browser no longer has it
-    .then((r) => r.json() as Promise<{ access_token: string }>);
+  const { token } = await nextToken(page);
   await page.goto("/portal/account");
   await loaded(page, "My account");
   return (await token).access_token;
@@ -21,9 +20,7 @@ export async function holder(browser: Browser, email: string): Promise<string> {
   await kc.createUser(email, "Holder");
   const context = await browser.newContext({ baseURL: MATURA });
   const page = await context.newPage();
-  const token = page.waitForResponse((r) => r.url().endsWith("/protocol/openid-connect/token") && r.ok())
-    // its body is read at once: once the page navigates on, the browser no longer has it
-    .then((r) => r.json() as Promise<{ access_token: string }>);
+  const { token } = await nextToken(page);
   await page.goto("/portal/account");
   await signIn(page, email);
   await expect(page.getByText("verified", { exact: true })).toBeVisible(); // maturad has made the account
@@ -47,14 +44,12 @@ export async function personWith(browser: Browser, who: string, names: string[],
   await (await keycloakAdmin()).createUser(email, who, operator);
   const context = await browser.newContext({ baseURL: MATURA });
   const page = await context.newPage();
-  const response = page.waitForResponse((r) => r.url().endsWith("/protocol/openid-connect/token") && r.ok())
-    // its body is read at once: once the page navigates on, the browser no longer has it
-    .then((r) => r.json() as Promise<{ access_token: string }>);
+  const { token } = await nextToken(page);
   await page.goto("/portal/account");
   await signIn(page, email);
   if (operator) await enrolSecondFactor(page);
   await expect(page.getByText("verified", { exact: true })).toBeVisible();
-  const mine = api((await response).access_token);
+  const mine = api((await token).access_token);
   const cookies = await context.cookies();
   await context.close();
   const orgs: Org[] = [];

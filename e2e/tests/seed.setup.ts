@@ -6,14 +6,13 @@ import { test as setup, type Browser, type Page } from "@playwright/test";
 import { api, keycloakAdmin } from "../support/api";
 import { MATURA } from "../support/env";
 import { AUTH_DIR, enrolSecondFactor, expect, signIn, stateFile, type Role, type Seed } from "../support/portal";
+import { nextToken } from "../support/tokens";
 
 /** Signs in through the form, keeps the browser state and returns the access token the portal received. */
 async function firstSignIn(browser: Browser, role: Role, email: string): Promise<string> {
   const context = await browser.newContext({ baseURL: MATURA });
   const page: Page = await context.newPage();
-  const token = page.waitForResponse((r) => r.url().endsWith("/protocol/openid-connect/token") && r.ok())
-    // its body is read at once: once the page navigates on, the browser no longer has it
-    .then((r) => r.json() as Promise<{ access_token: string }>);
+  const { token } = await nextToken(page);
   await page.goto("/portal/account");
   await signIn(page, email);
   // the shipped realm asks an operator for a second factor (plan 23, D4); nobody else is asked
