@@ -5,7 +5,10 @@
   "description": "Matura customer portal: members, invitations, apps, roles, workspaces and My account",
   "license": "Apache-2.0",
   "type": "module",
-  "sideEffects": ["**/*.css", "./src/main.tsx"],
+  "sideEffects": [
+    "**/*.css",
+    "./src/main.tsx"
+  ],
   "scripts": {
     "dev": "vite",
     "build": "tsc -p tsconfig.json && vite build",
@@ -33,7 +36,7 @@
     "@vitejs/plugin-react": "6.3.1",
     "jsdom": "31.3.0",
     "tailwindcss": "4.3.5",
-    "typescript": "5.9.3",
+    "typescript": "7.0.2",
     "vite": "8.4.4",
     "vitest": "5.1.2"
   }
