@@ -367,8 +367,8 @@ matura data delete --manifest manifest.json --tenant 6b1f… --confirm-org 6b1f�
 **The delete login.** `grants --purpose delete --from-database` adds to the check login's columns the key columns a
 deletion picks its batches by, `DELETE` on every mapped table, and `DELETE` on Matura's contract tables
 (`matura_role_grant`, `matura_membership`, `matura_user`, `matura_workspace`) when they are there. A table without a key
-needs `SELECT` on the whole table (a deletion goes by `ctid`). The login cannot update, insert, truncate or drop
-anything. Keep row-level security on: the map's `session` settings are set in every transaction of a deletion, so the
+needs `SELECT` on the whole table (a deletion goes by `ctid`). The login cannot insert, truncate or drop
+anything; it can update, and read, only the columns a `person.clear` list names (section 18.4). Keep row-level security on: the map's `session` settings are set in every transaction of a deletion, so the
 database itself refuses another organisation's rows, even if the map names a wrong column.
 
 **`--confirm-org`** repeats the organisation's id: your statement that it is being deleted. Without it, or with another
@@ -429,6 +429,8 @@ the app manages (`manager: app`) and for shared storage Matura manages (`shared`
 2. **The login.** For `shared` + `platform` there is nothing to do: Matura uses the owner login it holds for the app's
    shared database. For `manager: app`, make a delete login with `matura data grants --manifest manifest.json --purpose delete
    --role NAME --from-database` (section 14), then register and test it, from your own sign-in (a token cannot):
+   Where the map has a `person.clear` list, this login can also read and overwrite those columns; if that is more than
+   you want maturad to hold, say `delete.by: agent` (section 18.4).
    `PUT /admin/v1/apps/{app}/data/{service}/logins/delete` with `{"host", "port", "database", "username", "password",
    "sslmode"}`, then `POST …/logins/delete/test`. The test refuses a superuser, a login that bypasses row-level
    security, owns a mapped table, or can truncate, insert or create; Matura uses only a login whose test passed, and
@@ -547,6 +549,17 @@ body as the other logins, then `POST …/logins/export/test`. The test refuses a
 row-level security, owns a mapped table, or can write. Where the app has row-level security, the policies apply to the
 export login like to any other: the `session` block lets it see the one organisation it exports.
 
+**The approved map.** maturad exports only by the map an operator approved (section 12), as it deletes: the map alone
+says which rows are an organisation's. After a manifest changed the map, exporting waits until a person approves it
+again. A map that links to the app's own export (`app_export`) needs no approval for that: Matura reads nothing.
+
+**No rows, or not seen?** A table without a row of the organisation proves nothing where row-level security applies to
+the login: its policies may hide the rows. Matura then looks for one row of another live organisation in that table.
+When that shows no such table to be readable, nothing is exported. The same holds when the whole export has no row and
+no other organisation's row was seen either, and when it has none and the organisation has storage of its own, which
+the registered login may not reach. Tables that stay unproven beside others that are proven are named in the manifest
+(`unproven_tables`).
+
 **By command line** (an operator, with the export login's address):
 
 ```sh
@@ -555,7 +568,10 @@ matura data export --manifest manifest.json --tenant <id> --out ./export-acme
 ```
 
 It refuses a folder that already holds files, writes the files with mode 0600, and takes away what it wrote if it fails
-or passes the cap. `--json` prints the manifest.
+or passes the cap. `--json` prints the manifest. `--sample-org ID` (repeatable) names another organisation that has rows,
+for the proof above; an export in which nothing was shown to be readable prints `NOT PROVEN` with the tables, keeps
+nothing and exits with 3. The command reads the manifest you give it and does not know which map an operator approved:
+compare the hash it prints with the approved one before you hand the files on.
 
 **By the API.** An owner of the organisation (and an operator with access) asks, and receives the zip; nothing is
 stored on the server:
@@ -565,10 +581,13 @@ POST /v1/tenants/{tid}/apps/{app}/data-export            {"service": "main"}   (
 POST /admin/v1/tenants/{tid}/apps/{app}/data-export      (an operator's own sign-in; never a token)
 ```
 
-Answers: 200 with the zip (or JSON with a `link`); 409 `export-unavailable` when no tested export login is registered;
-413 `export-too-large`; 429 `export-busy` (two exports run at a time); 502 `export-failed`. The answers name no server
-of the installation. Each export is written to the organisation's audit log (`app.data.exported`, with the tables, rows
-and bytes, never a row).
+Answers: 200 with the zip, or JSON with a `link`, or JSON with `"empty": true` and the manifest when the organisation has
+no row in the exported tables (the header `Matura-Export-Unproven-Tables` counts the unproven ones); 409
+`export-unapproved` when no operator approved the map as it is now, `export-unavailable` when no tested export login is
+registered; 413 `export-too-large`; 429 `export-busy` (two exports run at a time); 502 `export-unproven` or
+`export-failed`. The answers name no server of the installation. Each export is written to the organisation's audit log
+(`app.data.exported`, with the tables, rows and bytes, never a row), and each one that was refused for the map or
+failed as `app.data.export_refused` with the code.
 
 ## 18. Erasing a person inside your app
 

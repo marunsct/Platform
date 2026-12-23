@@ -144,38 +144,45 @@ func (s *Server) recordExport(w http.ResponseWriter, r *http.Request, sc store.S
 	return true
 }
 
-// exportRefused answers an export that is not handed out and writes it to the organisation's log. The person who left
-// in the meantime does not keep it out of the log.
+// exportRefused answers an export that is not handed out, after writing it to the organisation's log.
 func (s *Server) exportRefused(w http.ResponseWriter, r *http.Request, sc store.Scope, tid uuid.UUID, app,
 	service string, err error) {
-	var status int
-	var code, detail string
+	// the person who left in the meantime does not keep it out of the log
+	recorded := func(code string) bool {
+		if err := s.store.RecordDataExportRefused(context.WithoutCancel(r.Context()), sc, tid,
+			store.ExportRefused{App: app, Service: service, Code: code}); err != nil {
+			s.fail(w, r, err)
+			return false
+		}
+		return true
+	}
 	var big *datamap.ExportTooLargeError
 	var unproven *datamap.ExportUnprovenError
 	switch {
 	case errors.Is(err, store.ErrExportUnapproved), errors.Is(err, store.ErrExportMapChanged):
-		status, code, detail = http.StatusConflict, "export-unapproved", "No operator has approved this app's data "+
-			"map as it is now. Ask the installation's operator to approve it, then export again."
+		if recorded("export-unapproved") {
+			problem(w, http.StatusConflict, "export-unapproved", "No operator has approved this app's data map as it "+
+				"is now. Ask the installation's operator to approve it, then export again.")
+		}
 	case errors.As(err, &big):
-		status, code, detail = http.StatusRequestEntityTooLarge, "export-too-large", "The app's data is larger than "+
-			strconv.FormatInt(big.MaxBytes>>20, 10)+" MiB, the most one download holds. Ask the installation's "+
-			"operator to export it with the command line."
+		if recorded("export-too-large") {
+			problem(w, http.StatusRequestEntityTooLarge, "export-too-large", "The app's data is larger than "+
+				strconv.FormatInt(big.MaxBytes>>20, 10)+" MiB, the most one download holds. Ask the installation's "+
+				"operator to export it with the command line.")
+		}
 	case errors.As(err, &unproven):
 		s.log.WarnContext(r.Context(), "an app data export could not be shown to read the app's rows", "app", app,
 			"service", service, "tables", unproven.Tables)
-		status, code, detail = http.StatusBadGateway, "export-unproven", "The app's data could not be shown to be "+
-			"readable for your organisation, so nothing was exported. Ask the installation's operator to test the "+
-			"export login."
+		if recorded("export-unproven") {
+			problem(w, http.StatusBadGateway, "export-unproven", "The app's data could not be shown to be readable "+
+				"for your organisation, so nothing was exported. Ask the installation's operator to test the export login.")
+		}
 	default:
 		// what the database said can name servers and tables: it goes to the log, and the person gets a plain line
 		s.log.WarnContext(r.Context(), "an app data export failed", "app", app, "service", service, "err", err)
-		status, code, detail = http.StatusBadGateway, "export-failed", "The app's data could not be read just now. "+
-			"Try again, or ask the installation's operator."
+		if recorded("export-failed") {
+			problem(w, http.StatusBadGateway, "export-failed", "The app's data could not be read just now. Try again, "+
+				"or ask the installation's operator.")
+		}
 	}
-	if err := s.store.RecordDataExportRefused(context.WithoutCancel(r.Context()), sc, tid,
-		store.ExportRefused{App: app, Service: service, Code: code}); err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	problem(w, status, code, detail)
 }

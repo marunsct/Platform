@@ -14,6 +14,9 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - **Update the SDKs of your apps first, then maturad.** SDKs from before this release cannot read large snapshots
   (they do not page) and compare problem types as the earlier URIs (see lists, snapshots and problem types
   below).
+- **Approve the data maps of apps whose data you let organisations export.** An app data export now needs the approved
+  map: until an operator approves it, the answer is 409 `export-unapproved`
+  ([guide](docs/guide/data-map.md#17-exporting-an-organisations-data)).
 - **Migration 0105** (erasing a person inside apps: two nullable columns on `data_run`, `subject_id` and
   `next_attempt_at`, and two partial indexes) runs after the others and breaks nothing. **Maps that mark person
   columns now erase.** A `person` mark was stored and did nothing; after the upgrade, erasing a person erases their
@@ -474,6 +477,10 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - **SDKs:** TypeScript and Python gain `poll`; Python keeps the last good signing keys through a JWKS outage and
   refetches at most every `jwks_refetch_min_seconds`; TypeScript times out the JWKS fetch (`jwksTimeoutSeconds`);
   revocation stays per process and fail-open, bounded by the access-token lifetime (5 minutes in the shipped realm).
+- **An app data export without rows is JSON, not a zip:** `{"format", "empty": true, "detail", "manifest"}`. Exports that
+  are refused for the map or fail are in the organisation's audit log as `app.data.export_refused`.
+- `matura data export` takes `--sample-org`, and exits with 3 and keeps nothing when no row showed that the login reads
+  the tables.
 
 ### Security
 
@@ -563,6 +570,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - The Helm chart's ingress published `/internal/v1`, Keycloak's API into maturad, protected by its bearer token
   alone. It now has a listener and Service of its own that no ingress reaches, opened to Keycloak only.
 - Requests to random paths grew metrics memory without bound; public and credential routes had no rate limit.
+- An app data export now needs the approved data map, as deletion does, and is refused when Matura cannot show that the
+  export login reads the organisation's rows.
 
 ### Fixed
 
@@ -669,6 +678,11 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - maturad's connection pool now has room beside the background leaders. Each leader holds a connection for as long
   as it leads, and pgx's default of max(4, CPUs) left none for requests on a small machine: sign-in hung on the MFA
   policy call. The pool gets nine more connections unless the URL sets `pool_max_conns`.
+- An app data export asks the app's database for a row's size first and never loads a row larger than what is left of the
+  size cap.
+- `POST …/data-export` and `POST …/bindings/{service}/credentials` accept an empty chunked body.
+- The OpenAPI document gives `:approve` of a data map, `:vouch`, `:report` and `:erased` paths of their own, lists `export`
+  as a login's purpose, and says what Matura does with the delete login.
 
 ### Added
 

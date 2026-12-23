@@ -308,11 +308,17 @@ login from the check login, which reads key columns only.
 2. Register it from your own sign-in (a token cannot): `PUT /admin/v1/apps/{app}/data/{service}/logins/export` with
    `host`, `port`, `database`, `username`, `password`, `sslmode`; then `POST …/logins/export/test`. The test refuses a
    login that is a superuser, bypasses row-level security, owns a mapped table or can write.
-3. Owners can now ask. You can too, from your own sign-in:
+3. Approve the map as it is now, on the app's page or with `matura data approve`: an export reads by no other. A manifest
+   that changes the map stops exports until you approve it again (`export-unapproved`).
+4. Owners can now ask. You can too, from your own sign-in:
    `POST /admin/v1/tenants/{tid}/apps/{app}/data-export`, or by command line with the export login's address in
    `DATABASE_URL`: `matura data export --manifest manifest.json --tenant ID --out DIR`.
 
-Each export is in the organisation's audit log as `app.data.exported`. Remove the login (`DELETE …/logins/export`) to
+An answer `export-unproven` means that nothing showed that the login reads the app's rows: test the login again, and
+compare the map's `session` settings with the app's policies. An organisation without rows is told so, in JSON, instead
+of a zip.
+
+Each export is in the organisation's audit log as `app.data.exported`, or as `app.data.export_refused` with the code. Remove the login (`DELETE …/logins/export`) to
 switch the export off; owners then hear that exporting is not set up. An answer to a member never names a server of
 yours.
 

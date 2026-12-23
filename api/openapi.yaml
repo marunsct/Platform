@@ -2716,8 +2716,9 @@ paths:
         transaction, with a login the operator registered for it. One zip is the answer: a file per table and a
         `manifest.json` (table, rows, bytes, SHA-256 of each file). Columns the app's map marks `secret` are never in
         it, and rows of other organisations never are. An app that deletes its own data and has an export of its own
-        sends the person there (`link`). Nothing is stored; the organisation's log records the export. The answer names
-        no server of the installation.
+        sends the person there (`link`). It reads only by the data map an operator approved. Nothing is stored; the
+        organisation's log records the export (`app.data.exported`) or its refusal (`app.data.export_refused`). The
+        answer names no server of the installation.
       tags: [privacy]
       requestBody:
         required: false
@@ -2736,8 +2737,14 @@ paths:
           description: |
             A zip: one `<table>.ndjson` file per mapped table (one JSON object a line, the table's columns in order,
             without the columns the map marks `secret`) and `manifest.json` with each file's table, rows, bytes and
-            SHA-256. Or, when the app has an export of its own (`app_export` in its map), JSON `{format, link, detail}`
-            and no files.
+            SHA-256; tables whose zero rows could not be shown to be the organisation's are in `unproven_tables`. Or
+            JSON and no files: `{format, link, detail}` when the app has an export of its own (`app_export` in its
+            map), and `{format, empty, detail, manifest}` when the organisation has no row in the exported tables.
+          headers:
+            Matura-Export-Unproven-Tables:
+              description: How many tables `unproven_tables` in the manifest names; absent when there is none.
+              schema:
+                type: integer
           content:
             application/zip:
               schema:
@@ -2746,15 +2753,22 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [format, link]
+                required: [format, detail]
                 properties:
                   format:
                     type: string
                   link:
                     type: string
                     format: uri
+                  empty:
+                    type: boolean
+                    description: True when the organisation has no row in the exported tables.
                   detail:
                     type: string
+                  manifest:
+                    type: object
+                    additionalProperties: true
+                    description: With `empty`, what `manifest.json` of the zip would hold.
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -2762,7 +2776,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          description: '`export-unavailable`: no tested export login is registered for the service.'
+          description: '`export-unapproved`: no operator approved the data map as it is now. `export-unavailable`: no tested export login is registered for the service.'
           content:
             application/problem+json:
               schema:
@@ -2780,7 +2794,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '502':
-          description: '`export-failed`: the app''s database could not be read. The answer names no server.'
+          description: '`export-unproven`: nothing showed that the export login reads the organisation''s rows, so nothing was exported. `export-failed`: the app''s database could not be read. The answers name no server.'
           content:
             application/problem+json:
               schema:
@@ -3746,18 +3760,18 @@ paths:
           $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/Unprocessable'
-  /admin/v1/apps/{slug}/data/{service}:
+  /admin/v1/apps/{slug}/data/{service}:approve:
     parameters:
       - $ref: '#/components/parameters/slug'
       - $ref: '#/components/parameters/service'
     post:
       operationId: approveAppDataMap
       x-stability: preview
-      summary: Approve a data map ({service}:approve)
+      summary: Approve a data map
       description: |
-        Operators from their own sign-in; never an operator token: approving what a deletion removes is a person's own
-        decision. The path ends in `:approve` after the service's name. `map_hash` is the hash the person saw; 409 when it
-        is not the current one. A manifest update that changes the map removes the approval. Recorded in the
+        Operators from their own sign-in; never an operator token: approving which rows are an organisation's, for what a
+        deletion removes and an export hands out, is a person's own decision. `map_hash` is the hash the person saw; 409
+        when it is not the current one. A manifest update that changes the map removes the approval. Recorded in the
         installation's audit log.
       tags: [operator, apps]
       requestBody:
@@ -3912,8 +3926,10 @@ paths:
       summary: Register the delete login of a service
       description: |
         Operators from their own sign-in; never an operator token: a login that can delete in an app's database is a
-        person's own decision. As the check login, with `DELETE` on the mapped tables. Nothing in this version deletes
-        with it.
+        person's own decision. As the check login, with `DELETE` on the mapped tables, and for columns that a
+        `person.clear` list names `UPDATE` and `SELECT`. Once its test passed and the map is approved, Matura deletes
+        with it the rows of an organisation whose grace period is over, and erases a person's, where the map says
+        `delete.by: matura`.
       tags: [operator, apps]
       requestBody:
         required: true
@@ -3942,7 +3958,9 @@ paths:
       operationId: deleteAppDataDeleteLogin
       x-stability: preview
       summary: Remove the delete login of a service
-      description: Operators from their own sign-in; never an operator token.
+      description: |
+        Operators from their own sign-in; never an operator token. It needs no `reason`: only the check login's removal
+        is refused while deletions depend on it.
       tags: [operator, apps]
       responses:
         '204':
@@ -4019,7 +4037,9 @@ paths:
       operationId: deleteAppDataExportLogin
       x-stability: preview
       summary: Remove the export login of a service
-      description: Operators from their own sign-in; never an operator token.
+      description: |
+        Operators from their own sign-in; never an operator token. It needs no `reason`: only the check login's removal
+        is refused while deletions depend on it.
       tags: [operator, apps]
       responses:
         '204':
@@ -4156,8 +4176,14 @@ paths:
           description: |
             A zip: one `<table>.ndjson` file per mapped table (one JSON object a line, the table's columns in order,
             without the columns the map marks `secret`) and `manifest.json` with each file's table, rows, bytes and
-            SHA-256. Or, when the app has an export of its own (`app_export` in its map), JSON `{format, link, detail}`
-            and no files.
+            SHA-256; tables whose zero rows could not be shown to be the organisation's are in `unproven_tables`. Or
+            JSON and no files: `{format, link, detail}` when the app has an export of its own (`app_export` in its
+            map), and `{format, empty, detail, manifest}` when the organisation has no row in the exported tables.
+          headers:
+            Matura-Export-Unproven-Tables:
+              description: How many tables `unproven_tables` in the manifest names; absent when there is none.
+              schema:
+                type: integer
           content:
             application/zip:
               schema:
@@ -4166,15 +4192,22 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [format, link]
+                required: [format, detail]
                 properties:
                   format:
                     type: string
                   link:
                     type: string
                     format: uri
+                  empty:
+                    type: boolean
+                    description: True when the organisation has no row in the exported tables.
                   detail:
                     type: string
+                  manifest:
+                    type: object
+                    additionalProperties: true
+                    description: With `empty`, what `manifest.json` of the zip would hold.
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -4182,7 +4215,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          description: '`export-unavailable`: no tested export login is registered for the service.'
+          description: '`export-unapproved`: no operator approved the data map as it is now. `export-unavailable`: no tested export login is registered for the service.'
           content:
             application/problem+json:
               schema:
@@ -4200,7 +4233,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '502':
-          description: '`export-failed`: the app''s database could not be read. The answer names no server.'
+          description: '`export-unproven`: nothing showed that the export login reads the organisation''s rows, so nothing was exported. `export-failed`: the app''s database could not be read. The answers name no server.'
           content:
             application/problem+json:
               schema:
@@ -4360,12 +4393,15 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+  /admin/v1/data-runs/{id}:vouch:
+    parameters:
+      - $ref: '#/components/parameters/id'
     post:
       operationId: vouchErasure
       x-stability: preview
       summary: An operator's word for a held erasure of a person
       description: |
-        `{id}:vouch`. Operators from their own sign-in; never an operator token (403 `operator-person-only`): an
+        Operators from their own sign-in; never an operator token (403 `operator-person-only`): an
         operator's word that a person's data is erased is their own. For an erase run (ADR 0012 §23) that has not
         ended and is not running: it ends `vouched` (`final`), and `app.person_erasure_vouched` records the reason, what
         the last turn left and the person's pseudonym in the organisation's and the installation's audit logs. 409 when
@@ -7626,21 +7662,22 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
-  /v1/apps/{app}/data/erasures/{run}:
+  /v1/apps/{app}/data/erasures/{run}:report:
     parameters:
       - $ref: '#/components/parameters/app'
       - name: run
         in: path
         required: true
-        description: The erase run's id, followed by `:report`.
+        description: The erase run's id.
         schema:
           type: string
+          format: uuid
     post:
       operationId: reportAppErasure
       x-stability: preview
       summary: The agent's report of an erasure
       description: |
-        `{run}:report`. The app's own credentials, for its own erase runs of `delete.by` `agent`. The body carries the
+        The app's own credentials, for its own erase runs of `delete.by` `agent`. The body carries the
         engine's report (`format: matura.data.report/v1`, `kind: erase`, `tenant_id` the run's organisation, none for
         a run of the shared rows only; 422 otherwise). `erased` ends the run (`final`); `running` makes it due again at once; `rows_remain`, `unproven` or
         `failed` hold it with a back-off of 1 to 60 minutes (`app.person_erasure_held` once; an hour to a day for
@@ -7680,21 +7717,22 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
-  /v1/apps/{app}/users/{uid}:
+  /v1/apps/{app}/users/{uid}:erased:
     parameters:
       - $ref: '#/components/parameters/app'
       - name: uid
         in: path
         required: true
-        description: The erased person's Matura user id, followed by `:erased`.
+        description: The erased person's Matura user id.
         schema:
           type: string
+          format: uuid
     post:
       operationId: claimAppErasure
       x-stability: preview
       summary: An app says what it erased of a person
       description: |
-        `{uid}:erased`. The app's own credentials. For an app whose map marks person columns and says `delete.by`
+        The app's own credentials. For an app whose map marks person columns and says `delete.by`
         `app` (it erases with its own code on `user.deleted` and `membership.removed`): its erase runs for the person
         become `claimed`, with the report as the app's own words (the rules of `:deleted`'s report: at most 200
         entries, keys of `a-z0-9_.-`, whole numbers; 422 otherwise), and `app.person_erasure_claimed` goes to each
@@ -10127,7 +10165,7 @@ paths:
       operationId: scimServiceProviderConfig
       x-stability: stable
       summary: SCIM service provider configuration
-      description: RFC 7644 §4. PATCH, filter (eq and `and`, at most 200 results) and ETags are supported; bulk, sort and password changes are not.
+      description: RFC 7644 §4. PATCH, filter (eq and `and`, at most 200 results) and ETags are supported; bulk is too; sort and password changes are not.
       tags: [scim]
       security:
         - scimToken: []
@@ -12877,7 +12915,9 @@ components:
         - export-expired
         - export-failed
         - export-too-large
+        - export-unapproved
         - export-unavailable
+        - export-unproven
         - external-portals-off
         - forbidden
         - form-closed
@@ -13887,8 +13927,9 @@ components:
         The app data map (ADR 0012 §3, docs/guide/data-map.md): per Postgres service in the `shared` mode, the tables
         that hold an organisation's rows and how each row is tied to it. Names and closed lists only, never SQL.
         Stored normalised (table names as `schema.table`, defaults filled, `tables` and `shared` sorted by name). A
-        rule broken, or an unknown field anywhere inside, answers 422 naming the service and the table. In this
-        version maturad stores and shows it; deleting and checking by it come later.
+        rule broken, or an unknown field anywhere inside, answers 422 naming the service and the table.
+        Once an operator approved the map, Matura exports, deletes and erases by it, each with the login registered
+        for that purpose; counting needs no approval. `delete.by` says who deletes.
       required: [version, services]
       properties:
         version:
@@ -14611,7 +14652,7 @@ components:
           type: string
         purpose:
           type: string
-          enum: [check, delete]
+          enum: [check, delete, export]
         host:
           type: string
         port:
