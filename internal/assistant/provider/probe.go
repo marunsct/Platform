@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 )
 
@@ -28,8 +29,9 @@ type TestResult struct {
 }
 
 // Test sends one small request with one tool and checks that the model calls it (§11.2's "Test connection"). A model
-// that answers without calling the tool can still be used with level answers.
-func Test(ctx context.Context, p Provider, timeout time.Duration) TestResult {
+// that answers without calling the tool can still be used with level answers. tools are the tools of the configured
+// level, sent before the test's own as in a real request, so that a server that refuses one of them fails the test.
+func Test(ctx context.Context, p Provider, timeout time.Duration, tools ...Tool) TestResult {
 	if timeout <= 0 {
 		timeout = 60 * time.Second
 	}
@@ -38,8 +40,8 @@ func Test(ctx context.Context, p Provider, timeout time.Duration) TestResult {
 	start := time.Now()
 	req := Request{
 		System: "This is a connection test from Matura. Call the tool " + ProbeTool + " with ok set to true, and write nothing else.",
-		Tools: []Tool{{Name: ProbeTool, Description: "Reports that the connection test reached the model.",
-			Schema: json.RawMessage(`{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}`)}},
+		Tools: append(slices.Clone(tools), Tool{Name: ProbeTool, Description: "Reports that the connection test reached the model.",
+			Schema: json.RawMessage(`{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}`)}),
 		Messages:        []Message{{Role: User, Text: "Run the connection test."}},
 		MaxOutputTokens: 1024,
 	}

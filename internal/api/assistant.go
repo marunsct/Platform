@@ -930,7 +930,7 @@ func (s *Server) testAssistantSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	res := provider.Test(r.Context(), prov, assistantTestTimeout)
+	res := provider.Test(r.Context(), prov, assistantTestTimeout, a.svc.ProviderTools(cand)...)
 	noStore(w)
 	writeJSON(w, http.StatusOK, res)
 }

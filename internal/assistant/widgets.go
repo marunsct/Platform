@@ -168,8 +168,9 @@ func nullable(s map[string]any) map[string]any {
 	return s
 }
 
-// askSchema is the ask tool's input: strict, every property required, the optional ones nullable.
-var askSchema = obj(map[string]any{"questions": map[string]any{"type": "array", "minItems": 1, "maxItems": maxQuestions,
+// askSchema is the ask tool's input: strict, every property required, the optional ones nullable. Strict tool use
+// has no word for "at most three questions": ask checks it.
+var askSchema = obj(map[string]any{"questions": map[string]any{"type": "array", "minItems": 1,
 	"description": "one to three questions, answered together",
 	"items": objSchema(map[string]any{
 		"header":   str("a label of at most 16 characters, shown with the answer: Role, Member, App"),
@@ -514,7 +515,9 @@ func (s *Service) answerOf(th store.AssistantThread, a Answer) (input, error) {
 	if a.Other != nil {
 		other = strings.TrimSpace(*a.Other)
 	}
-	var chosen, typed []string
+	// chosen and typed are stored apart; sent is what the model is sent, with each typed answer under its header.
+	// The header is the model's own word, so it is never stored as typed.
+	var chosen, typed, sent []string
 	taint := false
 	for i, q := range w.Questions {
 		vals := a.Values[i]
@@ -534,7 +537,9 @@ func (s *Service) answerOf(th store.AssistantThread, a Answer) (input, error) {
 					return invalid("%s: %q is not an email address", q.Header, v)
 				}
 			}
-			typed = append(typed, q.Header+": "+v)
+			chosen = append(chosen, q.Header+": typed below")
+			typed = append(typed, v)
+			sent = append(sent, q.Header+": "+v)
 			continue
 		}
 		if q.Kind == AskOne && len(vals) > 1 {
@@ -558,10 +563,12 @@ func (s *Service) answerOf(th store.AssistantThread, a Answer) (input, error) {
 		}
 		if len(labels) > 0 {
 			chosen = append(chosen, q.Header+": "+strings.Join(labels, ", "))
+			sent = append(sent, chosen[len(chosen)-1])
 		}
 	}
 	if other != "" {
 		typed = append(typed, other)
+		sent = append(sent, other)
 	}
 	if len(chosen)+len(typed) == 0 {
 		return invalid("the answer is empty")
@@ -573,17 +580,14 @@ func (s *Service) answerOf(th store.AssistantThread, a Answer) (input, error) {
 	if err := secretProblem(in.typed); err != nil {
 		return input{}, err
 	}
-	var parts []string
 	if len(chosen) > 0 {
 		c := strings.Join(chosen, "\n")
-		parts = append(parts, c)
 		in.msgs = append(in.msgs, store.NewAssistantMessage{Role: store.AssistantRoleUser, Content: c, Origin: store.AssistantOriginChoice})
 	}
 	if in.typed != "" {
-		parts = append(parts, in.typed)
 		in.msgs = append(in.msgs, store.NewAssistantMessage{Role: store.AssistantRoleUser, Content: in.typed, Origin: store.AssistantOriginTyped})
 	}
-	in.text = strings.Join(parts, "\n")
+	in.text = strings.Join(sent, "\n")
 	return in, nil
 }
 

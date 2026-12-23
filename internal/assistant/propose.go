@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/marunsct/Platform/internal/assistant/catalogue"
 	"github.com/marunsct/Platform/internal/assistant/knowledge"
@@ -124,8 +125,12 @@ func (ts *turnState) doPropose(op string, params []pair, rawBody, reason string)
 		}
 	}
 
-	card, groups, class := ts.card(e, class, values, obj, reason)
-	if ts.tainted && (class == catalogue.Sensitive || leavesOrganisation(e, obj)) && !ts.namedByUser(e, card, groups) {
+	card, targets, class, err := ts.card(e, class, values, obj, reason)
+	if err != nil {
+		return failf("%v", err)
+	}
+	if ts.tainted && (class == catalogue.Sensitive || leavesOrganisation(e, obj) || raisesAccess[e.ID]) &&
+		!ts.namedByUser(e, card, targets) {
 		return ts.refuse(op, "tainted",
 			"this turn read text written in the organisation, and the person did not name what this acts on themselves. "+
 				"Ask the person to say in their own words what they want changed")
@@ -178,16 +183,28 @@ func leavesOrganisation(e *catalogue.Entry, body map[string]any) bool {
 	return slices.ContainsFunc(externalFields, func(f string) bool { _, ok := body[f]; return ok })
 }
 
+// raisesAccess are the changes that can give someone more access: in a tainted turn the person must have named what
+// they act on, as for a sensitive one.
+var raisesAccess = map[string]bool{"createGrant": true, "assignRoleCollection": true, "updateMember": true,
+	"createSCIMGroupMapping": true, "createAgent": true, "enableTenantApp": true}
+
+// target is something a proposal acts on, and what the person may call it.
+type target struct {
+	exact []string // its id, address or URL
+	names []string // what people named it: text written in the organisation, so not every name counts (isName)
+}
+
 // card writes the card from the call and the API's records, resolving names through the person's own reads. It
-// returns the groups of words that name each target, and the class, which a resolution can raise: changing an
-// owner's role is sensitive (catalogue.yaml, updateMember).
+// returns the targets, and the class, which a resolution can raise: changing an owner's role is sensitive
+// (catalogue.yaml, updateMember). A record that is not there, or cannot be read, is an error: the card would not say
+// what is changed, nor ask for the right word.
 func (ts *turnState) card(e *catalogue.Entry, class catalogue.Class, values map[string]string, body map[string]any,
-	reason string) (Card, [][]string, catalogue.Class) {
+	reason string) (Card, []target, catalogue.Class, error) {
 	c := Card{Summary: e.Summary, OperationID: e.ID, Method: e.Method, Doc: e.Doc, Tainted: ts.tainted}
 	if body != nil {
 		c.Body, _ = json.Marshal(body)
 	}
-	var groups [][]string
+	var targets []target
 	var emails []string
 	facts := factList{}
 	title := e.Card
@@ -210,24 +227,33 @@ func (ts *turnState) card(e *catalogue.Entry, class catalogue.Class, values map[
 			continue
 		}
 		shown := v
-		group := []string{v}
 		if kind, found := e.Resolve[name]; found {
-			r := ts.resolve(kind, v)
-			if r.found {
-				shown = r.label
-				group = append(group, r.names...)
-				if r.email != "" {
-					emails = append(emails, r.email)
-				}
-				if e.ID == "updateMember" && kind == "member" && r.role == "owner" && class == catalogue.Change {
-					class = catalogue.Sensitive
-				}
+			r, err := ts.record(e, name, v, values)
+			if err != nil {
+				return c, nil, class, err
+			}
+			shown = r.label
+			t := target{exact: []string{v}, names: r.names}
+			if r.email != "" {
+				emails = append(emails, r.email)
+				t.exact = append(t.exact, r.email)
+			}
+			if e.ID == "updateMember" && kind == "member" && r.role == "owner" && class == catalogue.Change {
+				class = catalogue.Sensitive
 			}
 			c.Targets = append(c.Targets, shown)
-			groups = append(groups, group)
+			targets = append(targets, t)
 			facts.add(name, factLabel(name, kind), shown)
 		}
 		title = strings.ReplaceAll(title, "{"+name+"}", shown)
+	}
+	// a record the title does not name must be there too
+	for name := range e.Resolve {
+		if v, ok := body[name].(string); ok && v != "" && !slices.Contains(e.Placeholders(), name) {
+			if _, err := ts.record(e, name, v, values); err != nil {
+				return c, nil, class, err
+			}
+		}
 	}
 	// what leaves the organisation is a target too, by its own value
 	for _, f := range externalFields {
@@ -235,14 +261,14 @@ func (ts *turnState) card(e *catalogue.Entry, class catalogue.Class, values map[
 		if !ok || v == "" {
 			continue
 		}
-		group := []string{v}
+		t := target{exact: []string{v}}
 		if u, err := url.Parse(v); err == nil && u.Host != "" {
-			group = append(group, u.Hostname())
+			t.exact = append(t.exact, u.Hostname())
 		}
 		if f == "email" {
 			emails = append(emails, v)
 		}
-		groups = append(groups, group)
+		targets = append(targets, t)
 		c.Targets = append(c.Targets, v)
 	}
 	// the rest of the body, as sent, except what looks like a secret (none is proposed: the catalogue hands those off)
@@ -278,13 +304,56 @@ func (ts *turnState) card(e *catalogue.Entry, class catalogue.Class, values map[
 				c.Confirm = emails[0]
 			}
 		case catalogue.ConfirmOrganisation:
-			if r := ts.resolve("tenant", ts.p.TenantID.String()); r.found && r.slug != "" {
+			r := ts.resolve("tenant", ts.p.TenantID.String())
+			if !r.found {
+				return c, nil, class, errLookup("tenant")
+			}
+			if r.slug != "" {
 				c.Confirm = r.slug
 			}
 		}
 	}
-	return c, groups, class
+	return c, targets, class, nil
 }
+
+// record is the record that the value of e's parameter or field name stands for, or an error for the model.
+func (ts *turnState) record(e *catalogue.Entry, name, v string, values map[string]string) (resolution, error) {
+	kind := e.Resolve[name]
+	var r resolution
+	switch {
+	case e.ID == "withdrawMyConsent":
+		kind = "my_consent"
+		r = ts.resolve(kind, v)
+	case e.ID == "withdrawAgentConsent" && name == "cid": // a consent's id, shown as the person who gave it
+		kind = "consent"
+		if r = ts.resolve(kind, v, pair{"id", values["id"]}); r.found {
+			r = ts.resolve("member", r.label)
+		}
+	case e.ID == "createGrant" && kind == "member": // or an agent, which the list of members leaves out
+		if r = ts.resolve(kind, v); !r.found && !r.failed {
+			r = ts.resolve("agent", v)
+		}
+	default:
+		r = ts.resolve(kind, v)
+	}
+	switch {
+	case r.found:
+		return r, nil
+	case r.failed:
+		return r, errLookup(kind)
+	case e.ID == "enableTenantApp":
+		// an app the organisation does not have yet may not be listed for the person: its slug is its name, and the
+		// API refuses one that does not exist
+		return resolution{found: true, label: v}, nil
+	}
+	return r, fmt.Errorf("no such %s in this organisation; ask the person to choose", kindName(kind))
+}
+
+func errLookup(kind string) error {
+	return fmt.Errorf("could not look the %s up; try again", kindName(kind))
+}
+
+func kindName(kind string) string { return strings.ToLower(factLabel("", kind)) }
 
 // factList collects a card's facts, each field once, at most twelve.
 type factList struct {
@@ -309,6 +378,7 @@ var factLabels = map[string]string{"email": "Email address", "tenant_role": "Org
 
 var kindLabels = map[string]string{"member": "Member", "user": "Member", "app": "App", "workspace": "Workspace",
 	"invitation": "Invitation", "agent": "Agent", "grant": "Role grant", "sink": "Destination", "domain": "Domain",
+	"my_consent": "Consent", "consent": "Consent",
 	"mapping": "Group mapping", "token": "Token", "tenant": "Organisation", "role": "Role", "collection": "Role collection"}
 
 func factLabel(name, kind string) string {
@@ -402,15 +472,16 @@ func bodyDefault(e *catalogue.Entry, name string) (string, bool) {
 }
 
 // namedByUser says whether the person named what a tainted proposal acts on in their own messages (§6): each
-// target by one of its names, or, for a change with no target (a policy, a setting), the change itself by a word
-// of its own in this turn's message. Only typed messages count: a clicked choice's words are the model's (F7).
-func (ts *turnState) namedByUser(e *catalogue.Entry, c Card, groups [][]string) bool {
-	typed := strings.ToLower(strings.Join(ts.userTexts, "\n"))
-	if len(groups) == 0 {
-		if ts.typed == "" {
+// target by its id, address or a name that can be told from ordinary words, or, for a change with no target (a
+// policy, a setting), the change itself by a word of its own and a word for changing in this turn's message. Only
+// typed messages count: a clicked choice's words are the model's (F7).
+func (ts *turnState) namedByUser(e *catalogue.Entry, c Card, targets []target) bool {
+	if len(targets) == 0 {
+		msg := words(ts.typed)
+		// a task's form is a change by itself: there only the person's own values count
+		if ts.formID == "" && !slices.ContainsFunc(msg, func(w string) bool { return changeVerbs[w] }) {
 			return false
 		}
-		msg := words(ts.typed)
 		for _, w := range words(e.Summary + " " + c.Title + " " + e.Note + " " + splitCamelCase(e.ID)) {
 			if len(w) >= 4 && !stopWords[w] && slices.Contains(msg, w) {
 				return true
@@ -418,20 +489,77 @@ func (ts *turnState) namedByUser(e *catalogue.Entry, c Card, groups [][]string) 
 		}
 		return false
 	}
-	for _, g := range groups {
-		named := false
-		for _, name := range g {
-			if n := strings.ToLower(strings.TrimSpace(name)); len([]rune(n)) >= 3 && strings.Contains(typed, n) {
-				named = true
-				break
-			}
-		}
-		if !named {
+	typed := func(name string) bool {
+		return slices.ContainsFunc(ts.userTexts, func(text string) bool { return mentions(text, name) })
+	}
+	for _, t := range targets {
+		if !slices.ContainsFunc(t.exact, typed) &&
+			!slices.ContainsFunc(t.names, func(n string) bool { return isName(n) && typed(n) }) {
 			return false
 		}
 	}
 	return true
 }
+
+// isName says whether a display name can be told from ordinary words in a message: two words or more, or one of at
+// least five letters that is not a common one. A name with an @ is not one: it may be someone else's address.
+func isName(s string) bool {
+	switch f := strings.Fields(strings.ToLower(s)); {
+	case strings.Contains(s, "@"):
+		return false
+	case len(f) == 1:
+		return utf8.RuneCountInString(f[0]) >= 5 && !stopWords[f[0]] && !commonWords[f[0]]
+	default:
+		return len(f) > 1
+	}
+}
+
+// mentions says whether text holds name as whole words, spaces and case aside: not as part of a longer word,
+// address or host name.
+func mentions(text, name string) bool {
+	text, name = sameText(text), sameText(name)
+	if utf8.RuneCountInString(name) < 3 {
+		return false
+	}
+	for from := 0; ; {
+		i := strings.Index(text[from:], name)
+		if i < 0 {
+			return false
+		}
+		start, end := from+i, from+i+len(name)
+		before, _ := utf8.DecodeLastRuneInString(text[:start])
+		after, n := utf8.DecodeRuneInString(text[end:])
+		next, _ := utf8.DecodeRuneInString(text[end+n:])
+		// a dot or a hyphen joins two words, but one before a space or at the end closes a sentence
+		if (start == 0 || !inWord(before) && !joinsWords(before)) &&
+			(end == len(text) || !inWord(after) && !(joinsWords(after) && inWord(next))) {
+			return true
+		}
+		_, size := utf8.DecodeRuneInString(text[start:])
+		from = start + size
+	}
+}
+
+func inWord(r rune) bool     { return unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r) }
+func joinsWords(r rune) bool { return strings.ContainsRune(".-_+@", r) }
+
+// changeVerbs are the words that ask for a change.
+var changeVerbs = map[string]bool{"turn": true, "set": true, "require": true, "disable": true, "enable": true,
+	"allow": true, "remove": true, "change": true, "make": true, "add": true, "create": true, "delete": true,
+	"revoke": true, "update": true, "switch": true, "stop": true}
+
+// commonWords are words of five letters or more, beside stopWords, that people use when they ask about their
+// organisation: a member who is called one of them is named by their address.
+var commonWords = map[string]bool{"about": true, "access": true, "account": true, "admin": true, "admins": true,
+	"after": true, "again": true, "agent": true, "agents": true, "allow": true, "apps": true, "audit": true,
+	"before": true, "billing": true, "company": true, "could": true, "delete": true, "disable": true, "email": true,
+	"enable": true, "every": true, "everyone": true, "everybody": true, "first": true, "group": true, "groups": true,
+	"invite": true, "invitation": true, "invitations": true, "member": true, "members": true, "operator": true,
+	"organization": true, "other": true, "owner": true, "owners": true, "person": true, "please": true, "policy": true,
+	"remove": true, "require": true, "revoke": true, "right": true, "role": true, "roles": true, "security": true,
+	"should": true, "someone": true, "still": true, "thank": true, "thanks": true, "their": true, "there": true,
+	"these": true, "those": true, "today": true, "users": true, "where": true, "which": true, "would": true,
+	"workspace": true, "workspaces": true, "yesterday": true}
 
 var stopWords = map[string]bool{"the": true, "this": true, "that": true, "with": true, "from": true, "your": true,
 	"their": true, "change": true, "changes": true, "update": true, "create": true, "make": true, "list": true,
@@ -458,12 +586,13 @@ func splitCamelCase(s string) string {
 
 // resolution is what the API says about one record a card names.
 type resolution struct {
-	found bool
-	label string   // how the card shows it
-	names []string // words the person might name it by
-	email string
-	role  string // a member's organisation role
-	slug  string // an organisation's address name
+	found  bool
+	failed bool     // the lookup did not work, so whether the record exists is not known
+	label  string   // how the card shows it
+	names  []string // words the person might name it by
+	email  string
+	role   string // a member's organisation role
+	slug   string // an organisation's address name
 }
 
 type resolver struct {
@@ -517,39 +646,45 @@ var resolvers = map[string]resolver{
 	}},
 	"sink":    {op: "listAuditSinks", match: []string{"id"}, label: named("url")},
 	"domain":  {op: "listDomains", match: []string{"domain", "id"}, label: named("domain")},
-	"mapping": {op: "listSCIMGroupMappings", match: []string{"id"}, label: named("group_name")},
+	"mapping": {op: "listSCIMGroupMappings", match: []string{"id"}, label: named("group", "group_name")},
 	"token":   {op: "listSCIMTokens", match: []string{"id"}, label: named("name", "prefix")},
 	"tenant":  {op: "getTenant", one: true, match: []string{"id"}, label: named("name", "slug")},
 	// the role collections of docs/review/2026-11-30-portals-roles-linking.md §2
 	"collection": {op: "listRoleCollections", match: []string{"id"}, label: named("name")},
+	// consents: the person's own by the agent's name, an agent's by the member who gave it
+	"my_consent": {op: "listMyConsents", match: []string{"id"}, label: named("agent_name")},
+	"consent":    {op: "listAgentConsents", match: []string{"id"}, label: named("user_id")},
 }
 
 func init() { resolvers["user"] = resolvers["member"] }
 
 // resolve finds one record through the person's own reads, for a card. The values go to the person's screen, not to
-// the model, so they are the API's, unredacted. Nothing found leaves the card showing the raw value.
-func (ts *turnState) resolve(kind, value string) resolution {
+// the model, so they are the API's, unredacted. params are the path parameters of the list the record is in.
+func (ts *turnState) resolve(kind, value string, params ...pair) resolution {
 	key := kind + ":" + value
 	if r, ok := ts.resolved[key]; ok {
 		return r
 	}
-	r := ts.lookup(kind, value)
-	ts.resolved[key] = r
+	r := ts.lookup(kind, value, params)
+	if !r.failed { // one that failed may work the next time the model proposes
+		ts.resolved[key] = r
+	}
 	return r
 }
 
-func (ts *turnState) lookup(kind, value string) resolution {
+func (ts *turnState) lookup(kind, value string, params []pair) resolution {
+	failed := resolution{failed: true}
 	spec, ok := resolvers[kind]
 	if !ok {
-		return resolution{}
+		return failed
 	}
 	e, ok := ts.s.o.Catalogue.Get(spec.op)
 	if !ok || ts.inScope(e) != nil || e.Method != http.MethodGet {
-		return resolution{}
+		return failed
 	}
-	path, q, err := ts.buildCall(e, nil)
+	path, q, err := ts.buildCall(e, params)
 	if err != nil {
-		return resolution{}
+		return failed
 	}
 	// a list that pages is read page by page until the record turns up, not only its first page
 	cursor := ""
@@ -557,14 +692,14 @@ func (ts *turnState) lookup(kind, value string) resolution {
 		resp, err := ts.d.Do(ts.ctx, Call{OperationID: e.ID, Method: http.MethodGet, Path: path,
 			Query: pageQuery(e, q, lookupPage, cursor), ConversationID: ts.conv})
 		if err != nil || resp.Status != http.StatusOK {
-			return resolution{}
+			return failed
 		}
 		var items []map[string]any
 		var next string
 		if spec.one {
 			var one map[string]any
 			if json.Unmarshal(resp.Body, &one) != nil {
-				return resolution{}
+				return failed
 			}
 			items = []map[string]any{one}
 		} else {
@@ -573,7 +708,7 @@ func (ts *turnState) lookup(kind, value string) resolution {
 				NextCursor string           `json:"next_cursor"`
 			}
 			if json.Unmarshal(resp.Body, &list) != nil {
-				return resolution{}
+				return failed
 			}
 			items, next = list.Items, list.NextCursor
 		}
@@ -582,8 +717,8 @@ func (ts *turnState) lookup(kind, value string) resolution {
 				continue
 			}
 			label, names := spec.label(it)
-			if label == "" {
-				return resolution{}
+			if label == "" { // a record without a name is still the record
+				label = value
 			}
 			r := resolution{found: true, label: redact.Text(label), names: names, role: field(it, "tenant_role"), slug: field(it, "slug")}
 			if spec.email != "" {
@@ -596,11 +731,10 @@ func (ts *turnState) lookup(kind, value string) resolution {
 		}
 		cursor = next
 	}
-	return resolution{}
+	return failed
 }
 
-// A lookup reads a list in pages of lookupPage, at most maxLookupPages of them (50,000 records): past that the card
-// shows the raw value, as it does for one not found.
+// A lookup reads a list in pages of lookupPage, at most maxLookupPages of them (50,000 records): past that it fails.
 const (
 	lookupPage     = 1000
 	maxLookupPages = 50
