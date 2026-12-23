@@ -176,7 +176,7 @@ if [ "$what" = all ] || [ "$what" = conformance ]; then
   valkey_name=$project-conformance-valkey
   docker rm -f -v "$valkey_name" >/dev/null 2>&1 || true
   docker run -d --name "$valkey_name" -p "127.0.0.1:$((base + 11)):6379" \
-    valkey/valkey:9-alpine@sha256:3ad5a213cb1bc2fd4a113c89b6248a88655a6bf1dda69519d04e03cd3e3d2742 \
+    valkey/valkey:9-alpine@sha256:ae04a5023e8dcdcf6aee74542ca38e1e55769bad888e7b2fb99c232b6a63b21a \
     valkey-server --save "" --requirepass conformance-admin >/dev/null
   until docker exec "$valkey_name" valkey-cli -a conformance-admin --no-auth-warning ping 2>/dev/null | grep -q PONG; do
     sleep 0.2

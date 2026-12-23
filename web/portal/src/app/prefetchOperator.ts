@@ -7,6 +7,9 @@ import { operatorKeys, USERS_PAGE } from "../operator/api";
 import { query } from "../lib/endpoints";
 import type { AuditPage, User } from "../lib/types";
 
+/** A prefetch reads the first page only; the page itself knows how to ask for the next. */
+const onePage = () => undefined;
+
 type Items<T> = { items: T[] };
 
 export function prefetchOperator(c: PortalRouterContext, page: OperatorPage, p: OperatorParams, search?: object): void {
@@ -28,6 +31,7 @@ export function prefetchOperator(c: PortalRouterContext, page: OperatorPage, p: 
       void qc.prefetchInfiniteQuery({
         queryKey: operatorKeys.tenants(q, status),
         initialPageParam: "",
+        getNextPageParam: onePage,
         queryFn: () => get<{ next_cursor?: string }>(`/admin/v1/tenants${filter.size ? `?${filter}` : ""}`),
       });
       break;
@@ -36,6 +40,7 @@ export function prefetchOperator(c: PortalRouterContext, page: OperatorPage, p: 
       void qc.prefetchInfiniteQuery({
         queryKey: operatorKeys.tenants("", "deleting"),
         initialPageParam: "",
+        getNextPageParam: onePage,
         queryFn: () => get<{ next_cursor?: string }>(`/admin/v1/tenants?${query({ status: "deleting" })}`),
       });
       break;
@@ -57,6 +62,7 @@ export function prefetchOperator(c: PortalRouterContext, page: OperatorPage, p: 
       void qc.prefetchInfiniteQuery({
         queryKey: operatorKeys.users(q),
         initialPageParam: "",
+        getNextPageParam: onePage,
         queryFn: () => get<Items<User>>(`/admin/v1/users?${query({ q, after: "", limit: String(USERS_PAGE) })}`).then((r) => r.items),
       });
       break;
@@ -73,14 +79,14 @@ export function prefetchOperator(c: PortalRouterContext, page: OperatorPage, p: 
       const slug = p.slug;
       if (!slug) break;
       const path = `/admin/v1/apps/${encodeURIComponent(slug)}`;
-      void qc.prefetchInfiniteQuery({ queryKey: operatorKeys.appTenants(slug), initialPageParam: "", queryFn: () => get(`/admin/v1/tenants?${query({ app: slug })}`) });
+      void qc.prefetchInfiniteQuery({ queryKey: operatorKeys.appTenants(slug), initialPageParam: "", getNextPageParam: onePage, queryFn: () => get(`/admin/v1/tenants?${query({ app: slug })}`) });
       read(keys.roles(slug), () => ep.roles(slug));
       read(operatorKeys.appSecrets(slug), () => get<Items<unknown>>(`${path}/secrets`).then((r) => r.items));
       read(operatorKeys.webhooks(slug), () => get<Items<unknown>>(`${path}/webhooks`).then((r) => r.items));
       // the data lifecycle section (its chunk loads with the page): the map, the level and the runs
       read(operatorKeys.appData(slug), () => get(`${path}/data`));
       read(operatorKeys.appIsolation(slug), () => get(`${path}/isolation`));
-      void qc.prefetchInfiniteQuery({ queryKey: operatorKeys.appRuns(slug), initialPageParam: "", queryFn: () => get(`/admin/v1/data-runs?${query({ app: slug, limit: "25" })}`) });
+      void qc.prefetchInfiniteQuery({ queryKey: operatorKeys.appRuns(slug), initialPageParam: "", getNextPageParam: onePage, queryFn: () => get(`/admin/v1/data-runs?${query({ app: slug, limit: "25" })}`) });
       break;
     }
     case "plans":

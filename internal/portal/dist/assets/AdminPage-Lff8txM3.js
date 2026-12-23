@@ -1,1 +1,0 @@
-import{F as e,I as t,W as n,zt as r}from"./index-ASrPglNU.js";import{At as i}from"./vendor-DIa0vHfD.js";var a=i();function o({title:i,what:o,children:s}){let{loading:c,canView:l}=r();return c||!l?(0,a.jsxs)(a.Fragment,{children:[(0,a.jsx)(n,{title:i}),c?(0,a.jsx)(e,{}):(0,a.jsx)(t,{what:o})]}):(0,a.jsx)(a.Fragment,{children:s})}export{o as t};

@@ -88,7 +88,7 @@ services:
     # sign-in theme, the agent consent page's redirect URI, matura-console's home address (the account page) and the
     # events of linking and unlinking Google and GitHub). It changes nothing when the realm is current, and prints
     # each change otherwise. Users and data are left alone.
-    image: python:3.13-alpine@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e
+    image: python:3.15-alpine@sha256:0f9552bb28711333da16915ec146f5e6bb44a7fdac9ced15dc17c2e0206346dd
     command: ["python3", "-I", "-B", "/keycloak/update_realm.py", "--url",
               "http://keycloak:${MATURA_COMPOSE_KEYCLOAK_PORT:-6002}", "--apply"]
     environment:
@@ -100,13 +100,13 @@ services:
       keycloak-dev-setup: { condition: service_completed_successfully }
 
   mailpit:                        # catches sign-up and invitation emails: http://localhost:6003
-    image: axllent/mailpit:v1.27@sha256:e22dce5b36f93c77082e204a3942fb6b283b7896e057458400a4c88344c3df68
+    image: axllent/mailpit:v1.35@sha256:1f1a10999bb1ff72519f4d2693b1e08d878dd90f3beeb6abb5ecf1889f960721
     environment:
       MP_UI_BIND_ADDR: 0.0.0.0:6003
     ports: ["127.0.0.1:${MATURA_COMPOSE_MAILPIT_PORT:-6003}:6003", "[::1]:${MATURA_COMPOSE_MAILPIT_PORT:-6003}:6003"]
 
   openfga-migrate:                # creates or upgrades OpenFGA's tables, then exits
-    image: openfga/openfga:v1.22.0@sha256:9cf9a20af32a40434cd3a788c429879439ee9ea9abf65c9c200ee17cd43f769e
+    image: openfga/openfga:v1.23.1@sha256:f13741663ffebe9ad606fe9f6ed8b38120f55555cf91cdc6e7f322f642517f54
     command: ["migrate"]
     environment: &openfga-db
       OPENFGA_DATASTORE_ENGINE: postgres
@@ -115,7 +115,7 @@ services:
       postgres: { condition: service_healthy }
 
   openfga:                        # fine-grained permissions (TS11); remove it and MATURA_OPENFGA_URL to run without
-    image: openfga/openfga:v1.22.0@sha256:9cf9a20af32a40434cd3a788c429879439ee9ea9abf65c9c200ee17cd43f769e
+    image: openfga/openfga:v1.23.1@sha256:f13741663ffebe9ad606fe9f6ed8b38120f55555cf91cdc6e7f322f642517f54
     command: ["run"]
     environment:
       <<: *openfga-db
@@ -134,7 +134,7 @@ services:
     #     "admin_user":"default","admin_password":"matura-valkey-development-0001","sslmode":"disable"}
     # Apps reach it, and the Postgres above, by these service names: run them on this Compose network.
     profiles: [valkey]
-    image: valkey/valkey:9-alpine@sha256:3ad5a213cb1bc2fd4a113c89b6248a88655a6bf1dda69519d04e03cd3e3d2742
+    image: valkey/valkey:9-alpine@sha256:ae04a5023e8dcdcf6aee74542ca38e1e55769bad888e7b2fb99c232b6a63b21a
     environment:
       VALKEY_ADMIN_PASSWORD: matura-valkey-development-0001  # development only
     # Matura needs an ACL file, where the users it creates are kept, and a default user that needs a password

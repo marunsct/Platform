@@ -249,7 +249,7 @@ openfga:
   presharedKeySecret: ""                # key: key; sent by maturad, required by the chart's OpenFGA when set
   image:
     repository: openfga/openfga
-    tag: v1.22.0@sha256:9cf9a20af32a40434cd3a788c429879439ee9ea9abf65c9c200ee17cd43f769e
+    tag: v1.23.1@sha256:f13741663ffebe9ad606fe9f6ed8b38120f55555cf91cdc6e7f322f642517f54
   replicaCount: 2
   extraEnv: []                          # of the server and of its migrate init container
   podLabels: {}

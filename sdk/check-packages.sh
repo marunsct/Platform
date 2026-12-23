@@ -76,7 +76,9 @@ TS
     tsc="$sdk/typescript/node_modules/.bin/tsc"
     strict=(--noEmit --strict --target ES2022 --types node --lib ES2023,DOM)
     "$tsc" "${strict[@]}" --module nodenext use.mts use.cts
-    "$tsc" "${strict[@]}" --module commonjs --moduleResolution node10 use.ts
+    # TypeScript 7 has no node10 resolution; projects on 5 still use it
+    npm install --no-audit --no-fund --no-save typescript@5.9.3
+    node_modules/.bin/tsc "${strict[@]}" --module commonjs --moduleResolution node10 use.ts
     echo "typescript: the packed SDK's types resolve from ES modules and CommonJS"
 }
 
