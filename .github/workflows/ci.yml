@@ -256,6 +256,27 @@ jobs:
       - name: Each SDK, packed and installed into an empty project, verifies a token
         run: sdk/check-packages.sh
 
+  # Fills the Actions cache with the Keycloak image's Maven artifacts (scripts/ci/keycloak-maven-repo.sh) once, before
+  # the four jobs that build the image start: Maven Central answers the shared runners with 429 Too Many Requests, and
+  # actions/setup-java saves the cache only when its job succeeds, so a job that fails later (an image scan) would leave
+  # the cache empty for the next run.
+  keycloak-maven-cache:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+          cache-dependency-path: |
+            keycloak/extensions/pom.xml
+            keycloak/Dockerfile
+            scripts/ci/keycloak-maven-repo.sh
+      - run: scripts/ci/keycloak-maven-repo.sh
+
   keycloak-extension:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -272,6 +293,7 @@ jobs:
         working-directory: keycloak/extensions
 
   deploy:
+    needs: keycloak-maven-cache
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -281,7 +303,7 @@ jobs:
         with: { version: v3.22.1 }
       - name: Alert rules and dashboard
         run: deploy/helm/matura/ci/test-alerts.sh
-      # the Keycloak image's Maven artifacts from the Actions cache: Maven Central rate-limits the shared runners
+      # the Keycloak image's Maven artifacts, from the cache that the keycloak-maven-cache job filled
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -299,6 +321,7 @@ jobs:
 
   # the Go tests that need a real Keycloak with Matura's extension; without one they skip themselves
   keycloak-live:
+    needs: keycloak-maven-cache
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -312,7 +335,7 @@ jobs:
           cache-dependency-path: "**/go.sum"
       - name: Start Postgres
         run: scripts/ci/service.sh postgres matura-ci-postgres -p 127.0.0.1:5432:5432
-      # the Keycloak image's Maven artifacts from the Actions cache: Maven Central rate-limits the shared runners
+      # the Keycloak image's Maven artifacts, from the cache that the keycloak-maven-cache job filled
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -384,6 +407,7 @@ jobs:
 
   # the whole product on an isolated Compose stack: portal browser tests, end-to-end scripts and conformance
   e2e:
+    needs: keycloak-maven-cache
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -393,7 +417,7 @@ jobs:
         with: { node-version-file: .node-version }
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with: { version: "${{ env.UV_VERSION }}" }
-      # the Keycloak image's Maven artifacts from the Actions cache: Maven Central rate-limits the shared runners
+      # the Keycloak image's Maven artifacts, from the cache that the keycloak-maven-cache job filled
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -415,13 +439,14 @@ jobs:
         with: { name: portal-perf, path: e2e/test-results/portal-perf.json, if-no-files-found: ignore }
 
   images:
+    needs: keycloak-maven-cache
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      # the Keycloak image's Maven artifacts from the Actions cache: Maven Central rate-limits the shared runners
+      # the Keycloak image's Maven artifacts, from the cache that the keycloak-maven-cache job filled
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
