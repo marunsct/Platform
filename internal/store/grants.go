@@ -40,6 +40,10 @@ type NewGrant struct {
 func (s *Store) CreateGrant(ctx context.Context, sc Scope, tenantID uuid.UUID, in NewGrant) (Grant, error) {
 	var out Grant
 	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
+		// before the membership's row, which createGrant locks, as every change of a membership takes them
+		if err := lockTenant(ctx, tx, tenantID); err != nil {
+			return err
+		}
 		var err error
 		out, err = createGrant(ctx, tx, tenantID, in)
 		return err
@@ -70,7 +74,8 @@ func createGrantNoted(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, in New
 		if !enabled {
 			return invalid("enable %s for this tenant before granting its roles", app.Slug)
 		}
-		m, err := getMember(ctx, tx, tenantID, in.UserID, false)
+		// locked, so that a removal under way ends first and no grant outlives it
+		m, err := getMember(ctx, tx, tenantID, in.UserID, true)
 		if err != nil || m.Status != "active" {
 			return invalid("the user is not an active member of this tenant")
 		}
@@ -384,9 +389,8 @@ func (s *Store) RevokeGrants(ctx context.Context, sc Scope, tenantID uuid.UUID, 
 			} else if err != nil {
 				return err
 			}
-			var grouped bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM scim_managed_grant WHERE tenant_id = $1
-				AND grant_id = $2)`, tenantID, id).Scan(&grouped); err != nil {
+			grouped, err := directoryGrant(ctx, tx, tenantID, id)
+			if err != nil {
 				return err
 			}
 			if grouped {
@@ -402,6 +406,14 @@ func (s *Store) RevokeGrants(ctx context.Context, sc Scope, tenantID uuid.UUID, 
 		return reconcileCollections(ctx, tx, tenantID, users)
 	})
 	return out, err
+}
+
+// directoryGrant says whether a directory group's mapping made the grant.
+func directoryGrant(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID) (bool, error) {
+	var grouped bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM scim_managed_grant WHERE tenant_id = $1 AND grant_id = $2)`,
+		tenantID, id).Scan(&grouped)
+	return grouped, err
 }
 
 // revokeGrant ends g, unless it has ended since it was read.
@@ -430,8 +442,9 @@ func revokeGrantNoted(ctx context.Context, tx pgx.Tx, g Grant, note map[string]a
 	return emitNoted(ctx, tx, v, g.TenantID, "grant.revoked", grantSubject(g), g, note)
 }
 
-// RevokeGrant revokes a grant by hand. One a role collection made is refused (CollectionGrantError, 409); a
-// collection the person holds that wants the role grants it again at once.
+// RevokeGrant revokes a grant by hand. One a role collection made is refused (CollectionGrantError, 409), and so is
+// one a directory group's mapping made (ErrConflict); a collection the person holds that wants the role grants it
+// again at once.
 //
 // Locks: a tenant that uses collections is locked first (lockTenant), before the grant's row, as every change that
 // reconciles collections takes them; locking the tenant after the row would let this wait for a collection's change
@@ -451,6 +464,12 @@ func (s *Store) RevokeGrant(ctx context.Context, sc Scope, tenantID, id uuid.UUI
 		// a grant a role collection made goes with the collection (collections.go)
 		if err := refuseCollectionGrant(ctx, tx, g); err != nil {
 			return err
+		}
+		if grouped, err := directoryGrant(ctx, tx, tenantID, id); err != nil {
+			return err
+		} else if grouped {
+			return conflictf("a directory group gives this role; change the group's mapping, or the person's groups in " +
+				"the directory")
 		}
 		if err := revokeGrant(ctx, tx, g); err != nil {
 			return err

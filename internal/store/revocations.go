@@ -191,3 +191,10 @@ func (r Revocation) Revokes(subject, actor, tenant uuid.UUID, session string, is
 	}
 	return !issuedAt.After(r.NotBefore.Add(RevocationSkew))
 }
+
+// RevokesInTenant says whether r makes a person's token unusable on the tenant's own routes, whatever tenant the token
+// names: a revocation of every token subject has for that tenant.
+func (r Revocation) RevokesInTenant(subject, tenant uuid.UUID, issuedAt time.Time) bool {
+	return r.TenantID != nil && *r.TenantID == tenant && r.UserID == subject && r.ActorID == nil && r.SessionID == nil &&
+		!issuedAt.After(r.NotBefore.Add(RevocationSkew))
+}

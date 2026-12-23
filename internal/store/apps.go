@@ -134,6 +134,39 @@ func (s *Store) ApplyManifest(ctx context.Context, sc Scope, m Manifest, dryRun 
 	return out, nil
 }
 
+// PublicApp is an app as people who are not operators see it: its client id is empty and its manifest the public part.
+type PublicApp struct {
+	App
+	Manifest PublicManifest `json:"manifest"` // in place of App's
+}
+
+// ListAppsFor lists the apps enabled in the organisations the user is an active member of, or, when tenant is not
+// nil, in that one alone (an agent's token is for one organisation).
+func (s *Store) ListAppsFor(ctx context.Context, userID uuid.UUID, tenant *uuid.UUID) ([]PublicApp, error) {
+	var out []PublicApp
+	// operator scope: which apps an organisation has is readable in its own scope only, and this asks for several
+	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT `+appCols+` FROM app WHERE status = 'active' AND EXISTS (
+				SELECT 1 FROM tenant_app ta JOIN membership m ON m.tenant_id = ta.tenant_id
+				WHERE ta.app_id = app.id AND ta.status = 'enabled' AND m.user_id = $1 AND m.status = 'active'
+					AND ($2::uuid IS NULL OR m.tenant_id = $2))
+			ORDER BY slug`, userID, tenant)
+		if err != nil {
+			return err
+		}
+		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (PublicApp, error) {
+			a, err := scanApp(r)
+			p := PublicApp{App: a, Manifest: a.Manifest.Public()}
+			p.App.Manifest, p.ClientID = Manifest{}, ""
+			return p, err
+		})
+		return err
+	})
+	return out, err
+}
+
+// ListApps lists every active app with its whole manifest, for operators and maturad itself (ListAppsFor for anyone
+// else).
 func (s *Store) ListApps(ctx context.Context) ([]App, error) {
 	var out []App
 	err := s.tx(ctx, Scope{}, func(tx pgx.Tx) error {

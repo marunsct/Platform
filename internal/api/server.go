@@ -1038,6 +1038,8 @@ var (
 		"operator access needs a second factor, and this sign-in shows none (the token's acr is not 2). In a browser, " +
 			"sign in again with acr_values=2, as the portal offers; a script sends the account's one-time code as totp " +
 			"with the password grant (docs/guide/kubernetes.md, \"A second factor for operators\")"}
+	errTokenRevoked = &apiProblem{http.StatusUnauthorized, "token-revoked",
+		"this token was revoked; sign in again or get a new token"}
 	errTokenTenant = &apiProblem{http.StatusForbidden, "token-tenant-mismatch",
 		"an agent's token, delegated ones included, works only in the organisation it was issued for"}
 )
@@ -1059,6 +1061,9 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 			ap == errOperatorSecondFactor ||
 			ap == errDirectAdd || ap == errTempPasswordDomain {
 			s.auditDenied(r, ap.typ)
+		}
+		if ap == errTokenRevoked { // as for a token refused everywhere
+			w.Header().Set("WWW-Authenticate", s.bearerChallenge()+`, error="invalid_token", error_description="token revoked"`)
 		}
 		problem(w, ap.status, ap.typ, ap.detail)
 	case errors.As(err, &lim):
@@ -1223,6 +1228,13 @@ func (s *Server) tenantScope(r *http.Request, tid uuid.UUID, manage bool) (store
 	}
 	if err != nil {
 		return sc, m, err
+	}
+	if p.isPerson() {
+		if gone, err := s.revokedIn(r.Context(), p, tid); err != nil {
+			return sc, m, err
+		} else if gone {
+			return sc, m, errTokenRevoked
+		}
 	}
 	switch status {
 	case "active":
