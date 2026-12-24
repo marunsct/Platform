@@ -16,14 +16,17 @@ about how people and organisations reach the app, not about where its data is.
 
 | Profile | Level | The app must | Matura guarantees |
 |---|---|---|---|
-| `gateway` | 0 | be reachable only through the gateway | only signed-in members who hold a role in the app reach it; the organisation and permissions are in headers |
+| `gateway` (planned, not built) | 0 | be reachable only through the gateway | nothing yet |
 | `oidc` | 1 | have a generic OIDC login and check the token | the token names one organisation and the person's permissions there |
-| `directory` | 2 | also keep the contract tables (itself, or by `matura-sync`) | people and removals arrive within seconds; the change feed repairs gaps |
+| `directory` | 2 | also keep the contract tables | people and removals arrive within seconds; the change feed repairs gaps |
 | `placement` | 3 | also route to per-organisation storage | storage that only that organisation's credentials reach |
 
 Each profile includes the ones before it. `placement` needs a postgres service that can run in the `schema` or
 `database` mode; a manifest that says `placement` without one is refused (422). A profile that is not one of the four
 is refused too.
+
+**`gateway` is planned, not built.** A manifest that newly says it is refused (422). An app that already says it keeps
+it; Matura then tells people that it does not check it and that your own proxy must.
 
 ### The launch address of an `oidc` app
 
@@ -107,7 +110,7 @@ OIDC login (profile `oidc`) that cannot, or should not, be changed to read Matur
 
 Matura issues the person's roles in the app as `roles` and their permissions as `perms` (contract §2). `claims.roles`
 and `claims.permissions` add a copy under the name your login library already reads (`groups`, `permissions`, a
-name of your own). Both are lists of strings. The standard claims stay: the SDK and the gateway read those.
+name of your own). Both are lists of strings. The standard claims stay: the SDK reads those.
 
 - **Always inline.** The permissions claim always holds the whole list. Matura then never sends `perms_ref` to this
   app, however many permissions the person has (the usual switch is above 40).

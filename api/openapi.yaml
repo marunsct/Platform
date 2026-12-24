@@ -14526,7 +14526,7 @@ components:
               type: string
               enum: [gateway, oidc, directory, placement]
               description: |
-                `gateway`: reachable only through the gateway (Level 0). `oidc`: a standard OIDC login that checks
+                `gateway`: behind a gateway (Level 0); planned, not built: 422 in a manifest that newly says it. `oidc`: a standard OIDC login that checks
                 Matura's token (Level 1). `directory`: also keeps the contract tables (Level 2). `placement`: also
                 routes to per-organisation storage (Level 3); needs a postgres service that can run in the `schema` or
                 `database` mode. Any other value answers 422.

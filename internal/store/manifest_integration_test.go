@@ -9,7 +9,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/marunsct/Platform/internal/store"
+	"github.com/marunsct/Platform/internal/testdb"
 )
 
 // integrationManifest is a manifest with the given extra top-level members, as JSON text.
@@ -52,6 +55,62 @@ func TestManifestIntegrationProfile(t *testing.T) {
 	}
 }
 
+// TestGatewayProfileIsNotOffered: the gateway is not built, so a manifest cannot newly say an app is behind it. An app
+// that already says so keeps it, whatever else its manifest changes, and people are told that Matura does not check it.
+func TestGatewayProfileIsNotOffered(t *testing.T) {
+	pool := testdb.New(t)
+	st := store.New(pool)
+	op := store.Scope{Operator: true}
+	const says = `,"integration":{"profile":"gateway"}`
+	manifest := func(extra string) store.Manifest {
+		t.Helper()
+		m, err := integrationManifest(t, extra)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	refused := func(when string) {
+		t.Helper()
+		for _, dryRun := range []bool{true, false} {
+			if _, err := st.ApplyManifest(ctx, op, manifest(says), dryRun); err == nil || !isInvalid(err) ||
+				!strings.Contains(err.Error(), "the gateway is not available in this release") {
+				t.Errorf("%s (dry run %v): %v", when, dryRun, err)
+			}
+		}
+	}
+	refused("a new app")
+	if _, err := st.ApplyManifest(ctx, op, manifest(`,"integration":{"profile":"oidc"}`), false); err != nil {
+		t.Fatal(err)
+	}
+	refused("an app of another profile")
+
+	// as an earlier build stored it
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT set_config('matura.scope', 'operator', true)`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE app SET manifest = jsonb_set(manifest, '{integration,profile}', '"gateway"')`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, extra := range []string{says, says + `,"name":"Notes 2"`} {
+		res, err := st.ApplyManifest(ctx, op, manifest(extra), false)
+		if err != nil {
+			t.Fatalf("%s: %v", extra, err)
+		}
+		v := res.App.Manifest.IntegrationView()
+		if v == nil || v.Profile != store.ProfileGateway ||
+			!strings.Contains(v.Line, "Matura does not check this; your own proxy must") {
+			t.Errorf("%s: %+v", extra, v)
+		}
+	}
+	if v := manifest(`,"integration":{"profile":"directory"}`).IntegrationView(); strings.Contains(v.Needs, "matura-sync") {
+		t.Errorf("directory: %+v", v)
+	}
+}
+
 func TestManifestWithoutIntegrationLoadsAndSaysNothing(t *testing.T) {
 	var m store.Manifest
 	if err := json.Unmarshal([]byte(`{"slug":"notes","tenancy":{"modes":["shared"]}}`), &m); err != nil {
@@ -71,7 +130,7 @@ func TestManifestWithoutIntegrationLoadsAndSaysNothing(t *testing.T) {
 
 func TestManifestIntegrationRefusals(t *testing.T) {
 	for _, c := range []struct{ name, extra, want string }{
-		{"unknown profile", `,"integration":{"profile":"proxy"}`, "must be one of gateway, oidc, directory, placement"},
+		{"unknown profile", `,"integration":{"profile":"proxy"}`, "must be one of oidc, directory, placement"},
 		{"empty block", `,"integration":{}`, "must be one of"},
 		{"placement without separate storage", `,"integration":{"profile":"placement"},"tenancy":{"modes":["shared"]}`,
 			"schema or database mode"},

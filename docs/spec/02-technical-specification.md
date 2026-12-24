@@ -1017,8 +1017,8 @@ events go ([ADR 0011](../adr/0011-integration-profiles.md), [integration profile
 "events": { "webhook_url": "https://notes.example.com/matura/events" }
 ```
 
-`integration.profile` is `gateway`, `oidc`, `directory` or `placement` (contract §10, Levels 0 to 3); any other value
-answers 422, and `placement` needs a postgres service that can run in the `schema` or `database` mode. Left out, the
+`integration.profile` is `oidc`, `directory` or `placement` (contract §10, Levels 1 to 3); any other value answers 422,
+`gateway` (Level 0; planned, not built) too, except for an app that already says it, and `placement` needs a postgres service that can run in the `schema` or `database` mode. Left out, the
 profile is not declared and Matura shows nothing about it; a stored manifest without it loads as before. It is the
 app's statement: it changes neither `tenancy` and `services` nor the computed isolation level, and is shown beside the
 level (`integration` of `GET /v1/tenants/{tid}/apps/{app}/data`, the app's page in the operator area, and the

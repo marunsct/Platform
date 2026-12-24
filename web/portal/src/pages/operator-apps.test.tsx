@@ -136,7 +136,7 @@ describe("an app's manifest", () => {
     paste('{"slug":"notes"}');
     press("Preview changes");
     const line = within(await screen.findByRole("region", { name: "How this app joins Matura" }));
-    expect(line.getByText(/Only signed-in members who hold a role/)).toBeTruthy();
+    expect(line.getByText(/Matura does not check this; your own proxy must/)).toBeTruthy();
     expect(line.getByText(/Protected at the door only/)).toBeTruthy();
     expect(line.getByText("changes what people are told")).toBeTruthy();
   });

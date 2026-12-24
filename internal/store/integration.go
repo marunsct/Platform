@@ -11,7 +11,7 @@ import (
 // The integration profiles (ADR 0011): how much of Matura's contract an app takes on itself. They are the Levels 0 to
 // 3 of contract §10. A manifest that says nothing has not declared one: Matura then guesses nothing and shows nothing.
 const (
-	ProfileGateway   = "gateway"   // Level 0: reachable only through Matura's gateway
+	ProfileGateway   = "gateway"   // Level 0: behind a gateway, which is not built (refuseNewGateway)
 	ProfileOIDC      = "oidc"      // Level 1: a standard OIDC login that checks Matura's token
 	ProfileDirectory = "directory" // Level 2: also keeps the contract tables current
 	ProfilePlacement = "placement" // Level 3: also routes to storage made for each organisation
@@ -45,7 +45,7 @@ func (m *Manifest) normalizeIntegration() error {
 	if i := m.Integration; i != nil {
 		i.Profile = strings.TrimSpace(i.Profile)
 		if !slices.Contains(Profiles, i.Profile) {
-			return invalid("integration.profile %q must be one of %s", i.Profile, strings.Join(Profiles, ", "))
+			return invalid("integration.profile %q must be one of %s", i.Profile, strings.Join(Profiles[1:], ", "))
 		}
 		if i.Profile == ProfilePlacement && !slices.ContainsFunc(m.StorageServices(), func(s Service) bool {
 			return s.Kind == "postgres" && (slices.Contains(s.Modes, "schema") || slices.Contains(s.Modes, "database"))
@@ -71,6 +71,17 @@ func (m *Manifest) normalizeIntegration() error {
 		}
 	}
 	return nil
+}
+
+// refuseNewGateway refuses a manifest that newly says the app is behind the gateway: there is none to be behind yet
+// (ADR 0013). An app stored with the profile keeps it.
+func refuseNewGateway(old *Manifest, m Manifest) error {
+	is := func(m Manifest) bool { return m.Integration != nil && m.Integration.Profile == ProfileGateway }
+	if !is(m) || old != nil && is(*old) {
+		return nil
+	}
+	return invalid("integration.profile gateway: the gateway is not available in this release; use %s, or leave the "+
+		"block out", strings.Join(Profiles[1:], ", "))
 }
 
 // WebhookURL is the address the manifest declares for the app's events; "" when it declares none.
@@ -101,8 +112,8 @@ type IntegrationView struct {
 // profileViews are the words of the profiles, from the plug-and-play review §5.4 and §6.
 var profileViews = map[string]IntegrationView{
 	ProfileGateway: {Label: "Gateway",
-		Line:     "Only signed-in members who hold a role in the app reach it. The organisation and the permissions arrive in headers.",
-		Needs:    "The app must be reachable only through the gateway.",
+		Line:     "Matura does not check this; your own proxy must: that only signed-in members who hold a role in the app reach it.",
+		Needs:    "The app must be reachable only through that proxy.",
 		DoorOnly: true,
 		Caveat:   "Protected at the door only: keeping organisations' records apart inside the app is the app's own work."},
 	ProfileOIDC: {Label: "Standard sign-in",
@@ -112,7 +123,7 @@ var profileViews = map[string]IntegrationView{
 		Caveat:   "Protected at the door only: keeping organisations' records apart inside the app is the app's own work."},
 	ProfileDirectory: {Label: "Standard sign-in with a people directory",
 		Line:     "People and removals arrive within seconds, and the change feed repairs gaps.",
-		Needs:    "The app must also keep Matura's contract tables (itself, or through matura-sync).",
+		Needs:    "The app must also keep Matura's contract tables.",
 		DoorOnly: true,
 		Caveat:   "Protected at the door only: who is a member is kept in step, but keeping organisations' records apart inside the app is the app's own work."},
 	ProfilePlacement: {Label: "Standard sign-in, directory and separate storage",
