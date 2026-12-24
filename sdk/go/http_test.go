@@ -135,3 +135,41 @@ func TestWebhookHandlerAnswers(t *testing.T) {
 		t.Errorf("without Apply: %d", got)
 	}
 }
+
+// A webhook receiver needs a secret: the setting that holds it may be missing.
+func TestWebhookHandlerNeedsASecret(t *testing.T) {
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("NewWebhookHandler took an empty secret")
+			}
+		}()
+		matura.NewWebhookHandler("", func(context.Context, *matura.Event) error { return nil })
+	}()
+	now := time.Now()
+	body, hdr, err := maturatest.SignedEvent(nil, map[string]any{"id": "evt_1"}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &matura.WebhookHandler{Secrets: [][]byte{nil, {}}, Apply: func(context.Context, *matura.Event) error {
+		t.Error("applied an event signed with an empty secret")
+		return nil
+	}}
+	send := func() int {
+		r := httptest.NewRequest(http.MethodPost, "/matura/events", bytes.NewReader(body))
+		r.Header = hdr
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+	if got := send(); got != 500 {
+		t.Errorf("no secret configured: %d, want 500", got)
+	}
+	h.Secrets = append(h.Secrets, []byte("whsec_a"))
+	if got := send(); got != 401 {
+		t.Errorf("signed with an empty secret: %d, want 401", got)
+	}
+	if err := matura.VerifySignature(nil, hdr.Get("Matura-Signature"), body, now); err == nil {
+		t.Error("VerifySignature took an empty secret")
+	}
+}

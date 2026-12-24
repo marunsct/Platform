@@ -34,7 +34,7 @@ func (s setFlags) Set(v string) error {
 func check(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("matura check", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	base := fs.String("url", envOr("MATURA_URL", "http://localhost:6001"), "maturad's address")
+	base := urlFlag(fs)
 	asJSON := fs.Bool("json", false, "print the report as JSON")
 	asOSCAL := fs.Bool("oscal", false, "print the report as OSCAL assessment results (JSON)")
 	minScore := fs.Float64("min-score", 0, "exit with status 1 when the score (percent) is below this")
@@ -44,7 +44,7 @@ func check(args []string, stdout, stderr io.Writer) int {
 	fs.Var(sets, "set", "a value for a policy placeholder the report cannot know, key=value (repeatable), e.g. organisation=\"Acme Ltd\"")
 	timeout := fs.Duration("timeout", 2*time.Minute, "how long to wait for maturad")
 	if err := fs.Parse(args); err != nil {
-		return 2
+		return parseStatus(err)
 	}
 	if *asJSON && *asOSCAL {
 		fmt.Fprintln(stderr, "matura check: choose one of --json and --oscal")
@@ -52,7 +52,7 @@ func check(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
-	rep, err := fetchReport(ctx, *base, os.Getenv("MATURA_TOKEN"))
+	rep, err := fetchReport(ctx, *base)
 	if err != nil {
 		fmt.Fprintln(stderr, "matura check:", err)
 		return 2
@@ -90,45 +90,20 @@ func envOr(k, def string) string {
 	return def
 }
 
-func fetchReport(ctx context.Context, base, token string) (readiness.Report, error) {
+func fetchReport(ctx context.Context, base string) (readiness.Report, error) {
 	var rep readiness.Report
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(base, "/")+"/admin/v1/readiness", nil)
+	api, err := newAPIClient(base)
 	if err != nil {
 		return rep, err
 	}
-	req.Header.Set("Accept", "application/json")
-	authorize(req, token)
-	res, err := http.DefaultClient.Do(req)
+	_, raw, err := api.do(ctx, http.MethodGet, "/admin/v1/readiness", nil)
 	if err != nil {
-		return rep, err
+		return rep, fmt.Errorf("GET /admin/v1/readiness: %w", err)
 	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		var p struct {
-			Detail string `json:"detail"`
-		}
-		_ = json.NewDecoder(io.LimitReader(res.Body, 1<<16)).Decode(&p)
-		hint := ""
-		if res.StatusCode == http.StatusUnauthorized && token == "" {
-			hint = " (set MATURA_TOKEN to an operator's access token)"
-		}
-		return rep, fmt.Errorf("GET /admin/v1/readiness: %s: %s%s", res.Status, p.Detail, hint)
-	}
-	if err := json.NewDecoder(res.Body).Decode(&rep); err != nil {
+	if err := json.Unmarshal(raw, &rep); err != nil {
 		return rep, fmt.Errorf("reading the report: %w", err)
 	}
 	return rep, nil
-}
-
-// authorize signs req as the operator: with MATURA_TOKEN, or on a development install as MATURA_DEV_USER.
-func authorize(req *http.Request, token string) {
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	} else if u := os.Getenv("MATURA_DEV_USER"); u != "" {
-		// development installs (MATURA_AUTH=dev) only
-		req.Header.Set("X-Matura-Dev-User", u)
-		req.Header.Set("X-Matura-Dev-Operator", "true")
-	}
 }
 
 func writeIndented(w io.Writer, v any) {

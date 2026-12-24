@@ -23,7 +23,7 @@ describe("Revocations", () => {
     revs.add({ id: "r2", user_id: "u1", tenant_id: "t1", not_before: iso(now()) });
     await assert.rejects(v.verify(token), (e: unknown) => e instanceof InvalidToken && /revoked/.test(e.message));
     await v.verify(iss.token({ userId: "u1", tenantId: "t2", now: old })); // another tenant
-    await v.verify(iss.token({ userId: "u1", tenantId: "t1", now: Math.trunc(now()) + 2 })); // issued after
+    await v.verify(iss.token({ userId: "u1", tenantId: "t1", now: Math.trunc(now()) + 10 })); // issued after
 
     revs.add({ id: "r3", user_id: "agent", not_before: iso(now()) });
     await assert.rejects(v.verify(iss.token({ userId: "u9", tenantId: "t1", now: old, extra: { act: { sub: "agent" } } })), InvalidToken);

@@ -1,14 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
 import time
 import uuid
+from contextlib import asynccontextmanager
 
 import httpx
 import pytest
 from fastapi import Depends, FastAPI, HTTPException, Request
 from sqlalchemy import text
 
-from matura import Verifier
+from matura import Principal, Verifier
 from matura.fastapi import MaturaFastAPI, _limited_body, tenant_webhook_router, webhook_router
+from matura.signatures import sign, verify
 from matura.testing import FakeIssuer, signed_event
 
 
@@ -121,3 +123,67 @@ async def test_keys_unavailable_answers_503():
         r = await client.get("/me", headers={"Authorization": "Bearer " + iss.token()})
     assert r.status_code == 503 and r.headers["retry-after"] == "10"
     assert "www-authenticate" not in r.headers and "127.0.0.1" not in r.text
+
+
+async def test_on_principal_may_replace_the_principal():
+    iss = FakeIssuer(audience="agentcanvas")
+
+    async def expand(_request, p: Principal) -> Principal:
+        return p.expand({"editor": ["workflow.write"]})
+
+    m = MaturaFastAPI(Verifier(iss.issuer, "agentcanvas", jwks=iss.jwks), on_principal=expand)
+    app = FastAPI()
+
+    @app.post("/workflows")
+    async def create(p=m.require_permission("workflow.write")):
+        return p.permissions
+
+    token = iss.token(roles=["editor"], perms_ref="matura_app_role")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://app") as client:
+        r = await client.post("/workflows", headers={"Authorization": "Bearer " + token})
+    assert (r.status_code, r.json()) == (200, ["workflow.write"])
+
+
+async def test_an_invalid_event_is_answered_400_and_leaves_nothing(db):
+    engine, contract = db
+    app = FastAPI()
+    app.include_router(webhook_router("whsec_1", contract, engine.begin))
+    body, headers = signed_event("whsec_1", {"id": "evt_1", "type": "matura.tenant.updated", "data": {
+        "object": "tenant", "version": 1, "tenant": {"id": str(uuid.uuid4()), "name": "Acme", "status": "active"}}})
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://app") as client:
+        r = await client.post("/matura/events", content=body, headers=headers)
+    assert r.status_code == 400 and "slug" in r.json()["detail"]
+    async with engine.connect() as c:
+        assert (await c.execute(text("SELECT count(*) FROM matura_inbox"))).scalar() == 0
+
+
+@pytest.mark.parametrize("secret", ["", b""])
+def test_an_empty_webhook_secret_is_refused(secret):
+    for build in (lambda: webhook_router(secret, None, None), lambda: tenant_webhook_router(secret, None),
+                  lambda: verify(secret, sign(secret, b"{}"), b"{}")):
+        with pytest.raises(ValueError, match="secret is empty"):
+            build()
+
+
+async def test_a_failed_commit_is_not_answered_as_a_success():
+    class Router:
+        async def credentials(self, _tenant):
+            raise AssertionError
+
+        @asynccontextmanager
+        async def tenant_session(self, _principal):
+            yield "session"
+            raise RuntimeError("the commit failed")
+
+    iss = FakeIssuer(audience="agentcanvas")
+    m = MaturaFastAPI(Verifier(iss.issuer, "agentcanvas", jwks=iss.jwks), tenants=Router())
+    app = FastAPI()
+
+    @app.post("/runs", status_code=201)
+    async def create(db=Depends(m.tenant_session)):
+        return {"db": db}
+
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    async with httpx.AsyncClient(transport=transport, base_url="http://app") as client:
+        r = await client.post("/runs", headers={"Authorization": "Bearer " + iss.token()})
+    assert r.status_code == 500

@@ -9,7 +9,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import pg from "pg";
 
 import {
-  MaturaAPIError, NoTenant, Principal, RoutingError, TenantClients, TenantNotReady, TenantSuspended, tenantProblem,
+  MaturaAPIError, NoTenant, Principal, RoutingError, RuntimeRoleError, TenantClients, TenantNotReady, TenantSuspended, tenantProblem,
   type TenantClientsOptions, type TenantDb,
 } from "../src/index.js";
 import { FakeMatura, adminUrl, type FakeTenant, type Mode } from "./fake-matura.js";
@@ -282,6 +282,8 @@ describe("tenantClient", { skip: adminUrl ? false : "MATURA_TEST_DATABASE_URL is
       }
       await check(c, b);
       a.suspended = false;
+      await assert.rejects(check(c, a), TenantSuspended, "the refusal is remembered for a moment");
+      clock += 6_000; // no event says that it is back
       await check(c, a);
       a.suspended = true;
       clock += 31_000;
@@ -307,6 +309,7 @@ describe("tenantClient", { skip: adminUrl ? false : "MATURA_TEST_DATABASE_URL is
     assert.equal(fake.asked("credentials", a.id), 0);
     await assert.rejects(rows(c, randomUUID()), TenantNotReady);
     a.state = "ready";
+    clock += 6_000;
     await check(c, a);
     a.manager = "app";
     c.invalidate(a.id);
@@ -345,6 +348,7 @@ describe("tenantClient", { skip: adminUrl ? false : "MATURA_TEST_DATABASE_URL is
     fake.otherAs = b.id;
     await assert.rejects(rows(c, a), /another tenant/);
     fake.otherAs = undefined;
+    c.invalidate(a.id);
     await check(c, a);
   });
 
@@ -390,5 +394,142 @@ describe("tenantClient", { skip: adminUrl ? false : "MATURA_TEST_DATABASE_URL is
     assert.equal(c.poolCount, 1);
     await c.close();
     await assert.rejects(rows(c, a), /closed/);
+  });
+
+  it("asks once about a tenant that is refused, however many requests come", async () => {
+    const c = clients();
+    const [suspended] = by.shared;
+    const [unready] = by.database;
+    suspended.suspended = true;
+    unready.state = "provisioned";
+    const hundred = async (t: FakeTenant, want: typeof TenantSuspended | typeof TenantNotReady): Promise<void> => {
+      await Promise.all(Array.from({ length: 100 }, () => assert.rejects(rows(c, t), want)));
+      for (let i = 0; i < 5; i++) await assert.rejects(rows(c, t), want);
+    };
+    await hundred(suspended, TenantSuspended);
+    await hundred(unready, TenantNotReady);
+    assert.deepEqual([fake.asked("credentials", suspended.id), fake.asked("placement", unready.id)], [1, 1]);
+    clock += 6_000;
+    await hundred(suspended, TenantSuspended);
+    assert.equal(fake.asked("credentials", suspended.id), 2);
+    suspended.suspended = false;
+    c.invalidate(suspended.id); // as its event does
+    await check(c, suspended);
+  });
+
+  it("renews credentials beside the callers, also when maturad hangs", async () => {
+    const c = clients();
+    const [a] = by.shared;
+    await check(c, a);
+    let release!: () => void;
+    const hang = new Promise<void>((resolve) => (release = resolve));
+    fake.before = () => hang;
+    try {
+      const within = async (limit: number): Promise<void> => {
+        const started = Date.now();
+        await Promise.race([check(c, a), sleep(5_000, undefined, { ref: false })]);
+        assert.ok(Date.now() - started <= limit, `a transaction took ${Date.now() - started} ms, want at most ${limit}`);
+      };
+      clock += 50_000; // younger than maxAge, and due for a refresh
+      for (let i = 0; i < 20; i++) await within(500);
+      assert.equal(fake.asked("placement", a.id), 2, "the first question and one refresh");
+      clock += 20_000; // older than maxAge: the first waits a moment, the others not at all
+      await within(1_600);
+      await within(500);
+      a.suspended = true; // what the refresh brings then holds
+    } finally {
+      release();
+    }
+    for (const end = Date.now() + 5_000; ; await sleep(10)) {
+      const err = await check(c, a).then(() => undefined, (e: unknown) => e);
+      if (err instanceof TenantSuspended) break;
+      assert.ok(Date.now() < end, "still served after the refresh said it is suspended");
+    }
+  });
+
+  it("stays within the connection limit, and answers 503 when there is no connection", async () => {
+    const [a] = by.database;
+    /** Sets the role's limit once the server has let go of the connections closed before. */
+    const limit = async (n: number): Promise<void> => {
+      const admin = new pg.Client({ connectionString: adminUrl });
+      await admin.connect();
+      const open = async (): Promise<number> =>
+        (await admin.query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE usename = $1", [a.user])).rows[0].n;
+      while (n > 0 && (await open()) > 0) await sleep(10);
+      await admin.end();
+      await fake.run(null, [`ALTER ROLE ${a.user} CONNECTION LIMIT ${n}`]);
+      if (n > 0) a.limit = n;
+    };
+    const busy = async (c: TenantClients): Promise<unknown[]> => (await Promise.allSettled(Array.from({ length: 6 }, () =>
+      c.tenantClient(a.id, (db) => db.query("SELECT pg_sleep(0.05)"))))).flatMap((r) => r.status === "rejected" ? [r.reason] : []);
+    const refused = async (p: Promise<unknown>, code?: string): Promise<void> => {
+      await assert.rejects(p, (err: unknown) => {
+        assert.ok(err instanceof TenantNotReady, String(err));
+        const answer = tenantProblem(err)!;
+        assert.deepEqual([answer.status, answer.headers["retry-after"]], [503, "5"]);
+        assert.ok(err.cause, "the reason is lost");
+        if (code) assert.equal((err.cause as { code?: string }).code, code);
+        return true;
+      });
+    };
+    try {
+      await limit(2);
+      const one = clients();
+      assert.deepEqual(await busy(one), []);
+      // another process that does not know of this one takes the third connection
+      await refused(clients().tenantClient(a.id, async () => {}), "53300");
+      await one.close();
+      // two processes share a limit of 4: each has 2
+      await limit(4);
+      const pair = [clients({ replicas: 2 }), clients({ replicas: 2 })];
+      assert.deepEqual((await Promise.all(pair.map(busy))).flat(), []);
+      await Promise.all(pair.map((c) => c.close()));
+      // no connection comes free in time; a caller that gives up first gets its own reason
+      for (const wait of [{ acquireTimeoutMs: 100 }, { poolConfig: { connectionTimeoutMillis: 100 } }]) {
+        const short = clients({ max: 1, ...wait });
+        await short.tenantClient(a.id, async () => {
+          await refused(short.tenantClient(a.id, async () => {}));
+          await assert.rejects(short.tenantClient(a.id, async () => {}, { signal: AbortSignal.timeout(20) }), { name: "TimeoutError" });
+        });
+        await check(short, a);
+        await short.close();
+      }
+    } finally {
+      await limit(-1);
+    }
+  });
+
+  it("closes a tenant's own pool after a minute without use, the shared one after ten", async () => {
+    const c = clients();
+    for (const t of all) await check(c, t);
+    clock += 61_000;
+    await check(c, by.schema[0]);
+    assert.equal(c.poolCount, 2, "the shared one and the one just used");
+    clock += 660_000;
+    await check(c, by.schema[0]);
+    assert.equal(c.poolCount, 1, "the one just used");
+    const set = clients({ idleMs: 30_000 });
+    for (const t of all) await check(set, t);
+    clock += 31_000;
+    await check(set, by.schema[0]);
+    assert.equal(set.poolCount, 1, "idleMs applies to every pool");
+  });
+
+  it("says once when row-level security does not bind the shared role", async () => {
+    const [shared] = by.shared;
+    const logged = async (allowOwnerRole: boolean): Promise<number> => {
+      const errors: unknown[] = [];
+      const c = clients({ sharedMax: 1, allowOwnerRole, onWarning: (_m, err) => errors.push(err) });
+      for (const t of [by.schema[0], shared, shared]) await c.tenantClient(t.id, (db) => db.query("SELECT 1"));
+      return errors.filter((e) => e instanceof RuntimeRoleError).length;
+    };
+    assert.equal(await logged(false), 0);
+    try {
+      await fake.run(null, [`ALTER ROLE ${shared.user} BYPASSRLS`]);
+      assert.equal(await logged(false), 1);
+      assert.equal(await logged(true), 0);
+    } finally {
+      await fake.run(null, [`ALTER ROLE ${shared.user} NOBYPASSRLS`]);
+    }
   });
 });

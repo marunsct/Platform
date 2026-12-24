@@ -214,7 +214,8 @@ func TestDocsRetrieval(t *testing.T) {
 	}
 }
 
-// TestDocsCorpusSize keeps what the documentation adds to the binary under 2 MB.
+// TestDocsCorpusSize keeps an eye on what the documentation adds to the binary, a third of it the API description:
+// under 2.5 MB. Before raising it, look for a document the assistant does not need.
 func TestDocsCorpusSize(t *testing.T) {
 	total := len(platform.Changelog) + len(apispec.OpenAPI)
 	var walk func(dir string)
@@ -238,8 +239,8 @@ func TestDocsCorpusSize(t *testing.T) {
 	}
 	walk(".")
 	t.Logf("embedded documentation: %d bytes", total)
-	if total > 2<<20 {
-		t.Errorf("the embedded documentation is %d bytes, more than 2 MB", total)
+	if total > 5<<19 {
+		t.Errorf("the embedded documentation is %d bytes, more than 2.5 MB", total)
 	}
 }
 

@@ -3,9 +3,9 @@
 package matura
 
 import (
+	"errors"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 )
 
@@ -172,7 +172,8 @@ func PrincipalFromClaims(c *Claims) *Principal {
 	}
 }
 
-// Has reports whether the token grants permission (or "*"). With PermsRef set, call Expand first.
+// Has reports whether the token grants permission (or "*"). While PermsRef is set the permissions are not known: give the
+// verifier RolePermissions, or call Expand first.
 func (p *Principal) Has(permission string) bool {
 	return slices.Contains(p.Permissions, "*") || slices.Contains(p.Permissions, permission)
 }
@@ -187,8 +188,16 @@ func (p *Principal) HasTenantRole(roles ...string) bool {
 	return slices.ContainsFunc(roles, func(r string) bool { return slices.Contains(p.TenantRoles, r) })
 }
 
-// RequirePermission returns an error wrapping ErrForbidden unless the principal has every permission.
+// ErrPermissionsNotExpanded: the token carries perms_ref, and nothing told the SDK which permissions that means (answer
+// 500: it is the app's configuration, not the caller, that lacks something).
+var ErrPermissionsNotExpanded = errors.New("this token carries perms_ref: configure RolePermissions")
+
+// RequirePermission returns an error wrapping ErrForbidden unless the principal has every permission, or
+// ErrPermissionsNotExpanded while its PermsRef is set.
 func (p *Principal) RequirePermission(permissions ...string) error {
+	if p.PermsRef != "" && len(permissions) > 0 {
+		return ErrPermissionsNotExpanded
+	}
 	var missing []string
 	for _, perm := range permissions {
 		if !p.Has(perm) {
@@ -232,21 +241,21 @@ func (p *Principal) Expand(rolePermissions map[string][]string) *Principal {
 	if p.PermsRef == "" {
 		return p
 	}
-	set := map[string]bool{}
+	var perms []string
 	for _, r := range p.Roles {
-		for _, perm := range rolePermissions[r] {
-			set[perm] = true
-		}
+		perms = append(perms, rolePermissions[r]...)
 	}
-	out := make([]string, 0, len(set))
-	if set["*"] {
-		out = append(out, "*")
-	} else {
-		for perm := range set {
-			out = append(out, perm)
-		}
-		sort.Strings(out)
+	return p.withPermissions(perms)
+}
+
+// withPermissions is the principal with these permissions in place of perms_ref: sorted, each once, or only "*".
+func (p *Principal) withPermissions(perms []string) *Principal {
+	out := append([]string{}, perms...)
+	if slices.Contains(out, "*") {
+		out = []string{"*"}
 	}
+	slices.Sort(out)
+	out = slices.Compact(out)
 	cp := *p
 	cp.Permissions, cp.PermsRef = out, ""
 	return &cp

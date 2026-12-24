@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -55,19 +56,38 @@ type TenantSync struct {
 	// Configure adjusts each connection (TLS roots, a tracer). Where it connects, and as whom, is set again afterwards.
 	Configure func(*pgx.ConnConfig)
 
-	Concurrency    int           // storages worked on at once (8)
-	Timeout        time.Duration // each storage's work in a catch-up (30 s)
+	Concurrency int // storages worked on at once by catch-ups (8), and as many again by webhooks
+	// Connections is how many storages a catch-up stays connected to between the pages of the feed (32; negative:
+	// none). It does not stay connected as a role whose connections the tenant's plan limits.
+	Connections int
+	// Timeout bounds each step of a catch-up (30 s): a page of one tenant's copy, or a storage's part of a feed page.
+	Timeout        time.Duration
 	WebhookTimeout time.Duration // the whole of one webhook (5 s; Matura waits 10)
 	RetryAfter     time.Duration // webhooks leave a storage that failed to the catch-up for this long (30 s)
 	Logger         *slog.Logger
 
 	mu          sync.Mutex
-	slots       chan struct{}
+	slots       chan struct{} // catch-ups' and Refresh's
+	webhooks    chan struct{} // webhooks' own: a long catch-up does not hold them up
+	placements  map[string]heldPlacement
+	changes     map[string]uint64             // tenant -> how often its placement was forgotten
+	tenants     []string                      // the tenants that have the app
+	tenantsTill time.Time                     // when tenants is asked for again
+	relisted    uint64                        // how often tenants was forgotten
 	credentials map[string]matura.Credentials // by storage key
 	shared      map[string]map[string]bool    // shared storage key -> tenants seen in it
 	down        map[string]time.Time
 
 	pruned pruning // when the storages' matura_inbox was last pruned
+}
+
+// placementAge is how long webhooks go by a placement, and by the list of tenants, that maturad answered. An event of
+// the tenant's ends it at once.
+const placementAge = time.Minute
+
+type heldPlacement struct {
+	matura.Placement
+	until time.Time
 }
 
 // SyncReport is what TenantSync did. Applied counts writes of new events (one event written to three storages counts
@@ -125,10 +145,19 @@ type storage struct {
 	dirty   bool // a tenant failed: the place in the feed no longer moves
 	blocked map[string]bool
 	lazy    bool // found during the run: its place in the feed is left alone
+
+	conn *pgx.Conn // open while it is worked on, and afterwards when kept
+	kept bool
 }
 
 type run struct {
+	slots       chan struct{}
+	fresh       bool          // placements are asked for, not taken from those held
+	step        time.Duration // bounds each step (TenantSync.Timeout); 0: the context alone does
+	connections int           // most storages kept connected
+
 	mu       sync.Mutex
+	kept     int
 	storages map[string]*storage
 	home     map[string]*storage // tenant -> its storage, nil when it has none that may be written
 	report   *SyncReport
@@ -149,8 +178,50 @@ func (r *run) held(st *storage) bool {
 	return st.dirty || (st.shared && r.unlocated)
 }
 
-func newRun() *run {
-	return &run{storages: map[string]*storage{}, home: map[string]*storage{}, report: newReport()}
+func newRun(slots chan struct{}, fresh bool, step time.Duration) *run {
+	return &run{slots: slots, fresh: fresh, step: step, storages: map[string]*storage{}, home: map[string]*storage{},
+		report: newReport()}
+}
+
+// within runs one step of the run, at most as long as a step may take.
+func (r *run) within(ctx context.Context, fn func(context.Context) error) error {
+	if r.step <= 0 {
+		return fn(ctx)
+	}
+	ctx, cancel := context.WithTimeout(ctx, r.step)
+	defer cancel()
+	return fn(ctx)
+}
+
+// rest closes the storage's connection, or keeps it for the next page of the feed.
+func (r *run) rest(ctx context.Context, st *storage) {
+	if st.conn == nil {
+		return
+	}
+	limited := st.cr != nil && st.cr.ConnectionLimit > 0 // the app needs the few there are
+	r.mu.Lock()
+	if !st.kept && !limited && r.kept < r.connections {
+		st.kept = true
+		r.kept++
+	}
+	keep := st.kept && !st.stopped && !st.conn.IsClosed()
+	if st.kept && !keep {
+		st.kept = false
+		r.kept--
+	}
+	r.mu.Unlock()
+	if !keep {
+		disconnect(ctx, st.conn)
+		st.conn = nil
+	}
+}
+
+// end closes the connections kept.
+func (r *run) end(ctx context.Context) {
+	for _, st := range r.all(func(st *storage) bool { return st.conn != nil }) {
+		disconnect(ctx, st.conn)
+		st.conn, st.kept = nil, false
+	}
 }
 
 func (r *run) all(keep func(*storage) bool) []*storage {
@@ -273,7 +344,8 @@ func (s *TenantSync) init() {
 	if n <= 0 {
 		n = 8
 	}
-	s.slots = make(chan struct{}, n)
+	s.slots, s.webhooks = make(chan struct{}, n), make(chan struct{}, n)
+	s.placements, s.changes = map[string]heldPlacement{}, map[string]uint64{}
 	s.credentials, s.shared, s.down = map[string]matura.Credentials{}, map[string]map[string]bool{}, map[string]time.Time{}
 }
 
@@ -308,9 +380,85 @@ func (s *TenantSync) refused(tenant string, err error, report *SyncReport) {
 	report.fail(tenant, err.Error())
 }
 
+// placement is the tenant's placement; one held serves a webhook.
+func (s *TenantSync) placement(ctx context.Context, tenant string, r *run) (*matura.Placement, error) {
+	s.mu.Lock()
+	h, ok := s.placements[tenant]
+	changes := s.changes[tenant]
+	s.mu.Unlock()
+	if !r.fresh && ok && time.Now().Before(h.until) {
+		return &h.Placement, nil
+	}
+	p, err := s.Client.Placement(ctx, s.App, tenant)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.changes[tenant] == changes && strings.EqualFold(p.TenantID, tenant) {
+		s.placements[tenant] = heldPlacement{*p, time.Now().Add(placementAge)}
+	}
+	return p, nil
+}
+
+// forget drops the placement held of a tenant.
+func (s *TenantSync) forget(tenant string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.placements, tenant)
+	s.changes[tenant]++
+}
+
+// changed drops what an event makes out of date: the tenant's placement, and the list of tenants.
+func (s *TenantSync) changed(ev routedEvent) {
+	obj := ev.e.Data.Object
+	if ev.kind != "tenant" || (obj != "tenant" && obj != "placement" && obj != "tenant_app") {
+		return
+	}
+	s.forget(ev.who)
+	if obj != "placement" {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.tenantsTill = time.Time{}
+		s.relisted++
+	}
+}
+
+// index reads the index and holds its tenants for webhooks.
+func (s *TenantSync) index(ctx context.Context) (*matura.SnapshotIndex, error) {
+	s.mu.Lock()
+	relisted := s.relisted
+	s.mu.Unlock()
+	index, err := s.Client.Index(ctx, s.App, 0)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.relisted == relisted {
+		s.tenants, s.tenantsTill = index.Tenants, time.Now().Add(placementAge)
+	}
+	return index, nil
+}
+
+// everyone is the tenants that have the app, for a webhook.
+func (s *TenantSync) everyone(ctx context.Context) ([]string, error) {
+	s.mu.Lock()
+	tenants, till := s.tenants, s.tenantsTill
+	s.mu.Unlock()
+	if time.Now().Before(till) {
+		return tenants, nil
+	}
+	index, err := s.index(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return index.Tenants, nil
+}
+
 // place finds a tenant's storage and adds it to the run; nil when it has none that may be written.
 func (s *TenantSync) place(ctx context.Context, tenant string, r *run) *storage {
-	p, err := s.Client.Placement(ctx, s.App, tenant)
+	p, err := s.placement(ctx, tenant, r)
 	if err != nil {
 		s.refused(tenant, err, r.report)
 		r.lose()
@@ -324,7 +472,10 @@ func (s *TenantSync) place(ctx context.Context, tenant string, r *run) *storage 
 	managed := p.Manager == "platform"
 	switch p.State {
 	case "deleted":
-		return nil
+		// shared storage is still there for the others, and gets the tenant's last events (matura.tenant.deleted)
+		if p.Mode != "shared" || (managed && p.DatabaseName == "") {
+			return nil
+		}
 	case "retiring":
 		r.report.update(func() { r.report.Retiring = append(r.report.Retiring, tenant) })
 		if managed && p.Mode != "shared" { // Matura drops this storage; there is nothing to keep current
@@ -352,11 +503,14 @@ func (s *TenantSync) place(ctx context.Context, tenant string, r *run) *storage 
 		n.key = "platform/" + p.DBServerID + "/" + p.DatabaseName + "/" + n.schema
 	} else {
 		if s.AppManaged != nil {
-			if n.url, err = s.AppManaged(*p); err != nil {
+			if n.url, err = s.AppManaged(*p); err != nil && p.State != "deleted" {
 				r.lose()
 				r.report.fail(tenant, err.Error())
 				return nil
 			}
+		}
+		if p.State == "deleted" && (err != nil || n.url == "") {
+			return nil
 		}
 		if n.url == "" {
 			r.report.wait(tenant, "app-managed storage: no AppManaged URL for it")
@@ -397,7 +551,11 @@ func (s *TenantSync) place(ctx context.Context, tenant string, r *run) *storage 
 		if s.shared[st.key] == nil {
 			s.shared[st.key] = map[string]bool{}
 		}
-		s.shared[st.key][tenant] = true
+		if p.State == "deleted" { // it gives no credentials any more
+			delete(s.shared[st.key], tenant)
+		} else {
+			s.shared[st.key][tenant] = true
+		}
 		s.mu.Unlock()
 	}
 	return st
@@ -501,6 +659,22 @@ func (s *TenantSync) connect(ctx context.Context, st *storage) (*pgx.Conn, error
 	}
 }
 
+// open gives the storage's connection: the one kept, or a new one, which the run closes or keeps (run.rest).
+func (s *TenantSync) open(ctx context.Context, st *storage) (*pgx.Conn, error) {
+	if st.conn != nil {
+		if st.conn.Ping(ctx) == nil {
+			return st.conn, nil
+		}
+		disconnect(ctx, st.conn)
+	}
+	conn, err := s.connect(ctx, st)
+	if err != nil {
+		return nil, err // st.conn, closed, is cleared by run.rest
+	}
+	st.conn = conn
+	return conn, nil
+}
+
 func (s *TenantSync) dial(ctx context.Context, st *storage) (*pgx.Conn, error) {
 	address := st.url
 	if address == "" {
@@ -570,142 +744,211 @@ func (s *TenantSync) transaction(ctx context.Context, conn *pgx.Conn, st *storag
 	})
 }
 
-// errNoCopy stops reading the snapshot of a tenant that turned the app off: there is nothing to copy.
-var errNoCopy = errors.New("the tenant has turned the app off")
+// Streams of matura_sync_cursor beside "changes", a storage's place in the feed.
+const (
+	copyStream = "copy:" // and the tenant: where its full copy was made
+	// copyFloor is there while a storage without a place in the feed gets its first copies: the lowest place in the feed
+	// of those made so far. The next run goes on from it rather than copying them again.
+	copyFloor = "copy-floor"
+)
 
-// snapshotPages reads a tenant's snapshot a page at a time, each checked to be its own (checkPage), and gives each to
-// fn; last says it is the last page. A tenant that turned the app off, or never had it, gives nothing and no error.
-func (s *TenantSync) snapshotPages(ctx context.Context, tenant string, fn func(p *matura.Snapshot, last bool) error) error {
+// errNoCopy: the tenant has turned the app off, or never had it. There is nothing to copy.
+var errNoCopy = errors.New("the tenant does not have the app")
+
+// copyTenant writes the tenant's full state into the storage, each page read and written as a step of its own, and
+// notes where with the last page. floor, when the storage starts afresh, is the lowest place in the feed of the copies
+// it has (-1: none), which that page stores too. A tenant that does not have the app gives nothing and no error.
+func (s *TenantSync) copyTenant(ctx context.Context, st *storage, tenant string, floor *int64, r *run) error {
 	members := map[string]bool{}
-	err := s.Client.SnapshotPages(ctx, s.App, tenant, 0, func(p *matura.Snapshot) error {
-		if p.AppStatus == "disabled" {
-			return errNoCopy
-		}
-		if err := checkPage(tenant, p, members); err != nil {
-			return err
-		}
-		return fn(p, p.NextPage == "")
-	})
-	var api *matura.APIError
-	if errors.Is(err, errNoCopy) || (errors.As(err, &api) && api.Status == http.StatusNotFound) {
-		return nil
-	}
-	return err
-}
-
-// copyTenant writes the tenant's full state into the storage, a page per transaction, and notes where with the last
-// page. at is the snapshot's place in the feed (its first page's), -1 when there was nothing to copy.
-func (s *TenantSync) copyTenant(ctx context.Context, conn *pgx.Conn, st *storage, tenant string,
-	report *SyncReport) (at int64, err error) {
-	at = -1
-	err = s.snapshotPages(ctx, tenant, func(p *matura.Snapshot, last bool) error {
-		if at < 0 {
-			if at, err = strconv.ParseInt(string(p.Cursor), 10, 64); err != nil {
-				at = -1
-				return fmt.Errorf("the snapshot's cursor: %w", err)
+	at, page, last := int64(-1), "", false
+	for !last {
+		err := r.within(ctx, func(ctx context.Context) error {
+			p, err := s.Client.SnapshotPage(ctx, s.App, tenant, page, matura.DefaultSnapshotPage)
+			var api *matura.APIError
+			if (errors.As(err, &api) && api.Status == http.StatusNotFound) || (err == nil && p.AppStatus == "disabled") {
+				return errNoCopy
 			}
-		}
-		return s.transaction(ctx, conn, st, func(tx pgx.Tx) error {
-			for _, e := range matura.SnapshotEvents(p) {
-				if _, err := s.Contract.Apply(ctx, tx, e); err != nil {
-					return err
+			if err != nil {
+				return err
+			}
+			if err := checkPage(tenant, p, members); err != nil {
+				return err
+			}
+			if at < 0 {
+				if at, err = strconv.ParseInt(string(p.Cursor), 10, 64); err != nil {
+					return fmt.Errorf("the snapshot's cursor: %w", err)
 				}
 			}
-			if !last {
-				return nil
+			last = p.NextPage == ""
+			if !last && p.NextPage == page {
+				return errors.New("the snapshot does not move on")
 			}
-			return s.Contract.SaveCursor(ctx, tx, st.key, "copy:"+tenant)
+			page = p.NextPage
+			return s.transaction(ctx, st.conn, st, func(tx pgx.Tx) error {
+				for _, e := range matura.SnapshotEvents(p) {
+					if _, err := s.Contract.Apply(ctx, tx, e); err != nil {
+						return err
+					}
+				}
+				if !last {
+					return nil
+				}
+				if floor != nil && (*floor < 0 || at < *floor) {
+					if err := s.Contract.SaveCursor(ctx, tx, strconv.FormatInt(at, 10), copyFloor); err != nil {
+						return err
+					}
+				}
+				return s.Contract.SaveCursor(ctx, tx, st.key, copyStream+tenant)
+			})
 		})
-	})
-	if err != nil || at < 0 {
-		return -1, err
+		if errors.Is(err, errNoCopy) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
 	}
-	report.copied(tenant)
-	return at, nil
+	if floor != nil && (*floor < 0 || at < *floor) {
+		*floor = at
+	}
+	r.report.copied(tenant)
+	return nil
 }
 
-func (s *TenantSync) copyIfMissing(ctx context.Context, conn *pgx.Conn, st *storage, tenant string,
-	report *SyncReport) error {
+func (s *TenantSync) copyIfMissing(ctx context.Context, st *storage, tenant string, r *run) error {
 	var done string
-	err := s.transaction(ctx, conn, st, func(tx pgx.Tx) (err error) {
-		done, err = s.Contract.Cursor(ctx, tx, "copy:"+tenant)
-		return err
+	err := r.within(ctx, func(ctx context.Context) error {
+		return s.transaction(ctx, st.conn, st, func(tx pgx.Tx) (err error) {
+			done, err = s.Contract.Cursor(ctx, tx, copyStream+tenant)
+			return err
+		})
 	})
 	if err != nil || done == st.key {
 		return err
 	}
-	_, err = s.copyTenant(ctx, conn, st, tenant, report)
-	return err
+	return s.copyTenant(ctx, st, tenant, nil, r)
 }
+
+// places reads the storage's place in the feed, the lowest place of its first copies while it has none ("": neither),
+// and where each tenant's copy was made. A storage that starts afresh, for want of both or because its place expired,
+// forgets all of them.
+func (s *TenantSync) places(ctx context.Context, st *storage, expired bool) (cursor, floor string,
+	copies map[string]string, err error) {
+	const mine = `stream IN ('changes', '` + copyFloor + `') OR stream LIKE '` + copyStream + `%'`
+	err = s.transaction(ctx, st.conn, st, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT stream, cursor FROM matura_sync_cursor WHERE `+mine)
+		if err != nil {
+			return err
+		}
+		copies = map[string]string{}
+		var stream, at string
+		if _, err := pgx.ForEachRow(rows, []any{&stream, &at}, func() error {
+			tenant, isCopy := strings.CutPrefix(stream, copyStream)
+			switch {
+			case isCopy:
+				copies[tenant] = at
+			case stream == copyFloor:
+				floor = at
+			default:
+				cursor = at
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		if !expired && (cursor != "" || floor != "") {
+			return nil
+		}
+		cursor, floor, copies = "", "", nil
+		_, err = tx.Exec(ctx, `DELETE FROM matura_sync_cursor WHERE `+mine)
+		return err
+	})
+	return cursor, floor, copies, err
+}
+
+// awayAfter is how many copies in a row fail for want of maturad before a run leaves the others to the next one.
+const awayAfter = 3
 
 // prepare reads the storage's place in the feed and gives it the full copies it lacks. A storage that starts afresh
 // (no place, or one that expired) is then repaired with the index (Contract.ApplyLeft, Contract.Reconcile): roles
-// deleted and tenants that left or were purged while it was not kept current.
+// deleted and tenants that left or were purged while it was not kept current. Copies made by a run that did not come
+// to the end of that are not made again.
 func (s *TenantSync) prepare(ctx context.Context, st *storage, expired bool, index *matura.SnapshotIndex,
-	report *SyncReport) error {
-	if err := s.authorise(ctx, st, false); err != nil {
-		return err
-	}
-	conn, err := s.connect(ctx, st)
-	if err != nil {
-		return err
-	}
-	defer disconnect(ctx, conn)
-	var cursor string
-	copies := map[string]string{}
-	err = s.transaction(ctx, conn, st, func(tx pgx.Tx) (err error) {
-		if !expired {
-			if cursor, err = s.Contract.Cursor(ctx, tx, ""); err != nil {
-				return err
-			}
+	r *run) error {
+	var cursor, floor string
+	var copies map[string]string
+	if err := r.within(ctx, func(ctx context.Context) error {
+		if err := s.authorise(ctx, st, false); err != nil {
+			return err
 		}
-		for t := range st.members {
-			if copies[t], err = s.Contract.Cursor(ctx, tx, "copy:"+t); err != nil {
-				return err
-			}
+		if _, err := s.open(ctx, st); err != nil {
+			return err
 		}
-		return nil
-	})
-	if err != nil {
+		var err error
+		cursor, floor, copies, err = s.places(ctx, st, expired)
+		return err
+	}); err != nil {
 		return err
 	}
-	first := int64(-1)
-	for tenant, state := range st.members {
-		if !serving(state) || (cursor != "" && copies[tenant] == st.key) {
+	first, known := int64(-1), cursor
+	if cursor == "" {
+		known = floor
+	}
+	if known != "" {
+		var err error
+		if first, err = strconv.ParseInt(known, 10, 64); err != nil {
+			return fmt.Errorf("the stored cursor %q is not a position of the feed", known)
+		}
+	}
+	var lowestCopy *int64
+	if cursor == "" {
+		lowestCopy = &first
+	}
+	away := 0
+	for _, tenant := range slices.Sorted(maps.Keys(st.members)) {
+		if !serving(st.members[tenant]) || copies[tenant] == st.key {
 			continue
 		}
-		at, err := s.copyTenant(ctx, conn, st, tenant, report)
-		if err != nil {
-			if conn.IsClosed() || ctx.Err() != nil || !st.shared {
-				return err
-			}
-			s.refused(tenant, err, report)
+		if away >= awayAfter {
+			r.report.fail(tenant, "not copied: maturad does not answer")
 			continue
 		}
-		if at >= 0 && (first < 0 || at < first) {
-			first = at
+		err := s.copyTenant(ctx, st, tenant, lowestCopy, r)
+		if err == nil {
+			away = 0
+			continue
 		}
+		if st.conn.IsClosed() || ctx.Err() != nil || !st.shared {
+			return err
+		}
+		if _, passing := matura.ClassifyError(tenant, err); passing {
+			away++
+		} else {
+			away = 0
+		}
+		s.refused(tenant, err, r.report)
 	}
 	if cursor == "" {
 		if first < 0 { // nothing to start from
 			st.stopped = true
 			return nil
 		}
-		if err := s.transaction(ctx, conn, st, func(tx pgx.Tx) error {
-			if index != nil {
+		if err := r.within(ctx, func(ctx context.Context) error {
+			return s.transaction(ctx, st.conn, st, func(tx pgx.Tx) error {
 				if err := s.Contract.ApplyLeft(ctx, tx, s.App, index.TenantsLeft); err != nil {
 					return err
 				}
 				if err := s.Contract.Reconcile(ctx, tx, index, listedIn(index)); err != nil {
 					return err
 				}
-			}
-			return s.Contract.SaveCursor(ctx, tx, strconv.FormatInt(first, 10), "")
+				if _, err := tx.Exec(ctx, `DELETE FROM matura_sync_cursor WHERE stream = $1`, copyFloor); err != nil {
+					return err
+				}
+				return s.Contract.SaveCursor(ctx, tx, strconv.FormatInt(first, 10), "")
+			})
 		}); err != nil {
 			return err
 		}
-	} else if first, err = strconv.ParseInt(cursor, 10, 64); err != nil {
-		return fmt.Errorf("the stored cursor %q is not a position of the feed", cursor)
 	}
 	st.floor, st.safe, st.saved = first, first, first
 	return nil
@@ -716,7 +959,11 @@ func (s *TenantSync) giveUp(st *storage, err error, report *SyncReport) {
 	s.mu.Lock()
 	s.down[st.key] = time.Now().Add(orDefault(s.RetryAfter, 30*time.Second))
 	s.mu.Unlock()
-	for tenant := range st.members {
+	for tenant, state := range st.members {
+		s.forget(tenant) // its storage may have moved
+		if state == "deleted" && errors.Is(err, errNotWritable) {
+			continue // the last tenant of its storage: nobody can be asked for its credentials
+		}
 		if errors.Is(err, errNotWritable) {
 			report.wait(tenant, err.Error())
 		} else {
@@ -726,16 +973,17 @@ func (s *TenantSync) giveUp(st *storage, err error, report *SyncReport) {
 	}
 }
 
-// each runs work for every storage, at most Concurrency at once, each within timeout.
-func (s *TenantSync) each(ctx context.Context, storages []*storage, report *SyncReport, timeout time.Duration,
+// each runs work for every storage, as many at once as the run has slots. What work takes is bounded by its steps
+// (run.within) and ctx. A connection it opened is then closed or kept.
+func (s *TenantSync) each(ctx context.Context, storages []*storage, r *run,
 	work func(context.Context, *storage) error) {
 	var wg sync.WaitGroup
 	for _, st := range storages {
 		select {
-		case s.slots <- struct{}{}:
+		case r.slots <- struct{}{}:
 		case <-ctx.Done(): // out of time (a webhook's deadline): the storage is not at fault
 			for t := range st.members {
-				report.wait(t, "not reached in time")
+				r.report.wait(t, "not reached in time")
 			}
 			st.stopped = true
 			continue
@@ -743,12 +991,11 @@ func (s *TenantSync) each(ctx context.Context, storages []*storage, report *Sync
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			defer func() { <-s.slots }()
-			wctx, cancel := context.WithTimeout(ctx, timeout)
-			defer cancel()
-			if err := work(wctx, st); err != nil {
-				s.giveUp(st, err, report)
+			defer func() { <-r.slots }()
+			if err := work(ctx, st); err != nil {
+				s.giveUp(st, err, r.report)
 			}
+			r.rest(ctx, st)
 		}()
 	}
 	wg.Wait()
@@ -770,63 +1017,133 @@ func (s *TenantSync) write(ctx context.Context, conn *pgx.Conn, st *storage, ev 
 				return err
 			}
 		}
-		if fresh, err = s.Contract.Apply(ctx, tx, e); err != nil || !fresh || e.Data.Object != "membership" {
-			return err
-		}
-		return s.fillUser(ctx, tx, ev.who, e)
-	})
-	if err != nil {
+		fresh, err = s.Contract.Apply(ctx, tx, e)
 		return err
-	}
-	if fresh {
+	})
+	if err == nil && fresh {
 		report.update(func() { report.Applied++ })
 	}
-	if e.Type == "matura.tenant_app.enabled" && serving(st.members[ev.who]) {
-		// it may have been disabled for a while, and its changes were not sent meanwhile
-		_, err = s.copyTenant(ctx, conn, st, ev.who, report)
-	}
 	return err
 }
 
-// fillUser: a member new to this storage had their profile changed before it had them, so it is read now.
-func (s *TenantSync) fillUser(ctx context.Context, tx pgx.Tx, tenant string, e *matura.Event) error {
-	var m struct {
-		UserID string `json:"user_id"`
-	}
-	if err := e.Decode(&m); err != nil {
-		return err
-	}
-	var version int64
-	err := tx.QueryRow(ctx, `SELECT version FROM matura_user WHERE id = $1`, m.UserID).Scan(&version)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && version != 0) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	found := errors.New("found")
-	err = s.snapshotPages(ctx, tenant, func(p *matura.Snapshot, _ bool) error {
-		for _, u := range matura.SnapshotEvents(&matura.Snapshot{Users: p.Users}) {
-			var id struct {
-				ID string `json:"id"`
-			}
-			if u.Decode(&id) == nil && strings.EqualFold(id.ID, m.UserID) {
-				if _, err := s.Contract.Apply(ctx, tx, u); err != nil {
-					return err
+// followUp is what a batch of events leaves to do in a storage after it.
+type followUp struct {
+	copies []string            // tenants that enabled the app: they need a full copy
+	joined map[string][]string // tenant -> users its memberships name, whose profiles the storage may not have
+}
+
+func (f *followUp) add(ev routedEvent, st *storage) {
+	switch {
+	case ev.e.Type == "matura.tenant_app.enabled" && serving(st.members[ev.who]):
+		// it may have been disabled for a while, and its changes were not sent meanwhile
+		if !slices.Contains(f.copies, ev.who) {
+			f.copies = append(f.copies, ev.who)
+		}
+	case ev.e.Data.Object == "membership":
+		var m struct {
+			UserID any `json:"user_id"`
+		}
+		if id := ""; ev.e.Decode(&m) == nil {
+			if id = uuidOf(m.UserID); id != "" {
+				if f.joined == nil {
+					f.joined = map[string][]string{}
 				}
-				return found // the rest of the snapshot is not needed
+				f.joined[ev.who] = append(f.joined[ev.who], id)
 			}
 		}
-		return nil
-	})
-	if errors.Is(err, found) {
-		return nil
 	}
-	return err
 }
 
-// deliver writes events into one storage, in order. A tenant whose event fails is left out of the rest of the run.
-func (s *TenantSync) deliver(ctx context.Context, conn *pgx.Conn, st *storage, events []routedEvent,
+// finish does what a batch left to do. What fails for one tenant of shared storage leaves the others alone, and the
+// storage's place in the feed where it is, so the events that led to it come again.
+func (s *TenantSync) finish(ctx context.Context, st *storage, f *followUp, r *run) error {
+	outcome := func(tenant string, err error) error {
+		if err == nil || st.conn.IsClosed() || ctx.Err() != nil || !st.shared {
+			return err
+		}
+		st.dirty, st.blocked["tenant:"+tenant] = true, true
+		s.refused(tenant, err, r.report)
+		s.log().Warn("matura: completing a tenant's data failed", "tenant", tenant, "err", err)
+		return nil
+	}
+	for _, tenant := range f.copies {
+		delete(f.joined, tenant)
+		if err := outcome(tenant, s.copyTenant(ctx, st, tenant, nil, r)); err != nil {
+			return err
+		}
+	}
+	if len(f.joined) == 0 {
+		return nil
+	}
+	// a member new to this storage had their profile changed before it had them, so it is read now
+	unknown := map[string]bool{}
+	if err := r.within(ctx, func(ctx context.Context) error {
+		return s.transaction(ctx, st.conn, st, func(tx pgx.Tx) error {
+			rows, err := tx.Query(ctx, `SELECT id::text FROM matura_user WHERE id = ANY($1::uuid[]) AND version = 0`,
+				slices.Concat(slices.Collect(maps.Values(f.joined))...))
+			if err != nil {
+				return err
+			}
+			ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			for _, id := range ids {
+				unknown[id] = true
+			}
+			return err
+		})
+	}); err != nil {
+		return err
+	}
+	for _, tenant := range slices.Sorted(maps.Keys(f.joined)) {
+		var users []string
+		for _, id := range f.joined[tenant] {
+			if unknown[id] && !slices.Contains(users, id) {
+				users = append(users, id)
+			}
+		}
+		if len(users) == 0 {
+			continue
+		}
+		if err := outcome(tenant, r.within(ctx, func(ctx context.Context) error {
+			rows, err := s.Client.SnapshotUsers(ctx, s.App, tenant, users)
+			var api *matura.APIError
+			if errors.As(err, &api) && api.Status == http.StatusNotFound {
+				return nil
+			}
+			if err != nil || len(rows) == 0 {
+				return err
+			}
+			return s.transaction(ctx, st.conn, st, func(tx pgx.Tx) error {
+				for _, e := range matura.SnapshotEvents(&matura.Snapshot{Users: rows}) {
+					if _, err := s.Contract.Apply(ctx, tx, e); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+		})); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// deliver writes events into one storage, in order, and then what they leave to do (finish). A tenant whose event fails
+// is left out of the rest of the run.
+func (s *TenantSync) deliver(ctx context.Context, st *storage, events []routedEvent, r *run) error {
+	var f followUp
+	if err := r.within(ctx, func(ctx context.Context) error {
+		conn, err := s.open(ctx, st)
+		if err != nil {
+			return err
+		}
+		return s.writeAll(ctx, conn, st, events, &f, r.report)
+	}); err != nil {
+		return err
+	}
+	return s.finish(ctx, st, &f, r)
+}
+
+func (s *TenantSync) writeAll(ctx context.Context, conn *pgx.Conn, st *storage, events []routedEvent, f *followUp,
 	report *SyncReport) error {
 	for _, ev := range events {
 		group := ev.kind + ":" + ev.who
@@ -835,6 +1152,7 @@ func (s *TenantSync) deliver(ctx context.Context, conn *pgx.Conn, st *storage, e
 		}
 		err := s.write(ctx, conn, st, ev, report)
 		if err == nil {
+			f.add(ev, st)
 			continue
 		}
 		if conn.IsClosed() || ctx.Err() != nil || errors.Is(err, errNotWritable) || !st.shared || ev.kind == "app" {
@@ -860,9 +1178,15 @@ func (s *TenantSync) seen(e *matura.Event) {
 	}
 }
 
-func (s *TenantSync) save(ctx context.Context, conn *pgx.Conn, st *storage) error {
-	err := s.transaction(ctx, conn, st, func(tx pgx.Tx) error {
-		return s.Contract.SaveCursor(ctx, tx, strconv.FormatInt(st.safe, 10), "")
+func (s *TenantSync) save(ctx context.Context, st *storage, r *run) error {
+	err := r.within(ctx, func(ctx context.Context) error {
+		conn, err := s.open(ctx, st)
+		if err != nil {
+			return err
+		}
+		return s.transaction(ctx, conn, st, func(tx pgx.Tx) error {
+			return s.Contract.SaveCursor(ctx, tx, strconv.FormatInt(st.safe, 10), "")
+		})
 	})
 	if err == nil {
 		st.saved = st.safe
@@ -880,7 +1204,7 @@ func (s *TenantSync) placeAll(ctx context.Context, tenants []string, r *run) {
 			continue
 		}
 		select {
-		case s.slots <- struct{}{}:
+		case r.slots <- struct{}{}:
 		case <-ctx.Done():
 			r.report.wait(tenant, "not reached in time")
 			continue
@@ -888,7 +1212,7 @@ func (s *TenantSync) placeAll(ctx context.Context, tenants []string, r *run) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			defer func() { <-s.slots }()
+			defer func() { <-r.slots }()
 			st := s.place(ctx, tenant, r)
 			r.mu.Lock()
 			r.home[tenant] = st
@@ -909,24 +1233,28 @@ func lowest(storages []*storage) int64 {
 }
 
 // CatchUp brings every tenant's storage up to date: full copies where one is lacking, then every change since each
-// storage's place in the feed; at most once an hour it then prunes each storage's matura_inbox (Contract.PruneInbox). maxPages 0 means 1000. The error is non-nil only when maturad cannot be asked for the
-// tenants or the feed; what went wrong with one tenant is in the report.
+// storage's place in the feed; at most once an hour it then prunes each storage's matura_inbox (Contract.PruneInbox).
+// maxPages 0 means 1000. The error is non-nil only when maturad cannot be asked for the tenants or the feed; what went
+// wrong with one tenant is in the report. A run that ends early, in a first copy too, is continued by the next.
 func (s *TenantSync) CatchUp(ctx context.Context, maxPages int) (*SyncReport, error) {
 	s.init()
 	if maxPages <= 0 {
 		maxPages = 1000
 	}
-	r := newRun()
-	timeout := orDefault(s.Timeout, 30*time.Second)
-	index, err := s.Client.Index(ctx, s.App, 0)
+	r := newRun(s.slots, true, orDefault(s.Timeout, 30*time.Second))
+	if r.connections = s.Connections; r.connections == 0 {
+		r.connections = 32
+	}
+	defer r.end(ctx)
+	index, err := s.index(ctx)
 	if err != nil {
 		return r.report, err
 	}
 	s.placeAll(ctx, index.Tenants, r)
 	prepare := func(expired bool) func(context.Context, *storage) error {
-		return func(ctx context.Context, st *storage) error { return s.prepare(ctx, st, expired, index, r.report) }
+		return func(ctx context.Context, st *storage) error { return s.prepare(ctx, st, expired, index, r) }
 	}
-	s.each(ctx, r.all(running), r.report, timeout, prepare(false))
+	s.each(ctx, r.all(running), r, prepare(false))
 	reading := r.all(running)
 	if len(reading) == 0 {
 		return r.report.tidy(), ctx.Err()
@@ -937,7 +1265,7 @@ func (s *TenantSync) CatchUp(ctx context.Context, maxPages int) (*SyncReport, er
 		if errors.Is(err, matura.ErrCursorExpired) {
 			listed := func(st *storage) bool { return !st.stopped && !st.lazy }
 			behind := r.all(func(st *storage) bool { return listed(st) && st.floor <= position })
-			s.each(ctx, behind, r.report, timeout, prepare(true))
+			s.each(ctx, behind, r, prepare(true))
 			reading = r.all(listed)
 			if len(reading) == 0 || lowest(reading) <= position {
 				break
@@ -959,30 +1287,24 @@ func (s *TenantSync) CatchUp(ctx context.Context, maxPages int) (*SyncReport, er
 		}
 	}
 	unsaved := r.all(func(st *storage) bool { return !st.stopped && !st.lazy && st.safe > st.saved })
-	s.each(ctx, unsaved, r.report, timeout, func(ctx context.Context, st *storage) error {
-		conn, err := s.connect(ctx, st)
-		if err != nil {
-			return err
-		}
-		defer disconnect(ctx, conn)
-		return s.save(ctx, conn, st)
-	})
+	s.each(ctx, unsaved, r, func(ctx context.Context, st *storage) error { return s.save(ctx, st, r) })
 	if ctx.Err() == nil && s.pruned.due() {
-		s.prune(ctx, r.all(running), timeout)
+		s.prune(ctx, r)
 	}
 	return r.report.tidy(), ctx.Err()
 }
 
 // prune forgets old event ids in each storage. A storage where that fails is logged, not reported and not left alone:
 // it is tried again next time.
-func (s *TenantSync) prune(ctx context.Context, storages []*storage, timeout time.Duration) {
-	s.each(ctx, storages, newReport(), timeout, func(ctx context.Context, st *storage) error {
-		conn, err := s.connect(ctx, st)
-		if err == nil {
-			defer disconnect(ctx, conn)
-			err = prune(ctx, s.Contract, func(fn func(pgx.Tx) error) error { return s.transaction(ctx, conn, st, fn) })
-		}
-		if err != nil {
+func (s *TenantSync) prune(ctx context.Context, r *run) {
+	s.each(ctx, r.all(running), r, func(ctx context.Context, st *storage) error {
+		if err := r.within(ctx, func(ctx context.Context) error {
+			conn, err := s.open(ctx, st)
+			if err != nil {
+				return err
+			}
+			return prune(ctx, s.Contract, func(fn func(pgx.Tx) error) error { return s.transaction(ctx, conn, st, fn) })
+		}); err != nil {
 			for tenant := range st.members {
 				s.log().Warn("matura: pruning matura_inbox failed", "tenant", tenant, "err", err)
 			}
@@ -993,7 +1315,6 @@ func (s *TenantSync) prune(ctx context.Context, storages []*storage, timeout tim
 
 // page routes one page of the feed and writes it.
 func (s *TenantSync) page(ctx context.Context, items []*matura.Event, following int64, r *run) {
-	timeout := orDefault(s.Timeout, 30*time.Second)
 	batches := map[string][]routedEvent{}
 	for _, e := range items {
 		if e == nil {
@@ -1006,6 +1327,7 @@ func (s *TenantSync) page(ctx context.Context, items []*matura.Event, following 
 			s.log().Error("matura: an event is written nowhere", "event", e.ID, "err", err)
 			continue
 		}
+		s.changed(ev)
 		var targets []*storage
 		switch ev.kind {
 		case "none":
@@ -1038,20 +1360,15 @@ func (s *TenantSync) page(ctx context.Context, items []*matura.Event, following 
 			st.safe = max(st.safe, following)
 		}
 	}
-	s.each(ctx, busy, r.report, timeout, func(ctx context.Context, st *storage) error {
-		conn, err := s.connect(ctx, st)
-		if err != nil {
-			return err
-		}
-		defer disconnect(ctx, conn)
-		if err := s.deliver(ctx, conn, st, batches[st.key], r.report); err != nil || r.held(st) {
+	s.each(ctx, busy, r, func(ctx context.Context, st *storage) error {
+		if err := s.deliver(ctx, st, batches[st.key], r); err != nil || r.held(st) {
 			return err
 		}
 		st.safe = max(st.safe, following)
 		if st.lazy {
 			return nil
 		}
-		return s.save(ctx, conn, st)
+		return s.save(ctx, st, r)
 	})
 }
 
@@ -1068,36 +1385,35 @@ func (s *TenantSync) found(ctx context.Context, tenant string, r *run) {
 	}
 	isNew := !known[st.key]
 	st.lazy = st.lazy || isNew
-	s.each(ctx, []*storage{st}, r.report, orDefault(s.Timeout, 30*time.Second),
-		func(ctx context.Context, st *storage) error {
-			if isNew {
-				return s.authorise(ctx, st, false)
-			}
-			if !serving(st.members[tenant]) {
-				return nil
-			}
-			conn, err := s.connect(ctx, st)
-			if err != nil {
-				return err
-			}
-			defer disconnect(ctx, conn)
-			return s.copyIfMissing(ctx, conn, st, tenant, r.report)
-		})
+	s.each(ctx, []*storage{st}, r, func(ctx context.Context, st *storage) error {
+		if isNew {
+			return r.within(ctx, func(ctx context.Context) error { return s.authorise(ctx, st, false) })
+		}
+		if !serving(st.members[tenant]) {
+			return nil
+		}
+		if err := r.within(ctx, func(ctx context.Context) error { _, err := s.open(ctx, st); return err }); err != nil {
+			return err
+		}
+		return s.copyIfMissing(ctx, st, tenant, r)
+	})
 }
 
 // --- one event, from a webhook ---------------------------------------------------------------------------------------
 
 // Apply writes one event, as a webhook brings it, where it belongs now. A storage that cannot be written within
 // WebhookTimeout is reported, not returned as an error: acknowledge the webhook, and the next CatchUp delivers the
-// change, since no storage's place in the feed moves here. The error wraps ErrNotRouted or ErrInvalidEvent for an
+// change, since no storage's place in the feed moves here. Placements, and the list of tenants, are asked for at most
+// once a minute, and again after an event that may change them. The error wraps ErrNotRouted or ErrInvalidEvent for an
 // event that is malformed or whose tenant is missing or contradictory.
 func (s *TenantSync) Apply(ctx context.Context, e *matura.Event) (*SyncReport, error) {
 	s.init()
-	r := newRun()
+	r := newRun(s.webhooks, false, 0)
 	ev, err := s.scope(e)
 	if err != nil {
 		return r.report, err
 	}
+	s.changed(ev)
 	s.seen(e)
 	if ev.kind == "none" {
 		return r.report, nil
@@ -1107,10 +1423,10 @@ func (s *TenantSync) Apply(ctx context.Context, e *matura.Event) (*SyncReport, e
 	defer cancel()
 	if ev.kind == "tenant" {
 		s.place(ctx, ev.who, r)
-	} else if index, err := s.Client.Index(ctx, s.App, 0); err != nil {
+	} else if tenants, err := s.everyone(ctx); err != nil {
 		r.report.fail("app", err.Error())
 	} else {
-		s.placeAll(ctx, index.Tenants, r)
+		s.placeAll(ctx, tenants, r)
 	}
 	var due []*storage
 	for _, st := range r.all(running) {
@@ -1125,21 +1441,16 @@ func (s *TenantSync) Apply(ctx context.Context, e *matura.Event) (*SyncReport, e
 			r.report.wait(t, "its storage failed a moment ago")
 		}
 	}
-	s.each(ctx, due, r.report, timeout, func(ctx context.Context, st *storage) error {
+	s.each(ctx, due, r, func(ctx context.Context, st *storage) error {
 		if err := s.authorise(ctx, st, true); err != nil {
 			return err
 		}
-		conn, err := s.connect(ctx, st)
-		if err != nil {
-			return err
-		}
-		defer disconnect(ctx, conn)
-		if err := s.deliver(ctx, conn, st, []routedEvent{ev}, r.report); err != nil {
+		if err := s.deliver(ctx, st, []routedEvent{ev}, r); err != nil {
 			return err
 		}
 		if (e.Type == "matura.placement.provisioned" || e.Type == "matura.placement.ready") &&
 			serving(st.members[ev.who]) {
-			return s.copyIfMissing(ctx, conn, st, ev.who, r.report)
+			return s.copyIfMissing(ctx, st, ev.who, r)
 		}
 		return nil
 	})
@@ -1149,7 +1460,7 @@ func (s *TenantSync) Apply(ctx context.Context, e *matura.Event) (*SyncReport, e
 // Refresh gives one tenant's storage a full copy now, for example right after migrating storage the app moved.
 func (s *TenantSync) Refresh(ctx context.Context, tenantID string) (*SyncReport, error) {
 	s.init()
-	r := newRun()
+	r := newRun(s.slots, true, orDefault(s.Timeout, 30*time.Second))
 	tenant, err := matura.CanonicalTenantID(tenantID)
 	if err != nil {
 		return r.report, err
@@ -1158,18 +1469,17 @@ func (s *TenantSync) Refresh(ctx context.Context, tenantID string) (*SyncReport,
 	if st == nil || !serving(st.members[tenant]) {
 		return r.report.tidy(), nil
 	}
-	s.each(ctx, []*storage{st}, r.report, orDefault(s.Timeout, 30*time.Second),
-		func(ctx context.Context, st *storage) error {
+	s.each(ctx, []*storage{st}, r, func(ctx context.Context, st *storage) error {
+		if err := r.within(ctx, func(ctx context.Context) error {
 			if err := s.authorise(ctx, st, false); err != nil {
 				return err
 			}
-			conn, err := s.connect(ctx, st)
-			if err != nil {
-				return err
-			}
-			defer disconnect(ctx, conn)
-			_, err = s.copyTenant(ctx, conn, st, tenant, r.report)
+			_, err := s.open(ctx, st)
 			return err
-		})
+		}); err != nil {
+			return err
+		}
+		return s.copyTenant(ctx, st, tenant, nil, r)
+	})
 	return r.report.tidy(), nil
 }

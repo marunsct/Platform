@@ -3,7 +3,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,8 +20,8 @@ import (
 )
 
 // The commands of matura data that talk to maturad (ADR 0012 §7.3, W6): register and test the read-only login of an app's
-// database, approve a map, ask for a count and read the reports. They need MATURA_URL and a token (MATURA_TOKEN) or, on
-// a development installation, MATURA_DEV_USER. Approving a map and registering a login that can delete are a person's
+// database, approve a map, ask for a count and read the reports. They need MATURA_URL and a sign-in (matura login), a
+// token (MATURA_TOKEN) or, on a development installation, MATURA_DEV_USER. Approving a map and registering a login that can delete are a person's
 // own decisions: maturad refuses them to a token, and says so.
 
 // remote is what every command that asks maturad shares.
@@ -33,13 +32,14 @@ type remote struct {
 	service *string
 	asJSON  *bool
 	timeout *time.Duration
+	api     *apiClient // made by the first call
 }
 
 func newRemote(cmd string, stderr io.Writer) *remote {
 	fs := flag.NewFlagSet("matura data "+cmd, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	return &remote{fs: fs,
-		base:    fs.String("url", envOr("MATURA_URL", "http://localhost:6001"), "maturad's address"),
+		base:    urlFlag(fs),
 		app:     fs.String("app", "", "the app's slug"),
 		service: fs.String("service", "main", "the service of the app"),
 		asJSON:  fs.Bool("json", false, "print maturad's answer as JSON"),
@@ -49,52 +49,22 @@ func newRemote(cmd string, stderr io.Writer) *remote {
 // call sends one request. A status of 400, 409 or 422 is maturad's no: exit status 1; anything else that is not 2xx is
 // a failure to do it: exit status 2.
 func (r *remote) call(ctx context.Context, method, path string, body any) (int, json.RawMessage, error) {
-	var rd io.Reader
+	if r.api == nil {
+		var err error
+		if r.api, err = newAPIClient(*r.base); err != nil {
+			return 0, nil, err
+		}
+	}
+	var b []byte
 	if body != nil {
-		b, _ := json.Marshal(body)
-		rd = bytes.NewReader(b)
+		b, _ = json.Marshal(body)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(*r.base, "/")+path, rd)
-	if err != nil {
-		return 0, nil, err
+	status, raw, err := r.api.do(ctx, method, path, b)
+	var e *apiError
+	if errors.As(err, &e) && e.Type == "operator-token-scope" {
+		e.Hint = "this is a person's decision: sign in as an operator (matura login) instead of using a token"
 	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	req.Header.Set("Accept", "application/json")
-	token := os.Getenv("MATURA_TOKEN")
-	authorize(req, token)
-	// a redirect would carry the token elsewhere: it is reported instead
-	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	res, err := client.Do(req)
-	if err != nil {
-		return 0, nil, err
-	}
-	defer res.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(res.Body, 16<<20))
-	if err != nil {
-		return res.StatusCode, nil, err
-	}
-	if res.StatusCode/100 != 2 {
-		var p struct {
-			Detail string `json:"detail"`
-			Type   string `json:"type"`
-		}
-		_ = json.Unmarshal(raw, &p)
-		msg := fmt.Sprintf("maturad answered %s: %s", res.Status, p.Detail)
-		switch {
-		case strings.HasSuffix(p.Type, ":operator-token-scope"):
-			msg += " (this is a person's decision: sign in as an operator instead of using a token)"
-		case res.StatusCode == http.StatusUnauthorized && token == "":
-			msg += " (set MATURA_TOKEN to an operator's access token)"
-		}
-		switch res.StatusCode {
-		case http.StatusBadRequest, http.StatusConflict, http.StatusUnprocessableEntity:
-			return res.StatusCode, raw, refusal{msg}
-		}
-		return res.StatusCode, raw, errors.New(msg)
-	}
-	return res.StatusCode, raw, nil
+	return status, raw, refused(err)
 }
 
 func (r *remote) appBase() string {
@@ -117,7 +87,7 @@ func (r *remote) fail(stderr io.Writer, cmd string, err error) int {
 
 func (r *remote) parse(args []string) (int, bool) {
 	if err := r.fs.Parse(args); err != nil {
-		return dataParseStatus(err), false
+		return parseStatus(err), false
 	}
 	if r.fs.NArg() > 0 {
 		fmt.Fprintf(r.fs.Output(), "unexpected argument %q\n", r.fs.Arg(0))
@@ -157,8 +127,11 @@ used for counting only after its test passed.
 `
 
 func dataLogin(args []string, stdout, stderr io.Writer) int {
-	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
+	if len(args) == 0 || wantsHelp(args) {
 		fmt.Fprint(stderr, loginUsage)
+		if len(args) > 0 {
+			return 0
+		}
 		return 2
 	}
 	action := args[0]

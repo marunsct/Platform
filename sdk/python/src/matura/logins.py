@@ -34,9 +34,11 @@ def refused_login(exc: BaseException) -> str | None:
     return "maybe" if type(exc).__name__ == "OperationalError" and "FATAL" in text else None
 
 
-def log_in_again(engine: Any, renew: Callable[[str], Any]) -> None:
+def log_in_again(engine: Any, renew: Callable[[str], Any],
+                 failed: Callable[[Exception], None] | None = None) -> None:
     """Have ``engine`` (sync or async) retry a refused login with the password ``renew(refused password)`` answers
     (awaitable on an async engine). What ``renew`` raises, such as :class:`matura.TenantSuspended`, reaches the caller.
+    ``failed`` sees every failure first and may raise what the caller gets instead.
     """
     held: list[str] = []
 
@@ -48,6 +50,8 @@ def log_in_again(engine: Any, renew: Callable[[str], Any]) -> None:
             try:
                 connection = dialect.connect(*cargs, **params)
             except Exception as exc:
+                if failed is not None:
+                    failed(exc)
                 why = refused_login(exc)
                 if why is None or delay is None:
                     raise

@@ -9,6 +9,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 )
@@ -63,7 +64,8 @@ func OnPrincipal(fn func(r *http.Request, p *Principal) error) MiddlewareOption 
 
 // Middleware verifies the bearer token of every request and puts the principal in the request's context
 // (PrincipalFrom). Requests without a valid token get 401 problem+json; while no signing key can be loaded
-// (ErrKeysUnavailable) they get 503 with Retry-After instead, so that an outage signs nobody out.
+// (ErrKeysUnavailable) they get 503 with Retry-After instead, so that an outage signs nobody out; so they do when the
+// permissions of a token with perms_ref cannot be read (ErrPermissionsUnavailable).
 func Middleware(v *Verifier, opts ...MiddlewareOption) func(http.Handler) http.Handler {
 	var m middleware
 	for _, o := range opts {
@@ -77,6 +79,11 @@ func Middleware(v *Verifier, opts ...MiddlewareOption) func(http.Handler) http.H
 				w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(v.refetch.Seconds()))))
 				// the detail does not say why: that names the endpoint and the network error
 				problem(w, http.StatusServiceUnavailable, "sign-in cannot be checked at the moment; try again")
+				return
+			}
+			if errors.Is(err, ErrPermissionsUnavailable) {
+				w.Header().Set("Retry-After", "5")
+				problem(w, http.StatusServiceUnavailable, "your permissions cannot be read at the moment; try again")
 				return
 			}
 			if err != nil {
@@ -102,7 +109,10 @@ func require(check func(*Principal) error) func(http.Handler) http.Handler {
 				unauthorized(w, invalid("sign in: send Authorization: Bearer <token>"))
 				return
 			}
-			if err := check(p); err != nil {
+			if err := check(p); errors.Is(err, ErrPermissionsNotExpanded) {
+				problem(w, http.StatusInternalServerError, err.Error())
+				return
+			} else if err != nil {
 				problem(w, http.StatusForbidden, err.Error())
 				return
 			}
@@ -111,7 +121,8 @@ func require(check func(*Principal) error) func(http.Handler) http.Handler {
 	}
 }
 
-// RequirePermission answers 403 unless the principal (from Middleware) has every permission ("*" grants all).
+// RequirePermission answers 403 unless the principal (from Middleware) has every permission ("*" grants all). It
+// answers 500 for a token that carries perms_ref when the verifier has no RolePermissions.
 func RequirePermission(permissions ...string) func(http.Handler) http.Handler {
 	return require(func(p *Principal) error { return p.RequirePermission(permissions...) })
 }
@@ -134,7 +145,7 @@ func RequireTenant() func(http.Handler) http.Handler {
 // WebhookHandler receives Matura's signed events (POST /matura/events): it verifies the signature, parses the
 // CloudEvent and hands it to Apply (contract §10.2). It answers 204 (Apply returned nil), 401 (bad signature), 400
 // (not a Matura event: also when Apply's error wraps ErrInvalidEvent or ErrNotRouted) or 500 (any other error, so
-// Matura retries).
+// Matura retries). Empty secrets are not used: a handler with no other one answers every request 500.
 //
 // For the contract tables, maturapg.NewWebhookHandler and maturapg.NewTenantWebhookHandler make one.
 type WebhookHandler struct {
@@ -154,8 +165,12 @@ type WebhookHandler struct {
 	Revocations *Revocations
 }
 
-// NewWebhookHandler returns a handler for one signing secret.
+// NewWebhookHandler returns a handler for one signing secret. It panics when the secret is empty: the setting that holds
+// it is missing.
 func NewWebhookHandler(secret string, apply func(ctx context.Context, e *Event) error) *WebhookHandler {
+	if secret == "" {
+		panic(errEmptySecret)
+	}
 	return &WebhookHandler{Secrets: [][]byte{[]byte(secret)}, Apply: apply}
 }
 
@@ -181,8 +196,13 @@ func (h *WebhookHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if tol <= 0 {
 		tol = SignatureTolerance
 	}
-	sigErr := errors.New("no signing secret configured")
-	for _, s := range h.Secrets {
+	secrets := slices.DeleteFunc(slices.Clone(h.Secrets), func(s []byte) bool { return len(s) == 0 })
+	if len(secrets) == 0 {
+		problem(w, http.StatusInternalServerError, "no signing secret configured")
+		return
+	}
+	var sigErr error
+	for _, s := range secrets {
 		if sigErr = verifySignature(s, r.Header.Get("Matura-Signature"), body, now, tol); sigErr == nil {
 			break
 		}

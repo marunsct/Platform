@@ -12,8 +12,12 @@ from typing import Any
 
 from .errors import no_retry
 
-#: How long a revocation matters: the longest token lifetime plus skew, with margin (seconds).
+#: How long a revocation matters at least: the longest token lifetime plus skew, with margin (seconds). An installation
+#: that accepts longer tokens says so when the set is loaded, and the set then keeps them longer.
 REVOCATION_WINDOW = 15 * 60
+#: How far the clock that sets a token's ``iat`` may be ahead of the one that sets ``not_before`` (seconds); maturad
+#: allows the same.
+REVOCATION_SKEW = 5
 
 
 def _ts(v: Any) -> float:
@@ -25,13 +29,18 @@ def _ts(v: Any) -> float:
     return datetime.fromisoformat(s).timestamp()
 
 
+def _dated(r: dict[str, Any]) -> float | None:
+    """When a revocation takes effect, or None when it does not say so readably."""
+    try:
+        return _ts(r["not_before"])
+    except (KeyError, ValueError):
+        return None
+
+
 def covers(r: dict[str, Any], claims: dict[str, Any]) -> bool:
     """Whether revocation ``r`` stops a token with ``claims``: sub (or act.sub) is its user (with ``actor_id``: sub is
     its user and act.sub that agent), tid its tenant when it names one, sid its session when it names one, and iat is
-    at or before not_before."""
-    iat = claims.get("iat")
-    if not iat:
-        return False
+    at most 5 seconds after not_before. A token without iat counts as issued before it."""
     act = claims.get("act") or {}
     act_sub = act.get("sub") if isinstance(act, dict) else None
     if r.get("actor_id"):
@@ -43,7 +52,8 @@ def covers(r: dict[str, Any], claims: dict[str, Any]) -> bool:
         return False
     if r.get("session_id") and r["session_id"] != claims.get("sid"):
         return False
-    return float(iat) <= _ts(r["not_before"])
+    iat = claims.get("iat")
+    return not isinstance(iat, (int, float)) or iat <= _ts(r["not_before"]) + REVOCATION_SKEW
 
 
 class Revocations:
@@ -51,6 +61,7 @@ class Revocations:
 
     Fill it at start with ``await revs.load(api)`` and keep it current with ``revs.apply(event)`` (the webhook router
     and :class:`matura.Sync` do this when given ``revocations=``) or, without webhooks, with ``revs.poll(api)``.
+    Synchronous code calls ``revs.load_sync(api)`` and ``revs.poll_in_thread(api)`` with a :class:`matura.SyncMaturaAPI`.
     The set is per process and fail-open: a process that has not heard of a revocation accepts the token until it
     expires (contract §2.2). Thread-safe.
     """
@@ -59,14 +70,16 @@ class Revocations:
         self._by_id: dict[str, dict[str, Any]] = {}
         self._lock = threading.Lock()
         self._now = now
+        self._window = REVOCATION_WINDOW
 
     def add(self, *revocations: dict[str, Any]) -> None:
-        cutoff = self._now() - REVOCATION_WINDOW
         with self._lock:
+            cutoff = self._now() - self._window
             for k in [k for k, r in self._by_id.items() if _ts(r["not_before"]) < cutoff]:
                 del self._by_id[k]
             for r in revocations:
-                if r.get("id") and r.get("user_id") and _ts(r["not_before"]) >= cutoff:
+                at = _dated(r)
+                if r.get("id") and r.get("user_id") and at is not None and at >= cutoff:
                     self._by_id[r["id"]] = r
 
     def apply(self, event: dict[str, Any]) -> bool:
@@ -89,8 +102,17 @@ class Revocations:
             return len(self._by_id)
 
     async def load(self, api: Any) -> None:
-        """Fetch the app's recent revocations (``GET /v1/apps/{app}/revocations``) through a :class:`MaturaAPI`."""
-        page = await api.revocations()
+        """Fetch the app's recent revocations (``GET /v1/apps/{app}/revocations``) through a :class:`MaturaAPI`. The set
+        keeps revocations as long as the answer's ``window_seconds`` says, never less than :data:`REVOCATION_WINDOW`."""
+        self._loaded(await api.revocations())
+
+    def load_sync(self, api: Any) -> None:
+        """:meth:`load` through a :class:`SyncMaturaAPI`."""
+        self._loaded(api.revocations())
+
+    def _loaded(self, page: dict[str, Any]) -> None:
+        with self._lock:
+            self._window = max(REVOCATION_WINDOW, int(page.get("window_seconds") or 0))
         self.add(*page.get("items") or [])
 
     async def poll(self, api: Any, interval: float = 5.0,
@@ -109,3 +131,24 @@ class Revocations:
                 if on_error is not None:
                     on_error(exc)
             await asyncio.sleep(interval)
+
+    def poll_in_thread(self, api: Any, interval: float = 5.0,
+                       on_error: Callable[[Exception], Any] | None = None) -> threading.Event:
+        """:meth:`poll` for synchronous code: a daemon thread calls :meth:`load_sync` now and every ``interval`` seconds
+        until the event returned is set. Threads do not survive a fork: call it in each worker process."""
+        if interval <= 0:
+            interval = 5.0
+        stop = threading.Event()
+
+        def run() -> None:
+            while not stop.is_set():
+                try:
+                    with no_retry():  # the next round is the retry
+                        self.load_sync(api)
+                except Exception as exc:  # noqa: BLE001 - polling must outlive any failed load
+                    if on_error is not None:
+                        on_error(exc)
+                stop.wait(interval)
+
+        threading.Thread(target=run, name="matura-revocations", daemon=True).start()
+        return stop

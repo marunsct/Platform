@@ -10,10 +10,10 @@ import { InvalidEvent, type Contract, type Executor } from "./contract.js";
 import type { Transaction } from "./feed.js";
 import type { Principal } from "./principal.js";
 import type { Revocations } from "./revocations.js";
-import { BadSignature, verify as verifySignature } from "./signatures.js";
+import { BadSignature, requireSecret, verify as verifySignature } from "./signatures.js";
 import type { TenantSync } from "./tenant-sync.js";
 import { RoutingError, tenantProblem } from "./tenant.js";
-import { InvalidToken, KeysUnavailable, bearer, type Verifier } from "./tokens.js";
+import { InvalidToken, KeysUnavailable, PermissionsUnavailable, bearer, type Verifier } from "./tokens.js";
 
 /** Request headers as Node (`IncomingMessage.headers`), Express, or fetch (`Headers`) give them. */
 export type HeaderBag = Headers | Record<string, string | string[] | undefined>;
@@ -38,6 +38,18 @@ export class Forbidden extends Error {
 }
 
 /**
+ * The token carries `perms_ref`, and nothing told the SDK which permissions that means (answer 500: it is the app's
+ * configuration, not the caller, that lacks something).
+ */
+export class PermissionsNotExpanded extends Error {
+  readonly status = 500;
+  constructor() {
+    super("this token carries perms_ref: configure RolePermissions");
+    this.name = "PermissionsNotExpanded";
+  }
+}
+
+/**
  * Verify the request's `Authorization: Bearer …` token. Throws `InvalidToken` (401), or `KeysUnavailable` (503, with
  * `retryAfterSeconds`) when no signing key could be loaded.
  */
@@ -45,8 +57,12 @@ export function authenticate(verifier: Verifier, headers: HeaderBag): Promise<Pr
   return Promise.resolve().then(() => verifier.verify(bearer(header(headers, "authorization"))));
 }
 
-/** Throw {@link Forbidden} unless the principal has every permission (`*` grants all). */
+/**
+ * Throw {@link Forbidden} unless the principal has every permission (`*` grants all), or {@link PermissionsNotExpanded}
+ * while its `permsRef` is set.
+ */
 export function requirePermission(principal: Principal, ...permissions: string[]): Principal {
+  if (principal.permsRef && permissions.length) throw new PermissionsNotExpanded();
   const missing = permissions.filter((p) => !principal.has(p));
   if (missing.length) {
     throw new Forbidden(`you need the permission ${missing.join(", ")}; ask a tenant admin for a role that includes it`);
@@ -91,7 +107,8 @@ export interface ErrorAnswer {
 
 /**
  * The answer for a request refused with `InvalidToken` (401), `Forbidden` (403), a tenant that cannot be served
- * (`TenantNotReady` 503, `TenantSuspended` and `NoTenant` 403) or `KeysUnavailable` (503); null for any other error.
+ * (`TenantNotReady` 503, `TenantSuspended` and `NoTenant` 403), `KeysUnavailable` or `PermissionsUnavailable` (503), or
+ * `PermissionsNotExpanded` (500); null for any other error.
  */
 export function errorAnswer(err: unknown): ErrorAnswer | null {
   const answer = (status: number, detail: string, headers: Record<string, string> = {}): ErrorAnswer => ({
@@ -103,6 +120,10 @@ export function errorAnswer(err: unknown): ErrorAnswer | null {
   if (err instanceof KeysUnavailable) {
     return answer(503, "sign-in cannot be checked at the moment; try again", { "retry-after": String(Math.ceil(err.retryAfterSeconds)) });
   }
+  if (err instanceof PermissionsUnavailable) {
+    return answer(503, "your permissions cannot be read at the moment; try again", { "retry-after": String(err.retryAfterSeconds) });
+  }
+  if (err instanceof PermissionsNotExpanded) return answer(500, err.message);
   if (err instanceof Forbidden) return answer(403, err.message);
   return tenantProblem(err);
 }
@@ -241,7 +262,7 @@ function problem(status: number, detail: string): WebhookResponse {
  * `POST /matura/events`: verify the signature, parse the CloudEvent and apply it (contract §10.2).
  * Answers 204 (applied, or already applied), 401 (bad signature), 400 (not a Matura event) or 413 (larger than
  * `maxBytes`).
- * Database errors are thrown, so the framework answers 5xx and Matura retries.
+ * Database errors are thrown, so the framework answers 5xx and Matura retries. An empty secret, or none, throws here.
  */
 export function webhookHandler(opts: WebhookHandlerOptions): (
   rawBody: string | Uint8Array,
@@ -253,6 +274,8 @@ export function webhookHandler(opts: WebhookHandlerOptions): (
     throw new Error("webhookHandler needs tenants, or a contract with a transaction or a db");
   }
   const secrets = Array.isArray(opts.secret) ? opts.secret : [opts.secret];
+  if (!secrets.length) throw new Error("webhookHandler needs a signing secret");
+  secrets.forEach(requireSecret);
   const maxBytes = opts.maxBytes !== undefined && opts.maxBytes > 0 ? opts.maxBytes : 1 << 20;
   return async (rawBody, headers) => {
     const size = typeof rawBody === "string" ? Buffer.byteLength(rawBody, "utf8") : rawBody.byteLength;

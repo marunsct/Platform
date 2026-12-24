@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -98,7 +99,8 @@ class Principal:
         return self.actor is not None
 
     def has(self, permission: str) -> bool:
-        """True when the token grants ``permission`` (or ``*``). With ``perms_ref`` use :meth:`expand` first."""
+        """True when the token grants ``permission`` (or ``*``). While ``perms_ref`` is set the permissions
+        are not known: give the verifier ``role_permissions``, or use :meth:`expand` first."""
         return "*" in self.permissions or permission in self.permissions
 
     def has_tenant_role(self, *roles: str) -> bool:
@@ -108,8 +110,9 @@ class Principal:
         """Fill ``permissions`` from the app's role table when the token carried ``perms_ref`` (over 40 perms)."""
         if not self.perms_ref:
             return self
-        perms: set[str] = set()
-        for r in self.roles:
-            perms.update(role_permissions.get(r, ()))
-        out = ("*",) if "*" in perms else tuple(sorted(perms))
-        return replace(self, permissions=out, perms_ref=None)
+        return self.with_permissions(p for r in self.roles for p in role_permissions.get(r, ()))
+
+    def with_permissions(self, permissions: Iterable[str]) -> Principal:
+        """The principal with these permissions in place of ``perms_ref``: sorted, each once, or only ``*``."""
+        perms = set(permissions)
+        return replace(self, permissions=("*",) if "*" in perms else tuple(sorted(perms)), perms_ref=None)

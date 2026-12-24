@@ -63,11 +63,23 @@ client := matura.NewClient(maturaURL, "notes", secret)
 go revs.Poll(ctx, client, "notes", 0, onError)   // loads now, then every 5 s until ctx ends
 ```
 
+A revocation covers tokens issued up to 5 seconds after it, and with a set a token without `iat` is refused. The set keeps
+revocations for 15 minutes, or longer when the loaded list says so.
+
 `Middleware` answers 401 problem+json for a missing or bad token; `RequirePermission`, `RequireRole`,
 `RequireTenantRole` and `RequireTenant` answer 403. Check permissions (`p.Has("note.write")`, `*` grants all), not
 role names. Outside a middleware chain: `matura.Authenticate(ctx, verifier, r)` and `p.RequirePermission(...)`, which
-return errors wrapping `ErrInvalidToken` and `ErrForbidden`. When a token carries `perms_ref` instead of `perms`, call
-`p.Expand(rolePermissions)` with the permissions per role from `matura_app_role`. The raw claims are in `p.Claims`.
+return errors wrapping `ErrInvalidToken` and `ErrForbidden`.
+
+A token with over 40 permissions carries `perms_ref` instead of `perms`. Give the verifier a source for them, or
+`RequirePermission` answers 500 for such a token (`ErrPermissionsNotExpanded`). `maturapg.RolePermissions` reads
+`matura_app_role` and keeps it for 60 seconds; while it cannot be read, `Middleware` answers 503:
+
+```go
+matura.VerifierOptions{…, RolePermissions: maturapg.RolePermissions(appPool)} // or your own func(ctx, roles) ([]string, error)
+```
+
+The raw claims are in `p.Claims`.
 
 Access to an app is only through roles. Your manifest's `owner_role` is the role an organisation's **owners** hold
 without a grant; `default_role` is only the role Matura suggests when an admin gives one, never granted by itself. A
@@ -97,8 +109,17 @@ It answers for the token's app and user only; the app's secret is not sent.
 
 ## Create the contract tables
 
+Shared mode needs **two database roles**: the owner of the tables, and a runtime role that row-level security binds. With one
+role for both, every query sees every tenant's rows.
+
+```sql
+CREATE ROLE notes_owner LOGIN PASSWORD '…';                    -- migrations, webhooks, Sync
+CREATE ROLE notes_app   LOGIN NOBYPASSRLS PASSWORD '…';        -- requests; then GRANT it the tables it uses
+```
+
 ```go
-err := contract.Create(ctx, ownerPool, true) // true: shared-mode row-level security
+err := contract.Create(ctx, ownerPool, true)     // true: shared-mode row-level security
+err = maturapg.CheckRuntimeRole(ctx, appPool)    // at start-up: an error if the policies do not bind this role
 ```
 
 `matura.PostgresSQL` and `matura.PostgresSharedRLSSQL` are `docs/contract/sql/postgres.sql` and
@@ -117,7 +138,8 @@ err := maturapg.WithPrincipalTenant(r.Context(), appPool, func(tx pgx.Tx) error 
 ```
 
 Both run `set_config('matura.tenant_id', $1, true)` at the start of the transaction (`maturapg.SetTenant` does it in a
-transaction you already have). Connect `appPool` as a role that owns nothing and has no `BYPASSRLS`, and `ownerPool`
+transaction you already have). The first use of a pool runs `CheckRuntimeRole` and logs an error when it
+fails (`maturapg.AllowOwnerRole(pool)` turns that off, for an app that filters by tenant itself). Connect `ownerPool`
 as the owner of the tables: the contract tables' policies do not bind it, so the webhook handler and `Sync`, which
 write every tenant's rows, use it. `ApplyPrincipal` also works as the runtime role inside the principal's own
 tenant transaction.
@@ -155,13 +177,19 @@ err = tenants.WithTenant(ctx, job.TenantID, run)
   that separation ([guide](../../docs/guide/designing-apps-for-matura.md#73-storage-modes)).
 - Errors wrap `ErrTenantNotReady`, `ErrTenantSuspended`, `ErrNoTenant` or `ErrNotRouted` (app-managed storage is not
   routed).
-- Credentials are kept in memory and asked for again after `MaxAge` (60 s). Pass every event you receive to
-  `tenants.HandleEvent` and a change takes effect at once in that process. While maturad cannot be reached, a tenant
-  already served is served until its credentials expire, at most an hour.
+- Credentials are kept in memory and used for `MaxAge` (60 s) at most without maturad confirming them; a tenant in
+  steady use never waits for that, since they are renewed beside the requests from 45 s on. A refusal (suspended, not
+  ready) is remembered for 5 s. Pass every event you receive to `tenants.HandleEvent` and a change takes effect at once
+  in that process. While maturad cannot be reached, a tenant already served is served until its credentials expire, at
+  most an hour.
 - Matura replaces database passwords in place (`expires_at`). A refused login is not passed on: the password is asked
   for again and the connection retried before your code runs, so a rotation fails no request.
-- `TenantPoolOptions` bounds the pools (`MaxPools` 200, one in use is never closed; `IdleTimeout` 10 minutes;
-  `MaxConns` 5 per schema or database tenant, `SharedMaxConns` 10) and `Configure` adjusts each pool (TLS, tracing).
+- `TenantPoolOptions` bounds the pools (`MaxPools` 200, one in use is never closed; `IdleTimeout` 60 s, and 10 minutes
+  for the shared tenants' pool; `MaxConns` 5 per schema or database tenant, `SharedMaxConns` 10) and `Configure` adjusts
+  each pool (TLS, tracing). Set `Replicas` to the number of processes of your app: when a tenant's plan has a
+  `connection_limit`, each pool then keeps to its part of it. A transaction that gets no connection within
+  `AcquireTimeout` (5 s), or whose database takes no more, fails with `ErrTenantNotReady` (503).
+  [Sizing](../../docs/guide/sizing.md#connections-of-your-apps).
 
 ## A cache per tenant (Valkey or Redis 7+)
 
@@ -197,7 +225,7 @@ contract.On("matura.placement.provisioned", func(ctx context.Context, db maturap
 
 The handler checks `Matura-Signature` (5 minutes tolerance), refuses a body over 1 MiB (`MaxBytes`), skips event ids
 already in `matura_inbox`, applies the change with the version rule and runs your hooks in one transaction. It answers 204, 401 (bad signature), 400 (not a Matura event) or 500 (database or
-hook error, so Matura retries; `OnError` sees it). Hooks are registered by object (`"membership"`), exact type or
+hook error, so Matura retries; `OnError` sees it). An empty secret panics when the handler is made. Hooks are registered by object (`"membership"`), exact type or
 `"*"`.
 
 **Changing the signing secret.** An operator gives the endpoint a new one with
@@ -220,6 +248,10 @@ client := matura.NewClient("https://id.example.com", "notes", os.Getenv("MATURA_
 sync := &maturapg.Sync{Client: client, App: "notes", Contract: contract, DB: ownerPool}
 n, err := sync.CatchUp(ctx, 0) // at start-up and hourly; snapshots first, and again if the cursor expired (HTTP 410)
 ```
+
+An event of a tenant that cannot be applied (its hook fails) holds back that tenant only; the next run starts with it. An
+event that lacks a needed field is skipped. `CatchUp` logs both; `sync.CatchUpReport` returns them (`Applied`, `Skipped`,
+`Blocked`). The error is for what concerns every tenant.
 
 `client.Changes` and `client.SnapshotPage` are the raw calls, `client.SnapshotPages` reads a snapshot a page at a time
 (1,000 rows a page by default; `Sync.SnapshotLimit`), `client.Index` the whole index, and `matura.SnapshotEvents`
@@ -253,6 +285,9 @@ It writes as the owner of each storage, after your migrations created the tables
 the feed: one that is unreachable, suspended, not migrated or whose hook fails is in `report.Waiting` or
 `report.Failed`, holds nobody back, and gets the same changes later; new and moved storage gets a full copy. The handler
 answers 204 although a storage could not be written, so **run `CatchUp` periodically** or that event is lost.
+A run that ends early, in a long first copy too, is continued by the next. `Timeout` (30 s) bounds each step (a page of
+a tenant's copy, a storage's part of a feed page), not a whole copy. A catch-up stays connected to up to `Connections`
+(32) storages while it runs. Webhooks go by placements asked for at most a minute ago; the tenant's own events end that.
 `report.Retiring` lists tenants being deleted. `AppManaged` gives the URL of storage the app created itself.
 
 ## Data placement

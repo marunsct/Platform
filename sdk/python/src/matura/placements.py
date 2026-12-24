@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """What routing needs to know about a tenant's data (technical specification §7.5): the errors a tenant can meet, the
-credentials, the credential cache and the pool bookkeeping. No database driver here; :mod:`matura.db` uses it.
+credentials, the credential caches and the pool bookkeeping. No database driver here; :mod:`matura.db` uses it.
 
 The one rule everything below serves: what was fetched for a tenant is only ever used for that tenant. Cache entries
 are keyed by the tenant id, and only the pool of shared mode, whose role is the same for every shared tenant, is used
@@ -9,19 +9,24 @@ by more than one.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import logging
+import os
 import threading
 import time
 import uuid
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
 import httpx
 
-from .errors import problem_name
+from .errors import no_retry, problem_name
+
+log = logging.getLogger("matura")
 
 MODES = ("shared", "schema", "database")
 
@@ -54,7 +59,7 @@ class TenantNotReady(TenantError):
 
     retry_after = 5
 
-    def __init__(self, tenant: str, detail: str, state: str | None = None):
+    def __init__(self, tenant: str | None, detail: str, state: str | None = None):
         super().__init__(tenant, detail)
         self.state = state
 
@@ -95,6 +100,8 @@ class Credentials:
     mode: str
     search_path: str | None = None
     expires_at: datetime | None = None
+    #: how many connections the tenant's own role may have open in all; 0: no limit, as in shared mode
+    connection_limit: int = 0
 
     @classmethod
     def from_response(cls, tenant: str, c: dict[str, Any]) -> Credentials:
@@ -113,7 +120,8 @@ class Credentials:
             raise RoutingError(f"credentials for tenant {tenant} have an unreadable expires_at") from None
         return cls(host=str(c["host"]), port=int(c["port"]), sslmode=str(c.get("sslmode") or "require"),
                    database=str(c["database"]), user=str(c["user"]), password=str(c["password"]), mode=c["mode"],
-                   search_path=c.get("search_path") or None, expires_at=at)
+                   search_path=c.get("search_path") or None, expires_at=at,
+                   connection_limit=max(int(c.get("connection_limit") or 0), 0))
 
     @property
     def search_path_setting(self) -> str:
@@ -122,10 +130,12 @@ class Credentials:
         return '"' + str(self.search_path).replace('"', '""') + '", public'
 
     def pool_key(self, tenant: str) -> tuple[Any, ...]:
-        """Which pool serves these credentials. Only shared-mode tenants can have the same key."""
+        """Which pool serves these credentials. Only shared-mode tenants can have the same key. A changed password or
+        connection limit, the last two, gets a new pool; the rest says which role on which server it is."""
         owner = None if self.mode == "shared" else tenant
         digest = hashlib.sha256(self.password.encode()).hexdigest()
-        return (owner, self.mode, self.host, self.port, self.sslmode, self.database, self.user, digest)
+        limit = 0 if owner is None else self.connection_limit
+        return (owner, self.mode, self.host, self.port, self.sslmode, self.database, self.user, digest, limit)
 
 
 def check_placement(tenant: str, placement: dict[str, Any], states: tuple[str, ...] = ("ready",)) -> None:
@@ -159,74 +169,249 @@ def classify(tenant: str, exc: Exception) -> tuple[TenantError | None, bool]:
     return None, isinstance(exc, httpx.TransportError)
 
 
-@dataclass
+def passes(tenant: str, exc: BaseException) -> bool:
+    """Whether what failed may pass by itself: maturad cannot be reached or gave no answer in time."""
+    return isinstance(exc, TimeoutError) or (isinstance(exc, Exception) and classify(tenant, exc)[1])
+
+
+@dataclass(eq=False)
 class _Entry:
-    credentials: Credentials
-    refresh_at: float  # ask maturad again after this (monotonic seconds)
-    stale_until: float  # while maturad cannot be reached, usable until this
+    credentials: Any
+    refresh_at: float  # renew beside the callers after this (monotonic seconds)
+    wait_at: float  # callers wait for the renewal after this
+    valid_until: float
 
 
-class CredentialCache:
-    """Credentials by tenant. Asked for again after ``max_age`` seconds or their ``expires_at``, whichever is first, so
-    a suspension is noticed within ``max_age`` even if no event arrives. While maturad cannot be reached, credentials
-    already held are used until ``expires_at``, at most ``STALE`` seconds after they were fetched. Thread safe."""
+@dataclass(eq=False)
+class _Flight:
+    """One fetch, for everyone who waits for it."""
 
+    owner: Any  # the event loop, or the process, it runs in
+    done: Any  # an asyncio.Event or a threading.Event
+    credentials: Any = None
+    error: Exception | None = None
+    runner: Any = None  # keeps an asyncio.Task alive
+
+    def result(self) -> Any:
+        if self.error is not None:
+            raise self.error.with_traceback(None)  # others raise it too
+        return self.credentials
+
+
+class _CredentialCache:
+    """What maturad answered for each tenant: :class:`CredentialCache` and :class:`SyncCredentialCache`.
+
+    Credentials are given at once until they are ``max_age`` seconds old, and from three quarters of that on they are
+    renewed beside the callers, one fetch per tenant at a time. So a tenant in steady use never waits, and what maturad
+    decided meanwhile (a suspension) holds within ``max_age``. Older ones wait for their renewal, and are given only
+    while maturad cannot be reached, until they expire or are ``LIMIT`` old. A refusal takes them away and is
+    remembered for a moment.
+
+    ``fetch(tenant)`` asks maturad. ``refused`` is told of each tenant whose credentials were dropped because maturad
+    refused it. ``changing`` is the refusal of a tenant that was forgotten each time it was fetched.
+    """
+
+    #: The pause after a refresh that failed because maturad could not be reached.
     RETRY = 5.0
-    STALE = 3600.0
+    #: The longest a refusal answers without asking maturad again.
+    REMEMBERED = 5.0
+    #: How long credentials are used at most while maturad cannot be reached.
+    LIMIT = 3600.0
+    #: How long a caller waits for the renewal of credentials older than ``max_age`` but still valid: a maturad that has
+    #: not answered by then counts as one that cannot be reached.
+    PATIENCE = 1.0
+    #: The longest one fetch takes (:class:`SyncCredentialCache`: the API client's timeout says).
+    FETCH_TIME = 10.0
+    #: How often an answer that an event made doubtful is asked for again.
+    ATTEMPTS = 3
+    #: How many remembered refusals there are before the expired ones are cleared out.
+    SWEPT = 1000
 
-    def __init__(self, max_age: float = 60.0, clock: Callable[[], float] = time.monotonic):
+    def __init__(self, fetch: Callable[[str], Any], max_age: float = 60.0, *,
+                 refused: Callable[[str], Any] | None = None,
+                 changing: str = "the organisation's data placement is changing; try again",
+                 clock: Callable[[], float] = time.monotonic):
         self.max_age = max_age
         self.clock = clock
+        self._fetch = fetch
+        self._refused = refused
+        self._changing = changing
+        self._pid = os.getpid()
         self._lock = threading.Lock()
         self._entries: dict[str, _Entry] = {}
+        self._refusals: dict[str, tuple[Exception, float]] = {}
         self._generation: dict[str, int] = {}
-
-    def fresh(self, tenant: str) -> Credentials | None:
-        with self._lock:
-            e = self._entries.get(tenant)
-            return e.credentials if e and self.clock() < e.refresh_at else None
-
-    def stale(self, tenant: str) -> Credentials | None:
-        """The credentials to go on with after a failure that may pass, and not to try again for a few seconds."""
-        with self._lock:
-            e = self._entries.get(tenant)
-            now = self.clock()
-            if not e or now >= e.stale_until:
-                return None
-            e.refresh_at = min(now + self.RETRY, e.stale_until)
-            return e.credentials
-
-    def generation(self, tenant: str) -> int:
-        with self._lock:
-            return self._generation.get(tenant, 0)
-
-    def put(self, tenant: str, credentials: Credentials, generation: int) -> bool:
-        """Keep an answer, unless the tenant was invalidated since ``generation`` was read: the answer may predate it."""
-        with self._lock:
-            if self._generation.get(tenant, 0) != generation:
-                return False
-            now = self.clock()
-            left = (credentials.expires_at - datetime.now(UTC)).total_seconds() if credentials.expires_at else 0.0
-            left = min(max(left, 0.0), self.STALE)
-            self._entries[tenant] = _Entry(credentials, now + min(self.max_age, left), now + left)
-            return True
-
-    def drop(self, tenant: str) -> None:
-        with self._lock:
-            self._entries.pop(tenant, None)
+        self._flights: dict[str, _Flight] = {}
 
     def expire(self, tenant: str, password: str) -> None:
         """The server refused this password: ask maturad again before it is used for another connection."""
         with self._lock:
             e = self._entries.get(tenant)
             if e and e.credentials.password == password:
-                e.refresh_at = 0.0
+                e.refresh_at = e.wait_at = float("-inf")
 
     def invalidate(self, tenant: str) -> None:
-        """Forget the tenant, including any answer still on its way."""
+        """Forget the tenant, a refusal included, and do not use an answer still on its way."""
         with self._lock:
             self._entries.pop(tenant, None)
+            self._refusals.pop(tenant, None)
             self._generation[tenant] = self._generation.get(tenant, 0) + 1
+
+    def _look(self, tenant: str, owner: Any, event: Callable[[], Any]) -> tuple[_Entry | None, _Flight | None, bool, bool]:
+        """What is held of the tenant, the fetch under way, whether the caller must start it, and whether to wait for
+        it. Raises a refusal that is remembered."""
+        with self._lock:
+            now = self.clock()
+            refusal = self._refusals.get(tenant)
+            if refusal is not None and now < refusal[1]:
+                raise refusal[0].with_traceback(None)
+            e = self._entries.get(tenant)
+            if e is not None and now >= e.valid_until:
+                e = None
+            if e is not None and now < e.refresh_at:
+                return e, None, False, False
+            flight = self._flights.get(tenant)
+            new = flight is None or flight.owner != owner  # one of a loop, or a parent process, that is gone never ends
+            if new:
+                flight = self._flights[tenant] = _Flight(owner, event())
+            return e, flight, new, e is None or now >= e.wait_at
+
+    def _enough(self, tenant: str, e: _Entry) -> bool:
+        """A caller has waited long enough: whether it may have what is held (not when it was forgotten meanwhile)."""
+        with self._lock:
+            if self._entries.get(tenant) is not e:
+                return False
+            e.wait_at = self.clock() + self.RETRY
+            return True
+
+    def _asked(self, tenant: str) -> int:
+        with self._lock:
+            return self._generation.get(tenant, 0)
+
+    def _settle(self, tenant: str, flight: _Flight, generation: int, answer: Any, failure: Exception | None) -> bool:
+        """Keep what a fetch brought and say what its callers get; False when it may predate :meth:`invalidate`."""
+        verdict: Exception | None = None
+        passing = False
+        if failure is not None:
+            verdict, passing = classify(tenant, failure)
+            passing = passing or isinstance(failure, TimeoutError)
+            if verdict is not None:
+                verdict.__cause__ = failure
+            else:
+                verdict = failure
+        with self._lock:
+            if self._generation.get(tenant, 0) != generation:
+                return False
+            now = self.clock()
+            if verdict is None:
+                left = (answer.expires_at - datetime.now(UTC)).total_seconds() if answer.expires_at else 0.0
+                left = max(left, 0.0)
+                age = min(self.max_age, left)
+                self._entries[tenant] = _Entry(answer, now + age * 0.75, now + age, now + min(left, self.LIMIT))
+                self._refusals.pop(tenant, None)
+                flight.credentials = answer
+            elif passing:
+                e = self._entries.get(tenant)
+                if e is not None and now < e.valid_until:
+                    e.refresh_at, e.wait_at = now + self.RETRY, e.valid_until
+                    flight.credentials = e.credentials
+                    log.warning("matura: cannot refresh the credentials of tenant %s, using those held: %s", tenant,
+                                failure)
+                else:
+                    self._entries.pop(tenant, None)
+                    flight.error = verdict
+            else:
+                self._entries.pop(tenant, None)
+                asked = getattr(verdict, "retry_after", None) if isinstance(verdict, TenantError) else None
+                if len(self._refusals) >= self.SWEPT:
+                    self._refusals = {t: r for t, r in self._refusals.items() if now < r[1]}
+                self._refusals[tenant] = (verdict, now + min(asked or self.REMEMBERED, self.REMEMBERED))
+                flight.error = verdict
+        if verdict is not None and not passing and self._refused is not None:
+            self._refused(tenant)
+        return True
+
+    def _land(self, tenant: str, flight: _Flight) -> None:
+        """The flight is over, whatever came of it."""
+        with self._lock:
+            if self._flights.get(tenant) is flight:
+                del self._flights[tenant]
+        if flight.credentials is None and flight.error is None:
+            flight.error = TenantNotReady(tenant, self._changing)
+        flight.done.set()
+
+
+class CredentialCache(_CredentialCache):
+    """Credentials by tenant, for code on one event loop; ``fetch`` is awaited."""
+
+    _fetch: Callable[[str], Awaitable[Any]]
+
+    async def get(self, tenant: str) -> Any:
+        """The tenant's credentials, or raises why there are none."""
+        loop = asyncio.get_running_loop()
+        e, flight, new, wait = self._look(tenant, loop, asyncio.Event)
+        if new:
+            assert flight is not None
+            flight.runner = loop.create_task(self._fly(tenant, flight))  # a caller that is cancelled does not end it
+        if e is not None:
+            if not wait:
+                return e.credentials
+            try:
+                await asyncio.wait_for(flight.done.wait(), self.PATIENCE)
+            except TimeoutError:
+                if self._enough(tenant, e):
+                    return e.credentials
+        await flight.done.wait()
+        return flight.result()
+
+    async def _fly(self, tenant: str, flight: _Flight) -> None:
+        try:
+            for _ in range(self.ATTEMPTS):
+                generation, answer, failure = self._asked(tenant), None, None
+                try:
+                    with no_retry():  # credentials already held serve instead, and a caller is waiting
+                        answer = await asyncio.wait_for(self._fetch(tenant), self.FETCH_TIME)
+                except Exception as exc:  # noqa: BLE001 - _settle says what it means
+                    failure = exc
+                if self._settle(tenant, flight, generation, answer, failure):
+                    return
+        finally:
+            self._land(tenant, flight)
+
+
+class SyncCredentialCache(_CredentialCache):
+    """Credentials by tenant, for threads: each fetch runs on one of its own. Thread safe."""
+
+    def get(self, tenant: str) -> Any:
+        """The tenant's credentials, or raises why there are none."""
+        if self._pid != os.getpid():  # a forked worker has none of its parent's threads, which may have held the lock
+            self._lock, self._pid = threading.Lock(), os.getpid()
+        e, flight, new, wait = self._look(tenant, self._pid, threading.Event)
+        if new:
+            assert flight is not None
+            try:
+                threading.Thread(target=self._fly, args=(tenant, flight), daemon=True, name="matura-credentials").start()
+            except RuntimeError:  # no more threads, or the interpreter is shutting down
+                self._fly(tenant, flight)
+        if e is not None:
+            if not wait or (not flight.done.wait(self.PATIENCE) and self._enough(tenant, e)):
+                return e.credentials
+        flight.done.wait()
+        return flight.result()
+
+    def _fly(self, tenant: str, flight: _Flight) -> None:
+        try:
+            for _ in range(self.ATTEMPTS):
+                generation, answer, failure = self._asked(tenant), None, None
+                try:
+                    with no_retry():
+                        answer = self._fetch(tenant)
+                except Exception as exc:  # noqa: BLE001 - _settle says what it means
+                    failure = exc
+                if self._settle(tenant, flight, generation, answer, failure):
+                    return
+        finally:
+            self._land(tenant, flight)
 
 
 def event_tenant(event: dict[str, Any]) -> str | None:
@@ -255,12 +440,16 @@ class Pool:
 
 class PoolRegistry:
     """The pools in use, least recently used first. A pool is only closed when nobody holds it: every method returns the
-    resources the caller must now close. Thread safe; it never closes or awaits anything itself."""
+    resources the caller must now close. Thread safe; it never closes or awaits anything itself.
+
+    A pool unused for ``idle_seconds`` is closed; ``shared_idle_seconds`` is for one that several tenants use (its key
+    names no owner), and the same when left out."""
 
     def __init__(self, max_pools: int = 200, idle_seconds: float = 600.0,
-                 clock: Callable[[], float] = time.monotonic):
+                 clock: Callable[[], float] = time.monotonic, *, shared_idle_seconds: float | None = None):
         self.max_pools = max_pools
         self.idle_seconds = idle_seconds
+        self.shared_idle_seconds = idle_seconds if shared_idle_seconds is None else shared_idle_seconds
         self.clock = clock
         self._lock = threading.Lock()
         self._pools: OrderedDict[tuple[Any, ...], Pool] = OrderedDict()
@@ -277,7 +466,7 @@ class PoolRegistry:
             if self.closed:
                 raise RuntimeError("the tenant router is closed")
             previous = self._owned.get(tenant)
-            if previous is not None and previous != key:  # new password, server or mode: the old pool goes
+            if previous is not None and previous != key:  # new password, limit, server or mode: the old pool goes
                 self._retire(previous)
                 del self._owned[tenant]
             pool = self._pools.get(key)
@@ -332,7 +521,8 @@ class PoolRegistry:
         now = self.clock()
         excess = len(self._pools) - self.max_pools
         for key, pool in list(self._pools.items()):
-            if pool.leases == 0 and (excess > 0 or now - pool.used_at >= self.idle_seconds):
+            idle = self.shared_idle_seconds if key[0] is None else self.idle_seconds
+            if pool.leases == 0 and (excess > 0 or now - pool.used_at >= idle):
                 self._retire(key)
                 if key[0] is not None and self._owned.get(key[0]) == key:
                     del self._owned[key[0]]

@@ -19,6 +19,8 @@ const SignatureTolerance = 5 * time.Minute
 // ErrBadSignature: the webhook is not from Matura, was changed, or is too old (answer 401 and do not apply it).
 var ErrBadSignature = errors.New("bad webhook signature")
 
+var errEmptySecret = errors.New("matura: the webhook signing secret is empty; is its setting missing?")
+
 func mac(secret []byte, t string, body []byte) []byte {
 	m := hmac.New(sha256.New, secret)
 	m.Write([]byte(t + "."))
@@ -36,12 +38,15 @@ func Sign(secret []byte, at time.Time, body []byte) string {
 // VerifySignature checks a Matura-Signature header (contract §10.2) at now within SignatureTolerance. Matura sends one
 // v1 value for each secret it signs with: after an operator rotates the endpoint's secret (:rotate-secret), the new
 // secret's first and the replaced one's until it expires, so a receiver holding either accepts the event. A header is
-// accepted when any one matches. Errors wrap ErrBadSignature.
+// accepted when any one matches. Errors wrap ErrBadSignature, except the one for an empty secret.
 func VerifySignature(secret []byte, header string, body []byte, now time.Time) error {
 	return verifySignature(secret, header, body, now, SignatureTolerance)
 }
 
 func verifySignature(secret []byte, header string, body []byte, now time.Time, tolerance time.Duration) error {
+	if len(secret) == 0 {
+		return errEmptySecret
+	}
 	if header == "" {
 		return fmt.Errorf("%w: missing Matura-Signature", ErrBadSignature)
 	}

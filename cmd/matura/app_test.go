@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -55,6 +56,14 @@ func realMaturad(t *testing.T, opts ...func(*api.Server)) *httptest.Server {
 	srv := httptest.NewServer(server.Handler())
 	t.Cleanup(srv.Close)
 	return srv
+}
+
+// onTerminal has the command believe that a person reads its output.
+func onTerminal(t *testing.T, yes bool) {
+	t.Helper()
+	old := isTerminal
+	isTerminal = func(io.Writer) bool { return yes }
+	t.Cleanup(func() { isTerminal = old })
 }
 
 func runApp(t *testing.T, stdin string, args ...string) (int, string, string) {
@@ -157,6 +166,7 @@ func TestAppApplyClient(t *testing.T) {
 	t.Setenv("MATURA_TOKEN", "")
 	t.Setenv("MATURA_DEV_USER", uuid.NewString())
 	file := writeFile(t, "ledger.yaml", strings.Replace(ledgerYAML, "public_client: true", "public_client: false", 1))
+	onTerminal(t, true)
 
 	code, out, stderr := runApp(t, "", "apply", "--dry-run", file)
 	if code != 0 || !strings.Contains(out, "client ledger would be created") || strings.Contains(out, "secret (shown once") {
@@ -199,6 +209,7 @@ func TestAppApplyWebhook(t *testing.T) {
 	t.Setenv("MATURA_TOKEN", "")
 	t.Setenv("MATURA_DEV_USER", uuid.NewString())
 	file := writeFile(t, "ledger.yaml", ledgerYAML+"integration:\n  profile: oidc\nevents:\n  webhook_url: https://ledger.example.test/events\n")
+	onTerminal(t, true)
 
 	code, out, stderr := runApp(t, "", "apply", "--dry-run", file)
 	if code != 0 || !strings.Contains(out, "webhook https://ledger.example.test/events would be created") ||
@@ -237,5 +248,94 @@ func TestAppApplyOldServerAndRedirects(t *testing.T) {
 	}
 	if code, _, stderr := runApp(t, "", "apply", "--url", srv.URL+"/moved", file); code != 2 || followed {
 		t.Fatalf("redirect: %d followed=%v %s", code, followed, stderr)
+	}
+}
+
+// TestAppApplySecretsStayOutOfLogs: where nobody reads the output, a secret that would be made stops the apply before
+// anything is applied, or goes to a file only its owner can read; it is never in the output unless asked for.
+func TestAppApplySecretsStayOutOfLogs(t *testing.T) {
+	fake := keycloaktest.New(t)
+	kc, err := keycloak.New(keycloak.Config{BaseURL: fake.URL, Realm: keycloaktest.Realm,
+		ClientID: keycloaktest.ClientID, ClientSecret: keycloaktest.ClientSecret})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := realMaturad(t, func(s *api.Server) { s.SetKeycloak(kc, fake.Issuer()) })
+	t.Setenv("MATURA_URL", srv.URL)
+	t.Setenv("MATURA_TOKEN", "")
+	t.Setenv("MATURA_DEV_USER", uuid.NewString())
+	onTerminal(t, false)
+	confidential := strings.Replace(ledgerYAML, "public_client: true", "public_client: false", 1) +
+		"integration:\n  profile: oidc\nevents:\n  webhook_url: https://ledger.example.test/events\n"
+	named := func(slug string) string {
+		return writeFile(t, slug+".yaml", strings.Replace(confidential, "slug: ledger", "slug: "+slug, 1))
+	}
+	public := writeFile(t, "open.yaml", strings.Replace(ledgerYAML, "slug: ledger", "slug: open", 1))
+	ledger := named("ledger")
+	told := func(text string) bool { // the fake Keycloak's secrets, and maturad's
+		return strings.Contains(text, "whsec_") || strings.Contains(text, "shown once") && !strings.Contains(text, "not printed")
+	}
+
+	for _, more := range [][]string{nil, {"--json"}} {
+		code, out, stderr := runApp(t, "", append([]string{"apply", public, ledger}, more...)...)
+		if code != 2 || out != "" || told(stderr) || !strings.Contains(stderr, "a secret would be made") ||
+			!strings.Contains(stderr, "--secrets-file") {
+			t.Fatalf("%v: exit %d\n%s%s", more, code, out, stderr)
+		}
+	}
+	// nothing was applied, not even the first file
+	if code, out, stderr := runApp(t, "", "apply", public); code != 0 || !strings.Contains(out, "open: registered") {
+		t.Fatalf("without a secret: exit %d\n%s%s", code, out, stderr)
+	}
+	// JSON on a terminal is as likely to be piped or kept: the same
+	onTerminal(t, true)
+	if code, out, _ := runApp(t, "", "apply", "--json", ledger); code != 2 || out != "" {
+		t.Errorf("JSON on a terminal: exit %d %s", code, out)
+	}
+	onTerminal(t, false)
+
+	file := filepath.Join(t.TempDir(), "secrets.json")
+	read := func() map[string]map[string]string {
+		t.Helper()
+		info, err := os.Stat(file)
+		if err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+			t.Fatalf("the secrets file: %v %v", info, err)
+		}
+		raw, _ := os.ReadFile(file)
+		var got map[string]map[string]string
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	code, out, stderr := runApp(t, "", "apply", "--secrets-file", file, ledger)
+	first := read()["ledger"]
+	if code != 0 || first["client_secret"] == "" || !strings.HasPrefix(first["webhook_secret"], "whsec_") ||
+		!strings.Contains(out, "in "+file) || strings.Contains(out+stderr, first["client_secret"]) ||
+		strings.Contains(out+stderr, first["webhook_secret"]) {
+		t.Fatalf("exit %d %v\n%s%s", code, first, out, stderr)
+	}
+	// another app's go beside them, with --json too, and applying again changes nothing
+	code, out, stderr = runApp(t, "", "apply", "--json", "--secrets-file", file, named("books"), ledger)
+	got := read()
+	if code != 0 || got["ledger"]["client_secret"] != first["client_secret"] || got["books"]["client_secret"] == "" ||
+		strings.Contains(out, got["books"]["webhook_secret"]) || strings.Contains(out, `"secret"`) || !strings.Contains(out, `"created": true`) {
+		t.Fatalf("exit %d %v\n%s%s", code, got, out, stderr)
+	}
+	// asked for, they are printed
+	code, out, _ = runApp(t, "", "apply", "--json", "--show-secrets", named("notes"))
+	if code != 0 || !strings.Contains(out, "whsec_") {
+		t.Errorf("--show-secrets: exit %d %s", code, out)
+	}
+
+	// a file that is something else, or cannot be written, stops the apply
+	other := writeFile(t, "other.json", `{"name": "my-package"}`)
+	for _, f := range []string{other, filepath.Join(t.TempDir(), "no", "such", "directory"), t.TempDir()} {
+		if code, out, stderr = runApp(t, "", "apply", "--secrets-file", f, named("never")); code != 2 || out != "" {
+			t.Errorf("%s: exit %d\n%s%s", f, code, out, stderr)
+		}
+	}
+	if raw, _ := os.ReadFile(other); string(raw) != `{"name": "my-package"}` {
+		t.Errorf("a file of something else was changed: %s", raw)
 	}
 }

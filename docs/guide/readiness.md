@@ -17,8 +17,8 @@ see, and an auditor decides.
 ```sh
 go build -o matura ./cmd/matura
 export MATURA_URL=https://matura.example.com     # default http://localhost:6001
-export MATURA_TOKEN=<operator token>             # an operator token with the scope readiness:read (kubernetes.md,
-                                                  # "Scripts and CI"), or an operator's own access token
+./matura login                                    # or MATURA_TOKEN: an operator token with the scope readiness:read
+                                                  # (kubernetes.md, "Scripts and CI")
 ./matura check                                    # table of controls, then each gap with its fix and docs link
 ./matura check --json                             # the report as JSON
 ./matura check --oscal > readiness.oscal.json     # OSCAL 1.1.2 assessment results

@@ -312,8 +312,15 @@ type listFlag []string
 func (l *listFlag) String() string     { return strings.Join(*l, ",") }
 func (l *listFlag) Set(v string) error { *l = append(*l, v); return nil }
 
+// defaultAddr is this computer only: whoever reaches the provider is signed in as anyone it knows.
+const defaultAddr = "127.0.0.1:9400"
+
+func server(addr string, h http.Handler) *http.Server {
+	return &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: 10 * time.Second}
+}
+
 func main() {
-	addr := flag.String("addr", ":9400", "listen address")
+	addr := flag.String("addr", defaultAddr, "listen address: it signs in whoever asks, so let nobody else reach it")
 	issuer := flag.String("issuer", "http://localhost:9400", "the issuer URL clients reach it at")
 	var users, clients listFlag
 	flag.Var(&users, "user", "a person, email[:name[:group,group]] (repeatable; default ana@example.test)")
@@ -349,5 +356,5 @@ func main() {
 	}
 	p.Choose = *choose
 	fmt.Fprintf(os.Stderr, "matura-mockidp: issuer %s, %d people, clients %s (test use only)\n", p.Issuer, len(people), clients.String())
-	log.Fatal(http.ListenAndServe(*addr, p.Handler()))
+	log.Fatal(server(*addr, p.Handler()).ListenAndServe())
 }

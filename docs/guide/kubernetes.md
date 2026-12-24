@@ -369,7 +369,7 @@ account another account uses) offer a way back; adds `FEDERATED_IDENTITY_LINK`, 
 `_ERROR` forms and `CODE_TO_TOKEN_ERROR` to the event types the realm keeps, when it keeps a list; and adds Matura's
 event listener `matura-events` to the realm's listeners, so that sign-ins reach maturad's audit log
 ([sign-in events](#sign-in-events)); and switches off the password grant of Keycloak's client `admin-cli` in this realm
-(not in the master realm, where administrators use it). Flows that exist are not edited, a theme or home address chosen by hand is kept,
+(not in the master realm, where administrators use it); and adds the client `matura-cli` of `matura login`. Flows that exist are not edited, a theme or home address chosen by hand is kept,
 listeners you added are kept, and users and sessions are left alone. Reach the admin address as in
 [Reaching Keycloak's administration](#reaching-keycloaks-administration). The Compose stack runs it at every `up`
 (the service `keycloak-realm-update`).
@@ -379,7 +379,7 @@ listeners you added are kept, and users and sessions are left alone. Reach the a
 | Setting | Chart | Meaning |
 |---|---|---|
 | `MATURA_EVENT_SOURCE` | `maturad.eventSource` | the `source` of the CloudEvents maturad sends to apps; default `matura://installation/main` (the chart: `matura://installation/<release>`) |
-| `MATURA_MAX_TOKEN_LIFETIME` | `maturad.maxTokenLifetime` | the longest an access token may live (`exp` minus `iat`), 1m to 24h, default 10m; longer ones answer 401. Revocations are kept to match. Apps' SDKs keep them 15 minutes, so stay at 10m or below |
+| `MATURA_MAX_TOKEN_LIFETIME` | `maturad.maxTokenLifetime` | the longest an access token may live (`exp` minus `iat`), 1m to 24h, default 10m; longer ones answer 401. Revocations are kept to match. Apps' SDKs do so once they have loaded the list; one fed by webhooks alone keeps them 15 minutes, so stay at 10m or below |
 
 ### Changed Secrets
 
@@ -641,6 +641,22 @@ that was open before the role was given is not asked again; end it (admin consol
 operator who lost every factor uses a recovery code; without one, a Keycloak administrator deletes the credential
 (Users → the user → Credentials) and the next sign-in sets up a new one.
 
+### Signing in from the command line
+
+```sh
+export MATURA_URL=https://id.example.com
+matura login          # opens your browser; asks for your second factor
+matura doctor         # address, clocks, sign-in, operator role, second factor, versions: what is wrong and how to fix it
+matura logout
+```
+
+`matura login` signs you in as yourself with the realm's public client `matura-cli` (authorisation code with PKCE, back to
+a port of `127.0.0.1`) and keeps the sign-in in `matura/<host>.json` in your configuration directory (`~/.config`, on macOS
+`~/Library/Application Support`, on Windows `%AppData%`), readable by you only. The commands of `matura` renew it as they use it; it ends when Keycloak's
+session does (30 minutes without use, unless you changed the realm). `MATURA_TOKEN` and `MATURA_DEV_USER` win over it. On
+a server without a browser use `matura login --no-browser --port 8765` through `ssh -L 8765:127.0.0.1:8765`. A realm
+imported earlier needs [the update](#updating-an-existing-realm) once: until then Keycloak answers "Client not found".
+
 ### Scripts and CI
 
 `matura`, `scripts/backup.sh --report` and your own scripts send `MATURA_TOKEN` as a bearer token. Give each job an
@@ -651,14 +667,13 @@ CI variable is then that job's few routes until the token is revoked, not an ope
 In the portal: **Installation** → **Operator tokens** → **New token**. The token is shown once. Or by the API:
 
 ```sh
-# as an operator, with your own access token (signed in with the second factor) in $OP_ACCESS_TOKEN
-curl -fsS -X POST "$MATURA_URL/admin/v1/operator-tokens" -H "Authorization: Bearer $OP_ACCESS_TOKEN" \
-  -H 'Content-Type: application/json' \
-  -d '{"name": "release pipeline", "scopes": ["apps:write", "readiness:read"]}' | jq -r .secret
+matura login          # as an operator
+matura token create --name "release pipeline" --scope apps:write,readiness:read --token-file ./token
 ```
 
-The answer shows the token (`mop_` and 43 characters) once and maturad keeps only its hash: put it in your CI's
-secret store as `MATURA_TOKEN`. `expires_at` sets an earlier end. The scopes:
+The token (`mop_` and 43 characters) is written to the file, which only you can read, and never printed; maturad keeps
+only its hash. Put it in your CI's secret store as `MATURA_TOKEN` and delete the file. `--expires-in 720h` sets an
+earlier end. (The API: `POST /admin/v1/operator-tokens`.) The scopes:
 
 | Scope | Reaches |
 |---|---|
@@ -680,8 +695,7 @@ member of an organisation (its members, apps, audit log). There it answers 403 `
 scope a route needs. An unknown, expired or revoked token answers 401, and wrong guesses count against the address
 as wrong app secrets do. What a token does is recorded with the actor kind `operator-token` and the token's id; its
 making, first use and revocation are in the installation log (`operator_token.created`, `.used_first`, `.revoked`).
-`GET /admin/v1/operator-tokens` lists the tokens (never the tokens themselves), `DELETE /admin/v1/operator-tokens/{id}`
-revokes one, and readiness reports those nothing has used for 30 days (`install-operator-tokens`). An installation
+`matura token list` lists the tokens (never the tokens themselves), `matura token revoke ID` revokes one, and readiness reports those nothing has used for 30 days (`install-operator-tokens`). An installation
 holds at most 100 live ones; make the next before one expires.
 
 **A person's sign-in instead.** A job can also sign in as an account of its own that holds the operator role, through
@@ -852,7 +866,8 @@ the person, the client and the address Keycloak saw:
 
 - in the log of the organisation the sign-in was for, when the person is an active member of it;
 - otherwise in the log of each organisation of theirs that has the client's app enabled, or whose own portal the client
-  is; a sign-in to the installation's portal (`matura-console`), and a sign-out that names no client, is recorded in
+  is; a sign-in to the installation's portal (`matura-console`) or command line (`matura-cli`), and a sign-out that names
+  no client, is recorded in
   every organisation the person belongs to;
 - otherwise, and for an account maturad does not know (a mistyped address, say), in the installation log only.
 

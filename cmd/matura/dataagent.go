@@ -117,7 +117,7 @@ func dataAgent(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	urlFile := fs.String("database-url-file", "", "a file that holds the database URL (instead of the variable)")
 	fs.Usage = func() { fmt.Fprint(stderr, agentUsage); fs.PrintDefaults() }
 	if err := fs.Parse(args); err != nil {
-		return dataParseStatus(err)
+		return parseStatus(err)
 	}
 	if fs.NArg() > 0 {
 		return dataFail(stderr, "agent", 2, fmt.Errorf("unexpected argument %q", fs.Arg(0)))
@@ -204,13 +204,6 @@ type agentClient struct {
 
 // agentCallTimeout is how long one call to maturad may take.
 const agentCallTimeout = 30 * time.Second
-
-type apiError struct {
-	Status int
-	Detail string
-}
-
-func (e *apiError) Error() string { return fmt.Sprintf("maturad answered %d: %s", e.Status, e.Detail) }
 
 var errCursorExpired = errors.New("the change-feed cursor expired")
 
@@ -443,7 +436,10 @@ func (e connectError) Error() string { return "cannot connect to the database ("
 // errorCode names an error by a code and nothing the database said.
 func errorCode(err error) string {
 	var pg *pgconn.PgError
+	var refusedBy *apiError
 	switch {
+	case errors.As(err, &refusedBy): // 401: the app's client id or secret, 404: its slug
+		return fmt.Sprintf("maturad-%d", refusedBy.Status)
 	case errors.As(err, &pg):
 		switch pg.Code {
 		case "28P01", "28000":

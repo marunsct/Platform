@@ -568,7 +568,10 @@ realm=keycloak/realm/matura-realm.json
 check "S11 the realm holds no default secret" bash -c "! grep -E '\"secret\"[^,]*:[^\"]*\"[^\"]*:' $realm && ! grep -q development-secret $realm"
 check "S11 placeholders use the form Keycloak resolves (\${VAR}, not \${env.VAR})" bash -c "! grep -qF '\${env.' $realm"
 
-check "S13 no localhost in the production realm" bash -c "! grep -qE 'localhost|127\.0\.0\.1' $realm"
+check "S13 no localhost in the production realm but the redirect of matura login" python3 -I -c "
+import json; r=json.load(open('$realm')); c={x['clientId']:x for x in r['clients']}
+assert c['matura-cli'].pop('redirectUris')==['http://127.0.0.1/*']
+assert not [w for w in ('localhost','127.0.0.1') if w in json.dumps(r)]"
 check "S13 no demo client and no unconfigured provider" bash -c "! grep -qE 'agentcanvas|set-me' $realm"
 check "S13 the portal's redirect URIs come from the public URL" grep -qF '"${MATURA_PUBLIC_URL}/portal/*"' $realm
 has "S13 the chart gives Keycloak the public URL" 'MATURA_PUBLIC_URL, value: "https://id.example.com"' --set publicURL=https://id.example.com/
@@ -788,6 +791,13 @@ assert c['matura-console']['attributes']['post.logout.redirect.uris']=='https://
 assert 'agentcanvas' not in c"
   check "S13 a portal sign-in request on the public URL is accepted" bash -c "docker exec $name bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080; printf \"GET /realms/matura/protocol/openid-connect/auth?client_id=matura-console&response_type=code&scope=openid&code_challenge_method=S256&code_challenge=47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU&redirect_uri=https%%3A%%2F%%2Fid.example.com%%2Fportal%%2Fcallback HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n\" >&3; head -n1 <&3' | grep -q ' 200 '"
   check "S13 the agent consent page's sign-in request is accepted" bash -c "docker exec $name bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080; printf \"GET /realms/matura/protocol/openid-connect/auth?client_id=matura-console&response_type=code&scope=openid&code_challenge_method=S256&code_challenge=47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU&redirect_uri=https%%3A%%2F%%2Fid.example.com%%2Fagents%%2Fconsent HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n\" >&3; head -n1 <&3' | grep -q ' 200 '"
+  # Keycloak takes any port of 127.0.0.1 for the redirect of matura login, and no other address
+  for to in 200:http%3A%2F%2F127.0.0.1%3A49152%2Fcallback 400:http%3A%2F%2Flocalhost%3A49152%2Fcallback \
+      400:https%3A%2F%2Fid.example.com%2Fcallback; do
+    answer=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$(docker port $name 8080/tcp | sed -n 's/.*://p' |
+      head -n1)/realms/matura/protocol/openid-connect/auth?client_id=matura-cli&response_type=code&scope=openid&code_challenge_method=S256&code_challenge=47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU&redirect_uri=${to#*:}")
+    check "S22 the redirect ${to#*:} of matura login answers ${to%%:*}" [ "$answer" = "${to%%:*}" ]
+  done
   live "S13 the chart's realm has no social provider, Google configured or not" "
 import json,sys; assert json.loads(sys.argv[3] or '[]')==[]"
   # B6: a client that fails to sign in and a change an administrator makes are both kept, the change without what it set

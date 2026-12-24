@@ -17,6 +17,11 @@ export class BadSignature extends Error {
 export type Secret = string | Uint8Array;
 export type Body = string | Uint8Array;
 
+/** Throws for an empty signing secret: anyone could sign with it. */
+export function requireSecret(secret: Secret): void {
+  if (!secret?.length) throw new Error("matura: the webhook signing secret is empty; is its setting missing?");
+}
+
 function mac(secret: Secret, t: string, body: Body): string {
   const h = createHmac("sha256", secret);
   h.update(`${t}.`);
@@ -44,6 +49,7 @@ export interface VerifyOptions {
  * accepts the event. A header is accepted when any one matches.
  */
 export function verify(secret: Secret, body: Body, header: string | null | undefined, opts: VerifyOptions = {}): void {
+  requireSecret(secret);
   if (!header) throw new BadSignature("missing Matura-Signature");
   let t = "";
   const sigs: string[] = [];

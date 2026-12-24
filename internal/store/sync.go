@@ -248,7 +248,13 @@ type SnapshotQuery struct {
 	Tenant uuid.UUID
 	Limit  int    // 0: the whole snapshot in one answer, refused with ErrTooManyRows above SnapshotCap rows
 	Page   string // the previous page's NextPage
+	// Users, with a tenant and without Limit and Page: only the rows of those of these people who are its members
+	// (SnapshotUsersCap at most), and no other part. nil: the snapshot.
+	Users []uuid.UUID
 }
+
+// SnapshotUsersCap is the most people one SnapshotQuery names.
+const SnapshotUsersCap = 100
 
 // SnapshotCap is the most rows a snapshot answers without a limit, and the largest limit a page takes (a variable for
 // tests).
@@ -327,6 +333,10 @@ func (s *Store) AppSnapshot(ctx context.Context, app App, q SnapshotQuery) (Snap
 			if out.AppStatus != "enabled" {
 				return nil
 			}
+			if q.Users != nil {
+				_, _, err := out.readPart(ctx, tx, q, app, "users", uuid.Nil, len(q.Users))
+				return err
+			}
 			p, err := scanPlacement(tx.QueryRow(ctx, `SELECT `+placementCols+` FROM binding WHERE tenant_id = $1
 				AND app_id = $2 AND service = 'main'`, q.Tenant, app.ID))
 			switch {
@@ -339,7 +349,7 @@ func (s *Store) AppSnapshot(ctx context.Context, app App, q SnapshotQuery) (Snap
 		parts := snapshotParts[q.Tenant == uuid.Nil]
 		left := size
 		for ; part < len(parts); part, after = part+1, uuid.Nil {
-			n, last, err := out.readPart(ctx, tx, app, q.Tenant, parts[part], after, left+1)
+			n, last, err := out.readPart(ctx, tx, q, app, parts[part], after, left+1)
 			if err != nil {
 				return err
 			}
@@ -366,8 +376,9 @@ func (s *Store) AppSnapshot(ctx context.Context, app App, q SnapshotQuery) (Snap
 
 // readPart appends up to limit rows of one part after an id and returns how many it read and, when it read limit,
 // the id of the last row a page cut before the extra one keeps.
-func (out *Snapshot) readPart(ctx context.Context, tx pgx.Tx, app App, tenantID uuid.UUID, part string, after uuid.UUID,
+func (out *Snapshot) readPart(ctx context.Context, tx pgx.Tx, q SnapshotQuery, app App, part string, after uuid.UUID,
 	limit int) (int, uuid.UUID, error) {
+	tenantID := q.Tenant
 	var keys []uuid.UUID
 	var err error
 	switch part {
@@ -417,7 +428,8 @@ func (out *Snapshot) readPart(ctx context.Context, tx pgx.Tx, app App, tenantID 
 		}
 	case "users":
 		rows, qerr := tx.Query(ctx, `SELECT `+userCols+` FROM app_user WHERE id IN
-			(SELECT user_id FROM membership WHERE tenant_id = $1 AND status <> 'removed') AND id > $2 ORDER BY id LIMIT $3`, tenantID, after, limit)
+			(SELECT user_id FROM membership WHERE tenant_id = $1 AND status <> 'removed') AND id > $2
+			AND ($4::uuid[] IS NULL OR id = ANY($4)) ORDER BY id LIMIT $3`, tenantID, after, limit, q.Users)
 		if qerr != nil {
 			return 0, uuid.Nil, qerr
 		}

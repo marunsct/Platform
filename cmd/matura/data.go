@@ -45,7 +45,7 @@ commands:
   delete   delete an organisation's rows by the map (--tenant ID --confirm-org ID, the same id again), or
            --dry-run: the counts, in the order the deletion takes, and nothing written
 
-commands that ask maturad (MATURA_URL, MATURA_TOKEN):
+commands that ask maturad (MATURA_URL; matura login or MATURA_TOKEN):
   login    register, test or remove the login Matura counts with (matura data login set|test|remove)
   approve  approve an app's data map by its hash: a person's decision, never a token's
   run      queue a plan or a check of one organisation's rows (--app, --tenant, --kind plan|check, --wait)
@@ -186,7 +186,7 @@ func pickMap(m store.Manifest, service string) (string, datamap.Map, error) {
 func dataLint(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	f := newDataFlags("lint", stderr, false)
 	if err := f.fs.Parse(args); err != nil {
-		return dataParseStatus(err)
+		return parseStatus(err)
 	}
 	m, err := loadManifest(*f.manifest, stdin)
 	if err != nil {
@@ -218,13 +218,6 @@ func dataLint(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 func manifestStatus(err error) int {
 	if errors.As(err, new(errManifest)) {
 		return 1
-	}
-	return 2
-}
-
-func dataParseStatus(err error) int {
-	if errors.Is(err, flag.ErrHelp) {
-		return 0
 	}
 	return 2
 }
@@ -286,7 +279,7 @@ func dataRun(cmd string, args []string, stdin io.Reader, stdout, stderr io.Write
 		f.fs.StringVar(&progressFile, "progress", "", "a file to write the report to after every batch")
 	}
 	if err := f.fs.Parse(args); err != nil {
-		return dataParseStatus(err)
+		return parseStatus(err)
 	}
 	if f.fs.NArg() > 0 {
 		return dataFail(stderr, cmd, 2, fmt.Errorf("unexpected argument %q", f.fs.Arg(0)))
@@ -420,7 +413,7 @@ func dataGrants(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fromDB := f.fs.Bool("from-database", false, "read the database (as its owner, or a login that sees the "+
 		"catalogue) to add primary keys, the contract tables and the columns the app's policies read")
 	if err := f.fs.Parse(args); err != nil {
-		return dataParseStatus(err)
+		return parseStatus(err)
 	}
 	if *role == "" {
 		return dataFail(stderr, "grants", 2, errors.New("--role is required"))

@@ -343,7 +343,6 @@ def test_another_celery_apps_tasks_are_left_alone():
 def test_for_each_tenant_goes_on_past_a_tenant_that_cannot():
     api = API()
     api.tenants = [A, B, C]
-    api.failing[B] = failure(409, "tenant-suspended")
     jobs = made(api)
     sent = []
 
@@ -352,12 +351,28 @@ def test_for_each_tenant_goes_on_past_a_tenant_that_cannot():
         pass
 
     def apply_async(*_, **__):
-        if jobs.current().tenant_id == C:
+        if jobs.current().tenant_id == B:
             raise OSError("broker gone")
         sent.append(jobs.current().tenant_id)
 
     work.apply_async = apply_async
-    assert jobs.for_each_tenant(work) == 1 and sent == [A]
+    assert jobs.for_each_tenant(work) == 2 and sent == [A, C]
+
+
+def test_for_each_tenant_asks_maturad_for_the_tenants_only():
+    api = API()
+    api.tenants = [str(uuid.uuid4()) for _ in range(1000)]
+    database = Database()
+    jobs = made(api, database=database)
+    sent = []
+
+    @jobs.task
+    def work():
+        pass
+
+    work.apply_async = lambda *_, **__: sent.append(jobs.current().tenant_id)
+    assert jobs.for_each_tenant(work) == 1000 and sent == api.tenants
+    assert api.asked == [] and database.sessions == [], "the worker checks each tenant when its task comes"
 
 
 def test_dedicated_tenants_have_their_own_queue(monkeypatch):

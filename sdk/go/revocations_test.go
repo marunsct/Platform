@@ -54,7 +54,7 @@ func TestRevocationsStopTokens(t *testing.T) {
 	if _, err := v.Verify(ctx, tok(user, other, old, nil)); err != nil {
 		t.Fatalf("another tenant's token stopped: %v", err)
 	}
-	if _, err := v.Verify(ctx, tok(user, tid, time.Now().Add(2*time.Second), nil)); err != nil {
+	if _, err := v.Verify(ctx, tok(user, tid, time.Now().Add(10*time.Second), nil)); err != nil {
 		t.Fatalf("a token issued after the revocation is refused: %v", err)
 	}
 

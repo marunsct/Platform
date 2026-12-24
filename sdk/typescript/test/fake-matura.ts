@@ -22,6 +22,8 @@ export interface FakeTenant {
   user: string;
   owner: string;
   schema?: string;
+  /** The connection limit its credentials say. */
+  limit?: number;
 }
 
 export class FakeMatura {
@@ -137,7 +139,7 @@ export class FakeMatura {
   }
 
   reset(): void {
-    for (const t of this.tenants.values()) Object.assign(t, { state: "ready", manager: "platform", suspended: false });
+    for (const t of this.tenants.values()) Object.assign(t, { state: "ready", manager: "platform", suspended: false, limit: undefined });
     this.calls.length = 0;
     this.down = false;
     this.before = undefined;
@@ -169,7 +171,7 @@ export class FakeMatura {
     return answer(200, {
       host: this.admin.hostname, port: Number(this.admin.port || 5432), sslmode: "disable", database: t.database,
       user, password: this.passwords.get(user), mode: t.mode,
-      ...(t.schema ? { search_path: t.schema } : {}),
+      ...(t.schema ? { search_path: t.schema } : {}), ...(t.limit ? { connection_limit: t.limit } : {}),
       expires_at: new Date(Date.now() + 3_600_000).toISOString(),
     });
   }

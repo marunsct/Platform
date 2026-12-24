@@ -122,6 +122,9 @@ good keys while the endpoint is unreachable.
   went to another replica, delivery or a load failed, or it has just started, accepts the token until it expires: at
   most 5 minutes plus leeway after it was issued. Verification does not call Matura and keeps working when Matura is
   down.
+- **What a revocation covers:** tokens issued up to 5 seconds after its `not_before`, as Keycloak's clock may be ahead of
+  the database's. A verifier with a revocation set refuses a token without `iat`. Keep a revocation as long as the list's
+  `window_seconds` says, 15 minutes at least.
 - **To hear of revocations in every process:** load the set at start and poll it
   (`GET /v1/apps/{app}/revocations`, every 5 seconds by default: `Poll` in Go, `poll` in TypeScript and Python).
   Webhooks and the change feed also carry them, but each delivery reaches only the process that receives or reads it.
@@ -300,7 +303,8 @@ CREATE TABLE matura_app_role (                     -- this app's roles as define
 -- bookkeeping
 CREATE TABLE matura_sync_cursor (
     stream       text PRIMARY KEY,                 -- 'changes': this database's or schema's place in the feed;
-                                                    -- 'copy:<tenant>': where that tenant's full copy was made (§7)
+                                                    -- 'copy:<tenant>': where that tenant's full copy was made (§7);
+                                                    -- 'blocked:<tenant>': where a tenant waits whose event failed
     cursor       text NOT NULL,
     synced_at    timestamptz NOT NULL
 );
@@ -308,6 +312,7 @@ CREATE TABLE matura_inbox (                        -- processed event ids, for i
     event_id     text PRIMARY KEY,
     received_at  timestamptz NOT NULL
 );
+CREATE INDEX matura_inbox_received ON matura_inbox (received_at);
 CREATE TABLE matura_contract (                     -- which contract version this database has
     version      text PRIMARY KEY,
     applied_at   timestamptz NOT NULL
@@ -423,7 +428,7 @@ Delivered as signed webhooks (TS7c) and, from M5, NATS subjects `matura.<tenant>
 | `matura.binding.requested`, `.provisioned`, `.ready`, `.retiring`, `.deleted` | one tenant's binding of one of the app's services, named in `service` (doc 02 §7.9); for the service `main` sent beside the placement event. They change no contract table |
 | `matura.app.manifest.updated` | the app's manifest (permission catalogue, settings) changed |
 | `matura.app.role.created`, `.updated`, `.deleted` | a role was created or edited in Matura; the app updates `matura_app_role`, and new tokens carry the new `perms` |
-| `matura.revocation.created` | tokens were revoked before they expire (technical specification §21): refuse tokens whose `sub` or `act.sub` is `user_id`, whose `tid` is `tenant_id` and `sid` is `session_id` when those are set, and whose `iat` is at or before `not_before`. Nothing to store in the contract tables; the SDKs keep these in memory for 15 minutes. `GET /v1/apps/{app}/revocations` lists the recent ones at start-up |
+| `matura.revocation.created` | tokens were revoked before they expire (technical specification §21): refuse tokens whose `sub` or `act.sub` is `user_id`, whose `tid` is `tenant_id` and `sid` is `session_id` when those are set, and whose `iat` is at most 5 seconds after `not_before` (§2.2). Nothing to store in the contract tables; the SDKs keep these in memory. `GET /v1/apps/{app}/revocations` lists the recent ones at start-up |
 
 Webhook headers: `Matura-Signature: t=<unix>,v1=<hex HMAC-SHA256 of "t.body">`, `Matura-Event-Id`. After an operator
 rotates the endpoint's secret the header carries one `v1` for each secret Matura signs with, the new secret's first and
@@ -504,7 +509,8 @@ placement, in that order (`users` leaves out people who left; their memberships,
 that never had the app answers 404. `limit` (at most 5,000) rows come per page and `next_page` continues it, passed
 back as `page`; apply each page as it comes, in a transaction of its own, and continue the feed from the `cursor` of
 the index's first page. Without `limit` the whole snapshot comes in one answer, or `422 too-many-rows` when it holds
-more than 5,000 rows: a snapshot is never cut. Each page also carries `as_of_version`, the newest version handed out
+more than 5,000 rows: a snapshot is never cut. With `tenant` and `users` (1 to 100 user ids separated by commas) it
+answers the rows of those of them who are the tenant's members, and no other rows. Each page also carries `as_of_version`, the newest version handed out
 when it began.
 
 **What a snapshot cannot carry as rows, and how it is repaired.** Applying a snapshot adds and updates rows. When
@@ -527,13 +533,17 @@ would on the event: Matura waits for that (except for a service whose data map s
 deletes itself). A row the repair touches keeps its version, so any later change of it
 still applies.
 
+**An event that cannot be applied** holds back its own tenant only. The SDKs' `Sync` applies each event in a savepoint: one
+that lacks a needed field is skipped and reported; when a tenant's event fails (a hook, say), that tenant's later events
+wait and the others go on, and the next catch-up starts with those. A failing event of no tenant stops the feed.
+
 The SDKs' `Sync` and plain webhook receivers write to the one database they are given: enough when every tenant is in
 `shared` mode. In `schema` and `database` modes the contract tables live in each tenant's storage (§3), and the SDKs'
 `TenantSync` (with its webhook receiver) takes each change to the right one (technical specification §7.8). An app
 without an SDK does the same by these rules:
 
 1. A tenant's changes go to its storage only; app roles and the manifest to every storage; a user's changes to the
-   storages that have the user, and the profile is read from the tenant's snapshot when a membership brings a new one.
+   storages that have the user, and the profile is read from the snapshot (`users`) when a membership brings a new one.
 2. Each storage keeps its own cursor and moves it only past changes committed there. Read the feed from the lowest.
 3. A new or moved storage, an expired cursor and a tenant that enables the app again need the tenant's snapshot.
 4. Answer a webhook 2xx once the signature and tenant check out, even if the tenant's storage is unavailable, and run
@@ -691,7 +701,8 @@ The Node recipe shows the token-type check; the others need the same one (`typ` 
    record the id, in one transaction.
 
 `docs/contract/test-vectors.json` (TS7e) holds signed sample events and sample tokens, so each implementation can be
-tested without a running Matura. Its `fields`, `quota` and `problems` sections give values of field encryption under
+tested without a running Matura. `invalid_events` are to be refused before anything is written, and
+`revocation` and `perms_ref` say what a verifier makes of revocations and of tokens without `perms`. The `fields`, `quota` and `problems` sections give values of field encryption under
 tenant keys (technical specification §9.2), the entitlement, usage and quota calls, and error answers, for a client
 that makes those calls too.
 

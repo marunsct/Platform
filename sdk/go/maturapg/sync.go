@@ -5,8 +5,12 @@ package maturapg
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -61,6 +65,10 @@ func prune(ctx context.Context, c *Contract, transaction func(func(pgx.Tx) error
 // Sync keeps the contract tables current from the change feed: Bootstrap once, then CatchUp at start-up and hourly.
 // Each page is applied and its cursor stored in one transaction, so a crash repeats at most one page. DB connects as
 // a role that may write every tenant's rows (the owner role in shared mode).
+//
+// One tenant holds nobody back: when an event of a tenant cannot be applied (its hook fails, say), that tenant's events
+// wait, in order, and the others go on. Its place in the feed is kept in matura_sync_cursor, under "blocked:<tenant>",
+// and the next catch-up starts with it. An event that lacks what the contract needs is skipped.
 type Sync struct {
 	Client   *matura.Client
 	App      string // the app's slug (its client id), as in /v1/apps/{app}/changes
@@ -133,44 +141,207 @@ func (s *Sync) Bootstrap(ctx context.Context) (string, error) {
 		if err := s.Contract.Reconcile(ctx, tx, index, listedIn(index)); err != nil {
 			return err
 		}
+		// every tenant is as the snapshot has it: none waits for an event any more
+		if _, err := tx.Exec(ctx, `DELETE FROM matura_sync_cursor WHERE starts_with(stream, $1)`,
+			s.blockedStream("")); err != nil {
+			return err
+		}
 		return s.Contract.SaveCursor(ctx, tx, cursor, s.Stream)
 	})
 	return cursor, err
 }
 
-// CatchUp applies every change after the stored cursor (bootstrapping first when there is none, or when it expired)
-// and returns how many events were new. maxPages 0 means 1000. At most once an hour it then prunes matura_inbox
-// (Contract.PruneInbox); a failure of that is logged and not returned.
+// FeedReport is what one catch-up did.
+type FeedReport struct {
+	Applied int               // events that were new
+	Skipped map[string]string // event id: why it is invalid; it is not tried again
+	Blocked map[string]string // tenant: why its events wait; the next catch-up tries again
+}
+
+// OK reports whether every event read was applied.
+func (r *FeedReport) OK() bool { return len(r.Skipped) == 0 && len(r.Blocked) == 0 }
+
+func newFeedReport() *FeedReport {
+	return &FeedReport{Skipped: map[string]string{}, Blocked: map[string]string{}}
+}
+
+func (r *FeedReport) add(o *FeedReport) {
+	r.Applied += o.Applied
+	maps.Copy(r.Skipped, o.Skipped)
+	maps.Copy(r.Blocked, o.Blocked)
+}
+
+// blockedStream is where a blocked tenant's place in the feed is kept; with no tenant, what all of them start with.
+func (s *Sync) blockedStream(tenant string) string {
+	if stream := streamOr(s.Stream); stream != "changes" {
+		return stream + ":blocked:" + tenant
+	}
+	return "blocked:" + tenant
+}
+
+// blockedTenants returns the tenants whose events wait, with the cursor each goes on from.
+func (s *Sync) blockedTenants(ctx context.Context, tx pgx.Tx) (map[string]string, error) {
+	prefix := s.blockedStream("")
+	rows, err := tx.Query(ctx, `SELECT stream, cursor FROM matura_sync_cursor WHERE starts_with(stream, $1)`, prefix)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	var stream, cursor string
+	_, err = pgx.ForEachRow(rows, []any{&stream, &cursor}, func() error {
+		out[strings.TrimPrefix(stream, prefix)] = cursor
+		return nil
+	})
+	return out, err
+}
+
+// applyOne applies one event in a savepoint. An invalid event is noted as skipped; the failure of a tenant's event is
+// noted as blocking that tenant; the error returned is one that stops the feed.
+func (s *Sync) applyOne(ctx context.Context, tx pgx.Tx, e *matura.Event, report *FeedReport) error {
+	if _, err := tx.Exec(ctx, `SAVEPOINT matura_event`); err != nil {
+		return err
+	}
+	ok, err := s.Contract.Apply(ctx, tx, e)
+	if err == nil {
+		_, err = tx.Exec(ctx, `RELEASE SAVEPOINT matura_event`)
+	}
+	if err == nil {
+		if ok {
+			report.Applied++
+		}
+		return nil
+	}
+	if ctx.Err() != nil {
+		return err
+	}
+	if _, lost := tx.Exec(ctx, `ROLLBACK TO SAVEPOINT matura_event`); lost != nil {
+		return err // the connection is gone: nobody's event is at fault
+	}
+	switch tenant := strings.ToLower(e.TenantID); {
+	case errors.Is(err, matura.ErrInvalidEvent):
+		report.Skipped[e.ID] = err.Error()
+	case tenant != "":
+		report.Blocked[tenant] = err.Error()
+	default:
+		return fmt.Errorf("matura: apply event %s: %w", e.ID, err)
+	}
+	return nil
+}
+
+// resume gives a blocked tenant the events it waits for, up to the cursor the others are at or the end of the feed.
+func (s *Sync) resume(ctx context.Context, tenant, cursor, others string, maxPages int, report *FeedReport) error {
+	stream := s.blockedStream(tenant)
+	for range maxPages {
+		page, err := s.Client.Changes(ctx, s.App, cursor, s.Limit)
+		if err != nil {
+			return err
+		}
+		done := !page.HasMore || page.NextCursor == others
+		part := newFeedReport()
+		err = pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+			for _, e := range page.Items {
+				if e == nil || !strings.EqualFold(e.TenantID, tenant) {
+					continue
+				}
+				if err := s.applyOne(ctx, tx, e, part); err != nil {
+					return err
+				}
+				if len(part.Blocked) > 0 {
+					return nil // it stays at the start of this page
+				}
+			}
+			if done { // unless another process moved it meanwhile
+				_, err := tx.Exec(ctx, `DELETE FROM matura_sync_cursor WHERE stream = $1 AND cursor = $2`, stream, cursor)
+				return err
+			}
+			return s.Contract.SaveCursor(ctx, tx, page.NextCursor, stream)
+		})
+		if err != nil {
+			return err
+		}
+		report.add(part)
+		if done || len(part.Blocked) > 0 {
+			return nil
+		}
+		cursor = page.NextCursor
+	}
+	report.Blocked[tenant] = "it has not caught up yet"
+	return nil
+}
+
+// CatchUp is CatchUpReport for callers that only count the new events: it logs the events skipped and the tenants
+// blocked.
 func (s *Sync) CatchUp(ctx context.Context, maxPages int) (int, error) {
+	report, err := s.CatchUpReport(ctx, maxPages)
+	for id, why := range report.Skipped {
+		slog.Default().Warn("matura: skipped an invalid event", "event", id, "err", why)
+	}
+	for tenant, why := range report.Blocked {
+		slog.Default().Error("matura: the events of a tenant wait for the next catch-up", "tenant", tenant, "err", why)
+	}
+	return report.Applied, err
+}
+
+// CatchUpReport applies every change after the stored cursor (bootstrapping first when there is none, or when it
+// expired), after those that blocked tenants wait for, and says what it did; the report is never nil. The error is one
+// that concerns every tenant: maturad or the database cannot be reached, or an event of no tenant cannot be applied.
+// maxPages 0 means 1000. At most once an hour it then prunes matura_inbox (Contract.PruneInbox); a failure of that is
+// logged and not returned.
+func (s *Sync) CatchUpReport(ctx context.Context, maxPages int) (*FeedReport, error) {
+	report := newFeedReport()
 	if maxPages <= 0 {
 		maxPages = 1000
 	}
 	var cursor string
+	var blocked map[string]string
 	err := pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) (err error) {
-		cursor, err = s.Contract.Cursor(ctx, tx, s.Stream)
+		if cursor, err = s.Contract.Cursor(ctx, tx, s.Stream); err != nil {
+			return err
+		}
+		blocked, err = s.blockedTenants(ctx, tx)
 		return err
 	})
 	if err != nil {
-		return 0, err
+		return report, err
 	}
 	if cursor == "" {
 		if cursor, err = s.Bootstrap(ctx); err != nil {
-			return 0, err
+			return report, err
+		}
+		blocked = nil
+	}
+	for _, tenant := range slices.Sorted(maps.Keys(blocked)) {
+		err := s.resume(ctx, tenant, blocked[tenant], cursor, maxPages, report)
+		if errors.Is(err, matura.ErrCursorExpired) { // the feed no longer has what it waits for
+			fresh, failed := s.Bootstrap(ctx)
+			if failed == nil {
+				cursor = fresh
+				clear(report.Blocked)
+				break
+			}
+			if ctx.Err() != nil {
+				return report, failed
+			}
+			report.Blocked[tenant] = failed.Error()
+			err = nil
+		}
+		if err != nil {
+			return report, err
 		}
 	}
-	applied := 0
 	for range maxPages {
 		page, err := s.Client.Changes(ctx, s.App, cursor, s.Limit)
 		if errors.Is(err, matura.ErrCursorExpired) {
 			if cursor, err = s.Bootstrap(ctx); err != nil {
-				return applied, err
+				return report, err
 			}
+			clear(report.Blocked)
 			continue
 		}
 		if err != nil {
-			return applied, err
+			return report, err
 		}
-		n := 0
+		part := newFeedReport()
 		err = pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
 			for _, e := range page.Items {
 				if e == nil {
@@ -179,20 +350,28 @@ func (s *Sync) CatchUp(ctx context.Context, maxPages int) (int, error) {
 				if s.Revocations != nil {
 					s.Revocations.Apply(e)
 				}
-				ok, err := s.Contract.Apply(ctx, tx, e)
-				if err != nil {
+				tenant := strings.ToLower(e.TenantID)
+				if report.Blocked[tenant] != "" || part.Blocked[tenant] != "" {
+					continue
+				}
+				if err := s.applyOne(ctx, tx, e, part); err != nil {
 					return err
 				}
-				if ok {
-					n++
+				if part.Blocked[tenant] == "" {
+					continue
+				}
+				// from this page on; where another process already has it waiting since earlier, from there
+				if _, err := tx.Exec(ctx, `INSERT INTO matura_sync_cursor (stream, cursor, synced_at)
+					VALUES ($1, $2, now()) ON CONFLICT (stream) DO NOTHING`, s.blockedStream(tenant), cursor); err != nil {
+					return err
 				}
 			}
 			return s.Contract.SaveCursor(ctx, tx, page.NextCursor, s.Stream)
 		})
 		if err != nil {
-			return applied, err
+			return report, err
 		}
-		applied += n
+		report.add(part)
 		cursor = page.NextCursor
 		if !page.HasMore {
 			break
@@ -203,5 +382,5 @@ func (s *Sync) CatchUp(ctx context.Context, maxPages int) (int, error) {
 			slog.Default().Warn("matura: pruning matura_inbox failed", "err", err)
 		}
 	}
-	return applied, nil
+	return report, nil
 }

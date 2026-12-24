@@ -577,7 +577,7 @@ The sign-in server reads Matura's starting setup (the realm) only once, so an in
 lacks what later versions added: Google and GitHub sign-in, the operator rule for company sign-in, Matura's sign-in
 look, the agent consent page's address, the portal's account page as the home address of its sign-in client,
 keeping the events of connecting and disconnecting Google or GitHub and of refused sign-ins, and sending sign-ins to
-Matura's audit log. A script adds them:
+Matura's audit log, and the sign-in of the `matura` command. A script adds them:
 
 ```sh
 KC_ADMIN_USER=<admin> KC_ADMIN_PASSWORD=<password> python3 keycloak/update_realm.py --url <sign-in server admin address>
@@ -605,13 +605,13 @@ A script or CI job signs in with an **operator token** of its own.
 ## How to check the installation is healthy
 
 1. Open **Audit log** and click **Verify chain**.
-2. Run the readiness check. It lists what is missing and how to fix it. It needs the `matura` program and an
-   operator **token** (a short-lived pass):
+2. Run the readiness check. It lists what is missing and how to fix it. It needs the `matura` program, signed in as
+   an operator:
 
    ```sh
    go build -o matura ./cmd/matura          # needs Go 1.27; or: make bin  (result in bin/matura)
    export MATURA_URL=https://id.example.com
-   export MATURA_TOKEN=<operator token>
+   ./matura login          # opens your browser; asks for your second factor
    ./matura check
    ```
 

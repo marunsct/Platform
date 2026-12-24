@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -98,5 +99,17 @@ func TestAuthorizationCodeWithPKCE(t *testing.T) {
 	page, _ := io.ReadAll(res.Body)
 	if res.StatusCode != 200 || !strings.Contains(string(page), "ana@acme.test") {
 		t.Fatalf("pick list: %d", res.StatusCode)
+	}
+}
+
+// TestListensOnThisComputer: unless it is told otherwise the provider, which asks nobody for a password, is for this
+// computer only, and a client that sends nothing does not hold a connection for ever.
+func TestListensOnThisComputer(t *testing.T) {
+	host, _, err := net.SplitHostPort(defaultAddr)
+	if ip := net.ParseIP(host); err != nil || ip == nil || !ip.IsLoopback() {
+		t.Errorf("the default address is %s", defaultAddr)
+	}
+	if s := server(defaultAddr, http.NotFoundHandler()); s.Addr != defaultAddr || s.ReadHeaderTimeout <= 0 {
+		t.Errorf("%+v", s)
 	}
 }

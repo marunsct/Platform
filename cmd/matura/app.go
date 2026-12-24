@@ -13,6 +13,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,10 +31,14 @@ under its slug, and says what changed. Applying the same manifest again changes 
 first is applied.
 
 It also creates and updates the app's client in Keycloak, when maturad has admin access to it. A client it did not
-create is left as it is. The secret of a confidential client is printed once, by the apply that makes it: keep it.
+create is left as it is.
+
+The secret of a confidential client and the signing secret of a webhook are shown once, by the apply that makes them. In
+a terminal they are printed. Elsewhere, such as in a pipeline whose log others read, nothing is applied when a secret
+would be made, unless --secrets-file says where to keep it (or --show-secrets that the output may hold it).
 
 Exit status: 0 applied (or nothing to change), 1 Matura refused a manifest or its client, 2 anything else (usage, a
-file that cannot be read, Matura or Keycloak unreachable, not signed in as an operator).
+file that cannot be read, a secret with nowhere to go, Matura or Keycloak unreachable, not signed in as an operator).
 
 flags:
 `
@@ -133,24 +139,22 @@ type change struct {
 	Effect string          `json:"effect"` // "deletion": a data map's change (ADR 0012)
 }
 
-// refusal is maturad saying no to a manifest, as opposed to not being able to ask.
-type refusal struct{ msg string }
-
-func (r refusal) Error() string { return r.msg }
-
 func appCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("matura app apply", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	base := fs.String("url", envOr("MATURA_URL", "http://localhost:6001"), "maturad's address")
+	base := urlFlag(fs)
 	dryRun := fs.Bool("dry-run", false, "say what would change and store nothing")
-	asJSON := fs.Bool("json", false, "print maturad's answers as a JSON array")
+	asJSON := fs.Bool("json", false, "print maturad's answers as a JSON array, without the secrets")
+	secretsFile := fs.String("secrets-file", "", "keep new secrets in this file, which only you can read: "+
+		"{\"<slug>\": {\"client_secret\": ..., \"webhook_secret\": ...}}; other apps' secrets in it stay")
+	showSecrets := fs.Bool("show-secrets", false, "print new secrets wherever the output goes, --json included")
 	timeout := fs.Duration("timeout", 2*time.Minute, "how long to wait for maturad")
 	fs.Usage = func() {
 		fmt.Fprint(stderr, appUsage)
 		fs.PrintDefaults()
 	}
 	if len(args) == 0 || args[0] != "apply" {
-		if len(args) > 0 && (args[0] == "-h" || args[0] == "--help" || args[0] == "help") {
+		if wantsHelp(args) {
 			fs.Usage()
 			return 0
 		}
@@ -161,10 +165,7 @@ func appCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	var files []string
 	for rest := args[1:]; ; {
 		if err := fs.Parse(rest); err != nil {
-			if errors.Is(err, flag.ErrHelp) {
-				return 0
-			}
-			return 2
+			return parseStatus(err)
 		}
 		if fs.NArg() == 0 {
 			break
@@ -193,11 +194,39 @@ func appCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
-	token := os.Getenv("MATURA_TOKEN")
+	api, err := newAPIClient(*base)
+	if err != nil {
+		fmt.Fprintln(stderr, "matura app apply:", err)
+		return 2
+	}
+	var kept secretsKept
+	if *secretsFile != "" && !*dryRun {
+		if kept, err = openSecrets(*secretsFile); err != nil {
+			fmt.Fprintln(stderr, "matura app apply:", err)
+			return 2
+		}
+	}
+	printed := *showSecrets || !*asJSON && isTerminal(stdout)
+	if !printed && *secretsFile == "" && !*dryRun {
+		// asked before the first is applied: a secret is told once, and here it would go to a log or nowhere
+		for _, m := range manifests {
+			_, res, err := putManifest(ctx, api, m, true)
+			if errors.Is(err, errNoDryRun) {
+				fmt.Fprintf(stderr, "matura app apply: %s: %v\n", m.file, err)
+				return 2
+			}
+			if err == nil && res.makesSecret() {
+				fmt.Fprintf(stderr, "matura app apply: %s: a secret would be made and output is not a terminal (or is JSON): "+
+					"run with --secrets-file FILE. Nothing was applied\n", m.file)
+				return 2
+			}
+			// a manifest that is refused, or a maturad that does not answer, is reported by the apply itself
+		}
+	}
 	answers := []json.RawMessage{}
 	status := 0
 	for _, m := range manifests {
-		raw, res, err := putManifest(ctx, *base, token, m, *dryRun)
+		raw, res, err := putManifest(ctx, api, m, *dryRun)
 		if err != nil {
 			fmt.Fprintf(stderr, "matura app apply: %s: %v\n", m.file, err)
 			if errors.As(err, new(refusal)) {
@@ -206,6 +235,23 @@ func appCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			}
 			status = 2
 			break
+		}
+		made := res.secrets()
+		if *secretsFile != "" && made != (appSecrets{}) {
+			if err := kept.add(m.slug, made); err != nil {
+				fmt.Fprintf(stderr, "matura app apply: %s: the manifest is applied, and its new secrets could not be "+
+					"written: %v. %s\n", m.file, err, newSecretHint)
+				status = 2
+			}
+		} else if made != (appSecrets{}) && !printed { // the dry run did not say so
+			fmt.Fprintf(stderr, "matura app apply: %s: a secret was made and is not printed here. %s\n", m.file, newSecretHint)
+			status = 2
+		}
+		if !*showSecrets {
+			raw = withoutSecrets(raw)
+		}
+		if !printed {
+			res.hideSecrets(*secretsFile)
 		}
 		answers = append(answers, raw)
 		if !*asJSON {
@@ -232,53 +278,166 @@ func appCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return status
 }
 
-func putManifest(ctx context.Context, base, token string, m appManifest, dryRun bool) (json.RawMessage, applied, error) {
+func putManifest(ctx context.Context, api *apiClient, m appManifest, dryRun bool) (json.RawMessage, applied, error) {
 	var res applied
-	target := strings.TrimRight(base, "/") + "/admin/v1/apps/" + url.PathEscape(m.slug)
+	path := "/admin/v1/apps/" + url.PathEscape(m.slug)
 	if dryRun {
-		target += "?dry_run=true"
+		path += "?dry_run=true"
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, target, bytes.NewReader(m.body))
+	_, raw, err := api.do(ctx, http.MethodPut, path, m.body)
 	if err != nil {
-		return nil, res, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	authorize(req, token)
-	// a redirect would turn the PUT into something else, or carry the token elsewhere: it is reported instead
-	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	r, err := client.Do(req)
-	if err != nil {
-		return nil, res, err
-	}
-	defer r.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(r.Body, 8<<20))
-	if err != nil {
-		return nil, res, err
-	}
-	if r.StatusCode != http.StatusOK {
-		var p struct {
-			Detail string `json:"detail"`
-		}
-		_ = json.Unmarshal(raw, &p)
-		msg := fmt.Sprintf("maturad answered %s: %s", r.Status, p.Detail)
-		switch r.StatusCode {
-		case http.StatusBadRequest, http.StatusConflict, http.StatusUnprocessableEntity:
-			return nil, res, refusal{msg}
-		case http.StatusUnauthorized:
-			if token == "" {
-				msg += " (set MATURA_TOKEN to an operator's access token)"
-			}
-		}
-		return nil, res, errors.New(msg)
+		return nil, res, refused(err)
 	}
 	if err := json.Unmarshal(raw, &res); err != nil {
 		return nil, res, fmt.Errorf("reading the answer: %w", err)
 	}
 	if dryRun && !res.DryRun {
-		return nil, res, errors.New("maturad does not know dry runs and APPLIED the manifest: upgrade it")
+		return nil, res, errNoDryRun
 	}
 	return raw, res, nil
+}
+
+// errNoDryRun is a maturad from before dry runs.
+var errNoDryRun = errors.New("maturad does not know dry runs and APPLIED the manifest: upgrade it")
+
+// ---- the secrets an apply makes ----
+
+// newSecretHint is what to do about a secret that was told once and is lost.
+const newSecretHint = "Make new ones: a client's in Keycloak (the client, Credentials, Regenerate), a webhook's on " +
+	"the app's page (Rotate secret)"
+
+// appSecrets are the secrets one apply made.
+type appSecrets struct {
+	Client  string `json:"client_secret,omitempty"`
+	Webhook string `json:"webhook_secret,omitempty"`
+}
+
+func (a applied) secrets() appSecrets {
+	out := appSecrets{Client: a.Client.Secret}
+	if a.Webhook != nil {
+		out.Webhook = a.Webhook.Secret
+	}
+	return out
+}
+
+// makesSecret says whether the apply this dry run stands for would make a secret: a new webhook endpoint has one, and a
+// client that is made, or becomes, confidential.
+func (a applied) makesSecret() bool {
+	if a.Webhook != nil && a.Webhook.State == "created" {
+		return true
+	}
+	if a.Client.State != "created" && a.Client.State != "updated" {
+		return false
+	}
+	return slices.ContainsFunc(a.Client.Changes, func(c change) bool {
+		return c.Path == "public_client" && string(bytes.TrimSpace(c.After)) == "false"
+	})
+}
+
+// hideSecrets replaces the secrets in what is printed by where they are, if they are anywhere.
+func (a *applied) hideSecrets(file string) {
+	where := "not printed"
+	if file != "" {
+		where = "in " + file
+	}
+	if a.Client.Secret != "" {
+		a.Client.Secret = where
+	}
+	if a.Webhook != nil && a.Webhook.Secret != "" {
+		a.Webhook.Secret = where
+	}
+}
+
+// withoutSecrets takes the secrets out of maturad's answer.
+func withoutSecrets(raw json.RawMessage) json.RawMessage {
+	var answer map[string]json.RawMessage
+	if json.Unmarshal(raw, &answer) != nil {
+		return raw
+	}
+	found := false
+	for _, part := range []string{"client", "webhook"} {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(answer[part], &fields) != nil || fields["secret"] == nil {
+			continue
+		}
+		found = true
+		delete(fields, "secret")
+		answer[part], _ = json.Marshal(fields)
+	}
+	if !found {
+		return raw
+	}
+	out, _ := json.Marshal(answer) // of valid JSON
+	return out
+}
+
+// secretsKept is the file of --secrets-file.
+type secretsKept struct {
+	path string
+	apps map[string]appSecrets
+}
+
+// openSecrets reads the file, if there is one, and shows that it can be written before anything is applied.
+func openSecrets(path string) (secretsKept, error) {
+	k := secretsKept{path: path, apps: map[string]appSecrets{}}
+	info, err := os.Stat(path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
+		if err != nil {
+			return k, fmt.Errorf("--secrets-file: %w", err)
+		}
+		return k, errors.Join(f.Close(), os.Remove(f.Name()))
+	case err != nil:
+		return k, fmt.Errorf("--secrets-file: %w", err)
+	case !info.Mode().IsRegular():
+		return k, fmt.Errorf("--secrets-file: %s is not a file", path)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return k, fmt.Errorf("--secrets-file: %w", err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if len(bytes.TrimSpace(raw)) > 0 && (dec.Decode(&k.apps) != nil || k.apps == nil) {
+		return k, fmt.Errorf("--secrets-file: %s holds something else, and is left as it is", path)
+	}
+	return k, k.write()
+}
+
+// add keeps the new secrets of an app beside those it already has there.
+func (k secretsKept) add(slug string, made appSecrets) error {
+	have := k.apps[slug]
+	if made.Client != "" {
+		have.Client = made.Client
+	}
+	if made.Webhook != "" {
+		have.Webhook = made.Webhook
+	}
+	k.apps[slug] = have
+	return k.write()
+}
+
+func (k secretsKept) write() error {
+	raw, err := json.MarshalIndent(k.apps, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writePrivate(k.path, append(raw, '\n'))
+}
+
+// isTerminal says whether what is written to w is read by a person at a terminal, and not kept in a file or a log.
+var isTerminal = func(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	if !ok {
+		return false
+	}
+	info, err := f.Stat()
+	if err != nil || info.Mode()&os.ModeCharDevice == 0 {
+		return false
+	}
+	null, err := os.Stat(os.DevNull)
+	return err != nil || !os.SameFile(info, null)
 }
 
 func printApplied(w io.Writer, slug string, res applied) {

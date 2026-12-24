@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import {
   FakeIssuer, Forbidden, InvalidToken, Principal, TenantSuspended, Verifier, authenticate, currentPrincipal,
-  maturaMiddleware, requirePermission, requireTenant, sign, signedEvent, webhookHandler, withPrincipal,
+  maturaMiddleware, requirePermission, requireTenant, sign, signedEvent, verifySignature, webhookHandler, withPrincipal,
 } from "../src/index.js";
 import { contractDb } from "./helpers.js";
 
@@ -177,6 +177,14 @@ describe("webhookHandler", () => {
     assert.equal((await handle(s.body, s.headers)).status, 204);
     const stale = signedEvent("new", { ...event, id: "evt_2" }, 4000);
     assert.equal((await handle(stale.body, stale.headers)).status, 401);
+  });
+
+  it("needs a secret that is not empty", async () => {
+    const { db, contract } = await contractDb();
+    for (const secret of ["", new Uint8Array(), [], ["whsec_1", ""], undefined as unknown as string]) {
+      assert.throws(() => webhookHandler({ secret, contract, db: db.executor }), /secret/);
+    }
+    assert.throws(() => verifySignature("", "{}", sign("", "{}")), /secret is empty/);
   });
 
   it("lets database errors through, so Matura retries", async () => {

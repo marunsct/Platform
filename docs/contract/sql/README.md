@@ -1,7 +1,9 @@
 # Contract tables in any database
 
 The `matura_*` tables (contract §3) for apps that do not use a Matura SDK, or use a database the SDKs do not cover.
-Run the file for your database once with your migration tool; every file is safe to run again.
+Run the file for your database once with your migration tool; every file is safe to run again. That also adds what is new in
+it, such as the index `matura_inbox_received`, except in MySQL: there add
+`ALTER TABLE matura_inbox ADD KEY matura_inbox_received (received_at)` to a table that exists.
 
 | File | Database | Notes |
 |---|---|---|

@@ -64,6 +64,18 @@ describe("TenantKeys", () => {
     await assert.rejects(keys.forTenant(""), NoTenant);
   });
 
+  it("asks once about a tenant that is refused, however many ask at once", async () => {
+    const { keys, state } = fake();
+    state.error = new MaturaAPIError(409, { type: "urn:matura:problem:tenant-suspended" }, "suspended");
+    await Promise.all(Array.from({ length: 100 }, () => assert.rejects(keys.forTenant(A), TenantSuspended)));
+    await assert.rejects(keys.forTenant(A), TenantSuspended);
+    assert.equal(state.asked, 1);
+    state.error = undefined;
+    keys.invalidate(A); // as its event does
+    await keys.forTenant(A);
+    assert.equal(state.asked, 2);
+  });
+
   it("uses no answer that would put a tenant's keys among others'", async () => {
     for (const over of [
       { key_prefix: "notes:cache:" }, { key_prefix: `notes:cache:${B}:` }, { key_prefix: "" }, { type: "postgresql" },

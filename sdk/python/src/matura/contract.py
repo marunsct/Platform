@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS matura_app_role (
     status text NOT NULL CHECK (status IN ('active','deleted')), version bigint NOT NULL, updated_at timestamptz NOT NULL);
 CREATE TABLE IF NOT EXISTS matura_sync_cursor (stream text PRIMARY KEY, cursor text NOT NULL, synced_at timestamptz NOT NULL);
 CREATE TABLE IF NOT EXISTS matura_inbox (event_id text PRIMARY KEY, received_at timestamptz NOT NULL);
+CREATE INDEX IF NOT EXISTS matura_inbox_received ON matura_inbox (received_at);
 CREATE TABLE IF NOT EXISTS matura_contract (version text PRIMARY KEY, applied_at timestamptz NOT NULL);
 """
 
@@ -109,6 +110,7 @@ CREATE TABLE IF NOT EXISTS matura_app_role (
     status text NOT NULL, version integer NOT NULL, updated_at text NOT NULL);
 CREATE TABLE IF NOT EXISTS matura_sync_cursor (stream text PRIMARY KEY, cursor text NOT NULL, synced_at text NOT NULL);
 CREATE TABLE IF NOT EXISTS matura_inbox (event_id text PRIMARY KEY, received_at text NOT NULL);
+CREATE INDEX IF NOT EXISTS matura_inbox_received ON matura_inbox (received_at);
 CREATE TABLE IF NOT EXISTS matura_contract (version text PRIMARY KEY, applied_at text NOT NULL);
 """
 
@@ -122,6 +124,24 @@ def ddl(dialect: str, *, rls: bool = False) -> list[str]:
     else:
         raise ValueError(f"contract tables for {dialect} ship in docs/contract (TS7e); use postgresql or sqlite here")
     return [s.strip() for s in sql.split(";") if s.strip()]
+
+
+class InvalidEvent(ValueError):
+    """The event lacks a field the contract needs, or has one that cannot be read (answer 400; nothing was written)."""
+
+
+class _Fields(dict[str, Any]):
+    """An event's object: ``p["name"]`` is a field it must have."""
+
+    def __init__(self, obj: str, values: dict[str, Any]):
+        super().__init__(values)
+        self._obj = obj
+
+    def __getitem__(self, key: str) -> Any:
+        value = self.get(key)
+        if value is None:
+            raise InvalidEvent(f"the {self._obj} in this event has no {key}")
+        return value
 
 
 Hook = Callable[[Any, dict[str, Any]], Awaitable[None] | None]
@@ -207,7 +227,15 @@ class Contract:
                                             "status": "active", "version": 0, "updated_at": d.ts(None)}, _NO_TARGET)
 
     def statements(self, event: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
-        """The SQL that applies one event (CloudEvents envelope as Matura sends it)."""
+        """The SQL that applies one event (CloudEvents envelope as Matura sends it). Raises :class:`InvalidEvent`."""
+        try:
+            return self._statements(event)
+        except InvalidEvent:
+            raise
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            raise InvalidEvent(f"this event cannot be read: {exc}") from exc
+
+    def _statements(self, event: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
         d = self._d
         data = event.get("data") or {}
         obj = data.get("object")
@@ -215,10 +243,11 @@ class Contract:
         p = data.get(obj) if obj else None
         if not isinstance(p, dict):
             return []
+        p = _Fields(str(obj), p)
         typ = event.get("type", "")
         if obj == "tenant":
             return [_upsert("matura_tenant", ["id"], {
-                "id": d.id(p["id"]), "slug": p["slug"], "name": p["name"], "kind": p.get("kind", "company"),
+                "id": d.id(p["id"]), "slug": p["slug"], "name": p["name"], "kind": p.get("kind") or "company",
                 "status": p["status"], "plan": p.get("plan"),
                 "data_mode": p.get("data_mode") or p.get("data_mode_default") or "shared",
                 "version": version, "updated_at": d.ts(p.get("updated_at"))}, _KEEP_PLACED_MODE)]
@@ -229,7 +258,7 @@ class Contract:
         if obj == "user":
             return [_upsert("matura_user", ["id"], {
                 "id": d.id(p["id"]), "email": p.get("email"), "email_verified": bool(p.get("email_verified")),
-                "display_name": p.get("display_name"), "locale": p.get("locale"), "kind": p.get("kind", "human"),
+                "display_name": p.get("display_name"), "locale": p.get("locale"), "kind": p.get("kind") or "human",
                 "status": p["status"], "version": version, "updated_at": d.ts(p.get("updated_at"))})]
         if obj == "membership":
             return [self._tenant_stub(p["tenant_id"]), self._user_stub(p["user_id"]),
@@ -249,7 +278,7 @@ class Contract:
                 "status": p["status"], "version": version, "updated_at": d.ts(p.get("updated_at"))})]
         if obj == "app_role":
             nested = p.get("role")
-            role: dict[str, Any] = nested if isinstance(nested, dict) else p
+            role: dict[str, Any] = _Fields(str(obj), nested) if isinstance(nested, dict) else p
             out: list[tuple[str, dict[str, Any]]] = []
             prev = p.get("previous_name")
             if prev:  # renamed in Matura: grants follow, as they do there
@@ -318,16 +347,18 @@ class Contract:
         return out
 
     async def apply(self, conn: Any, event: dict[str, Any], *, dedupe: bool = True) -> bool:
-        """Apply one event and run its hooks. Returns False for an event id already applied (``matura_inbox``)."""
+        """Apply one event and run its hooks. Returns False for an event id already applied (``matura_inbox``). Raises
+        :class:`InvalidEvent` before writing anything when the event lacks a needed field."""
         from sqlalchemy import text
 
+        statements = self.statements(event)
         if dedupe and event.get("id"):
             r = await _maybe(conn.execute(
                 text("INSERT INTO matura_inbox (event_id, received_at) VALUES (:id, :t) ON CONFLICT (event_id) DO NOTHING"),
                 {"id": event["id"], "t": self._d.ts(None)}))
             if r.rowcount == 0:
                 return False
-        for sql, params in self.statements(event):
+        for sql, params in statements:
             await _maybe(conn.execute(text(sql), params))
         obj = (event.get("data") or {}).get("object", "")
         for hook in [*self._hooks.get(obj, []), *self._hooks.get(event.get("type", ""), []), *self._hooks.get("*", [])]:

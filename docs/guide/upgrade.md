@@ -154,6 +154,8 @@ For an upgrade from an earlier build of 1.0 as much as from `main`. Check the fi
 | Access to apps is only through roles: admins no longer hold apps' owner roles implicitly, and new members get no default roles. Nothing is revoked at the upgrade | Tell organisations' owners to [review](#portals-role-collections-and-linking-migrations-0072-to-0075-0091-and-0092) what the earlier rules gave (they are mailed too); `matura check` reports organisations whose one-time change has not run |
 | Apps that assumed every member holds at least their default role | Make them handle a token with empty `roles` and `perms` ([design rules](designing-apps-for-matura.md#6-authorisation-design-rules)). Organisations can give everyone who joins a role collection instead |
 | An existing realm does not keep the events of connecting and disconnecting Google or GitHub, and `matura-console` has no home address | Run `keycloak/update_realm.py --apply` once after the upgrade ([below](#portals-role-collections-and-linking-migrations-0072-to-0075-0091-and-0092)) |
+| An existing realm has no client `matura-cli`, which `matura login` needs | Run `keycloak/update_realm.py --apply` once ([how](kubernetes.md#updating-an-existing-realm)). Give an app of yours with that client id another one |
+| `matura app apply` prints new secrets in a terminal only | Add `--secrets-file` to pipelines that register apps ([how](designing-apps-for-matura.md#registering-the-app)) |
 | maturad requires TLS for mail outside development (`MATURA_SMTP_SECURITY`, default `starttls`; chart `smtp.security`) | Check that your mail server offers STARTTLS, or set `tls` for port 465, before upgrading. `none` needs a server on a loopback address |
 | An account may own 10 organisations, and `MATURA_DEFAULT_PLAN` must name a plan that exists | Raise `MATURA_MAX_TENANTS_PER_USER`, or set `0`, if accounts of yours own more and must create others. Create the plan before setting the variable ([how](../user-guide/production.md#how-to-limit-organisations-people-create-themselves)) |
 | Names of organisations and workspaces have at most 120 characters and no control characters | Shorten longer ones in scripts and import files |
@@ -554,8 +556,8 @@ It breaks no earlier build of 1.0. What changes for you:
 - **Access tokens that live longer than 10 minutes are refused** (401, naming the setting). The shipped realm issues
   5-minute tokens. Before upgrading, look at the realm's access token lifespan and at clients that override it
   (Keycloak: Realm settings, Tokens; a client's Advanced tab). Shorten them, or set `MATURA_MAX_TOKEN_LIFETIME`
-  (chart `maturad.maxTokenLifetime`, at most 24h). Above 10 minutes apps are exposed: their SDKs forget a revocation
-  after 15 minutes. A token without an `iat` claim is refused too (Keycloak always sets it).
+  (chart `maturad.maxTokenLifetime`, at most 24h). Above 10 minutes an app must load or poll the revocation list:
+  one fed by webhooks alone forgets a revocation after 15 minutes. A token without an `iat` claim is refused too (Keycloak always sets it).
 - **A token issued within 5 seconds after a revocation is refused**, as one issued before it, to allow for Keycloak's
   clock being ahead of the database's. A person who signs in again in those seconds is asked once more.
 - A start with `MATURA_MIGRATE_DATABASE_URL` set now checks the schema after migrating, as a start without it does.

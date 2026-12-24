@@ -42,6 +42,17 @@ member who was given nothing gets a valid token with empty `p.roles` and `p.perm
 answers 403, so show such a person a "no access" page rather than an error
 ([contract §2](../../docs/spec/03-app-integration-contract.md#2-the-access-token)).
 
+A token with over 40 permissions carries `perms_ref` instead of `perms`. Give the verifier a source for them, or
+`require_permission` answers 500 for such a token. `RolePermissions` reads `matura_app_role` and keeps it for 60 seconds;
+while it cannot be read the answer is 503:
+
+```python
+Verifier(..., role_permissions=RolePermissions(engine.begin))   # SyncRolePermissions for verify() and a sync engine;
+                                                                # or your own function from roles to permissions
+```
+
+`on_principal` of `MaturaFastAPI` may also return a principal of its own, which replaces the token's.
+
 To refuse revoked tokens before they expire, give the verifier a set and keep it current in every process (the set is
 per process and fail-open: contract §2.2):
 
@@ -49,7 +60,13 @@ per process and fail-open: contract §2.2):
 revs = Revocations()                                    # Verifier(..., revocations=revs)
 api = MaturaAPI(MATURA_URL, "agentcanvas", CLIENT_ID, CLIENT_SECRET)
 task = asyncio.create_task(revs.poll(api))              # loads now, then every 5 s; task.cancel() at shutdown
+
+# without an event loop (Flask, Django, Celery), in each worker process:
+stop = revs.poll_in_thread(SyncMaturaAPI(MATURA_URL, "agentcanvas", CLIENT_ID, CLIENT_SECRET))   # stop.set() ends it
 ```
+
+A revocation covers tokens issued up to 5 seconds after it, and with a set a token without `iat` is refused. The set keeps
+revocations for 15 minutes, or longer when the loaded list says so.
 
 Resource permissions, with an authorization model in the manifest (contract §11; 501 without OpenFGA):
 
@@ -130,6 +147,28 @@ later), and `FieldError` a value that was changed or belongs elsewhere. Plaintex
 tenant's key for new values for an hour (`max_age`), keys that opened values for 5 minutes, at most 10,000
 (`max_keys`). Call `cipher.forget(tenant_id)` on `matura.tenant.deleted`.
 
+## The webhook receiver and the feed
+
+`webhook_router` answers 204, 401 (bad signature), 400 (not a Matura event, or one that lacks a needed field:
+`matura.InvalidEvent`) or 413, and 500 when the database or a hook fails, so Matura retries. An empty secret raises
+`ValueError` when the router is made.
+
+In `Sync`, an event of a tenant that cannot be applied (its hook fails) holds back that tenant only; the next run starts
+with it. An invalid event is skipped. `catch_up` logs both; `catch_up_report` returns them (`applied`, `skipped`,
+`blocked`). What concerns every tenant is raised.
+
+## Two database roles in shared mode
+
+Shared mode needs two roles: the owner of the tables (migrations, webhooks, `Sync`) and a runtime role that owns nothing and
+has no `BYPASSRLS`. With one role for both, row-level security binds nobody and every query sees every tenant's rows.
+
+```python
+async with owner_engine.begin() as conn:
+    await contract.create(conn, rls=True)
+async with app_engine.connect() as conn:
+    await check_runtime_role(conn)        # at start-up: RuntimeRoleError if the policies do not bind this role
+```
+
 ## The inbox of applied events
 
 `contract.apply` records each event id in `matura_inbox`. `Sync.catch_up` and `TenantSync.catch_up` delete ids older
@@ -167,7 +206,8 @@ async with tenants.tenant_session(tenant_id) as db:        # a background job: t
 
 Synchronous code uses `SyncTenantRouter(SyncMaturaAPI(...))` and `with tenants.tenant_session(p) as db:`.
 
-- The session commits when the block (or the handler, before the response is sent) ends, rolls back when it raises, and
+- The session commits when the block ends (in FastAPI: after the handler, before the response is sent, so a failed
+  commit is a 500), rolls back when it raises, and
   cannot be used afterwards. Every transaction, also one after your own `commit()`, starts with `matura.tenant_id`,
   `matura.workspace_id`, `matura.user_id`, `application_name` (`<app>:<tenant>`) and, in schema mode, `search_path` (the tenant's schema, then `public`, for extensions).
 - Shared mode relies on your row-level security policies; write them with
@@ -179,14 +219,21 @@ Synchronous code uses `SyncTenantRouter(SyncMaturaAPI(...))` and `with tenants.t
   that separation ([guide](../../docs/guide/designing-apps-for-matura.md#73-storage-modes)).
 - `TenantNotReady` (503 with `Retry-After`, problem type `tenant-not-ready`) until the placement is `ready`;
   `TenantSuspended` (403, `tenant-suspended`) while the tenant is suspended.
-- Credentials are kept in memory and asked for again after `max_age` (60 s). Pass every event your webhook or feed
-  receives to `tenants.handle_event(event)` and a change takes effect at once in that process. While maturad cannot be
-  reached, a tenant already served is served until its credentials' `expires_at`, at most an hour.
+- Credentials are kept in memory and used for `max_age` (60 s) at most without maturad confirming them; a tenant in
+  steady use never waits for that, since they are renewed beside the requests from 45 s on. A refusal (suspended, not
+  ready) is remembered for 5 s. Pass every event your webhook or feed receives to `tenants.handle_event(event)` and a
+  change takes effect at once in that process. While maturad cannot be reached, a tenant already served is served until
+  its credentials' `expires_at`, at most an hour.
 - Matura replaces database passwords in place (`expires_at`). A refused login is not passed on: the password is asked
   for again and the connection retried before your code runs, so a rotation fails no request.
-- Pools: one for all shared tenants (`shared_pool_size`), one small one per schema or database tenant (`pool_size`,
-  `max_overflow`), at most `max_engines` kept (200; one in use is never closed), unused ones closed after
-  `idle_seconds` (10 minutes).
+- Pools: one for all shared tenants (`shared_pool_size` 10, `shared_max_overflow` 0), one small one per schema or
+  database tenant (`pool_size` 2 + `max_overflow` 3), at most `max_engines` kept (200; one in use is never closed),
+  unused ones closed after `idle_seconds` (60 s, and 10 minutes for the shared one). Set `replicas` to the number of
+  processes of your app: when a tenant's plan has a `connection_limit`, each pool then keeps to its part of it. A session
+  that gets no connection within `acquire_timeout` (5 s), or whose database takes no more, raises `TenantNotReady` (503).
+  [Sizing](../../docs/guide/sizing.md#connections-of-your-apps).
+- After the first session of a shared tenant the router checks the role as `check_runtime_role` does and logs an error
+  when row-level security does not bind it. `allow_owner_role=True` leaves that out.
 - The app-managed manager is not routed (`RoutingError`): connect to storage you created with your own code.
 
 ## A cache per tenant (Valkey or Redis 7+)
@@ -207,6 +254,7 @@ Start **every** key and channel with `cache.key()` and `cache.channel()`. In the
 in as one user and this prefix is the only thing that keeps them apart; in the `tenant` mode the server refuses
 anything outside it. Your logins cannot `SCAN`, `KEYS` or flush, and only a `tenant` login can subscribe by pattern
 (`cache.pattern()`). Pass your events to `caches.handle_event`; a suspended tenant raises `TenantSuspended`.
+Credentials are renewed and refusals remembered as in the tenant routers.
 
 ## Celery for many tenants
 
@@ -228,7 +276,8 @@ with jobs.acting_for(principal):
 
 The broker and result backend come from the app binding; the tenant, workspace and user travel in message headers and
 are set again around the task. A task without a tenant is refused unless `tenantless=True`; tasks of suspended or
-deleted tenants are not run. `for_each_tenant`, `dedicated_queues=True` and `with jobs.eager(principal):` for tests are
+deleted tenants are not run. `for_each_tenant` publishes a task for every tenant that has the app and leaves that check to
+the worker, so its count includes suspended tenants. `dedicated_queues=True` and `with jobs.eager(principal):` for tests are
 there too. The headers are not signed: whoever holds the app's broker login can publish for any of its tenants
 (technical specification §7.9.8).
 
@@ -292,6 +341,11 @@ report = await sync.catch_up()                                    # at start-up 
   gets a full copy.
 - The webhook receiver answers 204 although a storage could not be written: **run `catch_up` periodically**, or that
   event is lost.
+- A run that ends early, in a long first copy too, is continued by the next. `timeout` (30 s) bounds each step (a page of
+  a tenant's copy, a storage's part of a feed page), not a whole copy. A catch-up stays connected to up to `connections`
+  (32) storages while it runs. Webhooks go by placements asked for at most a minute ago; the tenant's own events end that.
+- With `asyncio.run` for each run, give the object a new `MaturaAPI` each time (`sync.api = …`): an `httpx` client
+  belongs to one event loop.
 - `report.retiring` lists tenants being deleted: delete their data and call `placement_deleted`.
 - App-managed storage: `TenantSync(..., app_managed=lambda placement: url)` with an async driver's URL.
 

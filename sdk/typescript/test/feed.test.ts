@@ -272,3 +272,114 @@ describe("Sync bootstrap", () => {
     }
   });
 });
+
+/** A change feed: a cursor is the number of events before it, and two events make a page. */
+async function feedServer(events: unknown[]) {
+  const feed = { events, floor: 0 }; // cursors below the floor have expired
+  const srv = await stubServer((req) => {
+    const url = new URL(req.url, "http://x");
+    if (url.pathname.endsWith("/snapshot")) return [200, { cursor: String(feed.events.length), tenants: [], roles: [] }];
+    const start = Number(url.searchParams.get("cursor"));
+    if (start < feed.floor) return [410, { detail: "cursor expired" }];
+    const end = Math.min(start + 2, feed.events.length);
+    return [200, { items: feed.events.slice(start, end), next_cursor: String(end), has_more: end < feed.events.length }];
+  });
+  return { feed, srv };
+}
+
+const TENANT_1 = "0192b7a4-6000-7000-8000-000000000001";
+const TENANT_2 = "0192b7a4-6000-7000-8000-000000000002";
+
+const tenantEvent = (n: number, tid: string, name: string, changes = {}) => ({
+  id: `evt_${n}`, type: "matura.tenant.updated", tenantid: tid,
+  data: { object: "tenant", version: 100 + n, tenant: { id: tid, slug: "t" + tid.at(-1), name, status: "active", ...changes } },
+});
+
+describe("Sync.catchUpReport", () => {
+  it("holds back a failing tenant only, in order, and skips an invalid event", async () => {
+    const { feed, srv } = await feedServer([tenantEvent(1, TENANT_1, "one"), tenantEvent(2, TENANT_1, "bad"),
+      tenantEvent(3, TENANT_2, "x", { slug: null }), tenantEvent(4, TENANT_2, "two"), tenantEvent(5, TENANT_1, "three")]);
+    try {
+      const { db, contract } = await contractDb();
+      const sync = new Sync({ api: api(srv.url), app: "notes", contract, transaction: db.transaction });
+      let broken = true;
+      const seen: string[] = [];
+      contract.on("tenant", (_db, e) => {
+        const name = (e.data!["tenant"] as { name: string }).name;
+        if (broken && name === "bad") throw new Error("the hook failed");
+        seen.push(name);
+      });
+      await db.transaction((x) => contract.saveCursor(x, "0"));
+      const state = () => [
+        db.all("SELECT stream, cursor FROM matura_sync_cursor ORDER BY 1").map((r) => `${r["stream"]}=${r["cursor"]}`),
+        db.all("SELECT name FROM matura_tenant ORDER BY id").map((r) => r["name"]),
+      ];
+      const waiting = [[`blocked:${TENANT_1}=0`, "changes=5"], ["one", "two"]];
+
+      const first = await sync.catchUpReport();
+      assert.equal(first.applied, 2);
+      assert.deepEqual([Object.keys(first.skipped), first.blocked], [["evt_3"], { [TENANT_1]: "the hook failed" }]);
+      assert.deepEqual(state(), waiting);
+      const { error } = console;
+      const logged: unknown[] = [];
+      console.error = (m: unknown) => logged.push(m);
+      try {
+        assert.equal(await sync.catchUp(), 0); // it still fails, and nobody else waits
+      } finally {
+        console.error = error;
+      }
+      assert.equal(logged.length, 1);
+      assert.deepEqual(state(), waiting);
+
+      broken = false;
+      feed.events.push(tenantEvent(6, TENANT_1, "four"));
+      assert.deepEqual(await sync.catchUpReport(), { applied: 3, skipped: {}, blocked: {} });
+      assert.deepEqual(state(), [["changes=6"], ["four", "two"]]);
+      assert.deepEqual(seen, ["one", "two", "bad", "three", "four"]);
+
+      // what a tenant waits for has left the feed: a snapshot takes its place
+      await db.transaction((x) => contract.saveCursor(x, "0", `blocked:${TENANT_1}`));
+      feed.floor = 5;
+      assert.deepEqual((await sync.catchUpReport()).blocked, {});
+      assert.deepEqual(state()[0], ["changes=6"]);
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it("stops at a failure that concerns every tenant", async () => {
+    const { srv } = await feedServer([{ id: "evt_1", type: "matura.app.role.updated",
+      data: { object: "app_role", version: 1, app_role: { name: "editor" } } }]);
+    try {
+      const { db, contract } = await contractDb();
+      contract.on("app_role", () => { throw new Error("no"); });
+      await db.transaction((x) => contract.saveCursor(x, "0"));
+      const sync = new Sync({ api: api(srv.url), app: "notes", contract, transaction: db.transaction });
+      await assert.rejects(sync.catchUp(), /^Error: no$/);
+      assert.deepEqual(db.all("SELECT cursor FROM matura_sync_cursor"), [{ cursor: "0" }]);
+    } finally {
+      await srv.close();
+    }
+  });
+});
+
+describe("paths", () => {
+  it("refuses . and .., which would make another call, and escapes the rest", async () => {
+    const paths: string[] = [];
+    const m = new MaturaAPI({ baseUrl: "http://maturad", clientId: "notes", clientSecret: "s",
+      fetch: async (input) => {
+        paths.push(new URL(String(input)).pathname);
+        return Response.json({ items: [] });
+      } });
+    for (const v of [".", ".."]) {
+      await assert.rejects(m.credentials("notes", v), RangeError);
+      await assert.rejects(m.entitlements("notes", v), RangeError);
+      await assert.rejects(m.binding("notes", "t1", v), RangeError);
+      await assert.rejects(m.changes(v), RangeError);
+    }
+    assert.deepEqual(paths, []);
+    await m.placement("notes", "../../admin/v1/users?x=#");
+    await m.placement("notes", "a..b");
+    assert.deepEqual(paths, ["/v1/apps/notes/placements/..%2F..%2Fadmin%2Fv1%2Fusers%3Fx%3D%23", "/v1/apps/notes/placements/a..b"]);
+  });
+});

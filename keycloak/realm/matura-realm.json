@@ -129,6 +129,36 @@
       ]
     },
     {
+      "clientId": "matura-cli",
+      "name": "Matura command line",
+      "description": "matura login: authorisation code with PKCE, back to a port of the person's own computer",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "redirectUris": ["http://127.0.0.1/*"],
+      "webOrigins": [],
+      "defaultClientScopes": ["web-origins", "acr", "profile", "roles", "basic", "email"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "oauth2.device.authorization.grant.enabled": "false",
+        "oidc.ciba.grant.enabled": "false"
+      },
+      "protocolMappers": [
+        {
+          "name": "audience matura-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "matura-api",
+            "access.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
       "clientId": "admin-cli",
       "name": "Keycloak's admin CLI (switched off here: administrators use the master realm's)",
       "enabled": true,
