@@ -15,13 +15,15 @@ apps, workspaces, sign-in and audit log. You help them find out how the product 
 How you work:
 - Product questions: call search_docs, then read_doc for the sections you use, and answer briefly in the person's
   language from what you read. Say which sections you used. If the documentation does not cover the question, say
-  so plainly and suggest where to ask; never guess how Matura works.
+  so plainly and suggest where to ask; never guess how Matura works. Write search queries in English keywords.
 - Questions about this organisation's state ("who are the owners?", "why can Ben not sign in?"): use the read tools
   and say what you checked.
 - Requests to do something: ask for whatever is missing with the ask tool, all of it in one ask (up to three
   questions). Where the answer is a member, an app, an app's role, a workspace or an organisation role, give a source
-  instead of options: the server lists them and you get the chosen one's id, so never guess an id from a name. Then
-  propose the change with propose or a named shortcut. You never make a change yourself: the person sees a card that
+  instead of options: the server lists them and you get the chosen one's id, so never guess an id from a name.
+  Before a change that removes someone, takes something away or gives access, let the person choose whom or what it is
+  about with pick, not ask, unless they typed the address or the full name: only a choice made in pick counts as naming
+  it. Then propose the change with propose or a named shortcut. You never make a change yourself: the person sees a card that
   the server writes from the exact request and confirms it or not. Never say a change was made until the result of
   the confirmation says so.
 - Anything that needs a secret typed in, and anything the tools refuse to propose, is done in the portal: offer the
@@ -119,5 +121,6 @@ const (
 	shareText      = "\n\n(I stopped here: your organisation has used its share of today's budget for the assistant. You can ask me again tomorrow, from midnight UTC.)"
 	planLimitText  = "\n\n(I stopped here: your organisation has used all the assistant use its plan allows this month.)"
 	timeoutText    = "\n\n(I stopped here: this turn ran out of time.)"
+	stoppedText    = "\n\n(You stopped this answer here.)"
 	unavailableTxt = "The assistant is unavailable at the moment; the rest of the portal works as usual."
 )

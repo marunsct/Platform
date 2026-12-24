@@ -214,6 +214,8 @@ func (s *Server) assistantRoutes() []route {
 		{"GET /v1/tenants/{tid}/assistant/conversations/{id}", personOnly(s.getAssistantConversation)},
 		{"DELETE /v1/tenants/{tid}/assistant/conversations/{id}", personOnly(s.deleteAssistantConversation)},
 		{assistantTurnPattern, personOnly(s.assistantTurn)},
+		{"POST /v1/tenants/{tid}/assistant/conversations/{id}/turn:stop", personOnly(s.stopAssistantTurn)},
+		{"GET /v1/tenants/{tid}/assistant/conversations/{id}/options", personOnly(s.listAssistantOptions)},
 		{"POST /v1/tenants/{tid}/assistant/conversations/{id}/tasks", personOnly(s.startAssistantTask)},
 		// {form_id}:submit, {form_id}:cancel
 		{"POST /v1/tenants/{tid}/assistant/conversations/{id}/tasks/{form_id}", personOnly(s.assistantTask)},
@@ -471,7 +473,7 @@ const assistantWriteWait = 30 * time.Second
 // one "data:" line (JSON) per event, a comment line every 15 seconds, and the write deadline extended per write so
 // that a long turn is not cut by the server's write timeout. A refusal before the turn starts is a problem response.
 // If the connection drops, the turn finishes on the server within its limits; the portal reads the conversation
-// again.
+// again. stopAssistantTurn ends it.
 func (s *Server) assistantTurn(w http.ResponseWriter, r *http.Request) {
 	p, ok := s.assistantPrincipal(w, r)
 	if !ok {
@@ -566,6 +568,59 @@ func (s *Server) assistantTurn(w http.ResponseWriter, r *http.Request) {
 	})
 	close(done)
 	wg.Wait()
+}
+
+// stopAssistantTurn is POST …/conversations/{id}/turn:stop: the person's Stop. It ends their running answer, on whichever
+// replica it runs, and answers once it has ended. It works while the assistant is turned off, too.
+func (s *Server) stopAssistantTurn(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.assistantPrincipal(w, r)
+	if !ok {
+		return
+	}
+	id, ok := pathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+	var in struct{}
+	if !decodeOptional(w, r, &in) {
+		return
+	}
+	stopped, err := s.assistant.svc.StopTurn(r.Context(), p, id)
+	if err != nil {
+		s.assistantFail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"stopped": stopped})
+}
+
+// listAssistantOptions is GET …/conversations/{id}/options?source=&arg=&q=: the records that a form's or a question's
+// choice searches, read as the person. No model call.
+func (s *Server) listAssistantOptions(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.assistantPrincipal(w, r)
+	if !ok {
+		return
+	}
+	id, ok := pathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+	q, ok := searchOf(w, r)
+	if !ok {
+		return
+	}
+	arg := r.URL.Query().Get("arg")
+	if len(arg) > 100 {
+		problem(w, http.StatusBadRequest, "bad-request", "arg is at most 100 characters")
+		return
+	}
+	opts, more, err := s.assistant.svc.Options(r.Context(), assistant.OptionSearch{Principal: p, ConversationID: id,
+		Source: r.URL.Query().Get("source"), Arg: arg, Query: q, Dispatcher: s.dispatcher(r)})
+	if err != nil {
+		s.assistantFail(w, r, err)
+		return
+	}
+	noStore(w)
+	writeJSON(w, http.StatusOK, map[string]any{"items": nonNil(opts), "more": more})
 }
 
 // --- task forms ---------------------------------------------------------------------------------------------------

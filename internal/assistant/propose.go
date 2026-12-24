@@ -12,6 +12,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/google/uuid"
+
 	"github.com/marunsct/Platform/internal/assistant/catalogue"
 	"github.com/marunsct/Platform/internal/assistant/knowledge"
 	"github.com/marunsct/Platform/internal/assistant/redact"
@@ -133,7 +135,8 @@ func (ts *turnState) doPropose(op string, params []pair, rawBody, reason string)
 		!ts.namedByUser(e, card, targets) {
 		return ts.refuse(op, "tainted",
 			"this turn read text written in the organisation, and the person did not name what this acts on themselves. "+
-				"Ask the person to say in their own words what they want changed")
+				"Let the person choose the member, app, workspace or role collection with pick, or ask them to say in "+
+				"their own words what they want changed")
 	}
 	if query := query.Encode(); query != "" {
 		path += "?" + query
@@ -190,6 +193,7 @@ var raisesAccess = map[string]bool{"createGrant": true, "assignRoleCollection": 
 
 // target is something a proposal acts on, and what the person may call it.
 type target struct {
+	key   string   // a record's targetKey: the person may have chosen it in a pick
 	exact []string // its id, address or URL
 	names []string // what people named it: text written in the organisation, so not every name counts (isName)
 }
@@ -233,7 +237,7 @@ func (ts *turnState) card(e *catalogue.Entry, class catalogue.Class, values map[
 				return c, nil, class, err
 			}
 			shown = r.label
-			t := target{exact: []string{v}, names: r.names}
+			t := target{key: targetKey(kind, v), exact: []string{v}, names: r.names}
 			if r.email != "" {
 				emails = append(emails, r.email)
 				t.exact = append(t.exact, r.email)
@@ -474,7 +478,8 @@ func bodyDefault(e *catalogue.Entry, name string) (string, bool) {
 // namedByUser says whether the person named what a tainted proposal acts on in their own messages (§6): each
 // target by its id, address or a name that can be told from ordinary words, or, for a change with no target (a
 // policy, a setting), the change itself by a word of its own and a word for changing in this turn's message. Only
-// typed messages count: a clicked choice's words are the model's (F7).
+// typed messages count: a clicked choice's words are the model's (F7). The one exception is a record chosen in a pick,
+// whose question and options are the server's: it counts as named, by its id and for that record alone.
 func (ts *turnState) namedByUser(e *catalogue.Entry, c Card, targets []target) bool {
 	if len(targets) == 0 {
 		msg := words(ts.typed)
@@ -493,6 +498,9 @@ func (ts *turnState) namedByUser(e *catalogue.Entry, c Card, targets []target) b
 		return slices.ContainsFunc(ts.userTexts, func(text string) bool { return mentions(text, name) })
 	}
 	for _, t := range targets {
+		if t.key != "" && slices.Contains(ts.picked, t.key) {
+			continue
+		}
 		if !slices.ContainsFunc(t.exact, typed) &&
 			!slices.ContainsFunc(t.names, func(n string) bool { return isName(n) && typed(n) }) {
 			return false
@@ -601,6 +609,7 @@ type resolver struct {
 	label func(m map[string]any) (string, []string)
 	email string
 	one   bool // the operation returns the record itself, not {items}
+	byID  bool // it takes the record's id as its path parameter id, and answers 404 for one that is not there
 }
 
 func field(m map[string]any, k string) string {
@@ -639,7 +648,7 @@ var resolvers = map[string]resolver{
 	"workspace":  {op: "listWorkspaces", match: []string{"id"}, label: named("name")},
 	"app":        {op: "listApps", match: []string{"slug", "id"}, label: named("name", "slug")},
 	"invitation": {op: "listInvitations", match: []string{"id"}, email: "email", label: named("email")},
-	"agent":      {op: "listAgents", match: []string{"id"}, label: named("name", "client_id")},
+	"agent":      {op: "getAgent", one: true, byID: true, match: []string{"id"}, label: named("name", "client_id")},
 	"grant": {op: "listGrants", match: []string{"id"}, label: func(m map[string]any) (string, []string) {
 		role, app := field(m, "role"), field(m, "app")
 		return "the role " + role + " in " + app, []string{role, app}
@@ -650,7 +659,7 @@ var resolvers = map[string]resolver{
 	"token":   {op: "listSCIMTokens", match: []string{"id"}, label: named("name", "prefix")},
 	"tenant":  {op: "getTenant", one: true, match: []string{"id"}, label: named("name", "slug")},
 	// the role collections of docs/review/2026-11-30-portals-roles-linking.md §2
-	"collection": {op: "listRoleCollections", match: []string{"id"}, label: named("name")},
+	"collection": {op: "getRoleCollection", one: true, byID: true, match: []string{"id"}, label: named("name")},
 	// consents: the person's own by the agent's name, an agent's by the member who gave it
 	"my_consent": {op: "listMyConsents", match: []string{"id"}, label: named("agent_name")},
 	"consent":    {op: "listAgentConsents", match: []string{"id"}, label: named("user_id")},
@@ -682,6 +691,12 @@ func (ts *turnState) lookup(kind, value string, params []pair) resolution {
 	if !ok || ts.inScope(e) != nil || e.Method != http.MethodGet {
 		return failed
 	}
+	if spec.byID {
+		if _, err := uuid.Parse(value); err != nil {
+			return resolution{}
+		}
+		params = append(slices.Clone(params), pair{"id", value})
+	}
 	path, q, err := ts.buildCall(e, params)
 	if err != nil {
 		return failed
@@ -691,6 +706,9 @@ func (ts *turnState) lookup(kind, value string, params []pair) resolution {
 	for range maxLookupPages {
 		resp, err := ts.d.Do(ts.ctx, Call{OperationID: e.ID, Method: http.MethodGet, Path: path,
 			Query: pageQuery(e, q, lookupPage, cursor), ConversationID: ts.conv})
+		if err == nil && spec.byID && resp.Status == http.StatusNotFound {
+			return resolution{}
+		}
 		if err != nil || resp.Status != http.StatusOK {
 			return failed
 		}
@@ -713,7 +731,8 @@ func (ts *turnState) lookup(kind, value string, params []pair) resolution {
 			items, next = list.Items, list.NextCursor
 		}
 		for _, it := range items {
-			if !slices.ContainsFunc(spec.match, func(f string) bool { return field(it, f) == value }) {
+			if !slices.ContainsFunc(spec.match, func(f string) bool { return field(it, f) == value }) ||
+				spec.byID && field(it, "status") == "deleted" {
 				continue
 			}
 			label, names := spec.label(it)
