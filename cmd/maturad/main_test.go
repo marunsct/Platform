@@ -316,3 +316,47 @@ func TestStartWarnsAboutSecretsNoKeyOpens(t *testing.T) {
 		}
 	}
 }
+
+// TestProductionWithoutTheInternalTokenWarns: Keycloak's extension can ask nothing then, and says only that sign-in is
+// unavailable.
+func TestProductionWithoutTheInternalTokenWarns(t *testing.T) {
+	url := testdb.NewURLs(t, true).Runtime
+	warned := func(env map[string]string) (n int) {
+		t.Helper()
+		productionEnv(t, url)
+		for k, v := range env {
+			t.Setenv(k, v)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		h := onMessage{slog.NewTextHandler(io.Discard, nil), "maturad listening", cancel}
+		log := slog.New(onPrefix{h, "MATURA_INTERNAL_TOKEN is not set", func() { n++ }})
+		if err := run(ctx, log); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := warned(map[string]string{"MATURA_INTERNAL_TOKEN": ""}); n != 1 {
+		t.Errorf("without the token: %d warnings", n)
+	}
+	if n := warned(map[string]string{"MATURA_INTERNAL_TOKEN": testInternalToken}); n != 0 {
+		t.Errorf("with the token: %d warnings", n)
+	}
+	if n := warned(map[string]string{"MATURA_INTERNAL_TOKEN": "", "MATURA_ENV": "development"}); n != 0 {
+		t.Errorf("in development: %d warnings", n)
+	}
+}
+
+// onPrefix calls do when a line that starts with prefix is logged, and passes every line on.
+type onPrefix struct {
+	onMessage
+	prefix string
+	seen   func()
+}
+
+func (h onPrefix) Handle(ctx context.Context, r slog.Record) error {
+	if strings.HasPrefix(r.Message, h.prefix) {
+		h.seen()
+	}
+	return h.onMessage.Handle(ctx, r)
+}

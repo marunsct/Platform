@@ -284,6 +284,10 @@ func run(ctx context.Context, log *slog.Logger) error {
 	server.SetTrustedProxies(cfg.TrustedProxies)
 	server.SetRateLimits(api.RateLimits(cfg.RateLimits))
 	server.EnableInternal(cfg.InternalToken, cfg.InternalTokenPrevious...)
+	if cfg.InternalToken == "" && cfg.Auth == "oidc" && cfg.Env != "development" {
+		log.Warn("MATURA_INTERNAL_TOKEN is not set: Keycloak's Matura extension cannot ask maturad, so it issues no " +
+			"tokens for apps and lets nobody sign in; set the same token here and for Keycloak (openssl rand -hex 32)")
+	}
 	if len(cfg.InternalTokenPrevious) > 0 {
 		log.Warn("MATURA_INTERNAL_TOKEN_PREVIOUS is set: earlier internal tokens are still accepted; remove it once "+
 			"every Keycloak sends the current one (docs/guide/key-rotation.md)", "tokens", len(cfg.InternalTokenPrevious))
