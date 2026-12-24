@@ -913,6 +913,15 @@ Keycloak imports a realm once, so an existing realm changes in two steps of your
   `SET matura.scope = 'operator'; SELECT count(*) FROM access_review WHERE status = 'completing';` must be 0. An older
   maturad leaves such a review as it is, partly applied, until you upgrade again. Nothing else needs a restore.
 
+## Stopping the assistant's answers: migration 0113
+
+| Migration | What it does | Lock it takes |
+|---|---|---|
+| 0113 | A column on `assistant_turn_lease` (`stop_requested`, false) | A brief lock on `assistant_turn_lease`, one row per running answer; no table is rewritten |
+
+An earlier build of 1.0 keeps working beside it; an answer that it writes runs to its end when it is stopped. Rolling
+back needs no restore.
+
 ## Invitations by address, and whole-installation reads: migration 0114
 
 | Migration | What it does | Lock it takes |

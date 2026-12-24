@@ -262,7 +262,7 @@ If your organisation uses it, the top bar of the organisation's pages has an **A
    suggestion.
 3. It answers from Matura's documentation and links the sections it read (**Checked 3 things** lists what it looked
    at). When it needs a detail, it asks with a list to choose from, such as the members called Ben; **Something
-   else…** lets you type instead.
+   else…** lets you type instead. A long list shows the first 50: type a name to find another. **Stop** ends an answer.
 4. For a change, it shows a card that says exactly what will happen. **Nothing changes until you click the card's
    button**, which names the act (**Send invitation**, **Give access**, **Create link**…), or **Confirm**. For some
    changes, such as a sign-up link, you type the word the card asks for first. **Cancel** drops it. A card expires

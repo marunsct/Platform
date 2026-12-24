@@ -13256,6 +13256,7 @@ components:
         - operator-second-factor-required
         - operator-service-account
         - operator-token-scope
+        - options-unavailable
         - permissions-not-configured
         - permissions-unavailable
         - plan-limit
