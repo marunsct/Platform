@@ -21,33 +21,35 @@ type Link struct {
 
 var mdLinkRE = regexp.MustCompile(`!?\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)`)
 
-// Links returns the relative links of a document, outside code blocks and inline code. Links with a scheme
-// (https:, mailto:) are left out.
+// Links returns the relative links of a document, outside code blocks and inline code, also those whose text runs over
+// a line end. Links with a scheme (https:, mailto:) are left out.
 func (d *Document) Links() []Link {
-	var out []Link
+	lines := strings.Split(d.Text, "\n")
 	fence := false
-	for i, line := range strings.Split(d.Text, "\n") {
+	for i, line := range lines {
 		if fenceRE.MatchString(line) {
 			fence = !fence
-			continue
+			line = ""
 		}
 		if fence {
+			line = ""
+		}
+		lines[i] = inlineCodeRE.ReplaceAllString(line, "")
+	}
+	text := strings.Join(lines, "\n")
+	var out []Link
+	for _, m := range mdLinkRE.FindAllStringSubmatchIndex(text, -1) {
+		t := text[m[2]:m[3]]
+		if strings.Contains(t, "://") || strings.HasPrefix(t, "mailto:") || strings.HasPrefix(t, "<") {
 			continue
 		}
-		line = inlineCodeRE.ReplaceAllString(line, "")
-		for _, m := range mdLinkRE.FindAllStringSubmatch(line, -1) {
-			t := m[1]
-			if strings.Contains(t, "://") || strings.HasPrefix(t, "mailto:") || strings.HasPrefix(t, "<") {
-				continue
-			}
-			l := Link{Doc: d.Path, Line: i + 1, Target: t}
-			p, anchor, _ := strings.Cut(t, "#")
-			l.Anchor = anchor
-			if p != "" {
-				l.Path = resolve(d.Path, p)
-			}
-			out = append(out, l)
+		l := Link{Doc: d.Path, Line: 1 + strings.Count(text[:m[2]], "\n"), Target: t}
+		p, anchor, _ := strings.Cut(t, "#")
+		l.Anchor = anchor
+		if p != "" {
+			l.Path = resolve(d.Path, p)
 		}
+		out = append(out, l)
 	}
 	return out
 }

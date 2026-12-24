@@ -60,7 +60,7 @@ kit does not check them (it says so in a `SKIP` line). It sends no token with `p
 (`act`). The permissions of `update` and `delete` are not checked: only another tenant's calls to them are. Only the
 endpoints the manifest lists are called, so a record kind or route that is not declared is not looked at; background
 work, data outside the app's API and files are out of its sight. The database check of
-[the data map](../adr/0012-app-data-map.md) covers what the kit cannot, and the kit shows what that check cannot (that the
+[the data map](data-map.md) covers what the kit cannot, and the kit shows what that check cannot (that the
 app sets the organisation on each request). An export that answers with a link to download later is not looked into.
 For level 3 see also the end of [Cache keys and tasks](#cache-keys-and-tasks-level-3).
 

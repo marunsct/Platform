@@ -1,5 +1,10 @@
 # 0012 — App data map: one declaration, one engine, for deletion, checking, export and isolation
 
+> **Sections 1 to 13 are the design as approved on 2026-12-02 and are not kept current**, but for the manifest block of
+> section 3. Names, routes, commands and columns changed while it was built: sections 14 to 23 say how. For what is
+> built read the [data map guide](../guide/data-map.md) and the
+> [technical specification §7.9](../spec/02-technical-specification.md#79-services-bindings-and-drivers).
+
 Status: accepted · 2026-12-02. The owner approved the recommendations of
 [deletion and adapter](../review/2026-12-02-deletion-and-adapter.md) (D1 to D10),
 [isolation audit](../review/2026-12-02-isolation-audit.md) (V-D1 to V-D10) and

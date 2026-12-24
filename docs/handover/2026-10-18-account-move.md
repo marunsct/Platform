@@ -1,5 +1,8 @@
 # Matura handover: idea, progress and next steps
 
+> **Historical.** A note of 2026-10-18, not kept current; its next steps and gaps have moved on. Current state:
+> [doc 22 §10](../plan/22-launch-readiness-plan.md#10-status) and [HANDOVER.md](../../HANDOVER.md).
+
 *Written 2026-10-18 so the owner (venkatesh, GitHub `marunsct`) can continue this project from another account and
 merge the pending changes. A copy lives in the Platform repository at `docs/handover/2026-10-18-account-move.md`.
 The engineering handover that every coding session reads first is still `HANDOVER.md` at the root of

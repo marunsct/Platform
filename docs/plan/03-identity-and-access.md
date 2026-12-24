@@ -1,5 +1,9 @@
 # 03 — Identity and access
 
+> **Historical.** The design of October 2026, not kept current. What is built: [the specification](../spec/README.md)
+> and [the guides](../guide/README.md). What changed since: [doc 16](16-product-definition.md) and
+> [doc 22 §10](22-launch-readiness-plan.md#10-status).
+
 ## 1. Users and sign-in methods
 
 | Method | Default | Detail |

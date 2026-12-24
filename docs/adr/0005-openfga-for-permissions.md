@@ -1,6 +1,7 @@
 # 0005 — OpenFGA for fine-grained permissions; roles in the control plane
 
-Status: proposed · 2026-10-11
+Status: accepted · 2026-10-11. Built with one OpenFGA store per installation (see the note at the end); OPA and
+Kyverno are not used.
 
 ## Decision
 Tenant and per-workspace app roles are stored in `maturad` (Keycloak's role model cannot express per-organisation

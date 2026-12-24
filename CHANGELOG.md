@@ -300,6 +300,9 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Changed behaviour that apps, scripts and administrators notice
 
+- **Database connections:** unless its database URL sets `pool_max_conns`, a maturad replica may open two more: `max(4, CPUs)`
+  and 11, one for each background loop. If you set `pool_max_conns` or a tight `max_connections`, include the eleven
+  ([technical specification §8.1](docs/spec/02-technical-specification.md#81-leader-election)).
 - **Replacing retention or the security policy says its switch:** `PUT …/retention` without `legal_hold`, and
   `PUT …/security-policy` without `require_mfa`, is 422 and changes nothing. Before, left out meant off. Scripts that send
   part of the settings must send all of them.

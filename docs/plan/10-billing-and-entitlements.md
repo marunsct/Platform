@@ -1,5 +1,9 @@
 # 10 — Billing, metering and entitlements
 
+> **Historical.** The design of October 2026, not kept current. What is built: [the specification](../spec/README.md)
+> and [the guides](../guide/README.md). What changed since: [doc 16](16-product-definition.md) and
+> [doc 22 §10](22-launch-readiness-plan.md#10-status).
+
 Billing is an optional module: an operator running Matura for internal apps can switch it off and still use plans
 and quotas.
 

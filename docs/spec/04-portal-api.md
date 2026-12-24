@@ -84,7 +84,7 @@ refused gets any token.
 |---|---|
 | `organisation.logo`, `accent`, `welcome`, `support_url` | the branding; each is `null` when not set. `logo` is a `data:` URI of a PNG, SVG or WebP of at most 64 KB: show it only in an `<img>`. `accent` is `#rrggbb`. `support_url` is `https:` or `mailto:` |
 | `me.name`, `me.email` | `null` when unknown |
-| `me.tenant_role` | `owner`, `admin` or `member` |
+| `me.tenant_role` | `owner`, `admin`, `billing` or `member` |
 | `portal` | where the organisation's members land: `external` with the organisation's own address once members are sent there, else `builtin` with Matura's portal for it |
 | `links.account` | My account, in Matura's portal |
 | `links.organisations` | the person's organisations, in Matura's portal |

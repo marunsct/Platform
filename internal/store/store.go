@@ -105,7 +105,7 @@ func milliseconds(d time.Duration) string { return strconv.FormatInt(d.Milliseco
 
 // LeaderConns is how many connections the background loops can hold at once: each leader keeps its advisory lock
 // on a connection of its own for as long as it leads (TryLeader). With UseLockPool they come from that pool.
-const LeaderConns = 9
+const LeaderConns = 11
 
 // Open connects a pool sized for maturad. pgx defaults to max(4, CPUs) connections, which the leader loops alone
 // can exhaust on a small machine and leave no connection for requests; unless the URL sets pool_max_conns, the

@@ -246,36 +246,36 @@
       "title": "Installation: Dashboard",
       "area": "installation",
       "who": ["operator"],
-      "can": ["see how many tenants and users there are, by status, and each app with the number of tenants using it"],
+      "can": ["see organisations and users by status, and how many organisations use each app"],
       "doc": "guide/portal.md#the-operator-area",
       "suggestions": ["Is the installation healthy?", "How many organisations are there?"]
     },
     {
       "path": "/operator/tenants",
-      "title": "Installation: Tenants",
+      "title": "Installation: Organisations",
       "area": "installation",
       "who": ["operator"],
       "can": [
         "list every organisation with status, plan, members and creation date; search and filter",
-        "create a tenant for a customer with an owner invitation"
+        "create one for a customer, with an owner invitation"
       ],
       "doc": "user-guide/operators.md#how-to-create-an-organisation-for-a-customer",
       "suggestions": ["Create an organisation for a customer", "Find a suspended organisation"]
     },
     {
       "path": "/operator/tenants/$tenantId",
-      "title": "Installation: a tenant",
+      "title": "Installation: an organisation",
       "area": "installation",
       "who": ["operator"],
       "can": [
-        "see the tenant's record, usage against its limits, and change its plan",
+        "see its record, usage against its limits, and change its plan",
         "see each app's bindings and assign an instance to a dedicated one that waits",
         "lift the IP allow-list for an organisation that locked itself out",
         "rename, suspend (with a reason) and resume, delete and restore",
         "request, use and end support access; resend or redirect the owner invitation"
       ],
       "doc": "user-guide/operators.md#how-to-suspend-delete-or-restore-an-organisation",
-      "suggestions": ["How do I get support access?", "Change this tenant's plan"]
+      "suggestions": ["How do I get support access?", "Change this organisation's plan"]
     },
     {
       "path": "/operator/deletions",

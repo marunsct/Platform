@@ -1,6 +1,7 @@
 # 0008 — Roles are defined and assigned in Matura; apps only declare permissions
 
-Status: proposed · 2026-10-16
+Status: accepted · 2026-10-16. Built. Roles a tenant defines itself (RL-7) are not. Since migration 0073 the default
+role is only suggested, not granted.
 
 ## Context
 ADR 0005 keeps role grants in Matura, but the roles themselves came only from each app's manifest, so renaming a

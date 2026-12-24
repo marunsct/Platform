@@ -157,12 +157,16 @@ never a member still joins at their first sign-in, unless an owner has turned
 and the directory, an invitation or an import adds everyone else. A `DELETE` that erased the account (see the table) leaves nothing to
 recognise them by, so also unassign them from the application in your identity provider.
 
-<a id="operator-accounts"></a>**Operator accounts.** An account that runs this Matura installation is outside every
+### Operator accounts
+
+An account that runs this Matura installation is outside every
 organisation's control ([SSO guide §1](sso.md#1-prove-you-own-your-email-domain)). Creating a user for it answers
 409. If it is provisioned already, updates, deactivation and deletion change your organisation's record and
 membership only; the account is not renamed, signed out or erased. While maturad cannot ask Keycloak for an account's
 roles, a request that would touch the account answers 503 and the identity provider retries; a deactivation takes
 effect for your organisation at once, and the retry signs the person out.
+
+### Agents and service accounts
 
 Agents and service accounts ([agents guide](agents.md)) are not SCIM users. They never appear in `/Users` and
 cannot be provisioned.

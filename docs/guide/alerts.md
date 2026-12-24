@@ -115,7 +115,7 @@ jobs; a round ends after each job, or after two seconds without one). A loop tha
 
 ### What these alerts do not cover
 
-Certificate expiry; sign-in itself (Keycloak's own metrics are not scraped by the chart); a loop that hangs inside one
+Certificate expiry; sign-in itself, unless you turn on [Keycloak's metrics](#keycloak); a loop that hangs inside one
 round while it keeps its lock (see the dashboard's "Time since a loop finished a round"); and single failures inside a
 round that succeeds, such as one tenant's audit retention. Check readiness with `matura check`
 ([readiness](readiness.md)), and monitor PostgreSQL, Keycloak, OpenFGA and the ingress with their own tools.
@@ -357,7 +357,7 @@ Warning. No replica has led the loop named in `loop` for 10 minutes, so its work
    the pooler.
 3. A pool with no free connection cannot stand for election (`MaturaDatabasePoolSaturated`).
 4. A lock may be held by a connection that is gone but not yet noticed by PostgreSQL: look in `pg_locks` for advisory
-   locks ([below](#maturaeventsnotsequenced)) and end that backend with `pg_terminate_backend`.
+   locks ([above](#maturaeventsnotsequenced)) and end that backend with `pg_terminate_backend`.
 
 ## MaturaBackgroundLoopFailing
 

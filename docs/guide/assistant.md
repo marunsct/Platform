@@ -11,9 +11,9 @@ It is off until an operator turns it on: a new installation makes no connection 
 
 | Level (**What it may do**) | The assistant |
 |---|---|
-| `answers` (**Answer from the documentation only**) | answers questions from the embedded guides, the specification and the changelog, and cites the sections it read |
-| `read` (**Also read the organisation's data**) | also reads what the person may read through the API: members, invitations, apps, roles, workspaces, the security policy, recent audit events |
-| `all` (**Also propose changes**) | also proposes changes (invite someone, grant a role, create a workspace…) on a card the person confirms, and offers owners and admins [task forms](#task-forms) |
+| `answers` (**Answer from the documentation**) | answers questions from the embedded guides, the specification and the changelog, and cites the sections it read |
+| `read` (**Also look things up in the organisation**) | also reads what the person may read through the API: members, invitations, apps, roles, workspaces, the security policy, recent audit events |
+| `all` (**Also prepare changes**) | also proposes changes (invite someone, grant a role, create a workspace…) on a card the person confirms, and offers owners and admins [task forms](#task-forms) |
 
 Whatever the level:
 
@@ -41,6 +41,10 @@ status at the top, then the form:
 | **What it may do** | The [level](#what-it-can-do) |
 | **Effort** | How much the model thinks before it answers (Anthropic and OpenAI); **Default** is the provider's |
 | **For organisations that have not chosen** | [Which organisations get it](#which-organisations-get-it) |
+
+**No model has been evaluated with the assistant yet.** Use the level **Answer from the documentation** or **Also
+look things up in the organisation** with a model you have not tried yourself, a small local one above all. Whatever the
+model, a change is made only when the person confirms its card.
 
 Then click **Test connection**, which tries what the form holds without saving it, and **Turn on** (it saves too).
 **Save** keeps changes, **Turn off** stops it. Every replica follows a change within 10 seconds; no restart is
@@ -236,7 +240,7 @@ unavailable for a minute; the rest of the portal is not affected. An answer that
 wrongly are not such failures. When the server limits requests (429) and says how long to wait, maturad sends none until
 then, for a minute at most.
 
-The page's **Use today** shows messages, tool calls and tokens across
+The page's **Used today** shows messages, tool calls and tokens across
 every organisation since midnight UTC.
 
 ## Turning it off
