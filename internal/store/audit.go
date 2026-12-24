@@ -4,7 +4,6 @@ package store
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -501,9 +500,9 @@ func chainPage(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, after int64, 
 	if err != nil {
 		return nil, err
 	}
-	read := func(last int64, limit int) ([]AuditEvent, error) {
-		rows, err := tx.Query(ctx, `SELECT `+auditCols+` FROM audit_event WHERE `+chainAfter(tenantID, "$2", "$3::bigint")+`
-			AND seq > $4 AND ($6::timestamptz IS NULL OR time >= $6) AND ($7::timestamptz IS NULL OR time < $7)
+	read := func(events string, last int64, limit int) ([]AuditEvent, error) {
+		rows, err := tx.Query(ctx, `SELECT `+auditCols+` FROM audit_event WHERE `+events+` AND id <= $3 AND seq > $4
+			AND ($6::timestamptz IS NULL OR time >= $6) AND ($7::timestamptz IS NULL OR time < $7)
 			ORDER BY tenant_id, id LIMIT $5`, tenantID, first, last, after, limit, from, to)
 		if err != nil {
 			return nil, err
@@ -511,14 +510,18 @@ func chainPage(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, after int64, 
 		return pgx.CollectRows(rows, func(r pgx.CollectableRow) (AuditEvent, error) { return scanAudit(r) })
 	}
 	if from != nil || to != nil { // how far such a page reaches is not known
-		return read(math.MaxInt64, limit)
+		return read(chainAfter(tenantID, "$2"), math.MaxInt64, limit)
 	}
 	// Where the page ends is looked up too: with the limit alone, Postgres may read and sort the rest of the chain. One
 	// turn fills the page unless events are missing from the chain.
+	between := `tenant_id = $1 AND id > $2`
+	if tenantID == uuid.Nil {
+		between = chainAfter(tenantID, "$2")
+	}
 	var out []AuditEvent
 	for len(out) < limit {
 		var id, seq int64
-		err := tx.QueryRow(ctx, `SELECT id, seq FROM audit_event WHERE `+chainAfter(tenantID, "$2", "")+`
+		err := tx.QueryRow(ctx, `SELECT id, seq FROM audit_event WHERE `+chainAfter(tenantID, "$2")+`
 			ORDER BY tenant_id, id LIMIT 1`, tenantID, first).Scan(&id, &seq)
 		if errors.Is(err, pgx.ErrNoRows) {
 			break
@@ -530,8 +533,8 @@ func chainPage(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, after int64, 
 		if err != nil {
 			return nil, err
 		}
-		last = max(last, id)
-		page, err := read(last, limit-len(out))
+		first, last = id-1, max(last, id)
+		page, err := read(between, last, limit-len(out))
 		if err != nil {
 			return nil, err
 		}
@@ -540,20 +543,14 @@ func chainPage(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, after int64, 
 	return out, nil
 }
 
-// chainAfter is the condition of the events of the chain $1 with an id after one and, unless upTo is empty, up to
-// another. With an ORDER BY tenant_id, id only audit_event_tenant fits it: given tenant_id = and an id, Postgres may walk
-// the primary key instead, over the events of every other chain (as migration 0109 says).
-func chainAfter(tenantID uuid.UUID, after, upTo string) string {
+// chainAfter is the condition of the events of the chain $1 with an id after one. With an ORDER BY tenant_id, id only
+// audit_event_tenant fits it: given tenant_id = and an id with no upper end, Postgres may walk the primary key instead,
+// over the events of every other chain (as migration 0109 says).
+func chainAfter(tenantID uuid.UUID, after string) string {
 	if tenantID == uuid.Nil {
-		// no upper end where there is none: Postgres takes a range it cannot estimate for a small one, and would read and
-		// sort it by the primary key
-		where := `$1 = '00000000-0000-0000-0000-000000000000'::uuid AND tenant_id IS NULL AND id > ` + after
-		if upTo != "" {
-			where += ` AND id <= ` + upTo
-		}
-		return where
+		return `$1 = '00000000-0000-0000-0000-000000000000'::uuid AND tenant_id IS NULL AND id > ` + after
 	}
-	return `(tenant_id, id) > ($1::uuid, ` + after + `) AND (tenant_id, id) <= ($1::uuid, ` + cmp.Or(upTo, "9223372036854775807") + `)`
+	return `(tenant_id, id) > ($1::uuid, ` + after + `) AND (tenant_id, id) <= ($1::uuid, 9223372036854775807)`
 }
 
 // chainEventID is the id of the last event of a chain up to the position, or 0 when there is none. No index lists a
@@ -566,11 +563,11 @@ func chainEventID(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, seq int64)
 	// computed where it is used, it would keep the index from serving the condition
 	err = tx.QueryRow(ctx, `WITH RECURSIVE r (low, high, below) AS (
 			SELECT 0::bigint, h.id, h.id / 2 FROM (SELECT coalesce((SELECT id FROM audit_event WHERE `+
-		chainAfter(tenantID, "0", "")+` ORDER BY tenant_id DESC, id DESC LIMIT 1), 0) AS id) h
+		chainAfter(tenantID, "0")+` ORDER BY tenant_id DESC, id DESC LIMIT 1), 0) AS id) h
 		UNION ALL
 			SELECT n.low, n.high, n.low + (n.high - n.low) / 2 FROM (
 				SELECT CASE WHEN e.seq <= $2 THEN e.id ELSE r.low END AS low, CASE WHEN e.seq <= $2 THEN r.high ELSE r.below END AS high
-				FROM r LEFT JOIN LATERAL (SELECT id, seq FROM audit_event WHERE `+chainAfter(tenantID, "r.below", "")+`
+				FROM r LEFT JOIN LATERAL (SELECT id, seq FROM audit_event WHERE `+chainAfter(tenantID, "r.below")+`
 					ORDER BY tenant_id, id LIMIT 1) e ON true
 				WHERE r.low < r.high) n
 		) SELECT low FROM r WHERE low >= high`, tenantID, seq).Scan(&id)
