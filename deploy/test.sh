@@ -174,6 +174,7 @@ if command -v docker >/dev/null; then
     --set 'networkPolicy.egress.maturadTo[0].ipBlock.cidr=10.20.0.0/24'
     --set 'networkPolicy.egress.keycloakTo[0].ipBlock.cidr=10.30.0.0/24')
   check "E1 E9 kubeconform: the optional manifests too" bash -c "set -o pipefail; helm template matura $chart $(printf '%q ' "${base[@]}" "${more[@]}") | docker run --rm -i ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary -kubernetes-version 1.32.0"
+  check "S27 kubeconform: after a restore" bash -c "set -o pipefail; helm template matura $chart $(printf '%q ' "${base[@]}" "${more[@]}" --set restore.reconcile.enabled=true) | docker run --rm -i ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary -kubernetes-version 1.32.0"
   check "E1 E9 kube-score: the optional manifests too" bash -c "set -o pipefail; helm template matura $chart $(printf '%q ' "${base[@]}" "${more[@]}") | docker run --rm -i zegl/kube-score:v1.20.0 $(printf '%q ' "${score[@]}")"
 fi
 
