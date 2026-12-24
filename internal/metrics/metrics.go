@@ -10,6 +10,7 @@ package metrics
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"runtime"
@@ -29,7 +30,10 @@ import (
 	"github.com/marunsct/Platform/internal/version"
 )
 
-// backlogTimeout bounds the queue query of one scrape; it is below Prometheus's default 10 s scrape timeout.
+// BacklogAge is how old the queue sizes a scrape reports may be: several scrapers, or a short interval, share one read.
+const BacklogAge = 15 * time.Second
+
+// backlogTimeout bounds the database's part of one scrape; it is below Prometheus's default 10 s scrape timeout.
 var backlogTimeout = 5 * time.Second
 
 var buckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}
@@ -49,6 +53,8 @@ type Registry struct {
 	start time.Time
 	// Backlog reads queue sizes; nil leaves the queue gauges out.
 	Backlog func(context.Context) (store.Backlog, error)
+	// Ping asks the database for next to nothing, for matura_database_up; nil: that Backlog worked says it.
+	Ping func(context.Context) error
 	// Pools are the database pools to report, by the value of the label pool.
 	Pools map[string]*pgxpool.Pool
 	// PermissionSync: OpenFGA is in use, so the state of its mirror is reported.
@@ -64,6 +70,31 @@ func New() *Registry { return &Registry{reqs: map[key]*series{}, start: time.Now
 var knownMethods = map[string]bool{
 	http.MethodGet: true, http.MethodHead: true, http.MethodPost: true, http.MethodPut: true, http.MethodPatch: true,
 	http.MethodDelete: true, http.MethodOptions: true,
+}
+
+// Cached is read, asked again only when its last answer, an error too, is older than age. Callers that come while it is
+// being asked wait for that answer.
+func Cached(age time.Duration, read func(context.Context) (store.Backlog, error)) func(context.Context) (store.Backlog, error) {
+	turn := make(chan struct{}, 1)
+	var last store.Backlog
+	var lastErr error
+	var at time.Time
+	return func(ctx context.Context) (store.Backlog, error) {
+		select {
+		case turn <- struct{}{}:
+			defer func() { <-turn }()
+		case <-ctx.Done():
+			return store.Backlog{}, ctx.Err()
+		}
+		if at.IsZero() || time.Since(at) >= age {
+			b, err := read(ctx)
+			if errors.Is(ctx.Err(), context.Canceled) { // this caller left; that says nothing for the next one
+				return b, err
+			}
+			last, lastErr, at = b, err, time.Now()
+		}
+		return last, lastErr
+	}
 }
 
 type recorder struct {
@@ -172,12 +203,20 @@ func (m *Registry) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// a frozen database must show up as matura_database_up 0, not hang the scrape
 		ctx, cancel := context.WithTimeout(r.Context(), backlogTimeout)
 		defer cancel()
-		bl, err := m.Backlog(ctx)
-		up := 1.0
-		if err != nil {
-			up = 0
+		var bl store.Backlog
+		var down, err error
+		if m.Ping != nil {
+			down = m.Ping(ctx)
 		}
-		gauge(&b, "matura_database_up", "1 when the last metrics query reached the database.", up)
+		if err = down; err == nil {
+			bl, err = m.Backlog(ctx)
+		}
+		if m.Ping == nil {
+			down = err
+		}
+		gauge(&b, "matura_database_up", "1 when the database answered this scrape.", is(down == nil))
+		gauge(&b, "matura_metrics_query_ok", "1 when the queue sizes could be read; without them their series are missing.",
+			is(err == nil))
 		if err == nil {
 			m.backlog(&b, bl)
 		}
@@ -354,6 +393,13 @@ func (m *Registry) pools(b *strings.Builder) {
 			fmt.Fprintf(b, "%s{pool=%q} %g\n", f.name, n, f.value(stat[n]))
 		}
 	}
+}
+
+func is(yes bool) float64 {
+	if yes {
+		return 1
+	}
+	return 0
 }
 
 func gauge(b *strings.Builder, name, help string, v float64) {

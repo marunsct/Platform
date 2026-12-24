@@ -3,9 +3,11 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -171,6 +173,7 @@ func (s *Store) RecordUsage(ctx context.Context, app App, tenantID uuid.UUID, ev
 		if err != nil {
 			return err
 		}
+		var recorded []UsageEvent
 		for _, e := range events {
 			full := app.Slug + "." + e.Meter
 			tag, err := tx.Exec(ctx, `INSERT INTO usage_event (tenant_id, app_id, meter, quantity, event_id, occurred_at)
@@ -182,10 +185,18 @@ func (s *Store) RecordUsage(ctx context.Context, app App, tenantID uuid.UUID, ev
 				out = append(out, UsageResult{ID: e.ID, Status: "duplicate"})
 				continue
 			}
+			recorded = append(recorded, e)
+			out = append(out, UsageResult{ID: e.ID, Status: "recorded"})
+		}
+		// each counter's row stays locked until commit: always taken in one order, two reports cannot wait for each other
+		slices.SortStableFunc(recorded, func(a, b UsageEvent) int {
+			return cmp.Or(cmp.Compare(a.Meter, b.Meter), a.Time.Compare(b.Time))
+		})
+		for _, e := range recorded {
+			full := app.Slug + "." + e.Meter
 			if _, err := counterAdd(ctx, tx, tenantID, app.ID, full, meterLimit(lim, full), e.Quantity, e.Time); err != nil {
 				return err
 			}
-			out = append(out, UsageResult{ID: e.ID, Status: "recorded"})
 		}
 		return nil
 	})

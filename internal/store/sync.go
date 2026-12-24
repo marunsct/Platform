@@ -103,22 +103,36 @@ func checkHorizon(ctx context.Context, tx pgx.Tx, after int64) error {
 	return nil
 }
 
-// Changes returns the app's changes after the cursor, in feed order, and the cursor to continue from.
+// changesWindow is how many feed positions one page looks at: what the app may see is decided row by row, so a page for
+// an app that sees little of a long feed would otherwise read all of it and pass the statement timeout.
+var changesWindow int64 = 50000
+
+// Changes returns the app's changes after the cursor, in feed order, and the cursor to continue from. A page may be
+// short, or empty, before the feed's end; the cursor has moved then (ChangesPage says whether there may be more).
 func (s *Store) Changes(ctx context.Context, app App, after int64, limit int) ([]Change, int64, error) {
+	out, next, _, err := s.ChangesPage(ctx, app, after, limit)
+	return out, next, err
+}
+
+// ChangesPage is Changes, and whether asking again at once may give more.
+func (s *Store) ChangesPage(ctx context.Context, app App, after int64, limit int) (out []Change, next int64, more bool, err error) {
 	if _, err := s.Sequence(ctx); err != nil {
-		return nil, 0, err
+		return nil, 0, false, err
 	}
 	limit = FeedLimit(limit)
-	var out []Change
-	next := after
-	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+	next = after
+	err = s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
 		var head int64
 		if err := tx.QueryRow(ctx, feedHead).Scan(&head); err != nil {
 			return err
 		}
+		end := head
+		if head-after > changesWindow {
+			end = after + changesWindow
+		}
 		rows, err := tx.Query(ctx, `SELECT o.seq, o.id, o.type, o.subject, o.tenant_id, o.version, o.created_at, o.payload
 			FROM outbox o WHERE o.seq > $3 AND o.seq <= $4 AND `+appChangeFilter+`
-			ORDER BY o.seq LIMIT $5`, app.ID, app.Slug, after, head, limit)
+			ORDER BY o.seq LIMIT $5`, app.ID, app.Slug, after, end, limit)
 		if err != nil {
 			return err
 		}
@@ -133,18 +147,18 @@ func (s *Store) Changes(ctx context.Context, app App, after int64, limit int) ([
 		if err := checkHorizon(ctx, tx, after); err != nil {
 			return err
 		}
-		// a short page means everything up to head was looked at, including rows this app may not see
+		// a short page means everything up to end was looked at, including rows this app may not see
 		if len(out) == limit {
-			next = out[len(out)-1].Seq
+			next, more = out[len(out)-1].Seq, true
 		} else {
-			next = max(head, after)
+			next, more = max(end, after), end < head
 		}
 		return nil
 	})
 	if err != nil {
-		return nil, after, err
+		return nil, after, false, err
 	}
-	return out, next, nil
+	return out, next, more, nil
 }
 
 // FeedLimit is the page size used for a requested limit: 500 by default, at most 1000.

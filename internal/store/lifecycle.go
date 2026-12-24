@@ -450,12 +450,12 @@ func (s *Store) ListTenantsAdmin(ctx context.Context, sc Scope, q TenantQuery) (
 		rows, err := tx.Query(ctx, `SELECT `+tenantColsOf("t")+`,
 				(SELECT count(*) FROM membership m WHERE m.tenant_id = t.id AND m.status = 'active')
 			FROM tenant t
-			WHERE ($1 = '' OR t.slug ILIKE '%' || $1 || '%' OR t.name ILIKE '%' || $1 || '%')
+			WHERE ($1 = '' OR t.slug ILIKE $6 OR t.name ILIKE $6)
 				AND (CASE WHEN cardinality($2::text[]) = 0 THEN t.status <> 'deleted' ELSE t.status = ANY($2) END)
 				AND t.slug > $3
 				AND ($5 = '' OR EXISTS (SELECT 1 FROM tenant_app ta JOIN app a ON a.id = ta.app_id
 					WHERE ta.tenant_id = t.id AND ta.status = 'enabled' AND a.slug = $5))
-			ORDER BY t.slug LIMIT $4`, q.Q, q.Statuses, after, q.Limit+1, q.App)
+			ORDER BY t.slug LIMIT $4`, q.Q, q.Statuses, after, q.Limit+1, q.App, likePattern(q.Q))
 		if err != nil {
 			return err
 		}

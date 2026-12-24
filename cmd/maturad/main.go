@@ -360,7 +360,8 @@ func run(ctx context.Context, log *slog.Logger) error {
 	// which the jobs use
 	go server.RunJobs(background)
 	reg := metrics.New()
-	reg.Backlog, reg.Pools, reg.PermissionSync = st.Backlog, pools, cfg.OpenFGAURL != ""
+	reg.Backlog, reg.Ping = metrics.Cached(metrics.BacklogAge, st.Backlog), pool.Ping
+	reg.Pools, reg.PermissionSync = pools, cfg.OpenFGAURL != ""
 	schema := &schemaWatch{check: st.CheckCompatible, log: log, incompatible: func() {
 		server.DrainOutdated() // readiness fails, so load balancers send nothing more
 		stopLoops()

@@ -93,7 +93,7 @@ func (s *Store) GetSCIMGroup(ctx context.Context, tenantID, id uuid.UUID, member
 }
 
 var scimGroupFilterCols = map[string]string{
-	"id":          `g.id::text = lower($%d)`,
+	"id":          `g.id = $%d`,
 	"displayname": `lower(g.display_name) = lower($%d)`,
 	"externalid":  `g.external_id = $%d`,
 }

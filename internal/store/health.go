@@ -73,7 +73,8 @@ const BillingPendingMax = 100000
 // SetBillingProvider names the billing provider usage is exported to, for Backlog. Call it before serving.
 func (s *Store) SetBillingProvider(name string) { s.billingProvider = name }
 
-// Backlog reads the queue sizes in operator scope. It runs on every scrape: every question must stay cheap.
+// Backlog reads the queue sizes in operator scope. It runs for scrapes, every 15 s at most (metrics.Cached):
+// every question must stay cheap.
 func (s *Store) Backlog(ctx context.Context) (Backlog, error) {
 	var b Backlog
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
