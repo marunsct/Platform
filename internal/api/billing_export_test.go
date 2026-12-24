@@ -41,6 +41,14 @@ func (p *provider) Send(_ context.Context, records []store.BillableUsage) (int, 
 	return len(records), nil
 }
 
+// startExport has an adapter's first round, from which on usage is sent to it.
+func startExport(t *testing.T, st *store.Store, a billing.Adapter) {
+	t.Helper()
+	if n, err := (&billing.Exporter{Store: st, Adapter: a}).Round(context.Background()); n != 0 || err != nil {
+		t.Fatalf("the first round: %d %v", n, err)
+	}
+}
+
 // TestBillingExportLateCommit: usage whose transaction commits after later-numbered usage was exported is still
 // exported. A slow 1,000-event report and a fast one both reach the provider, once each.
 func TestBillingExportLateCommit(t *testing.T) {
@@ -55,6 +63,7 @@ func TestBillingExportLateCommit(t *testing.T) {
 	alice.must(http.StatusOK, "PUT", "/v1/tenants/"+aid+"/apps/notes", nil)
 	op.must(http.StatusOK, "PUT", "/admin/v1/tenants/"+aid+"/billing", map[string]any{"provider": "stripe", "customer_id": "cus_a"})
 
+	startExport(t, st, &billing.Stripe{})
 	slow, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -130,6 +139,7 @@ func TestBillingExportDeadLetters(t *testing.T) {
 			t.Fatalf("usage: %d %v", code, out)
 		}
 	}
+	startExport(t, st, &billing.Lago{})
 	for i := range 250 {
 		meter := "calls"
 		if i == 3 || i == 180 {

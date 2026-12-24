@@ -53,6 +53,7 @@ func TestMeteringQuotasAndBilling(t *testing.T) {
 		t.Fatalf("a tenant that did not enable the app: %d", code)
 	}
 
+	startExport(t, st, &billing.Stripe{})
 	// usage reporting is idempotent by id
 	code, out := notes.post(base+"/usage", map[string]any{"events": []any{
 		map[string]any{"id": "u1", "meter": "api_calls", "quantity": 70},
@@ -185,6 +186,7 @@ func TestBillingExportResumes(t *testing.T) {
 		(client{t: t, srv: srv, user: map[string]client{aid: alice, bid: bob}[tid].user}).must(http.StatusOK, "PUT", "/v1/tenants/"+tid+"/apps/notes", nil)
 	}
 	op.must(http.StatusOK, "PUT", "/admin/v1/tenants/"+aid+"/billing", map[string]any{"provider": "stripe", "customer_id": "cus_a"})
+	startExport(t, st, &billing.Stripe{})
 	for i, tid := range []string{aid, bid, aid, aid} { // acme, globex (no customer), acme, acme
 		notes.post("/v1/apps/notes/tenants/"+tid+"/usage", map[string]any{"events": []any{
 			map[string]any{"id": "e" + strconv.Itoa(i), "meter": "calls", "quantity": 1}}})

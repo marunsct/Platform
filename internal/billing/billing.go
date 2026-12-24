@@ -4,21 +4,28 @@
 // meter events, Lago events or OpenMeter CloudEvents. Matura never handles payment data; the billing system prices
 // usage, invoices and collects. Each adapter is a plain HTTP client; the exporter sends usage in order from a cursor
 // with one leader, so each event reaches the provider at least once and the event id makes it count once there. An
-// event the provider refuses for good is set aside as a dead letter, so it does not hold back the others.
+// event the provider refuses for good is set aside as a dead letter, so it does not hold back the others. An event is
+// sent to one provider only, also after a change of provider; where it cannot be told whether it was counted and
+// sending it again could count it twice, it is not sent, and an operator is told.
 package billing
 
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/marunsct/Platform/internal/metrics/stats"
@@ -28,7 +35,8 @@ import (
 // Adapter sends usage to one billing system.
 type Adapter interface {
 	Name() string // stripe, lago or openmeter: billing_customer.provider
-	// Send delivers records in order; it returns how many were delivered before the first failure.
+	// Send delivers records; it returns how many, from the first, were delivered before the first failure. Of the others
+	// some may have been delivered too: *partial says which.
 	Send(ctx context.Context, records []store.BillableUsage) (int, error)
 }
 
@@ -65,6 +73,37 @@ func refused(err error, records int) error {
 	return err
 }
 
+// partial is a failure of Send that says which of the records it does not report delivered the provider may have
+// counted all the same, by their index. The others were not sent, or refused.
+type partial struct {
+	error
+	maybe []int
+}
+
+func (p *partial) Unwrap() error { return p.error }
+
+// uncounted reports whether err is certain to mean that the provider counted nothing of the request: it answered with
+// a refusal, or there was no connection to send it on. Any other failure may have come after it was counted.
+func uncounted(err error) bool {
+	var e *Error
+	if errors.As(err, &e) {
+		return e.Status >= 400 && e.Status < 500 && e.Status != http.StatusRequestTimeout && e.Status != http.StatusConflict
+	}
+	var op *net.OpError
+	return errors.As(err, &op) && op.Op == "dial"
+}
+
+// batchFailed is the failure of a request that held the n records from index from on.
+func batchFailed(err error, from, n int) error {
+	p := &partial{error: refused(err, n)}
+	if !uncounted(err) {
+		for i := from; i < from+n; i++ {
+			p.maybe = append(p.maybe, i)
+		}
+	}
+	return p
+}
+
 func send(ctx context.Context, c *http.Client, provider string, req *http.Request) error {
 	if c == nil {
 		c = &http.Client{Timeout: 15 * time.Second}
@@ -97,6 +136,9 @@ type Stripe struct {
 	Events  map[string]string // Matura meter (devflow.runs) → Stripe event name; default: the meter with . as _
 	Client  *http.Client
 	Version string // Stripe-Version header, optional
+	// Workers is how many requests are in flight at once, for Stripe takes one event a request; default 1. The order
+	// events arrive in does not matter to Stripe.
+	Workers int
 }
 
 func (s *Stripe) Name() string { return "stripe" }
@@ -109,44 +151,82 @@ func (s *Stripe) eventName(meter string) string {
 }
 
 func (s *Stripe) Send(ctx context.Context, records []store.BillableUsage) (int, error) {
-	base := strings.TrimRight(orDefault(s.BaseURL, "https://api.stripe.com"), "/")
-	for i, r := range records {
-		form := url.Values{
-			"event_name":                  {s.eventName(r.Meter)},
-			"payload[stripe_customer_id]": {r.CustomerID},
-			"payload[value]":              {strconv.FormatInt(r.Quantity, 10)},
-			"identifier":                  {stripeIdentifier(r.EventID)},
-			"timestamp":                   {strconv.FormatInt(r.Time.Unix(), 10)},
-		}
-		req, err := http.NewRequest(http.MethodPost, base+"/v1/billing/meter_events", strings.NewReader(form.Encode()))
-		if err != nil {
-			return i, err
-		}
-		req.Header.Set("Authorization", "Bearer "+s.APIKey)
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		req.Header.Set("Idempotency-Key", stripeIdentifier(r.EventID))
-		if s.Version != "" {
-			req.Header.Set("Stripe-Version", s.Version)
-		}
-		if err := send(ctx, s.Client, "stripe", req); err != nil {
-			var e *Error
-			// Stripe answers 400 for an identifier it already has: the event was counted
-			if errors.As(err, &e) && e.Status == http.StatusBadRequest && strings.Contains(e.Body, "identifier") &&
-				strings.Contains(strings.ToLower(e.Body), "already") {
-				continue
+	errs := make([]error, len(records))
+	var next atomic.Int64 // how many records were taken by a worker: always the first ones
+	var stop atomic.Bool
+	var wg sync.WaitGroup
+	for range min(max(s.Workers, 1), len(records)) {
+		wg.Go(func() {
+			for !stop.Load() {
+				i := int(next.Add(1)) - 1
+				if i >= len(records) {
+					return
+				}
+				if errs[i] = s.sendOne(ctx, records[i]); errs[i] != nil {
+					stop.Store(true)
+				}
 			}
-			return i, refused(err, 1)
+		})
+	}
+	wg.Wait()
+	taken := min(int(next.Load()), len(records))
+	for n, err := range errs {
+		if err == nil {
+			continue
 		}
+		p := &partial{error: refused(err, 1)}
+		for i := n; i < taken; i++ {
+			if errs[i] == nil || !uncounted(errs[i]) {
+				p.maybe = append(p.maybe, i)
+			}
+		}
+		return n, p
 	}
 	return len(records), nil
 }
 
-// stripeIdentifier fits Stripe's 100-character identifier.
-func stripeIdentifier(id string) string {
+func (s *Stripe) sendOne(ctx context.Context, r store.BillableUsage) error {
+	id := stripeIdentifier(r)
+	form := url.Values{
+		"event_name":                  {s.eventName(r.Meter)},
+		"payload[stripe_customer_id]": {r.CustomerID},
+		"payload[value]":              {strconv.FormatInt(r.Quantity, 10)},
+		"identifier":                  {id},
+		"timestamp":                   {strconv.FormatInt(r.Time.Unix(), 10)},
+	}
+	base := strings.TrimRight(orDefault(s.BaseURL, "https://api.stripe.com"), "/")
+	req, err := http.NewRequest(http.MethodPost, base+"/v1/billing/meter_events", strings.NewReader(form.Encode()))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+s.APIKey)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Idempotency-Key", id)
+	if s.Version != "" {
+		req.Header.Set("Stripe-Version", s.Version)
+	}
+	err = send(ctx, s.Client, "stripe", req)
+	var e *Error
+	// Stripe answers 400 for an identifier it already has: the event was counted
+	if errors.As(err, &e) && e.Status == http.StatusBadRequest && strings.Contains(e.Body, "identifier") &&
+		strings.Contains(strings.ToLower(e.Body), "already") {
+		return nil
+	}
+	return err
+}
+
+// stripeIdentifier fits Stripe's 100-character identifier: a longer id is replaced by its SHA-256, in hex. One that an
+// earlier maturad may have sent keeps the form it had there, its last 100 characters, or Stripe would count it again.
+func stripeIdentifier(r store.BillableUsage) string {
+	id := r.EventID
 	if len(id) <= 100 {
 		return id
 	}
-	return id[len(id)-100:]
+	if r.EarlierID {
+		return id[len(id)-100:]
+	}
+	sum := sha256.Sum256([]byte(id))
+	return hex.EncodeToString(sum[:])
 }
 
 // --- Lago ---------------------------------------------------------------------------------------------------------
@@ -190,7 +270,7 @@ func (l *Lago) Send(ctx context.Context, records []store.BillableUsage) (int, er
 		req.Header.Set("Authorization", "Bearer "+l.APIKey)
 		req.Header.Set("Content-Type", "application/json")
 		if err := send(ctx, l.Client, "lago", req); err != nil {
-			return done, refused(err, len(batch))
+			return done, batchFailed(err, done, len(batch))
 		}
 		done += len(batch)
 	}
@@ -238,7 +318,7 @@ func (o *OpenMeter) Send(ctx context.Context, records []store.BillableUsage) (in
 		}
 		req.Header.Set("Content-Type", "application/cloudevents-batch+json")
 		if err := send(ctx, o.Client, "openmeter", req); err != nil {
-			return done, refused(err, len(batch))
+			return done, batchFailed(err, done, len(batch))
 		}
 		done += len(batch)
 	}
@@ -276,12 +356,14 @@ func (e *Exporter) Run(ctx context.Context) {
 	for {
 		lctx, release, ok, err := e.Store.TryLeader(ctx, exportLock)
 		if err == nil && ok {
-			// the lock is held for one round only, so the loop has no standing leader to report
-			_, err := e.Round(lctx)
-			if lctx.Err() == nil {
-				stats.Round(stats.BillingExport, err)
-				if err != nil && e.Log != nil {
-					e.Log.Warn("billing export failed", "provider", e.Adapter.Name(), "err", err)
+			// the lock is held until nothing more waits, or a round fails, so the loop has no standing leader to report
+			for more := true; more && lctx.Err() == nil; {
+				_, more, err = e.round(lctx)
+				if lctx.Err() == nil {
+					stats.Round(stats.BillingExport, err)
+					if err != nil && e.Log != nil {
+						e.Log.Warn("billing export failed", "provider", e.Adapter.Name(), "err", err)
+					}
 				}
 			}
 			release()
@@ -299,56 +381,126 @@ func (e *Exporter) Run(ctx context.Context) {
 // Round exports one batch and returns how many events reached the provider. Events it refuses for good are set aside
 // as dead letters and passed over.
 func (e *Exporter) Round(ctx context.Context) (int, error) {
+	n, _, err := e.round(ctx)
+	return n, err
+}
+
+// round is Round, and whether the next one may have something to do at once.
+func (e *Exporter) round(ctx context.Context) (exported int, more bool, err error) {
 	batch := e.Batch
 	if batch <= 0 {
 		batch = 500
 	}
-	items, cursor, err := e.Store.PendingUsage(ctx, e.Adapter.Name(), batch)
+	provider := e.Adapter.Name()
+	log := e.Log
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	began, err := e.Store.StartBillingExport(ctx, provider)
+	if err != nil {
+		return 0, false, err
+	}
+	if began != nil && began.Unbilled > 0 {
+		log.Warn("usage is billed from now on; what was reported before and no provider is known to have had is billed "+
+			"by nobody unless the export is rewound (docs/guide/billing.md)", "provider", provider,
+			"events", began.Unbilled, "since", began.Since)
+	}
+	items, cursor, err := e.Store.PendingUsage(ctx, provider, batch)
 	if err != nil || len(items) == 0 {
-		return 0, err
+		return 0, false, err
 	}
 	var send []store.BillableUsage
 	for _, it := range items {
-		if it.CustomerID != "" {
+		if it.CustomerID != "" && it.Doubt == "" && !it.Elsewhere {
 			send = append(send, it)
 		}
 	}
-	settled, rejected, sendErr := e.deliver(ctx, send)
+	maybe := make([]bool, len(send)) // which of them the provider may have counted without having said so
+	settled, refusals, sendErr := e.deliver(ctx, send, maybe)
+	refusal := map[int64]store.RejectedUsage{}
+	for _, r := range refusals {
+		refusal[r.Seq] = r
+	}
 	// advance past everything up to the first unsettled record (skipped ones before it included)
-	next, skipped, passed := cursor, 0, 0
+	next, skipped, elsewhere, i := cursor, 0, 0, 0
+	var rejected, doubt []store.RejectedUsage
 	for _, it := range items {
-		if it.CustomerID == "" {
+		switch {
+		case it.Elsewhere:
 			skipped++
-			next = it.Seq
-			continue
+			elsewhere++
+		case it.Doubt != "":
+			doubt = append(doubt, store.RejectedUsage{Seq: it.Seq, Counted: true, Error: "not sent again: " + provider +
+				" may have counted it already, and " + it.Doubt + ". Look it up there before you replay it"})
+		case it.CustomerID == "":
+			skipped++
+		case i < settled:
+			if r, ok := refusal[it.Seq]; ok {
+				r.Counted = maybe[i] || it.Handed || it.EarlierID
+				rejected = append(rejected, r)
+			}
+			i++
+		default:
+			i = len(send) + 1
 		}
-		if passed >= settled {
+		if i > len(send) {
 			break
 		}
-		passed++
 		next = it.Seq
 	}
-	exported := settled - len(rejected)
-	if err := e.Store.UsageExported(ctx, e.Adapter.Name(), next, exported, skipped, rejected, sendErr); err != nil {
-		return exported, err
+	var unsent []int64
+	for k := settled; k < len(send); k++ {
+		if !maybe[k] && !send[k].Handed && !send[k].EarlierID {
+			unsent = append(unsent, send[k].Seq)
+		}
 	}
-	if len(rejected) > 0 && e.Log != nil {
-		e.Log.Error("billing provider refused usage; it is kept as dead letters", "provider", e.Adapter.Name(),
+	exported = settled - len(refusals)
+	recorded := sendErr
+	if ctx.Err() != nil {
+		recorded = nil // interrupted, not the provider's failure
+	}
+	// what the provider answered is recorded even when the exporter is stopping
+	if err := e.Store.UsageExported(context.WithoutCancel(ctx), provider, next, exported, skipped,
+		append(rejected, doubt...), unsent, recorded); err != nil {
+		return exported, false, err
+	}
+	if len(rejected) > 0 {
+		log.Error("billing provider refused usage; it is kept as dead letters", "provider", provider,
 			"events", len(rejected), "status", rejected[0].Status, "err", rejected[0].Error)
 	}
-	return exported, sendErr
+	if len(doubt) > 0 {
+		log.Error("usage is not billed until an operator has looked: the provider may have counted it already; it is "+
+			"kept as dead letters", "provider", provider, "events", len(doubt), "err", doubt[0].Error)
+	}
+	if elsewhere > 0 {
+		log.Warn("usage is passed over, because another billing provider may have counted it", "provider", provider,
+			"events", elsewhere)
+	}
+	return exported, sendErr == nil && len(items) == batch, sendErr
 }
 
 // deliver sends records in order. It returns how many, from the first, are settled: delivered, or listed in rejected.
 // A refused request of several records is halved until the refused record is alone, so the others still go. Any
-// other failure stops it.
-func (e *Exporter) deliver(ctx context.Context, records []store.BillableUsage) (settled int, rejected []store.RejectedUsage, err error) {
+// other failure stops it. In maybe, as long as records, it marks those the provider may have counted without having
+// said so.
+func (e *Exporter) deliver(ctx context.Context, records []store.BillableUsage, maybe []bool) (settled int,
+	rejected []store.RejectedUsage, err error) {
 	for settled < len(records) {
 		n, err := e.Adapter.Send(ctx, records[settled:])
-		settled += n
 		if err == nil {
-			break
+			return settled + n, rejected, nil
 		}
+		var p *partial
+		if errors.As(err, &p) {
+			for _, i := range p.maybe {
+				maybe[settled+i] = true
+			}
+		} else if !uncounted(err) {
+			for i := settled + n; i < len(records); i++ {
+				maybe[i] = true
+			}
+		}
+		settled += n
 		var pe *Error
 		if !errors.As(err, &pe) || !pe.Rejected() || settled >= len(records) {
 			return settled, rejected, err
@@ -363,7 +515,7 @@ func (e *Exporter) deliver(ctx context.Context, records []store.BillableUsage) (
 			settled++
 			continue
 		}
-		n, r, err := e.deliver(ctx, rest[:held/2])
+		n, r, err := e.deliver(ctx, rest[:held/2], maybe[settled:settled+held/2])
 		settled += n
 		rejected = append(rejected, r...)
 		if err != nil {

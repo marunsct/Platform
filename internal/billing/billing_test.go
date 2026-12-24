@@ -51,7 +51,7 @@ func TestStripeStopsAtTheFirstFailureAndSkipsDuplicates(t *testing.T) {
 	if n != 3 || !errors.As(err, &e) || e.Status != 503 {
 		t.Fatalf("sent %d, %v", n, err)
 	}
-	if long := stripeIdentifier(strings.Repeat("a", 150)); len(long) != 100 {
+	if long := stripeIdentifier(store.BillableUsage{EventID: strings.Repeat("a", 150)}); len(long) != 64 {
 		t.Fatalf("identifier length %d", len(long))
 	}
 }
