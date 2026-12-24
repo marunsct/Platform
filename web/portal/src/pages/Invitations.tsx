@@ -1,21 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 import { lazy, Suspense, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Search, UserPlus } from "lucide-react";
 import { AdminPage } from "../app/AdminPage";
 import { useCollections } from "../app/collections";
 import { useCommand } from "../app/commands";
 import { useApp } from "../app/context";
 import { JoinPolicy } from "../app/JoinPolicy";
-import { optimisticList } from "../app/optimistic";
-import { keys, queries, useCurrentTenant } from "../app/queries";
-import { PageHeader, QueryView, errorText, formatDate, formatDateTime, relative } from "../app/states";
+import { optimisticPages } from "../app/optimistic";
+import { keys, queries, searchText, useCurrentTenant } from "../app/queries";
+import { ErrorState, Forbidden, LoadingRows, PageHeader, errorText, formatDate, formatDateTime, relative } from "../app/states";
+import { ApiError } from "../lib/api";
 import { needsInvitation } from "../lib/errors";
 import { cleared, prefill } from "../lib/prefill";
 import type { Invitation, InvitationState } from "../lib/types";
-import { Badge, Button, ConfirmDialog, cx, DataTable, EmptyState, FilterBar, StatusBadge, Tooltip, useToast, type Column, type RowAction } from "../ui";
+import { Badge, Button, ConfirmDialog, cx, DataTable, EmptyState, FilterBar, InfiniteList, StatusBadge, Tooltip, useToast, type Column, type RowAction } from "../ui";
 import { InviteDialog, LinkDialog } from "./InviteDialog";
 import { usePageSearch } from "./usePageSearch";
+import { VIRTUAL_ABOVE, VirtualTable } from "./VirtualTable";
 
 export { LinkDialog };
 
@@ -30,7 +32,7 @@ const STATES: InvitationState[] = ["pending", "accepted", "expired", "revoked"];
 const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 /** One button per state, each with how many invitations are in it; the pressed one is shown. */
-function StateChips({ list, value, onChange }: { list: Invitation[]; value: string; onChange: (state: string) => void }) {
+function StateChips({ counts, value, onChange }: { counts: Record<InvitationState, number>; value: string; onChange: (state: string) => void }) {
   return (
     <div role="group" aria-label="State" className="mb-3 flex flex-wrap gap-2">
       {["", ...STATES].map((s) => (
@@ -45,7 +47,7 @@ function StateChips({ list, value, onChange }: { list: Invitation[]; value: stri
           )}
         >
           {s ? capital(s) : "All"}
-          <span className="tabular">({s ? list.filter((i) => i.state === s).length : list.length})</span>
+          <span className="tabular">({s ? counts[s as InvitationState] : STATES.reduce((n, x) => n + counts[x], 0)})</span>
         </button>
       ))}
     </div>
@@ -70,13 +72,18 @@ function InvitationsContent() {
   const [revoking, setRevoking] = useState<Invitation | null>(null);
   // closing the dialog takes what its link carried out of the address
   const setInviting = (invite: boolean) => setSearch({ invite, ...(invite ? {} : cleared("invite")) });
-  const invitations = useQuery(queries.invitations(ep, tid));
+  const q = searchText(search, "q").trim();
+  const state = searchText(search, "state");
+  const invitations = useInfiniteQuery({ ...queries.invitations(ep, tid, { q, state }), placeholderData: keepPreviousData });
+  // how many of each state the search finds; none at all: nobody was ever invited
+  const counts = invitations.data?.pages[0]?.states;
+  const none = !q && !!counts && STATES.every((s) => !counts[s]);
   useCommand({ id: "invitation.invite", label: "Invite people", run: () => setInviting(true), when: canManage });
   // the names of the collections invitations give, asked for only when one names any
-  const collections = useCollections(tid, !!invitations.data?.some((i) => i.collections?.length));
+  const collections = useCollections(tid, !!invitations.data?.pages.some((p) => p.items.some((i) => i.collections?.length)));
 
   const change = (id: string, to: (x: Invitation) => Invitation) =>
-    optimisticList<Invitation>(qc, keys.invitations(tid), { update: (x) => (x.id === id ? to(x) : x) });
+    optimisticPages<Invitation>(qc, keys.invitations(tid), { update: (x) => (x.id === id ? to(x) : x) });
   const settled = () => void qc.invalidateQueries({ queryKey: keys.invitations(tid) });
 
   const resend = useMutation({
@@ -183,51 +190,48 @@ function InvitationsContent() {
           <SignupLinks tid={tid} prefill={search.signup ? prefill("signup", search).values : undefined} onClosed={() => setSearch({ signup: false, ...cleared("signup") })} />
         </Suspense>
       ) : null}
-      <QueryView query={invitations} forbidden="see and send invitations">
-        {(list) => {
-          if (list.length === 0) {
-            return (
-              <EmptyState
-                illustration="people"
-                title="No invitations yet"
-                ask="empty"
-                action={
-                  canManage ? (
-                    <Button variant="primary" onClick={() => setInviting(true)}>
-                      Invite people
-                    </Button>
-                  ) : undefined
-                }
-              >
-                Invited people show here until they join, and afterwards as accepted.
-              </EmptyState>
-            );
-          }
-          const needle = (search.q ?? "").trim().toLowerCase();
-          const found = list.filter((i) => !needle || i.email.toLowerCase().includes(needle));
-          const shown = found.filter((i) => !search.state || i.state === search.state);
-          return (
-            <>
-              <FilterBar fields={[{ type: "search", name: "q", label: "Search invitations", placeholder: "Search by email" }]} values={{ q: search.q }} onChange={(v) => setSearch({ q: v.q })} />
-              <StateChips list={found} value={search.state ?? ""} onChange={(state) => setSearch({ state })} />
-              <DataTable
-                label="Invitations"
-                columns={columns}
-                rows={shown}
-                rowKey={(i) => i.id}
-                rowName={(i) => i.email}
-                actions={actions}
-                inlineActions={2}
-                empty={
-                  <EmptyState icon={<Search />} title="No invitations match">
-                    Try another address or state.
-                  </EmptyState>
-                }
-              />
-            </>
-          );
-        }}
-      </QueryView>
+      {counts && !none ? (
+        <>
+          <FilterBar fields={[{ type: "search", name: "q", label: "Search invitations", placeholder: "Search by email" }]} values={{ q: search.q }} onChange={(v) => setSearch({ q: v.q })} />
+          <StateChips counts={counts} value={state} onChange={(s) => setSearch({ state: s })} />
+        </>
+      ) : null}
+      <InfiniteList
+        query={invitations}
+        items={(d) => d.pages.flatMap((p) => p.items)}
+        skeleton={<LoadingRows />}
+        renderError={(e, retry) => (e instanceof ApiError && e.forbidden ? <Forbidden error={e} what="see and send invitations" /> : <ErrorState error={e} onRetry={retry} />)}
+        empty={
+          none ? (
+            <EmptyState
+              illustration="people"
+              title="No invitations yet"
+              ask="empty"
+              action={
+                canManage ? (
+                  <Button variant="primary" onClick={() => setInviting(true)}>
+                    Invite people
+                  </Button>
+                ) : undefined
+              }
+            >
+              Invited people show here until they join, and afterwards as accepted.
+            </EmptyState>
+          ) : (
+            <EmptyState icon={<Search />} title="No invitations match">
+              Try another address or state.
+            </EmptyState>
+          )
+        }
+      >
+        {(rows) =>
+          rows.length > VIRTUAL_ABOVE ? (
+            <VirtualTable label="Invitations" columns={columns} rows={rows} rowKey={(i) => i.id} actions={actions} />
+          ) : (
+            <DataTable label="Invitations" columns={columns} rows={rows} rowKey={(i) => i.id} rowName={(i) => i.email} actions={actions} inlineActions={2} />
+          )
+        }
+      </InfiniteList>
       {canManage ? (
         <InviteDialog
           open={!!search.invite}

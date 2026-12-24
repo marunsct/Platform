@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 import { lazy, Suspense, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AppWindow, ChevronRight, Plus } from "lucide-react";
 import { useApp } from "../app/context";
 import { AdminPage } from "../app/AdminPage";
 import { launchHref, useLauncher } from "../app/Launcher";
-import { optimisticList } from "../app/optimistic";
+import { grantPages, idGroups, memberName, useMembersById, useMemberSearch } from "../app/people";
+import { optimisticList, optimisticPages } from "../app/optimistic";
 import { keys, queries, useCurrentTenant } from "../app/queries";
-import { Card, LoadingRows, PageHeader, QueryView, errorText } from "../app/states";
+import { Card, ErrorState, LoadingRows, PageHeader, QueryView, errorText } from "../app/states";
 import { bindingKeys, bindingPlace, checkSentence, waitingWho, type Binding } from "../lib/bindings";
 import { AppData } from "./AppData";
-import type { App, Grant, Member, TenantApp, Workspace } from "../lib/types";
-import { Avatar, Badge, Button, Combobox, ConfirmDialog, cx, DataTable, EmptyState, Field, FormDialog, Seal, Select, StatusBadge, useToast } from "../ui";
-import { memberName } from "./Members";
+import type { App, Grant, TenantApp, Workspace } from "../lib/types";
+import { Avatar, Badge, Button, Combobox, ConfirmDialog, cx, DataTable, EmptyState, Field, FormDialog, InfiniteList, Seal, Select, StatusBadge, useToast } from "../ui";
 import { usePageSearch } from "./usePageSearch";
 
 /** An enabled app with at most this many grants starts open. */
@@ -30,10 +30,12 @@ interface NewGrant {
   workspace: string;
 }
 
-function GrantDialog({ app, open, onClose, members, workspaces, onGrant }: { app: App; open: boolean; onClose: () => void; members: Member[]; workspaces: Workspace[]; onGrant: (g: NewGrant) => void }) {
+function GrantDialog({ app, tid, open, onClose, workspaces, onGrant }: { app: App; tid: string; open: boolean; onClose: () => void; workspaces: Workspace[]; onGrant: (g: NewGrant) => void }) {
   const { ep } = useApp();
   const roles = useQuery({ queryKey: keys.roles(app.slug), queryFn: () => ep.roles(app.slug), enabled: open });
+  const found = useMemberSearch(tid, open);
   const [user, setUser] = useState("");
+  const [name, setName] = useState("");
   // null until the person chooses: then the app's suggested role stands
   const [picked, setRole] = useState<string | null>(null);
   const role = picked ?? roles.data?.find((r) => r.name === app.manifest.default_role)?.name ?? "";
@@ -65,15 +67,18 @@ function GrantDialog({ app, open, onClose, members, workspaces, onGrant }: { app
             placeholder="Choose a member…"
             empty="No member matches."
             value={user}
-            onChange={setUser}
-            options={members
-              .filter((m) => m.status === "active")
-              .map((m) => ({
-                value: m.user_id,
-                label: memberName(m),
-                description: m.display_name && m.email ? m.email : undefined,
-                avatar: <Avatar name={memberName(m)} id={m.user_id} size="sm" />,
-              }))}
+            onChange={(id) => {
+              setUser(id);
+              setName(memberName(found.members.find((m) => m.user_id === id)!));
+            }}
+            {...found.search}
+            chosen={{ value: user, label: name }}
+            options={found.members.map((m) => ({
+              value: m.user_id,
+              label: memberName(m),
+              description: m.display_name && m.email ? m.email : undefined,
+              avatar: <Avatar name={memberName(m)} id={m.user_id} size="sm" />,
+            }))}
           />
         )}
       </Field>
@@ -162,15 +167,13 @@ function Bindings({ app, bindings }: { app: App; bindings: Binding[] }) {
 interface CardProps {
   app: App;
   ta?: TenantApp;
-  grants: Grant[];
-  members: Member[];
   workspaces: Workspace[];
   bindings: Binding[];
   open: boolean;
   onOpen: (open: boolean) => void;
 }
 
-function AppCard({ app, ta, grants, members, workspaces, bindings, open, onOpen }: CardProps) {
+function AppCard({ app, ta, workspaces, bindings, open, onOpen }: CardProps) {
   const { ep } = useApp();
   const { tid, canManage } = useCurrentTenant();
   const qc = useQueryClient();
@@ -179,6 +182,17 @@ function AppCard({ app, ta, grants, members, workspaces, bindings, open, onOpen 
   const [disabling, setDisabling] = useState(false);
   const [revoking, setRevoking] = useState<Grant | null>(null);
   const enabled = ta?.status === "enabled";
+  const shown = enabled && open;
+  // read only while they are shown, and the people they name with them
+  const grants = useInfiniteQuery({ ...grantPages(ep, tid, { app: app.slug }), enabled: shown });
+  const held = (grants.data?.pages ?? []).map((p) => p.items.filter((g) => g.app === app.slug && g.status === "active"));
+  const byId = useMembersById(tid, held.flatMap((gs) => idGroups(gs.map((g) => g.subject_id)))).byId;
+  // counted here once all are read, so that a change shows at once
+  const granted = grants.data && !grants.hasNextPage ? held.flat().length : (ta?.roles_granted ?? 0);
+  const grantsChanged = () => {
+    void qc.invalidateQueries({ queryKey: keys.grants(tid) });
+    void qc.invalidateQueries({ queryKey: keys.tenantApps(tid) }); // how many there are
+  };
 
   const toggle = useMutation({
     mutationFn: async (enable: boolean) => void (enable ? await ep.enableApp(tid, app.slug) : await ep.disableApp(tid, app.slug)),
@@ -223,45 +237,42 @@ function AppCard({ app, ta, grants, members, workspaces, bindings, open, onOpen 
         version: 0,
       };
       onOpen(true);
-      return { id: row.id, rollback: await optimisticList<Grant>(qc, keys.grants(tid), { add: row }) };
+      return { id: row.id, rollback: await optimisticPages<Grant>(qc, grantPages(ep, tid, { app: app.slug }).queryKey, { add: row }) };
     },
     onSuccess: (made, g, ctx) => {
-      qc.setQueryData<Grant[]>(keys.grants(tid), (gs) => gs?.map((x) => (x.id === ctx.id ? made : x)));
+      void optimisticPages<Grant>(qc, keys.grants(tid), { update: (x) => (x.id === ctx.id ? made : x) }).then(grantsChanged);
       toast.success("Role granted", `${g.role} in ${app.name}`);
     },
     onError: (e, _g, ctx) => {
       ctx?.rollback();
+      grantsChanged();
       toast.error("Couldn't grant the role", errorText(e));
     },
-    onSettled: () => void qc.invalidateQueries({ queryKey: keys.grants(tid) }),
   });
 
   const revoke = useMutation({
     mutationFn: (g: Grant) => ep.revokeGrant(tid, g.id),
     onMutate: (g) => {
       setRevoking(null);
-      return optimisticList<Grant>(qc, keys.grants(tid), { remove: (x) => x.id === g.id });
+      return optimisticPages<Grant>(qc, keys.grants(tid), { remove: (x) => x.id === g.id });
     },
     onError: (e, _g, rollback) => {
       rollback?.();
       toast.error("Couldn't revoke the role", errorText(e));
     },
     onSuccess: () => toast.success("Role revoked"),
-    onSettled: () => void qc.invalidateQueries({ queryKey: keys.grants(tid) }),
+    onSettled: grantsChanged,
   });
 
-  const appGrants = grants.filter((g) => g.app === app.slug && g.status === "active");
   // the launcher's address for this app, when the person may open it here
   const launcherItem = useLauncher(tid, enabled && !toggle.isPending).data?.find((it) => it.app === app.slug);
   const launch = enabled && launcherItem ? launchHref(launcherItem) : undefined;
-  const byId = new Map(members.map((m) => [m.user_id, m]));
   const wsName = new Map(workspaces.map((w) => [w.id, w.name]));
   const who = (g: Grant) => {
     const m = byId.get(g.subject_id);
     return m ? memberName(m) : g.subject_id.slice(0, 8);
   };
   const bodyId = `app-${app.slug}`;
-  const shown = enabled && open;
 
   return (
     <section aria-label={app.name}>
@@ -292,7 +303,7 @@ function AppCard({ app, ta, grants, members, workspaces, bindings, open, onOpen 
             </div>
             <div className="font-mono text-small break-all text-fg-muted">
               {app.slug}
-              {enabled && appGrants.length ? <span className="font-sans"> · {appGrants.length === 1 ? "1 role granted" : `${appGrants.length} roles granted`}</span> : null}
+              {enabled && granted ? <span className="font-sans"> · {granted === 1 ? "1 role granted" : `${granted} roles granted`}</span> : null}
             </div>
           </div>
           {launch ? (
@@ -316,48 +327,56 @@ function AppCard({ app, ta, grants, members, workspaces, bindings, open, onOpen 
         {shown ? (
           <div id={bodyId}>
             <div className="border-t border-border">
-              {appGrants.length === 0 ? (
-                <p className="px-4 py-3 text-body text-fg-muted">
-                  No one holds a role here yet.
-                  {app.manifest.owner_role ? (
-                    <>
-                      {" "}
-                      Owners act as <span className="font-medium">{app.manifest.owner_role}</span>.
-                    </>
-                  ) : null}
-                </p>
-              ) : (
-                <DataTable
-                  label={`Roles in ${app.name}`}
-                  className="rounded-none border-0 shadow-none"
-                  rows={appGrants}
-                  rowKey={(g) => g.id}
-                  rowName={who}
-                  columns={[
-                    {
-                      id: "member",
-                      header: "Member",
-                      priority: 1,
-                      cell: (g) => (
-                        <span className="flex flex-wrap items-center gap-1.5 font-medium text-fg">
-                          {byId.has(g.subject_id) ? who(g) : <span className="font-mono text-small">{who(g)}</span>}
-                          {g.id.startsWith(PENDING) ? <Badge>pending</Badge> : null}
-                        </span>
-                      ),
-                    },
-                    { id: "role", header: "Role", cell: (g) => <Badge tone="accent">{g.role}</Badge> },
-                    { id: "where", header: "Where", className: "text-fg-muted", cell: (g) => (g.workspace_id ? (wsName.get(g.workspace_id) ?? "a workspace") : "Whole organisation") },
-                  ]}
-                  actions={canManage ? (g) => [{ label: "Revoke", danger: true, disabled: g.id.startsWith(PENDING), onSelect: () => setRevoking(g) }] : undefined}
-                />
-              )}
+              <InfiniteList
+                query={grants}
+                items={() => held.flat()}
+                skeleton={<LoadingRows rows={2} />}
+                renderError={(error, retry) => <ErrorState error={error} onRetry={retry} />}
+                empty={
+                  <p className="px-4 py-3 text-body text-fg-muted">
+                    No one holds a role here yet.
+                    {app.manifest.owner_role ? (
+                      <>
+                        {" "}
+                        Owners act as <span className="font-medium">{app.manifest.owner_role}</span>.
+                      </>
+                    ) : null}
+                  </p>
+                }
+              >
+                {(rows) => (
+                  <DataTable
+                    label={`Roles in ${app.name}`}
+                    className="rounded-none border-0 shadow-none"
+                    rows={rows}
+                    rowKey={(g) => g.id}
+                    rowName={who}
+                    columns={[
+                      {
+                        id: "member",
+                        header: "Member",
+                        priority: 1,
+                        cell: (g) => (
+                          <span className="flex flex-wrap items-center gap-1.5 font-medium text-fg">
+                            {byId.has(g.subject_id) ? who(g) : <span className="font-mono text-small">{who(g)}</span>}
+                            {g.id.startsWith(PENDING) ? <Badge>pending</Badge> : null}
+                          </span>
+                        ),
+                      },
+                      { id: "role", header: "Role", cell: (g) => <Badge tone="accent">{g.role}</Badge> },
+                      { id: "where", header: "Where", className: "text-fg-muted", cell: (g) => (g.workspace_id ? (wsName.get(g.workspace_id) ?? "a workspace") : "Whole organisation") },
+                    ]}
+                    actions={canManage ? (g) => [{ label: "Revoke", danger: true, disabled: g.id.startsWith(PENDING), onSelect: () => setRevoking(g) }] : undefined}
+                  />
+                )}
+              </InfiniteList>
             </div>
             {canManage && bindings.length ? <Bindings app={app} bindings={bindings} /> : null}
             {canManage && bindings.length ? <AppData app={app} tid={tid} /> : null}
           </div>
         ) : null}
       </Card>
-      {canManage ? <GrantDialog app={app} open={granting} onClose={() => setGranting(false)} members={members} workspaces={workspaces} onGrant={(g) => grant.mutate(g)} /> : null}
+      {canManage ? <GrantDialog app={app} tid={tid} open={granting} onClose={() => setGranting(false)} workspaces={workspaces} onGrant={(g) => grant.mutate(g)} /> : null}
       <ConfirmDialog
         open={disabling}
         onClose={() => setDisabling(false)}
@@ -399,8 +418,6 @@ function AppList() {
   const bindings = useQuery({ ...queries.bindings(ep, tid), enabled: canManage });
   const apps = useQuery(queries.apps(ep));
   const tenantApps = useQuery(queries.tenantApps(ep, tid));
-  const grants = useQuery(queries.grants(ep, tid));
-  const members = useQuery(queries.members(ep, tid));
   const workspaces = useQuery(queries.workspaces(ep, tid));
   return (
     <>
@@ -421,7 +438,7 @@ function AppList() {
               const isOpen = (slug: string) =>
                 search.open !== undefined
                   ? search.open.split(",").includes(slug)
-                  : (grants.data ?? []).filter((g) => g.app === slug && g.status === "active").length <= OPEN_UP_TO;
+                  : (tas.find((t) => t.app === slug)?.roles_granted ?? 0) <= OPEN_UP_TO;
               const setOpen = (slug: string, open: boolean) => {
                 if (open === isOpen(slug) && (search.open !== undefined || enabled.has(slug))) return;
                 const now = all.map((a) => a.slug).filter((s) => (s === slug ? open : enabled.has(s) && isOpen(s)));
@@ -436,8 +453,6 @@ function AppList() {
                         key={a.slug}
                         app={a}
                         ta={tas.find((t) => t.app === a.slug)}
-                        grants={grants.data ?? []}
-                        members={members.data ?? []}
                         workspaces={workspaces.data ?? []}
                         bindings={bindings.data?.filter((b) => b.app_id === a.id) ?? []}
                         open={isOpen(a.slug)}

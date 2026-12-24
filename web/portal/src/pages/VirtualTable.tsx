@@ -9,7 +9,7 @@ import { Button, cx, Table, Td, Th, THead, type Column, type RowAction } from ".
 export const VIRTUAL_ABOVE = 200;
 const ROW = 45;
 
-export function VirtualTable<T>({ label, columns, rows, rowKey, actions }: { label: string; columns: Column<T>[]; rows: T[]; rowKey: (row: T) => string; actions: (row: T) => RowAction[] }) {
+export function VirtualTable<T>({ label, columns, rows, rowKey, actions }: { label: string; columns: Column<T>[]; rows: T[]; rowKey: (row: T) => string; actions?: (row: T) => RowAction[] }) {
   const box = useRef<HTMLDivElement>(null);
   const [top, setTop] = useState(0);
   useLayoutEffect(() => {
@@ -43,7 +43,7 @@ export function VirtualTable<T>({ label, columns, rows, rowKey, actions }: { lab
                 {c.header}
               </Th>
             ))}
-            <Th role="columnheader" aria-label="Actions" />
+            {actions ? <Th role="columnheader" aria-label="Actions" /> : null}
           </tr>
         </THead>
         <tbody role="rowgroup">
@@ -63,13 +63,15 @@ export function VirtualTable<T>({ label, columns, rows, rowKey, actions }: { lab
                     {c.cell(row)}
                   </Td>
                 ))}
-                <Td role="cell" data-actions="" className="text-right whitespace-nowrap">
-                  {actions(row).map((a) => (
-                    <Button key={a.label} size="sm" variant={a.danger ? "danger-ghost" : "ghost"} disabled={a.disabled} loading={a.loading} onClick={a.onSelect}>
-                      {a.label}
-                    </Button>
-                  ))}
-                </Td>
+                {actions ? (
+                  <Td role="cell" data-actions="" className="text-right whitespace-nowrap">
+                    {actions(row).map((a) => (
+                      <Button key={a.label} size="sm" variant={a.danger ? "danger-ghost" : "ghost"} disabled={a.disabled} loading={a.loading} onClick={a.onSelect}>
+                        {a.label}
+                      </Button>
+                    ))}
+                  </Td>
+                ) : null}
               </tr>
             );
           })}

@@ -28,22 +28,36 @@ export interface ComboboxProps {
   disabled?: boolean;
   autoFocus?: boolean;
   className?: string;
+  /** The options come from a search the caller makes: what is typed, "" once the list closes. */
+  onSearch?: (typed: string) => void;
+  /** That search is under way: until it answers, the options at hand are narrowed here. */
+  loading?: boolean;
+  /** It found more than the options hold. */
+  more?: boolean;
+  /** The option of the value, for when the options no longer hold it. */
+  chosen?: ComboboxOption;
 }
 
-export function Combobox({ options, value, onChange, id, placeholder, empty = "No matches.", disabled, autoFocus, className, ...rest }: ComboboxProps) {
+/** The most options in the list at once: further typing brings the others. */
+const MOST = 100;
+
+export function Combobox({ options, value, onChange, id, placeholder, empty = "No matches.", disabled, autoFocus, className, onSearch, loading, more, chosen: known, ...rest }: ComboboxProps) {
   const own = useId();
   const listId = `${own}-list`;
   const [open, setOpen] = useState(false);
   const [typed, setTyped] = useState<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const popup = useRef<HTMLDivElement>(null);
-  const chosen = options.find((o) => o.value === value);
+  const chosen = options.find((o) => o.value === value) ?? (known?.value === value ? known : undefined);
   const needle = (typed ?? "").trim().toLowerCase();
-  const shown = needle ? options.filter((o) => `${o.label} ${o.description ?? ""}`.toLowerCase().includes(needle)) : options;
+  const matching = needle && (!onSearch || loading) ? options.filter((o) => `${o.label} ${o.description ?? ""}`.toLowerCase().includes(needle)) : options;
+  const shown = matching.slice(0, MOST);
+  const cut = more || matching.length > MOST;
   const optionId = (i: number) => `${own}-${shown[i]?.value}`;
   const close = () => {
     setOpen(false);
     setTyped(null);
+    if (typed) onSearch?.("");
   };
   const choose = (i: number) => {
     onChange(shown[i]!.value);
@@ -54,7 +68,7 @@ export function Combobox({ options, value, onChange, id, placeholder, empty = "N
   const list = useListbox({ count: shown.length, onChoose: choose, activeId: optionId, disabled: (i) => !!shown[i]?.disabled });
   const show = () => {
     if (open || disabled) return;
-    list.setActive(Math.max(0, options.findIndex((o) => o.value === value)));
+    list.setActive(Math.max(0, shown.findIndex((o) => o.value === value)));
     setOpen(true);
   };
   useFloating(open, root, popup, { minWidth: 160 });
@@ -79,6 +93,7 @@ export function Combobox({ options, value, onChange, id, placeholder, empty = "N
         onClick={show}
         onChange={(e) => {
           setTyped(e.target.value);
+          onSearch?.(e.target.value);
           setOpen(true);
           list.setActive(0);
         }}
@@ -131,8 +146,8 @@ export function Combobox({ options, value, onChange, id, placeholder, empty = "N
             ))}
           </ul>
           {/* the one live region of the kit besides the toasts: it exists only while the list is open */}
-          <p role="status" className={shown.length ? "sr-only" : "px-2 py-1.5 text-small text-fg-muted"}>
-            {shown.length ? (needle ? `Matches shown: ${shown.length}` : "") : empty}
+          <p role="status" className={shown.length && !cut ? "sr-only" : "px-2 py-1.5 text-small text-fg-muted"}>
+            {shown.length ? (cut ? `The first ${shown.length}: type to find others.` : needle ? `Matches shown: ${shown.length}` : "") : loading ? "Searching…" : empty}
           </p>
         </div>
       ) : null}

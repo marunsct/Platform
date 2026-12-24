@@ -8,14 +8,16 @@ import { AppWindow, ChevronRight, Ellipsis, Link2, Mail, Pencil, Plus, Users } f
 import { AdminPage } from "../app/AdminPage";
 import { accessChanged, APPLYING_MS, ChipPicker, collectionKeys, fullAccess, itemKey, itemWords, people, sendItem, useEnabledApps, type EnabledApp } from "../app/collections";
 import { useApp } from "../app/context";
-import { queries, useCurrentTenant } from "../app/queries";
+import { memberName, useMemberSearch } from "../app/people";
+import { keys, queries, useCurrentTenant } from "../app/queries";
 import { LoadingRows, PageHeader, QueryView, errorText, formatDate } from "../app/states";
 import { ApiError } from "../lib/api";
-import type { RoleCollection, RoleCollectionAssignment, RoleCollectionItem, RoleCollectionPatch, Workspace } from "../lib/types";
-import { Badge, Button, Card, Checkbox, Combobox, ConfirmDialog, DataTable, EmptyState, Field, FormDialog, IconButton, InlineAlert, Input, Menu, MenuItem, Seal, StatusBadge, Switch, Tabs, Tooltip, useToast } from "../ui";
+import { everyPage } from "../lib/endpoints";
+import type { Invitation, RoleCollection, RoleCollectionAssignment, RoleCollectionItem, RoleCollectionPatch, Workspace } from "../lib/types";
+import { Badge, Button, Card, Checkbox, Combobox, ConfirmDialog, DataTable, EmptyState, Field, FormDialog, IconButton, InlineAlert, Input, Menu, MenuItem, Seal, StatusBadge, Switch, Tabs, Tooltip, useToast, type Column } from "../ui";
 import { NameFields } from "./Collections";
-import { memberName } from "./Members";
 import { usePageSearch } from "./usePageSearch";
+import { VIRTUAL_ABOVE, VirtualTable } from "./VirtualTable";
 
 type TabID = "roles" | "people" | "groups" | "used";
 const TABS: { id: TabID; label: string }[] = [
@@ -199,7 +201,12 @@ function RolesTab({ c, draft, setDraft }: { c: RoleCollection; draft: RoleCollec
 
 // --- People and directory groups ---
 
-/** Gives and takes the collection: several at once, one after the other. */
+/** The people a dialog adds: those named, or everyone. */
+type Chosen = string[] | "all";
+/** The most people one request names. */
+const MOST_NAMED = 1000;
+
+/** Gives and takes the collection. */
 function useAssignments(c: RoleCollection) {
   const { ep } = useApp();
   const qc = useQueryClient();
@@ -210,9 +217,11 @@ function useAssignments(c: RoleCollection) {
     refetchInterval: c.state === "applying" ? APPLYING_MS : false,
   });
   const assign = useMutation({
-    mutationFn: async (to: ({ user_id: string } | { group: string })[]) => {
-      for (const one of to) await ep.assignRoleCollection(tid, c.id, one);
-    },
+    mutationFn: (group: string) => ep.assignRoleCollection(tid, c.id, { group }),
+    onSettled: () => accessChanged(qc, tid),
+  });
+  const assignMany = useMutation({
+    mutationFn: (to: Chosen) => ep.assignRoleCollectionMany(tid, c.id, to === "all" ? { all_members: true } : { user_ids: to }),
     onSettled: () => accessChanged(qc, tid),
   });
   const unassign = useMutation({
@@ -221,19 +230,19 @@ function useAssignments(c: RoleCollection) {
     },
     onSettled: () => accessChanged(qc, tid),
   });
-  return { list, assign, unassign };
+  return { list, assign, assignMany, unassign };
 }
 
 const personName = (a: RoleCollectionAssignment) => a.display_name || a.email || a.user_id?.slice(0, 8) || "";
 const SOURCE: Record<RoleCollectionAssignment["source"], string> = { manual: "by hand", invitation: "invitation", signup_link: "sign-up link", directory: "directory group" };
 const sourceWords = (a: RoleCollectionAssignment) => (a.source === "directory" && a.group ? `group (${a.group})` : SOURCE[a.source]);
 
-function AddPeople({ c, held, open, onClose, onAdd, loading }: { c: RoleCollection; held: Set<string>; open: boolean; onClose: () => void; onAdd: (ids: string[], done: () => void, failed: (m: string) => void) => void; loading: boolean }) {
-  const { ep } = useApp();
-  const members = useQuery({ ...queries.members(ep, c.tenant_id), enabled: open });
-  const [chosen, setChosen] = useState<string[]>([]);
+function AddPeople({ c, held, open, onClose, onAdd, loading }: { c: RoleCollection; held: Set<string>; open: boolean; onClose: () => void; onAdd: (to: Chosen, done: () => void, failed: (m: string) => void) => void; loading: boolean }) {
+  const found = useMemberSearch(c.tenant_id, open);
+  const [chosen, setChosen] = useState<Chosen>([]);
+  // what the chosen are called: the options change as one types
+  const [names, setNames] = useState<ReadonlyMap<string, string>>(new Map());
   const [error, setError] = useState("");
-  const can = (members.data ?? []).filter((m) => m.status === "active" && !held.has(m.user_id));
   const close = () => {
     setChosen([]);
     setError("");
@@ -251,33 +260,59 @@ function AddPeople({ c, held, open, onClose, onAdd, loading }: { c: RoleCollecti
       onSubmit={() => {
         setError("");
         if (!chosen.length) return setError("Choose at least one person.");
+        if (chosen.length > MOST_NAMED) return setError(`Choose at most ${MOST_NAMED} people at a time.`);
         onAdd(chosen, close, setError);
       }}
     >
-      <ChipPicker
-        label="People"
-        addLabel="Find a person"
-        placeholder="Add a person…"
-        empty="No member matches."
-        autoFocus
-        options={can.map((m) => ({ value: m.user_id, label: memberName(m), description: m.display_name && m.email ? m.email : undefined }))}
-        value={chosen}
-        onChange={setChosen}
-      />
-      {can.length > chosen.length ? (
-        <div>
-          <Button size="sm" onClick={() => setChosen(can.map((m) => m.user_id))}>
-            Choose all members ({can.length})
-          </Button>
-        </div>
-      ) : null}
+      {chosen === "all" ? (
+        <>
+          <p className="text-body text-fg">
+            Every active member{found.total === undefined ? "" : `: ${people(found.total)}`}. Those who were given it already stay as they are, and people who join later do not get it.
+          </p>
+          <div>
+            <Button size="sm" onClick={() => setChosen([])}>
+              Choose people instead
+            </Button>
+          </div>
+        </>
+      ) : (
+        <>
+          <ChipPicker
+            label="People"
+            addLabel="Find a person"
+            placeholder="Add a person…"
+            empty="No member matches."
+            autoFocus
+            options={found.members.map((m) => ({
+              value: m.user_id,
+              label: memberName(m),
+              description: held.has(m.user_id) ? "Was given it already" : m.display_name && m.email ? m.email : undefined,
+              disabled: held.has(m.user_id),
+            }))}
+            search={found.search}
+            names={names}
+            value={chosen}
+            onChange={(ids) => {
+              setNames(new Map([...names, ...found.members.map((m) => [m.user_id, memberName(m)] as const)]));
+              setChosen(ids);
+            }}
+          />
+          {found.total ? (
+            <div>
+              <Button size="sm" onClick={() => setChosen("all")}>
+                Choose all members ({found.total})
+              </Button>
+            </div>
+          ) : null}
+        </>
+      )}
     </FormDialog>
   );
 }
 
 function PeopleTab({ c }: { c: RoleCollection }) {
   const toast = useToast();
-  const { list, assign, unassign } = useAssignments(c);
+  const { list, assignMany, unassign } = useAssignments(c);
   const [adding, setAdding] = useState(false);
   const [chosen, setChosen] = useState<Set<string>>(new Set());
   const [removing, setRemoving] = useState<RoleCollectionAssignment[]>([]);
@@ -293,6 +328,57 @@ function PeopleTab({ c }: { c: RoleCollection }) {
         onSettled: () => setRemoving([]),
       },
     );
+  // everyone who holds it through one group has that group's assignment id
+  const rowKey = (a: RoleCollectionAssignment) => (a.through_group ? `${a.id} ${a.user_id}` : a.id);
+  const columns: Column<RoleCollectionAssignment>[] = [
+    {
+      id: "person",
+      header: "Person",
+      priority: 1,
+      cell: (a) => (
+        <div className="flex items-center gap-2.5 py-1">
+          {!a.through_group ? (
+            <input
+              type="checkbox"
+              className="size-4 shrink-0 accent-accent"
+              aria-label={`Select ${personName(a)}`}
+              checked={chosen.has(a.id)}
+              onChange={(e) => {
+                const next = new Set(chosen);
+                if (e.target.checked) next.add(a.id);
+                else next.delete(a.id);
+                setChosen(next);
+              }}
+            />
+          ) : null}
+          <div className="min-w-0">
+            <div className="font-medium break-words text-fg">{personName(a)}</div>
+            {a.display_name && a.email ? <div className="text-small break-all text-fg-muted">{a.email}</div> : null}
+          </div>
+        </div>
+      ),
+    },
+    { id: "how", header: "How", cell: (a) => <Badge>{sourceWords(a)}</Badge> },
+    { id: "since", header: "Since", className: "text-fg-muted sm:whitespace-nowrap", cell: (a) => formatDate(a.created_at) },
+    {
+      id: "remove",
+      header: "",
+      label: "Remove",
+      align: "right",
+      cell: (a) =>
+        a.through_group ? (
+          <Tooltip label={`Held through ${a.group ? `the directory group ${a.group}` : "a directory group"}: take them out of the group, or remove the group.`}>
+            <span tabIndex={0} className="rounded-sm text-small text-fg-muted">
+              Through a group
+            </span>
+          </Tooltip>
+        ) : (
+          <Button size="sm" variant="danger-ghost" aria-label={`Remove ${personName(a)}`} onClick={() => setRemoving([a])}>
+            Remove
+          </Button>
+        ),
+    },
+  ];
   return (
     <QueryView query={list} forbidden="see who holds a collection">
       {(all) => {
@@ -322,84 +408,36 @@ function PeopleTab({ c }: { c: RoleCollection }) {
                 {add}
               </div>
             </div>
-            <DataTable
-              label="People who hold it"
-              rows={rows}
-              // everyone who holds it through one group has that group's assignment id
-              rowKey={(a) => (a.through_group ? `${a.id} ${a.user_id}` : a.id)}
-              rowName={personName}
-              empty={
-                <EmptyState icon={<Users />} title="No one was given it">
-                  Add people here, or give it through an invitation, a sign-up link or a directory group.
-                </EmptyState>
-              }
-              columns={[
-                {
-                  id: "person",
-                  header: "Person",
-                  priority: 1,
-                  cell: (a) => (
-                    <div className="flex items-center gap-2.5 py-1">
-                      {!a.through_group ? (
-                        <input
-                          type="checkbox"
-                          className="size-4 shrink-0 accent-accent"
-                          aria-label={`Select ${personName(a)}`}
-                          checked={chosen.has(a.id)}
-                          onChange={(e) => {
-                            const next = new Set(chosen);
-                            if (e.target.checked) next.add(a.id);
-                            else next.delete(a.id);
-                            setChosen(next);
-                          }}
-                        />
-                      ) : null}
-                      <div className="min-w-0">
-                        <div className="font-medium break-words text-fg">{personName(a)}</div>
-                        {a.display_name && a.email ? <div className="text-small break-all text-fg-muted">{a.email}</div> : null}
-                      </div>
-                    </div>
-                  ),
-                },
-                { id: "how", header: "How", cell: (a) => <Badge>{sourceWords(a)}</Badge> },
-                { id: "since", header: "Since", className: "text-fg-muted sm:whitespace-nowrap", cell: (a) => formatDate(a.created_at) },
-                {
-                  id: "remove",
-                  header: "",
-                  label: "Remove",
-                  align: "right",
-                  cell: (a) =>
-                    a.through_group ? (
-                      <Tooltip label={`Held through ${a.group ? `the directory group ${a.group}` : "a directory group"}: take them out of the group, or remove the group.`}>
-                        <span tabIndex={0} className="rounded-sm text-small text-fg-muted">
-                          Through a group
-                        </span>
-                      </Tooltip>
-                    ) : (
-                      <Button size="sm" variant="danger-ghost" aria-label={`Remove ${personName(a)}`} onClick={() => setRemoving([a])}>
-                        Remove
-                      </Button>
-                    ),
-                },
-              ]}
-            />
+            {rows.length > VIRTUAL_ABOVE ? (
+              <VirtualTable label="People who hold it" columns={columns} rows={rows} rowKey={rowKey} />
+            ) : (
+              <DataTable
+                label="People who hold it"
+                columns={columns}
+                rows={rows}
+                rowKey={rowKey}
+                rowName={personName}
+                empty={
+                  <EmptyState icon={<Users />} title="No one was given it">
+                    Add people here, or give it through an invitation, a sign-up link or a directory group.
+                  </EmptyState>
+                }
+              />
+            )}
             <AddPeople
               c={c}
               held={new Set(direct.map((a) => a.user_id!))}
               open={adding}
               onClose={() => setAdding(false)}
-              loading={assign.isPending}
-              onAdd={(ids, done, failed) =>
-                assign.mutate(
-                  ids.map((user_id) => ({ user_id })),
-                  {
-                    onSuccess: () => {
-                      toast.success(`${people(ids.length)} added`);
-                      done();
-                    },
-                    onError: (e) => failed(errorText(e)),
+              loading={assignMany.isPending}
+              onAdd={(to, done, failed) =>
+                assignMany.mutate(to, {
+                  onSuccess: ({ assigned }) => {
+                    toast.success(assigned ? `${people(assigned)} added` : "Everyone chosen had it already");
+                    done();
                   },
-                )
+                  onError: (e) => failed(errorText(e)),
+                })
               }
             />
             <ConfirmDialog
@@ -464,7 +502,7 @@ function GroupsTab({ c }: { c: RoleCollection }) {
               onSubmit={() => {
                 setError("");
                 if (!group?.trim()) return setError("Give the group's name.");
-                assign.mutate([{ group: group.trim() }], {
+                assign.mutate(group.trim(), {
                   onSuccess: () => {
                     setGroup(null);
                     toast.success("Group added");
@@ -507,7 +545,11 @@ function UsedByTab({ c }: { c: RoleCollection }) {
   const { ep } = useApp();
   const tid = c.tenant_id;
   const toast = useToast();
-  const invitations = useQuery(queries.invitations(ep, tid));
+  // those that wait for an answer are bounded, unlike all that were ever sent
+  const invitations = useQuery({
+    queryKey: [...keys.invitations(tid), "pending", "all"],
+    queryFn: () => everyPage<Invitation>(ep.client, `/v1/tenants/${encodeURIComponent(tid)}/invitations`, { state: "pending" }).then((r) => r.items),
+  });
   const links = useQuery(queries.signupLinks(ep, tid));
   const patch = usePatch(c, (saved) => toast.success(saidSaved(saved)));
   const pending = (invitations.data ?? []).filter((i) => i.state === "pending" && i.collections?.includes(c.id));

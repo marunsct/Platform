@@ -8,7 +8,7 @@ import { X } from "lucide-react";
 import { useApp } from "./context";
 import { keys, queries } from "./queries";
 import type { App, Role, RoleCollection, RoleCollectionItem, Workspace } from "../lib/types";
-import { Badge, Button, Combobox, IconButton, InlineAlert, Tooltip, type ComboboxOption } from "../ui";
+import { Badge, Button, Combobox, IconButton, InlineAlert, Tooltip, type ComboboxOption, type ComboboxProps } from "../ui";
 
 export const collectionKeys = {
   all: (tid: string) => ["tenant", tid, "role-collections"] as const,
@@ -32,9 +32,9 @@ export function useCollections(tid: string, enabled = true) {
   });
 }
 
-/** After a change that gives or takes roles: the collections, the grants, people's access and the review's count. */
+/** After a change that gives or takes roles: the collections, the grants and how many each app has, people's access and the review's count. */
 export function accessChanged(qc: QueryClient, tid: string): void {
-  for (const queryKey of [collectionKeys.all(tid), keys.grants(tid), collectionKeys.access(tid)]) void qc.invalidateQueries({ queryKey });
+  for (const queryKey of [collectionKeys.all(tid), keys.grants(tid), keys.tenantApps(tid), collectionKeys.access(tid)]) void qc.invalidateQueries({ queryKey });
   void qc.invalidateQueries({ queryKey: keys.tenant(tid), exact: true });
 }
 
@@ -97,6 +97,8 @@ export function ChipPicker({
   placeholder = "Add…",
   empty,
   autoFocus,
+  search,
+  names,
 }: {
   label: string;
   /** The name of the field that adds one. */
@@ -108,8 +110,12 @@ export function ChipPicker({
   placeholder?: string;
   empty?: string;
   autoFocus?: boolean;
+  /** The options are found by typing (useMemberSearch). */
+  search?: Pick<ComboboxProps, "onSearch" | "loading" | "more">;
+  /** What chosen values are called, for when the options no longer hold them. */
+  names?: ReadonlyMap<string, string>;
 }) {
-  const name = (v: string) => options.find((o) => o.value === v)?.label ?? v;
+  const name = (v: string) => options.find((o) => o.value === v)?.label ?? names?.get(v) ?? v;
   return (
     <fieldset className="flex min-w-0 flex-col gap-2">
       <legend className="mb-2 text-small font-medium text-fg">{label}</legend>
@@ -130,6 +136,7 @@ export function ChipPicker({
         options={options.filter((o) => !value.includes(o.value))}
         value=""
         onChange={(v) => onChange([...value, v])}
+        {...search}
       />
       {hint ? <p className="text-small text-fg-muted">{hint}</p> : null}
     </fieldset>

@@ -4,7 +4,7 @@
 // (docs/review/2026-11-29-portal-redesign.md §8.3).
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
-import { problem, renderPortal, signedIn, type Routes } from "../test/harness";
+import { grantsRoute, invitationsRoute, membersRoute, problem, renderPortal, signedIn, type Routes } from "../test/harness";
 
 const refused = problem(422, "invalid", "the server said no");
 const items = (...list: unknown[]) => ({ body: { items: list } });
@@ -30,8 +30,8 @@ const appRoutes = (over: Routes = {}): Routes => ({
   "GET /v1/apps": items(notes),
   "GET /v1/apps/notes/roles": items({ app: "notes", name: "editor", description: null, permissions: [], is_default: false, origin: "manifest", edited: false, version: 1 }),
   "GET /v1/tenants/t1/apps": items(enabled),
-  "GET /v1/tenants/t1/grants": items(held),
-  "GET /v1/tenants/t1/members": items(person("u2", "Bob")),
+  "GET /v1/tenants/t1/grants": grantsRoute([held]),
+  "GET /v1/tenants/t1/members": membersRoute([person("u2", "Bob")]),
   "GET /v1/tenants/t1/workspaces": items(),
   "GET /v1/tenants/t1/bindings": items(),
   "GET /v1/tenants/t1/launcher": items(),
@@ -44,8 +44,8 @@ describe("a refused change is taken back", () => {
   it("deactivating a member", async () => {
     renderPortal("/t/t1/members?member=u2", {
       ...signedIn("owner"),
-      "GET /v1/tenants/t1/members": items(person("u2", "Bob")),
-      "GET /v1/tenants/t1/grants": items(),
+      "GET /v1/tenants/t1/members": membersRoute([person("u2", "Bob")]),
+      "GET /v1/tenants/t1/grants": grantsRoute([]),
       "GET /v1/tenants/t1/members/u2/sessions": items(),
       "PATCH /v1/tenants/t1/members/u2": refused,
     });
@@ -58,7 +58,7 @@ describe("a refused change is taken back", () => {
   });
 
   it("revoking an invitation", async () => {
-    renderPortal("/t/t1/invitations", { ...signedIn("owner"), "GET /v1/tenants/t1/invitations": items(invitation), "DELETE /v1/tenants/t1/invitations/i1": refused });
+    renderPortal("/t/t1/invitations", { ...signedIn("owner"), "GET /v1/tenants/t1/invitations": invitationsRoute([invitation]), "DELETE /v1/tenants/t1/invitations/i1": refused });
     press(await row(/bo@else.test/), "Revoke");
     confirm("Revoke");
     await told("Couldn't revoke");
@@ -66,7 +66,7 @@ describe("a refused change is taken back", () => {
   });
 
   it("resending an invitation", async () => {
-    renderPortal("/t/t1/invitations", { ...signedIn("owner"), "GET /v1/tenants/t1/invitations": items(invitation), "POST /v1/tenants/t1/invitations/i1:resend": refused });
+    renderPortal("/t/t1/invitations", { ...signedIn("owner"), "GET /v1/tenants/t1/invitations": invitationsRoute([invitation]), "POST /v1/tenants/t1/invitations/i1:resend": refused });
     press(await row(/bo@else.test/), "Resend");
     await told("Couldn't resend");
     expect((await row(/bo@else.test/)).textContent).toContain("sent 1×");
@@ -100,7 +100,7 @@ describe("a refused change is taken back", () => {
   it("granting a role", async () => {
     const sent: unknown[] = [];
     renderPortal("/t/t1/apps", appRoutes({
-      "GET /v1/tenants/t1/grants": items(),
+      "GET /v1/tenants/t1/grants": grantsRoute([]),
       "POST /v1/tenants/t1/grants": (body) => {
         sent.push(body);
         return refused;
@@ -111,7 +111,7 @@ describe("a refused change is taken back", () => {
     // the member is found by typing
     const member = within(dialog).getByRole("combobox", { name: "Member" });
     fireEvent.change(member, { target: { value: "bob@" } });
-    fireEvent.click(within(dialog).getByRole("option", { name: /Bob/ }));
+    fireEvent.click(await within(dialog).findByRole("option", { name: /Bob/ }));
     await within(dialog).findByRole("option", { name: "editor" });
     fireEvent.change(within(dialog).getByLabelText("Role"), { target: { value: "editor" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Grant" }));
@@ -150,7 +150,7 @@ describe("a refused change is taken back", () => {
 });
 
 describe("filters in the address", () => {
-  const members = { ...signedIn("owner"), "GET /v1/tenants/t1/members": items(person("u2", "Bob"), person("u3", "Cleo", "deactivated"), { ...person("u4", "Dee"), source: "signup" }), "GET /v1/tenants/t1/grants": items() };
+  const members = { ...signedIn("owner"), "GET /v1/tenants/t1/members": membersRoute([person("u2", "Bob"), person("u3", "Cleo", "deactivated"), { ...person("u4", "Dee"), source: "signup" }]), "GET /v1/tenants/t1/grants": grantsRoute([]) };
 
   it("filter the members as the address says, and change it", async () => {
     const { router } = renderPortal("/t/t1/members?status=deactivated", members);
@@ -178,7 +178,7 @@ describe("filters in the address", () => {
   });
 
   it("pick the invitations of one state", async () => {
-    const { router } = renderPortal("/t/t1/invitations", { ...signedIn("owner"), "GET /v1/tenants/t1/invitations": items(invitation, { ...invitation, id: "i2", email: "cy@else.test", state: "revoked" }) });
+    const { router } = renderPortal("/t/t1/invitations", { ...signedIn("owner"), "GET /v1/tenants/t1/invitations": invitationsRoute([invitation, { ...invitation, id: "i2", email: "cy@else.test", state: "revoked" }]) });
     await row(/cy@else.test/);
     fireEvent.click(screen.getByRole("button", { name: /^Pending/ }));
     await waitFor(() => expect(screen.queryByRole("row", { name: /cy@else.test/ })).toBeNull());
@@ -196,12 +196,104 @@ describe("filters in the address", () => {
 });
 
 describe("a long member list", () => {
-  it("renders only the rows near the window", async () => {
-    const many = Array.from({ length: 250 }, (_, i) => person(`p${i}`, `Person${i}`));
-    renderPortal("/t/t1/members", { ...signedIn("owner"), "GET /v1/tenants/t1/members": items(...many), "GET /v1/tenants/t1/grants": items() });
+  const many = Array.from({ length: 2500 }, (_, i) => person(`p${String(i).padStart(4, "0")}`, `Person${i}`));
+  const large = (over: Routes = {}): Routes => ({
+    ...signedIn("owner"),
+    "GET /v1/tenants/t1/members": membersRoute(many),
+    "GET /v1/tenants/t1/grants": grantsRoute(many.map((m, i) => ({ ...held, id: `g${i}`, subject_id: m.user_id }))),
+    "GET /v1/tenants/t1/members/p2400/sessions": items(),
+    ...over,
+  });
+  const lists = (calls: string[]) => calls.filter((c) => c.includes("/members?"));
+
+  it("is read a page at a time, with the roles of the people shown and nobody else's", async () => {
+    const { calls } = renderPortal("/t/t1/members", large());
+    await waitFor(async () => expect((await row(/Person49 /)).textContent).toContain("notes: editor"));
+    expect(screen.getByText("50 of 2500 people")).toBeTruthy();
+    expect(lists(calls)).toEqual(["GET /v1/tenants/t1/members?limit=50&count=true"]);
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    await waitFor(async () => expect((await row(/Person99 /)).textContent).toContain("notes: editor"));
+    expect(lists(calls)).toEqual(["GET /v1/tenants/t1/members?limit=50&count=true", "GET /v1/tenants/t1/members?limit=50&cursor=50"]);
+    const grants = calls.filter((c) => c.includes("/grants?"));
+    expect(grants).toHaveLength(2);
+    expect(grants.map((c) => new URL(c.slice(4), "http://x").searchParams.get("user_id")!.split(",").length)).toEqual([50, 50]);
+  });
+
+  it("is searched by the server", async () => {
+    const { calls } = renderPortal("/t/t1/members", large());
+    await row(/Person0 /);
+    fireEvent.change(screen.getByLabelText("Search members"), { target: { value: "person2400" } });
+    await row(/Person2400/);
+    expect(screen.queryByRole("row", { name: /Person0 / })).toBeNull();
+    expect(lists(calls)).toEqual(["GET /v1/tenants/t1/members?limit=50&count=true", "GET /v1/tenants/t1/members?q=person2400&limit=50&count=true"]);
+  });
+
+  it("opens the member an address names, who is on no page read so far", async () => {
+    const { calls } = renderPortal("/t/t1/members?member=p2400", large());
+    await screen.findByRole("heading", { name: "Manage Person2400" });
+    expect(lists(calls)).toEqual(["GET /v1/tenants/t1/members?limit=50&count=true", "GET /v1/tenants/t1/members?user_id=p2400&limit=100"]);
+  });
+
+  it("renders only the rows near the window once many are loaded", async () => {
+    renderPortal("/t/t1/members", large({ "GET /v1/tenants/t1/members": items(...many.slice(0, 250)) }));
     await row(/Person0 /);
     const rows = screen.getAllByRole("row").length;
     expect(rows).toBeGreaterThan(5);
     expect(rows).toBeLessThan(100);
+  });
+
+  it("is not read by the home, App access, a hovered link or the palette", async () => {
+    const home = renderPortal("/t/t1", large({
+      "GET /v1/tenants/t1/entitlements": { body: { tenant_id: "t1", plan: null, limits: {}, overrides: null, usage: { members: 2500, workspaces: 0, agents: 0, apps: [], meters: [] } } },
+      "GET /v1/tenants/t1/invitations": invitationsRoute(Array.from({ length: 800 }, (_, i) => ({ ...invitation, id: `i${i}`, state: i < 3 ? "pending" : "accepted" }))),
+    }));
+    await waitFor(() => expect(screen.getByRole("link", { name: /^Members 2500$/ })).toBeTruthy());
+    await screen.findByRole("link", { name: /^Pending invitations 3$/ });
+    expect(home.calls.filter((c) => c.includes("/members") || c.includes("/grants"))).toEqual([]);
+    expect(home.calls.filter((c) => c.includes("/invitations")).every((c) => c.includes("limit=1&"))).toBe(true);
+    fireEvent.keyDown(document.body, { key: "k", ctrlKey: true });
+    fireEvent.change(await screen.findByRole("combobox"), { target: { value: "person2400" } });
+    await screen.findByRole("option", { name: /Person2400/ });
+    expect(lists(home.calls)).toEqual(["GET /v1/tenants/t1/members?q=person2400&limit=8"]);
+  });
+});
+
+describe("the roles in a large app", () => {
+  const many = Array.from({ length: 2500 }, (_, i) => person(`p${String(i).padStart(4, "0")}`, `Person${i}`));
+  const large = (over: Routes = {}) => appRoutes({
+    "GET /v1/tenants/t1/apps": items({ ...enabled, roles_granted: 2500 }),
+    "GET /v1/tenants/t1/members": membersRoute(many),
+    "GET /v1/tenants/t1/grants": grantsRoute(many.map((m, i) => ({ ...held, id: `g${i}`, subject_id: m.user_id }))),
+    ...over,
+  });
+
+  it("are counted without being read, then read a page at a time once the app is opened", async () => {
+    const { calls } = renderPortal("/t/t1/apps", large());
+    await screen.findByText(/2500 roles granted/);
+    expect(calls.filter((c) => /\/(members|grants)\?/.test(c))).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Details of Notes" }));
+    await row(/Person49/);
+    expect(screen.queryByRole("row", { name: /Person50/ })).toBeNull();
+    expect(calls.filter((c) => c.includes("/grants?"))).toEqual(["GET /v1/tenants/t1/grants?app=notes&limit=50"]);
+    expect(calls.filter((c) => c.includes("/members?"))).toHaveLength(1);
+  });
+
+  it("are given to a member the server finds", async () => {
+    const sent: unknown[] = [];
+    renderPortal("/t/t1/apps", large({ "POST /v1/tenants/t1/grants": (body) => (sent.push(body), { status: 201, body: { ...held, id: "new", subject_id: "p2400" } }) }));
+    press(await screen.findByRole("region", { name: "Notes" }), "Grant role");
+    const dialog = await screen.findByRole("dialog", { name: "Grant a role in Notes" });
+    const member = within(dialog).getByRole("combobox", { name: "Member" });
+    fireEvent.click(member);
+    await within(dialog).findByText("The first 20: type to find others.");
+    fireEvent.change(member, { target: { value: "person2400" } });
+    fireEvent.click(await within(dialog).findByRole("option", { name: /Person2400/ }));
+    // the field keeps saying who was chosen, whatever the search holds now
+    await waitFor(() => expect((member as HTMLInputElement).value).toBe("Person2400"));
+    await within(dialog).findByRole("option", { name: "editor" });
+    fireEvent.change(within(dialog).getByLabelText("Role"), { target: { value: "editor" } });
+    press(dialog, "Grant");
+    await screen.findByText("Role granted");
+    expect(sent).toEqual([{ app: "notes", user_id: "p2400", role: "editor" }]);
   });
 });

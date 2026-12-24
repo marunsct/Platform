@@ -87,6 +87,41 @@ describe("managing a member", () => {
     expect(within(await row("Olga")).queryByRole("button", { name: "Manage" })).toBeNull();
   });
 
+  it("asks before a role is changed: an arrow key on the select saves nothing, and Cancel leaves it", async () => {
+    const sent: unknown[] = [];
+    renderPortal("/t/t1/members", routes("owner", { bob: "active" }, { "PATCH /v1/tenants/t1/members/u2": (body) => (sent.push(body), { body: person("u2", "Bob", (body as { tenant_role: Role }).tenant_role) }) }));
+    const role = within(await row("Bob")).getByRole("combobox", { name: "Role of Bob" }) as HTMLSelectElement;
+    fireEvent.change(role, { target: { value: "owner" } }); // what a browser sends for an arrow key
+    let ask = await screen.findByRole("dialog", { name: "Make Bob an owner?" });
+    expect(ask.textContent).toContain("delete the organisation");
+    fireEvent.click(within(ask).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect([role.value, sent]).toEqual(["member", []]);
+    fireEvent.change(role, { target: { value: "admin" } });
+    ask = await screen.findByRole("dialog", { name: "Make Bob an admin?" });
+    fireEvent.click(within(ask).getByRole("button", { name: "Change role" }));
+    await screen.findByText("Bob is now admin");
+    expect(sent).toEqual([{ tenant_role: "admin" }]);
+  });
+
+  it("asks before one's own role is changed", async () => {
+    renderPortal("/t/t1/members", routes("owner", { bob: "active" }, { "PATCH /v1/tenants/t1/members/u1": problem(422, "invalid", "a tenant needs at least one active owner; make someone else owner first") }));
+    fireEvent.change(within(await row("Ann")).getByRole("combobox", { name: "Role of Ann" }), { target: { value: "member" } });
+    const ask = await screen.findByRole("dialog", { name: "Change your own role?" });
+    fireEvent.click(within(ask).getByRole("button", { name: "Change role" }));
+    // the refusal is said in the dialog that asked
+    await within(ask).findByText(/at least one active owner/);
+  });
+
+  it("says in the dialog why someone cannot be removed", async () => {
+    renderPortal("/t/t1/members", routes("owner", { bob: "active" }, { "DELETE /v1/tenants/t1/members/u2": problem(409, "conflict", "Bob runs a job that must end first") }));
+    fireEvent.click(within(await row("Bob")).getByRole("button", { name: "Remove" }));
+    const ask = await screen.findByRole("dialog", { name: "Remove Bob?" });
+    fireEvent.click(within(ask).getByRole("button", { name: "Remove" }));
+    const why = await within(ask).findByText(/runs a job that must end first/);
+    expect(why.closest("[aria-live]")).toBeNull(); // the dialog's own words, not a message that goes by itself
+  });
+
   it("is not offered to a member", async () => {
     renderPortal("/t/t1/members", routes("member", { bob: "active" }));
     await row("Bob");

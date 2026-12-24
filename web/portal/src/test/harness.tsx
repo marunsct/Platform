@@ -27,7 +27,37 @@ afterEach(cleanup);
 /** raw is sent as it is, as a stream is; body is sent as JSON. */
 export type Reply = { status?: number; body?: unknown; raw?: BodyInit; headers?: Record<string, string> };
 /** Keys are "METHOD /path" without the query string. */
-export type Routes = Record<string, Reply | ((body?: unknown) => Reply)>;
+export type Routes = Record<string, Reply | ((body: unknown, search: URLSearchParams) => Reply)>;
+
+type Item = Record<string, unknown>;
+
+/** A page of the items as maturad gives one: `limit` of them (100) after `cursor`, and `count` when it is asked for. */
+function pageOf(items: Item[], search: URLSearchParams): Item {
+  const from = Number(search.get("cursor") ?? 0);
+  const to = from + Number(search.get("limit") ?? 100);
+  return { items: items.slice(from, to), ...(to < items.length ? { next_cursor: String(to) } : {}), ...(search.get("count") === "true" ? { count: items.length } : {}) };
+}
+const holds = (search: URLSearchParams, ...texts: unknown[]) => texts.join(" ").toLowerCase().includes((search.get("q") ?? "").toLowerCase());
+const is = (search: URLSearchParams, name: string, value: unknown) => !search.get(name) || search.get(name) === value;
+const names = (search: URLSearchParams, id: unknown) => !search.get("user_id") || search.get("user_id")!.split(",").includes(String(id));
+
+/** GET …/members of an organisation with these people: the filters and pages of maturad (internal/api/handlers.go). */
+export const membersRoute = (list: Item[]) => (_body: unknown, s: URLSearchParams): Reply => ({
+  body: pageOf(list.filter((m) => holds(s, m.display_name, m.email) && is(s, "role", m.tenant_role) && is(s, "status", m.status) && is(s, "source", m.source ?? "other") && names(s, m.user_id)), s),
+});
+
+/** GET …/grants, likewise. */
+export const grantsRoute = (list: Item[]) => (_body: unknown, s: URLSearchParams): Reply => ({
+  body: pageOf(list.filter((g) => is(s, "app", g.app) && is(s, "earlier_rule", g.earlier_rule) && names(s, g.subject_id)), s),
+});
+
+/** GET …/invitations, likewise. */
+export const invitationsRoute = (list: Item[]) => (_body: unknown, s: URLSearchParams): Reply => {
+  const before = Date.parse(s.get("expires_before") ?? "");
+  const found = list.filter((i) => holds(s, i.email) && !(Date.parse(String(i.expires_at)) >= before));
+  const states = Object.fromEntries(["pending", "accepted", "expired", "revoked"].map((state) => [state, found.filter((i) => i.state === state).length]));
+  return { body: { ...pageOf(found.filter((i) => is(s, "state", i.state)), s), ...(s.get("count") === "true" ? { states } : {}) } };
+};
 
 export const problem = (status: number, code: string, detail: string, headers?: Record<string, string>): Reply => ({
   status,
@@ -76,7 +106,7 @@ export function renderPortal(
       const key = `${init?.method ?? "GET"} ${url.split("?")[0]}`;
       calls.push(`${init?.method ?? "GET"} ${url}`);
       const r = routes[key];
-      const reply = typeof r === "function" ? r(init?.body ? JSON.parse(String(init.body)) : undefined) : (r ?? problem(404, "not-found", "not found"));
+      const reply = typeof r === "function" ? r(init?.body ? JSON.parse(String(init.body)) : undefined, new URL(url, "http://x").searchParams) : (r ?? problem(404, "not-found", "not found"));
       const status = reply.status ?? 200;
       return new Response(status === 204 ? null : (reply.raw ?? JSON.stringify(reply.body ?? {})), { status, headers: reply.headers });
     }) as typeof fetch,

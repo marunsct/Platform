@@ -4,15 +4,16 @@
 // made, and the admins who were given their role explicitly, either of which may be revoked.
 import { useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CircleCheck } from "lucide-react";
 import { accessNoticeDue } from "./accessNotice";
 import { accessChanged } from "./collections";
 import { useApp } from "./context";
+import { grantPages, idGroups, memberName, useMembersById } from "./people";
 import { keys, queries, useCurrentTenant } from "./queries";
-import { PageHeader, QueryView, errorText, formatDate } from "./states";
+import { ErrorState, Forbidden, LoadingRows, PageHeader, QueryView, errorText, formatDate } from "./states";
+import { ApiError } from "../lib/api";
 import type { App, Grant, Member, Tenant } from "../lib/types";
-import { memberName } from "../pages/Members";
 import { Button, ConfirmDialog, DataTable, EmptyState, InlineAlert, Section, useToast } from "../ui";
 
 export interface ReviewRow {
@@ -41,7 +42,7 @@ export function reviewRows(grants: Grant[], members: Member[], apps: App[]): { a
 
 const BATCH = 500;
 
-function ReviewTable({ tid, label, rows, empty }: { tid: string; label: string; rows: ReviewRow[]; empty: string }) {
+function ReviewTable({ tid, label, rows, empty, more }: { tid: string; label: string; rows: ReviewRow[]; empty: string; more?: { loading: boolean; load: () => void } }) {
   const { ep } = useApp();
   const qc = useQueryClient();
   const toast = useToast();
@@ -87,7 +88,7 @@ function ReviewTable({ tid, label, rows, empty }: { tid: string; label: string; 
           <div className="flex flex-wrap items-center gap-3">
             <label className="flex items-center gap-2 text-small text-fg">
               <input type="checkbox" className="size-4 accent-accent" aria-label={`Select all: ${label}`} checked={all} onChange={(e) => setChosen(new Set(e.target.checked ? rows.map((r) => r.grant.id) : []))} />
-              Select all
+              {more ? `Select the ${rows.length} shown` : "Select all"}
             </label>
             <Button size="sm" variant="danger" disabled={!selected.length} onClick={() => setAsking(true)}>
               Revoke selected
@@ -125,6 +126,13 @@ function ReviewTable({ tid, label, rows, empty }: { tid: string; label: string; 
           { id: "joined", header: "Joined", className: "text-fg-muted sm:whitespace-nowrap", cell: (r) => formatDate(r.member.joined_at) },
         ]}
       />
+      {more ? (
+        <div className="mt-3 flex justify-center">
+          <Button loading={more.loading} onClick={more.load}>
+            Load more
+          </Button>
+        </div>
+      ) : null}
       <ConfirmDialog
         open={asking}
         onClose={() => setAsking(false)}
@@ -139,13 +147,25 @@ function ReviewTable({ tid, label, rows, empty }: { tid: string; label: string; 
   );
 }
 
+/** The grants of one kind, read a page at a time with the people they name. */
+function ReviewList({ tid, rule, label, empty, apps }: { tid: string; rule: "default" | "admin"; label: string; empty: string; apps: App[] }) {
+  const { ep } = useApp();
+  const grants = useInfiniteQuery(grantPages(ep, tid, { earlier_rule: rule }));
+  const pages = grants.data?.pages ?? [];
+  const members = useMembersById(tid, pages.flatMap((p) => idGroups(p.items.map((g) => g.subject_id))));
+  const error = grants.data ? members.error : grants.error;
+  if (error) return error instanceof ApiError && error.forbidden ? <Forbidden error={error} what="review access" /> : <ErrorState error={error} onRetry={() => void grants.refetch()} />;
+  const rows = reviewRows(pages.flatMap((p) => p.items), [...members.byId.values()], apps);
+  const list = rule === "admin" ? rows.admins : rows.automatic;
+  if (grants.isPending || (members.pending && !list.length)) return <LoadingRows />;
+  return <ReviewTable tid={tid} label={label} rows={list} empty={empty} more={grants.hasNextPage ? { loading: grants.isFetchingNextPage || members.pending, load: () => void grants.fetchNextPage() } : undefined} />;
+}
+
 function Review({ tid, tenant }: { tid: string; tenant: Tenant }) {
   const { ep } = useApp();
   const qc = useQueryClient();
   const toast = useToast();
   const { canManage } = useCurrentTenant();
-  const grants = useQuery(queries.grants(ep, tid));
-  const members = useQuery(queries.members(ep, tid));
   const apps = useQuery(queries.apps(ep));
   const access = tenant.access;
   const keep = useMutation({
@@ -184,28 +204,17 @@ function Review({ tid, tenant }: { tid: string; tenant: Tenant }) {
         </InlineAlert>
         {access && !access.changed_at ? <InlineAlert tone="warning">This organisation has not moved to these rules yet.</InlineAlert> : null}
         {access?.reviewed_at ? <InlineAlert>These roles were kept on {formatDate(access.reviewed_at)}. Any of them can still be revoked.</InlineAlert> : null}
-        <QueryView query={grants} forbidden="review access">
-          {(g) => (
-            <QueryView query={members}>
-              {(m) => (
-                <QueryView query={apps}>
-                  {(a) => {
-                    const rows = reviewRows(g, m, a);
-                    return (
-                      <>
-                        <div className="flex flex-col gap-2">
-                          <p className="text-body text-fg-muted">
-                            A guess: each of these is an app's default role, for the whole organisation, given as the person joined, before the change, and not by a collection or a directory group. Some may have been given by hand.
-                          </p>
-                          <ReviewTable tid={tid} label="Probably given automatically" rows={rows.automatic} empty="No role looks as if it was given automatically." />
-                        </div>
-                        <ReviewTable tid={tid} label="Admins who were given their role explicitly" rows={rows.admins} empty="No admin holds an app's owner role as a grant." />
-                      </>
-                    );
-                  }}
-                </QueryView>
-              )}
-            </QueryView>
+        <QueryView query={apps}>
+          {(a) => (
+            <>
+              <div className="flex flex-col gap-2">
+                <p className="text-body text-fg-muted">
+                  A guess: each of these is an app's default role, for the whole organisation, given as the person joined, before the change, and not by a collection or a directory group. Some may have been given by hand.
+                </p>
+                <ReviewList tid={tid} apps={a} rule="default" label="Probably given automatically" empty="No role looks as if it was given automatically." />
+              </div>
+              <ReviewList tid={tid} apps={a} rule="admin" label="Admins who were given their role explicitly" empty="No admin holds an app's owner role as a grant." />
+            </>
           )}
         </QueryView>
       </div>

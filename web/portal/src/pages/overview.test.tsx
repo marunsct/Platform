@@ -3,13 +3,15 @@
 // The organisation's home below its apps, and the choices of appearance on My account.
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
-import { problem, renderPortal, signedIn, type Role, type Routes } from "../test/harness";
+import { invitationsRoute, membersRoute, problem, renderPortal, signedIn, type Role, type Routes } from "../test/harness";
 
 const none = { body: { items: [] } };
 const soon = new Date(Date.now() + 86_400_000).toISOString();
 const routes = (role: Role, over: Routes = {}): Routes => ({
   ...signedIn(role),
   ...Object.fromEntries(["members", "apps", "workspaces", "invitations", "support-access", "launcher", "domains", "audit/sinks"].map((p) => [`GET /v1/tenants/t1/${p}`, none])),
+  "GET /v1/tenants/t1/members": membersRoute([]),
+  "GET /v1/tenants/t1/invitations": invitationsRoute([]),
   "GET /v1/tenants/t1/entitlements": { body: { tenant_id: "t1", plan: null, limits: {}, overrides: null, usage: { members: 1, workspaces: 0, agents: 0, apps: [], meters: [] } } },
   "GET /v1/tenants/t1/audit": none,
   ...over,
@@ -25,11 +27,28 @@ describe("an organisation's home", () => {
     expect(document.title).toBe("Overview · Acme · Matura");
   });
 
+  it("keeps what was typed when the new name is refused, and says why in the dialog", async () => {
+    renderPortal("/t/t1", routes("owner", { "PATCH /v1/tenants/t1": problem(412, "version-mismatch", "someone changed it meanwhile") }));
+    await waitFor(() => expect((screen.getByRole("button", { name: "Rename" }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: "Rename" }));
+    const d = await screen.findByRole("dialog", { name: "Rename organisation" });
+    fireEvent.change(within(d).getByLabelText("Name"), { target: { value: "Acme Two" } });
+    fireEvent.click(within(d).getByRole("button", { name: "Save" }));
+    expect((await within(d).findByRole("alert")).closest("[aria-live]")).toBeNull(); // the dialog's own words
+    expect((within(d).getByLabelText("Name") as HTMLInputElement).value).toBe("Acme Two");
+  });
+
+  it("shows a member the number of people, without the list", async () => {
+    const { calls } = renderPortal("/t/t1", routes("member", { "GET /v1/tenants/t1/members": membersRoute(Array.from({ length: 2500 }, (_, i) => ({ user_id: `p${i}`, status: "active" }))) }));
+    await screen.findByRole("link", { name: /^Members 2500$/ });
+    expect(calls.filter((c) => c.includes("/members"))).toEqual(["GET /v1/tenants/t1/members?limit=1&count=true"]);
+  });
+
   it("lists what needs attention, each linked to where it is dealt with", async () => {
     const { calls } = renderPortal(
       "/t/t1",
       routes("owner", {
-        "GET /v1/tenants/t1/invitations": { body: { items: [{ id: "i1", state: "pending", expires_at: soon }] } },
+        "GET /v1/tenants/t1/invitations": invitationsRoute([{ id: "i1", state: "pending", expires_at: soon }]),
         "GET /v1/tenants/t1/audit/sinks": { body: { items: [{ id: "s1", status: "failing" }] } },
         "GET /v1/tenants/t1/domains": { body: { items: [{ domain: "acme.test", verified: false }] } },
         "GET /v1/tenants/t1/entitlements": { body: { tenant_id: "t1", plan: { id: "p", name: "Team" }, limits: { max_members: 1 }, overrides: null, usage: { members: 1, workspaces: 0, agents: 0, apps: [], meters: [] } } },

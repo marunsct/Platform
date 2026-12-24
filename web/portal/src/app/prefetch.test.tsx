@@ -3,7 +3,7 @@
 // The loaders ask for what the page asks for: after a link's intent, opening the page asks nothing more.
 import { screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
-import { renderPortal, signedIn, type Routes } from "../test/harness";
+import { invitationsRoute, membersRoute, renderPortal, signedIn, type Routes } from "../test/harness";
 
 const none = { body: { items: [] } };
 const tenantRoutes = (role: "owner" | "member"): Routes => ({
@@ -13,6 +13,8 @@ const tenantRoutes = (role: "owner" | "member"): Routes => ({
       (p) => [`GET /v1/tenants/t1/${p}`, none],
     ),
   ),
+  "GET /v1/tenants/t1/members": membersRoute([]),
+  "GET /v1/tenants/t1/invitations": invitationsRoute([]),
   "GET /v1/tenants/t1/audit": none,
   "GET /v1/tenants/t1/entitlements": { body: { tenant_id: "t1", plan: null, limits: {}, overrides: null, usage: { members: 1, workspaces: 0, agents: 0, apps: [], meters: [] } } },
   "GET /v1/tenants/t1/security-policy": { body: { tenant_id: "t1", require_mfa: false, session_max_age: null, idle_timeout: null, allowed_email_domains: [], ip_allowlist: [], version: 1, updated_at: null } },
@@ -53,7 +55,9 @@ describe.each(["owner", "member"] as const)("a %s's loaders", (role) => {
     await view.router.navigate({ to: `/t/$tid/${page}`, params: { tid: "t1" } });
     await screen.findByRole("heading", { level: 1 });
     await settled(view.calls);
-    expect(pageCalls(view.calls, mark)).toEqual([]);
+    // the list of members is as long as the organisation is large: asked for, once, when its page opens
+    expect(pageCalls(view.calls, mark)).toEqual(page === "members" ? ["GET /v1/tenants/t1/members?limit=50&count=true"] : []);
+    expect(ahead.filter((c) => /\/(members|grants)\b/.test(c))).toEqual([]);
     const managed = ["invitations", "agents", "audit", "scim", "sso", "settings"];
     if (role === "member" && managed.includes(page)) expect(ahead).toEqual([]);
     // no identity provider is connected: …/sso would answer 404, which a hovered link must not bring about
