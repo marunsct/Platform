@@ -17,6 +17,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 func fixtureFile(t *testing.T, name string) []byte {
@@ -71,6 +73,67 @@ func TestFromClerk(t *testing.T) {
 	users, err = fromClerk([]byte(csv), nil, importOptions{Tenant: "acme"})
 	if err != nil || len(users) != 1 || users[0].Email != "dee@acme.test" || tenantsOf(users[0])["acme"] != "member" {
 		t.Fatalf("csv: %+v %v", users, err)
+	}
+}
+
+// TestFromClerkCSVVerification: an address is verified only when the export lists it as verified, and accounts Clerk
+// keeps out are imported deactivated.
+func TestFromClerkCSVVerification(t *testing.T) {
+	var warned []string
+	o := importOptions{Warn: func(s string) { warned = append(warned, s) }}
+	users, err := fromClerk([]byte(`id,primary_email_address,verified_email_addresses,unverified_email_addresses,banned,locked
+u1,ana@acme.test,ana@acme.test,,false,false
+u2,bo@acme.test,other@acme.test,bo@acme.test,,
+u3,cy@acme.test,old@acme.test|Cy@acme.test,,true,
+u4,dee@acme.test,"old@acme.test, dee@acme.test",,,TRUE
+u5,eve@acme.test,,eve@acme.test,,
+u6,,x@acme.test,,,
+`), nil, o)
+	if err != nil || len(users) != 6 || len(warned) != 0 {
+		t.Fatalf("%v %v %v", users, warned, err)
+	}
+	for i, want := range []struct{ verified, disabled bool }{{true, false}, {false, false}, {true, true}, {true, true},
+		{false, false}, {false, false}} {
+		if users[i].EmailVerified != want.verified || users[i].Disabled != want.disabled {
+			t.Errorf("%s: %+v, want %+v", users[i].ExternalID, users[i], want)
+		}
+	}
+	users, err = fromClerk([]byte("id,primary_email_address\nu1,ana@acme.test\nu2,bo@acme.test\n"), nil, o)
+	if err != nil || len(warned) != 1 || users[0].EmailVerified || users[1].EmailVerified {
+		t.Fatalf("without the column: %+v %v %v", users, warned, err)
+	}
+}
+
+// TestImportInDevelopment: an import runs on a development installation, as the user of MATURA_DEV_USER.
+func TestImportInDevelopment(t *testing.T) {
+	srv := realMaturad(t)
+	t.Setenv("MATURA_URL", srv.URL)
+	t.Setenv("MATURA_TOKEN", "")
+	t.Setenv("MATURA_TOKEN_COMMAND", "")
+	t.Setenv("MATURA_DEV_USER", "")
+	args := []string{"import", "auth0", "--users", "testdata/import/auth0.ndjson", "--tenant", "globex", "--owners", "cy@globex.test"}
+	if code, _, errs := importRunOf(args); code != exitSignedOut || !strings.Contains(errs, "MATURA_DEV_USER") {
+		t.Fatalf("without it: exit %d\n%s", code, errs)
+	}
+	t.Setenv("MATURA_DEV_USER", uuid.NewString())
+	// maturad knows the operator, and has no Keycloak here to make accounts in
+	if code, out, errs := importRunOf(args); code == exitSignedOut || strings.Contains(errs, "401") {
+		t.Fatalf("with it: exit %d\n%s%s", code, out, errs)
+	}
+}
+
+// TestImportWithAnOperatorToken: maturad's refusal is explained.
+func TestImportWithAnOperatorToken(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"type":"urn:matura:problem:operator-token-scope","detail":"operator tokens cannot call this endpoint"}`))
+	}))
+	defer srv.Close()
+	args, _ := importFixture(t, &fakeImport{})
+	t.Setenv("MATURA_TOKEN", "mop_secret-of-the-pipeline")
+	code, out, errs := importRunOf(append(args, "--url", srv.URL))
+	if code != 2 || !strings.Contains(errs, "imports need your own access token") || strings.Contains(out+errs, "mop_secret") {
+		t.Fatalf("exit %d\n%s", code, errs)
 	}
 }
 

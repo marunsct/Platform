@@ -19,8 +19,8 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 )
@@ -64,6 +64,7 @@ type importOptions struct {
 	RoleMap     map[string]string // source role → tenant role (owner, admin, billing, member)
 	AppRole     string            // app:role given to everyone imported into a tenant
 	GroupPrefix string            // keycloak: groups under this path become tenants (e.g. /orgs/)
+	Warn        func(string)      // told what the export does not say, and what that means for the import
 }
 
 func (o importOptions) tenantRole(src string) string {
@@ -192,6 +193,9 @@ func fromAuth0(raw []byte, o importOptions) ([]ImportUser, error) {
 
 // fromClerk converts Clerk's Backend API users (GET /v1/users, JSON) or the dashboard's CSV export, with the
 // organisation memberships (GET /v1/organization_memberships, JSON) when given.
+//
+// An address counts as verified only where the export says so: in the CSV, by the column verified_email_addresses. o.Warn
+// is told when that column is missing.
 func fromClerk(raw, memberships []byte, o importOptions) ([]ImportUser, error) {
 	var out []ImportUser
 	byID := map[string]int{}
@@ -214,9 +218,18 @@ func fromClerk(raw, memberships []byte, o importOptions) ([]ImportUser, error) {
 			}
 			return ""
 		}
+		if _, ok := col["verified_email_addresses"]; !ok && len(rows) > 1 && o.Warn != nil {
+			o.Warn("the CSV has no column verified_email_addresses: everyone is imported with an unverified address")
+		}
 		for _, row := range rows[1:] {
-			u := ImportUser{Email: get(row, "primary_email_address"), EmailVerified: true, FirstName: get(row, "first_name"),
-				LastName: get(row, "last_name"), Source: "clerk", ExternalID: get(row, "id")}
+			email := get(row, "primary_email_address")
+			verified := strings.FieldsFunc(get(row, "verified_email_addresses"),
+				func(r rune) bool { return r == '|' || r == ',' })
+			u := ImportUser{Email: email, FirstName: get(row, "first_name"), LastName: get(row, "last_name"),
+				EmailVerified: email != "" && slices.ContainsFunc(verified,
+					func(v string) bool { return strings.EqualFold(strings.TrimSpace(v), email) }),
+				Disabled: strings.EqualFold(get(row, "banned"), "true") || strings.EqualFold(get(row, "locked"), "true"),
+				Source:   "clerk", ExternalID: get(row, "id")}
 			byID[u.ExternalID] = len(out)
 			out = append(out, u)
 		}
@@ -404,22 +417,22 @@ runs and this command follows; a maturad without jobs answers each batch at once
 people set a new one (--send-password-email mails them the link). An organisation that already has an owner gets
 no further owner from an import. Run with --dry-run first.
 
-An operator's token lasts a few minutes. Set MATURA_TOKEN_COMMAND to a command that prints a fresh one: it is run at
-the start, again before the token expires and when maturad answers 401. --state FILE records the batches that were
-sent, so that running the same command again goes on after them.
+Sign in first with "matura login": imports need your own sign-in, which is renewed while the import runs; an operator
+token (mop_...) is refused. Without it, set MATURA_TOKEN_COMMAND to a command that prints a fresh access token: it is
+run at the start, again before the token expires and when maturad answers 401. --state FILE records the batches that
+were sent, so that running the same command again goes on after them.
 
 exit status: 0 everyone imported, 1 some could not be, 2 the run failed (bad flags or file, maturad unreachable or
-refusing), 3 signed out (get a token and run again)
+refusing), 3 signed out (sign in and run again)
 
 `)
 		flags.PrintDefaults()
 	}
-	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		flags.Usage()
-		return 2
+	source := ""
+	if len(args) > 0 {
+		source = args[0]
 	}
-	source := args[0]
-	base := flags.String("url", envOr("MATURA_URL", "http://localhost:6001"), "maturad's address")
+	base := urlFlag(flags)
 	usersFile := flags.String("users", "", "the export file")
 	membersFile := flags.String("memberships", "", "clerk: organization memberships (GET /v1/organization_memberships)")
 	tenant := flags.String("tenant", "", "put everyone without an organisation in the export into this tenant (slug)")
@@ -435,8 +448,15 @@ refusing), 3 signed out (get a token and run again)
 	size := flags.Int("batch", 500, "people per request (at most 1000; an organisation's owners are not split)")
 	timeout := flags.Duration("timeout", 30*time.Minute, "how long to wait for each batch's result")
 	stateFile := flags.String("state", "", "record the batches sent in this file, and skip them when run again")
-	if err := flags.Parse(args[1:]); err != nil {
+	if source == "" || strings.HasPrefix(source, "-") || source == "help" {
+		flags.Usage()
+		if wantsHelp(args) {
+			return 0
+		}
 		return 2
+	}
+	if err := flags.Parse(args[1:]); err != nil {
+		return parseStatus(err)
 	}
 	if *usersFile == "" {
 		fmt.Fprintln(stderr, "matura import: --users is required")
@@ -448,7 +468,8 @@ refusing), 3 signed out (get a token and run again)
 		return 2
 	}
 	o := importOptions{Tenant: *tenant, TenantName: *tenantName, Role: *role, Owners: map[string]bool{}, RoleMap: map[string]string{},
-		AppRole: *appRole, GroupPrefix: *groupPrefix}
+		AppRole: *appRole, GroupPrefix: *groupPrefix,
+		Warn: func(what string) { fmt.Fprintln(stderr, "matura import: warning:", what) }}
 	for _, e := range strings.Split(*owners, ",") {
 		if e = strings.ToLower(strings.TrimSpace(e)); e != "" {
 			o.Owners[e] = true
@@ -488,9 +509,16 @@ refusing), 3 signed out (get a token and run again)
 	if *size <= 0 || *size > maxBatch {
 		*size = 500
 	}
-	run := importRun{base: *base, sendEmail: *sendEmail, timeout: *timeout, stateFile: *stateFile, args: args,
-		stdout: stdout, stderr: stderr,
-		tokens: tokenSource{command: os.Getenv("MATURA_TOKEN_COMMAND"), token: os.Getenv("MATURA_TOKEN"), stderr: stderr}}
+	tokens := tokenSource{command: os.Getenv("MATURA_TOKEN_COMMAND"), stderr: stderr}
+	api := &apiClient{base: strings.TrimRight(*base, "/")}
+	if tokens.command == "" { // else the command's token is used, whatever else is set
+		if api, err = newAPIClient(*base); err != nil {
+			fmt.Fprintln(stderr, "matura import:", err)
+			return 2
+		}
+	}
+	run := importRun{base: *base, api: api, sendEmail: *sendEmail, timeout: *timeout, stateFile: *stateFile, args: args,
+		stdout: stdout, stderr: stderr, tokens: tokens}
 	return run.send(users, batches(users, *size))
 }
 
@@ -500,6 +528,7 @@ const exitSignedOut = 3
 // importRun sends the batches of one import.
 type importRun struct {
 	base      string
+	api       *apiClient
 	sendEmail bool
 	timeout   time.Duration // of each request
 	stateFile string
@@ -588,7 +617,7 @@ func (r *importRun) stop(code int, err error, sent, total int) int {
 	}
 	fmt.Fprintf(r.stderr, "matura import: %s after %d of %d batches\n", what, sent, total)
 	if code == exitSignedOut && r.tokens.command == "" {
-		fmt.Fprintln(r.stderr, "Set MATURA_TOKEN to a fresh token, or MATURA_TOKEN_COMMAND to a command that prints one.")
+		fmt.Fprintln(r.stderr, "Run `matura login`, or set MATURA_TOKEN_COMMAND to a command that prints a fresh token.")
 	}
 	command := "matura import"
 	for _, a := range r.args {
@@ -612,13 +641,13 @@ func (r *importRun) sendBatch(users []ImportUser) (importResponse, error) {
 	var res importResponse
 	var job string
 	err := r.authorized(func() (err error) {
-		res, job, err = sendImport(ctx, r.base, r.tokens.token, users, r.sendEmail)
+		res, job, err = sendImport(ctx, r.api, users, r.sendEmail)
 		return err
 	})
 	for err == nil && job != "" {
 		var done bool
 		err = r.authorized(func() (err error) {
-			res, done, err = pollImport(ctx, r.base, r.tokens.token, job)
+			res, done, err = pollImport(ctx, r.api, job)
 			return err
 		})
 		if err != nil || done {
@@ -646,12 +675,16 @@ func (r *importRun) authorized(call func() error) error {
 			fmt.Fprintln(r.stderr, "matura import:", err)
 		}
 	}
+	if r.tokens.command != "" {
+		r.api.creds.token = r.tokens.token
+	}
 	err := call()
 	var signedOut signedOutError
 	if r.tokens.command != "" && errors.As(err, &signedOut) {
 		if err := r.tokens.refresh(r.timeout); err != nil {
 			return signedOutError{err.Error()}
 		}
+		r.api.creds.token = r.tokens.token
 		err = call()
 	}
 	return err
@@ -669,7 +702,7 @@ func shellQuote(s string) string {
 
 // ---- the token ----
 
-// tokenSource is the operator's token: MATURA_TOKEN, or what MATURA_TOKEN_COMMAND prints.
+// tokenSource is MATURA_TOKEN_COMMAND, when it is set, and the token it printed last.
 type tokenSource struct {
 	command string
 	token   string
@@ -780,16 +813,7 @@ func (s importState) write(path string) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.Remove(f.Name()) }() // nothing to remove once renamed
-	_, err = f.Write(append(raw, '\n'))
-	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), path)
+	return writePrivate(path, append(raw, '\n'))
 }
 
 // signedOutError is maturad's 401, or no token to send.
@@ -809,9 +833,9 @@ type importResponse struct {
 
 // sendImport posts a batch asking for a job (Prefer: respond-async): it returns the job's id, or, from a maturad that
 // answered at once (one from before jobs), the result.
-func sendImport(ctx context.Context, base, token string, users []ImportUser, sendEmail bool) (importResponse, string, error) {
+func sendImport(ctx context.Context, api *apiClient, users []ImportUser, sendEmail bool) (importResponse, string, error) {
 	body, _ := json.Marshal(map[string]any{"users": users, "send_password_email": sendEmail})
-	status, raw, err := importCall(ctx, http.MethodPost, strings.TrimRight(base, "/")+"/admin/v1/users:import", token, body)
+	status, raw, err := importCall(ctx, api, http.MethodPost, "/admin/v1/users:import", body)
 	if err != nil {
 		return importResponse{}, "", err
 	}
@@ -827,8 +851,8 @@ func sendImport(ctx context.Context, base, token string, users []ImportUser, sen
 }
 
 // pollImport asks how an import job is doing: done, with its result, once it succeeded; an error once it failed.
-func pollImport(ctx context.Context, base, token, job string) (importResponse, bool, error) {
-	_, raw, err := importCall(ctx, http.MethodGet, strings.TrimRight(base, "/")+"/admin/v1/jobs/"+url.PathEscape(job), token, nil)
+func pollImport(ctx context.Context, api *apiClient, job string) (importResponse, bool, error) {
+	_, raw, err := importCall(ctx, api, http.MethodGet, "/admin/v1/jobs/"+url.PathEscape(job), nil)
 	if err != nil {
 		return importResponse{}, false, err
 	}
@@ -852,38 +876,22 @@ func pollImport(ctx context.Context, base, token, job string) (importResponse, b
 
 // importCall makes one request to maturad and returns a success's status and body; an error status is an error (401 a
 // signedOutError).
-func importCall(ctx context.Context, method, target, token string, body []byte) (int, []byte, error) {
-	var rd io.Reader
+func importCall(ctx context.Context, api *apiClient, method, path string, body []byte) (int, []byte, error) {
+	var header []string
 	if body != nil {
-		rd = bytes.NewReader(body)
+		header = []string{"Prefer", "respond-async"}
 	}
-	req, err := http.NewRequestWithContext(ctx, method, target, rd)
-	if err != nil {
-		return 0, nil, err
-	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Prefer", "respond-async")
-	}
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	res, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return 0, nil, err
-	}
-	defer res.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(res.Body, 64<<20))
-	if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusAccepted {
-		var p struct{ Detail string }
-		_ = json.Unmarshal(raw, &p)
-		msg := fmt.Sprintf("maturad answered %d: %s", res.StatusCode, p.Detail)
-		if res.StatusCode == http.StatusUnauthorized {
-			return 0, nil, signedOutError{msg}
+	status, raw, err := api.do(ctx, method, path, body, header...)
+	var e *apiError
+	if errors.As(err, &e) {
+		if e.Type == "operator-token-scope" {
+			e.Hint = "imports need your own access token (matura login); an operator token (mop_...) is refused"
 		}
-		return 0, nil, errors.New(msg)
+		if e.Status == http.StatusUnauthorized {
+			return status, nil, signedOutError{e.Error()}
+		}
 	}
-	return res.StatusCode, raw, nil
+	return status, raw, err
 }
 
 func readImportResponse(raw []byte) (importResponse, error) {

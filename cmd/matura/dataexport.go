@@ -33,7 +33,7 @@ func dataRLS(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	f := newDataFlags("rls", stderr, false)
 	f.fs.Bool("check", false, "check a database instead (the same as 'matura data isolation': a check login, read only)")
 	if err := f.fs.Parse(args); err != nil {
-		return dataParseStatus(err)
+		return parseStatus(err)
 	}
 	if f.fs.NArg() > 0 {
 		return dataFail(stderr, "rls", 2, fmt.Errorf("unexpected argument %q", f.fs.Arg(0)))
@@ -76,7 +76,7 @@ func dataExport(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return nil
 	})
 	if err := f.fs.Parse(args); err != nil {
-		return dataParseStatus(err)
+		return parseStatus(err)
 	}
 	if f.fs.NArg() > 0 {
 		return dataFail(stderr, "export", 2, fmt.Errorf("unexpected argument %q", f.fs.Arg(0)))
