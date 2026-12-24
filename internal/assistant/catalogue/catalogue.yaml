@@ -406,6 +406,7 @@ operations:
   listAccessReviews: {class: read, doc: "user-guide/organisation-admins.md#how-to-review-who-has-access"}
   startAccessReview: {class: change, card: "Start the access review {name}", doc: "user-guide/organisation-admins.md#how-to-review-who-has-access"}
   getAccessReview: {class: read, doc: "user-guide/organisation-admins.md#how-to-review-who-has-access"}
+  listAccessReviewItems: {class: read, doc: "user-guide/organisation-admins.md#how-to-review-who-has-access"}
   completeAccessReview: {class: sensitive, confirm: confirm, card: "Apply the access review {id}: revoke what was marked and what nobody decided", doc: "user-guide/organisation-admins.md#how-to-review-who-has-access"}
   cancelAccessReview: {class: change, card: "Close the access review {id} without changes", doc: "user-guide/organisation-admins.md#how-to-review-who-has-access"}
   decideAccessReviewItem: {class: change, card: "Mark an item of the access review {id}", doc: "user-guide/organisation-admins.md#how-to-review-who-has-access"}
