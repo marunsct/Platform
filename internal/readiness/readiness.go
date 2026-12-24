@@ -84,7 +84,8 @@ type Tenant struct {
 	Agents              int        // active agents and service accounts
 	AgentsWithoutOwner  int
 	Oversight90d        int // human oversight records in the last 90 days
-	RetentionDays       int // audit retention (0: unknown)
+	RetentionDays       int // days the audit log is kept (0: unknown)
+	LegalHold           bool
 	// SSOCertificateExpiresAt is when the SAML identity provider's signing certificate expires; nil: none known
 	SSOCertificateExpiresAt *time.Time
 	DomainsFailingCheck     []string // verified domains whose TXT record was not found at the last check
@@ -168,6 +169,21 @@ const (
 	Pass          Status = "pass"
 	Fail          Status = "fail"
 	NotApplicable Status = "not-applicable"
+	// ByChoice is a CustomerChoice control that some, or no, organisations chose: not a failure of the installation,
+	// and not in place everywhere either
+	ByChoice Status = "by-choice"
+)
+
+// Kind says how a control counts.
+type Kind string
+
+const (
+	// Required: the installation answers for it. A tenant control of this kind fails when any organisation fails it.
+	Required Kind = "required"
+	// CustomerChoice: each organisation decides for itself. It never fails; it scores by the share that chose it.
+	CustomerChoice Kind = "customer-choice"
+	// Informational: reported and never scored, because it describes one replica since it started, or Matura itself.
+	Informational Kind = "informational"
 )
 
 // Ref is a framework clause a control contributes to.
@@ -178,17 +194,21 @@ type Ref struct {
 
 // Result is one control evaluated.
 type Result struct {
-	ID       string         `json:"id"`
-	Title    string         `json:"title"`
-	Scope    string         `json:"scope"` // installation or tenant
-	Status   Status         `json:"status"`
-	Evidence string         `json:"evidence"`
-	Fix      string         `json:"fix"`
-	Docs     string         `json:"docs"`
-	Public   bool           `json:"public"`
-	Optional bool           `json:"optional"`
-	Refs     []Ref          `json:"refs"`
-	Tenants  []TenantResult `json:"tenants,omitempty"`
+	ID       string `json:"id"`
+	Title    string `json:"title"`
+	Scope    string `json:"scope"` // installation or tenant
+	Kind     Kind   `json:"kind"`
+	Status   Status `json:"status"`
+	Evidence string `json:"evidence"`
+	Fix      string `json:"fix"`
+	Docs     string `json:"docs"`
+	Public   bool   `json:"public"`
+	Optional bool   `json:"optional"`
+	Refs     []Ref  `json:"refs"`
+	// Tenant controls: how many of the organisations it applies to pass, and the first 20 that do not
+	Passing *int           `json:"passing,omitempty"`
+	Total   *int           `json:"total,omitempty"`
+	Tenants []TenantResult `json:"tenants,omitempty"`
 }
 
 type TenantResult struct {
@@ -200,36 +220,44 @@ type TenantResult struct {
 
 // Summary holds the settings policy templates are filled from.
 type Summary struct {
-	Product              string     `json:"product"`
-	PublicURL            string     `json:"public_url"`
-	Environment          string     `json:"environment"`
-	Auth                 string     `json:"auth"`
-	Tenants              int        `json:"tenants"` // active tenants
-	TenantsMFA           int        `json:"tenants_mfa"`
-	TenantsSessionLimits int        `json:"tenants_session_limits"`
-	TenantsDomains       int        `json:"tenants_domain_restricted"`
-	TenantsIPAllowlist   int        `json:"tenants_ip_allowlist"`
-	TenantsAuditStream   int        `json:"tenants_audit_streaming"`
-	AuditChains          int        `json:"audit_chains"`
-	AuditChainsOK        int        `json:"audit_chains_verified"`
-	LastRestoreTest      *time.Time `json:"last_restore_test"`
-	LastRestorePassed    bool       `json:"last_restore_test_passed"`
-	RestoreTests90d      int        `json:"restore_tests_90d"`
-	LastAccessReview     *time.Time `json:"last_access_review"`
-	LastVulnScan         *time.Time `json:"last_vulnerability_scan"`
+	Product              string `json:"product"`
+	PublicURL            string `json:"public_url"`
+	Environment          string `json:"environment"`
+	Auth                 string `json:"auth"`
+	Tenants              int    `json:"tenants"` // active tenants
+	TenantsMFA           int    `json:"tenants_mfa"`
+	TenantsSessionLimits int    `json:"tenants_session_limits"`
+	TenantsDomains       int    `json:"tenants_domain_restricted"`
+	TenantsIPAllowlist   int    `json:"tenants_ip_allowlist"`
+	TenantsAuditStream   int    `json:"tenants_audit_streaming"`
+	LegalHolds           int    `json:"legal_holds"` // tenants whose audit log is under legal hold
+	// the shortest and longest time active tenants' audit logs are kept; 0: no active tenant
+	AuditRetentionMinDays int        `json:"audit_retention_min_days"`
+	AuditRetentionMaxDays int        `json:"audit_retention_max_days"`
+	AuditChains           int        `json:"audit_chains"`
+	AuditChainsOK         int        `json:"audit_chains_verified"`
+	LastRestoreTest       *time.Time `json:"last_restore_test"`
+	LastRestorePassed     bool       `json:"last_restore_test_passed"`
+	RestoreTests90d       int        `json:"restore_tests_90d"`
+	LastAccessReview      *time.Time `json:"last_access_review"`
+	LastVulnScan          *time.Time `json:"last_vulnerability_scan"`
 }
 
 // Report is the answer of GET /admin/v1/readiness.
 type Report struct {
-	GeneratedAt   time.Time `json:"generated_at"`
-	Product       string    `json:"product"`
-	Notice        string    `json:"notice"`
-	Score         float64   `json:"score"` // percent of applicable controls that pass, one decimal
-	Passed        int       `json:"passed"`
-	Failed        int       `json:"failed"`
-	NotApplicable int       `json:"not_applicable"`
-	Controls      []Result  `json:"controls"`
-	Summary       Summary   `json:"summary"`
+	GeneratedAt time.Time `json:"generated_at"`
+	Product     string    `json:"product"`
+	Notice      string    `json:"notice"`
+	// Score is the percentage of the controls that apply and count that pass, one decimal; a ByChoice control counts by
+	// the share of organisations that chose it. 100 means every one, in every organisation.
+	Score         float64  `json:"score"`
+	Passed        int      `json:"passed"`
+	Failed        int      `json:"failed"`
+	ByChoice      int      `json:"by_choice"`
+	NotApplicable int      `json:"not_applicable"`
+	Informational int      `json:"informational"` // not scored, whatever their status
+	Controls      []Result `json:"controls"`
+	Summary       Summary  `json:"summary"`
 	// AccessChangesPending counts organisations whose change to access only through roles has not run yet: the
 	// worker that holds the leader lock runs it within seconds of the upgrade, so more than 0 for long means it is not
 	// running (matura check says so)
@@ -239,30 +267,40 @@ type Report struct {
 // Evaluate runs every control in the catalogue against the facts.
 func Evaluate(f Facts) Report {
 	r := Report{GeneratedAt: f.Now.UTC(), Product: f.Install.Product, Notice: Notice, Controls: []Result{}}
+	shares := 0.0
 	for _, c := range Catalogue {
 		res := c.evaluate(f)
-		switch res.Status {
-		case Pass:
+		switch {
+		case res.Kind == Informational:
+			r.Informational++
+		case res.Status == Pass:
 			r.Passed++
-		case Fail:
+		case res.Status == Fail:
 			r.Failed++
+		case res.Status == ByChoice:
+			r.ByChoice++
+			shares += float64(*res.Passing) / float64(*res.Total)
 		default:
 			r.NotApplicable++
 		}
 		r.Controls = append(r.Controls, res)
 	}
-	r.Score = Score(r.Passed, r.Passed+r.Failed)
+	r.Score = Score(float64(r.Passed)+shares, r.Passed+r.Failed+r.ByChoice)
 	r.Summary = summarise(f)
 	r.AccessChangesPending = f.AccessChangesPending
 	return r
 }
 
-// Score is passed/applicable as a percentage with one decimal; 0 when nothing applies.
-func Score(passed, applicable int) float64 {
+// Score is passed/applicable as a percentage with one decimal; 0 when nothing applies, and 100 only when all pass.
+func Score(passed float64, applicable int) float64 {
 	if applicable == 0 {
 		return 0
 	}
-	return math.Round(1000*float64(passed)/float64(applicable)) / 10
+	s := math.Round(1000*passed/float64(applicable)) / 10
+	if s == 100 && passed < float64(applicable) {
+		return 99.9
+	}
+	return s
 }
 
 func summarise(f Facts) Summary {
@@ -279,6 +317,15 @@ func summarise(f Facts) Summary {
 		s.AuditChains++
 		if t.Audit.OK {
 			s.AuditChainsOK++
+		}
+		if d := t.RetentionDays; d > 0 {
+			if s.AuditRetentionMinDays == 0 || d < s.AuditRetentionMinDays {
+				s.AuditRetentionMinDays = d
+			}
+			s.AuditRetentionMaxDays = max(s.AuditRetentionMaxDays, d)
+		}
+		if t.LegalHold {
+			s.LegalHolds++
 		}
 		if t.RequireMFA {
 			s.TenantsMFA++

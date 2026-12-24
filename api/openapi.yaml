@@ -142,7 +142,8 @@ paths:
       summary: Public trust page
       description: |
         The installation's public security posture: the readiness controls marked public, each in place, not in
-        place or not applicable, with framework references. No evidence text or tenant data. Off unless
+        place, not applicable or, when each organisation decides for itself, available with the percentage of
+        organisations that chose it; with framework references. No evidence text or tenant names. Off unless
         `MATURA_TRUST_PAGE=on` (404 otherwise). Rendered on request and kept for five minutes; no scripts, a strict
         Content-Security-Policy with the inline style's hash.
       tags: [readiness]
@@ -6336,8 +6337,9 @@ paths:
       summary: Readiness report
       description: |
         Operators. Evaluates every control against the installation's configuration and live state (tenant
-        security policies and audit destinations, every audit chain recomputed, webhook health, the newest evidence
-        of each kind) and lists each gap with its fix. `score` is passed / applicable, in percent. Not an audit:
+        security policies and audit destinations, the stored result of every audit chain's check, webhook health, the
+        newest evidence of each kind) and lists each gap with its fix. `score` is the percentage of the controls that
+        apply and count that pass; what each organisation chooses for itself counts by the share that chose it. Not an audit:
         mappings to SOC 2, ISO/IEC 27001:2022 and GDPR are indicative. `matura check` reads this endpoint.
       tags: [operator, readiness]
       responses:
@@ -6351,6 +6353,53 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+  /admin/v1/readiness/controls/{id}/tenants:
+    get:
+      operationId: listControlTenants
+      x-stability: stable
+      summary: One tenant control's result for each organisation
+      description: |
+        Operators. Every active organisation's result for a control of scope `tenant`, by slug, a page at a time.
+      tags: [operator, readiness]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The control's id.
+          schema:
+            type: string
+            examples: [tenant-mfa]
+        - name: status
+          in: query
+          description: Only organisations with this result.
+          schema:
+            type: string
+            enum: [pass, fail, not-applicable]
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListCursor'
+      responses:
+        '200':
+          description: A page of organisations.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ReadinessTenant'
+                  next_cursor:
+                    $ref: '#/components/schemas/Cursor'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /admin/v1/evidence:
     get:
       operationId: listEvidence
@@ -17019,7 +17068,7 @@ components:
           examples: [CC6.1, A.8.13, Art. 32(1)(c)]
     ReadinessControl:
       type: object
-      required: [id, title, scope, status, evidence, fix, docs, public, optional, refs]
+      required: [id, title, scope, kind, status, evidence, fix, docs, public, optional, refs]
       properties:
         id:
           type: string
@@ -17029,9 +17078,15 @@ components:
         scope:
           type: string
           enum: [installation, tenant]
+        kind:
+          type: string
+          enum: [required, customer-choice, informational]
+          description: |
+            `customer-choice`: each organisation decides; it never fails and scores by share. `informational`: not scored.
         status:
           type: string
-          enum: [pass, fail, not-applicable]
+          enum: [pass, fail, by-choice, not-applicable]
+          description: '`by-choice`: a `customer-choice` control that not every organisation it applies to chose.'
         evidence:
           type: string
         fix:
@@ -17049,26 +17104,35 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/FrameworkRef'
+        passing:
+          type: integer
+          description: Tenant controls only. How many of `total` pass.
+        total:
+          type: integer
+          description: Tenant controls only. How many active tenants the control applies to.
         tenants:
           type: array
-          description: Tenant controls only, one entry per active tenant.
+          maxItems: 20
+          description: Tenant controls only. The first tenants that fail, by slug; `listControlTenants` has them all.
           items:
-            type: object
-            required: [tenant_id, slug, status, evidence]
-            properties:
-              tenant_id:
-                type: string
-                format: uuid
-              slug:
-                type: string
-              status:
-                type: string
-                enum: [pass, fail, not-applicable]
-              evidence:
-                type: string
+            $ref: '#/components/schemas/ReadinessTenant'
+    ReadinessTenant:
+      type: object
+      required: [tenant_id, slug, status, evidence]
+      properties:
+        tenant_id:
+          type: string
+          format: uuid
+        slug:
+          type: string
+        status:
+          type: string
+          enum: [pass, fail, not-applicable]
+        evidence:
+          type: string
     ReadinessReport:
       type: object
-      required: [generated_at, product, notice, score, passed, failed, not_applicable, controls, summary]
+      required: [generated_at, product, notice, score, passed, failed, by_choice, not_applicable, informational, controls, summary]
       properties:
         generated_at:
           type: string
@@ -17079,13 +17143,21 @@ components:
           type: string
         score:
           type: number
-          description: Percent of applicable controls that pass, one decimal.
+          description: |
+            Percent of the controls that apply and count that pass, one decimal; a `by-choice` control counts by its share
+            (`passing` / `total`). 100 only when every one passes.
         passed:
           type: integer
         failed:
           type: integer
+        by_choice:
+          type: integer
+          description: Controls with the status `by-choice`.
         not_applicable:
           type: integer
+        informational:
+          type: integer
+          description: Controls of that kind; the other counts leave them out.
         controls:
           type: array
           items:
@@ -17101,7 +17173,7 @@ components:
             The worker runs it within seconds of an upgrade; `matura check` reports a number above 0.
     Trust:
       type: object
-      required: [product, generated_at, notice, in_place, applicable, controls]
+      required: [product, generated_at, notice, in_place, applicable, available, controls]
       properties:
         product:
           type: string
@@ -17113,6 +17185,9 @@ components:
         in_place:
           type: integer
         applicable:
+          type: integer
+          description: Without those that are `available`.
+        available:
           type: integer
         security_contact:
           type: string
@@ -17128,7 +17203,14 @@ components:
                 type: string
               status:
                 type: string
-                enum: [in-place, not-in-place, not-applicable]
+                enum: [in-place, not-in-place, available, not-applicable]
+              detail:
+                type: string
+                description: For `available`, how many organisations chose it.
+                examples: ['required by 99% of organisations (personal ones are not counted)']
+              share_percent:
+                type: integer
+                description: For `available`, that percentage, rounded down.
               refs:
                 type: array
                 items:

@@ -101,11 +101,12 @@ func TestTenantControlsAggregate(t *testing.T) {
 		Tenant{ID: uuid.New(), Slug: "gone", Kind: "company", Status: "suspended"})
 	got := byID(Evaluate(f))
 	mfa := got["tenant-mfa"]
-	if mfa.Status != Fail || mfa.Evidence != "1 of 2 tenants fail: globex" || len(mfa.Tenants) != 3 {
+	if mfa.Status != ByChoice || mfa.Evidence != "1 of 2 tenants (50%); without: globex" || len(mfa.Tenants) != 1 {
 		t.Fatalf("tenant-mfa: %s %q %d tenants", mfa.Status, mfa.Evidence, len(mfa.Tenants))
 	}
-	if got["tenant-audit-chain"].Status != Fail || got["tenant-audit-streaming"].Status != Fail {
-		t.Fatal("broken chain or failing destination passed")
+	if c := got["tenant-audit-chain"]; c.Status != Fail || c.Evidence != "1 of 3 tenants fail: globex" ||
+		got["tenant-audit-streaming"].Status == Pass {
+		t.Fatalf("broken chain or failing destination passed: %q", c.Evidence)
 	}
 	if ip := got["tenant-ip-allowlist"]; ip.Status != Pass || ip.Evidence != "1 of 1 tenants" {
 		t.Fatalf("optional allow-list: %s %q", ip.Status, ip.Evidence)
@@ -143,8 +144,13 @@ func TestPublicViewHidesDetails(t *testing.T) {
 			t.Errorf("%s is not public", c.ID)
 		}
 	}
-	if tr.Applicable == 0 || tr.InPlace != tr.Applicable-1 {
-		t.Fatalf("in place %d of %d", tr.InPlace, tr.Applicable)
+	// the organisation's own choice is no gap of the installation; a broken audit log is
+	if tr.Applicable == 0 || tr.InPlace != tr.Applicable || tr.Available != 1 {
+		t.Fatalf("in place %d of %d, %d available", tr.InPlace, tr.Applicable, tr.Available)
+	}
+	f.Tenants[0].Audit = Chain{Reason: "seq 4: hash does not match"}
+	if tr = Public(Evaluate(f), ""); tr.InPlace != tr.Applicable-1 {
+		t.Fatalf("with a broken audit log: in place %d of %d", tr.InPlace, tr.Applicable)
 	}
 }
 

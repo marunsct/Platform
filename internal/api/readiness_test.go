@@ -101,8 +101,8 @@ func TestReadinessDevVersusProduction(t *testing.T) {
 				}
 			}
 			for id, want := range map[string]string{"install-audit-chain": "pass", "tenant-audit-chain": "pass",
-				"install-webhooks": "not-applicable", "tenant-mfa": "fail", "tenant-security-policy": "fail",
-				"tenant-invite-domains": "fail", "tenant-audit-streaming": "fail", "tenant-ip-allowlist": "not-applicable",
+				"install-webhooks": "not-applicable", "tenant-mfa": "by-choice", "tenant-security-policy": "by-choice",
+				"tenant-invite-domains": "by-choice", "tenant-audit-streaming": "by-choice", "tenant-ip-allowlist": "not-applicable",
 				"install-restore-test": "fail"} {
 				if got[id] != want {
 					t.Errorf("%s: %s, want %s", id, got[id], want)
@@ -267,5 +267,107 @@ func TestTrustPage(t *testing.T) {
 	op.must(http.StatusCreated, "POST", "/admin/v1/evidence", map[string]any{"kind": "restore-test", "passed": true})
 	if _, fresh := get(t, srv.URL+"/trust.json"); fresh == doc {
 		t.Fatal("new evidence did not refresh the trust page")
+	}
+}
+
+// TestControlTenants: the paged list has every active organisation's result for a tenant control, which the report
+// cuts to the first 20 that fail.
+func TestControlTenants(t *testing.T) {
+	srv := setupInstall(t, prodInstall)
+	op := client{t: t, srv: srv, user: ids.New(), op: true}
+	owner := client{t: t, srv: srv, user: ids.New()}
+	tid := ""
+	for _, slug := range []string{"delta", "alpha", "charlie", "bravo"} {
+		made := owner.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": slug, "name": slug})
+		if slug == "bravo" {
+			tid = made["id"].(string)
+		}
+	}
+	op.must(http.StatusOK, "PUT", "/v1/tenants/"+tid+"/security-policy", map[string]any{"require_mfa": true,
+		"session_max_age": nil, "idle_timeout": nil, "allowed_email_domains": []string{}, "ip_allowlist": []string{}})
+
+	const path = "/admin/v1/readiness/controls/tenant-mfa/tenants"
+	owner.must(http.StatusForbidden, "GET", path, nil)
+	op.must(http.StatusNotFound, "GET", "/admin/v1/readiness/controls/install-kek/tenants", nil)
+	op.must(http.StatusNotFound, "GET", "/admin/v1/readiness/controls/nope/tenants", nil)
+	op.must(http.StatusBadRequest, "GET", path+"?limit=0", nil)
+	op.must(http.StatusBadRequest, "GET", path+"?status=nope", nil)
+
+	read := func(query string) (got []string) {
+		cursor := ""
+		for {
+			page := op.must(http.StatusOK, "GET", path+"?limit=3"+query+cursor, nil)
+			for _, i := range page["items"].([]any) {
+				i := i.(map[string]any)
+				got = append(got, i["slug"].(string)+" "+i["status"].(string))
+			}
+			next, more := page["next_cursor"].(string)
+			if !more {
+				return got
+			}
+			cursor = "&cursor=" + next
+		}
+	}
+	if got := strings.Join(read(""), ", "); got != "alpha fail, bravo pass, charlie fail, delta fail" {
+		t.Errorf("every organisation: %s", got)
+	}
+	if got := strings.Join(read("&status=fail"), ", "); got != "alpha fail, charlie fail, delta fail" {
+		t.Errorf("those that fail: %s", got)
+	}
+
+	// and the public page tells a share, no names
+	if _, page := get(t, srv.URL+"/trust"); !strings.Contains(page, "required by 25% of organisations") ||
+		!strings.Contains(page, "Available") || strings.Contains(page, "charlie") {
+		t.Errorf("trust page: %s", page)
+	}
+}
+
+// TestReplicasGiveOneScore: two maturads over one database answer the same score, whatever tokens each has seen.
+func TestReplicasGiveOneScore(t *testing.T) {
+	pool := testdb.New(t)
+	st := store.New(pool)
+	var scores []any
+	for _, refused := range []int64{0, 5} {
+		in := prodInstall
+		in.MaxTokenLifetime = 10 * time.Minute
+		in.TokenLifetimes = func() (time.Duration, int64) { return time.Duration(refused) * time.Hour, refused }
+		server := api.New(st, api.DevAuthenticator{}, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		server.SetReadiness(in)
+		srv := httptest.NewServer(server.Handler())
+		t.Cleanup(srv.Close)
+		op := client{t: t, srv: srv, user: ids.New(), op: true}
+		rep := op.must(http.StatusOK, "GET", "/admin/v1/readiness", nil)
+		scores = append(scores, rep["score"], rep["failed"])
+	}
+	if scores[0] != scores[2] || scores[1] != scores[3] {
+		t.Errorf("score and failed controls of the two: %v", scores)
+	}
+}
+
+// TestReadinessAuditRetention: the report has what the purge does: the settings of the organisations, six months at
+// least for one with agents, and the legal holds.
+func TestReadinessAuditRetention(t *testing.T) {
+	srv, _ := setupAgents(t)
+	op := client{t: t, srv: srv, user: ids.New(), op: true}
+	owner := client{t: t, srv: srv, user: ids.New()}
+	summary := func() [3]any {
+		s := op.must(http.StatusOK, "GET", "/admin/v1/readiness", nil)["summary"].(map[string]any)
+		return [3]any{s["audit_retention_min_days"], s["audit_retention_max_days"], s["legal_holds"]}
+	}
+	owner.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "acme", "name": "Acme"})
+	short := owner.must(http.StatusCreated, "POST", "/v1/tenants", map[string]any{"slug": "short", "name": "Short"})["id"].(string)
+	if got := summary(); got != [3]any{400.0, 400.0, 0.0} {
+		t.Errorf("defaults: %v", got)
+	}
+	owner.must(http.StatusOK, "PUT", "/v1/tenants/"+short+"/retention", map[string]any{"retention_days": 60,
+		"legal_hold": true, "legal_hold_reason": "a claim"})
+	if got := summary(); got != [3]any{60.0, 400.0, 1.0} {
+		t.Errorf("one organisation keeps 60 days, on hold: %v", got)
+	}
+	// a deactivated agent is no longer counted as active, but the purge still keeps the log for six months
+	agent := owner.must(http.StatusCreated, "POST", "/v1/tenants/"+short+"/agents", map[string]any{"kind": "agent", "name": "Bot"})
+	owner.must(http.StatusOK, "PATCH", "/v1/tenants/"+short+"/agents/"+agent["id"].(string), map[string]any{"status": "deactivated"})
+	if got := summary(); got != [3]any{183.0, 400.0, 1.0} {
+		t.Errorf("with an agent: %v", got)
 	}
 }

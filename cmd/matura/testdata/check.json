@@ -2,15 +2,18 @@
   "generated_at": "2026-10-17T09:30:00Z",
   "product": "Acme Cloud",
   "notice": "Readiness shows which controls are in place on this installation and the evidence for them. It is not an audit and does not certify compliance with any framework; mappings are indicative and an auditor decides.",
-  "score": 60.9,
+  "score": 73.9,
   "passed": 14,
-  "failed": 9,
-  "not_applicable": 8,
+  "failed": 3,
+  "by_choice": 6,
+  "not_applicable": 5,
+  "informational": 3,
   "controls": [
     {
       "id": "install-kek",
       "title": "Stored secrets are encrypted under an operator-held key",
       "scope": "installation",
+      "kind": "required",
       "status": "pass",
       "evidence": "MATURA_KEK is set; secrets are sealed with AES-256-GCM envelope encryption",
       "fix": "Set MATURA_KEK to 32 random bytes, base64 (openssl rand -base64 32), and back it up apart from the database.",
@@ -36,6 +39,7 @@
       "id": "install-stored-keys",
       "title": "Every stored secret opens with a configured key",
       "scope": "installation",
+      "kind": "required",
       "status": "not-applicable",
       "evidence": "stored secrets were not checked",
       "fix": "Configure the key that sealed them as an earlier key (MATURA_KEK_PREVIOUS or MATURA_KEK_PREVIOUS_<n>_*), check maturad may use it, then POST /admin/v1/keys:rewrap. GET /admin/v1/keys shows what each key still seals.",
@@ -48,6 +52,7 @@
       "id": "install-tenant-keys",
       "title": "Each tenant's secrets are sealed under its own key, destroyed when it is deleted",
       "scope": "installation",
+      "kind": "required",
       "status": "pass",
       "evidence": "tenant keys are on: deleting a tenant destroys its keys, so its sealed data cannot be read from the live installation again; backups can open it until they expire, unless the tenant brought its own key and destroyed it",
       "fix": "Leave MATURA_TENANT_KEYS on (the default): tenant secrets and app data keys are sealed under per-tenant keys, which are erased when a tenant is deleted.",
@@ -77,6 +82,7 @@
       "id": "install-database-role",
       "title": "The database enforces tenant isolation on maturad's role",
       "scope": "installation",
+      "kind": "required",
       "status": "pass",
       "evidence": "row-level security binds maturad's database role",
       "fix": "Point MATURA_DATABASE_URL at a role with LOGIN NOSUPERUSER NOBYPASSRLS that owns no tables, not at the owner that runs migrations.",
@@ -102,6 +108,7 @@
       "id": "install-oidc",
       "title": "People sign in through OpenID Connect",
       "scope": "installation",
+      "kind": "required",
       "status": "pass",
       "evidence": "MATURA_AUTH=oidc: bearer tokens are verified against the issuer's keys",
       "fix": "Set MATURA_AUTH=oidc and MATURA_ISSUER to the Keycloak realm URL.",
@@ -123,6 +130,7 @@
       "id": "install-token-lifetime",
       "title": "Access tokens are short-lived",
       "scope": "installation",
+      "kind": "informational",
       "status": "not-applicable",
       "evidence": "access tokens are not verified on this installation",
       "fix": "Set the access token lifespan of the realm, and of any client that overrides it, to at most MATURA_MAX_TOKEN_LIFETIME, and leave that at 10 minutes or less.",
@@ -144,6 +152,7 @@
       "id": "install-operator-sign-in",
       "title": "Operator access takes a person's sign-in with a second factor",
       "scope": "installation",
+      "kind": "required",
       "status": "pass",
       "evidence": "operator access takes a person's own sign-in that had a second factor; a client's service account is refused",
       "fix": "Set MATURA_OPERATOR_SECOND_FACTOR=required, leave MATURA_OPERATOR_SERVICE_ACCOUNTS off and give scripts a person's access token.",
@@ -165,6 +174,7 @@
       "id": "install-operator-tokens",
       "title": "Operator API tokens are in use, scoped and short-lived",
       "scope": "installation",
+      "kind": "required",
       "status": "not-applicable",
       "evidence": "no live operator tokens",
       "fix": "Revoke the operator tokens nothing has used for 30 days (DELETE /admin/v1/operator-tokens/{id}), and give each job a token of its own with only the scopes it needs.",
@@ -190,6 +200,7 @@
       "id": "install-production",
       "title": "Development mode is off",
       "scope": "installation",
+      "kind": "required",
       "status": "pass",
       "evidence": "MATURA_ENV=production",
       "fix": "Set MATURA_ENV=production (or staging for a test installation).",
@@ -207,6 +218,7 @@
       "id": "install-tls",
       "title": "The public address uses HTTPS",
       "scope": "installation",
+      "kind": "required",
       "status": "pass",
       "evidence": "MATURA_PUBLIC_URL is https://id.acme.example",
       "fix": "Put maturad behind a TLS-terminating proxy and set MATURA_PUBLIC_URL to its https:// address.",
@@ -232,6 +244,7 @@
       "id": "install-trusted-proxies",
       "title": "Client addresses behind a proxy are the clients' own",
       "scope": "installation",
+      "kind": "informational",
       "status": "not-applicable",
       "evidence": "MATURA_TRUSTED_PROXIES is not set, and this replica has had no request with X-Forwarded-For: nothing shows a proxy in front of it",
       "fix": "Set MATURA_TRUSTED_PROXIES (the chart's trustedProxies) to the addresses or CIDR ranges your reverse proxy or ingress controller connects from.",
@@ -253,6 +266,7 @@
       "id": "install-smtp",
       "title": "Outgoing email is configured",
       "scope": "installation",
+      "kind": "required",
       "status": "pass",
       "evidence": "MATURA_SMTP_ADDR is set; invitation emails are sent",
       "fix": "Set MATURA_SMTP_ADDR (and MATURA_SMTP_FROM, MATURA_SMTP_USER, MATURA_SMTP_PASSWORD) to your mail relay.",
@@ -265,6 +279,7 @@
       "id": "install-metrics",
       "title": "Metrics are exported for monitoring",
       "scope": "installation",
+      "kind": "required",
       "status": "pass",
       "evidence": "MATURA_METRICS_ADDR is set: /metrics is served on its own listener",
       "fix": "Set MATURA_METRICS_ADDR (default :6006) and scrape /metrics with Prometheus; alert on webhook and email backlogs.",
@@ -286,6 +301,7 @@
       "id": "install-audit-chain",
       "title": "The installation audit log verifies",
       "scope": "installation",
+      "kind": "required",
       "status": "pass",
       "evidence": "212 events, every hash and link recomputed",
       "fix": "Investigate the first break reported by GET /admin/v1/audit:verify; history was changed outside maturad.",
@@ -307,6 +323,7 @@
       "id": "install-webhooks",
       "title": "Webhook deliveries to apps are healthy",
       "scope": "installation",
+      "kind": "required",
       "status": "fail",
       "evidence": "2 active endpoints, 1 failing, 0 failed and stopped, 3 events dropped after 24 h in total",
       "fix": "Check the failing and failed endpoints (GET /admin/v1/apps/{slug}/webhooks): fix the receiver or its URL, then send a test event. A failed endpoint also needs resuming or restarting.",
@@ -317,10 +334,11 @@
     },
     {
       "id": "install-restore-test",
-      "title": "Backups are restored and checked regularly",
+      "title": "A restored backup passed its check in the last 35 days",
       "scope": "installation",
+      "kind": "required",
       "status": "pass",
-      "evidence": "restore test passed on 2026-10-09 (2 in the last 90 days)",
+      "evidence": "restore test passed on 2026-10-09 (2 recorded in the last 90 days)",
       "fix": "Run scripts/backup.sh restore-test <dir> --report <maturad URL> weekly (MATURA_TOKEN set to an operator token).",
       "docs": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#install-restore-test",
       "public": true,
@@ -346,8 +364,9 @@
     },
     {
       "id": "install-app-isolation",
-      "title": "Apps' databases are checked for the separation of organisations",
+      "title": "Databases of the apps registered for it are checked for the separation of organisations",
       "scope": "installation",
+      "kind": "required",
       "status": "fail",
       "evidence": "2 app services checked; 1 without a current pass: ledger (found a problem on 2026-10-16)",
       "fix": "Open the app's isolation result (GET /admin/v1/apps/{slug}/isolation or matura data isolation --app NAME): each finding says what to change in the app's database or in its data map. Then run the check again (matura data isolation --app NAME --run).",
@@ -371,8 +390,9 @@
     },
     {
       "id": "install-access-review",
-      "title": "Access is reviewed at least quarterly",
+      "title": "A review of who has access was recorded in the last 92 days",
       "scope": "installation",
+      "kind": "required",
       "status": "fail",
       "evidence": "no access review recorded",
       "fix": "Review operators, tenant owners and admins, then record it: POST /admin/v1/evidence {\"kind\":\"access-review\",\"passed\":true,\"details\":{...}}.",
@@ -396,10 +416,11 @@
     },
     {
       "id": "install-vulnerability-scan",
-      "title": "Images and dependencies are scanned for vulnerabilities",
+      "title": "A passed vulnerability scan was recorded in the last 35 days",
       "scope": "installation",
+      "kind": "required",
       "status": "pass",
-      "evidence": "vulnerability scan passed on 2026-10-15 (1 in the last 90 days)",
+      "evidence": "vulnerability scan passed on 2026-10-15 (1 recorded in the last 90 days)",
       "fix": "Scan the deployed images (e.g. Trivy or Grype) monthly or on release, then record it: POST /admin/v1/evidence {\"kind\":\"vulnerability-scan\",...}.",
       "docs": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#install-vulnerability-scan",
       "public": true,
@@ -419,6 +440,7 @@
       "id": "tenant-audit-chain",
       "title": "Every tenant's audit log verifies",
       "scope": "tenant",
+      "kind": "required",
       "status": "pass",
       "evidence": "2 of 2 tenants",
       "fix": "Investigate the first break reported by GET /v1/tenants/{tid}/audit:verify; history was changed outside maturad.",
@@ -435,27 +457,16 @@
           "id": "A.8.15"
         }
       ],
-      "tenants": [
-        {
-          "tenant_id": "0192a000-0000-7000-8000-000000000001",
-          "slug": "acme",
-          "status": "pass",
-          "evidence": "90 events verified"
-        },
-        {
-          "tenant_id": "0192a000-0000-7000-8000-000000000002",
-          "slug": "globex",
-          "status": "pass",
-          "evidence": "14 events verified"
-        }
-      ]
+      "passing": 2,
+      "total": 2
     },
     {
       "id": "tenant-access-review",
       "title": "Organisations review who has access at least quarterly",
       "scope": "tenant",
-      "status": "fail",
-      "evidence": "1 of 2 tenants fail: globex",
+      "kind": "customer-choice",
+      "status": "by-choice",
+      "evidence": "1 of 2 tenants (50%); without: globex",
       "fix": "Owners or admins start one with POST /v1/tenants/{tid}/access-reviews and complete it; un-reviewed access is revoked at its deadline.",
       "docs": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#tenant-access-review",
       "public": false,
@@ -474,13 +485,9 @@
           "id": "A.5.18"
         }
       ],
+      "passing": 1,
+      "total": 2,
       "tenants": [
-        {
-          "tenant_id": "0192a000-0000-7000-8000-000000000001",
-          "slug": "acme",
-          "status": "pass",
-          "evidence": "access review completed 2026-09-17"
-        },
         {
           "tenant_id": "0192a000-0000-7000-8000-000000000002",
           "slug": "globex",
@@ -493,6 +500,7 @@
       "id": "tenant-agent-accountability",
       "title": "Every AI agent has a person accountable for it",
       "scope": "tenant",
+      "kind": "customer-choice",
       "status": "not-applicable",
       "evidence": "no active tenant this control applies to",
       "fix": "Give each agent an owner who is an active member: PATCH /v1/tenants/{tid}/agents/{id} {\"owner_id\": …}.",
@@ -509,25 +517,14 @@
           "id": "A.3.2"
         }
       ],
-      "tenants": [
-        {
-          "tenant_id": "0192a000-0000-7000-8000-000000000001",
-          "slug": "acme",
-          "status": "not-applicable",
-          "evidence": "no agents"
-        },
-        {
-          "tenant_id": "0192a000-0000-7000-8000-000000000002",
-          "slug": "globex",
-          "status": "not-applicable",
-          "evidence": "no agents"
-        }
-      ]
+      "passing": 0,
+      "total": 0
     },
     {
       "id": "tenant-agent-oversight",
       "title": "People oversee what AI agents do, and it is recorded",
       "scope": "tenant",
+      "kind": "customer-choice",
       "status": "not-applicable",
       "evidence": "no active tenant this control applies to",
       "fix": "Have the app record approvals, rejections, overrides and stops with POST /v1/apps/{app}/tenants/{tid}/oversight, and require consent for delegated agents.",
@@ -548,30 +545,19 @@
           "id": "A.9.2"
         }
       ],
-      "tenants": [
-        {
-          "tenant_id": "0192a000-0000-7000-8000-000000000001",
-          "slug": "acme",
-          "status": "not-applicable",
-          "evidence": "no agents"
-        },
-        {
-          "tenant_id": "0192a000-0000-7000-8000-000000000002",
-          "slug": "globex",
-          "status": "not-applicable",
-          "evidence": "no agents"
-        }
-      ]
+      "passing": 0,
+      "total": 0
     },
     {
       "id": "tenant-agent-logs",
-      "title": "AI agent activity is logged and kept at least six months",
+      "title": "Changes AI agents make in Matura are logged and kept at least six months",
       "scope": "tenant",
+      "kind": "informational",
       "status": "not-applicable",
       "evidence": "no active tenant this control applies to",
       "fix": "Keep audit_retention at 183 days or more (maturad does not purge earlier for tenants with agents).",
       "docs": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#tenant-agent-logs",
-      "public": true,
+      "public": false,
       "optional": false,
       "refs": [
         {
@@ -587,27 +573,16 @@
           "id": "A.6.2.8"
         }
       ],
-      "tenants": [
-        {
-          "tenant_id": "0192a000-0000-7000-8000-000000000001",
-          "slug": "acme",
-          "status": "not-applicable",
-          "evidence": "no agents"
-        },
-        {
-          "tenant_id": "0192a000-0000-7000-8000-000000000002",
-          "slug": "globex",
-          "status": "not-applicable",
-          "evidence": "no agents"
-        }
-      ]
+      "passing": 0,
+      "total": 0
     },
     {
       "id": "tenant-security-policy",
       "title": "Each organisation has a security policy",
       "scope": "tenant",
-      "status": "fail",
-      "evidence": "1 of 2 tenants fail: globex",
+      "kind": "customer-choice",
+      "status": "by-choice",
+      "evidence": "1 of 2 tenants (50%); without: globex",
       "fix": "Owners or admins save one on the portal's Settings page (Security policy) or with PUT /v1/tenants/{tid}/security-policy.",
       "docs": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#tenant-security-policy",
       "public": false,
@@ -618,13 +593,9 @@
           "id": "CC6.1"
         }
       ],
+      "passing": 1,
+      "total": 2,
       "tenants": [
-        {
-          "tenant_id": "0192a000-0000-7000-8000-000000000001",
-          "slug": "acme",
-          "status": "pass",
-          "evidence": "security policy set"
-        },
         {
           "tenant_id": "0192a000-0000-7000-8000-000000000002",
           "slug": "globex",
@@ -637,8 +608,9 @@
       "id": "tenant-mfa",
       "title": "Organisations require multi-factor authentication",
       "scope": "tenant",
-      "status": "fail",
-      "evidence": "1 of 2 tenants fail: globex",
+      "kind": "customer-choice",
+      "status": "by-choice",
+      "evidence": "1 of 2 tenants (50%); without: globex",
       "fix": "Set require_mfa: true in the tenant's security policy.",
       "docs": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#tenant-mfa",
       "public": true,
@@ -653,13 +625,9 @@
           "id": "A.8.5"
         }
       ],
+      "passing": 1,
+      "total": 2,
       "tenants": [
-        {
-          "tenant_id": "0192a000-0000-7000-8000-000000000001",
-          "slug": "acme",
-          "status": "pass",
-          "evidence": "require_mfa is set; Keycloak's Matura sign-in flows enforce it"
-        },
         {
           "tenant_id": "0192a000-0000-7000-8000-000000000002",
           "slug": "globex",
@@ -672,8 +640,9 @@
       "id": "tenant-session-limits",
       "title": "Organisations limit session length and idle time",
       "scope": "tenant",
-      "status": "fail",
-      "evidence": "1 of 2 tenants fail: globex",
+      "kind": "customer-choice",
+      "status": "by-choice",
+      "evidence": "1 of 2 tenants (50%); without: globex",
       "fix": "Set session_max_age and idle_timeout in the tenant's security policy.",
       "docs": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#tenant-session-limits",
       "public": false,
@@ -688,13 +657,9 @@
           "id": "A.8.5"
         }
       ],
+      "passing": 1,
+      "total": 2,
       "tenants": [
-        {
-          "tenant_id": "0192a000-0000-7000-8000-000000000001",
-          "slug": "acme",
-          "status": "pass",
-          "evidence": "session_max_age and idle_timeout are set; enforced when tokens are issued"
-        },
         {
           "tenant_id": "0192a000-0000-7000-8000-000000000002",
           "slug": "globex",
@@ -707,8 +672,9 @@
       "id": "tenant-invite-domains",
       "title": "Company invitations are limited to the company's domains",
       "scope": "tenant",
-      "status": "fail",
-      "evidence": "1 of 2 tenants fail: globex",
+      "kind": "customer-choice",
+      "status": "by-choice",
+      "evidence": "1 of 2 tenants (50%); without: globex",
       "fix": "Set allowed_email_domains in the tenant's security policy.",
       "docs": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#tenant-invite-domains",
       "public": false,
@@ -723,13 +689,9 @@
           "id": "A.5.16"
         }
       ],
+      "passing": 1,
+      "total": 2,
       "tenants": [
-        {
-          "tenant_id": "0192a000-0000-7000-8000-000000000001",
-          "slug": "acme",
-          "status": "pass",
-          "evidence": "1 allowed domains"
-        },
         {
           "tenant_id": "0192a000-0000-7000-8000-000000000002",
           "slug": "globex",
@@ -742,8 +704,9 @@
       "id": "tenant-audit-streaming",
       "title": "Company audit logs stream to the company's own systems",
       "scope": "tenant",
-      "status": "fail",
-      "evidence": "1 of 2 tenants fail: acme",
+      "kind": "customer-choice",
+      "status": "by-choice",
+      "evidence": "1 of 2 tenants (50%); without: acme",
       "fix": "Add an audit destination on the portal's Audit log page (Streaming destinations) or with POST /v1/tenants/{tid}/audit/sinks, and keep it delivering.",
       "docs": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#tenant-audit-streaming",
       "public": false,
@@ -758,18 +721,14 @@
           "id": "A.8.15"
         }
       ],
+      "passing": 1,
+      "total": 2,
       "tenants": [
         {
           "tenant_id": "0192a000-0000-7000-8000-000000000001",
           "slug": "acme",
           "status": "fail",
           "evidence": "no audit destination"
-        },
-        {
-          "tenant_id": "0192a000-0000-7000-8000-000000000002",
-          "slug": "globex",
-          "status": "pass",
-          "evidence": "1 destinations delivering"
         }
       ]
     },
@@ -777,6 +736,7 @@
       "id": "tenant-sso-identity-provider",
       "title": "Single sign-on keeps working: certificate and domains current",
       "scope": "tenant",
+      "kind": "required",
       "status": "not-applicable",
       "evidence": "no active tenant this control applies to",
       "fix": "Before the SAML signing certificate expires, have the identity provider publish the new one and read it again: POST /v1/tenants/{tid}/sso:refresh. Publish the TXT record of each listed domain again, then POST /v1/tenants/{tid}/domains/{domain}:verify.",
@@ -793,25 +753,14 @@
           "id": "A.8.5"
         }
       ],
-      "tenants": [
-        {
-          "tenant_id": "0192a000-0000-7000-8000-000000000001",
-          "slug": "acme",
-          "status": "not-applicable",
-          "evidence": "no SAML signing certificate and no failing domain check"
-        },
-        {
-          "tenant_id": "0192a000-0000-7000-8000-000000000002",
-          "slug": "globex",
-          "status": "not-applicable",
-          "evidence": "no SAML signing certificate and no failing domain check"
-        }
-      ]
+      "passing": 0,
+      "total": 0
     },
     {
       "id": "tenant-ip-allowlist",
       "title": "Organisations restrict API access by network (optional)",
       "scope": "tenant",
+      "kind": "customer-choice",
       "status": "pass",
       "evidence": "1 of 1 tenants",
       "fix": "Optional: set ip_allowlist in the tenant's security policy to its office or VPN ranges.",
@@ -828,20 +777,8 @@
           "id": "A.8.20"
         }
       ],
-      "tenants": [
-        {
-          "tenant_id": "0192a000-0000-7000-8000-000000000001",
-          "slug": "acme",
-          "status": "pass",
-          "evidence": "1 address ranges allowed"
-        },
-        {
-          "tenant_id": "0192a000-0000-7000-8000-000000000002",
-          "slug": "globex",
-          "status": "not-applicable",
-          "evidence": "optional; no allow-list set"
-        }
-      ]
+      "passing": 1,
+      "total": 1
     }
   ],
   "summary": {
@@ -855,6 +792,9 @@
     "tenants_domain_restricted": 1,
     "tenants_ip_allowlist": 1,
     "tenants_audit_streaming": 1,
+    "legal_holds": 1,
+    "audit_retention_min_days": 90,
+    "audit_retention_max_days": 730,
     "audit_chains": 3,
     "audit_chains_verified": 3,
     "last_restore_test": "2026-10-09T09:30:00Z",

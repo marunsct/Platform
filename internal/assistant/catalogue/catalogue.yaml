@@ -348,8 +348,9 @@ operations:
   getReadiness:
     class: read
     once: true
-    safe: [product, generated_at, score, passed, failed, not_applicable, notice, summary, controls.id, controls.title, controls.scope, controls.status, controls.optional, controls.public, controls.docs, controls.fix, controls.evidence, controls.refs.framework, controls.refs.id, controls.tenants.tenant_id, controls.tenants.slug, controls.tenants.status, controls.tenants.evidence, access_changes_pending]
+    safe: [product, generated_at, score, passed, failed, by_choice, not_applicable, informational, notice, summary, controls.id, controls.title, controls.scope, controls.kind, controls.status, controls.passing, controls.total, controls.optional, controls.public, controls.docs, controls.fix, controls.evidence, controls.refs.framework, controls.refs.id, controls.tenants.tenant_id, controls.tenants.slug, controls.tenants.status, controls.tenants.evidence, access_changes_pending]
     doc: "guide/readiness.md#running-a-check"
+  listControlTenants: {class: read, doc: "guide/readiness.md#controls"}
   listEvidence: {class: read, doc: "guide/readiness.md#evidence"}
   recordEvidence: {class: change, card: "Record evidence", doc: "guide/readiness.md#evidence"}
   listUsers: {class: read, doc: "user-guide/operators.md#how-to-manage-a-user-account"}

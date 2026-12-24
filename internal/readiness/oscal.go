@@ -24,14 +24,19 @@ func oscalUUID(r Report, parts ...string) string {
 }
 
 // OSCAL turns a report into a minimal OSCAL assessment-results document: one result, one observation per control
-// with its evidence, and one finding per applicable control (satisfied or not-satisfied). Not-applicable controls
-// get an observation only.
+// with its evidence, and one finding per control that applies and counts (satisfied or not-satisfied). Controls that do
+// not apply, and informational ones, get an observation only. A choice that not every organisation made is not
+// satisfied, with the reason "other": it is no failure of the installation.
 func OSCAL(r Report) map[string]any {
 	at := r.GeneratedAt.UTC().Format(time.RFC3339)
 	var observations, findings []map[string]any
 	for _, c := range r.Controls {
 		obsID := oscalUUID(r, c.ID, "observation")
 		props := []map[string]any{{"name": "matura-status", "ns": "https://matura.dev/ns/oscal", "value": string(c.Status)}}
+		if c.Kind != "" { // empty in the report of an earlier maturad
+			props = append(props, map[string]any{"name": "matura-kind", "ns": "https://matura.dev/ns/oscal",
+				"value": string(c.Kind)})
+		}
 		for _, ref := range c.Refs {
 			props = append(props, map[string]any{"name": "framework-reference", "ns": "https://matura.dev/ns/oscal",
 				"value": ref.Framework + " " + ref.ID})
@@ -48,21 +53,26 @@ func OSCAL(r Report) map[string]any {
 			"collected": at,
 			"links":     []map[string]any{{"href": c.Docs, "rel": "reference"}},
 		})
-		if c.Status == NotApplicable {
+		if c.Status == NotApplicable || c.Kind == Informational {
 			continue
 		}
-		state := "satisfied"
-		if c.Status == Fail {
-			state = "not-satisfied"
+		status, description := map[string]any{"state": "satisfied"}, c.Evidence
+		if c.Status != Pass {
+			status["state"] = "not-satisfied"
+			description = fmt.Sprintf("%s. Fix: %s", c.Evidence, c.Fix)
+		}
+		if c.Status == ByChoice {
+			status["reason"] = "other"
+			status["remarks"] = fmt.Sprintf("Each organisation decides this for itself; %d of %d did.", *c.Passing, *c.Total)
 		}
 		findings = append(findings, map[string]any{
 			"uuid":        oscalUUID(r, c.ID, "finding"),
 			"title":       c.Title,
-			"description": fmt.Sprintf("%s. Fix: %s", c.Evidence, c.Fix),
+			"description": description,
 			"target": map[string]any{
 				"type":      "objective-id",
 				"target-id": c.ID,
-				"status":    map[string]any{"state": state},
+				"status":    status,
 			},
 			"related-observations": []map[string]any{{"observation-uuid": obsID}},
 		})
@@ -70,8 +80,8 @@ func OSCAL(r Report) map[string]any {
 	result := map[string]any{
 		"uuid":  oscalUUID(r, "result"),
 		"title": "Matura readiness check",
-		"description": fmt.Sprintf("%d of %d applicable controls pass (%.1f%%). %s", r.Passed, r.Passed+r.Failed,
-			r.Score, Notice),
+		"description": fmt.Sprintf("Of the controls that apply, %d pass, %d fail and %d are met by some organisations or "+
+			"none, by their own choice, and count by share. Score: %.1f%%. %s", r.Passed, r.Failed, r.ByChoice, r.Score, Notice),
 		"start":             at,
 		"end":               at,
 		"reviewed-controls": map[string]any{"control-selections": []map[string]any{{"include-all": map[string]any{}}}},

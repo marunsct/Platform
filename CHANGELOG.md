@@ -288,6 +288,16 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Changed behaviour that apps, scripts and administrators notice
 
+- **The readiness report counts what each organisation chooses by share**
+  ([guide](docs/guide/readiness.md#kinds-of-control-and-the-score)). Such controls (`kind: customer-choice`) no longer
+  fail when one organisation lacks them: the status is then `by-choice`. Three controls are `informational` and not
+  scored. Scores change: check your `--min-score`. A control's `tenants` holds only the first 20 that fail, beside the new
+  `passing` and `total`.
+- **The trust page shows them as "Available"** with the percentage of organisations that chose them; `in_place` and
+  `applicable` count the rest. `tenant-agent-logs` is no longer on it, and four controls have more exact titles.
+- **The policy templates say what the installation does**, from its settings, and name the limits of deletion,
+  revocation, isolation and backups. Fill yours again; `backup_protection` and `internal_encryption` are new.
+- In OSCAL a finding names a fix only when its control is not satisfied.
 - **`/healthz` of `matura data agent` is about the agent alone**: 200 while its work goes on, also during a long deletion
   and while maturad is down. Whether the change feed can be read is on the new `/readyz` and in `matura_agent_feed_ok`
   ([guide](docs/guide/data-agent.md#71-the-probes)).
@@ -894,6 +904,7 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Added
 
+- `GET /admin/v1/readiness/controls/{id}/tenants` (scope `readiness:read`): every organisation's result for one control.
 - **Erasing a person inside apps by the data map** (package W11; [ADR 0012](docs/adr/0012-app-data-map.md) §23;
   [data map guide §18](docs/guide/data-map.md#18-erasing-a-person-inside-your-app)). Erasing a person
   (`DELETE /v1/me`, `DELETE /admin/v1/users/{uid}`, a directory's delete) now makes one erase run per organisation the

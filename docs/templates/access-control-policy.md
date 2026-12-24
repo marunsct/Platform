@@ -20,35 +20,44 @@ needs, and taken away when they no longer do.
 
 - People sign in with {{sign_in_method}}. Shared accounts are not allowed.
 - Multi-factor authentication is {{mfa_requirement}} (installation check `tenant-mfa`: {{control_tenant_mfa}}).
-- Sessions end after the limits each organisation sets in its security policy; {{tenants_session_limits}} of
-  {{tenants}} organisations set their own limits, the rest use the installation defaults.
-- Installation operators always sign in with multi-factor authentication.
+- An organisation can limit how long a session lasts and how long it may be idle; {{tenants_session_limits}} of
+  {{tenants}} organisations set both limits. Where one is not set, the installation's default applies.
+- {{operator_sign_in}}
 
 ## 3. Granting access
 
-- Organisations add people by invitation. {{tenants_domain_restricted}} of {{tenants}} organisations restrict
-  invitations to their own email domains.
+- Organisations add people by invitation, by a sign-up link, or through their own identity provider or directory where
+  they connected one. {{tenants_domain_restricted}} of {{tenants}} organisations accept invitations only to email
+  domains they listed.
 - Each person gets the lowest role that lets them do their work. Owner and admin roles are given only to people
   responsible for the organisation's account.
-- Network allow-lists are used by {{tenants_ip_allowlist}} organisations where their risk calls for them.
+- {{tenants_ip_allowlist}} of {{tenants}} organisations limit the network addresses from which their members may use
+  Matura's portal and API. The limit does not cover the applications.
 - Installation operator access is approved by {{policy_owner}} and recorded.
 
 ## 4. Changes and removal
 
-- Role changes and removals take effect at once and are recorded in the tamper-evident audit log.
+- Matura refuses a removed or deactivated member within seconds, applications within minutes: one that keeps Matura's list
+  of revocations refreshes it every few seconds, and one that does not, or that missed the change, accepts a token until
+  it expires (five minutes after it was issued, with the settings Matura ships).
+- An application sees a changed role at the latest with the person's next token.
+- Role changes and removals are recorded in the organisation's hash-chained audit log.
 - When someone leaves, their access is removed within {{leaver_sla}}.
 
 ## 5. Reviews
 
-- Operators, organisation owners and admins are reviewed at least {{access_review_cycle}}. The last recorded review
-  was on {{last_access_review}}.
+- Operators, organisation owners and admins are reviewed at least {{access_review_cycle}}. On {{generated_at}} the
+  installation's record said: {{access_review}}.
 - Reviews are recorded as evidence (`POST /admin/v1/evidence`, kind `access-review`).
 
 ## 6. Logging
 
-Every sign-in-related change, administrative action and refused request is written to a hash-chained audit log
-({{audit_chains_verified}} of {{audit_chains}} chains verified on {{generated_at}}). Audit records are
-{{audit_retention}}. {{tenants_audit_streaming}} organisations stream their audit log to their own systems.
+Matura writes changes to members, roles, policies and keys, what operators change, and requests refused for lack of
+permission (repeats by one caller are limited) to hash-chained audit logs, one per organisation and one for the
+installation; sign-ins are added as Keycloak reports them. On {{generated_at}}, {{audit_chains_verified}} of
+{{audit_chains}} logs had passed a check in the 24 hours before. The audit log of an organisation is
+{{audit_retention}}. The installation's own log is kept at least 400 days. {{tenants_audit_streaming}} of {{tenants}}
+organisations stream their audit log to their own systems.
 
 ## 7. Exceptions
 

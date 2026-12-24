@@ -36,36 +36,16 @@ func (s *Server) SetReadiness(in readiness.Install) {
 // chain: recomputing them takes far longer than a request may (the privacy worker does it).
 func (s *Server) readinessFacts(ctx context.Context) (readiness.Facts, error) {
 	op := store.Scope{Operator: true}
-	f := readiness.Facts{Now: time.Now().UTC(), Install: s.install,
-		Latest: map[string]*readiness.Evidence{}, Recent: map[string]int{},
-		UntrustedForwarded: stats.UntrustedForwardedCount()}
-	chains, err := s.store.AuditVerifications(ctx, op)
+	f, err := s.tenantFacts(ctx)
 	if err != nil {
 		return f, err
 	}
-	f.Installation = chain(chains[uuid.Nil], f.Now)
+	f.UntrustedForwarded = stats.UntrustedForwardedCount()
 	if f.AccessChangesPending, err = s.store.AccessChangesPending(ctx); err != nil {
 		return f, err
 	}
 	if f.DatabaseRole, err = s.store.RuntimeRoleProblem(ctx); err != nil {
 		return f, err
-	}
-	postures, err := s.store.TenantPostures(ctx)
-	if err != nil {
-		return f, err
-	}
-	for _, p := range postures {
-		t := readiness.Tenant{ID: p.Tenant.ID, Slug: p.Tenant.Slug, Kind: p.Tenant.Kind, Status: p.Tenant.Status,
-			PolicySet: p.Policy.Version > 0, RequireMFA: p.Policy.RequireMFA, SessionMaxAge: p.Policy.SessionMaxAge,
-			IdleTimeout: p.Policy.IdleTimeout, AllowedEmailDomains: len(p.Policy.AllowedEmailDomains),
-			IPAllowlist: len(p.Policy.IPAllowlist), SinksActive: p.SinksActive, SinksFailing: p.SinksFailing,
-			LastAccessReview: p.LastAccessReview, Agents: p.Agents, AgentsWithoutOwner: p.AgentsWithoutOwner,
-			Oversight90d: p.Oversight90d, RetentionDays: p.RetentionDays,
-			SSOCertificateExpiresAt: p.SSOCertificateExpiresAt, DomainsFailingCheck: p.DomainsFailingCheck}
-		if t.Status == "active" {
-			t.Audit = chain(chains[t.ID], f.Now)
-		}
-		f.Tenants = append(f.Tenants, t)
 	}
 	w, err := s.store.WebhookHealth(ctx)
 	if err != nil {
@@ -107,6 +87,35 @@ func (s *Server) readinessFacts(ctx context.Context) (readiness.Facts, error) {
 			return f, err
 		}
 		f.Recent[kind] = len(recent)
+	}
+	return f, nil
+}
+
+// tenantFacts gathers what the tenant controls look at, and what the installation is configured with.
+func (s *Server) tenantFacts(ctx context.Context) (readiness.Facts, error) {
+	f := readiness.Facts{Now: time.Now().UTC(), Install: s.install,
+		Latest: map[string]*readiness.Evidence{}, Recent: map[string]int{}}
+	chains, err := s.store.AuditVerifications(ctx, store.Scope{Operator: true})
+	if err != nil {
+		return f, err
+	}
+	f.Installation = chain(chains[uuid.Nil], f.Now)
+	postures, err := s.store.TenantPostures(ctx)
+	if err != nil {
+		return f, err
+	}
+	for _, p := range postures {
+		t := readiness.Tenant{ID: p.Tenant.ID, Slug: p.Tenant.Slug, Kind: p.Tenant.Kind, Status: p.Tenant.Status,
+			PolicySet: p.Policy.Version > 0, RequireMFA: p.Policy.RequireMFA, SessionMaxAge: p.Policy.SessionMaxAge,
+			IdleTimeout: p.Policy.IdleTimeout, AllowedEmailDomains: len(p.Policy.AllowedEmailDomains),
+			IPAllowlist: len(p.Policy.IPAllowlist), SinksActive: p.SinksActive, SinksFailing: p.SinksFailing,
+			LastAccessReview: p.LastAccessReview, Agents: p.Agents, AgentsWithoutOwner: p.AgentsWithoutOwner,
+			Oversight90d: p.Oversight90d, RetentionDays: p.RetentionDays, LegalHold: p.LegalHold,
+			SSOCertificateExpiresAt: p.SSOCertificateExpiresAt, DomainsFailingCheck: p.DomainsFailingCheck}
+		if t.Status == "active" {
+			t.Audit = chain(chains[t.ID], f.Now)
+		}
+		f.Tenants = append(f.Tenants, t)
 	}
 	return f, nil
 }
@@ -185,6 +194,45 @@ func (s *Server) getReadiness(w http.ResponseWriter, r *http.Request) {
 	rep := readiness.Evaluate(f)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, rep)
+}
+
+// GET /admin/v1/readiness/controls/{id}/tenants: one tenant control's result for every active organisation, by slug,
+// a page at a time; the report names only the first ones that fail. The cursor is the last slug of the page before.
+func (s *Server) listControlTenants(w http.ResponseWriter, r *http.Request) {
+	page, ok := pageOf(w, r)
+	if !ok {
+		return
+	}
+	status := readiness.Status(r.URL.Query().Get("status"))
+	switch status {
+	case "", readiness.Pass, readiness.Fail, readiness.NotApplicable:
+	default:
+		problem(w, http.StatusBadRequest, "bad-request", `status must be one of "fail", "not-applicable", "pass"`)
+		return
+	}
+	id := r.PathValue("id")
+	if _, ok := readiness.TenantResults(readiness.Facts{}, id); !ok {
+		problem(w, http.StatusNotFound, "not-found", "no control of organisations has this id")
+		return
+	}
+	f, err := s.tenantFacts(r.Context())
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	all, _ := readiness.TenantResults(f, id)
+	items, next := []readiness.TenantResult{}, ""
+	for _, t := range all {
+		if t.Slug <= page.Cursor || status != "" && t.Status != status {
+			continue
+		}
+		if len(items) == page.Size() {
+			next = items[len(items)-1].Slug
+			break
+		}
+		items = append(items, t)
+	}
+	writeJSON(w, http.StatusOK, listPage(items, next))
 }
 
 func evidenceKinds() []string {
