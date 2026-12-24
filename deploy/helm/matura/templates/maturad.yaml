@@ -15,7 +15,8 @@ metadata:
     app.kubernetes.io/component: maturad
 spec:
   {{- if ((.Values.restore).reconcile).enabled }}
-  replicas: 0                                   # the restored databases are compared first (templates/restore-job.yaml)
+  {{- /* the restored databases are compared first (restore-job.yaml) */}}
+  replicas: 0
   {{- else if not .Values.autoscaling.enabled }}
   replicas: {{ .Values.replicaCount }}
   {{- end }}

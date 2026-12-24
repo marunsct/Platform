@@ -3,7 +3,12 @@ Database migrations (technical specification §10.1): "maturad migrate" runs as 
 resources are installed or upgraded, so the serving pods only ever hold the runtime role's credential. A hook cannot
 use anything the release has not created yet: its Secret is yours (database.existingSecret or database.migrateSecret)
 or a hook itself, and the database and both roles must exist.
+
+Unless database.migrate.allowBreaking says otherwise, "maturad migrate --check" runs first. It ends with status 2 when a
+pending migration would stop the maturad that is serving: the Job fails there, and with it the upgrade, before the
+database or a pod has changed. After a restore no maturad serves, so it is not asked (restore-job.yaml).
 */}}
+{{- $check := not (or .Values.database.migrate.allowBreaking ((.Values.restore).reconcile).enabled) }}
 {{- $fullname := include "matura.fullname" . -}}
 {{- $secret := .Values.database.migrateSecret | default .Values.database.existingSecret }}
 {{- if not $secret }}
@@ -40,6 +45,12 @@ metadata:
 spec:
   backoffLimit: {{ .Values.database.migrate.backoffLimit }}
   activeDeadlineSeconds: {{ .Values.database.migrate.activeDeadlineSeconds }}
+  {{- if $check }}
+  podFailurePolicy:                     # asking again would give the same answer
+    rules:
+      - action: FailJob
+        onExitCodes: { containerName: check, operator: In, values: [2] }
+  {{- end }}
   template:
     metadata:
       labels: {{- include "matura.podLabels" (list . "migrate" .Values.database.migrate.podLabels) | nindent 8 }}
@@ -52,30 +63,36 @@ spec:
       automountServiceAccountToken: false
       {{- with include "matura.podSettings" . }}{{ trim . | nindent 6 }}{{- end }}
       securityContext: {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- range $name := ternary (list "check" "migrate") (list "migrate") $check }}
+      {{- if eq $name "check" }}
+      initContainers:
+      {{- else }}
       containers:
-        - name: migrate
-          image: {{ include "matura.image" (list . .Values.image.repository (.Values.image.tag | default .Chart.AppVersion)) | quote }}
-          imagePullPolicy: {{ .Values.image.pullPolicy }}
-          args: ["migrate"]
-          securityContext: {{- toYaml .Values.securityContext | nindent 12 }}
+      {{- end }}
+        - name: {{ $name }}
+          image: {{ include "matura.image" (list $ $.Values.image.repository ($.Values.image.tag | default $.Chart.AppVersion)) | quote }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          args: {{ if eq $name "check" }}["migrate","--check"]{{ else }}["migrate"]{{ end }}
+          securityContext: {{- toYaml $.Values.securityContext | nindent 12 }}
           env:
             - name: MATURA_MIGRATE_DATABASE_URL
               valueFrom: { secretKeyRef: { name: {{ $secret }}, key: migrateUrl } }
-            - { name: MATURA_RUNTIME_ROLE, value: {{ .Values.database.runtimeRole | quote }} }
+            - { name: MATURA_RUNTIME_ROLE, value: {{ $.Values.database.runtimeRole | quote }} }
             {{- /* 0 is a setting (wait for ever), so only a missing or empty value leaves maturad's default */}}
-            {{- $lock := .Values.database.migrate.lockTimeout }}
+            {{- $lock := $.Values.database.migrate.lockTimeout }}
             {{- if not (or (kindIs "invalid" $lock) (eq (toString $lock) "")) }}
             - { name: MATURA_MIGRATE_LOCK_TIMEOUT, value: {{ toString $lock | quote }} }
             {{- end }}
-            {{- if .Values.trustedCA.existingSecret }}
+            {{- if $.Values.trustedCA.existingSecret }}
             # for a database whose certificate a private authority signed, as in the serving pods
             - { name: SSL_CERT_DIR, value: /etc/matura/ca }
             {{- end }}
-          {{- if .Values.trustedCA.existingSecret }}
+          {{- if $.Values.trustedCA.existingSecret }}
           volumeMounts:
             - { name: trusted-ca, mountPath: /etc/matura/ca, readOnly: true }
           {{- end }}
-          resources: {{- toYaml .Values.database.migrate.resources | nindent 12 }}
+          resources: {{- toYaml $.Values.database.migrate.resources | nindent 12 }}
+      {{- end }}
       {{- with .Values.trustedCA.existingSecret }}
       volumes:
         - name: trusted-ca

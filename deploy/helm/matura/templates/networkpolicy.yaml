@@ -82,7 +82,11 @@ spec:
   policyTypes: [Ingress{{ if $egress.enabled }}, Egress{{ end }}]
   ingress:
     {{- if $ingressFrom }}
-    - from: {{- toYaml (concat $ingressFrom (list $maturadPods $keycloakPods)) | nindent 8 }}
+    {{- $from := concat $ingressFrom (list $maturadPods $keycloakPods) }}
+    {{- if ((.Values.restore).reconcile).enabled }}
+    {{- $from = append $from (dict "podSelector" (dict "matchLabels" (include "matura.selector" (dict "root" . "component" "restore") | fromYaml))) }}
+    {{- end }}
+    - from: {{- toYaml $from | nindent 8 }}
       ports: [{ port: 6002 }]
     {{- else }}
     - ports: [{ port: 6002 }]

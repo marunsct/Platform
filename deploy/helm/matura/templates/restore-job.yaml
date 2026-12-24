@@ -1,0 +1,60 @@
+{{- /*
+After a restore (docs/guide/backup.md, "Restore"): with restore.reconcile.enabled the release starts Keycloak and OpenFGA
+but no maturad, and this Job compares the restored databases with Keycloak and the data servers and repairs what it can,
+with the settings, Secrets and account maturad has. The migration hook has run before it. Its log is the report; status 2
+means that something is left for a person to decide, so it is not repeated. The next upgrade without the value removes
+the Job and starts maturad.
+*/}}
+{{- if ((.Values.restore).reconcile).enabled }}
+{{- $fullname := include "matura.fullname" . }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $fullname | trunc 55 | trimSuffix "-" }}-restore
+  labels:
+    {{- include "matura.labels" . | nindent 4 }}
+    app.kubernetes.io/component: restore
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: {{ .Values.restore.reconcile.activeDeadlineSeconds }}
+  template:
+    metadata:
+      labels: {{- include "matura.podLabels" (list . "restore" .Values.maturad.podLabels) | nindent 8 }}
+      {{- with .Values.maturad.podAnnotations }}
+      annotations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      restartPolicy: Never
+      {{- with include "matura.serviceAccountName" . }}
+      serviceAccountName: {{ . | quote }}
+      {{- end }}
+      automountServiceAccountToken: {{ if (.Values.serviceAccount).automount }}true{{ else }}false{{ end }}
+      {{- with include "matura.podSettings" . }}{{ trim . | nindent 6 }}{{- end }}
+      securityContext: {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- if .Values.keycloak.enabled }}
+      initContainers:
+        - name: wait-for-keycloak
+          image: {{ include "matura.image" (list . .Values.keycloak.image.repository (.Values.keycloak.image.tag | default .Chart.AppVersion)) | quote }}
+          {{- with .Values.keycloak.image.pullPolicy }}
+          imagePullPolicy: {{ . }}
+          {{- end }}
+          command: ["/bin/bash", "-c"]
+          args:
+            - >-
+              until timeout 3 bash -c 'exec 3<>/dev/tcp/{{ $fullname }}-keycloak/6002' 2>/dev/null;
+              do echo "waiting for Keycloak at {{ $fullname }}-keycloak:6002"; sleep 2; done
+          securityContext: {{- toYaml .Values.securityContext | nindent 12 }}
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 128Mi }
+      {{- end }}
+      containers:
+        - name: reconcile
+          image: {{ include "matura.image" (list . .Values.image.repository (.Values.image.tag | default .Chart.AppVersion)) | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["reconcile","--after-restore","--repair"]
+          securityContext: {{- toYaml .Values.securityContext | nindent 12 }}
+{{- include "matura.maturadEnv" . }}
+          resources: {{- toYaml .Values.maturad.resources | nindent 12 }}
+{{- include "matura.maturadPod" . }}
+{{- end }}
