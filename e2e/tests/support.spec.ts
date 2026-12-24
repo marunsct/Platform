@@ -113,8 +113,8 @@ test("the whole loop: the owner is emailed, answers in the portal and revokes; a
   await policy("Off");
   try {
     await visit(operator, `/operator/tenants/${tenant.id}`, tenant.name);
-    await ask();
-    await expect(operator.getByRole("alert")).toHaveText("This organisation does not allow support access.");
+    await expect(operator.getByText("This organisation does not allow support access.")).toBeVisible();
+    await expect(operator.getByRole("button", { name: "Request support access" })).toHaveCount(0);
   } finally {
     await policy("With an owner's approval");
   }

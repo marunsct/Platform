@@ -11,8 +11,8 @@ test("operator: finds a tenant by address name, filters by status and loads the 
   // a person of their own, so that no seeded person's organisations change
   const owner = await holder(browser, `bulk-${run}-${Date.now().toString(36)}@portal.e2e.test`);
   const stamp = Date.now().toString(36).slice(-5);
-  const slug = (n: number) => `bulk-${stamp}-${String(n).padStart(2, "0")}`;
-  for (let n = 0; n < 60; n++) {
+  const slug = (n: number) => `bulk-${stamp}-${String(n).padStart(3, "0")}`;
+  for (let n = 0; n < 110; n++) {
     const t = await operator("POST", "/v1/tenants", { slug: slug(n), name: `Bulk ${stamp} ${n}`, owner_id: owner });
     if (n < 2) await operator("POST", `/admin/v1/tenants/${t.id}:suspend`, { reason: "e2e" });
   }
@@ -20,9 +20,9 @@ test("operator: finds a tenant by address name, filters by status and loads the 
   const page = await as("operator");
   await visit(page, "/operator/tenants", "Organisations");
   const rows = page.locator("main tbody tr");
-  await expect(rows).toHaveCount(50);
+  await expect(rows).toHaveCount(100);
   await page.getByRole("button", { name: "Load more" }).click();
-  await expect.poll(() => rows.count()).toBeGreaterThan(60);
+  await expect.poll(() => rows.count()).toBeGreaterThan(110);
 
   await page.getByLabel("Search organisations").fill(slug(42));
   await expect(rows).toHaveCount(1);
