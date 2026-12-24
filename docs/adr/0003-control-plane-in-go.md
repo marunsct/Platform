@@ -1,6 +1,8 @@
 # 0003 — Control plane in Go
 
-Status: proposed · 2026-10-11
+Status: accepted · 2026-10-11. Built as `maturad`, `matura` and `matura-conformance` in Go. Superseded in part by
+[plan 16](../plan/16-product-definition.md): no operator, no separate workers, no Cluster API, NATS or React UI kit;
+OpenBao is one of the key services an installation may use.
 
 ## Context
 The control plane drives Kubernetes (operator, Cluster API), Keycloak, OpenFGA, OpenBao and NATS, and must be easy for

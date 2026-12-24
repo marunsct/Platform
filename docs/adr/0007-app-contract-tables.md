@@ -1,6 +1,7 @@
 # 0007 — One shared set of contract tables in every app
 
-Status: proposed · 2026-10-16
+Status: accepted · 2026-10-16. Built as the contract tables of the [app integration
+contract](../spec/03-app-integration-contract.md) §3.
 
 ## Context
 Apps need user and tenant data locally: to join "created by" to a name, to enforce foreign keys, and to keep

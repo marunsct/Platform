@@ -1,6 +1,7 @@
 # 0009 — Integration is defined in open standards, so any language or framework works
 
-Status: proposed · 2026-10-16
+Status: accepted · 2026-10-16. Built: levels 1 to 3, SDKs for Python, TypeScript and Go, and the conformance kit. Not
+built: level 0 (the gateway) and SDKs for Java and .NET.
 
 ## Context
 DevFlow and AgentCanvas are Python, but Matura must serve apps written in any language or framework (Node, Java,
@@ -22,7 +23,7 @@ The contract between Matura and an app is defined only in things every stack alr
 Integration comes in levels, each usable on its own: **0 Gateway** (no code change), **1 Sign-in** (verify the
 token, read `tid`, `roles`, `perms`), **2 Directory** (contract tables kept current by events and the feed),
 **3 Data placement** (per-tenant storage routed by placement). Official SDKs (Python, TypeScript, Go first; Java and
-.NET next) are conveniences over the same contract, never required. A **conformance kit** (`matura conformance`)
+.NET next) are conveniences over the same contract, never required. A **conformance kit** (`matura-conformance`)
 checks any running app from the outside: it signs test tokens with a test issuer, sends signed events, and confirms
 the app refuses other tenants' data and missing permissions.
 
