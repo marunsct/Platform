@@ -222,6 +222,20 @@ func (s *Store) ListRoles(ctx context.Context, appSlug string) ([]Role, error) {
 	return out, err
 }
 
+// GetRole is one role of an app.
+func (s *Store) GetRole(ctx context.Context, sc Scope, appSlug, name string) (Role, error) {
+	var out Role
+	err := s.tx(ctx, sc, func(tx pgx.Tx) error {
+		app, err := getAppBySlug(ctx, tx, appSlug)
+		if err != nil {
+			return err
+		}
+		out, err = getRole(ctx, tx, app.ID, name, false)
+		return err
+	})
+	return out, err
+}
+
 func listRoles(ctx context.Context, tx pgx.Tx, appID uuid.UUID) ([]Role, error) {
 	rows, err := tx.Query(ctx, `SELECT `+roleCols+` FROM app_role r JOIN app a ON a.id = r.app_id
 		WHERE r.app_id = $1 ORDER BY r.name`, appID)

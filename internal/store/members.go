@@ -366,6 +366,18 @@ func (s *Store) ListMembers(ctx context.Context, sc Scope, tenantID uuid.UUID, q
 	return out, next, count, nil
 }
 
+// GetMember is one of the people ListMembers lists.
+func (s *Store) GetMember(ctx context.Context, sc Scope, tenantID, userID uuid.UUID) (MemberListing, error) {
+	var out MemberListing
+	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) (err error) {
+		out, err = scanMemberListing(tx.QueryRow(ctx, `SELECT `+memberListingCols+`
+			FROM membership m JOIN app_user u ON u.id = m.user_id
+			WHERE m.tenant_id = $1 AND m.user_id = $2 AND m.status <> 'removed' AND u.kind = 'human'`, tenantID, userID))
+		return err
+	})
+	return out, err
+}
+
 const memberListingCols = memberCols + `, m.source, m.signup_link_id`
 
 func scanMemberListing(row pgx.Row) (MemberListing, error) {

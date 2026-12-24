@@ -304,6 +304,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   `next_cursor` only when there is more; the audit lists alone answer `null` on their last page. New for
   `/admin/v1/users` (`after` still works, for one release), `/admin/v1/tenants` (100 a page, was 50; a wrong cursor is
   400, was 422), `/admin/v1/evidence`, billing dead letters and data runs.
+- **Read one again after a 412:** `GET /v1/tenants/{tid}/members/{uid}`, `GET …/workspaces/{wid}` and
+  `GET /admin/v1/apps/{slug}/roles/{name}` answer the `ETag` that a change takes as `If-Match`.
 - **The first save of settings is checked too.** `If-Match: "0"` (the version of a security policy, retention, portal or
   assistant settings never saved) is refused with 412 once someone else has saved them.
 - **SDKs, tokens:** all three refuse a token issued more than the leeway (30 s) in the future (Python did). With a

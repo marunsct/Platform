@@ -1105,6 +1105,28 @@ paths:
     parameters:
       - $ref: '#/components/parameters/tid'
       - $ref: '#/components/parameters/wid'
+    get:
+      operationId: getWorkspace
+      x-stability: stable
+      summary: Read a workspace
+      description: Members.
+      tags: [workspaces]
+      responses:
+        '200':
+          description: The workspace.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Workspace'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
     patch:
       operationId: updateWorkspace
       x-stability: stable
@@ -1131,6 +1153,9 @@ paths:
       responses:
         '200':
           description: The updated workspace.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
           content:
             application/json:
               schema:
@@ -1249,6 +1274,28 @@ paths:
     parameters:
       - $ref: '#/components/parameters/tid'
       - $ref: '#/components/parameters/uid'
+    get:
+      operationId: getMember
+      x-stability: stable
+      summary: Read a member
+      description: Members. One person as `listMembers` lists them.
+      tags: [members]
+      responses:
+        '200':
+          description: The member.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemberListing'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
     patch:
       operationId: updateMember
       x-stability: stable
@@ -1276,6 +1323,9 @@ paths:
       responses:
         '200':
           description: The updated membership.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
           content:
             application/json:
               schema:
@@ -1918,7 +1968,10 @@ paths:
       tags: [agents]
       responses:
         '200':
-          description: The agent; `ETag` is its version.
+          description: The agent.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
           content:
             application/json:
               schema:
@@ -1971,6 +2024,9 @@ paths:
       responses:
         '200':
           description: The agent.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
           content:
             application/json:
               schema:
@@ -3212,6 +3268,28 @@ paths:
         description: Role name.
         schema:
           type: string
+    get:
+      operationId: getAppRole
+      x-stability: stable
+      summary: Read an app role
+      description: Operators (token scope `apps:write`).
+      tags: [operator, apps]
+      responses:
+        '200':
+          description: The role.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppRole'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
     patch:
       operationId: updateAppRole
       x-stability: stable
@@ -3241,6 +3319,9 @@ paths:
       responses:
         '200':
           description: The updated role.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
           content:
             application/json:
               schema:
@@ -7665,6 +7746,9 @@ paths:
           $ref: '#/components/responses/RateLimited'
         '200':
           description: The entitlements.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
           content:
             application/json:
               schema:
@@ -9194,6 +9278,9 @@ paths:
       responses:
         '200':
           description: The connection and the service-provider details for the IdP's administrator.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
           content:
             application/json:
               schema:
@@ -9266,6 +9353,9 @@ paths:
       responses:
         '200':
           description: The connection.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
           content:
             application/json:
               schema:
@@ -9318,6 +9408,9 @@ paths:
       responses:
         '200':
           description: The connection.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
           content:
             application/json:
               schema:
@@ -10710,6 +10803,9 @@ paths:
           $ref: '#/components/responses/SCIMRateLimited'
         '200':
           description: The user.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
           content:
             application/scim+json:
               schema:
@@ -10747,6 +10843,9 @@ paths:
           $ref: '#/components/responses/SCIMRateLimited'
         '200':
           description: The user.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
           content:
             application/scim+json:
               schema:
@@ -10789,6 +10888,9 @@ paths:
           $ref: '#/components/responses/SCIMRateLimited'
         '200':
           description: The user.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
           content:
             application/scim+json:
               schema:
@@ -10936,6 +11038,9 @@ paths:
           $ref: '#/components/responses/SCIMRateLimited'
         '201':
           description: The group.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
           content:
             application/scim+json:
               schema:
@@ -10965,6 +11070,9 @@ paths:
           $ref: '#/components/responses/SCIMRateLimited'
         '200':
           description: The group.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
           content:
             application/scim+json:
               schema:
@@ -10997,6 +11105,9 @@ paths:
           $ref: '#/components/responses/SCIMRateLimited'
         '200':
           description: The group.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
           content:
             application/scim+json:
               schema:
@@ -11037,12 +11148,18 @@ paths:
           $ref: '#/components/responses/SCIMRateLimited'
         '200':
           description: The group (only when attributes= is given).
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
           content:
             application/scim+json:
               schema:
                 $ref: '#/components/schemas/SCIMGroup'
         '204':
           description: Changed.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
         '400':
           $ref: '#/components/responses/SCIMError'
         '401':
@@ -11403,6 +11520,9 @@ paths:
       responses:
         '201':
           description: The collection.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
           content:
             application/json:
               schema:
@@ -11484,12 +11604,18 @@ paths:
       responses:
         '200':
           description: The collection, changed.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/RoleCollection'
         '202':
           description: The collection, being applied.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
           content:
             application/json:
               schema:
@@ -13957,18 +14083,20 @@ components:
         items:
           type: array
           items:
-            allOf:
-              - $ref: '#/components/schemas/Membership'
-              - type: object
-                required: [source, signup_link_id]
-                properties:
-                  source:
-                    type: string
-                    enum: [other, signup]
-                    description: '`signup`: the person joined through a sign-up link.'
-                  signup_link_id:
-                    type: [string, 'null']
-                    format: uuid
+            $ref: '#/components/schemas/MemberListing'
+    MemberListing:
+      allOf:
+        - $ref: '#/components/schemas/Membership'
+        - type: object
+          required: [source, signup_link_id]
+          properties:
+            source:
+              type: string
+              enum: [other, signup]
+              description: '`signup`: the person joined through a sign-up link.'
+            signup_link_id:
+              type: [string, 'null']
+              format: uuid
     LauncherItem:
       type: object
       required: [app, name, roles, launchable]

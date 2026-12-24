@@ -272,11 +272,11 @@ operator roles for people later.
 | Tenants | `POST/GET /v1/tenants`, `GET/PATCH/DELETE /v1/tenants/{tid}`, `POST /v1/tenants/{tid}:restore`; operators: `GET /admin/v1/tenants`, `GET`/`POST /admin/v1/tenants/{tid}/owner-invitation`, `POST /admin/v1/tenants/{tid}:suspend`, `:resume`, `:restore`, `DELETE /admin/v1/tenants/{tid}`, `GET /admin/v1/stats` (§5.3) |
 | Entitlements | `GET /v1/tenants/{tid}/entitlements`; operators: `PUT /admin/v1/tenants/{tid}/plan`, `GET/PUT /admin/v1/plans…` (§5.3) |
 | Support access | operators: `POST/GET /admin/v1/tenants/{tid}/support-access`, `POST …/{id}:end`; tenant: `GET /v1/tenants/{tid}/support-access`, `POST …/{id}:approve`, `:deny`, `:revoke` (§5.3) |
-| Workspaces | `GET/POST /v1/tenants/{tid}/workspaces`, `PATCH …/{wid}` (archive by status) |
-| Members | `GET/POST /v1/tenants/{tid}/members`, `PATCH/DELETE …/{uid}` (only owners and operators change, deactivate, reactivate or remove an owner, whether or not that membership is active; the last active owner stays) |
+| Workspaces | `GET/POST /v1/tenants/{tid}/workspaces`, `GET/PATCH …/{wid}` (archive by status) |
+| Members | `GET/POST /v1/tenants/{tid}/members`, `GET/PATCH/DELETE …/{uid}` (only owners and operators change, deactivate, reactivate or remove an owner, whether or not that membership is active; the last active owner stays) |
 | Invitations | `POST/GET /v1/tenants/{tid}/invitations`, `POST …/{id}:resend`, `DELETE …/{id}`, `POST /v1/invitations:accept`; unauthenticated: `GET /invitations/accept` (page), `GET /invitations/preview?token=` (§5.1) |
 | Apps | `PUT /admin/v1/apps/{slug}` (apply manifest), `GET /v1/apps` (operators: every app, with its manifest; anyone else: the apps that tenants they are an active member of have enabled or turned off, with the manifest's public part, `store.PublicManifest`, and for a tenant's owner or admin the names of the others, to enable them; an agent's token: those of its tenant), `GET /v1/tenants/{tid}/apps`, `PUT/DELETE /v1/tenants/{tid}/apps/{app}` |
-| App roles | `GET /v1/apps/{slug}/roles` (for operators, and members of a tenant that has or had the app; else 404); operators: `POST /admin/v1/apps/{slug}/roles`, `PATCH/DELETE /admin/v1/apps/{slug}/roles/{name}` (RL-8 to RL-11) |
+| App roles | `GET /v1/apps/{slug}/roles` (for operators, and members of a tenant that has or had the app; else 404); operators: `POST /admin/v1/apps/{slug}/roles`, `GET/PATCH/DELETE /admin/v1/apps/{slug}/roles/{name}` (RL-8 to RL-11) |
 | Grants | `GET/POST /v1/tenants/{tid}/grants`, `DELETE …/{id}` |
 | Users | `GET /v1/me`, `GET /v1/me/tenants[?app=&q=]` (§6), `GET /v1/me/export`, `DELETE /v1/me` (§14.2); operators: `GET /admin/v1/users`, `GET/PATCH/DELETE /admin/v1/users/{uid}`, `POST …/{uid}:revoke-tokens` (§5.3) |
 | Bindings | app: `GET /v1/apps/{app}/bindings[/{service}]?tenant=`, `PUT …/{service}`, `POST …/{service}:ready`, `:deleted`, `/credentials`; operators: `PUT /admin/v1/tenants/{tid}/apps/{app}/bindings/{service}/instance` (§7.9) |
@@ -295,6 +295,10 @@ operator roles for people later.
 | Readiness | operators: `GET /admin/v1/readiness`, `GET /admin/v1/readiness/controls/{id}/tenants`, `GET/POST /admin/v1/evidence`; unauthenticated, off by default: `GET /trust`, `GET /trust.json` (§15) |
 | Internal (Keycloak) | `POST /internal/v1/tenant-choices {user_id, client_id, idp_alias?, session_id?}` → `{mode, items, preselected, chosen?, chosen_at?}` (§6); `POST /internal/v1/token-context` `{user_id, email, email_verified, name, locale, client_id, tenant, workspace, session_started, session_last_use, audience?, acr_level?, idp_alias?}` → claims for the mapper, or `403 {error: access_denied, error_description}`; `POST /internal/v1/mfa-policy {user_id}` → `{required, tenants}`; `POST /internal/v1/sso-login {alias, email, user_id?, name}` → `{tid, tenant, joined}` or 403; bearer `MATURA_INTERNAL_TOKEN` |
 | Health | `GET /healthz/live`, `GET /healthz/ready` |
+
+Lists page with `?limit=` (100; at most 1,000) and `?cursor=`, and answer `next_cursor` only when there is more (the
+audit lists: null on the last page). A record with a version answers it as `ETag`, also to a `GET` of its own, and a
+change with `If-Match` is refused with 412 when it is no longer that; settings never saved have version 0.
 
 The OpenAPI 3.1 document lives in `api/openapi.yaml` and is the source for generated clients;
 `TestOpenAPIMatchesRoutes` fails when a served route is missing from it or a documented one is not served.
