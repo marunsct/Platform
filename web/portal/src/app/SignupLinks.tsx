@@ -274,6 +274,15 @@ export function SignupLinks({
     },
   });
 
+  // from a link too, where links may be made at all
+  const wanted = making || (!!prefill && !!links.data?.allowed);
+  // each opening is a new dialog: nothing of the last link, or of its refusal, is in it
+  const [was, setWas] = useState(false);
+  const [nth, setNth] = useState(0);
+  if (wanted !== was) {
+    setWas(wanted);
+    if (wanted) setNth(nth + 1);
+  }
   const close = () => {
     setMaking(false);
     if (prefill) onClosed?.();
@@ -352,9 +361,9 @@ export function SignupLinks({
         </Table>
       ) : null}
       <NewLinkDialog
+        key={nth}
         tid={tid}
-        // from a link too, where links may be made at all
-        open={making || (!!prefill && !!data?.allowed)}
+        open={wanted}
         initial={prefill}
         maxUses={data?.max_uses ?? 1000}
         onClose={close}

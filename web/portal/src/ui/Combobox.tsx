@@ -47,6 +47,8 @@ export function Combobox({ options, value, onChange, id, placeholder, empty = "N
   };
   const choose = (i: number) => {
     onChange(shown[i]!.value);
+    // as a select says it: a form around it learns that something was chosen
+    root.current?.dispatchEvent(new Event("input", { bubbles: true }));
     close();
   };
   const list = useListbox({ count: shown.length, onChoose: choose, activeId: optionId, disabled: (i) => !!shown[i]?.disabled });

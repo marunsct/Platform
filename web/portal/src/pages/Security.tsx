@@ -24,29 +24,57 @@ function seconds(typed: string, stored: number | null): number | null | undefine
   return Number.isFinite(n) && n > 0 ? Math.round(n * 60) : undefined; // undefined: not a number of minutes
 }
 
+/** What the form shows for a policy. */
+const typed = (p: SecurityPolicy) => ({
+  mfa: p.require_mfa,
+  maxAge: minutes(p.session_max_age),
+  idle: minutes(p.idle_timeout),
+  domains: p.allowed_email_domains.join("\n"),
+  ranges: p.ip_allowlist.join("\n"),
+});
+type Typed = ReturnType<typeof typed>;
+
 const list = (typed: string) => typed.split(/[\s,;]+/).filter(Boolean);
+
+/** The policy was saved by someone else since it was read. */
+const outdated = (e: Error) => e instanceof ApiError && (e.status === 409 || e.status === 412);
 
 function PolicyForm({ tid, policy: p, editable, owner }: { tid: string; policy: SecurityPolicy; editable: boolean; owner: boolean }) {
   const { ep } = useApp();
   const qc = useQueryClient();
   const toast = useToast();
-  const [mfa, setMFA] = useState(p.require_mfa);
-  const [maxAge, setMaxAge] = useState(minutes(p.session_max_age));
-  const [idle, setIdle] = useState(minutes(p.idle_timeout));
-  const [domains, setDomains] = useState(p.allowed_email_domains.join("\n"));
-  const [ranges, setRanges] = useState(p.ip_allowlist.join("\n"));
+  const [form, setForm] = useState(() => typed(p));
+  const set = (change: Partial<Typed>) => setForm((f) => ({ ...f, ...change }));
+  // the policy the form was filled from
+  const [base, setBase] = useState(p);
+  // someone else saved the policy while this form had something typed in it
+  const [changed, setChanged] = useState(false);
+  if (p.version > base.version) {
+    // what was left alone follows the stored policy, so that saving does not undo it; what was typed stays
+    const [before, now] = [typed(base), typed(p)];
+    const kept = Object.fromEntries(Object.entries(form).filter(([k, v]) => v !== before[k as keyof Typed] && v !== now[k as keyof Typed]));
+    setBase(p);
+    setForm({ ...now, ...kept });
+    if (Object.keys(kept).length) setChanged(true);
+  }
+  const { mfa, maxAge, idle, domains, ranges } = form;
   const [invalid, setInvalid] = useState("");
-  // the policy that waits for a yes: it turns the second-factor rule off
-  const [asking, setAsking] = useState<SecurityPolicyBody | null>(null);
+  // the policy that waits for a yes, and the version it was made from: it turns the second-factor rule off
+  const [asking, setAsking] = useState<{ body: SecurityPolicyBody; version: number } | null>(null);
   const save = useMutation({
-    mutationFn: (body: SecurityPolicyBody) => ep.putSecurityPolicy(tid, body, p.version),
+    mutationFn: ({ body, version }: { body: SecurityPolicyBody; version: number }) => ep.putSecurityPolicy(tid, body, version),
     onSuccess: (after) => {
+      setBase(after);
+      setForm(typed(after));
+      setChanged(false);
       qc.setQueryData(keys.securityPolicy(tid), after);
       toast.success("Security policy saved");
     },
     // someone else changed it: read it again, so that the next try starts from what is stored
     onError: (e) => {
-      if (e instanceof ApiError && (e.status === 409 || e.status === 412)) void qc.invalidateQueries({ queryKey: keys.securityPolicy(tid) });
+      if (!outdated(e)) return;
+      setChanged(true);
+      void qc.invalidateQueries({ queryKey: keys.securityPolicy(tid) });
     },
     onSettled: () => setAsking(null),
   });
@@ -56,11 +84,11 @@ function PolicyForm({ tid, policy: p, editable, owner }: { tid: string; policy: 
     const idle_timeout = seconds(idle, p.idle_timeout);
     if (session_max_age === undefined || idle_timeout === undefined) return setInvalid("Give session times as a number of minutes, or leave them empty.");
     setInvalid("");
-    const body = { require_mfa: mfa, session_max_age, idle_timeout, allowed_email_domains: list(domains), ip_allowlist: list(ranges) };
-    if (p.require_mfa && !mfa) return setAsking(body);
-    save.mutate(body);
+    const next = { version: p.version, body: { require_mfa: mfa, session_max_age, idle_timeout, allowed_email_domains: list(domains), ip_allowlist: list(ranges) } };
+    if (p.require_mfa && !mfa) return setAsking(next);
+    save.mutate(next);
   };
-  const error = invalid || (save.error ? errorText(save.error) : "");
+  const error = invalid || (save.error && !outdated(save.error) ? errorText(save.error) : "");
   return (
     <Card className="p-4">
       <form onSubmit={submit} aria-label="Security policy" noValidate>
@@ -72,7 +100,7 @@ function PolicyForm({ tid, policy: p, editable, owner }: { tid: string; policy: 
               description={p.require_mfa && !owner ? "Only owners turn this off." : undefined}
               checked={mfa}
               disabled={p.require_mfa && !owner}
-              onChange={(e) => setMFA(e.target.checked)}
+              onChange={(e) => set({ mfa: e.target.checked })}
             />
             {mfa && !p.require_mfa ? (
               <p role="note" className="text-small text-fg-muted">
@@ -85,18 +113,40 @@ function PolicyForm({ tid, policy: p, editable, owner }: { tid: string; policy: 
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Longest sign-in, in minutes" hint="From 5 minutes to 90 days. Empty: the installation's own limit.">
-              {(id) => <Input id={id} inputMode="decimal" value={maxAge} onChange={(e) => setMaxAge(e.target.value)} />}
+              {(id) => <Input id={id} inputMode="decimal" value={maxAge} onChange={(e) => set({ maxAge: e.target.value })} />}
             </Field>
             <Field label="Sign out after idle, in minutes" hint="From 1 minute to 30 days. Empty: the installation's own limit.">
-              {(id) => <Input id={id} inputMode="decimal" value={idle} onChange={(e) => setIdle(e.target.value)} />}
+              {(id) => <Input id={id} inputMode="decimal" value={idle} onChange={(e) => set({ idle: e.target.value })} />}
             </Field>
             <Field label="Email domains that may be invited" hint="One per line; subdomains count. Empty: any address.">
-              {(id) => <Textarea id={id} rows={3} placeholder="acme.com" value={domains} onChange={(e) => setDomains(e.target.value)} />}
+              {(id) => <Textarea id={id} rows={3} placeholder="acme.com" value={domains} onChange={(e) => set({ domains: e.target.value })} />}
             </Field>
             <Field label="IP allow-list" hint={`Addresses or CIDR ranges members may use the API from, one per line. Empty: anywhere.${owner ? "" : " Only owners change this."}`}>
-              {(id) => <Textarea id={id} rows={3} placeholder="203.0.113.0/24" className="font-mono" readOnly={!owner} value={ranges} onChange={(e) => setRanges(e.target.value)} />}
+              {(id) => <Textarea id={id} rows={3} placeholder="203.0.113.0/24" className="font-mono" readOnly={!owner} value={ranges} onChange={(e) => set({ ranges: e.target.value })} />}
             </Field>
           </div>
+          {changed ? (
+            <InlineAlert
+              tone="warning"
+              role="alert"
+              title="Someone else changed this policy."
+              actions={
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    setForm(typed(p));
+                    setChanged(false);
+                    setInvalid("");
+                    save.reset();
+                  }}
+                >
+                  Load their version
+                </Button>
+              }
+            >
+              What you typed is still here, and saving puts it in place of theirs. The fields you left alone show their version.
+            </InlineAlert>
+          ) : null}
           {error ? (
             <InlineAlert tone="danger" role="alert">
               {error}
@@ -212,7 +262,7 @@ export function SecuritySettings({ tid }: { tid: string }) {
           description="The second factor and session limits apply at the next sign-in or token refresh; the email domains to new invitations; the IP allow-list to members within seconds."
         >
           <QueryView query={policy} forbidden="see the security policy" rows={3}>
-            {(p) => <PolicyForm key={p.version} tid={tid} policy={p} editable={canManage} owner={isOwner} />}
+            {(p) => <PolicyForm key={tid} tid={tid} policy={p} editable={canManage} owner={isOwner} />}
           </QueryView>
         </Section>
       </div>

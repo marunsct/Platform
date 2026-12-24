@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // @vitest-environment jsdom
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { problem, renderPortal, signedIn } from "../test/harness";
 
@@ -74,5 +74,31 @@ describe("removing a domain", () => {
     });
     await screen.findByText("acme.com");
     await waitFor(() => expect(screen.getAllByRole("button", { name: "Remove" })).toHaveLength(n));
+  });
+});
+
+describe("a refusal", () => {
+  const verified = { ...domain, verified: true, verified_at: "2026-01-01T00:00:00Z", last_error: null };
+  const connection = { tenant_id: "t1", alias: "t-acme", protocol: "oidc", display_name: "Acme Okta", sso_only: false, default_tenant_role: "member", version: 3, config: {}, idp_hint: "t-acme", redirect_uri: "https://kc.test/cb", has_client_secret: true };
+
+  it.each([
+    ["Remove", "Remove acme.test?"],
+    ["Disconnect", "Disconnect the identity provider?"],
+  ])("to %s is told in the dialog that asked", async (button, title) => {
+    renderPortal("/t/t1/sso", {
+      ...signedIn("owner"),
+      "GET /v1/tenants/t1/domains": { body: { items: [verified] } },
+      "GET /v1/tenants/t1/sso": { body: connection },
+      "DELETE /v1/tenants/t1/domains/acme.test": problem(409, "conflict", "single sign-on is required"),
+      "DELETE /v1/tenants/t1/sso": problem(409, "conflict", "single sign-on is required"),
+    });
+    fireEvent.click(await screen.findByRole("button", { name: button }));
+    const dialog = within(screen.getByText(title).closest("dialog")!);
+    fireEvent.click(dialog.getByRole("button", { name: button }));
+    expect((await dialog.findByRole("alert")).textContent).toContain("single sign-on is required");
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(screen.getByRole("button", { name: button }));
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });

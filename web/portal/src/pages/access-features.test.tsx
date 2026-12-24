@@ -326,6 +326,24 @@ describe("sign-up links", () => {
     expect(((await screen.findByLabelText("Sign-up link")) as HTMLInputElement).value).toBe(link.url);
   });
 
+  it("start from an empty dialog each time, without the last refusal", async () => {
+    renderPortal("/t/t1/invitations", routes([], { "POST /v1/tenants/t1/signup-links": problem(422, "invalid", "the plan allows no more links") }));
+    const open = async () => fireEvent.click(await within(await section()).findByRole("button", { name: "Turn on" }));
+    const dialog = async () => within(await screen.findByRole("dialog", { name: "New sign-up link" }));
+    await open();
+    let d = await dialog();
+    fireEvent.change(d.getByLabelText("Label"), { target: { value: "Demo" } });
+    fireEvent.change(d.getByLabelText("How many people"), { target: { value: "2" } });
+    fireEvent.click(d.getByRole("button", { name: "Make link" }));
+    await d.findByRole("alert");
+    fireEvent.click(d.getByRole("button", { name: "Cancel" }));
+    await open();
+    d = await dialog();
+    expect(d.getByLabelText("Label")).toHaveProperty("value", "");
+    expect(d.getByLabelText("How many people")).toHaveProperty("value", "25");
+    expect(d.queryByRole("alert")).toBeNull();
+  });
+
   it("are ended with an offer to remove those who joined", async () => {
     const asked: string[] = [];
     const { calls } = renderPortal("/t/t1/invitations", routes([link], {
