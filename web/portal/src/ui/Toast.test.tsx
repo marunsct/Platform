@@ -67,6 +67,17 @@ describe("Toast", () => {
     expect(screen.queryByRole("status")).toBeNull();
   });
 
+  it("does not wait for a pointer that was on one dismissed before it", () => {
+    const { press } = view();
+    press("fail");
+    press("save");
+    fireEvent.mouseEnter(screen.getByRole("alert").parentElement!);
+    // the browser says nothing of a pointer whose element was taken away
+    fireEvent.click(screen.getAllByRole("button", { name: "Dismiss" })[0]!);
+    pass(TOAST_MS);
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
   it("offers one action, which dismisses it", () => {
     const { press } = view();
     press("remove");

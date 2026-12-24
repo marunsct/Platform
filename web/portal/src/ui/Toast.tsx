@@ -101,7 +101,7 @@ function Region({ items, inDialog, dismiss, remove }: RegionProps) {
   }, [inDialog]);
   // a toast that goes from under the pointer or the focus says neither "left" nor "blurred"
   useEffect(() => {
-    if (!items.length) setHovered(false);
+    if (!items.length || items.some((t) => t.leaving)) setHovered(false);
     if (!region.current?.contains(document.activeElement)) setFocused(false);
   }, [items]);
   return (
@@ -113,7 +113,11 @@ function Region({ items, inDialog, dismiss, remove }: RegionProps) {
       onMouseLeave={() => setHovered(false)}
       onFocus={() => setFocused(true)}
       onBlur={(e) => !e.currentTarget.contains(e.relatedTarget) && setFocused(false)}
-      className="pointer-events-none fixed inset-auto right-4 bottom-4 z-50 m-0 flex w-[min(360px,calc(100vw-32px))] flex-col gap-2 overflow-visible border-0 bg-transparent p-0"
+      className={cx(
+        "pointer-events-none fixed inset-auto right-4 bottom-4 z-50 m-0 flex w-[min(360px,calc(100vw-32px))] flex-col gap-2 overflow-visible border-0 bg-transparent p-0",
+        // not on the dialog's buttons: beside a sheet, and at the top of a phone, where dialogs come from the bottom
+        inDialog && "max-sm:top-1 max-sm:bottom-auto sm:in-[.dialog-sheet]:right-[min(536px,calc(100vw-376px))]",
+      )}
     >
       {items.map((t) => (
         <Toast key={t.id} item={t} paused={hovered || focused} dismiss={dismiss} remove={remove} />

@@ -126,25 +126,20 @@ function PolicyForm({ tid, policy: p, editable, owner }: { tid: string; policy: 
             </Field>
           </div>
           {changed ? (
-            <InlineAlert
-              tone="warning"
-              role="alert"
-              title="Someone else changed this policy."
-              actions={
-                <Button
-                  size="sm"
-                  onClick={() => {
-                    setForm(typed(p));
-                    setChanged(false);
-                    setInvalid("");
-                    save.reset();
-                  }}
-                >
-                  Load their version
-                </Button>
-              }
-            >
-              What you typed is still here, and saving puts it in place of theirs. The fields you left alone show their version.
+            <InlineAlert tone="warning" role="alert" title="Someone else changed this policy.">
+              <p>What you typed is still here, and saving puts it in place of theirs. The fields you left alone show their version.</p>
+              <Button
+                size="sm"
+                className="mt-2"
+                onClick={() => {
+                  setForm(typed(p));
+                  setChanged(false);
+                  setInvalid("");
+                  save.reset();
+                }}
+              >
+                Load their version
+              </Button>
             </InlineAlert>
           ) : null}
           {error ? (
