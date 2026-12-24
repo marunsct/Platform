@@ -1,7 +1,7 @@
 # Handover
 
-*Last updated 2026-12-01. Read this first when starting work on Matura in a new project or session. Update it at the
-end of every sprint.*
+*Last updated 2026-12-24. Read this first when starting work on Matura in a new project or session, then
+[AGENTS.md](AGENTS.md) for the layout, the tests and the rules. Update it at the end of every sprint.*
 
 ## 1. What Matura is
 
@@ -18,147 +18,52 @@ self-hosted, open standards, nothing phones home).
 
 ## 2. Status
 
-### Now (2026-12-01): the backend review is built
+Version 1.0 is not released: no image, chart or SDK package is published, and `CHANGELOG.md` keeps the notes under
+"1.0.0 (unreleased)". What an upgrade from earlier code needs is in [upgrading](docs/guide/upgrade.md).
 
-Every item of the [backend review](docs/review/2026-11-29-backend.md) (waves 1 to 3) is built on `launch-readiness`.
-Rounds two and three were committed on 2026-12-01. What changed for operators and app developers is in
-[CHANGELOG.md](CHANGELOG.md) and [upgrading](docs/guide/upgrade.md) (migrations up to 0099). The third round:
+### What is built
 
-- Lists of `/v1` and snapshots come in pages; a snapshot over 5,000 rows needs `limit`. Update apps' SDKs before
-  maturad.
-- Problem types are `urn:matura:problem:<name>`; contract §12 says what is frozen at 1.0.
-- `maturad migrate --check`, the `schema_compat` table (0097) and `maturad reconcile`.
-- Access tokens over 10 minutes or without `iat` are refused; revocations allow 5 s of clock difference; the internal
-  token can be changed without an outage.
-- Imports and key rewraps as jobs (0098); `matura import` follows them.
-- `If-Match` on workspaces, members and app roles; `PATCH` of a tenant changes `status` or `assistant` alone.
-- Tenant exports hold more sections; erasure removes SCIM records too (0099).
-- Matura's Keycloak image must be rebuilt (event listener, sign-in metrics).
+- **Identity.** Keycloak 26.8 with Matura's extension and sign-in theme: password, passkeys, Google and GitHub, second
+  factors with recovery codes, single sign-on per organisation (OIDC, SAML) with verified domains, SCIM 2.0, the
+  organisation chooser. Operators need a second factor.
+- **Tenancy and access.** Organisations, workspaces, members, invitations, sign-up links, import from Auth0, Clerk and
+  Keycloak. Access to an app only through roles and role collections; OpenFGA for permissions on single records
+  (optional); access reviews; consent per app for agents; revocation of tokens before they expire.
+- **Apps.** A manifest, applied in the portal or with `matura app apply`; signed webhooks, a change feed and snapshots;
+  storage per organisation (shared tables, schema or database, on PostgreSQL and Valkey); a data map, by which rows are
+  counted, exported, deleted and erased; isolation levels from dated evidence; SDKs for Python, TypeScript and Go; the
+  contract SQL and the conformance kit for any other language.
+- **Portals.** The admin portal and the operator area at `/portal/`, a portal per organisation at `/portal/o/<name>`,
+  and the [Portal API](docs/spec/04-portal-api.md) for an organisation's own. An in-product assistant, off by default.
+- **Evidence.** A tamper-evident audit log per organisation, streamed to a SIEM; readiness controls, trust page, policy
+  templates and OSCAL; usage metering and export to Stripe, Lago or OpenMeter; keys per organisation under a key service.
+- **Operations.** Helm chart, backups with restore tests, metrics, alerts and runbooks; `matura login`, `doctor`,
+  `check` and `token`; signed releases by tag. Migrations run to `0116_usage_billed.sql`;
+  `maturad migrate --check` says beforehand whether the versions now serving can stay.
 
-Open:
+### What proves it
 
-- `deploy/test-backup.sh` passed on 2026-12-01 (the owner allowed it). It found that GPG run inside a container whose
-  process 1 is Postgres restarts the database; the script now refuses that and the guides run it from a container of
-  its own. The documented Compose commands themselves and a full restore of an installation are untested.
-- The internal-token rotation, `maturad reconcile` against a restored installation, the chart's backup CronJobs and
-  an upgrade on a cluster are untested; the documents say so where they describe them.
+CI runs the Go, portal, SDK and Java tests, the chart and Compose checks, backup and restore, the vulnerability scans and
+the live Keycloak tests (`.github/workflows/ci.yml`). `scripts/e2e.sh` runs the whole product on the Compose stack
+([end-to-end tests](docs/guide/end-to-end-tests.md)). Each operator guide says what was run and what is untested.
 
-### Earlier (2026-11-30): portals, role collections, linking, assistant forms
+### What is open
 
-Built on `launch-readiness` (uncommitted when this was written), from the plans
-[portals, role collections and linking](docs/review/2026-11-30-portals-roles-linking.md) and
-[assistant UX](docs/review/2026-11-30-assistant-ux.md) §12:
+- **Not done yet:** an installation or upgrade on a real cluster, a full restore of an installation, load tests, a
+  penetration test, and runs against live cloud key services, billing providers and Google or GitHub clients.
+- **Not built:** the gateway (integration level 0, [ADR 0013](docs/adr/0013-matura-gateway.md)) and what each guide lists
+  under "Not built yet".
+- **The owner's:** a security contact and support period (`SECURITY.md`), the trademark and domain checks (§4), the
+  accounts and environments that the first item needs, and the first release ([how](docs/guide/releasing.md)).
 
-- **A portal per organisation** for members at `/portal/o/<name>` with branding (Settings › Portal), where members
-  land; an organisation's **own portal** as a Keycloak client `matura-portal-<id>` on the read-only
-  [Portal API](docs/spec/04-portal-api.md) with CORS, `@matura/sdk/portal` and `sdk/portal-starter`;
-  `MATURA_EXTERNAL_PORTALS`. Guide: [docs/guide/portals.md](docs/guide/portals.md).
-- **Access only through roles and role collections** (migrations 0073, 0075): only owners hold an app's owner role
-  implicitly; nothing is granted by default; a new organisation follows this from creation; for each existing one a
-  one-time change, run by the leader after migration, turns admins' implicit roles into grants and revokes nothing;
-  owners review on `/t/<id>/apps?review=defaults`.
-  [Upgrade notes](docs/guide/upgrade.md#portals-role-collections-and-linking-migrations-0072-to-0075-0091-and-0092).
-- **Sign-in methods** on My account: connect Google or GitHub (`idp_link`), disconnect through maturad (migration
-  0074); the realm update adds the link events and the console's home address.
-- **Assistant task forms** (migrations 0091, 0092): five server-written forms; submitting makes a card, nothing runs
-  until it is confirmed. Recipes and evaluation cases: `docs/assistant/`.
-- Open: there is no operator button to turn off one organisation's portal (the admin route exists). The owner's own
-  website as `demo`'s portal and the AgentCanvas `matura_tenant` fix (plan §1.4, §1.7) belong to their own
-  repositories and are not tracked here. Linking was not tried with real Google or GitHub clients from this
-  repository's documents.
-
-### Earlier (2026-11-26)
-
-- An end-to-end review ([doc 22](docs/plan/22-launch-readiness-plan.md)) found that Matura was not ready to launch and
-  listed the work to 1.0. It is being done on the branch `launch-readiness`, which also merges the work of 2026-10-18
-  and the move to ports 6001 to 6006. `main` does not yet hold it.
-- The security and reliability items are built and merged there; release engineering, documents and proof follow.
-  Doc 22 §10 has the status and what is left for the owner. What changed for operators and app developers is in
-  [CHANGELOG.md](CHANGELOG.md) (1.0, unreleased).
-- Operator documents: [upgrading](docs/guide/upgrade.md), [backups](docs/guide/backup.md),
-  [key rotation](docs/guide/key-rotation.md), [monitoring and alerts](docs/guide/alerts.md),
-  [sizing](docs/guide/sizing.md). Each says what was executed and what is untested.
-- Building and testing without a local Go is described in doc 22 §2.4 (use the Go version in `go.mod`).
-
-### History (to 2026-10-18)
-
-- The plan is draft PR [#1](https://github.com/marunsct/Platform/pull/1) (branch `claude/project-thread-wirnvh`):
-  `docs/plan/` 00–19, `docs/adr/` 0001–0005, `docs/research/`.
-- 2026-10-16: the owner asked for the end-to-end plan, functional and technical specifications, and to start
-  development. Branch `claude/project-thread-nhbr1g` (stacked on PR #1) adds `docs/plan/20` (delivery plan, which
-  re-orders doc 13 so DevFlow and AgentCanvas sign in early), `docs/spec/01–03`, ADRs 0006 (data placement: shared,
-  schema or database, managed by the app or by Matura) and 0007 (shared `matura_*` contract tables), and the first
-  code: TS1 and most of TS2.
-- **Built (TS1/TS2):** Go module; `maturad` with tenants, workspaces, members (last-owner rule), apps from manifests,
-  roles, grants, tenant apps with placement selection (plan-required mode wins); Postgres schema with forced RLS on
-  tenant-owned tables (fails closed), version sequence and outbox; dev and OIDC authentication; problem+json;
-  If-Match; Compose (Postgres, Keycloak realm, Mailpit, maturad); CI workflow; tests incl. the cross-tenant suite.
-- 2026-10-16 (later): the owner asked for role definitions to be managed in Matura and for integration to work from
-  any language. ADR 0008 (permission catalogue in the manifest, roles created/edited/deleted in Matura, `perms`
-  claim, `matura_app_role` contract table) and ADR 0009 (levels 0–3 over OIDC, JWT, SQL, HTTPS, CloudEvents; SDKs
-  optional; conformance kit; sprint TS7e) are written, and role management is built (migration 0002, role API).
-- 2026-10-16: PRs #1 and #2 merged into `main`; development continues in a new PR from `claude/project-thread-nhbr1g`.
-  It adds operator endpoints for plans and database servers (`/admin/v1/plans`, `/admin/v1/db-servers`, with a
-  connection test), envelope-encrypted secrets (`internal/secrets`, AES-256-GCM under `MATURA_KEK`; the admin
-  password is never returned, only a fingerprint), and `Idempotency-Key` on every POST (migration 0003).
-- 2026-10-17: the owner asked to plan and build the rest of the product and for an app design guide. Added
-  `docs/plan/21` (what finished means and the M1 build sequence) and `docs/guide/designing-apps-for-matura.md`.
-  Owner decision: **AgentCanvas is the first app (TS9a in M1); DevFlow moves to M2.**
-- **Built 2026-10-17:** `/v1/me/tenants`; operator users (search, deactivate, delete with anonymisation); app
-  secrets (HTTP Basic for app backends); outbox sequencer (`seq` in commit order), change feed and snapshot per app
-  with per-app filtering; webhook endpoints with an in-order, signed relay (one leader, backoff, give-up after 24 h);
-  migration 0004; `internal/events` (CloudEvents envelope, `Matura-Signature`).
-- **Also built 2026-10-17:** token claims (`POST /internal/v1/token-context`) and the Keycloak mapper
-  (`keycloak/extensions`, `make keycloak-ext`); realm client `agentcanvas` with the mapper on the client (not a realm client scope: listing scopes in the import drops Keycloak's built-in `basic`, `profile`, `email`, `web-origins`); Python SDK
-  (`sdk/python`, `uv run pytest` there; Postgres too with `MATURA_TEST_DATABASE_URL`); shared test vectors;
-  `scripts/e2e_python_sdk.py` (passes against a local maturad).
-- **OpenAPI:** `api/openapi.yaml` covers every route; `TestOpenAPIMatchesRoutes` keeps it in step with the router.
-- **AgentCanvas on Matura (TS9a), 2026-10-17:** draft marunsct/AgentCanvas#49 (v0.27.0, branch
-  `claude/project-thread-nhbr1g`): `AGENTCANVAS_AUTH_MODE=matura`, permissions `canvas.read`/`inbox.review`/
-  `workflow.build`/`org.admin` mapped onto its four roles, webhooks at `/v1/matura/events`, change feed, vendored SDK,
-  `matura/manifest.json`. Ask the owner before merging it (not covered by AgentCanvas's sprint merge grant).
-- **Data placement (TS7b), 2026-10-17:** `internal/placement` provisioner (run by maturad), placement endpoints, migration
-  0006; `TestPlatformManagedPlacements` provisions all three modes on the test server and checks tenants cannot
-  reach each other's schema or database.
-- **Invitations and email (TS6), 2026-10-17:** invitation API and accept page (`internal/api/invitations.go`,
-  `accept.html`), default roles on joining (RL-4), email outbox and SMTP mailer (`internal/mail`), migration 0007;
-  `TestInvitations`. Temporary-password delivery and bulk CSV were added on 2026-10-18 (§5.1).
-- **End to end, 2026-10-17:** `scripts/e2e_invite_signup.mjs` (Playwright) passed against Keycloak 26.4 with the
-  extension, maturad (OIDC) and Mailpit: owner invites, invitee signs up on the accept page, verifies email, joins
-  with the invited AgentCanvas role, and the AgentCanvas token carries `tid`, `roles`, `perms`.
-- **Conformance kit, 2026-10-17:** `matura-conformance` with a sample notes app in its tests (honest passes all 21 checks; each leak fails its check). Not yet checked: feed catch-up, version ordering, `tenant-not-ready`.
-- **TypeScript SDK, 2026-10-17:** `sdk/typescript` (`npm test`: 67 tests incl. all vectors on node:sqlite; Postgres
-  dialect not yet run against a server). Known gap in both SDKs: placement events set `data_mode` without a version
-  check, so a late replay of an older placement could overwrite a newer mode.
-- **Conformance on AgentCanvas, 2026-10-17:** 19/19 pass after fixing `role_for` in AgentCanvas#49 (a role skipping a rung no longer maps upward).
-- **2026-10-17/18, owner grant:** build the complete product without waiting for permission (merging included);
-  **do not touch DevFlow**. Built and merged on `claude/project-thread-nhbr1g`: Go SDK, Helm chart, backups,
-  metrics, audit log, operator console backend, portal, data rights, readiness and trust page, MFA and sessions,
-  tenant SSO, OpenFGA, SCIM, agent identity (migrations 0008–0015; spec 02 §13–§20). AgentCanvas#50 (workspaces,
-  RLS, portal links, audit sink, v0.28.0) merged into AgentCanvas `main`. Full status and gaps: doc 21 §5.
-- **End to end, 2026-10-18:** onboarding, identity (sessions, MFA, SSO) and AgentCanvas conformance all pass against a
-  real Keycloak. The run found pool starvation (fixed in `store.Open`) and the realm's hard-coded SMTP host (now env).
-- **Built 2026-10-18 on `portal-agents-scim-audit` (migrations 0016–0023):** portal pages for agents, directory sync,
-  audit log and SSO (source only); SCIM Bulk and per-connection audit; instant token revocation (§21) in API and
-  all SDKs; agent consent (§20.5); KEK providers (Vault Transit, AWS KMS, GCP KMS, Azure Key Vault), per-tenant keys,
-  BYOK and crypto-shredding (§9); metering, quotas and billing export to Stripe/Lago/OpenMeter (§22); access reviews
-  (§18.4); AI oversight records and EU AI Act / ISO 42001 readiness mapping (§20.6); temporary-password and bulk
-  invitations (§5.1); `matura import` from Auth0/Clerk/Keycloak (§5.1.1); `:list-users` (who has access);
-  `matura-mockidp`; sealed export bundles; whitepaper and questionnaire templates. Full Go suite passes with
-  `-race` against PostgreSQL 16; TS SDK 75/75. Doc 21 §5 lists what is left.
-- **Left for the owner (cannot be done in the cloud workspace, npm and most networks blocked):** build the portal
-  (`cd web/portal && npm ci && npm run typecheck && npm test && npm run build`, commit `internal/portal/dist`); run
-  the Python SDK suite (`uv run pytest`); build the Keycloak extension and rerun the e2e scripts against a real
-  Keycloak (SSO-only enforcement with break-glass and step-up `acr` need Java work in `keycloak/extensions`); real
-  cloud KMS and billing-provider accounts; a Kubernetes install, load tests at doc 17 scale, a DR game day, an
-  external pen test, and the 1.0 release. DevFlow (TS7d) only when the owner asks.
-- **2026-10-18, account move:** the owner is continuing from another account. What is pending (AgentCanvas#36,
-  Dependabot PRs, DevFlow branches), the merge order and next steps: [docs/handover/2026-10-18-account-move.md](docs/handover/2026-10-18-account-move.md).
+How the product got here, sprint by sprint: the changelog, [docs/plan](docs/plan/README.md),
+[docs/review](docs/review) and the [handover of 2026-10-18](docs/handover/2026-10-18-account-move.md).
 
 ## 3. Where to read
 
 | Need | Document |
 |---|---|
+| What is true now | [docs/spec](docs/spec/README.md), then the [guides](docs/guide/README.md); the numbered documents below are plans |
 | What and why | 16 product definition, 19 research findings |
 | How it performs | 17 performance and concurrency (rule: the app never waits on Matura) |
 | How it looks | 18 UI and design system |
@@ -173,6 +78,7 @@ Built on `launch-readiness` (uncommitted when this was written), from the plans
 - 2026-10-11: renamed from "Tenantry" to **Matura**. GitHub org `matura-dev` and npm/PyPI `matura` were free on that
   date; trademark (classes 9/42) and domain checks are still open.
 - 2026-10-12: Matura moves into its own Claude project, separate from AgentCanvas.
+- 2026-10-17: AgentCanvas is the first app on Matura. DevFlow waits until the owner asks for it.
 
 ## 5. Rules
 
@@ -199,9 +105,3 @@ own (T5: workspace columns and RLS on its tables); everything else becomes Matur
 > for any app. Read HANDOVER.md first and keep it updated at the end of every sprint. Follow the plan in docs/plan
 > (roadmap: doc 13) and the licence policy (OSI only). Do not implement or merge anything the owner has not approved.
 > AgentCanvas (marunsct/AgentCanvas) is the first app and lives in a separate project.
-
-## 8. Known environment quirks (from the AgentCanvas project)
-
-- GitHub Actions had no runners from 2026-10-08; PR checks failed without running. Verify locally.
-- The cloud git proxy prints "This repository moved" on push to `marunsct/Platform`; the push still succeeds.
-- The cloud git proxy refuses remote branch deletion.

@@ -27,7 +27,8 @@ services:
       - ./init-db.sql:/docker-entrypoint-initdb.d/init-db.sql:ro
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "postgres"]
+      # over TCP: while a first start runs init-db.sql, the server answers on its socket only
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
       interval: 2s
       retries: 30
 
@@ -163,6 +164,7 @@ services:
 
   maturad:
     build: { context: ../.., dockerfile: Dockerfile }
+    restart: on-failure
     environment:
       MATURA_ENV: development
       MATURA_AUTH: ${MATURA_COMPOSE_AUTH:-dev}  # switch to oidc once the realm's users exist; see docs/spec/02 §4

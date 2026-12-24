@@ -8,7 +8,8 @@ A release is made by pushing a tag. `.github/workflows/release.yml` then runs ev
 | Control plane image, linux/amd64 and linux/arm64 | `ghcr.io/<owner>/maturad:X.Y.Z` |
 | Keycloak with Matura's extension, linux/amd64 and linux/arm64 | `ghcr.io/<owner>/matura-keycloak:X.Y.Z` |
 | Helm chart | `oci://ghcr.io/<owner>/charts/matura`, version `X.Y.Z` |
-| GitHub release | the changelog's notes, with the chart attached |
+| Command-line tools (`matura`, `matura-conformance`) as an image, linux/amd64 and linux/arm64 | `ghcr.io/<owner>/matura-cli:X.Y.Z` |
+| GitHub release | the changelog's notes, with the chart and the tools' binaries attached, and `checksums.txt` with its signature |
 
 Images carry an SBOM and build provenance as attestations. Images and chart are signed with
 [cosign](https://docs.sigstore.dev/), keyless: the signature names the release workflow and the tag. No signing key
@@ -38,8 +39,8 @@ move its tag: release the next version.
 
 ### First release of a repository
 
-`ghcr.io` creates packages as private. After the first release, make `maturad`, `matura-keycloak` and `charts/matura`
-public in each package's settings (or give clusters a pull secret). A fork releases to its own owner, and its chart
+`ghcr.io` creates packages as private. After the first release, make `maturad`, `matura-keycloak`, `matura-cli` and
+`charts/matura` public in each package's settings (or give clusters a pull secret). A fork releases to its own owner, and its chart
 installs its own images.
 
 ## Go SDK tags
@@ -63,12 +64,20 @@ The TypeScript and Python packages are not published by this workflow.
 ```sh
 identity=https://github.com/<owner>/Platform/.github/workflows/release.yml@refs/tags/vX.Y.Z
 issuer=https://token.actions.githubusercontent.com
-for artefact in maturad matura-keycloak charts/matura; do
+for artefact in maturad matura-keycloak matura-cli charts/matura; do
   cosign verify "ghcr.io/<owner>/$artefact:X.Y.Z" --certificate-identity "$identity" --certificate-oidc-issuer "$issuer"
 done
 docker buildx imagetools inspect ghcr.io/<owner>/maturad:X.Y.Z --format '{{ json .SBOM }}'
 docker buildx imagetools inspect ghcr.io/<owner>/maturad:X.Y.Z --format '{{ json .Provenance }}'
 docker run --rm ghcr.io/<owner>/maturad:X.Y.Z version
+```
+
+The binaries, from the folder you downloaded them to with `checksums.txt` and `checksums.txt.sigstore.json`:
+
+```sh
+cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json \
+  --certificate-identity "$identity" --certificate-oidc-issuer "$issuer"
+sha256sum --check --ignore-missing checksums.txt
 ```
 
 ## Checks and dependency updates

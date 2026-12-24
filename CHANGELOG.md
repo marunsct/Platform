@@ -818,6 +818,10 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Fixed
 
+- **README:** the Kubernetes command names `trustedProxies`, tags the images by commit and needs no mail login; the quick
+  start says who to sign in as.
+- `make test` stops with a message when it has no PostgreSQL to test against. The Compose health checks ask PostgreSQL
+  over TCP, maturad starts again if it fails there, and the data agent's example waits for a database that answers.
 - Portal: invitation dialogs say whether this installation sends email (`mail` in `/portal/config.json`); an
   organisation's audit log leaves its own address out of each target; the operator's pages say organisation throughout,
   offer no support request where the organisation allows none, and no longer show Suspend as the main action. On a phone,
@@ -1018,6 +1022,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Added
 
+- **[AGENTS.md](AGENTS.md)** for coding agents (layout, tests, rules, integrating an app) and `llms.txt`, an index of the
+  guides. The README starts maturad without Docker too, and names the supported browsers.
 - **Helm chart:** `restore.reconcile.enabled` starts everything but maturad after a restore and runs `maturad reconcile`
   ([backups](docs/guide/backup.md#reconcile-after-a-restore)); `keycloak.updateStrategy`; pull policies for Keycloak and
   OpenFGA.

@@ -5,6 +5,9 @@ Issues and pull requests are welcome. All contributions are under Apache-2.0 and
 [docs/adr/](docs/adr/README.md). Dependencies must follow the [licence policy](docs/adr/0002-licence-policy.md).
 Report security problems privately ([SECURITY.md](SECURITY.md)).
 
+[AGENTS.md](AGENTS.md) is the short version, for coding agents and for a first look: the layout, how to test on a small
+machine and the rules that are easy to miss.
+
 ## Set up
 
 You need the Go version in `go.mod`, PostgreSQL 16 for the tests, and Docker for the Compose stack. The portal and the
@@ -12,7 +15,7 @@ TypeScript SDK need Node.js and npm, the Python SDK needs `uv`, the Keycloak ext
 
 | Part | Test |
 |---|---|
-| Control plane | `make test` (starts a throwaway local Postgres), or set `MATURA_TEST_DATABASE_URL` to a superuser URL and run `go test -race ./...` |
+| Control plane | `make test` (starts a throwaway local Postgres, and stops if there is no PostgreSQL on the machine), or set `MATURA_TEST_DATABASE_URL` to a superuser URL and run `go test -race ./...` |
 | Go SDK (its own module) | `cd sdk/go && go test -race ./...` |
 | Python SDK | `cd sdk/python && uv run pytest` (Postgres tests need `MATURA_TEST_DATABASE_URL`) |
 | TypeScript SDK | `cd sdk/typescript && npm ci && npm test` |
