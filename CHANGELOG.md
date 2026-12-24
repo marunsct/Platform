@@ -821,6 +821,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Fixed
 
+- The first sign-in with a temporary password to an organisation whose plan is full is refused in words (`plan_limit`)
+  instead of failing; the invitation waits until there is room.
 - **README:** the Kubernetes command names `trustedProxies`, tags the images by commit and needs no mail login; the quick
   start says who to sign in as.
 - `make test` stops with a message when it has no PostgreSQL to test against. The Compose health checks ask PostgreSQL

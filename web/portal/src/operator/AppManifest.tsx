@@ -152,7 +152,7 @@ function Hook({ result: r }: { result: ApplyResult }) {
 /** What the app says it holds in its own databases, and who deletes it (ADR 0012 §3): read-only. */
 function DataLine({ result: r }: { result: ApplyResult }) {
   const d = r.app.manifest.data;
-  const deletion = r.changes.filter((c) => c.effect === "deletion");
+  const deletion = r.changes.filter((c) => c.effect === "deletion" || c.effect === "erasure");
   if (!d && !deletion.length) return null;
   const by = (b?: string) => (b === "matura" ? "Matura deletes them" : b === "agent" ? "Matura's agent beside the app deletes them" : "the app deletes them itself");
   return (

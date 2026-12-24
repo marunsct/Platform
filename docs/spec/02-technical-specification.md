@@ -331,7 +331,7 @@ The OpenAPI 3.1 document lives in `api/openapi.yaml` and is the source for gener
   once (`Cache-Control: no-store`); it is emailed only to `deliver_to` when given. A failed save deletes the
   account again. The account's first token issuance accepts the invitation (§6), granting the invited roles, until
   `expires_at` (72 hours); after it, a sign-in by an account that belongs to no tenant is refused with
-  `temporary_password_expired`.
+  `temporary_password_expired`, or with `plan_limit` while the tenant's plan has no room; the invitation then waits.
 - **Bulk:** `POST /v1/tenants/{tid}/invitations:bulk` with a CSV body (header `email` and optionally `tenant_role`,
   `app_roles` as `app:role;app:role`, `deliver_to`; up to 500 rows) creates link invitations, one result per row.
 - **Token:** 32 random bytes, base64url, in the link `MATURA_INVITE_ACCEPT_URL?token=…`; only its SHA-256 is stored.

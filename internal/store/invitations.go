@@ -732,7 +732,8 @@ func acceptPending(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, inv Invit
 
 // AcceptTempPasswordInvitations joins an account maturad created for a temporary-password invitation to its
 // tenant at the account's first sign-in (token issuance). An invitation past its expiry refuses the sign-in
-// (temporary_password_expired) while the account belongs to no tenant yet.
+// (temporary_password_expired) while the account belongs to no tenant yet, and so does a tenant whose plan has no room
+// (plan_limit).
 func (s *Store) AcceptTempPasswordInvitations(ctx context.Context, userID uuid.UUID) error {
 	type pending struct {
 		tenant  uuid.UUID
@@ -755,7 +756,7 @@ func (s *Store) AcceptTempPasswordInvitations(ctx context.Context, userID uuid.U
 	if err != nil || len(list) == 0 {
 		return err
 	}
-	accepted, expired := 0, 0
+	accepted, expired, full := 0, 0, 0
 	for _, p := range list {
 		if p.expired {
 			expired++
@@ -779,18 +780,26 @@ func (s *Store) AcceptTempPasswordInvitations(ctx context.Context, userID uuid.U
 			_, err = acceptPending(ctx, tx, p.tenant, inv, userID)
 			return err
 		})
+		var limit *LimitError
+		if errors.As(err, &limit) { // the invitation waits for room
+			full++
+			continue
+		}
 		if err != nil {
 			return err
 		}
 		accepted++
 	}
-	if accepted == 0 && expired > 0 {
+	if accepted == 0 && expired+full > 0 {
 		var member bool
 		if err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
 			return tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM membership WHERE user_id = $1 AND status = 'active')`,
 				userID).Scan(&member)
 		}); err != nil {
 			return err
+		}
+		if !member && full > 0 {
+			return refuse("plan_limit", "this organisation has no room for more members; ask its admin")
 		}
 		if !member {
 			return refuse("temporary_password_expired", "this temporary password expired; ask your administrator to invite you again")

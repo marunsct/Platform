@@ -254,6 +254,7 @@ var statusNotAnswered = map[string]map[int]string{
 	"POST /admin/v1/users:import":             {402: "a person's result in the answer"},
 	"POST /v1/tenants/{tid}/invitations:bulk": {402: "an address's result in the answer"},
 	"POST /internal/v1/sso-login":             {402: "answered as 403 access_denied, plan_limit"},
+	"POST /internal/v1/token-context":         {402: "answered as 403 access_denied, plan_limit"},
 	"POST /scim/v2/tenants/{tid}/Users":       {402: "answered as 403, a SCIM error"},
 	"POST /scim/v2/tenants/{tid}/Bulk": {402: "answered as 403, a SCIM error", 409: "an operation's result in the answer",
 		503: "an operation's result in the answer"},
