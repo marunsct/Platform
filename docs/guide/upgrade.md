@@ -556,8 +556,8 @@ It breaks no earlier build of 1.0. What changes for you:
 - **Access tokens that live longer than 10 minutes are refused** (401, naming the setting). The shipped realm issues
   5-minute tokens. Before upgrading, look at the realm's access token lifespan and at clients that override it
   (Keycloak: Realm settings, Tokens; a client's Advanced tab). Shorten them, or set `MATURA_MAX_TOKEN_LIFETIME`
-  (chart `maturad.maxTokenLifetime`, at most 24h). Above 10 minutes apps are exposed: their SDKs forget a revocation
-  after 15 minutes. A token without an `iat` claim is refused too (Keycloak always sets it).
+  (chart `maturad.maxTokenLifetime`, at most 24h). Above 10 minutes an app must load or poll the revocation list:
+  one fed by webhooks alone forgets a revocation after 15 minutes. A token without an `iat` claim is refused too (Keycloak always sets it).
 - **A token issued within 5 seconds after a revocation is refused**, as one issued before it, to allow for Keycloak's
   clock being ahead of the database's. A person who signs in again in those seconds is asked once more.
 - A start with `MATURA_MIGRATE_DATABASE_URL` set now checks the schema after migrating, as a start without it does.

@@ -218,7 +218,8 @@ the optional package `maturapg`, which is the only one that builds pgx.
 
 3. **Check on the server, hide in the UI.** The UI may hide a button when `perms` lacks it; the API must still refuse.
 4. **Keep permissions coarse enough to understand.** 10–40 per app is typical. Above 40 a token carries `perms_ref`
-   and the SDK reads the role table instead.
+   and the SDK reads the role table instead: give the verifier the source (`RolePermissions` in the SDK's README), or
+   permission checks answer 500 for such a token.
 5. **Simple record rules stay in your code.** "Only the author may delete a draft" is a check on your own data
    (`created_by = p.user_id`). Sharing per record (folders, documents, projects shared with people and groups) goes
    to Matura's resource permissions (§6.1).
@@ -335,6 +336,7 @@ Rules behind it:
    `nullif(current_setting(…, true), '')` is NULL when nothing is set (a connection that had a setting before reads
    it back as an empty string), so a forgotten tenant returns **no rows**, not all.
 6. The app connects as a role **without** `BYPASSRLS` that owns no tables; migrations run as the owner role.
+   One role for both means no isolation: the SDKs check the role on first use and log an error (`CheckRuntimeRole`).
 7. Tables that are not tenant-owned (feature catalogues, country lists) have no `tenant_id` and no policy; keep them
    few and obviously global.
 
@@ -765,7 +767,7 @@ Apply is idempotent and order-independent because of the version rule, so retrie
 **Revoked tokens** (a member removed, a sign-out) are refused only by processes that have heard of the revocation;
 the rest accept the token until it expires, at most 5 minutes after it was issued. A webhook reaches one replica, so
 start the SDK's revocation poll in every process (contract §2.2): `go revs.Poll(ctx, client, "notes", 0, onError)` in
-Go, `revs.poll(api, "notes", { signal })` in TypeScript, `asyncio.create_task(revs.poll(api))` in Python.
+Go, `revs.poll(api, "notes", { signal })` in TypeScript, `asyncio.create_task(revs.poll(api))` in Python (`revs.poll_in_thread(api)` without an event loop).
 
 ## 9. User interface
 
