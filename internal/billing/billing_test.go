@@ -51,8 +51,27 @@ func TestStripeStopsAtTheFirstFailureAndSkipsDuplicates(t *testing.T) {
 	if n != 3 || !errors.As(err, &e) || e.Status != 503 {
 		t.Fatalf("sent %d, %v", n, err)
 	}
-	if long := stripeIdentifier(strings.Repeat("a", 150)); len(long) != 100 {
+	if long := stripeIdentifier(store.BillableUsage{EventID: strings.Repeat("a", 150)}); len(long) != 64 {
 		t.Fatalf("identifier length %d", len(long))
+	}
+}
+
+// TestStripeIdentifier: at most 100 characters, different for two tenants, and unchanged where an earlier maturad may
+// have sent the event or where the form it used tells tenants apart.
+func TestStripeIdentifier(t *testing.T) {
+	app := uuid.NewString()
+	id := func(event string) string { return uuid.NewString() + ":" + app + ":" + event }
+	for _, n := range []int{1, 26, 27, 36, 50, 51, 200} {
+		event := strings.Repeat("e", n)
+		a, b := id(event), id(event)
+		x, y := stripeIdentifier(store.BillableUsage{EventID: a}), stripeIdentifier(store.BillableUsage{EventID: b})
+		earlier := a[max(len(a)-100, 0):]
+		if x == y || len(x) > 100 || (x == earlier) != (n <= 50) {
+			t.Errorf("event ids of %d characters: %s and %s", n, x, y)
+		}
+		if got := stripeIdentifier(store.BillableUsage{EventID: a, EarlierID: true}); got != earlier {
+			t.Errorf("sent by an earlier version, %d characters: %s", n, got)
+		}
 	}
 }
 

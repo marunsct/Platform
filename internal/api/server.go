@@ -436,6 +436,7 @@ func (s *Server) Handler() http.Handler {
 	s.handle(api, "GET /admin/v1/tenants/{tid}/billing", s.getBillingCustomer)
 	s.handle(api, "PUT /admin/v1/tenants/{tid}/billing", s.putBillingCustomer)
 	s.handle(api, "GET /admin/v1/billing/exports", s.billingExports)
+	s.handle(api, "POST /admin/v1/billing/exports/{provider}", s.billingExportAction) // {provider}:rewind
 	s.handle(api, "GET /admin/v1/billing/dead-letters", s.listDeadLetters)
 	s.handle(api, "POST /admin/v1/billing/dead-letters:replay", s.replayDeadLetters)
 	s.handle(api, "POST /admin/v1/billing/dead-letters/{id}", s.deadLetterAction) // {id}:replay

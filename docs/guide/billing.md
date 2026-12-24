@@ -63,7 +63,34 @@ curl "$MATURA/admin/v1/billing/exports" -H "Authorization: Bearer $OPERATOR_TOKE
 ```
 
 Usage from before a tenant is linked is not billed: it shows as `skipped`. If the provider is down, rate-limits, or
-refuses the API key or URL (401, 403, 404, 429 and the like), the exporter resumes where it stopped.
+refuses the API key or URL (401, 403, 404, 429 and the like), the exporter resumes where it stopped. A backlog leaves
+batch after batch; the 30 seconds between rounds apply only when nothing waits.
+
+### Changing the provider
+
+At most one provider bills an event. Where Matura cannot tell, it does not bill, and logs it:
+
+- Billing starts with a provider's first round, also when you first switch it on. Usage reported before is not sent; the
+  log counts what no provider is known to have had (`usage is billed from now on`).
+- An event is marked before it is sent. If the answer is lost, no other provider is sent it.
+- Changing back resumes where that provider stopped, without what the other one was handed.
+
+Change the settings, restart, link the tenants to their new customers, then bill what is left. Not during an upgrade:
+wait until every replica runs the new version.
+
+### Bill usage from before
+
+An operator's own sign-in (not an operator token) can send usage no provider was handed, from before the first round or
+before the tenant was linked:
+
+```sh
+curl -X POST "$MATURA/admin/v1/billing/exports/stripe:rewind" -H "Authorization: Bearer $OPERATOR_TOKEN" \
+     -d '{"from": "2026-12-01T00:00:00Z"}'    # {"queued": 1840, "more": false, "unknown": 0}
+```
+
+Repeat while `more` is true; no call bills anything twice. `unknown` counts events that stay **unbilled** because a
+Matura from before migration 0116 may have sent them: compare with the provider's records. Usage older than the
+provider accepts (Stripe: 35 days) becomes dead letters.
 
 ### Refused usage
 
@@ -77,5 +104,10 @@ curl -X POST "$MATURA/admin/v1/billing/dead-letters/42:replay" -H "Authorization
 curl -X POST "$MATURA/admin/v1/billing/dead-letters:replay" -H "Authorization: Bearer $OPERATOR_TOKEN"   # all
 ```
 
-A replayed event keeps its id, so the provider counts it once. It is sent with the tenant's current billing link.
+A replayed event keeps its id. It is sent with the tenant's current billing link.
+
+With `may_be_counted: true` the provider may have counted the event: an attempt got no clear answer. Matura asks again
+for 23 hours only (Stripe remembers an id for 24 at least) and for the same customer; then the event is **not billed**,
+and the log says so. Replaying all leaves these out. Look each up at the provider, and replay by `id` what it lacks.
+
 Stripe can remember an answer for an id for 24 hours: if a replay is refused again at once, repeat it later.

@@ -134,6 +134,16 @@ spec:
             {{- if $runbook }}
             runbook_url: {{ printf "%s#maturawebhooklag" $runbook | quote }}
             {{- end }}
+        - alert: MaturaWebhookOldestUndelivered
+          expr: {{ printf "max(matura_webhook_oldest_undelivered_seconds{%s}) > %v" $sel ($t.webhookAgeSeconds | default 1800) | quote }}
+          for: 10m
+          labels: { severity: warning }
+          annotations:
+            summary: An app receives its changes late
+            description: {{ "The oldest event a webhook endpoint has not received is {{ $value | humanizeDuration }} old." | quote }}
+            {{- if $runbook }}
+            runbook_url: {{ printf "%s#maturawebhookoldestundelivered" $runbook | quote }}
+            {{- end }}
         - alert: MaturaEmailBacklog
           expr: {{ printf "max(matura_email_oldest_pending_seconds{%s}) > %v" $sel $t.emailAgeSeconds | quote }}
           for: 10m
