@@ -417,7 +417,7 @@ func (s *Server) applyExternalPortal(ctx context.Context, cur store.TenantPortal
 }
 
 var errKeycloakNotConfigured = &apiProblem{http.StatusServiceUnavailable, "keycloak-not-configured",
-	"this installation has not configured Keycloak's admin API (MATURA_KEYCLOAK_CLIENT_SECRET)"}
+	"This needs Keycloak's admin API, which the installation's operator has not set up yet (MATURA_KEYCLOAK_CLIENT_SECRET)."}
 
 // portalClientError says why a portal's client could not be made: a client of that id that is not the
 // organisation's portal is never taken over.

@@ -16664,6 +16664,9 @@ components:
           description: Public client (default `matura-console`).
         product:
           type: string
+        mail:
+          type: boolean
+          description: Whether maturad sends mail. Without it, invitation links are passed on by hand.
 
     Plan:
       type: object

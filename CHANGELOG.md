@@ -818,6 +818,9 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Fixed
 
+- Portal: invitation dialogs say whether this installation sends email (`mail` in `/portal/config.json`); an
+  organisation's audit log leaves its own address out of each target; the operator's pages say organisation throughout,
+  offer no support request where the organisation allows none, and no longer show Suspend as the main action.
 - Backups: one that fails or is killed no longer fills the volume, the chart prunes before each backup too, and what a
   killed restore test left does not fail the next.
 - Portal: a page whose requests found out together that a sign-in was needed could start several, and the first to come

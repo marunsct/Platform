@@ -28,4 +28,11 @@ describe("an audit event", () => {
     fireEvent.click(await screen.findByText("user:u2"));
     expect(screen.getByText(/abc123/)).toBeTruthy();
   });
+
+  it("leaves this organisation's own address out of the target, which an open event shows whole", async () => {
+    const target = "tenants/t1/grants/g9";
+    renderPortal("/t/t1/audit", { ...signedIn("owner"), "GET /v1/tenants/t1/audit": { body: { items: [{ ...event, target }] } } });
+    fireEvent.click(await screen.findByText("grants/g9"));
+    expect(screen.getByText(target)).toBeTruthy();
+  });
 });

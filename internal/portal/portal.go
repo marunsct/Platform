@@ -37,6 +37,8 @@ type Config struct {
 	Issuer   string `json:"issuer"`    // OIDC issuer (Keycloak realm URL) the browser signs in with
 	ClientID string `json:"client_id"` // public client, authorization code with PKCE
 	Product  string `json:"product"`   // name shown in the portal
+	// Mail says whether maturad sends mail itself; without it, invitation links are passed on by hand.
+	Mail bool `json:"mail"`
 	// Social gives the social sign-in providers that are on (google, github), given as "social"; nil: none.
 	Social func() []string `json:"-"`
 }

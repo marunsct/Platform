@@ -17,6 +17,14 @@ interface BulkResult {
   results: { row: number; email: string; status: "invited" | "error"; error?: string; accept_url?: string }[];
 }
 
+/** What to do with a link that is shown once: maturad mails it, or cannot (or, asked by an older portal page, does not say). */
+function linkAdvice(mail: boolean | undefined, whom: string, many: boolean): string {
+  const links = many ? "the links are" : "it is";
+  if (mail === false) return `This installation sends no email. ${many ? "Send each person their link yourself" : `Send ${whom} this link yourself`}; ${links} shown only now.`;
+  if (mail) return `We are emailing ${whom}. You can also pass ${many ? "a link" : "the link"} on yourself; ${links} shown only now.`;
+  return `We emailed ${whom}. If email is not set up on this server, ${many ? "send each person their link" : "send them this link"} yourself; ${links} shown only now.`;
+}
+
 /** The most addresses one request takes. */
 const MOST = 500;
 
@@ -29,6 +37,7 @@ function addresses(text: string): string[] {
 const csvLine = (values: string[]) => values.map((v) => `"${v.replaceAll('"', '""')}"`).join(",") + "\r\n";
 
 function BulkDialog({ sent, onClose }: { sent: BulkResult | null; onClose: () => void }) {
+  const { config } = useApp();
   const invited = sent?.results.filter((r) => r.status === "invited") ?? [];
   const refused = sent?.results.filter((r) => r.status === "error") ?? [];
   return (
@@ -39,7 +48,7 @@ function BulkDialog({ sent, onClose }: { sent: BulkResult | null; onClose: () =>
       once={invited.length > 0}
       size="lg"
       title={sent ? `${sent.invited} of ${sent.results.length} invited` : ""}
-      description={invited.length ? "We emailed them. If email is not set up on this server, send each person their link yourself; the links are shown only now." : undefined}
+      description={invited.length ? linkAdvice(config.mail, "them", true) : undefined}
       footer={
         <Button variant="primary" onClick={onClose}>
           Done
@@ -207,14 +216,15 @@ export function InviteDialog({
 }
 
 export function LinkDialog({ inv, onClose }: { inv: Invitation | null; onClose: () => void }) {
+  const { config } = useApp();
   return (
     <Dialog
       open={inv !== null}
       onClose={onClose}
       backdropClose={false}
       once={!!inv?.accept_url}
-      title="Invitation sent"
-      description={inv ? `We emailed ${inv.deliver_to ?? inv.email}. If email is not set up on this server, send them this link yourself; it is shown only now.` : undefined}
+      title={config.mail === false ? "Invitation made" : "Invitation sent"}
+      description={inv ? linkAdvice(config.mail, inv.deliver_to ?? inv.email, false) : undefined}
       footer={
         <Button variant="primary" onClick={onClose}>
           Done

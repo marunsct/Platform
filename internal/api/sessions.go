@@ -27,7 +27,7 @@ func (s *Server) SetKeycloak(c *keycloak.Client, issuer string) {
 func (s *Server) needKeycloak(w http.ResponseWriter) bool {
 	if s.kc == nil {
 		problem(w, http.StatusServiceUnavailable, "keycloak-not-configured",
-			"this installation has not configured Keycloak's admin API (MATURA_KEYCLOAK_CLIENT_SECRET)")
+			"This needs Keycloak's admin API, which the installation's operator has not set up yet (MATURA_KEYCLOAK_CLIENT_SECRET).")
 		return false
 	}
 	return true

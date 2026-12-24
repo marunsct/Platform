@@ -116,7 +116,7 @@ function Content({ user: u }: { user: UserDetail }) {
             columns={[
               {
                 id: "tenant",
-                header: "Tenant",
+                header: "Organisation",
                 priority: 1,
                 cell: (t) => (
                   <span className="flex items-center gap-2.5 py-1">

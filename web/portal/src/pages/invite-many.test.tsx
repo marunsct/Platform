@@ -93,4 +93,18 @@ describe("inviting several people", () => {
     expect(await screen.findByLabelText("Invitation link")).toHaveProperty("value", "http://m.test/a?token=1");
     expect(calls.some((c) => c.includes(":bulk"))).toBe(false);
   });
+
+  it.each([
+    [true, "Invitation sent", /We are emailing bob@acme\.test/],
+    [false, "Invitation made", /sends no email.*Send bob@acme\.test this link yourself/],
+    [undefined, "Invitation sent", /If email is not set up/],
+  ])("says who passes the link on when maturad says about mail: %s", async (mail, title, words) => {
+    const inv = { id: "i1", tenant_id: "t1", email: "bob@acme.test", tenant_role: "member", app_roles: [], state: "pending", sent_count: 1, created_at: "2026-01-01T00:00:00Z", expires_at: "2027-01-01T00:00:00Z", accept_url: "http://m.test/a?token=1" };
+    renderPortal("/t/t1/invitations?invite=true", routes({ "POST /v1/tenants/t1/invitations": { body: inv } }), {}, { config: { auth: "dev", issuer: "", client_id: "", mail } });
+    const d = await open();
+    type(d, "bob@acme.test");
+    send(d, "Send invitation");
+    const sent = await screen.findByRole("dialog", { name: title });
+    expect(sent.textContent).toMatch(words);
+  });
 });

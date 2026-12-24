@@ -32,7 +32,7 @@ function Record({ tenant: t }: { tenant: Tenant }) {
     { label: "Kind", value: t.kind },
     { label: "Default data placement", value: t.data_mode_default },
     { label: "Created", value: formatDate(t.created_at) },
-    { label: "Tenant id", value: <span className="select-all">{t.id}</span>, mono: true, copy: t.id },
+    { label: "Organisation id", value: <span className="select-all">{t.id}</span>, mono: true, copy: t.id },
     { label: "Sign-up links that work", value: signup ? signup.active_links : "—" },
     { label: "Members who joined by sign-up link", value: signup ? signup.members : "—" },
   ];
@@ -57,7 +57,7 @@ function Content({ tid, ep }: { tid: string; ep: ReturnType<typeof useApp>["ep"]
   return (
     <>
       <Link to="/operator/tenants" className="mb-3 inline-flex items-center gap-1 text-body text-fg-muted hover:text-fg">
-        <ArrowLeft className="size-3.5" aria-hidden /> Tenants
+        <ArrowLeft className="size-3.5" aria-hidden /> Organisations
       </Link>
       {t ? (
         <PageHeader

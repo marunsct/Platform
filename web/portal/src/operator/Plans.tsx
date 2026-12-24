@@ -45,7 +45,7 @@ function PlanDialog({ plan, onClose }: { plan: Plan | null; onClose: () => void 
       open
       onClose={onClose}
       title={plan ? `Edit ${plan.name}` : "New plan"}
-      description="Limits apply at once to every tenant on the plan. What they already use stays; only additions are refused."
+      description="Limits apply at once to every organisation on the plan. What they already use stays; only additions are refused."
       size="lg"
       submitLabel={plan ? "Save" : "Create plan"}
       loading={save.isPending}
@@ -118,7 +118,7 @@ export function PlansPage() {
     <>
       <PageHeader
         title="Plans"
-        description="What tenants on each plan may use. A tenant's own record sets its plan and any limits of its own."
+        description="What organisations on each plan may use. An organisation's own record sets its plan and any limits of its own."
         actions={
           <Button variant="primary" icon={<Plus className="size-3.5" />} onClick={() => setEditing("new")}>
             New plan

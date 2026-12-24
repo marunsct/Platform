@@ -32,8 +32,8 @@ const button = (name: string) => screen.getByRole("button", { name });
 
 describe("an operator's change that the server refuses", () => {
   it.each([
-    ["Suspend", "Suspend tenant", "active", "suspended", "suspend", "Couldn't suspend Acme"],
-    ["Resume", "Resume tenant", "suspended", "active", "resume", "Couldn't resume Acme"],
+    ["Suspend", "Suspend organisation", "active", "suspended", "suspend", "Couldn't suspend Acme"],
+    ["Resume", "Resume organisation", "suspended", "active", "resume", "Couldn't resume Acme"],
   ] as const)("%s: shows at once, then goes back with a toast", async (open, confirm, from, to, action, toast) => {
     const { qc } = renderPortal("/operator/tenants/t9", {
       ...signedIn(null, true),

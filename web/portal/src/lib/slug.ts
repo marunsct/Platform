@@ -21,5 +21,6 @@ export const validSlug = (s: string) => /^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$/.test
 
 /** Why an organisation was not created: its address name may be another's already. */
 export function creationError(err: unknown): string {
+  if (err instanceof ApiError && err.status === 422 && /slug .*reserved/.test(err.detail)) return `This address name is reserved for the product. Choose another. ${SLUG_RULE}`;
   return err instanceof ApiError && err.status === 409 && /slug/.test(err.detail) ? "This address name is taken. Choose another." : errorText(err);
 }

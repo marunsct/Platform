@@ -24,7 +24,7 @@ import (
 // the runtime configuration, and a strict Content-Security-Policy on all of it.
 func TestPortalServed(t *testing.T) {
 	server := api.New(nil, nil, nil, nil)
-	server.SetPortal(portal.Config{Auth: "oidc", Issuer: "https://id.example.com/realms/matura", ClientID: "matura-console"})
+	server.SetPortal(portal.Config{Auth: "oidc", Issuer: "https://id.example.com/realms/matura", ClientID: "matura-console", Mail: true})
 	ts := httptest.NewServer(server.Handler())
 	defer ts.Close()
 
@@ -113,6 +113,9 @@ func TestPortalServed(t *testing.T) {
 	}
 	if s, ok := cfg["social"].([]any); !ok || len(s) != 0 {
 		t.Errorf("config.json social = %v, want [] (no provider is on)", cfg["social"])
+	}
+	if cfg["mail"] != true {
+		t.Errorf("config.json mail = %v, want true", cfg["mail"])
 	}
 	want := map[string]string{"auth": "oidc", "issuer": "https://id.example.com/realms/matura", "client_id": "matura-console", "product": "Matura"}
 	for k, v := range want {
