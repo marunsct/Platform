@@ -20,6 +20,7 @@ organisation**, to remind you that changes affect the whole installation.
 - [How to control organisations' own portals](#how-to-control-organisations-own-portals)
 - [How to set up the assistant](#how-to-set-up-the-assistant)
 - [How to bring the sign-in server up to date](#how-to-bring-the-sign-in-server-up-to-date)
+- [How to make a token for a script](#how-to-make-a-token-for-a-script)
 - [How to check the installation is healthy](#how-to-check-the-installation-is-healthy)
 
 ## How to become an operator
@@ -67,7 +68,7 @@ Requirements for a real Valkey server: [Kubernetes guide](../guide/kubernetes.md
   with `PostgreSQL 15 or newer is required`.
 - Matura uses a database, schema, role or Valkey user that already exists only if it can tell it is that app's. If not,
   the storage shows **failed** with `already exists ... Matura did not make it for this app` and nothing is touched.
-  Open the organisation under **Tenants** to read the message, then follow
+  Open the organisation under **Organisations** to read the message, then follow
   [names on data servers](../guide/upgrade.md#names-on-data-servers-migration-0055).
 - Matura changes the passwords it made on these servers every 30 days. If something else holds them (such as a
   connection pooler), keep it updated, or set `MATURA_POSTGRES_PASSWORD_ROTATION=off`
@@ -118,7 +119,8 @@ The developer writes it ([example](developers.md#how-to-register-your-app)).
 A **plan** sets limits for organisations.
 
 1. Open **Plans** and click **New plan**.
-2. Type a **Plan id** (cannot change later) and a name. Set the limits (empty means no limit) and the apps.
+2. Type a **Plan id** (cannot change later) and a name. Set the limits (empty means no limit; for **Max
+   invitations a day**, the installation's own limit) and the apps.
 3. Click **Create plan**.
 
 An organisation without a plan has no limits. To give one a plan, open the organisation and click **Change plan**. To
@@ -127,15 +129,16 @@ give a plan to every organisation people create themselves, see
 
 ## How to create an organisation for a customer
 
-1. Open **Tenants** and click **New tenant**.
+1. Open **Organisations** and click **New organisation**.
 2. Type the **Name**, check the **Address name** (cannot change later), choose a **Kind** and **Plan**, and type the
    **Owner's email**.
-3. Click **Create tenant**.
+3. Click **Create organisation**.
 
-![New tenant dialog with name, address name, kind, plan and owner's email](images/operator-new-tenant.png)
+![New organisation dialog with name, address name, kind, plan and owner's email](images/operator-new-tenant.png)
 
 **You should see** the organisation marked **Waiting for its owner**. The owner gets an email. You do not become a
-member. Use **Resend** or **Change address** if the email does not arrive.
+member. The invitation's link is shown once: without a mail server, send it to the owner yourself. **Resend** makes a
+new link, and **Change address** invites someone else.
 
 By default, anyone who signs in can also create organisations, up to 10 each. To allow only operators, set
 `MATURA_TENANT_SIGNUP=operators` (see
@@ -143,7 +146,7 @@ By default, anyone who signs in can also create organisations, up to 10 each. To
 
 ## How to suspend, delete or restore an organisation
 
-Open **Tenants** and click the organisation.
+Open **Organisations** and click the organisation.
 
 | To | Click | Then |
 |---|---|---|
@@ -310,7 +313,7 @@ login from the check login, which reads key columns only.
    login that is a superuser, bypasses row-level security, owns a mapped table or can write.
 3. Approve the map as it is now, on the app's page or with `matura data approve`: an export reads by no other. A manifest
    that changes the map stops exports until you approve it again (`export-unapproved`).
-4. Owners can now ask. You can too, from your own sign-in:
+4. Owners can now download it on **App access**. You can too, from your own sign-in:
    `POST /admin/v1/tenants/{tid}/apps/{app}/data-export`, or by command line with the export login's address in
    `DATABASE_URL`: `matura data export --manifest manifest.json --tenant ID --out DIR`.
 
@@ -371,7 +374,7 @@ Alerts: `MaturaIsolationCheckFailing` and `MaturaIsolationCheckStale` ([alerts](
 
 You cannot see an organisation's members or logs without its permission.
 
-1. Open the organisation under **Tenants**.
+1. Open the organisation under **Organisations**.
 2. Click **Request support access**. Type a reason, pick a duration (up to 8 hours) and click **Send request**.
 3. Wait for an owner to approve. (Some organisations allow it at once, some refuse it.)
 4. Click **Open organisation**. Pages are read-only.
@@ -585,6 +588,20 @@ and anything changed by hand alone, and it is safe to run again. On a test machi
 `docker compose … up` runs it (the service `keycloak-realm-update`). Details:
 [Kubernetes guide](../guide/kubernetes.md#updating-an-existing-realm).
 
+## How to make a token for a script
+
+A script or CI job signs in with an **operator token** of its own.
+
+1. Open **Operator tokens** and click **New token**.
+2. Type a **Name** that says where it is used. Tick only the **Scopes** the job needs
+   ([what each reaches](../guide/kubernetes.md#scripts-and-ci)). To let the conformance kit record its runs, choose the
+   app under **Conformance runs of an app**.
+3. Choose how long it works (90 days at most) and click **Create token**.
+4. Copy the token into the job's secret store. It is shown once.
+
+**You should see** it in the list, with its scopes, its end and when it was last used. To stop it at once, click
+**Revoke**. Make the next one before it expires.
+
 ## How to check the installation is healthy
 
 1. Open **Audit log** and click **Verify chain**.
@@ -598,7 +615,7 @@ and anything changed by hand alone, and it is safe to run again. On a test machi
    ./matura check
    ```
 
-   How to get a token for scripts: [Scripts and CI](../guide/kubernetes.md#scripts-and-ci). An operator token there
+   [Make the token](#how-to-make-a-token-for-a-script) in the portal. It
    lasts up to 90 days and can only do what its scopes say (`readiness:read` is enough for this check).
    On a [developer-mode](getting-started.md#the-quick-developer-mode) test machine, set `MATURA_DEV_USER` to any
    user id (a UUID) instead of a token.

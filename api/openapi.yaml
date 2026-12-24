@@ -693,6 +693,8 @@ paths:
         gets the installation's default plan, if it has one (`MATURA_DEFAULT_PLAN`).
         With `owner_email` (not together with `owner_id`) the tenant is created without any member,
         `awaiting_owner`, and an owner invitation is emailed to that address; the operator does not join it.
+        The answer then carries the invitation's link once (`accept_url`, `Cache-Control: no-store`), to pass on when
+        email is not set up; a retry with the same `Idempotency-Key` gets 409 `idempotency-not-replayable`.
       tags: [tenants]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -732,7 +734,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Tenant'
+                $ref: '#/components/schemas/CreatedTenant'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -13509,6 +13511,16 @@ components:
           items:
             $ref: '#/components/schemas/User'
 
+    CreatedTenant:
+      description: The new tenant; with `owner_email`, also the link of its owner's invitation, which is not stored.
+      allOf:
+        - $ref: '#/components/schemas/Tenant'
+        - type: object
+          properties:
+            accept_url:
+              x-matura-secret: true
+              type: string
+              format: uri
     Tenant:
       type: object
       required: [id, slug, name, kind, status, plan, data_mode_default, version, created_at, updated_at]

@@ -162,7 +162,7 @@ function InvitationsContent() {
   ];
 
   const actions = (inv: Invitation): RowAction[] => {
-    if (!isOwner && inv.tenant_role === "owner") return [];
+    if (!canManage || (!isOwner && inv.tenant_role === "owner")) return [];
     const busy = resend.isPending && resend.variables?.id === inv.id;
     return [
       // a row being sent keeps its button, whatever state it shows meanwhile

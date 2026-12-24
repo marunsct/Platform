@@ -51,6 +51,7 @@ export class ApiError extends Error {
 
 export interface RequestOptions {
   body?: unknown;
+  csv?: string; // sent as it is, in place of a JSON body
   version?: number; // sent as If-Match for optimistic concurrency
   file?: boolean; // the reply is a file: resolve to its Blob
   stream?: boolean; // the reply is read as it arrives: resolve to the Response; no Idempotency-Key
@@ -86,6 +87,10 @@ export function createApiClient(o: ApiClientOptions): ApiClient {
     if (opts.body !== undefined) {
       headers["Content-Type"] = "application/json";
       body = JSON.stringify(opts.body);
+    }
+    if (opts.csv) {
+      headers["Content-Type"] = "text/csv";
+      body = opts.csv;
     }
     if (method === "POST" && !opts.stream) headers["Idempotency-Key"] = newKey();
     if (opts.version !== undefined) headers["If-Match"] = `"${opts.version}"`;

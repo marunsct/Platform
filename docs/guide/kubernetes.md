@@ -664,6 +664,8 @@ imported earlier needs [the update](#updating-an-existing-realm) once: until the
 the routes of the scopes it was given, lives at most 90 days (the default), and stops at once when revoked. A leaked
 CI variable is then that job's few routes until the token is revoked, not an operator.
 
+In the portal: **Installation** → **Operator tokens** → **New token**. The token is shown once. Or by the API:
+
 ```sh
 matura login          # as an operator
 matura token create --name "release pipeline" --scope apps:write,readiness:read --token-file ./token

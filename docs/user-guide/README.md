@@ -10,6 +10,7 @@ Matura adds sign-in, organisations, roles and security features to your apps. Yo
 | Someone who was invited, or who signs in to use an app | [For members](members.md) |
 | An owner or admin of an organisation | [For owners and admins](organisation-admins.md) |
 | The person who runs the whole installation (the operator) | [For operators](operators.md) |
+| Doing what has no portal page yet | [Doing it through the API](api-tasks.md) |
 | A developer connecting an app | [For app developers](developers.md) |
 | Installing Matura for real, backing it up or upgrading it | [Install and run in production](production.md) |
 

@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 import { Link } from "@tanstack/react-router";
-import { useQuery } from "@tanstack/react-query";
-import { ExternalLink } from "lucide-react";
+import { useState } from "react";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { Download, ExternalLink } from "lucide-react";
 import { useApp } from "../app/context";
 import { useRailCollapsed, useThemeChoice } from "../app/preferences";
 import { useMe, useTenants } from "../app/queries";
-import { PageHeader, QueryView } from "../app/states";
+import { save } from "../app/save";
+import { PageHeader, QueryView, errorText } from "../app/states";
 import { setSingleKeys, useSingleKeys } from "../app/shortcuts";
 import { SignInMethods } from "../app/SignInMethods";
-import type { MyTenant } from "../lib/types";
-import { Avatar, Badge, Card, DataTable, DescriptionList, EmptyState, RadioCards, Seal, Section, Switch, type Column } from "../ui";
+import { ApiError } from "../lib/api";
+import type { MyTenant, User } from "../lib/types";
+import { Avatar, Badge, Button, Card, ConfirmDialog, DataTable, DescriptionList, EmptyState, RadioCards, Seal, Section, Switch, useToast, type Column } from "../ui";
 
 const textLink = "inline-flex items-center gap-1 rounded-sm text-body text-accent-text hover:underline";
 const keycloak = (issuer: string) => issuer.replace(/\/$/, "") + "/account";
@@ -69,6 +72,60 @@ function Appearance() {
         <Switch label="Single-key shortcuts" description="Go to pages and open search by pressing letters." checked={single} onChange={setSingleKeys} />
         <Switch label="Collapsed sidebar" description="Show the navigation as icons on a wide screen." checked={collapsed} onChange={fold} />
       </Card>
+    </Section>
+  );
+}
+
+/** The person's own copy of what Matura holds about them, and the end of their account. */
+function MyData({ user }: { user: User }) {
+  const { ep, auth } = useApp();
+  const toast = useToast();
+  const tenants = useTenants();
+  const [asking, setAsking] = useState(false);
+  const download = useMutation({
+    mutationFn: () => ep.client.download("/v1/me/export"),
+    onSuccess: (file) => save(file, "matura-my-data.json"),
+    onError: (e) => toast.error("Couldn't download your data", errorText(e)),
+  });
+  const remove = useMutation({ mutationFn: () => ep.client.del("/v1/me"), onSuccess: () => auth.signOut() });
+  const refusal = (e: Error) => {
+    if (!(e instanceof ApiError) || e.code !== "last-owner") return errorText(e);
+    const names = (e.tenants ?? []).map((id) => tenants.data?.find((t) => t.id === id)?.name ?? id);
+    return `You are the last owner of ${names.join(", ") || "an organisation"}. Make someone else an owner first, or delete the organisation.`;
+  };
+  return (
+    <Section title="Your data" description="What Matura holds about you. What an app holds about you is that app's to give.">
+      <Card className="flex flex-wrap items-center justify-between gap-3 p-4">
+        <Button icon={<Download aria-hidden className="size-3.5" />} loading={download.isPending} onClick={() => download.mutate()}>
+          Download my data
+        </Button>
+        <Button
+          variant="danger-ghost"
+          onClick={() => {
+            remove.reset();
+            setAsking(true);
+          }}
+        >
+          Delete my account
+        </Button>
+      </Card>
+      <ConfirmDialog
+        open={asking}
+        onClose={() => setAsking(false)}
+        onConfirm={() => remove.mutate()}
+        loading={remove.isPending || remove.isSuccess}
+        danger
+        title="Delete your account?"
+        description="This happens at once and cannot be undone."
+        consequences={[
+          "You leave every organisation and lose every role.",
+          "Your name and address are removed here, and your sign-in is deleted.",
+          "The apps you used are told to erase what they hold about you.",
+        ]}
+        confirmText={user.email ?? user.id}
+        confirmLabel="Delete my account"
+        error={remove.error && refusal(remove.error)}
+      />
     </Section>
   );
 }
@@ -170,6 +227,7 @@ export function AccountPage() {
           </QueryView>
         </Section>
         <Appearance />
+        {me.data ? <MyData user={me.data.user} /> : null}
       </div>
     </>
   );

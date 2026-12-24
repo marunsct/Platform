@@ -63,7 +63,7 @@ export function changeWords(before: RoleCollectionItem[], after: RoleCollectionI
   ].join("; ");
 }
 
-function AppRoleCard({ app, items, workspaces, onChange }: { app: EnabledApp; items: RoleCollectionItem[]; workspaces: Workspace[]; onChange: (items: RoleCollectionItem[]) => void }) {
+function AppRoleCard({ app, items, workspaces, disabled, onChange }: { app: EnabledApp; items: RoleCollectionItem[]; workspaces: Workspace[]; disabled: boolean; onChange: (items: RoleCollectionItem[]) => void }) {
   // the field is in the manifest, not in the portal's type of it
   const scoped = !!(app.manifest?.tenancy as { workspace_scoped?: boolean } | undefined)?.workspace_scoped;
   const where = [{ value: "", label: "Whole organisation" }, ...workspaces.filter((w) => w.status === "active").map((w) => ({ value: w.id, label: w.name }))];
@@ -84,6 +84,7 @@ function AppRoleCard({ app, items, workspaces, onChange }: { app: EnabledApp; it
                   label={r.name}
                   description={r.description ?? undefined}
                   checked={mine.length > 0}
+                  disabled={disabled}
                   onChange={(e) => onChange(e.target.checked ? [...items, { app: app.slug, role: r.name }] : items.filter((i) => !mine.includes(i)))}
                 />
                 {fullAccess(app, r) ? <Badge tone="warning">full access</Badge> : null}
@@ -97,6 +98,7 @@ function AppRoleCard({ app, items, workspaces, onChange }: { app: EnabledApp; it
                         aria-label={`In, for ${r.name} in ${app.name}`}
                         className="min-w-0 flex-1"
                         options={where}
+                        disabled={disabled}
                         value={item.workspace_id ?? ""}
                         onChange={(w) => onChange(items.map((i) => (i === item ? { app: i.app, role: i.role, ...(w ? { workspace_id: w } : {}) } : i)))}
                       />
@@ -114,6 +116,7 @@ function AppRoleCard({ app, items, workspaces, onChange }: { app: EnabledApp; it
 
 function RolesTab({ c, draft, setDraft }: { c: RoleCollection; draft: RoleCollectionItem[] | null; setDraft: (d: RoleCollectionItem[] | null) => void }) {
   const { ep } = useApp();
+  const { canManage } = useCurrentTenant();
   const toast = useToast();
   const apps = useEnabledApps(c.tenant_id, true);
   const all = useQuery(queries.apps(ep));
@@ -145,7 +148,7 @@ function RolesTab({ c, draft, setDraft }: { c: RoleCollection; draft: RoleCollec
           Enable an app under App access, then choose its roles.
         </EmptyState>
       ) : (
-        apps.list.map((a) => <AppRoleCard key={a.slug} app={a} items={items} workspaces={workspaces.data ?? []} onChange={change} />)
+        apps.list.map((a) => <AppRoleCard key={a.slug} app={a} items={items} workspaces={workspaces.data ?? []} disabled={!canManage} onChange={change} />)
       )}
       {off.length ? (
         <details className="group">
@@ -162,9 +165,11 @@ function RolesTab({ c, draft, setDraft }: { c: RoleCollection; draft: RoleCollec
                   .map((i) => (
                     <span key={itemKey(i)} className="ml-3 inline-flex items-center gap-2">
                       <Badge>{i.role}</Badge>
-                      <Button size="sm" variant="danger-ghost" aria-label={`Remove ${i.role} in ${a.name}`} onClick={() => change(items.filter((x) => x !== i))}>
-                        Remove
-                      </Button>
+                      {canManage ? (
+                        <Button size="sm" variant="danger-ghost" aria-label={`Remove ${i.role} in ${a.name}`} onClick={() => change(items.filter((x) => x !== i))}>
+                          Remove
+                        </Button>
+                      ) : null}
                     </span>
                   ))}
               </li>
@@ -311,6 +316,7 @@ function AddPeople({ c, held, open, onClose, onAdd, loading }: { c: RoleCollecti
 }
 
 function PeopleTab({ c }: { c: RoleCollection }) {
+  const { canManage } = useCurrentTenant();
   const toast = useToast();
   const { list, assignMany, unassign } = useAssignments(c);
   const [adding, setAdding] = useState(false);
@@ -337,7 +343,7 @@ function PeopleTab({ c }: { c: RoleCollection }) {
       priority: 1,
       cell: (a) => (
         <div className="flex items-center gap-2.5 py-1">
-          {!a.through_group ? (
+          {canManage && !a.through_group ? (
             <input
               type="checkbox"
               className="size-4 shrink-0 accent-accent"
@@ -372,11 +378,11 @@ function PeopleTab({ c }: { c: RoleCollection }) {
               Through a group
             </span>
           </Tooltip>
-        ) : (
+        ) : canManage ? (
           <Button size="sm" variant="danger-ghost" aria-label={`Remove ${personName(a)}`} onClick={() => setRemoving([a])}>
             Remove
           </Button>
-        ),
+        ) : null,
     },
   ];
   return (
@@ -387,11 +393,11 @@ function PeopleTab({ c }: { c: RoleCollection }) {
         const direct = rows.filter((a) => !a.through_group);
         const selected = direct.filter((a) => chosen.has(a.id));
         const groups = all.length - rows.length;
-        const add = (
+        const add = canManage ? (
           <Button variant="primary" icon={<Plus aria-hidden className="size-4" />} onClick={() => setAdding(true)}>
             Add people
           </Button>
-        );
+        ) : null;
         return (
           <div className="flex flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -458,6 +464,7 @@ function PeopleTab({ c }: { c: RoleCollection }) {
 }
 
 function GroupsTab({ c }: { c: RoleCollection }) {
+  const { canManage } = useCurrentTenant();
   const toast = useToast();
   const { list, assign, unassign } = useAssignments(c);
   const [group, setGroup] = useState<string | null>(null);
@@ -467,18 +474,18 @@ function GroupsTab({ c }: { c: RoleCollection }) {
     setError("");
     setGroup("");
   };
-  const add = (
+  const add = canManage ? (
     <Button variant="primary" icon={<Plus aria-hidden className="size-4" />} onClick={open}>
       Add group
     </Button>
-  );
+  ) : undefined;
   return (
     <QueryView query={list} forbidden="see who holds a collection">
       {(all) => {
         const rows = all.filter((a) => a.subject === "group");
         return (
           <div className="flex flex-col gap-3">
-            {rows.length ? <div className="flex justify-end">{add}</div> : null}
+            {rows.length && add ? <div className="flex justify-end">{add}</div> : null}
             <DataTable
               label="Directory groups"
               rows={rows}
@@ -490,7 +497,7 @@ function GroupsTab({ c }: { c: RoleCollection }) {
                 </EmptyState>
               }
               columns={[{ id: "group", header: "Group", priority: 1, cell: (a) => <span className="font-medium break-words text-fg">{a.group}</span> }]}
-              actions={(a) => [{ label: "Remove", danger: true, onSelect: () => setRemoving(a) }]}
+              actions={canManage ? (a) => [{ label: "Remove", danger: true, onSelect: () => setRemoving(a) }] : undefined}
             />
             <FormDialog
               open={group !== null}
@@ -543,6 +550,7 @@ function GroupsTab({ c }: { c: RoleCollection }) {
 
 function UsedByTab({ c }: { c: RoleCollection }) {
   const { ep } = useApp();
+  const { canManage } = useCurrentTenant();
   const tid = c.tenant_id;
   const toast = useToast();
   // those that wait for an answer are bounded, unlike all that were ever sent
@@ -562,7 +570,7 @@ function UsedByTab({ c }: { c: RoleCollection }) {
           label="Give to everyone who joins"
           description="People who join by any way get it: invitation, sign-up link, single sign-on or directory sync. Members who are already here are not changed."
           checked={checked}
-          disabled={patch.isPending}
+          disabled={!canManage || patch.isPending}
           onChange={(on_join) => patch.mutate({ on_join })}
         />
       </Card>

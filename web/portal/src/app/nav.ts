@@ -73,7 +73,7 @@ export const OPERATOR_NAV: NavGroup[] = [
   {
     label: "Customers",
     items: [
-      { to: "/operator/tenants", label: "Tenants", icon: Building2 },
+      { to: "/operator/tenants", label: "Organisations", icon: Building2 },
       { to: "/operator/users", label: "Users", icon: Users },
       { to: "/operator/deletions", label: "Deletions", icon: Trash2 },
     ],
@@ -87,7 +87,12 @@ export const OPERATOR_NAV: NavGroup[] = [
       { to: "/operator/assistant", label: "Assistant", icon: Bot },
     ],
   },
-  { items: [{ to: "/operator/audit", label: "Audit log", icon: ScrollText }] },
+  {
+    items: [
+      { to: "/operator/tokens", label: "Operator tokens", icon: KeyRound },
+      { to: "/operator/audit", label: "Audit log", icon: ScrollText },
+    ],
+  },
 ];
 
 /** The links of an organisation's navigation that a person may open; admin says they may open the admin pages. */

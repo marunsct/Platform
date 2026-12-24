@@ -304,6 +304,10 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - The commands of `matura` do not follow redirects: set `MATURA_URL` to maturad's own address. `-h` exits 0 everywhere.
 - `matura data agent` logs `maturad-<status>` when maturad refuses it, instead of `unreachable`.
 - `matura-mockidp` listens on `127.0.0.1:9400` unless `-addr` says otherwise.
+- **`POST /v1/tenants` with `owner_email` answers with the owner invitation's link** (`accept_url`, once), which the
+  portal shows on the new organisation's page. The answer is `no-store`: a retry with the same `Idempotency-Key` gets
+  409 `idempotency-not-replayable`, as for other one-time secrets.
+- Operators with support access, which only reads, are offered no changes on Agents, Invitations and role collections.
 - **The readiness report counts what each organisation chooses by share**
   ([guide](docs/guide/readiness.md#kinds-of-control-and-the-score)). Such controls (`kind: customer-choice`) no longer
   fail when one organisation lacks them: the status is then `by-choice`. Three controls are `informational` and not
@@ -762,6 +766,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Fixed
 
+- Portal: a page whose requests found out together that a sign-in was needed could start several, and the first to come
+  back was refused with "state mismatch". One leaves for all.
 - SCIM: a `remove` of `members` (or another list) whose value is one object removes that one, as a list of one does. Only
   a `remove` that names nobody empties the list.
 - **Changes made at the same time do not end each other.** Changes that write both an organisation's audit log and the
@@ -962,6 +968,11 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - `matura help <command>`; `matura import` works on development installations (`MATURA_DEV_USER`).
 - **The operator's dashboard says what to do first**: until there is an app and an organisation, **Getting started** lists
   both and ticks off what is done; empty lists offer the same. The pages say "organisation" where they said "tenant".
+- **Portal:** **Operator tokens** (make one with chosen scopes, shown once; revoke); **Edit** and **Create accounts at
+  first sign-in** on an identity provider connection; several invitations at once, with a result per address; **Download
+  my data** and **Delete my account** on My account; **Download this data** for each app that declares what it holds
+  (owners); **Max invitations a day** in plans and an organisation's limits. The guide has a page for what is still
+  [done through the API](docs/user-guide/api-tasks.md).
 - `GET /admin/v1/readiness/controls/{id}/tenants` (scope `readiness:read`): every organisation's result for one control.
 - `POST /admin/v1/billing/exports/{provider}:rewind`; the metric `matura_webhook_oldest_undelivered_seconds` and its
   alert `MaturaWebhookOldestUndelivered` (threshold `webhookAgeSeconds`, 1800).
