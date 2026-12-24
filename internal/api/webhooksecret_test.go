@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/marunsct/Platform/internal/api"
 	"github.com/marunsct/Platform/internal/ids"
 	"github.com/marunsct/Platform/internal/store"
 )
@@ -17,7 +18,7 @@ import (
 // TestRotateWebhookSecret (D7): an operator gives an endpoint a new signing secret, shown once; until the overlap
 // ends the old one signs too, so a receiver holding either accepts; an overlap of 0 replaces it at once.
 func TestRotateWebhookSecret(t *testing.T) {
-	srv, _, _, pool := setupPool(t)
+	srv, _, _, pool := setupPool(t, func(s *api.Server) { s.SetOutbound(allowing(t, "127.0.0.1")) })
 	store.AllowHTTPWebhooks = true
 	t.Cleanup(func() { store.AllowHTTPWebhooks = false })
 	op := client{t: t, srv: srv, user: ids.New(), op: true}

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/marunsct/Platform/internal/api"
 	"github.com/marunsct/Platform/internal/ids"
@@ -30,6 +31,12 @@ import (
 
 // setupAgents is a server with the fake Keycloak admin API and maturad's protected-resource metadata.
 func setupAgents(t *testing.T) (*httptest.Server, *keycloaktest.Server) {
+	srv, fake, _ := setupAgentsPool(t)
+	return srv, fake
+}
+
+// setupAgentsPool also returns the runtime role's pool, for tests that look at rows directly.
+func setupAgentsPool(t *testing.T) (*httptest.Server, *keycloaktest.Server, *pgxpool.Pool) {
 	pool := testdb.New(t)
 	keys, err := secrets.NewLocal(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)))
 	if err != nil {
@@ -51,7 +58,7 @@ func setupAgents(t *testing.T) (*httptest.Server, *keycloaktest.Server) {
 	server.SetProtectedResource("https://matura.example.test", "matura-api", "https://id.example.test/realms/matura")
 	srv := httptest.NewServer(server.Handler())
 	t.Cleanup(srv.Close)
-	return srv, fake
+	return srv, fake, pool
 }
 
 var agentCanvasManifest = map[string]any{

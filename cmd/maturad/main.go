@@ -233,7 +233,7 @@ func run(ctx context.Context, log *slog.Logger) error {
 	background := store.LongWork(loops)
 	// beside the start-up, so a slow key service does not delay it
 	go checkStoredKeys(ctx, log, st, keys)
-	relay := &events.Relay{Store: st, Keys: keys, Log: log, Source: cfg.EventSource}
+	relay := &events.Relay{Store: st, Keys: keys, Log: log, Source: cfg.EventSource, GiveUp: cfg.WebhookGiveUp}
 	go relay.Run(background)
 	provisioner := &placement.Provisioner{Store: st, Keys: keys, Log: log, Extensions: cfg.PostgresExtensions,
 		StatementTimeout: cfg.ProvisionerStatementTimeout, IsolationEvery: cfg.IsolationCheckEvery,
@@ -302,6 +302,7 @@ func run(ctx context.Context, log *slog.Logger) error {
 		server.SetUserDirectory(kc) // erasure deletes the Keycloak account too
 		purger.IdentityProviders, privacyWorker.Directory = kc, kc
 		purger.PortalClients = kc // organisations' own portals (internal/lifecycle/portals.go)
+		purger.AgentClients = kc
 	} else {
 		log.Warn("MATURA_KEYCLOAK_CLIENT_SECRET is not set: session, MFA and SSO endpoints answer 503")
 	}

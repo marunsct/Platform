@@ -233,8 +233,9 @@ on one replica assigns positions.
 
 ## MaturaWebhooksFailing
 
-Warning. An endpoint is `failing`: either it refused one event for 24 hours and that event was dropped, or its signing
-secret does not open.
+Warning. An endpoint is `failing`: nothing has gone through to it for more than five minutes, or its signing secret does
+not open. Events wait in order behind the one that fails, removals and suspensions among them. That one is dropped after
+24 hours (`MATURA_WEBHOOK_GIVE_UP`), or after one hour when the receiver answers 400, 404, 410 or 422.
 
 1. `curl -s -H "Authorization: Bearer $OPERATOR_TOKEN" "$MATURA/admin/v1/apps/$APP/webhooks"`: read `last_error`,
    `last_status` and `dropped` for each endpoint.
@@ -247,6 +248,7 @@ secret does not open.
    curl -sX POST -H "Authorization: Bearer $OPERATOR_TOKEN" "$MATURA/admin/v1/apps/$APP/webhooks/$ID/test"
    ```
 
+   The test answers `refused` for a private address that `MATURA_OUTBOUND_ALLOW` does not name; deliveries still go there.
 4. Dropped events are still in the change feed for 30 days: the app reads them with its next catch-up.
 5. An endpoint that takes nothing for 30 days becomes `failed` ([below](#maturawebhooksfailed)).
 
@@ -286,8 +288,8 @@ These steps have tests in maturad but have not been exercised against a running 
 
 ## MaturaWebhookLag
 
-Warning. An endpoint has more than 100 events to receive for 30 minutes. This is the **early** sign of a broken
-receiver: `MaturaWebhooksFailing` follows only after 24 hours. Failed and disabled endpoints are not counted. On a quiet installation a broken endpoint may stay under
+Warning. An endpoint has more than 100 events to receive for 30 minutes: a receiver that is too slow, or a broken one, for
+which `MaturaWebhooksFailing` fires too. Failed and disabled endpoints are not counted. On a quiet installation a broken endpoint may stay under
 the threshold, so lower it if every event matters.
 
 1. List the endpoints (above): the one with a low `cursor` and `last_error` is behind.

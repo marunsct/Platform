@@ -429,7 +429,11 @@ Webhook headers: `Matura-Signature: t=<unix>,v1=<hex HMAC-SHA256 of "t.body">`, 
 rotates the endpoint's secret the header carries one `v1` for each secret Matura signs with, the new secret's first and
 the replaced one's until it expires (`t=…,v1=<new>,v1=<old>`); the receiver accepts the event when any `v1` matches a
 secret it holds. The receiver rejects signatures older than 5 minutes, records `id` in `matura_inbox`, applies, answers 2xx. Matura retries with
-exponential backoff for 24 hours, then skips the event and marks the endpoint failing; the change feed covers the gap.
+exponential backoff for 24 hours (the operator can change it), or for one hour when the receiver answers 400, 404, 410
+or 422, then skips the event; the change feed covers the gap. Events go in order, so a refused event holds back every
+later one until it is accepted or skipped: **an app that enforces removals or suspensions from what it receives must also
+read the change feed** (`GET /v1/apps/{app}/changes`, every few minutes) and poll the revocations (§2.2), and not rely on
+the webhook alone. Answer 2xx to an event type you do not know. An endpoint is marked failing after five minutes without a delivery.
 An endpoint that has missed events the feed no longer keeps (30 days), or that has taken nothing for that long, is
 marked failed: nothing more is sent until an operator resumes or restarts it. A restart skips what was missed, so the
 app takes a snapshot, as it does when its feed cursor has expired, and repairs what it cannot carry as rows (§7).

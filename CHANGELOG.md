@@ -17,6 +17,9 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - **Approve the data maps of apps whose data you let organisations export.** An app data export now needs the approved
   map: until an operator approves it, the answer is 409 `export-unapproved`
   ([guide](docs/guide/data-map.md#17-exporting-an-organisations-data)).
+- **Migration 0110** (consent per app: a nullable column on `agent_consent`, an index on `agent`) runs after the others
+  and breaks nothing. **Add private webhook receivers to `MATURA_OUTBOUND_ALLOW`** if you use the webhook test call
+  ([upgrade guide](docs/guide/upgrade.md#consent-per-app-a-complete-clean-up-and-webhook-health-migration-0110)).
 - **Migration 0106** (counts of invitations on `tenant`, three nullable columns and an index on `email_outbox`) runs
   after the others and breaks nothing. **Check the new limits on invitations** (below) before organisations invite
   their staff ([upgrade guide](docs/guide/upgrade.md#limits-on-invitations-and-mail-that-is-sent-once-migration-0106)).
@@ -275,6 +278,19 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Changed behaviour that apps, scripts and administrators notice
 
+- **Consent to an agent is given app by app.** On the consent screen a permission unticked in one app is refused in
+  that app, whatever is ticked in others, and "everything you can do" ticked for one app stays there.
+  `POST /v1/me/consents` takes `apps: [{app, permissions}]`, the consent lists return it, and
+  `GET /v1/me/consent-request` names each app's `slug`. The flat `permissions` list still means the same names in every
+  app, and consents given before keep exactly that meaning; people who want to tell apps apart allow the agent again.
+- **Deleting an organisation removes more.** When its deletion finishes, its agents and service accounts become deleted
+  and their clients, with their secrets, are removed from Keycloak; its sign-up links and audit destinations are
+  deleted. Organisations deleted earlier are cleaned up the same way within an hour of the upgrade.
+- **A webhook endpoint counts as failing after five minutes without a delivery**, in the portal, the readiness report and
+  `matura_webhooks_failing`; before, only after an event was dropped, a day later. An event answered with 400, 404, 410
+  or 422 is skipped after one hour instead of 24; `MATURA_WEBHOOK_GIVE_UP` sets the time for other failures.
+- **The webhook test call follows `MATURA_OUTBOUND_ALLOW`** and tells operator tokens the class of an error (`status`,
+  `refused`, `timeout`, `tls`, `unreachable`) instead of its text.
 - **Invitations have limits per organisation:** 200 a day made or resent, 50 until the organisation has verified an
   email domain, and 500 open at once. Past one, the answer is 402 `plan-limit` (`limit` `invitations_per_day` or
   `pending_invitations`; an error per row in a bulk upload) and says what the admin can do. Settings

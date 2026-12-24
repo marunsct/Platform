@@ -509,17 +509,24 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   unchanged) with `purge_after`, and the operator's `status_reason` is left out; `GET /v1/me/tenants` and member
   reads leave it out too.
 - **What deletion removes.** When a tenant becomes `deleted`, in the same transaction: its keys are destroyed
-  (§9.2), its audit destinations disabled, and the rows that identify its people or claim a shared name are deleted:
+  (§9.2), its audit destinations disabled (audited) and deleted, and the rows that identify its people or claim a shared name are deleted:
   `tenant_domain` (so another tenant can verify the domain), `scim_token`, `scim_user`, `scim_group`,
   `scim_group_member`, `scim_group_mapping`, `scim_managed_grant`, `invitation`, `access_review`,
-  `access_review_item`, `support_access`, `agent_consent`, `security_policy`, `billing_customer` and
-  `tenant_export`. Memberships become `removed` and grants `revoked`, without events (apps had `tenant.deleting` and
-  `tenant.deleted`). `tenant.data_purged` records the counts in the tenant's audit log. The SSO connection is marked
+  `access_review_item`, `support_access`, `agent_consent`, `security_policy`, `billing_customer`, `tenant_export`,
+  the `role_collection` tables, `signup_link` (memberships forget which link they came through) and
+  `token_revocation`. Memberships become `removed` and grants `revoked`, without events (apps had `tenant.deleting` and
+  `tenant.deleted`). Agents and service accounts become `deleted`, their names, descriptions and owners cleared; the
+  purger then removes each one's client, and with it its secret, from Keycloak and records `agent.client_removed`
+  (`agent.client_uuid` is emptied; without Keycloak it waits). `tenant.data_purged` records the counts in the tenant's audit log. The SSO connection is marked
   (`tenant_sso.remove_idp_at`, migration 0062); the purger then removes its identity provider from Keycloak (at once
   when Keycloak is not configured) and the row (`sso.deleted`); a failure is tried again next round. Tenants deleted
-  before this version are picked up the same way, hourly, while they still hold a domain or an unmarked connection. What
-  stays: the tenant row (slugs are never reused), bindings, the audit log (its own retention, §14.4), usage
-  (`MATURA_USAGE_RETENTION`, §22.2), accounts (`app_user`, which may belong to other tenants), and backups (§10.3).
+  before this version are picked up the same way, hourly, while they still hold a domain, an unmarked connection, a sign-up
+  link, an audit destination or an agent that is not deleted. What
+  stays: the tenant row (slugs are never reused), its workspaces and the apps it had enabled, bindings and the runs that
+  prove their data was deleted, the audit log (its own retention, §14.4), the oversight records of its agents (ids
+  only, §20.6), usage (`MATURA_USAGE_RETENTION`, §22.2), queued email (30 days), people's accounts (`app_user`, which
+  may belong to other tenants), and backups (§10.3). `keptTables` in `internal/store/tenantpurge_test.go` lists every
+  table that keeps rows with its reason; a new tenant table that is neither purged nor listed fails that test.
 - **An app that never confirms.** `POST /admin/v1/tenants/{tid}/apps/{app}/bindings/{service}:data-deleted`
   (operators, with the second factor operator access requires) stands in for the app's own `:deleted`, for an app
   that is gone: only while the tenant is `deleting` (409 otherwise) and the binding `retiring`; the app may be
@@ -1674,18 +1681,19 @@ beat, remote control, revoke, events, canvas, visibility timeout, results, rotat
 - Every write transaction inserts its change into `outbox` with the same `version` it gave the row.
 - The relay (goroutine in `maturad`, one leader by `pg_try_advisory_lock`, sharded later) reads new outbox rows,
   fans out one `webhook_delivery` per subscribed endpoint, and delivers with HMAC signatures, 10 s timeout and
-  exponential backoff (1 s → 1 h, 24 h total). Up to 16 endpoints are delivered to at once and each to one at a time,
+  exponential backoff (1 s → 1 h, 24 h in all, `MATURA_WEBHOOK_GIVE_UP`; 1 h for an event the receiver refuses with 400,
+  404, 410 or 422 twice in a row, since waiting does not change such an answer). Up to 16 endpoints are delivered to at once and each to one at a time,
   so a slow endpoint delays neither the others nor sequencing; after 10 s an endpoint's turn ends and the rest waits
   for the next one. Endpoints that were slow last time share at most half the workers. A signing secret that does not
   open marks that endpoint `failing` without dropping events.
-- An endpoint is `active`, `failing` (delivery meets errors but goes on: an event was skipped after 24 hours, or the
-  secret does not open), `failed` or `disabled`. Only a delivery, or a secret that opens again, ends `failing`.
+- An endpoint is `active`, `failing` (delivery meets errors but goes on: an attempt failed when nothing had gone through
+  for 5 minutes, an event was skipped, or the secret does not open), `failed` or `disabled`. Only a delivery, or a secret that opens again, ends `failing`.
   `failing_since` is the first failure since the last successful delivery.
 - `failed` endpoints are sent nothing until an operator acts; `failed_at` and `failed_reason` say since when and why.
   An endpoint is marked failed when:
   - the feed has pruned past its position, so its next event no longer exists. The relay checks this on every round,
     also for endpoints waiting in backoff. Disabled endpoints are checked once enabled;
-  - at the end of an event's 24 hours, nothing has been delivered for as long as the feed keeps events (30 days since
+  - at the end of an event's time, nothing has been delivered for as long as the feed keeps events (30 days since
     `failing_since`). The event is kept, not skipped. This catches an endpoint on a quiet feed, which keeps up by
     skipping and never falls past the horizon;
   - its secret still does not open 30 days after `failing_since`.
@@ -2158,7 +2166,10 @@ URLs a tenant supplies are reached through one guarded client (`internal/outboun
 
 URLs and addresses operators supply, app webhook endpoints (`/admin/v1/apps/{app}/webhooks`), database servers and
 service instances (`/admin/v1/db-servers`, `/admin/v1/service-instances`, with the replica and cluster node addresses a
-Valkey instance announces), may be private and are not filtered; webhooks never follow redirects.
+Valkey instance announces), may be private and are not filtered; webhooks never follow redirects. The test call of a
+webhook (`POST …/webhooks/{id}/test`) is held to the outbound policy, because it answers at once with what it met: a
+private receiver needs an entry in `MATURA_OUTBOUND_ALLOW` for the test, not for deliveries. It uses no proxy. An
+operator token is told the class of an error only (`status`, `refused`, `timeout`, `tls`, `unreachable`).
 
 ## 10. Configuration
 
@@ -2200,6 +2211,7 @@ Valkey instance announces), may be private and are not filtered; webhooks never 
 | `MATURA_SMTP_FROM`, `MATURA_SMTP_USER`, `MATURA_SMTP_PASSWORD` | sender (default `no-reply@matura.local`; a display name is allowed: `Acme ID <no-reply@acme.com>`) and optional login |
 | `MATURA_SMTP_HELO` | the name maturad gives the relay in `EHLO` (default: the host of `MATURA_PUBLIC_URL`) |
 | `MATURA_MAIL_GIVE_UP` | how long the relay may be away before the messages queued since then are given up: a Go duration from `1h` to `720h` (default `72h`) |
+| `MATURA_WEBHOOK_GIVE_UP` | how long one event is retried at an app's webhook before it is skipped (§8): a Go duration from `1h` to `720h` (default `24h`) |
 | `MATURA_INVITATIONS_PER_DAY` | how many invitations an organisation that has verified a domain may make and resend in a day (UTC): a whole number (default `200`), or `0` for any number. A plan's `max_invitations_per_day` replaces it. Past it: 402 `plan-limit`, `invitations_per_day`. Operators are not limited |
 | `MATURA_INVITATIONS_PER_DAY_UNVERIFIED` | the same until the organisation has verified a domain (default `50`, or `MATURA_INVITATIONS_PER_DAY` when that is lower) |
 | `MATURA_PENDING_INVITATIONS` | how many invitations of an organisation may be open at once: a whole number (default `500`; at least what the organisation may send in a day), or `0` for any number. Past it: 402 `plan-limit`, `pending_invitations` |
@@ -3312,10 +3324,15 @@ names the consent screen `/agents/consent?client_id=<agent client id>`. The agen
   portal's public client (PKCE), shows `GET /v1/me/consent-request?client_id=…` — the agent, its owner and tenant,
   and per app the permissions both hold — and lets them untick permissions, choose an expiry (1, 30, 90 days or
   none) and allow, refuse or withdraw. It never redirects anywhere afterwards (no open redirect).
-- `POST /v1/me/consents {client_id, permissions?, expires_at?}` (people only; 404 for non-members) records a
-  consent, replacing an earlier one for the same agent; each permission must be one the agent could do for the
-  person (422). A consent with `permissions` narrows delegated tokens to those and leaves `roles` empty (an app
-  could read wider permissions from roles), and the token always carries the list (never `perms_ref`).
+- `POST /v1/me/consents {client_id, apps?, permissions?, expires_at?}` (people only; 404 for non-members) records a
+  consent, replacing an earlier one for the same agent. `apps` is `[{app: <slug>, permissions: […]}]`: a delegated
+  token carries what the entry of its app says, and nothing for an app without one. `permissions` is one list for
+  every app. Give one of them (422 for both); each permission must be one the agent could do for the person, with
+  `apps` in that app (422). Either leaves `roles` empty (an app could read wider permissions from roles), and the
+  token never carries `perms_ref`. The screen sends `apps`, or neither when nothing is unticked.
+- `agent_consent.app_permissions` (migration 0110) holds `{slug: [names]}`; NULL, as in every earlier row, means that
+  `permissions` applies in every app. A row with it stores an empty `permissions`, so that a maturad without the
+  column allows nothing under it; the API's `permissions` is then every name of `apps` together.
 - Withdrawal — by the person (`DELETE /v1/me/consents/{id}`) or a tenant owner or admin
   (`DELETE /v1/tenants/{tid}/agents/{id}/consents/{cid}`) — and replacement record a revocation (§21) with
   `actor_id`: tokens whose `sub` is the person and `act.sub` the agent stop at once; the person's own tokens and the

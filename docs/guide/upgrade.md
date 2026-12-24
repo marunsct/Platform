@@ -874,6 +874,29 @@ Keycloak imports a realm once, so an existing realm changes in two steps of your
 
 **Rolling back** needs no restore.
 
+## Consent per app, a complete clean-up and webhook health: migration 0110
+
+| Migration | What it does | Lock it takes |
+|---|---|---|
+| 0110 | A nullable column on `agent_consent` (`app_permissions`) and an index on deleted agents whose client is still in Keycloak | A brief lock on both tables; no table is rewritten |
+
+- **Consents given before** keep applying as they were given: one list, the same in every app. Nobody has to approve an
+  agent again; people who want to allow something in one app only open the consent screen once more.
+- **During a rolling upgrade** an older maturad reads a consent given app by app as one that allows nothing, so the
+  agent's tokens for that person carry no permissions there until the upgrade is complete. After **rolling back** the
+  same holds until the person approves the agent again.
+- **Organisations deleted earlier are cleaned up** by the purger within an hour: their agents become deleted and the
+  agents' clients are removed from Keycloak, 100 a minute; their sign-up links and audit destinations are deleted. This
+  cannot be undone by rolling back.
+- **Webhook endpoints show as failing after five minutes** without a delivery, not after a day: expect
+  `MaturaWebhooksFailing` and the readiness control `install-webhooks` to report broken receivers sooner. An event that
+  a receiver answers with 400, 404, 410 or 422 is skipped after one hour; it stays in the change feed.
+  `MATURA_WEBHOOK_GIVE_UP` (default `24h`) sets the time for every other failure.
+- **The test call of a webhook** now reaches public addresses only. For receivers at private addresses add them to
+  `MATURA_OUTBOUND_ALLOW` if you use the test; deliveries do not need it.
+- Where very many agents were deleted, create the index beforehand: `CREATE INDEX CONCURRENTLY agent_client_left ON
+  agent (tenant_id) WHERE status = 'deleted' AND client_uuid <> '';`
+
 ## The export login: migration 0104
 
 | Migration | What it does | Lock it takes |
