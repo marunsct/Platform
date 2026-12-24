@@ -47,12 +47,16 @@ const row = async (name: string) => within(await section()).findByRole("listitem
 const identityCalls = (calls: string[]) => calls.filter((c) => c.includes("/v1/me/identities"));
 
 describe("the rows", () => {
-  it("shows the password only when no provider is on", async () => {
-    render(routes(methods({ password: false, providers: [] })));
+  it("shows the password, single sign-on and passkeys when no provider is on", async () => {
+    render(routes(methods({ password: false, passkeys: 2, providers: [], organisation_sso: [{ organisation_id: "t1", organisation: "Acme", linked: true }] })));
     const password = await row("Password");
     expect(password.textContent).toContain("Not set");
     expect(within(password).getByRole("button", { name: "Set a password" })).toBeTruthy();
-    expect(within(await section()).getAllByRole("listitem")).toHaveLength(1);
+    expect((await row("Acme single sign-on")).textContent).toContain("Managed by Acme");
+    const passkeys = await row("Passkeys");
+    expect(passkeys.textContent).toContain("2 passkeys");
+    expect(within(passkeys).getByRole("link", { name: "Manage passkeys" })).toBeTruthy();
+    expect(within(await section()).getAllByRole("listitem")).toHaveLength(3);
   });
 
   it("shows providers, an organisation's single sign-on and the number of passkeys", async () => {

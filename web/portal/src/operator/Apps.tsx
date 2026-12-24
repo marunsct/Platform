@@ -51,7 +51,7 @@ export function AppsAdminPage() {
             rows={all}
             rowKey={(a) => a.slug}
             empty={
-              <EmptyState icon={<AppWindow />} title="No apps registered">
+              <EmptyState icon={<AppWindow />} title="No apps registered" action={<Button onClick={() => setRegistering(true)}>Register your first app</Button>}>
                 Register an app from its manifest, here or with <span className="font-mono">matura app apply</span>.
               </EmptyState>
             }
@@ -70,7 +70,7 @@ export function AppsAdminPage() {
                 ),
               },
               { id: "status", header: "Status", cell: (a) => <StatusBadge kind="app" status={a.status} /> },
-              { id: "tenants", header: "Tenants using it", align: "right", className: "tabular-nums", cell: (a) => using.get(a.slug) ?? "—" },
+              { id: "tenants", header: "Organisations using it", align: "right", className: "tabular-nums", cell: (a) => using.get(a.slug) ?? "—" },
             ]}
           />
         )}
@@ -135,7 +135,7 @@ function Record({ app }: { app: App }) {
 const tenantColumns: Column<TenantSummary>[] = [
   {
     id: "tenant",
-    header: "Tenant",
+    header: "Organisation",
     priority: 1,
     cell: (t) => (
       <span className="flex items-center gap-2.5 py-1">

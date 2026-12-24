@@ -133,3 +133,31 @@ describe("the command palette and the shortcuts", () => {
     expect(await screen.findByRole("dialog", { name: "Keyboard shortcuts" })).toBeTruthy();
   });
 });
+
+describe("switching organisation", () => {
+  const second = (role: string): Routes => {
+    const base = routes();
+    const acme = (base["GET /v1/me/tenants"] as { body: { items: object[] } }).body.items[0]!;
+    return { ...base, "GET /v1/me/tenants": { body: { items: [acme, { ...acme, id: "t2", slug: "beta", name: "Beta", tenant_role: role }] } } };
+  };
+  const cases = [
+    ["a collection's page to the list of collections", "/t/t1/collections/c1", "owner", "/t/t2/collections"],
+    ["an admin page to the Overview where one is a member", "/t/t1/scim", "member", "/t/t2"],
+    ["any other page to the same page", "/t/t1/members", "member", "/t/t2/members"],
+  ] as const;
+
+  it.each(cases)("leads from %s", async (_, from, role, to) => {
+    const { router } = renderPortal(from, second(role));
+    fireEvent.click(await screen.findByRole("button", { name: /Acme/ }));
+    fireEvent.click(await screen.findByRole("option", { name: /Beta/ }));
+    await waitFor(() => expect(router.state.location.pathname.replace(/\/$/, "")).toBe(to));
+  });
+
+  it.each(cases)("in the palette leads from %s", async (_, from, role, to) => {
+    const { router } = renderPortal(from, second(role));
+    await screen.findByRole("button", { name: /Acme/ });
+    press("k", { ctrlKey: true });
+    fireEvent.click(await screen.findByRole("option", { name: "Beta" }));
+    await waitFor(() => expect(router.state.location.pathname.replace(/\/$/, "")).toBe(to));
+  });
+});

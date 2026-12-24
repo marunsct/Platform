@@ -4,7 +4,7 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { Link, useMatches, useNavigate } from "@tanstack/react-router";
 import { Building2, Check, ChevronsUpDown, LayoutGrid, LayoutList, Plus, Server } from "lucide-react";
-import { matching, SEARCH_ABOVE } from "./organisations";
+import { matching, pageIn, SEARCH_ABOVE } from "./organisations";
 import { externalPortal } from "./portalAddress";
 import { rememberTenant } from "./theme";
 import { TenantStatus } from "../operator/status";
@@ -140,7 +140,6 @@ function OrganisationList({ list, current, onChosen }: { list: MyTenant[]; curre
   const navigate = useNavigate();
   const matches = useMatches();
   const routeId = matches.at(-1)?.routeId ?? "/t/$tid/";
-  const section = routeId.startsWith("/t/$tid") ? routeId : "/t/$tid/"; // switching keeps the page
   const [typed, setTyped] = useState("");
   const [active, setActive] = useState(() => Math.max(0, list.findIndex((t) => t.id === current)));
   const id = useId();
@@ -159,13 +158,13 @@ function OrganisationList({ list, current, onChosen }: { list: MyTenant[]; curre
     onChosen();
     rememberTenant(t.id);
     // from an organisation's home, a member of the one chosen lands on its portal; any other page stays the same page
-    if (t.tenant_role === "member" && (section === "/t/$tid/" || section === "/t/$tid")) {
+    if (t.tenant_role === "member" && !/^\/t\/\$tid\/./.test(routeId)) {
       const own = externalPortal(t);
       if (own) location.assign(own);
       else void navigate({ to: "/o/$slug", params: { slug: t.slug } });
       return;
     }
-    void navigate({ to: section as "/t/$tid", params: { tid: t.id } });
+    void navigate({ to: pageIn(t, routeId) as "/t/$tid", params: { tid: t.id } });
   };
   const onKeyDown = (e: KeyboardEvent) => {
     const to = { ArrowDown: (at + 1) % shown.length, ArrowUp: (at - 1 + shown.length) % shown.length, Home: 0, End: shown.length - 1 }[e.key];

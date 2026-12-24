@@ -231,7 +231,7 @@ describe("the join page, signed in", () => {
 
   it("joins at once after a way in was chosen, and opens the organisation", async () => {
     sessionStorage.setItem("matura.portal.signup", "c0de");
-    sessionStorage.setItem("matura.portal.signup.intent", "1");
+    sessionStorage.setItem("matura.portal.signup.intent", "c0de");
     const sent: unknown[] = [];
     renderPortal("/join", {
       ...signedIn(null),
@@ -265,7 +265,7 @@ describe("the join page, signed in", () => {
 
   it("says in words why a join was refused", async () => {
     sessionStorage.setItem("matura.portal.signup", "c0de");
-    sessionStorage.setItem("matura.portal.signup.intent", "1");
+    sessionStorage.setItem("matura.portal.signup.intent", "c0de");
     renderPortal("/join", {
       ...signedIn(null),
       "GET /signup/preview": { body: preview },
@@ -274,9 +274,41 @@ describe("the join page, signed in", () => {
     expect(await screen.findByText("Acme has no free seats")).toBeTruthy();
   });
 
+  it("asks when the way in was chosen for another link", async () => {
+    sessionStorage.setItem("matura.portal.signup", "c0de");
+    sessionStorage.setItem("matura.portal.signup.intent", "0ther");
+    const { calls } = renderPortal("/join", { ...signedIn(null), "GET /signup/preview": { body: preview } });
+    expect(await screen.findByRole("heading", { name: "Join Acme as ann@acme.test?" })).toBeTruthy();
+    expect(calls.some((c) => c.startsWith("POST"))).toBe(false);
+  });
+
+  it.each([
+    ["plan-limit", 402, true],
+    ["conflict", 503, true],
+    ["signup-closed", 410, false],
+    ["signup-removed", 403, false],
+  ])("leads on from a join refused with %s", async (code, status, again) => {
+    sessionStorage.setItem("matura.portal.signup", "c0de");
+    sessionStorage.setItem("matura.portal.signup.intent", "c0de");
+    let refuse = true;
+    renderPortal("/join", {
+      ...signedIn(null),
+      "GET /signup/preview": { body: preview },
+      "POST /v1/signup:join": () => (refuse ? problem(status, code, "no") : { body: joined }),
+    });
+    expect((await screen.findByRole("link", { name: "Your organisations" })).getAttribute("href")).toBe("/portal/organisations");
+    expect(sessionStorage.getItem("matura.portal.signup.intent")).toBeNull(); // it is asked next time
+    const button = screen.queryByRole("button", { name: "Try again" });
+    expect(!!button).toBe(again);
+    if (!button) return;
+    refuse = false;
+    fireEvent.click(button);
+    await waitFor(() => expect(sessionStorage.getItem("matura.portal.signup")).toBeNull());
+  });
+
   it("offers to sign in as someone else for another domain", async () => {
     sessionStorage.setItem("matura.portal.signup", "c0de");
-    sessionStorage.setItem("matura.portal.signup.intent", "1");
+    sessionStorage.setItem("matura.portal.signup.intent", "c0de");
     const { auth } = renderPortal("/join", {
       ...signedIn(null),
       "GET /signup/preview": { body: preview },

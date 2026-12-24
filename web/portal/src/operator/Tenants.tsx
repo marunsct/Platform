@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Every tenant, searched and filtered by what the address says (?q=, ?status=).
+// Every organisation, searched and filtered by what the address says (?q=, ?status=).
 import { useState } from "react";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { keepPreviousData, useInfiniteQuery } from "@tanstack/react-query";
@@ -14,7 +14,7 @@ import { TENANT_STATUSES, statusLabel } from "./status";
 const columns: Column<TenantSummary>[] = [
   {
     id: "tenant",
-    header: "Tenant",
+    header: "Organisation",
     priority: 1,
     cell: (t) => (
       <span className="flex items-center gap-2.5">
@@ -47,7 +47,7 @@ export function TenantsPage() {
   const navigate = useNavigate();
   const { q = "", status = "" } = useSearch({ strict: false }) as { q?: string; status?: string };
   const [creating, setCreating] = useState(false);
-  useCommand({ id: "tenant.new", label: "New tenant", run: () => setCreating(true) });
+  useCommand({ id: "tenant.new", label: "New organisation", run: () => setCreating(true) });
   const list = useInfiniteQuery({
     queryKey: operatorKeys.tenants(q, status),
     initialPageParam: "",
@@ -58,11 +58,11 @@ export function TenantsPage() {
   return (
     <>
       <PageHeader
-        title="Tenants"
+        title="Organisations"
         description="Every organisation of this installation, by address name."
         actions={
           <Button variant="primary" icon={<Plus className="size-3.5" />} onClick={() => setCreating(true)}>
-            New tenant
+            New organisation
           </Button>
         }
       />
@@ -71,7 +71,7 @@ export function TenantsPage() {
         values={{ q, status }}
         onChange={(search) => void navigate({ to: "/operator/tenants", search, replace: true })}
         fields={[
-          { type: "search", name: "q", label: "Search tenants", placeholder: "Name or address name" },
+          { type: "search", name: "q", label: "Search organisations", placeholder: "Name or address name" },
           {
             type: "select",
             name: "status",
@@ -85,9 +85,15 @@ export function TenantsPage() {
         items={(d) => d.pages.flatMap((p) => p.items)}
         skeleton={<TableSkeleton columns={columns.map((c) => c.header)} />}
         renderError={(error, retry) => <ErrorState error={error} onRetry={retry} />}
-        empty={<EmptyState icon={<Building2 />} title={q || status ? "No tenants match" : "No tenants yet"} />}
+        empty={
+          q || status ? (
+            <EmptyState icon={<Building2 />} title="No organisation matches" />
+          ) : (
+            <EmptyState icon={<Building2 />} title="No organisations yet" action={<Button onClick={() => setCreating(true)}>Create an organisation</Button>} />
+          )
+        }
       >
-        {(tenants) => <DataTable label="Tenants" columns={columns} rows={tenants} rowKey={(t) => t.id} />}
+        {(tenants) => <DataTable label="Organisations" columns={columns} rows={tenants} rowKey={(t) => t.id} />}
       </InfiniteList>
     </>
   );

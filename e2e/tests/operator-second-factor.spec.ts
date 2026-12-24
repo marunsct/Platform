@@ -22,5 +22,5 @@ test("a person made operator while signed in steps up from the portal", async ({
   await enrolSecondFactor(page);
   await loaded(page, "Dashboard");
   await expect(page).toHaveURL(/\/portal\/operator\/?$/);
-  await expect(page.getByRole("region", { name: "Tenants" })).toContainText("active");
+  await expect(page.getByRole("region", { name: "Organisations" })).toContainText("active");
 });

@@ -106,12 +106,12 @@ describe("an operator's change that the server refuses", () => {
 describe("the filters of the operator's lists", () => {
   it("are read from the address and cleared from it", async () => {
     const { calls, router } = renderPortal("/operator/tenants?q=acme&status=suspended", { ...signedIn(null, true), "GET /admin/v1/tenants": { body: { items: [] } } });
-    await screen.findByText("No tenants match");
-    expect(screen.getByLabelText("Search tenants")).toHaveProperty("value", "acme");
+    await screen.findByText("No organisation matches");
+    expect(screen.getByLabelText("Search organisations")).toHaveProperty("value", "acme");
     expect(screen.getByLabelText("Status")).toHaveProperty("value", "suspended");
     expect(calls).toContain("GET /admin/v1/tenants?q=acme&status=suspended");
     fireEvent.click(button("Clear"));
-    await screen.findByText("No tenants yet");
+    await screen.findByText("No organisations yet");
     expect(router.state.location.search).toEqual({});
   });
 
@@ -125,13 +125,13 @@ describe("the filters of the operator's lists", () => {
 describe("a new tenant's address name", () => {
   it("is held to the stated rule as it is typed", async () => {
     renderPortal("/operator/tenants", { ...signedIn(null, true), "GET /admin/v1/tenants": { body: { items: [] } }, "GET /admin/v1/plans": { body: { items: [] } } });
-    fireEvent.click(await screen.findByRole("button", { name: "New tenant" }));
+    fireEvent.click(await screen.findByRole("button", { name: "New organisation" }));
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Acme" } });
     fireEvent.change(screen.getByLabelText("Owner's email"), { target: { value: "o@acme.test" } });
-    expect(button("Create tenant")).toHaveProperty("disabled", false);
+    expect(button("Create organisation")).toHaveProperty("disabled", false);
     fireEvent.change(screen.getByLabelText("Address name"), { target: { value: "acme-" } });
     expect(screen.getByRole("alert").textContent).toBe("3 to 40 lower-case letters, digits or hyphens.");
-    expect(button("Create tenant")).toHaveProperty("disabled", true);
+    expect(button("Create organisation")).toHaveProperty("disabled", true);
   });
 });
 

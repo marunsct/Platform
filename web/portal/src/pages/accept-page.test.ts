@@ -83,3 +83,31 @@ describe("the accept page with sign-in", () => {
     expect(sent).toEqual([]);
   });
 });
+
+describe("the accept page after signing in", () => {
+  /** Back from Keycloak with a code; the server refuses the acceptance with this problem. */
+  function back(kind: string) {
+    vi.stubGlobal("fetch", async (url: string) =>
+      url.endsWith("/token") ? Response.json({ access_token: "t" }) : Response.json({ type: "urn:matura:problem:" + kind, detail: kind }, { status: 403 }),
+    );
+    sessionStorage.setItem("matura.invitation", JSON.stringify({ token: "tok", email: "mia@acme.test", tenant: "Acme", verifier: "v", state: "s" }));
+    history.replaceState(null, "", "/invitations/accept?code=c&state=s");
+    document.body.innerHTML = page.slice(page.indexOf("<main>"), page.indexOf("<script"));
+    const script = page.slice(page.indexOf(">", page.indexOf("<script")) + 1, page.indexOf("</script>"));
+    new Function(script.replace("{{.Config}}", JSON.stringify({ issuer: "http://id.test/realms/m", client_id: "c" })))();
+  }
+
+  it.each([
+    ["email-not-verified", "Verify your email first", true],
+    ["wrong-invitee", "Wrong account", false],
+    ["user-inactive", "This account is deactivated", true],
+  ])("says what %s means, to a screen reader and in the tab too", async (kind, title, final) => {
+    back(kind);
+    await shown(title);
+    expect(document.getElementById("actions")!.hidden).toBe(final); // signing in again helps with the wrong account only
+    const live = screen.getByRole("status");
+    expect(live.textContent).toContain(title);
+    expect(live.contains(document.getElementById("message"))).toBe(true);
+    expect(document.title).toContain(title);
+  });
+});

@@ -14,7 +14,7 @@ const own = { mode: "external", url: "https://apps.acme.test/apps" };
 /** The person chose a way in on the join page and is back, signed in, as a new `role` of Acme. */
 function joinAs(role: Role, portal?: typeof own) {
   sessionStorage.setItem("matura.portal.signup", "code-1");
-  sessionStorage.setItem("matura.portal.signup.intent", "1");
+  sessionStorage.setItem("matura.portal.signup.intent", "code-1");
   const base = signedIn(null);
   let joined = false;
   const tenant = { id: "t1", slug: "acme", name: "Acme", kind: "company", status: "active", plan: null, data_mode_default: "shared", version: 1, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z" };

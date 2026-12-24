@@ -11,6 +11,7 @@ import { usePageCommands } from "./commands";
 import { useApp } from "./context";
 import { launchHref, useLauncher } from "./Launcher";
 import { OPERATOR_NAV, TENANT_NAV, tenantNav } from "./nav";
+import { pageIn } from "./organisations";
 import { keys, useCurrentTenant, useMe, useTenants } from "./queries";
 import { useInOperatorArea, useNavTenant } from "./Rail";
 import { isMac, useSingleKeys } from "./shortcuts";
@@ -122,7 +123,6 @@ function useCommands(open: boolean, typed: string, onShortcuts: () => void): { c
   if (me?.operator || me?.operator_second_factor_required) {
     commands.push({ id: "switch-installation", group: "Organisations", label: "Installation", icon: <Server aria-hidden />, run: to("/operator") });
   }
-  const section = routeId.startsWith("/t/$tid") ? routeId : "/t/$tid/"; // switching keeps the page, as the switcher does
   for (const t of tenants) {
     if (t.id === tid && !installation) continue;
     commands.push({
@@ -133,7 +133,7 @@ function useCommands(open: boolean, typed: string, onShortcuts: () => void): { c
       icon: <ArrowRight aria-hidden />,
       run: () => {
         rememberTenant(t.id);
-        void navigate({ to: section as "/t/$tid", params: { tid: t.id } });
+        void navigate({ to: pageIn(t, routeId) as "/t/$tid", params: { tid: t.id } });
       },
     });
   }

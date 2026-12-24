@@ -55,6 +55,45 @@ describe("creating an organisation", () => {
     await waitFor(() => expect(sent).toEqual({ name: "Second", slug: "second" }));
   });
 
+  const dialog = async (reply = problem(409, "conflict", "conflict: tenant_slug_key")) => {
+    const sent: unknown[] = [];
+    renderPortal("/", { ...signedIn(null), ...me("open"), "POST /v1/tenants": (body) => (sent.push(body), reply) });
+    fireEvent.click(await screen.findByRole("button", { name: "Create an organisation" }));
+    const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    await screen.findByLabelText("Name");
+    return { sent, type, slug: () => (screen.getByLabelText("Address name") as HTMLInputElement).value, create: () => screen.getByRole("button", { name: "Create" }) };
+  };
+
+  it("suggests an address name until one is typed, and takes only a valid one", async () => {
+    const d = await dialog();
+    d.type("Name", "AI");
+    expect(d.slug()).toBe("ai");
+    expect(d.create()).toHaveProperty("disabled", true);
+    d.type("Name", "株式会社");
+    expect(d.slug()).toBe("");
+    expect(d.create()).toHaveProperty("disabled", true);
+    d.type("Address name", "kaisha");
+    d.type("Name", "株式会社 Tokyo");
+    expect(d.slug()).toBe("kaisha");
+    expect(d.create()).toHaveProperty("disabled", false);
+  });
+
+  it.each([
+    ["taken", problem(409, "conflict", "conflict: tenant_slug_key"), /address name is taken/],
+    ["reserved", problem(422, "invalid", 'slug "admin" must be 3-40 lower-case letters, digits or inner hyphens, and not reserved'), /not reserved/],
+  ])("says under the address name that it is %s, and leaves it to be changed", async (_, reply, said) => {
+    const d = await dialog(reply);
+    d.type("Name", "Admin");
+    fireEvent.click(d.create());
+    const alert = await screen.findByText(said);
+    expect(screen.getByLabelText("Address name").getAttribute("aria-describedby")).toContain(alert.closest("[id]")!.id);
+    d.type("Address name", "admin-team");
+    expect(screen.queryByText(said)).toBeNull();
+    fireEvent.click(d.create());
+    await waitFor(() => expect(d.sent).toHaveLength(2));
+    expect(d.sent[1]).toEqual({ name: "Admin", slug: "admin-team" });
+  });
+
   it("is not offered when only operators create them", async () => {
     renderPortal("/account", { ...signedIn("owner", true), ...me("operators", true) });
     fireEvent.click(await screen.findByRole("button", { name: /Acme/ }));
