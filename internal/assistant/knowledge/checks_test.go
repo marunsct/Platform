@@ -7,6 +7,7 @@ package knowledge
 // runs them with the catalogue's checks and the portal's screens test.
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -33,51 +34,86 @@ func builtIndex(t *testing.T) *Index {
 	return ix
 }
 
-// TestDocsLinks fails when a relative link or heading anchor inside the corpus does not resolve.
+// TestDocsLinks fails when a relative link or heading anchor does not resolve: in the corpus, in the documents under
+// docs/ that are not embedded (plans, decisions, reviews, handover notes, templates) and in the documents at the
+// repository's root.
 func TestDocsLinks(t *testing.T) {
 	c := builtIndex(t).Corpus()
+	docsDir := filepath.Join(repo, "docs")
+	// on disk, by the path links resolve to: relative to docs/, starting with ../ outside it
+	loaded := map[string]*Document{}
+	load := func(p string) (*Document, error) {
+		if d := c.Docs[p]; d != nil {
+			return d, nil
+		}
+		if d := loaded[p]; d != nil {
+			return d, nil
+		}
+		raw, err := os.ReadFile(filepath.Join(docsDir, filepath.FromSlash(p)))
+		if err != nil {
+			return nil, err
+		}
+		d := &Document{Path: p, Text: string(raw)}
+		d.headings = scanHeadings(strings.Split(d.Text, "\n"))
+		for _, m := range htmlAnchorRE.FindAllStringSubmatch(d.Text, -1) {
+			d.ids = append(d.ids, m[1])
+		}
+		loaded[p] = d
+		return d, nil
+	}
+	paths := c.Paths()
+	err := filepath.WalkDir(docsDir, func(f string, e fs.DirEntry, err error) error {
+		if err != nil || e.IsDir() || !strings.HasSuffix(f, ".md") {
+			return err
+		}
+		p, err := filepath.Rel(docsDir, f)
+		if p = filepath.ToSlash(p); err == nil && c.Docs[p] == nil {
+			paths = append(paths, p)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := filepath.Glob(filepath.Join(repo, "*.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range root {
+		if b := filepath.Base(f); b != ChangelogPath {
+			paths = append(paths, "../"+b)
+		}
+	}
 	checked := 0
-	for _, p := range c.Paths() {
-		for _, l := range c.Docs[p].Links() {
+	for _, p := range paths {
+		doc, err := load(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, l := range doc.Links() {
 			checked++
 			target := l.Path
 			if target == "" {
 				target = p
 			}
-			if _, ok := c.Docs[target]; ok {
-				if !c.HasAnchor(target + "#" + l.Anchor) {
-					t.Errorf("%s:%d: %s: no heading #%s in %s", l.Doc, l.Line, l.Target, l.Anchor, target)
+			if !strings.HasSuffix(target, ".md") {
+				// an image, a directory or another part of the repository: it must exist
+				if _, err := os.Stat(filepath.Join(docsDir, filepath.FromSlash(target))); err != nil {
+					t.Errorf("%s:%d: %s: %v", l.Doc, l.Line, l.Target, err)
 				}
 				continue
 			}
-			// a file outside the corpus (an image, another part of the repository): it must exist, and a Markdown
-			// file must have the heading
-			onDisk := filepath.Join(repo, "docs", filepath.FromSlash(target))
-			if rest, ok := strings.CutPrefix(target, "../"); ok {
-				onDisk = filepath.Join(repo, filepath.FromSlash(rest))
-			}
-			raw, err := os.ReadFile(onDisk)
+			other, err := load(target)
 			if err != nil {
-				if fi, serr := os.Stat(onDisk); serr == nil && fi.IsDir() {
-					continue
-				}
 				t.Errorf("%s:%d: %s: %v", l.Doc, l.Line, l.Target, err)
 				continue
 			}
-			if l.Anchor != "" && strings.HasSuffix(target, ".md") {
-				other := &Document{Path: target}
-				other.headings = scanHeadings(strings.Split(string(raw), "\n"))
-				for _, m := range htmlAnchorRE.FindAllStringSubmatch(string(raw), -1) {
-					other.ids = append(other.ids, m[1])
-				}
-				if !slices.ContainsFunc(other.headings, func(h heading) bool { return h.anchor == l.Anchor }) &&
-					!slices.Contains(other.ids, l.Anchor) {
-					t.Errorf("%s:%d: %s: no heading #%s", l.Doc, l.Line, l.Target, l.Anchor)
-				}
+			if l.Anchor != "" && !slices.Contains(other.Anchors(), l.Anchor) && !slices.Contains(other.ids, l.Anchor) {
+				t.Errorf("%s:%d: %s: no heading #%s in %s", l.Doc, l.Line, l.Target, l.Anchor, target)
 			}
 		}
 	}
-	t.Logf("%d links checked", checked)
+	t.Logf("%d links in %d documents checked", checked, len(paths))
 }
 
 // TestDocsScreensReferences fails when a screen of screens.json points at a guide section that does not exist.
