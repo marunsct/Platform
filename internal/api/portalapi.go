@@ -232,7 +232,7 @@ func (s *Server) listPortalApps(w http.ResponseWriter, r *http.Request) {
 			slugs = append(slugs, it.App)
 		}
 	}
-	levels, err := s.store.PublicLevels(r.Context(), t.ID, slugs)
+	levels, err := s.levels.get(r.Context(), t.ID, slugs, s.store.PublicLevels)
 	if err != nil { // the level is information: the tiles are shown without it
 		s.log.WarnContext(r.Context(), "reading the isolation levels of an organisation's apps", "err", err)
 	}
