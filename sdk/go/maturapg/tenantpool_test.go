@@ -943,6 +943,8 @@ func TestTenantPoolRefreshesBesideTheCaller(t *testing.T) {
 	p.SetClock(now.Now)
 	must(t, checkTenant(bg, p, f.app, a))
 	hang := make(chan struct{})
+	release := sync.OnceFunc(func() { close(hang) })
+	defer release()
 	f.mu.Lock()
 	f.before = func(string) { <-hang }
 	f.mu.Unlock()
@@ -966,7 +968,7 @@ func TestTenantPoolRefreshesBesideTheCaller(t *testing.T) {
 	within(100 * time.Millisecond)
 	// what the refresh brings then holds: a suspension is not outlived
 	f.set(a, func(t *fakeTenant) { t.suspended = true })
-	close(hang)
+	release()
 	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 		if err := checkTenant(bg, p, f.app, a); errors.Is(err, matura.ErrTenantSuspended) {
 			break
