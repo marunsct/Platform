@@ -29,17 +29,15 @@ never phones home: everything is open source and stays on your infrastructure.
 
 ## Try it on your machine
 
-Needs Git and Docker with Compose. **For development only**: sign-in is simulated and every password and key is public.
-Ports 6001 to 6004 are published on 127.0.0.1.
+**For development only**: sign-in is simulated and every password and key is public.
+
+**With Docker** (Git and Docker with Compose; the first build takes some minutes). Ports 6001 to 6004 are published on
+this computer only.
 
 ```sh
 git clone https://github.com/marunsct/Platform matura && cd matura
 docker compose -f deploy/compose/compose.yaml up --build          # or: make up
 ```
-
-This starts in development mode: maturad asks for no password. For real sign-in through Keycloak, set
-`MATURA_COMPOSE_AUTH=oidc` in `deploy/compose/.env` (or the environment). A stack started that way does not start
-maturad again unless the choice is given.
 
 | Address | Service |
 |---|---|
@@ -48,11 +46,30 @@ maturad again unless the choice is given.
 | http://localhost:6003 | Mailpit: every email Matura sends |
 | http://localhost:6004 | OpenFGA |
 
-In a second terminal, register an app, create an organisation and enable the app for it. With `MATURA_AUTH=dev` the
-headers say who you are.
+**Without Docker** (Git, the Go version in `go.mod`, PostgreSQL 16): maturad and the portal alone, without Keycloak,
+email and OpenFGA. In bash or zsh:
+
+```sh
+git clone https://github.com/marunsct/Platform matura && cd matura
+export MATURA_TEST_PGPORT=55432                                    # a PostgreSQL of its own, in /tmp/matura-test-pg
+eval "$(scripts/test-postgres.sh)"
+psql "$MATURA_TEST_DATABASE_URL" -f deploy/compose/init-db.sql     # the first time only: the roles and the database
+
+db="localhost:$MATURA_TEST_PGPORT/matura?sslmode=disable"
+export MATURA_ENV=development MATURA_AUTH=dev MATURA_HTTP_ADDR=127.0.0.1:6001 MATURA_PUBLIC_URL=http://localhost:6001
+export MATURA_DATABASE_URL="postgres://matura_app:matura-app-dev@$db"
+export MATURA_MIGRATE_DATABASE_URL="postgres://matura_owner:matura-owner-dev@$db"
+export MATURA_KEK=bWF0dXJhLWRldmVsb3BtZW50LW9ubHkta2V5LTAwMDE=     # public: for development only
+go run ./cmd/maturad                                               # migrates the database, then serves
+```
+
+**Then, in a second terminal** (bash or zsh), wait until maturad is ready, register an app, create an organisation and
+enable the app for it. The headers say who you are.
 
 ```sh
 M=http://localhost:6001
+until curl -sf $M/healthz/ready; do sleep 2; done
+
 ME=(-H 'X-Matura-Dev-User: 0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11' -H 'X-Matura-Dev-Email: ana@acme.test'
     -H 'Content-Type: application/json')
 
@@ -64,15 +81,22 @@ curl -sX PUT $M/admin/v1/apps/notes "${ME[@]}" -H 'X-Matura-Dev-Operator: true' 
   "default_role": "reader",
   "tenancy": {"modes": ["shared"], "managers": ["app"]}}'
 
-# as a person: create an organisation (the answer holds its id) and enable the app
-curl -sX POST $M/v1/tenants "${ME[@]}" -d '{"slug": "acme", "name": "Acme"}'
-curl -sX PUT $M/v1/tenants/<id>/apps/notes "${ME[@]}"
+# as a person: create an organisation, keep its id, and enable the app
+ACME=$(curl -sX POST $M/v1/tenants "${ME[@]}" -d '{"slug": "acme", "name": "Acme"}' | sed 's/.*"id": *"\([^"]*\)".*/\1/')
+curl -sX PUT "$M/v1/tenants/$ACME/apps/notes" "${ME[@]}"
 ```
 
-From a script or pipeline, [`matura app apply notes.yaml`](docs/guide/designing-apps-for-matura.md#registering-the-app)
-registers the same app from a file.
+**Sign in.** Open http://localhost:6001/portal/. The form **Sign in as a test user** is filled in with the person of
+the commands above: user id `0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11`, email `ana@acme.test`. Click **Continue**. You
+should see the overview of Acme, with you as its owner. Tick **Installation operator** to see the operator's pages too.
 
-`docker compose -f deploy/compose/compose.yaml down` stops it; add `-v` to delete the data.
+**Next.** [Sign in for real](docs/user-guide/getting-started.md), with passwords and a second factor through Keycloak
+(`MATURA_COMPOSE_AUTH=oidc`; needs Docker), then [connect an app](docs/user-guide/developers.md). From a script or
+pipeline, [`matura app apply notes.yaml`](docs/guide/designing-apps-for-matura.md#registering-the-app) registers an app
+from a file. A stack started for real sign-in does not start maturad again unless the choice is given.
+
+**Stop it.** `docker compose -f deploy/compose/compose.yaml down`; add `-v` to delete the data. Without Docker: Ctrl-C,
+then `scripts/test-postgres.sh stop`; delete `/tmp/matura-test-pg` to delete the data.
 
 ## Install it for real
 
