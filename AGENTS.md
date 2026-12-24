@@ -61,8 +61,8 @@ install the SDK from `sdk/`.
 
 **Level 1, sign-in** (users, organisation and permissions on every request):
 
-1. Write the manifest, `matura.yaml`: `slug`, `auth.redirect_uris`, `permissions`, `roles`, `default_role`, `tenancy`
-   (schema `Manifest` in `api/openapi.yaml`).
+1. Write the manifest, `matura.yaml`: `slug`, `auth.redirect_uris`, `permissions`, `roles`, `default_role`, `owner_role`,
+   `tenancy` (schema `Manifest` in `api/openapi.yaml`).
 2. Register it, as an operator:
 
    ```sh

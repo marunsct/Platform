@@ -79,7 +79,7 @@ curl -sX PUT $M/admin/v1/apps/notes "${ME[@]}" -H 'X-Matura-Dev-Operator: true' 
   "slug": "notes", "name": "Notes",
   "auth": {"redirect_uris": ["http://localhost:8000/callback"], "public_client": true},
   "roles": [{"name": "admin", "permissions": ["*"]}, {"name": "reader", "permissions": ["note.read"]}],
-  "default_role": "reader",
+  "default_role": "reader", "owner_role": "admin",
   "tenancy": {"modes": ["shared"], "managers": ["app"]}}'
 
 # as a person: create an organisation, keep its id, and enable the app
@@ -89,7 +89,7 @@ curl -sX PUT "$M/v1/tenants/$ACME/apps/notes" "${ME[@]}"
 
 **Sign in.** Open http://localhost:6001/portal/. The form **Sign in as a test user** is filled in with the person of
 the commands above: user id `0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11`, email `ana@acme.test`. Click **Continue**. You
-should see the overview of Acme, with you as its owner. Tick **Installation operator** to see the operator's pages too.
+should see the overview of Acme, with you as its owner and Notes under **Your apps**. Tick **Installation operator** to see the operator's pages too.
 
 **Next.** [Sign in for real](docs/user-guide/getting-started.md), with passwords and a second factor through Keycloak
 (`MATURA_COMPOSE_AUTH=oidc`; needs Docker), then [connect an app](docs/user-guide/developers.md). From a script or
