@@ -59,6 +59,7 @@ describe("checkRuntimeRole", { skip: adminUrl ? false : "MATURA_TEST_DATABASE_UR
         pools[kind] = new pg.Pool({ connectionString: at(name(kind)) });
       }
       pools["superuser"] = new pg.Pool({ connectionString: at() });
+      for (const p of Object.values(pools)) p.on("connect", (c) => c.on("error", () => {}));
       await owner.query("CREATE TABLE matura_tenant (id uuid PRIMARY KEY)");
       await owner.query(`ALTER TABLE matura_tenant OWNER TO ${name("owner")}`);
       await owner.query(`GRANT ${name("owner")} TO ${name("member")}`);
@@ -72,6 +73,8 @@ describe("checkRuntimeRole", { skip: adminUrl ? false : "MATURA_TEST_DATABASE_UR
       for (const kind of ["runtime", "owner", "owner"]) await checkRoleOnce(pools[kind]!, (_m, err) => reported.push(err));
       assert.equal(reported.length, 1);
     } finally {
+      // the forced drop below can still meet a connection that is saying goodbye
+      owner?.on("error", () => {});
       await Promise.all(Object.values(pools).map((p) => p.end()));
       await owner?.end();
       await admin.query(`DROP DATABASE IF EXISTS ${name("db")} WITH (FORCE)`);
