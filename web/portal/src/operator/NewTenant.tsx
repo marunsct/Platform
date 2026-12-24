@@ -1,18 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-// Creating a tenant for a customer: it has no member until the invited owner accepts (spec §5.3).
+// Creating an organisation for a customer: it has no member until the invited owner accepts (spec §5.3).
 import { useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { slugify } from "../app/CreateTenant";
-import { errorText } from "../app/states";
+import { creationError, SLUG_RULE, slugify, validSlug } from "../lib/slug";
 import { Field, FormDialog, Input, Select, useToast } from "../ui";
 import { operatorKeys, tenantsChanged, useOperatorApi } from "./api";
 
 const empty = { name: "", slug: undefined as string | undefined, kind: "company", plan: "", email: "" };
-
-const SLUG_RULE = "3 to 40 lower-case letters, digits or hyphens.";
-// as the server holds it (internal/ids): a hyphen neither first nor last
-const validSlug = (s: string) => /^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$/.test(s);
 
 export function NewTenantDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const api = useOperatorApi();
@@ -26,7 +21,7 @@ export function NewTenantDialog({ open, onClose }: { open: boolean; onClose: () 
     mutationFn: () => api.createTenant({ name: form.name.trim(), slug, kind: form.kind, owner_email: form.email.trim(), ...(form.plan ? { plan: form.plan } : {}) }),
     onSuccess: (t) => {
       void tenantsChanged(qc);
-      toast.success(`Tenant created; ${form.email.trim()} is invited to own it`);
+      toast.success(`Organisation created; ${form.email.trim()} is invited to own it`);
       setForm(empty);
       onClose();
       void navigate({ to: "/operator/tenants/$tenantId", params: { tenantId: t.id } });
@@ -46,14 +41,14 @@ export function NewTenantDialog({ open, onClose }: { open: boolean; onClose: () 
     <FormDialog
       open={open}
       onClose={close}
-      title="New tenant"
+      title="New organisation"
       description="The owner gets an email invitation and has the organisation once they accept it. You do not become a member."
       size="lg"
-      submitLabel="Create tenant"
+      submitLabel="Create organisation"
       loading={create.isPending}
       disabled={!ready}
       onSubmit={() => create.mutate()}
-      error={create.error ? errorText(create.error) : undefined}
+      error={create.error ? creationError(create.error) : undefined}
       // the first that matches shows the server's words under its field
       fields={{ slug: /address name|slug/i, email: /e-?mail|owner/i, plan: /\bplan\b/i, name: /\bname\b/i }}
     >

@@ -60,7 +60,9 @@ async function boot() {
     root.render(<StartupProblem product={config.product} title="Sign-in is not configured" detail="Set MATURA_ISSUER (and MATURA_PORTAL_CLIENT_ID) on maturad, then reload." action={retry} />);
     return;
   }
-  const auth = new OidcAuth(config, env);
+  const onSignOutFailed = (run: () => void) =>
+    root.render(<StartupProblem title="You may still be signed in" detail="Could not sign you out at the identity provider. Close the browser, or try again." action={{ label: "Try again", run }} />);
+  const auth = new OidcAuth(config, { ...env, onSignOutFailed });
   if (location.pathname === BASE_PATH + "/callback") {
     const next = await auth.handleCallback(location.search);
     history.replaceState(null, "", next); // the code and state leave the address bar and history

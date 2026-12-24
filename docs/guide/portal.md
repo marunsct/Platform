@@ -128,8 +128,8 @@ factor**, which signs in again asking for it and returns to the same page.
 
 | Page | What you can do |
 |---|---|
-| Dashboard | how many tenants (organisations) and users there are, by status, and each app with the number of tenants using it; a warning while operators sign in without a second factor (`MATURA_OPERATOR_SECOND_FACTOR=off`) |
-| Tenants | every organisation by address name, with status, plan, members and creation date; search by name or address name; filter by status (deleted ones show only when you ask for them); **Load more** after the first 50; a name opens the tenant's record; **New tenant** (below) |
+| Dashboard | how many organisations and users there are, by status, and each app with the number of organisations using it; until there is an app and an organisation, **Getting started** with what is left to do; a warning while operators sign in without a second factor (`MATURA_OPERATOR_SECOND_FACTOR=off`) |
+| Tenants | every organisation by address name, with status, plan, members and creation date; search by name or address name; filter by status (deleted ones show only when you ask for them); **Load more** after the first 50; a name opens the tenant's record; **New organisation** (below) |
 | Users | every account, searched by name or email, **Load more** after 50; a user's page shows the profile and the organisations they belong to; **Deactivate** and **Reactivate**, **Revoke tokens**, **Delete** (below) |
 | Apps | every registered app with the number of organisations using it; **Register app** from a manifest; an app's page shows its record (with its **Integration** profile and webhook address), **Update from manifest**, the organisations using it, **Separation between organisations** (the app's [isolation level](isolation-levels.md) with its dated evidence), **Data map and database login** (approve the map, register, test, replace or remove the read-only login, print its grants, ask for an isolation check), **Runs**, its roles (**New role**, **Edit**, **Delete**, which apply in every organisation using it), its secrets and its webhooks (below) |
 | Audit log | the installation's own chain, filtered by action, actor and dates, with **Verify chain** (below) |
@@ -179,7 +179,7 @@ renaming, suspending, resuming, deleting and restoring them, plan changes, owner
 for and ended, and changes to a security policy. The copy says what the operator set, not what the organisation
 keeps. Each organisation's own log stays its own. Actions from before this was added are in the tenants' logs only.
 
-**A tenant for a customer.** **New tenant** asks for the name, the address name (suggested from the name; it cannot
+**A tenant for a customer.** **New organisation** asks for the name, the address name (suggested from the name; it cannot
 be changed later), kind, plan and the owner's email. The tenant is created with no member, and you do not become one:
 the owner gets an invitation by email and has the organisation once they accept it, signed in with that address. Until
 then the tenant shows **waiting for its owner**, with **Resend** and **Change address** (each makes a new link, shown
@@ -217,7 +217,7 @@ stack also adds the portal dev server's `http://localhost:6005/*` (`deploy/compo
 |---|---|
 | `MATURA_ISSUER` | the issuer the portal signs in with, given to the browser in `/portal/config.json`; its origin is added to the CSP `connect-src` |
 | `MATURA_PORTAL_CLIENT_ID` | the public client (default `matura-console`) |
-| `MATURA_TENANT_SIGNUP` | `open` (default): anyone signed in may create organisations; `operators`: only operators do, for installations where you onboard each customer (**New tenant**) |
+| `MATURA_TENANT_SIGNUP` | `open` (default): anyone signed in may create organisations; `operators`: only operators do, for installations where you onboard each customer (**New organisation**) |
 | `MATURA_AUTH=dev` | development only: the portal asks which user id, email and name to act as (and whether as an operator) and sends `X-Matura-Dev-*` headers instead of signing in; the invitation page accepts as a test user with the invited address |
 
 **The sign-in pages.** Matura's Keycloak image has a sign-in theme of its own, `matura` (the shipped realm uses it;

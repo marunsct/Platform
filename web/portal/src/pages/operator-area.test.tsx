@@ -14,7 +14,7 @@ describe("the operator area", () => {
   it("shows an operator the installation's counts", async () => {
     renderPortal("/operator", { ...signedIn(null, true), ...stats });
     await screen.findByRole("heading", { level: 1, name: "Dashboard" });
-    const orgs = await screen.findByRole("region", { name: "Tenants" });
+    const orgs = await screen.findByRole("region", { name: "Organisations" });
     expect(orgs.textContent).toContain("3");
     expect(orgs.textContent).toContain("1 suspended");
     expect(screen.getByRole("region", { name: "Users" }).textContent).toContain("12");
@@ -70,7 +70,7 @@ describe("the tenants table", () => {
     const listed = () => calls.filter((c) => c.startsWith("GET /admin/v1/tenants"));
     expect(listed()).toEqual(["GET /admin/v1/tenants", "GET /admin/v1/tenants?cursor=YWxwaGE"]);
 
-    const box = screen.getByLabelText("Search tenants");
+    const box = screen.getByLabelText("Search organisations");
     for (const value of ["a", "al", "alp"]) fireEvent.change(box, { target: { value } });
     await waitFor(() => expect(listed()).toContain("GET /admin/v1/tenants?q=alp"));
     expect(listed()).toHaveLength(3);
@@ -271,8 +271,8 @@ describe("creating a tenant for a customer", () => {
         return { body: { ...invitation(to), accept_url: "http://matura.test/invitations/accept?token=abc" } };
       },
     });
-    fireEvent.click(await screen.findByRole("button", { name: "New tenant" }));
-    const create = screen.getByRole("button", { name: "Create tenant" });
+    fireEvent.click(await screen.findByRole("button", { name: "New organisation" }));
+    const create = screen.getByRole("button", { name: "Create organisation" });
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Acme Corp" } });
     expect(screen.getByLabelText("Address name")).toHaveProperty("value", "acme-corp");
     expect(create).toHaveProperty("disabled", true); // an owner is needed

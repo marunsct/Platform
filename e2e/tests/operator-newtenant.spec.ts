@@ -12,12 +12,12 @@ test("operator: creates a tenant, and its owner accepts from the email, signs in
   await (await keycloakAdmin()).createUser(email, "Cora");
 
   const operator = await as("operator");
-  await visit(operator, "/operator/tenants", "Tenants");
-  await operator.getByRole("button", { name: "New tenant" }).click();
+  await visit(operator, "/operator/tenants", "Organisations");
+  await operator.getByRole("button", { name: "New organisation" }).click();
   await operator.getByLabel("Name", { exact: true }).fill(name);
   await expect(operator.getByLabel("Address name")).toHaveValue(`customer-${run}`);
   await operator.getByLabel("Owner's email").fill(email);
-  await operator.getByRole("button", { name: "Create tenant" }).click();
+  await operator.getByRole("button", { name: "Create organisation" }).click();
   await loaded(operator, name);
   const waiting = operator.getByRole("region", { name: "Owner invitation" });
   await expect(waiting).toContainText(email);
