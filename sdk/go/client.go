@@ -339,6 +339,8 @@ type Credentials struct {
 	SearchPath string    `json:"search_path,omitempty"`
 	Mode       string    `json:"mode"`
 	ExpiresAt  time.Time `json:"expires_at"`
+	// ConnectionLimit is how many connections the tenant's own role may have open in all (its plan's limit); 0: no limit.
+	ConnectionLimit int `json:"connection_limit,omitempty"`
 }
 
 // StorageRegistration is storage the app created itself (placement manager "app").
