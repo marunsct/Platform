@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 # Writes the text of a GitHub release: the changelog's section, then what was published and how to check it.
+# GitHub takes at most 125,000 characters: of a longer section the entries in the first 100,000 are printed, and a link.
 #
 #   scripts/release/notes.sh <version> <owner/repository> <commit>
 set -euo pipefail
@@ -10,7 +11,14 @@ repo="${2:?owner/repository}"
 commit="${3:?commit}"
 owner="$(printf '%s' "${repo%%/*}" | tr '[:upper:]' '[:lower:]')" # registry names are lower case
 
-"$here/changelog.sh" "$version"
+# cut before a line that starts an entry or a heading, outside code blocks. No early exit: changelog.sh writes it all.
+"$here/changelog.sh" "$version" | awk -v limit=100000 -v version="$version" \
+    -v rest="https://github.com/$repo/blob/v$version/CHANGELOG.md" '
+    /^ *```/ { block = !block }
+    !block && /^(- |#)/ { if (size <= limit) printf "%s", entry; else cut = 1; entry = "" }
+    { size += length($0) + 1; if (!cut) entry = entry $0 "\n" }
+    END { if (size <= limit) printf "%s", entry; else cut = 1
+          if (cut) printf "\nThis is the first part of the notes. All of them: [CHANGELOG.md for %s](%s).\n", version, rest }'
 cat <<NOTES
 
 ## Artefacts

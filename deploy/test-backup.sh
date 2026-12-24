@@ -12,7 +12,7 @@ trap cleanup EXIT; cleanup
 docker network create $n >/dev/null
 postgres=$(sed -n 's/.*image: \(postgres:[^ ]*\).*/\1/p' deploy/compose/compose.yaml | head -n1)
 # --init: the script runs beside this server, so Postgres must not be the process that adopts GPG's helpers
-docker run -d --init --name $n-pg --network $n --memory 512m -e POSTGRES_PASSWORD=postgres-dev \
+docker run -d --init --name $n-pg --network $n --memory 512m --tmpfs /small:size=1m -e POSTGRES_PASSWORD=postgres-dev \
   -v "$PWD/deploy/compose/init-db.sql:/docker-entrypoint-initdb.d/init-db.sql:ro" -v "$PWD/scripts:/scripts:ro" "$postgres" >/dev/null
 until docker exec $n-pg pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; do read -t 1 <> <(:) || true; done
 image=$(sed -n 's/.*image: \(openfga\/openfga:[^ ]*\).*/\1/p' deploy/compose/compose.yaml | head -n1)
@@ -184,6 +184,53 @@ in_pg "mkdir /tmp/root/$recent /tmp/root/2019-01-01; touch /tmp/root/$recent/SHA
 backup prune /tmp/root 35 >/dev/null
 [ "$(in_pg 'ls /tmp/root | tr "\n" " "')" = "$recent keep-me " ] || fail "E8 prune by age: $(in_pg 'ls /tmp/root')"
 echo "ok    E8 latest and prune: the newest complete backup stays, older dated ones go"
+
+# S27: a backup that was cut off leaves nothing behind, and prune removes what a killed one left
+in_pg "mkdir /tmp/root/2020-05-05T010000Z; touch -d '3 days ago' /tmp/root/2020-05-05T010000Z"
+for when in '3 days' '5 hours'; do
+  killed=$(date -u -d "$when ago" +%Y-%m-%dT%H%M%SZ)
+  in_pg "mkdir /tmp/root/$killed; touch -d '$when ago' /tmp/root/$killed/matura.dump /tmp/root/$killed"
+done
+copied=$(date -u -d '4 days ago' +%Y-%m-%d)
+in_pg "mkdir /tmp/root/$copied; touch /tmp/root/$copied/matura.dump" # an old name, but something still writes there
+backup prune /tmp/root 35 >/dev/null
+want=$(printf '%s\n' "$recent" "$copied" "$killed" keep-me | LC_ALL=C sort | tr '\n' ' ')
+[ "$(in_pg 'ls /tmp/root | LC_ALL=C sort | tr "\n" " "')" = "$want" ] ||
+  fail "S27 prune and incomplete backups: $(in_pg 'ls /tmp/root'), want $want"
+echo "ok    S27 prune removes incomplete backups a day old, not one that is being written"
+in_pg 'head -c 2M /dev/zero > /small/fill 2>/dev/null || true'
+if out=$(backup backup /small/2026-01-01 2>&1); then echo "$out"; fail "S27 a backup to a full volume succeeded"; fi
+in_pg 'test ! -e /small/2026-01-01' || fail "S27 a full volume keeps a partial backup: $(in_pg 'ls -l /small/2026-01-01')"
+in_pg 'rm /small/fill'
+passes "S27 a full volume keeps no partial backup, and the next one with room succeeds" backup /small/2026-01-01
+in_pg 'head -c 2M /dev/zero > /small/fill 2>/dev/null || true'
+extra=(-e MATURA_BACKUP_RECIPIENT=nobody@test.invalid)
+refused "S27 a run that cannot start" "cannot encrypt" backup /small/2026-01-01
+extra=()
+in_pg 'rm /small/fill'
+passes "S27 leaves the backup that was there" verify /small/2026-01-01
+in_pg 'mkdir /tmp/shared; echo mine > /tmp/shared/notes'
+extra=(-e "PATH=/tmp/shim:$(in_pg 'echo $PATH')")
+in_pg 'printf "#!/bin/sh\nexit 1\n" > /tmp/shim/sha256sum; chmod +x /tmp/shim/sha256sum'
+if backup backup /tmp/shared >/dev/null 2>&1; then fail "S27 a backup without its sums succeeded"; fi
+extra=(); in_pg 'rm /tmp/shim/sha256sum'
+[ "$(in_pg 'ls -A /tmp/shared')" = notes ] || fail "S27 a failed backup left: $(in_pg 'ls -A /tmp/shared')"
+echo "ok    S27 a failed backup removes only its own files"
+
+# S27: databases that a killed restore test left behind do not fail the next one, and go once they are a day old
+now=$(date -u +%Y%m%d%H%M%S)
+in_pg "for d in restore_test_matura_20200101000000_7 restore_test_matura_${now}_7 restore_test_app; do
+  psql -qU postgres -c \"CREATE DATABASE \$d\"; done"
+# exec keeps the process id, which the script puts in the names it uses (in the chart's job it is always 1)
+out=$(docker exec -e MATURA_BACKUP_URL=postgres://postgres:postgres-dev@127.0.0.1:5432 $n-pg bash -ec '
+  psql -qU postgres -c "CREATE DATABASE restore_test_matura_$$" -c "CREATE DATABASE restore_test_keycloak_$$"
+  exec bash /scripts/backup.sh restore-test /tmp/live' 2>&1) ||
+  { echo "$out"; fail "S27 a database left by a killed restore test fails the next one"; }
+[ "$(in_pg "psql -qAtU postgres -c \"SELECT datname FROM pg_database WHERE datname LIKE 'restore_test_%' ORDER BY 1\"" |
+  tr '\n' ' ')" = "restore_test_app restore_test_matura_${now}_7 " ] ||
+  fail "S27 the wrong restore_test_ databases are left: $(in_pg "psql -qAtU postgres -c 'SELECT datname FROM pg_database'")"
+in_pg "psql -qU postgres -c 'DROP DATABASE restore_test_app' -c 'DROP DATABASE restore_test_matura_${now}_7'"
+echo "ok    S27 what a killed restore test left does not fail the next one and is removed"
 
 # E8: a server where Postgres is process 1, as in the Compose stack: GPG is refused inside its container, and the way
 # the guide gives, from another container, backs it up encrypted without disturbing it

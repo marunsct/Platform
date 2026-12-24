@@ -8,29 +8,30 @@ Dates are those of the runs. "main" is the last state of `main` before 1.0 (migr
 
 | Step | State |
 |---|---|
-| Schema upgrade with `maturad migrate`, main to 0053, on data made through main's API (three apps, two tenants, six placements in shared, schema and database mode, webhooks, audit sinks, SCIM tokens, invitations, exports, idempotency keys): secrets opened, audit chains verified | Executed on 2026-11-27 against PostgreSQL 16, `MATURA_ENV=development` |
-| Starting main's build on a database upgraded to 0053: it starts, reads, and creates a tenant and a shared-mode placement | Executed on 2026-11-27, PostgreSQL 16.16, one tenant of data |
-| Rolling back by restoring the backup | Executed on 2026-11-26 for an upgrade up to 0029; backup, restore-test, full restore and migrate on a database at 0053 on 2026-11-27 |
-| How long the migrations take: main to 0053 on a 7 GB database (5 million audit events, 2 million idempotency keys, 500,000 sent emails, 3 million change-feed rows, 90,000 placements) | 36 s in all, of which 28 s in 0026 and 4 s in 0027; under 2 s for 0046 and for each constraint validation. One machine, 2026-11-27: measure on a copy of yours |
-| `helm install` with the migration hook, a rolling `helm upgrade` under load between builds of 1.0, and a failing migration Job (the old pods keep serving) | Executed on 2026-11-27 on a kind cluster (Kubernetes 1.35), without an ingress |
-| A fresh `helm install` behind Traefik 3.8.0 as ingress, over HTTPS with a self-signed certificate: operator sign-in with a second factor, sessions, app registration, temporary-password invitation and agent creation worked; `/internal` answered 404 on the public address, in disguised forms too; the [operator allow-list](kubernetes.md#keeping-the-operator-api-to-your-own-network) refused a client outside it | Executed on 2026-11-27 on a kind cluster (Kubernetes 1.35) |
-| `helm rollback` apart from the one below, and `helm upgrade` from a pre-1.0 chart | **Untested**. main's chart could not run on Kubernetes (`runAsNonRoot` with an image that names its user), so there is no such Helm upgrade to make |
+| `maturad migrate`, main to 0053, on data made through main's API (three apps, two tenants, placements in every mode, webhooks, SCIM tokens, invitations and more): secrets opened, audit chains verified | Executed on 2026-11-27 against PostgreSQL 16, `MATURA_ENV=development` |
+| Starting main's build on a database upgraded to 0053: it starts, reads, creates a tenant and a shared-mode placement | Executed on 2026-11-27, PostgreSQL 16.16, one tenant |
+| Rolling back by restoring the backup | Executed on 2026-11-26 up to 0029; backup, restore-test, full restore and migrate at 0053 on 2026-11-27 |
+| How long main to 0053 takes on 7 GB (5 million audit events, 2 million idempotency keys, 500,000 sent emails, 3 million change-feed rows, 90,000 placements) | 36 s, of which 28 s in 0026 and 4 s in 0027; under 2 s for 0046 and each constraint validation. One machine, 2026-11-27: measure on a copy of yours |
+| `helm install` with the migration hook, a rolling `helm upgrade` under load between builds of 1.0, a failing migration Job (the old pods keep serving) | Executed on 2026-11-27 on a kind cluster (Kubernetes 1.35), without an ingress |
+| A fresh `helm install` behind Traefik 3.8.0 over HTTPS: operator sign-in with a second factor, sessions, app registration, a temporary-password invitation, agent creation; `/internal` 404 on the public address; the [operator allow-list](kubernetes.md#keeping-the-operator-api-to-your-own-network) refused a client outside it | Executed on 2026-11-27 on a kind cluster (Kubernetes 1.35) |
+| `helm rollback` apart from the one below | **Untested** |
 | Keycloak 26.4.7 to 26.8.2 on a realm main imported, with the [realm steps](kubernetes.md#upgrading-keycloak-from-264-to-268) | Executed on 2026-11-27 |
-| [Moving the internal API](#the-internal-api-moves-to-its-own-port) under sign-in load, two maturad and two Keycloak replicas: both upgrades of the two-step path refused none of 180 password grants; one plain `helm upgrade` refused 22 of 121, and `helm rollback` to the old chart 27 of 89 | Executed on 2026-11-27 on a kind cluster (Kubernetes 1.35), without an ingress |
-| The OpenFGA database upgrade | **Untested** |
-| Migrations 0061 to 0064, 0068 and 0090 on a large database, and building 0061's indexes beforehand | **Untested** and not timed; they ran on the test databases of 2026-11-30 only |
-| Migrations 0072 to 0075, 0091 and 0092, the one-time change to access only through roles, and rolling back from it | **Untested** on a large database and not timed; the change ran in the store's tests on databases made by the previous build |
-| The Compose stack in development mode, from the previous build (commit 1321867, migrations to 0092) to this one with migrations 0093 to 0099, a second start, rolling back to the previous build (with `matura-events` removed from the realm's event listeners first) and upgrading again, on one organisation with members, an invitation, a role collection, directory-provisioned people and an erased person: access, tokens and records were unchanged except what the sections below say changes, and the rollback behaved as they say for what was tried (operator tokens, names over 120 characters, problem types, erased people's values in the audit log) | Executed on 2026-12-01, PostgreSQL 16 |
-| Migrations 0093 to 0099 on a large database, and a rolling upgrade beside an earlier build | **Untested** and not timed |
-| `deploy/test-backup.sh` with this release's `scripts/backup.sh`: backup, restore test and restore, with OpenFGA, plain and encrypted and signed, in throwaway containers | Executed on 2026-12-01, PostgreSQL 16 |
-| A full restore of an installation with this release's script, and the chart's backup CronJobs on a cluster | **Untested** |
+| [Moving the internal API](#the-internal-api-moves-to-its-own-port) under sign-in load, two replicas each: the two-step path refused none of 180 password grants; one plain `helm upgrade` 22 of 121, `helm rollback` to the old chart 27 of 89 | Executed on 2026-11-27 on a kind cluster (Kubernetes 1.35), without an ingress |
+| The OpenFGA database upgrade; the migration Job stopping an upgrade that would break the version serving; `keycloak.updateStrategy=Recreate` | **Untested** |
+| Migrations 0061 to 0064, 0068, 0072 to 0075 and 0090 to 0099 on a large database, building 0061's indexes beforehand, and a rolling upgrade to 0093 to 0099 beside an earlier build | **Untested** and not timed |
+| The one-time change to access only through roles, and rolling back from it | Run in the store's tests, on databases the previous build made; **untested** on a large one |
+| The Compose stack in development mode from commit 1321867 (migrations to 0092) to 0099, back (with `matura-events` first removed from the realm's event listeners) and up again, on one organisation: access, tokens and records changed only as the sections below say | Executed on 2026-12-01, PostgreSQL 16 |
+| `deploy/test-backup.sh`: backup, restore test and restore, with OpenFGA, plain and encrypted and signed, in throwaway containers | Executed on 2026-12-01, PostgreSQL 16, and in CI |
+| A full restore of an installation, and the chart's backup and restore Jobs on a cluster | **Untested** |
 
-No version of Matura has been released yet, so no upgrade between two released versions has been done.
+No version has been released yet, so no upgrade between two released versions has been done.
 
 ## How migrations work
 
 - The chart runs `maturad migrate` in a Job before `helm install` and `helm upgrade`. It connects as the owner role
-  (`MATURA_MIGRATE_DATABASE_URL`). If the Job fails, the upgrade stops and the old pods keep running.
+  (`MATURA_MIGRATE_DATABASE_URL`). If the Job fails, the upgrade stops and the old pods keep running. It also stops
+  there, with nothing changed, when a migration would break the version that is serving
+  ([below](#which-versions-can-serve-a-database)).
 - Each migration file is one transaction. A failed file leaves the files before it applied. Fix the cause and run the
   upgrade again.
 - `maturad` refuses to start while one of its migrations is missing. A database that is ahead of it is accepted, so
@@ -66,8 +67,12 @@ MATURA_MIGRATE_DATABASE_URL=postgres://matura_owner@db:5432/matura maturad migra
 | Exit status | Meaning |
 |---|---|
 | 0 | Nothing pending breaks the version that is serving: a rolling upgrade may keep it up. Also a new, empty database |
-| 2 | A pending migration breaks older versions: stop every `maturad`, back up, then upgrade |
+| 2 | A pending migration breaks older versions: stop every `maturad`, back up, then upgrade as below |
 | 1 | It could not tell: no connection, or the database is already too new for this version |
+
+The chart's migration Job asks this itself and ends the upgrade at status 2. To go ahead, turn autoscaling off, stop
+maturad (`kubectl scale deploy/<release>-matura --replicas=0`), back up, and add
+`--set database.migrate.allowBreaking=true` to that one `helm upgrade`.
 
 It lists the pending files and marks the breaking ones. A migration that is not marked may still ask something of you:
 read the changelog too.
@@ -91,6 +96,7 @@ read the changelog too.
 ## Upgrade
 
 ```sh
+helm lint deploy/helm/matura -f my-values.yaml      # refuses setting names the chart does not know
 helm upgrade <release> deploy/helm/matura -f my-values.yaml
 kubectl rollout status deploy/<release>-matura
 kubectl rollout status deploy/<release>-matura-keycloak
@@ -98,7 +104,11 @@ kubectl rollout status deploy/<release>-matura-keycloak
 
 Pass your whole values file. `--reuse-values` leaves out values that a newer chart added, and rendering can fail.
 
-If the migration Job fails: `kubectl logs job/<release>-matura-migrate`. The names on this page are those of a release
+**A release that changes Keycloak's minor version** (its changelog says so): add
+`--set keycloak.updateStrategy=Recreate` to that upgrade. Two versions of Keycloak must not share a database; nobody can
+sign in until the new pods are ready.
+
+If the migration Job fails: `kubectl logs job/<release>-matura-migrate --all-containers`. The names on this page are those of a release
 whose name does not contain `matura`; otherwise leave `-matura` out (release `matura`: `deploy/matura`,
 `deploy/matura-keycloak`, `job/matura-migrate`).
 
@@ -130,6 +140,8 @@ For an upgrade from an earlier build of 1.0 as much as from `main`. Check the fi
 | Change | What to do |
 |---|---|
 | With `ingress.enabled` outside `env=development`, the chart refuses to render without `trustedProxies` | [Set it](kubernetes.md#client-addresses-behind-the-ingress) to your ingress controller's addresses, or `ingress.directClientAddresses=true` only if client addresses reach the pods unchanged |
+| The chart refuses setting names it does not know, and values of the wrong kind (`off` without quotes) | Run `helm lint` with your values file first, and correct what it names: until now such a setting did nothing |
+| With `openfga.enabled` outside `env=development`, the chart refuses to render without `openfga.presharedKeySecret` | Make the Secret and [set it](kubernetes.md#fine-grained-permissions-openfga-optional) |
 | maturad runs as a ServiceAccount of its own, no longer the namespace's default one | Move any cloud or OpenBao role binding to it ([cloud identities](kubernetes.md#cloud-identities-for-key-services)), or set `serviceAccount.create=false` and `serviceAccount.name` |
 | Metrics (port 6006) are on the Service `<release>-matura-metrics`, not on the public one | Point scrape settings of your own there. The chart's ServiceMonitor follows by itself |
 | Outside development maturad refuses to start when it cannot wrap and unwrap a value with the current key | Check that the identity or token may encrypt **and** decrypt, and that the key service is reachable ([key rotation](key-rotation.md#how-maturad-logs-in-to-a-key-service)) |
@@ -195,9 +207,8 @@ upgrade the realm `master`, and any second realm of your own, answers 404 from o
 For an upgrade of a release made by a chart without port 6007 (a build of 1.0 from before this change). An upgrade from
 a pre-1.0 build [stops Keycloak](#from-a-pre-10-build-to-10), so none of this applies to it.
 
-While old and new pods run side by side, old Keycloak pods still call the public port, where a new maturad does not
-serve `/internal/v1` by default. A plain `helm upgrade` therefore **refuses sign-ins and token requests** that reach an
-old Keycloak pod and a new maturad pod, until every Keycloak pod is replaced. To avoid that, upgrade twice:
+In a plain `helm upgrade` an old Keycloak pod that calls a new maturad finds no `/internal/v1` on the public port, and
+**sign-ins and token requests are refused** until every Keycloak pod is replaced. To avoid that, upgrade twice:
 
 1. Upgrade with `--set internalAPI.onPublicPort=true` and wait for both rollouts. New maturad pods serve the internal
    API on both ports; new Keycloak pods call port 6007, and start only once a new maturad answers there.
@@ -1085,13 +1096,12 @@ SELECT s.host, s.port, b.database_name, count(DISTINCT (b.app_id, b.service, b.m
 ## Shared databases whose `public` was open
 
 Where a data server's template let `PUBLIC` create in schema `public` (the default up to PostgreSQL 14, and kept by
-databases upgraded with that grant), an app's shared runtime role could create objects there. The next shared tenant's
-provisioning, or the drift check within an hour of the upgrade, revokes it (`binding.drift.repaired` in the
-installation's audit log). What was already created is not removed: the check reports it
-(`binding.drift.found`: "the runtime role … owns … objects") until you have looked at it and dropped it. Treat a
-function or operator you cannot account for as planted: it may have run as the owner role, which row-level security
-does not bind. If your app relied on its runtime role creating tables there, move that to its migrations, which run
-as the owner.
+databases upgraded with that grant), an app's shared runtime role could create objects there. The next provisioning, or
+the drift check within an hour of the upgrade, revokes it (`binding.drift.repaired` in the installation's audit log). It
+reports what was already created (`binding.drift.found`: "the runtime role … owns … objects") until you have looked at
+it and dropped it. Treat a function or operator you cannot account for as planted: it may have run as the owner role,
+which row-level security does not bind. If your app relied on this, create its tables in its migrations, which run as
+the owner.
 
 ## What organisations see of your servers
 
@@ -1206,7 +1216,7 @@ it only when the sections on this page for the migrations since say that it keep
 helm rollback <release> <revision>
 ```
 
-`helm rollback` runs no migration Job and leaves the schema as it is. It also restores what the chart itself made for
+`helm rollback` runs no migration Job, so nothing asks, and leaves the schema as it is. It also restores what the chart itself made for
 that revision, **including a Secret built from `secrets.*` values**. If you changed a key or secret after that
 revision, the rollback brings the old value back: see [key rotation](key-rotation.md) first.
 

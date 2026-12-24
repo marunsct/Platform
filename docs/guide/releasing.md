@@ -29,9 +29,11 @@ or registry password is stored in the repository; the workflow uses its own shor
 
 A tag such as `vX.Y.Z-rc.1` makes a pre-release. The chart's versions must say `X.Y.Z` (or the same with a suffix);
 the published chart and images take the tag's full version. Without a changelog section of its own, a pre-release
-takes the notes under `## Unreleased`. No `latest` tag is pushed.
+takes that of `X.Y.Z`, or else the notes under `## Unreleased`. The release page shows the first 100,000 characters of
+the notes and links to the rest: GitHub takes 125,000. No `latest` tag is pushed.
 
-If a job fails, fix the cause and re-run the failed jobs. Once anything has been published under a version, do not
+The images are published first, then the chart and the tools, then the release. If a job fails, fix the cause and re-run
+**the failed jobs only**: running all of them again replaces images that are already public. Once anything has been published under a version, do not
 move its tag: release the next version.
 
 ### First release of a repository
