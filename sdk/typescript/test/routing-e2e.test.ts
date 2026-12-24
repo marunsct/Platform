@@ -249,20 +249,30 @@ describe("tenantClient against a real maturad", { skip: raw ? false : "run scrip
       assert.deepEqual([await sees(one), await sees(two)], [1, 0]);
 
       let cursor = String((await api.snapshot(w.app)).cursor);
-      const events = async (): Promise<void> => {
-        const page = await api.changes(w.app, cursor);
-        for (const e of page.items ?? []) tenants.handleEvent(e as MaturaEvent);
-        cursor = String(page.next_cursor);
+      // reads on until something about the tenant came: an event made while maturad numbers others is on a later page
+      const events = async (tid: string): Promise<void> => {
+        for (let seen = false, tries = 0; !seen; tries++) {
+          if (tries) {
+            assert.ok(tries < 100, `no event about ${tid} came`);
+            await new Promise((resolve) => setTimeout(resolve, 50));
+          }
+          const page = await api.changes(w.app, cursor);
+          for (const e of (page.items ?? []) as MaturaEvent[]) {
+            tenants.handleEvent(e);
+            seen ||= (e as { tenantid?: string }).tenantid === tid;
+          }
+          cursor = String(page.next_cursor);
+        }
       };
       for (const mode of MODES) {
         const [tid, neighbour] = w.tenants[mode];
         await act(tid, "suspend");
-        await events();
+        await events(tid);
         await assert.rejects(mine(tid), TenantSuspended, `${mode}: a suspended tenant`);
         await mine(neighbour);
         if (mode !== "shared") await sleep(4_000); // for the provisioner to disable the role and end its sessions
         await act(tid, "resume");
-        await events();
+        await events(tid);
         // from the moment of resuming, a caller sees "not yet" or its data, never a failed login
         const until = Date.now() + 60_000;
         for (;;) {
