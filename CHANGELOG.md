@@ -756,6 +756,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Fixed
 
+- Portal: a page whose requests found out together that a sign-in was needed could start several, and the first to come
+  back was refused with "state mismatch". One leaves for all.
 - SCIM: a `remove` of `members` (or another list) whose value is one object removes that one, as a list of one does. Only
   a `remove` that names nobody empties the list.
 - **Changes made at the same time do not end each other.** Changes that write both an organisation's audit log and the

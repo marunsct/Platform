@@ -117,6 +117,7 @@ const FLOW_KEY = "matura.portal.oidc";
 const DISCOVERY_KEY = "matura.portal.discovery"; // the identity provider's addresses, for this tab; no token
 const REAUTH_KEY = "matura.portal.reauth"; // when the last sign-in after a 401 happened
 const STEP_UP_KEY = "matura.portal.stepup"; // this tab went to give a second factor
+const DEPARTURE_MS = 10_000; // after this, a sign-in the browser did not follow may be started again
 const REAUTH_WINDOW_MS = 60_000;
 const SKEW_MS = 30_000;
 
@@ -158,6 +159,7 @@ export class OidcAuth implements Auth {
   private endpoints: Promise<Endpoints> | null = null;
   private refreshing: Promise<Tokens> | null = null;
   private leaving = false; // a sign-in after a 401 is under way
+  private departed = -Infinity; // when this page last sent the browser away
   private back: SignInReturn | null = null;
   private readonly now: () => number;
 
@@ -220,6 +222,10 @@ export class OidcAuth implements Auth {
   private async leave(returnTo: string, extra: Record<string, string>, { resume, stepUp }: { resume?: Resume; stepUp?: boolean } = {}): Promise<never> {
     const ep = await this.discover();
     const { verifier, challenge } = await createPkce();
+    // The page's requests find out together that a sign-in is needed. One leaves for all: the state of a second one
+    // could replace the kept state while the first is already coming back.
+    if (this.now() - this.departed < DEPARTURE_MS) throw new RedirectingError();
+    this.departed = this.now();
     const state = randomString(16);
     // what was asked for is kept with the state, so that only the sign-in that asked is believed about it
     this.env.storage.setItem(FLOW_KEY, JSON.stringify({ verifier, state, returnTo, action: extra.kc_action, resume, stepUp }));
@@ -250,6 +256,7 @@ export class OidcAuth implements Auth {
    * kc_action and kc_action_status stay behind on the callback's address, which that path replaces.
    */
   async handleCallback(search: string): Promise<string> {
+    this.departed = -Infinity;
     const params = new URLSearchParams(search);
     const raw = this.env.storage.getItem(FLOW_KEY);
     this.env.storage.removeItem(FLOW_KEY); // a code and verifier are good for one try only
