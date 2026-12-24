@@ -139,6 +139,8 @@ The [Kubernetes guide](docs/guide/kubernetes.md) explains every setting, how to 
 on OpenFGA. Keep the key-encryption key somewhere safe: without it stored secrets cannot be read, from the database or
 from a backup.
 
+**Supported browsers**, for the portal and the sign-in pages: Chrome and Edge 123, Firefox 128 and Safari 17.5, or newer.
+
 ## Documentation
 
 | For | Start at |
@@ -148,6 +150,7 @@ from a backup.
 | API | [OpenAPI document](api/openapi.yaml) |
 | Design | [Specifications](docs/spec/README.md), [decisions](docs/adr/README.md), [product definition](docs/plan/16-product-definition.md) |
 | Contributors | [CONTRIBUTING.md](CONTRIBUTING.md), then [HANDOVER.md](HANDOVER.md) |
+| Coding agents | [AGENTS.md](AGENTS.md); an index of the guides: [llms.txt](llms.txt) |
 | Security reports | [SECURITY.md](SECURITY.md) |
 
 ## Licence
