@@ -75,6 +75,10 @@ pooler in between (`pooler` in the log), in any pooling mode. The agent opens on
 for each run and closes it after. The address is read from the environment or a file, is never an argument, and is never
 logged: errors say `login-refused`, `unreachable` or a SQLSTATE, and nothing the database wrote.
 
+**The database must hold the login to its policies.** Before each run the agent looks at the role it logged in as and
+refuses a superuser (`superuser` in the log) or a role with `BYPASSRLS` (`bypassrls`), with `--login owner` too. Nothing is
+removed or deleted; give it the role the statements above make.
+
 **It is a second writer.** The login can delete rows in the app's tables, from outside the app. Give it to the agent
 only; keep the address in a Secret; do not reuse the app's own login.
 
@@ -130,7 +134,7 @@ the app's folders belong to.
 | `--prove-with ID` | Another live organisation to show that the login sees rows. The agent also takes some from the feed's index |
 | `--dry-run` | Counts what it would remove and delete, in order, for each queued organisation; removes, deletes and confirms nothing |
 | `--once` | Catches up once, handles what is retiring, and exits: 0 when nothing is left to do, 1 when something failed or waits |
-| `--listen ADDR` | Serves `/healthz` (503 when the feed cannot be read) and `/metrics` (`matura_agent_runs_total{result}`, `matura_agent_pending`, rows deleted, files removed, last success). Off by default; bind it to a private address |
+| `--listen ADDR` | Serves `/healthz`, `/readyz` and `/metrics` (`matura_agent_runs_total{result}`, `matura_agent_pending`, `matura_agent_feed_ok`, rows deleted, files removed, last success). Off by default; bind it to a private address. See [the probes](#71-the-probes) |
 
 Exit status: 0 on a clean stop (or `--once` with nothing left), 1 when a run refused or failed under `--once`, 2 for
 settings that are wrong.
@@ -140,7 +144,7 @@ settings that are wrong.
 One line per step, with the organisation's id and a **code**, never a row's value, the database's address or what the
 database wrote: `hash-mismatch`, `unapproved`, `not-agent`, `mismatch` (maturad answered for another organisation or
 service than the one asked about), `root-missing`, `column-not-unique`, `remove-failed`, `pooler`, `login-refused`,
-`unreachable`, `findings` (the plan cannot delete: the codes of the findings follow), `rows-remain`, `unproven` (nothing
+`superuser` and `bypassrls` (section 3), `unreachable`, `findings` (the plan cannot delete: the codes of the findings follow), `rows-remain`, `unproven` (nothing
 showed that the login sees the rows: give `--prove-with`), `lock-timeout`, `busy` (another deletion of the organisation
 holds the lock: two agents, or a person with `matura data delete`), `confirm`. A run that did not finish is tried again.
 Matura sees a `retiring` binding and, after 7 days, raises its alert ([alerts](alerts.md)); `matura data runs --held`
@@ -159,6 +163,18 @@ needs the app's database and the app's disk. The image is `ghcr.io/<owner>/matur
 Before the first real deletion: run `matura data lint`, approve the map, make the login, and run the agent with
 `--dry-run --once` while an organisation is retiring (or against a copy): read the counts and the list of what would be
 removed.
+
+### 7.1 The probes
+
+| Path | 200 means | 503 means | Use it for |
+|---|---|---|---|
+| `/healthz` | The agent's own work goes on: its loop, a page of the feed, a statement, a batch or a folder of a deletion, however long the deletion takes | Nothing of the kind for three times the longest of `--interval`, `--statement-timeout`, `--pause` and 30 seconds (90 seconds by default) | The liveness probe |
+| `/readyz` | The change feed was read when it was last asked | The last read failed, or none was made yet | Monitoring only |
+
+Do not restart the agent because of `/readyz`: when maturad is down, a restart does not bring it back. The feed is not
+read while a deletion runs, so `/readyz` and the metric `matura_agent_feed_ok` then say what the last read found;
+`matura_agent_last_feed_timestamp_seconds` says when that was. An agent set up with a liveness probe on `/healthz` needs
+no change.
 
 ## 8. What it does not do
 

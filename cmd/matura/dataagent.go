@@ -104,7 +104,7 @@ func dataAgent(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs.DurationVar(&o.interval, "interval", 30*time.Second, "how often the change feed is read")
 	fs.DurationVar(&o.catchUp, "catch-up", time.Hour, "how often the retiring bindings are listed, to catch up with events that were missed")
 	fs.StringVar(&o.stateDir, "state-dir", "", "a directory for the feed cursor and the last counts of a deletion (keeps a restart cheap; optional)")
-	fs.StringVar(&o.listen, "listen", "", "an address such as 127.0.0.1:9181 for /healthz and /metrics (default: serve nothing)")
+	fs.StringVar(&o.listen, "listen", "", "an address such as 127.0.0.1:9181 for /healthz, /readyz and /metrics (default: serve nothing)")
 	fs.IntVar(&o.batch, "batch", 0, "rows per transaction, 1 to 10000 (default: the map's delete.batch)")
 	fs.DurationVar(&o.pause, "pause", datamap.DefaultPause, "the wait between two batches")
 	fs.DurationVar(&o.budget, "budget", 15*time.Minute, "the length of one turn of the engine; it goes on in the next turn")
@@ -202,6 +202,9 @@ type agentClient struct {
 	http                  *http.Client
 }
 
+// agentCallTimeout is how long one call to maturad may take.
+const agentCallTimeout = 30 * time.Second
+
 type apiError struct {
 	Status int
 	Detail string
@@ -214,7 +217,7 @@ var errCursorExpired = errors.New("the change-feed cursor expired")
 func newAgentClient(base, app, id, secret string) *agentClient {
 	return &agentClient{base: strings.TrimRight(base, "/"), app: app, id: id, secret: secret,
 		// a redirect would carry the app's secret elsewhere
-		http: &http.Client{Timeout: 30 * time.Second,
+		http: &http.Client{Timeout: agentCallTimeout,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 
@@ -388,6 +391,7 @@ type work struct {
 type agentStats struct {
 	runs          map[string]int64 // by result
 	lastSuccess   time.Time
+	lastAlive     time.Time // the agent's work went on (alive)
 	lastFeed      time.Time
 	lastFeedOK    bool
 	lastCatchUp   time.Time
@@ -424,6 +428,7 @@ func (a *agent) connectDB(ctx context.Context) (*pgx.Conn, error) {
 	}
 	cfg.DefaultQueryExecMode = pgx.QueryExecModeExec
 	cfg.RuntimeParams["application_name"] = "matura data agent"
+	cfg.Tracer = statementsAlive{a}
 	c, err := pgx.ConnectConfig(ctx, cfg)
 	if err != nil {
 		return nil, connectError{code: errorCode(err)}
@@ -453,6 +458,7 @@ func errorCode(err error) string {
 
 // run is the agent's loop. It returns the exit status.
 func (a *agent) run(ctx context.Context, stdout io.Writer) int {
+	a.alive()
 	if a.o.listen != "" {
 		if err := a.serve(ctx); err != nil {
 			a.log.Error("cannot serve the health and metrics address", "error", errorCode(err))
@@ -473,6 +479,7 @@ func (a *agent) run(ctx context.Context, stdout io.Writer) int {
 		}
 	}
 	for ctx.Err() == nil {
+		a.alive()
 		if !a.o.once {
 			cursor = a.readFeed(ctx, cursor)
 		}
@@ -502,6 +509,7 @@ func (a *agent) run(ctx context.Context, stdout io.Writer) int {
 func (a *agent) readFeed(ctx context.Context, cursor string) string {
 	for ctx.Err() == nil {
 		items, next, more, err := a.api.changes(ctx, cursor)
+		a.alive()
 		a.mu.Lock()
 		a.stats.lastFeed, a.stats.lastFeedOK = a.now(), err == nil
 		a.mu.Unlock()
@@ -604,6 +612,7 @@ func (a *agent) processDue(ctx context.Context, stdout io.Writer) int {
 		if !ok {
 			break
 		}
+		a.alive()
 		done, err := a.handle(ctx, id, stdout)
 		a.mu.Lock()
 		w := a.pending[id]
@@ -763,6 +772,11 @@ func (a *agent) handle(ctx context.Context, tenant uuid.UUID, stdout io.Writer) 
 		return fail("plan", errorCode(err))
 	}
 	plan.App, plan.Service = a.o.app, service
+	if code := loginTooPowerful(plan); code != "" {
+		log.Error("the database login is not held to row-level security; give the agent a delete login", "code", code)
+		a.count("refused")
+		return false, stepError{"database", code}
+	}
 	if !plan.CanDelete() {
 		var codes []string
 		for _, f := range plan.Findings {
@@ -782,7 +796,7 @@ func (a *agent) handle(ctx context.Context, tenant uuid.UUID, stdout io.Writer) 
 	// earlier counts are evidence only for the same map and the same database role
 	key := mv.Hash + " " + plan.Who.Name
 	opts.Before = a.loadBefore(tenant, key)
-	opts.Progress = func(r datamap.Report) error { a.saveBefore(tenant, key, r); return nil }
+	opts.Progress = func(r datamap.Report) error { a.alive(); a.saveBefore(tenant, key, r); return nil }
 
 	if a.o.dry {
 		return a.dryRun(ctx, plan, conn, tenant, opts, stdout, log)
@@ -794,7 +808,7 @@ func (a *agent) handle(ctx context.Context, tenant uuid.UUID, stdout io.Writer) 
 		return fail("binding", "changed")
 	}
 	log.Info("deleting the organisation's data", "map", mv.Hash)
-	reports, err := plan.RemoveFiles(ctx, conn, tenant, roots, false, opts)
+	reports, err := plan.RemoveFiles(aliveContext{ctx, a}, conn, tenant, roots, false, opts)
 	if err != nil {
 		for _, r := range reports {
 			log.Error("files", "root", r.Root, "found", r.Found, "removed", r.Deleted, "skipped", r.Skipped, "failed", r.Failed)
@@ -885,7 +899,7 @@ func (a *agent) dryRun(ctx context.Context, plan *datamap.Plan, conn *pgx.Conn, 
 			roots[f.Root] = r
 		}
 	}
-	files, ferr := plan.RemoveFiles(ctx, conn, tenant, roots, true, opts)
+	files, ferr := plan.RemoveFiles(aliveContext{ctx, a}, conn, tenant, roots, true, opts)
 	rep, err := plan.DryRun(ctx, conn, tenant, opts)
 	rep.Files = files
 	printReport(stdout, rep)
@@ -898,6 +912,19 @@ func (a *agent) dryRun(ctx context.Context, plan *datamap.Plan, conn *pgx.Conn, 
 		return false, stepError{"dry-run", rep.Result}
 	}
 	return true, nil
+}
+
+// loginTooPowerful says, as the code of maturad's own test of a login, why the agent does not use the one it was given:
+// a superuser, or a role that bypasses row-level security, would not be stopped by the database at another
+// organisation's rows. "" when it is neither.
+func loginTooPowerful(p *datamap.Plan) string {
+	switch {
+	case p.Who.Superuser:
+		return "superuser"
+	case p.Who.BypassRLS:
+		return "bypassrls"
+	}
+	return ""
 }
 
 // pickAgentMap chooses the service whose map this agent runs and says, as a code, why it will not.
@@ -1088,16 +1115,75 @@ func writeFileAtomic(path string, b []byte) error {
 
 // --- health and metrics --------------------------------------------------------------------------------------------
 
-// serve answers /healthz and /metrics on the address given (--listen), until the context ends.
+// alive notes that the agent's work goes on: its loop, a page of the feed, a statement in the app's database, a batch
+// of a deletion, a folder. A long deletion is alive for as long as it moves.
+func (a *agent) alive() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.stats.lastAlive = a.now()
+}
+
+// aliveLimit is how long the agent may go without a sign of life: three times the longest single thing it waits for.
+func (a *agent) aliveLimit() time.Duration {
+	return 3 * max(a.o.interval, a.o.statement, a.o.pause, agentCallTimeout)
+}
+
+// statementsAlive notes each statement of the agent's database connection as a sign of life: a count of many tables
+// is many statements without a batch between them.
+type statementsAlive struct{ a *agent }
+
+func (s statementsAlive) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	s.a.alive()
+	return ctx
+}
+
+func (s statementsAlive) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {
+	s.a.alive()
+}
+
+// aliveContext notes a sign of life whenever it is asked whether to go on, as RemoveFiles does before each folder.
+type aliveContext struct {
+	context.Context
+	a *agent
+}
+
+func (c aliveContext) Err() error {
+	c.a.alive()
+	return c.Context.Err()
+}
+
+// serve answers /healthz, /readyz and /metrics on the address given (--listen), until the context ends.
 func (a *agent) serve(ctx context.Context) error {
 	ln, err := net.Listen("tcp", a.o.listen)
 	if err != nil {
 		return err
 	}
+	srv := &http.Server{Handler: a.handler(), ReadHeaderTimeout: 5 * time.Second}
+	go func() {
+		<-ctx.Done()
+		_ = srv.Close()
+	}()
+	go func() { _ = srv.Serve(ln) }()
+	return nil
+}
+
+func (a *agent) handler() http.Handler {
 	mux := http.NewServeMux()
+	// is the agent itself at work? A restart helps when it is not; it does not bring maturad back
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()
-		ok := a.o.once || a.stats.lastFeed.IsZero() || (a.stats.lastFeedOK && a.now().Sub(a.stats.lastFeed) < 10*a.o.interval)
+		ok := a.now().Sub(a.stats.lastAlive) <= a.aliveLimit()
+		a.mu.Unlock()
+		if !ok {
+			http.Error(w, "the agent's loop has stopped", http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = io.WriteString(w, "ok\n")
+	})
+	// could the change feed be read when it was last asked? With --once it is never asked
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		a.mu.Lock()
+		ok := a.o.once || a.stats.lastFeedOK
 		a.mu.Unlock()
 		if !ok {
 			http.Error(w, "the change feed cannot be read", http.StatusServiceUnavailable)
@@ -1114,6 +1200,13 @@ func (a *agent) serve(ctx context.Context) error {
 			fmt.Fprintf(w, "matura_agent_runs_total{result=%q} %d\n", k, a.stats.runs[k])
 		}
 		fmt.Fprintf(w, "# TYPE matura_agent_pending gauge\nmatura_agent_pending %d\n", len(a.pending))
+		if !a.stats.lastFeed.IsZero() {
+			ok := 0
+			if a.stats.lastFeedOK {
+				ok = 1
+			}
+			fmt.Fprintf(w, "# TYPE matura_agent_feed_ok gauge\nmatura_agent_feed_ok %d\n", ok)
+		}
 		fmt.Fprintf(w, "# TYPE matura_agent_feed_events_total counter\nmatura_agent_feed_events_total %d\n", a.stats.feedEvents)
 		fmt.Fprintf(w, "# TYPE matura_agent_rows_deleted_total counter\nmatura_agent_rows_deleted_total %d\n", a.stats.deletedRows)
 		fmt.Fprintf(w, "# TYPE matura_agent_files_removed_total counter\nmatura_agent_files_removed_total %d\n", a.stats.removedFiles)
@@ -1125,11 +1218,5 @@ func (a *agent) serve(ctx context.Context) error {
 			}
 		}
 	})
-	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
-	go func() {
-		<-ctx.Done()
-		_ = srv.Close()
-	}()
-	go func() { _ = srv.Serve(ln) }()
-	return nil
+	return mux
 }

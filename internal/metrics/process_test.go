@@ -28,12 +28,12 @@ func scrape(m *Registry) string {
 func TestDatabaseBacklogSeries(t *testing.T) {
 	m := New()
 	m.Backlog = func(context.Context) (store.Backlog, error) {
-		return store.Backlog{BindingsFailed: 2, AuditChainsBroken: 1, AuditSinksFailing: 3, AuditSinkLag: 40,
+		return store.Backlog{BindingsFailed: 2, OldestRoleChangeAge: 700, AuditChainsBroken: 1, AuditSinksFailing: 3, AuditSinkLag: 40,
 			DirectoryDeletions: 5, OldestDirectoryDeletionAge: 4000, DirectoryDeletionMaxAttempts: 9,
 			PermissionSyncLag: 12, PermissionSyncSkipped: 6, BillingFailing: true}, nil
 	}
 	out := scrape(m)
-	for _, want := range []string{"matura_bindings_failed 2", "matura_audit_chains_broken 1",
+	for _, want := range []string{"matura_bindings_failed 2", "matura_role_change_oldest_seconds 700", "matura_audit_chains_broken 1",
 		"matura_audit_sinks_failing 3", "matura_audit_sink_lag_events 40", "matura_directory_deletions_pending 5",
 		"matura_directory_deletion_oldest_seconds 4000", "matura_directory_deletion_max_attempts 9",
 		"matura_billing_export_failing 1"} {

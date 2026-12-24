@@ -496,6 +496,40 @@ type PlacementJob struct {
 // NextPlacementJob returns the next platform-managed placement due for provisioning or dropping among the engines
 // named (none: all), or ErrNotFound.
 func (s *Store) NextPlacementJob(ctx context.Context, kinds ...string) (PlacementJob, error) {
+	return s.NextPlacementJobElsewhere(ctx, nil, kinds...)
+}
+
+// nextPlacement selects the next placement to make or to drop. Each kind is found through a partial index of its own
+// (migration 0111), so that the bindings of deleted organisations that wait for their app are not read at every turn.
+// $1 are the engines (null: any) and $2 the organisations to leave out.
+func nextPlacement() string {
+	branch := func(condition string) string {
+		return `(SELECT p.id, p.next_attempt_at FROM binding p JOIN app a ON a.id = p.app_id
+			WHERE ` + ofKinds + ` AND p.manager = 'platform' AND p.next_attempt_at <= now()
+			  AND p.tenant_id <> ALL ($2) AND ` + condition + `
+			ORDER BY p.next_attempt_at, p.id LIMIT 1)`
+	}
+	return `SELECT id FROM (` +
+		// a dedicated placement without a server waits for an operator
+		branch(`p.state IN ('requested', 'failed') AND (NOT p.dedicated OR p.instance_id IS NOT NULL)`) + ` UNION ALL ` +
+		branch(`p.state = 'retiring' AND p.data_deleted_at IS NOT NULL
+				-- shared storage whose rows Matura deletes itself (delete.by: matura, W7) is dropped only after
+				-- Matura's deletion finished, or an operator gave their word: never on the app's :deleted alone
+				AND NOT (p.mode = 'shared' AND p.kind = 'postgres'
+					AND coalesce(p.data_delete_by, a.manifest #>> ARRAY['data', 'services', p.service, 'delete', 'by'],
+						'') = 'matura'
+					AND NOT EXISTS (SELECT 1 FROM data_run r WHERE r.binding_id = p.id AND r.final
+						AND r.kind IN ('delete', 'vouch')))`) + `) c
+		ORDER BY next_attempt_at, id LIMIT 1`
+}
+
+// NextPlacementJobElsewhere is NextPlacementJob leaving out the organisations named, whose storage is being worked on
+// just now.
+func (s *Store) NextPlacementJobElsewhere(ctx context.Context, busy []uuid.UUID, kinds ...string) (PlacementJob,
+	error) {
+	if busy == nil {
+		busy = []uuid.UUID{} // "<> ALL (NULL)" would select nothing
+	}
 	var j PlacementJob
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
 		row := tx.QueryRow(ctx, `SELECT p.id, p.tenant_id, p.app_id, p.mode, p.manager, p.instance_id,
@@ -504,18 +538,7 @@ func (s *Store) NextPlacementJob(ctx context.Context, kinds ...string) (Placemen
 				a.manifest, `+roleLimits+`, p.kind, p.service, p.key_prefix
 			FROM binding p JOIN app a ON a.id = p.app_id JOIN tenant t ON t.id = p.tenant_id
 				LEFT JOIN plan pl ON pl.id = t.plan
-			WHERE `+ofKinds+` AND p.manager = 'platform' AND p.next_attempt_at <= now()
-			  AND (p.state IN ('requested', 'failed') OR (p.state = 'retiring' AND p.data_deleted_at IS NOT NULL
-				-- shared storage whose rows Matura deletes itself (delete.by: matura, W7) is dropped only after
-				-- Matura's deletion finished, or an operator gave their word: never on the app's :deleted alone
-				AND NOT (p.mode = 'shared' AND p.kind = 'postgres'
-					AND coalesce(p.data_delete_by, a.manifest #>> ARRAY['data', 'services', p.service, 'delete', 'by'],
-						'') = 'matura'
-					AND NOT EXISTS (SELECT 1 FROM data_run r WHERE r.binding_id = p.id AND r.final
-						AND r.kind IN ('delete', 'vouch')))))
-			  -- a dedicated placement without a server waits for an operator
-			  AND (p.state = 'retiring' OR NOT p.dedicated OR p.instance_id IS NOT NULL)
-			ORDER BY p.next_attempt_at LIMIT 1`, kinds)
+			WHERE p.id = (`+nextPlacement()+`)`, kinds, busy)
 		var m Manifest
 		err := mapErr(row.Scan(&j.ID, &j.TenantID, &j.AppID, &j.Mode, &j.Manager, &j.DBServerID, &j.DatabaseName,
 			&j.SchemaName, &j.LocationLabel, &j.State, &j.Error, &j.Version, &j.AppSlug, &j.TenantSlug, &j.Attempts,

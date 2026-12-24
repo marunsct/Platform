@@ -56,14 +56,22 @@ const (
 // bindings flagged role_check are read (migration 0056 says what flags them); those found as they should be lose the
 // flag.
 func (s *Store) NextRoleJob(ctx context.Context, kinds ...string) (RoleJob, error) {
+	return s.NextRoleJobElsewhere(ctx, nil, kinds...)
+}
+
+// NextRoleJobElsewhere is NextRoleJob leaving out the organisations named, whose storage is being worked on just now.
+func (s *Store) NextRoleJobElsewhere(ctx context.Context, busy []uuid.UUID, kinds ...string) (RoleJob, error) {
+	if busy == nil {
+		busy = []uuid.UUID{} // "<> ALL (NULL)" would select nothing
+	}
 	for batch := roleBatchFirst; ; batch = min(4*batch, roleBatchMax) {
 		var j RoleJob
 		found := false
 		err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
 			// locked before they are judged: a change that is being made keeps its rows out, or its flag waits
 			rows, err := tx.Query(ctx, `SELECT p.id FROM binding p WHERE p.role_check AND `+ofKinds+`
-				AND p.next_attempt_at <= now() ORDER BY p.next_attempt_at, p.id LIMIT $2 FOR UPDATE SKIP LOCKED`,
-				kinds, batch)
+				AND p.next_attempt_at <= now() AND p.tenant_id <> ALL ($3)
+				ORDER BY p.next_attempt_at, p.id LIMIT $2 FOR UPDATE SKIP LOCKED`, kinds, batch, busy)
 			if err != nil {
 				return err
 			}

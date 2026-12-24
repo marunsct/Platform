@@ -241,6 +241,8 @@ func (m *Registry) backlog(b *strings.Builder, bl store.Backlog) {
 	count("matura_bindings_failed", "Bindings whose provisioning failed.", bl.BindingsFailed)
 	gauge(b, "matura_binding_oldest_requested_seconds",
 		"Longest a binding maturad provisions has been waiting to be provisioned.", bl.OldestRequestedBindingAge)
+	gauge(b, "matura_role_change_oldest_seconds", "Longest an organisation's own login to its storage has not been what "+
+		"its status asks for: a suspension, or the return from one, that has not taken effect.", bl.OldestRoleChangeAge)
 	gauge(b, "matura_app_binding_oldest_waiting_seconds",
 		"Longest a binding an app manages has been waiting for the app: to confirm its storage, or in a deleted "+
 			"organisation to confirm its data is deleted.", bl.OldestAppBindingWaitAge)

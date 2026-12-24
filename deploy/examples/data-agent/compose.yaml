@@ -20,7 +20,7 @@ services:
       - agent
       - --root=workspaces=/data/workspaces   # the `files` root `workspaces` of the manifest's map, as this container sees it
       - --state-dir=/state                   # the feed's cursor and the counts of a deletion that goes on over several runs
-      - --listen=0.0.0.0:9181                # /healthz and /metrics, for the container's health check
+      - --listen=0.0.0.0:9181                # /healthz, /readyz and /metrics, for your monitoring
     env_file: agent.env
     volumes:
       - workspaces:/data/workspaces          # the same volume, read and written: the agent removes folders in it
@@ -30,7 +30,7 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
-    # The image has no shell or curl: watch http://matura-agent:9181/healthz and /metrics from your monitoring instead.
+    # The image has no shell or curl: watch http://matura-agent:9181/healthz, /readyz and /metrics from your monitoring instead.
     depends_on:
       db:
         condition: service_healthy

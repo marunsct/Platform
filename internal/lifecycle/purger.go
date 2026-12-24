@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/marunsct/Platform/internal/metrics/stats"
+	"github.com/marunsct/Platform/internal/outbound"
 	"github.com/marunsct/Platform/internal/store"
 )
 
@@ -221,7 +222,9 @@ func (p *Purger) recheckDomains(ctx context.Context) error {
 		switch {
 		case slices.Contains(records, store.DomainChallengeValue+d.Challenge):
 		case lookupErr != nil:
-			checkErr = "DNS lookup of " + store.DomainChallengePrefix + d.Domain + " failed: " + lookupErr.Error()
+			// the organisation's admins read this; the resolver's own words name the installation's servers
+			checkErr = "DNS lookup of " + store.DomainChallengePrefix + d.Domain + " failed: " +
+				outbound.DNSErrorClass(lookupErr)
 		default:
 			checkErr = "no TXT record " + store.DomainChallengeValue + "… with this domain's challenge at " +
 				store.DomainChallengePrefix + d.Domain
@@ -234,7 +237,7 @@ func (p *Purger) recheckDomains(ctx context.Context) error {
 		}
 		if checkErr != "" {
 			p.Log.Warn("a verified domain's TXT record is gone; it stays verified", "tenant", d.TenantID,
-				"domain", d.Domain, "check", checkErr)
+				"domain", d.Domain, "check", checkErr, "err", lookupErr)
 		}
 	}
 	return errors.Join(errs...)

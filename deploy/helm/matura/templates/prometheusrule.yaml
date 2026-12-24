@@ -239,6 +239,16 @@ spec:
             {{- if $runbook }}
             runbook_url: {{ printf "%s#maturaprovisioningstuck" $runbook | quote }}
             {{- end }}
+        - alert: MaturaSuspensionNotApplied
+          expr: {{ printf "max(matura_role_change_oldest_seconds{%s}) > %v" $sel ($t.roleChangeAgeSeconds | default 600) | quote }}
+          for: 5m
+          labels: { severity: warning }
+          annotations:
+            summary: A suspension has not taken effect in an organisation's storage
+            description: {{ "An organisation's own login has not followed its status for {{ $value | humanizeDuration }}." | quote }}
+            {{- if $runbook }}
+            runbook_url: {{ printf "%s#maturasuspensionnotapplied" $runbook | quote }}
+            {{- end }}
         - alert: MaturaAppBindingWaiting
           expr: {{ printf "max(matura_app_binding_oldest_waiting_seconds{%s}) > %v" $sel ($t.appBindingWaitingSeconds | default 3600) | quote }}
           for: 5m

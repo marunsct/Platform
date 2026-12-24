@@ -1047,7 +1047,8 @@ requested ─► provisioned ─► ready ─► retiring ─► deleted
    `provisioned` and writes the outbox event. `app` manager: the placement waits in `requested` until the app calls
    `PUT …/placements/{tid}`, which sets `provisioned`. Exception: when `ready` is `auto` (§7.2) Matura makes the
    binding `ready` at once, with the same events and audit entry as the app's `:ready` and the location label "kept by
-   the app"; `ReconcileBindings`, which runs before every provisioner round, does the same for `requested` bindings
+   the app"; `ReconcileBindings`, which the provisioner runs every 30 seconds, and at its next round when an app
+   changed or an organisation began to be deleted, does the same for `requested` bindings
    of services whose stored manifest says `ready: auto` (made before that manifest was applied). The app's own `PUT` and `:ready` calls then change nothing.
    Legacy grace repair: a `requested` binding of a service whose stored manifest says nothing about `ready` (Postgres, only
    mode `shared`, only manager `app`: where `auto` would be the default) that has waited more than
@@ -1089,13 +1090,21 @@ whatever can make a login differ from what its tenant asks for (the tenant's sta
 limits of its plan, the binding's own state and recorded login and limits), whoever writes it, and the provisioner
 clears it where nothing differs. With nothing changed, a round reads no binding for this.
 
-**Order of work.** The provisioner is one loop. While several kinds of work are due, each takes its turn: up to four
-logins to disable, enable or limit, then one password (§7.4), then one placement to create or drop, then one count of
+**Two lanes.** The leading provisioner changes organisations' own logins (suspend, resume, limits) in a lane of their
+own, beside all its other work, so a suspension does not wait for another organisation's storage or deletion, whichever
+instance they are on. The lanes never work on one organisation's storage at once (`internal/placement/lanes.go`): a
+login that is due while the organisation's placement, password, drift check, count, deletion or erasure is under way is
+changed when that ends, and the other lane does not begin such work while the login is being changed. An isolation
+check and the logins that shared mode's tenants have in common belong to no organisation and hold none.
+`matura_role_change_oldest_seconds` says how long a suspension has not taken effect.
+
+**Order of work.** In the other lane each kind of work that is due takes its turn: one password (§7.4), then one placement to create or drop, then one count of
 an app's rows (§7.9.9), then (once a round) one turn of a deletion by Matura and one isolation check. A backlog of one
 kind therefore delays the others by at most that share. A deletion turn deletes for at most its budget (30 s), with
 a count before and after (each bounded like a check, `MATURA_DATA_CHECK_BUDGET`), and the round then ends as it does
 when the rest is done; a long deletion goes on at the next round, from the database's own state, also after a
-restart. The drift pass (§7.9.4) runs when nothing else is due.
+restart. The drift pass (§7.9.4) runs when nothing else is due. A kind whose step fails, for example because its outcome
+cannot be recorded, is left until the next round; the others go on, and the round counts as failed.
 
 **Time limits.** On every connection to a registered Postgres server the provisioner sets `lock_timeout` 10 s,
 `statement_timeout` `MATURA_PROVISIONER_STATEMENT_TIMEOUT` (default 2 minutes) and
@@ -2600,7 +2609,7 @@ destroys its keys. A person's erasure inside a tenant that lives on is still a p
   (`GET /v1/apps/{app}/data/erasures`) and finished by its report (`POST /v1/apps/{app}/data/erasures/{run}:report`).
   Operators read the runs of a person (`GET /admin/v1/users/{uid}/data-erasures`), list held ones
   (`GET /admin/v1/data-runs?held=true&kind=erase`) and end a held one with their own word and a reason
-  (`POST /admin/v1/data-runs/{id}:vouch`). A run names the person by pseudonym in every report, list, event and log;
+  (`POST /admin/v1/data-runs/{id}:vouch`; 409 before the run's first turn, unless it has waited a day). A run names the person by pseudonym in every report, list, event and log;
   only `data_run.subject_id` holds the id. Organisations being deleted get no run, and a run whose organisation starts
   being deleted ends `superseded`; the person's row of a shared table of people is then cleared by a run of the shared
   rows only (step 8), which is never superseded and ends `nothing_to_erase` when Matura holds no storage of the app on

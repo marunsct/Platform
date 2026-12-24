@@ -419,7 +419,8 @@ approved), `matura data agent` for those that say `agent`, and apps that say `ap
    agent that reported by another map), `map-invalid` (the stored map is one this release refuses, for example
    `erase: delete` on a shared table: correct the app's manifest, apply it and approve the map; until then it is tried
    only after an hour, doubling to a day). The list also shows an erasure that nobody has taken for a day: no
-   `matura data agent` runs beside the app, or the provisioner is not running.
+   `matura data agent` runs beside the app, or the provisioner is not running. You can give your word for an erasure
+   (`:vouch`) once a turn of it has stopped, or after that day; before, the answer is 409.
    An `erased` report with the finding `person-unknown` means that the app's table of people held no row for the
    person: either they never used the app, or the app removed the row itself, and rows under the app's own id of them
    could then not be found. Ask the app's developer which.
