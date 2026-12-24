@@ -172,7 +172,7 @@ export function AuditSinks({ tid }: { tid: string }) {
       <Dialog
         open={created !== null}
         onClose={() => setCreated(null)}
-        backdropClose={false}
+        once
         title="Copy the signing secret"
         description="Your receiver checks each request's Matura-Signature with it. It is shown only now."
         footer={<Button onClick={() => setCreated(null)}>Done</Button>}

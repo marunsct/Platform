@@ -337,7 +337,9 @@ func (s *Store) ListTenantApps(ctx context.Context, sc Scope, tenantID uuid.UUID
 	var out []TenantApp
 	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT ta.tenant_id, ta.app_id, a.slug, ta.status, ta.version,
-				p.id, p.tenant_id, p.app_id, p.mode, p.manager, p.location_label, p.state, p.version, p.dedicated
+				p.id, p.tenant_id, p.app_id, p.mode, p.manager, p.location_label, p.state, p.version, p.dedicated,
+				(SELECT count(*) FROM role_grant g WHERE g.tenant_id = ta.tenant_id AND g.app_id = ta.app_id
+					AND g.status = 'active')
 			FROM tenant_app ta JOIN app a ON a.id = ta.app_id
 			LEFT JOIN binding p ON p.tenant_id = ta.tenant_id AND p.app_id = ta.app_id AND p.service = 'main'
 			WHERE ta.tenant_id = $1 ORDER BY a.slug`, tenantID)
@@ -354,7 +356,8 @@ func (s *Store) ListTenantApps(ctx context.Context, sc Scope, tenantID uuid.UUID
 				Dedicated            *bool
 			}
 			if err := r.Scan(&ta.TenantID, &ta.AppID, &ta.AppSlug, &ta.Status, &ta.Version,
-				&p.ID, &p.TenantID, &p.AppID, &p.Mode, &p.Manager, &p.Label, &p.State, &p.Version, &p.Dedicated); err != nil {
+				&p.ID, &p.TenantID, &p.AppID, &p.Mode, &p.Manager, &p.Label, &p.State, &p.Version, &p.Dedicated,
+				&ta.RolesGranted); err != nil {
 				return ta, err
 			}
 			if p.ID != nil {

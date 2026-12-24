@@ -271,6 +271,8 @@ export interface TenantApp {
   status: string;
   version: number;
   placement?: Placement;
+  /** How many roles people hold in it by a grant. */
+  roles_granted?: number;
 }
 
 export interface Role {
@@ -335,6 +337,45 @@ export interface Items<T> {
   items: T[];
   /** More follow: pass it back as `cursor` (the list convention of /v1; lib/endpoints.ts everyPage). */
   next_cursor?: string | null;
+}
+
+/** A page of a list, with how many the filters match when `count=true` asked for it. */
+export interface Counted<T> extends Items<T> {
+  count?: number;
+}
+
+export interface InvitationPage extends Counted<Invitation> {
+  /** How many of each state the other filters match; with the count. */
+  states?: Record<InvitationState, number>;
+}
+
+interface PageQuery {
+  limit?: string;
+  cursor?: string;
+  count?: "true" | "";
+}
+
+export interface MemberQuery extends PageQuery {
+  /** Part of the name or email address. */
+  q?: string;
+  role?: string;
+  status?: string;
+  source?: string;
+  /** Only these people: at most 100 ids, with commas between them. */
+  user_id?: string;
+}
+
+export interface GrantQuery extends PageQuery {
+  app?: string;
+  /** Only what these people hold: at most 100 ids, with commas between them. */
+  user_id?: string;
+  earlier_rule?: "default" | "admin";
+}
+
+export interface InvitationQuery extends PageQuery {
+  q?: string;
+  state?: string;
+  expires_before?: string;
 }
 
 export interface Agent {

@@ -19,7 +19,8 @@ for (const role of ["owner", "admin"] as Role[]) {
     await expect(credentials).toContainText(`Token endpoint: ${REALM}/protocol/openid-connect/token`);
     const clientId = await credentials.getByLabel("Client ID").inputValue();
     const first = await credentials.getByLabel("Client secret").inputValue();
-    await clickBackdrop(page); // the secret is shown once: a stray click must not lose it
+    await clickBackdrop(page); // the secret is shown once: a stray click must not lose it, nor Escape, however often
+    for (let i = 0; i < 3; i++) await page.keyboard.press("Escape");
     await expect(credentials).toBeVisible();
     await credentials.getByRole("button", { name: "Done" }).click();
     await expect(credentials).toBeHidden();

@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { LifeBuoy } from "lucide-react";
 import { AdminPage } from "../app/AdminPage";
 import { useApp } from "../app/context";
+import { idGroups, useMembersById } from "../app/people";
 import { keys, queries, useCurrentTenant } from "../app/queries";
 import { Card, PageHeader, QueryView, errorText } from "../app/states";
 import { spoken, until, useSupportDecision } from "../app/support";
@@ -12,7 +13,7 @@ import { SecuritySettings } from "./Security";
 import { AssistantSettings, useAssistantSettings } from "./settings/Assistant";
 import { PortalSettings, usePortalSettings } from "./settings/Portal";
 import type { SupportAccess, SupportDecision, SupportPolicy, Tenant } from "../lib/types";
-import { Button, DataTable, EmptyState, Field, FormDialog, Input, Meter, Section, Select, StatusBadge, useToast } from "../ui";
+import { Button, DataTable, EmptyState, Field, FormDialog, Input, Meter, RadioCards, Section, StatusBadge, useToast } from "../ui";
 
 const POLICIES: Record<SupportPolicy, { label: string; text: string }> = {
   approval: { label: "With an owner's approval", text: "An operator's request waits until an owner approves it, and lapses after 24 hours. Choosing this ends access that started without approval." },
@@ -26,9 +27,12 @@ function Policy({ tenant, owner }: { tenant: Tenant; owner: boolean }) {
   const { ep } = useApp();
   const qc = useQueryClient();
   const toast = useToast();
+  // what is chosen and not saved yet
+  const [picked, setPicked] = useState<SupportPolicy | null>(null);
   const change = useMutation({
     mutationFn: (to: SupportPolicy) => ep.setSupportPolicy(tenant.id, to, tenant.version),
     onSuccess: (t) => {
+      setPicked(null);
       qc.setQueryData(keys.tenant(tenant.id), t);
       void qc.invalidateQueries({ queryKey: keys.supportAccess(tenant.id) }); // some may have been revoked
       toast.success("Support access setting saved");
@@ -39,28 +43,38 @@ function Policy({ tenant, owner }: { tenant: Tenant; owner: boolean }) {
     },
   });
   const current = tenant.support_access ?? "approval";
-  return (
-    <Card className="p-4">
-      {owner ? (
-        <div className="max-w-xs">
-          <Field label="Who may open this organisation">
-            {(id) => (
-              <Select id={id} value={change.isPending ? change.variables : current} disabled={change.isPending} onChange={(e) => change.mutate(e.target.value as SupportPolicy)}>
-                {Object.entries(POLICIES).map(([value, p]) => (
-                  <option key={value} value={value}>
-                    {p.label}
-                  </option>
-                ))}
-              </Select>
-            )}
-          </Field>
-        </div>
-      ) : (
+  const value = picked ?? current;
+  if (!owner) {
+    return (
+      <Card className="p-4">
         <p className="text-fg">
           {POLICIES[current].label} <span className="text-small text-fg-muted">(only owners change this)</span>
         </p>
-      )}
-      <p className="mt-2 text-body text-fg-muted">{POLICIES[current].text}</p>
+        <p className="mt-2 text-body text-fg-muted">{POLICIES[current].text}</p>
+      </Card>
+    );
+  }
+  return (
+    <Card className="p-4">
+      <form
+        aria-label="Support access"
+        className="flex flex-col items-start gap-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (value !== current) change.mutate(value);
+        }}
+      >
+        <RadioCards
+          label="Who may open this organisation"
+          options={Object.entries(POLICIES).map(([v, p]) => ({ value: v as SupportPolicy, label: p.label, description: p.text }))}
+          value={value}
+          onChange={setPicked}
+          disabled={change.isPending}
+        />
+        <Button type="submit" variant="primary" loading={change.isPending} disabled={value === current}>
+          Save support access
+        </Button>
+      </form>
     </Card>
   );
 }
@@ -69,11 +83,11 @@ function Requests({ tid, owner }: { tid: string; owner: boolean }) {
   const { ep } = useApp();
   const requests = useQuery(queries.supportAccess(ep, tid));
   // who answered is an id; members have names
-  const members = useQuery(queries.members(ep, tid));
+  const members = useMembersById(tid, idGroups((requests.data ?? []).flatMap((a) => [a.auto_approved ? null : a.decided_by, a.state === "revoked" ? a.ended_by : null])));
   const decide = useSupportDecision(tid);
   const who = (id: string) => {
-    const m = members.data?.find((x) => x.user_id === id);
-    return m?.email ?? m?.display_name ?? "a former member";
+    const m = members.byId.get(id);
+    return m?.email ?? m?.display_name ?? (members.pending ? "…" : "a former member");
   };
   const answer = (a: SupportAccess) => {
     if (a.auto_approved) return "approved without an owner";

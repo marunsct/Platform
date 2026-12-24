@@ -12,11 +12,11 @@
     },
     "results": [
       {
-        "description": "14 of 23 applicable controls pass (60.9%). Readiness shows which controls are in place on this installation and the evidence for them. It is not an audit and does not certify compliance with any framework; mappings are indicative and an auditor decides.",
+        "description": "Of the controls that apply, 14 pass, 3 fail and 6 are met by some organisations or none, by their own choice, and count by share. Score: 73.9%. Readiness shows which controls are in place on this installation and the evidence for them. It is not an audit and does not certify compliance with any framework; mappings are indicative and an auditor decides.",
         "end": "2026-10-17T09:30:00Z",
         "findings": [
           {
-            "description": "MATURA_KEK is set; secrets are sealed with AES-256-GCM envelope encryption. Fix: Set MATURA_KEK to 32 random bytes, base64 (openssl rand -base64 32), and back it up apart from the database.",
+            "description": "MATURA_KEK is set; secrets are sealed with AES-256-GCM envelope encryption",
             "related-observations": [
               {
                 "observation-uuid": "3b632cbd-a04c-51e9-9deb-aef5274a3aa8"
@@ -33,7 +33,7 @@
             "uuid": "d1d42efb-d315-52c6-bf1f-322535ada442"
           },
           {
-            "description": "tenant keys are on: deleting a tenant destroys its keys, so its sealed data cannot be read from the live installation again; backups can open it until they expire, unless the tenant brought its own key and destroyed it. Fix: Leave MATURA_TENANT_KEYS on (the default): tenant secrets and app data keys are sealed under per-tenant keys, which are erased when a tenant is deleted.",
+            "description": "tenant keys are on: deleting a tenant destroys its keys, so its sealed data cannot be read from the live installation again; backups can open it until they expire, unless the tenant brought its own key and destroyed it",
             "related-observations": [
               {
                 "observation-uuid": "e5457d9b-2416-57fb-8513-22af7af3f2d0"
@@ -50,7 +50,7 @@
             "uuid": "0edff757-6e96-5449-9abc-306ddb20fe63"
           },
           {
-            "description": "row-level security binds maturad's database role. Fix: Point MATURA_DATABASE_URL at a role with LOGIN NOSUPERUSER NOBYPASSRLS that owns no tables, not at the owner that runs migrations.",
+            "description": "row-level security binds maturad's database role",
             "related-observations": [
               {
                 "observation-uuid": "b1e06644-1a9a-568a-a184-5a97f9debe42"
@@ -67,7 +67,7 @@
             "uuid": "2c16eab0-ea6b-5b1d-a455-c7444831a6b7"
           },
           {
-            "description": "MATURA_AUTH=oidc: bearer tokens are verified against the issuer's keys. Fix: Set MATURA_AUTH=oidc and MATURA_ISSUER to the Keycloak realm URL.",
+            "description": "MATURA_AUTH=oidc: bearer tokens are verified against the issuer's keys",
             "related-observations": [
               {
                 "observation-uuid": "70f01c43-c6ea-5727-97ae-5587ccc0326e"
@@ -84,7 +84,7 @@
             "uuid": "0804a541-55ff-52a2-a359-824f606cd5c2"
           },
           {
-            "description": "operator access takes a person's own sign-in that had a second factor; a client's service account is refused. Fix: Set MATURA_OPERATOR_SECOND_FACTOR=required, leave MATURA_OPERATOR_SERVICE_ACCOUNTS off and give scripts a person's access token.",
+            "description": "operator access takes a person's own sign-in that had a second factor; a client's service account is refused",
             "related-observations": [
               {
                 "observation-uuid": "67528e19-3a41-5192-9207-015712d440c5"
@@ -101,7 +101,7 @@
             "uuid": "84fcec2a-ee76-5f2f-86ac-495d52ad7537"
           },
           {
-            "description": "MATURA_ENV=production. Fix: Set MATURA_ENV=production (or staging for a test installation).",
+            "description": "MATURA_ENV=production",
             "related-observations": [
               {
                 "observation-uuid": "28b91f85-4b7f-5c48-b0ee-83f51a000b63"
@@ -118,7 +118,7 @@
             "uuid": "0a4a7ec0-77aa-512f-ac03-4e44e651ecfa"
           },
           {
-            "description": "MATURA_PUBLIC_URL is https://id.acme.example. Fix: Put maturad behind a TLS-terminating proxy and set MATURA_PUBLIC_URL to its https:// address.",
+            "description": "MATURA_PUBLIC_URL is https://id.acme.example",
             "related-observations": [
               {
                 "observation-uuid": "6cafd7ce-724c-5ec0-bca5-1bcdf8071988"
@@ -135,7 +135,7 @@
             "uuid": "e1281db9-26e6-523f-a932-558cfcae3400"
           },
           {
-            "description": "MATURA_SMTP_ADDR is set; invitation emails are sent. Fix: Set MATURA_SMTP_ADDR (and MATURA_SMTP_FROM, MATURA_SMTP_USER, MATURA_SMTP_PASSWORD) to your mail relay.",
+            "description": "MATURA_SMTP_ADDR is set; invitation emails are sent",
             "related-observations": [
               {
                 "observation-uuid": "5514ca70-c5e0-544a-8dae-74d88c31767a"
@@ -152,7 +152,7 @@
             "uuid": "5129602f-cc7a-556a-8995-cbc187fe8642"
           },
           {
-            "description": "MATURA_METRICS_ADDR is set: /metrics is served on its own listener. Fix: Set MATURA_METRICS_ADDR (default :6006) and scrape /metrics with Prometheus; alert on webhook and email backlogs.",
+            "description": "MATURA_METRICS_ADDR is set: /metrics is served on its own listener",
             "related-observations": [
               {
                 "observation-uuid": "3a1a52c7-0030-53c9-82a7-60d2c80e790e"
@@ -169,7 +169,7 @@
             "uuid": "32d9b7b6-3770-59e2-826e-af3ac14d9ef2"
           },
           {
-            "description": "212 events, every hash and link recomputed. Fix: Investigate the first break reported by GET /admin/v1/audit:verify; history was changed outside maturad.",
+            "description": "212 events, every hash and link recomputed",
             "related-observations": [
               {
                 "observation-uuid": "cf52538a-6b02-5e47-8e15-a43840143330"
@@ -203,7 +203,7 @@
             "uuid": "986dd8f2-0882-5be6-b2ac-5bed3dfb4cdb"
           },
           {
-            "description": "restore test passed on 2026-10-09 (2 in the last 90 days). Fix: Run scripts/backup.sh restore-test <dir> --report <maturad URL> weekly (MATURA_TOKEN set to an operator token).",
+            "description": "restore test passed on 2026-10-09 (2 recorded in the last 90 days)",
             "related-observations": [
               {
                 "observation-uuid": "30c84f77-b292-54a6-8828-ad23a28bf211"
@@ -216,7 +216,7 @@
               "target-id": "install-restore-test",
               "type": "objective-id"
             },
-            "title": "Backups are restored and checked regularly",
+            "title": "A restored backup passed its check in the last 35 days",
             "uuid": "d579d437-cf71-534b-aeef-3e64e1949f4d"
           },
           {
@@ -233,7 +233,7 @@
               "target-id": "install-app-isolation",
               "type": "objective-id"
             },
-            "title": "Apps' databases are checked for the separation of organisations",
+            "title": "Databases of the apps registered for it are checked for the separation of organisations",
             "uuid": "a45473d5-a1fc-537d-9c75-f21566f6899f"
           },
           {
@@ -250,11 +250,11 @@
               "target-id": "install-access-review",
               "type": "objective-id"
             },
-            "title": "Access is reviewed at least quarterly",
+            "title": "A review of who has access was recorded in the last 92 days",
             "uuid": "ed559366-b875-5ac5-8302-2c001b131fdc"
           },
           {
-            "description": "vulnerability scan passed on 2026-10-15 (1 in the last 90 days). Fix: Scan the deployed images (e.g. Trivy or Grype) monthly or on release, then record it: POST /admin/v1/evidence {\"kind\":\"vulnerability-scan\",...}.",
+            "description": "vulnerability scan passed on 2026-10-15 (1 recorded in the last 90 days)",
             "related-observations": [
               {
                 "observation-uuid": "7e71a645-ddd3-5732-9984-5a61bb6cb56a"
@@ -267,11 +267,11 @@
               "target-id": "install-vulnerability-scan",
               "type": "objective-id"
             },
-            "title": "Images and dependencies are scanned for vulnerabilities",
+            "title": "A passed vulnerability scan was recorded in the last 35 days",
             "uuid": "090b4557-c796-52e2-b9bc-330710ceda8c"
           },
           {
-            "description": "2 of 2 tenants. Fix: Investigate the first break reported by GET /v1/tenants/{tid}/audit:verify; history was changed outside maturad.",
+            "description": "2 of 2 tenants",
             "related-observations": [
               {
                 "observation-uuid": "4c5964ea-f00b-5f72-9b37-cc8a2d302c36"
@@ -288,7 +288,7 @@
             "uuid": "7521e49f-a703-5dea-9785-6d2c8b57ed16"
           },
           {
-            "description": "1 of 2 tenants fail: globex. Fix: Owners or admins start one with POST /v1/tenants/{tid}/access-reviews and complete it; un-reviewed access is revoked at its deadline.",
+            "description": "1 of 2 tenants (50%); without: globex. Fix: Owners or admins start one with POST /v1/tenants/{tid}/access-reviews and complete it; un-reviewed access is revoked at its deadline.",
             "related-observations": [
               {
                 "observation-uuid": "19378b40-463b-5853-8707-b28323f13176"
@@ -296,6 +296,8 @@
             ],
             "target": {
               "status": {
+                "reason": "other",
+                "remarks": "Each organisation decides this for itself; 1 of 2 did.",
                 "state": "not-satisfied"
               },
               "target-id": "tenant-access-review",
@@ -305,7 +307,7 @@
             "uuid": "fba5957d-0923-5f1b-b423-a05725cf0b73"
           },
           {
-            "description": "1 of 2 tenants fail: globex. Fix: Owners or admins save one on the portal's Settings page (Security policy) or with PUT /v1/tenants/{tid}/security-policy.",
+            "description": "1 of 2 tenants (50%); without: globex. Fix: Owners or admins save one on the portal's Settings page (Security policy) or with PUT /v1/tenants/{tid}/security-policy.",
             "related-observations": [
               {
                 "observation-uuid": "601a489f-f61f-51d1-9ab8-5ee456fee57e"
@@ -313,6 +315,8 @@
             ],
             "target": {
               "status": {
+                "reason": "other",
+                "remarks": "Each organisation decides this for itself; 1 of 2 did.",
                 "state": "not-satisfied"
               },
               "target-id": "tenant-security-policy",
@@ -322,7 +326,7 @@
             "uuid": "2a898c3c-6a68-58ca-af3e-31a3b087222a"
           },
           {
-            "description": "1 of 2 tenants fail: globex. Fix: Set require_mfa: true in the tenant's security policy.",
+            "description": "1 of 2 tenants (50%); without: globex. Fix: Set require_mfa: true in the tenant's security policy.",
             "related-observations": [
               {
                 "observation-uuid": "b7751a3a-34eb-5199-a07b-6e17a31f841f"
@@ -330,6 +334,8 @@
             ],
             "target": {
               "status": {
+                "reason": "other",
+                "remarks": "Each organisation decides this for itself; 1 of 2 did.",
                 "state": "not-satisfied"
               },
               "target-id": "tenant-mfa",
@@ -339,7 +345,7 @@
             "uuid": "22ee7970-df2e-563e-bc56-929694420747"
           },
           {
-            "description": "1 of 2 tenants fail: globex. Fix: Set session_max_age and idle_timeout in the tenant's security policy.",
+            "description": "1 of 2 tenants (50%); without: globex. Fix: Set session_max_age and idle_timeout in the tenant's security policy.",
             "related-observations": [
               {
                 "observation-uuid": "695b7d58-fc85-5316-9104-b0553a492b7c"
@@ -347,6 +353,8 @@
             ],
             "target": {
               "status": {
+                "reason": "other",
+                "remarks": "Each organisation decides this for itself; 1 of 2 did.",
                 "state": "not-satisfied"
               },
               "target-id": "tenant-session-limits",
@@ -356,7 +364,7 @@
             "uuid": "e3ee0d82-6418-52f5-8261-cfd862b0ef36"
           },
           {
-            "description": "1 of 2 tenants fail: globex. Fix: Set allowed_email_domains in the tenant's security policy.",
+            "description": "1 of 2 tenants (50%); without: globex. Fix: Set allowed_email_domains in the tenant's security policy.",
             "related-observations": [
               {
                 "observation-uuid": "621b4f39-b7fc-5a2c-8a75-2b8cd2d3225c"
@@ -364,6 +372,8 @@
             ],
             "target": {
               "status": {
+                "reason": "other",
+                "remarks": "Each organisation decides this for itself; 1 of 2 did.",
                 "state": "not-satisfied"
               },
               "target-id": "tenant-invite-domains",
@@ -373,7 +383,7 @@
             "uuid": "29767605-9c9f-5094-8c2d-9a5c3445e2bf"
           },
           {
-            "description": "1 of 2 tenants fail: acme. Fix: Add an audit destination on the portal's Audit log page (Streaming destinations) or with POST /v1/tenants/{tid}/audit/sinks, and keep it delivering.",
+            "description": "1 of 2 tenants (50%); without: acme. Fix: Add an audit destination on the portal's Audit log page (Streaming destinations) or with POST /v1/tenants/{tid}/audit/sinks, and keep it delivering.",
             "related-observations": [
               {
                 "observation-uuid": "81d94849-ec7e-5dd5-85b2-e46417d257d7"
@@ -381,6 +391,8 @@
             ],
             "target": {
               "status": {
+                "reason": "other",
+                "remarks": "Each organisation decides this for itself; 1 of 2 did.",
                 "state": "not-satisfied"
               },
               "target-id": "tenant-audit-streaming",
@@ -390,7 +402,7 @@
             "uuid": "972792ed-9d76-52c3-92ce-be3d195b6275"
           },
           {
-            "description": "1 of 1 tenants. Fix: Optional: set ip_allowlist in the tenant's security policy to its office or VPN ranges.",
+            "description": "1 of 1 tenants",
             "related-observations": [
               {
                 "observation-uuid": "6e1f7a29-9ab7-5a6d-8880-92347464a4a0"
@@ -425,6 +437,11 @@
                 "name": "matura-status",
                 "ns": "https://matura.dev/ns/oscal",
                 "value": "pass"
+              },
+              {
+                "name": "matura-kind",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "required"
               },
               {
                 "name": "framework-reference",
@@ -472,6 +489,11 @@
                 "name": "matura-status",
                 "ns": "https://matura.dev/ns/oscal",
                 "value": "not-applicable"
+              },
+              {
+                "name": "matura-kind",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "required"
               }
             ],
             "subjects": [
@@ -504,6 +526,11 @@
                 "name": "matura-status",
                 "ns": "https://matura.dev/ns/oscal",
                 "value": "pass"
+              },
+              {
+                "name": "matura-kind",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "required"
               },
               {
                 "name": "framework-reference",
@@ -558,6 +585,11 @@
                 "value": "pass"
               },
               {
+                "name": "matura-kind",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "required"
+              },
+              {
                 "name": "framework-reference",
                 "ns": "https://matura.dev/ns/oscal",
                 "value": "SOC 2 CC6.1"
@@ -605,6 +637,11 @@
                 "value": "pass"
               },
               {
+                "name": "matura-kind",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "required"
+              },
+              {
                 "name": "framework-reference",
                 "ns": "https://matura.dev/ns/oscal",
                 "value": "SOC 2 CC6.1"
@@ -645,6 +682,11 @@
                 "name": "matura-status",
                 "ns": "https://matura.dev/ns/oscal",
                 "value": "not-applicable"
+              },
+              {
+                "name": "matura-kind",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "informational"
               },
               {
                 "name": "framework-reference",
@@ -689,6 +731,11 @@
                 "value": "pass"
               },
               {
+                "name": "matura-kind",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "required"
+              },
+              {
                 "name": "framework-reference",
                 "ns": "https://matura.dev/ns/oscal",
                 "value": "ISO/IEC 27001:2022 A.8.2"
@@ -729,6 +776,11 @@
                 "name": "matura-status",
                 "ns": "https://matura.dev/ns/oscal",
                 "value": "not-applicable"
+              },
+              {
+                "name": "matura-kind",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "required"
               },
               {
                 "name": "framework-reference",
@@ -778,6 +830,11 @@
                 "value": "pass"
               },
               {
+                "name": "matura-kind",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "required"
+              },
+              {
                 "name": "framework-reference",
                 "ns": "https://matura.dev/ns/oscal",
                 "value": "ISO/IEC 27001:2022 A.8.31"
@@ -813,6 +870,11 @@
                 "name": "matura-status",
                 "ns": "https://matura.dev/ns/oscal",
                 "value": "pass"
+              },
+              {
+                "name": "matura-kind",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "required"
               },
               {
                 "name": "framework-reference",
@@ -862,6 +924,11 @@
                 "value": "not-applicable"
               },
               {
+                "name": "matura-kind",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "informational"
+              },
+              {
                 "name": "framework-reference",
                 "ns": "https://matura.dev/ns/oscal",
                 "value": "SOC 2 CC6.6"
@@ -902,6 +969,11 @@
                 "name": "matura-status",
                 "ns": "https://matura.dev/ns/oscal",
                 "value": "pass"
+              },
+              {
+                "name": "matura-kind",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "required"
               }
             ],
             "subjects": [
@@ -934,6 +1006,11 @@
                 "name": "matura-status",
                 "ns": "https://matura.dev/ns/oscal",
                 "value": "pass"
+              },
+              {
+                "name": "matura-kind",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "required"
               },
               {
                 "name": "framework-reference",
@@ -978,6 +1055,11 @@
                 "value": "pass"
               },
               {
+                "name": "matura-kind",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "required"
+              },
+              {
                 "name": "framework-reference",
                 "ns": "https://matura.dev/ns/oscal",
                 "value": "SOC 2 CC7.2"
@@ -1018,6 +1100,11 @@
                 "name": "matura-status",
                 "ns": "https://matura.dev/ns/oscal",
                 "value": "fail"
+              },
+              {
+                "name": "matura-kind",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "required"
               }
             ],
             "subjects": [
@@ -1035,7 +1122,7 @@
           },
           {
             "collected": "2026-10-17T09:30:00Z",
-            "description": "restore test passed on 2026-10-09 (2 in the last 90 days)",
+            "description": "restore test passed on 2026-10-09 (2 recorded in the last 90 days)",
             "links": [
               {
                 "href": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#install-restore-test",
@@ -1050,6 +1137,11 @@
                 "name": "matura-status",
                 "ns": "https://matura.dev/ns/oscal",
                 "value": "pass"
+              },
+              {
+                "name": "matura-kind",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "required"
               },
               {
                 "name": "framework-reference",
@@ -1079,7 +1171,7 @@
                 "type": "component"
               }
             ],
-            "title": "Backups are restored and checked regularly",
+            "title": "A restored backup passed its check in the last 35 days",
             "types": [
               "control-objective"
             ],
@@ -1104,6 +1196,11 @@
                 "value": "fail"
               },
               {
+                "name": "matura-kind",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "required"
+              },
+              {
                 "name": "framework-reference",
                 "ns": "https://matura.dev/ns/oscal",
                 "value": "SOC 2 CC6.1"
@@ -1126,7 +1223,7 @@
                 "type": "component"
               }
             ],
-            "title": "Apps' databases are checked for the separation of organisations",
+            "title": "Databases of the apps registered for it are checked for the separation of organisations",
             "types": [
               "control-objective"
             ],
@@ -1151,6 +1248,11 @@
                 "value": "fail"
               },
               {
+                "name": "matura-kind",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "required"
+              },
+              {
                 "name": "framework-reference",
                 "ns": "https://matura.dev/ns/oscal",
                 "value": "SOC 2 CC6.2"
@@ -1173,7 +1275,7 @@
                 "type": "component"
               }
             ],
-            "title": "Access is reviewed at least quarterly",
+            "title": "A review of who has access was recorded in the last 92 days",
             "types": [
               "control-objective"
             ],
@@ -1181,7 +1283,7 @@
           },
           {
             "collected": "2026-10-17T09:30:00Z",
-            "description": "vulnerability scan passed on 2026-10-15 (1 in the last 90 days)",
+            "description": "vulnerability scan passed on 2026-10-15 (1 recorded in the last 90 days)",
             "links": [
               {
                 "href": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#install-vulnerability-scan",
@@ -1196,6 +1298,11 @@
                 "name": "matura-status",
                 "ns": "https://matura.dev/ns/oscal",
                 "value": "pass"
+              },
+              {
+                "name": "matura-kind",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "required"
               },
               {
                 "name": "framework-reference",
@@ -1215,7 +1322,7 @@
                 "type": "component"
               }
             ],
-            "title": "Images and dependencies are scanned for vulnerabilities",
+            "title": "A passed vulnerability scan was recorded in the last 35 days",
             "types": [
               "control-objective"
             ],
@@ -1238,6 +1345,11 @@
                 "name": "matura-status",
                 "ns": "https://matura.dev/ns/oscal",
                 "value": "pass"
+              },
+              {
+                "name": "matura-kind",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "required"
               },
               {
                 "name": "framework-reference",
@@ -1265,7 +1377,7 @@
           },
           {
             "collected": "2026-10-17T09:30:00Z",
-            "description": "1 of 2 tenants fail: globex",
+            "description": "1 of 2 tenants (50%); without: globex",
             "links": [
               {
                 "href": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#tenant-access-review",
@@ -1279,7 +1391,12 @@
               {
                 "name": "matura-status",
                 "ns": "https://matura.dev/ns/oscal",
-                "value": "fail"
+                "value": "by-choice"
+              },
+              {
+                "name": "matura-kind",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "customer-choice"
               },
               {
                 "name": "framework-reference",
@@ -1329,6 +1446,11 @@
                 "value": "not-applicable"
               },
               {
+                "name": "matura-kind",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "customer-choice"
+              },
+              {
                 "name": "framework-reference",
                 "ns": "https://matura.dev/ns/oscal",
                 "value": "EU AI Act Art. 26(2)"
@@ -1369,6 +1491,11 @@
                 "name": "matura-status",
                 "ns": "https://matura.dev/ns/oscal",
                 "value": "not-applicable"
+              },
+              {
+                "name": "matura-kind",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "customer-choice"
               },
               {
                 "name": "framework-reference",
@@ -1418,6 +1545,11 @@
                 "value": "not-applicable"
               },
               {
+                "name": "matura-kind",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "informational"
+              },
+              {
                 "name": "framework-reference",
                 "ns": "https://matura.dev/ns/oscal",
                 "value": "EU AI Act Art. 12"
@@ -1440,7 +1572,7 @@
                 "type": "component"
               }
             ],
-            "title": "AI agent activity is logged and kept at least six months",
+            "title": "Changes AI agents make in Matura are logged and kept at least six months",
             "types": [
               "control-objective"
             ],
@@ -1448,7 +1580,7 @@
           },
           {
             "collected": "2026-10-17T09:30:00Z",
-            "description": "1 of 2 tenants fail: globex",
+            "description": "1 of 2 tenants (50%); without: globex",
             "links": [
               {
                 "href": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#tenant-security-policy",
@@ -1462,7 +1594,12 @@
               {
                 "name": "matura-status",
                 "ns": "https://matura.dev/ns/oscal",
-                "value": "fail"
+                "value": "by-choice"
+              },
+              {
+                "name": "matura-kind",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "customer-choice"
               },
               {
                 "name": "framework-reference",
@@ -1485,7 +1622,7 @@
           },
           {
             "collected": "2026-10-17T09:30:00Z",
-            "description": "1 of 2 tenants fail: globex",
+            "description": "1 of 2 tenants (50%); without: globex",
             "links": [
               {
                 "href": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#tenant-mfa",
@@ -1499,7 +1636,12 @@
               {
                 "name": "matura-status",
                 "ns": "https://matura.dev/ns/oscal",
-                "value": "fail"
+                "value": "by-choice"
+              },
+              {
+                "name": "matura-kind",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "customer-choice"
               },
               {
                 "name": "framework-reference",
@@ -1527,7 +1669,7 @@
           },
           {
             "collected": "2026-10-17T09:30:00Z",
-            "description": "1 of 2 tenants fail: globex",
+            "description": "1 of 2 tenants (50%); without: globex",
             "links": [
               {
                 "href": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#tenant-session-limits",
@@ -1541,7 +1683,12 @@
               {
                 "name": "matura-status",
                 "ns": "https://matura.dev/ns/oscal",
-                "value": "fail"
+                "value": "by-choice"
+              },
+              {
+                "name": "matura-kind",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "customer-choice"
               },
               {
                 "name": "framework-reference",
@@ -1569,7 +1716,7 @@
           },
           {
             "collected": "2026-10-17T09:30:00Z",
-            "description": "1 of 2 tenants fail: globex",
+            "description": "1 of 2 tenants (50%); without: globex",
             "links": [
               {
                 "href": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#tenant-invite-domains",
@@ -1583,7 +1730,12 @@
               {
                 "name": "matura-status",
                 "ns": "https://matura.dev/ns/oscal",
-                "value": "fail"
+                "value": "by-choice"
+              },
+              {
+                "name": "matura-kind",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "customer-choice"
               },
               {
                 "name": "framework-reference",
@@ -1611,7 +1763,7 @@
           },
           {
             "collected": "2026-10-17T09:30:00Z",
-            "description": "1 of 2 tenants fail: acme",
+            "description": "1 of 2 tenants (50%); without: acme",
             "links": [
               {
                 "href": "https://github.com/marunsct/Platform/blob/main/docs/guide/readiness.md#tenant-audit-streaming",
@@ -1625,7 +1777,12 @@
               {
                 "name": "matura-status",
                 "ns": "https://matura.dev/ns/oscal",
-                "value": "fail"
+                "value": "by-choice"
+              },
+              {
+                "name": "matura-kind",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "customer-choice"
               },
               {
                 "name": "framework-reference",
@@ -1670,6 +1827,11 @@
                 "value": "not-applicable"
               },
               {
+                "name": "matura-kind",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "required"
+              },
+              {
                 "name": "framework-reference",
                 "ns": "https://matura.dev/ns/oscal",
                 "value": "SOC 2 CC6.1"
@@ -1710,6 +1872,11 @@
                 "name": "matura-status",
                 "ns": "https://matura.dev/ns/oscal",
                 "value": "pass"
+              },
+              {
+                "name": "matura-kind",
+                "ns": "https://matura.dev/ns/oscal",
+                "value": "customer-choice"
               },
               {
                 "name": "framework-reference",

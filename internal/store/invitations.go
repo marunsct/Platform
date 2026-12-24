@@ -68,7 +68,7 @@ func (i Invitation) Recipient() string {
 
 // a pending invitation past its expiry reads as expired without a background job
 const invitationCols = `id, tenant_id, email, tenant_role, app_roles, delivery, deliver_to, expires_at,
-	CASE WHEN state = 'pending' AND expires_at <= now() THEN 'expired' ELSE state END,
+	` + invitationState + `,
 	invited_by, accepted_by, accepted_at, sent_count, version, created_at, collections`
 
 func scanInvitation(row pgx.Row) (Invitation, error) {
@@ -440,17 +440,60 @@ func renameRoleInInvitations(ctx context.Context, tx pgx.Tx, appSlug, from, to s
 const invitationNames = `i.state IN ('pending', 'expired')
 	AND i.app_roles @> jsonb_build_array(jsonb_build_object('app', $1::text, 'role', $2::text))`
 
+// invitationState is an invitation's state as it reads: a pending one past its expiry is expired.
+const invitationState = `CASE WHEN state = 'pending' AND expires_at <= now() THEN 'expired' ELSE state END`
+
+// InvitationQuery is a page of the invitation list, narrowed by every filter that is set.
+type InvitationQuery struct {
+	Page
+	Q             string // part of the address, in any case
+	State         string // pending, accepted, revoked or expired
+	ExpiresBefore time.Time
+	Count         bool // also answer how many the filters match
+}
+
+// InvitationCounts is how many invitations a query's filters match, and how many of each state its other filters match.
+type InvitationCounts struct {
+	Count  int            `json:"count"`
+	States map[string]int `json:"states"`
+}
+
 // ListInvitations lists the tenant's invitations, the newest first, a page at a time; next is "" on the last page.
-func (s *Store) ListInvitations(ctx context.Context, sc Scope, tenantID uuid.UUID, p Page) (out []Invitation, next string, err error) {
-	after, err := p.after("invitations", "tu")
+// counts is nil unless q.Count asks for them.
+func (s *Store) ListInvitations(ctx context.Context, sc Scope, tenantID uuid.UUID, q InvitationQuery) (out []Invitation, next string, counts *InvitationCounts, err error) {
+	after, err := q.after("invitations", "tu")
 	if err != nil {
-		return nil, "", err
+		return nil, "", nil, err
+	}
+	const filter = `tenant_id = $1 AND ($2 = '' OR email ILIKE $3) AND ($4::timestamptz IS NULL OR expires_at < $4)`
+	var before *time.Time
+	if !q.ExpiresBefore.IsZero() {
+		before = &q.ExpiresBefore
 	}
 	err = s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT `+invitationCols+` FROM invitation WHERE tenant_id = $1
-				AND ($2 OR (created_at, id) < ($3, $4::uuid))
-			ORDER BY created_at DESC, id DESC LIMIT $5`, tenantID, after == nil, timeOr(keyAt(after, 0)),
-			uuidOr(keyAt(after, 1)), p.Size()+1)
+		if q.Count {
+			rows, err := tx.Query(ctx, `SELECT `+invitationState+`, count(*) FROM invitation WHERE `+filter+` GROUP BY 1`,
+				tenantID, q.Q, likePattern(q.Q), before)
+			if err != nil {
+				return err
+			}
+			counts = &InvitationCounts{States: map[string]int{"pending": 0, "accepted": 0, "expired": 0, "revoked": 0}}
+			var state string
+			var n int
+			if _, err := pgx.ForEachRow(rows, []any{&state, &n}, func() error {
+				counts.States[state] = n
+				if q.State == "" || q.State == state {
+					counts.Count += n
+				}
+				return nil
+			}); err != nil {
+				return err
+			}
+		}
+		rows, err := tx.Query(ctx, `SELECT `+invitationCols+` FROM invitation WHERE `+filter+`
+				AND ($5 = '' OR `+invitationState+` = $5) AND ($6 OR (created_at, id) < ($7, $8::uuid))
+			ORDER BY created_at DESC, id DESC LIMIT $9`, tenantID, q.Q, likePattern(q.Q), before, q.State,
+			after == nil, timeOr(keyAt(after, 0)), uuidOr(keyAt(after, 1)), q.Size()+1)
 		if err != nil {
 			return err
 		}
@@ -458,10 +501,10 @@ func (s *Store) ListInvitations(ctx context.Context, sc Scope, tenantID uuid.UUI
 		return err
 	})
 	if err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
-	out, next = cut(out, p, "invitations", func(i Invitation) []string { return []string{timeKey(i.CreatedAt), i.ID.String()} })
-	return out, next, nil
+	out, next = cut(out, q.Page, "invitations", func(i Invitation) []string { return []string{timeKey(i.CreatedAt), i.ID.String()} })
+	return out, next, counts, nil
 }
 
 func getInvitation(ctx context.Context, tx pgx.Tx, tenantID, id uuid.UUID) (Invitation, error) {

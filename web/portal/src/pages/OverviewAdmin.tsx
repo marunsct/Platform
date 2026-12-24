@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // The parts of an organisation's home that may come a moment after the page, in a chunk of their own: the button
-// that copies its address name and, for those who administer it, what needs attention, the plan's usage, the latest
+// that copies its address name, the dialog that renames it and, for those who administer it, what needs attention, the plan's usage, the latest
 // events and the record itself. A read that fails leaves its part out: the page it links to says why.
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight, Copy, TriangleAlert } from "lucide-react";
 import { accessNoticeDue } from "../app/accessNotice";
 import { useApp } from "../app/context";
-import { queries } from "../app/queries";
-import { formatDate, formatDateTime } from "../app/states";
+import { keys, queries } from "../app/queries";
+import { errorText, formatDate, formatDateTime } from "../app/states";
 import { usageMeters } from "../app/UsageTable";
 import type { Tenant } from "../lib/types";
-import { Card, CardSkeleton, DescriptionList, IconButton, Meter, Section, useCopy } from "../ui";
+import { Card, CardSkeleton, DescriptionList, Field, FormDialog, IconButton, Input, Meter, Section, useCopy, useToast } from "../ui";
 
 export function CopySlug({ slug }: { slug: string }) {
   const { state, copy } = useCopy();
@@ -27,7 +27,39 @@ export function CopySlug({ slug }: { slug: string }) {
   );
 }
 
-const SOON_MS = 2 * 86_400_000;
+/** Renames the organisation; a refusal is said in the dialog, which keeps what was typed. */
+export function RenameDialog({ tenant, onClose }: { tenant: Tenant; onClose: () => void }) {
+  const { ep } = useApp();
+  const qc = useQueryClient();
+  const toast = useToast();
+  const [name, setName] = useState(tenant.name);
+  const rename = useMutation({
+    mutationFn: () => ep.renameTenant(tenant.id, name.trim(), tenant.version),
+    onSuccess: (t) => {
+      qc.setQueryData(keys.tenant(tenant.id), t);
+      void qc.invalidateQueries({ queryKey: keys.tenants });
+      onClose();
+      toast.success("Organisation renamed");
+    },
+    // it may have been changed meanwhile: the next try goes with the record's version of now
+    onError: () => void qc.invalidateQueries({ queryKey: keys.tenant(tenant.id), exact: true }),
+  });
+  return (
+    <FormDialog
+      open
+      onClose={onClose}
+      title="Rename organisation"
+      submitLabel="Save"
+      loading={rename.isPending}
+      disabled={!name.trim()}
+      error={rename.error ? errorText(rename.error) : null}
+      onSubmit={() => rename.mutate()}
+    >
+      <Field label="Name">{(id) => <Input id={id} value={name} onChange={(e) => setName(e.target.value)} autoFocus maxLength={200} />}</Field>
+    </FormDialog>
+  );
+}
+
 const textLink = "rounded-sm text-small text-accent-text hover:underline";
 
 interface Notice {
@@ -41,7 +73,7 @@ interface Notice {
 export function NeedsAttention({ tid }: { tid: string }) {
   const { ep } = useApp();
   const support = useQuery(queries.supportAccess(ep, tid));
-  const invitations = useQuery(queries.invitations(ep, tid));
+  const expiring = useQuery(queries.pendingInvitations(ep, tid, true)).data ?? 0;
   const entitlements = useQuery(queries.entitlements(ep, tid));
   const sinks = useQuery(queries.auditSinks(ep, tid));
   // the domains' answer says whether an identity provider is connected: …/sso itself answers 404 while none is
@@ -56,8 +88,6 @@ export function NeedsAttention({ tid }: { tid: string }) {
   if (support.data?.some((a) => a.state === "pending")) {
     notices.push({ key: "support", text: "A support access request is waiting for an answer", to: "/t/$tid/settings" });
   }
-  const now = Date.now();
-  const expiring = invitations.data?.filter((i) => i.state === "pending" && Date.parse(i.expires_at) > now && Date.parse(i.expires_at) - now <= SOON_MS).length ?? 0;
   if (expiring) {
     notices.push({ key: "invitations", text: expiring === 1 ? "1 invitation expires within two days" : `${expiring} invitations expire within two days`, to: "/t/$tid/invitations" });
   }

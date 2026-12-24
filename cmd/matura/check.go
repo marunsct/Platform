@@ -140,25 +140,56 @@ func writeIndented(w io.Writer, v any) {
 
 var statusLabel = map[readiness.Status]string{readiness.Pass: "pass", readiness.Fail: "FAIL", readiness.NotApplicable: "n/a"}
 
+// statusCell is a control's status in the table: the share for a choice only some organisations made, and in brackets
+// for a control that does not count.
+func statusCell(c readiness.Result) string {
+	cell := statusLabel[c.Status]
+	if c.Status == readiness.ByChoice && c.Passing != nil && c.Total != nil {
+		cell = fmt.Sprintf("%d/%d", *c.Passing, *c.Total)
+	}
+	if c.Kind == readiness.Informational {
+		return "(" + cell + ")"
+	}
+	return cell
+}
+
 func printTable(w io.Writer, rep readiness.Report) {
-	fmt.Fprintf(w, "%s readiness: %d of %d applicable controls pass (%.1f%%), %d not applicable\n\n",
-		rep.Product, rep.Passed, rep.Passed+rep.Failed, rep.Score, rep.NotApplicable)
+	fmt.Fprintf(w, "%s readiness: %.1f%%\n%d pass, %d fail, %d left to each organisation and counted by share, "+
+		"%d not applicable, %d for information and not counted (in brackets)\n\n", rep.Product, rep.Score, rep.Passed,
+		rep.Failed, rep.ByChoice, rep.NotApplicable, rep.Informational)
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "STATUS\tCONTROL\tEVIDENCE")
 	for _, c := range rep.Controls {
-		fmt.Fprintf(tw, "%s\t%s\t%s\n", statusLabel[c.Status], c.ID, c.Evidence)
+		fmt.Fprintf(tw, "%s\t%s\t%s\n", statusCell(c), c.ID, c.Evidence)
 	}
 	_ = tw.Flush()
-	gaps := 0
+	informational := func(c readiness.Result) bool { return c.Kind == readiness.Informational }
+	printGaps(w, "Gaps:", rep, func(c readiness.Result) bool { return c.Status == readiness.Fail && !informational(c) })
+	printGaps(w, "Left to each organisation, and not chosen by all:", rep,
+		func(c readiness.Result) bool { return c.Status == readiness.ByChoice })
+	printGaps(w, "Worth a look (not counted):", rep,
+		func(c readiness.Result) bool { return c.Status == readiness.Fail && informational(c) })
+	if rep.AccessChangesPending > 0 {
+		fmt.Fprintf(w, "\nAccess only through roles: %d %s not had the one-time change yet. maturad's role "+
+			"collections worker runs it within seconds of an upgrade; if this stays, check that maturad is running and "+
+			"its log (\"access only through roles\"). Until then their admins hold every app's owner role implicitly.\n",
+			rep.AccessChangesPending, map[bool]string{true: "organisation has", false: "organisations have"}[rep.AccessChangesPending == 1])
+	}
+	fmt.Fprintf(w, "\n%s\n", readiness.Notice)
+}
+
+// printGaps lists the controls that want names, with what to do about each, under a heading; nothing when none does.
+func printGaps(w io.Writer, heading string, rep readiness.Report, want func(readiness.Result) bool) {
+	n := 0
 	for _, c := range rep.Controls {
-		if c.Status != readiness.Fail {
+		if !want(c) {
 			continue
 		}
-		if gaps == 0 {
-			fmt.Fprintln(w, "\nGaps:")
+		if n == 0 {
+			fmt.Fprintln(w, "\n"+heading)
 		}
-		gaps++
-		fmt.Fprintf(w, "\n%d. %s (%s)\n   %s\n   fix:  %s\n   docs: %s\n", gaps, c.Title, c.ID, c.Evidence, c.Fix, c.Docs)
+		n++
+		fmt.Fprintf(w, "\n%d. %s (%s)\n   %s\n   fix:  %s\n   docs: %s\n", n, c.Title, c.ID, c.Evidence, c.Fix, c.Docs)
 		if len(c.Refs) > 0 {
 			var r []string
 			for _, ref := range c.Refs {
@@ -167,11 +198,4 @@ func printTable(w io.Writer, rep readiness.Report) {
 			fmt.Fprintf(w, "   maps to: %s\n", strings.Join(r, "; "))
 		}
 	}
-	if rep.AccessChangesPending > 0 {
-		fmt.Fprintf(w, "\nAccess only through roles: %d %s not had the one-time change yet. maturad's role "+
-			"collections worker runs it within seconds of an upgrade; if this stays, check that maturad is running and "+
-			"its log (\"access only through roles\"). Until then their admins hold every app's owner role implicitly.\n",
-			rep.AccessChangesPending, map[bool]string{true: "organisation has", false: "organisations have"}[rep.AccessChangesPending == 1])
-	}
-	fmt.Fprintf(w, "\n%s\n", readiness.Notice)
 }

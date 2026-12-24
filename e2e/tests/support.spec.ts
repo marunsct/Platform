@@ -102,15 +102,20 @@ test("the whole loop: the owner is emailed, answers in the portal and revokes; a
   await expect(operator.getByText("Support access needed")).toBeVisible();
   await expect(operator.getByText(people.member.email)).toHaveCount(0);
 
-  const policy = owner.getByLabel("Who may open this organisation");
-  await policy.selectOption("off");
-  await expect(owner.getByText("Operators cannot ask for access.")).toBeVisible();
+  const policy = async (label: string) => {
+    await owner.getByRole("group", { name: "Who may open this organisation" }).getByRole("radio", { name: label }).check();
+    await owner.getByRole("button", { name: "Save support access" }).click();
+    const saved = owner.getByRole("status").filter({ hasText: "Support access setting saved" });
+    await expect(saved).toBeVisible();
+    await saved.getByRole("button", { name: "Dismiss" }).click(); // the next save shows its own
+    await expect(saved).toBeHidden();
+  };
+  await policy("Off");
   try {
     await visit(operator, `/operator/tenants/${tenant.id}`, tenant.name);
     await ask();
     await expect(operator.getByRole("alert")).toHaveText("This organisation does not allow support access.");
   } finally {
-    await policy.selectOption("approval");
-    await expect(owner.getByText("An operator's request waits")).toBeVisible();
+    await policy("With an owner's approval");
   }
 });

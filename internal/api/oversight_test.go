@@ -81,21 +81,15 @@ func TestAgentOversight(t *testing.T) {
 	}
 
 	// readiness: the AI controls apply to this tenant now
-	rep := op.must(http.StatusOK, "GET", "/admin/v1/readiness", nil)
-	got := map[string]string{}
-	for _, c := range rep["controls"].([]any) {
-		c := c.(map[string]any)
-		if c["scope"] == "tenant" {
-			for _, tt := range c["tenants"].([]any) {
-				if tt.(map[string]any)["slug"] == "acme" {
-					got[c["id"].(string)] = tt.(map[string]any)["status"].(string)
-				}
+	for _, id := range []string{"tenant-agent-accountability", "tenant-agent-oversight", "tenant-agent-logs"} {
+		got := ""
+		for _, tt := range op.must(http.StatusOK, "GET", "/admin/v1/readiness/controls/"+id+"/tenants", nil)["items"].([]any) {
+			if tt.(map[string]any)["slug"] == "acme" {
+				got = tt.(map[string]any)["status"].(string)
 			}
 		}
-	}
-	for _, id := range []string{"tenant-agent-accountability", "tenant-agent-oversight", "tenant-agent-logs"} {
-		if got[id] != "pass" {
-			t.Errorf("%s: %s (%v)", id, got[id], got)
+		if got != "pass" {
+			t.Errorf("%s: %s", id, got)
 		}
 	}
 }

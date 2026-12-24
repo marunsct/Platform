@@ -51,7 +51,8 @@ function DomainsSection() {
       setRemoving(null);
       void refresh();
     },
-    onError: (e) => toast.error("Couldn't remove", errorText(e)),
+    // the dialog says why, unless it was left meanwhile
+    onError: (e, d) => void (removing !== d && toast.error("Couldn't remove", errorText(e))),
   });
   const startAdding = () => {
     setError("");
@@ -96,7 +97,10 @@ function DomainsSection() {
                             </Button>
                           ) : null}
                           {isOwner || (canManage && !d.verified) ? (
-                            <Button size="sm" variant="danger-ghost" aria-describedby={`domain-${d.domain}`} onClick={() => setRemoving(d.domain)}>
+                            <Button size="sm" variant="danger-ghost" aria-describedby={`domain-${d.domain}`} onClick={() => {
+                                remove.reset();
+                                setRemoving(d.domain);
+                              }}>
                               Remove
                             </Button>
                           ) : null}
@@ -145,6 +149,7 @@ function DomainsSection() {
         title={`Remove ${removing ?? ""}?`}
         description="Sign-ins through your identity provider stop being accepted for this domain."
         confirmLabel="Remove"
+        error={remove.error && errorText(remove.error)}
       />
     </>
   );
@@ -223,7 +228,8 @@ function ConnectionSection() {
       setRemoving(false);
       void qc.invalidateQueries({ queryKey: keys.sso(tid) });
     },
-    onError: (e) => toast.error("Couldn't disconnect", errorText(e)),
+    // the dialog says why, unless it was left meanwhile
+    onError: (e) => void (!removing && toast.error("Couldn't disconnect", errorText(e))),
   });
   const set = (k: keyof SSOInput, v: string) => setForm((f) => (f ? { ...f, [k]: v } : f));
   const startConnecting = () => {
@@ -281,7 +287,18 @@ function ConnectionSection() {
                     <Badge>{c.protocol.toUpperCase()}</Badge>
                     <Badge tone="success" icon={<CheckCircle2 aria-hidden />}>connected</Badge>
                   </div>
-                  {isOwner ? <Button size="sm" variant="danger-ghost" onClick={() => setRemoving(true)}>Disconnect</Button> : null}
+                  {isOwner ? (
+                    <Button
+                      size="sm"
+                      variant="danger-ghost"
+                      onClick={() => {
+                        remove.reset();
+                        setRemoving(true);
+                      }}
+                    >
+                      Disconnect
+                    </Button>
+                  ) : null}
                 </div>
                 <p className="text-body text-fg-muted">
                   Give these to your identity provider's administrator. New people join as <strong>{c.default_tenant_role}</strong>.
@@ -360,6 +377,7 @@ function ConnectionSection() {
         title="Disconnect the identity provider?"
         description="People who signed in through it keep their accounts but must use another sign-in method."
         confirmLabel="Disconnect"
+        error={remove.error && errorText(remove.error)}
       />
     </>
   );

@@ -211,7 +211,7 @@ function ScimContent() {
           <Field label="Name" error={errors.name}>{(id) => <Input id={id} autoFocus value={tokenName ?? ""} onChange={(e) => setTokenName(e.target.value)} placeholder="e.g. Okta production" />}</Field>
         )}
       </FormDialog>
-      <Dialog open={created !== null} onClose={() => setCreated(null)} backdropClose={false} title="Copy your token" description="You won't be able to see it again." footer={<Button variant="primary" onClick={() => setCreated(null)}>Done</Button>}>
+      <Dialog open={created !== null} onClose={() => setCreated(null)} once title="Copy your token" description="You won't be able to see it again." footer={<Button variant="primary" onClick={() => setCreated(null)}>Done</Button>}>
         {created ? <CopyField label="SCIM token" value={created.token} copyLabel="Copy token" /> : null}
       </Dialog>
       <FormDialog

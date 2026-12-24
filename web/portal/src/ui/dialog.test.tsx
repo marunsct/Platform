@@ -2,6 +2,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { Combobox } from "./Combobox";
 import { ConfirmDialog, Dialog } from "./Dialog";
 import { Input } from "./Input";
 
@@ -121,7 +122,76 @@ describe("Dialog, the redesign's additions", () => {
   });
 });
 
+describe("Dialog with a form", () => {
+  const view = (open: boolean, onClose: () => void) => (
+    <Dialog open={open} onClose={onClose} title="Register instance" onSubmit={() => {}}>
+      <Input aria-label="Name" />
+      <Combobox aria-label="App" options={[{ value: "canvas", label: "Canvas" }]} value="" onChange={() => {}} />
+    </Dialog>
+  );
+  const outside = () => {
+    fireEvent.pointerDown(screen.getByRole("dialog"));
+    fireEvent.click(screen.getByRole("dialog"));
+  };
+
+  it("is not closed by a click outside once something was typed, until it is opened again", () => {
+    const onClose = vi.fn();
+    const { rerender } = render(view(true, onClose));
+    fireEvent.input(screen.getByLabelText("Name"), { target: { value: "orders-db" } });
+    outside();
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent(screen.getByRole("dialog"), new Event("cancel", { cancelable: true }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    rerender(view(false, onClose));
+    rerender(view(true, onClose));
+    outside();
+    expect(onClose).toHaveBeenCalledTimes(2);
+  });
+
+  it("counts a choice from a list as typed", () => {
+    const onClose = vi.fn();
+    render(view(true, onClose));
+    fireEvent.click(screen.getByLabelText("App"));
+    fireEvent.click(screen.getByRole("option", { name: "Canvas" }));
+    outside();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+});
+
+describe("Dialog shown once", () => {
+  it("is left by its footer only: no Close button, and neither Escape nor a click outside", () => {
+    const onClose = vi.fn();
+    render(
+      <Dialog open once onClose={onClose} title="Secret" footer={<button onClick={onClose}>Done</button>}>
+        <p>mts_1</p>
+      </Dialog>,
+    );
+    const dialog = screen.getByRole("dialog") as HTMLDialogElement;
+    expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
+    expect(dialog.getAttribute("closedby")).toBe("none");
+    const escape = new Event("cancel", { cancelable: true });
+    fireEvent(dialog, escape);
+    expect(escape.defaultPrevented).toBe(true);
+    fireEvent.pointerDown(dialog);
+    fireEvent.click(dialog);
+    // a browser may close it all the same when Escape is pressed again: it opens again
+    dialog.open = false;
+    fireEvent(dialog, new Event("close"));
+    expect([dialog.open, onClose.mock.calls.length, dialog.textContent!.includes("mts_1")]).toEqual([true, 0, true]);
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("ConfirmDialog", () => {
+  it("says why the server refused", () => {
+    const view = (error?: string) => <ConfirmDialog open onClose={() => {}} onConfirm={() => {}} title="Delete Robot?" description="For good." confirmLabel="Delete" danger error={error} />;
+    const { rerender } = render(view());
+    expect(screen.queryByRole("alert")).toBeNull();
+    rerender(view("It runs a sync."));
+    expect(screen.getByRole("alert").textContent).toBe("It runs a sync.");
+  });
+
   it("lists the consequences, wants the name typed, and confirms by its last button", () => {
     const onConfirm = vi.fn();
     const { container } = render(<ConfirmDialog open onClose={() => {}} onConfirm={onConfirm} title="Delete Acme?" description="For good." confirmLabel="Delete" variant="danger" confirmText="acme" consequences={["Members lose access."]} />);

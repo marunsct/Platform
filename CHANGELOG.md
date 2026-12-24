@@ -292,6 +292,16 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Changed behaviour that apps, scripts and administrators notice
 
+- **The readiness report counts what each organisation chooses by share**
+  ([guide](docs/guide/readiness.md#kinds-of-control-and-the-score)). Such controls (`kind: customer-choice`) no longer
+  fail when one organisation lacks them: the status is then `by-choice`. Three controls are `informational` and not
+  scored. Scores change: check your `--min-score`. A control's `tenants` holds only the first 20 that fail, beside the new
+  `passing` and `total`.
+- **The trust page shows them as "Available"** with the percentage of organisations that chose them; `in_place` and
+  `applicable` count the rest. `tenant-agent-logs` is no longer on it, and four controls have more exact titles.
+- **The policy templates say what the installation does**, from its settings, and name the limits of deletion,
+  revocation, isolation and backups. Fill yours again; `backup_protection` and `internal_encryption` are new.
+- In OSCAL a finding names a fix only when its control is not satisfied.
 - **Usage is billed by one provider at most.** Where Matura cannot tell whether an event was counted, it does not bill:
   the event becomes a dead letter with `may_be_counted: true` that `dead-letters:replay` leaves out
   ([guide](docs/guide/billing.md#refused-usage)).
@@ -575,6 +585,12 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   organisation's identity provider, deleting or renaming a role, access reviews, SCIM lists and a member's access page
   look up what they show instead of reading whole tables. The hourly audit retention reads what it deletes, not the
   whole log.
+- **Portal pages ask for what they show**: members, invitations, an app's roles and the access review load 50 rows at a
+  time (**Load more**) and are searched on the server. **Members** on the overview counts deactivated members too, as the
+  plan does.
+- **Portal: changing a role asks first**, and support access has a **Save support access** button.
+- **API:** the lists of members, grants and invitations take filters and `count=true`, an organisation's apps carry
+  `roles_granted`, and `POST …/role-collections/{id}/assignments:bulk` gives a collection to many members or to all.
 - **Reads of the whole installation go in pages.** A full sync of permissions to OpenFGA, the key status and a rewrap
   take the same small amount of memory however large the installation is. Exporting, streaming and verifying an audit log
   read each page of it once. Exporting and erasing a person, and a first sign-in with Google or GitHub, find invitations
@@ -728,6 +744,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Fixed
 
+- Portal: a page whose requests found out together that a sign-in was needed could start several, and the first to come
+  back was refused with "state mismatch". One leaves for all.
 - SCIM: a `remove` of `members` (or another list) whose value is one object removes that one, as a list of one does. Only
   a `remove` that names nobody empties the list.
 - **Changes made at the same time do not end each other.** Changes that write both an organisation's audit log and the
@@ -891,9 +909,19 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   maturad warns at start when it runs without `MATURA_INTERNAL_TOKEN` outside development.
 - Sealing and opening secrets no longer waits for new credentials of the key service while those held are still valid.
 - Deletions and erasures by a data map work on partitioned tables, and tables others inherit from, that have no key.
+- **Portal: what a change reports is over an open dialog**, where it can be read, dismissed and announced by a screen
+  reader. A refusal to delete an agent, remove a domain or disconnect the identity provider is told in the dialog that
+  asked.
+- Portal: a secret shown once is left by its button only: Escape does not close it, and there is no Close button.
+- Portal: a click outside no longer closes a dialog in which something was typed or chosen. Escape and Cancel do.
+- Portal: when someone else changes the security policy, the form keeps what was typed and says so; what was left alone
+  follows the stored policy, and **Load their version** starts from it.
+- Portal: why someone cannot be removed, or an organisation renamed, is told in the dialog that asked.
+- Portal: a refused **Confirm anyway** on the Deletions page says why, and a new sign-up link starts from an empty dialog.
 
 ### Added
 
+- `GET /admin/v1/readiness/controls/{id}/tenants` (scope `readiness:read`): every organisation's result for one control.
 - `POST /admin/v1/billing/exports/{provider}:rewind`; the metric `matura_webhook_oldest_undelivered_seconds` and its
   alert `MaturaWebhookOldestUndelivered` (threshold `webhookAgeSeconds`, 1800).
 - **Erasing a person inside apps by the data map** (package W11; [ADR 0012](docs/adr/0012-app-data-map.md) §23;

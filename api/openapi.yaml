@@ -142,7 +142,8 @@ paths:
       summary: Public trust page
       description: |
         The installation's public security posture: the readiness controls marked public, each in place, not in
-        place or not applicable, with framework references. No evidence text or tenant data. Off unless
+        place, not applicable or, when each organisation decides for itself, available with the percentage of
+        organisations that chose it; with framework references. No evidence text or tenant names. Off unless
         `MATURA_TRUST_PAGE=on` (404 otherwise). Rendered on request and kept for five minutes; no scripts, a strict
         Content-Security-Policy with the inline style's hash.
       tags: [readiness]
@@ -1158,6 +1159,23 @@ paths:
       tags: [members]
       parameters:
         - $ref: '#/components/parameters/MemberSearch'
+        - name: role
+          in: query
+          schema:
+            type: string
+            enum: [owner, admin, billing, member]
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [active, deactivated]
+        - name: source
+          in: query
+          schema:
+            type: string
+            enum: [other, signup]
+        - $ref: '#/components/parameters/UserIDs'
+        - $ref: '#/components/parameters/ListCount'
         - $ref: '#/components/parameters/ListLimit'
         - $ref: '#/components/parameters/ListCursor'
       responses:
@@ -1686,12 +1704,13 @@ paths:
           description: Only grants of this app (slug).
           schema:
             type: string
-        - name: user_id
+        - $ref: '#/components/parameters/UserIDs'
+        - name: earlier_rule
           in: query
-          description: Only grants to this user.
+          description: Only grants with this `earlier_rule`.
           schema:
             type: string
-            format: uuid
+            enum: [default, admin]
         - $ref: '#/components/parameters/ListLimit'
         - $ref: '#/components/parameters/ListCursor'
       responses:
@@ -2146,6 +2165,23 @@ paths:
       description: Owners and admins. A pending invitation past `expires_at` lists as `expired`.
       tags: [invitations]
       parameters:
+        - name: q
+          in: query
+          description: Part of the address, in any case.
+          schema:
+            type: string
+            maxLength: 200
+        - name: state
+          in: query
+          schema:
+            type: string
+            enum: [pending, accepted, expired, revoked]
+        - name: expires_before
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - $ref: '#/components/parameters/ListCount'
         - $ref: '#/components/parameters/ListLimit'
         - $ref: '#/components/parameters/ListCursor'
       responses:
@@ -6336,8 +6372,9 @@ paths:
       summary: Readiness report
       description: |
         Operators. Evaluates every control against the installation's configuration and live state (tenant
-        security policies and audit destinations, every audit chain recomputed, webhook health, the newest evidence
-        of each kind) and lists each gap with its fix. `score` is passed / applicable, in percent. Not an audit:
+        security policies and audit destinations, the stored result of every audit chain's check, webhook health, the
+        newest evidence of each kind) and lists each gap with its fix. `score` is the percentage of the controls that
+        apply and count that pass; what each organisation chooses for itself counts by the share that chose it. Not an audit:
         mappings to SOC 2, ISO/IEC 27001:2022 and GDPR are indicative. `matura check` reads this endpoint.
       tags: [operator, readiness]
       responses:
@@ -6351,6 +6388,53 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+  /admin/v1/readiness/controls/{id}/tenants:
+    get:
+      operationId: listControlTenants
+      x-stability: stable
+      summary: One tenant control's result for each organisation
+      description: |
+        Operators. Every active organisation's result for a control of scope `tenant`, by slug, a page at a time.
+      tags: [operator, readiness]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The control's id.
+          schema:
+            type: string
+            examples: [tenant-mfa]
+        - name: status
+          in: query
+          description: Only organisations with this result.
+          schema:
+            type: string
+            enum: [pass, fail, not-applicable]
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListCursor'
+      responses:
+        '200':
+          description: A page of organisations.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ReadinessTenant'
+                  next_cursor:
+                    $ref: '#/components/schemas/Cursor'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /admin/v1/evidence:
     get:
       operationId: listEvidence
@@ -11463,6 +11547,60 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
+  /v1/tenants/{tid}/role-collections/{id}/assignments:bulk:
+    parameters:
+      - $ref: '#/components/parameters/tid'
+      - $ref: '#/components/parameters/id'
+    post:
+      operationId: assignRoleCollectionMany
+      x-stability: stable
+      summary: Give a role collection to several members, or to all
+      description: |
+        Owners and admins. `user_ids` (1 to 1,000 active members) or `all_members: true` (every active member): all of
+        them or, on an error, nobody. Who has it already is left as they are. 202 as for one assignment.
+      tags: [grants]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                user_ids:
+                  type: array
+                  minItems: 1
+                  maxItems: 1000
+                  items:
+                    type: string
+                    format: uuid
+                all_members:
+                  type: boolean
+      responses:
+        '200':
+          description: Given.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoleCollectionAssigned'
+        '202':
+          description: Given; the grants are being made.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoleCollectionAssigned'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
   /v1/tenants/{tid}/role-collections/{id}/assignments/{aid}:
     parameters:
       - $ref: '#/components/parameters/tid'
@@ -11758,6 +11896,19 @@ components:
       schema:
         type: string
         maxLength: 200
+    UserIDs:
+      name: user_id
+      in: query
+      description: Only this user, or several (at most 100 ids with commas between them).
+      schema:
+        type: string
+    ListCount:
+      name: count
+      in: query
+      description: '`true`: the answer has `count`, how many match in all.'
+      schema:
+        type: string
+        enum: ['true', 'false']
     service:
       name: service
       in: path
@@ -13695,6 +13846,9 @@ components:
       properties:
         next_cursor:
           $ref: '#/components/schemas/Cursor'
+        count:
+          type: integer
+          description: How many match; with `count=true`.
         items:
           type: array
           items:
@@ -15360,6 +15514,9 @@ components:
           format: int64
         placement:
           $ref: '#/components/schemas/Placement'
+        roles_granted:
+          type: integer
+          description: How many grants the app has; in the organisation's list of apps only.
     TenantAppList:
       type: object
       required: [items]
@@ -15946,6 +16103,15 @@ components:
         updated_at:
           type: string
           format: date-time
+    RoleCollectionAssigned:
+      type: object
+      required: [assigned, already]
+      properties:
+        assigned:
+          type: integer
+        already:
+          type: integer
+          description: How many had it before.
     RoleCollectionAssignment:
       type: object
       required: [id, collection_id, subject, source, created_at]
@@ -16204,6 +16370,18 @@ components:
       properties:
         next_cursor:
           $ref: '#/components/schemas/Cursor'
+        count:
+          type: integer
+          description: How many match; with `count=true`.
+        states:
+          type: object
+          description: How many of each state match the other filters; with `count=true`.
+          required: [pending, accepted, expired, revoked]
+          properties:
+            pending: {type: integer}
+            accepted: {type: integer}
+            expired: {type: integer}
+            revoked: {type: integer}
         items:
           type: array
           items:
@@ -17082,7 +17260,7 @@ components:
           examples: [CC6.1, A.8.13, Art. 32(1)(c)]
     ReadinessControl:
       type: object
-      required: [id, title, scope, status, evidence, fix, docs, public, optional, refs]
+      required: [id, title, scope, kind, status, evidence, fix, docs, public, optional, refs]
       properties:
         id:
           type: string
@@ -17092,9 +17270,15 @@ components:
         scope:
           type: string
           enum: [installation, tenant]
+        kind:
+          type: string
+          enum: [required, customer-choice, informational]
+          description: |
+            `customer-choice`: each organisation decides; it never fails and scores by share. `informational`: not scored.
         status:
           type: string
-          enum: [pass, fail, not-applicable]
+          enum: [pass, fail, by-choice, not-applicable]
+          description: '`by-choice`: a `customer-choice` control that not every organisation it applies to chose.'
         evidence:
           type: string
         fix:
@@ -17112,26 +17296,35 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/FrameworkRef'
+        passing:
+          type: integer
+          description: Tenant controls only. How many of `total` pass.
+        total:
+          type: integer
+          description: Tenant controls only. How many active tenants the control applies to.
         tenants:
           type: array
-          description: Tenant controls only, one entry per active tenant.
+          maxItems: 20
+          description: Tenant controls only. The first tenants that fail, by slug; `listControlTenants` has them all.
           items:
-            type: object
-            required: [tenant_id, slug, status, evidence]
-            properties:
-              tenant_id:
-                type: string
-                format: uuid
-              slug:
-                type: string
-              status:
-                type: string
-                enum: [pass, fail, not-applicable]
-              evidence:
-                type: string
+            $ref: '#/components/schemas/ReadinessTenant'
+    ReadinessTenant:
+      type: object
+      required: [tenant_id, slug, status, evidence]
+      properties:
+        tenant_id:
+          type: string
+          format: uuid
+        slug:
+          type: string
+        status:
+          type: string
+          enum: [pass, fail, not-applicable]
+        evidence:
+          type: string
     ReadinessReport:
       type: object
-      required: [generated_at, product, notice, score, passed, failed, not_applicable, controls, summary]
+      required: [generated_at, product, notice, score, passed, failed, by_choice, not_applicable, informational, controls, summary]
       properties:
         generated_at:
           type: string
@@ -17142,13 +17335,21 @@ components:
           type: string
         score:
           type: number
-          description: Percent of applicable controls that pass, one decimal.
+          description: |
+            Percent of the controls that apply and count that pass, one decimal; a `by-choice` control counts by its share
+            (`passing` / `total`). 100 only when every one passes.
         passed:
           type: integer
         failed:
           type: integer
+        by_choice:
+          type: integer
+          description: Controls with the status `by-choice`.
         not_applicable:
           type: integer
+        informational:
+          type: integer
+          description: Controls of that kind; the other counts leave them out.
         controls:
           type: array
           items:
@@ -17164,7 +17365,7 @@ components:
             The worker runs it within seconds of an upgrade; `matura check` reports a number above 0.
     Trust:
       type: object
-      required: [product, generated_at, notice, in_place, applicable, controls]
+      required: [product, generated_at, notice, in_place, applicable, available, controls]
       properties:
         product:
           type: string
@@ -17176,6 +17377,9 @@ components:
         in_place:
           type: integer
         applicable:
+          type: integer
+          description: Without those that are `available`.
+        available:
           type: integer
         security_contact:
           type: string
@@ -17191,7 +17395,14 @@ components:
                 type: string
               status:
                 type: string
-                enum: [in-place, not-in-place, not-applicable]
+                enum: [in-place, not-in-place, available, not-applicable]
+              detail:
+                type: string
+                description: For `available`, how many organisations chose it.
+                examples: ['required by 99% of organisations (personal ones are not counted)']
+              share_percent:
+                type: integer
+                description: For `available`, that percentage, rounded down.
               refs:
                 type: array
                 items:

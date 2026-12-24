@@ -11,7 +11,7 @@ import { queries } from "../app/queries";
 import { ErrorState, PageHeader, QueryView, errorText, relative } from "../app/states";
 import { ApiError } from "../lib/api";
 import { bindingKeys, checkSentence, waitingWho, type Binding } from "../lib/bindings";
-import { Badge, Button, ConfirmDialog, DataTable, EmptyState, Field, InfiniteList, InlineAlert, Section, StatusBadge, TableSkeleton, Textarea, useToast } from "../ui";
+import { Badge, Button, ConfirmDialog, DataTable, EmptyState, Field, InfiniteList, Section, StatusBadge, TableSkeleton, Textarea, useToast } from "../ui";
 import { auditChanged, operatorKeys, tenantsChanged, useOperatorApi, type TenantSummary } from "./api";
 
 // the list of held deletions is a chunk of its own
@@ -23,6 +23,9 @@ interface Pending {
   app: string; // slug
   appName: string;
 }
+
+/** Matura counted rows: the dialog then says what, and asks for a reason. */
+const dataHeld = (e: Error): e is ApiError => e instanceof ApiError && e.code === "data-held";
 
 function Waiting({ tenant }: { tenant: TenantSummary }) {
   const { ep } = useApp();
@@ -53,9 +56,11 @@ function Waiting({ tenant }: { tenant: TenantSummary }) {
       if (typeof r === "object" && r !== null && "run" in r) toast.success("Matura is counting", `${p.appName}: ask again in a minute, when the count has finished.`);
       else toast.success("Recorded as deleted", `${p.appName}, service ${p.binding.service}`);
     },
-    onError: (e) => {
+    onError: (e, p) => {
       void qc.invalidateQueries({ queryKey: bindingKeys.tenant(tenant.id) });
-      if (e instanceof ApiError && e.code === "data-held") setHeld(e.detail);
+      // the dialog says why, unless it was left meanwhile
+      if (confirming !== p) return toast.error("Not recorded as deleted", `${p.appName}: ${errorText(e)}`);
+      if (dataHeld(e)) setHeld(e.detail);
     },
   });
   const submit = () => {
@@ -157,7 +162,10 @@ function Waiting({ tenant }: { tenant: TenantSummary }) {
                           Count now
                         </Button>
                       ) : null}
-                      <Button size="sm" onClick={() => setConfirming({ tenant, binding: b, app: app(b)!.slug, appName: app(b)!.name })}>
+                      <Button size="sm" onClick={() => {
+                          confirm.reset();
+                          setConfirming({ tenant, binding: b, app: app(b)!.slug, appName: app(b)!.name });
+                        }}>
                         Confirm data is gone
                       </Button>
                     </div>
@@ -169,10 +177,7 @@ function Waiting({ tenant }: { tenant: TenantSummary }) {
       </QueryView>
       <ConfirmDialog
         open={!!confirming}
-        onClose={() => {
-          close();
-          confirm.reset();
-        }}
+        onClose={close}
         onConfirm={submit}
         loading={confirm.isPending}
         danger
@@ -185,6 +190,7 @@ function Waiting({ tenant }: { tenant: TenantSummary }) {
             : ""
         }
         confirmLabel={held ? "Confirm anyway" : "I confirm the data is gone"}
+        error={confirm.error && !dataHeld(confirm.error) ? errorText(confirm.error) : null}
         confirmText={held ? tenant.slug : undefined}
         consequences={[
           "The service is recorded as deleted, and for storage Matura manages it is dropped.",
@@ -197,7 +203,6 @@ function Waiting({ tenant }: { tenant: TenantSummary }) {
             {(id) => <Textarea id={id} rows={3} maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} />}
           </Field>
         ) : null}
-        {confirm.error && !held ? <InlineAlert tone="danger">{errorText(confirm.error)}</InlineAlert> : null}
       </ConfirmDialog>
     </Section>
   );

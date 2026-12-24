@@ -88,4 +88,30 @@ describe("Combobox", () => {
     expect(screen.queryByRole("listbox")).toBeNull();
     expect(key("Escape")).toBe(true);
   });
+
+  it("shows at most 100 options and says that typing finds the others", () => {
+    render(<Combobox aria-label="Many" options={Array.from({ length: 250 }, (_, i) => ({ value: `v${i}`, label: `Option ${i}` }))} value="" onChange={() => {}} />);
+    const input = screen.getByRole("combobox", { name: "Many" });
+    fireEvent.click(input);
+    expect(screen.getAllByRole("option")).toHaveLength(100);
+    expect(screen.getByRole("status").textContent).toBe("The first 100: type to find others.");
+    fireEvent.change(input, { target: { value: "option 249" } });
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["Option 249"]);
+  });
+
+  it("leaves the matching to a search, narrowing what is at hand until it answers", () => {
+    const onSearch = vi.fn();
+    const props = { "aria-label": "Person", value: "", onChange: () => {}, onSearch, options: options.slice(0, 2) };
+    const view = render(<Combobox {...props} />);
+    const input = screen.getByRole("combobox", { name: "Person" });
+    fireEvent.change(input, { target: { value: "zoe" } });
+    expect(onSearch).toHaveBeenLastCalledWith("zoe");
+    view.rerender(<Combobox {...props} loading />);
+    expect(screen.queryByRole("option")).toBeNull();
+    expect(screen.getByRole("status").textContent).toBe("Searching…");
+    view.rerender(<Combobox {...props} options={[{ value: "u9", label: "Zoë" }]} />);
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["Zoë"]);
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(onSearch).toHaveBeenLastCalledWith("");
+  });
 });

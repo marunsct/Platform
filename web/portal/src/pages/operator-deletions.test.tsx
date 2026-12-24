@@ -125,6 +125,26 @@ describe("Matura's own count, next to each binding", () => {
     await waitFor(() => expect(screen.queryByRole("heading", { name: /Confirm that AgentCanvas/ })).toBeNull());
   });
 
+  it("says why the word given on purpose was refused, and no longer when it is asked again", async () => {
+    renderPortal("/operator/deletions", routes({
+      "GET /v1/tenants/t9/bindings": { body: { items: [held()] } },
+      "POST /admin/v1/tenants/t9/apps/agentcanvas/bindings/main:data-deleted": (body) =>
+        body ? problem(403, "forbidden", "sign in again with your second factor") : problem(409, "data-held", "the deletion is held: 6 rows"),
+    }));
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm data is gone" }));
+    const dialog = within(screen.getByRole("heading", { name: /Confirm that AgentCanvas/ }).closest("dialog")!);
+    fireEvent.click(dialog.getByRole("button", { name: "I confirm the data is gone" }));
+    await dialog.findByText(/6 rows/);
+    expect(dialog.queryByRole("alert")).toBeNull(); // the description says it
+    fireEvent.change(dialog.getByLabelText(/Type demo to confirm/), { target: { value: "demo" } });
+    fireEvent.change(dialog.getByLabelText(/Why confirm/), { target: { value: "the database was dropped" } });
+    fireEvent.click(dialog.getByRole("button", { name: "Confirm anyway" }));
+    expect((await dialog.findByRole("alert")).textContent).toContain("second factor");
+    fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm data is gone" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("says that Matura is counting when it had no recent count", async () => {
     renderPortal("/operator/deletions", routes({
       "POST /admin/v1/tenants/t9/apps/agentcanvas/bindings/main:data-deleted": { status: 202, body: { run: { id: "r9", kind: "check" }, binding: binding("main"), detail: "Matura is counting" } },

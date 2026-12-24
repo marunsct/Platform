@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { CircleAlert, CircleCheck, Info, X } from "lucide-react";
 import { cx } from "./cx";
+import { openModals, watchModals } from "./modals";
 import { usePresence } from "./presence";
 
 type ToastTone = "success" | "error" | "info";
@@ -17,6 +19,8 @@ interface ToastItem extends ToastOptions {
   title: string;
   detail?: string;
   leaving?: boolean;
+  /** What is left of its time; kept here because a toast that moves to another region is mounted anew. */
+  clock: { ms: number };
 }
 
 interface ToastApi {
@@ -49,15 +53,13 @@ function add(items: ToastItem[], item: ToastItem): ToastItem[] {
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [items, setItems] = useState<ToastItem[]>([]);
-  const [hovered, setHovered] = useState(false);
-  const [focused, setFocused] = useState(false);
-  const region = useRef<HTMLDivElement>(null);
+  const modals = useSyncExternalStore(watchModals, openModals);
   const next = useRef(1);
   const dismiss = useCallback((id: number) => setItems((xs) => xs.map((x) => (x.id === id ? { ...x, leaving: true } : x))), []);
   const remove = useCallback((id: number) => setItems((xs) => xs.filter((x) => x.id !== id)), []);
   const push = useCallback((tone: ToastTone, title: string, detail?: string, options?: ToastOptions) => {
     const id = next.current++;
-    setItems((xs) => add(xs, { ...options, id, tone, title, detail }));
+    setItems((xs) => add(xs, { ...options, id, tone, title, detail, clock: { ms: TOAST_MS } }));
   }, []);
   const api = useMemo<ToastApi>(
     () => ({
@@ -67,45 +69,76 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     }),
     [push],
   );
-  // a toast that goes from under the pointer or the focus says neither "left" nor "blurred"
-  useEffect(() => {
-    if (!items.length) setHovered(false);
-    if (!region.current?.contains(document.activeElement)) setFocused(false);
-  }, [items]);
+  // One region on the page and one in each open dialog. All stay while their place does, because a screen reader
+  // announces what comes into a live region that was already there; the toasts are in the newest.
+  const shown = (key?: number) => (key === modals.at(-1)?.key ? items : NONE);
   return (
     <ToastContext.Provider value={api}>
       {children}
-      <div
-        ref={region}
-        aria-live="polite"
-        onMouseEnter={() => setHovered(true)}
-        onMouseLeave={() => setHovered(false)}
-        onFocus={() => setFocused(true)}
-        onBlur={(e) => !e.currentTarget.contains(e.relatedTarget) && setFocused(false)}
-        className="pointer-events-none fixed right-4 bottom-4 z-50 flex w-[min(360px,calc(100vw-32px))] flex-col gap-2"
-      >
-        {items.map((t) => (
-          <Toast key={t.id} item={t} paused={hovered || focused} dismiss={dismiss} remove={remove} />
-        ))}
-      </div>
+      <Region items={shown()} dismiss={dismiss} remove={remove} />
+      {modals.map((m) => createPortal(<Region inDialog items={shown(m.key)} dismiss={dismiss} remove={remove} />, m.slot, m.key))}
     </ToastContext.Provider>
+  );
+}
+
+const NONE: ToastItem[] = [];
+const popovers = typeof HTMLElement !== "undefined" && "showPopover" in HTMLElement.prototype;
+
+interface RegionProps {
+  items: ToastItem[];
+  inDialog?: boolean;
+  dismiss: (id: number) => void;
+  remove: (id: number) => void;
+}
+
+function Region({ items, inDialog, dismiss, remove }: RegionProps) {
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const region = useRef<HTMLDivElement>(null);
+  // a popover, so that the dialog does not clip it (a browser without popovers shows it in the dialog as it is)
+  useLayoutEffect(() => {
+    if (inDialog && popovers) region.current?.showPopover();
+  }, [inDialog]);
+  // a toast that goes from under the pointer or the focus says neither "left" nor "blurred"
+  useEffect(() => {
+    if (!items.length || items.some((t) => t.leaving)) setHovered(false);
+    if (!region.current?.contains(document.activeElement)) setFocused(false);
+  }, [items]);
+  return (
+    <div
+      ref={region}
+      popover={inDialog && popovers ? "manual" : undefined}
+      aria-live="polite"
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      onFocus={() => setFocused(true)}
+      onBlur={(e) => !e.currentTarget.contains(e.relatedTarget) && setFocused(false)}
+      className={cx(
+        "pointer-events-none fixed inset-auto right-4 bottom-4 z-50 m-0 flex w-[min(360px,calc(100vw-32px))] flex-col gap-2 overflow-visible border-0 bg-transparent p-0",
+        // not on the dialog's buttons: beside a sheet, and at the top of a phone, where dialogs come from the bottom
+        inDialog && "max-sm:top-1 max-sm:bottom-auto sm:in-[.dialog-sheet]:right-[min(536px,calc(100vw-376px))]",
+      )}
+    >
+      {items.map((t) => (
+        <Toast key={t.id} item={t} paused={hovered || focused} dismiss={dismiss} remove={remove} />
+      ))}
+    </div>
   );
 }
 
 function Toast({ item: t, paused, dismiss, remove }: { item: ToastItem; paused: boolean; dismiss: (id: number) => void; remove: (id: number) => void }) {
   const ref = useRef<HTMLDivElement>(null);
-  const left = useRef(TOAST_MS);
   const { present, closing } = usePresence(!t.leaving, ref);
   useEffect(() => {
     if (paused || t.leaving || t.tone === "error") return;
     const started = Date.now();
-    const timer = setTimeout(() => dismiss(t.id), left.current);
+    const timer = setTimeout(() => dismiss(t.id), t.clock.ms);
     return () => {
       clearTimeout(timer);
       // never so little that it goes the moment the pointer leaves
-      left.current = Math.max(1000, left.current - (Date.now() - started));
+      t.clock.ms = Math.max(1000, t.clock.ms - (Date.now() - started));
     };
-  }, [paused, t.leaving, t.tone, t.id, dismiss]);
+  }, [paused, t.leaving, t.tone, t.id, t.clock, dismiss]);
   useEffect(() => {
     if (!present) remove(t.id);
   }, [present, remove, t.id]);

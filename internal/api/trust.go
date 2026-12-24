@@ -54,6 +54,8 @@ var (
 			return "In place"
 		case "not-in-place":
 			return "Not in place"
+		case "available":
+			return "Available"
 		}
 		return "Not applicable"
 	}}).Parse(trustHTML))
