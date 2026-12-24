@@ -204,6 +204,12 @@ Nothing in the operator area reads what is a tenant's own business (its members,
 audit log); that takes support access. A user's page names the organisations they belong to, not their roles there. Members of a suspended organisation are told that it is suspended, without the
 operator's reason.
 
+## Supported browsers
+
+Chrome and Edge 123, Firefox 128 and Safari 17.5, or newer. The sign-in and invitation pages choose their colours with
+the CSS function `light-dark()`, which older Chrome, Edge and Safari do not know, and the portal's styles need
+Firefox 128.
+
 ## Running it
 
 Nothing extra (for local development, the Compose stack publishes its ports on 127.0.0.1 only): `go build ./cmd/maturad` embeds the built portal (`internal/portal/dist` is committed). Point a
@@ -242,8 +248,8 @@ while its session lasts, so you rarely see a login form twice.
 
 ## Developing it
 
-Source: `web/portal` (React 19, Vite, TypeScript, Tailwind CSS 4, TanStack Router and Query, Lucide icons). Node
-22 or newer.
+Source: `web/portal` (React 19, Vite, TypeScript, Tailwind CSS 4, TanStack Router and Query, Lucide icons). Use
+the Node release in `.node-version`: CI compares the committed build with one made by that release.
 
 ```sh
 cd web/portal
@@ -290,8 +296,8 @@ flow works there against a local Keycloak. With a maturad in dev mode no Keycloa
 
 ## Not built yet
 
-From doc 05 and TS8/TS9: API keys, groups, per-workspace member lists, bulk CSV invitations and temporary passwords in the portal (the API has both), tenant-scoped custom roles (RL-7; operators edit an app's roles today, under Installation),
+From doc 05 and TS8/TS9: API keys, groups, per-workspace member lists, temporary passwords in the portal (the API has them), tenant-scoped custom roles (RL-7; operators edit an app's roles today, under Installation),
 agent grants and expiry, an organisation's own webhooks, branding of the admin pages (the members' portal has its
-own, under **Settings › Portal**), a domain of an organisation's own for its portal, and translations. Doc 18's wider gates (Storybook, axe,
+own, under **Settings › Portal**), a domain of an organisation's own for its portal, and translations. Doc 18's wider gates (Storybook,
 Lighthouse in CI, DTCG tokens through Style Dictionary) are still to come; its choice of Base UI, TanStack Table and
 Inter was replaced by the [portal redesign](../review/2026-11-29-portal-redesign.md).

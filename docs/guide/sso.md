@@ -242,7 +242,8 @@ certificate at the IdP before then, and refresh.
 ## 8. Not built yet
 
 Group-to-role mapping from groups asserted at sign-in (groups provisioned by SCIM can be mapped: see [SCIM provisioning](scim.md)),
-a test-connection trace, and the guided setup in the customer portal. OIDC client secrets have no expiry Matura can
+and a trace of a test sign-in. Owners connect a provider in the portal, under **Single sign-on**
+([portal](portal.md)); it has no steps for a particular provider. OIDC client secrets have no expiry Matura can
 read: note yours, and change it with `PUT` before it runs out.
 
 ## Testing sign-in in CI: the mock identity provider
