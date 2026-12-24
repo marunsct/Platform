@@ -309,11 +309,13 @@ async def test_suspension_stops_the_tenant_and_no_other(harness, fake, tenants):
         fake.tenants[a]["suspended"] = True
         h.router.handle_event({"type": "matura.tenant.suspended",
                                "data": {"object": "tenant", "tenant": {"id": a, "status": "suspended"}}})
-        for _ in range(2):  # the refusal is not cached away
+        for _ in range(2):
             with pytest.raises(TenantSuspended):
                 await h.rows(a)
         assert await h.rows(b) == ["of " + b]
         fake.tenants[a]["suspended"] = False
+        h.router.handle_event({"type": "matura.tenant.reactivated",
+                               "data": {"object": "tenant", "tenant": {"id": a, "status": "active"}}})
         assert await h.rows(a) == ["of " + a]
 
 
@@ -335,6 +337,7 @@ async def test_not_ready_gets_no_session_and_no_credentials(harness, fake, tenan
     a = tenants["database"][0]
     for state in ("requested", "provisioned", "migrating", "failed", "retiring", "deleted"):
         fake.tenants[a]["state"] = state
+        h.router.invalidate(a)  # as the event of the change does
         with pytest.raises(TenantNotReady) as e:
             await h.rows(a)
         assert (e.value.state, e.value.status, e.value.retry_after) == (state, 503, 5)
@@ -342,6 +345,7 @@ async def test_not_ready_gets_no_session_and_no_credentials(harness, fake, tenan
     with pytest.raises(TenantNotReady):  # no placement at all
         await h.rows(str(uuid.uuid4()))
     fake.tenants[a]["state"] = "ready"
+    h.router.invalidate(a)
     assert await h.rows(a) == ["of " + a]
     with pytest.raises(NoTenant):
         await h.rows(principal(None))
@@ -378,6 +382,7 @@ async def test_a_refusal_is_not_covered_by_held_credentials(harness, fake, tenan
     with pytest.raises(TenantNotReady):
         await h.rows(a)
     fake.down = True
+    clock.now += 6  # the refusal itself is remembered for 5 seconds
     with pytest.raises(httpx.ConnectError):  # and nothing is left to fall back on
         await h.rows(a)
 
@@ -407,6 +412,7 @@ async def test_another_tenants_answer_is_refused(harness, fake, tenants):
             await h.rows(a)
     finally:
         fake.placement = real
+    h.router.invalidate(a)
     assert await h.rows(a) == ["of " + a]
 
 
@@ -595,6 +601,7 @@ async def test_one_fastapi_handler_serves_all_three_modes(fake, tenants):
             assert r.headers["content-type"] == "application/problem+json"
             assert r.json()["type"] == "urn:matura:problem:tenant-not-ready"
             fake.tenants[a].update(state="ready", suspended=True)
+            h.router.invalidate(a)
             r = await call(a, "x")
             assert r.status_code == 403 and r.json()["type"] == "urn:matura:problem:tenant-suspended"
             r = await client.post("/notes", params={"body": "x"},
@@ -759,6 +766,9 @@ async def test_a_pool_stays_within_the_roles_connection_limit(harness, fake, ten
     user = fake.tenants[a]["user"]
 
     def limit(n):
+        # a server ends the connections of closed pools in its own time
+        fake._run(None, "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity "
+                        f"WHERE usename = '{user}'".replace("%", "%%"))
         fake._run(None, f"ALTER ROLE {user} CONNECTION LIMIT {n}")
         fake.tenants[a]["limit"] = max(n, 0)
 
