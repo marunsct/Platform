@@ -50,7 +50,8 @@ flags:
 
 const logoutUsage = `usage: matura logout [flags]
 
-Ends the sign-in of matura login for an installation and removes it from this computer. The browser stays signed in.
+Ends the sign-in of matura login for an installation and removes it from this computer. A portal that is open in the
+browser stays signed in.
 
 flags:
 `
@@ -198,7 +199,8 @@ func (l *login) take(t tokenAnswer) {
 	l.ExpiresAt = time.Now().Add(time.Duration(t.ExpiresIn * float64(time.Second))).UTC()
 }
 
-// revoke ends the sign-in at Keycloak (RFC 7009): the refresh token works no more. The browser's session goes on.
+// revoke ends the sign-in at Keycloak (RFC 7009): the refresh token works no more. Other
+// clients the browser is signed in to, such as the portal, go on.
 func (l *login) revoke(ctx context.Context) error {
 	if l.Revocation == "" || l.RefreshToken == "" {
 		return nil

@@ -891,7 +891,7 @@ mapper. Everything else made by hand stays: enabled or not, other attributes, ma
 lifetimes. A hand edit of a managed setting is undone by the next apply, which reports it. A client that exists
 without the mark is `unmanaged` and left as it is, whatever it is named. Keycloak's own clients (`account`,
 `account-console`, `admin-cli`, `broker`, `realm-management`, `security-admin-console`, `*-realm`), those of the
-shipped realm (`matura-admin`, `matura-api`, `matura-console`) and the installation's audience, portal and admin
+shipped realm (`matura-admin`, `matura-api`, `matura-console`, `matura-cli`) and the installation's audience, portal and admin
 clients are `refused`: neither created nor changed. So is a redirect URI that reaches further than an app's pages: a
 `*` anywhere but at the end of the path (after the host and a `/`), a relative URI, a `javascript:`, `data:`, `file:`,
 `vbscript:`, `blob:` or `about:` URI, or one with a fragment or user name. A changed `client_id` makes a new client;

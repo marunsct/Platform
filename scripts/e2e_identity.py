@@ -21,13 +21,15 @@ The SAML part runs when MATURA_E2E_SAMLIDP is where this script reaches a mock i
 MATURA_E2E_SAML_METADATA is the metadata URL maturad and Keycloak fetch (default $MATURA_E2E_SAMLIDP/saml/metadata);
 for addresses that are not public, maturad needs MATURA_OUTBOUND_ALLOW.
 
+The part of `matura login` runs when MATURA_E2E_CLI is the matura command built from cmd/matura.
+
 The linking part is skipped in a realm that has a provider named google or github: it makes and removes its own.
 
 Needs requests and beautifulsoup4. It turns on direct grants for matura-console (to get an owner token) and creates
 throwaway realms as the tenant's OIDC identity provider and as a social one, which it deletes. Do not run it against
 a shared realm.
 """
-import base64, hashlib, hmac, json, os, re, secrets, shlex, struct, sys, time, uuid
+import base64, hashlib, hmac, json, os, re, secrets, shlex, shutil, struct, sys, tempfile, time, uuid
 import requests
 import http.cookiejar
 import urllib.parse
@@ -1044,6 +1046,129 @@ if social_account:
 else:
     check(False, f"the social sign-in made an account: {text(r)[:200]}")
 
+# matura login: the operator signs in from the command line, in a browser that this script plays
+CLI = os.environ.get("MATURA_E2E_CLI")
+if not CLI:
+    print("SKIP matura login: MATURA_E2E_CLI is not set")
+else:
+    cli_home = tempfile.mkdtemp(prefix="matura-cli-")
+    cli_env = {"PATH": os.environ["PATH"], "HOME": cli_home, "XDG_CONFIG_HOME": cli_home, "MATURA_URL": MD}
+    printed = []  # everything the command said, to look for secrets in
+
+    def matura(*args):
+        p = subprocess.run([CLI, *args], env=cli_env, capture_output=True, text=True, timeout=120)
+        printed.append(p.stdout + p.stderr)
+        return p
+
+    def kept_sign_in():
+        folder = os.path.join(cli_home, "matura")
+        files = os.listdir(folder) if os.path.isdir(folder) else []
+        return [os.path.join(folder, f) for f in files]
+
+    def cli_auth(**change):
+        """The first answer to an authorisation request of matura-cli's."""
+        params = {"client_id": "matura-cli", "redirect_uri": "http://127.0.0.1:49152/callback", "scope": "openid",
+                  "response_type": "code", "code_challenge": "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU",
+                  "code_challenge_method": "S256", "state": "x", **change}
+        return sess().get(f"{KC}/realms/matura/protocol/openid-connect/auth?" + requests.compat.urlencode(
+            {k: v for k, v in params.items() if v is not None}), allow_redirects=False)
+
+    p = subprocess.Popen([CLI, "login", "--no-browser", "--timeout", "3m"], env=cli_env, stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, text=True)
+    said, address = "", None
+    for line in p.stderr:
+        said += line
+        address = re.search(r"https?://\S+/auth\?\S+", line)
+        if address:
+            break
+    s = sess()
+    r = None
+    if address:
+        r = password(s, follow(s, s.get(address.group(0), allow_redirects=False)), op)
+        check(page_kind(r) == "otp", f"matura login asks the operator for the code: {page_kind(r)}")
+        r = enter_otp(s, r, op_secret)  # ends on the page the command itself serves
+    else:
+        p.kill()
+    out, err = p.communicate(timeout=60)
+    printed.append(said + out + err)
+    check(p.returncode == 0 and f"as {op}" in out, f"matura login: {p.returncode} {out[-300:]} {err[-500:]}")
+    check(r is not None and r.status_code == 200 and "Go back to the terminal" in r.text, "the browser is told so")
+    files = kept_sign_in()
+    check(len(files) == 1 and os.stat(files[0]).st_mode & 0o777 == 0o600,
+          f"the sign-in is kept for its owner only: {[(f, oct(os.stat(f).st_mode)) for f in files]}")
+    if p.returncode == 0 and len(files) == 1:
+        first = json.load(open(files[0]))
+        c = jwt_claims(first)
+        check(c["azp"] == "matura-cli" and "matura-api" in str(c["aud"]) and c["acr"] == "2" and c.get("sid"),
+              f"its token is for maturad, with a second factor: {({k: c.get(k) for k in ('azp', 'aud', 'acr', 'scope')})}")
+        done_ = matura("doctor", "--json")
+        lines = json.loads(done_.stdout)["checks"]
+        check(done_.returncode == 0 and not [x for x in lines if x["status"] in ("fail", "skipped")],
+              f"matura doctor finds nothing wrong: {lines}")
+        done_ = matura("check", "--json")
+        check(done_.returncode == 0 and "controls" in json.loads(done_.stdout), f"matura check: {done_.stderr[:300]}")
+
+        with open(files[0], "w") as f:  # about to expire
+            json.dump({**first, "expires_at": "2020-01-01T00:00:00Z"}, f)
+        done_ = matura("check", "--json")
+        second = json.load(open(files[0]))
+        check(done_.returncode == 0 and second["access_token"] != first["access_token"]
+              and second["refresh_token"] != first["refresh_token"] and jwt_claims(second)["acr"] == "2"
+              and os.stat(files[0]).st_mode & 0o777 == 0o600, f"the sign-in is renewed: {done_.returncode} {done_.stderr[:300]}")
+
+        job = os.path.join(cli_home, "job-token")
+        done_ = matura("token", "create", "--name", f"e2e-{RUN}", "--scope", "readiness:read", "--token-file", job)
+        token_ = open(job).read().strip() if done_.returncode == 0 else ""
+        made_ = re.search(r"[0-9a-f-]{36}", done_.stdout)
+        b = sess()
+        b.headers["Authorization"] = "Bearer " + token_
+        check(token_.startswith("mop_") and b.get(f"{MD}/admin/v1/stats").status_code == 200,
+              f"matura token create: {done_.returncode} {done_.stderr[:300]}")
+        if made_:
+            check(f"e2e-{RUN}" in matura("token", "list").stdout and matura("token", "revoke", made_.group(0)).returncode == 0
+                  and b.get(f"{MD}/admin/v1/stats").status_code == 401, "and list and revoke")
+
+        for _ in range(30):  # Keycloak reports sign-ins from a queue
+            recorded = sql("SELECT count(*) FROM audit_event WHERE action = 'user.signed_in' "
+                           f"AND data->>'client_id' = 'matura-cli' AND actor_id = '{c['sub']}'")
+            if recorded != "0":
+                break
+            time.sleep(1)
+        check(recorded != "0", "the sign-in is in the audit log")
+
+        check(done(start(s)), "the same browser is signed in to the portal")
+        done_ = matura("logout")
+        check(done_.returncode == 0 and not kept_sign_in(), f"matura logout: {done_.returncode} {done_.stderr[:300]}")
+        over = sess().post(f"{KC}/realms/matura/protocol/openid-connect/token", data={
+            "grant_type": "refresh_token", "client_id": "matura-cli", "refresh_token": second["refresh_token"]}).json()
+        check(over.get("error") == "invalid_grant", f"the refresh token works no more: {over.get('error')}")
+        check(done(start(s)), "and the portal in the browser stays signed in")
+        check(matura("check").returncode == 2, "matura check has no sign-in left")
+        everything = "\n".join(printed)
+        check(not [x for x in (first["access_token"], first["refresh_token"], second["access_token"], second["refresh_token"],
+                              token_) if x and x in everything] and not re.search(r"[?&]code=", everything),
+              "no token and no code was printed")
+    shutil.rmtree(cli_home)
+
+    # what its client may not do
+    for what, grant_ in {"a password": {"grant_type": "password", "username": op, "password": "correct-horse-battery",
+                                        "totp": totp(op_secret)},
+                         "a client's own token": {"grant_type": "client_credentials"}}.items():
+        got = sess().post(f"{KC}/realms/matura/protocol/openid-connect/token",
+                          data={"client_id": "matura-cli", "scope": "openid", **grant_}).json()
+        check("access_token" not in got and got.get("error"), f"matura-cli gets no token for {what}: {got.get('error')}")
+    for what, change in {"no PKCE": {"code_challenge": None, "code_challenge_method": None},
+                         "plain PKCE": {"code_challenge_method": "plain"}, "the implicit flow": {"response_type": "token"},
+                         "offline access": {"scope": "openid offline_access"}}.items():
+        r = cli_auth(**change)
+        to = r.headers.get("Location", "")
+        check(r.status_code in (302, 303) and to.startswith("http://127.0.0.1:49152/callback") and "error=" in to,
+              f"matura-cli is refused {what}: {r.status_code} {to[:200]}")
+    for redirect in ("http://localhost:49152/callback", "https://127.0.0.1/callback", "https://evil.example.test/callback",
+                     "http://127.0.0.1.evil.example.test/callback"):
+        r = cli_auth(redirect_uri=redirect)
+        check(r.status_code == 400, f"matura-cli does not go back to {redirect}: {r.status_code}")
+
 # through an organisation's identity provider: the operator gives Matura's factor as well
 sso_op = f"ssoop-{RUN}@{DOMAIN}"
 kc_user(idp_realm, sso_op, "idp-password-123")
@@ -1424,6 +1549,7 @@ hand = f"byhand-{RUN}"
 A.post(f"{KCM}/clients", json={"clientId": hand, "enabled": True, "publicClient": True,
        "redirectUris": ["https://hand.example.test/*"]}).raise_for_status()
 for slug, client_id, state in ((f"hand-{RUN}", hand, "unmanaged"), (f"res-{RUN}", "matura-console", "refused"),
+                               (f"res3-{RUN}", "matura-cli", "refused"),
                                (f"res2-{RUN}", "realm-management", "refused")):
     before = kc_client(client_id)
     got = apply({**manifest, "slug": slug, "client_id": client_id})

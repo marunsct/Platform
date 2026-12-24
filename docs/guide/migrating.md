@@ -7,7 +7,8 @@ hashes differ between systems, and Keycloak keeps its own. People set a new pass
 
 ```sh
 go build -o matura ./cmd/matura          # needs Go 1.27
-export MATURA_URL=https://id.example.com MATURA_TOKEN=<operator token>
+export MATURA_URL=https://id.example.com
+./matura login                           # as an operator; an operator token (mop_...) is refused for imports
 ./matura import auth0 --users users.ndjson --tenant acme --tenant-name "Acme" --owners ana@acme.com --dry-run
 ./matura import auth0 --users users.ndjson --tenant acme --tenant-name "Acme" --owners ana@acme.com --send-password-email
 ```
@@ -19,7 +20,7 @@ membership or role could not be imported, and lists each problem.
 | From | Export to give `--users` | Organisations |
 |---|---|---|
 | Auth0 | the bulk user export job's file (JSON or JSON lines) | `app_metadata.tenant` (slug) and `app_metadata.tenant_role` when your app kept them there, otherwise `--tenant` |
-| Clerk | `GET /v1/users` of the Backend API (JSON), or the dashboard's CSV export | `--memberships` with `GET /v1/organization_memberships` (JSON); `org:admin` becomes admin |
+| Clerk | `GET /v1/users` of the Backend API (JSON), or the dashboard's CSV export: an address is verified only when `verified_email_addresses` lists it | `--memberships` with `GET /v1/organization_memberships` (JSON); `org:admin` becomes admin |
 | Keycloak | the realm export (`realm-export.json`) or a users export | groups under `--group-prefix` become tenants: `/orgs/acme` makes tenant `acme`, and `/orgs/acme/admins` makes admins of it |
 
 Other flags:
@@ -41,7 +42,7 @@ owner`, and nothing else of that entry is imported; an existing owner can add th
 with unchanged owners reports nothing.
 
 An organisation with no active owner (no active membership with the owner role) is recovered by an operator with the
-same import, listing the new owner:
+same import, listing the new owner (with your own access token, not an operator token):
 
 ```sh
 curl --fail -H "Authorization: Bearer $MATURA_TOKEN" -H 'Content-Type: application/json' \
@@ -63,8 +64,9 @@ tagged.
 
 ## Long imports
 
-An operator's token lasts five minutes, and a large import takes longer. Give the command a way to get a new one,
-and a file to record how far it got:
+An access token lasts five minutes, and a large import takes longer. After `matura login` the command renews your
+sign-in as it goes: `--state` is all you need, to record how far it got. Without a browser, give it a command that gets
+a new token:
 
 ```sh
 export MATURA_TOKEN_COMMAND=./operator-token.sh   # a command that prints a token, and nothing else
