@@ -5318,18 +5318,8 @@ paths:
           description: An app's slug; only the tenants that have it enabled.
           schema:
             type: string
-        - name: cursor
-          in: query
-          description: The `next_cursor` of the previous page.
-          schema:
-            type: string
-        - name: limit
-          in: query
-          schema:
-            type: integer
-            minimum: 1
-            maximum: 200
-            default: 50
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListCursor'
       responses:
         '200':
           description: A page of tenants.
@@ -6536,11 +6526,8 @@ paths:
           in: query
           schema:
             $ref: '#/components/schemas/EvidenceKind'
-        - name: limit
-          in: query
-          description: Default 100, at most 1000.
-          schema:
-            type: integer
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListCursor'
       responses:
         '200':
           description: The evidence.
@@ -6554,6 +6541,8 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/Evidence'
+                  next_cursor:
+                    $ref: '#/components/schemas/Cursor'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -6613,7 +6602,7 @@ paths:
       operationId: listUsers
       x-stability: stable
       summary: List users
-      description: Operators. Keyset pagination by user id.
+      description: Operators. By user id.
       tags: [operator]
       parameters:
         - name: q
@@ -6621,19 +6610,15 @@ paths:
           description: Match email or display name.
           schema:
             type: string
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListCursor'
         - name: after
           in: query
-          description: Return users after this id (the last id of the previous page).
+          deprecated: true
+          description: The last user id of the previous page. Use `cursor`; `after` goes in the release after 1.0.
           schema:
             type: string
             format: uuid
-        - name: limit
-          in: query
-          schema:
-            type: integer
-            minimum: 1
-            maximum: 200
-            default: 50
       responses:
         '200':
           description: A page of users.
@@ -6812,18 +6797,8 @@ paths:
         Oldest first (§22.3). The export passed these events over; replay them once the cause is fixed.
       tags: [operator]
       parameters:
-        - name: cursor
-          in: query
-          description: '`next_cursor` of the previous page.'
-          schema:
-            type: string
-        - name: limit
-          in: query
-          schema:
-            type: integer
-            minimum: 1
-            maximum: 1000
-            default: 100
+        - $ref: '#/components/parameters/ListLimit'
+        - $ref: '#/components/parameters/ListCursor'
       responses:
         '200':
           description: A page of dead letters.
@@ -6831,7 +6806,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [items, next_cursor]
+                required: [items]
                 properties:
                   items:
                     type: array
@@ -6869,7 +6844,7 @@ paths:
                           type: boolean
                           description: The provider may have counted it. Replaying all leaves it out.
                   next_cursor:
-                    type: [string, 'null']
+                    $ref: '#/components/schemas/Cursor'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -12188,11 +12163,11 @@ components:
     auditLimit:
       name: limit
       in: query
-      description: Page size; 100 by default, at most 1000.
+      description: As `ListLimit`.
       schema:
         type: integer
         minimum: 1
-        maximum: 1000
+        default: 100
     GraceDays:
       name: grace_days
       in: query
@@ -12504,8 +12479,8 @@ components:
       format: cursor
       description: |
         Where a list goes on (the list convention of `/v1`): pass it back as `cursor` for the next page. A list
-        answers `next_cursor` only when it left items out, so a page without it is the last. Opaque, and good for its
-        own list only. Pages are read after the last item's place in the list's order, so an item added or removed
+        answers `next_cursor` only when it left items out, so a page without it is the last (the audit lists answer
+        null there). Opaque, and good for its own list only. Pages are read after the last item's place in the list's order, so an item added or removed
         between two pages neither repeats another nor hides one.
     # --- the in-product assistant ------------------------------------------------------------------------------------
     AssistantAvailability:
@@ -13517,6 +13492,8 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/User'
+        next_cursor:
+          $ref: '#/components/schemas/Cursor'
 
     CreatedTenant:
       description: The new tenant; with `owner_email`, also the link of its owner's invitation, which is not stored.
@@ -13600,7 +13577,7 @@ components:
                   member_count:
                     type: integer
         next_cursor:
-          type: string
+          $ref: '#/components/schemas/Cursor'
           description: Present when there are more tenants.
     SupportAccessPolicy:
       type: string
@@ -15122,15 +15099,14 @@ components:
           description: When an erase run that has not ended takes its next turn.
     DataRunList:
       type: object
-      required: [items, next_cursor]
+      required: [items]
       properties:
         items:
           type: array
           items:
             $ref: '#/components/schemas/DataRun'
         next_cursor:
-          type: string
-          description: Empty on the last page.
+          $ref: '#/components/schemas/Cursor'
     DataLoginInput:
       type: object
       additionalProperties: false
@@ -17094,6 +17070,7 @@ components:
           items:
             $ref: '#/components/schemas/AuditEvent'
         next_cursor:
+          description: As `Cursor`, but always there; null on the last page.
           type: [string, 'null']
     AuditVerification:
       type: object

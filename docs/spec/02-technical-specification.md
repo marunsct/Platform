@@ -604,7 +604,7 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   `support_access.requested`, `.auto_approved`, `.approved`, `.denied`, `.revoked` and `.ended` each request and
   decision, in the tenant's chain. Refusals for `support-access-required`, `support-access-read-only` and
   `support-access-off` are `authz.denied`.
-- **Operator users.** `GET /admin/v1/users?q=&after=&limit=` finds accounts by email or name. `GET
+- **Operator users.** `GET /admin/v1/users?q=&cursor=&limit=` finds accounts by email or name. `GET
   /admin/v1/users/{uid}` adds `tenants`: the id, slug, name and status of each organisation the user is a member of
   (also deactivated there; not removed, nor deleted organisations), and nothing about the membership itself, which
   is the tenant's own business. `PATCH {status}` deactivates (refused by maturad and by token issuance for every
@@ -2712,7 +2712,7 @@ Readiness evaluates controls against the installation's real state and reports g
 `vulnerability-scan` (35 days), `access-review` (92 days); `details` a JSON object ≤ 16 KiB. No table of its own:
 the record is an event in the installation audit chain with action `evidence.<kind>`, target `evidence/<kind>` and
 data `{kind, passed, details}`, so it is hash-chained, append-only and exported with the chain. The response and
-`GET /admin/v1/evidence?kind=&limit=` give `{id, kind, passed, details, recorded_at, recorded_by, seq, hash}`.
+`GET /admin/v1/evidence?kind=&cursor=&limit=` give `{id, kind, passed, details, recorded_at, recorded_by, seq, hash}`.
 `scripts/backup.sh` covers the `matura`, `keycloak` and `openfga` databases (the last when the server has it), dumped
 in that order, each with its row counts from one snapshot; it writes `manifest.json` (each dump's snapshot time and
 write-ahead log position) and `SHA256SUMS` last, and can encrypt the dumps (age or GPG) and sign the sums

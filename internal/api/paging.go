@@ -82,6 +82,29 @@ func countOf(w http.ResponseWriter, r *http.Request) (bool, bool) {
 	return v == "true", ok
 }
 
+// cutPage keeps the first page.Size() of a read of one item more and, when that one came back, returns the cursor after
+// the last item kept, for lists whose cursor is an item's id.
+func cutPage[T any](items []T, page store.Page, id func(T) string) ([]T, string) {
+	if len(items) <= page.Size() {
+		return items, ""
+	}
+	items = items[:page.Size()]
+	return items, id(items[len(items)-1])
+}
+
+// idCursor reads the cursor of a list that goes on after a number; 0 for the first page.
+func idCursor(w http.ResponseWriter, page store.Page) (int64, bool) {
+	if page.Cursor == "" {
+		return 0, true
+	}
+	n, err := strconv.ParseInt(page.Cursor, 10, 64)
+	if err != nil || n <= 0 {
+		problem(w, http.StatusBadRequest, "bad-request", store.ErrBadCursor.Error())
+		return 0, false
+	}
+	return n, true
+}
+
 // listPage is a page of a list as the API answers it: next_cursor only when there is more.
 func listPage[T any](items []T, next string) map[string]any {
 	out := map[string]any{"items": nonNil(items)}

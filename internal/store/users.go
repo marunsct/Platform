@@ -232,14 +232,11 @@ func (s *Store) TenantsOfUser(ctx context.Context, sc Scope, userID uuid.UUID) (
 
 // ListUsers finds users across tenants (operators). q matches a part of the email or name; after pages by id.
 func (s *Store) ListUsers(ctx context.Context, sc Scope, q string, after uuid.UUID, limit int) ([]User, error) {
-	if limit <= 0 || limit > 200 {
-		limit = 50
-	}
 	var out []User
 	err := s.tx(ctx, sc, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT `+userCols+` FROM app_user
 			WHERE ($1 = '' OR email ILIKE $4 OR display_name ILIKE $4) AND id > $2
-			ORDER BY id LIMIT $3`, q, after, limit, likePattern(q))
+			ORDER BY id LIMIT $3`, q, after, rowLimit(limit), likePattern(q))
 		if err != nil {
 			return err
 		}

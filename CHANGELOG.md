@@ -300,6 +300,10 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Changed behaviour that apps, scripts and administrators notice
 
+- **Every list pages alike:** `cursor` and `limit` (100 unless said, more than 1,000 is taken as 1,000, no number is 400), and
+  `next_cursor` only when there is more; the audit lists alone answer `null` on their last page. New for
+  `/admin/v1/users` (`after` still works, for one release), `/admin/v1/tenants` (100 a page, was 50; a wrong cursor is
+  400, was 422), `/admin/v1/evidence`, billing dead letters and data runs.
 - **The first save of settings is checked too.** `If-Match: "0"` (the version of a security policy, retention, portal or
   assistant settings never saved) is refused with 412 once someone else has saved them.
 - **SDKs, tokens:** all three refuse a token issued more than the leeway (30 s) in the future (Python did). With a

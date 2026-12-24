@@ -233,7 +233,7 @@ func (s *Server) listBindingDataRuns(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": nonNil(out), "next_cursor": next})
+	writeJSON(w, http.StatusOK, listPage(out, next))
 }
 
 func (s *Server) listDataRuns(w http.ResponseWriter, r *http.Request) {
@@ -248,7 +248,7 @@ func (s *Server) listDataRuns(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": nonNil(out), "next_cursor": next})
+	writeJSON(w, http.StatusOK, listPage(out, next))
 }
 
 func (s *Server) getDataRun(w http.ResponseWriter, r *http.Request) {

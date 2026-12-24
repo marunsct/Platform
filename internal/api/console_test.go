@@ -584,7 +584,7 @@ func TestOperatorTenantList(t *testing.T) {
 		t.Fatalf("status filter: %v", items)
 	}
 	op.must(http.StatusUnprocessableEntity, "GET", "/admin/v1/tenants?status=gone", nil)
-	op.must(http.StatusUnprocessableEntity, "GET", "/admin/v1/tenants?cursor=!!", nil)
+	op.must(http.StatusBadRequest, "GET", "/admin/v1/tenants?cursor=!!", nil)
 
 	st := op.must(http.StatusOK, "GET", "/admin/v1/stats", nil)
 	tenants, users := st["tenants"].(map[string]any), st["users"].(map[string]any)

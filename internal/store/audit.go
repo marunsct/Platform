@@ -386,21 +386,13 @@ type AuditQuery struct {
 	Via          string // only events made this way, e.g. ViaAssistant
 	From, To     *time.Time
 	Before       int64 // cursor: events with a smaller id
-	Limit        int
-}
-
-// AuditLimit is the page size used for a requested limit: 100 by default, at most 1000.
-func AuditLimit(limit int) int {
-	if limit <= 0 || limit > 1000 {
-		return 100
-	}
-	return limit
+	Limit        int   // rowLimit
 }
 
 // ListAudit returns events newest first. The caller pages on with Before set to the last id it got.
 func (s *Store) ListAudit(ctx context.Context, sc Scope, q AuditQuery) ([]AuditEvent, error) {
 	where, args := q.where()
-	args = append(args, AuditLimit(q.Limit))
+	args = append(args, rowLimit(q.Limit))
 	var out []AuditEvent
 	err := s.tx(ctx, sc, func(tx pgx.Tx) error {
 		if erased, err := erasedEmail(ctx, tx, q.Actor); err != nil || erased {

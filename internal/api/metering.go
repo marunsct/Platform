@@ -149,35 +149,21 @@ func (s *Server) billingExportAction(w http.ResponseWriter, r *http.Request) {
 
 // GET /admin/v1/billing/dead-letters?cursor=&limit=: usage the billing provider refused, oldest first.
 func (s *Server) listDeadLetters(w http.ResponseWriter, r *http.Request) {
-	var after int64
-	if v := r.URL.Query().Get("cursor"); v != "" {
-		n, err := strconv.ParseInt(v, 10, 64)
-		if err != nil || n < 0 {
-			problem(w, http.StatusBadRequest, "bad-request", "cursor is not one this server returned")
-			return
-		}
-		after = n
+	page, ok := pageOf(w, r)
+	if !ok {
+		return
 	}
-	limit := 100
-	if v := r.URL.Query().Get("limit"); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil || n < 1 || n > 1000 {
-			problem(w, http.StatusBadRequest, "bad-request", "limit is 1 to 1000")
-			return
-		}
-		limit = n
+	after, ok := idCursor(w, page)
+	if !ok {
+		return
 	}
-	items, err := s.store.DeadLetters(r.Context(), after, limit)
+	items, err := s.store.DeadLetters(r.Context(), after, page.Size()+1)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	var next *string
-	if len(items) == limit {
-		c := strconv.FormatInt(items[len(items)-1].ID, 10)
-		next = &c
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": nonNil(items), "next_cursor": next})
+	writeJSON(w, http.StatusOK, listPage(cutPage(items, page,
+		func(d store.DeadLetter) string { return strconv.FormatInt(d.ID, 10) })))
 }
 
 // POST /admin/v1/billing/dead-letters:replay: send all dead letters again, but those the provider may

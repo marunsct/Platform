@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -20,29 +19,25 @@ import (
 // adminListTenants pages through every tenant: ?q= matches slug or name, ?status= takes one or more statuses
 // (comma-separated; default every status but deleted), ?cursor= continues from next_cursor.
 func (s *Server) adminListTenants(w http.ResponseWriter, r *http.Request) {
+	page, ok := pageOf(w, r)
+	if !ok {
+		return
+	}
+	search, ok := searchOf(w, r)
+	if !ok {
+		return
+	}
 	q := r.URL.Query()
-	tq := store.TenantQuery{Q: q.Get("q"), App: q.Get("app"), Cursor: q.Get("cursor")}
+	tq := store.TenantQuery{Q: search, App: q.Get("app"), Cursor: page.Cursor, Limit: page.Limit}
 	if st := q.Get("status"); st != "" {
 		tq.Statuses = strings.Split(st, ",")
-	}
-	if l := q.Get("limit"); l != "" {
-		n, err := strconv.Atoi(l)
-		if err != nil {
-			problem(w, http.StatusBadRequest, "bad-request", "limit must be a number")
-			return
-		}
-		tq.Limit = n
 	}
 	items, next, err := s.store.ListTenantsAdmin(r.Context(), operatorScope(r), tq)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	out := map[string]any{"items": nonNil(items)}
-	if next != "" {
-		out["next_cursor"] = next
-	}
-	writeJSON(w, http.StatusOK, out)
+	writeJSON(w, http.StatusOK, listPage(items, next))
 }
 
 func (s *Server) stats(w http.ResponseWriter, r *http.Request) {

@@ -17,8 +17,8 @@ import (
 // Audit log (TS9, technical specification §13): tenant owners and admins read, export and verify their tenant's
 // chain; operators read every chain.
 
-// auditQuery reads ?actor, ?action (prefix), ?via (assistant: only changes made through the assistant), ?from, ?to
-// (RFC 3339), ?cursor and ?limit.
+// auditQuery reads ?actor, ?action (prefix), ?via (assistant: only changes made through the assistant), ?from and ?to
+// (RFC 3339).
 func auditQuery(w http.ResponseWriter, r *http.Request) (store.AuditQuery, bool) {
 	q := r.URL.Query()
 	out := store.AuditQuery{Actor: q.Get("actor"), Action: q.Get("action"), Via: q.Get("via")}
@@ -26,7 +26,6 @@ func auditQuery(w http.ResponseWriter, r *http.Request) (store.AuditQuery, bool)
 		problem(w, http.StatusBadRequest, "bad-request", "via must be "+store.ViaAssistant)
 		return out, false
 	}
-	out.Limit, _ = strconv.Atoi(q.Get("limit"))
 	for name, dst := range map[string]**time.Time{"from": &out.From, "to": &out.To} {
 		if v := q.Get(name); v != "" {
 			t, err := time.Parse(time.RFC3339, v)
@@ -37,28 +36,40 @@ func auditQuery(w http.ResponseWriter, r *http.Request) (store.AuditQuery, bool)
 			*dst = &t
 		}
 	}
-	if v := q.Get("cursor"); v != "" {
-		c, err := strconv.ParseInt(v, 10, 64)
-		if err != nil || c <= 0 {
-			problem(w, http.StatusBadRequest, "bad-request", "cursor is not one this list returned")
-			return out, false
-		}
-		out.Before = c
-	}
 	return out, true
 }
 
-func (s *Server) writeAuditPage(w http.ResponseWriter, r *http.Request, sc store.Scope, q store.AuditQuery) {
+// writeAuditPage answers a page of the log. Its next_cursor is always there: null on the last page.
+func (s *Server) writeAuditPage(w http.ResponseWriter, r *http.Request, sc store.Scope, q store.AuditQuery,
+	page store.Page) {
+	q.Limit = page.Size() + 1
 	items, err := s.store.ListAudit(r.Context(), sc, q)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	out := map[string]any{"items": nonNil(items), "next_cursor": nil}
-	if len(items) == store.AuditLimit(q.Limit) {
-		out["next_cursor"] = strconv.FormatInt(items[len(items)-1].ID, 10)
+	items, next := cutPage(items, page, auditCursor)
+	out := listPage(items, next)
+	if next == "" {
+		out["next_cursor"] = nil
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+func auditCursor(e store.AuditEvent) string { return strconv.FormatInt(e.ID, 10) }
+
+// auditPage reads what auditQuery does, and ?cursor= and ?limit=.
+func auditPage(w http.ResponseWriter, r *http.Request) (store.AuditQuery, store.Page, bool) {
+	page, ok := pageOf(w, r)
+	if !ok {
+		return store.AuditQuery{}, page, false
+	}
+	q, ok := auditQuery(w, r)
+	if !ok {
+		return q, page, false
+	}
+	q.Before, ok = idCursor(w, page)
+	return q, page, ok
 }
 
 func (s *Server) listAudit(w http.ResponseWriter, r *http.Request) {
@@ -66,7 +77,7 @@ func (s *Server) listAudit(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	q, ok := auditQuery(w, r)
+	q, page, ok := auditPage(w, r)
 	if !ok {
 		return
 	}
@@ -76,7 +87,7 @@ func (s *Server) listAudit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q.Tenant = &tid
-	s.writeAuditPage(w, r, sc, q)
+	s.writeAuditPage(w, r, sc, q, page)
 }
 
 // exportAudit streams the tenant's chain oldest first as NDJSON, one event per line with its hashes, so the
@@ -236,11 +247,11 @@ func adminTenant(w http.ResponseWriter, r *http.Request, q *store.AuditQuery) bo
 }
 
 func (s *Server) adminListAudit(w http.ResponseWriter, r *http.Request) {
-	q, ok := auditQuery(w, r)
+	q, page, ok := auditPage(w, r)
 	if !ok || !adminTenant(w, r, &q) {
 		return
 	}
-	s.writeAuditPage(w, r, operatorScope(r), q)
+	s.writeAuditPage(w, r, operatorScope(r), q, page)
 }
 
 // adminVerifyAudit verifies one chain: ?tenant=<id>, or the installation chain without it.
