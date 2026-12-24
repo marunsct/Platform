@@ -30,6 +30,8 @@ func TestDeleteStatementForms(t *testing.T) {
 		{"direct, text, keep", deleteStmt([]link{direct}, TypeText, keep, []string{"id"})},
 		{"prefix, two key columns", deleteStmt([]link{prefix}, TypeText, nil, []string{"prefix", "key"})},
 		{"no key: ctid", deleteStmt([]link{direct}, TypeUUID, nil, nil)},
+		{"no key, partitioned: relation and ctid", deleteStmt([]link{{schema: "public", table: "event", form: FormDirect,
+			column: "org_id", parts: true}}, TypeUUID, keep, nil)},
 		{"parent, one link", deleteStmt([]link{parent("public", "workflow", "project_id"), direct}, TypeText, nil,
 			[]string{"id"})},
 		{"parent, three links to a prefix, keep, names that need quoting", deleteStmt([]link{

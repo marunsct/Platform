@@ -1913,7 +1913,7 @@ the organisation's advisory lock, compiles again, counts the person's rows of th
 deletes or clears them in batches whose `DELETE` or `UPDATE` holds the organisation's and the person's condition in
 the sub-select and in the outer `WHERE`, and counts again; a nil error only for `erased` (nothing of the person left
 beyond `keep`, and the login shown to see the rows). Findings that stop it carry `erasing: fails`: `people-not-unique`,
-`clear-not-null`, `clear-key`, `erase-cascade`, `no-privilege` (`DELETE`, `UPDATE` on cleared columns, `SELECT` on
+`clear-not-null`, `clear-key`, `erase-cascade`, `erase-blocked`, `parts-differ`, `no-privilege` (`DELETE`, `UPDATE` on cleared columns, `SELECT` on
 person and cleared columns), and those that stop counting; `person-unmarked` (noted) names a mapped table that refers to
 people without a mark, and `person-unknown` (noted, in a report) says that the app's table of people held no row for
 the person. An erase run is one row over all its turns: its report carries, under `evidence`, the tables in which a

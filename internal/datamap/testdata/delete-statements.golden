@@ -16,6 +16,11 @@ DELETE FROM "public"."store" AS t0 WHERE (t0."prefix", t0."key") IN (SELECT t0."
 DELETE FROM "public"."project" AS t0 WHERE t0.ctid = ANY (ARRAY(SELECT t0.ctid FROM "public"."project" AS t0 WHERE (t0."org_id" = $1::uuid) LIMIT $2)) AND (t0."org_id" = $1::uuid)
 --   $1 = "6b1f0e1a-0000-4000-8000-00000000000a"
 --   $2 = 1000
+-- no key, partitioned: relation and ctid
+DELETE FROM "public"."event" AS t0 WHERE (t0.tableoid, t0.ctid) IN (SELECT t0.tableoid, t0.ctid FROM "public"."event" AS t0 WHERE (t0."org_id" = $1::uuid AND (t0."action" IS NULL OR NOT (t0."action"::text = ANY($2::text[])))) LIMIT $3) AND (t0."org_id" = $1::uuid AND (t0."action" IS NULL OR NOT (t0."action"::text = ANY($2::text[]))))
+--   $1 = "6b1f0e1a-0000-4000-8000-00000000000a"
+--   $2 = []string{"delete_organization", "purge_organization"}
+--   $3 = 1000
 -- parent, one link
 DELETE FROM "public"."workflow" AS t0 WHERE t0."id" IN (SELECT t0."id" FROM "public"."workflow" AS t0 WHERE (EXISTS (SELECT 1 FROM "public"."project" AS t1 WHERE t1."id" = t0."project_id" AND t1."org_id" = $1::text)) LIMIT $2) AND (EXISTS (SELECT 1 FROM "public"."project" AS t1 WHERE t1."id" = t0."project_id" AND t1."org_id" = $1::text))
 --   $1 = "6b1f0e1a-0000-4000-8000-00000000000a"

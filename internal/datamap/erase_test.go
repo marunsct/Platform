@@ -95,6 +95,7 @@ func TestEraseStatementForms(t *testing.T) {
 	project := link{schema: "public", table: "project", form: FormDirect, column: "org_id"}
 	conv := link{schema: "public", table: "conversation", form: FormParent, column: "project_id", parentColumn: "id"}
 	user := link{schema: "public", table: "app_user"}
+	event := link{schema: "public", table: "event", form: FormDirect, column: "org_id", parts: true}
 	matura := personRef{column: "user_id", family: TypeUUID}
 	people := personRef{column: "author", family: TypeText, schema: "public", table: "app_user", id: "id",
 		maturaID: "matura sub"}
@@ -119,6 +120,10 @@ func TestEraseStatementForms(t *testing.T) {
 			schema: "public", table: "app_user", id: "id", maturaID: "sub"}, nil, []string{"display_name", "email"}),
 			eraseClearStmt(user, nil, "", personRef{column: "id", family: TypeText, schema: "public",
 				table: "app_user", id: "id", maturaID: "sub"}, []string{"display_name", "email"}, nil), true, true},
+		{"delete, no key, partitioned", eraseCountStmt(event, []link{event}, TypeText, matura, nil, nil),
+			eraseDeleteStmt([]link{event}, TypeText, matura, nil, nil), false, false},
+		{"clear, no key, partitioned", eraseCountStmt(event, []link{event}, TypeText, matura, nil, []string{"name"}),
+			eraseClearStmt(event, []link{event}, TypeText, matura, []string{"name"}, nil), false, true},
 	}
 	const org, person = "6b1f0e1a-0000-4000-8000-00000000000a", "0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11"
 	var b strings.Builder
