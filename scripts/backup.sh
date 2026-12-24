@@ -10,13 +10,16 @@
 #   scripts/backup.sh restore <dir> <db> <target>   verify, then restore one dump into an existing empty database
 #   scripts/backup.sh latest  <root>                print the newest complete backup directory under <root>
 #   scripts/backup.sh prune   <root> <days>         delete the dated backup directories under <root> older than <days>
-#                                                   days, never the newest complete one
+#                                                   days, never the newest complete one, and those a killed backup
+#                                                   left incomplete once nothing in them has changed for a day
 #
 # Connection: MATURA_BACKUP_URL is a superuser (or BYPASSRLS) URL without a database name, e.g.
 # postgres://postgres@db:5432 (parameters such as ?sslmode=verify-full may follow). MATURA_BACKUP_DATABASES lists the
 # databases, dumped in that order (default "matura keycloak openfga"; with the default, a server without an openfga
 # database is backed up without it, and restore-test checks the databases the backup holds). Each dump and its row
 # counts come from one snapshot; the databases are dumped one after another, so they are not of the same instant.
+# A backup that fails removes what it wrote. restore-test uses databases named restore_test_<database>_<time>_<process>
+# and drops those that a killed run left more than a day ago.
 # --report needs MATURA_TOKEN, an operator token with the scope evidence:write (POST /admin/v1/evidence).
 #
 # Encryption (age or gpg, whichever the key is for; the plain dump is never written to disk):
@@ -62,8 +65,18 @@ url() { # url <database>: the base URL with the database, before any parameters
 }
 json_str() { local s="${1//\\/\\\\}"; s="${s//\"/\\\"}"; printf '"%s"' "$s"; }
 
-gpg_home=""; tmp_db=""
+# clear_backup: removes from $dir what this script writes there, and nothing else
+clear_backup() {
+  rm -f "$dir"/SHA256SUMS "$dir"/SHA256SUMS.sig "$dir"/SHA256SUMS.tmp "$dir"/manifest.json "$dir"/*.dump \
+    "$dir"/*.dump.age "$dir"/*.dump.gpg "$dir"/*.counts
+}
+
+gpg_home=""; tmp_db=""; unfinished=""
 cleanup() {
+  if [ -n "$unfinished" ]; then # a backup without its sums is of no use, and would fill the volume
+    clear_backup || true
+    rmdir "$dir" 2>/dev/null || true
+  fi
   [ -z "$tmp_db" ] || psql -X -q -d "$(url postgres)" -c "DROP DATABASE IF EXISTS $tmp_db" >/dev/null 2>&1 || true
   if [ -n "$gpg_home" ]; then
     gpgconf --homedir "$gpg_home" --kill all >/dev/null 2>&1 || true
@@ -228,6 +241,19 @@ SQL
   wait "$pid" || die "could not count the rows of $db"
 }
 
+# drop_left_over: drops the databases of restore tests that were killed: those whose name says they are more than a day
+# old, and those an earlier version of this script named without a time, when they carry this process's id
+drop_left_over() {
+  local d db old="''"
+  for db in $dbs; do old="$old,'restore_test_${db//[^a-zA-Z0-9_]/_}_$$'"; done
+  while read -r d; do
+    [ -z "$d" ] || psql -X -q -d "$(url postgres)" -c "DROP DATABASE IF EXISTS \"$d\"" || true # it may be in use
+  done < <(psql -X -q -At -d "$(url postgres)" -c "SELECT datname FROM pg_database
+    WHERE datname ~ '^restore_test_.*_[0-9]{14}_[0-9]+$' AND substring(datname FROM '_([0-9]{14})_[0-9]+$')
+      < to_char((now() - interval '1 day') AT TIME ZONE 'UTC', 'YYYYMMDDHH24MISS')
+    OR datname IN ($old)")
+}
+
 # newest <root>: the newest directory under it that holds a complete backup (SHA256SUMS is written last), by name for
 # the dated names this script's users give them
 newest() {
@@ -256,8 +282,8 @@ backup)
   fi
   mkdir -p "$dir"
   # what an earlier run left in the directory goes, a plain dump beside an encrypted one included
-  rm -f "$dir"/SHA256SUMS "$dir"/SHA256SUMS.sig "$dir"/manifest.json "$dir"/*.dump "$dir"/*.dump.age \
-    "$dir"/*.dump.gpg "$dir"/*.counts
+  clear_backup
+  unfinished=yes
   files=(); dumps=""
   # In this order: maturad makes a Keycloak account before it writes the rows that name it, so dumping matura before
   # keycloak leaves no row of the dump without its account (accounts deleted between the two dumps excepted).
@@ -283,6 +309,7 @@ JSON
     openssl dgst -sha256 -sign "$MATURA_BACKUP_SIGNING_KEY" -out "$dir/SHA256SUMS.sig" "$dir/SHA256SUMS.tmp"
   fi
   mv "$dir/SHA256SUMS.tmp" "$dir/SHA256SUMS" # last: a directory with it holds a whole backup
+  unfinished=""
   echo "backup written to $dir"
   ;;
 verify)
@@ -313,11 +340,13 @@ restore-test)
     fi
   fi
   if check_files "$dir"; then
+    drop_left_over
     for db in $dbs; do # a missing key is a mistake of the setup, not a failed test: stop before reporting
       if file="$(dump_file "$dir" "$db" 2>/dev/null)"; then set_decryption "$file"; fi
     done
     for db in $dbs; do
-      tmp_db="restore_test_${db//[^a-zA-Z0-9_]/_}_$$"
+      name="${db//[^a-zA-Z0-9_]/_}" # a database's name may have 63 characters
+      tmp_db="restore_test_${name:0:24}_$(date -u +%Y%m%d%H%M%S)_$$"
       if file="$(dump_file "$dir" "$db")" &&
         psql -X -q -d "$(url postgres)" -c "CREATE DATABASE $tmp_db" &&
         load "$dir" "$file" "$(url "$tmp_db")"; then
@@ -351,8 +380,11 @@ prune)
     d="${d%/}"; name="${d##*/}"
     # only the dated names: 2026-10-17 or 2026-10-17T011500Z
     [[ "$name" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{6}Z)?$ ]] || continue
-    if [[ "$name" < "$limit" ]] && [ "$d" != "$keep" ] && [ ! -L "$d" ]; then
+    [ "$d" != "$keep" ] && [ ! -L "$d" ] || continue
+    if [[ "$name" < "$limit" ]]; then
       rm -rf -- "$d"; echo "removed $d"
+    elif [ ! -f "$d/SHA256SUMS" ] && [ -z "$(find "$d" -mtime -1)" ]; then
+      rm -rf -- "$d"; echo "removed $d, an incomplete backup"
     fi
   done
   ;;
