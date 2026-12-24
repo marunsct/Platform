@@ -14,11 +14,11 @@ import { tenantsChanged, useOperatorApi } from "./api";
 type Action = "rename" | "suspend" | "resume" | "delete" | "restore";
 
 const done: Record<Action, string> = {
-  rename: "Tenant renamed",
-  suspend: "Tenant suspended",
-  resume: "Tenant resumed",
-  delete: "Tenant deleted; it can be restored until the purge date",
-  restore: "Tenant restored",
+  rename: "Organisation renamed",
+  suspend: "Organisation suspended",
+  resume: "Organisation resumed",
+  delete: "Organisation deleted; it can be restored until the purge date",
+  restore: "Organisation restored",
 };
 
 const atOnce = (a: Action) => a === "suspend" || a === "resume";
@@ -112,7 +112,7 @@ export function useTenantActions(t: Tenant | undefined): { primary: ReactNode; s
         Restore
       </Button>
     ) : t.status === "active" ? (
-      <Button variant="primary" icon={<CirclePause className="size-3.5" />} onClick={() => open("suspend")}>
+      <Button icon={<CirclePause className="size-3.5" />} onClick={() => open("suspend")}>
         Suspend
       </Button>
     ) : t.status === "suspended" ? (
@@ -123,19 +123,19 @@ export function useTenantActions(t: Tenant | undefined): { primary: ReactNode; s
 
   const dialogs = (
     <>
-      <FormDialog {...form("rename", { title: "Rename tenant" })} submitLabel="Save">
+      <FormDialog {...form("rename", { title: "Rename organisation" })} submitLabel="Save">
         <Field label="Name">{(id) => <Input id={id} value={text} onChange={(e) => setText(e.target.value)} autoFocus maxLength={200} />}</Field>
       </FormDialog>
       <FormDialog
         {...form("suspend", { title: `Suspend ${t.name}?`, description: "Its members cannot sign in to it or use its API until you resume it. No data is removed." })}
-        submitLabel="Suspend tenant"
+        submitLabel="Suspend organisation"
         danger
       >
-        <Field label="Reason" hint="Kept with the tenant and in its audit log; operators see it here.">
+        <Field label="Reason" hint="Kept with the organisation and in its audit log; operators see it here.">
           {(id) => <Input id={id} value={text} onChange={(e) => setText(e.target.value)} autoFocus />}
         </Field>
       </FormDialog>
-      <FormDialog {...form("resume", { title: `Resume ${t.name}?`, description: "Its members can sign in to it and use it again." })} submitLabel="Resume tenant">
+      <FormDialog {...form("resume", { title: `Resume ${t.name}?`, description: "Its members can sign in to it and use it again." })} submitLabel="Resume organisation">
         {null}
       </FormDialog>
       <FormDialog
@@ -143,7 +143,7 @@ export function useTenantActions(t: Tenant | undefined): { primary: ReactNode; s
           title: `Delete ${t.name}?`,
           description: "Its members lose access at once. It can be restored until the purge date; after that its data is deleted in every app and cannot be recovered.",
         })}
-        submitLabel="Delete tenant"
+        submitLabel="Delete organisation"
         danger
       >
         <Field
@@ -161,8 +161,8 @@ export function useTenantActions(t: Tenant | undefined): { primary: ReactNode; s
         </Field>
       </FormDialog>
       <FormDialog
-        {...form("restore", { title: `Restore ${t.name}?`, description: "The deletion is called off, and it returns to the status it had before: a suspended tenant stays suspended." })}
-        submitLabel="Restore tenant"
+        {...form("restore", { title: `Restore ${t.name}?`, description: "The deletion is called off, and it returns to the status it had before: a suspended organisation stays suspended." })}
+        submitLabel="Restore organisation"
       >
         {null}
       </FormDialog>

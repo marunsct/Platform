@@ -166,7 +166,7 @@ func (s *Server) auditDenied(r *http.Request, reason string) {
 }
 
 type policyIO struct {
-	RequireMFA          bool     `json:"require_mfa"`
+	RequireMFA          *bool    `json:"require_mfa"` // required: left out, it would turn the rule off unsaid
 	SessionMaxAge       *int     `json:"session_max_age"`
 	IdleTimeout         *int     `json:"idle_timeout"`
 	AllowedEmailDomains []string `json:"allowed_email_domains"`
@@ -211,7 +211,11 @@ func (s *Server) putSecurityPolicy(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusBadRequest, "bad-request", err.Error())
 		return
 	}
-	p := store.SecurityPolicy{RequireMFA: in.RequireMFA, SessionMaxAge: in.SessionMaxAge, IdleTimeout: in.IdleTimeout,
+	if in.RequireMFA == nil {
+		problem(w, http.StatusUnprocessableEntity, "invalid", "say require_mfa explicitly: true or false")
+		return
+	}
+	p := store.SecurityPolicy{RequireMFA: *in.RequireMFA, SessionMaxAge: in.SessionMaxAge, IdleTimeout: in.IdleTimeout,
 		AllowedEmailDomains: in.AllowedEmailDomains}
 	for _, raw := range in.IPAllowlist {
 		raw = strings.TrimSpace(raw)

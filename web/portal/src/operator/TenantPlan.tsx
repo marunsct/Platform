@@ -65,7 +65,7 @@ function PlanDialog({ tid, current, onClose }: { tid: string; current: Entitleme
       // closing it to get it out of the way is not closing it
       onClose={() => !hidden.current && onClose()}
       title="Plan and limits"
-      description="What this tenant already uses stays; only additions are refused. Where its data is does not move."
+      description="What this organisation already uses stays; only additions are refused. Where its data is does not move."
       size="lg"
       submitLabel="Save"
       disabled={!ready}
@@ -88,7 +88,7 @@ function PlanDialog({ tid, current, onClose }: { tid: string; current: Entitleme
         )}
       </Field>
       <fieldset className="flex flex-col gap-4">
-        <legend className="mb-3 text-small font-medium text-fg">This tenant's own limits</legend>
+        <legend className="mb-3 text-small font-medium text-fg">This organisation's own limits</legend>
         <LimitFields value={overrides} onChange={setOverrides} overrides />
       </fieldset>
     </FormDialog>

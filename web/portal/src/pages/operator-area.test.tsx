@@ -127,14 +127,14 @@ describe("a tenant's record", () => {
       "POST /admin/v1/tenants/alpha:resume": change({ version: 3 }),
     });
     fireEvent.click(await screen.findByRole("button", { name: "Suspend" }));
-    const confirm = screen.getByRole("button", { name: "Suspend tenant" });
+    const confirm = screen.getByRole("button", { name: "Suspend organisation" });
     expect(confirm).toHaveProperty("disabled", true); // a reason is required
     fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "unpaid invoice" } });
     fireEvent.click(confirm);
     await screen.findByText("unpaid invoice");
     expect(screen.queryByRole("button", { name: "Suspend" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Resume" }));
-    fireEvent.click(screen.getByRole("button", { name: "Resume tenant" }));
+    fireEvent.click(screen.getByRole("button", { name: "Resume organisation" }));
     await screen.findByRole("button", { name: "Suspend" });
     expect(screen.queryByText("unpaid invoice")).toBeNull();
     expect(calls).toContain("POST /admin/v1/tenants/alpha:resume");
@@ -347,7 +347,7 @@ describe("deleting a tenant", () => {
       "POST /admin/v1/tenants/alpha:restore": change({ status: "suspended", status_reason: "unpaid", version: 6 }),
     });
     fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
-    const confirm = screen.getByRole("button", { name: "Delete tenant" });
+    const confirm = screen.getByRole("button", { name: "Delete organisation" });
     const slug = screen.getByLabelText("Type alpha to confirm");
     expect(confirm).toHaveProperty("disabled", true);
     fireEvent.change(slug, { target: { value: "alph" } });
@@ -367,7 +367,7 @@ describe("deleting a tenant", () => {
     expect(calls).toContain("DELETE /admin/v1/tenants/alpha?grace_days=14&reason=closing");
     expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Restore" }));
-    fireEvent.click(screen.getByRole("button", { name: "Restore tenant" }));
+    fireEvent.click(screen.getByRole("button", { name: "Restore organisation" }));
     await screen.findByRole("button", { name: "Resume" }); // suspended again, as before
     screen.getByText("unpaid");
     expect(screen.queryByText("Purge date")).toBeNull();
@@ -394,6 +394,13 @@ describe("support access, the operator's side", () => {
     ...signedIn(null, true),
     "GET /v1/tenants/t1": { body: record },
     "GET /admin/v1/tenants/t1/support-access": () => ({ body: { items: list() } }),
+  });
+
+  it("offers no request where the organisation allows none", async () => {
+    renderPortal("/operator/tenants/t1", { ...detail(() => []), "GET /v1/tenants/t1": { body: { ...record, support_access: "off" } } });
+    const section = await screen.findByRole("region", { name: "Support access" });
+    await within(section).findByText("This organisation does not allow support access.");
+    expect(within(section).queryByRole("button")).toBeNull();
   });
 
   it("asks with a reason and a duration, and shows the request as pending", async () => {

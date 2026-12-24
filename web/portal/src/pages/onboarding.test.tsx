@@ -80,7 +80,7 @@ describe("creating an organisation", () => {
 
   it.each([
     ["taken", problem(409, "conflict", "conflict: tenant_slug_key"), /address name is taken/],
-    ["reserved", problem(422, "invalid", 'slug "admin" must be 3-40 lower-case letters, digits or inner hyphens, and not reserved'), /not reserved/],
+    ["reserved", problem(422, "invalid", 'slug "admin" must be 3-40 lower-case letters, digits or inner hyphens, and not reserved'), /reserved for the product/],
   ])("says under the address name that it is %s, and leaves it to be changed", async (_, reply, said) => {
     const d = await dialog(reply);
     d.type("Name", "Admin");

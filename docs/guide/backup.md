@@ -14,8 +14,8 @@ That includes the databases and schemas Matura created for tenants on registered
 `scripts/backup.sh` uses `bash` 4 or newer, `pg_dump`, `pg_restore` and `psql` (PostgreSQL client 16 or newer, and not
 older than the server); [encryption](#encryption-and-signatures) also needs `gpg` or `age`, and signatures `openssl`.
 
-The Compose stack publishes no PostgreSQL port, so run the script in a container of its own on the stack's network
-(`matura_default`). From the repository's folder:
+The Compose stack publishes no PostgreSQL port: run the script in a container on its network (`matura_default`), from the
+repository's folder:
 
 ```sh
 backup() {
@@ -33,9 +33,8 @@ The backups appear in `./matura-backup`. For a restore, set `URL` to the databas
 passwords in `deploy/compose/init-db.sql`). For [encryption](#encryption-and-signatures), mount the key files with
 another `-v` and name them with `-e`.
 
-Do not run the script inside the database container (`docker compose exec postgres`): there Postgres is the first
-process, it adopts the helpers GPG leaves behind, and it restarts when one of them fails. The script refuses to use
-GPG there. This holds for any container whose first process is Postgres.
+Do not run the script inside the database container (`docker compose exec postgres`), or any whose first process is
+Postgres: it adopts the helpers GPG leaves behind and restarts when one fails. The script refuses to use GPG there.
 
 The backup role must be able to read every row. The tables' owner **cannot**: row-level security binds it too, and
 `pg_dump` stops with `query would be affected by row-level security policy`. Use a superuser, or a role of its own:
@@ -72,15 +71,15 @@ the backup it is given is older: otherwise a weekly test of an old backup keeps 
 restore that passes `restore-test` is a backup you can rely on; one that has never been restored is not.
 
 `scripts/backup.sh latest <root>` prints the newest complete backup under a directory, and
-`scripts/backup.sh prune <root> <days>` removes the older ones
+`scripts/backup.sh prune <root> <days>` removes the older ones and what a killed backup left
 ([retention](#deleted-tenants-and-backups)).
 
 ## What a backup holds, and how consistent it is
 
 A backup directory holds one custom-format dump and one file of row counts per database, `manifest.json`,
 `SHA256SUMS` over all of these (written last: a directory without it is not a complete backup) and, when signed,
-`SHA256SUMS.sig`. The files are readable by their owner only. Running `backup` again into the same directory replaces
-them.
+`SHA256SUMS.sig`. The files are readable by their owner only. A backup that fails removes what it wrote.
+Running `backup` again into the same directory replaces them.
 
 - **Within a database**, the dump and its row counts come from one snapshot, so writes made while the backup runs do
   not make `restore-test` fail. The session holding the snapshot stays in a transaction for as long as the dump runs:
@@ -97,11 +96,6 @@ them.
     as the `openfga` dump.
 - Only point-in-time recovery of **one cluster that holds all three databases** restores them to one instant.
 - [`maturad reconcile`](#reconcile-after-a-restore) compares the restored databases and reports these cases.
-
-| Method | Recovery point (data lost at most) | Recovery time |
-|---|---|---|
-| Daily dumps | 24 hours, plus the time a backup takes | Unmeasured |
-| Point-in-time recovery (WAL archiving) | The lag of the WAL archive | Unmeasured |
 
 ## Encryption and signatures
 
@@ -162,7 +156,8 @@ MATURA_BACKUP_URL=postgres://openfga@db:5432      scripts/backup.sh restore <dir
    the audit log's purge function (`matura_audit_purge`), which a restored database gives every role. A database
    restored earlier, without the manual `REVOKE` this guide used to ask for, is put right by the same command.
    Privileges you gave other roles yourself (a reporting role, for example) are not restored.
-5. Start Keycloak (and OpenFGA) with maturad still stopped, and [reconcile](#reconcile-after-a-restore):
+5. Start Keycloak (and OpenFGA) with maturad still stopped, and [reconcile](#reconcile-after-a-restore). The chart does
+   steps 4 and 5 ([below](#reconcile-after-a-restore)).
 
    ```sh
    maturad reconcile --after-restore            # what differs
@@ -185,10 +180,20 @@ with maturad's own settings (database, KEK, Keycloak), after `maturad migrate`. 
 docker compose -f deploy/compose/compose.yaml run --rm --no-deps maturad reconcile --after-restore
 ```
 
-The chart has no Job for it: run it as a one-off pod with the environment of maturad's Deployment while that is scaled
-to zero, or, with maturad running, `kubectl exec deploy/<release>-matura -- /maturad reconcile` (leave out
-`--after-restore` then). **Neither has been tried on a cluster, and the command has not been run against a restored
-installation**: its checks are tested against a test database, a stand-in for Keycloak and a PostgreSQL server.
+With the chart, an upgrade with `restore.reconcile.enabled` migrates, starts Keycloak and OpenFGA but no maturad, and
+runs the command in a Job with maturad's settings:
+
+```sh
+helm upgrade matura deploy/helm/matura -f my-values.yaml --set restore.reconcile.enabled=true
+kubectl get pods                       # matura-restore waits in Init until Keycloak answers
+kubectl logs -f job/matura-restore     # the report: save it, the next upgrade removes the Job
+helm upgrade matura deploy/helm/matura -f my-values.yaml      # starts maturad
+```
+
+A Job that failed has the report too: read what it left to you, then go on. To run it again, delete the Job and repeat
+the first command. While maturad runs, `kubectl exec deploy/<release>-matura -- /maturad reconcile` compares (leave out
+`--after-restore`). **None of this has been tried on a cluster, nor the command on a restored installation**: its checks
+are tested against a test database, a stand-in for Keycloak and a PostgreSQL server.
 
 | Finding | Meaning | With `--repair` |
 |---|---|---|
@@ -215,8 +220,7 @@ compared and nothing is left, 2 when differences or unchecked things remain, and
 at the backup. If Matura replaced one since (rotation, every 30 days by default), the server has a newer one:
 `password_refused`.
 
-Restore the three from the same backup: permissions are derived from the control
-plane (step 5), but tuples apps wrote after the backup are lost.
+Restore the three from the same backup: permissions follow from the control plane, but tuples apps wrote after it are lost.
 
 The KEK (`MATURA_KEK`) is not in the dumps and must be backed up separately: without it, stored app secrets, webhook
 signing keys and database-server credentials cannot be read.
@@ -226,22 +230,11 @@ daily logical copies, which are also the simplest way to move an installation.
 
 ## How long a restore takes
 
-Measured once, on 2026-11-26, and **only as proof that the procedure works**: PostgreSQL 16.16 in a container on a
-developer machine, a `matura` database of 11 MB with 24 audit events, an almost empty `keycloak` and a one-row
-`openfga`.
-
-| Step | Time |
-|---|---|
-| `backup` of the three databases | 1.2 to 1.5 s |
-| `restore-test` | 2.1 s |
-| Steps 2 to 4 and 6 above, from dropping the databases until maturad was ready | 2.2 s |
-
-Afterwards the audit chains verified with the same head hash, and stored secrets and tenant keys opened. Keycloak and
-OpenFGA were not started, and sign-in was not checked. **These times say nothing about your installation.** Time your
-own restore with your own data (`time scripts/backup.sh restore-test <dir>`, then a full drill), and repeat it as the
-data grows. A disaster-recovery exercise on a real cluster is still to be done (item V6 of the
-[launch plan](../plan/22-launch-readiness-plan.md)). The recovery point of daily dumps is up to a day; for less, use
-point-in-time recovery.
+Measured once, on 2026-11-26, **only as proof that the procedure works** (PostgreSQL 16.16 on a developer machine, a
+`matura` database of 11 MB): `backup` 1.5 s, `restore-test` 2.1 s, steps 2 to 4 and 6 above 2.2 s. **This says nothing about
+your installation.** Time your own restore with your own data (`time scripts/backup.sh restore-test <dir>`, then a full
+drill), and repeat it as the data grows. A disaster-recovery exercise on a real cluster is still to be done. Daily
+dumps lose up to a day of changes; for less, use point-in-time recovery (up to the lag of the WAL archive).
 
 ## Deleted tenants and backups
 
@@ -287,8 +280,8 @@ jobs give logical copies and a recorded restore test. Both can run.
 (`kubectl create job --from=cronjob/matura-backup first-backup`, then the same with `matura-restore-test`) and read
 their logs. With another release name the objects are `<release>-matura-backup` and `-restore-test`.
 
-`backup.enabled: true` adds a CronJob that runs `scripts/backup.sh backup` into a new dated directory of a volume and
-then prunes it, and a weekly one that runs `restore-test` on the newest backup and reports it to maturad.
+`backup.enabled: true` adds a CronJob that runs `scripts/backup.sh backup` into a new dated directory of a volume,
+pruning it before and after, and a weekly one that runs `restore-test` on the newest backup and reports it to maturad.
 
 1. Make the backup role on the database server ([above](#compose-and-vm-installs): `BYPASSRLS`, `pg_read_all_data`,
    `CREATEDB`) and the Secrets. The token is an [operator token](kubernetes.md#scripts-and-ci) with the scope
@@ -328,22 +321,24 @@ then prunes it, and a weekly one that runs `restore-test` on the newest backup a
   RUN apk add --no-cache age curl openssl
   ```
 
-- **Restore test's server.** It creates and drops `restore_test_*` databases on the server it connects to, which
-  takes the disk space and load of a second copy. `backup.restoreTest.databaseSecret` points it at another server.
+- **Restore test's server.** It creates and drops `restore_test_*` databases on the server it connects to (those a
+  killed test left go a day later), which takes the disk space and
+  load of a second copy. `backup.restoreTest.databaseSecret` points it at another server.
   That server needs the same database roles (`matura_owner` and the others, [restore](#restore)): row-level security
   policies name them, and the restore of `matura` fails without them.
 - **Off the cluster.** The volume is not an off-site copy. `backup.copy` runs an image of yours (rclone, a cloud's CLI)
   after each successful backup with the volume read-only at `/backups`; its credentials go in `backup.copy.env` or
   `envFrom`. The chart has no object-storage setting of its own. Pruning removes files from the volume only: give the
   copy a lifecycle rule.
-- **The volume** is `ReadWriteOnce` and is kept when the release is uninstalled. Size it for `retentionDays` of
-  backups. The two schedules should not overlap: on different nodes one job would wait for the volume.
+- **The volume** is `ReadWriteOnce` and is kept when the release is uninstalled. Size it for `retentionDays` + 2
+  backups: a full volume fails every backup, and frees itself only as old ones
+  expire. The two schedules should not overlap: on different nodes one job would wait for the volume.
 - **Network.** With `networkPolicy.ingressFrom`, the chart also lets the backup pods reach maturad for the report. If
   your cluster restricts egress with policies of its own, allow these pods the database (and the copy's destination).
 - **Alerts.** Watch for failed Jobs (for example kube-state-metrics' `kube_job_failed`), and the readiness control
   `install-restore-test`.
-- **Restore.** Run the [restore](#restore) from a pod of the backup image that mounts the claim, with the identity and
-  the script (the ConfigMap `matura-backup`), or copy the directory to a machine that reaches the database.
+- **Restore.** Run the [restore](#restore) from a pod of the backup image that mounts the claim, the identity and the
+  script (the ConfigMap `matura-backup`), or from a machine you copy the directory to.
 - One release backs up one database server. If Keycloak's or OpenFGA's database is elsewhere, name this server's in
   `backup.databases` and back the others up with their own job.
 

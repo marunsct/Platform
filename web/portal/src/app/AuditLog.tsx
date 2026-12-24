@@ -82,9 +82,10 @@ interface RowProps {
   toggle: () => void;
   measure?: Ref<HTMLTableRowElement>;
   index?: number;
+  within?: string;
 }
 
-function EventRow({ event: e, open, toggle, measure, index }: RowProps) {
+function EventRow({ event: e, open, toggle, measure, index, within }: RowProps) {
   const details = `audit-event-${e.id}`;
   return (
     <tr ref={measure} data-index={index} role="row" onClick={toggle} className="cursor-pointer border-b border-border last:border-b-0 hover:bg-bg-subtle">
@@ -132,7 +133,7 @@ function EventRow({ event: e, open, toggle, measure, index }: RowProps) {
         </div>
       </Td>
       <Td role="cell" data-label="Target" className="text-fg-muted sm:max-w-64">
-        <span className="min-w-0 break-all">{e.target}</span>
+        <span className="min-w-0 break-all">{within && e.target?.startsWith(within) ? e.target.slice(within.length) : e.target}</span>
       </Td>
     </tr>
   );
@@ -142,9 +143,10 @@ interface RowsProps {
   events: AuditEvent[];
   open: number | null;
   setOpen: (id: number | null) => void;
+  within?: string;
 }
 
-const rowOf = ({ open, setOpen }: RowsProps, e: AuditEvent) => ({ event: e, open: open === e.id, toggle: () => setOpen(open === e.id ? null : e.id) });
+const rowOf = ({ open, setOpen, within }: RowsProps, e: AuditEvent) => ({ event: e, within, open: open === e.id, toggle: () => setOpen(open === e.id ? null : e.id) });
 
 /** The height of the rows that are left out above or below those shown. */
 function Gap({ height }: { height: number }) {
@@ -202,7 +204,15 @@ function EventTable(props: RowsProps) {
   );
 }
 
-export function AuditLog({ filter, queryKey, load }: { filter: ReturnType<typeof useAuditFilter>; queryKey: QueryKey; load: (q: AuditFilter & { cursor: string }) => Promise<AuditPage> }) {
+interface AuditLogProps {
+  filter: ReturnType<typeof useAuditFilter>;
+  queryKey: QueryKey;
+  load: (q: AuditFilter & { cursor: string }) => Promise<AuditPage>;
+  /** What every target starts with, left out in the list; an open event shows its target whole. */
+  within?: string;
+}
+
+export function AuditLog({ filter, queryKey, load, within }: AuditLogProps) {
   const [open, setOpen] = useState<number | null>(null);
   const log = useInfiniteQuery({
     queryKey: [...queryKey, filter.query.actor, filter.query.action, filter.query.from, filter.query.to, filter.query.via ?? ""],
@@ -228,7 +238,7 @@ export function AuditLog({ filter, queryKey, load }: { filter: ReturnType<typeof
         >
           {(events) => (
             <>
-              <EventTable events={events} open={open} setOpen={setOpen} />
+              <EventTable events={events} open={open} setOpen={setOpen} within={within} />
               {log.hasNextPage ? (
                 <div className="mt-3 flex justify-center">
                   <Button loading={log.isFetchingNextPage} onClick={() => void log.fetchNextPage()}>

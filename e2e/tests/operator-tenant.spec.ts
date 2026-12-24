@@ -15,10 +15,10 @@ test("operator: suspends a tenant with a reason, its member is told, and resumin
     await expect(operatorPage.getByRole("region", { name: "Data placements" })).toContainText("agentcanvas");
     await operatorPage.getByRole("button", { name: "Suspend" }).click();
     await operatorPage.getByLabel("Reason").fill("unpaid invoice");
-    await operatorPage.getByRole("button", { name: "Suspend tenant" }).click();
+    await operatorPage.getByRole("button", { name: "Suspend organisation" }).click();
     await expect(operatorPage.locator("main")).toContainText("unpaid invoice");
     await expect(operatorPage.getByRole("button", { name: "Resume" })).toBeVisible();
-    await expect(operatorPage.getByText("Tenant suspended")).toBeVisible(); // the page changes before the server answers
+    await expect(operatorPage.getByText("Organisation suspended")).toBeVisible(); // the page changes before the server answers
 
     const member = await as("member");
     await member.goto(`/portal/t/${tenant.id}`);
@@ -26,10 +26,10 @@ test("operator: suspends a tenant with a reason, its member is told, and resumin
     await expect(member.locator("main")).not.toContainText("unpaid invoice"); // the reason is the operators'
 
     await operatorPage.getByRole("button", { name: "Resume" }).click();
-    await operatorPage.getByRole("button", { name: "Resume tenant" }).click();
+    await operatorPage.getByRole("button", { name: "Resume organisation" }).click();
     await expect(operatorPage.getByRole("button", { name: "Suspend" })).toBeVisible();
     await expect(operatorPage.locator("main")).not.toContainText("unpaid invoice");
-    await expect(operatorPage.getByText("Tenant resumed")).toBeVisible();
+    await expect(operatorPage.getByText("Organisation resumed")).toBeVisible();
     await member.reload();
     await loaded(member, tenant.name);
   } finally {
@@ -48,7 +48,7 @@ test("operator: deletes a tenant with grace days and its typed address name, and
   try {
     await visit(operatorPage, `/operator/tenants/${tenant.id}`, tenant.name);
     await operatorPage.getByRole("button", { name: "Delete" }).click();
-    const confirm = operatorPage.getByRole("button", { name: "Delete tenant" });
+    const confirm = operatorPage.getByRole("button", { name: "Delete organisation" });
     await expect(confirm).toBeDisabled();
     await operatorPage.getByLabel("Days until the purge").fill("14");
     await operatorPage.getByLabel("Reason (optional)").fill("customer left");
@@ -59,7 +59,7 @@ test("operator: deletes a tenant with grace days and its typed address name, and
     await expect(main).toContainText("Purge date");
     await expect(main).toContainText("customer left");
     await operatorPage.getByRole("button", { name: "Restore" }).click();
-    await operatorPage.getByRole("button", { name: "Restore tenant" }).click();
+    await operatorPage.getByRole("button", { name: "Restore organisation" }).click();
     await expect(operatorPage.getByRole("button", { name: "Resume" })).toBeVisible(); // suspended, as before
     await expect(main).toContainText("unpaid invoice");
     await expect(main).not.toContainText("Purge date");

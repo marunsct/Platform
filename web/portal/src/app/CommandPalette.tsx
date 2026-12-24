@@ -113,7 +113,7 @@ function useCommands(open: boolean, typed: string, onShortcuts: () => void): { c
   }
   if (admin) {
     for (const t of foundTenants.data?.slice(0, 5) ?? []) {
-      commands.push({ id: `tenant-${t.id}`, group: "Tenants", label: t.name, matched: true, icon: <Building2 aria-hidden />, run: to("/operator/tenants/$tenantId", { tenantId: t.id }) });
+      commands.push({ id: `tenant-${t.id}`, group: "Organisations of the installation", label: t.name, matched: true, icon: <Building2 aria-hidden />, run: to("/operator/tenants/$tenantId", { tenantId: t.id }) });
     }
     for (const u of foundUsers.data?.slice(0, 5) ?? []) {
       commands.push({ id: `user-${u.id}`, group: "Users", label: u.display_name || u.email || u.id, matched: true, icon: <UserRound aria-hidden />, run: to("/operator/users/$userId", { userId: u.id }) });

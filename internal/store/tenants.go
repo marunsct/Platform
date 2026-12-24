@@ -370,6 +370,17 @@ func (s *Store) ListWorkspaces(ctx context.Context, sc Scope, tenantID uuid.UUID
 	return out, next, nil
 }
 
+// GetWorkspace is one of the workspaces ListWorkspaces lists.
+func (s *Store) GetWorkspace(ctx context.Context, sc Scope, tenantID, id uuid.UUID) (Workspace, error) {
+	var out Workspace
+	err := s.tx(ctx, sc.InTenant(tenantID), func(tx pgx.Tx) (err error) {
+		out, err = scanWorkspace(tx.QueryRow(ctx, `SELECT `+workspaceCols+` FROM workspace
+			WHERE tenant_id = $1 AND id = $2 AND status <> 'deleted'`, tenantID, id))
+		return err
+	})
+	return out, err
+}
+
 type WorkspacePatch struct {
 	Name      *string
 	Status    *string // active or archived

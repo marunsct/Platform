@@ -4,7 +4,7 @@
 import type { IntegrationProfile } from "./types";
 
 export const profileWords: Record<IntegrationProfile, { label: string; line: string; doorOnly: boolean }> = {
-  gateway: { label: "Gateway", line: "Only signed-in members who hold a role in the app reach it; the organisation and permissions arrive in headers.", doorOnly: true },
+  gateway: { label: "Gateway", line: "Matura does not check this; your own proxy must: that only signed-in members who hold a role in the app reach it.", doorOnly: true },
   oidc: { label: "Standard sign-in", line: "The token names one organisation and the person's permissions in it.", doorOnly: true },
   directory: { label: "Standard sign-in with a people directory", line: "People and removals arrive within seconds, and the change feed repairs gaps.", doorOnly: true },
   placement: { label: "Standard sign-in, directory and separate storage", line: "Matura makes storage that only that organisation's credentials reach.", doorOnly: false },

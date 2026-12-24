@@ -35,7 +35,7 @@ func TestInstallationAuditShowsOperatorActions(t *testing.T) {
 		"duration_minutes": 30})["id"].(string)
 	op.must(http.StatusOK, "POST", admin+"/support-access/"+rid+":end", nil)
 	op.must(http.StatusOK, "PUT", "/v1/tenants/"+created+"/security-policy", map[string]any{
-		"allowed_email_domains": []string{"secret-domain.test"}, "ip_allowlist": []string{}})
+		"require_mfa": false, "allowed_email_domains": []string{"secret-domain.test"}, "ip_allowlist": []string{}})
 
 	// the owner's own changes stay in the owner's log
 	alice.must(http.StatusOK, "PATCH", "/v1/tenants/"+own, map[string]any{"name": "Hers"})

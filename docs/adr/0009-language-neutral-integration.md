@@ -17,7 +17,7 @@ The contract between Matura and an app is defined only in things every stack alr
 | Changes | CloudEvents 1.0 over HTTPS webhooks, HMAC-SHA256 | about 20 lines of code, checked against published test vectors |
 | Catch-up and bootstrap | REST change feed, OpenAPI 3.1 | any HTTP client or a client generated from the OpenAPI file |
 | Tenant isolation in Postgres | `set_config('matura.tenant_id', …, true)` per transaction | one SQL statement |
-| Apps that cannot change their code | an identity-aware proxy | headers set by `matura-gateway` |
+| Apps that cannot change their code | an identity-aware proxy | headers set by `matura-gateway` (planned, not built: [ADR 0013](0013-matura-gateway.md)) |
 
 Integration comes in levels, each usable on its own: **0 Gateway** (no code change), **1 Sign-in** (verify the
 token, read `tid`, `roles`, `perms`), **2 Directory** (contract tables kept current by events and the feed),

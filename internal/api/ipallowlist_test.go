@@ -27,7 +27,9 @@ func TestIPAllowlistIsTheOwners(t *testing.T) {
 	base := "/v1/tenants/" + tid
 	policy := base + "/security-policy"
 	ann.asOperator().must(http.StatusCreated, "POST", base+"/members", map[string]any{"user_id": mallory.user, "tenant_role": "admin"})
-	list := func(entries ...string) map[string]any { return map[string]any{"ip_allowlist": entries} }
+	list := func(entries ...string) map[string]any {
+		return map[string]any{"require_mfa": false, "ip_allowlist": entries}
+	}
 	annReads := func(when string) {
 		t.Helper()
 		if code, out := ann.do("GET", base+"/members", nil); code != http.StatusOK {

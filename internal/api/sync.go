@@ -93,22 +93,33 @@ func forApp(in []store.TenantChoice) []appTenantChoice {
 // --- operator: users ----------------------------------------------------------------------------------------------
 
 func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
+	page, ok := pageOf(w, r)
+	if !ok {
+		return
+	}
+	q, ok := searchOf(w, r)
+	if !ok {
+		return
+	}
+	// the cursor is the last user's id; after is its name from before the list convention
+	from := page.Cursor
+	if from == "" {
+		from = r.URL.Query().Get("after")
+	}
 	var after uuid.UUID
-	if v := q.Get("after"); v != "" {
+	if from != "" {
 		var err error
-		if after, err = uuid.Parse(v); err != nil {
-			problem(w, http.StatusBadRequest, "bad-request", "after must be a user id")
+		if after, err = uuid.Parse(from); err != nil {
+			problem(w, http.StatusBadRequest, "bad-request", store.ErrBadCursor.Error())
 			return
 		}
 	}
-	limit, _ := strconv.Atoi(q.Get("limit"))
-	out, err := s.store.ListUsers(r.Context(), operatorScope(r), q.Get("q"), after, limit)
+	out, err := s.store.ListUsers(r.Context(), operatorScope(r), q, after, page.Size()+1)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": nonNil(out)})
+	writeJSON(w, http.StatusOK, listPage(cutPage(out, page, func(u store.User) string { return u.ID.String() })))
 }
 
 func (s *Server) getUser(w http.ResponseWriter, r *http.Request) {

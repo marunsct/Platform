@@ -24,7 +24,7 @@ export function TenantUsage({ tid, editable }: { tid: string; editable: boolean 
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
               <p className="text-body text-fg-muted">
                 Plan: {e.plan ? e.plan.name || e.plan.id : "none"}
-                {e.overrides && Object.keys(e.overrides).length ? ", with limits of its own for this tenant" : ""}
+                {e.overrides && Object.keys(e.overrides).length ? ", with limits of its own for this organisation" : ""}
               </p>
               {editable ? <ChangePlan tid={tid} current={e} /> : null}
             </div>
@@ -58,7 +58,7 @@ function AssignDialog({ tid, binding, app, onClose }: { tid: string; binding: Bi
       open
       onClose={onClose}
       title={`Assign an instance to ${app}, service ${binding.service}`}
-      description="The tenant's data is then created on that instance. It cannot be moved afterwards."
+      description="The organisation's data is then created on that instance. It cannot be moved afterwards."
       submitLabel="Assign"
       loading={assign.isPending}
       disabled={!chosen}
@@ -99,7 +99,7 @@ export function TenantPlacements({ tid }: { tid: string }) {
             rowKey={(b) => b.id}
             empty={
               <EmptyState icon={<Database />} title="No data placements">
-                An app gets one for each of its services when the tenant enables it.
+                An app gets one for each of its services when the organisation enables it.
               </EmptyState>
             }
             columns={[

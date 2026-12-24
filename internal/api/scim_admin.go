@@ -33,7 +33,7 @@ func (s *Server) listSCIMTokens(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": list, "scim_base_url": s.scimBase(r, tid)})
+	writeJSON(w, http.StatusOK, map[string]any{"items": nonNil(list), "scim_base_url": s.scimBase(r, tid)})
 }
 
 // createSCIMToken makes a token and shows it once; only its SHA-256 is kept. Rotation: create a new token, put it
@@ -108,7 +108,7 @@ func (s *Server) listSCIMGroupMappings(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": list})
+	writeJSON(w, http.StatusOK, map[string]any{"items": nonNil(list)})
 }
 
 // createSCIMGroupMapping maps a directory group to an app role ({group, app, role}) or to a role collection

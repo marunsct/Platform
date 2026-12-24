@@ -4,7 +4,6 @@ package store
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"strings"
@@ -486,21 +485,15 @@ var tenantStatuses = map[string]bool{"provisioning": true, "active": true, "susp
 // ListTenantsAdmin pages through every tenant by slug (operators), with active member counts. next is empty on
 // the last page.
 func (s *Store) ListTenantsAdmin(ctx context.Context, sc Scope, q TenantQuery) (items []TenantSummary, next string, err error) {
-	if q.Limit <= 0 || q.Limit > 200 {
-		q.Limit = 50
+	page := Page{Limit: q.Limit, Cursor: q.Cursor}
+	keys, err := page.after("alltenants", "s")
+	if err != nil {
+		return nil, "", err
 	}
 	for _, st := range q.Statuses {
 		if !tenantStatuses[st] {
 			return nil, "", invalid("status %q is not a tenant status", st)
 		}
-	}
-	after := ""
-	if q.Cursor != "" {
-		b, err := base64.RawURLEncoding.DecodeString(q.Cursor)
-		if err != nil {
-			return nil, "", invalid("cursor is not one this API returned")
-		}
-		after = string(b)
 	}
 	if q.Statuses == nil {
 		q.Statuses = []string{}
@@ -514,7 +507,7 @@ func (s *Store) ListTenantsAdmin(ctx context.Context, sc Scope, q TenantQuery) (
 				AND t.slug > $3
 				AND ($5 = '' OR EXISTS (SELECT 1 FROM tenant_app ta JOIN app a ON a.id = ta.app_id
 					WHERE ta.tenant_id = t.id AND ta.status = 'enabled' AND a.slug = $5))
-			ORDER BY t.slug LIMIT $4`, q.Q, q.Statuses, after, q.Limit+1, q.App, likePattern(q.Q))
+			ORDER BY t.slug LIMIT $4`, q.Q, q.Statuses, keyAt(keys, 0), page.Size()+1, q.App, likePattern(q.Q))
 		if err != nil {
 			return err
 		}
@@ -525,10 +518,7 @@ func (s *Store) ListTenantsAdmin(ctx context.Context, sc Scope, q TenantQuery) (
 		})
 		return err
 	})
-	if len(items) > q.Limit {
-		items = items[:q.Limit]
-		next = base64.RawURLEncoding.EncodeToString([]byte(items[len(items)-1].Slug))
-	}
+	items, next = cut(items, page, "alltenants", func(t TenantSummary) []string { return []string{t.Slug} })
 	return items, next, err
 }
 

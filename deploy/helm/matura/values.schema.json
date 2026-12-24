@@ -1,0 +1,534 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Matura chart values",
+  "description": "values.yaml says what each setting is for. Objects the chart reads itself take no other keys, so that a misspelt setting is refused; what goes to Kubernetes as it is stays free. null means unset. SPDX-License-Identifier: Apache-2.0",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "publicURL": {"type": ["string", "null"]},
+    "env": {"type": ["string", "null"], "enum": ["development", "staging", "production", null]},
+    "image": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "repository": {"type": ["string", "null"]},
+        "tag": {"type": ["string", "number", "null"]},
+        "pullPolicy": {"type": ["string", "null"], "enum": ["Always", "IfNotPresent", "Never", null]}
+      }
+    },
+    "replicaCount": {"type": ["integer", "string", "null"], "minimum": 0, "pattern": "^[0-9]+$"},
+    "global": {
+      "type": ["object", "null"],
+      "additionalProperties": true,
+      "properties": {"imageRegistry": {"type": ["string", "null"]}}
+    },
+    "imagePullSecrets": {
+      "type": ["array", "null"],
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {"name": {"type": "string"}}
+      }
+    },
+    "priorityClassName": {"type": ["string", "null"]},
+    "serviceAccount": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "create": {"type": ["boolean", "null"]},
+        "name": {"type": ["string", "null"]},
+        "annotations": {"type": ["object", "null"]},
+        "automount": {"type": ["boolean", "null"]}
+      }
+    },
+    "maturad": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "auth": {"type": ["string", "null"]},
+        "audience": {"type": ["string", "null"]},
+        "operatorRole": {"type": ["string", "null"]},
+        "portalClientID": {"type": ["string", "null"]},
+        "operatorSecondFactor": {"type": ["string", "null"]},
+        "selfSignup": {"type": ["boolean", "null"]},
+        "signupMembersCreateTenants": {"type": ["boolean", "null"]},
+        "externalPortals": {"type": ["boolean", "null"]},
+        "operatorServiceAccounts": {"type": ["boolean", "null"]},
+        "maxTokenLifetime": {"type": ["string", "null"]},
+        "eventSource": {"type": ["string", "null"]},
+        "extraEnv": {
+          "type": ["array", "null"],
+          "items": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string"}}}
+        },
+        "podLabels": {"type": ["object", "null"]},
+        "podAnnotations": {"type": ["object", "null"]},
+        "provisionerStatementTimeout": {"type": ["string", "null"]},
+        "isolationCheckEvery": {"type": ["string", "null"]},
+        "appReadyGrace": {"type": ["string", "null"]},
+        "dataCheckBudget": {"type": ["string", "null"]},
+        "isolationCheckBudget": {"type": ["string", "null"]},
+        "preStopSeconds": {"type": ["integer", "string", "null"], "minimum": 0, "pattern": "^[0-9]+$"},
+        "shutdownDelay": {"type": ["string", "null"]},
+        "terminationGracePeriodSeconds": {"type": ["integer", "string", "null"], "minimum": 0, "pattern": "^[0-9]+$"},
+        "resources": {"type": ["object", "null"]}
+      }
+    },
+    "assistant": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {"enabled": {"type": ["boolean", "null"]}}
+    },
+    "internalAPI": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "onPublicPort": {"type": ["boolean", "null"]},
+        "allowFrom": {"type": ["array", "null"], "items": {"type": "object"}},
+        "service": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {"type": {"type": ["string", "null"]}, "annotations": {"type": ["object", "null"]}}
+        }
+      }
+    },
+    "database": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "existingSecret": {"type": ["string", "null"]},
+        "migrateSecret": {"type": ["string", "null"]},
+        "url": {"type": ["string", "null"]},
+        "migrateUrl": {"type": ["string", "null"]},
+        "workerUrl": {"type": ["string", "null"]},
+        "runtimeRole": {"type": ["string", "null"]},
+        "migrate": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {
+            "activeDeadlineSeconds": {"type": ["integer", "string", "null"], "minimum": 0, "pattern": "^[0-9]+$"},
+            "backoffLimit": {"type": ["integer", "string", "null"], "minimum": 0, "pattern": "^[0-9]+$"},
+            "lockTimeout": {"type": ["string", "integer", "null"]},
+            "allowBreaking": {"type": ["boolean", "null"]},
+            "podLabels": {"type": ["object", "null"]},
+            "podAnnotations": {"type": ["object", "null"]},
+            "resources": {"type": ["object", "null"]}
+          }
+        }
+      }
+    },
+    "secrets": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "existingSecret": {"type": ["string", "null"]},
+        "kek": {"type": ["string", "null"]},
+        "internalToken": {"type": ["string", "null"]},
+        "keycloakClientSecret": {"type": ["string", "null"]},
+        "internalTokenPrevious": {"type": ["string", "null"]}
+      }
+    },
+    "keys": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "provider": {"type": ["string", "null"], "enum": ["local", "transit", "awskms", "gcpkms", "azurekv", null]},
+        "tenantKeys": {"type": ["boolean", "null"]},
+        "byokProviders": {"type": ["array", "string", "null"], "items": {"type": "string"}},
+        "transit": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {
+            "addr": {"type": ["string", "null"]},
+            "mount": {"type": ["string", "null"]},
+            "key": {"type": ["string", "null"]},
+            "namespace": {"type": ["string", "null"]},
+            "tokenSecret": {"type": ["string", "null"]},
+            "kubernetes": {
+              "type": ["object", "null"],
+              "additionalProperties": false,
+              "properties": {
+                "role": {"type": ["string", "null"]},
+                "mount": {"type": ["string", "null"]},
+                "audience": {"type": ["string", "null"]}
+              }
+            }
+          }
+        },
+        "aws": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {"keyId": {"type": ["string", "null"]}, "region": {"type": ["string", "null"]}}
+        },
+        "gcp": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {"key": {"type": ["string", "null"]}}
+        },
+        "azure": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {"keyUrl": {"type": ["string", "null"]}}
+        },
+        "previous": {"type": ["array", "null"], "items": {"type": "object"}, "description": "checked in templates/maturad.yaml"}
+      }
+    },
+    "smtp": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "addr": {"type": ["string", "null"]},
+        "from": {"type": ["string", "null"]},
+        "existingSecret": {"type": ["string", "null"]},
+        "security": {"type": ["string", "null"], "description": "starttls, tls or none (checked in templates/validate.yaml)"},
+        "maturadAddr": {"type": ["string", "null"]}
+      }
+    },
+    "keycloak": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": ["boolean", "null"]},
+        "issuer": {"type": ["string", "null"]},
+        "hostname": {"type": ["string", "null"]},
+        "adminURL": {"type": ["string", "null"]},
+        "image": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {
+            "repository": {"type": ["string", "null"]},
+            "tag": {"type": ["string", "number", "null"]},
+            "pullPolicy": {"type": ["string", "null"], "enum": ["Always", "IfNotPresent", "Never", null]}
+          }
+        },
+        "replicaCount": {"type": ["integer", "string", "null"], "minimum": 0, "pattern": "^[0-9]+$"},
+        "updateStrategy": {"type": ["string", "null"], "enum": ["RollingUpdate", "Recreate", null]},
+        "extraEnv": {
+          "type": ["array", "null"],
+          "items": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string"}}}
+        },
+        "extraArgs": {"type": ["array", "null"], "items": {"type": "string"}},
+        "podLabels": {"type": ["object", "null"]},
+        "podAnnotations": {"type": ["object", "null"]},
+        "affinity": {"type": ["object", "null"]},
+        "metrics": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {
+            "serviceMonitor": {
+              "type": ["object", "null"],
+              "additionalProperties": false,
+              "properties": {"enabled": {"type": ["boolean", "null"]}, "interval": {"type": ["string", "null"]}}
+            }
+          }
+        },
+        "database": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {"existingSecret": {"type": ["string", "null"]}}
+        },
+        "adminSecret": {"type": ["string", "null"]},
+        "importRealm": {"type": ["boolean", "null"]},
+        "socialProviders": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {
+            "google": {
+              "type": ["object", "null"],
+              "additionalProperties": false,
+              "properties": {"existingSecret": {"type": ["string", "null"]}, "hostedDomain": {"type": ["string", "null"]}}
+            },
+            "github": {
+              "type": ["object", "null"],
+              "additionalProperties": false,
+              "properties": {"existingSecret": {"type": ["string", "null"]}}
+            }
+          }
+        },
+        "resources": {"type": ["object", "null"]}
+      }
+    },
+    "trustedCA": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {"existingSecret": {"type": ["string", "null"]}}
+    },
+    "openfga": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": ["boolean", "null"]},
+        "url": {"type": ["string", "null"]},
+        "storeName": {"type": ["string", "null"]},
+        "presharedKeySecret": {"type": ["string", "null"]},
+        "image": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {
+            "repository": {"type": ["string", "null"]},
+            "tag": {"type": ["string", "number", "null"]},
+            "pullPolicy": {"type": ["string", "null"], "enum": ["Always", "IfNotPresent", "Never", null]}
+          }
+        },
+        "replicaCount": {"type": ["integer", "string", "null"], "minimum": 0, "pattern": "^[0-9]+$"},
+        "extraEnv": {
+          "type": ["array", "null"],
+          "items": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string"}}}
+        },
+        "podLabels": {"type": ["object", "null"]},
+        "podAnnotations": {"type": ["object", "null"]},
+        "datastore": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {
+            "engine": {"type": ["string", "null"], "enum": ["postgres", "memory", null]},
+            "existingSecret": {"type": ["string", "null"]}
+          }
+        },
+        "resources": {"type": ["object", "null"]}
+      }
+    },
+    "trustedProxies": {"type": ["array", "string", "null"], "items": {"type": "string"}},
+    "service": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {"type": ["string", "null"]},
+        "port": {"type": ["integer", "string", "null"], "minimum": 0, "pattern": "^[0-9]+$"}
+      }
+    },
+    "ingress": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": ["boolean", "null"]},
+        "className": {"type": ["string", "null"]},
+        "annotations": {"type": ["object", "null"]},
+        "directClientAddresses": {"type": ["boolean", "null"]},
+        "maturad": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {"host": {"type": ["string", "null"]}}
+        },
+        "keycloak": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {"host": {"type": ["string", "null"]}, "extraPaths": {"type": ["array", "null"]}}
+        },
+        "tls": {
+          "type": ["array", "null"],
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "secretName": {"type": ["string", "null"]},
+              "hosts": {"type": ["array", "null"], "items": {"type": "string"}}
+            }
+          }
+        }
+      }
+    },
+    "autoscaling": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": ["boolean", "null"]},
+        "minReplicas": {"type": ["integer", "string", "null"], "minimum": 0, "pattern": "^[0-9]+$"},
+        "maxReplicas": {"type": ["integer", "string", "null"], "minimum": 0, "pattern": "^[0-9]+$"},
+        "targetCPUUtilizationPercentage": {"type": ["integer", "string", "null"], "minimum": 0, "pattern": "^[0-9]+$"}
+      }
+    },
+    "podDisruptionBudget": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": ["boolean", "null"]},
+        "maxUnavailable": {"type": ["integer", "string", "null"]},
+        "minAvailable": {"type": ["integer", "string", "null"]}
+      }
+    },
+    "networkPolicy": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": ["boolean", "null"]},
+        "metricsFrom": {"type": ["array", "null"], "items": {"type": "object"}},
+        "ingressFrom": {"type": ["array", "null"], "items": {"type": "object"}},
+        "egress": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": ["boolean", "null"]},
+            "maturadTo": {"type": ["array", "null"], "items": {"type": "object"}},
+            "keycloakTo": {"type": ["array", "null"], "items": {"type": "object"}},
+            "privateCIDRs": {"type": ["array", "null"], "items": {"type": "string"}}
+          }
+        }
+      }
+    },
+    "metrics": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "serviceMonitor": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {"enabled": {"type": ["boolean", "null"]}, "interval": {"type": ["string", "null"]}}
+        },
+        "prometheusRule": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": ["boolean", "null"]},
+            "labels": {"type": ["object", "null"]},
+            "selector": {"type": ["string", "null"]},
+            "keycloakSelector": {"type": ["string", "null"]},
+            "runbookURL": {"type": ["string", "null"]},
+            "thresholds": {
+              "type": ["object", "null"],
+              "additionalProperties": false,
+              "properties": {
+                "errorRatio": {"type": ["number", "null"]},
+                "errorMinRequestRate": {"type": ["number", "null"]},
+                "latencyP95Seconds": {"type": ["number", "null"]},
+                "unsequencedEvents": {"type": ["number", "null"]},
+                "webhookLagEvents": {"type": ["number", "null"]},
+                "webhookAgeSeconds": {"type": ["number", "null"]},
+                "emailAgeSeconds": {"type": ["number", "null"]},
+                "poolSaturationRatio": {"type": ["number", "null"]},
+                "dependencyErrorRatio": {"type": ["number", "null"]},
+                "dependencyMinRequestRate": {"type": ["number", "null"]},
+                "keyServiceErrors": {"type": ["number", "null"]},
+                "bindingRequestedSeconds": {"type": ["number", "null"]},
+                "roleChangeAgeSeconds": {"type": ["number", "null"]},
+                "appBindingWaitingSeconds": {"type": ["number", "null"]},
+                "appDataHeldSeconds": {"type": ["number", "null"]},
+                "isolationCheckStaleSeconds": {"type": ["number", "null"]},
+                "auditSinkLagEvents": {"type": ["number", "null"]},
+                "tenantDeletingSeconds": {"type": ["number", "null"]},
+                "directoryDeletionAgeSeconds": {"type": ["number", "null"]},
+                "permissionSyncLagSeconds": {"type": ["number", "null"]},
+                "billingExportAgeSeconds": {"type": ["number", "null"]},
+                "keycloakSignInErrorRatio": {"type": ["number", "null"]},
+                "keycloakSignInMinRequestRate": {"type": ["number", "null"]}
+              }
+            }
+          }
+        },
+        "grafanaDashboard": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": ["boolean", "null"]},
+            "labels": {"type": ["object", "null"]},
+            "annotations": {"type": ["object", "null"]}
+          }
+        }
+      }
+    },
+    "backup": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": ["boolean", "null"]},
+        "schedule": {"type": ["string", "null"]},
+        "image": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {
+            "repository": {"type": ["string", "null"]},
+            "tag": {"type": ["string", "number", "null"]},
+            "pullPolicy": {"type": ["string", "null"], "enum": ["Always", "IfNotPresent", "Never", null]}
+          }
+        },
+        "database": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {"existingSecret": {"type": ["string", "null"]}}
+        },
+        "databases": {"type": ["string", "null"]},
+        "encryption": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {
+            "recipient": {"type": ["string", "null"]},
+            "recipientSecret": {"type": ["string", "null"]},
+            "identitySecret": {"type": ["string", "null"]},
+            "allowUnencrypted": {"type": ["boolean", "null"]}
+          }
+        },
+        "signing": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {"keySecret": {"type": ["string", "null"]}, "verifyKeySecret": {"type": ["string", "null"]}}
+        },
+        "retentionDays": {"type": ["integer", "string", "null"], "minimum": 0, "pattern": "^[0-9]+$"},
+        "persistence": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {
+            "existingClaim": {"type": ["string", "null"]},
+            "size": {"type": ["string", "null"]},
+            "storageClassName": {"type": ["string", "null"]}
+          }
+        },
+        "copy": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {
+            "image": {
+              "type": ["object", "null"],
+              "additionalProperties": false,
+              "properties": {"repository": {"type": ["string", "null"]}, "tag": {"type": ["string", "number", "null"]}}
+            },
+            "command": {"type": ["array", "null"], "items": {"type": "string"}},
+            "args": {"type": ["array", "null"], "items": {"type": "string"}},
+            "env": {
+              "type": ["array", "null"],
+              "items": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string"}}}
+            },
+            "envFrom": {"type": ["array", "null"], "items": {"type": "object"}},
+            "resources": {"type": ["object", "null"]}
+          }
+        },
+        "restoreTest": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": ["boolean", "null"]},
+            "schedule": {"type": ["string", "null"]},
+            "databaseSecret": {"type": ["string", "null"]},
+            "tokenSecret": {"type": ["string", "null"]},
+            "maxAgeHours": {"type": ["integer", "string", "null"], "minimum": 0, "pattern": "^[0-9]+$"}
+          }
+        },
+        "backoffLimit": {"type": ["integer", "string", "null"], "minimum": 0, "pattern": "^[0-9]+$"},
+        "activeDeadlineSeconds": {"type": ["integer", "string", "null"], "minimum": 0, "pattern": "^[0-9]+$"},
+        "podSecurityContext": {"type": ["object", "null"]},
+        "podLabels": {"type": ["object", "null"]},
+        "podAnnotations": {"type": ["object", "null"]},
+        "resources": {"type": ["object", "null"]}
+      }
+    },
+    "restore": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "reconcile": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": ["boolean", "null"]},
+            "activeDeadlineSeconds": {"type": ["integer", "string", "null"], "minimum": 0, "pattern": "^[0-9]+$"}
+          }
+        }
+      }
+    },
+    "podSecurityContext": {"type": ["object", "null"]},
+    "securityContext": {"type": ["object", "null"]},
+    "nodeSelector": {"type": ["object", "null"]},
+    "tolerations": {"type": ["array", "null"], "items": {"type": "object"}},
+    "affinity": {"type": ["object", "null"]},
+    "enabled": {"type": ["boolean", "null"], "description": "for a parent chart's condition; not read here"}
+  }
+}

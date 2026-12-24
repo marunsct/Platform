@@ -10,6 +10,9 @@
 {{- if not (has .datastore.engine (list "postgres" "memory")) }}
 {{- fail "openfga.datastore.engine must be postgres or memory" }}
 {{- end }}
+{{- if and (not .presharedKeySecret) (ne $.Values.env "development") }}
+{{- fail "openfga.enabled needs openfga.presharedKeySecret (key: key, openssl rand -hex 32) outside env=development: without a key, whoever reaches OpenFGA reads and changes every permission" }}
+{{- end }}
 {{- end }}
 apiVersion: apps/v1
 kind: Deployment
@@ -39,6 +42,9 @@ spec:
       initContainers:
         - name: migrate                           # creates or upgrades OpenFGA's tables; safe to repeat
           image: {{ include "matura.image" (list . .Values.openfga.image.repository .Values.openfga.image.tag) | quote }}
+          {{- with .Values.openfga.image.pullPolicy }}
+          imagePullPolicy: {{ . }}
+          {{- end }}
           args: ["migrate"]
           securityContext: {{- toYaml .Values.securityContext | nindent 12 }}
           resources: {{- toYaml .Values.openfga.resources | nindent 12 }}
@@ -60,6 +66,9 @@ spec:
       containers:
         - name: openfga
           image: {{ include "matura.image" (list . .Values.openfga.image.repository .Values.openfga.image.tag) | quote }}
+          {{- with .Values.openfga.image.pullPolicy }}
+          imagePullPolicy: {{ . }}
+          {{- end }}
           args: ["run"]
           securityContext: {{- toYaml .Values.securityContext | nindent 12 }}
           ports:

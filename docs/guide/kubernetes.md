@@ -902,8 +902,8 @@ your own to it.
 
 The image moves to Keycloak 26.8. Back up the `keycloak` database first, and read Keycloak's
 [upgrading guide](https://www.keycloak.org/docs/latest/upgrading/index.html) for what applies to settings you added
-yourself. Shut every Keycloak pod down and start the new ones together
-(`kubectl scale deploy/matura-keycloak --replicas=0` before `helm upgrade`): 26.8 does not support a rolling upgrade from older releases.
+yourself. Shut every Keycloak pod down before the new ones start
+(`--set keycloak.updateStrategy=Recreate` for this upgrade): 26.8 does not support a rolling upgrade from older releases.
 
 The realm is imported only once, so an existing `matura` realm needs two changes by hand, after the new version has
 started. Without the first, maturad's session, MFA, SSO, agent and app-client calls fail with 401; without the
@@ -1015,12 +1015,13 @@ Off by default; maturad's permission endpoints then answer 501. To turn them on,
 ```sh
   --set openfga.enabled=true \
   --set openfga.datastore.existingSecret=openfga-db \     # key uri: postgres://openfga:…@db:5432/openfga
-  --set openfga.presharedKeySecret=openfga-key            # key key: openssl rand -hex 32 (maturad sends it)
+  --set openfga.presharedKeySecret=openfga-key            # key key: openssl rand -hex 32
 ```
 
 or point maturad at an OpenFGA you run yourself with `--set openfga.url=http://openfga.example:6004`. OpenFGA runs
 two replicas against its own Postgres database (an init container runs `openfga migrate`); a network policy lets
-only maturad reach it. `openfga.datastore.engine=memory` is for throwaway test installs (one replica; maturad writes
+only maturad reach it. Not every network plugin enforces such policies, so outside `env=development` the chart requires
+the key: without one, any pod that reaches OpenFGA can read and change every permission. `openfga.datastore.engine=memory` is for throwaway test installs (one replica; maturad writes
 its facts again when the store disappears, but tuples apps wrote are lost). How tenants and apps share the store:
 [technical specification §18](../spec/02-technical-specification.md).
 
@@ -1033,12 +1034,11 @@ network). With `ingress.enabled` outside `env=development` the chart refuses to 
   --set 'trustedProxies={10.244.0.0/16}'
 ```
 
-maturad then takes the client address from `X-Forwarded-For` (`MATURA_TRUSTED_PROXIES`), and Keycloak believes
-forwarded headers only from those addresses (`KC_PROXY_TRUSTED_ADDRESSES`). Without it, tenant IP allow-lists and the
-audit log see the ingress pod, and every client shares one rate-limit budget. List only addresses that clients cannot
-connect from directly. Only if your ingress hands each client's own address to the pods (a pass-through that keeps the
-source address, with no `X-Forwarded-For` to believe), set `ingress.directClientAddresses=true` instead. Behind a
-proxy of your own that is not the chart's ingress, set `trustedProxies` too; the chart cannot check that one, but
+maturad (`MATURA_TRUSTED_PROXIES`) and Keycloak (`KC_PROXY_TRUSTED_ADDRESSES`) then believe `X-Forwarded-For` from those
+addresses only. Without it, tenant IP allow-lists and the audit log see the ingress pod, and every client shares one
+rate-limit budget. List only addresses that clients cannot connect from directly. If your ingress hands each client's
+own address to the pods (a pass-through that keeps the source address), set `ingress.directClientAddresses=true`
+instead. Behind a proxy that is not the chart's ingress, set `trustedProxies` too: the chart cannot check that one, but
 maturad counts requests it did not believe (`matura_untrusted_forwarded_requests_total`), and the readiness control
 [`install-trusted-proxies`](readiness.md#install-trusted-proxies) fails when it sees them and trusts no proxy.
 
@@ -1170,8 +1170,7 @@ pull with `helm template … | grep 'image:'`. The cluster, PostgreSQL, the mail
 - `priorityClassName` applies to every pod; `maturad`, `keycloak`, `openfga` and `database.migrate` take `podLabels`
   and `podAnnotations`; `keycloak.extraEnv`, `keycloak.extraArgs`, `keycloak.affinity` and `openfga.extraEnv` add to
   those components. `nodeSelector` and `tolerations` apply to all, `affinity` to maturad and the migration Job.
-- The chart has no values schema: a mistyped value name is ignored without a word, so compare your file with
-  `values.yaml`.
+- The chart refuses setting names it does not know, and values of the wrong kind (`values.schema.json`).
 - Network policies allow only the HTTP ports, maturad's [internal API](#the-internal-api) (6007) from Keycloak,
   Keycloak's cache port between Keycloak pods, and OpenFGA from maturad. maturad's metrics port (6006) is reachable from the `monitoring` namespace only; change that with
   `networkPolicy.metricsFrom` (a list of NetworkPolicy peers). [Restricting traffic](#restricting-traffic) narrows the
@@ -1185,7 +1184,5 @@ pull with `helm template … | grep 'image:'`. The cluster, PostgreSQL, the mail
 - `metrics.prometheusRule.enabled` adds alert rules and `metrics.grafanaDashboard.enabled` a Grafana dashboard, both
   off by default ([monitoring](alerts.md)).
 
-Check the chart with `deploy/test.sh` (`helm lint`, `helm template`, refusals, kubeconform and kube-score) and the
-alert rules with `deploy/helm/matura/ci/test-alerts.sh`. The chart has not yet been installed on a real cluster as part
-of release testing.
+`deploy/test.sh` checks the chart. It has not yet been installed on a real cluster as part of release testing.
 Backups: [backup.md](backup.md).

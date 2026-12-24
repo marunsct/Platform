@@ -143,11 +143,11 @@ export function TenantSupport({ tid, tenant }: { tid: string; tenant: Tenant | u
                     <Button loading={end.isPending} onClick={() => end.mutate(current.id)}>
                       {active ? "End now" : "Withdraw request"}
                     </Button>
-                  ) : (
+                  ) : tenant.support_access !== "off" ? (
                     <Button variant="primary" onClick={() => setAsking(true)}>
                       Request support access
                     </Button>
-                  )}
+                  ) : null}
                 </div>
               </Card>
             );

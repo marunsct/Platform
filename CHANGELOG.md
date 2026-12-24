@@ -190,6 +190,10 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   (`ingress.directClientAddresses=true` only if client addresses reach the pods unchanged).
 - **Helm chart, metrics:** port 6006 moved from the public Service to `<release>-matura-metrics`. Point scrape
   settings of your own there.
+- **Helm chart, mistakes it refuses.** Setting names it does not know and values of the wrong kind (`values.schema.json`):
+  run `helm lint` with your values first. OpenFGA without `openfga.presharedKeySecret` outside development. An upgrade
+  whose migrations would stop the maturad that is serving, unless `database.migrate.allowBreaking` is set
+  ([upgrade guide](docs/guide/upgrade.md#which-versions-can-serve-a-database)).
 - **Helm chart, identity and drains:** maturad runs as a ServiceAccount of its own: bind cloud and OpenBao roles to
   it. The disruption budget is now `maxUnavailable: 1`; a values file that sets `minAvailable` keeps that.
 - **Audit verification:** `audit:verify` answers the stored result of a background check; add `?full=true` to check
@@ -296,6 +300,21 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Changed behaviour that apps, scripts and administrators notice
 
+- **Replacing retention or the security policy says its switch:** `PUT …/retention` without `legal_hold`, and
+  `PUT …/security-policy` without `require_mfa`, is 422 and changes nothing. Before, left out meant off. Scripts that send
+  part of the settings must send all of them.
+- **Manifests:** `integration.profile: gateway` is refused (422) for an app that does not already say it: the gateway is not
+  available in this release. An app that says it keeps it, and people read that Matura does not check it.
+- **Audit log:** each replica runs one full verification (`audit:verify?full=true`) and one export of a chain at a time, and
+  at most four of each; more are 429 with `Retry-After`. The stored result of the last verification is answered as before.
+- **Every list pages alike:** `cursor` and `limit` (100 unless said, more than 1,000 is taken as 1,000, no number is 400), and
+  `next_cursor` only when there is more; the audit lists alone answer `null` on their last page. New for
+  `/admin/v1/users` (`after` still works, for one release), `/admin/v1/tenants` (100 a page, was 50; a wrong cursor is
+  400, was 422), `/admin/v1/evidence`, billing dead letters and data runs.
+- **Read one again after a 412:** `GET /v1/tenants/{tid}/members/{uid}`, `GET …/workspaces/{wid}` and
+  `GET /admin/v1/apps/{slug}/roles/{name}` answer the `ETag` that a change takes as `If-Match`.
+- **The first save of settings is checked too.** `If-Match: "0"` (the version of a security policy, retention, portal or
+  assistant settings never saved) is refused with 412 once someone else has saved them.
 - **SDKs, tokens:** all three refuse a token issued more than the leeway (30 s) in the future (Python did). With a
   revocation set they also refuse a token without `iat`, let a revocation cover tokens issued up to 5 seconds after it, as
   maturad does, and keep revocations as long as the loaded list says. Go `VerifyClaims` checks revocations too.
@@ -799,6 +818,16 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Fixed
 
+- **README:** the Kubernetes command names `trustedProxies`, tags the images by commit and needs no mail login; the quick
+  start says who to sign in as.
+- `make test` stops with a message when it has no PostgreSQL to test against. The Compose health checks ask PostgreSQL
+  over TCP, maturad starts again if it fails there, and the data agent's example waits for a database that answers.
+- Portal: invitation dialogs say whether this installation sends email (`mail` in `/portal/config.json`); an
+  organisation's audit log leaves its own address out of each target; the operator's pages say organisation throughout,
+  offer no support request where the organisation allows none, and no longer show Suspend as the main action. On a phone,
+  sign-up links and a manifest's changes are readable. Update from manifest can start from the stored manifest.
+- Backups: one that fails or is killed no longer fills the volume, the chart prunes before each backup too, and what a
+  killed restore test left does not fail the next.
 - Portal: a page whose requests found out together that a sign-in was needed could start several, and the first to come
   back was refused with "state mismatch". One leaves for all.
 - **SDKs:** a Go `Client` written as a literal has the 10-second limit. The TypeScript client refuses `.` and `..` as a
@@ -993,6 +1022,11 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Added
 
+- **[AGENTS.md](AGENTS.md)** for coding agents (layout, tests, rules, integrating an app) and `llms.txt`, an index of the
+  guides. The README starts maturad without Docker too, and names the supported browsers.
+- **Helm chart:** `restore.reconcile.enabled` starts everything but maturad after a restore and runs `maturad reconcile`
+  ([backups](docs/guide/backup.md#reconcile-after-a-restore)); `keycloak.updateStrategy`; pull policies for Keycloak and
+  OpenFGA.
 - **SDKs:** `RolePermissions` gives the verifier the permissions of tokens with `perms_ref`; a ready source reads
   `matura_app_role` and keeps it 60 seconds. `CheckRuntimeRole` tells whether row-level security binds the database role.
   Python: `Revocations.load_sync` and `poll_in_thread` for apps without an event loop, and `on_principal` may return

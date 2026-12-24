@@ -12,7 +12,7 @@ import { keys } from "./queries";
 import { signupLinksKey } from "./signupKey";
 import { Card, errorText, formatDate } from "./states";
 import type { NewSignupLink, SignupLink, SignupLinkState } from "../lib/types";
-import { Badge, Button, ConfirmDialog, CopyField, Dialog, Field, Input, Select, Table, Td, Th, THead, Tr, useToast, type Tone } from "../ui";
+import { Badge, Button, ConfirmDialog, CopyField, DataTable, Dialog, Field, Input, Select, useToast, type Tone } from "../ui";
 
 export { signupLinksKey };
 
@@ -302,7 +302,7 @@ export function SignupLinks({
           </p>
         </div>
         {data?.allowed ? (
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             {open.length ? (
               <Button variant="danger" onClick={() => setEndingAll(true)}>
                 Turn off self sign-up
@@ -317,48 +317,41 @@ export function SignupLinks({
       {links.isError ? <p className="text-[13px] text-danger">{errorText(links.error)}</p> : null}
       {data && !data.allowed ? <p className="text-[13px] text-fg-muted">Sign-up links are turned off for this organisation by the installation or its plan.</p> : null}
       {data?.items.length ? (
-        <Table>
-          <THead>
-            <tr>
-              <Th>Label</Th>
-              <Th>Made by</Th>
-              <Th>Expires</Th>
-              <Th>Used</Th>
-              <Th>State</Th>
-              <Th className="w-24" aria-label="Actions" />
-            </tr>
-          </THead>
-          <tbody>
-            {data.items.map((l) => (
-              <Tr key={l.id}>
-                <Td>
+        <DataTable
+          label="Sign-up links"
+          rows={data.items}
+          rowKey={(l) => l.id}
+          columns={[
+            {
+              id: "label",
+              header: "Label",
+              priority: 1,
+              cell: (l) => (
+                <div className="w-full">
                   <div className="font-medium text-fg">{l.label}</div>
                   {l.url ? <CopyField label={`Address of ${l.label}`} value={l.url} hint={ANYONE} /> : null}
-                </Td>
-                <Td className="text-fg-muted">{l.created_by_email ?? "—"}</Td>
-                <Td>{formatDate(l.expires_at)}</Td>
-                <Td className="tabular-nums">
-                  {l.used} / {l.max_uses}
-                </Td>
-                <Td>
-                  <Badge tone={stateTone[l.state]}>{stateWord[l.state]}</Badge>
-                </Td>
-                <Td className="text-right">
-                  {l.state !== "revoked" || l.members ? (
-                    <Button
-                      onClick={() => {
-                        setRemoveToo(false);
-                        setEnding(l);
-                      }}
-                    >
-                      {l.state === "revoked" ? "Remove members" : "End link"}
-                    </Button>
-                  ) : null}
-                </Td>
-              </Tr>
-            ))}
-          </tbody>
-        </Table>
+                </div>
+              ),
+            },
+            { id: "by", header: "Made by", className: "text-fg-muted", cell: (l) => l.created_by_email ?? "—" },
+            { id: "expires", header: "Expires", cell: (l) => formatDate(l.expires_at) },
+            { id: "used", header: "Used", className: "tabular-nums", cell: (l) => `${l.used} / ${l.max_uses}` },
+            { id: "state", header: "State", cell: (l) => <Badge tone={stateTone[l.state]}>{stateWord[l.state]}</Badge> },
+          ]}
+          actions={(l) =>
+            l.state !== "revoked" || l.members
+              ? [
+                  {
+                    label: l.state === "revoked" ? "Remove members" : "End link",
+                    onSelect: () => {
+                      setRemoveToo(false);
+                      setEnding(l);
+                    },
+                  },
+                ]
+              : []
+          }
+        />
       ) : null}
       <NewLinkDialog
         key={nth}

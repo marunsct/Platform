@@ -8,7 +8,8 @@ A release is made by pushing a tag. `.github/workflows/release.yml` then runs ev
 | Control plane image, linux/amd64 and linux/arm64 | `ghcr.io/<owner>/maturad:X.Y.Z` |
 | Keycloak with Matura's extension, linux/amd64 and linux/arm64 | `ghcr.io/<owner>/matura-keycloak:X.Y.Z` |
 | Helm chart | `oci://ghcr.io/<owner>/charts/matura`, version `X.Y.Z` |
-| GitHub release | the changelog's notes, with the chart attached |
+| Command-line tools (`matura`, `matura-conformance`) as an image, linux/amd64 and linux/arm64 | `ghcr.io/<owner>/matura-cli:X.Y.Z` |
+| GitHub release | the changelog's notes, with the chart and the tools' binaries attached, and `checksums.txt` with its signature |
 
 Images carry an SBOM and build provenance as attestations. Images and chart are signed with
 [cosign](https://docs.sigstore.dev/), keyless: the signature names the release workflow and the tag. No signing key
@@ -29,15 +30,17 @@ or registry password is stored in the repository; the workflow uses its own shor
 
 A tag such as `vX.Y.Z-rc.1` makes a pre-release. The chart's versions must say `X.Y.Z` (or the same with a suffix);
 the published chart and images take the tag's full version. Without a changelog section of its own, a pre-release
-takes the notes under `## Unreleased`. No `latest` tag is pushed.
+takes that of `X.Y.Z`, or else the notes under `## Unreleased`. The release page shows the first 100,000 characters of
+the notes and links to the rest: GitHub takes 125,000. No `latest` tag is pushed.
 
-If a job fails, fix the cause and re-run the failed jobs. Once anything has been published under a version, do not
+The images are published first, then the chart and the tools, then the release. If a job fails, fix the cause and re-run
+**the failed jobs only**: running all of them again replaces images that are already public. Once anything has been published under a version, do not
 move its tag: release the next version.
 
 ### First release of a repository
 
-`ghcr.io` creates packages as private. After the first release, make `maturad`, `matura-keycloak` and `charts/matura`
-public in each package's settings (or give clusters a pull secret). A fork releases to its own owner, and its chart
+`ghcr.io` creates packages as private. After the first release, make `maturad`, `matura-keycloak`, `matura-cli` and
+`charts/matura` public in each package's settings (or give clusters a pull secret). A fork releases to its own owner, and its chart
 installs its own images.
 
 ## Go SDK tags
@@ -61,12 +64,20 @@ The TypeScript and Python packages are not published by this workflow.
 ```sh
 identity=https://github.com/<owner>/Platform/.github/workflows/release.yml@refs/tags/vX.Y.Z
 issuer=https://token.actions.githubusercontent.com
-for artefact in maturad matura-keycloak charts/matura; do
+for artefact in maturad matura-keycloak matura-cli charts/matura; do
   cosign verify "ghcr.io/<owner>/$artefact:X.Y.Z" --certificate-identity "$identity" --certificate-oidc-issuer "$issuer"
 done
 docker buildx imagetools inspect ghcr.io/<owner>/maturad:X.Y.Z --format '{{ json .SBOM }}'
 docker buildx imagetools inspect ghcr.io/<owner>/maturad:X.Y.Z --format '{{ json .Provenance }}'
 docker run --rm ghcr.io/<owner>/maturad:X.Y.Z version
+```
+
+The binaries, from the folder you downloaded them to with `checksums.txt` and `checksums.txt.sigstore.json`:
+
+```sh
+cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json \
+  --certificate-identity "$identity" --certificate-oidc-issuer "$issuer"
+sha256sum --check --ignore-missing checksums.txt
 ```
 
 ## Checks and dependency updates

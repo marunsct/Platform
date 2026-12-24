@@ -509,11 +509,11 @@ func TestSecurityPolicy(t *testing.T) {
 
 	// validation
 	for _, bad := range []map[string]any{
-		{"session_max_age": 10},
-		{"session_max_age": 3600, "idle_timeout": 7200},
-		{"allowed_email_domains": []string{"not a domain"}},
-		{"ip_allowlist": []string{"10.0.0.0/33"}},
-		{"ip_allowlist": []string{"10.0.0.0/8"}}, // would lock alice (127.0.0.1) out
+		{"require_mfa": false, "session_max_age": 10},
+		{"require_mfa": false, "session_max_age": 3600, "idle_timeout": 7200},
+		{"require_mfa": false, "allowed_email_domains": []string{"not a domain"}},
+		{"require_mfa": false, "ip_allowlist": []string{"10.0.0.0/33"}},
+		{"require_mfa": false, "ip_allowlist": []string{"10.0.0.0/8"}}, // would lock alice (127.0.0.1) out
 	} {
 		alice.must(http.StatusUnprocessableEntity, "PUT", base, bad)
 	}
@@ -545,7 +545,7 @@ func TestSecurityPolicy(t *testing.T) {
 	alice.must(http.StatusCreated, "POST", inv, map[string]any{"email": "erin@eu.example.test"})
 
 	// an allow-list without the caller's address: members are refused, operators are not, non-members still get 404
-	p = op.must(http.StatusOK, "PUT", base, map[string]any{"ip_allowlist": []string{"10.0.0.0/8"}})
+	p = op.must(http.StatusOK, "PUT", base, map[string]any{"require_mfa": false, "ip_allowlist": []string{"10.0.0.0/8"}})
 	if p["version"].(float64) <= ver || p["require_mfa"] != false {
 		t.Fatalf("operator put: %v", p)
 	}
@@ -571,6 +571,6 @@ func TestSecurityPolicy(t *testing.T) {
 	}
 
 	// lifting the list lets members back in at once on this replica
-	op.must(http.StatusOK, "PUT", base, map[string]any{})
+	op.must(http.StatusOK, "PUT", base, map[string]any{"require_mfa": false})
 	alice.must(http.StatusOK, "GET", "/v1/tenants/"+aid, nil)
 }

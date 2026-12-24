@@ -110,6 +110,10 @@ spec:
                   exec bash /opt/matura/backup.sh restore-test "$dir"{{ if $b.restoreTest.tokenSecret }} --report "$REPORT_URL"{{ end }}
                 {{- else }}
                 - |
+                  {{- /* before it too: a full volume would otherwise fail every backup, and never be pruned */}}
+                  {{- if gt (int $b.retentionDays) 0 }}
+                  bash /opt/matura/backup.sh prune /backups {{ int $b.retentionDays }} || true
+                  {{- end }}
                   bash /opt/matura/backup.sh backup "/backups/$(date -u +%Y-%m-%dT%H%M%SZ)"
                   {{- if gt (int $b.retentionDays) 0 }}
                   bash /opt/matura/backup.sh prune /backups {{ int $b.retentionDays }}

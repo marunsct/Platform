@@ -1,4 +1,8 @@
 **/node_modules
+.git
+bin/
+# your own settings, which may hold passwords (deploy/compose/.env)
+**/.env
 # scripts/e2e.sh: browsers, caches and results are not part of any image
 e2e/.*
 e2e/test-results

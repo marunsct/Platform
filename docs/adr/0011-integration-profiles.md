@@ -26,9 +26,9 @@ at. Three things followed:
 
    | Profile | The app must | Matura guarantees |
    |---|---|---|
-   | `gateway` | be reachable only through the gateway | only signed-in members who hold a role in the app reach it; the organisation and permissions are in headers |
+   | `gateway` (planned, not built: [ADR 0013](0013-matura-gateway.md)) | be reachable only through the gateway | nothing until it is built: a manifest that newly says it is refused (422) |
    | `oidc` | have a generic OIDC login and check the token | the token names one organisation and the person's permissions there |
-   | `directory` | also keep the contract tables (itself, or through `matura-sync`) | people and removals arrive within seconds; the change feed repairs gaps |
+   | `directory` | also keep the contract tables | people and removals arrive within seconds; the change feed repairs gaps |
    | `placement` | also route to per-organisation storage | storage that only that organisation's credentials reach |
 
 2. **The profile is the app's statement, not a measurement.** It does not change `tenancy` or `services`, which keep

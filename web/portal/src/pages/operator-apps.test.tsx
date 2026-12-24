@@ -103,6 +103,14 @@ describe("an app's manifest", () => {
     expect(calls.filter((c) => c.startsWith("PUT "))).toEqual(["PUT /admin/v1/apps/notes?dry_run=true", "PUT /admin/v1/apps/notes?dry_run=true", "PUT /admin/v1/apps/notes"]);
   });
 
+  it("starts from the stored manifest when asked to", async () => {
+    renderPortal("/operator/apps/notes", routes());
+    fireEvent.click(await screen.findByRole("button", { name: "Update from manifest" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start from the stored manifest" }));
+    expect(JSON.parse((screen.getByLabelText("Manifest") as HTMLTextAreaElement).value)).toEqual(notes.manifest);
+    expect(screen.queryByRole("button", { name: "Start from the stored manifest" })).toBeNull();
+  });
+
   it("says what the app holds and who deletes it, and that a changed map is approved again", async () => {
     const data = { version: 1, services: { main: { delete: { by: "matura" }, tables: [{ name: "public.note" }, { name: "public.notebook" }] } }, outside: [{ what: "Traces", who: "customer" }] };
     renderPortal(
@@ -136,7 +144,7 @@ describe("an app's manifest", () => {
     paste('{"slug":"notes"}');
     press("Preview changes");
     const line = within(await screen.findByRole("region", { name: "How this app joins Matura" }));
-    expect(line.getByText(/Only signed-in members who hold a role/)).toBeTruthy();
+    expect(line.getByText(/Matura does not check this; your own proxy must/)).toBeTruthy();
     expect(line.getByText(/Protected at the door only/)).toBeTruthy();
     expect(line.getByText("changes what people are told")).toBeTruthy();
   });

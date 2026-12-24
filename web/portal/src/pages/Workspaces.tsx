@@ -23,7 +23,7 @@ function NameDialog({ open, title, initial, submitLabel, onClose, onSave }: { op
   }
   return (
     <FormDialog open={open} onClose={onClose} title={title} submitLabel={submitLabel} disabled={!name.trim()} onSubmit={() => onSave(name.trim())}>
-      <Field label="Name">{(id) => <Input id={id} value={name} onChange={(e) => setName(e.target.value)} autoFocus maxLength={200} placeholder="e.g. Marketing" />}</Field>
+      <Field label="Name">{(id) => <Input id={id} value={name} onChange={(e) => setName(e.target.value)} autoFocus maxLength={120} placeholder="e.g. Marketing" />}</Field>
     </FormDialog>
   );
 }

@@ -341,9 +341,9 @@ func run(ctx context.Context, log *slog.Logger) error {
 	}
 	server.RequireOperatorSecondFactor(secondFactor)
 	server.SetInvitations(api.Invitations{AcceptURL: cfg.InviteAcceptURL, PublicURL: cfg.PublicURL,
-		Product: cfg.ProductName,
-		Issuer:  cfg.Issuer, ClientID: cfg.PortalClientID})
-	server.SetPortal(portal.Config{Auth: cfg.Auth, Issuer: cfg.Issuer, ClientID: cfg.PortalClientID})
+		Product: cfg.ProductName, Issuer: cfg.Issuer, ClientID: cfg.PortalClientID})
+	server.SetPortal(portal.Config{Auth: cfg.Auth, Issuer: cfg.Issuer, ClientID: cfg.PortalClientID,
+		Mail: cfg.SMTPAddr != ""})
 	server.SetReadiness(readiness.Install{Product: cfg.ProductName, Env: cfg.Env, Auth: cfg.Auth,
 		KEKConfigured: cfg.KEK != "" || (cfg.KEKProvider != "" && cfg.KEKProvider != "local"), KEKProvider: cfg.KEKProvider,
 		TenantKeys: sealing, SMTPConfigured: cfg.SMTPAddr != "", MetricsEnabled: cfg.MetricsAddr != "",

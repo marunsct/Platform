@@ -29,7 +29,7 @@ test-db:
 	@scripts/test-postgres.sh
 
 test:
-	eval "$$(scripts/test-postgres.sh)" && go test -count=1 ./...
+	url="$$(scripts/test-postgres.sh)" && eval "$$url" && test -n "$$MATURA_TEST_DATABASE_URL" && go test -count=1 ./...
 
 up:
 	docker compose -f deploy/compose/compose.yaml up --build

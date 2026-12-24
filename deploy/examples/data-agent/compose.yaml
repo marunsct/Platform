@@ -37,6 +37,10 @@ services:
 
   db:
     image: postgres:16
+    healthcheck:                             # over TCP: the image's first start answers on the socket before it is ready
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+      interval: 2s
+      retries: 30
     # One direct connection per run: the agent's address names the database, never a pooler in transaction mode.
 
 volumes:

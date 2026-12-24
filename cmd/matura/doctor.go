@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -186,7 +187,7 @@ func examineSignIn(ctx context.Context, base string, dev bool, say func(check, s
 		say("sign-in", broken, how+": "+err.Error(), signIn)
 		return skip(rest...)
 	}
-	say("sign-in", healthy, fmt.Sprintf("%s, by %s", who.User.Email, how), "")
+	say("sign-in", healthy, fmt.Sprintf("%s, by %s", cmp.Or(who.User.Email, "a person without an address"), how), "")
 	switch {
 	case who.NeedsSecondFactor:
 		say("operator", healthy, "the account holds the operator role", "")

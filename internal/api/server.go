@@ -98,6 +98,8 @@ type Server struct {
 	launchKeys launchKeyCache
 	// levels are the isolation levels organisations are shown, held for a minute (levels.go)
 	levels levelCache
+	// auditChecks and auditExports are the audit chains being read whole for a request (auditgate.go)
+	auditChecks, auditExports chainGate
 }
 
 // seenProfile remembers a profile already written; it is re-checked after a minute so a deactivated account stops
@@ -293,9 +295,11 @@ func (s *Server) Handler() http.Handler {
 	s.handle(api, "POST /v1/tenants/{tid}/support-access/{id}", s.supportAccessDecision) // {id}:approve, :deny, :revoke
 	s.handle(api, "GET /v1/tenants/{tid}/workspaces", s.listWorkspaces)
 	s.handle(api, "POST /v1/tenants/{tid}/workspaces", s.createWorkspace)
+	s.handle(api, "GET /v1/tenants/{tid}/workspaces/{wid}", s.getWorkspace)
 	s.handle(api, "PATCH /v1/tenants/{tid}/workspaces/{wid}", s.patchWorkspace)
 	s.handle(api, "GET /v1/tenants/{tid}/members", s.listMembers)
 	s.handle(api, "POST /v1/tenants/{tid}/members", s.addMember)
+	s.handle(api, "GET /v1/tenants/{tid}/members/{uid}", s.getMember)
 	s.handle(api, "PATCH /v1/tenants/{tid}/members/{uid}", s.patchMember)
 	s.handle(api, "DELETE /v1/tenants/{tid}/members/{uid}", s.removeMember)
 	s.handle(api, "GET /v1/tenants/{tid}/launcher", s.launcher)
@@ -367,6 +371,7 @@ func (s *Server) Handler() http.Handler {
 	s.handle(api, "PUT /admin/v1/apps/{slug}", s.applyApp)
 	s.handle(api, "GET /v1/apps/{slug}/roles", s.listRoles)
 	s.handle(api, "POST /admin/v1/apps/{slug}/roles", s.createRole)
+	s.handle(api, "GET /admin/v1/apps/{slug}/roles/{name}", s.getRole)
 	s.handle(api, "PATCH /admin/v1/apps/{slug}/roles/{name}", s.patchRole)
 	s.handle(api, "DELETE /admin/v1/apps/{slug}/roles/{name}", s.deleteRole)
 	s.handle(api, "GET /admin/v1/plans", s.listPlans)
@@ -1199,14 +1204,18 @@ func pathUUID(w http.ResponseWriter, r *http.Request, name string) (uuid.UUID, b
 	return id, true
 }
 
+// ifMatch reads If-Match: 0 when it is not given, store.VersionUnsaved for "0", the version of settings never saved.
 func ifMatch(r *http.Request) (int64, error) {
 	h := strings.Trim(strings.TrimPrefix(r.Header.Get("If-Match"), "W/"), `"`)
 	if h == "" {
 		return 0, nil
 	}
 	v, err := strconv.ParseInt(h, 10, 64)
-	if err != nil {
+	if err != nil || v < 0 {
 		return 0, fmt.Errorf("If-Match must be the resource's version")
+	}
+	if v == 0 {
+		return store.VersionUnsaved, nil
 	}
 	return v, nil
 }

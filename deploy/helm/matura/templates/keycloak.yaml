@@ -23,6 +23,7 @@ metadata:
     app.kubernetes.io/component: keycloak
 spec:
   replicas: {{ .Values.keycloak.replicaCount }}
+  strategy: { type: {{ .Values.keycloak.updateStrategy | default "RollingUpdate" }} }
   selector:
     matchLabels: {{- include "matura.selector" (dict "root" . "component" "keycloak") | nindent 6 }}
   template:
@@ -40,11 +41,16 @@ spec:
       {{- with include "matura.podSettings" . }}{{ trim . | nindent 6 }}{{- end }}
       securityContext: {{- toYaml .Values.podSecurityContext | nindent 8 }}
       topologySpreadConstraints: {{- include "matura.spread" (list . "keycloak") | nindent 8 }}
+      {{- /* while a restore is compared no maturad serves, and the comparison needs Keycloak (restore-job.yaml) */}}
+      {{- if not ((.Values.restore).reconcile).enabled }}
       initContainers:
         # Sign-ins need maturad's internal API. A new pod takes none before some maturad serves it, so a rolling
         # upgrade keeps the old Keycloak pods until then.
         - name: wait-for-maturad
           image: {{ include "matura.image" (list . .Values.keycloak.image.repository (.Values.keycloak.image.tag | default .Chart.AppVersion)) | quote }}
+          {{- with .Values.keycloak.image.pullPolicy }}
+          imagePullPolicy: {{ . }}
+          {{- end }}
           command: ["/bin/bash", "-c"]
           args:
             - >-
@@ -54,9 +60,13 @@ spec:
           resources:
             requests: { cpu: 10m, memory: 32Mi }
             limits: { memory: 128Mi }
+      {{- end }}
       containers:
         - name: keycloak
           image: {{ include "matura.image" (list . .Values.keycloak.image.repository (.Values.keycloak.image.tag | default .Chart.AppVersion)) | quote }}
+          {{- with .Values.keycloak.image.pullPolicy }}
+          imagePullPolicy: {{ . }}
+          {{- end }}
           {{- $args := list "start" "--optimized" }}
           {{- if .Values.keycloak.importRealm }}{{- $args = append $args "--import-realm" }}{{- end }}
           args: {{ concat $args (.Values.keycloak.extraArgs | default list) | toJson }}

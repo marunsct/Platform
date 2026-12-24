@@ -22,6 +22,7 @@ var operatorTokenRoutes = map[string]string{
 	// apps:write: manifests, roles, app secrets, webhooks (matura app apply)
 	"PUT /admin/v1/apps/{slug}":                                          "apps:write",
 	"POST /admin/v1/apps/{slug}/roles":                                   "apps:write",
+	"GET /admin/v1/apps/{slug}/roles/{name}":                             "apps:write",
 	"PATCH /admin/v1/apps/{slug}/roles/{name}":                           "apps:write",
 	"DELETE /admin/v1/apps/{slug}/roles/{name}":                          "apps:write",
 	"GET /admin/v1/apps/{slug}/secrets":                                  "apps:write",

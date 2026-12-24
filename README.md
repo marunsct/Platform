@@ -29,17 +29,15 @@ never phones home: everything is open source and stays on your infrastructure.
 
 ## Try it on your machine
 
-Needs Git and Docker with Compose. **For development only**: sign-in is simulated and every password and key is public.
-Ports 6001 to 6004 are published on 127.0.0.1.
+**For development only**: sign-in is simulated and every password and key is public.
+
+**With Docker** (Git and Docker with Compose; the first build takes some minutes). Ports 6001 to 6004 are published on
+this computer only.
 
 ```sh
 git clone https://github.com/marunsct/Platform matura && cd matura
 docker compose -f deploy/compose/compose.yaml up --build          # or: make up
 ```
-
-This starts in development mode: maturad asks for no password. For real sign-in through Keycloak, set
-`MATURA_COMPOSE_AUTH=oidc` in `deploy/compose/.env` (or the environment). A stack started that way does not start
-maturad again unless the choice is given.
 
 | Address | Service |
 |---|---|
@@ -48,11 +46,31 @@ maturad again unless the choice is given.
 | http://localhost:6003 | Mailpit: every email Matura sends |
 | http://localhost:6004 | OpenFGA |
 
-In a second terminal, register an app, create an organisation and enable the app for it. With `MATURA_AUTH=dev` the
-headers say who you are.
+**Without Docker** (Git, the Go version in `go.mod`, PostgreSQL 16): maturad and the portal alone, without Keycloak,
+email and OpenFGA. In bash or zsh:
+
+```sh
+git clone https://github.com/marunsct/Platform matura && cd matura
+export MATURA_TEST_PGPORT=55432                                    # a PostgreSQL of its own, in /tmp/matura-test-pg
+eval "$(scripts/test-postgres.sh)"
+psql "$MATURA_TEST_DATABASE_URL" -f deploy/compose/init-db.sql     # the first time only: the roles and the database
+
+db="localhost:$MATURA_TEST_PGPORT/matura?sslmode=disable"
+export MATURA_ENV=development MATURA_AUTH=dev MATURA_PUBLIC_URL=http://localhost:6001
+export MATURA_HTTP_ADDR=127.0.0.1:6001 MATURA_METRICS_ADDR=127.0.0.1:6006
+export MATURA_DATABASE_URL="postgres://matura_app:matura-app-dev@$db"
+export MATURA_MIGRATE_DATABASE_URL="postgres://matura_owner:matura-owner-dev@$db"
+export MATURA_KEK=bWF0dXJhLWRldmVsb3BtZW50LW9ubHkta2V5LTAwMDE=     # public: for development only
+go run ./cmd/maturad                                               # migrates the database, then serves
+```
+
+**Then, in a second terminal** (bash or zsh), wait until maturad is ready, register an app, create an organisation and
+enable the app for it. The headers say who you are.
 
 ```sh
 M=http://localhost:6001
+until curl -sf $M/healthz/ready; do sleep 2; done
+
 ME=(-H 'X-Matura-Dev-User: 0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11' -H 'X-Matura-Dev-Email: ana@acme.test'
     -H 'Content-Type: application/json')
 
@@ -61,18 +79,25 @@ curl -sX PUT $M/admin/v1/apps/notes "${ME[@]}" -H 'X-Matura-Dev-Operator: true' 
   "slug": "notes", "name": "Notes",
   "auth": {"redirect_uris": ["http://localhost:8000/callback"], "public_client": true},
   "roles": [{"name": "admin", "permissions": ["*"]}, {"name": "reader", "permissions": ["note.read"]}],
-  "default_role": "reader",
+  "default_role": "reader", "owner_role": "admin",
   "tenancy": {"modes": ["shared"], "managers": ["app"]}}'
 
-# as a person: create an organisation (the answer holds its id) and enable the app
-curl -sX POST $M/v1/tenants "${ME[@]}" -d '{"slug": "acme", "name": "Acme"}'
-curl -sX PUT $M/v1/tenants/<id>/apps/notes "${ME[@]}"
+# as a person: create an organisation, keep its id, and enable the app
+ACME=$(curl -sX POST $M/v1/tenants "${ME[@]}" -d '{"slug": "acme", "name": "Acme"}' | sed 's/^{"id":"\([^"]*\)".*/\1/')
+curl -sX PUT "$M/v1/tenants/$ACME/apps/notes" "${ME[@]}"
 ```
 
-From a script or pipeline, [`matura app apply notes.yaml`](docs/guide/designing-apps-for-matura.md#registering-the-app)
-registers the same app from a file.
+**Sign in.** Open http://localhost:6001/portal/. The form **Sign in as a test user** is filled in with the person of
+the commands above: user id `0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11`, email `ana@acme.test`. Click **Continue**. You
+should see the overview of Acme, with you as its owner and Notes under **Your apps**. Tick **Installation operator** to see the operator's pages too.
 
-`docker compose -f deploy/compose/compose.yaml down` stops it; add `-v` to delete the data.
+**Next.** [Sign in for real](docs/user-guide/getting-started.md), with passwords and a second factor through Keycloak
+(`MATURA_COMPOSE_AUTH=oidc`; needs Docker), then [connect an app](docs/user-guide/developers.md). From a script or
+pipeline, [`matura app apply notes.yaml`](docs/guide/designing-apps-for-matura.md#registering-the-app) registers an app
+from a file. A stack started for real sign-in does not start maturad again unless the choice is given.
+
+**Stop it.** `docker compose -f deploy/compose/compose.yaml down`; add `-v` to delete the data. Without Docker: Ctrl-C,
+then `scripts/test-postgres.sh stop`; delete `/tmp/matura-test-pg` to delete the data.
 
 ## Install it for real
 
@@ -80,25 +105,32 @@ On Kubernetes, with your own PostgreSQL 16, a mail relay, an ingress with TLS an
 `id.example.com` and `login.example.com`). You need `kubectl`, Helm, Docker and a container registry.
 
 ```sh
-# 1. build and push the two images
-docker build -t "$REGISTRY/maturad:dev" .
-docker build -t "$REGISTRY/matura-keycloak:dev" -f keycloak/Dockerfile .
-docker push "$REGISTRY/maturad:dev" && docker push "$REGISTRY/matura-keycloak:dev"
+# 1. build and push the two images, tagged by commit: a tag that is used again leaves old pods on old images
+export REGISTRY=registry.example.com/you TAG=$(git rev-parse --short HEAD)
+docker build -t "$REGISTRY/maturad:$TAG" .
+docker build -t "$REGISTRY/matura-keycloak:$TAG" -f keycloak/Dockerfile .
+docker push "$REGISTRY/maturad:$TAG" && docker push "$REGISTRY/matura-keycloak:$TAG"
 
-# 2. create the databases, roles and Secrets: docs/guide/kubernetes.md, "Before you install"
+# 2. create the databases, their roles and the four Secrets: docs/guide/kubernetes.md, "Before you install";
+#    and matura-tls, the certificate of the two host names (from cert-manager, or kubectl create secret tls)
 
-# 3. install
+# 3. install, with your own names, and in trustedProxies the addresses your ingress controller connects from
+#    (often the cluster's pod network): only what they say about a client's address is believed
 helm install matura deploy/helm/matura \
-  --set image.repository="$REGISTRY/maturad" --set image.tag=dev \
-  --set keycloak.image.repository="$REGISTRY/matura-keycloak" --set keycloak.image.tag=dev \
+  --set image.repository="$REGISTRY/maturad" --set-string image.tag="$TAG" \
+  --set keycloak.image.repository="$REGISTRY/matura-keycloak" --set-string keycloak.image.tag="$TAG" \
   --set publicURL=https://id.example.com --set keycloak.hostname=https://login.example.com \
   --set database.existingSecret=matura-db --set secrets.existingSecret=matura-secrets \
   --set keycloak.database.existingSecret=keycloak-db --set keycloak.adminSecret=keycloak-admin \
   --set ingress.enabled=true --set ingress.className=traefik \
   --set ingress.maturad.host=id.example.com --set ingress.keycloak.host=login.example.com \
+  --set 'trustedProxies={<CIDR of your ingress controller pods>}' \
   --set 'ingress.tls[0].secretName=matura-tls' --set 'ingress.tls[0].hosts={id.example.com,login.example.com}' \
-  --set smtp.addr=smtp.example.com:587 --set smtp.from=no-reply@example.com --set smtp.existingSecret=matura-smtp
+  --set smtp.addr=smtp.example.com:587 --set smtp.from=no-reply@example.com
 ```
+
+If the mail server asks for a login, put `user` and `password` in a Secret and add
+`--set smtp.existingSecret=<its name>`.
 
 4. Follow [After installing](docs/guide/kubernetes.md#after-installing): make yourself an operator, check the
    installation, set up backups and monitoring.
@@ -106,6 +138,8 @@ helm install matura deploy/helm/matura \
 The [Kubernetes guide](docs/guide/kubernetes.md) explains every setting, how to use your own Keycloak and how to turn
 on OpenFGA. Keep the key-encryption key somewhere safe: without it stored secrets cannot be read, from the database or
 from a backup.
+
+**Supported browsers**, for the portal and the sign-in pages: Chrome and Edge 123, Firefox 128 and Safari 17.5, or newer.
 
 ## Documentation
 
@@ -116,6 +150,7 @@ from a backup.
 | API | [OpenAPI document](api/openapi.yaml) |
 | Design | [Specifications](docs/spec/README.md), [decisions](docs/adr/README.md), [product definition](docs/plan/16-product-definition.md) |
 | Contributors | [CONTRIBUTING.md](CONTRIBUTING.md), then [HANDOVER.md](HANDOVER.md) |
+| Coding agents | [AGENTS.md](AGENTS.md); an index of the guides: [llms.txt](llms.txt) |
 | Security reports | [SECURITY.md](SECURITY.md) |
 
 ## Licence

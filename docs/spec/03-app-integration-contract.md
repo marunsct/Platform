@@ -611,7 +611,7 @@ Everything above is plain OIDC, JWT, SQL, HTTPS and CloudEvents (ADR 0009). An a
 level works without a Matura SDK.
 
 **Profiles.** The manifest can say which level an app is at, with `integration.profile` ([ADR 0011](../adr/0011-integration-profiles.md),
-[integration profiles](../guide/integration-profiles.md)): `gateway` (level 0), `oidc` (1), `directory` (2) or
+[integration profiles](../guide/integration-profiles.md)): `gateway` (level 0; planned, not built: refused for now), `oidc` (1), `directory` (2) or
 `placement` (3). Each profile includes the ones before it. It is the app's statement and Matura never turns it into a
 promise it cannot test: the portal shows it beside the app's [isolation level](../guide/isolation-levels.md), and for
 `gateway`, `oidc` and `directory` it says "protected at the door only" (who gets in, with which permissions) unless the
@@ -619,9 +619,9 @@ level shows more. What Matura guarantees and what the app must do for each profi
 
 | Profile | The app must | Matura guarantees |
 |---|---|---|
-| `gateway` | be reachable only through the gateway | only signed-in members who hold a role in the app reach it; the organisation and permissions are in headers |
+| `gateway` (**planned, not built**) | be reachable only through the gateway | nothing yet |
 | `oidc` | have a generic OIDC login and check the token | the token names one organisation and the person's permissions there |
-| `directory` | also keep the contract tables (itself, or by `matura-sync`) | people and removals arrive within seconds; the feed repairs gaps |
+| `directory` | also keep the contract tables | people and removals arrive within seconds; the feed repairs gaps |
 | `placement` | also route to per-organisation storage | storage that only that organisation's credentials reach |
 
 None of the profiles says that the app keeps organisations' records apart inside its own tables: that is the app's

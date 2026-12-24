@@ -11,6 +11,8 @@ export interface PortalConfig {
   issuer: string;
   client_id: string;
   product?: string;
+  /** Whether maturad sends mail; without it, links are passed on by hand. */
+  mail?: boolean;
   /** The social sign-in providers that are on, as maturad serves them. */
   social?: ("google" | "github")[];
 }

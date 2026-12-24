@@ -5,7 +5,7 @@
 #   scripts/release/changelog.sh 1.0.0
 #
 # The section is headed "## 1.0.0", "## v1.0.0" or "## [1.0.0]", optionally followed by a date. A pre-release without a
-# section of its own takes "## Unreleased". An empty or missing section is an error.
+# section of its own takes that of the version it leads to, or else "## Unreleased". An empty or missing section is an error.
 set -euo pipefail
 root="${MATURA_RELEASE_ROOT:-$(dirname "$0")/../..}"
 version="${1:?usage: changelog.sh <version>}"
@@ -21,7 +21,8 @@ section() { # section <name>: the lines under "## <name>" up to the next "## "
 
 notes="$(section "$version")"
 if [ -z "$notes" ] && [[ "$version" == *-* ]]; then
-    notes="$(section Unreleased)"
+    notes="$(section "${version%%-*}")"
+    [ -n "$notes" ] || notes="$(section Unreleased)"
 fi
 [ -n "$notes" ] || { echo "CHANGELOG.md has no section '## $version' with notes in it" >&2 && exit 1; }
 printf '%s\n' "$notes"

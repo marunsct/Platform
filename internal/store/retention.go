@@ -50,7 +50,7 @@ func (s *Store) Retention(ctx context.Context, sc Scope, tenantID uuid.UUID) (Re
 }
 
 // PutRetention replaces the tenant's retention (30 days to 10 years) and legal hold. A hold needs a reason.
-// ifVersion 0 skips the version check.
+// ifVersion is read by VersionChanged.
 func (s *Store) PutRetention(ctx context.Context, sc Scope, tenantID uuid.UUID, in Retention, ifVersion int64) (Retention, error) {
 	if in.RetentionDays < 30 || in.RetentionDays > 3650 {
 		return Retention{}, invalid("retention_days must be between 30 and 3650")
@@ -85,7 +85,7 @@ func (s *Store) PutRetention(ctx context.Context, sc Scope, tenantID uuid.UUID, 
 		if err != nil {
 			return err
 		}
-		if ifVersion != 0 && ifVersion != before.Version {
+		if VersionChanged(ifVersion, before.Version) {
 			return ErrVersion
 		}
 		v, err := nextVersion(ctx, tx)

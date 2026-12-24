@@ -92,12 +92,12 @@ sit in a transaction ended.
 
 | Data | Kept |
 |---|---|
-| Audit log | each tenant's retention (400 days unless set, 30 to 3650; at least 183 days for a tenant with agents), or for ever under a legal hold. Installation events are not removed. Plan for this to be the largest table, and measure it |
+| Audit log | each tenant's retention (400 days unless set, 30 to 3650; at least 183 days for a tenant with agents), or for ever under a legal hold. The installation's own events are kept for ever unless you set `MATURA_INSTALLATION_AUDIT_RETENTION` (at least `400d`). Plan for this to be the largest table, and measure it |
 | Change feed (`outbox`) | 30 days |
 | Email outbox | 30 days; message bodies are erased once sent or given up on |
 | Idempotency keys | 24 hours |
 | Tenant export bundles | 24 hours after they are ready |
-| Usage events (metering) | not pruned by this version |
+| Usage events (metering) | 400 days, or `MATURA_USAGE_RETENTION` (at least `35d`) |
 
 The hourly audit retention costs one short lookup per organisation when nothing is due. A page of an audit log (exports,
 streaming, verification) reads the events it returns, wherever in the log it starts; one narrowed by time may read the

@@ -69,7 +69,7 @@ function AuditContent() {
         value={view}
         onChange={setView}
       >
-        {view === "events" ? <AuditLog filter={filter} queryKey={keys.audit(tid)} load={(q) => ep.audit(tid, q)} /> : <AuditSinks tid={tid} />}
+        {view === "events" ? <AuditLog filter={filter} queryKey={keys.audit(tid)} load={(q) => ep.audit(tid, q)} within={`tenants/${tid}/`} /> : <AuditSinks tid={tid} />}
       </Tabs>
     </>
   );

@@ -94,7 +94,7 @@ These start at zero when a replica starts, and a series with a label appears wit
 | `matura_outbound_requests_total{target,code}` | counter | calls to `keycloak`, `openfga`, `kms`, `smtp`, `webhook`, `audit_sink` and `billing`; `code` is `2xx` to `5xx`, `ok` (mail) or `error` (no answer) |
 | `matura_outbound_request_duration_seconds{target}` | histogram | time until the answer began |
 | `matura_key_service_errors_total{provider}` | counter | failed calls to a key service or for its credentials, tenants' own key services included |
-| `matura_rate_limited_total{kind}` | counter | requests refused by a rate limit: `public`, `auth`, `app`, `scim`, `user`, `signup`, `signin_events`, `assistant_test` |
+| `matura_rate_limited_total{kind}` | counter | requests refused by a rate limit: `public`, `auth`, `app`, `scim`, `user`, `signup`, `signin_events`, `assistant_test`, `audit` |
 | `matura_auth_failures_total{kind}` | counter | refused credentials: `token`, `revoked_token`, `app`, `scim`, `operator_token`, `internal` |
 | `matura_token_context_total{result}` | counter | Keycloak's questions about a token's content: `issued`, `refused`, `error` |
 | `matura_denied_requests_total{reason}` | counter | requests refused for lack of permission, also those the audit log's limit left out of the log |

@@ -15,7 +15,7 @@ export function InstallationAuditPage() {
     <>
       <PageHeader
         title="Audit log"
-        description="The installation's own tamper-evident chain: apps, plans, users, and what operators did to tenants (actions starting operator.). Tenants' logs are not shown here."
+        description="The installation's own tamper-evident chain: apps, plans, users, and what operators did to organisations (actions starting operator.). Organisations' logs are not shown here."
         actions={
           <Button icon={<BadgeCheck className="size-3.5" />} loading={verify.isPending} onClick={() => verify.mutate()}>
             Verify chain

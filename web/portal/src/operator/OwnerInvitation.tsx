@@ -52,7 +52,7 @@ export function OwnerInvitation({ tenant: t }: { tenant: Tenant }) {
               <p className="mt-1 text-small text-fg-muted">
                 Invited {formatDate(inv.created_at)}
                 {inv.state === "pending" ? `, until ${formatDate(inv.expires_at)}` : ""}. The organisation has no member until this is accepted.
-                {active ? "" : " It can be sent while the tenant is active."}
+                {active ? "" : " It can be sent while the organisation is active."}
               </p>
             </div>
             {active ? (

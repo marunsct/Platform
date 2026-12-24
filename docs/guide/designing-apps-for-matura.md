@@ -117,9 +117,9 @@ You can adopt Matura in steps; each level works in any language (ADR 0009).
 | 2 Directory | names, emails and members of people who are not signed in; removals | contract tables, one webhook endpoint, a feed reader |
 | 3 Data placement | tenants on shared, schema or database storage, created by Matura or by you | ask for the placement, route connections yourself (§7.3), migrate on `placement.provisioned` |
 
-You can say which level your app is at with `integration.profile` in the manifest (`gateway`, `oidc`, `directory` or
+You can say which level your app is at with `integration.profile` in the manifest (`oidc`, `directory` or
 `placement`): Matura shows it to operators and to the organisations that use the app, with what it guarantees and, for the
-first three, that the app is "protected at the door only" unless the isolation level shows more
+first two, that the app is "protected at the door only" unless the isolation level shows more
 ([integration profiles](integration-profiles.md)).
 
 Most apps want level 2: any screen that lists people ("assigned to", "created by", a members picker) needs it.

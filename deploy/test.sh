@@ -21,7 +21,10 @@ refuses() {
   if out=$(render "$@"); then fail "$what: rendered"; elif grep -qF -- "$want" <<<"$out"; then pass "$what"
   else fail "$what: wrong message: $(tail -n1 <<<"$out")"; fi
 }
-has() { local what=$1 pattern=$2; shift 2; if render "$@" | grep -qE -- "$pattern"; then pass "$what"; else fail "$what"; fi; }
+has() { # not through a pipe: grep -q leaves at the first match, and helm would fail on writing the rest
+  local what=$1 pattern=$2 out; shift 2
+  if out=$(render "$@") && grep -qE -- "$pattern" <<<"$out"; then pass "$what"; else fail "$what"; fi
+}
 lacks() {
   local what=$1 pattern=$2 out; shift 2
   if ! out=$(render "$@"); then fail "$what: does not render: $(tail -n1 <<<"$out")"
@@ -38,6 +41,14 @@ example=$(sed -n '/^# Matura on Kubernetes. Minimal install:/,/^# See /{//!s/^#/
 if grep -qE '^ +helm install matura deploy/helm/matura \\$' <<<"$example" &&
   out=$(bash -c "${example/helm install/helm template}" 2>&1); then pass "the minimal install example renders as written"
 else fail "the minimal install example renders as written: $(grep -m1 '^Error' <<<"${out:-Error: no example found}")"; fi
+
+# the install commands of the README and the Kubernetes guide, rendered as written
+written() { local what=$1 file=$2 block out
+  block=$(sed -n '/^helm install matura deploy\/helm\/matura \\$/,/^```$/{/^```$/d;p}' "$file")
+  if [ -n "$block" ] && out=$(REGISTRY=registry.example.com TAG=dev bash -euc "${block/helm install/helm template}" 2>&1)
+  then pass "$what"; else fail "$what: $(grep -m1 '^Error' <<<"${out:-Error: no install command found}")"; fi; }
+written "S25 the README's install command renders as written" README.md
+written "S25 so does the Kubernetes guide's" docs/guide/kubernetes.md
 
 # S11: no known Keycloak admin secret
 refuses "S11 chart-made secrets need keycloakClientSecret" "secrets.keycloakClientSecret" \
@@ -163,6 +174,7 @@ if command -v docker >/dev/null; then
     --set 'networkPolicy.egress.maturadTo[0].ipBlock.cidr=10.20.0.0/24'
     --set 'networkPolicy.egress.keycloakTo[0].ipBlock.cidr=10.30.0.0/24')
   check "E1 E9 kubeconform: the optional manifests too" bash -c "set -o pipefail; helm template matura $chart $(printf '%q ' "${base[@]}" "${more[@]}") | docker run --rm -i ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary -kubernetes-version 1.32.0"
+  check "S27 kubeconform: after a restore" bash -c "set -o pipefail; helm template matura $chart $(printf '%q ' "${base[@]}" "${more[@]}" --set restore.reconcile.enabled=true) | docker run --rm -i ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary -kubernetes-version 1.32.0"
   check "E1 E9 kube-score: the optional manifests too" bash -c "set -o pipefail; helm template matura $chart $(printf '%q ' "${base[@]}" "${more[@]}") | docker run --rm -i zegl/kube-score:v1.20.0 $(printf '%q ' "${score[@]}")"
 fi
 
@@ -219,11 +231,11 @@ sys.exit("\n".join(bad) if bad else 0)' "$rendered" 2>&1); then pass "RO1 the ch
 fi
 
 # review-operations-3: every pod that connects to a database is given the private authority's certificate
-ca=(--set trustedCA.existingSecret=my-ca --set openfga.enabled=true --set openfga.datastore.existingSecret=openfga-db)
+ca=(--set trustedCA.existingSecret=my-ca --set openfga.enabled=true --set openfga.datastore.existingSecret=openfga-db --set openfga.presharedKeySecret=openfga-key)
 count() { local what=$1 file=$2 n=$3 pattern=$4 out got; shift 4
   if ! out=$(render "$@" --show-only "templates/$file"); then fail "$what: $(tail -n1 <<<"$out")"; return; fi
   got=$(grep -cE -- "$pattern" <<<"$out"); [ "$got" = "$n" ] && pass "$what" || fail "$what: $got, want $n"; }
-for t in maturad:1 migrate:1 openfga:2; do          # openfga: the migrate init container and the server
+for t in maturad:1 migrate:2 openfga:2; do          # migrate: its check too; openfga: the migrate init container too
   count "RO3 ${t%:*} reads the trusted CA" ${t%:*}.yaml ${t#*:} 'name: SSL_CERT_DIR, value: /etc/matura/ca' "${ca[@]}"
   count "RO3 ${t%:*} mounts it" ${t%:*}.yaml ${t#*:} 'mountPath: /etc/matura/ca, readOnly: true' "${ca[@]}"
   count "RO3 ${t%:*} has the volume" ${t%:*}.yaml 1 'secretName: "my-ca"' "${ca[@]}"
@@ -231,7 +243,7 @@ done
 count "RO3 Keycloak has the file for its JDBC URL" keycloak.yaml 1 'mountPath: /etc/matura/ca, readOnly: true' "${ca[@]}"
 count "RO3 Keycloak has the volume" keycloak.yaml 1 'secretName: "my-ca"' "${ca[@]}"
 lacks "RO3 nothing without a trusted CA" 'SSL_CERT_DIR|trusted-ca' --set openfga.enabled=true \
-  --set openfga.datastore.existingSecret=openfga-db
+  --set openfga.datastore.existingSecret=openfga-db --set openfga.presharedKeySecret=openfga-key
 
 # review-operations-7: the internal API has a listener and a Service of its own, which no ingress reaches
 only "RO7 maturad serves the internal API on its own listener" maturad.yaml has 'MATURA_INTERNAL_ADDR, value: ":6007"'
@@ -241,7 +253,7 @@ only "RO7 an upgrade may keep it there for a while" maturad.yaml has 'MATURA_INT
 only "RO7 Keycloak calls the internal Service" keycloak.yaml has \
   '\{ name: MATURA_URL, value: "http://matura-internal:6007" \}'
 only "RO7 a new Keycloak pod waits until a maturad serves it" keycloak.yaml has '/dev/tcp/matura-internal/6007'
-everything=(--set openfga.enabled=true --set openfga.datastore.existingSecret=x "${ing[@]}"
+everything=(--set openfga.enabled=true --set openfga.datastore.existingSecret=x --set openfga.presharedKeySecret=openfga-key "${ing[@]}"
   --set 'ingress.tls[0].hosts={id.example.com,login.example.com}' --set 'ingress.tls[0].secretName=tls')
 # objects <what> <python expression over the rendered Services, Ingress and NetworkPolicy> <helm args…>: read as
 # objects (kubectl-free: helm renders, the system's Python parses the parts it needs)
@@ -309,7 +321,7 @@ only "E1 and mount no API token" maturad.yaml has 'automountServiceAccountToken:
 only "E1 which can be asked for" maturad.yaml has 'automountServiceAccountToken: true' --set serviceAccount.automount=true
 for t in migrate keycloak openfga; do
   only "E1 $t does not use it" $t.yaml lacks 'serviceAccountName|automountServiceAccountToken: true' \
-    --set serviceAccount.automount=true --set openfga.enabled=true --set openfga.datastore.existingSecret=x
+    --set serviceAccount.automount=true --set openfga.enabled=true --set openfga.datastore.existingSecret=x --set openfga.presharedKeySecret=openfga-key
 done
 irsa=(--set-string 'serviceAccount.annotations.eks\.amazonaws\.com/role-arn=arn:aws:iam::123:role/matura')
 only "E1 its annotations bind a cloud role" serviceaccount.yaml has 'eks.amazonaws.com/role-arn: arn:aws:iam::123:role/matura' "${irsa[@]}"
@@ -419,7 +431,7 @@ assert r.startswith("from:") and "team: edge" in r and sorted(peers(r)) == ["key
 policy "E9 drop-in: only the peers named reach maturad" '
 [r] = port(ingress("matura"), 6001)
 assert "team: edge" in r and peers(r) == [], r' "${from[@]}" "${dropin[@]}"
-out=(--set networkPolicy.egress.enabled=true --set openfga.enabled=true --set openfga.datastore.existingSecret=x)
+out=(--set networkPolicy.egress.enabled=true --set openfga.enabled=true --set openfga.datastore.existingSecret=x --set openfga.presharedKeySecret=openfga-key)
 policy "E9 egress: DNS, each other, OpenFGA and public addresses only" '
 for name in ("matura", "matura-keycloak"):
     d = docs[name]; assert "policyTypes: [Ingress, Egress]" in d
@@ -445,7 +457,7 @@ policy "E9 egress: Keycloak on the public port during that upgrade" '
 assert port(egress("matura-keycloak"), 6001)' "${out[@]}" --set internalAPI.onPublicPort=true
 
 # E12: private registries, zones, Keycloak settings and drains
-all=(--set openfga.enabled=true --set openfga.datastore.existingSecret=x)
+all=(--set openfga.enabled=true --set openfga.datastore.existingSecret=x --set openfga.presharedKeySecret=openfga-key)
 pull=("${all[@]}" --set 'imagePullSecrets[0].name=regcred' --set priorityClassName=critical)
 for t in maturad:1 migrate:1 keycloak:1 openfga:1; do
   count "E12 ${t%:*} has the pull secret" ${t%:*}.yaml 1 '^        - name: regcred$' "${pull[@]}"
@@ -453,7 +465,7 @@ for t in maturad:1 migrate:1 keycloak:1 openfga:1; do
 done
 check "E12 a mirror replaces the registry of every image" bash -c "set -o pipefail
   images=\$(helm template matura $chart ${base[*]} ${all[*]} --set global.imageRegistry=mirror.example.com:5000/ | grep -E '^ +image: ')
-  [ \$(wc -l <<<\"\$images\") = 6 ] && ! grep -vE 'image: \"mirror.example.com:5000/(marunsct/matura|openfga/openfga:)' <<<\"\$images\""
+  [ \$(wc -l <<<\"\$images\") = 7 ] && ! grep -vE 'image: \"mirror.example.com:5000/(marunsct/matura|openfga/openfga:)' <<<\"\$images\""
 for t in maturad keycloak openfga; do
   count "E12 $t spreads across zones" $t.yaml 1 'topologyKey: topology.kubernetes.io/zone' "${all[@]}"
   only "E12 a drain may take one $t pod" $t.yaml has '^  maxUnavailable: 1$' "${all[@]}" --set replicaCount=1
@@ -491,6 +503,9 @@ done
 count "E8 only the restore test has the identity" backup-cronjob.yaml 1 'secretName: backup-key' "${bk[@]}"
 only "E8 the result is reported to maturad" backup-cronjob.yaml has 'value: "http://matura:6001"' "${bk[@]}"
 only "E8 old backups are pruned" backup-cronjob.yaml has 'prune /backups 35$' "${bk[@]}"
+count "S27 before a backup too, so that a full volume frees itself" backup-cronjob.yaml 2 'prune /backups 35( |$)' "${bk[@]}"
+only "S27 and a prune that fails does not stop the backup" backup-cronjob.yaml has 'prune /backups 35 [|][|] true$' "${bk[@]}"
+count "S27 no pruning when backups are kept for ever" backup-cronjob.yaml 0 'prune /backups [0-9]' "${bk[@]}" --set backup.retentionDays=0
 only "E8 the volume outlives the release" backup-cronjob.yaml has 'helm.sh/resource-policy: keep' "${bk[@]}"
 only "E8 closed ingress still takes the report" backup-cronjob.yaml has 'name: matura-backup-report' "${bk[@]}" \
   --set 'networkPolicy.ingressFrom[0].namespaceSelector.matchLabels.team=edge'
@@ -507,6 +522,110 @@ refuses "E8 unencrypted backups are asked for by name" "allowUnencrypted" --set 
   --set backup.database.existingSecret=d
 refuses "E8 a restore test of encrypted backups needs the identity" "identitySecret" "${bk[@]}" \
   --set backup.encryption.identitySecret=
+
+# S27: mistakes the chart refuses, before anything is installed
+nokey=(--set openfga.enabled=true --set openfga.datastore.existingSecret=x)
+refuses "S27 OpenFGA without a key is refused in production" "openfga.presharedKeySecret" "${nokey[@]}"
+refuses "S27 in staging too" "openfga.presharedKeySecret" "${nokey[@]}" --set env=staging
+only "S27 development may leave the key out" openfga.yaml lacks 'OPENFGA_AUTHN' "${nokey[@]}" --set env=development
+
+only "S27 the migration Job first asks whether it would break the pods that serve" migrate.yaml has 'args: \["migrate","--check"\]'
+only "S27 before it migrates" migrate.yaml has '^      initContainers:$'
+only "S27 and does not ask again when the answer is yes" migrate.yaml has 'podFailurePolicy:'
+only "S27 unless told that it may" migrate.yaml lacks 'check|initContainers|podFailurePolicy' --set database.migrate.allowBreaking=true
+only "S27 then it only migrates" migrate.yaml has 'args: \["migrate"\]' --set database.migrate.allowBreaking=true
+count "S27 the check is given the owner's URL too" migrate.yaml 2 'name: MATURA_MIGRATE_DATABASE_URL'
+
+only "S27 Keycloak rolls by default" keycloak.yaml has '^  strategy: \{ type: RollingUpdate \}$'
+only "S27 or stops before the new version starts" keycloak.yaml has '^  strategy: \{ type: Recreate \}$' --set keycloak.updateStrategy=Recreate
+only "S27 values kept from an earlier chart roll too" keycloak.yaml has '^  strategy: \{ type: RollingUpdate \}$' \
+  --set keycloak.updateStrategy=null
+for t in keycloak openfga; do
+  count "S27 the pull policy of $t" $t.yaml 2 'imagePullPolicy: Always' "${fga[@]}" --set $t.image.pullPolicy=Always
+  count "S27 none kept from an earlier chart, for $t" $t.yaml 0 'imagePullPolicy' "${fga[@]}" --set $t.image.pullPolicy=null
+done
+
+# misspelt <key> <helm args…>: the key is refused by its name
+misspelt() { local key=$1; shift; refuses "S27 the misspelt $key is refused" "'${key##*.}'" "$@" ; }
+for key in trustedProxy backup.retentionDay podDisruptionBudget.enable networkPolicy.egress.enable maturad.selfSignUp \
+  keycloak.replicas keycloak.image.policy keycloak.socialProviders.google.domain openfga.presharedKey secrets.keK \
+  database.migrate.allowBreakin ingress.maturad.hosts smtp.address keys.transit.kubernetes.Role \
+  backup.restoreTest.maxAge metrics.prometheusRule.thresholds.errorRate restore.enabled; do
+  misspelt $key --set $key=1
+done
+refuses "S27 an unknown env is refused" "env" --set env=prod
+refuses "S27 an unknown key provider is refused" "keys/provider" --set keys.provider=vault
+refuses "S27 an unknown OpenFGA datastore is refused" "openfga/datastore/engine" "${fga[@]}" --set openfga.datastore.engine=mysql
+refuses "S27 the text false is not a switch" "backup/enabled" --set-string backup.enabled=false
+refuses "S27 a number with a unit is not a number of days" "backup/retentionDays" "${bk[@]}" --set backup.retentionDays=35d
+unquoted=$(mktemp); echo 'maturad: { operatorSecondFactor: off }' > "$unquoted"    # YAML reads false, not "off"
+refuses "S27 an unquoted off is not taken for unset" "operatorSecondFactor" -f "$unquoted"
+rm -f "$unquoted"
+free=(--set keycloak.resources.limits.cpu=2 --set podSecurityContext.runAsUser=1000 --set securityContext.privileged=false
+  --set ingress.annotations.a=b --set nodeSelector.disk=ssd --set 'tolerations[0].key=a' --set affinity.podAffinity.x=y
+  --set 'maturad.extraEnv[0].name=A' --set 'maturad.extraEnv[0].valueFrom.fieldRef.fieldPath=metadata.name'
+  --set 'networkPolicy.ingressFrom[0].podSelector.matchLabels.a=b' --set 'networkPolicy.metricsFrom[0].ipBlock.cidr=10.0.0.0/8'
+  --set metrics.prometheusRule.labels.release=x --set global.other=1 --set enabled=true)
+has "S27 what goes to Kubernetes as it is, and a parent chart's values, stay free" 'runAsUser: 1000' "${free[@]}"
+has "S27 null means unset everywhere" 'kind: Deployment' --set serviceAccount=null --set smtp.security=null \
+  --set database.migrate.lockTimeout=null --set networkPolicy.metricsFrom=null --set podDisruptionBudget.minAvailable=null \
+  --set image.tag=null --set backup.podSecurityContext.runAsUser=null --set networkPolicy.egress=null --set trustedProxies=null
+# helm reads values.yaml; minAvailable has no default, and enabled is for a parent chart's condition
+values=$(mktemp -d); mkdir "$values/templates"; cp $chart/values.yaml "$values"
+printf 'apiVersion: v2\nname: values\nversion: 0.0.0\n' > "$values/Chart.yaml"
+echo 'json: {{ .Values | toJson }}' > "$values/templates/values.yaml"
+if helm template x "$values" | sed -n 's/^json: //p' | python3 -I -c '
+import json, sys
+bad = []
+def compare(value, schema, at):
+    if "properties" not in schema or not isinstance(value, dict): return    # free, or a leaf
+    for k in value.keys() ^ schema["properties"].keys():
+        if at + k not in ("enabled", "podDisruptionBudget.minAvailable"): bad.append(at + k)
+    for k in value.keys() & schema["properties"].keys(): compare(value[k], schema["properties"][k], f"{at}{k}.")
+compare(json.load(sys.stdin), json.load(open(sys.argv[1])), "")
+sys.exit(", ".join(bad) if bad else 0)' $chart/values.schema.json
+then pass "S27 the schema names every value of values.yaml, and no other"
+else fail "S27 the schema names every value of values.yaml, and no other"; fi
+rm -rf "$values"
+
+# S27: after a restore, the chart starts everything but maturad and compares the restored databases
+restore=(--set restore.reconcile.enabled=true)
+lacks "S27 no restore Job unless asked for" 'component: restore'
+only "S27 the restore Job compares and repairs" restore-job.yaml has 'args: \["reconcile","--after-restore","--repair"\]' "${restore[@]}"
+only "S27 and is not repeated" restore-job.yaml has 'backoffLimit: 0' "${restore[@]}"
+only "S27 it waits for Keycloak" restore-job.yaml has '/dev/tcp/matura-keycloak/6002' "${restore[@]}"
+only "S27 with a Keycloak of your own it does not" restore-job.yaml lacks 'initContainers|/dev/tcp' "${restore[@]}" "${dropin[@]}"
+only "S27 no maturad serves meanwhile" maturad.yaml has '^  replicas: 0$' "${restore[@]}"
+only "S27 nor with autoscaling" maturad.yaml has '^  replicas: 0$' "${restore[@]}" --set autoscaling.enabled=true
+only "S27 so Keycloak does not wait for one" keycloak.yaml lacks 'wait-for-maturad' "${restore[@]}"
+only "S27 nor does the migration ask whom it would break" migrate.yaml lacks '"--check"' "${restore[@]}"
+only "S27 Keycloak lets the Job in" networkpolicy.yaml has 'component: restore' "${restore[@]}" "${from[@]}"
+only "S27 and nothing of the kind otherwise" networkpolicy.yaml lacks 'component: restore' "${from[@]}"
+only "S27 it is not behind maturad's Services" restore-job.yaml lacks 'component: maturad' "${restore[@]}"
+# the Job's container has the image, environment, mounts, volumes, placement and account of the Deployment's
+same() { local what=$1 maturad job out; shift
+  maturad=$(render "$@" "${restore[@]}" --show-only templates/maturad.yaml)
+  job=$(render "$@" "${restore[@]}" --show-only templates/restore-job.yaml)
+  if out=$(python3 -I - "$maturad" "$job" 2>&1 <<'PY'
+import re, sys
+def settings(text, kind, container):
+    [doc] = [d for d in re.split(r"(?m)^---\s*$", text) if re.search(rf"(?m)^kind: {kind}$", d)]
+    parts = [re.search(p, doc)[0] for p in (r"serviceAccountName: .*", r"automountServiceAccountToken: .*")]
+    after = "\n" + doc.split(f"        - name: {container}\n", 1)[1]
+    # the container's own keys, then the pod's that follow it
+    keys = {k.split(":")[0]: k for _, k in
+            re.findall(r"(?m)^( {6}| {10})(?=[a-zA-Z])((?:.*\n?)(?:^(?:\1[ -].*|\s*#.*)\n?)*)", after)}
+    for own in ("args", "ports", "lifecycle", "readinessProbe", "livenessProbe", "startupProbe"): keys.pop(own, None)
+    return parts, {k: v.rstrip() for k, v in keys.items()}
+a, b = settings(sys.argv[1], "Deployment", "maturad"), settings(sys.argv[2], "Job", "reconcile")
+assert "MATURA_KEK" in a[1]["env"] and "image" in a[1], a
+assert a == b, [k for k in a[1].keys() | b[1].keys() if a[1].get(k) != b[1].get(k)] or (a[0], b[0])
+PY
+  ); then pass "$what"; else fail "$what: $(tail -n1 <<<"$out")"; fi; }
+same "S27 the restore Job has maturad's settings"
+same "S27 all of them" "${k8s[@]}" "${irsa[@]}" "${ca[@]}" "${tp[@]}" --set smtp.addr=s:587 --set smtp.existingSecret=m \
+  --set 'maturad.extraEnv[0].name=X' --set 'maturad.extraEnv[0].value=y' --set nodeSelector.disk=ssd \
+  --set affinity.x=y --set maturad.maxTokenLifetime=8m
 
 echo "# Keycloak's entry script"
 # kcstart <NAME=value…> -- <arguments>: runs keycloak/matura-kc.sh as far as kc.sh, which only prints what it was given
@@ -663,7 +782,7 @@ changes "E11 another database Secret restarts Keycloak" keycloak.yaml checksum/r
 changes "E11 another trusted CA restarts maturad" maturad.yaml checksum/refs changes --set trustedCA.existingSecret=my-ca
 changes "E11 a changed chart-made database URL restarts maturad" maturad.yaml checksum/refs changes \
   --set database.existingSecret= --set database.url=postgres://app@db/matura --set database.migrateUrl=postgres://o@db/matura
-check "E11 another OpenFGA key Secret restarts OpenFGA" bash -c "! diff <(helm template matura $chart ${base[*]} --set openfga.enabled=true --set openfga.datastore.existingSecret=x --show-only templates/openfga.yaml | grep checksum/refs) <(helm template matura $chart ${base[*]} --set openfga.enabled=true --set openfga.datastore.existingSecret=x --set openfga.presharedKeySecret=y --show-only templates/openfga.yaml | grep checksum/refs)"
+check "E11 another OpenFGA key Secret restarts OpenFGA" bash -c "! diff <(helm template matura $chart ${base[*]} --set openfga.enabled=true --set openfga.datastore.existingSecret=x --set openfga.presharedKeySecret=openfga-key --show-only templates/openfga.yaml | grep checksum/refs) <(helm template matura $chart ${base[*]} --set openfga.enabled=true --set openfga.datastore.existingSecret=x --set openfga.presharedKeySecret=y --show-only templates/openfga.yaml | grep checksum/refs)"
 only "E11 a pod annotation cannot replace the checksum" maturad.yaml lacks 'checksum/refs: mine' \
   --set-string 'maturad.podAnnotations.checksum/refs=mine'
 only "A11 the token lifetime is maturad's default" maturad.yaml lacks 'MATURA_MAX_TOKEN_LIFETIME'
@@ -691,6 +810,16 @@ check "S16 every published port is bound to this computer only (127.0.0.1 or ::1
 import json,sys
 ports=[(n,p) for n,s in json.load(sys.stdin)[\"services\"].items() for p in s.get(\"ports\",[])]
 assert ports and all(p.get(\"host_ip\") in (\"127.0.0.1\",\"::1\") for _,p in ports) and {p[\"published\"] for _,p in ports if p.get(\"host_ip\")==\"::1\"}=={p[\"published\"] for _,p in ports if p.get(\"host_ip\")==\"127.0.0.1\"}, ports'"
+
+health=$(mktemp -d); cp deploy/examples/data-agent/compose.yaml "$health"; touch "$health/agent.env"
+for f in deploy/compose/compose.yaml "$health/compose.yaml"; do
+  check "S25 ${f/$health/deploy\/examples\/data-agent}: what is waited for until healthy has a health check" bash -c "set -o pipefail
+    docker compose --env-file /dev/null -f '$f' config --format json | python3 -I -c '
+import json,sys; s=json.load(sys.stdin)[\"services\"]
+bad=[(n,d) for n,v in s.items() for d,c in v.get(\"depends_on\",{}).items() if c[\"condition\"]==\"service_healthy\" and not s[d].get(\"healthcheck\")]
+sys.exit(str(bad) if bad else 0)'"
+done
+rm -rf "$health"
 
 # the sign-in mode is kept: only an explicit choice turns real sign-in into development mode
 mode=$(mktemp -d)
@@ -720,7 +849,7 @@ check "CM1 scripts/e2e.sh keeps its mode for later commands" grep -qE '^  export
 echo "# images"
 check "C5 every base and third-party image is pinned by digest" bash -c "! {
   grep -hE '^FROM ' Dockerfile keycloak/Dockerfile; grep -hE '^ +image: ' deploy/compose/compose.yaml;
-  helm template matura $chart ${base[*]} --set openfga.enabled=true --set openfga.datastore.existingSecret=x |
+  helm template matura $chart ${base[*]} --set openfga.enabled=true --set openfga.datastore.existingSecret=x --set openfga.presharedKeySecret=openfga-key |
     grep -E 'image: .*openfga'; } | grep -vE '@sha256:[0-9a-f]{64}'"
 
 if [ "${1:-}" = --live ]; then

@@ -122,6 +122,10 @@ database:
     # times (MATURA_MIGRATE_LOCK_TIMEOUT): at most 24h; "0" waits for ever. Keep the tries within
     # activeDeadlineSeconds.
     lockTimeout: 10s
+    # false: the Job first asks `maturad migrate --check`, and the upgrade stops before anything changes when a pending
+    # migration would stop the maturad that is serving. true, for that one upgrade, once you have stopped it and taken
+    # a backup (docs/guide/upgrade.md, "Which versions can serve a database").
+    allowBreaking: false
     podLabels: {}
     podAnnotations: {}
     resources:
@@ -202,7 +206,11 @@ keycloak:
   image:
     repository: ghcr.io/marunsct/matura-keycloak   # built from keycloak/Dockerfile
     tag: ""
+    pullPolicy: IfNotPresent
   replicaCount: 2
+  # RollingUpdate, or Recreate for an upgrade that changes Keycloak's minor version: two of them must not run on one
+  # database. Nobody can sign in until the new pods are ready (docs/guide/upgrade.md, "Upgrade").
+  updateStrategy: RollingUpdate
   extraEnv: []                          # e.g. [{ name: KC_LOG_LEVEL, value: debug }]
   extraArgs: []                         # after "start --optimized", e.g.
                                         # ["--spi-authenticator--matura-second-factor--enrol-action=webauthn-register"]
@@ -246,10 +254,12 @@ openfga:
   enabled: false                        # deploy OpenFGA with the chart
   url: ""                               # or use an OpenFGA you run yourself (with enabled: false)
   storeName: matura
-  presharedKeySecret: ""                # key: key; sent by maturad, required by the chart's OpenFGA when set
+  presharedKeySecret: ""                # key: key; sent by maturad and asked for by the chart's OpenFGA. Required with
+                                        # enabled: true outside env=development
   image:
     repository: openfga/openfga
     tag: v1.23.1@sha256:f13741663ffebe9ad606fe9f6ed8b38120f55555cf91cdc6e7f322f642517f54
+    pullPolicy: IfNotPresent
   replicaCount: 2
   extraEnv: []                          # of the server and of its migrate init container
   podLabels: {}
@@ -388,10 +398,12 @@ backup:
   signing:                              # optional: detects a backup that was altered
     keySecret: ""                       # Secret with key: key (RSA or EC private key, PEM)
     verifyKeySecret: ""                 # Secret with key: key.pub (its public key), for the restore test
-  retentionDays: 35                     # older backups are removed after each successful one; 0: never
+  retentionDays: 35                     # older backups are removed before and after each one; 0: never
   persistence:
     existingClaim: ""                   # or a PersistentVolumeClaim of your own
-    size: 20Gi                          # holds retentionDays of backups; kept when the release is uninstalled
+    # At least retentionDays + 2 times the size of one backup (du -sh its directory): with 35 days, 20Gi is enough for
+    # backups of 550 MB. A full volume fails every backup. Kept when the release is uninstalled.
+    size: 20Gi
     storageClassName: ""
   # Optional: copies the volume (mounted read-only at /backups) to object storage after each successful backup, with an
   # image of your choice, e.g. rclone. The chart ships no uploader: a volume in the same cluster is not an off-site copy.
@@ -420,6 +432,14 @@ backup:
   resources:
     requests: { cpu: 100m, memory: 128Mi }
     limits: { memory: 512Mi }
+
+# After a restore of the databases (docs/guide/backup.md, "Restore"). enabled: true, for one upgrade: Keycloak starts, no
+# maturad does, and a Job runs `maturad reconcile --after-restore --repair` with maturad's settings. Read its log, then
+# upgrade again without it. **Not yet run on a cluster.**
+restore:
+  reconcile:
+    enabled: false
+    activeDeadlineSeconds: 14400
 
 podSecurityContext:
   runAsNonRoot: true
