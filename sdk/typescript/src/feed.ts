@@ -8,6 +8,7 @@ import { usageBody, type Quota, type TenantEntitlements, type Usage } from "./en
 import { DEFAULT_RETRIES, MaturaAPIError, retryAfterSeconds, withRetry, type Answer } from "./errors.js";
 import type { DataKey } from "./fields.js";
 import type { Revocation, Revocations } from "./revocations.js";
+import { RoutingError } from "./tenant.js";
 
 /** The stored cursor is older than the feed keeps (30 days): take a snapshot ({@link Sync.bootstrap}). */
 export class CursorExpired extends Error {
@@ -82,6 +83,8 @@ export interface SnapshotIndex {
 
 /** The page size {@link MaturaAPI.snapshotPages} asks for. */
 export const SNAPSHOT_PAGE = 1000;
+/** The most users one call of the snapshot endpoint names. */
+const SNAPSHOT_USERS = 100;
 
 /** Where a tenant's data lives for the app (technical specification §7). */
 export interface Placement {
@@ -115,6 +118,8 @@ export interface Credentials {
   search_path?: string;
   mode: string;
   expires_at: string;
+  /** The most connections the role may have; absent without a limit, and in shared mode. */
+  connection_limit?: number;
   [k: string]: unknown;
 }
 
@@ -339,6 +344,38 @@ export class MaturaAPI {
       if (following === page) throw new Error(`matura: the snapshot of ${tenant ?? "the index"} does not move on from ${page}`);
       page = following;
     }
+  }
+
+  /**
+   * The user rows, as a snapshot carries them, of those of these users who are members of the tenant, in calls of at most
+   * 100 ids. Users who are not members are left out. A maturad that does not know the call yet answers with the whole
+   * snapshot, which is then read a page at a time when it is large.
+   */
+  async snapshotUsers(app: string, tenantId: string, users: string[]): Promise<Record<string, unknown>[]> {
+    const missing = new Set(users.map((u) => u.toLowerCase()));
+    const out: Record<string, unknown>[] = [];
+    const take = (snap: Snapshot): void => {
+      if (String(snap.tenant?.["id"] ?? "").toLowerCase() !== tenantId.toLowerCase()) {
+        throw new RoutingError(`maturad answered with another tenant's users when asked for ${tenantId}`);
+      }
+      for (const u of snap.users ?? []) if (missing.delete(String(u["id"]).toLowerCase())) out.push(u);
+    };
+    for (let i = 0; i < users.length; i += SNAPSHOT_USERS) {
+      const query = { tenant: tenantId, users: users.slice(i, i + SNAPSHOT_USERS).join(",") };
+      let snap: Snapshot;
+      try {
+        snap = await this.request<Snapshot>("GET", `/v1/apps/${MaturaAPI.seg(app)}/snapshot`, { query });
+      } catch (err) {
+        if (!(err instanceof MaturaAPIError && err.problem === "too-many-rows")) throw err;
+        for await (const page of this.snapshotPages(app, tenantId)) {
+          take(page);
+          if (!missing.size) break;
+        }
+        return out;
+      }
+      take(snap);
+    }
+    return out;
   }
 
   /** The whole index, its pages put together: the first page's cursor, version and roles, and every tenant entry. */
