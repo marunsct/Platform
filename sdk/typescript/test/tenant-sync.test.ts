@@ -3,14 +3,15 @@
 // storage of its tenant and no other, one storage that cannot be written neither blocks the rest nor loses its
 // changes, and storage that is new or has moved gets a full copy.
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createServer, type AddressInfo, type Socket } from "node:net";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
 import pg from "pg";
 
 import {
-  Contract, RoutingError, TenantSync, sign, webhookHandler, type MaturaEvent, type TenantSyncOptions,
+  Contract, MaturaAPI, RoutingError, TenantSync, sign, webhookHandler, type MaturaEvent, type SyncReport,
+  type TenantSyncOptions,
 } from "../src/index.js";
 import { FakeMatura, adminUrl, type FakeTenant, type Mode } from "./fake-matura.js";
 
@@ -28,6 +29,14 @@ class Directory extends FakeMatura {
   readonly snapshotOverride = new Map<string, Row>();
   /** The placement call fails for this tenant. */
   noPlacement = "";
+  /** The query of each snapshot call. */
+  asks: string[] = [];
+  /** A tenant's users come on a second page. */
+  paged = false;
+  /** A snapshot without a limit is too large, and `users` is not known. */
+  manyRows = false;
+  /** Called before a tenant's snapshot is answered. */
+  slow: ((tenant: string, url: URL) => void | Promise<void>) | undefined;
 
   next(): number {
     return ++this.version;
@@ -44,7 +53,7 @@ class Directory extends FakeMatura {
     return e;
   }
 
-  private record(id: string): Row {
+  record(id: string): Row {
     return { id, slug: `s${id}`, name: `N ${id}`, status: "active", version: 1 };
   }
 
@@ -82,6 +91,25 @@ class Directory extends FakeMatura {
     this.emit("user.updated", "user", u);
   }
 
+  emitPlacement(t: FakeTenant): MaturaEvent {
+    return this.emit("placement.updated", "placement",
+      { id: randomUUID(), tenant_id: t.id, mode: t.mode, manager: "platform", state: "ready" }, t.id);
+  }
+
+  /** The tenant is deleted: the event that says so. */
+  remove(t: FakeTenant): MaturaEvent {
+    t.state = "deleted";
+    return this.emit("tenant.deleted", "tenant", { ...this.record(t.id), status: "deleted", version: this.next() }, t.id);
+  }
+
+  /** How often placements were asked for, and the queries of the snapshot calls, since the last time. */
+  questions(): { placements: number; asks: string[] } {
+    const out = { placements: this.calls.filter((c) => c.startsWith("placement ")).length, asks: this.asks };
+    this.calls.length = 0;
+    this.asks = [];
+    return out;
+  }
+
   appRole(name: string): MaturaEvent {
     return this.emit("app.role.created", "app_role", { name, permissions: ["x.read"] });
   }
@@ -95,12 +123,23 @@ class Directory extends FakeMatura {
     const part = url.pathname.split("/")[4];
     if (part === "snapshot") {
       const id = url.searchParams.get("tenant");
+      this.asks.push(decodeURIComponent(url.search.slice(1)));
+      if (id) await this.slow?.(id, url);
       const cursor = String(this.feed.length);
-      if (!id) return answer(200, { cursor, tenants: [...this.directory.keys()], roles: [] });
+      if (!id) {
+        const tenants = [...this.directory.keys()].filter((t) => this.tenants.get(t)!.state !== "deleted");
+        return answer(200, { cursor, tenants, roles: [] });
+      }
+      if (this.manyRows && !url.searchParams.has("limit")) return answer(422, { type: "urn:matura:problem:too-many-rows" });
       const d = this.directory.get(id)!;
+      const tenant = this.record(id);
+      const users = this.members(id).map((u) => this.users.get(u)!);
+      const asked = url.searchParams.get("users")?.split(",");
+      if (asked) return answer(200, { cursor, tenant, users: users.filter((u) => asked.includes(String(u["id"]))) });
+      if (this.paged && url.searchParams.get("page")) return answer(200, { cursor, tenant, users });
       return answer(200, {
-        cursor, tenant: this.record(id), workspaces: d.workspaces, memberships: d.memberships,
-        users: this.members(id).map((u) => this.users.get(u)), ...this.snapshotOverride.get(id),
+        cursor, tenant, workspaces: d.workspaces, memberships: d.memberships,
+        ...(this.paged ? { next_page: "users" } : { users }), ...this.snapshotOverride.get(id),
       });
     }
     if (part === "changes") {
@@ -385,4 +424,240 @@ describe("TenantSync", { skip: adminUrl ? false : "MATURA_TEST_DATABASE_URL is n
     for (const name of ["late 0", "late 1"]) assert.ok((await fake.names(down)).includes(name), `lost ${name}`);
     await isolated();
   });
+
+  /** Users the storage has no profile of. */
+  const version0 = (t: FakeTenant): Promise<string[]> => fake.column(t, "SELECT id FROM matura_user WHERE version = 0");
+
+  const done = (r: SyncReport): SyncReport => {
+    assert.deepEqual([r.failed, r.waiting], [{}, {}]);
+    return r;
+  };
+
+  it("asks for no placement it holds, and connects to each storage once", async () => {
+    for (let i = 0; i < 6; i++) {
+      const t = await fake.add("schema");
+      await fake.migrate(t);
+      all.push(t);
+    }
+    let dials = 0;
+    class Counted extends pg.Client {
+      constructor(config: pg.ClientConfig) {
+        super(config);
+        dials++;
+      }
+    }
+    const sync = syncOf(undefined, { webhookTimeoutMs: 20_000, Client: Counted as unknown as TenantSyncOptions["Client"] });
+    done(await sync.catchUp());
+    fake.questions();
+    const [first] = all as [FakeTenant];
+    const person = fake.members(first.id)[0]!;
+    fake.rename(person, "By webhook");
+    done(await sync.apply(fake.feed.at(-1)!));
+    done(await sync.apply(fake.appRole("viewer")));
+    assert.deepEqual(fake.questions(), { placements: 0, asks: [] });
+    assert.deepEqual(await fake.column(first, "SELECT display_name FROM matura_user WHERE id = $1", [person]), ["By webhook"]);
+    // the tenant's own event ends what is held of it
+    done(await sync.apply(fake.emitPlacement(first)));
+    assert.equal(fake.questions().placements, 1);
+
+    const storages = all.length - 1; // the two shared tenants have one
+    for (let i = 0; i < 12; i++) fake.rename(person, `name ${i}`); // several pages, each for every storage
+    dials = 0;
+    done(await sync.catchUp());
+    assert.equal(dials, storages);
+    // a role with few connections is not kept connected
+    by.database[0].limit = 3;
+    for (let i = 0; i < 12; i++) fake.rename(person, `again ${i}`);
+    dials = 0;
+    done(await sync.catchUp());
+    assert.ok(dials > storages, `${dials} connections: the limited role was kept connected`);
+  });
+
+  it("reads a new member's profile with one question, however many members there are", async () => {
+    const [big] = by.database;
+    for (let i = 0; i < 300; i++) fake.member(big.id);
+    fake.paged = true;
+    const sync = syncOf();
+    done(await sync.catchUp());
+    assert.equal((await fake.column(big, "SELECT id FROM matura_user")).length, 301);
+    assert.deepEqual(await version0(big), []);
+    fake.questions();
+    const known = fake.members(by.shared[0].id)[0]!;
+    fake.member(big.id, known); // their profile is older than the storage's place in the feed
+    done(await sync.catchUp());
+    assert.deepEqual(fake.questions().asks, ["limit=1000", `tenant=${big.id}&users=${known}`]); // the index, and the user
+    assert.deepEqual(await version0(big), []);
+    // by webhook
+    const other = fake.members(by.shared[1].id)[0]!;
+    fake.member(big.id, other);
+    done(await sync.apply(fake.feed.at(-1)!));
+    assert.deepEqual(fake.questions().asks, [`tenant=${big.id}&users=${other}`]);
+    assert.deepEqual(await version0(big), []);
+    // a maturad that cannot be asked for users leaves the place in the feed where it is
+    const third = fake.members(by.schema[0].id)[0]!;
+    fake.member(big.id, third);
+    fake.slow = () => {
+      throw new TypeError("fetch failed");
+    };
+    const r = await sync.catchUp();
+    assert.ok(r.failed[big.id], JSON.stringify(r));
+    assert.deepEqual(await version0(big), [third]);
+    // one that does not know the call is read page by page
+    fake.slow = undefined;
+    fake.manyRows = true;
+    done(await sync.catchUp());
+    assert.deepEqual(await version0(big), []);
+  });
+
+  it("goes on with first copies that a run could not finish", async () => {
+    const extra = await fake.add("shared");
+    await fake.migrate(extra);
+    for (const t of [...by.schema, ...by.database]) fake.directory.delete(t.id); // only the shared ones have the app
+    const [first, second, third] = [...by.shared, extra].sort((a, b) => (a.id < b.id ? -1 : 1)) as [FakeTenant, FakeTenant, FakeTenant];
+    fake.paged = true;
+    const marks = (): Promise<string[]> =>
+      fake.column(first, "SELECT stream || '=' || cursor FROM matura_sync_cursor WHERE stream IN ('changes', 'copy-floor')");
+    const floor = String(fake.feed.length);
+
+    // the connection is lost in the second copy
+    fake.slow = async (tenant, url) => {
+      if (tenant !== second.id || !url.searchParams.get("page")) return;
+      await fake.run(null, ["SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity "
+        + `WHERE datname = '${first.database}' AND application_name = 'matura-sync'`]);
+    };
+    let r = await syncOf().catchUp();
+    assert.deepEqual(r.copied, [first.id]);
+    assert.deepEqual(await marks(), [`copy-floor=${floor}`]);
+    const key = `platform/server-1/${first.database}/`;
+    assert.deepEqual(await fake.column(first, "SELECT cursor FROM matura_sync_cursor WHERE stream = $1", [`copy:${first.id}`]), [key]);
+    fake.workspace(first.id, "after its copy");
+
+    // the second copy takes longer than a step may
+    let release!: () => void;
+    const hang = new Promise<void>((resolve) => (release = resolve));
+    fake.slow = (tenant) => (tenant === second.id ? hang : undefined);
+    const sync = syncOf(undefined, { timeoutMs: 2_000 });
+    r = await sync.catchUp();
+    assert.deepEqual([r.copied, Object.keys(r.failed)], [[third.id], [second.id]]);
+    assert.ok((await fake.names(first)).includes("after its copy"));
+    assert.deepEqual(await marks(), [`changes=${fake.feed.length}`]);
+    fake.slow = undefined;
+    release();
+    r = done(await sync.catchUp());
+    assert.deepEqual(r.copied, [second.id]);
+  });
+
+  it("leaves the other copies to the next run when maturad does not answer", async () => {
+    const more: FakeTenant[] = [];
+    for (let i = 0; i < 3; i++) more.push(await fake.add("shared"));
+    for (const t of more) t.state = "ready";
+    for (const t of [...by.schema, ...by.database]) fake.directory.delete(t.id);
+    const tried = new Set<string>();
+    fake.slow = (tenant) => {
+      tried.add(tenant);
+      throw new TypeError("fetch failed");
+    };
+    const r = await syncOf().catchUp();
+    assert.equal(tried.size, 3);
+    assert.equal(Object.keys(r.failed).length, 5);
+    assert.equal(Object.values(r.failed).filter((w) => /does not answer/.test(w)).length, 2);
+  });
+
+  it("answers webhooks beside a catch-up that takes long", async () => {
+    const sync = syncOf(undefined, { concurrency: 1 });
+    done(await sync.catchUp());
+    const fresh = await fake.add("database");
+    await fake.migrate(fresh);
+    const [up] = by.database;
+    let arrive!: () => void;
+    let open!: () => void;
+    const arrived = new Promise<void>((resolve) => (arrive = resolve));
+    const gate = new Promise<void>((resolve) => (open = resolve));
+    fake.slow = (tenant) => {
+      if (tenant !== fresh.id) return;
+      arrive();
+      return gate;
+    };
+    const running = sync.catchUp();
+    try {
+      await arrived;
+      done(await sync.apply(fake.workspace(up.id, "meanwhile")));
+      assert.ok((await fake.names(up)).includes("meanwhile"), "the webhook waited");
+    } finally {
+      open();
+      await running;
+    }
+    done(await running);
+  });
+
+  it("marks a tenant deleted in shared storage, and runs its hook once", async () => {
+    const ran = new Map<string, number>();
+    const contract = new Contract("postgresql");
+    contract.on("matura.tenant.deleted", (_db, e) => {
+      const id = String(e["tenantid"]);
+      ran.set(id, (ran.get(id) ?? 0) + 1);
+    });
+    const sync = syncOf(contract);
+    const last = await fake.add("shared");
+    await fake.migrate(last);
+    done(await sync.catchUp());
+    const status = (t: FakeTenant): Promise<string[]> =>
+      fake.column(last, "SELECT status FROM matura_tenant WHERE id = $1", [t.id]);
+    for (const [i, gone] of by.shared.entries()) {
+      const e = fake.remove(gone);
+      if (i === 0) done(await sync.apply(e)); // the other comes by the feed alone
+      const r = done(await sync.catchUp());
+      assert.deepEqual([r.copied, ran.get(gone.id), await status(gone)], [[], 1, ["deleted"]]);
+    }
+    assert.deepEqual(await status(last), ["active"]);
+    // the last one of a storage leaves nobody to ask for credentials: that is no fault
+    fake.remove(last);
+    done(await syncOf(contract).catchUp());
+  });
+
+  it("names the storage an app manages itself as the other SDKs do", async () => {
+    const [own] = by.database;
+    own.manager = "app";
+    const url = new URL(fake.admin);
+    url.username = own.owner;
+    url.password = encodeURIComponent(fake.passwords.get(own.owner)!);
+    url.pathname = "/" + own.database;
+    done(await syncOf(undefined, { appManaged: () => url.toString() }).refresh(own.id));
+    const where = `${url.hostname}:${url.port}/${own.database}/${own.owner}/`;
+    assert.deepEqual(await fake.column(own, "SELECT cursor FROM matura_sync_cursor"),
+      ["app/" + createHash("sha256").update(where).digest("hex")]);
+  });
+});
+
+it("snapshotUsers asks for 100 users at a time and keeps only those asked for", async () => {
+  const tenant = randomUUID();
+  const ids = Array.from({ length: 150 }, () => randomUUID());
+  const asks: URLSearchParams[] = [];
+  let answersFor = tenant;
+  let old = false;
+  const api = new MaturaAPI({
+    baseUrl: "http://matura", clientId: "notes", clientSecret: "s",
+    fetch: async (input) => {
+      const q = new URL(String(input)).searchParams;
+      asks.push(q);
+      if (old && !q.has("limit")) return new Response(JSON.stringify({ type: "urn:matura:problem:too-many-rows" }), { status: 422 });
+      const page = { cursor: "1", tenant: { id: answersFor } };
+      if (old) {
+        const n = Number(q.get("page") ?? 0); // three pages: the users asked for are on the first two
+        return new Response(JSON.stringify({ ...page, users: [{ id: ids[n] }, { id: randomUUID() }], ...(n < 2 ? { next_page: String(n + 1) } : {}) }));
+      }
+      return new Response(JSON.stringify({ ...page, users: [...q.get("users")!.split(","), randomUUID()].map((id) => ({ id })) }));
+    },
+  });
+  const got = await api.snapshotUsers("notes", tenant, ids);
+  assert.deepEqual(got.map((u) => u["id"]), ids);
+  assert.deepEqual(asks.map((q) => q.get("users")!.split(",").length), [100, 50]);
+  assert.deepEqual(await api.snapshotUsers("notes", tenant, []), []);
+  old = true;
+  asks.length = 0;
+  assert.deepEqual((await api.snapshotUsers("notes", tenant, ids.slice(0, 2))).map((u) => u["id"]), ids.slice(0, 2));
+  assert.equal(asks.length, 3, "the third page is not needed");
+  old = false;
+  answersFor = randomUUID();
+  await assert.rejects(api.snapshotUsers("notes", tenant, ids), RoutingError);
 });

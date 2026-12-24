@@ -239,10 +239,14 @@ It writes as the owner of each storage, after your migrations created the tables
 the feed: one that is unreachable, suspended, not migrated or whose hook fails is in `report.waiting` or
 `report.failed`, holds nobody back, and gets the same changes later; new and moved storage gets a full copy. The handler
 answers 204 although a storage could not be written, so **run `catchUp` periodically** or that event is lost.
+A run that ends early, in a long first copy too, is continued by the next. `timeoutMs` (30 s) bounds each step (a page of
+a tenant's copy, a storage's part of a feed page), not a whole copy. A catch-up stays connected to up to `connections`
+(32) storages while it runs. Webhooks go by placements asked for at most a minute ago; the tenant's own events end that.
 `report.retiring` lists tenants being deleted. `appManaged` gives the URL of storage the app created itself.
 
 `placement`, `credentials`, `binding` and `bindingCredentials` answer with the typed `Placement`, `Credentials`,
-`Binding` and `BindingCredentials` (the field names are the API's).
+`Binding` and `BindingCredentials` (the field names are the API's). `snapshotUsers(app, tenantId, userIds)` answers with
+the user rows of those who are members of the tenant.
 
 ## Data placement
 
@@ -293,13 +297,22 @@ await tenants.tenantClient(job.tenantId, run, { signal: AbortSignal.timeout(30_0
 - Schema tenants share a database (as shared tenants do): `NOTIFY` and advisory locks cross tenants, and table names
   and sizes can be read. Put the tenant in channel names and lock keys, and use database mode where a tenant needs
   that separation ([guide](../../docs/guide/designing-apps-for-matura.md#73-storage-modes)).
-- Credentials are kept in memory and asked for again after `maxAgeMs` (60 s). Pass every event you receive to
-  `tenants.handleEvent` and a change takes effect at once in that process. While maturad cannot be reached, a tenant
-  already served is served until its credentials expire, at most an hour.
+- Credentials are kept in memory and used for `maxAgeMs` (60 s) at most without maturad confirming them; a tenant in
+  steady use never waits for that, since they are renewed beside the requests from 45 s on. A refusal (suspended, not
+  ready) is remembered for 5 s. Pass every event you receive to `tenants.handleEvent` and a change takes effect at once
+  in that process. While maturad cannot be reached, a tenant already served is served until its credentials expire, at
+  most an hour.
 - Matura replaces database passwords in place (`expires_at`). A refused login is not passed on: the password is asked
   for again and the connection retried before your code runs, so a rotation fails no request.
-- `maxPools` (200, one in use is never closed), `idleMs` (10 minutes), `max` (5 per schema or database tenant),
-  `sharedMax` (10); `poolConfig` passes settings to `pg` (timeouts, your CA as `ssl`). The server's `sslmode` is
+- `maxPools` (200, one in use is never closed), `idleMs` (60 s, and 10 minutes for the shared tenants' pool), `max` (5 per
+  schema or database tenant) and `sharedMax` (10) bound the pools. Set `replicas` to the number of processes of your app:
+  when a tenant's plan has a `connection_limit`, each pool then keeps to its part of it. A transaction that gets no
+  connection within `acquireTimeoutMs` (5 s), or whose database takes no more, fails with `TenantNotReady` (503).
+  [Sizing](../../docs/guide/sizing.md#connections-of-your-apps).
+- After the first transaction of a shared tenant, each pool's role is checked once as `checkRuntimeRole` does, and
+  `onWarning` gets the `RuntimeRoleError`; nothing is refused. `allowOwnerRole: true` leaves the check out, for an app that
+  filters every query by tenant itself.
+- `poolConfig` passes settings to `pg` (your CA as `ssl`, `statement_timeout`). The server's `sslmode` is
   followed; `prefer` and `allow` are treated as `require`. App-managed storage is not routed (`RoutingError`).
 
 ## A cache per tenant (Valkey or Redis 7+)

@@ -8,9 +8,11 @@
 import { createHash } from "node:crypto";
 
 import type { MaturaEvent } from "./contract.js";
-import { PROBLEM_TYPE_PREFIX, problemName, withoutRetry } from "./errors.js";
-import { MaturaAPIError, type Credentials, type Placement } from "./feed.js";
+import { MaturaAPIError, PROBLEM_TYPE_PREFIX, problemName, withoutRetry } from "./errors.js";
+import type { Credentials, Placement } from "./feed.js";
+import { HeldCache } from "./held.js";
 import type { Principal } from "./principal.js";
+import { checkRoleOnce } from "./runtime-role.js";
 
 /** The tenant cannot be served now; `status` and `problem` say how to answer the request. */
 export class TenantError extends Error {
@@ -108,19 +110,40 @@ export interface TenantClientsOptions {
   Pool: new (config: Record<string, unknown>) => PgPool;
   /** Pools kept, least recently used closed first and never one in use (default 200). */
   maxPools?: number;
-  /** An unused pool, and an idle connection, is closed after this (default 10 minutes). */
+  /**
+   * An unused pool, and an idle connection, is closed after this (default 60 s for a schema or database tenant's, 10
+   * minutes for the pool all shared tenants use).
+   */
   idleMs?: number;
-  /** Connections of a schema or database tenant's pool (default 5). */
+  /**
+   * Connections of a schema or database tenant's pool (default 5). When the tenant's plan limits its role's connections,
+   * the pool has at most that limit divided by `replicas`, and at least 1.
+   */
   max?: number;
+  /** How many processes of the app serve the same tenants (default 1). */
+  replicas?: number;
   /** Connections of the pool all shared tenants use (default 10). */
   sharedMax?: number;
-  /** Credentials are asked for again after this (default 60 s), or at `expires_at` if sooner. */
+  /**
+   * How long a transaction waits for a connection (default 5 s, or `poolConfig.connectionTimeoutMillis` if shorter); then
+   * the tenant is not ready.
+   */
+  acquireTimeoutMs?: number;
+  /**
+   * How long credentials are used without maturad confirming them (default 60 s, or until `expires_at` if sooner). They
+   * are asked for again beside the callers from three quarters of it on.
+   */
   maxAgeMs?: number;
   /**
    * Further `pg` pool settings (timeouts, `ssl` with your CA). Where a pool connects, and as whom, cannot be set here.
    */
   poolConfig?: Record<string, unknown>;
-  /** Refreshes that failed while credentials held are still used, and pool errors (default `console.warn`). */
+  /** Leaves out the check that row-level security binds the role shared tenants use ({@link checkRuntimeRole}). */
+  allowOwnerRole?: boolean;
+  /**
+   * Refreshes that failed while credentials held are still used, pool errors, and a role of shared tenants that row-level
+   * security does not bind (default `console.warn`).
+   */
   onWarning?: (message: string, err: unknown) => void;
   /** Milliseconds since the epoch, for tests. */
   now?: () => number;
@@ -136,16 +159,13 @@ export interface Route {
   mode: "shared" | "schema" | "database";
   searchPath: string;
   expiresAt: number;
-}
-
-interface Entry {
-  route: Route;
-  refreshAt: number;
-  staleUntil: number;
+  /** The most connections the role may have; 0 without a limit. */
+  connectionLimit: number;
 }
 
 interface PoolState {
   pool: PgPool;
+  shared: boolean;
   leases: number;
   usedAt: number;
   retired: boolean;
@@ -160,9 +180,6 @@ const RESET = "RESET SESSION AUTHORIZATION; RESET ALL; CLOSE ALL; UNLISTEN *; SE
   + "DISCARD TEMP; DISCARD SEQUENCES; DISCARD PLANS";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const RETRY_MS = 5_000;
-/** Credentials held are used no longer than this while maturad cannot be reached. */
-const STALE_MS = 3_600_000;
 /** The waits before each further attempt to log in; the first retry is at once. */
 export const LOGIN_DELAYS_MS = [0, 200, 1_000];
 
@@ -170,6 +187,12 @@ export const LOGIN_DELAYS_MS = [0, 200, 1_000];
 export function refusedLogin(err: unknown): boolean {
   const code = (err as { code?: unknown } | null)?.code;
   return code === "28P01" || code === "28000";
+}
+
+/** The server takes no more connections, of this role or at all (too_many_connections, configuration_limit_exceeded). */
+function full(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null)?.code;
+  return code === "53300" || code === "53400";
 }
 
 export function tenantIdOf(who: Principal | string | null | undefined): string {
@@ -192,9 +215,11 @@ export function routeOf(tenant: string, c: Credentials): Route {
     throw new RoutingError(`the credentials for tenant ${tenant} have mode ${JSON.stringify(mode)} and no usable schema`);
   }
   const expiresAt = Date.parse(text("expires_at"));
+  const limit = Number(c["connection_limit"] ?? 0);
   return {
     host: text("host"), port, sslmode: text("sslmode") || "require", database: text("database"), user: text("user"),
     password: text("password"), mode, searchPath: text("search_path"), expiresAt: Number.isNaN(expiresAt) ? 0 : expiresAt,
+    connectionLimit: limit > 0 ? limit : 0,
   };
 }
 
@@ -236,6 +261,13 @@ export function classify(tenant: string, err: unknown): { refusal: TenantError |
   return { refusal: null, passing: name === "TypeError" || name === "TimeoutError" || name === "AbortError" };
 }
 
+/** What a failed fetch means for a tenant's credentials held ({@link HeldCache}). */
+export function judge(tenant: string, err: unknown): { answer: unknown; passing: boolean; rememberMs?: number } {
+  const { refusal, passing } = classify(tenant, err);
+  const answer = refusal ?? err;
+  return { answer, passing, ...(answer instanceof TenantError ? { rememberMs: (answer.retryAfter ?? 0) * 1_000 } : {}) };
+}
+
 /** Settles as `p` does, or rejects when the signal aborts, whichever is first. */
 function abortable<T>(p: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
   if (!signal) return p;
@@ -261,9 +293,7 @@ export class TenantClients {
   private readonly o: TenantClientsOptions;
   private readonly now: () => number;
   private readonly warn: (message: string, err: unknown) => void;
-  private readonly entries = new Map<string, Entry>();
-  private readonly generation = new Map<string, number>();
-  private readonly fetching = new Map<string, Promise<Route>>();
+  private readonly cache: HeldCache<Route>;
   private readonly pools = new Map<string, PoolState>(); // least recently used first
   private readonly owned = new Map<string, string>(); // tenant -> the key of the pool that is its alone
   private readonly ending = new Set<Promise<void>>();
@@ -275,6 +305,27 @@ export class TenantClients {
     this.o = options;
     this.now = options.now ?? Date.now;
     this.warn = options.onWarning ?? ((message, err) => console.warn(message, err));
+    this.cache = new HeldCache({
+      maxAgeMs: options.maxAgeMs ?? 60_000,
+      now: this.now,
+      fetch: async (tenant) => {
+        const value = await this.fetch(tenant);
+        return { value, expiresAt: value.expiresAt };
+      },
+      judge,
+      changing: (tenant) => new TenantNotReady(tenant, "the organisation's data placement is changing; try again"),
+      refused: (tenant) => this.forget(tenant),
+      kept: (tenant, err) => this.warn(`matura: cannot refresh the credentials of tenant ${tenant}, using those held`, err),
+    });
+  }
+
+  private get acquireTimeout(): number {
+    return Math.min(this.o.acquireTimeoutMs ?? 5_000, Number(this.o.poolConfig?.["connectionTimeoutMillis"]) || Infinity);
+  }
+
+  /** When a pool, and its connections, are closed for want of use. */
+  private idle(shared: boolean): number {
+    return this.o.idleMs ?? (shared ? 600_000 : 60_000);
   }
 
   /** How many pools are kept. */
@@ -290,7 +341,10 @@ export class TenantClients {
    * Aborting `signal` closes the connection and rejects with the signal's reason; if the commit was already under way,
    * whether it happened is unknown.
    *
-   * Throws {@link TenantNotReady}, {@link TenantSuspended} or {@link NoTenant} for a tenant that cannot be served.
+   * Throws {@link TenantNotReady}, {@link TenantSuspended} or {@link NoTenant} for a tenant that cannot be served;
+   * {@link TenantNotReady} too when no connection came free within `acquireTimeoutMs`, or the database takes no more of
+   * them. maturad is not asked again about a tenant it refused for 5 seconds, or until the tenant's next event
+   * ({@link handleEvent}).
    */
   async tenantClient<T>(
     who: Principal | string | null | undefined,
@@ -302,7 +356,9 @@ export class TenantClients {
     signal?.throwIfAborted();
     const { route, state, client } = await this.acquire(tenant, signal);
     try {
-      return await this.transaction(client, who, tenant, route, fn, signal);
+      const result = await this.transaction(client, who, tenant, route, fn, signal);
+      if (route.mode === "shared" && !this.o.allowOwnerRole) await checkRoleOnce(state.pool, this.warn);
+      return result;
     } finally {
       this.release(state);
     }
@@ -317,20 +373,31 @@ export class TenantClients {
     tenant: string, signal: AbortSignal | undefined,
   ): Promise<{ route: Route; state: PoolState; client: PgClient }> {
     for (let attempt = 0; ; attempt++) {
-      const route = await abortable(this.route(tenant), signal);
+      const route = await abortable(this.cache.get(tenant), signal);
       const state = this.lease(tenant, route);
       let connecting: Promise<PgClient> | undefined;
+      let timer: NodeJS.Timeout | undefined;
       try {
         connecting = state.pool.connect();
-        return { route, state, client: await abortable(connecting, signal) };
+        const late = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new TenantNotReady(tenant,
+            "no connection to the organisation's database came free in time; try again", null,
+            { cause: new Error(`no connection within ${this.acquireTimeout} ms`) })), this.acquireTimeout);
+        });
+        return { route, state, client: await abortable(Promise.race([connecting, late]), signal) };
       } catch (err) {
         connecting?.then((late) => late.release(), ignore); // nobody used it
         this.release(state);
+        if (full(err)) {
+          throw new TenantNotReady(tenant, "the organisation's database takes no more connections now; try again", null,
+            { cause: err });
+        }
         const delay = LOGIN_DELAYS_MS[attempt];
         if (!refusedLogin(err) || delay === undefined) throw err;
         await abortable(new Promise((resolve) => setTimeout(resolve, delay)), signal);
-        const held = this.entries.get(tenant);
-        if (held && held.route.password === route.password) held.refreshAt = 0;
+        this.cache.expire(tenant, (held) => held.password === route.password);
+      } finally {
+        clearTimeout(timer);
       }
     }
   }
@@ -414,8 +481,7 @@ export class TenantClients {
   /** Forget what is cached for a tenant, so the next transaction asks maturad again. Running ones finish. */
   invalidate(tenantId: string): void {
     const tenant = tenantIdOf(tenantId);
-    this.entries.delete(tenant);
-    this.generation.set(tenant, (this.generation.get(tenant) ?? 0) + 1);
+    this.cache.forget(tenant);
     this.forget(tenant);
   }
 
@@ -436,44 +502,11 @@ export class TenantClients {
     this.closed = true;
     for (const key of [...this.pools.keys()]) this.retire(key);
     this.owned.clear();
-    this.entries.clear();
     if (this.drained.size) await new Promise<void>((resolve) => (this.onDrained = resolve));
     await Promise.all(this.ending);
   }
 
   // --- credentials -------------------------------------------------------------------------------------------------
-
-  private route(tenant: string): Promise<Route> {
-    const held = this.entries.get(tenant);
-    if (held && this.now() < held.refreshAt) return Promise.resolve(held.route);
-    // one request per tenant at a time; callers that stop waiting leave it to the others
-    let p = this.fetching.get(tenant);
-    if (!p) {
-      p = this.refresh(tenant).finally(() => this.fetching.delete(tenant));
-      p.catch(ignore); // every waiter may have gone
-      this.fetching.set(tenant, p);
-    }
-    return p;
-  }
-
-  private async refresh(tenant: string): Promise<Route> {
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const generation = this.generation.get(tenant) ?? 0;
-      let route: Route;
-      try {
-        route = await this.fetch(tenant);
-      } catch (err) {
-        return this.failed(tenant, err);
-      }
-      // an answer that may predate an invalidation is not used
-      if ((this.generation.get(tenant) ?? 0) !== generation) continue;
-      const now = this.now();
-      const left = Math.max(route.expiresAt - now, 0);
-      this.entries.set(tenant, { route, refreshAt: now + Math.min(this.o.maxAgeMs ?? 60_000, left), staleUntil: now + Math.min(left, STALE_MS) });
-      return route;
-    }
-    throw new TenantNotReady(tenant, "the organisation's data placement is changing; try again");
-  }
 
   private async fetch(tenant: string): Promise<Route> {
     // no retries: credentials already held serve instead, and a request is waiting
@@ -491,29 +524,14 @@ export class TenantClients {
     return routeOf(tenant, await withoutRetry(() => this.o.api.credentials(this.o.app, tenant, "runtime")));
   }
 
-  private failed(tenant: string, err: unknown): Route {
-    const { refusal, passing } = err instanceof TenantError || err instanceof RoutingError
-      ? { refusal: null, passing: false }
-      : classify(tenant, err);
-    const held = this.entries.get(tenant);
-    const now = this.now();
-    if (passing && held && now < held.staleUntil) {
-      held.refreshAt = Math.min(now + RETRY_MS, held.staleUntil);
-      this.warn(`matura: cannot refresh the credentials of tenant ${tenant}, using those held`, err);
-      return held.route;
-    }
-    this.entries.delete(tenant);
-    if (refusal || err instanceof TenantError) this.forget(tenant);
-    throw refusal ?? err;
-  }
-
   // --- pools -------------------------------------------------------------------------------------------------------
 
   private lease(tenant: string, route: Route): PoolState {
     if (this.closed) throw new Error("the tenant clients are closed");
     const shared = route.mode === "shared";
     const key = JSON.stringify([shared ? null : tenant, route.mode, route.host, route.port, route.sslmode,
-      route.database, route.user, createHash("sha256").update(route.password).digest("hex")]);
+      route.database, route.user, createHash("sha256").update(route.password).digest("hex"),
+      shared ? 0 : route.connectionLimit]); // a changed limit gets a new pool
     const previous = this.owned.get(tenant);
     if (previous !== undefined && previous !== key) this.forget(tenant); // new password, server or mode
     let state = this.pools.get(key);
@@ -524,14 +542,16 @@ export class TenantClients {
       delete extra["connectionString"];
       const pool = new this.o.Pool({
         ssl: sslOf(route.sslmode),
-        idleTimeoutMillis: this.o.idleMs ?? 600_000,
+        idleTimeoutMillis: this.idle(shared),
         ...extra,
+        // later than acquire() gives up, so that a server that does not answer keeps no place in the pool
+        connectionTimeoutMillis: this.acquireTimeout + 1_000,
         host: route.host, port: route.port, database: route.database, user: route.user, password: route.password,
-        max: shared ? this.o.sharedMax ?? 10 : this.o.max ?? 5,
+        max: shared ? this.o.sharedMax ?? 10 : this.most(route),
         application_name: this.o.app.slice(0, 63),
       });
       pool.on("error", (err) => this.warn("matura: an idle database connection failed", err));
-      state = { pool, leases: 0, usedAt: 0, retired: false };
+      state = { pool, shared, leases: 0, usedAt: 0, retired: false };
     }
     this.pools.set(key, state); // most recently used last
     if (!shared) this.owned.set(tenant, key);
@@ -539,6 +559,13 @@ export class TenantClients {
     state.usedAt = this.now();
     this.sweep();
     return state;
+  }
+
+  /** Connections of a schema or database tenant's pool: this process's part of what its role may have, at most. */
+  private most(route: Route): number {
+    const max = this.o.max ?? 5;
+    if (!route.connectionLimit) return max;
+    return Math.min(max, Math.max(1, Math.floor(route.connectionLimit / Math.max(this.o.replicas ?? 1, 1))));
   }
 
   private release(state: PoolState): void {
@@ -576,17 +603,22 @@ export class TenantClients {
     this.ending.add(p);
   }
 
-  /** End pools unused for `idleMs`, and the least recently used ones above `maxPools`. */
+  /** End pools unused for their idle time, and the least recently used ones above `maxPools`. */
   private sweep(): void {
-    const idle = this.o.idleMs ?? 600_000;
-    let excess = this.pools.size - (this.o.maxPools ?? 200);
     const now = this.now();
+    const drop = (key: string): void => {
+      for (const [tenant, owned] of this.owned) if (owned === key) this.owned.delete(tenant);
+      this.retire(key);
+    };
     for (const [key, state] of [...this.pools]) {
-      if (state.leases === 0 && (excess > 0 || now - state.usedAt >= idle)) {
-        for (const [tenant, owned] of this.owned) if (owned === key) this.owned.delete(tenant);
-        this.retire(key);
-        excess--;
-      }
+      if (state.leases === 0 && now - state.usedAt >= this.idle(state.shared)) drop(key);
+    }
+    let excess = this.pools.size - (this.o.maxPools ?? 200);
+    for (const [key, state] of [...this.pools]) {
+      if (excess <= 0) break;
+      if (state.leases > 0) continue;
+      drop(key);
+      excess--;
     }
   }
 }

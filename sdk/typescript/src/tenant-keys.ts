@@ -12,7 +12,8 @@ import type { MaturaEvent } from "./contract.js";
 import { withoutRetry } from "./errors.js";
 import type { BindingCredentials } from "./feed.js";
 import type { Principal } from "./principal.js";
-import { classify, RoutingError, TenantError, TenantNotReady, tenantIdOf } from "./tenant.js";
+import { HeldCache } from "./held.js";
+import { RoutingError, TenantError, TenantNotReady, judge, tenantIdOf } from "./tenant.js";
 
 /** The login of a tenant's `valkey` binding. Keep it in memory only. */
 export interface CacheLogin {
@@ -88,23 +89,16 @@ export interface TenantKeysOptions {
   app: string;
   /** The `valkey` service of the manifest (default `cache`). */
   service?: string;
-  /** Credentials are asked for again after this (default 60 s), or at `expires_at` if sooner. */
+  /**
+   * How long credentials are used without maturad confirming them (default 60 s, or until `expires_at` if sooner). They
+   * are asked for again beside the callers from three quarters of it on.
+   */
   maxAgeMs?: number;
   /** Refreshes that failed while credentials held are still used (default `console.warn`). */
   onWarning?: (message: string, err: unknown) => void;
   /** Milliseconds since the epoch, for tests. */
   now?: () => number;
 }
-
-interface Entry {
-  space: KeySpace;
-  refreshAt: number;
-  staleUntil: number;
-}
-
-const RETRY_MS = 5_000;
-/** Credentials held are used no longer than this while maturad cannot be reached. */
-const STALE_MS = 3_600_000;
 
 function spaceOf(tenant: string, c: BindingCredentials): KeySpace {
   const text = (k: string): string => (typeof c[k] === "string" ? (c[k] as string) : "");
@@ -145,35 +139,33 @@ function spaceOf(tenant: string, c: BindingCredentials): KeySpace {
  */
 export class TenantKeys {
   private readonly service: string;
-  private readonly now: () => number;
-  private readonly warn: (message: string, err: unknown) => void;
-  private readonly entries = new Map<string, Entry>();
-  private readonly generation = new Map<string, number>();
-  private readonly fetching = new Map<string, Promise<KeySpace>>();
+  private readonly cache: HeldCache<KeySpace>;
 
   constructor(private readonly o: TenantKeysOptions) {
     this.service = o.service ?? "cache";
-    this.now = o.now ?? Date.now;
-    this.warn = o.onWarning ?? ((message, err) => console.warn(message, err));
+    const warn = o.onWarning ?? ((message: string, err: unknown) => console.warn(message, err));
+    this.cache = new HeldCache({
+      maxAgeMs: o.maxAgeMs ?? 60_000,
+      now: o.now ?? Date.now,
+      fetch: async (tenant) => {
+        // no retries: credentials already held serve instead, and a request is waiting
+        const value = spaceOf(tenant, await withoutRetry(() => o.api.bindingCredentials(o.app, tenant, this.service)));
+        return { value, expiresAt: value.login.expiresAt };
+      },
+      judge,
+      changing: (tenant) => new TenantNotReady(tenant, "the organisation's binding is changing; try again"),
+      kept: (tenant, err) => warn(`matura: cannot refresh the credentials of tenant ${tenant}, using those held`, err),
+    });
   }
 
   /**
    * The key space of the principal's tenant (or of a tenant id, for background jobs).
    *
    * Throws {@link TenantNotReady}, {@link TenantSuspended} or {@link NoTenant} for a tenant that cannot be served.
+   * maturad is not asked again about such a tenant for 5 seconds, or until its next event ({@link handleEvent}).
    */
   async forTenant(who: Principal | string | null | undefined): Promise<KeySpace> {
-    const tenant = tenantIdOf(who);
-    const held = this.entries.get(tenant);
-    if (held && this.now() < held.refreshAt) return held.space;
-    let pending = this.fetching.get(tenant); // one request per tenant at a time
-    if (!pending) {
-      pending = this.refresh(tenant).finally(() => {
-        if (this.fetching.get(tenant) === pending) this.fetching.delete(tenant);
-      });
-      this.fetching.set(tenant, pending);
-    }
-    return pending;
+    return this.cache.get(tenantIdOf(who));
   }
 
   /**
@@ -190,16 +182,12 @@ export class TenantKeys {
 
   /** The server refused this password: ask maturad again before it is used for another connection. */
   expire(tenantId: string, password: string): void {
-    const held = this.entries.get(tenantIdOf(tenantId));
-    if (held && held.space.login.password === password) held.refreshAt = 0;
+    this.cache.expire(tenantIdOf(tenantId), (space) => space.login.password === password);
   }
 
   /** Forget what is cached for a tenant, so the next call asks maturad again. */
   invalidate(tenantId: string): void {
-    const tenant = tenantIdOf(tenantId);
-    this.entries.delete(tenant);
-    this.generation.set(tenant, (this.generation.get(tenant) ?? 0) + 1);
-    this.fetching.delete(tenant);
+    this.cache.forget(tenantIdOf(tenantId));
   }
 
   /**
@@ -218,38 +206,5 @@ export class TenantKeys {
     } catch (err) {
       if (!(err instanceof TenantError)) throw err; // not a tenant id
     }
-  }
-
-  private async refresh(tenant: string): Promise<KeySpace> {
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const generation = this.generation.get(tenant) ?? 0;
-      let space: KeySpace;
-      try {
-        // no retries: credentials already held serve instead, and a request is waiting
-        space = spaceOf(tenant, await withoutRetry(() => this.o.api.bindingCredentials(this.o.app, tenant, this.service)));
-      } catch (err) {
-        return this.failed(tenant, err);
-      }
-      if ((this.generation.get(tenant) ?? 0) !== generation) continue; // the answer may predate the change
-      const now = this.now();
-      const left = Math.min(Math.max(space.login.expiresAt - now, 0), STALE_MS);
-      this.entries.set(tenant, { space, refreshAt: now + Math.min(this.o.maxAgeMs ?? 60_000, left), staleUntil: now + left });
-      return space;
-    }
-    throw new TenantNotReady(tenant, "the organisation's binding is changing; try again");
-  }
-
-  /** What a failed refresh leaves: the credentials held, when the failure may pass, else the error. */
-  private failed(tenant: string, err: unknown): KeySpace {
-    const { refusal, passing } = classify(tenant, err);
-    const held = this.entries.get(tenant);
-    const now = this.now();
-    if (passing && held && now < held.staleUntil) {
-      held.refreshAt = Math.min(now + RETRY_MS, held.staleUntil);
-      this.warn(`matura: cannot refresh the credentials of tenant ${tenant}, using those held`, err);
-      return held.space;
-    }
-    this.entries.delete(tenant);
-    throw refusal ?? err;
   }
 }
