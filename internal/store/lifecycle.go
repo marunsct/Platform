@@ -241,13 +241,13 @@ func (s *Store) FinishDeletedTenants(ctx context.Context) (int, error) {
 			if err := emit(ctx, tx, v, id, "tenant.deleted", "tenants/"+id.String(), t.Contract()); err != nil {
 				return err
 			}
+			if err := disableAuditSinks(ctx, tx, id); err != nil { // recorded one by one; the purge deletes them
+				return err
+			}
 			if err := purgeTenantData(ctx, tx, id); err != nil {
 				return err
 			}
-			if err := destroyTenantKeys(ctx, tx, id); err != nil { // crypto-shred (§9.2)
-				return err
-			}
-			return disableAuditSinks(ctx, tx, id)
+			return destroyTenantKeys(ctx, tx, id) // crypto-shred (§9.2)
 		})
 		switch {
 		case errors.Is(err, ErrNotFound):
@@ -268,16 +268,22 @@ var tenantDataTables = []string{"tenant_domain", "scim_token", "scim_group_membe
 	// role collections (collections.go): the links to grants first, the collections last
 	"role_collection_grant", "role_collection_assignment", "role_collection_item", "role_collection",
 	"invitation", "access_review_item", "access_review",
-	"support_access", "agent_consent", "security_policy", "billing_customer", "tenant_export"}
+	"support_access", "agent_consent", "security_policy", "billing_customer", "tenant_export",
+	"signup_link", "audit_sink", "token_revocation"}
 
 // purgeTenantData removes, in the caller's transaction, what of a deleted tenant identifies its people or claims a
-// name others may want (its verified domains): the rows of tenantDataTables. Memberships become removed and grants
-// revoked, without events (apps had tenant.deleting and tenant.deleted). The SSO connection is marked for the purger,
-// which removes the identity provider from Keycloak first. The tenant row (slugs are never used again), bindings,
-// the audit log (its own retention) and usage (billing; MATURA_USAGE_RETENTION) stay. It records tenant.data_purged
-// with the counts.
+// name others may want (its verified domains): the rows of tenantDataTables. Memberships become removed, grants
+// revoked and agents deleted, with what their rows and accounts say about people cleared, without events (apps had
+// tenant.deleting and tenant.deleted). The SSO connection and the agents' clients wait for the purger, which removes
+// them from Keycloak. The tenant row (slugs are never used again), bindings, the audit log (its own retention) and
+// usage (billing; MATURA_USAGE_RETENTION) stay; keptTables in tenantpurge_test.go names every table that keeps rows,
+// and why. It records tenant.data_purged with the counts.
 func purgeTenantData(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) error {
 	counts := map[string]int64{}
+	if _, err := tx.Exec(ctx, `UPDATE membership SET signup_link_id = NULL WHERE tenant_id = $1
+		AND signup_link_id IS NOT NULL`, tenantID); err != nil {
+		return fmt.Errorf("signup_link: %w", err)
+	}
 	for _, table := range tenantDataTables {
 		tag, err := tx.Exec(ctx, `DELETE FROM `+table+` WHERE tenant_id = $1`, tenantID)
 		if err != nil {
@@ -290,6 +296,11 @@ func purgeTenantData(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) error {
 			AND status <> 'removed'`},
 		{"role_grant", `UPDATE role_grant SET status = 'revoked', updated_at = now() WHERE tenant_id = $1
 			AND status = 'active'`},
+		// an agent's account belongs to its tenant alone; people's accounts are never touched here
+		{"app_user", `UPDATE app_user u SET status = 'deleted', display_name = NULL, updated_at = now() FROM agent a
+			WHERE a.tenant_id = $1 AND u.id = a.id AND u.kind <> 'human'`},
+		{"agent", `UPDATE agent SET status = 'deleted', name = client_id, description = NULL, owner_id = NULL,
+			created_by = NULL, updated_at = now() WHERE tenant_id = $1`},
 		{"tenant_sso", `UPDATE tenant_sso SET remove_idp_at = coalesce(remove_idp_at, now()), sso_only = false
 			WHERE tenant_id = $1`},
 	} {
@@ -302,14 +313,17 @@ func purgeTenantData(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) error {
 	return audit(ctx, tx, tenantID, "tenant.data_purged", "tenants/"+tenantID.String(), counts)
 }
 
-// PurgeDeletedTenantData purges the data of tenants that were deleted before purgeTenantData existed, which a
-// migration cannot do because the identity provider has to go from Keycloak: deleted tenants that still hold a
-// domain or an SSO connection not marked for removal, up to 100 a call. It returns how many it purged.
+// PurgeDeletedTenantData purges the data of tenants that were deleted before purgeTenantData existed or removed as
+// much, which a migration cannot do because identity providers and agents' clients have to go from Keycloak: deleted
+// tenants that still hold a domain, an SSO connection not marked for removal, a sign-up link, an audit destination or
+// an agent that is not deleted, up to 100 a call. It returns how many it purged.
 func (s *Store) PurgeDeletedTenantData(ctx context.Context) (int, error) {
 	var due []uuid.UUID
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT t.id FROM tenant t WHERE t.status = 'deleted' AND t.id IN (
-				SELECT tenant_id FROM tenant_domain UNION SELECT tenant_id FROM tenant_sso WHERE remove_idp_at IS NULL)
+				SELECT tenant_id FROM tenant_domain UNION SELECT tenant_id FROM tenant_sso WHERE remove_idp_at IS NULL
+				UNION SELECT tenant_id FROM signup_link UNION SELECT tenant_id FROM audit_sink
+				UNION SELECT tenant_id FROM agent WHERE status <> 'deleted')
 			ORDER BY t.id LIMIT 100`)
 		if err != nil {
 			return err
@@ -383,6 +397,51 @@ func (s *Store) IdentityProviderRemoved(ctx context.Context, tenantID uuid.UUID)
 		}
 		return audit(ctx, tx, tenantID, "sso.deleted", ssoTarget(tenantID), map[string]any{"alias": alias,
 			"reason": "the tenant was deleted"})
+	})
+}
+
+// AgentClientRemoval is an agent of a deleted tenant whose client is to be removed from Keycloak.
+type AgentClientRemoval struct {
+	TenantID   uuid.UUID
+	AgentID    uuid.UUID
+	ClientUUID string // Keycloak's own id of the client
+}
+
+// AgentClientsToRemove lists the agents of deleted tenants whose clients may still be in Keycloak, oldest first, up to
+// 100.
+func (s *Store) AgentClientsToRemove(ctx context.Context) ([]AgentClientRemoval, error) {
+	var out []AgentClientRemoval
+	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT a.tenant_id, a.id, a.client_uuid FROM agent a JOIN tenant t ON t.id = a.tenant_id
+			WHERE t.status = 'deleted' AND a.status = 'deleted' AND a.client_uuid <> '' ORDER BY a.updated_at, a.id LIMIT 100`)
+		if err != nil {
+			return err
+		}
+		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (AgentClientRemoval, error) {
+			var x AgentClientRemoval
+			return x, r.Scan(&x.TenantID, &x.AgentID, &x.ClientUUID)
+		})
+		return err
+	})
+	return out, err
+}
+
+// AgentClientRemoved records that the client of a deleted tenant's agent is gone from Keycloak. The row keeps the
+// client id, which is never used again.
+func (s *Store) AgentClientRemoved(ctx context.Context, tenantID, agentID uuid.UUID) error {
+	return s.tx(ctx, Scope{Operator: true, TenantID: tenantID}, func(tx pgx.Tx) error {
+		var clientID string
+		err := tx.QueryRow(ctx, `UPDATE agent a SET client_uuid = '', updated_at = now() FROM tenant t
+			WHERE a.tenant_id = $1 AND a.id = $2 AND t.id = a.tenant_id AND t.status = 'deleted' AND a.status = 'deleted'
+			AND a.client_uuid <> '' RETURNING a.client_id`, tenantID, agentID).Scan(&clientID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return audit(ctx, tx, tenantID, "agent.client_removed", "tenants/"+tenantID.String()+"/agents/"+agentID.String(),
+			map[string]any{"client_id": clientID, "reason": "the tenant was deleted"})
 	})
 }
 

@@ -298,6 +298,7 @@ func run(ctx context.Context, log *slog.Logger) error {
 		server.SetUserDirectory(kc) // erasure deletes the Keycloak account too
 		purger.IdentityProviders, privacyWorker.Directory = kc, kc
 		purger.PortalClients = kc // organisations' own portals (internal/lifecycle/portals.go)
+		purger.AgentClients = kc
 	} else {
 		log.Warn("MATURA_KEYCLOAK_CLIENT_SECRET is not set: session, MFA and SSO endpoints answer 503")
 	}

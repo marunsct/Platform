@@ -509,17 +509,24 @@ verified domain without an account, 422: invite it. Everyone else joins by accep
   unchanged) with `purge_after`, and the operator's `status_reason` is left out; `GET /v1/me/tenants` and member
   reads leave it out too.
 - **What deletion removes.** When a tenant becomes `deleted`, in the same transaction: its keys are destroyed
-  (§9.2), its audit destinations disabled, and the rows that identify its people or claim a shared name are deleted:
+  (§9.2), its audit destinations disabled (audited) and deleted, and the rows that identify its people or claim a shared name are deleted:
   `tenant_domain` (so another tenant can verify the domain), `scim_token`, `scim_user`, `scim_group`,
   `scim_group_member`, `scim_group_mapping`, `scim_managed_grant`, `invitation`, `access_review`,
-  `access_review_item`, `support_access`, `agent_consent`, `security_policy`, `billing_customer` and
-  `tenant_export`. Memberships become `removed` and grants `revoked`, without events (apps had `tenant.deleting` and
-  `tenant.deleted`). `tenant.data_purged` records the counts in the tenant's audit log. The SSO connection is marked
+  `access_review_item`, `support_access`, `agent_consent`, `security_policy`, `billing_customer`, `tenant_export`,
+  the `role_collection` tables, `signup_link` (memberships forget which link they came through) and
+  `token_revocation`. Memberships become `removed` and grants `revoked`, without events (apps had `tenant.deleting` and
+  `tenant.deleted`). Agents and service accounts become `deleted`, their names, descriptions and owners cleared; the
+  purger then removes each one's client, and with it its secret, from Keycloak and records `agent.client_removed`
+  (`agent.client_uuid` is emptied; without Keycloak it waits). `tenant.data_purged` records the counts in the tenant's audit log. The SSO connection is marked
   (`tenant_sso.remove_idp_at`, migration 0062); the purger then removes its identity provider from Keycloak (at once
   when Keycloak is not configured) and the row (`sso.deleted`); a failure is tried again next round. Tenants deleted
-  before this version are picked up the same way, hourly, while they still hold a domain or an unmarked connection. What
-  stays: the tenant row (slugs are never reused), bindings, the audit log (its own retention, §14.4), usage
-  (`MATURA_USAGE_RETENTION`, §22.2), accounts (`app_user`, which may belong to other tenants), and backups (§10.3).
+  before this version are picked up the same way, hourly, while they still hold a domain, an unmarked connection, a sign-up
+  link, an audit destination or an agent that is not deleted. What
+  stays: the tenant row (slugs are never reused), its workspaces and the apps it had enabled, bindings and the runs that
+  prove their data was deleted, the audit log (its own retention, §14.4), the oversight records of its agents (ids
+  only, §20.6), usage (`MATURA_USAGE_RETENTION`, §22.2), queued email (30 days), people's accounts (`app_user`, which
+  may belong to other tenants), and backups (§10.3). `keptTables` in `internal/store/tenantpurge_test.go` lists every
+  table that keeps rows with its reason; a new tenant table that is neither purged nor listed fails that test.
 - **An app that never confirms.** `POST /admin/v1/tenants/{tid}/apps/{app}/bindings/{service}:data-deleted`
   (operators, with the second factor operator access requires) stands in for the app's own `:deleted`, for an app
   that is gone: only while the tenant is `deleting` (409 otherwise) and the binding `retiring`; the app may be

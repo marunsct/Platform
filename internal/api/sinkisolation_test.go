@@ -39,6 +39,9 @@ func TestUnreadableAuditSinkDoesNotStopOthers(t *testing.T) {
 	var n int
 	asOperator(t, pool, `WITH u AS (UPDATE audit_sink SET secret = '\x0200' WHERE id = $1 RETURNING 1)
 		SELECT count(*) FROM u`, []any{brokenSink}, &n)
+	var url string
+	var secret []byte
+	asOperator(t, pool, `SELECT url, secret FROM audit_sink WHERE id = $1`, []any{goneSink}, &url, &secret)
 	// gone: deleted and finished, keys destroyed
 	op.must(http.StatusAccepted, "DELETE", "/v1/tenants/"+gone+"?grace_days=0", nil)
 	purger := &lifecycle.Purger{Store: st}
@@ -52,13 +55,20 @@ func TestUnreadableAuditSinkDoesNotStopOthers(t *testing.T) {
 	if status != "deleted" {
 		t.Fatalf("tenant not deleted: %s", status)
 	}
-	asOperator(t, pool, `SELECT status FROM audit_sink WHERE id = $1`, []any{goneSink}, &status)
-	if status != "disabled" {
-		t.Errorf("the deleted tenant's sink is %s, want disabled", status)
+	asOperator(t, pool, `SELECT count(*) FROM audit_sink WHERE tenant_id = $1`, []any{gone}, &n)
+	if n != 0 {
+		t.Errorf("the deleted tenant has %d sinks, want none", n)
 	}
-	// a sink of a destroyed tenant that is still enabled (deleted before this fix) is disabled when it comes due
-	asOperator(t, pool, `WITH u AS (UPDATE audit_sink SET status = 'active', next_attempt_at = now() - interval '1 hour'
-		WHERE id = $1 RETURNING 1) SELECT count(*) FROM u`, []any{goneSink}, &n)
+	asOperator(t, pool, `SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND action = 'audit.sink.updated'
+		AND data->>'status' = 'disabled'`, []any{gone}, &n)
+	if n != 1 {
+		t.Errorf("the end of the deleted tenant's sink is audited %d times, want once", n)
+	}
+	// a sink of a destroyed tenant that is still there and enabled (deleted by an earlier version) is disabled when it
+	// comes due
+	asOperator(t, pool, `WITH u AS (INSERT INTO audit_sink (id, tenant_id, url, secret, next_attempt_at)
+		VALUES ($1, $2, $3, $4, now() - interval '1 hour') RETURNING 1) SELECT count(*) FROM u`,
+		[]any{goneSink, gone, url, secret}, &n)
 
 	streamer := &audit.Streamer{Store: st, Keys: ring, Client: allowing(t, "127.0.0.1").Client(0)}
 	if err := streamer.Round(ctx); err != nil {

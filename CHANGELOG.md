@@ -262,6 +262,9 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   `POST /v1/me/consents` takes `apps: [{app, permissions}]`, the consent lists return it, and
   `GET /v1/me/consent-request` names each app's `slug`. The flat `permissions` list still means the same names in every
   app, and consents given before keep exactly that meaning; people who want to tell apps apart allow the agent again.
+- **Deleting an organisation removes more.** When its deletion finishes, its agents and service accounts become deleted
+  and their clients, with their secrets, are removed from Keycloak; its sign-up links and audit destinations are
+  deleted. Organisations deleted earlier are cleaned up the same way within an hour of the upgrade.
 - **Invitations have limits per organisation:** 200 a day made or resent, 50 until the organisation has verified an
   email domain, and 500 open at once. Past one, the answer is 402 `plan-limit` (`limit` `invitations_per_day` or
   `pending_invitations`; an error per row in a bulk upload) and says what the admin can do. Settings

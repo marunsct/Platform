@@ -28,8 +28,8 @@ const CertificateWarning = 30 * 24 * time.Hour
 
 // Purger moves tenants pending deletion to deleting once purge_after has passed (apps get tenant.deleting and the
 // placements retire, so the provisioner drops platform-managed storage once each app confirms), and deleting
-// tenants to deleted once every placement is deleted, removing what identifies their people and their identity
-// provider in Keycloak. It also completes overdue access reviews, prunes the email outbox and expired idempotency
+// tenants to deleted once every placement is deleted, removing what identifies their people and, in Keycloak, their
+// identity provider and the clients of their portal and agents. It also completes overdue access reviews, prunes the email outbox and expired idempotency
 // keys, looks up verified domains again every 30 days, mails owners whose SSO signing certificate is about to
 // expire, and, hourly, deletes old usage and installation audit events. Every maturad replica runs one; an advisory
 // lock makes exactly one of them active.
@@ -43,6 +43,9 @@ type Purger struct {
 	// PortalClients is where the clients of deleted tenants' own portals are removed (portals.go); nil when Keycloak
 	// is not configured.
 	PortalClients PortalClients
+	// AgentClients is where the clients of deleted tenants' agents are removed (agents.go); nil when Keycloak is not
+	// configured.
+	AgentClients AgentClients
 	// Resolver looks up the TXT records of verified domains again; nil: the system's.
 	Resolver TXTResolver
 	// UsageRetention is how long usage events are kept (MATURA_USAGE_RETENTION); 0: DefaultUsageRetention.
@@ -147,6 +150,7 @@ func (p *Purger) Round(ctx context.Context) (purged, finished int, err error) {
 	}
 	step("identity providers of deleted tenants", p.removeIdentityProviders(ctx))
 	step("portals of deleted tenants", p.removePortals(ctx))
+	step("agents' clients of deleted tenants", p.removeAgentClients(ctx))
 	// access reviews past their deadline are completed (un-decided items revoked unless the review keeps them)
 	if n, err := p.Store.CompleteDueAccessReviews(ctx); err != nil {
 		step("access reviews past their deadline", err)

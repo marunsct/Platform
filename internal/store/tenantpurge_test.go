@@ -17,12 +17,28 @@ import (
 	"github.com/marunsct/Platform/internal/store"
 )
 
-// purgedTables are the tables whose rows of a deleted tenant FinishDeletedTenants deletes (technical specification
-// §5.3).
-var purgedTables = []string{"tenant_domain", "scim_token", "scim_group_member", "scim_group_mapping",
-	"scim_managed_grant", "scim_group", "scim_user", "role_collection_grant", "role_collection_assignment",
-	"role_collection_item", "role_collection", "invitation", "access_review_item", "access_review",
-	"support_access", "agent_consent", "security_policy", "billing_customer", "tenant_export"}
+// keptTables are the tables that still hold rows of a tenant once its deletion is done, each with its reason (technical
+// specification §5.3). Every other table of tenantTables must be empty for it, so a migration that adds a tenant's
+// table fails the test below until the purge deletes its rows or this says why they stay.
+var keptTables = map[string]string{
+	"tenant":              "its slug is never used again",
+	"membership":          "removed: who was a member, for the audit log and erasure",
+	"role_grant":          "revoked: what the ended memberships held",
+	"workspace":           "what the revoked grants name",
+	"tenant_app":          "which apps to tell about the deletion",
+	"agent":               "deleted: its client id is never used again; name, description and owner are cleared",
+	"agent_oversight":     "the record of people's decisions about agents, by id (EU AI Act Art. 12 and 26)",
+	"binding":             "deleted: the evidence of what was removed where",
+	"data_run":            "the evidence that apps' data was deleted (its own retention)",
+	"email_outbox":        "deleted 30 days after the message was made (PruneEmails)",
+	"audit_event":         "the audit log has its own retention",
+	"audit_chain":         "the audit log's anchor",
+	"audit_retention":     "the audit log's retention",
+	"tenant_key":          "destroyed: it keeps a new key from being made",
+	"usage_event":         "billing; MATURA_USAGE_RETENTION",
+	"usage_counter":       "billing",
+	"billing_dead_letter": "usage that is still to be billed",
+}
 
 // seedTenants puts a row of each of two tenants in every table (the isolation test's seeds) and returns the tenants
 // and their people.
@@ -71,22 +87,36 @@ func tenantRows(t *testing.T, su *pgxpool.Pool, table string, tid uuid.UUID) str
 	return s
 }
 
-// TestFinishingADeletedTenantPurgesItsDataOnly (C4): when a tenant's deletion finishes, the rows that identify its
-// people or claim a shared name are deleted, memberships removed and grants revoked, its SSO connection marked, and
-// its identity provider's removal then deletes that row too. Nothing of another tenant changes, in any table.
+// TestFinishingADeletedTenantPurgesItsDataOnly (C4): when a tenant's deletion finishes, its rows are deleted but for
+// keptTables, memberships removed, grants revoked, agents deleted, its SSO connection marked, and what the purger then
+// removes from Keycloak (identity provider, portal client, agents' clients) goes from its rows too. Nothing of another
+// tenant changes, in any table.
 func TestFinishingADeletedTenantPurgesItsDataOnly(t *testing.T) {
 	db, su := isolationDB(t)
 	st := store.New(db)
 	a, b, person := seedTenants(t, su)
-	if _, err := su.Exec(ctx, `UPDATE binding SET state = 'deleted' WHERE tenant_id = $1`, a); err != nil {
-		t.Fatal(err)
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := su.Exec(ctx, sql, args...); err != nil {
+			t.Fatalf("%v\n%s", err, sql)
+		}
 	}
-	if _, err := su.Exec(ctx, `UPDATE tenant SET status = 'deleting' WHERE id = $1`, a); err != nil {
-		t.Fatal(err)
+	// both joined through a sign-up link, and both have an agent somebody described
+	exec(`UPDATE membership m SET source = 'signup', signup_link_id = l.id FROM signup_link l WHERE l.tenant_id = m.tenant_id`)
+	exec(`UPDATE agent g SET name = 'Mia''s helper', description = 'reads Mia''s mail', client_uuid = 'uuid-' || g.tenant_id,
+		owner_id = m.user_id FROM membership m WHERE m.tenant_id = g.tenant_id`)
+	exec(`UPDATE app_user u SET display_name = g.name FROM agent g WHERE g.id = u.id`)
+	users := func(tid uuid.UUID) (s string) {
+		t.Helper()
+		if err := su.QueryRow(ctx, `SELECT string_agg(u::text, ';' ORDER BY u.id) FROM app_user u WHERE id IN
+			(SELECT id FROM agent WHERE tenant_id = $1 UNION SELECT user_id FROM membership WHERE tenant_id = $1)`, tid).
+			Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		return s
 	}
-	if _, err := su.Exec(ctx, `UPDATE tenant_domain SET verified_at = now() WHERE tenant_id = $1`, a); err != nil {
-		t.Fatal(err)
-	}
+	exec(`UPDATE tenant_domain SET verified_at = now() WHERE tenant_id = $1`, a)
+	usersB := users(b)
 	before := map[string]string{}
 	for _, table := range tenantTables {
 		if !table.view {
@@ -94,13 +124,13 @@ func TestFinishingADeletedTenantPurgesItsDataOnly(t *testing.T) {
 		}
 	}
 
+	exec(`UPDATE tenant SET status = 'pending_deletion', purge_after = now() - interval '1 hour' WHERE id = $1`, a)
+	if n, err := st.PurgeDueTenants(ctx); err != nil || n != 1 {
+		t.Fatalf("purge: %d %v", n, err)
+	}
+	exec(`UPDATE binding SET state = 'deleted' WHERE tenant_id = $1`, a) // its apps confirmed
 	if n, err := st.FinishDeletedTenants(ctx); err != nil || n != 1 {
 		t.Fatalf("finish: %d %v", n, err)
-	}
-	for _, table := range purgedTables {
-		if got := tenantRows(t, su, table, a); got != "" {
-			t.Errorf("%s keeps the deleted tenant's rows: %s", table, got)
-		}
 	}
 	var status, members, grants string
 	if err := su.QueryRow(ctx, `SELECT (SELECT status FROM tenant WHERE id = $1),
@@ -134,7 +164,57 @@ func TestFinishingADeletedTenantPurgesItsDataOnly(t *testing.T) {
 	if due, err := st.IdentityProvidersToRemove(ctx); err != nil || len(due) != 0 {
 		t.Fatalf("still to remove: %+v %v", due, err)
 	}
+	if due, err := st.PortalsToRemove(ctx); err != nil || len(due) != 1 || due[0].TenantID != a {
+		t.Fatalf("portals to remove: %+v %v", due, err)
+	}
+	if err := st.PortalRemoved(ctx, a); err != nil {
+		t.Fatal(err)
+	}
 
+	// and so does its agent for its client; the agent's names and its account's are gone already
+	agents, err := st.AgentClientsToRemove(ctx)
+	if err != nil || len(agents) != 1 || agents[0].TenantID != a || agents[0].ClientUUID != "uuid-"+a.String() {
+		t.Fatalf("agents' clients to remove: %+v %v", agents, err)
+	}
+	if got := tenantRows(t, su, "agent", a) + users(a); strings.Contains(got, "Mia") ||
+		strings.Contains(tenantRows(t, su, "agent", a), person[a].String()) {
+		t.Errorf("the agent's row or account still says whose it was: %s", got)
+	}
+	var agent, account string
+	if err := su.QueryRow(ctx, `SELECT g.status, u.status FROM agent g JOIN app_user u ON u.id = g.id WHERE g.tenant_id = $1`,
+		a).Scan(&agent, &account); err != nil || agent != "deleted" || account != "deleted" {
+		t.Errorf("agent %s, its account %s, %v", agent, account, err)
+	}
+	if err := st.AgentClientRemoved(ctx, a, agents[0].AgentID); err != nil {
+		t.Fatal(err)
+	}
+	if agents, err := st.AgentClientsToRemove(ctx); err != nil || len(agents) != 0 {
+		t.Fatalf("agents' clients still to remove: %+v %v", agents, err)
+	}
+	// the other tenant's agent is not one to remove, and saying it was removed changes nothing
+	var agentB uuid.UUID
+	if err := su.QueryRow(ctx, `SELECT id FROM agent WHERE tenant_id = $1`, b).Scan(&agentB); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AgentClientRemoved(ctx, b, agentB); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, table := range tenantTables {
+		if table.view {
+			continue
+		}
+		got, why := tenantRows(t, su, table.name, a), keptTables[table.name]
+		if got != "" && why == "" {
+			t.Errorf("%s keeps the deleted tenant's rows, and keptTables does not say why: %s", table.name, got)
+		}
+		if got == "" && why != "" {
+			t.Errorf("%s keeps nothing of the deleted tenant: take it out of keptTables", table.name)
+		}
+	}
+	if got := users(b); got != usersB {
+		t.Errorf("the other tenant's people or agents changed:\n%s\n%s", usersB, got)
+	}
 	for table, was := range before {
 		if got := tenantRows(t, su, table, b); got != was && table != "audit_event" && table != "audit_chain" {
 			t.Errorf("%s: the other tenant's rows changed:\n%s\n%s", table, was, got)
@@ -192,6 +272,8 @@ func TestTenantsDeletedEarlierArePurged(t *testing.T) {
 	db, su := isolationDB(t)
 	st := store.New(db)
 	a, b, _ := seedTenants(t, su)
+	// b was purged by a version that left only links, sinks and agents behind
+	left := []string{"signup_link", "audit_sink", "agent"}
 	if _, err := su.Exec(ctx, `UPDATE tenant SET status = 'deleted' WHERE id = $1`, a); err != nil {
 		t.Fatal(err)
 	}
@@ -210,6 +292,25 @@ func TestTenantsDeletedEarlierArePurged(t *testing.T) {
 	}
 	if n, err := st.PurgeDeletedTenantData(ctx); err != nil || n != 0 {
 		t.Fatalf("second purge: %d %v", n, err)
+	}
+	if _, err := su.Exec(ctx, `UPDATE tenant SET status = 'deleted' WHERE id = $1`, b); err != nil {
+		t.Fatal(err)
+	}
+	for _, sql := range []string{`DELETE FROM tenant_domain`, `UPDATE tenant_sso SET remove_idp_at = now()`} {
+		if _, err := su.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := st.PurgeDeletedTenantData(ctx); err != nil || n != 1 {
+		t.Fatalf("purge of what is left: %d %v", n, err)
+	}
+	for _, table := range left {
+		if got := tenantRows(t, su, table, b); got != "" && !strings.Contains(got, ",deleted,") {
+			t.Errorf("%s left: %s", table, got)
+		}
+	}
+	if n, err := st.PurgeDeletedTenantData(ctx); err != nil || n != 0 {
+		t.Fatalf("purge again: %d %v", n, err)
 	}
 }
 
