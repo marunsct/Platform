@@ -2693,9 +2693,8 @@ Readiness evaluates controls against the installation's real state and reports g
   passes) or `informational` (not scored: what one replica has seen, or a property of Matura). `score` = (passed + the sum
   of `passing` ÷ `total` of the `by-choice` controls) ÷ (passed + failed + by choice) × 100, one decimal; 0 when nothing
   applies, 100 only when all pass. `summary` holds the counts and dates policy templates are filled from.
-- **Audit chains.** The report walks no chain. A chain's control passes only when a check reached its head within the
-  last 24 hours and found no break; a known break fails it however old the check is, and otherwise it fails as "not yet
-  verified".
+- **Audit chains.** The report walks no chain: a chain passes only when a check reached its head within the last 24 hours
+  and found no break; a known break fails it however old the check is, otherwise it is "not yet verified".
 
 ### 15.2 Evidence
 

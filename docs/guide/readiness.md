@@ -54,12 +54,9 @@ MATURA_URL=$STAGING_URL MATURA_TOKEN=$OPERATOR_TOKEN matura check --min-score 90
 
 ### What maturad looks at
 
-Each report re-reads: maturad's configuration (`MATURA_ENV`, `MATURA_AUTH`, `MATURA_KEK`, `MATURA_SMTP_ADDR`,
-`MATURA_METRICS_ADDR`, `MATURA_PUBLIC_URL`, `MATURA_KEK_PROVIDER`, `MATURA_TENANT_KEYS`,
-`MATURA_OPERATOR_SECOND_FACTOR`, `MATURA_OPERATOR_SERVICE_ACCOUNTS`); every active tenant's security policy, audit retention and audit destinations; the
-stored result of the background check of every audit hash chain (the installation chain and one per active tenant); the app
-webhook endpoints; which keys the stored secrets need; and the newest evidence of each kind. The trust page keeps its
-result for five minutes.
+Each report re-reads maturad's configuration; every active tenant's security policy, audit retention and audit
+destinations; the stored result of the background check of every audit hash chain; the app webhook endpoints; which keys
+the stored secrets need; and the newest evidence of each kind. The trust page keeps its result for five minutes.
 
 ## Controls
 
@@ -142,12 +139,11 @@ Passes when `MATURA_AUTH=oidc`. `dev` trusts `X-Matura-Dev-*` headers. Fix: `MAT
 
 ### install-token-lifetime
 
-Informational: not counted in the score. Passes when maturad verifies access tokens, accepts none that lives longer than `MATURA_MAX_TOKEN_LIFETIME` (default
+Informational. Passes when maturad accepts no access token that lives longer than `MATURA_MAX_TOKEN_LIFETIME` (default
 10m) and that limit is at most 10 minutes. Fails when the limit is longer (apps' SDKs forget a revocation after 15
-minutes), or when the replica answering has refused a token for living too long since it started. Not applicable with
-development sign-in, or before it has verified a token (a report asked for with an operator token only). It sees the
-tokens that reach this replica; it does not read Keycloak's settings. Fix: shorten the access token lifespan of the
-realm and of clients that override it.
+minutes), or when the replica answering has refused such a token since it started. Not applicable with development
+sign-in, or before the replica has verified a token. It does not read Keycloak's settings. Fix: shorten the access token
+lifespan of the realm and of clients that override it.
 
 ### install-operator-sign-in
 
@@ -160,11 +156,9 @@ Passes when maturad gives operator access only to a person's sign-in that had a 
 
 ### install-operator-tokens
 
-Not applicable while the installation holds no live operator token. Passes when every live one has been used in the
-last 30 days (a token made in the last 30 days counts as in use); each lives at most 90 days and reaches only the
-routes of its scopes ([scripts and CI](kubernetes.md#scripts-and-ci)). Fails naming the tokens nothing has used for
-longer: a credential nobody needs is one more to leak. Fix: revoke them (`DELETE /admin/v1/operator-tokens/{id}`), and
-give each job a token of its own with only the scopes it needs.
+Not applicable without live operator tokens. Passes when every one has been used, or was made, in the last 30 days; fails
+naming the others. Fix: revoke them (`DELETE /admin/v1/operator-tokens/{id}`), and give each job a token of its own with
+only the scopes it needs ([scripts and CI](kubernetes.md#scripts-and-ci)).
 
 ### install-production
 
@@ -177,11 +171,10 @@ that does, and set the public URL to that address. This checks the configured ad
 
 ### install-trusted-proxies
 
-Informational: not counted in the score. Passes when `MATURA_TRUSTED_PROXIES` (chart `trustedProxies`) names at least one address range; the evidence counts the
-requests whose `X-Forwarded-For` came from elsewhere. Fails when none is named and the replica answering has had a
-request with `X-Forwarded-For`: behind a proxy, every client then has the proxy's address. Not applicable when none is
-named and no such request arrived: maturad cannot see a proxy that sends no header, and a single client that sends the
-header itself makes the control fail. Counts are one replica's, since it started. Fix: name your proxy's addresses.
+Informational. Passes when `MATURA_TRUSTED_PROXIES` (chart `trustedProxies`) names an address range. Fails when none is
+named and the replica answering has had a request with `X-Forwarded-For` since it started: behind a proxy, every client
+then has the proxy's address (one client that sends the header itself also makes it fail). Not applicable when no such
+request arrived: maturad cannot see a proxy that sends no header. Fix: name your proxy's addresses.
 
 ### install-smtp
 
@@ -215,15 +208,13 @@ into throwaway databases, compares row counts and posts the result (passed or fa
 
 ### install-app-isolation
 
-Not applicable until an app has both a [data map](data-map.md) and a registered check login. Then Matura checks each
-such app service daily (`MATURA_ISOLATION_CHECK_EVERY`) and again when its map changes, read only
-([isolation checks](data-map.md#13-isolation-checks)), and the control passes when the latest check of every one passed,
-with the map as it is now, within three periods (at least three days). It fails, naming the services, when a check found
-a problem, could not show the separation, could not be made, has not run yet, or is out of date. It is a statement about
-the databases of the apps that opted in, and about the database only: whether an app asks its database for the right
-organisation on each request is shown by the conformance kit. Fix: open the result (`matura data isolation --app NAME`),
-correct what each finding names, and run the check again (`--run`). The alerts are
-[MaturaIsolationCheckFailing](alerts.md#maturaisolationcheckfailing) and
+Not applicable until an app has both a [data map](data-map.md) and a registered check login. Then Matura
+[checks](data-map.md#13-isolation-checks) each such app service daily (`MATURA_ISOLATION_CHECK_EVERY`) and when its map
+changes. Passes when the latest check of every one passed, with the map as it is now, within three periods (at least three
+days); else it names the services. It speaks for the databases of the apps that opted in only; whether an app asks its
+database for the right organisation is shown by the conformance kit. Fix: open the result (`matura data isolation --app
+NAME`), correct what it names, and run the check again (`--run`). Alerts:
+[MaturaIsolationCheckFailing](alerts.md#maturaisolationcheckfailing),
 [MaturaIsolationCheckStale](alerts.md#maturaisolationcheckstale).
 
 ### install-access-review
@@ -245,7 +236,7 @@ severity in `details`). "Passed" is your judgement against your own remediation 
 
 ### tenant-audit-chain
 
-The same verification for each active tenant's chain.
+The same for each active tenant's chain.
 
 ### tenant-access-review
 
@@ -269,8 +260,8 @@ rejection, override, intervention or stop. Requiring consent for delegated agent
 
 ### tenant-agent-logs
 
-Informational: a property of Matura, not a check, so it is not counted and not on the trust page. Not applicable without
-agents. The changes agents make in Matura, on their own or for a person, are in the hash-chained audit log (what an
+Informational: a property of Matura, not a check. Not applicable without agents. The changes agents make in
+Matura, on their own or for a person, are in the hash-chained audit log (what an
 agent does inside an app is the app's to record), and a tenant with agents keeps it at least 183 days whatever its retention setting (Art.
 26(6) of the EU AI Act asks deployers to keep logs at least six months).
 
@@ -331,9 +322,9 @@ records it only for the manifest it holds (409 otherwise) and within 6 hours of 
 control (its evidence, status, kind and framework references as props, a link to this guide) and one finding per control
 that applies and counts, with target status `satisfied` or `not-satisfied`. A `by-choice` control is `not-satisfied` with
 the reason `other` and a remark with the number of organisations; the fix is named only where a control is not satisfied. UUIDs are derived from the report, so the same report
-gives the same document. The output validates against NIST's published JSON schema for assessment results; it has
-not yet been imported into each GRC tool (Vanta, Drata, Comp AI, Probo, CISO Assistant), and its `import-ap` points
-to this guide rather than a full OSCAL assessment plan. `--json` is the report exactly as the API returns it.
+gives the same document. The output validates against NIST's published JSON schema for assessment
+results; it has not been imported into GRC tools yet, and its `import-ap` points to this guide rather than an OSCAL
+assessment plan. `--json` is the report exactly as the API returns it.
 
 ## Trust page
 
@@ -352,17 +343,14 @@ It is **off by default** (privacy: a public page tells anyone which controls are
 | `MATURA_SECURITY_CONTACT` | optional address shown for security reports |
 
 What it never shows: evidence text, tenant names or slugs, numbers of tenants, per-tenant results, settings values, non-public controls.
-The page is plain HTML with no scripts, one inline stylesheet allowed by its hash in a strict
-Content-Security-Policy (`default-src 'none'`, `script-src 'none'`, `frame-ancestors 'none'`), light and dark
-themes from the system setting, and `Cache-Control: public, max-age=300`. maturad renders it on the first request
-and keeps the result for five minutes (evidence recorded through that replica renders it again at once), so it is cheap to serve. Link it from
-your own site, or put a CDN in front of it.
+The page has no scripts and a strict Content-Security-Policy ([technical specification
+§15.4](../spec/02-technical-specification.md#154-trust-page)). maturad renders it on the first request and keeps the
+result for five minutes (evidence recorded through that replica renders it again at once). Link it from your own site.
 
 ## Policy templates
 
-[`docs/templates`](../templates/README.md) holds five templates: access control, incident response and backup
-policies, a security whitepaper for customers, and a questionnaire answer bank grouped by CSA CAIQ v4 domain and SIG
-Lite topic (answers only; the questionnaires are not reproduced). They are marked as templates; adopting one means reviewing, changing and approving it. `matura check` fills the
+[`docs/templates`](../templates/README.md) holds five templates to review, change and approve: access control, incident
+response and backup policies, a security whitepaper and a questionnaire answer bank. `matura check` fills the
 placeholders it can from the report and leaves the rest:
 
 ```sh
@@ -373,8 +361,8 @@ placeholders it can from the report and leaves the rest:
 It writes each filled template to `--out` (default `./policies`) and lists the placeholders still open per file.
 `--set key=value` supplies or overrides any placeholder; what you set is not checked against the installation.
 
-The fixed sentences describe what Matura does with any setting, and say where a limit is; what depends on a setting is a
-placeholder filled from the report. No document names a tenant. Fill them again after a change of settings.
+Fixed sentences hold for any setting; what a setting decides is a placeholder. No document names a tenant. Fill them
+again after a change of settings.
 
 | Placeholder | Filled from |
 |---|---|
@@ -389,10 +377,9 @@ placeholder filled from the report. No document names a tenant. Fill them again 
 | `last_restore_test`, `last_restore_test_result`, `restore_tests_90d` | restore-test evidence |
 | `last_access_review`, `last_vulnerability_scan` | evidence |
 | `control_<id>` (dashes as underscores, e.g. `control_tenant_mfa`) | each control's status; for one that is `by-choice`, "N of M organisations" |
-| `organisation`, `policy_owner`, `approver`, `effective_date`, `review_cycle`, `leaver_sla`, `access_review_cycle`, `incident_contact`, `incident_lead`, `communications_lead`, `sev1_response`, `sev2_response`, `review_window`, `record_retention`, `backup_frequency`, `backup_retention`, `backup_location`, `backup_protection`, `rpo`, `rto`, `restore_test_frequency`, `backup_admins`, `security_contact`, `hosting_provider`, `hosting_region`, `kek_location`, `storage_encryption`, `internal_encryption`, `data_location`, `subprocessors`, `patch_sla`, `pen_test`, `customer_notification_window`, `independent_audits`, `change_process`, `policy_set`, `hr_controls`, `network_controls`, `endpoint_controls`, `vendor_review` | `--set` only: organisational choices |
+| every other placeholder, such as `organisation`, `backup_retention`, `backup_protection` or `internal_encryption` | `--set` only: organisational facts and choices |
 
 ## Not built yet
 
-Fuller control packs for ISO/IEC 42001 and the EU AI Act (risk classification, conformity documentation and
-other organisational controls), opening fix pull requests, MFA coverage measured from Keycloak
-(rather than the policy setting), SSO and SCIM status, and readiness views in the consoles (doc 13 TS24, TS25).
+Organisational controls of ISO/IEC 42001 and the EU AI Act, MFA coverage measured from Keycloak (rather than the policy
+setting), and readiness views in the consoles.

@@ -6359,8 +6359,7 @@ paths:
       x-stability: stable
       summary: One tenant control's result for each organisation
       description: |
-        Operators. Every active organisation with its result for a control of scope `tenant`, by slug, a page at a time;
-        the report itself names only the first 20 that fail. 404 for a control of scope `installation`.
+        Operators. Every active organisation's result for a control of scope `tenant`, by slug, a page at a time.
       tags: [operator, readiness]
       parameters:
         - name: id
@@ -17083,7 +17082,6 @@ components:
           type: string
           enum: [required, customer-choice, informational]
           description: |
-            `required`: the installation answers for it, and one organisation that fails it fails the control.
             `customer-choice`: each organisation decides; it never fails and scores by share. `informational`: not scored.
         status:
           type: string
@@ -17108,16 +17106,14 @@ components:
             $ref: '#/components/schemas/FrameworkRef'
         passing:
           type: integer
-          description: Tenant controls only. How many of the active tenants the control applies to pass.
+          description: Tenant controls only. How many of `total` pass.
         total:
           type: integer
           description: Tenant controls only. How many active tenants the control applies to.
         tenants:
           type: array
           maxItems: 20
-          description: |
-            Tenant controls only: the first 20 tenants that fail, by slug.
-            `GET /admin/v1/readiness/controls/{id}/tenants` lists them all.
+          description: Tenant controls only. The first tenants that fail, by slug; `listControlTenants` has them all.
           items:
             $ref: '#/components/schemas/ReadinessTenant'
     ReadinessTenant:
@@ -17161,7 +17157,7 @@ components:
           type: integer
         informational:
           type: integer
-          description: Controls of the kind `informational`, whatever their status; the other counts leave them out.
+          description: Controls of that kind; the other counts leave them out.
         controls:
           type: array
           items:
@@ -17190,10 +17186,9 @@ components:
           type: integer
         applicable:
           type: integer
-          description: The published controls the installation answers for that apply.
+          description: Without those that are `available`.
         available:
           type: integer
-          description: The published controls each organisation chooses for itself.
         security_contact:
           type: string
         controls:
@@ -17211,7 +17206,7 @@ components:
                 enum: [in-place, not-in-place, available, not-applicable]
               detail:
                 type: string
-                description: For `available`, how many organisations chose it, in words.
+                description: For `available`, how many organisations chose it.
                 examples: ['required by 99% of organisations (personal ones are not counted)']
               share_percent:
                 type: integer
