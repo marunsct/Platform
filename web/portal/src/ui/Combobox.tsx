@@ -32,6 +32,8 @@ export interface ComboboxProps {
   onSearch?: (typed: string) => void;
   /** That search is under way: until it answers, the options at hand are narrowed here. */
   loading?: boolean;
+  /** The caller adds what it finds to the options and leaves narrowing them to the list. */
+  narrow?: boolean;
   /** It found more than the options hold. */
   more?: boolean;
   /** The option of the value, for when the options no longer hold it. */
@@ -41,7 +43,7 @@ export interface ComboboxProps {
 /** The most options in the list at once: further typing brings the others. */
 const MOST = 100;
 
-export function Combobox({ options, value, onChange, id, placeholder, empty = "No matches.", disabled, autoFocus, className, onSearch, loading, more, chosen: known, ...rest }: ComboboxProps) {
+export function Combobox({ options, value, onChange, id, placeholder, empty = "No matches.", disabled, autoFocus, className, onSearch, loading, narrow, more, chosen: known, ...rest }: ComboboxProps) {
   const own = useId();
   const listId = `${own}-list`;
   const [open, setOpen] = useState(false);
@@ -50,7 +52,7 @@ export function Combobox({ options, value, onChange, id, placeholder, empty = "N
   const popup = useRef<HTMLDivElement>(null);
   const chosen = options.find((o) => o.value === value) ?? (known?.value === value ? known : undefined);
   const needle = (typed ?? "").trim().toLowerCase();
-  const matching = needle && (!onSearch || loading) ? options.filter((o) => `${o.label} ${o.description ?? ""}`.toLowerCase().includes(needle)) : options;
+  const matching = needle && (!onSearch || loading || narrow) ? options.filter((o) => `${o.label} ${o.description ?? ""}`.toLowerCase().includes(needle)) : options;
   const shown = matching.slice(0, MOST);
   const cut = more || matching.length > MOST;
   const optionId = (i: number) => `${own}-${shown[i]?.value}`;

@@ -25,6 +25,11 @@ type Store interface {
 	AddUsage(ctx context.Context, p Principal, day time.Time, u store.AssistantUsage) error
 	AcquireTurn(ctx context.Context, p Principal, conversation uuid.UUID, ttl time.Duration) (uuid.UUID, error)
 	ReleaseTurn(ctx context.Context, p Principal, token uuid.UUID) error
+	// StopTurn asks the person's running turn in the conversation to stop, on whichever replica it runs, and returns its
+	// lease's token; uuid.Nil when none runs.
+	StopTurn(ctx context.Context, p Principal, conversation uuid.UUID) (uuid.UUID, error)
+	// TurnState says whether the lease is still held and whether its turn was asked to stop.
+	TurnState(ctx context.Context, p Principal, token uuid.UUID) (held, stop bool, err error)
 
 	CreateConversation(ctx context.Context, p Principal, title string, keep time.Duration) (store.AssistantConversation, error)
 	Conversations(ctx context.Context, p Principal, limit int) ([]store.AssistantConversation, error)
@@ -86,6 +91,14 @@ func (d *dbStore) AcquireTurn(ctx context.Context, p Principal, conversation uui
 
 func (d *dbStore) ReleaseTurn(ctx context.Context, p Principal, token uuid.UUID) error {
 	return d.st.ReleaseAssistantTurn(ctx, scope(p), p.TenantID, p.UserID, token)
+}
+
+func (d *dbStore) StopTurn(ctx context.Context, p Principal, conversation uuid.UUID) (uuid.UUID, error) {
+	return d.st.StopAssistantTurn(ctx, scope(p), p.TenantID, p.UserID, conversation)
+}
+
+func (d *dbStore) TurnState(ctx context.Context, p Principal, token uuid.UUID) (held, stop bool, err error) {
+	return d.st.AssistantTurnState(ctx, scope(p), p.TenantID, p.UserID, token)
 }
 
 func (d *dbStore) CreateConversation(ctx context.Context, p Principal, title string, keep time.Duration) (store.AssistantConversation, error) {

@@ -106,11 +106,11 @@ func (s *Service) coreTools() []*tool {
 	return []*tool{
 		{name: "search_docs", level: levelAnswers, run: (*turnState).searchDocs,
 			description: "Search Matura's documentation for the running version. Returns the best sections with their ids. Search before answering any question about the product.",
-			schema: obj(map[string]any{"query": str("what to look for"),
+			schema: obj(map[string]any{"query": str("what to look for, in English keywords, whatever language the person uses"),
 				"audience": map[string]any{"type": []string{"string", "null"}, "enum": []any{"all", "member", "admin", "operator", "developer", nil},
 					"description": "whom the answer is for, to rank their sections first; null for any"}})},
 		{name: "read_doc", level: levelAnswers, run: (*turnState).readDoc,
-			description: "Read one documentation section in full, by the id search_docs gave. Cite what you read.",
+			description: "Read one documentation section, by the id search_docs gave. A long one comes in parts: read next too when the answer may be there. Cite what you read.",
 			schema:      obj(map[string]any{"section_id": str("the section's id")})},
 		{name: "ask", level: levelAnswers, run: (*turnState).ask, description: askDescription, schema: askSchema},
 		{name: "handoff", level: levelAnswers, run: (*turnState).handoff,
@@ -130,6 +130,7 @@ func (s *Service) coreTools() []*tool {
 			description: "Propose a change or sensitive operation. Nothing happens until the person confirms the card the server shows them; you get the outcome later.",
 			schema: obj(map[string]any{"operation_id": str("the operation's id"), "params": pairs,
 				"body": nullableStr("the request body as a JSON object in a string, or null"), "reason": str(reasonDesc)})},
+		{name: "pick", level: levelAll, run: (*turnState).pick, description: pickDescription, schema: pickSchema},
 
 		// named shortcuts: smaller and local models use a few plain tools far more reliably than find, describe, call
 		{name: "list_members", level: levelRead, run: shortcutRead("listMembers", nil),
@@ -282,8 +283,14 @@ func (ts *turnState) readDoc(in json.RawMessage) outcome {
 		ts.citations = append(ts.citations, c)
 	}
 	ts.emit(Event{EventTool, map[string]string{"name": "read_doc", "state": "done", "label": "Reading " + sec.Title}})
-	return outcome{content: map[string]any{"id": sec.ID, "title": strings.Join(sec.Trail, " › "), "text": sec.Text},
-		summary: "read " + sec.ID}
+	out := map[string]any{"id": sec.ID, "title": strings.Join(sec.Trail, " › "), "text": sec.Text}
+	if sec.Parts > 1 {
+		out["parts"] = sec.Parts
+		if sec.Next != "" {
+			out["next"] = sec.Next
+		}
+	}
+	return outcome{content: out, summary: "read " + sec.ID}
 }
 
 // --- handing off --------------------------------------------------------------------------------------------------

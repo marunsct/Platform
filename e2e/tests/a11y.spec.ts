@@ -53,6 +53,7 @@ const ROUTES = [
   "/operator/assistant",
   "/operator/deletions",
   "/operator/audit",
+  "/operator/tokens",
 ] as const;
 type Route = (typeof ROUTES)[number];
 

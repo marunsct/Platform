@@ -18,17 +18,17 @@ test("operator: finds a tenant by address name, filters by status and loads the 
   }
 
   const page = await as("operator");
-  await visit(page, "/operator/tenants", "Tenants");
+  await visit(page, "/operator/tenants", "Organisations");
   const rows = page.locator("main tbody tr");
   await expect(rows).toHaveCount(50);
   await page.getByRole("button", { name: "Load more" }).click();
   await expect.poll(() => rows.count()).toBeGreaterThan(60);
 
-  await page.getByLabel("Search tenants").fill(slug(42));
+  await page.getByLabel("Search organisations").fill(slug(42));
   await expect(rows).toHaveCount(1);
   await expect(rows.first()).toContainText(slug(42));
 
-  await page.getByLabel("Search tenants").fill(`bulk-${stamp}`);
+  await page.getByLabel("Search organisations").fill(`bulk-${stamp}`);
   await page.getByLabel("Status").selectOption("suspended");
   await expect(rows).toHaveCount(2);
   for (const row of await rows.all()) await expect(row).toContainText("suspended");

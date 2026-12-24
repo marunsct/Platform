@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it, vi } from "vitest";
 import { DevAuth, OidcAuth, RedirectingError, decodeJwt, safeReturnPath, type KeyValueStore, loadConfig } from "./auth";
+import { ApiError } from "./api";
 import { base64url, challengeFor, createPkce } from "./pkce";
 
 class MemoryStore implements KeyValueStore {
@@ -32,7 +33,7 @@ function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 }
 
-function setup(tokenResponses: Array<Response | (() => Response)> = []) {
+function setup(tokenResponses: Array<Response | (() => Response)> = [], onSignOutFailed?: (retry: () => void) => void) {
   const storage = new MemoryStore();
   const navigate = vi.fn<(url: string) => void>();
   let clock = 1_000_000;
@@ -50,7 +51,7 @@ function setup(tokenResponses: Array<Response | (() => Response)> = []) {
   });
   const auth = new OidcAuth(
     { auth: "oidc", issuer, client_id: "matura-console" },
-    { fetch: fetch as typeof globalThis.fetch, storage, navigate, origin: "http://localhost:6001", basePath: "/portal", now: () => clock },
+    { fetch: fetch as typeof globalThis.fetch, storage, navigate, origin: "http://localhost:6001", basePath: "/portal", now: () => clock, onSignOutFailed },
   );
   return { auth, storage, navigate, fetch, tokenBodies, tick: (ms: number) => (clock += ms) };
 }
@@ -172,6 +173,43 @@ describe("OidcAuth", () => {
     expect(s.navigate.mock.calls[1][0]).toContain(discovery.authorization_endpoint);
   });
 
+  it.each([
+    ["no connection", () => { throw new TypeError("Failed to fetch"); }],
+    ["a server error", () => new Response("bad gateway", { status: 502 })],
+  ])("keeps the sign-in and the page when refreshing meets %s", async (_, fails) => {
+    const s = setup([
+      json({ access_token: "at1", refresh_token: "rt1", expires_in: 60 }),
+      fails,
+      json({ access_token: "at2", refresh_token: "rt2", expires_in: 300 }),
+    ]);
+    await signIn(s);
+    s.tick(120_000);
+    const err = await s.auth.accessToken().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err).toMatchObject({ status: 0, code: "network" });
+    expect(s.navigate).toHaveBeenCalledTimes(1); // the sign-in only
+    expect(await s.auth.accessToken()).toBe("at2");
+    expect(s.tokenBodies.at(-1)!.get("refresh_token")).toBe("rt1");
+  });
+
+  it("says when signing out did not reach the identity provider, and tries again", async () => {
+    const failed = vi.fn<(retry: () => void) => void>();
+    const s = setup([json({ access_token: "at1", id_token: "idt", expires_in: 300 })], failed);
+    await signIn(s);
+    // a new page of the same tab, whose kept addresses are gone
+    s.storage.removeItem("matura.portal.discovery");
+    (s.auth as unknown as { endpoints: null }).endpoints = null;
+    s.fetch.mockResolvedValueOnce(new Response("", { status: 503 }));
+    s.auth.signOut();
+    await vi.waitFor(() => expect(failed).toHaveBeenCalledOnce());
+    expect(s.navigate).toHaveBeenCalledTimes(1);
+    failed.mock.calls[0]![0]();
+    await vi.waitFor(() => expect(s.navigate).toHaveBeenCalledTimes(2));
+    const url = new URL(s.navigate.mock.calls[1]![0]);
+    expect(url.href).toContain(discovery.end_session_endpoint);
+    expect(url.searchParams.get("id_token_hint")).toBe("idt");
+  });
+
   it("logs out through the end-session endpoint with the id token hint", async () => {
     const s = setup([json({ access_token: "at1", id_token: "idt", expires_in: 300 })]);
     await signIn(s);
@@ -213,6 +251,24 @@ describe("stepping up", () => {
     expect(url.searchParams.get("prompt")).toBeNull();
     expect(s.auth.steppedUp()).toBe(true);
     s.auth.signOut();
+    expect(s.auth.steppedUp()).toBe(false);
+  });
+});
+
+describe("coming back after stepping up", () => {
+  const ok = () => json({ access_token: jwt({ sub: "u" }), expires_in: 300 });
+  const back = (s: ReturnType<typeof setup>) => s.auth.handleCallback(`?code=abc&state=${new URL(s.navigate.mock.calls.at(-1)![0]).searchParams.get("state")}`);
+
+  it("remembers it for that sign-in only, not for a later one of the same tab", async () => {
+    const s = setup([ok(), ok(), ok()]);
+    await signIn(s);
+    s.auth.stepUp();
+    await vi.waitFor(() => expect(s.navigate).toHaveBeenCalledTimes(2));
+    await back(s);
+    expect(s.auth.steppedUp()).toBe(true);
+    // asking for a second factor for something else is not the step-up either
+    await expect(s.auth.login("/portal/account", { kc_action: "idp_link:google", acr_values: "2" })).rejects.toBeInstanceOf(RedirectingError);
+    await back(s);
     expect(s.auth.steppedUp()).toBe(false);
   });
 });

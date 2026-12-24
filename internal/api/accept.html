@@ -61,9 +61,11 @@
 <body>
 <header><span class="mark" aria-hidden="true">{{printf "%.1s" .Product}}</span><span>{{.Product}}</span></header>
 <main>
-  <h1 id="title">Checking your invitation…</h1>
-  <p id="message"></p>
-  <p id="note" class="muted"></p>
+  <div role="status" aria-live="polite">
+    <h1 id="title">Checking your invitation…</h1>
+    <p id="message"></p>
+    <p id="note" class="muted"></p>
+  </div>
   <div class="actions" id="social" hidden></div>
   <div class="actions" id="actions" hidden>
     <button id="signin">Sign in and accept</button>
@@ -84,7 +86,9 @@ const DEV_KEY = "matura.portal.dev"; // the portal's test user in development mo
 const $ = (id) => document.getElementById(id);
 const redirectUri = location.origin + location.pathname;
 
+const product = document.title.slice("Accept invitation".length); // " · <product>"
 function show(title, message, note) {
+  document.title = title + product;
   $("title").textContent = title;
   $("message").textContent = message || "";
   $("note").textContent = note || "";
@@ -218,10 +222,15 @@ async function finish(params) {
     body: JSON.stringify({ token: saved.token }),
   });
   if (res.status === 410) { sessionStorage.removeItem(KEY); return gone(); }
-  if (res.status === 403 && (await res.clone().json().catch(() => ({}))).type?.endsWith("/email-not-verified")) {
+  // the name at the end of the problem's type
+  const kind = res.ok ? "" : String((await res.clone().json().catch(() => ({}))).type || "").split(/[:/]/).pop();
+  if (kind === "email-not-verified") {
     return show("Verify your email first", "Confirm " + saved.email + " with the email you were sent, then open the invitation link again.");
   }
-  if (res.status === 403) {
+  if (kind === "user-inactive") {
+    return show("This account is deactivated", "It cannot join " + saved.tenant + ". Ask your admin for help.");
+  }
+  if (kind === "wrong-invitee") {
     show("Wrong account", "This invitation is for " + saved.email + ". Sign in with that address.");
     $("actions").hidden = false;
     $("signin").onclick = () => signIn(saved.token, saved.email, saved.tenant, { prompt: "login" });

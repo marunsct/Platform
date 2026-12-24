@@ -6,7 +6,7 @@
 // address bar at once and waits in sessionStorage for the trip to Keycloak, as the accept page does with invitations.
 // Data (the code, the preview, the join) is kept apart from the markup so that the redesign restyles the markup alone.
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Building2, CircleAlert } from "lucide-react";
 import { useApp } from "../app/context";
@@ -19,7 +19,7 @@ import type { SignupPreview } from "../lib/types";
 import { Button, EmptyState, Spinner } from "../ui";
 
 const CODE_KEY = "matura.portal.signup";
-const INTENT_KEY = "matura.portal.signup.intent"; // the person chose a way in on this page: join on return
+const INTENT_KEY = "matura.portal.signup.intent"; // the code the person chose a way in for on this page: join with it on return
 
 export const JOIN_PATH = "/join";
 
@@ -90,9 +90,18 @@ function Heading() {
   return <h1 className="sr-only">Join an organisation</h1>;
 }
 
-function Closed({ onSignIn }: { onSignIn?: () => void }) {
+/** The way on for someone signed in who does not join. */
+function YourOrganisations() {
   return (
-    <EmptyState icon={<CircleAlert />} title="This sign-up link is no longer open" action={onSignIn ? <Button onClick={onSignIn}>Sign in</Button> : undefined}>
+    <Link to="/organisations" className="rounded-sm text-body text-accent-text hover:underline">
+      Your organisations
+    </Link>
+  );
+}
+
+function Closed({ action }: { action: ReactNode }) {
+  return (
+    <EmptyState icon={<CircleAlert />} title="This sign-up link is no longer open" action={action}>
       Ask the person who gave it to you.
     </EmptyState>
   );
@@ -119,7 +128,7 @@ export function JoinStart({ startSignIn, storage = sessionStorage, doFetch = fet
     };
   }, [code, doFetch]);
   const go = (extra: Record<string, string>) => {
-    storage.setItem(INTENT_KEY, "1");
+    storage.setItem(INTENT_KEY, code);
     startSignIn({ ...extra, matura_signup: code });
   };
   const { preview, error } = state;
@@ -127,7 +136,7 @@ export function JoinStart({ startSignIn, storage = sessionStorage, doFetch = fet
     <Frame>
       {preview && !error ? null : <Heading />}
       {error?.closed ? (
-        <Closed onSignIn={() => startSignIn({})} />
+        <Closed action={<Button onClick={() => startSignIn({})}>Sign in</Button>} />
       ) : error ? (
         <EmptyState icon={<CircleAlert />} title="Couldn't open this sign-up link" action={<Button onClick={() => location.reload()}>Try again</Button>}>
           {error.message}
@@ -168,11 +177,11 @@ export function JoinStart({ startSignIn, storage = sessionStorage, doFetch = fet
 }
 
 /** Why a join was refused, in words, and what can be done about it. */
-function refusal(e: unknown, org: string): { title: string; text: string; verify?: boolean; switchAccount?: boolean } {
+function refusal(e: unknown, org: string): { title: string; text: string; verify?: boolean; switchAccount?: boolean; final?: boolean } {
   if (!(e instanceof ApiError)) return { title: "Couldn't join", text: errorText(e) };
   switch (e.code) {
     case "signup-closed":
-      return { title: "This sign-up link is no longer open", text: "Ask the person who gave it to you." };
+      return { title: "This sign-up link is no longer open", text: "Ask the person who gave it to you.", final: true };
     case "email-not-verified":
       return { title: "Confirm your email address first", text: "Open the link in the email we sent you, then come back to this page.", verify: true };
     case "signup-domain":
@@ -180,7 +189,7 @@ function refusal(e: unknown, org: string): { title: string; text: string; verify
     case "plan-limit":
       return { title: `${org} has no free seats`, text: `Tell the person who invited you that ${org} has no free seats.` };
     case "signup-removed":
-      return { title: `An admin removed you from ${org}`, text: "Ask them for an invitation." };
+      return { title: `An admin removed you from ${org}`, text: "Ask them for an invitation.", final: true };
     default:
       return { title: "Couldn't join", text: errorText(e) };
   }
@@ -196,10 +205,11 @@ export function JoinPage() {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const [code] = useState(() => takeJoinCode(sessionStorage));
-  const [intent] = useState(() => sessionStorage.getItem(INTENT_KEY) === "1");
+  const [intent] = useState(() => !!code && sessionStorage.getItem(INTENT_KEY) === code);
   const preview = useQuery({ queryKey: ["signup-preview", code], queryFn: () => ep.signupPreview(code), retry: false, enabled: !!code });
   const join = useMutation({
     mutationFn: () => ep.joinSignup(code),
+    onError: () => sessionStorage.removeItem(INTENT_KEY), // opened again, the link asks first
     onSuccess: async (out) => {
       forgetJoin(sessionStorage);
       await qc.invalidateQueries({ queryKey: keys.tenants });
@@ -226,7 +236,7 @@ export function JoinPage() {
     return (
       <>
         <Heading />
-        <Closed />
+        <Closed action={<YourOrganisations />} />
       </>
     );
   if (join.isError) {
@@ -239,10 +249,11 @@ export function JoinPage() {
           icon={<CircleAlert />}
           title={r.title}
           action={
-            <div className="flex flex-wrap justify-center gap-2">
+            <div className="flex flex-wrap items-center justify-center gap-3">
               {r.verify && oidc ? <Button onClick={() => void oidc.login(location.pathname, { kc_action: "VERIFY_EMAIL" })}>Send the confirmation again</Button> : null}
-              {r.verify ? <Button onClick={() => join.mutate()}>Try again</Button> : null}
+              {r.final ? null : <Button onClick={() => join.mutate()}>Try again</Button>}
               {r.switchAccount ? <Button onClick={() => auth.signOut()}>Sign in as someone else</Button> : null}
+              <YourOrganisations />
             </div>
           }
         >

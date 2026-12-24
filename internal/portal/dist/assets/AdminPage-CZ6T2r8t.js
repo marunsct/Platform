@@ -1,1 +1,0 @@
-import{G as e,Ht as t,I as n,L as r}from"./index-av4-Mya1.js";import{jt as i}from"./vendor-Dt3UO27Q.js";var a=i();function o({title:i,what:o,children:s}){let{loading:c,canView:l}=t();return c||!l?a.jsxs(a.Fragment,{children:[a.jsx(e,{title:i}),c?a.jsx(n,{}):a.jsx(r,{what:o})]}):a.jsx(a.Fragment,{children:s})}export{o as t};

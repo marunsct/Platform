@@ -2,7 +2,7 @@
 // @vitest-environment jsdom
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { problem, renderPortal, signedIn } from "../test/harness";
+import { problem, renderPortal, signedIn, type Routes } from "../test/harness";
 
 const domain = { domain: "acme.test", verified: false, verified_at: null, record_name: "_matura-challenge.acme.test", record_value: "matura-verification=x" };
 
@@ -100,5 +100,79 @@ describe("a refusal", () => {
     fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
     fireEvent.click(screen.getByRole("button", { name: button }));
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+});
+
+describe("a connection", () => {
+  const connection = {
+    tenant_id: "t1", alias: "t-acme", protocol: "oidc", display_name: "Acme Okta", sso_only: true, jit_provisioning: "on", default_tenant_role: "member", version: 3,
+    config: { discovery_url: "https://acme.okta.com", client_id: "abc" }, idp_hint: "t-acme", redirect_uri: "https://kc.test/cb", has_client_secret: true,
+  };
+  const routes = (role: "owner" | "admin", over: Routes = {}): Routes => ({
+    ...signedIn(role),
+    "GET /v1/tenants/t1/domains": { body: { items: [] } },
+    "GET /v1/tenants/t1/sso": { body: connection },
+    ...over,
+  });
+
+  it("is edited in place: the protocol stays, and an empty secret is not sent", async () => {
+    const sent: unknown[] = [];
+    renderPortal("/t/t1/sso", routes("owner", {
+      "PUT /v1/tenants/t1/sso": (body, _q, headers) => {
+        sent.push(body, headers.get("If-Match"));
+        return { body: { ...connection, version: 4 } };
+      },
+    }));
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Edit the identity provider" }));
+    expect(dialog.queryByLabelText("Protocol")).toBeNull();
+    expect(dialog.getByLabelText("Issuer URL")).toHaveProperty("value", "https://acme.okta.com");
+    expect(dialog.getByLabelText("Client secret")).toHaveProperty("value", "");
+    dialog.getByText(/Leave empty to keep the current secret/);
+    fireEvent.change(dialog.getByLabelText("Client ID"), { target: { value: "def" } });
+    fireEvent.click(dialog.getByRole("button", { name: "Save" }));
+    await screen.findByText("Identity provider saved");
+    expect(sent).toEqual([{ protocol: "oidc", display_name: "Acme Okta", default_tenant_role: "member", discovery_url: "https://acme.okta.com", client_id: "def" }, '"3"']);
+  });
+
+  it("sends a new secret, and says so when someone else changed the connection meanwhile", async () => {
+    const sent: unknown[] = [];
+    renderPortal("/t/t1/sso", routes("owner", {
+      "PUT /v1/tenants/t1/sso": (body) => {
+        sent.push(body);
+        return problem(412, "version-mismatch", "the record changed");
+      },
+    }));
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Edit the identity provider" }));
+    fireEvent.change(dialog.getByLabelText("Client secret"), { target: { value: "s3cret" } });
+    fireEvent.click(dialog.getByRole("button", { name: "Save" }));
+    expect((await dialog.findByRole("alert")).textContent).toContain("Someone else changed");
+    expect(sent[0]).toMatchObject({ client_secret: "s3cret" });
+  });
+
+  it("makes accounts at first sign-in or not, as an owner says", async () => {
+    let now = connection;
+    const sent: unknown[] = [];
+    renderPortal("/t/t1/sso", routes("owner", {
+      "GET /v1/tenants/t1/sso": () => ({ body: now }),
+      "PATCH /v1/tenants/t1/sso": (body, _q, headers) => {
+        sent.push(body, headers.get("If-Match"));
+        now = { ...now, jit_provisioning: "off", version: 4 };
+        return { body: now };
+      },
+    }));
+    const sw = await screen.findByRole("switch", { name: "Create accounts at first sign-in" });
+    expect(sw.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(sw);
+    await waitFor(() => expect(sw.getAttribute("aria-checked")).toBe("false"));
+    await waitFor(() => expect(sent).toEqual([{ jit_provisioning: "off" }, '"3"']));
+  });
+
+  it("is read by an admin, who changes nothing", async () => {
+    renderPortal("/t/t1/sso", routes("admin"));
+    await screen.findByText("Acme Okta");
+    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(screen.queryByRole("switch", { name: "Create accounts at first sign-in" })).toBeNull();
   });
 });

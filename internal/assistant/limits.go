@@ -92,7 +92,7 @@ const (
 // sending once more in this turn, and after how long. One that got no answer in time is not: the person has waited.
 func retryAfter(ctx context.Context, err error) (time.Duration, bool) {
 	var pe *provider.Error
-	if !errors.As(err, &pe) || !pe.Retryable() || pe.Code == provider.CodeTimeout {
+	if ctx.Err() != nil || !errors.As(err, &pe) || !pe.Retryable() || pe.Code == provider.CodeTimeout {
 		return 0, false
 	}
 	wait := max(retryWait, pe.RetryAfter)

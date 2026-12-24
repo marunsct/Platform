@@ -14,6 +14,7 @@
 //   - Results reach the model only through the redactor; one-time values never do.
 //   - A turn that read text written by someone in the organisation is tainted, and a tainted proposal that is
 //     sensitive or leaves the organisation is refused unless the person named its target themselves.
+//   - The person's Stop ends a turn and its request to the model; a dropped connection does not.
 package assistant
 
 import (
@@ -311,12 +312,15 @@ type Service struct {
 	redact  *redact.Redactor
 	minute  *ratelimit.Limiter
 	turns   *places
-	tools   []*tool
-	byName  map[string]*tool
-	system  string
-	now     func() time.Time
-	log     *slog.Logger
-	screens knowledge.Screens
+	running running
+	// stopPoll is how often a running turn reads whether it was stopped on another replica
+	stopPoll time.Duration
+	tools    []*tool
+	byName   map[string]*tool
+	system   string
+	now      func() time.Time
+	log      *slog.Logger
+	screens  knowledge.Screens
 }
 
 // New builds the Service.
@@ -338,6 +342,7 @@ func New(o Options) (*Service, error) {
 	// a token bucket of TurnsPerMinute that refills over a minute
 	s.minute = ratelimit.New(ratelimit.Limit{Rate: float64(s.limits.TurnsPerMinute) / 60, Burst: s.limits.TurnsPerMinute})
 	s.turns = newPlaces(s.limits.MaxConcurrentTurns)
+	s.stopPoll = stopPoll
 	s.tools = s.buildTools()
 	s.byName = map[string]*tool{}
 	for _, t := range s.tools {

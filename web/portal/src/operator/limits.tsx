@@ -10,6 +10,7 @@ const counts = [
   ["max_members", "Members"],
   ["max_workspaces", "Workspaces"],
   ["max_agents", "Agents"],
+  ["max_invitations_per_day", "Invitations a day"],
 ] as const;
 
 type Count = (typeof counts)[number][0];
@@ -27,6 +28,7 @@ export function formOf(l: RawLimits | null | undefined): LimitsForm {
     max_members: number("max_members"),
     max_workspaces: number("max_workspaces"),
     max_agents: number("max_agents"),
+    max_invitations_per_day: number("max_invitations_per_day"),
     apps: !apps ? "" : apps.includes("*") ? "any" : "list",
     list: apps?.filter((a) => a !== "*").join(", ") ?? "",
   };
@@ -53,17 +55,18 @@ export function applyLimits(base: RawLimits, before: LimitsForm, after: LimitsFo
 }
 
 export function LimitFields({ value, onChange, overrides }: { value: LimitsForm; onChange: (f: LimitsForm) => void; overrides?: boolean }) {
-  const empty = overrides ? "the plan's" : "no limit";
+  // without a number in the plan, the installation's own limit on invitations holds (MATURA_INVITATIONS_PER_DAY)
+  const empty = (k: Count) => (overrides ? "the plan's" : k === "max_invitations_per_day" ? "the installation's" : "no limit");
   return (
     <>
-      <div className="grid gap-3 sm:grid-cols-3">
+      <div className="grid gap-3 sm:grid-cols-2">
         {counts.map(([k, label]) => (
           <Field key={k} label={`Max ${label.toLowerCase()}`} error={whole(value[k]) ? undefined : "A whole number, or -1."}>
-            {(id) => <Input id={id} inputMode="numeric" placeholder={empty} value={value[k]} onChange={(e) => onChange({ ...value, [k]: e.target.value })} />}
+            {(id) => <Input id={id} inputMode="numeric" placeholder={empty(k)} value={value[k]} onChange={(e) => onChange({ ...value, [k]: e.target.value })} />}
           </Field>
         ))}
       </div>
-      <p className="-mt-2 text-small text-fg-muted">{overrides ? "Empty: the plan's value. -1: no limit." : "Empty or -1: no limit."}</p>
+      <p className="-mt-2 text-small text-fg-muted">{overrides ? "Empty: the plan's value. -1: no limit." : "Empty or -1: no limit. Invitations a day: empty is the installation's own limit."}</p>
       <Field label="Apps">
         {(id) => (
           <Select id={id} value={value.apps} onChange={(e) => onChange({ ...value, apps: e.target.value as LimitsForm["apps"] })}>

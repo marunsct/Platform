@@ -119,7 +119,7 @@ export interface OperatorParams {
   slug?: string;
 }
 
-export type OperatorPage = "dashboard" | "tenants" | "tenant" | "users" | "user" | "apps" | "app" | "plans" | "services" | "assistant" | "audit" | "deletions";
+export type OperatorPage = "dashboard" | "tenants" | "tenant" | "users" | "user" | "apps" | "app" | "plans" | "services" | "assistant" | "tokens" | "audit" | "deletions";
 
 /** The loader of an operator's page. The operator area's own module is fetched with it, not with everyone's portal. */
 export function loadOperatorPage(c: PortalRouterContext | undefined, page: OperatorPage, params: OperatorParams = {}, search?: object): void {

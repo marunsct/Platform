@@ -8,6 +8,9 @@ import { IconButton } from "../ui/IconButton";
 import { Textarea } from "../ui/Input";
 import { Popover } from "../ui/Popover";
 
+/** Whether Enter sends: not on a touch keyboard, whose Enter is the only way to a new line. */
+const enterSends = () => typeof matchMedia !== "function" || matchMedia("(pointer: fine)").matches;
+
 /** What is sent to the model, and who sees the conversations. */
 export function About({ label }: { label: string | undefined }) {
   return (
@@ -110,6 +113,7 @@ export function Composer({
               aria-label="Message to the assistant"
               placeholder="Ask a question, or say what to do"
               rows={1}
+              enterKeyHint={enterSends() ? "send" : "enter"}
               maxLength={maxLength}
               value={draft}
               onChange={(e) => onDraft(e.target.value)}
@@ -120,7 +124,7 @@ export function Composer({
                 if (e.key === "ArrowUp" && !draft) {
                   e.preventDefault();
                   onRecall();
-                } else if (e.key === "Enter" && !e.shiftKey) {
+                } else if (e.key === "Enter" && !e.shiftKey && enterSends()) {
                   e.preventDefault();
                   onSubmit();
                 }

@@ -3,6 +3,7 @@
 // live in memory only, are refreshed before they expire, and when that fails the browser goes back through the
 // identity provider, which signs the user straight in again while its session lasts ("silent re-login").
 // Dev: maturad runs with MATURA_AUTH=dev and trusts X-Matura-Dev-* headers; only for local development.
+import { ApiError } from "./api";
 import { createPkce, randomString } from "./pkce";
 
 export interface PortalConfig {
@@ -46,6 +47,8 @@ export interface AuthEnv {
   origin: string;
   basePath: string; // "/portal"
   now?: () => number;
+  /** Signing out could not be finished at the identity provider, whose session goes on; retry tries once more. */
+  onSignOutFailed?: (retry: () => void) => void;
 }
 
 export interface Identity {
@@ -100,6 +103,13 @@ export interface Auth {
 export class RedirectingError extends Error {
   constructor() {
     super("redirecting to sign in");
+  }
+}
+
+/** The token endpoint gave no tokens: its status, or 0 when it gave no answer. */
+class TokenError extends Error {
+  constructor(readonly status: number) {
+    super(status ? `token request failed (${status})` : "could not reach the identity provider; check your connection and try again");
   }
 }
 
@@ -205,7 +215,11 @@ export class OidcAuth implements Auth {
   }
 
   /** Sends the browser to the identity provider; returnTo is the portal path to come back to. */
-  async login(returnTo: string, extra: Record<string, string> = {}, resume?: Resume): Promise<never> {
+  login(returnTo: string, extra: Record<string, string> = {}, resume?: Resume): Promise<never> {
+    return this.leave(returnTo, extra, { resume });
+  }
+
+  private async leave(returnTo: string, extra: Record<string, string>, { resume, stepUp }: { resume?: Resume; stepUp?: boolean } = {}): Promise<never> {
     const ep = await this.discover();
     const { verifier, challenge } = await createPkce();
     // The page's requests find out together that a sign-in is needed. One leaves for all: the state of a second one
@@ -214,7 +228,7 @@ export class OidcAuth implements Auth {
     this.departed = this.now();
     const state = randomString(16);
     // what was asked for is kept with the state, so that only the sign-in that asked is believed about it
-    this.env.storage.setItem(FLOW_KEY, JSON.stringify({ verifier, state, returnTo, action: extra.kc_action, resume }));
+    this.env.storage.setItem(FLOW_KEY, JSON.stringify({ verifier, state, returnTo, action: extra.kc_action, resume, stepUp }));
     const q = new URLSearchParams({
       response_type: "code",
       client_id: this.cfg.client_id,
@@ -246,7 +260,7 @@ export class OidcAuth implements Auth {
     const params = new URLSearchParams(search);
     const raw = this.env.storage.getItem(FLOW_KEY);
     this.env.storage.removeItem(FLOW_KEY); // a code and verifier are good for one try only
-    const saved = raw ? (JSON.parse(raw) as { verifier: string; state: string; returnTo: string; action?: string; resume?: Resume }) : null;
+    const saved = raw ? (JSON.parse(raw) as { verifier: string; state: string; returnTo: string; action?: string; resume?: Resume; stepUp?: boolean }) : null;
     if (params.get("error")) {
       throw new Error(params.get("error_description") || params.get("error") || "sign-in failed");
     }
@@ -262,6 +276,7 @@ export class OidcAuth implements Auth {
       redirect_uri: this.redirectUri,
       code_verifier: saved.verifier,
     });
+    if (!saved.stepUp) this.env.storage.removeItem(STEP_UP_KEY); // an earlier step-up says nothing about this sign-in
     // back from signing in after a 401: the window for refusing another round starts now, however long it took
     if (this.env.storage.getItem(REAUTH_KEY)) this.env.storage.setItem(REAUTH_KEY, String(this.now()));
     if (saved.action || saved.resume) {
@@ -276,14 +291,18 @@ export class OidcAuth implements Auth {
   }
 
   private async tokenRequest(ep: Endpoints, body: Record<string, string>): Promise<Tokens> {
-    const res = await this.env.fetch(ep.token_endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams(body).toString(),
-    });
+    const res = await this.env
+      .fetch(ep.token_endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams(body).toString(),
+      })
+      .catch(() => {
+        throw new TokenError(0);
+      });
     if (!res.ok) {
       if (res.status === 404) this.forgetDiscovery(); // the provider moved: look again next time
-      throw new Error(`token request failed (${res.status})`);
+      throw new TokenError(res.status);
     }
     const t = (await res.json()) as TokenResponse;
     return {
@@ -310,14 +329,19 @@ export class OidcAuth implements Auth {
     return this.refreshing;
   }
 
-  /** A valid access token, refreshed when close to expiry; signs in again when refreshing fails. */
+  /**
+   * A valid access token, refreshed when close to expiry; signs in again when the refresh token is refused. When the
+   * identity provider cannot be reached or fails, the page and the tokens stay and the next request tries again.
+   */
   async accessToken(): Promise<string> {
     const t = this.tokens;
     if (t && t.expiresAt - this.now() > SKEW_MS) return t.accessToken;
     if (t?.refreshToken) {
       try {
         return (await this.refresh()).accessToken;
-      } catch {
+      } catch (err) {
+        if (!(err instanceof TokenError && (err.status === 400 || err.status === 401)))
+          throw new ApiError(0, "network", "Could not reach the identity provider. Check your connection and try again.");
         this.tokens = null;
       }
     }
@@ -343,7 +367,7 @@ export class OidcAuth implements Auth {
 
   stepUp(): void {
     this.env.storage.setItem(STEP_UP_KEY, "1");
-    void this.login(this.currentPath(), { acr_values: "2" }).catch((err) => {
+    void this.leave(this.currentPath(), { acr_values: "2" }, { stepUp: true }).catch((err) => {
       if (!(err instanceof RedirectingError)) this.env.storage.removeItem(STEP_UP_KEY);
     });
   }
@@ -363,7 +387,11 @@ export class OidcAuth implements Auth {
     this.tokens = null;
     this.env.storage.removeItem(REAUTH_KEY);
     this.env.storage.removeItem(STEP_UP_KEY);
-    void this.discover().then((ep) => {
+    this.endSession(idToken);
+  }
+
+  private endSession(idToken?: string): void {
+    const end = (ep: Endpoints) => {
       if (!ep.end_session_endpoint) return this.env.navigate(this.env.basePath + "/");
       const q = new URLSearchParams({
         client_id: this.cfg.client_id,
@@ -371,7 +399,8 @@ export class OidcAuth implements Auth {
       });
       if (idToken) q.set("id_token_hint", idToken);
       this.env.navigate(ep.end_session_endpoint + "?" + q.toString());
-    });
+    };
+    void this.discover().then(end, () => this.env.onSignOutFailed?.(() => this.endSession(idToken)));
   }
 
   private currentPath(): string {

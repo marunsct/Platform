@@ -7,6 +7,7 @@ import { AuditLog, useAuditFilter, useVerify } from "../app/AuditLog";
 import { useCommand } from "../app/commands";
 import { useApp } from "../app/context";
 import { keys, useCurrentTenant } from "../app/queries";
+import { save } from "../app/save";
 import { PageHeader, errorText } from "../app/states";
 import { Button, Tabs, Tooltip, useToast } from "../ui";
 import { AuditSinks } from "./AuditSinks";
@@ -17,16 +18,6 @@ export function AuditPage() {
       <AuditContent />
     </AdminPage>
   );
-}
-
-/** Hands the browser a file the portal fetched: the request needs the sign-in's header, so a plain link would not do. */
-function save(file: Blob, name: string) {
-  const url = URL.createObjectURL(file);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = name;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
 function AuditContent() {

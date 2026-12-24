@@ -509,6 +509,66 @@ func TestAssistantTurnStreams(t *testing.T) {
 	}
 }
 
+// TestAssistantStopAndSearch: Stop over HTTP ends the answer and its stream; the conversation holds what there was and
+// takes the next message. Only the person stops theirs. The options route searches the members beyond the form's first
+// page and is the person's own.
+func TestAssistantStopAndSearch(t *testing.T) {
+	e := newAssistantEnv(t)
+	g := &gatedProvider{release: make(chan struct{})} // never released
+	e.model.set(g)
+	conv := e.conversation(e.member)
+	stop := e.base() + "/conversations/" + conv + "/turn:stop"
+	if got := e.member.must(http.StatusOK, "POST", stop, nil); got["stopped"] != false {
+		t.Fatalf("nothing runs: %v", got)
+	}
+	res, err := http.DefaultClient.Do(e.member.request("POST", e.base()+"/conversations/"+conv+"/turns", map[string]any{"message": "hello"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	arrived, all := make(chan sse, 32), make(chan []sse, 1)
+	go func() {
+		evs, _ := readEvents(t, res.Body, arrived)
+		all <- evs
+	}()
+	select {
+	case <-arrived:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no answer")
+	}
+	e.owner.must(http.StatusNotFound, "POST", stop, nil)
+	if got := e.member.must(http.StatusOK, "POST", stop, nil); got["stopped"] != true {
+		t.Fatalf("stop: %v", got)
+	}
+	select {
+	case evs := <-all:
+		if last := evs[len(evs)-1]; last.Type != "done" || !strings.Contains(string(last.Data), `"stop":"stopped"`) {
+			t.Fatalf("the stream ended with %+v", last)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the stream did not end")
+	}
+	msgs := e.member.must(http.StatusOK, "GET", e.base()+"/conversations/"+conv, nil)["messages"].([]any)
+	if c := msgs[len(msgs)-1].(map[string]any)["content"].(string); !strings.HasPrefix(c, "Hello") || !strings.Contains(c, "stopped") {
+		t.Fatalf("stored: %q", c)
+	}
+	e.model.set(fake.New(say("Hello again.")))
+	e.turn(e.member, conv, "and now?")
+
+	mine := e.conversation(e.owner)
+	options := e.base() + "/conversations/" + mine + "/options"
+	got := e.owner.must(http.StatusOK, "GET", options+"?source=members&q="+e.member.user.String()[24:], nil)
+	items := got["items"].([]any)
+	if len(items) != 1 || items[0].(map[string]any)["value"] != e.member.user.String() || got["more"] != false {
+		t.Fatalf("search: %v", got)
+	}
+	if got = e.owner.must(http.StatusOK, "GET", options+"?source=members&q=nobody-by-this-name", nil); len(got["items"].([]any)) != 0 {
+		t.Fatalf("no match: %v", got)
+	}
+	e.owner.must(http.StatusBadRequest, "GET", options+"?source=secrets", nil)
+	e.member.must(http.StatusNotFound, "GET", options+"?source=members", nil)
+}
+
 // TestAssistantConfirmation: a turn executes nothing; Confirm runs the stored call once, as the person, marked as made
 // through the assistant in the audit log; a retried or concurrent confirmation does not run twice; another person
 // cannot confirm; a sensitive proposal needs the typed word; a member's proposal of an admin's change gets the API's

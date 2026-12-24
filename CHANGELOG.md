@@ -24,6 +24,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - **Migration 0112** (access reviews: one more state, `completing`, and a small index) runs after the others and breaks
   nothing. Scripts that complete large access reviews must expect 202
   ([upgrade guide](docs/guide/upgrade.md#access-reviews-in-steps-migration-0112)).
+- **Migration 0113** (a column on the assistant's `assistant_turn_lease`) runs after the others and breaks nothing
+  ([upgrade guide](docs/guide/upgrade.md#stopping-the-assistants-answers-migration-0113)).
 - **Migration 0110** (consent per app: a nullable column on `agent_consent`, an index on `agent`) runs after the others
   and breaks nothing. **Add private webhook receivers to `MATURA_OUTBOUND_ALLOW`** if you use the webhook test call
   ([upgrade guide](docs/guide/upgrade.md#consent-per-app-a-complete-clean-up-and-webhook-health-migration-0110)).
@@ -292,6 +294,10 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Changed behaviour that apps, scripts and administrators notice
 
+- **`POST /v1/tenants` with `owner_email` answers with the owner invitation's link** (`accept_url`, once), which the
+  portal shows on the new organisation's page. The answer is `no-store`: a retry with the same `Idempotency-Key` gets
+  409 `idempotency-not-replayable`, as for other one-time secrets.
+- Operators with support access, which only reads, are offered no changes on Agents, Invitations and role collections.
 - **The readiness report counts what each organisation chooses by share**
   ([guide](docs/guide/readiness.md#kinds-of-control-and-the-score)). Such controls (`kind: customer-choice`) no longer
   fail when one organisation lacks them: the status is then `by-choice`. Three controls are `informational` and not
@@ -425,6 +431,12 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   organisation while there are others; one more is refused with 429 `assistant-busy` and `Retry-After`. The assistant
   reads at most 16 KB of one result. Installation › Assistant says when no daily budget is set (`warnings` in
   `GET /admin/v1/assistant`) ([limits](docs/guide/assistant.md#limits)).
+- **Stop ends the assistant's answer on the server**: the request to the model is closed, what was written is kept, its
+  tokens are counted and the next message is taken. API: `POST …/assistant/conversations/{id}/turn:stop`
+  ([limits](docs/guide/assistant.md#limits)).
+- The assistant asks which member, app, workspace or role collection a change is about in a question that Matura words;
+  the record chosen there counts as named by the person, so a removal can follow without typing the address.
+- On a touch keyboard Enter makes a new line in the assistant's message box; the button sends.
 - The assistant's panel: the line under the message box names the model and links **What is sent?**; there is no
   "About the model" any more. The confirm button names the act (**Send invitation**, **Give access**…).
 - **Deleting a tenant now removes what identifies its people** when the deletion finishes: its verified domains (so
@@ -785,6 +797,9 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - The assistant's tools follow Anthropic's rules for strict schemas, and at most 20 of them are sent as strict, the
   limit of Claude 5.5 and earlier. **Test connection** sends the tools of the configured level, so a server that
   refuses them fails the test.
+- The assistant is told when a documentation section it reads has more parts, and searches the documentation in English
+  whatever language the person writes. A message with the same words as the one before is handed back when the
+  connection dropped before it arrived.
 - The assistant sends a model request that failed at once, before anything was shown, a second time. A tool call the model
   wrote wrongly goes back to it to correct. Neither that, nor an answer that ran out of time, nor a 429 of the provider
   makes the assistant unavailable to everyone for a minute; the provider's `Retry-After` is kept to. The tokens of a
@@ -918,9 +933,28 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   follows the stored policy, and **Load their version** starts from it.
 - Portal: why someone cannot be removed, or an organisation renamed, is told in the dialog that asked.
 - Portal: a refused **Confirm anyway** on the Deletions page says why, and a new sign-up link starts from an empty dialog.
+- Portal: when the identity provider cannot be reached while a token is renewed, the page and what was typed stay and the
+  portal tries again. A sign-out that did not reach it says so, with **Try again**.
+- Portal: **Create an organisation** has an **Address name** of its own, suggested from the name, and says there when it
+  is taken or reserved.
+- Portal: **Sign-in methods** shows passkeys and an organisation's single sign-on also where no social provider is on.
+- Portal: a join that was refused offers **Try again** and **Your organisations**; a sign-up link asks before joining
+  unless a way in was chosen for that same link.
+- Portal: switching organisation from a collection opens the other's collections, and from a page one may not open there
+  its Overview.
+- The invitation page tells an unconfirmed address and a deactivated account from a wrong account. It and the agents'
+  consent page announce what changes to screen readers.
+- Development sign-in starts as the README's user and offers the test users used before in this browser.
 
 ### Added
 
+- **The operator's dashboard says what to do first**: until there is an app and an organisation, **Getting started** lists
+  both and ticks off what is done; empty lists offer the same. The pages say "organisation" where they said "tenant".
+- **Portal:** **Operator tokens** (make one with chosen scopes, shown once; revoke); **Edit** and **Create accounts at
+  first sign-in** on an identity provider connection; several invitations at once, with a result per address; **Download
+  my data** and **Delete my account** on My account; **Download this data** for each app that declares what it holds
+  (owners); **Max invitations a day** in plans and an organisation's limits. The guide has a page for what is still
+  [done through the API](docs/user-guide/api-tasks.md).
 - `GET /admin/v1/readiness/controls/{id}/tenants` (scope `readiness:read`): every organisation's result for one control.
 - `POST /admin/v1/billing/exports/{provider}:rewind`; the metric `matura_webhook_oldest_undelivered_seconds` and its
   alert `MaturaWebhookOldestUndelivered` (threshold `webhookAgeSeconds`, 1800).
@@ -1197,6 +1231,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - **Sign-in methods** on My account: connect Google or GitHub to an existing account, see and disconnect them
   (`GET /v1/me/identities`, `POST /v1/me/identities:sync`, `DELETE /v1/me/identities/{alias}`)
   ([how](docs/user-guide/members.md#how-to-connect-google-or-github-to-your-account)).
+- **The assistant's forms and questions search** the members, apps, workspaces and role collections beyond the first 50
+  they list. API: `GET …/assistant/conversations/{id}/options`.
 - **The assistant's task forms**: Invite someone, Give access to an app, Give a role collection, Set up self sign-up
   and Create a workspace, written by the server; submitting one makes a card to confirm, nothing more
   ([assistant guide](docs/guide/assistant.md#task-forms)).

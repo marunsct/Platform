@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // @vitest-environment jsdom
 // What an app holds of an organisation's data and who deletes it, on the organisation's apps page (ADR 0012 §9).
-import { screen, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 import { problem, renderPortal, signedIn, type Routes } from "../test/harness";
 
 const app = { id: "a1", slug: "agentcanvas", name: "AgentCanvas", client_id: "agentcanvas", status: "active", version: 1, manifest: { slug: "agentcanvas", name: "AgentCanvas", default_role: "viewer" } };
@@ -150,5 +150,68 @@ describe("what an app holds", () => {
     renderPortal("/t/t1/apps", routes({ body: { app: "agentcanvas", declared: false, services: [], outside: [] } }));
     await screen.findByRole("region", { name: "What AgentCanvas holds" });
     expect(screen.queryByRole("region", { name: /keeps organisations apart/ })).toBeNull();
+  });
+});
+
+describe("downloading an app's data", () => {
+  const held = { body: { app: "agentcanvas", declared: true, services: [{ service: "main", delete_by: "matura", tables: 3, checked: true, last_check: null }], outside: [] } };
+  const path = "POST /v1/tenants/t1/apps/agentcanvas/data-export";
+  const press = async () => {
+    const lines = within(await screen.findByRole("region", { name: "What AgentCanvas holds" }));
+    fireEvent.click(lines.getByRole("button", { name: "Download this data" }));
+    return lines;
+  };
+
+  it("saves the zip", async () => {
+    const saved: string[] = [];
+    URL.createObjectURL = vi.fn(() => "blob:x");
+    URL.revokeObjectURL = vi.fn();
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      saved.push(this.download);
+    });
+    let sent: unknown;
+    renderPortal("/t/t1/apps", routes(held, { [path]: (body) => ((sent = body), { raw: "PK", headers: { "Content-Type": "application/zip", "Matura-Export-Unproven-Tables": "2" } }) }));
+    const lines = await press();
+    await waitFor(() => expect(saved).toEqual(["agentcanvas-acme-data.zip"]));
+    click.mockRestore();
+    expect(sent).toEqual({ service: "main" });
+    // what the file does not prove is said beside the button
+    expect((await lines.findByRole("status")).textContent).toContain("2 tables could not be shown to be readable");
+  });
+
+  it.each([
+    ["export-unapproved", 409, "An operator has to approve this app's data map first"],
+    ["export-unavailable", 409, "Downloading this app's data is not set up"],
+    ["export-unproven", 502, "Matura could not prove that it can read your organisation's rows"],
+    ["export-too-large", 413, "too large for one download"],
+    ["export-failed", 502, "could not be read just now"],
+  ])("says what %s means and what to do", async (code, status, words) => {
+    renderPortal("/t/t1/apps", routes(held, { [path]: problem(status, code, "server words") }));
+    const lines = await press();
+    const alert = await lines.findByRole("alert");
+    expect(alert.textContent).toContain(words);
+    expect(alert.textContent).toContain("Nothing was downloaded");
+  });
+
+  it("says when the app holds nothing, and when that is not certain", async () => {
+    let unproven: string[] = [];
+    renderPortal("/t/t1/apps", routes(held, { [path]: () => ({ body: { empty: true, detail: "x", manifest: { unproven_tables: unproven } }, headers: { "Content-Type": "application/json" } }) }));
+    const lines = await press();
+    await waitFor(() => expect(lines.getByRole("status").textContent).toContain("AgentCanvas holds no rows of your organisation"));
+    unproven = ["public.note"];
+    await press();
+    await waitFor(() => expect(lines.getByRole("status").textContent).toContain("not certain"));
+  });
+
+  it("leads to the app's own export", async () => {
+    renderPortal("/t/t1/apps", routes(held, { [path]: { body: { link: "https://canvas.test/export" }, headers: { "Content-Type": "application/json" } } }));
+    const lines = await press();
+    expect((await lines.findByRole("link", { name: "Open AgentCanvas's export" })).getAttribute("href")).toBe("https://canvas.test/export");
+  });
+
+  it("is offered to owners only", async () => {
+    renderPortal("/t/t1/apps", routes(held, signedIn("admin")));
+    await screen.findByRole("region", { name: "What AgentCanvas holds" });
+    expect(screen.queryByRole("button", { name: "Download this data" })).toBeNull();
   });
 });

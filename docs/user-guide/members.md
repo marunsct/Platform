@@ -18,6 +18,7 @@ You use apps that sign you in through Matura. This page covers joining, signing 
 - [How to choose or switch organisation](#how-to-choose-or-switch-organisation)
 - [How to create or leave an organisation](#how-to-create-or-leave-an-organisation)
 - [How to look after your account](#how-to-look-after-your-account)
+- [How to download your data, or delete your account](#how-to-download-your-data-or-delete-your-account)
 
 ## How to accept an invitation
 
@@ -262,7 +263,7 @@ If your organisation uses it, the top bar of the organisation's pages has an **A
    suggestion.
 3. It answers from Matura's documentation and links the sections it read (**Checked 3 things** lists what it looked
    at). When it needs a detail, it asks with a list to choose from, such as the members called Ben; **Something
-   else…** lets you type instead.
+   else…** lets you type instead. A long list shows the first 50: type a name to find another. **Stop** ends an answer.
 4. For a change, it shows a card that says exactly what will happen. **Nothing changes until you click the card's
    button**, which names the act (**Send invitation**, **Give access**, **Create link**…), or **Confirm**. For some
    changes, such as a sign-up link, you type the word the card asks for first. **Cancel** drops it. A card expires
@@ -338,6 +339,16 @@ The last owner cannot leave. Make someone else an owner first.
 | Connect or disconnect Google or GitHub | Use **Sign-in methods** on **My account** instead ([how](#how-to-connect-google-or-github-to-your-account)) |
 
 To sign out of the portal, click your name at the bottom left, then **Sign out**.
+
+## How to download your data, or delete your account
+
+1. Open **My account** and go to **Your data**.
+2. **Download my data** saves a file with your profile, organisations, roles and history in Matura. What an app holds
+   about you is not in it: ask the app's maker.
+3. **Delete my account** asks you to type your email address. It happens at once and cannot be undone.
+
+If you are the last owner of an organisation, you are told which. Make someone else an owner first, or delete the
+organisation.
 
 ## What deleting your account erases
 

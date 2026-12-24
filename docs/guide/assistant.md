@@ -155,7 +155,9 @@ these rules until the conversation ends, whatever the model says:
   organisation (an invitation, a destination for data, a sign-up link); and one that can give more access (an app
   role, a role collection, a member's role, a group mapping, an agent, enabling an app). What counts is what the
   person typed: the email address, the id, a name of two words or more, or a single name of at least five letters
-  that is not an everyday word. A clicked choice and the label of a question do not count.
+  that is not an everyday word. A clicked choice and the label of a question do not count, with one exception: the
+  member, app, workspace or role collection that the person chose in a question maturad wrote ("Which member?") counts
+  as named, that record only.
 - **A change without a target** (the security policy, a setting) needs a request to change it in the person's own
   message. A question about it is not one.
 - **A portal page is offered without values.** The person types them, and the button says why.
@@ -190,6 +192,9 @@ is the server's, never the model's. Offered to owners and admins, at level `all`
 - **No secrets.** No form has a field for a password, key, token or secret, and a value that looks like one is refused
   at its field. Tasks that need one (connecting an identity provider, an organisation's own portal) are handed off to
   their page.
+- **More than 50 records.** A choice lists the first 50 members, apps, workspaces or role collections and says so;
+  typing a name (or a member's address) searches the others, in forms and in the assistant's questions. In the
+  invitation and sign-up link forms the apps of **App roles** are the first 50 only.
 - **Limits.** Opening a form from the panel is not a message and does not count against the day's messages, so forms
   work when those are used up. A conversation holds at most 20 open forms.
 - The model is told that a form was submitted or cancelled, never the values.
@@ -219,6 +224,11 @@ Those with a number are settings of maturad, except the 3 proposals: [the table]
 - **One result** of a read reaches the model as at most 16 KB: longer lists are cut to their first entries, and the
   model is told.
 - **No daily budget:** the page says so. Usage is then limited only by the plan and the limits above.
+
+**Stop** ends an answer at once, whichever replica writes it (within a second or so when it is another than the one
+asked): maturad closes its request to the model, starts no further read or proposal, keeps what was written and counts
+its tokens. Where the model's server had not reported them yet, they are estimated. A proposal shown before stays, to
+confirm or cancel. Closing the panel or losing the connection does not stop an answer.
 
 **When the model's server fails.** A request that fails at once (overloaded, a server error, a lost connection) before
 anything of the answer was shown is sent once more. After three failures in a row the assistant says it is

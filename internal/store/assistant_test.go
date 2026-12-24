@@ -800,3 +800,44 @@ func dataOf(t *testing.T, e store.AuditEvent) map[string]any {
 	}
 	return m
 }
+
+// TestAssistantTurnStop: a stop marks the running turn of that conversation and person only, and the next turn does not
+// inherit it, whether the lease was given back or ran out.
+func TestAssistantTurnStop(t *testing.T) {
+	k := newKeyed(t)
+	conv, other := newConversation(t, k, k.a, k.owner, "t"), newConversation(t, k, k.a, k.owner, "u")
+	stop := func(user, conversation uuid.UUID) (uuid.UUID, error) {
+		return k.st.StopAssistantTurn(ctx, store.Scope{}, k.a, user, conversation)
+	}
+	state := func(token uuid.UUID, held, stopped bool) {
+		t.Helper()
+		if h, s, err := k.st.AssistantTurnState(ctx, store.Scope{}, k.a, k.owner, token); err != nil || h != held || s != stopped {
+			t.Fatalf("held %v stop %v err %v, want %v %v", h, s, err, held, stopped)
+		}
+	}
+	if got, err := stop(k.owner, conv.ID); err != nil || got != uuid.Nil {
+		t.Fatalf("nothing runs: %v %v", got, err)
+	}
+	token, err := k.st.AcquireAssistantTurn(ctx, store.Scope{}, k.a, k.owner, conv.ID, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := stop(k.owner, other.ID); err != nil || got != uuid.Nil {
+		t.Fatalf("another conversation: %v %v", got, err)
+	}
+	if _, err := stop(uuid.New(), conv.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("another person: %v", err)
+	}
+	state(token, true, false)
+	if got, err := stop(k.owner, conv.ID); err != nil || got != token {
+		t.Fatalf("stop: %v %v", got, err)
+	}
+	state(token, true, true)
+	opExec(t, k.pool, `UPDATE assistant_turn_lease SET until = now() - interval '1 second' WHERE token = $1`, token)
+	state(token, false, false)
+	next, err := k.st.AcquireAssistantTurn(ctx, store.Scope{}, k.a, k.owner, conv.ID, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state(next, true, false)
+}

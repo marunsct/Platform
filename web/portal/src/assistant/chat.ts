@@ -7,7 +7,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { labelsOnly } from "./answers";
 import { oneTimeValues } from "./oneTime";
 import { readEvents } from "./stream";
-import type { Action, Ask, Citation, Conversation, Handoff, Message, NextStep, Outcome, Question, TaskValues, TaskWidget, Thread, Turn } from "./types";
+import type { Action, Ask, AskOption, Citation, Conversation, Handoff, Message, NextStep, Outcome, Question, TaskField, TaskValues, TaskWidget, Thread, Turn } from "./types";
 import { useApp } from "../app/context";
 import { ApiError } from "../lib/api";
 import { errorText, sentence } from "../lib/errors";
@@ -69,6 +69,18 @@ export interface Notice {
   next?: "check" | "stopped" | "new";
   /** What failed, which "Try again" sends once more. */
   again?: Sent;
+}
+
+/** The answer being written. */
+interface Run {
+  abort: AbortController;
+  /** Its conversation, once there is one. */
+  id: string;
+  /** Resolves once the server took what was sent (true) or did not. */
+  taken: Promise<boolean>;
+  /** The person stopped it: nothing more of it is shown. Resolves to whether the server stopped it, if it said so. */
+  stopping?: Promise<boolean | undefined>;
+  settle: () => void;
 }
 
 export interface TurnContext {
@@ -179,12 +191,27 @@ function refusal(e: ApiError, again: Sent): Item {
   return e.status >= 500 ? notice(said, "danger", { again }) : notice(said, "warning");
 }
 
-/** Whether the stored conversation holds what was sent. */
-function arrived(t: Thread, turn: Turn): boolean {
+/** Resolves to p, or to undefined after ms. */
+function within<T>(p: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout>;
+  return Promise.race([p, new Promise<undefined>((done) => (timer = setTimeout(done, ms)))]).finally(() => clearTimeout(timer));
+}
+
+/** options with those of more that they lack. */
+const joined = (options: AskOption[] | null | undefined, more: AskOption[]): AskOption[] => [...(options ?? []), ...more.filter((o) => !options?.some((x) => x.value === o.value))];
+
+/** How many times the person sent something: an answer may be stored as two messages, what was chosen and what was typed. */
+function turnsIn(t: Thread): number {
+  const list = [...t.messages].sort((a, b) => a.seq - b.seq);
+  return list.filter((m, i) => m.role === "user" && !(m.origin === "typed" && list[i - 1]?.role === "user" && list[i - 1]?.origin === "choice")).length;
+}
+
+/** Whether the stored conversation holds what was sent, when it held before turns until then. */
+function arrived(t: Thread, turn: Turn, before: number): boolean {
   const mine = t.messages.filter((m) => m.role === "user").sort((a, b) => a.seq - b.seq);
   const last = mine.at(-1);
   if (!last) return false;
-  if ("message" in turn) return last.content === turn.message.trim();
+  if ("message" in turn) return last.content === turn.message.trim() && turnsIn(t) > before;
   if ("answer" in turn) return last.seq > (t.messages.find((m) => m.id === turn.answer.ask_id)?.seq ?? Infinity);
   const about = t.actions.find((a) => a.id === turn.repeat.action_id);
   return last.origin === "quoted" && last.seq > (about?.turn_seq ?? 0);
@@ -198,11 +225,13 @@ export function useChat(tid: string, onSecret: (secret: Once) => void) {
   const [streaming, setStreaming] = useState(false);
   const [confirming, setConfirming] = useState<string[]>([]);
   const conversation = useRef("");
-  const stream = useRef<AbortController | null>(null);
+  const stream = useRef<Run | null>(null);
+  // how many turns the server's conversation is known to hold
+  const turns = useRef(0);
   // counts the conversations shown: what arrives for an earlier one is dropped
   const shown = useRef(0);
   const sending = useRef(false);
-  useEffect(() => () => stream.current?.abort(), []);
+  useEffect(() => () => stream.current?.abort.abort(), []);
 
   const add = (item: Item) => setItems((list) => [...list, item]);
   const patchAction = (id: string, change: Partial<Extract<Item, { kind: "action" }>>) =>
@@ -210,8 +239,9 @@ export function useChat(tid: string, onSecret: (secret: Once) => void) {
 
   function leave(id: string) {
     shown.current++;
-    stream.current?.abort();
+    stream.current?.abort.abort();
     sending.current = false;
+    turns.current = 0;
     setStreaming(false);
     conversation.current = id;
     setItems([]);
@@ -230,8 +260,10 @@ export function useChat(tid: string, onSecret: (secret: Once) => void) {
   async function reread(then?: string) {
     const at = shown.current;
     try {
-      const list = fromThread(await read(conversation.current));
+      const thread = await read(conversation.current);
       if (at !== shown.current) return;
+      turns.current = turnsIn(thread);
+      const list = fromThread(thread);
       const last = list.at(-1);
       if (last?.kind === "user") list.push(notice(then ?? "There is no answer yet. The assistant may still be writing it.", "info", checkAgain));
       setItems(list);
@@ -257,7 +289,8 @@ export function useChat(tid: string, onSecret: (secret: Once) => void) {
     const at = shown.current;
     const mine = key();
     const abort = new AbortController();
-    stream.current = abort;
+    let tell!: (taken: boolean) => void;
+    const taken = new Promise<boolean>((done) => (tell = done));
     setStreaming(true);
     // what was offered next goes, and an earlier refusal with it
     setItems((list) => [
@@ -274,8 +307,11 @@ export function useChat(tid: string, onSecret: (secret: Once) => void) {
     let failed = false;
     let ended = false;
     const settled = (folded: boolean) => setItems((list) => finished(list, trail, folded));
+    const run: Run = { abort, id: "", taken, settle: () => settled(false) };
+    stream.current = run;
+    let accepted = false;
     const on = (type: string, data: unknown) => {
-      if (!current()) return;
+      if (!current() || run.stopping) return;
       // the fields of whichever event this is
       const d = data as { id?: string; text?: string; name?: string; operation_id?: string; state?: string; label?: string; code?: string; detail?: string; retry?: boolean; items?: NextStep[] };
       if (type === "ask" || type === "action" || type === "handoff" || type === "form") setItems((list) => list.map((i) => (i.kind === "answer" && i.live ? { ...i, live: false } : i)));
@@ -340,20 +376,30 @@ export function useChat(tid: string, onSecret: (secret: Once) => void) {
       }
     };
     try {
-      if (!(await started(at))) return true;
-      const res = await ep.client.request<Response>("POST", `${base}/conversations/${encodeURIComponent(conversation.current)}/turns`, {
+      if (!(run.id = await started(at))) return true;
+      const res = await ep.client.request<Response>("POST", `${base}/conversations/${encodeURIComponent(run.id)}/turns`, {
         body: { ...turn, page: context.page, record: context.record },
         stream: true,
         signal: abort.signal,
       });
+      accepted = true;
+      tell(true);
+      if (current()) turns.current++;
       if (res.body) await readEvents(res.body, on);
       if (!ended) throw new Error("the stream ended early");
       return true;
     } catch (e) {
+      tell(false);
       if (!current()) return true;
-      if (abort.signal.aborted) {
-        settled(false);
-        add(notice("You stopped this answer.", "warning", conversation.current ? { next: "stopped" } : {}));
+      if ((run.stopping || abort.signal.aborted) && !(e instanceof ApiError && e.status !== 0)) {
+        const stopped = await run.stopping;
+        if (!current()) return true;
+        // it was over before it could be stopped: the conversation has all of it
+        if (stopped === false) await reread();
+        else {
+          settled(false);
+          add(notice("You stopped this answer.", "warning", stopped || !run.id ? {} : { next: "stopped" }));
+        }
         return true;
       }
       if (e instanceof ApiError && e.status !== 0) {
@@ -387,7 +433,8 @@ export function useChat(tid: string, onSecret: (secret: Once) => void) {
         const thread = await read(conversation.current);
         if (!current()) return true;
         const stored = fromThread(thread);
-        const took = arrived(thread, turn);
+        const took = accepted || arrived(thread, turn, turns.current);
+        turns.current = turnsIn(thread);
         if (took && stored.at(-1)?.kind === "user") stored.push(notice("The connection dropped before the answer arrived. The assistant finishes it on the server.", "warning", checkAgain));
         if (!took) stored.push(notice("The connection dropped and your message did not arrive. Send it again.", "warning", { again: sent }));
         setItems(stored);
@@ -400,12 +447,37 @@ export function useChat(tid: string, onSecret: (secret: Once) => void) {
         return true;
       }
     } finally {
+      tell(false);
       if (current()) {
         sending.current = false;
         setStreaming(false);
         void qc.invalidateQueries({ queryKey: ["assistant", tid] });
       }
     }
+  }
+
+  /**
+   * Stop: nothing more is shown at once, and the server ends the answer. Until it has, the next message is not sent: it
+   * would be refused. A message on its way is stopped once the server took it.
+   */
+  function stop() {
+    const run = stream.current;
+    if (!sending.current || !run || run.stopping) return;
+    run.settle();
+    run.stopping = (async () => {
+      const taken = await within(run.taken, 3000);
+      let stopped: boolean | undefined;
+      if (taken !== false && run.id) {
+        try {
+          stopped = (await within(ep.client.post<{ stopped: boolean }>(`${base}/conversations/${encodeURIComponent(run.id)}/turn:stop`), 10_000))?.stopped;
+        } catch {
+          // not known: the notice offers to look
+        }
+      }
+      run.abort.abort();
+      // one that the server did not have yet may still arrive
+      return taken ? stopped : undefined;
+    })();
   }
 
   /** Shows what is offered next, last, in place of what was offered before. */
@@ -482,6 +554,30 @@ export function useChat(tid: string, onSecret: (secret: Once) => void) {
 
   const patchItem = <K extends "ask" | "form">(of: string, kind: K, change: Partial<Extract<Item, { kind: K }>>) =>
     setItems((list) => list.map((i) => (i.kind === kind && i.key === of ? ({ ...i, ...change } as Item) : i)));
+
+  /** The records of a source that match q, as the person may read them. */
+  async function search(source: string | undefined, arg: string | undefined, q: string): Promise<AskOption[]> {
+    const query = new URLSearchParams({ source: source ?? "", ...(arg ? { arg } : {}), ...(q ? { q } : {}) });
+    return (await ep.client.get<{ items: AskOption[] }>(`${base}/conversations/${encodeURIComponent(conversation.current)}/options?${query}`)).items;
+  }
+
+  /** Adds what a search finds to question n of an ask. */
+  async function searchAsk(item: Extract<Item, { kind: "ask" }>, n: number, q: string) {
+    const about = item.ask.questions?.[n];
+    const found = await search(about?.source, about?.source_arg, q);
+    setItems((list) =>
+      list.map((i) => (i.kind === "ask" && i.key === item.key ? { ...i, ask: { ...i.ask, questions: i.ask.questions?.map((x, at) => (at === n ? { ...x, options: joined(x.options, found) } : x)) } } : i)),
+    );
+  }
+
+  /** Adds what a search finds to a form's field; with parent, the choices that this value of another field brings. */
+  async function searchForm(item: FormItem, field: TaskField, q: string, parent?: string) {
+    const found = await search(field.source, parent ?? field.source_arg, q);
+    const add = (f: TaskField): TaskField => (f.name !== field.name ? f : parent ? { ...f, options_by: { ...f.options_by, [parent]: found } } : { ...f, options: joined(f.options, found) });
+    setItems((list) =>
+      list.map((i) => (i.kind === "form" && i.key === item.key ? { ...i, form: { ...i.form, steps: i.form.steps.map((s) => ({ ...s, fields: s.fields.map(add) })) } } : i)),
+    );
+  }
 
   const tasks = () => `${base}/conversations/${encodeURIComponent(conversation.current)}/tasks`;
 
@@ -565,7 +661,9 @@ export function useChat(tid: string, onSecret: (secret: Once) => void) {
     streaming,
     confirming,
     send,
-    stop: () => stream.current?.abort(),
+    stop,
+    searchAsk,
+    searchForm,
     check: () => void reread(),
     checkStopped: () => void reread("There is no answer yet. The assistant may still finish it on the server."),
     open,

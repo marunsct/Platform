@@ -9,7 +9,7 @@ import { QueryView, errorText, formatDate } from "../app/states";
 import type { Invitation, Tenant } from "../lib/types";
 import { LinkDialog } from "../pages/Invitations";
 import { Button, Card, Field, FormDialog, Input, Section, StatusBadge, useToast } from "../ui";
-import { operatorKeys, useOperatorApi } from "./api";
+import { operatorKeys, ownerLinks, useOperatorApi } from "./api";
 
 export function OwnerInvitation({ tenant: t }: { tenant: Tenant }) {
   const api = useOperatorApi();
@@ -18,6 +18,8 @@ export function OwnerInvitation({ tenant: t }: { tenant: Tenant }) {
   const [changing, setChanging] = useState(false);
   const [email, setEmail] = useState("");
   const [sent, setSent] = useState<Invitation | null>(null);
+  // the link that came with the tenant, when it was made just now: shown until the operator has put it away
+  const [created, setCreated] = useState(() => ownerLinks.get(t.id));
   const invitation = useQuery({ queryKey: operatorKeys.ownerInvitation(t.id), queryFn: () => api.ownerInvitation(t.id) });
   const send = useMutation({
     mutationFn: (to: string) => api.sendOwnerInvitation(t.id, to),
@@ -34,6 +36,7 @@ export function OwnerInvitation({ tenant: t }: { tenant: Tenant }) {
       void qc.invalidateQueries({ queryKey: keys.tenant(t.id) });
     },
   });
+  const shown = sent ?? (created && invitation.data ? { ...invitation.data, accept_url: created } : null);
   const active = t.status === "active";
   const valid = /^[^\s@]+@[^\s@]+$/.test(email.trim());
   return (
@@ -41,7 +44,7 @@ export function OwnerInvitation({ tenant: t }: { tenant: Tenant }) {
       <QueryView query={invitation} rows={1}>
         {(inv) => (
           <Card className="flex flex-wrap items-center gap-3 p-4">
-            <div className="min-w-0 flex-1">
+            <div className="min-w-0 flex-1 basis-56">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-medium break-all text-fg">{inv.email}</span>
                 <StatusBadge kind="invitation" status={inv.state} />
@@ -89,7 +92,14 @@ export function OwnerInvitation({ tenant: t }: { tenant: Tenant }) {
           </Field>
         )}
       </FormDialog>
-      <LinkDialog inv={sent} onClose={() => setSent(null)} />
+      <LinkDialog
+        inv={shown}
+        onClose={() => {
+          ownerLinks.delete(t.id);
+          setCreated(undefined);
+          setSent(null);
+        }}
+      />
     </Section>
   );
 }

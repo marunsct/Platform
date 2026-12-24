@@ -14,7 +14,7 @@ describe("the operator area", () => {
   it("shows an operator the installation's counts", async () => {
     renderPortal("/operator", { ...signedIn(null, true), ...stats });
     await screen.findByRole("heading", { level: 1, name: "Dashboard" });
-    const orgs = await screen.findByRole("region", { name: "Tenants" });
+    const orgs = await screen.findByRole("region", { name: "Organisations" });
     expect(orgs.textContent).toContain("3");
     expect(orgs.textContent).toContain("1 suspended");
     expect(screen.getByRole("region", { name: "Users" }).textContent).toContain("12");
@@ -70,7 +70,7 @@ describe("the tenants table", () => {
     const listed = () => calls.filter((c) => c.startsWith("GET /admin/v1/tenants"));
     expect(listed()).toEqual(["GET /admin/v1/tenants", "GET /admin/v1/tenants?cursor=YWxwaGE"]);
 
-    const box = screen.getByLabelText("Search tenants");
+    const box = screen.getByLabelText("Search organisations");
     for (const value of ["a", "al", "alp"]) fireEvent.change(box, { target: { value } });
     await waitFor(() => expect(listed()).toContain("GET /admin/v1/tenants?q=alp"));
     expect(listed()).toHaveLength(3);
@@ -240,11 +240,12 @@ describe("plans", () => {
     await screen.findByRole("option", { name: "Gold" });
     fireEvent.change(screen.getByLabelText("Plan"), { target: { value: "gold" } });
     fireEvent.change(screen.getByLabelText("Max members"), { target: { value: "-1" } });
+    fireEvent.change(screen.getByLabelText("Max invitations a day"), { target: { value: "500" } });
     fireEvent.change(screen.getByLabelText("Apps"), { target: { value: "list" } });
     fireEvent.change(screen.getByLabelText("App slugs"), { target: { value: "notes, devflow" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await screen.findByText("Plan saved");
-    expect(sent).toEqual({ plan: "gold", overrides: { max_workspaces: 9, features: { byok: true }, max_members: -1, apps: ["notes", "devflow"] } });
+    expect(sent).toEqual({ plan: "gold", overrides: { max_workspaces: 9, features: { byok: true }, max_members: -1, max_invitations_per_day: 500, apps: ["notes", "devflow"] } });
   });
 });
 
@@ -271,8 +272,8 @@ describe("creating a tenant for a customer", () => {
         return { body: { ...invitation(to), accept_url: "http://matura.test/invitations/accept?token=abc" } };
       },
     });
-    fireEvent.click(await screen.findByRole("button", { name: "New tenant" }));
-    const create = screen.getByRole("button", { name: "Create tenant" });
+    fireEvent.click(await screen.findByRole("button", { name: "New organisation" }));
+    const create = screen.getByRole("button", { name: "Create organisation" });
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Acme Corp" } });
     expect(screen.getByLabelText("Address name")).toHaveProperty("value", "acme-corp");
     expect(create).toHaveProperty("disabled", true); // an owner is needed
@@ -295,6 +296,33 @@ describe("creating a tenant for a customer", () => {
     await within(section).findByText("other@acme.test");
     expect(bodies[2]).toEqual({ email: "other@acme.test" });
     expect(calls.some((c) => c.includes("/v1/tenants/acme-corp/invitations"))).toBe(false);
+  });
+
+  it("shows the invitation's link once on the new tenant's page", async () => {
+    const link = "http://matura.test/invitations/accept?token=first";
+    const { router } = renderPortal("/operator/tenants", {
+      ...signedIn(null, true),
+      "GET /admin/v1/tenants": { body: { items: [] } },
+      "GET /admin/v1/plans": { body: { items: [] } },
+      "POST /v1/tenants": { status: 201, body: { ...waiting(), accept_url: link } },
+      "GET /v1/tenants/acme-corp": () => ({ body: waiting() }),
+      "GET /admin/v1/tenants/acme-corp/owner-invitation": { body: invitation("owner@acme.test") },
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "New organisation" }));
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Acme Corp" } });
+    fireEvent.change(screen.getByLabelText("Owner's email"), { target: { value: "owner@acme.test" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create organisation" }));
+    const dialog = await screen.findByRole("dialog", { name: "Invitation sent" });
+    expect(within(dialog).getByLabelText("Invitation link")).toHaveProperty("value", link);
+    expect(dialog.textContent).toContain("owner@acme.test");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Done" }));
+    expect(screen.queryByLabelText("Invitation link")).toBeNull();
+    // gone for good: coming back shows none
+    await router.navigate({ to: "/operator/tenants" });
+    await screen.findByRole("button", { name: "New organisation" });
+    await router.navigate({ to: "/operator/tenants/$tenantId", params: { tenantId: "acme-corp" } });
+    await within(await screen.findByRole("region", { name: "Owner invitation" })).findByText("owner@acme.test");
+    expect(screen.queryByLabelText("Invitation link")).toBeNull();
   });
 
   it("asks for no invitation of a tenant that has an owner", async () => {

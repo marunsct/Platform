@@ -12,17 +12,21 @@ test("operator: creates a tenant, and its owner accepts from the email, signs in
   await (await keycloakAdmin()).createUser(email, "Cora");
 
   const operator = await as("operator");
-  await visit(operator, "/operator/tenants", "Tenants");
-  await operator.getByRole("button", { name: "New tenant" }).click();
+  await visit(operator, "/operator/tenants", "Organisations");
+  await operator.getByRole("button", { name: "New organisation" }).click();
   await operator.getByLabel("Name", { exact: true }).fill(name);
   await expect(operator.getByLabel("Address name")).toHaveValue(`customer-${run}`);
   await operator.getByLabel("Owner's email").fill(email);
-  await operator.getByRole("button", { name: "Create tenant" }).click();
+  await operator.getByRole("button", { name: "Create organisation" }).click();
   await loaded(operator, name);
+  // the link the new tenant came with, for an installation without mail or an operator who hands it over
+  const first = await operator.getByLabel("Invitation link").inputValue();
+  await operator.getByRole("button", { name: "Done" }).click();
   const waiting = operator.getByRole("region", { name: "Owner invitation" });
   await expect(waiting).toContainText(email);
   await expect(waiting).toContainText("pending");
   await waiting.getByRole("button", { name: "Resend" }).click();
+  await expect(operator.getByLabel("Invitation link")).not.toHaveValue(first);
   const link = await operator.getByLabel("Invitation link").inputValue();
   await operator.getByRole("button", { name: "Done" }).click();
   // the resent email holds the link that works; the first one's no longer does

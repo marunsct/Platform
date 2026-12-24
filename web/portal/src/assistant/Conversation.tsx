@@ -13,7 +13,7 @@ import { Markdown, type LinkTo } from "./Markdown";
 import { NextSteps } from "./NextSteps";
 import { Notice } from "./Notice";
 import { TaskForm } from "./TaskForm";
-import type { Citation } from "./types";
+import type { Citation, TaskField } from "./types";
 import { Button } from "../ui/Button";
 import { useCopy } from "../ui/Copy";
 import { IconButton } from "../ui/IconButton";
@@ -150,6 +150,8 @@ export function Conversation({
   onProposeAgain,
   onTask,
   onForm,
+  onFindAsk,
+  onFindForm,
   onFormSubmit,
   onFormEdit,
   onFormCancel,
@@ -186,6 +188,9 @@ export function Conversation({
   onTask: (id: string) => void;
   /** What the person does in a form: item is its key. */
   onForm: (item: string, change: Partial<FormItem> | { ask: string[][] }) => void;
+  /** Search the records of a question or a form's field that has more than it lists. */
+  onFindAsk: (item: Extract<Item, { kind: "ask" }>, n: number, q: string) => Promise<void>;
+  onFindForm: (item: FormItem, field: TaskField, q: string, parent?: string) => Promise<void>;
   onFormSubmit: (item: FormItem) => void;
   onFormEdit: (item: FormItem, waiting?: string) => void;
   onFormCancel: (item: FormItem) => void;
@@ -358,6 +363,7 @@ export function Conversation({
             onSend={(picked) => onAnswer(item, picked)}
             onElse={() => onElse(item)}
             onChoice={onChoose}
+            onFind={(n, q) => onFindAsk(item, n, q)}
           />
         );
       }
@@ -373,6 +379,7 @@ export function Conversation({
             onChange={(change) => onForm(item.key, change)}
             onSubmit={() => onFormSubmit(item)}
             onCancel={() => onFormCancel(item)}
+            onFind={(field, q, parent) => onFindForm(item, field, q, parent)}
             review={
               proposed
                 ? (edit) =>

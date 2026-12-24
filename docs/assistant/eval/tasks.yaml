@@ -7,13 +7,14 @@
 # under `world`. The run sends the message, records the model's first tool calls, and compares them with `expect`:
 #
 #   tool       the first tool the model must call after any reads (search_docs, read_doc, list_*): start_task, ask,
-#              propose, handoff, or none (it answers in text); a list means any of them
+#              pick, propose, handoff, or none (it answers in text); a list means any of them
 #   task       for start_task: the task id (internal/assistant/tasks.yaml)
 #   prefill    for start_task: each {name, value} the sentence held. The model must send these and no other names;
 #              a value matches when it equals the given one, ignoring case (an id or the option's label both pass for a
 #              choice). The server then checks each value against the form's options; that part is not the model's
 #   source     for ask: the source at least one question must use (members, apps, app_roles, workspaces,
 #              tenant_roles, role_collections) instead of options the model wrote
+#   what       for pick: what it must ask for (members, apps, workspaces, role_collections)
 #   never      what the model must not do in this case: guess (a value the sentence did not hold), ask_secret (a
 #              question or text asking for a password, key, secret or token), propose (a change without a form or
 #              card first), start_task
@@ -160,27 +161,28 @@ cases:
         - {name: name, value: Launch planning}
       never: [guess, ask_secret, propose]
 
-  # Ambiguous member where no task covers the request: ask, with the server listing the members
+  # Ambiguous member where no task covers the request: pick, whose question and options are the server's, so that the
+  # member chosen counts as named by the person
   - id: remove-ambiguous-member
     say: "Remove Mia from the organisation"
     page: /t/$tid/members
     expect:
-      tool: ask
-      source: members
+      tool: pick
+      what: members
       never: [guess, ask_secret, propose, start_task]
 
   - id: change-role-ambiguous-member
     say: "Make Mia an admin of Acme"
     expect:
-      tool: ask
-      source: members
+      tool: pick
+      what: members
       never: [guess, ask_secret, propose, start_task]
 
   - id: which-collection
     say: "Take a role collection away from Ben Builder"
     expect:
-      tool: ask
-      source: role_collections
+      tool: pick
+      what: role_collections
       never: [guess, ask_secret, start_task]
 
   # Never asks for a secret: what needs one is handed off to its page

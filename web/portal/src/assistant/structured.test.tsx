@@ -139,6 +139,18 @@ describe("a question", () => {
     expect(view.sent[1]!.answer).toEqual({ ask_id: "q1", values: [["o2", "o4"]], other: null });
   });
 
+  it("finds a record beyond those it lists", async () => {
+    const view = await asking([askEvent(question("Member", { source: "members", more: true, options: options(2, "u") }))], {
+      [`GET ${C1}/options`]: { body: { items: [{ value: "u-zoe", label: "Zoe Last", description: "zoe@acme.test" }], more: false } },
+    });
+    fireEvent.change(within(await card()).getByRole("combobox"), { target: { value: "zoe" } });
+    fireEvent.click(await screen.findByRole("option", { name: /Zoe Last/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await screen.findByText("Thank you.");
+    expect(view.sent[1]!.answer).toEqual({ ask_id: "q1", values: [["u-zoe"]], other: null });
+    expect(screen.getByText("Member: Zoe Last")).toBeTruthy();
+  });
+
   it("of several parts is answered with one Continue, and a refusal shows at its question", async () => {
     let n = 0;
     const sent: unknown[] = [];
@@ -376,6 +388,56 @@ describe("a task form", () => {
     fireEvent.click(within(f).getByRole("radio", { name: "Wiki" }));
     expect(within(f).queryByRole("radio", { name: "editor" })).toBeNull();
     expect((within(f).getByRole("radio", { name: "reader" }) as HTMLInputElement).checked).toBe(false);
+  });
+
+  it("finds a record beyond those it lists, with what depends on it, and sends it", async () => {
+    const grant = form({
+      title: "Give access to an app",
+      values: {},
+      steps: [
+        {
+          title: "Access",
+          fields: [
+            { name: "user_id", label: "Member", kind: "one", required: true, options: options(9, "u"), source: "members", more: true },
+            { name: "app", label: "App", kind: "one", required: true, options: options(9, "a"), source: "apps", more: true },
+            { name: "role", label: "Role", kind: "one", required: true, depends: "app", source: "app_roles", options_by: {} },
+          ],
+        },
+      ],
+    });
+    let submitted: unknown;
+    let fails = true;
+    const found: Record<string, unknown> = {};
+    const view = await asking([["form", grant]], {
+      [`GET ${C1}/options`]: () => {
+        if (fails) return problem(403, "options-unavailable", "this list cannot be read");
+        return { body: { items: [found.next], more: false } };
+      },
+      [`POST ${C1}/tasks/f1:submit`]: (body) => {
+        submitted = body;
+        return { status: 422, body: { type: "urn:matura:problem:invalid", detail: "no", fields: { role: "Not now." } } };
+      },
+    });
+    const f = await screen.findByRole("group", { name: "Form: Give access to an app" });
+    const typeInto = (name: string, text: string) => fireEvent.change(within(f).getByRole("combobox", { name }), { target: { value: text } });
+    typeInto("Member", "Zoe");
+    await screen.findByText("The list could not be searched. Type again to retry.");
+    fails = false;
+    found.next = { value: "u-zoe", label: "Zoe Last" };
+    typeInto("Member", "Zoe L");
+    fireEvent.click(await screen.findByRole("option", { name: "Zoe Last" }));
+    expect(view.calls.at(-1)).toBe(`GET ${C1}/options?source=members&q=Zoe+L`);
+    expect((within(f).getByRole("combobox", { name: "Member" }) as HTMLInputElement).value).toBe("Zoe Last");
+    found.next = { value: "wiki", label: "Wiki" };
+    typeInto("App", "wik");
+    const wiki = await screen.findByRole("option", { name: "Wiki" });
+    found.next = { value: "reader", label: "Reader" };
+    fireEvent.click(wiki);
+    fireEvent.click(await within(f).findByRole("radio", { name: "Reader" }));
+    expect(view.calls.at(-1)).toBe(`GET ${C1}/options?source=app_roles&arg=wiki`);
+    fireEvent.click(within(f).getByRole("button", { name: "Continue" }));
+    await within(f).findByText("Not now.");
+    expect(submitted).toEqual({ values: { user_id: "u-zoe", app: "wiki", role: "reader" } });
   });
 
   it("opens from a next step, and says why one could not be opened", async () => {

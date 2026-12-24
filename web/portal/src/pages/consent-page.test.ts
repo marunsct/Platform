@@ -40,6 +40,15 @@ beforeEach(() => sessionStorage.clear());
 afterEach(() => vi.unstubAllGlobals());
 
 describe("the consent screen", () => {
+  it("announces what it says, and names the group of permissions", async () => {
+    await open(null);
+    expect(screen.getByRole("group", { name: "It will be able to do this for you" }).querySelectorAll("input")).toHaveLength(4);
+    expect(document.title).toContain("Allow Bot to act for you?");
+    await allow();
+    expect(document.getElementById("title")!.closest('[role="status"]')).not.toBeNull();
+    expect(document.title).toContain("Allowed");
+  });
+
   it("sends what is ticked for each app", async () => {
     const sent = await open(null);
     expect(ticked()).toEqual([true, true, true, true]);

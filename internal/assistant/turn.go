@@ -52,6 +52,7 @@ const (
 	StopToolLimit = "tool_limit"
 	StopMaxTokens = "max_tokens"
 	StopTimeout   = "timeout"
+	StopStopped   = "stopped" // the person stopped it
 	StopDeclined  = "declined"
 	StopError     = "error"
 )
@@ -82,6 +83,7 @@ type Turn struct {
 	req      TurnRequest
 	settings provider.Settings
 	lease    uuid.UUID
+	stop     <-chan struct{} // closed when the person stops the turn through this replica
 	thread   store.AssistantThread
 	userSeq  int
 	in       input
@@ -95,6 +97,8 @@ type input struct {
 	text  string // what the model is sent as the person's message
 	typed string // the part the person typed: their own words
 	taint bool   // it holds text written in the organisation (an option read from its data)
+	// picked are the records the person chose in a question the server wrote (pick), as targetKey names them
+	picked []string
 }
 
 // Citation is a documentation section an answer used.
@@ -214,7 +218,9 @@ func (s *Service) StartTurn(ctx context.Context, req TurnRequest) (*Turn, error)
 	var in input
 	switch {
 	case req.Answer != nil:
-		in, err = s.answerOf(th, *req.Answer)
+		if err = s.findAnswered(ctx, req, level(st), th); err == nil {
+			in, err = s.answerOf(th, *req.Answer)
+		}
 	case req.Repeat != uuid.Nil:
 		in, err = repeatOf(th, req.Repeat)
 	default:
@@ -243,7 +249,7 @@ func (s *Service) StartTurn(ctx context.Context, req TurnRequest) (*Turn, error)
 	if err != nil {
 		return nil, err
 	}
-	t := &Turn{s: s, req: req, settings: st, lease: lease, thread: th, in: in, budgets: budgets}
+	t := &Turn{s: s, req: req, settings: st, lease: lease, stop: s.running.add(lease), thread: th, in: in, budgets: budgets}
 	if req.Answer != nil {
 		// checked again under the lease: another answer may have been stored since the conversation was read
 		if t.thread, err = s.o.Store.Thread(ctx, p, req.ConversationID); err == nil {
@@ -369,6 +375,7 @@ func (t *Turn) Close() {
 		return
 	}
 	t.closed = true
+	t.s.running.remove(t.lease)
 	defer t.s.turns.give(t.req.Principal.TenantID)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -388,6 +395,7 @@ type turnState struct {
 	page      string   // the page the person is on, a hint
 	userTexts []string // what the person typed in this conversation, this turn's message last if typed
 	typed     string   // what the person typed in this turn; empty for a clicked choice
+	picked    []string // the records the person chose in this conversation's picks, as targetKey names them
 	asked     []string // the choices this turn's questions offered
 	widgets   []store.NewAssistantMessage
 	steps     []store.AssistantStep
@@ -411,13 +419,16 @@ type proposed struct {
 
 // Run runs the turn to its end: it streams the model's answer and runs the tools the model asks for, within the
 // turn's limits, then stores the answer and the usage. It is not cut short when ctx is cancelled (the connection
-// dropped): the turn finishes within its timeout and the portal re-reads the conversation (§12.1). emit is called
-// in order from this goroutine; what it does with an event (or its failure) does not change the turn.
+// dropped): the turn finishes within its timeout and the portal re-reads the conversation (§12.1). StopTurn does cut it
+// short: the request to the model ends, and what there is of the answer and its use are stored. emit is called in order
+// from this goroutine; what it does with an event (or its failure) does not change the turn.
 func (t *Turn) Run(ctx context.Context, emit func(Event)) TurnResult {
 	defer t.Close()
 	s, p := t.s, t.req.Principal
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.limits.TurnTimeout)
-	defer cancel()
+	ctx, cancelTime := context.WithTimeout(context.WithoutCancel(ctx), s.limits.TurnTimeout)
+	defer cancelTime()
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer t.watch(ctx, cancel)()
 	if emit == nil {
 		emit = func(Event) {}
 	}
@@ -433,6 +444,7 @@ func (t *Turn) Run(ctx context.Context, emit func(Event)) TurnResult {
 		ts.typed = t.in.typed
 		ts.userTexts = append(ts.userTexts, t.in.typed)
 	}
+	ts.picked = append(ts.picked, t.in.picked...)
 	if t.in.taint { // an option the person chose from the organisation's data: its text reaches the model now
 		ts.tainted = true
 	}
@@ -448,6 +460,10 @@ func (t *Turn) Run(ctx context.Context, emit func(Event)) TurnResult {
 
 	retried := false
 	for n := 0; prov != nil; n++ {
+		if t.stopped(ctx, cancel) {
+			res.Stop = cutShort(ctx, &text, emit)
+			break
+		}
 		remaining := s.limits.MaxOutputTokens - res.OutputTokens
 		if remaining <= 0 {
 			res.Stop = StopMaxTokens
@@ -557,13 +573,14 @@ func (t *Turn) Run(ctx context.Context, emit func(Event)) TurnResult {
 		}
 		results := make([]provider.ToolResult, 0, len(calls))
 		for _, c := range calls {
+			if t.stopped(ctx, cancel) {
+				break
+			}
 			results = append(results, ts.run(c))
 		}
 		messages = append(messages, provider.Message{Role: provider.User, ToolResults: results})
 		if ctx.Err() != nil {
-			res.Stop = StopTimeout
-			text.WriteString(timeoutText)
-			emit(Event{EventText, map[string]string{"text": timeoutText}})
+			res.Stop = cutShort(ctx, &text, emit)
 			break
 		}
 	}
@@ -628,9 +645,7 @@ func (t *Turn) Run(ctx context.Context, emit func(Event)) TurnResult {
 // failed ends a turn on a provider or network failure: whatever text came stays, and the person is told.
 func (t *Turn) failed(ctx context.Context, err error, text *strings.Builder, emit func(Event)) string {
 	if ctx.Err() != nil {
-		text.WriteString(timeoutText)
-		emit(Event{EventText, map[string]string{"text": timeoutText}})
-		return StopTimeout
+		return cutShort(ctx, text, emit)
 	}
 	code := string(provider.CodeUnavailable)
 	var pe *provider.Error

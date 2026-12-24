@@ -68,6 +68,8 @@ func TestIdempotencyKeepsNoSecrets(t *testing.T) {
 			func(m map[string]any) string { return m["secret"].(string) }},
 		{"app secret", "/admin/v1/apps/devflow/secrets", "application/json", `{"label":"ci"}`, op,
 			func(m map[string]any) string { return m["secret"].(string) }},
+		{"owner invitation", "/v1/tenants", "application/json", `{"slug":"globex","name":"Globex","owner_email":"gina@example.test"}`, op,
+			func(m map[string]any) string { return m["accept_url"].(string) }},
 		{"webhook", "/admin/v1/apps/devflow/webhooks", "application/json", `{"url":"https://app.example.test/hook"}`, op,
 			func(m map[string]any) string { return m["secret"].(string) }},
 	}
