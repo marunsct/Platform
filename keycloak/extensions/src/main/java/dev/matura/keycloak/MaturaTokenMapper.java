@@ -58,6 +58,7 @@ public class MaturaTokenMapper extends AbstractOIDCProtocolMapper implements OID
     static final String LAST_USE_NOTE = "matura.last_token";
 
     private static final Logger LOG = Logger.getLogger(MaturaTokenMapper.class);
+    private static final RateLimitedLog FAILURES = new RateLimitedLog(LOG);
     private static final ObjectMapper JSON = new ObjectMapper();
     private static volatile MaturaClient client;
 
@@ -104,6 +105,7 @@ public class MaturaTokenMapper extends AbstractOIDCProtocolMapper implements OID
             answer = client().tokenContext(req);
         } catch (Exception e) {
             // fail closed: no token without Matura's say
+            FAILURES.failure("a token was not issued, because maturad could not be asked about it", e);
             throw new ErrorResponseException(OAuthErrorException.TEMPORARILY_UNAVAILABLE,
                     "matura_unavailable", Response.Status.SERVICE_UNAVAILABLE);
         }
