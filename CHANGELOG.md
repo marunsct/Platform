@@ -324,6 +324,11 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   10 minutes for the shared pool, and `timeoutMs` bounds each step. A role of shared tenants that row-level security does
   not bind is reported to `onWarning`. Storage the app manages itself is copied once more by the first catch-up: its note
   now names it as the Go SDK does.
+- **Python SDK, tenant routing and `TenantSync`:** the same as in Go, with the options `replicas`, `acquire_timeout` and
+  `connections`. The routers' shared pool has 10 connections, not 20 (`shared_max_overflow` is 0). `TenantCaches` renews
+  and remembers as the routers do. App-managed storage is copied once more: its `copy:` row now names it as Go does.
+- **Python SDK, `for_each_tenant`** publishes for every tenant that has the app, suspended ones too, and counts them; the
+  worker drops those that may not run.
 - **`matura app apply` prints new client and webhook secrets in a terminal only.** Elsewhere it applies nothing and exits 2
   when a secret would be made, unless `--secrets-file PATH` (or `--show-secrets`) is given; `--json` leaves secrets out
   ([guide](docs/guide/designing-apps-for-matura.md#registering-the-app)).

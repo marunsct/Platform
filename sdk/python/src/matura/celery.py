@@ -36,7 +36,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -66,6 +66,9 @@ _HEADERS = (TENANT_HEADER, WORKSPACE_HEADER, USER_HEADER)
 
 #: Celery's own tasks that belong to no tenant.
 _TENANTLESS_BUILTINS = ("celery.backend_cleanup",)
+
+#: How many tenants' tasks ``for_each_tenant`` publishes over one connection to the broker.
+_PUBLISHED_TOGETHER = 500
 
 _NAME = re.compile(r"[a-z][a-z0-9_-]{0,30}")
 _transports = itertools.count(1)
@@ -646,26 +649,31 @@ class MaturaCelery(Celery):
         return answer
 
     def for_each_tenant(self, task: Any, args: Any = None, kwargs: Any = None, **options: Any) -> int:
-        """Publish ``task`` once for every organisation that uses the app and may run it now; returns how many. One
-        tenant's failure is logged and does not stop the others. For a periodic task, let beat publish the built-in
+        """Publish ``task`` once for every organisation that uses the app; returns how many. It asks maturad for the
+        list only: whether an organisation may run it now (it may be suspended) the worker decides when the task comes.
+        One tenant's failure is logged and does not stop the others. For a periodic task, let beat publish the built-in
         ``matura.for_each_tenant`` with the task's name::
 
             jobs.conf.beat_schedule = {"digest": {"task": "matura.for_each_tenant", "schedule": 3600.0,
                                                   "args": ["app.tasks.digest"]}}
         """
+        tenants = [t for page in self.matura_api.snapshot_pages() for t in page.get("tenants") or []]
+        return sum(self._publish(task, tenants[at:at + _PUBLISHED_TOGETHER], args, kwargs, options)
+                   for at in range(0, len(tenants), _PUBLISHED_TOGETHER))
+
+    def _publish(self, task: Any, tenants: list[str], args: Any, kwargs: Any, options: dict[str, Any]) -> int:
+        """Publish ``task`` for each of these tenants, over one connection; returns for how many."""
         published = 0
-        for tid in [t for page in self.matura_api.snapshot_pages() for t in page.get("tenants") or []]:
-            try:
-                context = JobContext.of(tid)
-                if not self._testing:
-                    self._admission.check(context)
-                with self.acting_for(context):
-                    task.apply_async(args, kwargs, **options)
-                published += 1
-            except _Dropped as exc:
-                log.info("matura: %s is not published for organisation %s: %s", task.name, tid, exc)
-            except Exception:  # noqa: BLE001
-                log.exception("matura: %s could not be published for organisation %s", task.name, tid)
+        own = self._testing or self.conf.task_always_eager or options.get("producer") or options.get("connection")
+        with nullcontext() if own else self.producer_or_acquire() as producer:
+            together = {"producer": producer} if producer is not None else {}
+            for tid in tenants:
+                try:
+                    with self.acting_for(tid):
+                        task.apply_async(args, kwargs, **options, **together)
+                    published += 1
+                except Exception:  # noqa: BLE001
+                    log.exception("matura: %s could not be published for organisation %s", task.name, tid)
         return published
 
     # --- running ---

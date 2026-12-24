@@ -6,7 +6,7 @@ import httpx
 import pytest
 from sqlalchemy import text
 
-from matura import MaturaAPI, Sync, SyncMaturaAPI
+from matura import MaturaAPI, RoutingError, Sync, SyncMaturaAPI
 
 T = str(uuid.uuid4())
 U = str(uuid.uuid4())
@@ -400,3 +400,45 @@ async def test_a_failure_that_concerns_everyone_stops_the_feed(db):
         await feed.sync(engine, contract).catch_up()
     async with engine.connect() as conn:
         assert await contract.cursor(conn) == "0"
+
+
+def users_maturad(asks, members, *, other=False, old=False):
+    """A maturad that answers ``users=``; ``old``: one that does not know it and refuses the whole snapshot."""
+    def handler(req: httpx.Request) -> httpx.Response:
+        q = dict(req.url.params)
+        asks.append(q)
+        tenant = {"id": str(uuid.uuid4()) if other else T.upper()}
+        if "limit" not in q and old:
+            return httpx.Response(422, json={"type": "urn:matura:problem:too-many-rows"})
+        if "users" in q:
+            asked = q["users"].split(",")
+            assert len(asked) <= 100
+            return httpx.Response(200, json={"tenant": tenant, "users": [{"id": u} for u in members if u in asked]})
+        at = int(q.get("page", "0"))
+        return httpx.Response(200, json={"tenant": tenant, "users": [{"id": u} for u in members[at:at + 50]],
+                                         "next_page": str(at + 50) if at + 50 < len(members) else None})
+    return httpx.MockTransport(handler)
+
+
+@pytest.mark.parametrize("kind", ["async", "sync"])
+async def test_snapshot_users(kind):
+    async def ask(transport, users):
+        if kind == "sync":
+            return SyncMaturaAPI("http://m", "a", "a", "s", client=httpx.Client(transport=transport)).snapshot_users(
+                T, users)
+        return await MaturaAPI("http://m", "a", "a", "s",
+                               client=httpx.AsyncClient(transport=transport)).snapshot_users(T, users)
+
+    members = [str(uuid.uuid4()) for _ in range(250)]
+    stranger = str(uuid.uuid4())
+    asks = []
+    rows = await ask(users_maturad(asks, members), [*members[:210], stranger])
+    assert [r["id"] for r in rows] == members[:210]
+    assert len(asks) == 3 and all(set(q) == {"tenant", "users"} for q in asks)
+    assert await ask(users_maturad(asks, members), []) == [] and len(asks) == 3
+    with pytest.raises(RoutingError):
+        await ask(users_maturad([], members, other=True), members[:1])
+    asks.clear()
+    rows = await ask(users_maturad(asks, members, old=True), [members[60].upper(), members[3]])
+    assert [r["id"] for r in rows] == [members[3], members[60]]
+    assert len(asks) == 3, "the call that is not known, and pages until all are found"

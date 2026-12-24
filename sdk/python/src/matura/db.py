@@ -17,16 +17,16 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import threading
+import math
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from typing import Any
 
-from sqlalchemy import URL, create_engine, event, text
+from sqlalchemy import URL, create_engine, event, exc, text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import Session
+from sqlalchemy.pool import AsyncAdaptedQueuePool, QueuePool
 
-from .errors import no_retry
 from .logins import log_in_again
 from .placements import (
     CredentialCache,
@@ -35,19 +35,24 @@ from .placements import (
     Pool,
     PoolRegistry,
     RoutingError,
+    SyncCredentialCache,
     TenantError,
     TenantNotReady,
     TenantSuspended,
     check_placement,
-    classify,
     event_tenant,
     tenant_id_of,
 )
+from .runtimerole import check_role_once, check_role_once_sync
 
 __all__ = ["Credentials", "NoTenant", "RoutingError", "SyncTenantRouter", "TenantError", "TenantNotReady",
            "TenantRouter", "TenantSuspended", "engine_arguments"]
 
 log = logging.getLogger("matura.db")
+
+#: When a pool is closed for want of use, in seconds: a schema or database tenant's, and the one shared tenants use.
+IDLE_SECONDS = 60.0
+SHARED_IDLE_SECONDS = 600.0
 
 # DISCARD ALL without DEALLOCATE ALL, which would pull the driver's prepared statements from under it. Run when a
 # connection of the shared pool is returned: temporary tables, held cursors, session settings and the like of one
@@ -58,8 +63,6 @@ RESET_STATEMENTS = ("RESET SESSION AUTHORIZATION", "RESET ALL", "CLOSE ALL", "UN
 _SCOPE = ("SELECT set_config('matura.tenant_id', :tenant, true), set_config('matura.workspace_id', :workspace, true), "
           "set_config('matura.user_id', :user, true), set_config('application_name', :application, true)")
 _SCOPE_SCHEMA = _SCOPE + ", set_config('search_path', :search_path, true)"
-
-_ATTEMPTS = 3
 
 
 def engine_arguments(credentials: Credentials, driver: str, application_name: str,
@@ -94,9 +97,62 @@ def _reset(dbapi_connection: Any, record: Any, state: Any) -> None:
     dbapi_connection.commit()
 
 
+#: What a server says that takes no more connections, where the driver (libpq) keeps the SQLSTATE of a refused
+#: connection to itself.
+_FULL = ("too many connections for", "too many clients already", "remaining connection slots are reserved")
+
+
+def _full(failure: BaseException) -> bool:
+    """The server takes no more connections, of this role or at all (``too_many_connections``,
+    ``configuration_limit_exceeded``)."""
+    seen: BaseException | None = failure
+    while seen is not None:
+        state = getattr(seen, "sqlstate", None)
+        if state:
+            return state in ("53300", "53400")
+        seen = getattr(seen, "orig", None) or seen.__cause__
+    return any(words in str(failure) for words in _FULL)
+
+
+def _late(failure: BaseException) -> bool:
+    """The connection was not made in time."""
+    return isinstance(failure, TimeoutError) or type(failure).__name__ == "ConnectionTimeout"
+
+
+def _not_ready(failure: Exception) -> None:
+    """Raise "not ready", instead of what went wrong, when a connection could not be had now."""
+    if _full(failure):
+        raise TenantNotReady(None, "the organisation's database takes no more connections now; try again") from failure
+    if _late(failure):
+        raise TenantNotReady(None, "no connection to the organisation's database in time; try again") from failure
+
+
+class _Waits:
+    """A pool that says "not ready" when no connection came free in time."""
+
+    def connect(self) -> Any:
+        try:
+            return super().connect()  # type: ignore[misc]
+        except exc.TimeoutError as failure:
+            raise TenantNotReady(None, "no connection to the organisation's database came free in time; try again"
+                                 ) from failure
+
+
+class _Pool(_Waits, QueuePool):
+    pass
+
+
+class _AsyncPool(_Waits, AsyncAdaptedQueuePool):
+    pass
+
+
 class _Router:
-    def __init__(self, api: Any, *, app: str | None, driver: str, max_engines: int, idle_seconds: float,
+    _cache: type[CredentialCache] | type[SyncCredentialCache]
+    _pool: type[QueuePool]
+
+    def __init__(self, api: Any, *, app: str | None, driver: str, max_engines: int, idle_seconds: float | None,
                  pool_size: int, max_overflow: int, shared_pool_size: int, shared_max_overflow: int, max_age: float,
+                 acquire_timeout: float, replicas: int, allow_owner_role: bool,
                  engine_options: dict[str, Any] | None, session_options: dict[str, Any] | None):
         self.api = api
         self.app = app or getattr(api, "app", None) or "app"
@@ -104,10 +160,18 @@ class _Router:
         self._sizes = {False: (pool_size, max_overflow), True: (shared_pool_size, shared_max_overflow)}
         self._engine_options = dict(engine_options or {})
         self._session_options = dict(session_options or {})
-        self.cache = CredentialCache(max_age)
-        self.pools = PoolRegistry(max_engines, idle_seconds)
+        self._acquire_timeout = acquire_timeout
+        self._replicas = max(1, replicas)
+        self._allow_owner_role = allow_owner_role
+        self.pools = PoolRegistry(max_engines, IDLE_SECONDS if idle_seconds is None else idle_seconds,
+                                  shared_idle_seconds=SHARED_IDLE_SECONDS if idle_seconds is None else idle_seconds)
+        self.cache: Any = self._cache(self._fetch, max_age, refused=self.pools.forget)
         # the tenants each pool served lately: whom to ask for its password again (several in shared mode)
         self._served: dict[tuple[Any, ...], dict[str, None]] = {}
+
+    def _fetch(self, tenant: str) -> Any:
+        """Ask maturad for the runtime credentials of a ready tenant."""
+        raise NotImplementedError
 
     def invalidate(self, tenant: Any) -> None:
         """Forget what is cached for a tenant, so the next session asks maturad again. Sessions already open finish."""
@@ -125,8 +189,19 @@ class _Router:
     def _engine(self, factory: Any, credentials: Credentials) -> Any:
         shared = credentials.mode == "shared"
         size, overflow = self._sizes[shared]
+        if credentials.connection_limit > 0 and not shared:  # this process's part of what the role may have open
+            most = max(1, credentials.connection_limit // self._replicas)
+            free = overflow if overflow >= 0 else most  # SQLAlchemy: a negative overflow, and a size of 0, are unlimited
+            size = min(size, most) if size > 0 else most
+            overflow = min(free, most - size)
         url, kwargs = engine_arguments(credentials, self.driver, self.app[:63], self._engine_options)
         kwargs.setdefault("pool_pre_ping", True)
+        kwargs.setdefault("pool_timeout", self._acquire_timeout)
+        kwargs.setdefault("poolclass", self._pool)
+        if self.driver.endswith("+asyncpg"):
+            kwargs["connect_args"].setdefault("timeout", self._acquire_timeout)
+        elif self.driver.endswith("+psycopg"):  # whole seconds, and never under 2
+            kwargs["connect_args"].setdefault("connect_timeout", max(2, math.ceil(self._acquire_timeout)))
         engine = factory(url, pool_size=size, max_overflow=overflow, **kwargs)
         if shared:
             event.listen(getattr(engine, "sync_engine", engine), "reset", _reset)
@@ -161,64 +236,48 @@ class _Router:
 
         event.listen(session, "after_begin", begin)
 
-    def _failed(self, tenant: str, exc: Exception) -> Credentials:
-        """After a failed refresh: the credentials to carry on with, or the error to raise."""
-        verdict, passing = classify(tenant, exc)
-        if passing:
-            held = self.cache.stale(tenant)
-            if held is not None:
-                log.warning("matura: cannot refresh the credentials of tenant %s, using those held: %s", tenant, exc)
-                return held
-        self.cache.drop(tenant)
-        if verdict is not None or isinstance(exc, (TenantError, RoutingError)):
-            self.pools.forget(tenant)
-        if verdict is not None:
-            raise verdict from exc
-        raise exc
-
 
 class TenantRouter(_Router):
     """``async with router.tenant_session(principal) as db:`` gives an :class:`~sqlalchemy.ext.asyncio.AsyncSession`
     routed and scoped to the principal's tenant. Make one per process, on the event loop that serves requests.
 
     ``api`` is a :class:`matura.MaturaAPI` (anything with ``placement(tenant)`` and ``credentials(tenant)``).
-    ``max_engines`` bounds the pools kept (least recently used go first; one in use is never closed), ``idle_seconds``
-    closes unused ones, ``max_age`` is how long credentials are trusted before asking maturad again.
+    ``max_engines`` bounds the pools kept (least recently used go first; one in use is never closed). ``idle_seconds``
+    closes unused ones: when left out, a schema or database tenant's after 60 seconds and the one all shared tenants use
+    after 10 minutes. ``max_age`` is how long credentials are used without maturad confirming them; they are asked for
+    again beside the sessions from three quarters of it on.
+
+    A schema or database tenant's pool has at most ``pool_size`` + ``max_overflow`` connections. When the tenant's plan
+    limits its role's connections, it has at most that limit divided by ``replicas``, how many processes of the app serve
+    the same tenants, and at least 1. A session that gets no connection within ``acquire_timeout`` seconds, or whose
+    database takes no more of them, raises :class:`TenantNotReady`.
+
+    ``allow_owner_role`` leaves out the check that row-level security binds the role shared tenants use
+    (:func:`matura.check_runtime_role`), which logs an error.
     """
 
+    _cache = CredentialCache
+    _pool = _AsyncPool
+
     def __init__(self, api: Any, *, app: str | None = None, driver: str = "postgresql+asyncpg",
-                 max_engines: int = 200, idle_seconds: float = 600.0, pool_size: int = 2, max_overflow: int = 3,
-                 shared_pool_size: int = 10, shared_max_overflow: int = 10, max_age: float = 60.0,
+                 max_engines: int = 200, idle_seconds: float | None = None, pool_size: int = 2, max_overflow: int = 3,
+                 shared_pool_size: int = 10, shared_max_overflow: int = 0, max_age: float = 60.0,
+                 acquire_timeout: float = 5.0, replicas: int = 1, allow_owner_role: bool = False,
                  engine_options: dict[str, Any] | None = None, session_options: dict[str, Any] | None = None):
         super().__init__(api, app=app, driver=driver, max_engines=max_engines, idle_seconds=idle_seconds,
                          pool_size=pool_size, max_overflow=max_overflow, shared_pool_size=shared_pool_size,
-                         shared_max_overflow=shared_max_overflow, max_age=max_age, engine_options=engine_options,
+                         shared_max_overflow=shared_max_overflow, max_age=max_age, acquire_timeout=acquire_timeout,
+                         replicas=replicas, allow_owner_role=allow_owner_role, engine_options=engine_options,
                          session_options=session_options)
-        self._locks: dict[str, asyncio.Lock] = {}
         self._closing: set[asyncio.Task[Any]] = set()
 
     async def credentials(self, tenant: Any) -> Credentials:
         """The runtime credentials of a ready tenant, from the cache or maturad."""
-        tid = tenant_id_of(tenant)
-        held = self.cache.fresh(tid)
-        if held is not None:
-            return held
-        # one request per tenant at a time; a waiter that is cancelled or fails leaves the others to ask again
-        async with self._locks.setdefault(tid, asyncio.Lock()):
-            for _ in range(_ATTEMPTS):
-                held = self.cache.fresh(tid)
-                if held is not None:
-                    return held
-                generation = self.cache.generation(tid)
-                try:
-                    with no_retry():  # credentials already held serve instead, and a request is waiting
-                        check_placement(tid, await self.api.placement(tid))
-                        answer = Credentials.from_response(tid, await self.api.credentials(tid))
-                except Exception as exc:  # noqa: BLE001 - _failed raises what it does not cover
-                    return self._failed(tid, exc)
-                if self.cache.put(tid, answer, generation):
-                    return answer
-            raise TenantNotReady(tid, "the organisation's data placement is changing; try again")
+        return await self.cache.get(tenant_id_of(tenant))
+
+    async def _fetch(self, tenant: str) -> Credentials:
+        check_placement(tenant, await self.api.placement(tenant))
+        return Credentials.from_response(tenant, await self.api.credentials(tenant))
 
     async def _password(self, key: tuple[Any, ...], refused: str) -> str:
         """The password a pool's connections need now (see :mod:`matura.logins`)."""
@@ -229,7 +288,7 @@ class TenantRouter(_Router):
             except Exception as exc:  # noqa: BLE001 - another tenant of shared mode may still be asked
                 failure = exc
                 continue
-            if answer.pool_key(tenant)[:-1] == key[:-1]:
+            if answer.pool_key(tenant)[:-2] == key[:-2]:
                 return answer.password
         raise failure
 
@@ -247,7 +306,7 @@ class TenantRouter(_Router):
 
         def create() -> Any:
             engine = self._engine(create_async_engine, credentials)
-            log_in_again(engine, lambda password: self._password(key, password))
+            log_in_again(engine, lambda password: self._password(key, password), _not_ready)
             return engine
 
         pool, done = self.pools.lease(tid, key, create)
@@ -259,7 +318,9 @@ class TenantRouter(_Router):
             try:
                 yield session
                 await session.commit()
-            except Exception:
+            except Exception as failure:
+                if isinstance(failure, TenantNotReady) and failure.tenant is None:  # from the pool, which does not know
+                    failure.tenant = tid
                 try:
                     await session.rollback()
                 except Exception:  # noqa: BLE001 - the connection is broken: the first error is the one to raise
@@ -270,6 +331,8 @@ class TenantRouter(_Router):
                 raise
             finally:
                 await self._shielded(session.close())
+            if credentials.mode == "shared" and not self._allow_owner_role:
+                await check_role_once(pool.resource)
         finally:
             await self._release(pool)
 
@@ -299,37 +362,27 @@ class SyncTenantRouter(_Router):
     """:class:`TenantRouter` for synchronous code (threads): ``with router.tenant_session(principal) as db:`` gives a
     :class:`~sqlalchemy.orm.Session`. ``api`` is a :class:`matura.SyncMaturaAPI`. Thread safe."""
 
+    _cache = SyncCredentialCache
+    _pool = _Pool
+
     def __init__(self, api: Any, *, app: str | None = None, driver: str = "postgresql+psycopg",
-                 max_engines: int = 200, idle_seconds: float = 600.0, pool_size: int = 2, max_overflow: int = 3,
-                 shared_pool_size: int = 10, shared_max_overflow: int = 10, max_age: float = 60.0,
+                 max_engines: int = 200, idle_seconds: float | None = None, pool_size: int = 2, max_overflow: int = 3,
+                 shared_pool_size: int = 10, shared_max_overflow: int = 0, max_age: float = 60.0,
+                 acquire_timeout: float = 5.0, replicas: int = 1, allow_owner_role: bool = False,
                  engine_options: dict[str, Any] | None = None, session_options: dict[str, Any] | None = None):
         super().__init__(api, app=app, driver=driver, max_engines=max_engines, idle_seconds=idle_seconds,
                          pool_size=pool_size, max_overflow=max_overflow, shared_pool_size=shared_pool_size,
-                         shared_max_overflow=shared_max_overflow, max_age=max_age, engine_options=engine_options,
+                         shared_max_overflow=shared_max_overflow, max_age=max_age, acquire_timeout=acquire_timeout,
+                         replicas=replicas, allow_owner_role=allow_owner_role, engine_options=engine_options,
                          session_options=session_options)
-        self._locks: dict[str, threading.Lock] = {}
 
     def credentials(self, tenant: Any) -> Credentials:
         """The runtime credentials of a ready tenant, from the cache or maturad."""
-        tid = tenant_id_of(tenant)
-        held = self.cache.fresh(tid)
-        if held is not None:
-            return held
-        with self._locks.setdefault(tid, threading.Lock()):
-            for _ in range(_ATTEMPTS):
-                held = self.cache.fresh(tid)
-                if held is not None:
-                    return held
-                generation = self.cache.generation(tid)
-                try:
-                    with no_retry():  # credentials already held serve instead, and a request is waiting
-                        check_placement(tid, self.api.placement(tid))
-                        answer = Credentials.from_response(tid, self.api.credentials(tid))
-                except Exception as exc:  # noqa: BLE001 - _failed raises what it does not cover
-                    return self._failed(tid, exc)
-                if self.cache.put(tid, answer, generation):
-                    return answer
-            raise TenantNotReady(tid, "the organisation's data placement is changing; try again")
+        return self.cache.get(tenant_id_of(tenant))
+
+    def _fetch(self, tenant: str) -> Credentials:
+        check_placement(tenant, self.api.placement(tenant))
+        return Credentials.from_response(tenant, self.api.credentials(tenant))
 
     def _password(self, key: tuple[Any, ...], refused: str) -> str:
         """The password a pool's connections need now (see :mod:`matura.logins`)."""
@@ -340,7 +393,7 @@ class SyncTenantRouter(_Router):
             except Exception as exc:  # noqa: BLE001 - another tenant of shared mode may still be asked
                 failure = exc
                 continue
-            if answer.pool_key(tenant)[:-1] == key[:-1]:
+            if answer.pool_key(tenant)[:-2] == key[:-2]:
                 return answer.password
         raise failure
 
@@ -358,7 +411,7 @@ class SyncTenantRouter(_Router):
 
         def create() -> Any:
             engine = self._engine(create_engine, credentials)
-            log_in_again(engine, lambda password: self._password(key, password))
+            log_in_again(engine, lambda password: self._password(key, password), _not_ready)
             return engine
 
         pool, done = self.pools.lease(tid, key, create)
@@ -370,7 +423,9 @@ class SyncTenantRouter(_Router):
             try:
                 yield session
                 session.commit()
-            except Exception:
+            except Exception as failure:
+                if isinstance(failure, TenantNotReady) and failure.tenant is None:
+                    failure.tenant = tid
                 try:
                     session.rollback()
                 except Exception:  # noqa: BLE001 - the connection is broken: the first error is the one to raise
@@ -381,6 +436,8 @@ class SyncTenantRouter(_Router):
                 raise
             finally:
                 session.close()
+            if credentials.mode == "shared" and not self._allow_owner_role:
+                check_role_once_sync(pool.resource)
         finally:
             self._dispose(self.pools.release(pool))
 

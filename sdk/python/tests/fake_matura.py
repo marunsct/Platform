@@ -5,8 +5,10 @@ own that :meth:`FakeMatura.drop` removes."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import threading
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -31,6 +33,8 @@ class FakeMatura:
         self.calls: list[tuple[str, str]] = []  # (what, tenant)
         self.down = False
         self.before_credentials: Any = None  # called with the tenant before answering
+        self.hang: threading.Event | None = None  # credentials are not answered until it is set
+        self.arrived = 0  # credentials calls that came, answered or not
         self._databases: list[str] = []
         self._roles: list[str] = []
         self._passwords: dict[str, str] = {}
@@ -128,6 +132,8 @@ class FakeMatura:
                "expires_at": (datetime.now(UTC) + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")}
         if t.get("schema"):
             out["search_path"] = t["schema"]
+        if t.get("limit"):
+            out["connection_limit"] = t["limit"]
         return out
 
     def placement(self, tid: str) -> dict[str, Any]:
@@ -135,6 +141,22 @@ class FakeMatura:
         return {"id": str(uuid.uuid5(uuid.NAMESPACE_URL, tid)), "tenant_id": tid, "mode": t["mode"],
                 "manager": t["manager"], "state": t["state"], "version": 1, "db_server_id": "server-1",
                 "database_name": t["database"], "schema_name": t.get("schema")}
+
+    def answer(self, request: httpx.Request) -> httpx.Response:
+        """:meth:`handle` for a synchronous client; credentials wait while ``hang`` says so."""
+        if request.url.path.endswith("/credentials"):
+            self.arrived += 1
+            if self.hang is not None:
+                self.hang.wait(30)
+        return self.handle(request)
+
+    async def answer_async(self, request: httpx.Request) -> httpx.Response:
+        """:meth:`answer` for an asynchronous client."""
+        if request.url.path.endswith("/credentials"):
+            self.arrived += 1
+            while self.hang is not None and not self.hang.is_set():
+                await asyncio.sleep(0.005)
+        return self.handle(request)
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         if self.down:

@@ -1684,9 +1684,9 @@ the task's tenant. The worker never reads a tenant from task arguments.
 **Dedicated queues, periodic tasks, tests.** With `dedicated_queues=True` the tasks of a tenant any of whose bindings
 is dedicated are published to the queue `t.<tenant-id>`, for workers the operator starts with `-Q`; without such a
 worker they wait. Everyone else shares the default queues; Celery schedules nobody fairly. `for_each_tenant(task)`
-publishes one task for each tenant that uses the app and may run it; beat publishes the built-in tenantless task
-`matura.for_each_tenant` with the task's name, so there are no per-tenant beat entries. `with jobs.eager(principal):`
-runs tasks at once in the process, without broker or `maturad`, with the publishing rules in force.
+publishes one task for each tenant that uses the app (the worker decides whether it may run); beat publishes the
+built-in tenantless task `matura.for_each_tenant` with the task's name, so there are no per-tenant beat entries.
+`with jobs.eager(principal):` runs tasks at once in the process, without broker or `maturad`, with the publishing rules in force.
 
 **What stops a forged or replayed tenant header.** Only the login: whoever can write to the broker chooses the tenant.
 

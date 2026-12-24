@@ -26,7 +26,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
-import logging
 import threading
 import time
 from collections.abc import AsyncIterator, Iterator
@@ -40,25 +39,21 @@ import redis.asyncio
 from redis.credentials import CredentialProvider
 from redis.exceptions import AuthenticationError
 
-from .errors import no_retry
 from .placements import (
     CredentialCache,
     Pool,
     PoolRegistry,
     RoutingError,
+    SyncCredentialCache,
     TenantError,
     TenantNotReady,
-    classify,
     event_tenant,
     tenant_id_of,
 )
 
-log = logging.getLogger("matura")
-
 MODES = ("shared", "tenant")
 #: Waits before each further attempt to log in after a refused password; the first retry is at once.
 DELAYS = (0.0, 0.2, 1.0)
-_ATTEMPTS = 3
 _SSLMODES = ("disable", "require", "verify-full")
 
 
@@ -214,17 +209,24 @@ def _renewing_async(base: type, provider: _Login) -> type:
 
 
 class _Caches:
+    _cache: type[CredentialCache] | type[SyncCredentialCache]
+
     def __init__(self, api: Any, *, service: str = "cache", app: str | None = None, max_clients: int = 200,
                  idle_seconds: float = 600.0, max_age: float = 60.0, client_options: dict[str, Any] | None = None):
         self.api = api
         self.service = service
         self.app = app or getattr(api, "app", None) or "app"
         self._options = dict(client_options or {})
-        self.cache = CredentialCache(max_age)
         self.pools = PoolRegistry(max_clients, idle_seconds)
+        self.cache: Any = self._cache(self._fetch, max_age, refused=self.pools.forget,
+                                      changing="the organisation's binding is changing; try again")
         # the tenants each login served lately: whom to ask for its password (several in shared mode)
         self._served: dict[tuple[Any, ...], dict[str, None]] = {}
         self._served_lock = threading.Lock()
+
+    def _fetch(self, tenant: str) -> Any:
+        """Ask maturad for the tenant's credentials."""
+        raise NotImplementedError
 
     def invalidate(self, tenant: Any) -> None:
         """Forget what is cached for a tenant, so the next block asks maturad again."""
@@ -257,20 +259,6 @@ class _Caches:
         with self._served_lock:
             return list(reversed(list(self._served.get(login, {}))))
 
-    def _failed(self, tenant: str, exc: Exception) -> CacheCredentials:
-        verdict, passing = classify(tenant, exc)
-        if passing:
-            held = self.cache.stale(tenant)
-            if held is not None:
-                log.warning("matura: cannot refresh the credentials of tenant %s, using those held: %s", tenant, exc)
-                return held  # type: ignore[return-value]
-        self.cache.drop(tenant)
-        if verdict is not None or isinstance(exc, (TenantError, RoutingError)):
-            self.pools.forget(tenant)
-        if verdict is not None:
-            raise verdict from exc
-        raise exc
-
     def _arguments(self, c: CacheCredentials, tenant: str, provider: _Login) -> dict[str, Any]:
         name = self.app if c.mode == "shared" else f"{self.app}:{tenant}"
         return {"client_name": name, **self._options, **_tls(c.sslmode), "credential_provider": provider}
@@ -282,35 +270,19 @@ class TenantCaches(_Caches):
 
     ``api`` is a :class:`matura.MaturaAPI` (anything with ``binding_credentials(tenant, service)``). ``max_clients``
     bounds the clients kept (one for all shared tenants, one for each tenant with a user of its own; least recently
-    used closed first and never one in use), ``max_age`` is how long credentials are trusted before asking maturad
-    again, and ``client_options`` go to the redis-py client (timeouts, ``decode_responses``, ``ssl_ca_certs``).
+    used closed first and never one in use), ``max_age`` is how long credentials are used without maturad confirming
+    them (they are asked for again beside the callers from three quarters of it on), and ``client_options`` go to the
+    redis-py client (timeouts, ``decode_responses``, ``ssl_ca_certs``).
     """
 
-    def __init__(self, api: Any, **options: Any):
-        super().__init__(api, **options)
-        self._locks: dict[str, asyncio.Lock] = {}
+    _cache = CredentialCache
 
     async def credentials(self, tenant: Any) -> CacheCredentials:
         """The tenant's credentials, from the cache or maturad."""
-        tid = tenant_id_of(tenant)
-        held = self.cache.fresh(tid)
-        if held is not None:
-            return held  # type: ignore[return-value]
-        async with self._locks.setdefault(tid, asyncio.Lock()):
-            for _ in range(_ATTEMPTS):
-                held = self.cache.fresh(tid)
-                if held is not None:
-                    return held  # type: ignore[return-value]
-                generation = self.cache.generation(tid)
-                try:
-                    with no_retry():  # credentials already held serve instead, and a request is waiting
-                        answer = CacheCredentials.from_response(
-                            tid, await self.api.binding_credentials(tid, self.service))
-                except Exception as exc:  # noqa: BLE001 - _failed raises what it does not cover
-                    return self._failed(tid, exc)
-                if self.cache.put(tid, answer, generation):  # type: ignore[arg-type]
-                    return answer
-            raise TenantNotReady(tid, "the organisation's binding is changing; try again")
+        return await self.cache.get(tenant_id_of(tenant))
+
+    async def _fetch(self, tenant: str) -> CacheCredentials:
+        return CacheCredentials.from_response(tenant, await self.api.binding_credentials(tenant, self.service))
 
     async def _current(self, login: tuple[Any, ...]) -> CacheCredentials:
         failure: Exception = TenantNotReady(str(login[0]), "the server refused the organisation's password")
@@ -372,30 +344,14 @@ class TenantCaches(_Caches):
 class SyncTenantCaches(_Caches):
     """:class:`TenantCaches` for synchronous code (threads). ``api`` is a :class:`matura.SyncMaturaAPI`. Thread safe."""
 
-    def __init__(self, api: Any, **options: Any):
-        super().__init__(api, **options)
-        self._locks: dict[str, threading.Lock] = {}
+    _cache = SyncCredentialCache
 
     def credentials(self, tenant: Any) -> CacheCredentials:
         """The tenant's credentials, from the cache or maturad."""
-        tid = tenant_id_of(tenant)
-        held = self.cache.fresh(tid)
-        if held is not None:
-            return held  # type: ignore[return-value]
-        with self._locks.setdefault(tid, threading.Lock()):
-            for _ in range(_ATTEMPTS):
-                held = self.cache.fresh(tid)
-                if held is not None:
-                    return held  # type: ignore[return-value]
-                generation = self.cache.generation(tid)
-                try:
-                    with no_retry():  # credentials already held serve instead, and a request is waiting
-                        answer = CacheCredentials.from_response(tid, self.api.binding_credentials(tid, self.service))
-                except Exception as exc:  # noqa: BLE001 - _failed raises what it does not cover
-                    return self._failed(tid, exc)
-                if self.cache.put(tid, answer, generation):  # type: ignore[arg-type]
-                    return answer
-            raise TenantNotReady(tid, "the organisation's binding is changing; try again")
+        return self.cache.get(tenant_id_of(tenant))
+
+    def _fetch(self, tenant: str) -> CacheCredentials:
+        return CacheCredentials.from_response(tenant, self.api.binding_credentials(tenant, self.service))
 
     def _current(self, login: tuple[Any, ...]) -> CacheCredentials:
         failure: Exception = TenantNotReady(str(login[0]), "the server refused the organisation's password")
