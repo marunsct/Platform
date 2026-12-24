@@ -138,6 +138,15 @@ func (p *Plan) compileErase(entries map[string]Table) {
 		}
 	}
 
+	// first says whether the erasure deletes the person's rows of a table, all of them, before it comes to another
+	first := func(name, before string) bool {
+		t := entries[name]
+		at := func(n string) int {
+			return slices.IndexFunc(p.Tables, func(pt PlanTable) bool { return pt.Name == n })
+		}
+		return t.Person != nil && t.Person.Erase == EraseDelete && t.Keep == nil && at(name) < at(before)
+	}
+
 	// check finds what stops erasing on one table; true when nothing does
 	check := func(name string, r *relation, person *Person, key []int16) bool {
 		ok := peopleOK
@@ -195,6 +204,11 @@ func (p *Plan) compileErase(entries map[string]Table) {
 					fails(FindEraseCascade, joinTable(fk.fromSchema, fk.fromTable), "", fmt.Sprintf("constraint %s "+
 						"to %s %s on delete: erasing a person's rows of %s would change rows the map does not tie to "+
 						"them", fk.name, name, action, name))
+					ok = false
+				} else if !act && fk.to == r.oid && !first(joinTable(fk.fromSchema, fk.fromTable), name) {
+					fails(FindEraseBlocked, joinTable(fk.fromSchema, fk.fromTable), "", fmt.Sprintf("constraint %s "+
+						"to %s has no action on delete, and the erasure does not delete these rows first: they would "+
+						"stop the erasure of the rows of %s they point at", fk.name, name, name))
 					ok = false
 				}
 			}
@@ -271,7 +285,7 @@ func (p *Plan) compileErase(entries map[string]Table) {
 		pr := ref
 		pr.column = s.Person.Column
 		schema, table, _ := strings.Cut(s.Name, ".")
-		head := link{schema: schema, table: table}
+		head := link{schema: schema, table: table, parts: r.spread()}
 		out = append(out, eraseTable{PlanErase: PlanErase{Name: s.Name, Erase: EraseClear, Shared: true},
 			count: eraseCountStmt(head, nil, "", pr, nil, s.Person.Clear),
 			run:   eraseClearStmt(head, nil, "", pr, s.Person.Clear, r.names(key))})

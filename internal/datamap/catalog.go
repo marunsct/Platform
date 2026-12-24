@@ -5,6 +5,7 @@ package datamap
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -50,11 +51,22 @@ type relation struct {
 	canDelete  bool // the login may DELETE rows
 	// policyHash is a fingerprint of the table's row-level security policies: names, commands, roles and conditions
 	policyHash string
+	parts      []part       // its partitions and the tables that inherit from it, at any depth
+	partKeys   []foreignKey // foreign keys with an action on delete that point at one of parts itself
 	columns    map[string]*column
 	byNum      map[int16]*column
 	primaryKey []int16
 	uniques    [][]int16 // unique indexes without predicate or expression, and unique constraints
 	leading    map[int16]bool
+}
+
+// spread says whether the relation's rows lie in several relations, so that a ctid alone names no row.
+func (r *relation) spread() bool { return r.kind == "p" || len(r.parts) > 0 }
+
+// part is a partition of a relation, or a table that inherits from it. Its schema may be one the map does not name.
+type part struct {
+	schema, name string
+	partition    bool
 }
 
 type column struct {
@@ -215,6 +227,33 @@ func readCatalog(ctx context.Context, tx pgx.Tx, schemas []string) (*catalog, er
 		return nil
 	}); err != nil {
 		return nil, fmt.Errorf("read the keys: %w", err)
+	}
+
+	var root, oid uint32
+	var pt part
+	partOIDs := map[uint32][]*relation{} // part: the relations it is a part of
+	rows, _ = tx.Query(ctx, sqlParts, oids)
+	if _, err := pgx.ForEachRow(rows, []any{&root, &oid, &pt.schema, &pt.name, &pt.partition}, func() error {
+		if t := cat.byOID[root]; t != nil {
+			t.parts = append(t.parts, pt)
+			partOIDs[oid] = append(partOIDs[oid], t)
+		}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the partitions: %w", err)
+	}
+	if len(partOIDs) > 0 {
+		rows, _ = tx.Query(ctx, sqlPartKeys, slices.Sorted(maps.Keys(partOIDs)))
+		if _, err := pgx.ForEachRow(rows, []any{&oid, &fk.name, &fk.onDelete, &fk.fromSchema, &fk.fromTable},
+			func() error {
+				for _, t := range partOIDs[oid] {
+					t.partKeys = append(t.partKeys, foreignKey{name: fk.name, to: oid, onDelete: fk.onDelete,
+						fromSchema: fk.fromSchema, fromTable: fk.fromTable})
+				}
+				return nil
+			}); err != nil {
+			return nil, fmt.Errorf("read the partitions' keys: %w", err)
+		}
 	}
 
 	rows, _ = tx.Query(ctx, sqlIndexes, oids)

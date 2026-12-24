@@ -341,6 +341,23 @@ func TestAgentCanvasDraft(t *testing.T) {
 	}
 }
 
+// TestHashGolden pins the hash of a map: approvals, the evidence of deletions under way and `matura data agent` compare
+// it with a hash another release computed. When this test fails, the change breaks them; see CONTRIBUTING.md.
+func TestHashGolden(t *testing.T) {
+	raw, err := os.ReadFile("testdata/agentcanvas.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := decode(t, string(raw))
+	if err := d.Normalize(mainShared); err != nil {
+		t.Fatal(err)
+	}
+	const want = "sha256:f9007b9396ca33ea68ae2d075de686e525de4b08416263e86f79cd74fa3595f9"
+	if got := d.Services["main"].Hash(); got != want {
+		t.Fatalf("the hash of testdata/agentcanvas.json is %s, was %s", got, want)
+	}
+}
+
 func TestStoredBlockToleratesUnknownFields(t *testing.T) {
 	// a manifest stored by a newer binary still reads; only Normalize, which input goes through, refuses
 	var d Data

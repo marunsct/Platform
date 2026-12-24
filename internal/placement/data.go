@@ -361,8 +361,9 @@ func onlyNotes(codes []string) bool {
 	return true
 }
 
-// loginPowers are the codes of what the login can do that Matura will not hold: truncate, insert or create anywhere
-// in the mapped tables' schemas, own a mapped table, and for a check login write at all.
+// loginPowers are the codes of what the login can do that Matura will not hold: create in the mapped tables' schemas;
+// own, truncate or insert into a mapped table, a table the map lists as shared, or one of Matura's contract tables; and
+// for a login that is not for deleting, write to one of them at all.
 func loginPowers(ctx context.Context, conn *pgx.Conn, plan *datamap.Plan, purpose string) []string {
 	var tables, schemas []string
 	for _, t := range plan.Tables {
@@ -371,6 +372,16 @@ func loginPowers(ctx context.Context, conn *pgx.Conn, plan *datamap.Plan, purpos
 		if !slices.Contains(schemas, schema) {
 			schemas = append(schemas, schema)
 		}
+	}
+	add := func(full string) {
+		schema, name, _ := strings.Cut(full, ".")
+		tables = append(tables, pgx.Identifier{schema, name}.Sanitize())
+	}
+	for _, s := range plan.Map().Shared {
+		add(s.Name)
+	}
+	for _, c := range plan.Contract {
+		add(c.Name)
 	}
 	var truncate, insert, write, owns, create bool
 	// in a read-only transaction with a statement time-out, like the engine's own statements; a table that is gone

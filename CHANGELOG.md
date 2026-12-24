@@ -540,6 +540,17 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - The operator's search for organisations and people takes `%` and `_` as they are, not as wildcards.
 - A batch of usage events that crosses the 80% and 100% thresholds of several meters announces them by meter name and
   time, not in the order of the batch, and two batches at once no longer end in a 500 for one of them.
+- **Data maps: more findings refuse a run before it writes.** A `keep` rule on a table that points, by a foreign
+  key, at rows a deletion removes stops the deletion's plan (`keep-blocks-parent`, or `cascade` when the key sets null or
+  a default); a key without an action into a table erased by deleting, from rows the erasure does not delete first,
+  stops the erasure's plan (`erase-blocked`). A foreign key that cascades, or sets null or a default, into one partition
+  of a table (`cascade`), and a table that inherits from a mapped one under another rule (`parts-differ`), stop both. Run `matura data delete --dry-run` for maps with `keep`
+  ([guide](docs/guide/data-map.md#7-findings)).
+- **The test of a registered database login** also looks at the tables the map lists as `shared` and at Matura's
+  contract tables: a check or export login that can write there, and any login that owns them or can insert or truncate
+  there, is refused at its next test or job.
+- A deletion by Matura or the agent that goes on over several turns counts large tables in full only in its first and
+  last turn.
 
 ### Security
 
@@ -796,6 +807,7 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 - **Keycloak's log says why sign-ins fail** when the Matura extension cannot ask maturad (once a minute, at `ERROR`), and
   maturad warns at start when it runs without `MATURA_INTERNAL_TOKEN` outside development.
 - Sealing and opening secrets no longer waits for new credentials of the key service while those held are still valid.
+- Deletions and erasures by a data map work on partitioned tables, and tables others inherit from, that have no key.
 
 ### Added
 
