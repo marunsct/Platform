@@ -19,7 +19,7 @@ func (s *Store) PendingInvitationFor(ctx context.Context, email string) (bool, e
 	err := s.tx(ctx, Scope{Operator: true}, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM invitation i
 			JOIN tenant t ON t.id = i.tenant_id AND t.status = 'active'
-			WHERE lower(i.email) = lower($1) AND i.state = 'pending' AND i.expires_at > now())`, email).Scan(&ok)
+			WHERE i.email_lower = lower($1) AND i.state = 'pending' AND i.expires_at > now())`, email).Scan(&ok)
 	})
 	return ok, err
 }
