@@ -27,7 +27,7 @@ const TARGETS: Target[] = [
   { name: "Overview", role: "owner", path: (t) => `/t/${t}`, heading: overview.heading, link: "Overview", other: { link: "Members", heading: () => "Members" } },
   { name: "Members", role: "owner", path: (t) => `/t/${t}/members`, heading: () => "Members", link: "Members", other: overview },
   { name: "Audit log", role: "owner", path: (t) => `/t/${t}/audit`, heading: () => "Audit log", link: "Audit log", other: overview },
-  { name: "Operator Tenants", role: "operator", path: () => "/operator/tenants", heading: () => "Organisations", link: "Tenants", other: { link: "Dashboard", heading: () => "Dashboard" } },
+  { name: "Operator Tenants", role: "operator", path: () => "/operator/tenants", heading: () => "Organisations", link: "Organisations", other: { link: "Dashboard", heading: () => "Dashboard" } },
 ];
 
 interface Request {
