@@ -20,6 +20,7 @@ import (
 
 	"github.com/marunsct/Platform/internal/keycloak"
 	"github.com/marunsct/Platform/internal/social"
+	"github.com/marunsct/Platform/internal/outbound"
 	"github.com/marunsct/Platform/internal/store"
 )
 
@@ -159,7 +160,7 @@ func (s *Server) verifyDomain(w http.ResponseWriter, r *http.Request) {
 	case lookupErr != nil:
 		// the resolver's own words name the server it asked: they are for the operator
 		s.log.WarnContext(r.Context(), "looking up a domain's challenge", "domain", d.Domain, "err", lookupErr)
-		checkErr = "DNS lookup of " + challengePrefix + d.Domain + " failed: " + dnsErrorClass(lookupErr)
+		checkErr = "DNS lookup of " + challengePrefix + d.Domain + " failed: " + outbound.DNSErrorClass(lookupErr)
 	default:
 		checkErr = "no TXT record " + challengeValue + "… with this domain's challenge at " + challengePrefix + d.Domain
 	}
@@ -173,18 +174,6 @@ func (s *Server) verifyDomain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, toDomainOut(d))
-}
-
-// dnsErrorClass says in fixed words why a lookup failed.
-func dnsErrorClass(err error) string {
-	var dns *net.DNSError
-	switch {
-	case errors.As(err, &dns) && dns.IsNotFound:
-		return "no such name"
-	case errors.As(err, &dns) && dns.IsTimeout, errors.Is(err, context.DeadlineExceeded):
-		return "timed out"
-	}
-	return "the resolver did not answer"
 }
 
 func (s *Server) deleteDomain(w http.ResponseWriter, r *http.Request) {
