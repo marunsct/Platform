@@ -137,9 +137,9 @@ ends by itself and can be revoked at once. The rule for whether operators need a
 <!-- audience: operator -->
 
 1. Make sure the plan exists ([create a plan](../user-guide/operators.md#how-to-create-a-plan)).
-2. Create the tenant with its owner's email; the owner gets an invitation and has the organisation once they accept
+2. Create the organisation with its owner's email; the owner gets an invitation and has the organisation once they accept
    it ([create an organisation for a customer](../user-guide/operators.md#how-to-create-an-organisation-for-a-customer)).
-3. Until then the tenant shows **waiting for its owner**, with **Resend** and **Change address**.
+3. Until then the organisation shows **waiting for its owner**, with **Resend** and **Change address**.
 4. Operators do not become members, and read nothing of the organisation's own business without support access.
 
 ## An app's storage stays requested or failed
@@ -147,7 +147,7 @@ ends by itself and can be revoked at once. The rule for whether operators need a
 
 1. On **Installation › Services**, check that a server or instance of the right kind is registered and active, and
    **Test** it ([register a database or cache server](../user-guide/operators.md#how-to-register-a-database-or-cache-server)).
-2. A dedicated binding waits until an operator assigns an instance on the tenant's page.
+2. A dedicated binding waits until an operator assigns an instance on the organisation's page.
 3. `503 tenant-not-ready` in the app means its migration has not run for that organisation yet.
 
 ## Checking that the installation is healthy

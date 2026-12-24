@@ -26,6 +26,7 @@ roles they are given.
 - [How to help someone who cannot sign in](#how-to-help-someone-who-cannot-sign-in)
 - [How to review who has access](#how-to-review-who-has-access)
 - [How to give people access to apps](#how-to-give-people-access-to-apps)
+- [How to see what an app holds and who deletes it](#how-to-see-what-an-app-holds-and-who-deletes-it)
 - [How to use role collections](#how-to-use-role-collections)
 - [How to review access after the upgrade](#how-to-review-access-after-the-upgrade)
 - [How to see what members see on the home page](#how-to-see-what-members-see-on-the-home-page)
@@ -514,4 +515,6 @@ Owners only.
 
 3. To undo before that date, click **Restore organisation**.
 
-After the date, the data is deleted for good.
+After the date Matura asks each app to delete your organisation's data, and deletes its own records once the apps have
+answered ([who deletes what](#how-to-see-what-an-app-holds-and-who-deletes-it)). Copies in backups go when the backups
+expire.

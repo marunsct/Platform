@@ -4,7 +4,7 @@ package knowledge
 
 // The checks of docs/review/2026-11-29-assistant.md §4.3 that keep the assistant's knowledge in step with the
 // product. They read the embedded corpus and, where they compare it with code, the source tree. `make docs-check`
-// runs them with the catalogue's checks and the portal's screens test.
+// runs them with the catalogue's checks and the settings table's; the portal's screens test runs with the portal's.
 
 import (
 	"io/fs"
@@ -320,5 +320,40 @@ func TestDocsExcluded(t *testing.T) {
 		if _, ok := c.Docs[want]; !ok {
 			t.Errorf("%s is not indexed", want)
 		}
+	}
+}
+
+// TestDocsPageLists: the list of links at the top of a user guide page is how a reader finds a task, so it names every
+// section of the page. A page without such a list is left alone.
+func TestDocsPageLists(t *testing.T) {
+	c := builtIndex(t).Corpus()
+	lists := 0
+	for _, p := range c.Paths() {
+		if !strings.HasPrefix(p, "user-guide/") {
+			continue
+		}
+		d := c.Docs[p]
+		first := slices.IndexFunc(d.headings, func(h heading) bool { return h.level == 2 })
+		if first < 0 {
+			continue
+		}
+		listed := map[string]bool{}
+		for _, l := range d.Links() {
+			if l.Path == "" && l.Line <= d.headings[first].line {
+				listed[l.Anchor] = true
+			}
+		}
+		if len(listed) == 0 {
+			continue
+		}
+		lists++
+		for _, h := range d.headings {
+			if h.level == 2 && !listed[h.anchor] {
+				t.Errorf("%s: %q is not in the list at the top of the page", p, h.text)
+			}
+		}
+	}
+	if lists < 3 {
+		t.Errorf("%d pages have a list at the top; the members', owners' and operators' pages do", lists)
 	}
 }

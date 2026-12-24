@@ -17,6 +17,7 @@ The samples are small, for learning. The full design rules are in
 - [How to switch organisation](#how-to-switch-organisation)
 - [How to put your app on the organisation's home page](#how-to-put-your-app-on-the-organisations-home-page)
 - [How to give each organisation its own data in PostgreSQL](#how-to-give-each-organisation-its-own-data-in-postgresql)
+- [How to let Matura erase a person's data in your app](#how-to-let-matura-erase-a-persons-data-in-your-app)
 - [How to print the row-level security rules for your tables](#how-to-print-the-row-level-security-rules-for-your-tables)
 - [How to use Valkey or Redis](#how-to-use-valkey-or-redis)
 - [How to run background jobs with Celery](#how-to-run-background-jobs-with-celery)

@@ -11,8 +11,14 @@ organisation**, to remind you that changes affect the whole installation.
 - [How to create a plan](#how-to-create-a-plan)
 - [How to create an organisation for a customer](#how-to-create-an-organisation-for-a-customer)
 - [How to suspend, delete or restore an organisation](#how-to-suspend-delete-or-restore-an-organisation)
+- [How to see what a deleted organisation still waits for](#how-to-see-what-a-deleted-organisation-still-waits-for)
+- [How to register the login Matura counts with](#how-to-register-the-login-matura-counts-with), and
+  [when Matura deletes by itself](#when-matura-deletes-by-itself)
+- [How to set up the export of an app's data](#how-to-set-up-the-export-of-an-apps-data)
+- [How to check that an app's database keeps organisations apart](#how-to-check-that-an-apps-database-keeps-organisations-apart)
 - [How to get support access](#how-to-get-support-access)
 - [How to manage a user account](#how-to-manage-a-user-account)
+- [How to see what apps erased of a deleted person](#how-to-see-what-apps-erased-of-a-deleted-person)
 - [How to free an email address](#how-to-free-an-email-address)
 - [How to turn on Google or GitHub sign-in](#how-to-turn-on-google-or-github-sign-in)
 - [How to stop asking for a second factor](#how-to-stop-asking-for-a-second-factor)
@@ -119,8 +125,8 @@ The developer writes it ([example](developers.md#how-to-register-your-app)).
 A **plan** sets limits for organisations.
 
 1. Open **Plans** and click **New plan**.
-2. Type a **Plan id** (cannot change later) and a name. Set the limits (empty means no limit; for **Max
-   invitations a day**, the installation's own limit) and the apps.
+2. Type a **Plan id** (cannot change later) and a name. Set the limits (empty means no limit; for
+   **Invitations a day**, the installation's own limit) and the apps.
 3. Click **Create plan**.
 
 An organisation without a plan has no limits. To give one a plan, open the organisation and click **Change plan**. To
@@ -150,11 +156,13 @@ Open **Organisations** and click the organisation.
 
 | To | Click | Then |
 |---|---|---|
-| Stop access for now | **Suspend** | Give a reason. Nothing is deleted. |
-| Allow access again | **Resume** | Confirm. |
-| Delete | **Delete** | Set days until final removal (empty means 30), type the address name. |
-| Undo a deletion | **Restore** | Works only before the removal date. |
+| Stop access for now | **Suspend** | Give a reason and click **Suspend organisation**. Nothing is deleted. |
+| Allow access again | **Resume** | Click **Resume organisation**. |
+| Delete | **Delete** | Set the **Days until the purge** (empty means 30), type the address name and click **Delete organisation**. |
+| Undo a deletion | **Restore** | Click **Restore organisation**. Works only before the purge date. |
 | Unlock a locked-out organisation | **Lift IP allow-list** | |
+
+The page also shows the **Organisation id**, which commands (`--tenant`) and API calls (`{tid}`) take.
 
 ## How to see what a deleted organisation still waits for
 
