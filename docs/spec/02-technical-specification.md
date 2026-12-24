@@ -1133,7 +1133,8 @@ default). Roles it did not create need `ADMIN OPTION` granted to it.
 ### 7.4 Credentials
 
 `POST /v1/apps/{app}/placements/{tid}/credentials` returns `{host, port, sslmode, database, user, password,
-search_path, mode, expires_at}` for the runtime role (`Cache-Control: no-store`); `{"purpose": "migrate"}` returns the
+search_path, mode, expires_at, connection_limit}` for the runtime role (`Cache-Control: no-store`; `connection_limit`
+is the role's limit as last applied, §7.7, absent without one); `{"purpose": "migrate"}` returns the
 role that owns the tables (`<app>_owner` in shared mode; in schema and database mode the tenant's role owns its schema
 or database, so it is the same role). In shared mode every tenant gets the same two roles, so the tenant boundary is
 the app's row-level security. `search_path` is present in schema mode. Keep credentials in memory only. App-managed

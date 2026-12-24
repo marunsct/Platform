@@ -92,6 +92,11 @@ func TestPlanLimitsOnTenantRoles(t *testing.T) {
 					t.Errorf("third connection: %v", err)
 				}
 			}
+			for tid, limit := range map[uuid.UUID]int{da: 2, sa: 2, sh: 0, free: 0} { // 0: none said
+				if creds[tid].ConnectionLimit != limit {
+					t.Errorf("the credentials say a connection limit of %d, want %d", creds[tid].ConnectionLimit, limit)
+				}
+			}
 			e.wantRole(creds[sh].User, -1)
 			e.wantRole(creds[free].User, -1)
 			// the timeout is a default: the session may change it, as a long migration does
@@ -110,6 +115,9 @@ func TestPlanLimitsOnTenantRoles(t *testing.T) {
 			e.cappedPlan("small-schema", "schema", `{"postgres": {"statement_timeout_ms": 100}}`)
 			e.round(1)
 			e.wantRole(creds[sa].User, -1, "statement_timeout=100")
+			if n := e.credentials(sa, false).ConnectionLimit; n != 0 {
+				t.Errorf("a limit taken off is still said: %d", n)
+			}
 			if _, err := e.connect(creds[sa]).Exec(ctx, `SELECT pg_sleep(2)`); err == nil {
 				t.Error("a statement ran past the timeout")
 			}

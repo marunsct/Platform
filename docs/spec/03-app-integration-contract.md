@@ -504,7 +504,8 @@ placement, in that order (`users` leaves out people who left; their memberships,
 that never had the app answers 404. `limit` (at most 5,000) rows come per page and `next_page` continues it, passed
 back as `page`; apply each page as it comes, in a transaction of its own, and continue the feed from the `cursor` of
 the index's first page. Without `limit` the whole snapshot comes in one answer, or `422 too-many-rows` when it holds
-more than 5,000 rows: a snapshot is never cut. Each page also carries `as_of_version`, the newest version handed out
+more than 5,000 rows: a snapshot is never cut. With `tenant` and `users` (1 to 100 user ids separated by commas) it
+answers the rows of those of them who are the tenant's members, and no other rows. Each page also carries `as_of_version`, the newest version handed out
 when it began.
 
 **What a snapshot cannot carry as rows, and how it is repaired.** Applying a snapshot adds and updates rows. When

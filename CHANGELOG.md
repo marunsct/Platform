@@ -952,6 +952,8 @@ No earlier version was released. "Upgrading" and "Security" are for installation
 
 ### Added
 
+- `GET /v1/apps/{app}/snapshot?tenant=…&users=…` answers the rows of up to 100 named members of a tenant, and the
+  credentials of a tenant's own database role say its `connection_limit`.
 - **`matura login` and `matura logout`** ([guide](docs/guide/kubernetes.md#signing-in-from-the-command-line)): an operator
   signs in from the command line, in the browser and with the second factor, through the realm's new public client
   `matura-cli` (authorisation code with PKCE). Every command uses the sign-in and renews it, `matura import` included;

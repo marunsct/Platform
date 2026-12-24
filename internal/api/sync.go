@@ -404,9 +404,26 @@ func (s *Server) appChanges(w http.ResponseWriter, r *http.Request) {
 		"has_more": more})
 }
 
+// snapshotUsers reads the ids of ?users=.
+func snapshotUsers(v string) ([]uuid.UUID, error) {
+	parts := strings.SplitN(v, ",", store.SnapshotUsersCap+1)
+	if len(parts) > store.SnapshotUsersCap {
+		return nil, errors.New("too many ids")
+	}
+	ids := make([]uuid.UUID, len(parts))
+	for i, p := range parts {
+		var err error
+		if ids[i], err = uuid.Parse(p); err != nil {
+			return nil, err
+		}
+	}
+	return ids, nil
+}
+
 // appSnapshot is GET /v1/apps/{app}/snapshot: the index (no tenant) or one tenant's state, a page at a time with
 // ?limit= (at most store.SnapshotCap) and ?page= (the previous page's next_page). Without a limit the whole snapshot
-// comes in one answer, or 422 too-many-rows when it holds more than store.SnapshotCap rows.
+// comes in one answer, or 422 too-many-rows when it holds more than store.SnapshotCap rows. ?users= (with a tenant,
+// and alone) asks for the rows of those of its members only.
 func (s *Server) appSnapshot(w http.ResponseWriter, r *http.Request) {
 	app, ok := ownApp(w, r)
 	if !ok {
@@ -429,6 +446,14 @@ func (s *Server) appSnapshot(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		q.Limit = n
+	}
+	if query.Has("users") {
+		var err error
+		if q.Users, err = snapshotUsers(query.Get("users")); err != nil || q.Tenant == uuid.Nil || q.Limit > 0 || q.Page != "" {
+			problem(w, http.StatusBadRequest, "bad-request", "users is 1 to "+strconv.Itoa(store.SnapshotUsersCap)+
+				" user ids separated by commas, with tenant and without limit and page")
+			return
+		}
 	}
 	snap, err := s.store.AppSnapshot(r.Context(), app, q)
 	if err != nil {

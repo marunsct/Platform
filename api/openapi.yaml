@@ -7816,6 +7816,13 @@ paths:
           schema:
             type: string
             format: uuid
+        - name: users
+          in: query
+          description: |
+            1 to 100 user ids separated by commas, with `tenant` and without `limit` and `page`: `users` then holds the
+            rows of those who are members of the tenant (others are left out), and the other lists are empty.
+          schema:
+            type: string
         - name: limit
           in: query
           description: The most rows of the page (at most 5,000). Leave it out for the whole snapshot in one answer.
@@ -15722,6 +15729,12 @@ components:
           description: |
             When the password is next replaced (at least a minute ahead while a replacement is due). With rotation off
             (`MATURA_POSTGRES_PASSWORD_ROTATION=off`), one hour ahead.
+        connection_limit:
+          type: integer
+          minimum: 1
+          description: |
+            How many connections this role may have open in all, over every process of the app (the plan's
+            `postgres.connection_limit`). Absent without a limit, and in `shared` mode.
 
     Grant:
       type: object

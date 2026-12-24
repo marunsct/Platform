@@ -219,6 +219,9 @@ type Credentials struct {
 	SearchPath string    `json:"search_path,omitempty"`
 	Mode       string    `json:"mode"`
 	ExpiresAt  time.Time `json:"expires_at"` // when the password is next replaced (§7.4); ask again then
+	// ConnectionLimit is how many connections the tenant's own role may have open in all, as last applied to it (§7.7);
+	// 0: no limit, as in shared mode.
+	ConnectionLimit int `json:"connection_limit,omitempty"`
 }
 
 // PlacementCredentials returns the runtime credentials of a platform-managed placement, or with migrate the role
@@ -260,16 +263,18 @@ type storedLogin struct {
 	port                int
 	kind                string
 	provider, keyPrefix *string
+	connectionLimit     int
 }
 
 const storedLoginCols = `p.id, p.database_name, s.host, s.port, s.sslmode, p.role_name, p.role_secret,
 	p.owner_role_name, p.owner_role_secret, p.password_changed_at, p.pending_role_secret IS NOT NULL, p.kind,
-	p.provider, p.key_prefix`
+	p.provider, p.key_prefix,
+	CASE WHEN p.mode = 'shared' THEN 0 ELSE greatest(coalesce((p.role_limits->>'connection_limit')::bigint, 0), 0) END`
 
 func scanStoredLogin(row pgx.Row) (storedLogin, error) {
 	var l storedLogin
 	err := row.Scan(&l.id, &l.database, &l.host, &l.port, &l.sslmode, &l.role, &l.secret, &l.owner, &l.ownerSecret,
-		&l.changed, &l.pending, &l.kind, &l.provider, &l.keyPrefix)
+		&l.changed, &l.pending, &l.kind, &l.provider, &l.keyPrefix, &l.connectionLimit)
 	return l, mapErr(err)
 }
 
@@ -294,7 +299,8 @@ func (s *Store) open(km secrets.KeyManager, l storedLogin, migrate bool) (Creden
 	if err != nil {
 		return Credentials{}, err
 	}
-	c := Credentials{Host: l.host, Port: l.port, SSLMode: l.sslmode, User: *role, Password: string(pw)}
+	c := Credentials{Host: l.host, Port: l.port, SSLMode: l.sslmode, User: *role, Password: string(pw),
+		ConnectionLimit: l.connectionLimit}
 	if l.database != nil {
 		c.Database = *l.database
 	}
