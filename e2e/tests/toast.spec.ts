@@ -5,7 +5,8 @@ import { api, keycloakAdmin } from "../support/api";
 import { tokenOf } from "../support/people";
 import { expect, seed, signIn, test, visit } from "../support/portal";
 
-test("a toast is over the Manage member sheet, on a desktop and on a phone", async ({ fresh }) => {
+test("a toast is over the Manage member sheet, on a desktop and on a phone", async ({ fresh, problems }) => {
+  problems.expectHttp(403, /\/members\/[^/]+\/sessions$/); // not governed yet
   test.setTimeout(120_000);
   const { run } = seed();
   const keycloak = await keycloakAdmin();

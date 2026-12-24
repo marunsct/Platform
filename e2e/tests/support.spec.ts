@@ -105,7 +105,10 @@ test("the whole loop: the owner is emailed, answers in the portal and revokes; a
   const policy = async (label: string) => {
     await owner.getByRole("group", { name: "Who may open this organisation" }).getByRole("radio", { name: label }).check();
     await owner.getByRole("button", { name: "Save support access" }).click();
-    await expect(owner.getByText("Support access setting saved")).toBeVisible();
+    const saved = owner.getByRole("status").filter({ hasText: "Support access setting saved" });
+    await expect(saved).toBeVisible();
+    await saved.getByRole("button", { name: "Dismiss" }).click(); // the next save shows its own
+    await expect(saved).toBeHidden();
   };
   await policy("Off");
   try {

@@ -63,7 +63,7 @@ test("operator: registers an app from a pasted manifest, and gives it a secret a
   // the same manifest again: no change
   await page.getByRole("button", { name: "Update from manifest" }).click();
   await preview(JSON.stringify(manifest));
-  await expect(dialog.getByRole("status")).toContainText("No changes");
+  await expect(dialog.getByRole("status").filter({ hasText: "No changes" })).toBeVisible();
   await expect(dialog.getByRole("button", { name: "Apply changes" })).toBeDisabled();
   await preview(JSON.stringify({ ...manifest, name: `Renamed ${run}` }));
   await expect(dialog.getByRole("row", { name: /^name changed/ })).toBeVisible();
