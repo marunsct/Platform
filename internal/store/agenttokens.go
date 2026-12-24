@@ -44,7 +44,7 @@ func (s *Store) agentTokenContext(ctx context.Context, ag Agent, req TokenReques
 		subject = u
 	}
 	out := TokenContext{TenantRoles: []string{}, Roles: []string{}, Perms: []string{}, Versions: map[string]int64{}}
-	var consented []string // permissions a consent narrows a delegated token to; nil: not narrowed
+	var consent Consent // the person's, when the agent needs one
 	err := s.tx(ctx, Scope{UserID: ag.ID, TenantID: ag.TenantID}, func(tx pgx.Tx) error {
 		self, err := scanUser(tx.QueryRow(ctx, `SELECT `+userCols+` FROM app_user WHERE id = $1`, ag.ID))
 		if err != nil {
@@ -85,7 +85,7 @@ func (s *Store) agentTokenContext(ctx context.Context, ag Agent, req TokenReques
 			m = um
 			out.Act = &TokenActor{Sub: ag.ID, Kind: ag.Kind, ClientID: ag.ClientID}
 			if ag.Consent == "required" { // §20.5: the person must have approved this agent
-				c, err := activeConsent(ctx, tx, ag.ID, subject.ID, now)
+				consent, err = activeConsent(ctx, tx, ag.ID, subject.ID, now)
 				if err == ErrNotFound {
 					return refuse("consent_required", "approve "+ag.Name+" to act for you first (consent screen: "+
 						"/agents/consent?client_id="+ag.ClientID+")")
@@ -93,7 +93,6 @@ func (s *Store) agentTokenContext(ctx context.Context, ag Agent, req TokenReques
 				if err != nil {
 					return err
 				}
-				consented = c.Permissions
 			}
 		}
 		out.TenantID, out.TenantSlug, out.Kind = &t.ID, t.Slug, subject.Kind
@@ -129,6 +128,7 @@ func (s *Store) agentTokenContext(ctx context.Context, ag Agent, req TokenReques
 		if err != nil {
 			return err
 		}
+		consented := consent.allowed(app.Slug) // what a consent narrows a delegated token to; nil: not narrowed
 		if delegated {
 			userRoles, err := rolesFor(ctx, tx, app, t.ID, subject.ID, m.TenantRole, wid)
 			if err != nil {

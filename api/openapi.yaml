@@ -544,9 +544,11 @@ paths:
       summary: Let an agent act for me
       description: |
         People only (not agents or delegated calls). Replaces an earlier consent for the same agent; tokens got under
-        the earlier one are revoked. `permissions` narrows delegated tokens to those (each must be something the agent
-        could do for the caller, 422 otherwise) and leaves `roles` empty in them; omit it to allow everything both
-        may do. Audited as `agent.consent_granted`.
+        the earlier one are revoked. `apps` narrows delegated tokens app by app: a token for an app carries only what
+        its entry lists, and nothing for an app without one. `permissions` narrows them to the same names in every
+        app. Give one or the other (422 for both); each name must be something the agent could do for the caller (with
+        `apps`: in that app), 422 otherwise. Either leaves `roles` empty in the tokens; omit both to allow everything
+        both may do. Audited as `agent.consent_granted`.
       tags: [agents]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -561,6 +563,11 @@ paths:
               properties:
                 client_id:
                   type: string
+                apps:
+                  type: array
+                  minItems: 1
+                  items:
+                    $ref: '#/components/schemas/ConsentApp'
                 permissions:
                   type: array
                   items:
@@ -17307,7 +17314,14 @@ components:
           type: [array, 'null']
           items:
             type: string
-          description: Null allows everything both may do.
+          description: |
+            Null allows everything both may do. Without `apps` the names apply in every app; with it, this is every
+            name in them together, and `apps` says what applies where.
+        apps:
+          type: array
+          description: Set when the person chose app by app. An app that is not listed is allowed nothing.
+          items:
+            $ref: '#/components/schemas/ConsentApp'
         status:
           type: string
           enum: [active, withdrawn]
@@ -17332,6 +17346,18 @@ components:
           type: string
         tenant_name:
           type: string
+    ConsentApp:
+      type: object
+      additionalProperties: false
+      required: [app, permissions]
+      properties:
+        app:
+          type: string
+          description: The app's slug.
+        permissions:
+          type: array
+          items:
+            type: string
     ConsentRequest:
       type: object
       required: [agent, tenant_id, tenant_name, apps, current]
@@ -17366,10 +17392,14 @@ components:
           type: array
           items:
             type: object
-            required: [app, name, permissions]
+            required: [app, slug, name, permissions]
             properties:
               app:
                 type: string
+                description: The app's client id.
+              slug:
+                type: string
+                description: The app's slug, by which a consent names it.
               name:
                 type: string
               permissions:

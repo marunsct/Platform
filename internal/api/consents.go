@@ -55,16 +55,18 @@ func (s *Server) consentRequest(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// POST /v1/me/consents {client_id, permissions?, expires_at?}: approve an agent (replaces an earlier consent).
+// POST /v1/me/consents {client_id, apps?, permissions?, expires_at?}: approve an agent (replaces an earlier consent),
+// app by app (apps) or for the same permissions in every app (permissions).
 func (s *Server) grantConsent(w http.ResponseWriter, r *http.Request) {
 	p, ok := person(w, r)
 	if !ok {
 		return
 	}
 	var in struct {
-		ClientID    string     `json:"client_id"`
-		Permissions *[]string  `json:"permissions"`
-		ExpiresAt   *time.Time `json:"expires_at"`
+		ClientID    string              `json:"client_id"`
+		Permissions *[]string           `json:"permissions"`
+		Apps        *[]store.ConsentApp `json:"apps"`
+		ExpiresAt   *time.Time          `json:"expires_at"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -77,7 +79,11 @@ func (s *Server) grantConsent(w http.ResponseWriter, r *http.Request) {
 	if in.Permissions != nil {
 		perms = append([]string{}, *in.Permissions...)
 	}
-	out, err := s.store.GrantConsent(r.Context(), in.ClientID, p.UserID, perms, in.ExpiresAt)
+	var apps []store.ConsentApp
+	if in.Apps != nil {
+		apps = append([]store.ConsentApp{}, *in.Apps...)
+	}
+	out, err := s.store.GrantConsent(r.Context(), in.ClientID, p.UserID, perms, apps, in.ExpiresAt)
 	if err != nil {
 		s.fail(w, r, err)
 		return

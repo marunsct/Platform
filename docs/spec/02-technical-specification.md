@@ -3299,10 +3299,15 @@ names the consent screen `/agents/consent?client_id=<agent client id>`. The agen
   portal's public client (PKCE), shows `GET /v1/me/consent-request?client_id=…` — the agent, its owner and tenant,
   and per app the permissions both hold — and lets them untick permissions, choose an expiry (1, 30, 90 days or
   none) and allow, refuse or withdraw. It never redirects anywhere afterwards (no open redirect).
-- `POST /v1/me/consents {client_id, permissions?, expires_at?}` (people only; 404 for non-members) records a
-  consent, replacing an earlier one for the same agent; each permission must be one the agent could do for the
-  person (422). A consent with `permissions` narrows delegated tokens to those and leaves `roles` empty (an app
-  could read wider permissions from roles), and the token always carries the list (never `perms_ref`).
+- `POST /v1/me/consents {client_id, apps?, permissions?, expires_at?}` (people only; 404 for non-members) records a
+  consent, replacing an earlier one for the same agent. `apps` is `[{app: <slug>, permissions: […]}]`: a delegated
+  token carries what the entry of its app says, and nothing for an app without one. `permissions` is one list for
+  every app. Give one of them (422 for both); each permission must be one the agent could do for the person, with
+  `apps` in that app (422). Either leaves `roles` empty (an app could read wider permissions from roles), and the
+  token never carries `perms_ref`. The screen sends `apps`, or neither when nothing is unticked.
+- `agent_consent.app_permissions` (migration 0110) holds `{slug: [names]}`; NULL, as in every earlier row, means that
+  `permissions` applies in every app. A row with it stores an empty `permissions`, so that a maturad without the
+  column allows nothing under it; the API's `permissions` is then every name of `apps` together.
 - Withdrawal — by the person (`DELETE /v1/me/consents/{id}`) or a tenant owner or admin
   (`DELETE /v1/tenants/{tid}/agents/{id}/consents/{cid}`) — and replacement record a revocation (§21) with
   `actor_id`: tokens whose `sub` is the person and `act.sub` the agent stop at once; the person's own tokens and the
