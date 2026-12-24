@@ -1,0 +1,1 @@
+import{F as e,I as t,W as n,zt as r}from"./index-CUDgX-Ut.js";import{At as i}from"./vendor-Pn2gZJoy.js";var a=i();function o({title:i,what:o,children:s}){let{loading:c,canView:l}=r();return c||!l?a.jsxs(a.Fragment,{children:[a.jsx(n,{title:i}),c?a.jsx(e,{}):a.jsx(t,{what:o})]}):a.jsx(a.Fragment,{children:s})}export{o as t};
