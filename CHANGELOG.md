@@ -124,6 +124,10 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   ([upgrade guide](docs/guide/upgrade.md#portals-role-collections-and-linking-migrations-0072-to-0075-0091-and-0092)).
 - **Run the realm update again** (`keycloak/update_realm.py --apply`): it adds the events of connecting and
   disconnecting Google and GitHub and gives `matura-console` the account page as its home address.
+- **Migration 0114** adds a column to `invitation`, fills it and builds two indexes on it. Accepting, resending and
+  withdrawing invitations wait meanwhile, some seconds for some hundred thousand invitations; more can be prepared before
+  the upgrade
+  ([upgrade guide](docs/guide/upgrade.md#invitations-by-address-and-whole-installation-reads-migration-0114)).
 - **Migrations 0108 and 0109** build twelve indexes, and nothing that is audited can change until 0108 commits. On a
   large installation, create those on `audit_event`, `role_grant`, `role_collection_grant` and `app_user` beforehand
   ([upgrade guide](docs/guide/upgrade.md#lookup-indexes-and-audit-retention-migrations-0108-and-0109)).
@@ -514,6 +518,15 @@ No earlier version was released. "Upgrading" and "Security" are for installation
   organisation's identity provider, deleting or renaming a role, access reviews, SCIM lists and a member's access page
   look up what they show instead of reading whole tables. The hourly audit retention reads what it deletes, not the
   whole log.
+- **Reads of the whole installation go in pages.** A full sync of permissions to OpenFGA, the key status and a rewrap
+  take the same small amount of memory however large the installation is. Exporting, streaming and verifying an audit log
+  read each page of it once. Exporting and erasing a person, and a first sign-in with Google or GitHub, find invitations
+  by index.
+- **Permissions of deleted organisations:** deleting one no longer reads the whole OpenFGA store. What its apps wrote
+  there goes with one pass for all organisations deleted since the last, at most once an hour; maturad refuses apps'
+  permission questions about them from the start, as before.
+- While OpenFGA is slow to take one app's authorization model, the permission checks of other apps go on, and those of the
+  app end at their own deadline.
 - **A page of an app's change feed may be short, or empty, before the feed's end**, with `has_more: true`: one page looks
   at 50,000 events of all apps at most. The SDKs read on by themselves; a client of your own must go by `has_more` and
   not by the number of items.

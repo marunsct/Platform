@@ -845,6 +845,37 @@ a large installation.
 `matura_database_up` now says only whether the database answers. If you use alert rules of your own, add one on
 `matura_metrics_query_ok` == 0, as the chart's `MaturaQueueMetricsMissing` does.
 
+## Invitations by address, and whole-installation reads: migration 0114
+
+| Migration | What it does | Lock it takes |
+|---|---|---|
+| 0114 (`_lookup`) | A nullable column on `invitation` (`email_lower`, the address in lower case) and a trigger that keeps it | A brief lock on `invitation`; no table is rewritten |
+| 0114 (`_lookup_fill`) | Fills the column for the invitations there are | None on the table. A change to an existing invitation (accepting, resending, withdrawing) waits until it commits: 7 s for 300,000 invitations on a test machine |
+| 0114 (`_lookup_index`) | Two indexes on `invitation`: by address and by who accepted | Writes to `invitation` wait while they are built: 0.4 s for 300,000 |
+| 0114 (`_permission_sweep`) | Two nullable columns on `fga_state` (`sweep_due`, `swept_at`) | A brief lock on `fga_state`, one row |
+
+An earlier build of 1.0 keeps working beside them: the trigger fills the column for it, and it ignores the rest. Rolling
+back needs no restore.
+
+On an installation with very many invitations, do the work beforehand, as the owner role. Run the statements of
+`0114_invitation_lookup.sql`; then fill the column in steps, repeating the `UPDATE` until it changes no row:
+
+```sql
+SET matura.scope = 'operator';  -- the table's policies apply to the owner too
+UPDATE invitation SET email_lower = lower(email)
+    WHERE id IN (SELECT id FROM invitation WHERE email_lower IS NULL LIMIT 10000);
+```
+
+and build the indexes, outside a transaction and one at a time, as for
+[0061](#before-the-upgrade-the-audit-indexes-of-0061) (look for invalid ones afterwards):
+
+```sql
+CREATE INDEX CONCURRENTLY IF NOT EXISTS invitation_email_lower ON invitation (email_lower);
+CREATE INDEX CONCURRENTLY IF NOT EXISTS invitation_accepted_by ON invitation (accepted_by) WHERE accepted_by IS NOT NULL;
+```
+
+The migration then finds everything there and does nothing.
+
 ## The export login: migration 0104
 
 | Migration | What it does | Lock it takes |
