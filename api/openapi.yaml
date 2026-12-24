@@ -4319,7 +4319,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          $ref: '#/components/responses/Conflict'
+          $ref: '#/components/responses/DataHeld'
         default:
           $ref: '#/components/responses/Problem'
   /admin/v1/apps/{slug}/data/{service}/logins/check/test:
@@ -5079,7 +5079,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          $ref: '#/components/responses/Conflict'
+          $ref: '#/components/responses/DataHeld'
         '422':
           $ref: '#/components/responses/Unprocessable'
         default:
@@ -6753,7 +6753,7 @@ paths:
         '409':
           $ref: '#/components/responses/Conflict'
         '422':
-          $ref: '#/components/responses/Unprocessable'
+          $ref: '#/components/responses/FieldErrors'
         default:
           $ref: '#/components/responses/Problem'
   /v1/tenants/{tid}/assistant/conversations/{id}/tasks/{form_id}:cancel:
@@ -6998,7 +6998,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/AssistantSettings'
         '400':
-          $ref: '#/components/responses/BadRequest'
+          $ref: '#/components/responses/InvalidConfiguration'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -7039,7 +7039,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/AssistantTestResult'
         '400':
-          $ref: '#/components/responses/BadRequest'
+          $ref: '#/components/responses/InvalidConfiguration'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -7195,9 +7195,11 @@ paths:
                 passed:
                   type: boolean
                 details:
-                  type: object
                   description: |
                     Free-form, at most 16 KiB; for kind `app-conformance` the `AppConformanceDetails`, at most 128 KiB.
+                  anyOf:
+                    - $ref: '#/components/schemas/AppConformanceDetails'
+                    - type: object
       responses:
         '201':
           description: Recorded.
@@ -7390,6 +7392,7 @@ paths:
           application/json:
             schema:
               type: object
+              additionalProperties: false
               required: [from]
               properties:
                 from:
@@ -7595,6 +7598,7 @@ paths:
                   maxItems: 1000
                   items:
                     type: object
+                    additionalProperties: false
                     required: [email]
                     properties:
                       email:
@@ -7615,6 +7619,7 @@ paths:
                         type: array
                         items:
                           type: object
+                          additionalProperties: false
                           required: [slug]
                           properties:
                             slug:
@@ -8958,12 +8963,15 @@ paths:
         content:
           application/json:
             schema:
-              allOf:
-                - $ref: '#/components/schemas/BindingTenant'
-                - type: object
-                  properties:
-                    report:
-                      $ref: '#/components/schemas/AppDeletionReport'
+              type: object
+              additionalProperties: false
+              required: [tenant]
+              properties:
+                tenant:
+                  type: string
+                  format: uuid
+                report:
+                  $ref: '#/components/schemas/AppDeletionReport'
       responses:
         '429':
           $ref: '#/components/responses/RateLimited'
@@ -10446,8 +10454,19 @@ paths:
           application/json:
             schema:
               allOf:
-                - $ref: '#/components/schemas/RelationTuple'
+                - type: object
+                  required: [user, relation, object]
+                  properties:
+                    user:
+                      type: string
+                      examples: ['user:0192b7a4-5c1e-7d2a-9f00-4b1e2a9c0d11']
+                    relation:
+                      type: string
+                    object:
+                      type: string
+                      examples: ['document:d1']
                 - $ref: '#/components/schemas/PermissionQueryOptions'
+              unevaluatedProperties: false
       responses:
         '429':
           $ref: '#/components/responses/RateLimited'
@@ -10509,6 +10528,7 @@ paths:
                       items:
                         $ref: '#/components/schemas/RelationTuple'
                 - $ref: '#/components/schemas/PermissionQueryOptions'
+              unevaluatedProperties: false
       responses:
         '429':
           $ref: '#/components/responses/RateLimited'
@@ -10580,6 +10600,7 @@ paths:
                       type: string
                       examples: [document]
                 - $ref: '#/components/schemas/PermissionQueryOptions'
+              unevaluatedProperties: false
       responses:
         '429':
           $ref: '#/components/responses/RateLimited'
@@ -10645,6 +10666,7 @@ paths:
                       type: string
                       default: user
                 - $ref: '#/components/schemas/PermissionQueryOptions'
+              unevaluatedProperties: false
       responses:
         '429':
           $ref: '#/components/responses/RateLimited'
@@ -11039,6 +11061,7 @@ paths:
           application/json:
             schema:
               type: object
+              additionalProperties: false
               properties:
                 provider:
                   type: string
@@ -13037,7 +13060,7 @@ paths:
         '204':
           description: Disconnected.
         '401':
-          $ref: '#/components/responses/Unauthorized'
+          $ref: '#/components/responses/SignInAgain'
         '403':
           $ref: '#/components/responses/Forbidden'
         '404':
@@ -13347,7 +13370,13 @@ components:
       content:
         application/problem+json:
           schema:
-            $ref: '#/components/schemas/Problem'
+            allOf:
+              - $ref: '#/components/schemas/Problem'
+              - type: object
+                properties:
+                  original_status:
+                    type: integer
+                    description: '`idempotency-not-replayable`: the status the first request was answered with.'
     JobAccepted:
       description: The work was queued as a job; follow it at `Location` (`GET /admin/v1/jobs/{id}`).
       headers:
@@ -13438,7 +13467,103 @@ components:
       content:
         application/problem+json:
           schema:
-            $ref: '#/components/schemas/Problem'
+            allOf:
+              - $ref: '#/components/schemas/Problem'
+              - type: object
+                properties:
+                  original_status:
+                    type: integer
+                    description: '`idempotency-not-replayable`: the status the first request was answered with.'
+    DataHeld:
+      description: |
+        A deletion waits (`data-held`), or another conflict. When a login was to be removed, `deletions` is how many
+        organisations' deletions need it; when a deletion was to be confirmed, the other members are what the latest
+        check, or Matura's own deletion, found.
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Problem'
+              - type: object
+                properties:
+                  deletions:
+                    type: integer
+                  run_id:
+                    type: string
+                    format: uuid
+                  result:
+                    type: string
+                    description: As `DataRun`'s, or `no-check` when the check cannot be made any more.
+                  totals:
+                    type: object
+                    required: [tables, counted, deleted, kept, remaining]
+                    properties:
+                      tables:
+                        type: integer
+                      counted:
+                        type: integer
+                        format: int64
+                      deleted:
+                        type: integer
+                        format: int64
+                      kept:
+                        type: integer
+                        format: int64
+                      remaining:
+                        type: integer
+                        format: int64
+                      cleared:
+                        type: integer
+                        format: int64
+                  tables_with_rows:
+                    type: integer
+                  original_status:
+                    type: integer
+                    description: '`idempotency-not-replayable`: the status the first request was answered with.'
+    FieldErrors:
+      description: The form's values are refused; `fields` says why, by field name, when it is about some of them.
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Problem'
+              - type: object
+                properties:
+                  fields:
+                    type: object
+                    additionalProperties:
+                      type: string
+    InvalidConfiguration:
+      description: Malformed request, or settings refused (`invalid-configuration`), with the `field` they are about.
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Problem'
+              - type: object
+                properties:
+                  field:
+                    type: string
+    SignInAgain:
+      description: |
+        Missing or invalid credentials, or a sign-in that is too old or lacks the second factor
+        (`insufficient-user-authentication`, RFC 9470): sign in again with `max_age` and, when given, `acr_values`.
+      headers:
+        WWW-Authenticate:
+          schema:
+            type: string
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Problem'
+              - type: object
+                properties:
+                  max_age:
+                    type: integer
+                    description: Seconds.
+                  acr_values:
+                    type: string
     PreconditionFailed:
       description: The resource changed since the version in `If-Match`; reload and retry.
       content:
@@ -14472,6 +14597,7 @@ components:
           format: date-time
     RelationTuple:
       type: object
+      additionalProperties: false
       description: A relationship as the app names it; Matura scopes it to the tenant in the path.
       required: [user, relation, object]
       properties:
@@ -15385,6 +15511,7 @@ components:
           description: A confidential client's secret, in the answer that created it (or made it confidential) only.
     Manifest:
       type: object
+      additionalProperties: false
       description: The part of an app manifest maturad stores and enforces.
       required: [name, auth, default_role]
       properties:
@@ -15396,6 +15523,7 @@ components:
           type: string
         auth:
           type: object
+          additionalProperties: false
           required: [redirect_uris]
           properties:
             redirect_uris:
@@ -15417,6 +15545,7 @@ components:
                 type: string
             claims:
               type: object
+              additionalProperties: false
               description: |
                 Claim names under which the app reads its roles and permissions, in addition to Matura's `roles` and
                 `perms`. Each is at most 40 characters of letters, digits, `_`, `-` and `:`, starting with a letter or
@@ -15443,6 +15572,7 @@ components:
           description: The permission catalogue; derived from roles when empty.
           items:
             type: object
+            additionalProperties: false
             required: [name]
             properties:
               name:
@@ -15454,6 +15584,7 @@ components:
           description: Starter roles, editable in Matura afterwards.
           items:
             type: object
+            additionalProperties: false
             required: [name, permissions]
             properties:
               name:
@@ -15491,6 +15622,7 @@ components:
               description: A `data:` URI of type image/png, image/svg+xml or image/webp, base64, at most 32 KB decoded.
         tenancy:
           type: object
+          additionalProperties: false
           description: |
             The storage of the service `main`. Without `services`, the defaults are `shared` mode managed by the app.
             With a `services` entry named `main` it may only repeat what that entry says (or hold `workspace_scoped`),
@@ -15510,6 +15642,7 @@ components:
                 enum: [app, platform]
             default:
               type: object
+              additionalProperties: false
               properties:
                 mode:
                   $ref: '#/components/schemas/DataMode'
@@ -15539,8 +15672,13 @@ components:
             the manifest removes no data.
           items:
             $ref: '#/components/schemas/Service'
+        conformance:
+          type: object
+          additionalProperties: true
+          description: Read by `matura-conformance` (docs/guide/conformance.md); Matura keeps it and does not use it.
         authorization:
           type: object
+          additionalProperties: false
           description: |
             The app's resource permission model for OpenFGA (technical specification §18). Stored as the JSON form of
             the app's own types.
@@ -17026,14 +17164,6 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Agent'
-    GrantList:
-      type: object
-      required: [items]
-      properties:
-        items:
-          type: array
-          items:
-            $ref: '#/components/schemas/Grant'
     GrantListing:
       description: A grant as the organisation's list shows it, with why it is held.
       allOf:

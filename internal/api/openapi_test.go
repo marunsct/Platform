@@ -304,3 +304,78 @@ func TestOpenAPIIdempotencyKey(t *testing.T) {
 		}
 	}
 }
+
+// TestOpenAPIRequestsAreClosed: the server refuses a field it does not know (decode), so every object of a JSON
+// request body says that it takes no others. A closed schema cannot be extended by allOf, which would refuse the
+// fields of the other parts; such a composition is closed as a whole (unevaluatedProperties).
+func TestOpenAPIRequestsAreClosed(t *testing.T) {
+	doc := loadOpenAPI(t)
+	// what the server passes on or reads by itself: an authorization model's JSON form, evidence of the other kinds,
+	// and a plan's meters, where a key it does not know is ignored
+	free := []string{"authorization.model", "details", "meters.*"}
+	var walk func(at string, v any, part bool, seen []string)
+	walk = func(at string, v any, part bool, seen []string) {
+		s, _ := v.(map[string]any)
+		if s == nil {
+			return
+		}
+		if ref, ok := s["$ref"].(string); ok {
+			if slices.Contains(seen, ref) {
+				return
+			}
+			walk(at, resolveRef(doc, ref), part, append(slices.Clone(seen), ref))
+			return
+		}
+		for _, f := range free {
+			if strings.HasSuffix(at, f) {
+				return
+			}
+		}
+		props, _ := s["properties"].(map[string]any)
+		all, _ := s["allOf"].([]any)
+		_, maps := s["additionalProperties"].(map[string]any)
+		_, said := s["additionalProperties"]
+		closed := s["additionalProperties"] == false
+		switch {
+		case part && closed:
+			t.Errorf("%s: a part of allOf is closed, which refuses the fields of the others", at)
+		case len(all) > 0 && !part && s["unevaluatedProperties"] != false:
+			t.Errorf("%s: allOf without unevaluatedProperties: false", at)
+		case s["type"] == "object" && !part && !said && len(all) == 0:
+			t.Errorf("%s: an object that does not say whether it takes other fields", at)
+		}
+		for name, p := range props {
+			walk(at+"."+name, p, false, seen)
+		}
+		walk(at+"[]", s["items"], false, seen)
+		if maps {
+			walk(at+".*", s["additionalProperties"], false, seen)
+		}
+		for _, k := range []string{"allOf", "oneOf", "anyOf"} {
+			parts, _ := s[k].([]any)
+			for _, p := range parts {
+				walk(at, p, k == "allOf" && len(parts) > 1, seen)
+			}
+		}
+	}
+	bodies := 0
+	for path, item := range doc["paths"].(map[string]any) {
+		if strings.HasPrefix(path, "/scim/") { // RFC 7644: unknown attributes are ignored
+			continue
+		}
+		for _, m := range openAPIMethods {
+			op, _ := item.(map[string]any)[m].(map[string]any)
+			body, _ := op["requestBody"].(map[string]any)
+			content, _ := body["content"].(map[string]any)
+			js, _ := content["application/json"].(map[string]any)
+			if js == nil {
+				continue
+			}
+			bodies++
+			walk(strings.ToUpper(m)+" "+path+" ", js["schema"], false, nil)
+		}
+	}
+	if bodies < 80 {
+		t.Fatalf("only %d request bodies found", bodies)
+	}
+}
