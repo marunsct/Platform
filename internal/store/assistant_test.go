@@ -453,7 +453,7 @@ func TestAssistantGateUsageAndLease(t *testing.T) {
 	if other, err := k.st.OtherActiveTenant(ctx, k.a); err != nil || !other {
 		t.Fatalf("with another organisation: %v %v", other, err)
 	}
-	if _, err := k.pool.Exec(ctx, `UPDATE tenant SET status = 'suspended' WHERE id <> $1`, k.a); err != nil {
+	if _, err := k.st.ChangeTenantStatus(ctx, k.opA, k.b, store.TenantAction{Do: "suspend", Reason: "test"}); err != nil {
 		t.Fatal(err)
 	}
 	if other, err := k.st.OtherActiveTenant(ctx, k.a); err != nil || other {
